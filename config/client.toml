@@ -5,3 +5,7 @@ port = 23115           # Realm server (realm select + character list)
 sts_port = 6600        # STS auth server (NCSoft platform login → game token)
 protocol_version = 1   # reserved; the real hello is bit-packed (see ARCHITECTURE.md)
 connect_timeout_ms = 5000
+
+# Game data. When unset, the client mounts the "Patch" folder next to the exe
+# (drop-folder install). Set an absolute path to point at an existing install.
+data_path = "D:/WildStar/Patch"
