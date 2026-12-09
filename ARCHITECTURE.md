@@ -271,9 +271,16 @@ renderer. Vulkan 1.3 dynamic rendering composes it with egui — a depth-tested
 colour+depth pass draws the planet, then egui loads the same colour image on top.
 The model comes from `vfs::m3`; its submeshes are grouped by material blend into
 three pipelines — opaque base (writes depth), then alpha (clouds) and additive
-(city lights, atmosphere glow) shells (depth-tested, no depth write). An orbiting
-perspective camera gives the slow drift. Shaders are authored in WGSL
-(`scene.wgsl`) and compiled to SPIR-V at startup with `naga`, so the build needs
-no external shader toolchain. Setting `OPENSTAR_CAPTURE=<file.ppm>` (optionally
+(city lights, atmosphere glow) shells (depth-tested, no depth write). Behind it,
+the login **skybox** (`vfs::sky` parses the `.sky`; its models are M3s loaded the
+same way) draws first, unlit and camera-centred through a rotation-only view, so
+star domes and nebulae read as an infinitely distant backdrop (three matching
+depth-less pipelines). The **camera** is the authentic login rig: `vfs::m3` now
+decodes bones + animation tracks, and `scene.rs` samples `Camera_Login.m3`'s
+animated bone gimbal (the leaf bone's world transform, −Z forward / +Y up) over
+its looping sequence, retargeted to frame the planet. If the rig is missing it
+falls back to a slow orbit. Shaders are authored in WGSL (`scene.wgsl`) and
+compiled to SPIR-V at startup with `naga`, so the build needs no external shader
+toolchain. Setting `OPENSTAR_CAPTURE=<file.ppm>` (optionally
 `OPENSTAR_CAPTURE_FRAME=<n>`) renders that frame to a PPM and exits — a headless
 way to verify the renderer; `OPENSTAR_SCENE_ONLY=1` hides the UI for debugging.

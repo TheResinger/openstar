@@ -16,12 +16,12 @@
 
 use anyhow::{anyhow, Result};
 use ash::vk;
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
-use openstar_vfs::m3::Model;
+use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::{sky::Sky, FileSystem};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -29,6 +29,16 @@ const SHADER_WGSL: &str = include_str!("scene.wgsl");
 
 /// The login skybox, resolved from this `.sky`.
 const LOGIN_SKY: &str = "ClientData://Sky/Character_Creation.sky";
+
+/// The authentic login camera rig (Login.lua: `Camera_Login.m3` + `Animate`).
+const LOGIN_CAMERA: &str = "ClientData://Art/Cinematics/Zones/Login/Camera_Login.m3";
+
+/// Vertical field of view for the login camera.
+const FOV_Y: f32 = 45.0;
+
+/// How far the camera sits from the planet, in planet radii. Frames the planet
+/// large and central as a login backdrop.
+const FRAMING_RADII: f32 = 1.8;
 
 /// A GPU vertex: position, normal, uv — 32 bytes, matching the WGSL inputs.
 #[repr(C)]
@@ -148,6 +158,162 @@ impl Pipelines {
     }
 }
 
+/// The authentic login camera, driven by `Camera_Login.m3`'s animated bone
+/// gimbal. The rig is a short chain of bones whose world transform at the leaf
+/// gives the camera eye and orientation; sampling it over the looping sequence
+/// reproduces the gentle floating motion of the real login screen.
+///
+/// The rig is authored for the login *map*'s world space, so its motion is
+/// retargeted onto our hero planet: the rig's reference focus (where it looks at
+/// t = 0) maps to the planet centre, and the rig's eye-to-focus distance scales
+/// to a comfortable framing distance. This keeps the authored sway and roll
+/// while keeping the planet framed, without needing the full map layout.
+struct CameraRig {
+    bones: Vec<Bone>,
+    /// Index of the leaf bone that carries the camera.
+    camera_bone: usize,
+    /// Loop length of the sequence, in milliseconds.
+    loop_ms: f32,
+    /// The point the rig looks at on the forward ray at t = 0 (rig space).
+    rig_focus: Vec3,
+    /// Eye-to-focus distance at t = 0 (rig space), the rig's natural scale.
+    focus_dist: f32,
+}
+
+impl CameraRig {
+    /// Build a rig from a parsed camera model, or `None` if it has no animated
+    /// bones (nothing to drive the camera with).
+    fn from_model(model: &Model) -> Option<CameraRig> {
+        let bones = &model.bones;
+        let animated = bones
+            .iter()
+            .any(|b| b.rotation.len() > 1 || b.translation.len() > 1);
+        if bones.is_empty() || !animated {
+            return None;
+        }
+
+        // The camera is the leaf: a bone that is no other bone's parent.
+        let parents: HashSet<usize> = bones.iter().filter_map(|b| b.parent).collect();
+        let camera_bone = (0..bones.len())
+            .rev()
+            .find(|i| !parents.contains(i))
+            .unwrap_or(bones.len() - 1);
+
+        // Loop length: the first looping sequence, else the latest keyframe.
+        let anim_loop = model
+            .animations
+            .iter()
+            .find(|a| a.loops() && a.duration_ms() > 0)
+            .map(|a| a.duration_ms());
+        let max_key = bones
+            .iter()
+            .flat_map(|b| {
+                b.rotation
+                    .iter()
+                    .map(|k| k.0)
+                    .chain(b.translation.iter().map(|k| k.0))
+            })
+            .max()
+            .unwrap_or(0);
+        let loop_ms = anim_loop.unwrap_or(max_key).max(1) as f32;
+
+        let mut rig = CameraRig {
+            bones: bones.clone(),
+            camera_bone,
+            loop_ms,
+            rig_focus: Vec3::ZERO,
+            focus_dist: 1.0,
+        };
+
+        // Reference frame at t = 0: look along the forward ray and treat the
+        // point at the eye's own distance from the origin as the focus.
+        let (eye0, fwd0, _up0) = rig.sample_rig(0.0);
+        rig.focus_dist = eye0.length().max(1.0);
+        rig.rig_focus = eye0 + fwd0 * rig.focus_dist;
+        Some(rig)
+    }
+
+    /// Sample the leaf bone's world transform at `t_ms`, returning
+    /// `(eye, forward, up)` in rig space.
+    fn sample_rig(&self, t_ms: f32) -> (Vec3, Vec3, Vec3) {
+        // World transform per bone (parents precede children in these files).
+        let mut world: Vec<(Vec3, Quat)> = Vec::with_capacity(self.bones.len());
+        for bone in &self.bones {
+            let local_t = sample_vec3(&bone.translation, t_ms);
+            let local_r = sample_quat(&bone.rotation, t_ms);
+            let (pos, rot) = match bone.parent.and_then(|p| world.get(p)) {
+                Some(&(ppos, prot)) => (ppos + prot * local_t, prot * local_r),
+                None => (local_t, local_r),
+            };
+            world.push((pos, rot));
+        }
+        let (eye, rot) = world[self.camera_bone];
+        let basis = Mat3::from_quat(rot);
+        // Bone convention: -Z forward, +Y up (verified against the login rig).
+        (eye, basis * Vec3::NEG_Z, basis * Vec3::Y)
+    }
+
+    /// The view matrix at elapsed time `secs`, framing a planet at `center`
+    /// with the given `radius`.
+    fn view(&self, secs: f32, center: Vec3, radius: f32) -> (Mat4, Vec3, Vec3) {
+        let t_ms = (secs * 1000.0).rem_euclid(self.loop_ms);
+        let (eye_rig, fwd, up) = self.sample_rig(t_ms);
+        let framing = radius * FRAMING_RADII;
+        let scale = framing / self.focus_dist;
+        let eye = center + (eye_rig - self.rig_focus) * scale;
+        (Mat4::look_at_rh(eye, eye + fwd, up), fwd, up)
+    }
+}
+
+/// Sample a `Float3` keyframe track at `t_ms` (linear, clamped at the ends).
+fn sample_vec3(track: &[(u32, [f32; 3])], t_ms: f32) -> Vec3 {
+    match track {
+        [] => Vec3::ZERO,
+        [single] => Vec3::from_array(single.1),
+        _ => {
+            let (i, f) = track_segment(track.iter().map(|k| k.0), t_ms);
+            Vec3::from_array(track[i].1).lerp(Vec3::from_array(track[i + 1].1), f)
+        }
+    }
+}
+
+/// Sample a quaternion keyframe track at `t_ms` (slerp, clamped at the ends).
+fn sample_quat(track: &[(u32, [f32; 4])], t_ms: f32) -> Quat {
+    match track {
+        [] => Quat::IDENTITY,
+        [single] => quat_of(single.1),
+        _ => {
+            let (i, f) = track_segment(track.iter().map(|k| k.0), t_ms);
+            quat_of(track[i].1).slerp(quat_of(track[i + 1].1), f)
+        }
+    }
+}
+
+/// A stored quaternion, normalized (int16/16384 values are only near-unit).
+fn quat_of(q: [f32; 4]) -> Quat {
+    Quat::from_xyzw(q[0], q[1], q[2], q[3]).normalize()
+}
+
+/// Find the keyframe segment containing `t_ms`: the index of the key at or
+/// before `t_ms` and the `[0, 1]` blend to the next key.
+fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
+    let times: Vec<f32> = times.map(|t| t as f32).collect();
+    if t_ms <= times[0] {
+        return (0, 0.0);
+    }
+    let last = times.len() - 1;
+    if t_ms >= times[last] {
+        return (last - 1, 1.0);
+    }
+    let mut i = 0;
+    while i + 1 < last && times[i + 1] <= t_ms {
+        i += 1;
+    }
+    let span = times[i + 1] - times[i];
+    let f = if span > 0.0 { (t_ms - times[i]) / span } else { 0.0 };
+    (i, f)
+}
+
 pub struct Scene {
     device: ash::Device,
     allocator: Arc<Mutex<Allocator>>,
@@ -167,6 +333,9 @@ pub struct Scene {
     /// Radius / centre of the planet's bounds, for framing the camera.
     radius: f32,
     center: Vec3,
+    /// The authentic login camera rig, if `Camera_Login.m3` loaded; otherwise
+    /// `draw` falls back to a slow generic orbit.
+    camera: Option<CameraRig>,
     start: Instant,
 }
 
@@ -304,6 +473,13 @@ impl Scene {
         let center = (min + max) * 0.5;
         let radius = ((max - min).length() * 0.5).max(1.0);
 
+        // Authentic login camera (best-effort): parse Camera_Login.m3's rig.
+        let camera = fs.and_then(load_camera_rig);
+        match &camera {
+            Some(rig) => log::info!("scene: login camera rig ({:.1}s loop)", rig.loop_ms / 1000.0),
+            None => log::info!("scene: no camera rig; using generic orbit"),
+        }
+
         Ok(Scene {
             device: device.clone(),
             allocator: allocator.clone(),
@@ -317,6 +493,7 @@ impl Scene {
             skybox,
             radius,
             center,
+            camera,
             start: Instant::now(),
         })
     }
@@ -327,23 +504,34 @@ impl Scene {
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
 
-        // Orbiting camera, framing the planet large and centred as a backdrop.
         let t = self.start.elapsed().as_secs_f32();
-        let dist = self.radius * 1.5;
-        let angle = t * 0.06;
-        let eye = self.center
-            + Vec3::new(angle.sin() * dist, self.radius * 0.15, angle.cos() * dist);
-        let view = Mat4::look_at_rh(eye, self.center, Vec3::Y);
-        let mut proj = Mat4::perspective_rh(45f32.to_radians(), aspect, 0.1, 5000.0);
+        let mut proj = Mat4::perspective_rh(FOV_Y.to_radians(), aspect, 0.1, 5000.0);
         proj.y_axis.y *= -1.0; // Vulkan clip space has +Y down.
+
+        // Prefer the authentic login camera rig; fall back to a slow orbit.
+        let (view, forward, up) = match &self.camera {
+            Some(rig) => rig.view(t, self.center, self.radius),
+            None => {
+                let dist = self.radius * FRAMING_RADII;
+                let angle = t * 0.06;
+                let eye = self.center
+                    + Vec3::new(angle.sin() * dist, self.radius * 0.15, angle.cos() * dist);
+                (
+                    Mat4::look_at_rh(eye, self.center, Vec3::Y),
+                    (self.center - eye).normalize(),
+                    Vec3::Y,
+                )
+            }
+        };
 
         // The planet uses the plain view. The skybox is a direction-only dome:
         // the camera sits at the sky's authoring origin and only *rotates*, so a
         // sky model shows at its authored angular size (a distant moon stays
-        // small) and has no parallax — an infinitely distant backdrop. This is a
-        // rotation-only view built from the same look direction.
+        // small) and has no parallax — an infinitely distant backdrop. It uses
+        // the camera's own orientation (forward + up), so it rolls and pans with
+        // the login camera.
         let mvp_scene = proj * view;
-        let view_rot = Mat4::look_at_rh(Vec3::ZERO, self.center - eye, Vec3::Y);
+        let view_rot = Mat4::look_at_rh(Vec3::ZERO, forward, up);
         let mvp_sky = proj * view_rot;
         let light = Vec3::new(0.4, 0.6, 0.7).normalize();
 
@@ -602,6 +790,26 @@ fn load_sky_meshes(
         }
     }
     Ok(meshes)
+}
+
+/// Load and parse the login camera rig from `Camera_Login.m3`. Returns `None`
+/// (and logs) if the file is missing or carries no animated bones.
+fn load_camera_rig(fs: &FileSystem) -> Option<CameraRig> {
+    let bytes = match fs.read(LOGIN_CAMERA) {
+        Ok(b) => b,
+        Err(e) => {
+            log::warn!("login camera {LOGIN_CAMERA} unavailable: {e}");
+            return None;
+        }
+    };
+    let model = match Model::parse(&bytes) {
+        Ok(m) => m,
+        Err(e) => {
+            log::warn!("login camera parse failed: {e}");
+            return None;
+        }
+    };
+    CameraRig::from_model(&model)
 }
 
 // --- helpers -----------------------------------------------------------------

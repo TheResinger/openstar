@@ -35,6 +35,47 @@ pub struct Model {
     pub aabb_min: [f32; 3],
     /// Axis-aligned bounding box maximum (model space), if the file carries one.
     pub aabb_max: [f32; 3],
+    /// Skeleton bones with their animation tracks (empty for static models).
+    /// Camera rigs like `Camera_Login.m3` are expressed entirely as animated
+    /// bones; see [`Bone`].
+    pub bones: Vec<Bone>,
+    /// Animation sequence headers (empty for static models).
+    pub animations: Vec<Animation>,
+}
+
+/// A skeleton bone and the animation tracks a camera / scene rig needs: the
+/// parent link plus translation and rotation tracks. A bone's local transform
+/// at time *t* is `Translate(translation(t)) * Rotate(rotation(t))`, and its
+/// world transform is `parent.world * local` (scale is ignored here).
+#[derive(Debug, Clone)]
+pub struct Bone {
+    /// Parent bone index, or `None` for a root (stored as `0xFFFF` on disk).
+    pub parent: Option<usize>,
+    /// Translation keyframes `(time_ms, [x, y, z])`, in key-time order.
+    pub translation: Vec<(u32, [f32; 3])>,
+    /// Rotation keyframes `(time_ms, [x, y, z, w])` (unit quaternions), in order.
+    pub rotation: Vec<(u32, [f32; 4])>,
+}
+
+/// An animation sequence header: which sequence, its flags, and its span in ms.
+#[derive(Debug, Clone, Copy)]
+pub struct Animation {
+    pub sequence_id: u16,
+    pub flags: u16,
+    pub start_ms: u32,
+    pub end_ms: u32,
+}
+
+impl Animation {
+    /// Whether this sequence loops (`M3Animation.LoopFlag`, bit 0).
+    pub fn loops(&self) -> bool {
+        self.flags & 0x1 != 0
+    }
+
+    /// Length of the sequence in milliseconds.
+    pub fn duration_ms(&self) -> u32 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
 }
 
 /// A single decoded vertex.
@@ -116,8 +157,10 @@ const SLOT_UV0: usize = 8;
 const SLOT_UV1: usize = 9;
 
 // Header slot offsets.
+const SLOT_ANIMATIONS: usize = 0x010;
 const SLOT_TEXTURES: usize = 0x1C0;
 const SLOT_MATERIALS: usize = 0x1F0;
+const SLOT_BONES: usize = 0x180;
 const SLOT_GEOMETRY: usize = 0x250;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
@@ -128,6 +171,22 @@ const SUBMESH_RECORD_SIZE: usize = 112;
 const TEXTURE_RECORD_SIZE: usize = 32;
 const MATERIAL_RECORD_SIZE: usize = 48;
 const MATERIAL_LAYER_SIZE: usize = 296;
+const BONE_RECORD_SIZE: usize = 352;
+const ANIMATION_RECORD_SIZE: usize = 112;
+
+// Field offsets inside a bone record.
+const BONE_PARENT: usize = 0x04;
+const BONE_ROTATION_TRACK: usize = 0x70;
+const BONE_TRANSLATION_TRACK: usize = 0xA0;
+const NO_PARENT: u16 = 0xFFFF;
+
+// A track descriptor is 24 bytes: u32 key count @0, u64 key-times offset @8,
+// u64 values offset @16, both relative to the owning table's nested base.
+const TRACK_KEYS_PTR: usize = 0x08;
+const TRACK_VALUES_PTR: usize = 0x10;
+
+// Rotation quaternion components are stored as int16, scaled by 1/16384.
+const ROTATION_SCALE: f32 = 1.0 / 16384.0;
 
 // Field offsets inside a geometry record.
 const GEO_VERTEX_COUNT: usize = 0x18;
@@ -208,6 +267,9 @@ impl Model {
             read_geometry(bytes, materials.len())?
         };
 
+        let bones = read_bones(bytes)?;
+        let animations = read_animations(bytes)?;
+
         Ok(Model {
             vertices,
             indices,
@@ -216,6 +278,8 @@ impl Model {
             textures,
             aabb_min,
             aabb_max,
+            bones,
+            animations,
         })
     }
 
@@ -339,6 +403,131 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
 /// A layer's texture reference is a `u16` index; `0xFFFF` means "none".
 fn texture_index(v: u16) -> Option<usize> {
     (v != NO_TEXTURE_SLOT).then_some(v as usize)
+}
+
+/// Read the animation sequence headers (slot `0x010`).
+fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
+    let count = u32_at(bytes, SLOT_ANIMATIONS)? as usize;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let offset = i64_at(bytes, SLOT_ANIMATIONS + 8)?;
+    if offset < 0 {
+        return Ok(Vec::new());
+    }
+    let data = HEADER_SIZE + offset as usize;
+    if data + count * ANIMATION_RECORD_SIZE > bytes.len() {
+        return Err(M3Error::Malformed("animation table out of bounds".into()));
+    }
+    let mut animations = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = data + i * ANIMATION_RECORD_SIZE;
+        animations.push(Animation {
+            sequence_id: u16_at(bytes, r)?,
+            flags: u16_at(bytes, r + 2)?,
+            start_ms: u32_at(bytes, r + 0x0C)?,
+            end_ms: u32_at(bytes, r + 0x10)?,
+        });
+    }
+    Ok(animations)
+}
+
+/// Read the skeleton bones with their translation + rotation tracks (slot
+/// `0x180`). Track key-times and values are stored out-of-line, at offsets
+/// relative to the table's nested base (past the aligned record array).
+fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
+    let count = u32_at(bytes, SLOT_BONES)? as usize;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let offset = i64_at(bytes, SLOT_BONES + 8)?;
+    if offset < 0 {
+        return Ok(Vec::new());
+    }
+    let data = HEADER_SIZE + offset as usize;
+    if data + count * BONE_RECORD_SIZE > bytes.len() {
+        return Err(M3Error::Malformed("bone table out of bounds".into()));
+    }
+    let nested = data + align_up_16(count * BONE_RECORD_SIZE);
+
+    let mut bones = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = data + i * BONE_RECORD_SIZE;
+        let parent_raw = u16_at(bytes, r + BONE_PARENT)?;
+        let parent = (parent_raw != NO_PARENT).then_some(parent_raw as usize);
+        let translation = read_vec3_track(bytes, nested, r + BONE_TRANSLATION_TRACK)?;
+        let rotation = read_quat_track(bytes, nested, r + BONE_ROTATION_TRACK)?;
+        bones.push(Bone {
+            parent,
+            translation,
+            rotation,
+        });
+    }
+    Ok(bones)
+}
+
+/// Read a track descriptor's key-time array and the byte offset of its values.
+/// Returns an empty track (and `0`) when there are no keys or the pointers are
+/// out of bounds, so a malformed track degrades to "no animation" rather than
+/// failing the whole model.
+fn read_track_header(
+    bytes: &[u8],
+    nested: usize,
+    desc: usize,
+    value_size: usize,
+) -> Result<(Vec<u32>, usize)> {
+    let count = u32_at(bytes, desc)? as usize;
+    if count == 0 {
+        return Ok((Vec::new(), 0));
+    }
+    let keys_off = i64_at(bytes, desc + TRACK_KEYS_PTR)?;
+    let values_off = i64_at(bytes, desc + TRACK_VALUES_PTR)?;
+    if keys_off < 0 || values_off < 0 {
+        return Ok((Vec::new(), 0));
+    }
+    let keys = nested + keys_off as usize;
+    let values = nested + values_off as usize;
+    if keys + count * 4 > bytes.len() || values + count * value_size > bytes.len() {
+        return Ok((Vec::new(), 0));
+    }
+    let mut times = Vec::with_capacity(count);
+    for i in 0..count {
+        times.push(u32_at(bytes, keys + i * 4)?);
+    }
+    Ok((times, values))
+}
+
+/// A `Float3` track: three `f32` per key.
+fn read_vec3_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, [f32; 3])>> {
+    let (times, values) = read_track_header(bytes, nested, desc, 12)?;
+    let mut out = Vec::with_capacity(times.len());
+    for (i, &t) in times.iter().enumerate() {
+        let at = values + i * 12;
+        out.push((
+            t,
+            [f32_at(bytes, at)?, f32_at(bytes, at + 4)?, f32_at(bytes, at + 8)?],
+        ));
+    }
+    Ok(out)
+}
+
+/// A `Quaternion16` track: four `int16` per key, each scaled by [`ROTATION_SCALE`].
+fn read_quat_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, [f32; 4])>> {
+    let (times, values) = read_track_header(bytes, nested, desc, 8)?;
+    let mut out = Vec::with_capacity(times.len());
+    for (i, &t) in times.iter().enumerate() {
+        let at = values + i * 8;
+        out.push((
+            t,
+            [
+                i16_at(bytes, at)? as f32 * ROTATION_SCALE,
+                i16_at(bytes, at + 2)? as f32 * ROTATION_SCALE,
+                i16_at(bytes, at + 4)? as f32 * ROTATION_SCALE,
+                i16_at(bytes, at + 6)? as f32 * ROTATION_SCALE,
+            ],
+        ));
+    }
+    Ok(out)
 }
 
 fn read_geometry(
@@ -609,6 +798,22 @@ fn f32_at(b: &[u8], at: usize) -> Result<f32> {
 mod tests {
     use super::*;
 
+    fn write_u16(b: &mut [u8], at: usize, v: u16) {
+        b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    fn write_i16(b: &mut [u8], at: usize, v: i16) {
+        b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    fn write_u32(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn write_i64(b: &mut [u8], at: usize, v: i64) {
+        b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    fn write_f32(b: &mut [u8], at: usize, v: f32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
     #[test]
     fn half_decode_matches_known_values() {
         assert_eq!(half_to_f32(0x0000), 0.0);
@@ -642,5 +847,77 @@ mod tests {
         let model = Model::parse(&buf).expect("empty model parses");
         assert!(model.vertices.is_empty());
         assert!(model.submeshes.is_empty());
+        assert!(model.bones.is_empty());
+        assert!(model.animations.is_empty());
+    }
+
+    #[test]
+    fn parses_an_animated_bone_chain() {
+        // A minimal model with two bones: a root, and a child with a 2-key
+        // rotation track and a 1-key translation track. Exercises the bone,
+        // animation, and track readers end to end.
+        let bone_count = 2usize;
+        let bone_table = HEADER_SIZE;
+        let nested = bone_table + align_up_16(bone_count * BONE_RECORD_SIZE);
+        // Track value/key blobs live past the nested base.
+        let trans_keys = 0usize; // offset from nested
+        let trans_vals = 16usize;
+        let rot_keys = 32usize;
+        let rot_vals = 48usize; // two quats * 8 bytes = 16
+
+        let mut buf = vec![0u8; nested + 128];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+
+        // One looping animation, 0..1000 ms.
+        let anim_table = nested + 96;
+        // Grow the buffer to hold the animation record.
+        buf.resize(anim_table + ANIMATION_RECORD_SIZE, 0);
+        write_u32(&mut buf, SLOT_ANIMATIONS, 1);
+        write_i64(&mut buf, SLOT_ANIMATIONS + 8, (anim_table - HEADER_SIZE) as i64);
+        write_u16(&mut buf, anim_table, 150); // sequence id
+        write_u16(&mut buf, anim_table + 2, 0x1); // loop flag
+        write_u32(&mut buf, anim_table + 0x10, 1000); // end ms
+
+        // Bone table slot.
+        write_u32(&mut buf, SLOT_BONES, bone_count as u32);
+        write_i64(&mut buf, SLOT_BONES + 8, (bone_table - HEADER_SIZE) as i64);
+
+        // Bone 0: root, no tracks.
+        write_u16(&mut buf, bone_table + BONE_PARENT, NO_PARENT);
+        // Bone 1: parent 0, translation (1 key), rotation (2 keys).
+        let b1 = bone_table + BONE_RECORD_SIZE;
+        write_u16(&mut buf, b1 + BONE_PARENT, 0);
+        // translation track header
+        write_u32(&mut buf, b1 + BONE_TRANSLATION_TRACK, 1);
+        write_i64(&mut buf, b1 + BONE_TRANSLATION_TRACK + TRACK_KEYS_PTR, trans_keys as i64);
+        write_i64(&mut buf, b1 + BONE_TRANSLATION_TRACK + TRACK_VALUES_PTR, trans_vals as i64);
+        // rotation track header
+        write_u32(&mut buf, b1 + BONE_ROTATION_TRACK, 2);
+        write_i64(&mut buf, b1 + BONE_ROTATION_TRACK + TRACK_KEYS_PTR, rot_keys as i64);
+        write_i64(&mut buf, b1 + BONE_ROTATION_TRACK + TRACK_VALUES_PTR, rot_vals as i64);
+
+        // Track data (relative to nested).
+        write_u32(&mut buf, nested + trans_keys, 0); // one key at t=0
+        write_f32(&mut buf, nested + trans_vals, 1.0);
+        write_f32(&mut buf, nested + trans_vals + 4, 2.0);
+        write_f32(&mut buf, nested + trans_vals + 8, 3.0);
+        write_u32(&mut buf, nested + rot_keys, 0); // key times 0, 1000
+        write_u32(&mut buf, nested + rot_keys + 4, 1000);
+        // identity-ish quats: w = 16384 -> 1.0 after scaling
+        write_i16(&mut buf, nested + rot_vals + 6, 16384);
+        write_i16(&mut buf, nested + rot_vals + 8 + 6, 16384);
+
+        let model = Model::parse(&buf).expect("animated model parses");
+        assert_eq!(model.bones.len(), 2);
+        assert_eq!(model.bones[0].parent, None);
+        assert_eq!(model.bones[1].parent, Some(0));
+        assert_eq!(model.bones[1].translation, vec![(0, [1.0, 2.0, 3.0])]);
+        assert_eq!(model.bones[1].rotation.len(), 2);
+        assert_eq!(model.bones[1].rotation[1].0, 1000);
+        assert_eq!(model.bones[1].rotation[0].1, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(model.animations.len(), 1);
+        assert!(model.animations[0].loops());
+        assert_eq!(model.animations[0].duration_ms(), 1000);
     }
 }
