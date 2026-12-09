@@ -1,0 +1,13 @@
+# Original WildStar client (proprietary game data — never committed)
+/Client64/
+
+# Rust build output
+target/
+**/*.rs.bk
+
+# Editor / OS cruft
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
