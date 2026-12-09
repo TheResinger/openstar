@@ -126,6 +126,13 @@ It agrees with the client decompilation, so this is the real wire format:
 `openstar-protocol` now implements this framing, these opcodes, the bit-packed
 (de)serializer, `PacketCrypt`, and the real `ClientHelloAuth` body.
 
+> **Opcode roadmap:** every client→server opcode the `bezgelor` server actually
+> has a handler for (278 of them) is catalogued in
+> [`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md), grouped by feature with the
+> 6 currently-implemented ones checked off. Regenerate it from a fresh bezgelor
+> clone with `python tools/gen_server_opcodes.py <bezgelor-repo> SERVER_OPCODES_TODO.md`
+> (parses `packet_registry.ex` + `handler_registration.ex` + `opcode/table.ex`).
+
 ## Encryption & realm hello — IMPLEMENTED
 
 Cross-checked against `bezgelor`'s `bezgelor_crypto` + `bezgelor_protocol`:
@@ -216,15 +223,43 @@ then:
 
 ```
 openstar/
-  config/client.toml        server target (192.168.1.11), realm + STS ports
+  config/client.toml        server target (192.168.1.11), realm + STS ports,
+                            data_path (game data folder; default ./Patch)
   crates/protocol           framing + opcodes + bit-packing + PacketCrypt +
                             SRP6 + RC4 + hello/envelope (no I/O)   [unit-tested]
   crates/net                realm + world TCP handshake, STS auth   [unit-tested]
                             examples/handshake.rs  — headless probe
+  crates/vfs                KCAP .index/.archive reader + .tex decoder [unit-tested]
+                            examples/vfs_ls.rs — list / extract / decode (find:, tex:)
   crates/client             winit + ash (Vulkan 1.3) + egui login &
-                            character-select screens
+                            character-select screens; mounts ./Patch at startup
 ```
 
 The MVP goal — *client at the login screen with a successful handshake* — maps to:
 `openstar-client` shows the login form → **Connect** → `openstar-net` performs
 TCP + ClientHello/ServerHello → status reaches `Connected`.
+
+## Client data & textures
+
+`crates/vfs` mounts the game's `.index`/`.archive` pairs (KCAP container; full
+format in `ARCHIVE_FORMAT.md`), decodes `.tex` images, and parses `.m3` models.
+`.tex` is a `GFX`-signed container (v3, 112-byte header) with two storage modes:
+**0** = raw (BGRA8888, 16-bit, L8, DXT1/3/5 — decoded in `vfs::tex`) and **1** =
+a bespoke JPEG-like DCT codec (Huffman + zig-zag + 8×8 IDCT + YCoCg, three pixel
+modes — decoded in `vfs::tex_dct`). UI art is mostly mode 0; nearly all in-world
+model colour/normal maps are mode 1. Both are verified against the real files:
+`UI_CRB_LoginScreen.tex` (1920×1080 DXT1), `UI_Login_Logo.tex` (627×203
+BGRA8888), the login frame atlas page `UI_CRB_Login_0_0.tex` (476×356 DXT5), and
+the mode-1 `PRP_Planet_Nexus_000_Color.tex` (1024×1024, decodes to the Nexus
+surface map). `.m3` models are parsed by `vfs::m3` (geometry, submeshes, and
+material→texture links), verified by rasterizing `PRP_Planet_Nexus_000.m3` (the
+login planet) to the expected ringed sphere.
+
+At startup the client mounts `data_path` (default: `Patch` next to the exe) and
+decodes the login art: the WildStar **logo** (`UI_Login_Logo.tex`) and the
+holographic **login frame panel** (`TexPieces/UI_CRB_Login_0_0.tex`, the real
+`UI_Login_Frame` sprite). The login screen draws a dark space backdrop, the logo
+near the top, and the credential form laid over the frame panel. If no data
+folder is present it falls back to a plain panel and still runs. (`.tex` pieces
+named `<atlas>_<x>_<y>` are atlas *pages*; full sprite-rect composition — e.g.
+the button states in `UI_CRB_Login_474_0` — is a later step.)

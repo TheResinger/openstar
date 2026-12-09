@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/protocol",
     "crates/net",
+    "crates/vfs",
     "crates/client",
 ]
 
@@ -14,6 +15,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 openstar-protocol = { path = "crates/protocol" }
 openstar-net = { path = "crates/net" }
+openstar-vfs = { path = "crates/vfs" }
 
 anyhow = "1"
 thiserror = "1"
@@ -22,6 +24,10 @@ env_logger = "0.11"
 byteorder = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+
+# --- archive/VFS decompression ---
+flate2 = "1"
+lzma-rs = "0.3"
 
 # --- auth crypto (STS / SRP6) ---
 sha2 = "0.10"

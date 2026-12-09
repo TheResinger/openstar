@@ -1,0 +1,328 @@
+//! Mount a WildStar data folder and list / extract files.
+//!
+//! Usage:
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir>
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "ClientData://path/to/file" [out]
+//!
+//! With no qualified path it prints each mounted archive, its file count, and a
+//! sample of paths. With one it reads the file and either writes it to `out` or
+//! reports its size and a short hex preview.
+
+use std::process::ExitCode;
+
+use openstar_vfs::FileSystem;
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let Some(dir) = args.next() else {
+        eprintln!("usage: vfs_ls <dir> [\"Archive://inner/path\"] [out-file]");
+        return ExitCode::FAILURE;
+    };
+    let target = args.next();
+    let out_file = args.next();
+
+    let fs = match FileSystem::mount(&dir) {
+        Ok(fs) => fs,
+        Err(e) => {
+            eprintln!("mount failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    for w in fs.warnings() {
+        eprintln!("warning: {w}");
+    }
+
+    if fs.archives().is_empty() {
+        eprintln!("no .index/.archive pairs found under {dir}");
+        return ExitCode::FAILURE;
+    }
+
+    match target {
+        None => {
+            for archive in fs.archives() {
+                let files = archive.walk();
+                println!(
+                    "{} — {} blocks, {} files ({})",
+                    archive.name(),
+                    archive.file_count(),
+                    files.len(),
+                    archive.index_path().display(),
+                );
+                for (path, file) in files.iter().take(10) {
+                    println!("    {:>12}  {:?}  {}", file.uncompressed_size, file.compression, path);
+                }
+                if files.len() > 10 {
+                    println!("    … {} more", files.len() - 10);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        // `find:substr` — search every archive's paths for a case-insensitive
+        // substring and print the matches.
+        Some(q) if q.starts_with("find:") => {
+            let needle = q["find:".len()..].to_lowercase();
+            let mut hits = 0;
+            for archive in fs.archives() {
+                for (path, file) in archive.walk() {
+                    if path.to_lowercase().contains(&needle) {
+                        println!(
+                            "{}://{}  ({} bytes, {:?})",
+                            archive.name(),
+                            path,
+                            file.uncompressed_size,
+                            file.compression
+                        );
+                        hits += 1;
+                        if hits >= 200 {
+                            println!("… stopping at 200 matches");
+                            return ExitCode::SUCCESS;
+                        }
+                    }
+                }
+            }
+            println!("{hits} match(es)");
+            ExitCode::SUCCESS
+        }
+        // `tex:Archive://path.tex` — decode a texture and report stats; with an
+        // out path ending in .ppm, dump an RGB preview.
+        Some(q) if q.starts_with("tex:") => {
+            let qualified = &q["tex:".len()..];
+            let bytes = match fs.read(qualified) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("read {qualified}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match openstar_vfs::tex::decode(&bytes) {
+                Ok(t) => {
+                    let (mut rsum, mut asum) = (0u64, 0u64);
+                    for px in t.rgba.as_chunks::<4>().0 {
+                        rsum += px[0] as u64;
+                        asum += px[3] as u64;
+                    }
+                    let n = (t.width * t.height) as u64;
+                    println!(
+                        "{qualified}: {}x{}, avg R={}, avg A={}",
+                        t.width,
+                        t.height,
+                        rsum / n,
+                        asum / n
+                    );
+                    if let Some(out) = out_file {
+                        if out.ends_with(".ppm") {
+                            let mut ppm = format!("P6\n{} {}\n255\n", t.width, t.height).into_bytes();
+                            for px in t.rgba.as_chunks::<4>().0 {
+                                ppm.extend_from_slice(&px[0..3]);
+                            }
+                            std::fs::write(&out, ppm).ok();
+                            println!("wrote preview {out}");
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("decode {qualified}: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        // `m3:Archive://path.m3` — parse a model, print structure stats, and
+        // (with an .ppm out path) rasterize a shaded orthographic preview.
+        Some(q) if q.starts_with("m3:") => {
+            let qualified = &q["m3:".len()..];
+            let bytes = match fs.read(qualified) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("read {qualified}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match openstar_vfs::m3::Model::parse(&bytes) {
+                Ok(m) => {
+                    println!(
+                        "{qualified}: {} verts, {} tris, {} submeshes, {} materials, {} textures",
+                        m.vertices.len(),
+                        m.triangle_count(),
+                        m.submeshes.len(),
+                        m.materials.len(),
+                        m.textures.len(),
+                    );
+                    println!(
+                        "  aabb min [{:.2} {:.2} {:.2}] max [{:.2} {:.2} {:.2}]",
+                        m.aabb_min[0],
+                        m.aabb_min[1],
+                        m.aabb_min[2],
+                        m.aabb_max[0],
+                        m.aabb_max[1],
+                        m.aabb_max[2],
+                    );
+                    for (i, s) in m.submeshes.iter().enumerate() {
+                        let tex = s
+                            .material
+                            .and_then(|mi| m.materials.get(mi))
+                            .and_then(|mat| mat.diffuse_texture())
+                            .and_then(|ti| m.textures.get(ti))
+                            .map(|t| t.path.as_str())
+                            .unwrap_or("<none>");
+                        println!(
+                            "  submesh {i}: idx {}..+{}  vtx {}..+{}  mat {:?}  tex {tex}",
+                            s.start_index,
+                            s.index_count,
+                            s.start_vertex,
+                            s.vertex_count,
+                            s.material,
+                        );
+                    }
+                    if let Some(out) = out_file {
+                        if out.ends_with(".ppm") {
+                            render_m3_ppm(&m, &out);
+                            println!("wrote preview {out}");
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("parse {qualified}: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(qualified) => match fs.read(&qualified) {
+            Ok(bytes) => {
+                if let Some(out) = out_file {
+                    if let Err(e) = std::fs::write(&out, &bytes) {
+                        eprintln!("write {out}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    println!("wrote {} bytes to {out}", bytes.len());
+                } else {
+                    let n = bytes.len().min(64);
+                    let hex: String = bytes[..n].iter().map(|b| format!("{b:02x} ")).collect();
+                    println!("{} bytes; first {n}:\n{hex}", bytes.len());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("read {qualified}: {e}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+/// Rasterize a model to a shaded orthographic PPM so geometry can be eyeballed
+/// without a GPU. Looks down -Z, fits the model's AABB to the image, and shades
+/// each triangle by a simple head-lit Lambert term with a z-buffer.
+fn render_m3_ppm(m: &openstar_vfs::m3::Model, out: &str) {
+    const W: usize = 512;
+    const H: usize = 512;
+    let mut color = vec![18u8; W * H * 3]; // dark backdrop
+    let mut depth = vec![f32::NEG_INFINITY; W * H];
+
+    // Fit the AABB (fall back to the vertex extent if absent).
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for v in &m.vertices {
+        for c in 0..3 {
+            lo[c] = lo[c].min(v.position[c]);
+            hi[c] = hi[c].max(v.position[c]);
+        }
+    }
+    if m.vertices.is_empty() {
+        std::fs::write(out, format!("P6\n{W} {H}\n255\n").into_bytes()).ok();
+        return;
+    }
+    let center = [
+        (lo[0] + hi[0]) * 0.5,
+        (lo[1] + hi[1]) * 0.5,
+        (lo[2] + hi[2]) * 0.5,
+    ];
+    let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-6);
+    let scale = (W.min(H) as f32) * 0.9 / extent;
+
+    let project = |p: [f32; 3]| -> (f32, f32, f32) {
+        // X right, Y up (flip to image space), Z toward viewer.
+        let x = (p[0] - center[0]) * scale + W as f32 * 0.5;
+        let y = H as f32 * 0.5 - (p[1] - center[1]) * scale;
+        (x, y, p[2])
+    };
+
+    for tri in m.indices.as_chunks::<3>().0 {
+        let (a, b, c) = (
+            m.vertices.get(tri[0] as usize),
+            m.vertices.get(tri[1] as usize),
+            m.vertices.get(tri[2] as usize),
+        );
+        let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+            continue;
+        };
+        let pa = project(a.position);
+        let pb = project(b.position);
+        let pc = project(c.position);
+
+        // Flat normal for shading (robust even if vertex normals are absent).
+        let e1 = [
+            b.position[0] - a.position[0],
+            b.position[1] - a.position[1],
+            b.position[2] - a.position[2],
+        ];
+        let e2 = [
+            c.position[0] - a.position[0],
+            c.position[1] - a.position[1],
+            c.position[2] - a.position[2],
+        ];
+        let n = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+        let shade = ((n[2] / nlen).abs() * 0.8 + 0.2).clamp(0.0, 1.0);
+        let lum = (shade * 235.0) as u8;
+
+        // Bounding box of the triangle in screen space.
+        let minx = pa.0.min(pb.0).min(pc.0).floor().max(0.0) as usize;
+        let maxx = (pa.0.max(pb.0).max(pc.0).ceil() as usize).min(W - 1);
+        let miny = pa.1.min(pb.1).min(pc.1).floor().max(0.0) as usize;
+        let maxy = (pa.1.max(pb.1).max(pc.1).ceil() as usize).min(H - 1);
+
+        let area = edge(pa, pb, pc);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+
+        for y in miny..=maxy {
+            for x in minx..=maxx {
+                let p = (x as f32 + 0.5, y as f32 + 0.5, 0.0);
+                let w0 = edge(pb, pc, p);
+                let w1 = edge(pc, pa, p);
+                let w2 = edge(pa, pb, p);
+                // Inside test for either winding.
+                let inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0)
+                    || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+                if !inside {
+                    continue;
+                }
+                let z = (w0 * pa.2 + w1 * pb.2 + w2 * pc.2) / area;
+                let di = y * W + x;
+                if z > depth[di] {
+                    depth[di] = z;
+                    let ci = di * 3;
+                    color[ci] = lum;
+                    color[ci + 1] = lum;
+                    color[ci + 2] = lum;
+                }
+            }
+        }
+    }
+
+    let mut ppm = format!("P6\n{W} {H}\n255\n").into_bytes();
+    ppm.extend_from_slice(&color);
+    std::fs::write(out, ppm).ok();
+}
+
+/// Signed area of the triangle (a, b, p) in screen space.
+fn edge(a: (f32, f32, f32), b: (f32, f32, f32), p: (f32, f32, f32)) -> f32 {
+    (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+}
