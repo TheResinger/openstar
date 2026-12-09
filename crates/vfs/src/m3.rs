@@ -362,6 +362,12 @@ fn read_geometry(
     let index_width = bytes[geometry + GEO_INDEX_SIZE] as usize;
     let mask = u16_at(bytes, geometry + GEO_SLOT_MASK)? as usize;
 
+    // Some models (sky placeholders, metadata-only props) carry a geometry
+    // record with no vertices. That's a valid empty mesh, not a parse error.
+    if vertex_count == 0 || stride == 0 || mask == 0 {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+
     // Decode the vertex field table from the slot mask.
     let mut fields = [Field {
         ty: FieldType::Other(0),

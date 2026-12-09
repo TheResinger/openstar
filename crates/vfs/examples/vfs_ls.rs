@@ -128,6 +128,30 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // `sky:Archive://path.sky` — parse a sky and list its model references.
+        Some(q) if q.starts_with("sky:") => {
+            let qualified = &q["sky:".len()..];
+            let bytes = match fs.read(qualified) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("read {qualified}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match openstar_vfs::sky::Sky::parse(&bytes) {
+                Ok(s) => {
+                    println!("{qualified}: {} models", s.models.len());
+                    for m in &s.models {
+                        println!("  sort {:>3} kind 0x{:04X}  {}", m.sort_order, m.kind, m.path);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("parse {qualified}: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         // `m3:Archive://path.m3` — parse a model, print structure stats, and
         // (with an .ppm out path) rasterize a shaded orthographic preview.
         Some(q) if q.starts_with("m3:") => {
