@@ -10,6 +10,7 @@
 
 mod config;
 mod renderer;
+mod scene;
 
 use config::DataConfig;
 use openstar_net::{Character, NetEvent, NetHandle, ServerConfig, Status};
@@ -150,6 +151,15 @@ impl LoginAssets {
     }
 }
 
+/// The login scene's hero model: the Nexus planet (`SetMap(1559)` login scene).
+const LOGIN_MODEL: &str = "ClientData://Art/Prop/Natural/Planet/PRP_Planet_Nexus_000.m3";
+
+/// Read and parse the login planet model from the mounted data.
+fn load_login_model(fs: &FileSystem) -> anyhow::Result<openstar_vfs::m3::Model> {
+    let bytes = fs.read(LOGIN_MODEL)?;
+    Ok(openstar_vfs::m3::Model::parse(&bytes)?)
+}
+
 /// Read a `.tex` from the VFS, decode it, and upload it to egui.
 fn load_texture(
     ctx: &egui::Context,
@@ -219,8 +229,11 @@ impl App {
         let assets = &self.assets;
         let net_active = self.net.is_some();
         let mut action: Option<UiAction> = None;
+        let scene_only = std::env::var("OPENSTAR_SCENE_ONLY").is_ok();
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
-            action = draw_login(ctx, login, net_active, assets);
+            if !scene_only {
+                action = draw_login(ctx, login, net_active, assets);
+            }
         });
         egui_state.handle_platform_output(window, full_output.platform_output);
         let ppp = full_output.pixels_per_point;
@@ -228,6 +241,12 @@ impl App {
 
         if let Err(e) = gfx.render(window, ppp, &primitives, &full_output.textures_delta) {
             log::error!("render error: {e}");
+            event_loop.exit();
+            return;
+        }
+
+        // Headless capture mode (OPENSTAR_CAPTURE): quit once the frame is saved.
+        if gfx.capture_finished() {
             event_loop.exit();
             return;
         }
@@ -274,7 +293,7 @@ impl ApplicationHandler for App {
             .with_inner_size(winit::dpi::LogicalSize::new(960.0, 600.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
 
-        let gfx = match GfxContext::new(&window) {
+        let mut gfx = match GfxContext::new(&window) {
             Ok(g) => g,
             Err(e) => {
                 log::error!("Vulkan init failed: {e:#}");
@@ -282,6 +301,24 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+
+        // Build the 3D login scene (the Nexus planet) from mounted data.
+        if let Some(fs) = &self.vfs {
+            match load_login_model(fs) {
+                Ok(model) => {
+                    if let Err(e) = gfx.set_scene(&model, Some(fs)) {
+                        self.login.push_log(format!("3D scene unavailable: {e}"));
+                    } else {
+                        self.login.push_log(format!(
+                            "login scene: {} verts, {} tris",
+                            model.vertices.len(),
+                            model.triangle_count()
+                        ));
+                    }
+                }
+                Err(e) => self.login.push_log(format!("login model unavailable: {e}")),
+            }
+        }
 
         let egui_state = egui_winit::State::new(
             self.egui_ctx.clone(),
@@ -410,10 +447,10 @@ fn draw_login(
 
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
 
-    // Dark space backdrop + the WildStar logo near the top.
+    // The 3D login scene (planet + space) renders underneath as the backdrop;
+    // the panel is transparent so it shows through. Just the WildStar logo here.
     egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, egui::Color32::from_rgb(6, 8, 16));
 
         if let Some(logo) = &assets.logo {
             let target_w = (full.width() * 0.5).min(440.0);
