@@ -1,0 +1,7 @@
+# Openstar client configuration.
+# Server target for the MVP handshake.
+host = "192.168.1.11"
+port = 23115           # Realm server (realm select + character list)
+sts_port = 6600        # STS auth server (NCSoft platform login → game token)
+protocol_version = 1   # reserved; the real hello is bit-packed (see ARCHITECTURE.md)
+connect_timeout_ms = 5000
