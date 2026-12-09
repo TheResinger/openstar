@@ -1,14 +1,18 @@
-//! Real-time 3D scene renderer: the login planet.
+//! Real-time 3D scene renderer: the login planet in its skybox.
 //!
-//! This is the first slice of Openstar's world renderer. It draws an
-//! [`openstar_vfs::m3::Model`] with a perspective camera and per-submesh
-//! textures, using Vulkan 1.3 dynamic rendering so it composes with the existing
-//! egui pass in [`crate::renderer`] (3D first, into a depth-tested colour+depth
-//! pass; egui second, loading the same colour image).
+//! This is the first slice of Openstar's world renderer. It draws the Nexus
+//! planet ([`openstar_vfs::m3::Model`]) inside the login skybox (a set of star /
+//! nebula / distant-planet meshes named by a [`openstar_vfs::sky::Sky`]), with a
+//! perspective camera and per-submesh textures. Vulkan 1.3 dynamic rendering lets
+//! it compose with the existing egui pass in [`crate::renderer`] (3D first, into
+//! a depth-tested colour+depth pass; egui second, loading the same colour image).
+//!
+//! The skybox meshes are drawn first, centred on the camera and unlit (emissive),
+//! with no depth; then the planet is drawn depth-tested on top. Within each mesh
+//! submeshes are grouped by material blend (opaque / alpha / additive).
 //!
 //! Shaders are authored in WGSL and compiled to SPIR-V at startup with `naga`,
-//! so the build needs no external shader toolchain. Geometry and textures are
-//! uploaded once; the camera orbits the planet each frame for the login look.
+//! so the build needs no external shader toolchain.
 
 use anyhow::{anyhow, Result};
 use ash::vk;
@@ -16,11 +20,15 @@ use glam::{Mat4, Vec3};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use openstar_vfs::m3::Model;
-use openstar_vfs::FileSystem;
+use openstar_vfs::{sky::Sky, FileSystem};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
+
+/// The login skybox, resolved from this `.sky`.
+const LOGIN_SKY: &str = "ClientData://Sky/Character_Creation.sky";
 
 /// A GPU vertex: position, normal, uv — 32 bytes, matching the WGSL inputs.
 #[repr(C)]
@@ -32,7 +40,7 @@ struct GpuVertex {
 }
 
 /// Push constants: the combined model-view-projection matrix and a world-space
-/// light direction (xyz; w unused).
+/// light direction (xyz; w = 1 marks an unlit/emissive mesh).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct PushConstants {
@@ -43,11 +51,11 @@ struct PushConstants {
 /// How a submesh's material composites with what's already drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Blend {
-    /// Writes depth, no blending (the solid base).
+    /// Writes depth (scene) / no blend.
     Opaque,
-    /// `src.a` over, no depth write (clouds, soft shells).
+    /// `src.a` over.
     Alpha,
-    /// Additive, no depth write (city lights, atmosphere glow).
+    /// Additive (city lights, atmosphere glow, stars).
     Additive,
 }
 
@@ -55,9 +63,9 @@ impl Blend {
     /// Classify an M3 material blend value (see `M3Material` blend constants).
     fn from_material(blend: u32) -> Blend {
         match blend {
-            0 | 1 => Blend::Opaque,       // opaque / alpha-test
+            0 | 1 => Blend::Opaque,            // opaque / alpha-test
             3 | 4 | 9 | 10 => Blend::Additive, // additive variants
-            _ => Blend::Alpha,            // 2 (alpha) and other translucent modes
+            _ => Blend::Alpha,                 // 2 (alpha) and other translucent modes
         }
     }
 }
@@ -82,36 +90,90 @@ struct GpuImage {
     allocation: Option<Allocation>,
 }
 
+/// One uploaded model: its geometry buffers, owned textures, and draws grouped
+/// by blend. Freed explicitly via [`Mesh::destroy`].
+struct Mesh {
+    vertex_buffer: GpuBuffer,
+    index_buffer: GpuBuffer,
+    textures: Vec<GpuImage>,
+    opaque_draws: Vec<DrawCall>,
+    alpha_draws: Vec<DrawCall>,
+    additive_draws: Vec<DrawCall>,
+}
+
+impl Mesh {
+    fn destroy(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        unsafe {
+            let mut alloc = allocator.lock().unwrap();
+            for tex in &mut self.textures {
+                device.destroy_image_view(tex.view, None);
+                device.destroy_image(tex.image, None);
+                if let Some(a) = tex.allocation.take() {
+                    let _ = alloc.free(a);
+                }
+            }
+            device.destroy_buffer(self.vertex_buffer.buffer, None);
+            if let Some(a) = self.vertex_buffer.allocation.take() {
+                let _ = alloc.free(a);
+            }
+            device.destroy_buffer(self.index_buffer.buffer, None);
+            if let Some(a) = self.index_buffer.allocation.take() {
+                let _ = alloc.free(a);
+            }
+        }
+    }
+}
+
+/// The six pipelines: {scene, sky} × {opaque, alpha, additive}. Scene pipelines
+/// depth-test (and opaque writes depth); sky pipelines ignore depth entirely.
+struct Pipelines {
+    scene_opaque: vk::Pipeline,
+    scene_alpha: vk::Pipeline,
+    scene_additive: vk::Pipeline,
+    sky_opaque: vk::Pipeline,
+    sky_alpha: vk::Pipeline,
+    sky_additive: vk::Pipeline,
+}
+
+impl Pipelines {
+    fn for_blend(&self, sky: bool, blend: Blend) -> vk::Pipeline {
+        match (sky, blend) {
+            (false, Blend::Opaque) => self.scene_opaque,
+            (false, Blend::Alpha) => self.scene_alpha,
+            (false, Blend::Additive) => self.scene_additive,
+            (true, Blend::Opaque) => self.sky_opaque,
+            (true, Blend::Alpha) => self.sky_alpha,
+            (true, Blend::Additive) => self.sky_additive,
+        }
+    }
+}
+
 pub struct Scene {
     device: ash::Device,
     allocator: Arc<Mutex<Allocator>>,
 
-    pipeline_opaque: vk::Pipeline,
-    pipeline_alpha: vk::Pipeline,
-    pipeline_additive: vk::Pipeline,
+    pipelines: Pipelines,
     pipeline_layout: vk::PipelineLayout,
     set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     sampler: vk::Sampler,
 
-    vertex_buffer: GpuBuffer,
-    index_buffer: GpuBuffer,
-    textures: Vec<GpuImage>,
-    /// Draws grouped by blend: opaque first (depth write), then alpha, then
-    /// additive (both depth-tested but not depth-writing).
-    opaque_draws: Vec<DrawCall>,
-    alpha_draws: Vec<DrawCall>,
-    additive_draws: Vec<DrawCall>,
+    /// Shared white 1×1 fallback (used when a texture is missing).
+    white: GpuImage,
 
-    /// Radius to orbit the camera at, from the model's bounds.
+    planet: Mesh,
+    skybox: Vec<Mesh>,
+
+    /// Radius / centre of the planet's bounds, for framing the camera.
     radius: f32,
     center: Vec3,
     start: Instant,
 }
 
 impl Scene {
-    /// Build the scene from a decoded model. `fs` supplies the model's textures;
-    /// textures that are missing or fail to decode fall back to a white pixel.
+    /// Build the scene: the planet plus the login skybox, uploading geometry and
+    /// textures. `fs` supplies textures and the skybox models; missing textures
+    /// fall back to white and a missing skybox is simply skipped.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &ash::Device,
@@ -120,14 +182,12 @@ impl Scene {
         command_pool: vk::CommandPool,
         color_format: vk::Format,
         depth_format: vk::Format,
-        model: &Model,
+        planet_model: &Model,
         fs: Option<&FileSystem>,
     ) -> Result<Scene> {
         let (vs_module, fs_module) = compile_shaders(device)?;
 
         // --- descriptor set layout: sampled image (0) + sampler (1) ---------
-        // WGSL (and thus naga) models textures and samplers separately, so the
-        // set has two bindings rather than a combined image sampler.
         let bindings = [
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -147,7 +207,6 @@ impl Scene {
             )?
         };
 
-        // --- pipeline layout: the set + push constants ----------------------
         let push_ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
@@ -162,74 +221,30 @@ impl Scene {
             )?
         };
 
-        let pipeline_opaque = build_pipeline(
-            device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
-            Blend::Opaque,
-        )?;
-        let pipeline_alpha = build_pipeline(
-            device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
-            Blend::Alpha,
-        )?;
-        let pipeline_additive = build_pipeline(
-            device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
-            Blend::Additive,
-        )?;
+        // scene = depth test on (opaque writes depth); sky = no depth at all.
+        let build = |depth_test: bool, depth_write: bool, blend: Blend| {
+            build_pipeline(
+                device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
+                depth_test, depth_write, blend,
+            )
+        };
+        let pipelines = Pipelines {
+            scene_opaque: build(true, true, Blend::Opaque)?,
+            scene_alpha: build(true, false, Blend::Alpha)?,
+            scene_additive: build(true, false, Blend::Additive)?,
+            sky_opaque: build(false, false, Blend::Opaque)?,
+            sky_alpha: build(false, false, Blend::Alpha)?,
+            sky_additive: build(false, false, Blend::Additive)?,
+        };
 
-        // Shader modules are no longer needed once the pipelines are built.
         unsafe {
             device.destroy_shader_module(vs_module, None);
             device.destroy_shader_module(fs_module, None);
         }
 
-        // --- geometry buffers ----------------------------------------------
-        let vertices: Vec<GpuVertex> = model
-            .vertices
-            .iter()
-            .map(|v| GpuVertex {
-                position: v.position,
-                normal: v.normal,
-                uv: v.uv0,
-            })
-            .collect();
-        let vertex_buffer = upload_buffer(
-            device,
-            allocator,
-            bytemuck_cast(&vertices),
-            vk::BufferUsageFlags::VERTEX_BUFFER,
-            "scene.vertices",
-        )?;
-        let index_buffer = upload_buffer(
-            device,
-            allocator,
-            bytemuck_cast(&model.indices),
-            vk::BufferUsageFlags::INDEX_BUFFER,
-            "scene.indices",
-        )?;
-
-        // --- sampler --------------------------------------------------------
-        let sampler = unsafe {
-            device.create_sampler(
-                &vk::SamplerCreateInfo::default()
-                    .mag_filter(vk::Filter::LINEAR)
-                    .min_filter(vk::Filter::LINEAR)
-                    .address_mode_u(vk::SamplerAddressMode::REPEAT)
-                    .address_mode_v(vk::SamplerAddressMode::REPEAT)
-                    .address_mode_w(vk::SamplerAddressMode::REPEAT)
-                    .max_lod(vk::LOD_CLAMP_NONE),
-                None,
-            )?
-        };
-
-        // --- textures: one per submesh (deduplicated by path) --------------
-        // Resolve each submesh's diffuse texture to RGBA bytes, upload it, and
-        // make a descriptor set. A white 1×1 pixel stands in for anything we
-        // cannot load so the geometry still shows (flat-shaded).
-        let mut textures: Vec<GpuImage> = Vec::new();
-        let mut sets_by_path: std::collections::HashMap<String, vk::DescriptorSet> =
-            std::collections::HashMap::new();
-
+        // A generous shared pool: the planet plus every skybox mesh's textures.
         let descriptor_pool = unsafe {
-            let count = (model.submeshes.len() as u32 + 1).max(1);
+            let count = 512;
             let sizes = [
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::SAMPLED_IMAGE)
@@ -246,95 +261,60 @@ impl Scene {
             )?
         };
 
-        // Default white texture + its set, used as the fallback.
+        let sampler = unsafe {
+            device.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::REPEAT)
+                    .address_mode_v(vk::SamplerAddressMode::REPEAT)
+                    .address_mode_w(vk::SamplerAddressMode::REPEAT)
+                    .max_lod(vk::LOD_CLAMP_NONE),
+                None,
+            )?
+        };
+
         let white = GpuImage::upload_rgba(
             device, allocator, queue, command_pool, 1, 1, &[255, 255, 255, 255], "scene.white",
         )?;
-        let white_set = allocate_texture_set(
-            device, descriptor_pool, set_layout, sampler, white.view,
+        let white_set =
+            allocate_texture_set(device, descriptor_pool, set_layout, sampler, white.view)?;
+
+        // --- planet mesh ----------------------------------------------------
+        let planet = build_mesh(
+            device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
+            white_set, planet_model, fs,
         )?;
-        textures.push(white);
 
-        let mut opaque_draws = Vec::new();
-        let mut alpha_draws = Vec::new();
-        let mut additive_draws = Vec::new();
-        for sm in &model.submeshes {
-            if sm.index_count == 0 {
-                continue;
-            }
-            let material = sm.material.and_then(|mi| model.materials.get(mi));
-            let blend = material
-                .map(|m| Blend::from_material(m.blend))
-                .unwrap_or(Blend::Opaque);
-            let path = material
-                .and_then(|m| m.diffuse_texture())
-                .and_then(|ti| model.textures.get(ti))
-                .map(|t| t.path.as_str());
-
-            // Skip dev-placeholder shells (e.g. Art/Dev/BLANK_Black), which exist
-            // only as masks/backings and render as flat black over the planet.
-            if path.is_some_and(is_placeholder_texture) {
-                continue;
-            }
-
-            let set = match path {
-                Some(p) if !p.is_empty() => {
-                    if let Some(&s) = sets_by_path.get(p) {
-                        s
-                    } else {
-                        match load_texture_set(
-                            device, allocator, queue, command_pool, descriptor_pool, set_layout,
-                            sampler, fs, p,
-                        ) {
-                            Ok((img, set)) => {
-                                textures.push(img);
-                                sets_by_path.insert(p.to_string(), set);
-                                set
-                            }
-                            Err(e) => {
-                                log::warn!("scene texture {p} unavailable: {e}");
-                                white_set
-                            }
-                        }
-                    }
-                }
-                _ => white_set,
-            };
-
-            let draw = DrawCall {
-                first_index: sm.start_index,
-                index_count: sm.index_count,
-                descriptor_set: set,
-            };
-            match blend {
-                Blend::Opaque => opaque_draws.push(draw),
-                Blend::Alpha => alpha_draws.push(draw),
-                Blend::Additive => additive_draws.push(draw),
+        // --- skybox meshes (best-effort) ------------------------------------
+        let mut skybox = Vec::new();
+        if let Some(fs) = fs {
+            match load_sky_meshes(
+                device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
+                white_set, fs,
+            ) {
+                Ok(meshes) => skybox = meshes,
+                Err(e) => log::warn!("login skybox unavailable: {e}"),
             }
         }
+        log::info!("scene: planet + {} skybox meshes", skybox.len());
 
-        // Camera framing from the model bounds.
-        let min = Vec3::from_array(model.aabb_min);
-        let max = Vec3::from_array(model.aabb_max);
+        let min = Vec3::from_array(planet_model.aabb_min);
+        let max = Vec3::from_array(planet_model.aabb_max);
         let center = (min + max) * 0.5;
         let radius = ((max - min).length() * 0.5).max(1.0);
 
         Ok(Scene {
             device: device.clone(),
             allocator: allocator.clone(),
-            pipeline_opaque,
-            pipeline_alpha,
-            pipeline_additive,
+            pipelines,
             pipeline_layout,
             set_layout,
             descriptor_pool,
             sampler,
-            vertex_buffer,
-            index_buffer,
-            textures,
-            opaque_draws,
-            alpha_draws,
-            additive_draws,
+            white,
+            planet,
+            skybox,
             radius,
             center,
             start: Instant::now(),
@@ -347,23 +327,25 @@ impl Scene {
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
 
-        // Orbiting camera: a slow yaw around the planet, framed large and centred
-        // as the backdrop behind the login UI.
+        // Orbiting camera, framing the planet large and centred as a backdrop.
         let t = self.start.elapsed().as_secs_f32();
         let dist = self.radius * 1.5;
         let angle = t * 0.06;
         let eye = self.center
             + Vec3::new(angle.sin() * dist, self.radius * 0.15, angle.cos() * dist);
         let view = Mat4::look_at_rh(eye, self.center, Vec3::Y);
-        let mut proj = Mat4::perspective_rh(45f32.to_radians(), aspect, 0.1, 1000.0);
+        let mut proj = Mat4::perspective_rh(45f32.to_radians(), aspect, 0.1, 5000.0);
         proj.y_axis.y *= -1.0; // Vulkan clip space has +Y down.
-        let mvp = proj * view;
 
-        let light_dir = Vec3::new(0.4, 0.6, 0.7).normalize();
-        let push = PushConstants {
-            mvp: mvp.to_cols_array(),
-            light_dir: [light_dir.x, light_dir.y, light_dir.z, 0.0],
-        };
+        // The planet uses the plain view. The skybox is a direction-only dome:
+        // the camera sits at the sky's authoring origin and only *rotates*, so a
+        // sky model shows at its authored angular size (a distant moon stays
+        // small) and has no parallax — an infinitely distant backdrop. This is a
+        // rotation-only view built from the same look direction.
+        let mvp_scene = proj * view;
+        let view_rot = Mat4::look_at_rh(Vec3::ZERO, self.center - eye, Vec3::Y);
+        let mvp_sky = proj * view_rot;
+        let light = Vec3::new(0.4, 0.6, 0.7).normalize();
 
         unsafe {
             let viewport = vk::Viewport {
@@ -381,37 +363,62 @@ impl Scene {
             device.cmd_set_viewport(cb, 0, &[viewport]);
             device.cmd_set_scissor(cb, 0, &[scissor]);
 
-            device.cmd_bind_vertex_buffers(cb, 0, &[self.vertex_buffer.buffer], &[0]);
-            device.cmd_bind_index_buffer(cb, self.index_buffer.buffer, 0, vk::IndexType::UINT32);
-            device.cmd_push_constants(
-                cb,
-                self.pipeline_layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                push_bytes(&push),
-            );
+            // Skybox first (unlit, no depth), then the planet (lit, depth-tested).
+            for mesh in &self.skybox {
+                self.draw_mesh(cb, mesh, mvp_sky, light, true);
+            }
+            self.draw_mesh(cb, &self.planet, mvp_scene, light, false);
+        }
+    }
 
-            // Opaque base first (writes depth), then the translucent shells.
-            for (pipeline, draws) in [
-                (self.pipeline_opaque, &self.opaque_draws),
-                (self.pipeline_alpha, &self.alpha_draws),
-                (self.pipeline_additive, &self.additive_draws),
-            ] {
-                if draws.is_empty() {
-                    continue;
-                }
-                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                for d in draws {
-                    device.cmd_bind_descriptor_sets(
-                        cb,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        self.pipeline_layout,
-                        0,
-                        &[d.descriptor_set],
-                        &[],
-                    );
-                    device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, 0, 0);
-                }
+    /// Record one mesh's draws, grouped by blend. `sky` selects the depth-less
+    /// pipelines and the unlit shading flag.
+    unsafe fn draw_mesh(
+        &self,
+        cb: vk::CommandBuffer,
+        mesh: &Mesh,
+        mvp: Mat4,
+        light: Vec3,
+        sky: bool,
+    ) {
+        let device = &self.device;
+        let push = PushConstants {
+            mvp: mvp.to_cols_array(),
+            light_dir: [light.x, light.y, light.z, if sky { 1.0 } else { 0.0 }],
+        };
+        device.cmd_bind_vertex_buffers(cb, 0, &[mesh.vertex_buffer.buffer], &[0]);
+        device.cmd_bind_index_buffer(cb, mesh.index_buffer.buffer, 0, vk::IndexType::UINT32);
+        device.cmd_push_constants(
+            cb,
+            self.pipeline_layout,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            0,
+            push_bytes(&push),
+        );
+
+        for (blend, draws) in [
+            (Blend::Opaque, &mesh.opaque_draws),
+            (Blend::Alpha, &mesh.alpha_draws),
+            (Blend::Additive, &mesh.additive_draws),
+        ] {
+            if draws.is_empty() {
+                continue;
+            }
+            device.cmd_bind_pipeline(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipelines.for_blend(sky, blend),
+            );
+            for d in draws {
+                device.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    self.pipeline_layout,
+                    0,
+                    &[d.descriptor_set],
+                    &[],
+                );
+                device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, 0, 0);
             }
         }
     }
@@ -421,32 +428,180 @@ impl Drop for Scene {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
-            let mut alloc = self.allocator.lock().unwrap();
-            for tex in &mut self.textures {
-                self.device.destroy_image_view(tex.view, None);
-                self.device.destroy_image(tex.image, None);
-                if let Some(a) = tex.allocation.take() {
-                    let _ = alloc.free(a);
-                }
+            self.planet.destroy(&self.device, &self.allocator);
+            for mesh in &mut self.skybox {
+                mesh.destroy(&self.device, &self.allocator);
             }
-            self.device.destroy_buffer(self.vertex_buffer.buffer, None);
-            if let Some(a) = self.vertex_buffer.allocation.take() {
-                let _ = alloc.free(a);
+            // Shared white fallback.
+            self.device.destroy_image_view(self.white.view, None);
+            self.device.destroy_image(self.white.image, None);
+            if let Some(a) = self.white.allocation.take() {
+                let _ = self.allocator.lock().unwrap().free(a);
             }
-            self.device.destroy_buffer(self.index_buffer.buffer, None);
-            if let Some(a) = self.index_buffer.allocation.take() {
-                let _ = alloc.free(a);
-            }
-            drop(alloc);
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);
-            self.device.destroy_pipeline(self.pipeline_opaque, None);
-            self.device.destroy_pipeline(self.pipeline_alpha, None);
-            self.device.destroy_pipeline(self.pipeline_additive, None);
+            for p in [
+                self.pipelines.scene_opaque,
+                self.pipelines.scene_alpha,
+                self.pipelines.scene_additive,
+                self.pipelines.sky_opaque,
+                self.pipelines.sky_alpha,
+                self.pipelines.sky_additive,
+            ] {
+                self.device.destroy_pipeline(p, None);
+            }
             self.device.destroy_pipeline_layout(self.pipeline_layout, None);
         }
     }
+}
+
+// --- mesh / skybox construction ----------------------------------------------
+
+/// Upload one model into a [`Mesh`]: geometry buffers, per-submesh textures
+/// (deduplicated by path, white fallback), and draws grouped by blend.
+#[allow(clippy::too_many_arguments)]
+fn build_mesh(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+    descriptor_pool: vk::DescriptorPool,
+    set_layout: vk::DescriptorSetLayout,
+    sampler: vk::Sampler,
+    white_set: vk::DescriptorSet,
+    model: &Model,
+    fs: Option<&FileSystem>,
+) -> Result<Mesh> {
+    let vertices: Vec<GpuVertex> = model
+        .vertices
+        .iter()
+        .map(|v| GpuVertex {
+            position: v.position,
+            normal: v.normal,
+            uv: v.uv0,
+        })
+        .collect();
+    let vertex_buffer = upload_buffer(
+        device, allocator, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER,
+        "mesh.vertices",
+    )?;
+    let index_buffer = upload_buffer(
+        device, allocator, bytemuck_cast(&model.indices), vk::BufferUsageFlags::INDEX_BUFFER,
+        "mesh.indices",
+    )?;
+
+    let mut textures: Vec<GpuImage> = Vec::new();
+    let mut sets_by_path: HashMap<String, vk::DescriptorSet> = HashMap::new();
+    let mut opaque_draws = Vec::new();
+    let mut alpha_draws = Vec::new();
+    let mut additive_draws = Vec::new();
+
+    for sm in &model.submeshes {
+        if sm.index_count == 0 {
+            continue;
+        }
+        let material = sm.material.and_then(|mi| model.materials.get(mi));
+        let blend = material
+            .map(|m| Blend::from_material(m.blend))
+            .unwrap_or(Blend::Opaque);
+        let path = material
+            .and_then(|m| m.diffuse_texture())
+            .and_then(|ti| model.textures.get(ti))
+            .map(|t| t.path.as_str());
+
+        // Skip dev-placeholder shells (e.g. Art/Dev/BLANK_Black).
+        if path.is_some_and(is_placeholder_texture) {
+            continue;
+        }
+
+        let set = match path {
+            Some(p) if !p.is_empty() => {
+                if let Some(&s) = sets_by_path.get(p) {
+                    s
+                } else {
+                    match load_texture_set(
+                        device, allocator, queue, command_pool, descriptor_pool, set_layout,
+                        sampler, fs, p,
+                    ) {
+                        Ok((img, set)) => {
+                            textures.push(img);
+                            sets_by_path.insert(p.to_string(), set);
+                            set
+                        }
+                        Err(e) => {
+                            log::warn!("scene texture {p} unavailable: {e}");
+                            white_set
+                        }
+                    }
+                }
+            }
+            _ => white_set,
+        };
+
+        let draw = DrawCall {
+            first_index: sm.start_index,
+            index_count: sm.index_count,
+            descriptor_set: set,
+        };
+        match blend {
+            Blend::Opaque => opaque_draws.push(draw),
+            Blend::Alpha => alpha_draws.push(draw),
+            Blend::Additive => additive_draws.push(draw),
+        }
+    }
+
+    Ok(Mesh {
+        vertex_buffer,
+        index_buffer,
+        textures,
+        opaque_draws,
+        alpha_draws,
+        additive_draws,
+    })
+}
+
+/// Load the login skybox: parse the `.sky`, then upload each model it names.
+/// Individual models that fail to load are skipped.
+#[allow(clippy::too_many_arguments)]
+fn load_sky_meshes(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+    descriptor_pool: vk::DescriptorPool,
+    set_layout: vk::DescriptorSetLayout,
+    sampler: vk::Sampler,
+    white_set: vk::DescriptorSet,
+    fs: &FileSystem,
+) -> Result<Vec<Mesh>> {
+    let bytes = fs.read(LOGIN_SKY)?;
+    let sky = Sky::parse(&bytes)?;
+
+    let mut meshes = Vec::new();
+    for sm in &sky.models {
+        let qualified = qualify_path(&sm.path);
+        let model = match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| {
+            Model::parse(&b).map_err(anyhow::Error::from)
+        }) {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("skybox model {qualified} unavailable: {e}");
+                continue;
+            }
+        };
+        if model.indices.is_empty() {
+            continue;
+        }
+        match build_mesh(
+            device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
+            white_set, &model, Some(fs),
+        ) {
+            Ok(mesh) => meshes.push(mesh),
+            Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
+        }
+    }
+    Ok(meshes)
 }
 
 // --- helpers -----------------------------------------------------------------
@@ -469,8 +624,8 @@ fn push_bytes(push: &PushConstants) -> &[u8] {
 
 /// Compile the embedded WGSL into vertex and fragment SPIR-V shader modules.
 fn compile_shaders(device: &ash::Device) -> Result<(vk::ShaderModule, vk::ShaderModule)> {
-    let module = naga::front::wgsl::parse_str(SHADER_WGSL)
-        .map_err(|e| anyhow!("WGSL parse: {e}"))?;
+    let module =
+        naga::front::wgsl::parse_str(SHADER_WGSL).map_err(|e| anyhow!("WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -501,6 +656,8 @@ fn build_pipeline(
     fs: vk::ShaderModule,
     color_format: vk::Format,
     depth_format: vk::Format,
+    depth_test: bool,
+    depth_write: bool,
     blend: Blend,
 ) -> Result<vk::Pipeline> {
     let vs_name = std::ffi::CString::new("vs_main").unwrap();
@@ -557,10 +714,9 @@ fn build_pipeline(
     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
         .rasterization_samples(vk::SampleCountFlags::TYPE_1);
 
-    // Opaque writes depth; translucent shells test but don't write it.
     let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-        .depth_test_enable(true)
-        .depth_write_enable(blend == Blend::Opaque)
+        .depth_test_enable(depth_test)
+        .depth_write_enable(depth_write)
         .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
 
     let blend_attachment = [match blend {
@@ -652,7 +808,6 @@ fn upload_buffer(
         device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset())?;
     }
     if let Some(slice) = allocation.mapped_slice() {
-        // SAFETY: CpuToGpu memory is host-visible and mapped.
         let dst = slice.as_ptr() as *mut u8;
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len()) };
     } else {
@@ -714,33 +869,25 @@ fn load_texture_set(
     model_path: &str,
 ) -> Result<(GpuImage, vk::DescriptorSet)> {
     let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
-    let qualified = qualify_texture_path(model_path);
+    let qualified = qualify_path(model_path);
     let bytes = fs.read(&qualified)?;
     let tex = openstar_vfs::tex::decode(&bytes)?;
     let image = GpuImage::upload_rgba(
-        device,
-        allocator,
-        queue,
-        command_pool,
-        tex.width,
-        tex.height,
-        &tex.rgba,
-        model_path,
+        device, allocator, queue, command_pool, tex.width, tex.height, &tex.rgba, model_path,
     )?;
     let set = allocate_texture_set(device, descriptor_pool, set_layout, sampler, image.view)?;
     Ok((image, set))
 }
 
-/// Dev/placeholder textures (solid BLANK fills under `Art/Dev`) are not real art
-/// and should not be drawn as scene geometry.
+/// Dev/placeholder textures (solid BLANK fills under `Art/Dev`) are not real art.
 fn is_placeholder_texture(path: &str) -> bool {
     let p = path.to_ascii_lowercase().replace('\\', "/");
     p.contains("/dev/") || p.contains("blank_")
 }
 
-/// Turn an M3 texture path (`Art\...\Foo.tex`, backslashes, no archive prefix)
-/// into a VFS-qualified path (`ClientData://Art/.../Foo.tex`).
-fn qualify_texture_path(path: &str) -> String {
+/// Turn an archive-relative asset path (`Art\...\Foo.tex`, backslashes, no
+/// prefix) into a VFS-qualified path (`ClientData://Art/.../Foo.tex`).
+fn qualify_path(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     format!("ClientData://{normalized}")
 }
@@ -795,16 +942,10 @@ impl GpuImage {
             .map_err(|e| anyhow!("allocate image {name}: {e}"))?;
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
 
-        // Staging buffer with the pixels.
         let staging = upload_buffer(
-            device,
-            allocator,
-            rgba,
-            vk::BufferUsageFlags::TRANSFER_SRC,
-            "scene.staging",
+            device, allocator, rgba, vk::BufferUsageFlags::TRANSFER_SRC, "scene.staging",
         )?;
 
-        // One-time command buffer: transition, copy, transition.
         let cb = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
@@ -843,11 +984,7 @@ impl GpuImage {
                 })
                 .image_extent(extent);
             device.cmd_copy_buffer_to_image(
-                cb,
-                staging.buffer,
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[region],
+                cb, staging.buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region],
             );
 
             texture_barrier(
@@ -865,7 +1002,6 @@ impl GpuImage {
             device.free_command_buffers(command_pool, &[cb]);
         }
 
-        // Free the staging buffer now that the copy is done.
         unsafe { device.destroy_buffer(staging.buffer, None) };
         if let Some(a) = staging.allocation {
             let _ = allocator.lock().unwrap().free(a);
