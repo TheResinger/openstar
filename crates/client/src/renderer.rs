@@ -9,10 +9,14 @@
 //! which is what the MVP needs. Pipelining can come later alongside the real
 //! scene renderer.
 
+use crate::scene::Scene;
 use anyhow::{anyhow, Context, Result};
 use ash::vk;
 use egui_ash_renderer::{DynamicRendering, Options, Renderer};
-use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
+use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator, AllocatorCreateDesc};
+use gpu_allocator::MemoryLocation;
+use openstar_vfs::m3::Model;
+use openstar_vfs::FileSystem;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::ffi::CStr;
 use std::sync::{Arc, Mutex};
@@ -43,7 +47,21 @@ pub struct GfxContext {
     render_finished: vk::Semaphore,
     in_flight: vk::Fence,
 
+    // Depth buffer for the 3D pass (recreated with the swapchain).
+    depth_format: vk::Format,
+    depth_image: vk::Image,
+    depth_view: vk::ImageView,
+    depth_allocation: Option<Allocation>,
+
+    // Optional headless capture: write frame `capture_at` to a PPM then signal
+    // done, so the render path can be verified without eyeballing the window.
+    frame: u64,
+    capture_path: Option<String>,
+    capture_at: u64,
+    capture_done: bool,
+
     // Dropped (in this order) before the device in `Drop`:
+    scene: Option<Scene>,
     egui: Option<Renderer>,
     allocator: Option<Arc<Mutex<Allocator>>>,
 }
@@ -152,6 +170,11 @@ impl GfxContext {
         .map_err(|e| anyhow!("create gpu allocator: {e}"))?;
         let allocator = Arc::new(Mutex::new(allocator));
 
+        // ---- Depth buffer for the 3D pass ----------------------------
+        let depth_format = pick_depth_format(&instance, physical_device);
+        let (depth_image, depth_view, depth_allocation) =
+            create_depth(&device, &allocator, depth_format, extent)?;
+
         let egui = Renderer::with_gpu_allocator(
             allocator.clone(),
             device.clone(),
@@ -179,9 +202,39 @@ impl GfxContext {
             image_available,
             render_finished,
             in_flight,
+            depth_format,
+            depth_image,
+            depth_view,
+            depth_allocation: Some(depth_allocation),
+            frame: 0,
+            capture_path: std::env::var("OPENSTAR_CAPTURE").ok(),
+            capture_at: std::env::var("OPENSTAR_CAPTURE_FRAME")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(90),
+            capture_done: false,
+            scene: None,
             egui: Some(egui),
             allocator: Some(allocator),
         })
+    }
+
+    /// Build the 3D scene renderer from a model, uploading its geometry and
+    /// textures. Called once, after the data folder is mounted.
+    pub fn set_scene(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+        let allocator = self.allocator.as_ref().expect("allocator present until drop");
+        let scene = Scene::new(
+            &self.device,
+            allocator,
+            self.queue,
+            self.command_pool,
+            self.surface_format.format,
+            self.depth_format,
+            model,
+            fs,
+        )?;
+        self.scene = Some(scene);
+        Ok(())
     }
 
     fn egui(&mut self) -> &mut Renderer {
@@ -205,7 +258,31 @@ impl GfxContext {
         self.extent = extent;
         self.images = images;
         self.image_views = image_views;
+
+        // Rebuild the depth buffer to match the new extent.
+        self.destroy_depth();
+        let (depth_image, depth_view, depth_allocation) =
+            create_depth(&self.device, self.allocator.as_ref().unwrap(), self.depth_format, extent)?;
+        self.depth_image = depth_image;
+        self.depth_view = depth_view;
+        self.depth_allocation = Some(depth_allocation);
         Ok(())
+    }
+
+    fn destroy_depth(&mut self) {
+        unsafe {
+            if self.depth_view != vk::ImageView::null() {
+                self.device.destroy_image_view(self.depth_view, None);
+                self.depth_view = vk::ImageView::null();
+            }
+            if self.depth_image != vk::Image::null() {
+                self.device.destroy_image(self.depth_image, None);
+                self.depth_image = vk::Image::null();
+            }
+            if let Some(a) = self.depth_allocation.take() {
+                let _ = self.allocator.as_ref().unwrap().lock().unwrap().free(a);
+            }
+        }
     }
 
     fn destroy_swapchain(&mut self) {
@@ -285,23 +362,62 @@ impl GfxContext {
                 vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
             );
 
-            let clear = vk::ClearValue {
-                color: vk::ClearColorValue { float32: [0.04, 0.05, 0.08, 1.0] },
+            let extent = self.extent;
+            let space_clear = vk::ClearValue {
+                color: vk::ClearColorValue { float32: [0.02, 0.03, 0.06, 1.0] },
             };
-            let color_attachment = vk::RenderingAttachmentInfo::default()
+
+            // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
+            if let Some(scene) = self.scene.as_ref() {
+                // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
+                depth_barrier(&self.device, cb, self.depth_image);
+
+                let depth_clear = vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 },
+                };
+                let color_attachment = [vk::RenderingAttachmentInfo::default()
+                    .image_view(view)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(space_clear)];
+                let depth_attachment = vk::RenderingAttachmentInfo::default()
+                    .image_view(self.depth_view)
+                    .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .clear_value(depth_clear);
+                let rendering_info = vk::RenderingInfo::default()
+                    .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent })
+                    .layer_count(1)
+                    .color_attachments(&color_attachment)
+                    .depth_attachment(&depth_attachment);
+
+                self.device.cmd_begin_rendering(cb, &rendering_info);
+                scene.draw(cb, extent);
+                self.device.cmd_end_rendering(cb);
+            }
+
+            // ---- Pass 2: egui overlay (loads the colour from pass 1) --------
+            // When there is no scene yet, this pass clears; otherwise it keeps
+            // the 3D image underneath.
+            let color_load = if self.scene.is_some() {
+                vk::AttachmentLoadOp::LOAD
+            } else {
+                vk::AttachmentLoadOp::CLEAR
+            };
+            let color_attachment = [vk::RenderingAttachmentInfo::default()
                 .image_view(view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .load_op(color_load)
                 .store_op(vk::AttachmentStoreOp::STORE)
-                .clear_value(clear);
-            let color_attachments = [color_attachment];
+                .clear_value(space_clear)];
             let rendering_info = vk::RenderingInfo::default()
-                .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: self.extent })
+                .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent })
                 .layer_count(1)
-                .color_attachments(&color_attachments);
+                .color_attachments(&color_attachment);
 
             self.device.cmd_begin_rendering(cb, &rendering_info);
-            let extent = self.extent;
             self.egui
                 .as_mut()
                 .unwrap()
@@ -309,18 +425,51 @@ impl GfxContext {
                 .map_err(|e| anyhow!("egui cmd_draw: {e}"))?;
             self.device.cmd_end_rendering(cb);
 
-            // COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC
-            image_barrier(
-                &self.device,
-                cb,
-                image,
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                vk::ImageLayout::PRESENT_SRC_KHR,
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                vk::AccessFlags::empty(),
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-            );
+            let do_capture =
+                self.capture_path.is_some() && !self.capture_done && self.frame >= self.capture_at;
+
+            // Optionally copy the finished colour image into a readback buffer
+            // before presenting it.
+            let readback = if do_capture {
+                let buf = create_readback(&self.device, self.allocator.as_ref().unwrap(), extent)?;
+                image_barrier(
+                    &self.device, cb, image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::TRANSFER_READ,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::PipelineStageFlags::TRANSFER,
+                );
+                let region = vk::BufferImageCopy::default()
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .image_extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+                self.device
+                    .cmd_copy_image_to_buffer(cb, image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buf.0, &[region]);
+                image_barrier(
+                    &self.device, cb, image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR,
+                    vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::empty(),
+                    vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                );
+                Some(buf)
+            } else {
+                // COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC
+                image_barrier(
+                    &self.device,
+                    cb,
+                    image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::AccessFlags::empty(),
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                );
+                None
+            };
 
             self.device.end_command_buffer(cb)?;
 
@@ -352,8 +501,31 @@ impl GfxContext {
             if !textures_delta.free.is_empty() {
                 self.egui().free_textures(textures_delta.free.as_slice()).map_err(|e| anyhow!("egui free_textures: {e}"))?;
             }
+
+            // Finish a pending capture: wait for the copy, write the PPM, and
+            // release the readback buffer.
+            if let Some((buffer, allocation)) = readback {
+                self.device.device_wait_idle()?;
+                if let Some(path) = self.capture_path.clone() {
+                    if let Some(slice) = allocation.mapped_slice() {
+                        write_ppm_bgra(&path, slice, self.extent);
+                        log::info!("captured frame {} to {path}", self.frame);
+                    }
+                }
+                self.device.destroy_buffer(buffer, None);
+                let _ = self.allocator.as_ref().unwrap().lock().unwrap().free(allocation);
+                self.capture_done = true;
+            }
+
+            self.frame += 1;
         }
         Ok(())
+    }
+
+    /// True once a requested headless capture has been written (so the caller
+    /// can exit). Always false when no capture was requested.
+    pub fn capture_finished(&self) -> bool {
+        self.capture_path.is_some() && self.capture_done
     }
 }
 
@@ -361,10 +533,12 @@ impl Drop for GfxContext {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
-            // Release GPU memory owners BEFORE destroying the device:
-            // the egui renderer returns its allocations to the allocator,
-            // then the allocator frees device memory.
+            // Release GPU memory owners BEFORE destroying the device: the scene
+            // and egui renderer return their allocations to the allocator, then
+            // the allocator frees device memory.
+            drop(self.scene.take());
             drop(self.egui.take());
+            self.destroy_depth();
             drop(self.allocator.take());
             self.destroy_swapchain();
             self.device.destroy_semaphore(self.image_available, None);
@@ -416,6 +590,161 @@ fn image_barrier(
             &[barrier],
         );
     }
+}
+
+/// Create a host-visible buffer sized to hold one RGBA8 frame for readback.
+fn create_readback(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    extent: vk::Extent2D,
+) -> Result<(vk::Buffer, Allocation)> {
+    let size = (extent.width as vk::DeviceSize) * (extent.height as vk::DeviceSize) * 4;
+    let buffer = unsafe {
+        device.create_buffer(
+            &vk::BufferCreateInfo::default()
+                .size(size)
+                .usage(vk::BufferUsageFlags::TRANSFER_DST)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE),
+            None,
+        )?
+    };
+    let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+    let allocation = allocator
+        .lock()
+        .unwrap()
+        .allocate(&AllocationCreateDesc {
+            name: "capture-readback",
+            requirements,
+            location: MemoryLocation::GpuToCpu,
+            linear: true,
+            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+        })
+        .map_err(|e| anyhow!("allocate readback: {e}"))?;
+    unsafe { device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset())? };
+    Ok((buffer, allocation))
+}
+
+/// Write a BGRA8 framebuffer (the swapchain's format) to a binary PPM (RGB).
+fn write_ppm_bgra(path: &str, bgra: &[u8], extent: vk::Extent2D) {
+    let (w, h) = (extent.width as usize, extent.height as usize);
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    out.reserve(w * h * 3);
+    for px in bgra.as_chunks::<4>().0.iter().take(w * h) {
+        out.push(px[2]); // R (from B-G-R-A)
+        out.push(px[1]); // G
+        out.push(px[0]); // B
+    }
+    if let Err(e) = std::fs::write(path, out) {
+        log::error!("capture write {path}: {e}");
+    }
+}
+
+/// Transition the depth image UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL at the start
+/// of a frame (its contents are cleared each pass, so the discard is fine).
+fn depth_barrier(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image) {
+    let barrier = vk::ImageMemoryBarrier::default()
+        .old_layout(vk::ImageLayout::UNDEFINED)
+        .new_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .image(image)
+        .src_access_mask(vk::AccessFlags::empty())
+        .dst_access_mask(
+            vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+        )
+        .subresource_range(vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::DEPTH,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        });
+    unsafe {
+        device.cmd_pipeline_barrier(
+            cb,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[barrier],
+        );
+    }
+}
+
+/// Pick a supported depth-only format for the depth attachment.
+fn pick_depth_format(instance: &ash::Instance, physical_device: vk::PhysicalDevice) -> vk::Format {
+    for &format in &[vk::Format::D32_SFLOAT, vk::Format::D16_UNORM] {
+        let props =
+            unsafe { instance.get_physical_device_format_properties(physical_device, format) };
+        if props
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+        {
+            return format;
+        }
+    }
+    vk::Format::D32_SFLOAT
+}
+
+/// Create a depth image + view sized to `extent`.
+fn create_depth(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    format: vk::Format,
+    extent: vk::Extent2D,
+) -> Result<(vk::Image, vk::ImageView, Allocation)> {
+    let image = unsafe {
+        device.create_image(
+            &vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(format)
+                .extent(vk::Extent3D {
+                    width: extent.width.max(1),
+                    height: extent.height.max(1),
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+                .initial_layout(vk::ImageLayout::UNDEFINED),
+            None,
+        )?
+    };
+    let requirements = unsafe { device.get_image_memory_requirements(image) };
+    let allocation = allocator
+        .lock()
+        .unwrap()
+        .allocate(&AllocationCreateDesc {
+            name: "depth",
+            requirements,
+            location: MemoryLocation::GpuOnly,
+            linear: false,
+            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+        })
+        .map_err(|e| anyhow!("allocate depth image: {e}"))?;
+    unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
+
+    let view = unsafe {
+        device.create_image_view(
+            &vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(format)
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::DEPTH,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                }),
+            None,
+        )?
+    };
+    Ok((image, view, allocation))
 }
 
 fn pick_physical_device(
@@ -496,7 +825,7 @@ fn create_swapchain(
         .image_color_space(surface_format.color_space)
         .image_extent(extent)
         .image_array_layers(1)
-        .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+        .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC)
         .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
         .pre_transform(caps.current_transform)
         .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)

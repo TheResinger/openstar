@@ -1,0 +1,932 @@
+//! Real-time 3D scene renderer: the login planet.
+//!
+//! This is the first slice of Openstar's world renderer. It draws an
+//! [`openstar_vfs::m3::Model`] with a perspective camera and per-submesh
+//! textures, using Vulkan 1.3 dynamic rendering so it composes with the existing
+//! egui pass in [`crate::renderer`] (3D first, into a depth-tested colour+depth
+//! pass; egui second, loading the same colour image).
+//!
+//! Shaders are authored in WGSL and compiled to SPIR-V at startup with `naga`,
+//! so the build needs no external shader toolchain. Geometry and textures are
+//! uploaded once; the camera orbits the planet each frame for the login look.
+
+use anyhow::{anyhow, Result};
+use ash::vk;
+use glam::{Mat4, Vec3};
+use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
+use gpu_allocator::MemoryLocation;
+use openstar_vfs::m3::Model;
+use openstar_vfs::FileSystem;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+const SHADER_WGSL: &str = include_str!("scene.wgsl");
+
+/// A GPU vertex: position, normal, uv — 32 bytes, matching the WGSL inputs.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GpuVertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+}
+
+/// Push constants: the combined model-view-projection matrix and a world-space
+/// light direction (xyz; w unused).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PushConstants {
+    mvp: [f32; 16],
+    light_dir: [f32; 4],
+}
+
+/// How a submesh's material composites with what's already drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blend {
+    /// Writes depth, no blending (the solid base).
+    Opaque,
+    /// `src.a` over, no depth write (clouds, soft shells).
+    Alpha,
+    /// Additive, no depth write (city lights, atmosphere glow).
+    Additive,
+}
+
+impl Blend {
+    /// Classify an M3 material blend value (see `M3Material` blend constants).
+    fn from_material(blend: u32) -> Blend {
+        match blend {
+            0 | 1 => Blend::Opaque,       // opaque / alpha-test
+            3 | 4 | 9 | 10 => Blend::Additive, // additive variants
+            _ => Blend::Alpha,            // 2 (alpha) and other translucent modes
+        }
+    }
+}
+
+/// One draw range with the descriptor set (texture) it uses.
+struct DrawCall {
+    first_index: u32,
+    index_count: u32,
+    descriptor_set: vk::DescriptorSet,
+}
+
+/// A GPU buffer plus its allocation.
+struct GpuBuffer {
+    buffer: vk::Buffer,
+    allocation: Option<Allocation>,
+}
+
+/// A GPU image plus its view and allocation.
+struct GpuImage {
+    image: vk::Image,
+    view: vk::ImageView,
+    allocation: Option<Allocation>,
+}
+
+pub struct Scene {
+    device: ash::Device,
+    allocator: Arc<Mutex<Allocator>>,
+
+    pipeline_opaque: vk::Pipeline,
+    pipeline_alpha: vk::Pipeline,
+    pipeline_additive: vk::Pipeline,
+    pipeline_layout: vk::PipelineLayout,
+    set_layout: vk::DescriptorSetLayout,
+    descriptor_pool: vk::DescriptorPool,
+    sampler: vk::Sampler,
+
+    vertex_buffer: GpuBuffer,
+    index_buffer: GpuBuffer,
+    textures: Vec<GpuImage>,
+    /// Draws grouped by blend: opaque first (depth write), then alpha, then
+    /// additive (both depth-tested but not depth-writing).
+    opaque_draws: Vec<DrawCall>,
+    alpha_draws: Vec<DrawCall>,
+    additive_draws: Vec<DrawCall>,
+
+    /// Radius to orbit the camera at, from the model's bounds.
+    radius: f32,
+    center: Vec3,
+    start: Instant,
+}
+
+impl Scene {
+    /// Build the scene from a decoded model. `fs` supplies the model's textures;
+    /// textures that are missing or fail to decode fall back to a white pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        device: &ash::Device,
+        allocator: &Arc<Mutex<Allocator>>,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+        model: &Model,
+        fs: Option<&FileSystem>,
+    ) -> Result<Scene> {
+        let (vs_module, fs_module) = compile_shaders(device)?;
+
+        // --- descriptor set layout: sampled image (0) + sampler (1) ---------
+        // WGSL (and thus naga) models textures and samplers separately, so the
+        // set has two bindings rather than a combined image sampler.
+        let bindings = [
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        ];
+        let set_layout = unsafe {
+            device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                None,
+            )?
+        };
+
+        // --- pipeline layout: the set + push constants ----------------------
+        let push_ranges = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+            .offset(0)
+            .size(std::mem::size_of::<PushConstants>() as u32)];
+        let set_layouts = [set_layout];
+        let pipeline_layout = unsafe {
+            device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&set_layouts)
+                    .push_constant_ranges(&push_ranges),
+                None,
+            )?
+        };
+
+        let pipeline_opaque = build_pipeline(
+            device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
+            Blend::Opaque,
+        )?;
+        let pipeline_alpha = build_pipeline(
+            device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
+            Blend::Alpha,
+        )?;
+        let pipeline_additive = build_pipeline(
+            device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
+            Blend::Additive,
+        )?;
+
+        // Shader modules are no longer needed once the pipelines are built.
+        unsafe {
+            device.destroy_shader_module(vs_module, None);
+            device.destroy_shader_module(fs_module, None);
+        }
+
+        // --- geometry buffers ----------------------------------------------
+        let vertices: Vec<GpuVertex> = model
+            .vertices
+            .iter()
+            .map(|v| GpuVertex {
+                position: v.position,
+                normal: v.normal,
+                uv: v.uv0,
+            })
+            .collect();
+        let vertex_buffer = upload_buffer(
+            device,
+            allocator,
+            bytemuck_cast(&vertices),
+            vk::BufferUsageFlags::VERTEX_BUFFER,
+            "scene.vertices",
+        )?;
+        let index_buffer = upload_buffer(
+            device,
+            allocator,
+            bytemuck_cast(&model.indices),
+            vk::BufferUsageFlags::INDEX_BUFFER,
+            "scene.indices",
+        )?;
+
+        // --- sampler --------------------------------------------------------
+        let sampler = unsafe {
+            device.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::REPEAT)
+                    .address_mode_v(vk::SamplerAddressMode::REPEAT)
+                    .address_mode_w(vk::SamplerAddressMode::REPEAT)
+                    .max_lod(vk::LOD_CLAMP_NONE),
+                None,
+            )?
+        };
+
+        // --- textures: one per submesh (deduplicated by path) --------------
+        // Resolve each submesh's diffuse texture to RGBA bytes, upload it, and
+        // make a descriptor set. A white 1×1 pixel stands in for anything we
+        // cannot load so the geometry still shows (flat-shaded).
+        let mut textures: Vec<GpuImage> = Vec::new();
+        let mut sets_by_path: std::collections::HashMap<String, vk::DescriptorSet> =
+            std::collections::HashMap::new();
+
+        let descriptor_pool = unsafe {
+            let count = (model.submeshes.len() as u32 + 1).max(1);
+            let sizes = [
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::SAMPLED_IMAGE)
+                    .descriptor_count(count),
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::SAMPLER)
+                    .descriptor_count(count),
+            ];
+            device.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(count)
+                    .pool_sizes(&sizes),
+                None,
+            )?
+        };
+
+        // Default white texture + its set, used as the fallback.
+        let white = GpuImage::upload_rgba(
+            device, allocator, queue, command_pool, 1, 1, &[255, 255, 255, 255], "scene.white",
+        )?;
+        let white_set = allocate_texture_set(
+            device, descriptor_pool, set_layout, sampler, white.view,
+        )?;
+        textures.push(white);
+
+        let mut opaque_draws = Vec::new();
+        let mut alpha_draws = Vec::new();
+        let mut additive_draws = Vec::new();
+        for sm in &model.submeshes {
+            if sm.index_count == 0 {
+                continue;
+            }
+            let material = sm.material.and_then(|mi| model.materials.get(mi));
+            let blend = material
+                .map(|m| Blend::from_material(m.blend))
+                .unwrap_or(Blend::Opaque);
+            let path = material
+                .and_then(|m| m.diffuse_texture())
+                .and_then(|ti| model.textures.get(ti))
+                .map(|t| t.path.as_str());
+
+            // Skip dev-placeholder shells (e.g. Art/Dev/BLANK_Black), which exist
+            // only as masks/backings and render as flat black over the planet.
+            if path.is_some_and(is_placeholder_texture) {
+                continue;
+            }
+
+            let set = match path {
+                Some(p) if !p.is_empty() => {
+                    if let Some(&s) = sets_by_path.get(p) {
+                        s
+                    } else {
+                        match load_texture_set(
+                            device, allocator, queue, command_pool, descriptor_pool, set_layout,
+                            sampler, fs, p,
+                        ) {
+                            Ok((img, set)) => {
+                                textures.push(img);
+                                sets_by_path.insert(p.to_string(), set);
+                                set
+                            }
+                            Err(e) => {
+                                log::warn!("scene texture {p} unavailable: {e}");
+                                white_set
+                            }
+                        }
+                    }
+                }
+                _ => white_set,
+            };
+
+            let draw = DrawCall {
+                first_index: sm.start_index,
+                index_count: sm.index_count,
+                descriptor_set: set,
+            };
+            match blend {
+                Blend::Opaque => opaque_draws.push(draw),
+                Blend::Alpha => alpha_draws.push(draw),
+                Blend::Additive => additive_draws.push(draw),
+            }
+        }
+
+        // Camera framing from the model bounds.
+        let min = Vec3::from_array(model.aabb_min);
+        let max = Vec3::from_array(model.aabb_max);
+        let center = (min + max) * 0.5;
+        let radius = ((max - min).length() * 0.5).max(1.0);
+
+        Ok(Scene {
+            device: device.clone(),
+            allocator: allocator.clone(),
+            pipeline_opaque,
+            pipeline_alpha,
+            pipeline_additive,
+            pipeline_layout,
+            set_layout,
+            descriptor_pool,
+            sampler,
+            vertex_buffer,
+            index_buffer,
+            textures,
+            opaque_draws,
+            alpha_draws,
+            additive_draws,
+            radius,
+            center,
+            start: Instant::now(),
+        })
+    }
+
+    /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
+    /// with a bound colour+depth attachment of the pipeline's formats).
+    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D) {
+        let device = &self.device;
+        let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
+
+        // Orbiting camera: a slow yaw around the planet, framed large and centred
+        // as the backdrop behind the login UI.
+        let t = self.start.elapsed().as_secs_f32();
+        let dist = self.radius * 1.5;
+        let angle = t * 0.06;
+        let eye = self.center
+            + Vec3::new(angle.sin() * dist, self.radius * 0.15, angle.cos() * dist);
+        let view = Mat4::look_at_rh(eye, self.center, Vec3::Y);
+        let mut proj = Mat4::perspective_rh(45f32.to_radians(), aspect, 0.1, 1000.0);
+        proj.y_axis.y *= -1.0; // Vulkan clip space has +Y down.
+        let mvp = proj * view;
+
+        let light_dir = Vec3::new(0.4, 0.6, 0.7).normalize();
+        let push = PushConstants {
+            mvp: mvp.to_cols_array(),
+            light_dir: [light_dir.x, light_dir.y, light_dir.z, 0.0],
+        };
+
+        unsafe {
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: extent.width as f32,
+                height: extent.height as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            let scissor = vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent,
+            };
+            device.cmd_set_viewport(cb, 0, &[viewport]);
+            device.cmd_set_scissor(cb, 0, &[scissor]);
+
+            device.cmd_bind_vertex_buffers(cb, 0, &[self.vertex_buffer.buffer], &[0]);
+            device.cmd_bind_index_buffer(cb, self.index_buffer.buffer, 0, vk::IndexType::UINT32);
+            device.cmd_push_constants(
+                cb,
+                self.pipeline_layout,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                push_bytes(&push),
+            );
+
+            // Opaque base first (writes depth), then the translucent shells.
+            for (pipeline, draws) in [
+                (self.pipeline_opaque, &self.opaque_draws),
+                (self.pipeline_alpha, &self.alpha_draws),
+                (self.pipeline_additive, &self.additive_draws),
+            ] {
+                if draws.is_empty() {
+                    continue;
+                }
+                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                for d in draws {
+                    device.cmd_bind_descriptor_sets(
+                        cb,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipeline_layout,
+                        0,
+                        &[d.descriptor_set],
+                        &[],
+                    );
+                    device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, 0, 0);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.device.device_wait_idle();
+            let mut alloc = self.allocator.lock().unwrap();
+            for tex in &mut self.textures {
+                self.device.destroy_image_view(tex.view, None);
+                self.device.destroy_image(tex.image, None);
+                if let Some(a) = tex.allocation.take() {
+                    let _ = alloc.free(a);
+                }
+            }
+            self.device.destroy_buffer(self.vertex_buffer.buffer, None);
+            if let Some(a) = self.vertex_buffer.allocation.take() {
+                let _ = alloc.free(a);
+            }
+            self.device.destroy_buffer(self.index_buffer.buffer, None);
+            if let Some(a) = self.index_buffer.allocation.take() {
+                let _ = alloc.free(a);
+            }
+            drop(alloc);
+            self.device.destroy_sampler(self.sampler, None);
+            self.device.destroy_descriptor_pool(self.descriptor_pool, None);
+            self.device.destroy_descriptor_set_layout(self.set_layout, None);
+            self.device.destroy_pipeline(self.pipeline_opaque, None);
+            self.device.destroy_pipeline(self.pipeline_alpha, None);
+            self.device.destroy_pipeline(self.pipeline_additive, None);
+            self.device.destroy_pipeline_layout(self.pipeline_layout, None);
+        }
+    }
+}
+
+// --- helpers -----------------------------------------------------------------
+
+/// Reinterpret a slice of plain-old-data as bytes.
+fn bytemuck_cast<T: Copy>(slice: &[T]) -> &[u8] {
+    unsafe {
+        std::slice::from_raw_parts(slice.as_ptr() as *const u8, std::mem::size_of_val(slice))
+    }
+}
+
+fn push_bytes(push: &PushConstants) -> &[u8] {
+    unsafe {
+        std::slice::from_raw_parts(
+            (push as *const PushConstants) as *const u8,
+            std::mem::size_of::<PushConstants>(),
+        )
+    }
+}
+
+/// Compile the embedded WGSL into vertex and fragment SPIR-V shader modules.
+fn compile_shaders(device: &ash::Device) -> Result<(vk::ShaderModule, vk::ShaderModule)> {
+    let module = naga::front::wgsl::parse_str(SHADER_WGSL)
+        .map_err(|e| anyhow!("WGSL parse: {e}"))?;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .map_err(|e| anyhow!("WGSL validate: {e}"))?;
+
+    let options = naga::back::spv::Options::default();
+    let spv = naga::back::spv::write_vec(&module, &info, &options, None)
+        .map_err(|e| anyhow!("SPIR-V emit: {e}"))?;
+
+    // naga emits all entry points into one module; create one shader module and
+    // reference the vertex/fragment entry points by name at pipeline time.
+    let create = |words: &[u32]| -> Result<vk::ShaderModule> {
+        let info = vk::ShaderModuleCreateInfo::default().code(words);
+        Ok(unsafe { device.create_shader_module(&info, None)? })
+    };
+    let vs = create(&spv)?;
+    let fs = create(&spv)?;
+    Ok((vs, fs))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_pipeline(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    vs: vk::ShaderModule,
+    fs: vk::ShaderModule,
+    color_format: vk::Format,
+    depth_format: vk::Format,
+    blend: Blend,
+) -> Result<vk::Pipeline> {
+    let vs_name = std::ffi::CString::new("vs_main").unwrap();
+    let fs_name = std::ffi::CString::new("fs_main").unwrap();
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(vs)
+            .name(&vs_name),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(fs)
+            .name(&fs_name),
+    ];
+
+    let binding = [vk::VertexInputBindingDescription::default()
+        .binding(0)
+        .stride(std::mem::size_of::<GpuVertex>() as u32)
+        .input_rate(vk::VertexInputRate::VERTEX)];
+    let attrs = [
+        vk::VertexInputAttributeDescription::default()
+            .location(0)
+            .binding(0)
+            .format(vk::Format::R32G32B32_SFLOAT)
+            .offset(0),
+        vk::VertexInputAttributeDescription::default()
+            .location(1)
+            .binding(0)
+            .format(vk::Format::R32G32B32_SFLOAT)
+            .offset(12),
+        vk::VertexInputAttributeDescription::default()
+            .location(2)
+            .binding(0)
+            .format(vk::Format::R32G32_SFLOAT)
+            .offset(24),
+    ];
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+        .vertex_binding_descriptions(&binding)
+        .vertex_attribute_descriptions(&attrs);
+
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+
+    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1);
+
+    let raster = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .line_width(1.0);
+
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+
+    // Opaque writes depth; translucent shells test but don't write it.
+    let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(true)
+        .depth_write_enable(blend == Blend::Opaque)
+        .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
+
+    let blend_attachment = [match blend {
+        Blend::Opaque => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(false),
+        Blend::Alpha => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD),
+        Blend::Additive => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::ADD),
+    }];
+    let blend_state =
+        vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
+
+    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+
+    let color_formats = [color_format];
+    let mut rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats)
+        .depth_attachment_format(depth_format);
+
+    let info = vk::GraphicsPipelineCreateInfo::default()
+        .stages(&stages)
+        .vertex_input_state(&vertex_input)
+        .input_assembly_state(&input_assembly)
+        .viewport_state(&viewport_state)
+        .rasterization_state(&raster)
+        .multisample_state(&multisample)
+        .depth_stencil_state(&depth_stencil)
+        .color_blend_state(&blend_state)
+        .dynamic_state(&dynamic)
+        .layout(layout)
+        .push_next(&mut rendering);
+
+    let pipeline = unsafe {
+        device
+            .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+            .map_err(|(_, e)| anyhow!("create pipeline: {e}"))?[0]
+    };
+    Ok(pipeline)
+}
+
+/// Create a host-visible buffer and copy `data` into it.
+fn upload_buffer(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    data: &[u8],
+    usage: vk::BufferUsageFlags,
+    name: &str,
+) -> Result<GpuBuffer> {
+    let size = data.len().max(4) as vk::DeviceSize;
+    let buffer = unsafe {
+        device.create_buffer(
+            &vk::BufferCreateInfo::default()
+                .size(size)
+                .usage(usage)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE),
+            None,
+        )?
+    };
+    let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+    let allocation = allocator
+        .lock()
+        .unwrap()
+        .allocate(&AllocationCreateDesc {
+            name,
+            requirements,
+            location: MemoryLocation::CpuToGpu,
+            linear: true,
+            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+        })
+        .map_err(|e| anyhow!("allocate {name}: {e}"))?;
+    unsafe {
+        device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset())?;
+    }
+    if let Some(slice) = allocation.mapped_slice() {
+        // SAFETY: CpuToGpu memory is host-visible and mapped.
+        let dst = slice.as_ptr() as *mut u8;
+        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len()) };
+    } else {
+        return Err(anyhow!("{name}: allocation not host-visible"));
+    }
+    Ok(GpuBuffer {
+        buffer,
+        allocation: Some(allocation),
+    })
+}
+
+/// Allocate a descriptor set pointing at `view` sampled through `sampler`.
+fn allocate_texture_set(
+    device: &ash::Device,
+    pool: vk::DescriptorPool,
+    layout: vk::DescriptorSetLayout,
+    sampler: vk::Sampler,
+    view: vk::ImageView,
+) -> Result<vk::DescriptorSet> {
+    let layouts = [layout];
+    let set = unsafe {
+        device.allocate_descriptor_sets(
+            &vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(pool)
+                .set_layouts(&layouts),
+        )?[0]
+    };
+    let image_info = [vk::DescriptorImageInfo::default()
+        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        .image_view(view)];
+    let sampler_info = [vk::DescriptorImageInfo::default().sampler(sampler)];
+    let writes = [
+        vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+            .image_info(&image_info),
+        vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(1)
+            .descriptor_type(vk::DescriptorType::SAMPLER)
+            .image_info(&sampler_info),
+    ];
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
+    Ok(set)
+}
+
+/// Read, decode, upload a `.tex` and make its descriptor set.
+#[allow(clippy::too_many_arguments)]
+fn load_texture_set(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+    descriptor_pool: vk::DescriptorPool,
+    set_layout: vk::DescriptorSetLayout,
+    sampler: vk::Sampler,
+    fs: Option<&FileSystem>,
+    model_path: &str,
+) -> Result<(GpuImage, vk::DescriptorSet)> {
+    let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
+    let qualified = qualify_texture_path(model_path);
+    let bytes = fs.read(&qualified)?;
+    let tex = openstar_vfs::tex::decode(&bytes)?;
+    let image = GpuImage::upload_rgba(
+        device,
+        allocator,
+        queue,
+        command_pool,
+        tex.width,
+        tex.height,
+        &tex.rgba,
+        model_path,
+    )?;
+    let set = allocate_texture_set(device, descriptor_pool, set_layout, sampler, image.view)?;
+    Ok((image, set))
+}
+
+/// Dev/placeholder textures (solid BLANK fills under `Art/Dev`) are not real art
+/// and should not be drawn as scene geometry.
+fn is_placeholder_texture(path: &str) -> bool {
+    let p = path.to_ascii_lowercase().replace('\\', "/");
+    p.contains("/dev/") || p.contains("blank_")
+}
+
+/// Turn an M3 texture path (`Art\...\Foo.tex`, backslashes, no archive prefix)
+/// into a VFS-qualified path (`ClientData://Art/.../Foo.tex`).
+fn qualify_texture_path(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    format!("ClientData://{normalized}")
+}
+
+impl GpuImage {
+    /// Upload an RGBA8 image to a device-local texture, leaving it in
+    /// SHADER_READ_ONLY_OPTIMAL, via a staging buffer and a one-time submit.
+    #[allow(clippy::too_many_arguments)]
+    fn upload_rgba(
+        device: &ash::Device,
+        allocator: &Arc<Mutex<Allocator>>,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        name: &str,
+    ) -> Result<GpuImage> {
+        let format = vk::Format::R8G8B8A8_UNORM;
+        let extent = vk::Extent3D {
+            width: width.max(1),
+            height: height.max(1),
+            depth: 1,
+        };
+
+        let image = unsafe {
+            device.create_image(
+                &vk::ImageCreateInfo::default()
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(format)
+                    .extent(extent)
+                    .mip_levels(1)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
+                    .initial_layout(vk::ImageLayout::UNDEFINED),
+                None,
+            )?
+        };
+        let requirements = unsafe { device.get_image_memory_requirements(image) };
+        let allocation = allocator
+            .lock()
+            .unwrap()
+            .allocate(&AllocationCreateDesc {
+                name,
+                requirements,
+                location: MemoryLocation::GpuOnly,
+                linear: false,
+                allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+            })
+            .map_err(|e| anyhow!("allocate image {name}: {e}"))?;
+        unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
+
+        // Staging buffer with the pixels.
+        let staging = upload_buffer(
+            device,
+            allocator,
+            rgba,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            "scene.staging",
+        )?;
+
+        // One-time command buffer: transition, copy, transition.
+        let cb = unsafe {
+            device.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(command_pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )?[0]
+        };
+        unsafe {
+            device.begin_command_buffer(
+                cb,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+
+            let range = vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            };
+            texture_barrier(
+                device, cb, image, range,
+                vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE,
+                vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER,
+            );
+
+            let region = vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .image_extent(extent);
+            device.cmd_copy_buffer_to_image(
+                cb,
+                staging.buffer,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+
+            texture_barrier(
+                device, cb, image, range,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ,
+                vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER,
+            );
+
+            device.end_command_buffer(cb)?;
+            let cbs = [cb];
+            let submit = vk::SubmitInfo::default().command_buffers(&cbs);
+            device.queue_submit(queue, &[submit], vk::Fence::null())?;
+            device.queue_wait_idle(queue)?;
+            device.free_command_buffers(command_pool, &[cb]);
+        }
+
+        // Free the staging buffer now that the copy is done.
+        unsafe { device.destroy_buffer(staging.buffer, None) };
+        if let Some(a) = staging.allocation {
+            let _ = allocator.lock().unwrap().free(a);
+        }
+
+        let view = unsafe {
+            device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(format)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    }),
+                None,
+            )?
+        };
+
+        Ok(GpuImage {
+            image,
+            view,
+            allocation: Some(allocation),
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn texture_barrier(
+    device: &ash::Device,
+    cb: vk::CommandBuffer,
+    image: vk::Image,
+    range: vk::ImageSubresourceRange,
+    old: vk::ImageLayout,
+    new: vk::ImageLayout,
+    src_access: vk::AccessFlags,
+    dst_access: vk::AccessFlags,
+    src_stage: vk::PipelineStageFlags,
+    dst_stage: vk::PipelineStageFlags,
+) {
+    let barrier = vk::ImageMemoryBarrier::default()
+        .old_layout(old)
+        .new_layout(new)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .image(image)
+        .src_access_mask(src_access)
+        .dst_access_mask(dst_access)
+        .subresource_range(range);
+    unsafe {
+        device.cmd_pipeline_barrier(
+            cb,
+            src_stage,
+            dst_stage,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[barrier],
+        );
+    }
+}

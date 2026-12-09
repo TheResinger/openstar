@@ -175,6 +175,15 @@ fn main() -> ExitCode {
                             s.material,
                         );
                     }
+                    for (i, mat) in m.materials.iter().enumerate() {
+                        println!(
+                            "  material {i}: type={} blend={} flags=0x{:X} layers={}",
+                            mat.type_id,
+                            mat.blend,
+                            mat.flags,
+                            mat.layers.len(),
+                        );
+                    }
                     if let Some(out) = out_file {
                         if out.ends_with(".ppm") {
                             render_m3_ppm(&m, &out);

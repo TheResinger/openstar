@@ -44,3 +44,5 @@ egui = "0.30"
 egui-winit = "0.30"
 egui-ash-renderer = { version = "0.7", features = ["dynamic-rendering", "gpu-allocator"] }
 gpu-allocator = { version = "0.27", features = ["vulkan"], default-features = false }
+naga = { version = "31", features = ["wgsl-in", "spv-out"] } # pure-Rust WGSL -> SPIR-V, no external toolchain
+glam = "0.29" # math (matrices/vectors) for the 3D camera
