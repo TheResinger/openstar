@@ -19,6 +19,7 @@ use ash::vk;
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
+use crate::costume::Costume;
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::{sky::Sky, FileSystem};
 use std::collections::{HashMap, HashSet};
@@ -386,15 +387,40 @@ fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
     (i, f)
 }
 
-/// A character standing on the character-select stage: its skinned mesh, the
-/// animator looping its idle, and the posed bounds used to frame the camera.
+/// A character standing on the character-select stage: its skinned body mesh,
+/// the animator looping its idle, the costume pieces attached to the body
+/// skeleton (head/eyes/hair/…), and the posed bounds used to frame the camera.
 struct Character {
     mesh: Mesh,
     animator: Option<Animator>,
+    /// The body's bones, kept so attachments can be driven even when the body
+    /// has no animator (posed at bind).
+    body_bones: Vec<Bone>,
+    /// Costume pieces riding the body skeleton (face, eyes, hair, …).
+    attachments: Vec<Attachment>,
+    /// Per body bone: whether it's a soft-body "dangle" bone (tail/hair/cloth) held
+    /// at bind. Empty when the model has no physics. See [`dangle_bones`].
+    dangle: Vec<bool>,
     /// Centre of the standing (posed) figure, in model space.
     center: Vec3,
     /// Half-extents of the standing figure per axis; the largest is its height.
     extents: Vec3,
+}
+
+/// A costume piece attached to the body skeleton. The piece is a skinned model
+/// with its OWN skeleton that shares some bone ids with the body (see
+/// `CHARACTER_CUSTOMIZATION.md`): those shared bones are driven by the body's
+/// animated pose, so the piece rides the body; the piece's own bones (e.g. a
+/// head's facial bones) hang off them at their bind offset.
+struct Attachment {
+    mesh: Mesh,
+    /// For each piece bone, the body bone index whose skinning matrix drives it:
+    /// the bone's own shared id if it has one, else its nearest ancestor's. `None`
+    /// for a piece bone with no shared ancestor (stays at its bind position).
+    /// The piece is authored directly in the body's bind-world space, so applying
+    /// the body bone's skinning matrix (`world_pose · body_inverse_bind`) moves the
+    /// piece's vertices from bind to posed world exactly as it moves the body.
+    driver: Vec<Option<usize>>,
 }
 
 pub struct Scene {
@@ -605,6 +631,7 @@ impl Scene {
             device, allocator, queue, command_pool, descriptor_pool, set_layout, skin_set_layout,
             sampler, white_set, identity_skin_set, hero_model, fs, false, Mat4::IDENTITY, Vec4::ONE,
             pose.as_deref(),
+            None,
         )?;
 
         // --- skybox meshes (best-effort) ------------------------------------
@@ -667,11 +694,13 @@ impl Scene {
         })
     }
 
-    /// Show `model` as the selected character on the stage (replacing any current
-    /// one), skinned and looping its idle. The camera then frames it. Pass the
-    /// same `fs` the scene was built from so the body's textures resolve.
-    pub fn set_character(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+    /// Show `costume` as the selected character on the stage (replacing any
+    /// current one): the skinned body looping its idle, plus each costume piece
+    /// (head/eyes/hair/…) riding the body skeleton. The camera then frames it.
+    /// Pass the same `fs` the scene was built from so textures resolve.
+    pub fn set_character(&mut self, costume: &Costume, fs: Option<&FileSystem>) -> Result<()> {
         self.clear_character();
+        let model = &costume.body;
 
         let animator = if is_skinned(model) {
             Animator::new(model)
@@ -688,7 +717,100 @@ impl Scene {
         } else {
             None
         };
-        let mesh = build_mesh(
+        let mesh = self.build_character_mesh(model, pose.as_deref(), costume.body_texture.as_deref(), fs)?;
+
+        // The body's skinning matrices at t=0, to seed each attachment's initial
+        // pose so pieces sit correctly on the very first frame (before `update`).
+        let body_skin0 = pose.clone().unwrap_or_else(|| vec![Mat4::IDENTITY; model.bones.len()]);
+
+        // Diagnostic: OPENSTAR_ONLY_SLOT=<n> renders only that costume slot.
+        let only_slot: Option<u16> =
+            std::env::var("OPENSTAR_ONLY_SLOT").ok().and_then(|s| s.parse().ok());
+        let mut attachments = Vec::new();
+        for piece in &costume.pieces {
+            if only_slot.is_some_and(|s| s != piece.slot) {
+                continue;
+            }
+            let pm = &piece.model;
+            if !is_skinned(pm) {
+                log::warn!("costume piece (slot {}) not skinned; skipping", piece.slot);
+                continue;
+            }
+            let mut driver = piece_drivers(&pm.bones, &model.bones);
+            // Diagnostic: OPENSTAR_ATTACH_WHOLE rigidly binds the entire piece to
+            // the body's head bone (id 73), ignoring per-bone drivers.
+            if std::env::var("OPENSTAR_ATTACH_WHOLE").is_ok() {
+                if let Some(head) = model.bones.iter().position(|b| b.id == 73) {
+                    driver = vec![Some(head); pm.bones.len()];
+                }
+            }
+            let shared = driver.iter().filter(|x| x.is_some()).count();
+            if shared == 0 {
+                log::warn!(
+                    "costume piece (slot {}) shares no bone id with the body; skipping",
+                    piece.slot
+                );
+                continue;
+            }
+            let init = attachment_skin(&driver, &body_skin0);
+            let pmesh = self.build_character_mesh(pm, Some(&init), piece.texture.as_deref(), fs)?;
+            log::info!(
+                "scene: costume piece slot {} ({} verts, {} bones, {} driven)",
+                piece.slot,
+                pm.vertices.len(),
+                pm.bones.len(),
+                shared,
+            );
+            attachments.push(Attachment { mesh: pmesh, driver });
+        }
+
+        // Soft-body dangle chains (tail/hair/cloth) are driven by a physics table
+        // we don't simulate yet; their raw idle keyframes fling out. Hold them at
+        // bind so they hang naturally. Only models that carry a physics table have
+        // them, so gate on that to leave rigged-everywhere models untouched.
+        let dangle = if model.has_physics {
+            let d = dangle_bones(&model.bones);
+            let count = d.iter().filter(|&&x| x).count();
+            if count > 0 {
+                log::info!("scene: holding {} dangle bone(s) at bind", count);
+            }
+            d
+        } else {
+            Vec::new()
+        };
+
+        // Frame from the standing pose's bounds, not the animation-inclusive aabb.
+        let (center, extents) = posed_bounds(model, pose.as_deref());
+        log::info!(
+            "scene: character ({} verts, {} bones, {} pieces, extents {:.2},{:.2},{:.2})",
+            model.vertices.len(),
+            model.bones.len(),
+            attachments.len(),
+            extents.x,
+            extents.y,
+            extents.z,
+        );
+        self.character = Some(Character {
+            mesh,
+            animator,
+            body_bones: model.bones.clone(),
+            attachments,
+            dangle,
+            center,
+            extents,
+        });
+        Ok(())
+    }
+
+    /// Build a skinned character/costume mesh with the scene's shared resources.
+    fn build_character_mesh(
+        &self,
+        model: &Model,
+        pose: Option<&[Mat4]>,
+        tex_override: Option<&str>,
+        fs: Option<&FileSystem>,
+    ) -> Result<Mesh> {
+        build_mesh(
             &self.device,
             &self.allocator,
             self.queue,
@@ -704,32 +826,18 @@ impl Scene {
             false,
             Mat4::IDENTITY,
             Vec4::ONE,
-            pose.as_deref(),
-        )?;
-
-        // Frame from the standing pose's bounds, not the animation-inclusive aabb.
-        let (center, extents) = posed_bounds(model, pose.as_deref());
-        log::info!(
-            "scene: character ({} verts, {} bones, extents {:.2},{:.2},{:.2})",
-            model.vertices.len(),
-            model.bones.len(),
-            extents.x,
-            extents.y,
-            extents.z,
-        );
-        self.character = Some(Character {
-            mesh,
-            animator,
-            center,
-            extents,
-        });
-        Ok(())
+            pose,
+            tex_override,
+        )
     }
 
     /// Remove the character from the stage (back to framing the planet).
     pub fn clear_character(&mut self) {
         if let Some(mut c) = self.character.take() {
             c.mesh.destroy(&self.device, &self.allocator);
+            for att in &mut c.attachments {
+                att.mesh.destroy(&self.device, &self.allocator);
+            }
         }
     }
 
@@ -743,25 +851,53 @@ impl Scene {
             write_skin_buffer(buf, &anim.pose(elapsed_ms));
         }
         if let Some(c) = &mut self.character {
-            if let (Some(anim), Some(buf)) = (&c.animator, &mut c.mesh.skin_buffer) {
-                // OPENSTAR_CHAR_POSE_MS freezes the character at an absolute track
-                // time (a diagnostic); otherwise it loops its idle.
-                let mats = if std::env::var("OPENSTAR_CHAR_IDENTITY").is_ok() {
-                    // Diagnostic: all-identity skin = raw authored vertex positions.
-                    vec![Mat4::IDENTITY; anim.bind.len()]
-                } else if std::env::var("OPENSTAR_CHAR_BIND").is_ok() {
-                    // Diagnostic: the file's forward bind matrices.
-                    anim.bind.clone()
-                } else {
-                    match std::env::var("OPENSTAR_CHAR_POSE_MS")
-                        .ok()
-                        .and_then(|s| s.parse::<f32>().ok())
-                    {
-                        Some(t) => anim.pose_absolute(t),
-                        None => anim.pose(elapsed_ms),
+            // The body's skinning matrices this frame; reused to drive the pieces.
+            let body_skin = match &c.animator {
+                Some(anim) => {
+                    // OPENSTAR_CHAR_POSE_MS freezes the character at an absolute
+                    // track time (a diagnostic); otherwise it loops its idle.
+                    if std::env::var("OPENSTAR_CHAR_IDENTITY").is_ok() {
+                        // Diagnostic: all-identity skin = raw authored positions.
+                        Some(vec![Mat4::IDENTITY; anim.bind.len()])
+                    } else if std::env::var("OPENSTAR_CHAR_BIND").is_ok() {
+                        // Diagnostic: the file's forward bind matrices.
+                        Some(anim.bind.clone())
+                    } else {
+                        Some(
+                            match std::env::var("OPENSTAR_CHAR_POSE_MS")
+                                .ok()
+                                .and_then(|s| s.parse::<f32>().ok())
+                            {
+                                Some(t) => anim.pose_absolute(t),
+                                None => anim.pose(elapsed_ms),
+                            },
+                        )
                     }
-                };
-                write_skin_buffer(buf, &mats);
+                }
+                None if !c.attachments.is_empty() => {
+                    Some(skin_matrices(&c.body_bones, None))
+                }
+                None => None,
+            };
+            if let Some(mut body_skin) = body_skin {
+                // Hold soft-body dangle bones at bind (identity skin = authored
+                // bind position) instead of their flung idle keyframes.
+                for (i, &is_dangle) in c.dangle.iter().enumerate() {
+                    if is_dangle && i < body_skin.len() {
+                        body_skin[i] = Mat4::IDENTITY;
+                    }
+                }
+                if let Some(buf) = &mut c.mesh.skin_buffer {
+                    write_skin_buffer(buf, &body_skin);
+                }
+                // Each costume piece rides the body: its bones are skinned by the
+                // body bone (same id) that drives them.
+                for att in &mut c.attachments {
+                    if let Some(buf) = &mut att.mesh.skin_buffer {
+                        let mats = attachment_skin(&att.driver, &body_skin);
+                        write_skin_buffer(buf, &mats);
+                    }
+                }
             }
         }
     }
@@ -836,7 +972,12 @@ impl Scene {
             }
             // The character stands on the stage; otherwise the planet is the hero.
             match &self.character {
-                Some(c) => self.draw_mesh(cb, &c.mesh, mvp_scene, light, false),
+                Some(c) => {
+                    self.draw_mesh(cb, &c.mesh, mvp_scene, light, false);
+                    for att in &c.attachments {
+                        self.draw_mesh(cb, &att.mesh, mvp_scene, light, false);
+                    }
+                }
                 None => self.draw_mesh(cb, &self.planet, mvp_scene, light, false),
             }
         }
@@ -912,6 +1053,9 @@ impl Drop for Scene {
             self.planet.destroy(&self.device, &self.allocator);
             if let Some(c) = &mut self.character {
                 c.mesh.destroy(&self.device, &self.allocator);
+                for att in &mut c.attachments {
+                    att.mesh.destroy(&self.device, &self.allocator);
+                }
             }
             for mesh in &mut self.skybox {
                 mesh.destroy(&self.device, &self.allocator);
@@ -971,6 +1115,11 @@ fn build_mesh(
     // Per-bone skinning matrices when this mesh is skinned; `None` renders it
     // static (each vertex bound rigidly to the shared identity skin).
     pose: Option<&[Mat4]>,
+    // When set, every submesh paints with this one VFS-qualified texture instead
+    // of its own material texture. Used for costume pieces (e.g. a head) whose
+    // in-file textures are dev placeholders; the real texture comes from
+    // `ItemDisplay.skinColorMap`. Also bypasses the placeholder-skip.
+    tex_override: Option<&str>,
 ) -> Result<Mesh> {
     let skinned = pose.is_some();
     let vertices: Vec<GpuVertex> = model
@@ -1004,6 +1153,26 @@ fn build_mesh(
     let mut alpha_draws = Vec::new();
     let mut additive_draws = Vec::new();
 
+    // A costume piece's override texture: resolved once, used for every submesh.
+    let override_set = match tex_override {
+        Some(p) if !p.is_empty() => Some(
+            match load_texture_set(
+                device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler, fs,
+                p,
+            ) {
+                Ok((img, set)) => {
+                    textures.push(img);
+                    set
+                }
+                Err(e) => {
+                    log::warn!("costume texture {p} unavailable: {e}");
+                    white_set
+                }
+            },
+        ),
+        _ => None,
+    };
+
     for sm in &model.submeshes {
         if sm.index_count == 0 {
             continue;
@@ -1017,33 +1186,37 @@ fn build_mesh(
             .and_then(|ti| model.textures.get(ti))
             .map(|t| t.path.as_str());
 
-        // Skip dev-placeholder shells (e.g. Art/Dev/BLANK_Black).
-        if path.is_some_and(is_placeholder_texture) {
-            continue;
-        }
-
-        let set = match path {
-            Some(p) if !p.is_empty() => {
-                if let Some(&s) = sets_by_path.get(p) {
-                    s
-                } else {
-                    match load_texture_set(
-                        device, allocator, queue, command_pool, descriptor_pool, set_layout,
-                        sampler, fs, p,
-                    ) {
-                        Ok((img, set)) => {
-                            textures.push(img);
-                            sets_by_path.insert(p.to_string(), set);
-                            set
-                        }
-                        Err(e) => {
-                            log::warn!("scene texture {p} unavailable: {e}");
-                            white_set
+        let set = match override_set {
+            Some(s) => s,
+            None => {
+                // Skip dev-placeholder shells (e.g. Art/Dev/BLANK_Black).
+                if path.is_some_and(is_placeholder_texture) {
+                    continue;
+                }
+                match path {
+                    Some(p) if !p.is_empty() => {
+                        if let Some(&s) = sets_by_path.get(p) {
+                            s
+                        } else {
+                            match load_texture_set(
+                                device, allocator, queue, command_pool, descriptor_pool,
+                                set_layout, sampler, fs, p,
+                            ) {
+                                Ok((img, set)) => {
+                                    textures.push(img);
+                                    sets_by_path.insert(p.to_string(), set);
+                                    set
+                                }
+                                Err(e) => {
+                                    log::warn!("scene texture {p} unavailable: {e}");
+                                    white_set
+                                }
+                            }
                         }
                     }
+                    _ => white_set,
                 }
             }
-            _ => white_set,
         };
 
         let draw = DrawCall {
@@ -1164,6 +1337,7 @@ fn load_sky_meshes(
         match build_mesh(
             device, allocator, queue, command_pool, descriptor_pool, set_layout, skin_set_layout,
             sampler, white_set, identity_skin_set, &model, Some(fs), billboard, rotation, tint, None,
+            None,
         ) {
             Ok(mesh) => meshes.push(mesh),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
@@ -1239,9 +1413,17 @@ impl Animator {
     /// window; the idle is the first looping sequence (else the first sequence).
     fn new(model: &Model) -> Option<Animator> {
         let anims = &model.animations;
-        let idle = anims
-            .iter()
-            .find(|a| a.loops() && a.end_ms > a.start_ms)
+        // OPENSTAR_IDLE_SEQ=<id> forces a specific sequence (tuning). Otherwise the
+        // first looping sequence. NOTE: these character models carry hundreds of
+        // sequences on one global timeline, and the right character-select idle is
+        // a specific named sequence (Sequence2.tbl → "Idle"); picking it faithfully
+        // is a follow-up (see the tail-physics / idle note). Heuristics like
+        // "longest loop" land on emotes/leans, so the simple first-loop pick stands
+        // until the name lookup is in.
+        let forced: Option<u16> = std::env::var("OPENSTAR_IDLE_SEQ").ok().and_then(|s| s.parse().ok());
+        let idle = forced
+            .and_then(|id| anims.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms))
+            .or_else(|| anims.iter().find(|a| a.loops() && a.end_ms > a.start_ms))
             .or_else(|| anims.iter().find(|a| a.end_ms > a.start_ms))?;
         // Bind reference per bone. By default the file's authored inverse-bind
         // matrix (consistent across the whole skeleton); the derived first-key
@@ -1282,6 +1464,7 @@ impl Animator {
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
         self.pose_absolute(self.start_ms + elapsed_ms.rem_euclid(self.duration_ms.max(1.0)))
     }
+
 
     /// Skinning matrices for an absolute track time (no wrapping) — a diagnostic.
     fn pose_absolute(&self, t: f32) -> Vec<Mat4> {
@@ -1342,16 +1525,61 @@ fn posed_bounds(model: &Model, pose: Option<&[Mat4]>) -> (Vec3, Vec3) {
     ((min + max) * 0.5, (max - min) * 0.5)
 }
 
+/// Debug (no GPU): run the real posing + attachment math and print the posed
+/// world bounds of the body and each costume piece, so placement can be checked
+/// numerically. A piece's bounds should fall within the body's and at the right
+/// region (e.g. a head at the body's head end).
+pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
+    let t_ms = std::env::var("OPENSTAR_DEBUG_T")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(t_ms_in);
+    let body = &costume.body;
+    let animator = Animator::new(body);
+    let body_skin = match &animator {
+        Some(a) => a.pose(t_ms),
+        None => skin_matrices(&body.bones, None),
+    };
+    let (bc, be) = posed_bounds(body, Some(&body_skin));
+    println!(
+        "body posed  center [{:.2} {:.2} {:.2}]  half-extents [{:.2} {:.2} {:.2}]  (y range {:.2}..{:.2})",
+        bc.x, bc.y, bc.z, be.x, be.y, be.z, bc.y - be.y, bc.y + be.y,
+    );
+    // Ground truth: where the body's own key bones sit when posed. The head
+    // (id 73) should be at the "up" end; low-id root bones near the feet/base.
+    let body_world = world_transforms(&body.bones, Some(t_ms.max(1.0)));
+    for (i, b) in body.bones.iter().enumerate() {
+        if matches!(b.id, 1 | 62 | 73 | 128) {
+            let p = body_world[i].w_axis.truncate();
+            println!("  body bone id {} (idx {i}) posed pos [{:.2} {:.2} {:.2}]", b.id, p.x, p.y, p.z);
+        }
+    }
+    for piece in &costume.pieces {
+        let pm = &piece.model;
+        if !is_skinned(pm) {
+            continue;
+        }
+        let driver = piece_drivers(&pm.bones, &body.bones);
+        let pskin = attachment_skin(&driver, &body_skin);
+        let (pc, pe) = posed_bounds(pm, Some(&pskin));
+        println!(
+            "piece slot {} center [{:.2} {:.2} {:.2}]  half-extents [{:.2} {:.2} {:.2}]  (y range {:.2}..{:.2})",
+            piece.slot, pc.x, pc.y, pc.z, pe.x, pe.y, pe.z, pc.y - pe.y, pc.y + pe.y,
+        );
+    }
+}
+
 /// A front, upright camera framing a character on the stage. The up axis is the
 /// figure's tallest extent; it's viewed along its shallowest horizontal axis (so
 /// the wider dimension — a humanoid's shoulders — faces the camera), at a
 /// distance that fits its height in the vertical field of view.
 fn character_view(c: &Character, _t: f32) -> (Mat4, Vec3, Vec3) {
-    // WildStar character models stand along -Y (head up at -Y) and face -Z, so
-    // the camera looks along -Z to see the figure's front. Both are overridable
-    // for tuning via OPENSTAR_CHAR_UP / OPENSTAR_CHAR_FRONT (e.g. "z", "-y").
+    // WildStar character models stand along -Y (head up at -Y) and face +Z, so
+    // the camera sits on the +Z side (looking along -Z) to see the figure's
+    // front rather than its back. Both are overridable for tuning via
+    // OPENSTAR_CHAR_UP / OPENSTAR_CHAR_FRONT (e.g. "z", "-y").
     let up = axis_env("OPENSTAR_CHAR_UP").unwrap_or(Vec3::NEG_Y);
-    let front = axis_env("OPENSTAR_CHAR_FRONT").unwrap_or(Vec3::NEG_Z);
+    let front = axis_env("OPENSTAR_CHAR_FRONT").unwrap_or(Vec3::Z);
 
     // Height is the extent along the up axis; depth is along the view direction.
     let half_h = c.extents.dot(up.abs()).max(0.1);
@@ -1380,6 +1608,80 @@ fn axis_env(var: &str) -> Option<Vec3> {
         "z" | "Z" => Some(signed_axis(2, sign)),
         _ => None,
     }
+}
+
+/// Identify soft-body "dangle" bones (tail, hair, cloth) to hold at their bind
+/// pose. WildStar drives these from a physics table at runtime (see
+/// `tail-physics` notes); we don't simulate it, so the raw idle keyframes fling
+/// them (e.g. the Aurin tail swings out horizontally). As an interim, this holds
+/// them still at bind, which reads as a natural hang.
+///
+/// A dangle bone is one in a long *leaf chain of key-less bones*: the model's
+/// structural skeleton carries global KeyBoneIds (spine, limbs, fingers), while
+/// the secondary physics chains are built from bones with no id (`0xFFFF`). So a
+/// dangle chain is a bone whose entire subtree is key-less and runs at least
+/// [`DANGLE_MIN_DEPTH`] bones deep; the top such bone (its parent is *not* a pure
+/// key-less subtree) roots the chain, and every bone below it dangles. Finger
+/// tips (one key-less bone under a keyed finger) are too shallow to qualify.
+fn dangle_bones(bones: &[Bone]) -> Vec<bool> {
+    const DANGLE_MIN_DEPTH: usize = 3;
+    let n = bones.len();
+    // children[i]: indices of bones whose parent is i (parents precede children).
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, b) in bones.iter().enumerate() {
+        if let Some(p) = b.parent.filter(|&p| p < n) {
+            children[p].push(i);
+        }
+    }
+    // Pass 1 (leaf-ward → root, i.e. reverse index): is this bone's whole subtree
+    // key-less, and how deep does it run?
+    let mut pure = vec![false; n];
+    let mut depth = vec![0usize; n];
+    for i in (0..n).rev() {
+        let keyless = bones[i].id == u16::MAX;
+        let kids_pure = children[i].iter().all(|&c| pure[c]);
+        pure[i] = keyless && kids_pure;
+        depth[i] = 1 + children[i].iter().map(|&c| depth[c]).max().unwrap_or(0);
+    }
+    // Pass 2 (root → leaf): a dangle root is a pure, deep bone whose parent is not
+    // pure; everything under a dangle bone dangles too.
+    let mut dangle = vec![false; n];
+    for i in 0..n {
+        let parent_pure = bones[i].parent.is_some_and(|p| p < n && pure[p]);
+        let is_root = pure[i] && depth[i] >= DANGLE_MIN_DEPTH && !parent_pure;
+        dangle[i] = is_root || bones[i].parent.is_some_and(|p| p < i && dangle[p]);
+    }
+    dangle
+}
+
+/// For each piece bone, the body bone index whose skinning matrix drives it: the
+/// bone's own shared id if it has one, else its nearest ancestor's (parents
+/// precede children in these files). `None` if no ancestor shares a body id.
+fn piece_drivers(piece_bones: &[Bone], body_bones: &[Bone]) -> Vec<Option<usize>> {
+    let mut driver = vec![None; piece_bones.len()];
+    for (i, b) in piece_bones.iter().enumerate() {
+        let own = (b.id != u16::MAX)
+            .then(|| body_bones.iter().position(|bb| bb.id == b.id))
+            .flatten();
+        driver[i] = own.or_else(|| b.parent.filter(|&p| p < i).and_then(|p| driver[p]));
+    }
+    driver
+}
+
+/// Skinning matrices for a costume piece riding the body skeleton. The piece is
+/// authored in the body's bind-world space (its own inverse-bind is identity), so
+/// each piece bone is skinned with the BODY's skinning matrix (`world_pose *
+/// body_inverse_bind`) for the body bone that drives it — moving the piece's
+/// vertices from bind to posed world exactly as that bone moves the body. Bones
+/// with no driver stay at their bind position (identity).
+fn attachment_skin(driver: &[Option<usize>], body_skin: &[Mat4]) -> Vec<Mat4> {
+    driver
+        .iter()
+        .map(|d| match d {
+            Some(bi) if *bi < body_skin.len() => body_skin[*bi],
+            _ => Mat4::IDENTITY,
+        })
+        .collect()
 }
 
 /// M3 bone inheritance flags (a bone may opt out of inheriting a component).
@@ -1829,7 +2131,13 @@ fn is_placeholder_texture(path: &str) -> bool {
 /// prefix) into a VFS-qualified path (`ClientData://Art/.../Foo.tex`).
 fn qualify_path(path: &str) -> String {
     let normalized = path.replace('\\', "/");
-    format!("ClientData://{normalized}")
+    // Already qualified (e.g. a costume texture override that carries its own
+    // archive prefix) — leave it as-is rather than double-prefixing.
+    if normalized.contains("://") {
+        normalized
+    } else {
+        format!("ClientData://{normalized}")
+    }
 }
 
 impl GpuImage {

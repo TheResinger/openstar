@@ -239,9 +239,13 @@ impl GfxContext {
 
     /// Show `model` as the selected character on the stage (char-select). No-op
     /// until a scene exists.
-    pub fn set_character(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+    pub fn set_character(
+        &mut self,
+        costume: &crate::costume::Costume,
+        fs: Option<&FileSystem>,
+    ) -> Result<()> {
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_character(model, fs)?;
+            scene.set_character(costume, fs)?;
         }
         Ok(())
     }

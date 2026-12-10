@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
+mod costume;
 mod renderer;
 mod scene;
 
@@ -203,38 +204,6 @@ fn load_login_model(fs: &FileSystem) -> anyhow::Result<openstar_vfs::m3::Model> 
     Ok(openstar_vfs::m3::Model::parse(&bytes)?)
 }
 
-/// Resolve a character's base body model path from `Race.tbl`: the race id keys a
-/// record whose male/female asset path (by `sex`, 0 = male, 1 = female) is the
-/// body `.m3`, e.g. `Art\Character\Human\Male\Human_M.M3`.
-fn resolve_body_path(fs: &FileSystem, race_id: u8, sex: u8) -> Option<String> {
-    let bytes = fs.read("ClientData://DB/Race.tbl").ok()?;
-    let race = openstar_vfs::tbl::Tbl::parse(&bytes).ok()?;
-    let record = race.record_for_id(race_id as u32)?;
-    let field = race.field_index(if sex == 1 {
-        "femaleAssetPath"
-    } else {
-        "maleAssetPath"
-    })?;
-    let raw = race.get_string(record, field);
-    (!raw.is_empty()).then(|| format!("ClientData://{}", raw.replace('\\', "/")))
-}
-
-/// Resolve and parse a character's base body model (no gear/customization yet).
-fn load_body_model(fs: &FileSystem, race_id: u8, sex: u8) -> Option<openstar_vfs::m3::Model> {
-    let path = resolve_body_path(fs, race_id, sex)?;
-    match fs.read(&path).map(|b| openstar_vfs::m3::Model::parse(&b)) {
-        Ok(Ok(model)) => Some(model),
-        Ok(Err(e)) => {
-            log::warn!("body {path} parse failed: {e}");
-            None
-        }
-        Err(e) => {
-            log::warn!("body {path} unavailable: {e}");
-            None
-        }
-    }
-}
-
 /// Read a `.tex` from the VFS, decode it, and upload it to egui.
 fn load_texture(
     ctx: &egui::Context,
@@ -310,9 +279,9 @@ impl App {
             gfx.clear_character();
             return;
         };
-        match load_body_model(fs, ch.race, ch.sex) {
-            Some(model) => {
-                if let Err(e) = gfx.set_character(&model, Some(fs)) {
+        match costume::assemble(fs, ch) {
+            Some(costume) => {
+                if let Err(e) = gfx.set_character(&costume, Some(fs)) {
                     self.login.push_log(format!("character model unavailable: {e}"));
                     gfx.clear_character();
                 }
@@ -532,6 +501,17 @@ fn main() -> anyhow::Result<()> {
 
     let cfg = ServerConfig::load_or_default(CONFIG_PATH);
     let data_cfg = DataConfig::load(CONFIG_PATH);
+
+    // Dev tool: `--dump-costume <race> <sex>` assembles a character's costume
+    // from the mounted data and prints it (no window). Verifies the costume chain
+    // against real data headlessly.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--dump-costume") {
+        let race: u8 = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let sex: u8 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0);
+        return dump_costume(&data_cfg, race, sex);
+    }
+
     log::info!("server target {}:{}", cfg.host, cfg.port);
 
     let event_loop = EventLoop::new()?;
@@ -539,6 +519,70 @@ fn main() -> anyhow::Result<()> {
 
     let mut app = App::new(cfg, &data_cfg);
     event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+/// Assemble and print a character's costume (dev tool; see `--dump-costume`).
+fn dump_costume(data_cfg: &DataConfig, race: u8, sex: u8) -> anyhow::Result<()> {
+    let dir = data_cfg.resolve_data_dir();
+    let fs = FileSystem::mount(&dir)?;
+    let ch = Character {
+        id: 0,
+        name: "probe".into(),
+        sex,
+        race,
+        ..sample_characters().into_iter().next().unwrap()
+    };
+    match costume::assemble(&fs, &ch) {
+        Some(c) => {
+            println!(
+                "body: {} verts, {} bones, {} submeshes; skin tex {:?}",
+                c.body.vertices.len(),
+                c.body.bones.len(),
+                c.body.submeshes.len(),
+                c.body_texture,
+            );
+            println!("pieces: {}", c.pieces.len());
+            for p in &c.pieces {
+                let nbones = p.model.bones.len();
+                let max_idx = p
+                    .model
+                    .vertices
+                    .iter()
+                    .flat_map(|v| v.bone_indices)
+                    .max()
+                    .unwrap_or(0);
+                let oob = p
+                    .model
+                    .vertices
+                    .iter()
+                    .filter(|v| v.bone_indices.iter().any(|&b| b as usize >= nbones))
+                    .count();
+                let zero_w = p
+                    .model
+                    .vertices
+                    .iter()
+                    .filter(|v| v.bone_weights.iter().sum::<f32>() < 0.001)
+                    .count();
+                let (ymin, ymax) = p
+                    .model
+                    .vertices
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                        (lo.min(v.position[1]), hi.max(v.position[1]))
+                    });
+                println!(
+                    "  slot {}: {} verts, {nbones} bones, max bone_idx {max_idx}, {oob} oob, {zero_w} zero-weight, raw y {ymin:.2}..{ymax:.2}, tex {:?}",
+                    p.slot,
+                    p.model.vertices.len(),
+                    p.texture,
+                );
+            }
+            println!("--- posed bounds (idle t=500ms) ---");
+            scene::debug_costume_bounds(&c, 500.0);
+        }
+        None => println!("no costume (base body did not resolve)"),
+    }
     Ok(())
 }
 
