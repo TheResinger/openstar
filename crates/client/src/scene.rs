@@ -39,6 +39,10 @@ const LOGIN_CAMERA: &str = "ClientData://Art/Cinematics/Zones/Login/Camera_Login
 /// Vertical field of view for the login camera.
 const FOV_Y: f32 = 45.0;
 
+/// Time of day (seconds since midnight) at which we sample the sky's per-model
+/// placement tracks. Noon is the reference's default game clock.
+const NOON_SECONDS: u32 = 43_200;
+
 /// How far the camera sits from the planet, in planet radii. Frames the planet
 /// large and central as a login backdrop.
 const FRAMING_RADII: f32 = 1.8;
@@ -52,13 +56,15 @@ struct GpuVertex {
     uv: [f32; 2],
 }
 
-/// Push constants: the combined model-view-projection matrix and a world-space
-/// light direction (xyz; w = 1 marks an unlit/emissive mesh).
+/// Push constants: the combined model-view-projection matrix, a world-space
+/// light direction (xyz; w = 1 marks an unlit/emissive mesh), and an RGBA tint
+/// multiplied into the sampled texture.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct PushConstants {
     mvp: [f32; 16],
     light_dir: [f32; 4],
+    tint: [f32; 4],
 }
 
 /// How a submesh's material composites with what's already drawn.
@@ -117,6 +123,12 @@ struct Mesh {
     billboard: bool,
     /// Model-space centre of the mesh (its AABB centre), the billboard pivot.
     anchor: Vec3,
+    /// Placement rotation from the `.sky` model's sampled direction (identity
+    /// for the planet and for untracked models). Applied before the sky view.
+    rotation: Mat4,
+    /// Time-of-day tint from the `.sky` model's track (white for the planet and
+    /// for untracked models), multiplied into the material colour.
+    tint: Vec4,
 }
 
 impl Mesh {
@@ -321,6 +333,21 @@ fn billboard_mvp(proj: Mat4, view_rot: Mat4, anchor: Vec3) -> Mat4 {
     proj * model_view
 }
 
+/// The placement rotation a `.sky` model gets from its sampled direction
+/// (`elevation`/`azimuth` in degrees). Mirrors the reference's
+/// `SkyLighting.ModelRotation` fed into a Godot `Basis` whose columns are that
+/// matrix's rows, reproduced here directly as a glam column-major rotation.
+fn sky_model_rotation(elevation: f32, azimuth: f32) -> Mat4 {
+    let (sa, ca) = elevation.to_radians().sin_cos();
+    let (sb, cb) = azimuth.to_radians().sin_cos();
+    let cols = Mat3::from_cols(
+        Vec3::new(cb, 0.0, -sb),
+        Vec3::new(sb * sa, ca, cb * sa),
+        Vec3::new(sb * ca, -sa, cb * ca),
+    );
+    Mat4::from_mat3(cols)
+}
+
 /// Find the keyframe segment containing `t_ms`: the index of the key at or
 /// before `t_ms` and the `[0, 1]` blend to the next key.
 fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
@@ -479,7 +506,7 @@ impl Scene {
         // --- planet mesh ----------------------------------------------------
         let planet = build_mesh(
             device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
-            white_set, planet_model, fs, false,
+            white_set, planet_model, fs, false, Mat4::IDENTITY, Vec4::ONE,
         )?;
 
         // --- skybox meshes (best-effort) ------------------------------------
@@ -582,9 +609,12 @@ impl Scene {
             // Billboard sprites get a per-frame camera-facing matrix.
             for mesh in &self.skybox {
                 let mvp = if mesh.billboard {
-                    billboard_mvp(proj, view_rot, mesh.anchor)
+                    // Place the sprite's pivot by its sampled direction, then
+                    // face it to the camera at that rotated position.
+                    let anchor = mesh.rotation.transform_point3(mesh.anchor);
+                    billboard_mvp(proj, view_rot, anchor)
                 } else {
-                    mvp_sky
+                    mvp_sky * mesh.rotation
                 };
                 self.draw_mesh(cb, mesh, mvp, light, true);
             }
@@ -606,6 +636,7 @@ impl Scene {
         let push = PushConstants {
             mvp: mvp.to_cols_array(),
             light_dir: [light.x, light.y, light.z, if sky { 1.0 } else { 0.0 }],
+            tint: mesh.tint.to_array(),
         };
         device.cmd_bind_vertex_buffers(cb, 0, &[mesh.vertex_buffer.buffer], &[0]);
         device.cmd_bind_index_buffer(cb, mesh.index_buffer.buffer, 0, vk::IndexType::UINT32);
@@ -694,6 +725,8 @@ fn build_mesh(
     model: &Model,
     fs: Option<&FileSystem>,
     billboard: bool,
+    rotation: Mat4,
+    tint: Vec4,
 ) -> Result<Mesh> {
     let vertices: Vec<GpuVertex> = model
         .vertices
@@ -784,6 +817,8 @@ fn build_mesh(
         additive_draws,
         billboard,
         anchor,
+        rotation,
+        tint,
     })
 }
 
@@ -823,27 +858,36 @@ fn load_sky_meshes(
         // quad that must face the camera; domes and nebulae do not set it.
         let billboard = sm.kind & 0x1 != 0;
 
-        // A backdrop shell (dome / nebula) is drawn camera-centred at the sky
-        // origin, so all its geometry must sit at some distance from that origin.
-        // A few sky models (e.g. the Halon Ring volumetric nebula) are authored
-        // around a point the sky system later *places* in the world — their
-        // geometry reaches the origin, and drawn camera-centred they smear
-        // through the camera. We don't yet parse the per-model placement (the
-        // SkyModel track's direction), so skip such a model rather than render
-        // the smear. Billboards are exempt (placed by their anchor). Real shells
-        // here keep their nearest vertex ~1 unit out; the threshold leaves a wide
-        // margin.
-        const SKY_ORIGIN_CLEARANCE: f32 = 0.25;
+        // Per-model placement: each sky model carries a time-of-day track of a
+        // direction (where it sits on the sky dome) and a tint. The reference
+        // places models at noon (its default clock, 43200s) and applies the
+        // direction as a rotation-only transform (no translation) plus the tint.
+        // An untracked model stays at identity with a white tint.
+        let (rotation, tint) = match sm.sample(NOON_SECONDS) {
+            Some(v) => (
+                sky_model_rotation(v.elevation, v.azimuth),
+                Vec4::from_array(v.tint),
+            ),
+            None => (Mat4::IDENTITY, Vec4::ONE),
+        };
+
+        // Guard against a genuinely degenerate shell: a non-billboard backdrop
+        // is drawn camera-centred (rotation only), so a vertex *at* the origin
+        // sits on the camera and smears across the view. Measure only indexed
+        // (rendered) vertices — unreferenced padding verts often sit at the
+        // origin and must not count. Real shells keep well clear of it.
+        const SKY_ORIGIN_CLEARANCE: f32 = 1e-3;
         if !billboard {
             let nearest = model
-                .vertices
+                .indices
                 .iter()
+                .filter_map(|&i| model.vertices.get(i as usize))
                 .map(|v| Vec3::from_array(v.position).length())
                 .fold(f32::INFINITY, f32::min);
             if nearest < SKY_ORIGIN_CLEARANCE {
                 log::warn!(
-                    "skybox model {qualified} passes through the sky origin \
-                     (nearest vertex {nearest:.3}); needs per-model placement — skipping"
+                    "skybox model {qualified} has geometry on the sky origin \
+                     (nearest used vertex {nearest:.4}) — skipping"
                 );
                 continue;
             }
@@ -851,7 +895,7 @@ fn load_sky_meshes(
 
         match build_mesh(
             device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
-            white_set, &model, Some(fs), billboard,
+            white_set, &model, Some(fs), billboard, rotation, tint,
         ) {
             Ok(mesh) => meshes.push(mesh),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
