@@ -409,6 +409,11 @@ pub struct Scene {
     /// `draw` falls back to a slow generic orbit.
     camera: Option<CameraRig>,
     start: Instant,
+    /// Drives the hero's idle animation each frame (into `planet.skin_buffer`),
+    /// when the hero is skinned and has a loopable sequence. `None` leaves the
+    /// hero at whatever static pose it was built with (bind pose, or a frozen
+    /// `OPENSTAR_POSE_MS`).
+    animator: Option<Animator>,
 }
 
 impl Scene {
@@ -552,7 +557,26 @@ impl Scene {
             .and_then(|path| fs.and_then(|fs| load_model(fs, &path)));
         let hero_model: &Model = hero_override.as_ref().unwrap_or(planet_model);
 
-        let pose = skin_pose(hero_model);
+        // A skinned hero animates its idle in-scene unless OPENSTAR_POSE_MS pins
+        // it to one frame (a dev probe). The initial pose it's built with is that
+        // frozen frame, the idle's first frame, or the bind pose.
+        let static_pose_ms = std::env::var("OPENSTAR_POSE_MS")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok());
+        let animator = if is_skinned(hero_model) && static_pose_ms.is_none() {
+            Animator::new(hero_model)
+        } else {
+            None
+        };
+        let pose: Option<Vec<Mat4>> = if is_skinned(hero_model) {
+            Some(match (&animator, static_pose_ms) {
+                (Some(a), _) => a.pose(0.0),
+                (None, Some(t)) => skin_matrices(&hero_model.bones, Some(t)),
+                (None, None) => vec![Mat4::IDENTITY; hero_model.bones.len()],
+            })
+        } else {
+            None
+        };
         let planet = build_mesh(
             device, allocator, queue, command_pool, descriptor_pool, set_layout, skin_set_layout,
             sampler, white_set, identity_skin_set, hero_model, fs, false, Mat4::IDENTITY, Vec4::ONE,
@@ -571,9 +595,13 @@ impl Scene {
             }
         }
         log::info!(
-            "scene: hero ({} verts{}) + {} skybox meshes",
+            "scene: hero ({} verts{}{}) + {} skybox meshes",
             hero_model.vertices.len(),
             if pose.is_some() { ", skinned" } else { "" },
+            match &animator {
+                Some(a) => format!(", idle {:.2}s loop", a.duration_ms / 1000.0),
+                None => String::new(),
+            },
             skybox.len(),
         );
 
@@ -606,7 +634,20 @@ impl Scene {
             center,
             camera,
             start: Instant::now(),
+            animator,
         })
+    }
+
+    /// Advance the hero's idle animation and upload the new pose. Call once per
+    /// frame before [`Scene::draw`], while the GPU is idle (the renderer waits on
+    /// its in-flight fence first), since it writes the host-mapped skin buffer the
+    /// draw then reads. A no-op when the hero isn't animated.
+    pub fn update(&mut self) {
+        let Some(anim) = &self.animator else { return };
+        let Some(buf) = &mut self.planet.skin_buffer else { return };
+        let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let mats = anim.pose(elapsed_ms);
+        write_skin_buffer(buf, &mats);
     }
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
@@ -1042,28 +1083,57 @@ fn load_model(fs: &FileSystem, qualified: &str) -> Option<Model> {
     }
 }
 
-/// Per-bone skinning matrices for a skinned model, or `None` when it has no
-/// skeleton to skin to (render it static). The pose comes from `OPENSTAR_POSE_MS`:
-/// unset renders the **bind pose** (identity skin — the undeformed model), set
-/// samples the animation tracks at that time in ms.
-///
-/// M3 tracks concatenate every sequence onto one global timeline, so a pose time
-/// must fall inside the target sequence's `[start_ms, end_ms]` window (see the
-/// animation list). Sampling there deforms the mesh correctly; the bind pose
-/// (unset) is what a character standing on the select stage uses.
-fn skin_pose(model: &Model) -> Option<Vec<Mat4>> {
-    let skinned = !model.bones.is_empty()
+/// Whether a model carries skin bindings worth skinning (a skeleton and at least
+/// one vertex bound to something other than bone 0 at full weight).
+fn is_skinned(model: &Model) -> bool {
+    !model.bones.is_empty()
         && model
             .vertices
             .iter()
-            .any(|v| v.bone_weights[0] < 0.999 || v.bone_indices != [0; 4]);
-    if !skinned {
-        return None;
+            .any(|v| v.bone_weights[0] < 0.999 || v.bone_indices != [0; 4])
+}
+
+/// Drives a skinned hero through one looping sequence (its idle). It holds the
+/// skeleton and the precomputed inverse of the rest pose, so each frame only
+/// samples the tracks and multiplies — no per-frame inverse.
+struct Animator {
+    bones: Vec<Bone>,
+    /// `inverse(world(rest))` per bone, the bind reference (rest = first key).
+    rest_inverse: Vec<Mat4>,
+    start_ms: f32,
+    duration_ms: f32,
+}
+
+impl Animator {
+    /// Build an animator for the model's idle, or `None` if it has no usable
+    /// looping sequence. M3 tracks share one global timeline across every
+    /// sequence, so the idle is played by sampling within its `[start, end]`
+    /// window; the idle is the first looping sequence (else the first sequence).
+    fn new(model: &Model) -> Option<Animator> {
+        let anims = &model.animations;
+        let idle = anims
+            .iter()
+            .find(|a| a.loops() && a.end_ms > a.start_ms)
+            .or_else(|| anims.iter().find(|a| a.end_ms > a.start_ms))?;
+        let rest = world_transforms(&model.bones, None);
+        let rest_inverse = rest.iter().map(|m| m.inverse()).collect();
+        Some(Animator {
+            bones: model.bones.clone(),
+            rest_inverse,
+            start_ms: idle.start_ms as f32,
+            duration_ms: (idle.end_ms - idle.start_ms) as f32,
+        })
     }
-    let t_ms = std::env::var("OPENSTAR_POSE_MS")
-        .ok()
-        .and_then(|s| s.parse::<f32>().ok());
-    Some(skin_matrices(model, t_ms))
+
+    /// The skinning matrices at `elapsed_ms` since the loop began (wrapped into
+    /// the idle window): `world(pose) * inverse(world(rest))` per bone.
+    fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
+        let t = self.start_ms + elapsed_ms.rem_euclid(self.duration_ms.max(1.0));
+        let pose = world_transforms(&self.bones, Some(t));
+        (0..self.bones.len())
+            .map(|i| pose[i] * self.rest_inverse[i])
+            .collect()
+    }
 }
 
 /// M3 bone inheritance flags (a bone may opt out of inheriting a component).
@@ -1079,13 +1149,12 @@ const NO_INHERIT_TRANSLATION: u16 = 0x0040;
 /// `EvaluateRest`. Deriving the inverse-bind from the same accumulation (rather
 /// than the file's stored matrix) guarantees the rest pose is the identity and
 /// avoids any convention mismatch, so deformation is relative to the rest.
-fn skin_matrices(model: &Model, t_ms: Option<f32>) -> Vec<Mat4> {
-    let bones = &model.bones;
+fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
     let Some(t) = t_ms else {
         return vec![Mat4::IDENTITY; bones.len()];
     };
-    let rest = world_transforms(model, None);
-    let pose = world_transforms(model, Some(t));
+    let rest = world_transforms(bones, None);
+    let pose = world_transforms(bones, Some(t));
     (0..bones.len())
         .map(|i| pose[i] * rest[i].inverse())
         .collect()
@@ -1096,8 +1165,7 @@ fn skin_matrices(model: &Model, t_ms: Option<f32>) -> Vec<Mat4> {
 /// *separately* (not by multiplying full matrices) so non-uniform scale doesn't
 /// shear children, honouring the per-bone no-inherit flags. `time = Some(t)`
 /// samples the tracks at `t`; `None` uses each track's first key (the rest pose).
-fn world_transforms(model: &Model, time: Option<f32>) -> Vec<Mat4> {
-    let bones = &model.bones;
+fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
     let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
     let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
     let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
@@ -1462,6 +1530,20 @@ fn make_skin_set(
         .buffer_info(&buffer_info)];
     unsafe { device.update_descriptor_sets(&writes, &[]) };
     Ok((buffer, set))
+}
+
+/// Overwrite a skin buffer's matrices in place (the buffer is host-mapped
+/// `CpuToGpu`). Only writes as many matrices as the buffer was sized for.
+fn write_skin_buffer(buffer: &mut GpuBuffer, matrices: &[Mat4]) {
+    let Some(alloc) = buffer.allocation.as_mut() else { return };
+    let Some(dst) = alloc.mapped_slice_mut() else { return };
+    let mut data: Vec<f32> = Vec::with_capacity(matrices.len() * 16);
+    for m in matrices {
+        data.extend_from_slice(&m.to_cols_array());
+    }
+    let bytes = bytemuck_cast(&data);
+    let n = bytes.len().min(dst.len());
+    dst[..n].copy_from_slice(&bytes[..n]);
 }
 
 /// Read, decode, upload a `.tex` and make its descriptor set.

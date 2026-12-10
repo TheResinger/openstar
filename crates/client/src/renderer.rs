@@ -367,6 +367,13 @@ impl GfxContext {
                 color: vk::ClearColorValue { float32: [0.02, 0.03, 0.06, 1.0] },
             };
 
+            // Advance animation before recording the scene pass. Safe here: we
+            // waited on the in-flight fence above, so the GPU is done reading the
+            // host-mapped skin buffer this writes.
+            if let Some(scene) = self.scene.as_mut() {
+                scene.update();
+            }
+
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
             if let Some(scene) = self.scene.as_ref() {
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
