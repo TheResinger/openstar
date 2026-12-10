@@ -383,9 +383,23 @@ fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
     (i, f)
 }
 
+/// A character standing on the character-select stage: its skinned mesh, the
+/// animator looping its idle, and the posed bounds used to frame the camera.
+struct Character {
+    mesh: Mesh,
+    animator: Option<Animator>,
+    /// Centre of the standing (posed) figure, in model space.
+    center: Vec3,
+    /// Half-extents of the standing figure per axis; the largest is its height.
+    extents: Vec3,
+}
+
 pub struct Scene {
     device: ash::Device,
     allocator: Arc<Mutex<Allocator>>,
+    /// Kept so a character mesh can be built after construction (`set_character`).
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
 
     pipelines: Pipelines,
     pipeline_layout: vk::PipelineLayout,
@@ -396,8 +410,12 @@ pub struct Scene {
 
     /// Shared white 1×1 fallback (used when a texture is missing).
     white: GpuImage,
+    /// Descriptor set for the white fallback, reused when building a character.
+    white_set: vk::DescriptorSet,
     /// Shared single-identity skin buffer that static meshes bind (set 1).
     identity_skin: GpuBuffer,
+    /// Descriptor set for the identity skin, reused when building a character.
+    identity_skin_set: vk::DescriptorSet,
 
     planet: Mesh,
     skybox: Vec<Mesh>,
@@ -409,6 +427,9 @@ pub struct Scene {
     /// `draw` falls back to a slow generic orbit.
     camera: Option<CameraRig>,
     start: Instant,
+    /// The selected character shown on the char-select stage, if any. When set,
+    /// the camera frames it (front, upright) instead of orbiting the planet.
+    character: Option<Character>,
     /// Drives the hero's idle animation each frame (into `planet.skin_buffer`),
     /// when the hero is skinned and has a loopable sequence. `None` leaves the
     /// hero at whatever static pose it was built with (bind pose, or a frozen
@@ -620,6 +641,8 @@ impl Scene {
         Ok(Scene {
             device: device.clone(),
             allocator: allocator.clone(),
+            queue,
+            command_pool,
             pipelines,
             pipeline_layout,
             set_layout,
@@ -627,15 +650,84 @@ impl Scene {
             descriptor_pool,
             sampler,
             white,
+            white_set,
             identity_skin,
+            identity_skin_set,
             planet,
             skybox,
             radius,
             center,
             camera,
             start: Instant::now(),
+            character: None,
             animator,
         })
+    }
+
+    /// Show `model` as the selected character on the stage (replacing any current
+    /// one), skinned and looping its idle. The camera then frames it. Pass the
+    /// same `fs` the scene was built from so the body's textures resolve.
+    pub fn set_character(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+        self.clear_character();
+
+        let animator = if is_skinned(model) {
+            Animator::new(model)
+        } else {
+            None
+        };
+        // Build it at the first idle frame (or bind pose) so it stands correctly
+        // from the very first rendered frame.
+        let pose: Option<Vec<Mat4>> = if is_skinned(model) {
+            Some(match &animator {
+                Some(a) => a.pose(0.0),
+                None => vec![Mat4::IDENTITY; model.bones.len()],
+            })
+        } else {
+            None
+        };
+        let mesh = build_mesh(
+            &self.device,
+            &self.allocator,
+            self.queue,
+            self.command_pool,
+            self.descriptor_pool,
+            self.set_layout,
+            self.skin_set_layout,
+            self.sampler,
+            self.white_set,
+            self.identity_skin_set,
+            model,
+            fs,
+            false,
+            Mat4::IDENTITY,
+            Vec4::ONE,
+            pose.as_deref(),
+        )?;
+
+        // Frame from the standing pose's bounds, not the animation-inclusive aabb.
+        let (center, extents) = posed_bounds(model, pose.as_deref());
+        log::info!(
+            "scene: character ({} verts, {} bones, extents {:.2},{:.2},{:.2})",
+            model.vertices.len(),
+            model.bones.len(),
+            extents.x,
+            extents.y,
+            extents.z,
+        );
+        self.character = Some(Character {
+            mesh,
+            animator,
+            center,
+            extents,
+        });
+        Ok(())
+    }
+
+    /// Remove the character from the stage (back to framing the planet).
+    pub fn clear_character(&mut self) {
+        if let Some(mut c) = self.character.take() {
+            c.mesh.destroy(&self.device, &self.allocator);
+        }
     }
 
     /// Advance the hero's idle animation and upload the new pose. Call once per
@@ -643,11 +735,15 @@ impl Scene {
     /// its in-flight fence first), since it writes the host-mapped skin buffer the
     /// draw then reads. A no-op when the hero isn't animated.
     pub fn update(&mut self) {
-        let Some(anim) = &self.animator else { return };
-        let Some(buf) = &mut self.planet.skin_buffer else { return };
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        let mats = anim.pose(elapsed_ms);
-        write_skin_buffer(buf, &mats);
+        if let (Some(anim), Some(buf)) = (&self.animator, &mut self.planet.skin_buffer) {
+            write_skin_buffer(buf, &anim.pose(elapsed_ms));
+        }
+        if let Some(c) = &mut self.character {
+            if let (Some(anim), Some(buf)) = (&c.animator, &mut c.mesh.skin_buffer) {
+                write_skin_buffer(buf, &anim.pose(elapsed_ms));
+            }
+        }
     }
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
@@ -660,10 +756,12 @@ impl Scene {
         let mut proj = Mat4::perspective_rh(FOV_Y.to_radians(), aspect, 0.1, 5000.0);
         proj.y_axis.y *= -1.0; // Vulkan clip space has +Y down.
 
-        // Prefer the authentic login camera rig; fall back to a slow orbit.
-        let (view, forward, up) = match &self.camera {
-            Some(rig) => rig.view(t, self.center, self.radius),
-            None => {
+        // With a character on the stage, frame it (front, upright); otherwise use
+        // the authentic login camera rig, falling back to a slow orbit.
+        let (view, forward, up) = match (&self.character, &self.camera) {
+            (Some(c), _) => character_view(c, t),
+            (None, Some(rig)) => rig.view(t, self.center, self.radius),
+            (None, None) => {
                 let dist = self.radius * FRAMING_RADII;
                 let angle = t * 0.06;
                 let eye = self.center
@@ -716,7 +814,11 @@ impl Scene {
                 };
                 self.draw_mesh(cb, mesh, mvp, light, true);
             }
-            self.draw_mesh(cb, &self.planet, mvp_scene, light, false);
+            // The character stands on the stage; otherwise the planet is the hero.
+            match &self.character {
+                Some(c) => self.draw_mesh(cb, &c.mesh, mvp_scene, light, false),
+                None => self.draw_mesh(cb, &self.planet, mvp_scene, light, false),
+            }
         }
     }
 
@@ -788,6 +890,9 @@ impl Drop for Scene {
         unsafe {
             let _ = self.device.device_wait_idle();
             self.planet.destroy(&self.device, &self.allocator);
+            if let Some(c) = &mut self.character {
+                c.mesh.destroy(&self.device, &self.allocator);
+            }
             for mesh in &mut self.skybox {
                 mesh.destroy(&self.device, &self.allocator);
             }
@@ -1115,8 +1220,21 @@ impl Animator {
             .iter()
             .find(|a| a.loops() && a.end_ms > a.start_ms)
             .or_else(|| anims.iter().find(|a| a.end_ms > a.start_ms))?;
-        let rest = world_transforms(&model.bones, None);
-        let rest_inverse = rest.iter().map(|m| m.inverse()).collect();
+        // Bind reference per bone. By default the file's authored inverse-bind
+        // matrix (consistent across the whole skeleton); the derived first-key
+        // rest is available via OPENSTAR_SKIN_FIRSTKEY for comparison.
+        let rest_inverse: Vec<Mat4> = if std::env::var("OPENSTAR_SKIN_FIRSTKEY").is_ok() {
+            world_transforms(&model.bones, None)
+                .iter()
+                .map(|m| m.inverse())
+                .collect()
+        } else {
+            model
+                .bones
+                .iter()
+                .map(|b| Mat4::from_cols_array(&b.inverse_bind))
+                .collect()
+        };
         Some(Animator {
             bones: model.bones.clone(),
             rest_inverse,
@@ -1133,6 +1251,82 @@ impl Animator {
         (0..self.bones.len())
             .map(|i| pose[i] * self.rest_inverse[i])
             .collect()
+    }
+}
+
+/// The centre and half-extents of a model once skinned by `pose` (or at its raw
+/// vertices if `pose` is `None`). Characters are authored in a packed bind space,
+/// so their standing bounds come from the posed vertices, not the stored aabb.
+fn posed_bounds(model: &Model, pose: Option<&[Mat4]>) -> (Vec3, Vec3) {
+    let skin = |v: &openstar_vfs::m3::Vertex| -> Vec3 {
+        let Some(mats) = pose else {
+            return Vec3::from_array(v.position);
+        };
+        let p = Vec3::from_array(v.position);
+        let mut acc = Vec3::ZERO;
+        for k in 0..4 {
+            let w = v.bone_weights[k];
+            if w == 0.0 {
+                continue;
+            }
+            let m = mats
+                .get(v.bone_indices[k] as usize)
+                .copied()
+                .unwrap_or(Mat4::IDENTITY);
+            acc += m.transform_point3(p) * w;
+        }
+        acc
+    };
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for v in &model.vertices {
+        let p = skin(v);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    if !min.is_finite() {
+        return (Vec3::ZERO, Vec3::ONE);
+    }
+    ((min + max) * 0.5, (max - min) * 0.5)
+}
+
+/// A front, upright camera framing a character on the stage. The up axis is the
+/// figure's tallest extent; it's viewed along its shallowest horizontal axis (so
+/// the wider dimension — a humanoid's shoulders — faces the camera), at a
+/// distance that fits its height in the vertical field of view.
+fn character_view(c: &Character, _t: f32) -> (Mat4, Vec3, Vec3) {
+    // WildStar character models stand along -Y (head up at -Y) and face -Z, so
+    // the camera looks along -Z to see the figure's front. Both are overridable
+    // for tuning via OPENSTAR_CHAR_UP / OPENSTAR_CHAR_FRONT (e.g. "z", "-y").
+    let up = axis_env("OPENSTAR_CHAR_UP").unwrap_or(Vec3::NEG_Y);
+    let front = axis_env("OPENSTAR_CHAR_FRONT").unwrap_or(Vec3::NEG_Z);
+
+    // Height is the extent along the up axis; depth is along the view direction.
+    let half_h = c.extents.dot(up.abs()).max(0.1);
+    let depth = c.extents.dot(front.abs());
+    let dist = half_h / (FOV_Y.to_radians() * 0.5).tan() * 1.05 + depth;
+    let eye = c.center + front * dist;
+    (Mat4::look_at_rh(eye, c.center, up), (c.center - eye).normalize(), up)
+}
+
+/// A signed unit axis (`i` in 0..3, scaled by `s`).
+fn signed_axis(i: usize, s: f32) -> Vec3 {
+    match i {
+        0 => Vec3::X * s,
+        1 => Vec3::Y * s,
+        _ => Vec3::Z * s,
+    }
+}
+
+/// Parse an axis override like `z` or `-y` from an env var, if set.
+fn axis_env(var: &str) -> Option<Vec3> {
+    let v = std::env::var(var).ok()?;
+    let (sign, name) = v.strip_prefix('-').map_or((1.0, v.as_str()), |r| (-1.0, r));
+    match name {
+        "x" | "X" => Some(signed_axis(0, sign)),
+        "y" | "Y" => Some(signed_axis(1, sign)),
+        "z" | "Z" => Some(signed_axis(2, sign)),
+        _ => None,
     }
 }
 
