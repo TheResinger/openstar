@@ -13,6 +13,11 @@ struct Push {
 // emits it as the PushConstant storage class.
 var<immediate> pc: Push;
 
+// Per-bone skinning matrices for the mesh being drawn. For static meshes this is
+// a single identity matrix (and every vertex binds bone 0 with weight 1), so the
+// skinning blend below reduces to the identity.
+@group(1) @binding(0) var<storage, read> skin: array<mat4x4<f32>>;
+
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
@@ -24,10 +29,21 @@ fn vs_main(
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) bone_indices: vec4<u32>,
+    @location(4) bone_weights: vec4<f32>,
 ) -> VsOut {
+    // Linear-blend skinning: weighted sum of the four bound bones' transforms.
+    let m = skin[bone_indices.x] * bone_weights.x
+          + skin[bone_indices.y] * bone_weights.y
+          + skin[bone_indices.z] * bone_weights.z
+          + skin[bone_indices.w] * bone_weights.w;
+    let skinned = m * vec4<f32>(position, 1.0);
+
     var out: VsOut;
-    out.clip_pos = pc.mvp * vec4<f32>(position, 1.0);
-    out.normal = normal;
+    out.clip_pos = pc.mvp * vec4<f32>(skinned.xyz, 1.0);
+    // Transform the normal by the same blend's linear part (good enough without
+    // non-uniform scale); keep it unnormalized here, fs_main normalizes.
+    out.normal = (m * vec4<f32>(normal, 0.0)).xyz;
     out.uv = uv;
     return out;
 }
