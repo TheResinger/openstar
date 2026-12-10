@@ -97,6 +97,9 @@ impl Blend {
 struct DrawCall {
     first_index: u32,
     index_count: u32,
+    /// Added to every index: M3 submesh indices are local to the submesh's
+    /// first vertex, so each draw offsets into the shared vertex buffer.
+    vertex_offset: i32,
     descriptor_set: vk::DescriptorSet,
 }
 
@@ -741,7 +744,24 @@ impl Scene {
         }
         if let Some(c) = &mut self.character {
             if let (Some(anim), Some(buf)) = (&c.animator, &mut c.mesh.skin_buffer) {
-                write_skin_buffer(buf, &anim.pose(elapsed_ms));
+                // OPENSTAR_CHAR_POSE_MS freezes the character at an absolute track
+                // time (a diagnostic); otherwise it loops its idle.
+                let mats = if std::env::var("OPENSTAR_CHAR_IDENTITY").is_ok() {
+                    // Diagnostic: all-identity skin = raw authored vertex positions.
+                    vec![Mat4::IDENTITY; anim.bind.len()]
+                } else if std::env::var("OPENSTAR_CHAR_BIND").is_ok() {
+                    // Diagnostic: the file's forward bind matrices.
+                    anim.bind.clone()
+                } else {
+                    match std::env::var("OPENSTAR_CHAR_POSE_MS")
+                        .ok()
+                        .and_then(|s| s.parse::<f32>().ok())
+                    {
+                        Some(t) => anim.pose_absolute(t),
+                        None => anim.pose(elapsed_ms),
+                    }
+                };
+                write_skin_buffer(buf, &mats);
             }
         }
     }
@@ -879,7 +899,7 @@ impl Scene {
                     &[d.descriptor_set],
                     &[],
                 );
-                device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, 0, 0);
+                device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
             }
         }
     }
@@ -1029,6 +1049,7 @@ fn build_mesh(
         let draw = DrawCall {
             first_index: sm.start_index,
             index_count: sm.index_count,
+            vertex_offset: sm.start_vertex as i32,
             descriptor_set: set,
         };
         match blend {
@@ -1205,6 +1226,8 @@ struct Animator {
     bones: Vec<Bone>,
     /// `inverse(world(rest))` per bone, the bind reference (rest = first key).
     rest_inverse: Vec<Mat4>,
+    /// The file's forward bind matrices per bone (a diagnostic).
+    bind: Vec<Mat4>,
     start_ms: f32,
     duration_ms: f32,
 }
@@ -1235,9 +1258,20 @@ impl Animator {
                 .map(|b| Mat4::from_cols_array(&b.inverse_bind))
                 .collect()
         };
+        let rest_inverse: Vec<Mat4> = if std::env::var("OPENSTAR_SKIN_LOCAL").is_ok() {
+            vec![Mat4::IDENTITY; model.bones.len()]
+        } else {
+            rest_inverse
+        };
+        let bind = model
+            .bones
+            .iter()
+            .map(|b| Mat4::from_cols_array(&b.bind))
+            .collect();
         Some(Animator {
             bones: model.bones.clone(),
             rest_inverse,
+            bind,
             start_ms: idle.start_ms as f32,
             duration_ms: (idle.end_ms - idle.start_ms) as f32,
         })
@@ -1246,8 +1280,26 @@ impl Animator {
     /// The skinning matrices at `elapsed_ms` since the loop began (wrapped into
     /// the idle window): `world(pose) * inverse(world(rest))` per bone.
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        let t = self.start_ms + elapsed_ms.rem_euclid(self.duration_ms.max(1.0));
+        self.pose_absolute(self.start_ms + elapsed_ms.rem_euclid(self.duration_ms.max(1.0)))
+    }
+
+    /// Skinning matrices for an absolute track time (no wrapping) — a diagnostic.
+    fn pose_absolute(&self, t: f32) -> Vec<Mat4> {
         let pose = world_transforms(&self.bones, Some(t));
+        if std::env::var("OPENSTAR_BONE_DEBUG").is_ok() {
+            let mut far = Vec::new();
+            for (i, m) in pose.iter().enumerate() {
+                let tr = m.w_axis.truncate();
+                if tr.length() > 5.0 {
+                    far.push((i, self.bones[i].parent, tr.length()));
+                }
+            }
+            log::info!(
+                "pose t={t}: {} bones > 5 units from origin; sample: {:?}",
+                far.len(),
+                &far[..far.len().min(12)]
+            );
+        }
         (0..self.bones.len())
             .map(|i| pose[i] * self.rest_inverse[i])
             .collect()
@@ -1391,6 +1443,9 @@ fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
                     local_scale[c] /= d[c];
                 }
             }
+        }
+        if std::env::var("OPENSTAR_NO_SCALE").is_ok() {
+            local_scale = Vec3::ONE;
         }
         let local_rot = local_q(&bone.rotation);
         let local_trans = local_v(&bone.translation, Vec3::ZERO);

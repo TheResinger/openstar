@@ -291,6 +291,51 @@ fn main() -> ExitCode {
                         skinned,
                         m.vertices.len(),
                     );
+                    let out_of_order = m
+                        .bones
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, b)| b.parent.is_some_and(|p| p >= *i))
+                        .count();
+                    let no_rot = m.bones.iter().filter(|b| b.rotation.is_empty()).count();
+                    let no_trans = m.bones.iter().filter(|b| b.translation.is_empty()).count();
+                    println!(
+                        "  bone order: {out_of_order} with parent >= self; {no_rot} no-rot, {no_trans} no-trans tracks"
+                    );
+                    if std::env::var("OPENSTAR_M3_POS").is_ok() {
+                        // Are submesh indices global or local to start_vertex?
+                        for (si, sm) in m.submeshes.iter().enumerate().take(4) {
+                            let lo = sm.start_index as usize;
+                            let hi = lo + sm.index_count as usize;
+                            let (mn, mx) = m.indices[lo..hi]
+                                .iter()
+                                .fold((u32::MAX, 0u32), |(a, b), &x| (a.min(x), b.max(x)));
+                            println!(
+                                "  sm{si}: start_vtx {} vcount {} -> index range [{mn}..{mx}]",
+                                sm.start_vertex, sm.vertex_count
+                            );
+                        }
+                    }
+                    if std::env::var("OPENSTAR_M3_POS").is_ok() {
+                        let mut ys: Vec<f32> = m.vertices.iter().map(|v| v.position[1]).collect();
+                        ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                        let pct = |p: f32| ys[((ys.len() - 1) as f32 * p) as usize];
+                        println!(
+                            "  Y pct: min {:.2} 5% {:.2} 25% {:.2} 50% {:.2} 75% {:.2} 95% {:.2} max {:.2}",
+                            ys[0], pct(0.05), pct(0.25), pct(0.5), pct(0.75), pct(0.95), ys[ys.len()-1]
+                        );
+                        // list the 8 lowest-Y verts with full position + skin
+                        let mut idx: Vec<usize> = (0..m.vertices.len()).collect();
+                        idx.sort_by(|&a, &b| m.vertices[a].position[1].partial_cmp(&m.vertices[b].position[1]).unwrap());
+                        for &i in idx.iter().take(8) {
+                            let v = &m.vertices[i];
+                            println!(
+                                "  low v{i}: pos [{:.2} {:.2} {:.2}] bones {:?} w [{:.2} {:.2} {:.2} {:.2}]",
+                                v.position[0], v.position[1], v.position[2], v.bone_indices,
+                                v.bone_weights[0], v.bone_weights[1], v.bone_weights[2], v.bone_weights[3]
+                            );
+                        }
+                    }
                     if let Some(v) = m.vertices.iter().find(|v| v.bone_weights[0] < 0.999) {
                         println!(
                             "  sample skin: bones {:?} weights [{:.2} {:.2} {:.2} {:.2}]",
