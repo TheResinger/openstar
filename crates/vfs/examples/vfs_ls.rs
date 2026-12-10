@@ -302,6 +302,31 @@ fn main() -> ExitCode {
                     println!(
                         "  bone order: {out_of_order} with parent >= self; {no_rot} no-rot, {no_trans} no-trans tracks"
                     );
+                    if std::env::var("OPENSTAR_M3_BONEIDS").is_ok() {
+                        let keyed: std::collections::BTreeSet<u16> =
+                            m.bones.iter().map(|b| b.id).filter(|&id| id != 0xFFFF).collect();
+                        println!("  keyed bone ids ({}): {keyed:?}", keyed.len());
+                        // Bones matching ids in OPENSTAR_M3_SHOWIDS (comma list).
+                        let show: Vec<u16> = std::env::var("OPENSTAR_M3_SHOWIDS")
+                            .unwrap_or_default()
+                            .split(',')
+                            .filter_map(|s| s.trim().parse().ok())
+                            .collect();
+                        for (i, b) in m.bones.iter().enumerate() {
+                            if show.contains(&b.id) {
+                                println!(
+                                    "  bone {i}: id {} parent {:?} bindpos [{:.3} {:.3} {:.3}]",
+                                    b.id, b.parent, b.bind_position[0], b.bind_position[1], b.bind_position[2]
+                                );
+                                let ib = b.inverse_bind;
+                                println!(
+                                    "    invbind rows: [{:.3} {:.3} {:.3} {:.3}] [{:.3} {:.3} {:.3} {:.3}] [{:.3} {:.3} {:.3} {:.3}] [{:.3} {:.3} {:.3} {:.3}]",
+                                    ib[0], ib[1], ib[2], ib[3], ib[4], ib[5], ib[6], ib[7],
+                                    ib[8], ib[9], ib[10], ib[11], ib[12], ib[13], ib[14], ib[15],
+                                );
+                            }
+                        }
+                    }
                     if std::env::var("OPENSTAR_M3_POS").is_ok() {
                         // Are submesh indices global or local to start_vertex?
                         for (si, sm) in m.submeshes.iter().enumerate().take(4) {
