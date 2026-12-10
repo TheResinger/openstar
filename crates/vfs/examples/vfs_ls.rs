@@ -208,6 +208,38 @@ fn main() -> ExitCode {
                             mat.layers.len(),
                         );
                     }
+                    // Skinning / skeleton summary.
+                    let skinned = m
+                        .vertices
+                        .iter()
+                        .filter(|v| v.bone_weights[0] < 0.999 || v.bone_indices != [0; 4])
+                        .count();
+                    println!(
+                        "  skeleton: {} bones, {} animations, {}/{} verts skinned",
+                        m.bones.len(),
+                        m.animations.len(),
+                        skinned,
+                        m.vertices.len(),
+                    );
+                    if let Some(v) = m.vertices.iter().find(|v| v.bone_weights[0] < 0.999) {
+                        println!(
+                            "  sample skin: bones {:?} weights [{:.2} {:.2} {:.2} {:.2}]",
+                            v.bone_indices,
+                            v.bone_weights[0],
+                            v.bone_weights[1],
+                            v.bone_weights[2],
+                            v.bone_weights[3],
+                        );
+                    }
+                    // inverse_bind is column-major: translation at [12,13,14].
+                    for (i, b) in m.bones.iter().enumerate().take(4) {
+                        println!(
+                            "  bone {i}: parent {:?} flags 0x{:X} bindpos [{:.2} {:.2} {:.2}] invbind_t [{:.2} {:.2} {:.2}]",
+                            b.parent, b.flags,
+                            b.bind_position[0], b.bind_position[1], b.bind_position[2],
+                            b.inverse_bind[12], b.inverse_bind[13], b.inverse_bind[14],
+                        );
+                    }
                     if let Some(out) = out_file {
                         if out.ends_with(".ppm") {
                             render_m3_ppm(&m, &out);
