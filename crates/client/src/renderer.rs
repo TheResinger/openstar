@@ -237,6 +237,22 @@ impl GfxContext {
         Ok(())
     }
 
+    /// Show `model` as the selected character on the stage (char-select). No-op
+    /// until a scene exists.
+    pub fn set_character(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_character(model, fs)?;
+        }
+        Ok(())
+    }
+
+    /// Clear the character from the stage (back to the login backdrop).
+    pub fn clear_character(&mut self) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.clear_character();
+        }
+    }
+
     fn egui(&mut self) -> &mut Renderer {
         self.egui.as_mut().expect("egui renderer present until drop")
     }
@@ -366,6 +382,13 @@ impl GfxContext {
             let space_clear = vk::ClearValue {
                 color: vk::ClearColorValue { float32: [0.02, 0.03, 0.06, 1.0] },
             };
+
+            // Advance animation before recording the scene pass. Safe here: we
+            // waited on the in-flight fence above, so the GPU is done reading the
+            // host-mapped skin buffer this writes.
+            if let Some(scene) = self.scene.as_mut() {
+                scene.update();
+            }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
             if let Some(scene) = self.scene.as_ref() {

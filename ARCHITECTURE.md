@@ -265,7 +265,16 @@ BGRA8888), the login frame atlas page `UI_CRB_Login_0_0.tex` (476×356 DXT5), an
 the mode-1 `PRP_Planet_Nexus_000_Color.tex` (1024×1024, decodes to the Nexus
 surface map). `.m3` models are parsed by `vfs::m3` (geometry, submeshes, and
 material→texture links), verified by rasterizing `PRP_Planet_Nexus_000.m3` (the
-login planet) to the expected ringed sphere.
+login planet) to the expected ringed sphere. Each `Vertex` also carries its skin
+— up to four bone indices (vertex slot 4, resolved through the bone map at slot
+`0x1B0`) and weights (slot 5, `byte/255`) — and each `Bone` carries its flags,
+scale/translation/rotation tracks, and bind / **inverse-bind** matrices (4×4,
+column-major: translation at linear `[12,13,14]`) plus bind position. A posed
+skinning matrix is `bone_world(pose) · inverse_bind`; in bind pose that is the
+identity, so a character renders undeformed without any skinning. This is the
+data the forthcoming GPU vertex skinning (for 3D character preview) needs;
+validated against `Mount_Creature_Horse.m3` (83 bones, 48 438/48 438 verts
+skinned). The `vfs_ls` example's `m3:` preview prints a skeleton/skin summary.
 
 At startup the client mounts `data_path` (default: `Patch` next to the exe) and
 decodes the login art: the WildStar **logo** (`UI_Login_Logo.tex`) and the

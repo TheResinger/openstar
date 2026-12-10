@@ -152,6 +152,76 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // `tbl:Archive://DB/Foo.tbl[@id][#field]` — parse a game table and dump
+        // its columns. With no suffix, prints the field list and the first few
+        // records; `@id` dumps the single record with that id (all fields); a
+        // trailing `#substr` filters which columns are shown.
+        Some(q) if q.starts_with("tbl:") => {
+            let spec = &q["tbl:".len()..];
+            let (spec, field_filter) = match spec.split_once('#') {
+                Some((s, f)) => (s, Some(f.to_lowercase())),
+                None => (spec, None),
+            };
+            let (qualified, id) = match spec.split_once('@') {
+                Some((p, i)) => (p, i.parse::<u32>().ok()),
+                None => (spec, None),
+            };
+            let bytes = match fs.read(qualified) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("read {qualified}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let table = match openstar_vfs::tbl::Tbl::parse(&bytes) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("parse {qualified}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!(
+                "{} ({} records, {} fields)",
+                table.name(),
+                table.record_count(),
+                table.fields().len()
+            );
+            let show = |name: &str| {
+                field_filter
+                    .as_ref()
+                    .map(|f| name.to_lowercase().contains(f))
+                    .unwrap_or(true)
+            };
+            let dump = |rec: usize| {
+                for (fi, f) in table.fields().iter().enumerate() {
+                    if !show(&f.name) {
+                        continue;
+                    }
+                    println!("    {:<28} = {}", f.name, tbl_value(&table, rec, fi));
+                }
+            };
+            match id {
+                Some(id) => match table.record_for_id(id) {
+                    Some(rec) => {
+                        println!("  id {id} -> record {rec}:");
+                        dump(rec);
+                    }
+                    None => println!("  id {id}: no record"),
+                },
+                None => {
+                    for (fi, f) in table.fields().iter().enumerate() {
+                        if show(&f.name) {
+                            println!("  field {fi}: {} ({:?})", f.name, f.field_type);
+                        }
+                    }
+                    for rec in 0..table.record_count().min(5) {
+                        println!("  record {rec}:");
+                        dump(rec);
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
         // `m3:Archive://path.m3` — parse a model, print structure stats, and
         // (with an .ppm out path) rasterize a shaded orthographic preview.
         Some(q) if q.starts_with("m3:") => {
@@ -206,6 +276,90 @@ fn main() -> ExitCode {
                             mat.blend,
                             mat.flags,
                             mat.layers.len(),
+                        );
+                    }
+                    // Skinning / skeleton summary.
+                    let skinned = m
+                        .vertices
+                        .iter()
+                        .filter(|v| v.bone_weights[0] < 0.999 || v.bone_indices != [0; 4])
+                        .count();
+                    println!(
+                        "  skeleton: {} bones, {} animations, {}/{} verts skinned",
+                        m.bones.len(),
+                        m.animations.len(),
+                        skinned,
+                        m.vertices.len(),
+                    );
+                    let out_of_order = m
+                        .bones
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, b)| b.parent.is_some_and(|p| p >= *i))
+                        .count();
+                    let no_rot = m.bones.iter().filter(|b| b.rotation.is_empty()).count();
+                    let no_trans = m.bones.iter().filter(|b| b.translation.is_empty()).count();
+                    println!(
+                        "  bone order: {out_of_order} with parent >= self; {no_rot} no-rot, {no_trans} no-trans tracks"
+                    );
+                    if std::env::var("OPENSTAR_M3_POS").is_ok() {
+                        // Are submesh indices global or local to start_vertex?
+                        for (si, sm) in m.submeshes.iter().enumerate().take(4) {
+                            let lo = sm.start_index as usize;
+                            let hi = lo + sm.index_count as usize;
+                            let (mn, mx) = m.indices[lo..hi]
+                                .iter()
+                                .fold((u32::MAX, 0u32), |(a, b), &x| (a.min(x), b.max(x)));
+                            println!(
+                                "  sm{si}: start_vtx {} vcount {} -> index range [{mn}..{mx}]",
+                                sm.start_vertex, sm.vertex_count
+                            );
+                        }
+                    }
+                    if std::env::var("OPENSTAR_M3_POS").is_ok() {
+                        let mut ys: Vec<f32> = m.vertices.iter().map(|v| v.position[1]).collect();
+                        ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                        let pct = |p: f32| ys[((ys.len() - 1) as f32 * p) as usize];
+                        println!(
+                            "  Y pct: min {:.2} 5% {:.2} 25% {:.2} 50% {:.2} 75% {:.2} 95% {:.2} max {:.2}",
+                            ys[0], pct(0.05), pct(0.25), pct(0.5), pct(0.75), pct(0.95), ys[ys.len()-1]
+                        );
+                        // list the 8 lowest-Y verts with full position + skin
+                        let mut idx: Vec<usize> = (0..m.vertices.len()).collect();
+                        idx.sort_by(|&a, &b| m.vertices[a].position[1].partial_cmp(&m.vertices[b].position[1]).unwrap());
+                        for &i in idx.iter().take(8) {
+                            let v = &m.vertices[i];
+                            println!(
+                                "  low v{i}: pos [{:.2} {:.2} {:.2}] bones {:?} w [{:.2} {:.2} {:.2} {:.2}]",
+                                v.position[0], v.position[1], v.position[2], v.bone_indices,
+                                v.bone_weights[0], v.bone_weights[1], v.bone_weights[2], v.bone_weights[3]
+                            );
+                        }
+                    }
+                    if let Some(v) = m.vertices.iter().find(|v| v.bone_weights[0] < 0.999) {
+                        println!(
+                            "  sample skin: bones {:?} weights [{:.2} {:.2} {:.2} {:.2}]",
+                            v.bone_indices,
+                            v.bone_weights[0],
+                            v.bone_weights[1],
+                            v.bone_weights[2],
+                            v.bone_weights[3],
+                        );
+                    }
+                    for (i, a) in m.animations.iter().enumerate().take(8) {
+                        println!(
+                            "  anim {i}: seq {} flags 0x{:X} {}..{} ms{}",
+                            a.sequence_id, a.flags, a.start_ms, a.end_ms,
+                            if a.loops() { " (loops)" } else { "" },
+                        );
+                    }
+                    // inverse_bind is column-major: translation at [12,13,14].
+                    for (i, b) in m.bones.iter().enumerate().take(4) {
+                        println!(
+                            "  bone {i}: parent {:?} flags 0x{:X} bindpos [{:.2} {:.2} {:.2}] invbind_t [{:.2} {:.2} {:.2}]",
+                            b.parent, b.flags,
+                            b.bind_position[0], b.bind_position[1], b.bind_position[2],
+                            b.inverse_bind[12], b.inverse_bind[13], b.inverse_bind[14],
                         );
                     }
                     if let Some(out) = out_file {
@@ -358,4 +512,16 @@ fn render_m3_ppm(m: &openstar_vfs::m3::Model, out: &str) {
 /// Signed area of the triangle (a, b, p) in screen space.
 fn edge(a: (f32, f32, f32), b: (f32, f32, f32), p: (f32, f32, f32)) -> f32 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+}
+
+/// Format one table cell by its field type, for the `tbl:` preview.
+fn tbl_value(table: &openstar_vfs::tbl::Tbl, rec: usize, field: usize) -> String {
+    use openstar_vfs::tbl::FieldType;
+    match table.fields()[field].field_type {
+        FieldType::Single => format!("{:.6}", table.get_single(rec, field)),
+        FieldType::Boolean => table.get_bool(rec, field).to_string(),
+        FieldType::ULong => table.get_ulong(rec, field).to_string(),
+        FieldType::String => format!("{:?}", table.get_string(rec, field)),
+        _ => table.get_uint(rec, field).to_string(),
+    }
 }
