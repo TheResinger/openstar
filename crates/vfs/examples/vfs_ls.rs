@@ -231,6 +231,13 @@ fn main() -> ExitCode {
                             v.bone_weights[3],
                         );
                     }
+                    for (i, a) in m.animations.iter().enumerate().take(8) {
+                        println!(
+                            "  anim {i}: seq {} flags 0x{:X} {}..{} ms{}",
+                            a.sequence_id, a.flags, a.start_ms, a.end_ms,
+                            if a.loops() { " (loops)" } else { "" },
+                        );
+                    }
                     // inverse_bind is column-major: translation at [12,13,14].
                     for (i, b) in m.bones.iter().enumerate().take(4) {
                         println!(

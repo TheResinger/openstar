@@ -43,10 +43,10 @@ pub struct Model {
     pub animations: Vec<Animation>,
 }
 
-/// A skeleton bone and the animation tracks a camera / scene rig needs: the
-/// parent link plus translation and rotation tracks. A bone's local transform
-/// at time *t* is `Translate(translation(t)) * Rotate(rotation(t))`, and its
-/// world transform is `parent.world * local` (scale is ignored here).
+/// A skeleton bone and its animation tracks. A bone's local transform at time
+/// *t* composes `Scale(scale(t) / scale_divisor(t))`, `Rotate(rotation(t))` and
+/// `Translate(translation(t))`; its world transform accumulates down the
+/// hierarchy (honouring the per-bone inheritance flags).
 #[derive(Debug, Clone)]
 pub struct Bone {
     /// Parent bone index, or `None` for a root (stored as `0xFFFF` on disk).
@@ -55,6 +55,9 @@ pub struct Bone {
     pub flags: u16,
     /// Scale keyframes `(time_ms, [x, y, z])`, in key-time order (empty = unit).
     pub scale: Vec<(u32, [f32; 3])>,
+    /// Scale-divisor keyframes `(time_ms, [x, y, z])`: the scale is divided by
+    /// this per component (when non-zero), in key-time order (empty = no divide).
+    pub scale_divisor: Vec<(u32, [f32; 3])>,
     /// Translation keyframes `(time_ms, [x, y, z])`, in key-time order.
     pub translation: Vec<(u32, [f32; 3])>,
     /// Rotation keyframes `(time_ms, [x, y, z, w])` (unit quaternions), in order.
@@ -200,6 +203,7 @@ const ANIMATION_RECORD_SIZE: usize = 112;
 const BONE_FLAGS: usize = 0x02;
 const BONE_PARENT: usize = 0x04;
 const BONE_SCALE_TRACK: usize = 0x10;
+const BONE_SCALE_DIVISOR_TRACK: usize = 0x40;
 const BONE_ROTATION_TRACK: usize = 0x70;
 const BONE_TRANSLATION_TRACK: usize = 0xA0;
 /// 4×4 bind-pose matrix (16 `f32`, row-major as stored).
@@ -489,7 +493,8 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
         let flags = u16_at(bytes, r + BONE_FLAGS)?;
         let parent_raw = u16_at(bytes, r + BONE_PARENT)?;
         let parent = (parent_raw != NO_PARENT).then_some(parent_raw as usize);
-        let scale = read_vec3_track(bytes, nested, r + BONE_SCALE_TRACK)?;
+        let scale = read_half3_track(bytes, nested, r + BONE_SCALE_TRACK)?;
+        let scale_divisor = read_half3_track(bytes, nested, r + BONE_SCALE_DIVISOR_TRACK)?;
         let translation = read_vec3_track(bytes, nested, r + BONE_TRANSLATION_TRACK)?;
         let rotation = read_quat_track(bytes, nested, r + BONE_ROTATION_TRACK)?;
         let bind = read_matrix(bytes, r + BONE_BIND)?;
@@ -503,6 +508,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
             parent,
             flags,
             scale,
+            scale_divisor,
             translation,
             rotation,
             bind,
@@ -625,6 +631,25 @@ fn read_vec3_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32,
         out.push((
             t,
             [f32_at(bytes, at)?, f32_at(bytes, at + 4)?, f32_at(bytes, at + 8)?],
+        ));
+    }
+    Ok(out)
+}
+
+/// A `Half3` track: three IEEE-754 half floats per key (the scale track's
+/// format — six bytes per value, not twelve).
+fn read_half3_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, [f32; 3])>> {
+    let (times, values) = read_track_header(bytes, nested, desc, 6)?;
+    let mut out = Vec::with_capacity(times.len());
+    for (i, &t) in times.iter().enumerate() {
+        let at = values + i * 6;
+        out.push((
+            t,
+            [
+                half_to_f32(u16_le(bytes, at)),
+                half_to_f32(u16_le(bytes, at + 2)),
+                half_to_f32(u16_le(bytes, at + 4)),
+            ],
         ));
     }
     Ok(out)
@@ -1056,6 +1081,17 @@ mod tests {
         write_u32(&mut buf, b1 + BONE_ROTATION_TRACK, 2);
         write_i64(&mut buf, b1 + BONE_ROTATION_TRACK + TRACK_KEYS_PTR, rot_keys as i64);
         write_i64(&mut buf, b1 + BONE_ROTATION_TRACK + TRACK_VALUES_PTR, rot_vals as i64);
+        // scale track (Half3, 1 key) + scale-divisor track (Half3, 1 key).
+        let scale_keys = 64usize;
+        let scale_vals = 72usize; // 3 halves = 6 bytes
+        let div_keys = 80usize;
+        let div_vals = 88usize;
+        write_u32(&mut buf, b1 + BONE_SCALE_TRACK, 1);
+        write_i64(&mut buf, b1 + BONE_SCALE_TRACK + TRACK_KEYS_PTR, scale_keys as i64);
+        write_i64(&mut buf, b1 + BONE_SCALE_TRACK + TRACK_VALUES_PTR, scale_vals as i64);
+        write_u32(&mut buf, b1 + BONE_SCALE_DIVISOR_TRACK, 1);
+        write_i64(&mut buf, b1 + BONE_SCALE_DIVISOR_TRACK + TRACK_KEYS_PTR, div_keys as i64);
+        write_i64(&mut buf, b1 + BONE_SCALE_DIVISOR_TRACK + TRACK_VALUES_PTR, div_vals as i64);
 
         // Track data (relative to nested).
         write_u32(&mut buf, nested + trans_keys, 0); // one key at t=0
@@ -1067,12 +1103,24 @@ mod tests {
         // identity-ish quats: w = 16384 -> 1.0 after scaling
         write_i16(&mut buf, nested + rot_vals + 6, 16384);
         write_i16(&mut buf, nested + rot_vals + 8 + 6, 16384);
+        // scale halves: 2.0, 1.0, 0.5; divisor halves: 2.0, 1.0, 1.0.
+        write_u32(&mut buf, nested + scale_keys, 0);
+        write_u16(&mut buf, nested + scale_vals, 0x4000); // 2.0
+        write_u16(&mut buf, nested + scale_vals + 2, 0x3C00); // 1.0
+        write_u16(&mut buf, nested + scale_vals + 4, 0x3800); // 0.5
+        write_u32(&mut buf, nested + div_keys, 0);
+        write_u16(&mut buf, nested + div_vals, 0x4000); // 2.0
+        write_u16(&mut buf, nested + div_vals + 2, 0x3C00); // 1.0
+        write_u16(&mut buf, nested + div_vals + 4, 0x3C00); // 1.0
 
         let model = Model::parse(&buf).expect("animated model parses");
         assert_eq!(model.bones.len(), 2);
         assert_eq!(model.bones[0].parent, None);
         assert_eq!(model.bones[1].parent, Some(0));
         assert_eq!(model.bones[1].translation, vec![(0, [1.0, 2.0, 3.0])]);
+        // Half3 scale and divisor decode (6 bytes/value, not 12).
+        assert_eq!(model.bones[1].scale, vec![(0, [2.0, 1.0, 0.5])]);
+        assert_eq!(model.bones[1].scale_divisor, vec![(0, [2.0, 1.0, 1.0])]);
         assert_eq!(model.bones[1].rotation.len(), 2);
         assert_eq!(model.bones[1].rotation[1].0, 1000);
         assert_eq!(model.bones[1].rotation[0].1, [0.0, 0.0, 0.0, 1.0]);
