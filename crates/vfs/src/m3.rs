@@ -725,6 +725,18 @@ fn read_geometry(
         return Err(M3Error::Malformed("vertex format declares no position".into()));
     }
 
+    if std::env::var("OPENSTAR_M3_FIELDS").is_ok() {
+        eprintln!("  stride={stride} mask={mask:#06x} vcount={vertex_count}");
+        for slot in 0..SLOT_COUNT {
+            if mask & (1 << slot) != 0 {
+                eprintln!(
+                    "    slot {slot}: type {:?} @ off {:?}",
+                    fields[slot].ty, fields[slot].offset
+                );
+            }
+        }
+    }
+
     let (vertex_bytes, vertex_data) = resolve_array(bytes, geometry + GEO_VERTEX_BLOB, nested, 1)?;
     let (index_bytes, index_data) = resolve_array(bytes, geometry + GEO_INDEX_BLOB, nested, 1)?;
 
