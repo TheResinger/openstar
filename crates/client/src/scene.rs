@@ -47,13 +47,17 @@ const NOON_SECONDS: u32 = 43_200;
 /// large and central as a login backdrop.
 const FRAMING_RADII: f32 = 1.8;
 
-/// A GPU vertex: position, normal, uv — 32 bytes, matching the WGSL inputs.
+/// A GPU vertex: position, normal, uv, then the skin (four bone indices + four
+/// weights) — 56 bytes, matching the WGSL inputs. Static meshes set bone 0 with
+/// weight 1 so skinning reduces to identity.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct GpuVertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    bone_indices: [u16; 4],
+    bone_weights: [f32; 4],
 }
 
 /// Push constants: the combined model-view-projection matrix, a world-space
@@ -93,6 +97,9 @@ impl Blend {
 struct DrawCall {
     first_index: u32,
     index_count: u32,
+    /// Added to every index: M3 submesh indices are local to the submesh's
+    /// first vertex, so each draw offsets into the shared vertex buffer.
+    vertex_offset: i32,
     descriptor_set: vk::DescriptorSet,
 }
 
@@ -129,6 +136,11 @@ struct Mesh {
     /// Time-of-day tint from the `.sky` model's track (white for the planet and
     /// for untracked models), multiplied into the material colour.
     tint: Vec4,
+    /// Per-bone skinning matrices (set 1). Skinned meshes own a buffer sized to
+    /// their skeleton; static meshes reference the scene's shared identity skin.
+    skin_set: vk::DescriptorSet,
+    /// The skin buffer, when this mesh owns one (skinned). `None` = shared.
+    skin_buffer: Option<GpuBuffer>,
 }
 
 impl Mesh {
@@ -149,6 +161,12 @@ impl Mesh {
             device.destroy_buffer(self.index_buffer.buffer, None);
             if let Some(a) = self.index_buffer.allocation.take() {
                 let _ = alloc.free(a);
+            }
+            if let Some(skin) = &mut self.skin_buffer {
+                device.destroy_buffer(skin.buffer, None);
+                if let Some(a) = skin.allocation.take() {
+                    let _ = alloc.free(a);
+                }
             }
         }
     }
@@ -368,18 +386,39 @@ fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
     (i, f)
 }
 
+/// A character standing on the character-select stage: its skinned mesh, the
+/// animator looping its idle, and the posed bounds used to frame the camera.
+struct Character {
+    mesh: Mesh,
+    animator: Option<Animator>,
+    /// Centre of the standing (posed) figure, in model space.
+    center: Vec3,
+    /// Half-extents of the standing figure per axis; the largest is its height.
+    extents: Vec3,
+}
+
 pub struct Scene {
     device: ash::Device,
     allocator: Arc<Mutex<Allocator>>,
+    /// Kept so a character mesh can be built after construction (`set_character`).
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
 
     pipelines: Pipelines,
     pipeline_layout: vk::PipelineLayout,
     set_layout: vk::DescriptorSetLayout,
+    skin_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     sampler: vk::Sampler,
 
     /// Shared white 1×1 fallback (used when a texture is missing).
     white: GpuImage,
+    /// Descriptor set for the white fallback, reused when building a character.
+    white_set: vk::DescriptorSet,
+    /// Shared single-identity skin buffer that static meshes bind (set 1).
+    identity_skin: GpuBuffer,
+    /// Descriptor set for the identity skin, reused when building a character.
+    identity_skin_set: vk::DescriptorSet,
 
     planet: Mesh,
     skybox: Vec<Mesh>,
@@ -391,6 +430,14 @@ pub struct Scene {
     /// `draw` falls back to a slow generic orbit.
     camera: Option<CameraRig>,
     start: Instant,
+    /// The selected character shown on the char-select stage, if any. When set,
+    /// the camera frames it (front, upright) instead of orbiting the planet.
+    character: Option<Character>,
+    /// Drives the hero's idle animation each frame (into `planet.skin_buffer`),
+    /// when the hero is skinned and has a loopable sequence. `None` leaves the
+    /// hero at whatever static pose it was built with (bind pose, or a frozen
+    /// `OPENSTAR_POSE_MS`).
+    animator: Option<Animator>,
 }
 
 impl Scene {
@@ -430,11 +477,24 @@ impl Scene {
             )?
         };
 
+        // --- descriptor set 1: per-mesh skinning-matrix storage buffer -------
+        let skin_bindings = [vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::VERTEX)];
+        let skin_set_layout = unsafe {
+            device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&skin_bindings),
+                None,
+            )?
+        };
+
         let push_ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
             .size(std::mem::size_of::<PushConstants>() as u32)];
-        let set_layouts = [set_layout];
+        let set_layouts = [set_layout, skin_set_layout];
         let pipeline_layout = unsafe {
             device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -475,6 +535,9 @@ impl Scene {
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::SAMPLER)
                     .descriptor_count(count),
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(count),
             ];
             device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
@@ -503,27 +566,71 @@ impl Scene {
         let white_set =
             allocate_texture_set(device, descriptor_pool, set_layout, sampler, white.view)?;
 
-        // --- planet mesh ----------------------------------------------------
+        // Shared identity skin (one matrix) that every static mesh binds at set 1.
+        let (identity_skin, identity_skin_set) = make_skin_set(
+            device, allocator, descriptor_pool, skin_set_layout, &[Mat4::IDENTITY],
+        )?;
+
+        // --- hero mesh ------------------------------------------------------
+        // Normally the login planet. The dev hook OPENSTAR_CHARACTER_MODEL swaps
+        // in another model (e.g. a skinned creature) to exercise GPU skinning: if
+        // it has a skeleton we pose it (OPENSTAR_POSE_MS, default bind pose) and
+        // render it skinned.
+        let hero_override = std::env::var("OPENSTAR_CHARACTER_MODEL")
+            .ok()
+            .and_then(|path| fs.and_then(|fs| load_model(fs, &path)));
+        let hero_model: &Model = hero_override.as_ref().unwrap_or(planet_model);
+
+        // A skinned hero animates its idle in-scene unless OPENSTAR_POSE_MS pins
+        // it to one frame (a dev probe). The initial pose it's built with is that
+        // frozen frame, the idle's first frame, or the bind pose.
+        let static_pose_ms = std::env::var("OPENSTAR_POSE_MS")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok());
+        let animator = if is_skinned(hero_model) && static_pose_ms.is_none() {
+            Animator::new(hero_model)
+        } else {
+            None
+        };
+        let pose: Option<Vec<Mat4>> = if is_skinned(hero_model) {
+            Some(match (&animator, static_pose_ms) {
+                (Some(a), _) => a.pose(0.0),
+                (None, Some(t)) => skin_matrices(&hero_model.bones, Some(t)),
+                (None, None) => vec![Mat4::IDENTITY; hero_model.bones.len()],
+            })
+        } else {
+            None
+        };
         let planet = build_mesh(
-            device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
-            white_set, planet_model, fs, false, Mat4::IDENTITY, Vec4::ONE,
+            device, allocator, queue, command_pool, descriptor_pool, set_layout, skin_set_layout,
+            sampler, white_set, identity_skin_set, hero_model, fs, false, Mat4::IDENTITY, Vec4::ONE,
+            pose.as_deref(),
         )?;
 
         // --- skybox meshes (best-effort) ------------------------------------
         let mut skybox = Vec::new();
         if let Some(fs) = fs {
             match load_sky_meshes(
-                device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
-                white_set, fs,
+                device, allocator, queue, command_pool, descriptor_pool, set_layout,
+                skin_set_layout, sampler, white_set, identity_skin_set, fs,
             ) {
                 Ok(meshes) => skybox = meshes,
                 Err(e) => log::warn!("login skybox unavailable: {e}"),
             }
         }
-        log::info!("scene: planet + {} skybox meshes", skybox.len());
+        log::info!(
+            "scene: hero ({} verts{}{}) + {} skybox meshes",
+            hero_model.vertices.len(),
+            if pose.is_some() { ", skinned" } else { "" },
+            match &animator {
+                Some(a) => format!(", idle {:.2}s loop", a.duration_ms / 1000.0),
+                None => String::new(),
+            },
+            skybox.len(),
+        );
 
-        let min = Vec3::from_array(planet_model.aabb_min);
-        let max = Vec3::from_array(planet_model.aabb_max);
+        let min = Vec3::from_array(hero_model.aabb_min);
+        let max = Vec3::from_array(hero_model.aabb_max);
         let center = (min + max) * 0.5;
         let radius = ((max - min).length() * 0.5).max(1.0);
 
@@ -537,19 +644,126 @@ impl Scene {
         Ok(Scene {
             device: device.clone(),
             allocator: allocator.clone(),
+            queue,
+            command_pool,
             pipelines,
             pipeline_layout,
             set_layout,
+            skin_set_layout,
             descriptor_pool,
             sampler,
             white,
+            white_set,
+            identity_skin,
+            identity_skin_set,
             planet,
             skybox,
             radius,
             center,
             camera,
             start: Instant::now(),
+            character: None,
+            animator,
         })
+    }
+
+    /// Show `model` as the selected character on the stage (replacing any current
+    /// one), skinned and looping its idle. The camera then frames it. Pass the
+    /// same `fs` the scene was built from so the body's textures resolve.
+    pub fn set_character(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+        self.clear_character();
+
+        let animator = if is_skinned(model) {
+            Animator::new(model)
+        } else {
+            None
+        };
+        // Build it at the first idle frame (or bind pose) so it stands correctly
+        // from the very first rendered frame.
+        let pose: Option<Vec<Mat4>> = if is_skinned(model) {
+            Some(match &animator {
+                Some(a) => a.pose(0.0),
+                None => vec![Mat4::IDENTITY; model.bones.len()],
+            })
+        } else {
+            None
+        };
+        let mesh = build_mesh(
+            &self.device,
+            &self.allocator,
+            self.queue,
+            self.command_pool,
+            self.descriptor_pool,
+            self.set_layout,
+            self.skin_set_layout,
+            self.sampler,
+            self.white_set,
+            self.identity_skin_set,
+            model,
+            fs,
+            false,
+            Mat4::IDENTITY,
+            Vec4::ONE,
+            pose.as_deref(),
+        )?;
+
+        // Frame from the standing pose's bounds, not the animation-inclusive aabb.
+        let (center, extents) = posed_bounds(model, pose.as_deref());
+        log::info!(
+            "scene: character ({} verts, {} bones, extents {:.2},{:.2},{:.2})",
+            model.vertices.len(),
+            model.bones.len(),
+            extents.x,
+            extents.y,
+            extents.z,
+        );
+        self.character = Some(Character {
+            mesh,
+            animator,
+            center,
+            extents,
+        });
+        Ok(())
+    }
+
+    /// Remove the character from the stage (back to framing the planet).
+    pub fn clear_character(&mut self) {
+        if let Some(mut c) = self.character.take() {
+            c.mesh.destroy(&self.device, &self.allocator);
+        }
+    }
+
+    /// Advance the hero's idle animation and upload the new pose. Call once per
+    /// frame before [`Scene::draw`], while the GPU is idle (the renderer waits on
+    /// its in-flight fence first), since it writes the host-mapped skin buffer the
+    /// draw then reads. A no-op when the hero isn't animated.
+    pub fn update(&mut self) {
+        let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        if let (Some(anim), Some(buf)) = (&self.animator, &mut self.planet.skin_buffer) {
+            write_skin_buffer(buf, &anim.pose(elapsed_ms));
+        }
+        if let Some(c) = &mut self.character {
+            if let (Some(anim), Some(buf)) = (&c.animator, &mut c.mesh.skin_buffer) {
+                // OPENSTAR_CHAR_POSE_MS freezes the character at an absolute track
+                // time (a diagnostic); otherwise it loops its idle.
+                let mats = if std::env::var("OPENSTAR_CHAR_IDENTITY").is_ok() {
+                    // Diagnostic: all-identity skin = raw authored vertex positions.
+                    vec![Mat4::IDENTITY; anim.bind.len()]
+                } else if std::env::var("OPENSTAR_CHAR_BIND").is_ok() {
+                    // Diagnostic: the file's forward bind matrices.
+                    anim.bind.clone()
+                } else {
+                    match std::env::var("OPENSTAR_CHAR_POSE_MS")
+                        .ok()
+                        .and_then(|s| s.parse::<f32>().ok())
+                    {
+                        Some(t) => anim.pose_absolute(t),
+                        None => anim.pose(elapsed_ms),
+                    }
+                };
+                write_skin_buffer(buf, &mats);
+            }
+        }
     }
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
@@ -562,10 +776,12 @@ impl Scene {
         let mut proj = Mat4::perspective_rh(FOV_Y.to_radians(), aspect, 0.1, 5000.0);
         proj.y_axis.y *= -1.0; // Vulkan clip space has +Y down.
 
-        // Prefer the authentic login camera rig; fall back to a slow orbit.
-        let (view, forward, up) = match &self.camera {
-            Some(rig) => rig.view(t, self.center, self.radius),
-            None => {
+        // With a character on the stage, frame it (front, upright); otherwise use
+        // the authentic login camera rig, falling back to a slow orbit.
+        let (view, forward, up) = match (&self.character, &self.camera) {
+            (Some(c), _) => character_view(c, t),
+            (None, Some(rig)) => rig.view(t, self.center, self.radius),
+            (None, None) => {
                 let dist = self.radius * FRAMING_RADII;
                 let angle = t * 0.06;
                 let eye = self.center
@@ -618,7 +834,11 @@ impl Scene {
                 };
                 self.draw_mesh(cb, mesh, mvp, light, true);
             }
-            self.draw_mesh(cb, &self.planet, mvp_scene, light, false);
+            // The character stands on the stage; otherwise the planet is the hero.
+            match &self.character {
+                Some(c) => self.draw_mesh(cb, &c.mesh, mvp_scene, light, false),
+                None => self.draw_mesh(cb, &self.planet, mvp_scene, light, false),
+            }
         }
     }
 
@@ -640,6 +860,15 @@ impl Scene {
         };
         device.cmd_bind_vertex_buffers(cb, 0, &[mesh.vertex_buffer.buffer], &[0]);
         device.cmd_bind_index_buffer(cb, mesh.index_buffer.buffer, 0, vk::IndexType::UINT32);
+        // Set 1: this mesh's skinning matrices (identity for static meshes).
+        device.cmd_bind_descriptor_sets(
+            cb,
+            vk::PipelineBindPoint::GRAPHICS,
+            self.pipeline_layout,
+            1,
+            &[mesh.skin_set],
+            &[],
+        );
         device.cmd_push_constants(
             cb,
             self.pipeline_layout,
@@ -670,7 +899,7 @@ impl Scene {
                     &[d.descriptor_set],
                     &[],
                 );
-                device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, 0, 0);
+                device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
             }
         }
     }
@@ -681,6 +910,9 @@ impl Drop for Scene {
         unsafe {
             let _ = self.device.device_wait_idle();
             self.planet.destroy(&self.device, &self.allocator);
+            if let Some(c) = &mut self.character {
+                c.mesh.destroy(&self.device, &self.allocator);
+            }
             for mesh in &mut self.skybox {
                 mesh.destroy(&self.device, &self.allocator);
             }
@@ -690,9 +922,16 @@ impl Drop for Scene {
             if let Some(a) = self.white.allocation.take() {
                 let _ = self.allocator.lock().unwrap().free(a);
             }
+            // Shared identity skin buffer.
+            self.device.destroy_buffer(self.identity_skin.buffer, None);
+            if let Some(a) = self.identity_skin.allocation.take() {
+                let _ = self.allocator.lock().unwrap().free(a);
+            }
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);
+            self.device
+                .destroy_descriptor_set_layout(self.skin_set_layout, None);
             for p in [
                 self.pipelines.scene_opaque,
                 self.pipelines.scene_alpha,
@@ -720,14 +959,20 @@ fn build_mesh(
     command_pool: vk::CommandPool,
     descriptor_pool: vk::DescriptorPool,
     set_layout: vk::DescriptorSetLayout,
+    skin_set_layout: vk::DescriptorSetLayout,
     sampler: vk::Sampler,
     white_set: vk::DescriptorSet,
+    identity_skin_set: vk::DescriptorSet,
     model: &Model,
     fs: Option<&FileSystem>,
     billboard: bool,
     rotation: Mat4,
     tint: Vec4,
+    // Per-bone skinning matrices when this mesh is skinned; `None` renders it
+    // static (each vertex bound rigidly to the shared identity skin).
+    pose: Option<&[Mat4]>,
 ) -> Result<Mesh> {
+    let skinned = pose.is_some();
     let vertices: Vec<GpuVertex> = model
         .vertices
         .iter()
@@ -735,6 +980,13 @@ fn build_mesh(
             position: v.position,
             normal: v.normal,
             uv: v.uv0,
+            // Static meshes bind the one-matrix identity skin, so force bone 0.
+            bone_indices: if skinned { v.bone_indices } else { [0; 4] },
+            bone_weights: if skinned {
+                v.bone_weights
+            } else {
+                [1.0, 0.0, 0.0, 0.0]
+            },
         })
         .collect();
     let vertex_buffer = upload_buffer(
@@ -797,6 +1049,7 @@ fn build_mesh(
         let draw = DrawCall {
             first_index: sm.start_index,
             index_count: sm.index_count,
+            vertex_offset: sm.start_vertex as i32,
             descriptor_set: set,
         };
         match blend {
@@ -807,6 +1060,17 @@ fn build_mesh(
     }
 
     let anchor = (Vec3::from_array(model.aabb_min) + Vec3::from_array(model.aabb_max)) * 0.5;
+
+    // Skinned meshes own a skin buffer sized to their pose; static meshes share
+    // the scene's one-matrix identity skin.
+    let (skin_set, skin_buffer) = match pose {
+        Some(mats) => {
+            let (buf, set) =
+                make_skin_set(device, allocator, descriptor_pool, skin_set_layout, mats)?;
+            (set, Some(buf))
+        }
+        None => (identity_skin_set, None),
+    };
 
     Ok(Mesh {
         vertex_buffer,
@@ -819,6 +1083,8 @@ fn build_mesh(
         anchor,
         rotation,
         tint,
+        skin_set,
+        skin_buffer,
     })
 }
 
@@ -832,8 +1098,10 @@ fn load_sky_meshes(
     command_pool: vk::CommandPool,
     descriptor_pool: vk::DescriptorPool,
     set_layout: vk::DescriptorSetLayout,
+    skin_set_layout: vk::DescriptorSetLayout,
     sampler: vk::Sampler,
     white_set: vk::DescriptorSet,
+    identity_skin_set: vk::DescriptorSet,
     fs: &FileSystem,
 ) -> Result<Vec<Mesh>> {
     let bytes = fs.read(LOGIN_SKY)?;
@@ -894,8 +1162,8 @@ fn load_sky_meshes(
         }
 
         match build_mesh(
-            device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
-            white_set, &model, Some(fs), billboard, rotation, tint,
+            device, allocator, queue, command_pool, descriptor_pool, set_layout, skin_set_layout,
+            sampler, white_set, identity_skin_set, &model, Some(fs), billboard, rotation, tint, None,
         ) {
             Ok(mesh) => meshes.push(mesh),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
@@ -922,6 +1190,293 @@ fn load_camera_rig(fs: &FileSystem) -> Option<CameraRig> {
         }
     };
     CameraRig::from_model(&model)
+}
+
+/// Load and parse a model from the VFS, logging (and returning `None`) on error.
+fn load_model(fs: &FileSystem, qualified: &str) -> Option<Model> {
+    match fs.read(qualified) {
+        Ok(bytes) => match Model::parse(&bytes) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                log::warn!("character model {qualified} parse failed: {e}");
+                None
+            }
+        },
+        Err(e) => {
+            log::warn!("character model {qualified} unavailable: {e}");
+            None
+        }
+    }
+}
+
+/// Whether a model carries skin bindings worth skinning (a skeleton and at least
+/// one vertex bound to something other than bone 0 at full weight).
+fn is_skinned(model: &Model) -> bool {
+    !model.bones.is_empty()
+        && model
+            .vertices
+            .iter()
+            .any(|v| v.bone_weights[0] < 0.999 || v.bone_indices != [0; 4])
+}
+
+/// Drives a skinned hero through one looping sequence (its idle). It holds the
+/// skeleton and the precomputed inverse of the rest pose, so each frame only
+/// samples the tracks and multiplies — no per-frame inverse.
+struct Animator {
+    bones: Vec<Bone>,
+    /// `inverse(world(rest))` per bone, the bind reference (rest = first key).
+    rest_inverse: Vec<Mat4>,
+    /// The file's forward bind matrices per bone (a diagnostic).
+    bind: Vec<Mat4>,
+    start_ms: f32,
+    duration_ms: f32,
+}
+
+impl Animator {
+    /// Build an animator for the model's idle, or `None` if it has no usable
+    /// looping sequence. M3 tracks share one global timeline across every
+    /// sequence, so the idle is played by sampling within its `[start, end]`
+    /// window; the idle is the first looping sequence (else the first sequence).
+    fn new(model: &Model) -> Option<Animator> {
+        let anims = &model.animations;
+        let idle = anims
+            .iter()
+            .find(|a| a.loops() && a.end_ms > a.start_ms)
+            .or_else(|| anims.iter().find(|a| a.end_ms > a.start_ms))?;
+        // Bind reference per bone. By default the file's authored inverse-bind
+        // matrix (consistent across the whole skeleton); the derived first-key
+        // rest is available via OPENSTAR_SKIN_FIRSTKEY for comparison.
+        let rest_inverse: Vec<Mat4> = if std::env::var("OPENSTAR_SKIN_FIRSTKEY").is_ok() {
+            world_transforms(&model.bones, None)
+                .iter()
+                .map(|m| m.inverse())
+                .collect()
+        } else {
+            model
+                .bones
+                .iter()
+                .map(|b| Mat4::from_cols_array(&b.inverse_bind))
+                .collect()
+        };
+        let rest_inverse: Vec<Mat4> = if std::env::var("OPENSTAR_SKIN_LOCAL").is_ok() {
+            vec![Mat4::IDENTITY; model.bones.len()]
+        } else {
+            rest_inverse
+        };
+        let bind = model
+            .bones
+            .iter()
+            .map(|b| Mat4::from_cols_array(&b.bind))
+            .collect();
+        Some(Animator {
+            bones: model.bones.clone(),
+            rest_inverse,
+            bind,
+            start_ms: idle.start_ms as f32,
+            duration_ms: (idle.end_ms - idle.start_ms) as f32,
+        })
+    }
+
+    /// The skinning matrices at `elapsed_ms` since the loop began (wrapped into
+    /// the idle window): `world(pose) * inverse(world(rest))` per bone.
+    fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
+        self.pose_absolute(self.start_ms + elapsed_ms.rem_euclid(self.duration_ms.max(1.0)))
+    }
+
+    /// Skinning matrices for an absolute track time (no wrapping) — a diagnostic.
+    fn pose_absolute(&self, t: f32) -> Vec<Mat4> {
+        let pose = world_transforms(&self.bones, Some(t));
+        if std::env::var("OPENSTAR_BONE_DEBUG").is_ok() {
+            let mut far = Vec::new();
+            for (i, m) in pose.iter().enumerate() {
+                let tr = m.w_axis.truncate();
+                if tr.length() > 5.0 {
+                    far.push((i, self.bones[i].parent, tr.length()));
+                }
+            }
+            log::info!(
+                "pose t={t}: {} bones > 5 units from origin; sample: {:?}",
+                far.len(),
+                &far[..far.len().min(12)]
+            );
+        }
+        (0..self.bones.len())
+            .map(|i| pose[i] * self.rest_inverse[i])
+            .collect()
+    }
+}
+
+/// The centre and half-extents of a model once skinned by `pose` (or at its raw
+/// vertices if `pose` is `None`). Characters are authored in a packed bind space,
+/// so their standing bounds come from the posed vertices, not the stored aabb.
+fn posed_bounds(model: &Model, pose: Option<&[Mat4]>) -> (Vec3, Vec3) {
+    let skin = |v: &openstar_vfs::m3::Vertex| -> Vec3 {
+        let Some(mats) = pose else {
+            return Vec3::from_array(v.position);
+        };
+        let p = Vec3::from_array(v.position);
+        let mut acc = Vec3::ZERO;
+        for k in 0..4 {
+            let w = v.bone_weights[k];
+            if w == 0.0 {
+                continue;
+            }
+            let m = mats
+                .get(v.bone_indices[k] as usize)
+                .copied()
+                .unwrap_or(Mat4::IDENTITY);
+            acc += m.transform_point3(p) * w;
+        }
+        acc
+    };
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for v in &model.vertices {
+        let p = skin(v);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    if !min.is_finite() {
+        return (Vec3::ZERO, Vec3::ONE);
+    }
+    ((min + max) * 0.5, (max - min) * 0.5)
+}
+
+/// A front, upright camera framing a character on the stage. The up axis is the
+/// figure's tallest extent; it's viewed along its shallowest horizontal axis (so
+/// the wider dimension — a humanoid's shoulders — faces the camera), at a
+/// distance that fits its height in the vertical field of view.
+fn character_view(c: &Character, _t: f32) -> (Mat4, Vec3, Vec3) {
+    // WildStar character models stand along -Y (head up at -Y) and face -Z, so
+    // the camera looks along -Z to see the figure's front. Both are overridable
+    // for tuning via OPENSTAR_CHAR_UP / OPENSTAR_CHAR_FRONT (e.g. "z", "-y").
+    let up = axis_env("OPENSTAR_CHAR_UP").unwrap_or(Vec3::NEG_Y);
+    let front = axis_env("OPENSTAR_CHAR_FRONT").unwrap_or(Vec3::NEG_Z);
+
+    // Height is the extent along the up axis; depth is along the view direction.
+    let half_h = c.extents.dot(up.abs()).max(0.1);
+    let depth = c.extents.dot(front.abs());
+    let dist = half_h / (FOV_Y.to_radians() * 0.5).tan() * 1.05 + depth;
+    let eye = c.center + front * dist;
+    (Mat4::look_at_rh(eye, c.center, up), (c.center - eye).normalize(), up)
+}
+
+/// A signed unit axis (`i` in 0..3, scaled by `s`).
+fn signed_axis(i: usize, s: f32) -> Vec3 {
+    match i {
+        0 => Vec3::X * s,
+        1 => Vec3::Y * s,
+        _ => Vec3::Z * s,
+    }
+}
+
+/// Parse an axis override like `z` or `-y` from an env var, if set.
+fn axis_env(var: &str) -> Option<Vec3> {
+    let v = std::env::var(var).ok()?;
+    let (sign, name) = v.strip_prefix('-').map_or((1.0, v.as_str()), |r| (-1.0, r));
+    match name {
+        "x" | "X" => Some(signed_axis(0, sign)),
+        "y" | "Y" => Some(signed_axis(1, sign)),
+        "z" | "Z" => Some(signed_axis(2, sign)),
+        _ => None,
+    }
+}
+
+/// M3 bone inheritance flags (a bone may opt out of inheriting a component).
+const NO_INHERIT_SCALE: u16 = 0x0010;
+const NO_INHERIT_ROTATION: u16 = 0x0020;
+const NO_INHERIT_TRANSLATION: u16 = 0x0040;
+
+/// Build the skinning matrices for a pose. With `t_ms = None` the model is at its
+/// bind pose, so every matrix is identity (it renders undeformed as authored).
+///
+/// When posing, the skinning matrix is `world(t) * inverse(world(rest))`, where
+/// `world(rest)` uses each track's first key — exactly the reference's
+/// `EvaluateRest`. Deriving the inverse-bind from the same accumulation (rather
+/// than the file's stored matrix) guarantees the rest pose is the identity and
+/// avoids any convention mismatch, so deformation is relative to the rest.
+fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
+    let Some(t) = t_ms else {
+        return vec![Mat4::IDENTITY; bones.len()];
+    };
+    let rest = world_transforms(bones, None);
+    let pose = world_transforms(bones, Some(t));
+    (0..bones.len())
+        .map(|i| pose[i] * rest[i].inverse())
+        .collect()
+}
+
+/// Accumulate each bone's world transform down the hierarchy, mirroring the
+/// reference `M3PoseRuntime`: world scale, rotation and translation are carried
+/// *separately* (not by multiplying full matrices) so non-uniform scale doesn't
+/// shear children, honouring the per-bone no-inherit flags. `time = Some(t)`
+/// samples the tracks at `t`; `None` uses each track's first key (the rest pose).
+fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
+    let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
+    let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
+    let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
+
+    let local_v = |track: &[(u32, [f32; 3])], fallback: Vec3| match track {
+        [] => fallback,
+        [first, ..] => match time {
+            Some(t) => sample_vec3(track, t),
+            None => Vec3::from_array(first.1),
+        },
+    };
+    let local_q = |track: &[(u32, [f32; 4])]| match track {
+        [] => Quat::IDENTITY,
+        [first, ..] => match time {
+            Some(t) => sample_quat(track, t),
+            None => quat_of(first.1),
+        },
+    };
+
+    for bone in bones {
+        // Scale is divided by its divisor track per component (matching the
+        // reference), guarding against a zero divisor. Applied to the local
+        // scale before inheritance, for both the rest and posed evaluations.
+        let mut local_scale = local_v(&bone.scale, Vec3::ONE);
+        if !bone.scale_divisor.is_empty() {
+            let d = local_v(&bone.scale_divisor, Vec3::ONE);
+            for c in 0..3 {
+                if d[c].abs() > 1e-5 {
+                    local_scale[c] /= d[c];
+                }
+            }
+        }
+        if std::env::var("OPENSTAR_NO_SCALE").is_ok() {
+            local_scale = Vec3::ONE;
+        }
+        let local_rot = local_q(&bone.rotation);
+        let local_trans = local_v(&bone.translation, Vec3::ZERO);
+
+        let (scale, rot, trans) = match bone.parent.filter(|&p| p < w_mat.len()) {
+            Some(p) => (
+                if bone.flags & NO_INHERIT_SCALE != 0 {
+                    local_scale
+                } else {
+                    w_scale[p] * local_scale
+                },
+                if bone.flags & NO_INHERIT_ROTATION != 0 {
+                    local_rot
+                } else {
+                    w_rot[p] * local_rot
+                },
+                if bone.flags & NO_INHERIT_TRANSLATION != 0 {
+                    local_trans
+                } else {
+                    w_mat[p].transform_point3(local_trans)
+                },
+            ),
+            None => (local_scale, local_rot, local_trans),
+        };
+
+        let rot = rot.normalize();
+        w_scale.push(scale);
+        w_rot.push(rot);
+        w_mat.push(Mat4::from_scale_rotation_translation(scale, rot, trans));
+    }
+    w_mat
 }
 
 // --- helpers -----------------------------------------------------------------
@@ -1013,6 +1568,17 @@ fn build_pipeline(
             .binding(0)
             .format(vk::Format::R32G32_SFLOAT)
             .offset(24),
+        // Skin: four bone indices (u16×4) then four weights (f32×4).
+        vk::VertexInputAttributeDescription::default()
+            .location(3)
+            .binding(0)
+            .format(vk::Format::R16G16B16A16_UINT)
+            .offset(32),
+        vk::VertexInputAttributeDescription::default()
+            .location(4)
+            .binding(0)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(40),
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding)
@@ -1173,6 +1739,60 @@ fn allocate_texture_set(
     ];
     unsafe { device.update_descriptor_sets(&writes, &[]) };
     Ok(set)
+}
+
+/// Upload skinning matrices to a storage buffer and make a set-1 descriptor set
+/// pointing at it. An empty matrix list is treated as a single identity.
+fn make_skin_set(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    pool: vk::DescriptorPool,
+    layout: vk::DescriptorSetLayout,
+    matrices: &[Mat4],
+) -> Result<(GpuBuffer, vk::DescriptorSet)> {
+    let identity = [Mat4::IDENTITY];
+    let matrices = if matrices.is_empty() { &identity[..] } else { matrices };
+    let mut data: Vec<f32> = Vec::with_capacity(matrices.len() * 16);
+    for m in matrices {
+        data.extend_from_slice(&m.to_cols_array());
+    }
+    let buffer = upload_buffer(
+        device, allocator, bytemuck_cast(&data), vk::BufferUsageFlags::STORAGE_BUFFER, "mesh.skin",
+    )?;
+
+    let layouts = [layout];
+    let set = unsafe {
+        device.allocate_descriptor_sets(
+            &vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(pool)
+                .set_layouts(&layouts),
+        )?[0]
+    };
+    let buffer_info = [vk::DescriptorBufferInfo::default()
+        .buffer(buffer.buffer)
+        .offset(0)
+        .range((data.len() * 4) as vk::DeviceSize)];
+    let writes = [vk::WriteDescriptorSet::default()
+        .dst_set(set)
+        .dst_binding(0)
+        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+        .buffer_info(&buffer_info)];
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
+    Ok((buffer, set))
+}
+
+/// Overwrite a skin buffer's matrices in place (the buffer is host-mapped
+/// `CpuToGpu`). Only writes as many matrices as the buffer was sized for.
+fn write_skin_buffer(buffer: &mut GpuBuffer, matrices: &[Mat4]) {
+    let Some(alloc) = buffer.allocation.as_mut() else { return };
+    let Some(dst) = alloc.mapped_slice_mut() else { return };
+    let mut data: Vec<f32> = Vec::with_capacity(matrices.len() * 16);
+    for m in matrices {
+        data.extend_from_slice(&m.to_cols_array());
+    }
+    let bytes = bytemuck_cast(&data);
+    let n = bytes.len().min(dst.len());
+    dst[..n].copy_from_slice(&bytes[..n]);
 }
 
 /// Read, decode, upload a `.tex` and make its descriptor set.
