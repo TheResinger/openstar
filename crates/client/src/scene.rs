@@ -16,7 +16,7 @@
 
 use anyhow::{anyhow, Result};
 use ash::vk;
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use openstar_vfs::m3::{Bone, Model};
@@ -112,6 +112,11 @@ struct Mesh {
     opaque_draws: Vec<DrawCall>,
     alpha_draws: Vec<DrawCall>,
     additive_draws: Vec<DrawCall>,
+    /// A camera-facing sprite (e.g. the sun): its flat quad is re-oriented each
+    /// frame to face the camera, pivoting about [`anchor`](Self::anchor).
+    billboard: bool,
+    /// Model-space centre of the mesh (its AABB centre), the billboard pivot.
+    anchor: Vec3,
 }
 
 impl Mesh {
@@ -297,6 +302,25 @@ fn quat_of(q: [f32; 4]) -> Quat {
     Quat::from_xyzw(q[0], q[1], q[2], q[3]).normalize()
 }
 
+/// Build an MVP for a camera-facing billboard sprite under the rotation-only sky
+/// view. The sprite's `anchor` keeps its rotated view-space position, but each
+/// vertex's in-plane offset from the anchor (the quad is authored in model XY) is
+/// applied straight in view space, so the quad always faces the camera at its
+/// authored size. (`view_rot` has no translation, so it rotates the anchor only.)
+fn billboard_mvp(proj: Mat4, view_rot: Mat4, anchor: Vec3) -> Mat4 {
+    let view_anchor = view_rot.transform_point3(anchor);
+    // model-view: linear part diag(1, 1, 0) screen-aligns the XY offset; the
+    // translation restores the anchor's view-space position.
+    let t = view_anchor - Vec3::new(anchor.x, anchor.y, 0.0);
+    let model_view = Mat4::from_cols(
+        Vec4::new(1.0, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 1.0, 0.0, 0.0),
+        Vec4::ZERO,
+        Vec4::new(t.x, t.y, t.z, 1.0),
+    );
+    proj * model_view
+}
+
 /// Find the keyframe segment containing `t_ms`: the index of the key at or
 /// before `t_ms` and the `[0, 1]` blend to the next key.
 fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
@@ -455,7 +479,7 @@ impl Scene {
         // --- planet mesh ----------------------------------------------------
         let planet = build_mesh(
             device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
-            white_set, planet_model, fs,
+            white_set, planet_model, fs, false,
         )?;
 
         // --- skybox meshes (best-effort) ------------------------------------
@@ -555,8 +579,14 @@ impl Scene {
             device.cmd_set_scissor(cb, 0, &[scissor]);
 
             // Skybox first (unlit, no depth), then the planet (lit, depth-tested).
+            // Billboard sprites get a per-frame camera-facing matrix.
             for mesh in &self.skybox {
-                self.draw_mesh(cb, mesh, mvp_sky, light, true);
+                let mvp = if mesh.billboard {
+                    billboard_mvp(proj, view_rot, mesh.anchor)
+                } else {
+                    mvp_sky
+                };
+                self.draw_mesh(cb, mesh, mvp, light, true);
             }
             self.draw_mesh(cb, &self.planet, mvp_scene, light, false);
         }
@@ -663,6 +693,7 @@ fn build_mesh(
     white_set: vk::DescriptorSet,
     model: &Model,
     fs: Option<&FileSystem>,
+    billboard: bool,
 ) -> Result<Mesh> {
     let vertices: Vec<GpuVertex> = model
         .vertices
@@ -742,6 +773,8 @@ fn build_mesh(
         }
     }
 
+    let anchor = (Vec3::from_array(model.aabb_min) + Vec3::from_array(model.aabb_max)) * 0.5;
+
     Ok(Mesh {
         vertex_buffer,
         index_buffer,
@@ -749,6 +782,8 @@ fn build_mesh(
         opaque_draws,
         alpha_draws,
         additive_draws,
+        billboard,
+        anchor,
     })
 }
 
@@ -784,9 +819,39 @@ fn load_sky_meshes(
         if model.indices.is_empty() {
             continue;
         }
+        // kind bit 0x1 marks a celestial billboard sprite (sun / moon) — a flat
+        // quad that must face the camera; domes and nebulae do not set it.
+        let billboard = sm.kind & 0x1 != 0;
+
+        // A backdrop shell (dome / nebula) is drawn camera-centred at the sky
+        // origin, so all its geometry must sit at some distance from that origin.
+        // A few sky models (e.g. the Halon Ring volumetric nebula) are authored
+        // around a point the sky system later *places* in the world — their
+        // geometry reaches the origin, and drawn camera-centred they smear
+        // through the camera. We don't yet parse the per-model placement (the
+        // SkyModel track's direction), so skip such a model rather than render
+        // the smear. Billboards are exempt (placed by their anchor). Real shells
+        // here keep their nearest vertex ~1 unit out; the threshold leaves a wide
+        // margin.
+        const SKY_ORIGIN_CLEARANCE: f32 = 0.25;
+        if !billboard {
+            let nearest = model
+                .vertices
+                .iter()
+                .map(|v| Vec3::from_array(v.position).length())
+                .fold(f32::INFINITY, f32::min);
+            if nearest < SKY_ORIGIN_CLEARANCE {
+                log::warn!(
+                    "skybox model {qualified} passes through the sky origin \
+                     (nearest vertex {nearest:.3}); needs per-model placement — skipping"
+                );
+                continue;
+            }
+        }
+
         match build_mesh(
             device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler,
-            white_set, &model, Some(fs),
+            white_set, &model, Some(fs), billboard,
         ) {
             Ok(mesh) => meshes.push(mesh),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),

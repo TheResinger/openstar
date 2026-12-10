@@ -275,7 +275,11 @@ three pipelines — opaque base (writes depth), then alpha (clouds) and additive
 the login **skybox** (`vfs::sky` parses the `.sky`; its models are M3s loaded the
 same way) draws first, unlit and camera-centred through a rotation-only view, so
 star domes and nebulae read as an infinitely distant backdrop (three matching
-depth-less pipelines). The **camera** is the authentic login rig: `vfs::m3` now
+depth-less pipelines). Celestial sprites (the sun — sky model `kind & 0x1`) are
+**billboarded**: a per-frame model-view keeps the sprite's anchor in view space
+but screen-aligns its quad so it always faces the camera. (Sky models whose
+geometry passes through the sky origin need per-model placement we don't parse
+yet and are skipped.) The **camera** is the authentic login rig: `vfs::m3` now
 decodes bones + animation tracks, and `scene.rs` samples `Camera_Login.m3`'s
 animated bone gimbal (the leaf bone's world transform, −Z forward / +Y up) over
 its looping sequence, retargeted to frame the planet. If the rig is missing it
