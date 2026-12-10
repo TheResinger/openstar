@@ -51,10 +51,22 @@ pub struct Model {
 pub struct Bone {
     /// Parent bone index, or `None` for a root (stored as `0xFFFF` on disk).
     pub parent: Option<usize>,
+    /// Bone behaviour flags (billboard / inheritance; see the M3 bone flags).
+    pub flags: u16,
+    /// Scale keyframes `(time_ms, [x, y, z])`, in key-time order (empty = unit).
+    pub scale: Vec<(u32, [f32; 3])>,
     /// Translation keyframes `(time_ms, [x, y, z])`, in key-time order.
     pub translation: Vec<(u32, [f32; 3])>,
     /// Rotation keyframes `(time_ms, [x, y, z, w])` (unit quaternions), in order.
     pub rotation: Vec<(u32, [f32; 4])>,
+    /// Bind-pose transform (4×4, row-major as stored on disk).
+    pub bind: [f32; 16],
+    /// Inverse bind-pose transform: the skinning offset that takes a bind-pose
+    /// vertex into this bone's local space. A posed skinning matrix is
+    /// `bone_world(pose) * inverse_bind`.
+    pub inverse_bind: [f32; 16],
+    /// Bind-pose position of the bone's origin (model space).
+    pub bind_position: [f32; 3],
 }
 
 /// An animation sequence header: which sequence, its flags, and its span in ms.
@@ -85,6 +97,12 @@ pub struct Vertex {
     pub normal: [f32; 3],
     pub uv0: [f32; 2],
     pub uv1: [f32; 2],
+    /// Up to four bone indices (into [`Model::bones`]) this vertex is skinned to,
+    /// already resolved through the bone map. `[0; 4]` on an unskinned model.
+    pub bone_indices: [u16; 4],
+    /// The weight for each entry of [`bone_indices`](Self::bone_indices), summing
+    /// to ~1. `[1, 0, 0, 0]` on an unskinned model (rigid to bone 0).
+    pub bone_weights: [f32; 4],
 }
 
 /// A contiguous slice of the index buffer drawn with one material.
@@ -153,6 +171,8 @@ const SLOT_COUNT: usize = 11;
 // Vertex slot indices (mask bit positions / field array indices).
 const SLOT_POSITION: usize = 0;
 const SLOT_NORMAL: usize = 2;
+const SLOT_BONE_INDICES: usize = 4;
+const SLOT_BONE_WEIGHTS: usize = 5;
 const SLOT_UV0: usize = 8;
 const SLOT_UV1: usize = 9;
 
@@ -161,6 +181,8 @@ const SLOT_ANIMATIONS: usize = 0x010;
 const SLOT_TEXTURES: usize = 0x1C0;
 const SLOT_MATERIALS: usize = 0x1F0;
 const SLOT_BONES: usize = 0x180;
+/// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
+const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
@@ -175,9 +197,17 @@ const BONE_RECORD_SIZE: usize = 352;
 const ANIMATION_RECORD_SIZE: usize = 112;
 
 // Field offsets inside a bone record.
+const BONE_FLAGS: usize = 0x02;
 const BONE_PARENT: usize = 0x04;
+const BONE_SCALE_TRACK: usize = 0x10;
 const BONE_ROTATION_TRACK: usize = 0x70;
 const BONE_TRANSLATION_TRACK: usize = 0xA0;
+/// 4×4 bind-pose matrix (16 `f32`, row-major as stored).
+const BONE_BIND: usize = 0xD0;
+/// 4×4 inverse bind-pose matrix (the skinning offset).
+const BONE_INVERSE_BIND: usize = 0x110;
+/// Bind-pose position (`Float3`).
+const BONE_BIND_POSITION: usize = 0x150;
 const NO_PARENT: u16 = 0xFFFF;
 
 // A track descriptor is 24 bytes: u32 key count @0, u64 key-times offset @8,
@@ -260,15 +290,18 @@ impl Model {
             aabb_max[c] = f32_at(bytes, HEADER_AABB_MAX + c * 4)?;
         }
 
+        // Bones + bone map first: the geometry reader resolves each vertex's
+        // packed bone indices through them.
+        let bones = read_bones(bytes)?;
+        let bone_map = read_bone_map(bytes)?;
+        let animations = read_animations(bytes)?;
+
         let geometry_count = u32_at(bytes, SLOT_GEOMETRY)? as usize;
         let (vertices, indices, submeshes) = if geometry_count == 0 {
             (Vec::new(), Vec::new(), Vec::new())
         } else {
-            read_geometry(bytes, materials.len())?
+            read_geometry(bytes, materials.len(), &bone_map, bones.len())?
         };
-
-        let bones = read_bones(bytes)?;
-        let animations = read_animations(bytes)?;
 
         Ok(Model {
             vertices,
@@ -453,17 +486,103 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
     let mut bones = Vec::with_capacity(count);
     for i in 0..count {
         let r = data + i * BONE_RECORD_SIZE;
+        let flags = u16_at(bytes, r + BONE_FLAGS)?;
         let parent_raw = u16_at(bytes, r + BONE_PARENT)?;
         let parent = (parent_raw != NO_PARENT).then_some(parent_raw as usize);
+        let scale = read_vec3_track(bytes, nested, r + BONE_SCALE_TRACK)?;
         let translation = read_vec3_track(bytes, nested, r + BONE_TRANSLATION_TRACK)?;
         let rotation = read_quat_track(bytes, nested, r + BONE_ROTATION_TRACK)?;
+        let bind = read_matrix(bytes, r + BONE_BIND)?;
+        let inverse_bind = read_matrix(bytes, r + BONE_INVERSE_BIND)?;
+        let bind_position = [
+            f32_at(bytes, r + BONE_BIND_POSITION)?,
+            f32_at(bytes, r + BONE_BIND_POSITION + 4)?,
+            f32_at(bytes, r + BONE_BIND_POSITION + 8)?,
+        ];
         bones.push(Bone {
             parent,
+            flags,
+            scale,
             translation,
             rotation,
+            bind,
+            inverse_bind,
+            bind_position,
         });
     }
     Ok(bones)
+}
+
+/// Decode a vertex's skin: four packed bone indices (resolved through the bone
+/// map) and their weights. Mirrors the reference `ReadSkin`: a missing weight
+/// field means the vertex is rigid to its first bone. Offsets that run past the
+/// vertex contribute a zero byte rather than panicking.
+fn read_skin(
+    vertex: &[u8],
+    index_at: Option<usize>,
+    weight_at: Option<usize>,
+    bone_map: &[u16],
+    bone_count: usize,
+) -> ([u16; 4], [f32; 4]) {
+    let byte = |base: Option<usize>, k: usize| -> u8 {
+        base.and_then(|o| vertex.get(o + k)).copied().unwrap_or(0)
+    };
+    let mut indices = [0u16; 4];
+    let mut weights = [0.0f32; 4];
+    for k in 0..4 {
+        indices[k] = resolve_bone(bone_map, bone_count, byte(index_at, k));
+        weights[k] = match weight_at {
+            Some(_) => byte(weight_at, k) as f32 * WEIGHT_SCALE,
+            None if k == 0 => 1.0,
+            None => 0.0,
+        };
+    }
+    (indices, weights)
+}
+
+/// Read a 4×4 matrix (16 consecutive `f32`, as stored).
+fn read_matrix(bytes: &[u8], at: usize) -> Result<[f32; 16]> {
+    let mut m = [0.0f32; 16];
+    for (i, slot) in m.iter_mut().enumerate() {
+        *slot = f32_at(bytes, at + i * 4)?;
+    }
+    Ok(m)
+}
+
+/// Read the bone map (`SLOT_BONE_IDS`): a `u16` per packed vertex bone index,
+/// mapping it to a real index into [`Model::bones`]. Empty when absent.
+fn read_bone_map(bytes: &[u8]) -> Result<Vec<u16>> {
+    let count = u32_at(bytes, SLOT_BONE_IDS)? as usize;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let offset = i64_at(bytes, SLOT_BONE_IDS + 8)?;
+    if offset < 0 {
+        return Ok(Vec::new());
+    }
+    let data = HEADER_SIZE + offset as usize;
+    if data + count * 2 > bytes.len() {
+        return Ok(Vec::new());
+    }
+    let mut map = Vec::with_capacity(count);
+    for i in 0..count {
+        map.push(u16_at(bytes, data + i * 2)?);
+    }
+    Ok(map)
+}
+
+/// Resolve a packed vertex bone index to a real bone index, mirroring the
+/// reference's `ResolveBone`: map through the bone map when present, else use it
+/// directly, clamping out-of-range to bone 0.
+fn resolve_bone(bone_map: &[u16], bone_count: usize, packed: u8) -> u16 {
+    let packed = packed as usize;
+    if bone_map.is_empty() {
+        return if packed < bone_count { packed as u16 } else { 0 };
+    }
+    match bone_map.get(packed) {
+        Some(&b) if (b as usize) < bone_count => b,
+        _ => 0,
+    }
 }
 
 /// Read a track descriptor's key-time array and the byte offset of its values.
@@ -533,6 +652,8 @@ fn read_quat_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32,
 fn read_geometry(
     bytes: &[u8],
     material_count: usize,
+    bone_map: &[u16],
+    bone_count: usize,
 ) -> Result<(Vec<Vertex>, Vec<u32>, Vec<Submesh>)> {
     let (geometry_count, geometry) =
         resolve_array(bytes, SLOT_GEOMETRY, HEADER_SIZE, GEOMETRY_RECORD_SIZE)?;
@@ -597,6 +718,9 @@ fn read_geometry(
     let normal = fields[SLOT_NORMAL];
     let uv0 = fields[SLOT_UV0];
     let uv1 = fields[SLOT_UV1];
+    let bone_idx = fields[SLOT_BONE_INDICES];
+    let bone_wt = fields[SLOT_BONE_WEIGHTS];
+    let skinned = bone_idx.offset.is_some() && bone_count != 0;
 
     let mut vertices = Vec::with_capacity(vertex_count);
     for i in 0..vertex_count {
@@ -614,11 +738,18 @@ fn read_geometry(
             Some(o) => read_half2(v, o),
             None => t0,
         };
+        let (bone_indices, bone_weights) = if skinned {
+            read_skin(v, bone_idx.offset, bone_wt.offset, bone_map, bone_count)
+        } else {
+            ([0; 4], [1.0, 0.0, 0.0, 0.0])
+        };
         vertices.push(Vertex {
             position,
             normal: n,
             uv0: t0,
             uv1: t1,
+            bone_indices,
+            bone_weights,
         });
     }
 
@@ -828,6 +959,35 @@ mod tests {
         // (128,128) -> near +Z up
         let n = decode_oct(&[128, 128], 0);
         assert!(n[2] > 0.99, "expected +Z, got {n:?}");
+    }
+
+    #[test]
+    fn resolve_bone_maps_through_bone_map() {
+        // With a map, a packed index selects map[packed]; out-of-range → 0.
+        let map = [7u16, 3, 9];
+        assert_eq!(resolve_bone(&map, 10, 0), 7);
+        assert_eq!(resolve_bone(&map, 10, 1), 3);
+        assert_eq!(resolve_bone(&map, 10, 5), 0); // packed past the map
+        assert_eq!(resolve_bone(&map, 5, 2), 0); // map[2]=9 >= bone_count 5
+        // Without a map, the packed index is used directly (clamped).
+        assert_eq!(resolve_bone(&[], 4, 2), 2);
+        assert_eq!(resolve_bone(&[], 4, 9), 0);
+    }
+
+    #[test]
+    fn read_skin_decodes_indices_and_weights() {
+        // vertex layout: bone indices at 0..4, weights at 4..8.
+        let vertex = [1u8, 0, 2, 0, 230, 25, 0, 0];
+        let map = [10u16, 11, 12, 13];
+        let (idx, wt) = read_skin(&vertex, Some(0), Some(4), &map, 16);
+        assert_eq!(idx, [11, 10, 12, 10]);
+        assert!((wt[0] - 230.0 / 255.0).abs() < 1e-6);
+        assert!((wt[1] - 25.0 / 255.0).abs() < 1e-6);
+        assert_eq!(wt[2], 0.0);
+
+        // No weight field: rigid to the first bone.
+        let (_, wt2) = read_skin(&vertex, Some(0), None, &map, 16);
+        assert_eq!(wt2, [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
