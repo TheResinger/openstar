@@ -19,6 +19,7 @@ use openstar_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use openstar_protocol::CharacterSummary as Character;
+pub use openstar_protocol::ItemVisual;
 use std::io::{BufReader, BufWriter, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};

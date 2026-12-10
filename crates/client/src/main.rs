@@ -37,15 +37,24 @@ struct LoginState {
 
 impl LoginState {
     fn new(cfg: &ServerConfig) -> Self {
+        // Dev hook: OPENSTAR_FAKE_CHARACTERS=1 seeds a sample roster so the
+        // character-select screen can be iterated/captured without a live server.
+        let (characters, status, selected) = if std::env::var("OPENSTAR_FAKE_CHARACTERS").is_ok() {
+            let chars = sample_characters();
+            let first = chars.first().map(|c| c.id);
+            (chars, Status::CharacterList, first)
+        } else {
+            (Vec::new(), Status::Idle, None)
+        };
         LoginState {
             username: String::new(),
             password: String::new(),
             host: cfg.host.clone(),
             port: cfg.port.to_string(),
-            status: Status::Idle,
+            status,
             log: vec!["Openstar client ready.".into()],
-            characters: Vec::new(),
-            selected: None,
+            characters,
+            selected,
         }
     }
 
@@ -72,6 +81,39 @@ impl LoginState {
             Status::Failed(e) => (egui::Color32::LIGHT_RED, format!("Failed: {e}")),
         }
     }
+}
+
+/// A sample roster for iterating the character-select screen offline (dev only).
+fn sample_characters() -> Vec<Character> {
+    let make = |id, name: &str, sex, race, class, level, locked, rename| Character {
+        id,
+        name: name.to_string(),
+        sex,
+        race,
+        class,
+        faction: 166,
+        level,
+        appearance: Vec::new(),
+        gear: Vec::new(),
+        world_id: 870,
+        world_zone_id: 0,
+        realm_id: 1,
+        position: [0.0; 3],
+        yaw: 0.0,
+        pitch: 0.0,
+        path: 0,
+        is_locked: locked,
+        requires_rename: rename,
+        customization: Vec::new(),
+        bones: Vec::new(),
+        last_logged_out_days: 0.0,
+    };
+    vec![
+        make(1, "Kyrelle", 1, 4, 3, 50, false, false),
+        make(2, "Draznul", 0, 5, 1, 27, false, false),
+        make(3, "Sprocket", 0, 13, 2, 14, false, true),
+        make(4, "Veyra", 1, 16, 5, 8, true, false),
+    ]
 }
 
 /// WildStar race ids → names (0/unknown shown numerically by the caller).
@@ -113,6 +155,7 @@ enum UiAction {
     Connect,
     Login,
     Disconnect,
+    SelectCharacter(u64),
     EnterWorld(u64),
 }
 
@@ -278,6 +321,9 @@ impl App {
                     h.select_character(id);
                 }
             }
+            // Selection is resolved inside the character-select screen; it never
+            // reaches here, but keep the match exhaustive.
+            Some(UiAction::SelectCharacter(id)) => self.login.selected = Some(id),
             None => {}
         }
     }
@@ -447,11 +493,10 @@ fn draw_login(
         });
 
     // Once the world server has returned characters, show the selection screen.
+    // It composes over the live 3D backdrop (the login/character-select map), so
+    // the panels are translucent Areas rather than an opaque CentralPanel.
     if !login.characters.is_empty() {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            action = draw_character_select(ui, login);
-        });
-        return action;
+        return draw_character_select(ctx, login, assets);
     }
 
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -560,65 +605,178 @@ fn draw_login_form(ui: &mut egui::Ui, login: &mut LoginState, connected: bool) -
     action
 }
 
-/// The character-selection screen, shown after the world server returns the list.
-fn draw_character_select(ui: &mut egui::Ui, login: &mut LoginState) -> Option<UiAction> {
+/// Accent colour of the WildStar holo UI (cyan), used for headings/selection.
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(130, 224, 255);
+
+/// A translucent dark panel matching the holographic UI, for composing over the
+/// 3D backdrop.
+fn holo_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(egui::Color32::from_rgba_unmultiplied(6, 14, 24, 220))
+        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(40, 90, 120)))
+        .rounding(6.0)
+        .inner_margin(egui::Margin::same(14.0))
+}
+
+/// The character-selection screen, composed over the live 3D backdrop (the same
+/// map WildStar uses for login and character select). The character list floats
+/// on the left; the right of the stage is where the selected character's 3D
+/// model will stand once skinned-mesh rendering lands.
+fn draw_character_select(
+    ctx: &egui::Context,
+    login: &mut LoginState,
+    assets: &LoginAssets,
+) -> Option<UiAction> {
     let mut action = None;
-
-    ui.vertical_centered(|ui| {
-        ui.add_space(16.0);
-        ui.heading("Select your character");
-        ui.label(
-            egui::RichText::new(format!("{} on this realm", login.characters.len()))
-                .italics()
-                .weak(),
-        );
-        ui.add_space(12.0);
-    });
-
     let entering = matches!(login.status, Status::EnteringWorld);
 
-    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
-        for c in &login.characters {
-            let selected = login.selected == Some(c.id);
-            let label = format!(
-                "{}\nLevel {} {} {} ({})",
-                c.name,
-                c.level,
-                sex_name(c.sex),
-                race_name(c.race),
-                class_name(c.class),
+    // Transparent central panel so the 3D scene shows through; a small logo keeps
+    // continuity with the login screen.
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none())
+        .show(ctx, |ui| {
+            if let Some(logo) = &assets.logo {
+                let full = ui.max_rect();
+                let target_w = (full.width() * 0.32).min(320.0);
+                let size = logo.size_vec2() * (target_w / logo.size_vec2().x);
+                let dst = egui::Rect::from_min_size(
+                    egui::pos2(full.center().x - size.x / 2.0, full.top() + 24.0),
+                    size,
+                );
+                ui.painter().image(
+                    logo.id(),
+                    dst,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+        });
+
+    // --- Left: the character roster ------------------------------------------
+    egui::Area::new(egui::Id::new("char_roster"))
+        .anchor(egui::Align2::LEFT_CENTER, egui::vec2(28.0, 0.0))
+        .show(ctx, |ui| {
+            holo_frame().show(ui, |ui| {
+                ui.set_width(268.0);
+                ui.label(
+                    egui::RichText::new("CHARACTERS")
+                        .color(ACCENT)
+                        .strong()
+                        .size(18.0),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{} on this realm", login.characters.len()))
+                        .weak()
+                        .italics(),
+                );
+                ui.add_space(8.0);
+
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for c in &login.characters {
+                        if let Some(a) = character_card(ui, login.selected == Some(c.id), c, entering)
+                        {
+                            action = Some(a);
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+
+                ui.add_space(6.0);
+                // Create New Character — not wired to the server yet.
+                ui.add_enabled(false, egui::Button::new("＋  Create New Character"))
+                    .on_disabled_hover_text("Character creation is coming soon");
+            });
+        });
+
+    // Clicking a card selects it (we resolve the selection after the closure so
+    // the borrow of `login` inside the list stays immutable).
+    if let Some(UiAction::SelectCharacter(id)) = action {
+        login.selected = Some(id);
+        action = None;
+    }
+
+    // --- Bottom: actions + status --------------------------------------------
+    egui::Area::new(egui::Id::new("char_actions"))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -70.0))
+        .show(ctx, |ui| {
+            holo_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let can_enter = login.selected.is_some() && !entering;
+                    if ui
+                        .add_enabled(can_enter, egui::Button::new("  Enter World  "))
+                        .clicked()
+                    {
+                        if let Some(id) = login.selected {
+                            action = Some(UiAction::EnterWorld(id));
+                        }
+                    }
+                    ui.add_enabled(false, egui::Button::new("Delete"))
+                        .on_disabled_hover_text("Character deletion is coming soon");
+                    if ui.button("Back").clicked() {
+                        action = Some(UiAction::Disconnect);
+                    }
+                    ui.separator();
+                    let (color, text) = login.status_text();
+                    ui.colored_label(color, text);
+                });
+            });
+        });
+
+    action
+}
+
+/// Draw one character as a selectable card. Returns a [`UiAction`] when the row
+/// is clicked (select) or double-clicked (enter world).
+fn character_card(
+    ui: &mut egui::Ui,
+    selected: bool,
+    c: &Character,
+    entering: bool,
+) -> Option<UiAction> {
+    let mut action = None;
+    let fill = if selected {
+        egui::Color32::from_rgba_unmultiplied(20, 70, 96, 200)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(12, 26, 40, 160)
+    };
+    let stroke = if selected {
+        egui::Stroke::new(1.5_f32, ACCENT)
+    } else {
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(40, 70, 90))
+    };
+    let resp = egui::Frame::none()
+        .fill(fill)
+        .stroke(stroke)
+        .rounding(4.0)
+        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(&c.name).strong().size(16.0));
+            ui.label(
+                egui::RichText::new(format!(
+                    "Level {} {} {} · {}",
+                    c.level,
+                    sex_name(c.sex),
+                    race_name(c.race),
+                    class_name(c.class),
+                ))
+                .weak()
+                .size(12.0),
             );
-            let resp = ui.selectable_label(selected, egui::RichText::new(label));
-            if resp.clicked() {
-                login.selected = Some(c.id);
+            if c.requires_rename {
+                ui.label(egui::RichText::new("Rename required").color(egui::Color32::YELLOW).size(11.0));
+            } else if c.is_locked {
+                ui.label(egui::RichText::new("Locked").color(egui::Color32::LIGHT_RED).size(11.0));
             }
-            // Double-clicking a character enters the world directly.
-            if resp.double_clicked() && !entering {
-                action = Some(UiAction::EnterWorld(c.id));
-            }
-            ui.add_space(4.0);
-        }
-    });
+        })
+        .response
+        .interact(egui::Sense::click());
 
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        let can_enter = login.selected.is_some() && !entering;
-        if ui.add_enabled(can_enter, egui::Button::new("Enter World")).clicked() {
-            if let Some(id) = login.selected {
-                action = Some(UiAction::EnterWorld(id));
-            }
-        }
-        if ui.button("Disconnect").clicked() {
-            action = Some(UiAction::Disconnect);
-        }
-    });
-
-    ui.add_space(8.0);
-    let (color, text) = login.status_text();
-    ui.horizontal(|ui| {
-        ui.label("Status:");
-        ui.colored_label(color, text);
-    });
-
+    if resp.clicked() {
+        action = Some(UiAction::SelectCharacter(c.id));
+    }
+    if resp.double_clicked() && !entering {
+        action = Some(UiAction::EnterWorld(c.id));
+    }
     action
 }

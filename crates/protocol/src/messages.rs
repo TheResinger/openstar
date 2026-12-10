@@ -160,7 +160,24 @@ impl ServerRealmInfo {
     }
 }
 
-/// A character as shown on the selection screen (the fields the UI needs).
+/// One visual item slot on a character: a displayed appearance or a piece of
+/// equipped gear. The `display_id` resolves (via game tables) to the model and
+/// textures worn in that slot — the data a 3D character preview needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemVisual {
+    /// Equipment slot (ItemSlot enum id).
+    pub slot: u16,
+    /// Item display id → model/texture (ItemDisplay.tbl).
+    pub display_id: u32,
+    /// Colour-set id applied to the item.
+    pub colour_set_id: u32,
+    /// Packed dye channels.
+    pub dye_data: u32,
+}
+
+/// A character as shown on the selection screen. Carries the full record the
+/// server sends: the summary the list shows plus the appearance/gear visuals,
+/// customization and spawn location a 3D preview and world-entry will need.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CharacterSummary {
     pub id: u64,
@@ -168,8 +185,28 @@ pub struct CharacterSummary {
     pub sex: u8,
     pub race: u8,
     pub class: u8,
+    pub faction: u32,
     pub level: u32,
+    /// Displayed appearance (costume / visual override) slots.
+    pub appearance: Vec<ItemVisual>,
+    /// Equipped gear slots.
+    pub gear: Vec<ItemVisual>,
     pub world_id: u32,
+    pub world_zone_id: u32,
+    pub realm_id: u32,
+    /// Spawn position (x, y, z) and facing.
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub path: u8,
+    pub is_locked: bool,
+    pub requires_rename: bool,
+    /// Customization choices: `(label id, value)` pairs (hair, face, …).
+    pub customization: Vec<(u32, u32)>,
+    /// Body bone-scale sliders.
+    pub bones: Vec<f32>,
+    /// Days since this character last logged out.
+    pub last_logged_out_days: f32,
 }
 
 /// Guard against a misparse spinning on an absurd count.
@@ -198,47 +235,68 @@ fn read_character(r: &mut BitReader) -> std::result::Result<CharacterSummary, Bi
     let sex = r.read_bits(2)? as u8;
     let race = r.read_bits(5)? as u8;
     let class = r.read_bits(5)? as u8;
-    let _faction = r.read_bits(32)?;
+    let faction = r.read_bits(32)? as u32;
     let level = r.read_bits(32)? as u32;
 
-    // appearance + gear: ItemVisual = slot(7) + display(15) + colour(14) + dye(32).
-    for _ in 0..counted(r)? {
-        read_item_visual(r)?;
-    }
-    for _ in 0..counted(r)? {
-        read_item_visual(r)?;
-    }
+    // Two ItemVisual lists: displayed appearance first, then equipped gear.
+    let appearance = read_item_visuals(r)?;
+    let gear = read_item_visuals(r)?;
 
     let world_id = r.read_bits(15)? as u32;
-    let _world_zone_id = r.read_bits(15)?;
-    let _realm_id = r.read_bits(14)?;
+    let world_zone_id = r.read_bits(15)? as u32;
+    let realm_id = r.read_bits(14)? as u32;
 
     // position(3), yaw, pitch.
-    for _ in 0..5 {
-        r.read_f32()?;
-    }
-    let _path = r.read_bits(3)?;
-    let _is_locked = r.read_bits(1)?;
-    let _requires_rename = r.read_bits(1)?;
+    let position = [r.read_f32()?, r.read_f32()?, r.read_f32()?];
+    let yaw = r.read_f32()?;
+    let pitch = r.read_f32()?;
+    let path = r.read_bits(3)? as u8;
+    let is_locked = r.read_bits(1)? != 0;
+    let requires_rename = r.read_bits(1)? != 0;
     let _gear_mask = r.read_bits(32)?;
 
-    // labels + values: a 4-bit count, then that many u32 labels and u32 values.
-    let label_count = r.read_bits(4)?;
+    // Customization: a 4-bit count, then that many u32 labels and u32 values.
+    let label_count = r.read_bits(4)? as usize;
+    let mut labels = Vec::with_capacity(label_count);
     for _ in 0..label_count {
-        r.read_bits(32)?;
+        labels.push(r.read_bits(32)? as u32);
     }
-    for _ in 0..label_count {
-        r.read_bits(32)?;
+    let mut customization = Vec::with_capacity(label_count);
+    for label in labels {
+        customization.push((label, r.read_bits(32)? as u32));
     }
 
-    // bones: u32 count of f32.
-    let bone_count = counted(r)?;
+    // Body bone-scale sliders: u32 count of f32.
+    let bone_count = counted(r)? as usize;
+    let mut bones = Vec::with_capacity(bone_count);
     for _ in 0..bone_count {
-        r.read_f32()?;
+        bones.push(r.read_f32()?);
     }
-    let _last_logged_out_days = r.read_f32()?;
+    let last_logged_out_days = r.read_f32()?;
 
-    Ok(CharacterSummary { id, name, sex, race, class, level, world_id })
+    Ok(CharacterSummary {
+        id,
+        name,
+        sex,
+        race,
+        class,
+        faction,
+        level,
+        appearance,
+        gear,
+        world_id,
+        world_zone_id,
+        realm_id,
+        position,
+        yaw,
+        pitch,
+        path,
+        is_locked,
+        requires_rename,
+        customization,
+        bones,
+        last_logged_out_days,
+    })
 }
 
 fn counted(r: &mut BitReader) -> std::result::Result<u64, BitError> {
@@ -249,12 +307,19 @@ fn counted(r: &mut BitReader) -> std::result::Result<u64, BitError> {
     Ok(n)
 }
 
-fn read_item_visual(r: &mut BitReader) -> std::result::Result<(), BitError> {
-    r.read_bits(7)?; // slot
-    r.read_bits(15)?; // display id
-    r.read_bits(14)?; // colour set id
-    r.read_bits(32)?; // dye data
-    Ok(())
+/// Read a counted list of `ItemVisual`s (slot 7, display 15, colour 14, dye 32).
+fn read_item_visuals(r: &mut BitReader) -> std::result::Result<Vec<ItemVisual>, BitError> {
+    let count = counted(r)? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(ItemVisual {
+            slot: r.read_bits(7)? as u16,
+            display_id: r.read_bits(15)? as u32,
+            colour_set_id: r.read_bits(14)? as u32,
+            dye_data: r.read_bits(32)? as u32,
+        });
+    }
+    Ok(out)
 }
 
 /// Decoded `ServerHello` (opcode 0x0003) — the server's bit-packed greeting.

@@ -198,11 +198,23 @@ then:
    `unused u64`, `email` (wide string), `always3`. Both sides then re-key their
    `PacketCrypt` from the session key (`key_from_ticket`).
 4. Sends `ClientCharacterList` (0x07E0) inside a `ClientEncrypted` wrapper.
-5. Parses `ServerCharacterList` (0x0117) — a dense bit-packed structure (id,
-   name, sex/race/class, level, appearance + gear visuals, position, labels,
-   bones, …) — and surfaces each character to the UI.
-6. The client shows the selection screen; **Enter World** sends
-   `ClientCharacterSelect` (0x07DD, `character_id u64`, encrypted).
+5. Parses `ServerCharacterList` (0x0117) — a dense bit-packed structure — into a
+   full `CharacterSummary`: id, name, sex/race/class, faction, level, the two
+   `ItemVisual` lists (appearance then gear: slot/display/colour/dye),
+   world/zone/realm, spawn position + yaw/pitch, path, locked/rename flags,
+   customization `(label, value)` pairs and body-bone sliders. The summary fields
+   drive the list; the visuals + customization are retained for the forthcoming
+   3D character preview.
+6. The client shows the **character-select screen**, composed over the live 3D
+   backdrop (World 1559 "CharacterSelectionLighting" is the same map WildStar uses
+   for login *and* character select, so the login scene is the char-select stage).
+   A translucent holo roster floats on the left (selectable cards with
+   locked/rename badges, a stubbed "Create New Character"); a bottom bar has
+   **Enter World**, a stubbed Delete, Back, and status. Enter World sends
+   `ClientCharacterSelect` (0x07DD, `character_id u64`, encrypted). The selected
+   character's 3D model (right of the stage) is not rendered yet. Dev hook:
+   `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster to iterate the screen
+   offline.
 7. The server replies with `ServerChangeWorld` (0x00AD) plus the map/entity
    packets. The client acknowledges loading with `ClientEnteredWorld` (0x00F2,
    zero-byte); the server then spawns the player and sends
