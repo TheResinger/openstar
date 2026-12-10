@@ -428,14 +428,23 @@ fn draw_login(
 ) -> Option<UiAction> {
     let mut action = None;
 
-    egui::TopBottomPanel::bottom("log_panel").resizable(true).show(ctx, |ui| {
-        ui.label(egui::RichText::new("Log").strong());
-        egui::ScrollArea::vertical().max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
-            for line in &login.log {
-                ui.monospace(line);
-            }
+    // A compact, semi-transparent dev log docked at the bottom, so the 3D scene
+    // still shows behind it rather than a solid black bar.
+    let log_frame = egui::Frame::none()
+        .fill(egui::Color32::from_black_alpha(150))
+        .inner_margin(6.0);
+    egui::TopBottomPanel::bottom("log_panel")
+        .frame(log_frame)
+        .resizable(true)
+        .default_height(78.0)
+        .show(ctx, |ui| {
+            ui.label(egui::RichText::new("Log").strong());
+            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                for line in &login.log {
+                    ui.monospace(line);
+                }
+            });
         });
-    });
 
     // Once the world server has returned characters, show the selection screen.
     if !login.characters.is_empty() {
@@ -482,8 +491,14 @@ fn draw_login(
                 );
             }
 
-            // Lay the form widgets inside the frame's interior.
-            let inner = rect.shrink2(egui::vec2(60.0, 54.0));
+            // Lay the form inside the frame art's interior panel. The holographic
+            // frame has a thick glowing border, so the working area is inset well
+            // in from the allocated rect (asymmetrically); these insets match the
+            // art (476x356) so fields sit cleanly within the panel.
+            let inner = egui::Rect::from_min_max(
+                rect.left_top() + egui::vec2(84.0, 80.0),
+                rect.right_bottom() - egui::vec2(90.0, 66.0),
+            );
             let builder = egui::UiBuilder::new()
                 .max_rect(inner)
                 .layout(egui::Layout::top_down(egui::Align::Center));
@@ -499,25 +514,26 @@ fn draw_login(
 fn draw_login_form(ui: &mut egui::Ui, login: &mut LoginState, connected: bool) -> Option<UiAction> {
     let mut action = None;
 
-    egui::Grid::new("server_grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+    let field_w = 168.0;
+    egui::Grid::new("server_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
         ui.label("Server");
-        ui.add_enabled(!connected, egui::TextEdit::singleline(&mut login.host).desired_width(180.0));
+        ui.add_enabled(!connected, egui::TextEdit::singleline(&mut login.host).desired_width(field_w));
         ui.end_row();
 
         ui.label("Port");
-        ui.add_enabled(!connected, egui::TextEdit::singleline(&mut login.port).desired_width(180.0));
+        ui.add_enabled(!connected, egui::TextEdit::singleline(&mut login.port).desired_width(field_w));
         ui.end_row();
 
         ui.label("Username");
-        ui.add(egui::TextEdit::singleline(&mut login.username).desired_width(180.0));
+        ui.add(egui::TextEdit::singleline(&mut login.username).desired_width(field_w));
         ui.end_row();
 
         ui.label("Password");
-        ui.add(egui::TextEdit::singleline(&mut login.password).password(true).desired_width(180.0));
+        ui.add(egui::TextEdit::singleline(&mut login.password).password(true).desired_width(field_w));
         ui.end_row();
     });
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
         if !connected {
             if ui.button("Connect").clicked() {
