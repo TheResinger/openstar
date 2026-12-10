@@ -27,8 +27,11 @@ use std::time::Instant;
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
 
-/// The login skybox, resolved from this `.sky`.
-const LOGIN_SKY: &str = "ClientData://Sky/Character_Creation.sky";
+/// The login skybox. This is the sky the login map (World 1559,
+/// `Map\CharacterSelectionLighting`) assigns at the login viewpoint — resolved
+/// via its `.area` chunks' sky ids → `WorldSky.tbl` id 467. Starfields, the
+/// Halon Ring plasma fields, a nebula and a small sun.
+const LOGIN_SKY: &str = "ClientData://Sky/Planets_Character_Login.sky";
 
 /// The authentic login camera rig (Login.lua: `Camera_Login.m3` + `Animate`).
 const LOGIN_CAMERA: &str = "ClientData://Art/Cinematics/Zones/Login/Camera_Login.m3";
