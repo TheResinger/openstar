@@ -152,6 +152,76 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // `tbl:Archive://DB/Foo.tbl[@id][#field]` — parse a game table and dump
+        // its columns. With no suffix, prints the field list and the first few
+        // records; `@id` dumps the single record with that id (all fields); a
+        // trailing `#substr` filters which columns are shown.
+        Some(q) if q.starts_with("tbl:") => {
+            let spec = &q["tbl:".len()..];
+            let (spec, field_filter) = match spec.split_once('#') {
+                Some((s, f)) => (s, Some(f.to_lowercase())),
+                None => (spec, None),
+            };
+            let (qualified, id) = match spec.split_once('@') {
+                Some((p, i)) => (p, i.parse::<u32>().ok()),
+                None => (spec, None),
+            };
+            let bytes = match fs.read(qualified) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("read {qualified}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let table = match openstar_vfs::tbl::Tbl::parse(&bytes) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("parse {qualified}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!(
+                "{} ({} records, {} fields)",
+                table.name(),
+                table.record_count(),
+                table.fields().len()
+            );
+            let show = |name: &str| {
+                field_filter
+                    .as_ref()
+                    .map(|f| name.to_lowercase().contains(f))
+                    .unwrap_or(true)
+            };
+            let dump = |rec: usize| {
+                for (fi, f) in table.fields().iter().enumerate() {
+                    if !show(&f.name) {
+                        continue;
+                    }
+                    println!("    {:<28} = {}", f.name, tbl_value(&table, rec, fi));
+                }
+            };
+            match id {
+                Some(id) => match table.record_for_id(id) {
+                    Some(rec) => {
+                        println!("  id {id} -> record {rec}:");
+                        dump(rec);
+                    }
+                    None => println!("  id {id}: no record"),
+                },
+                None => {
+                    for (fi, f) in table.fields().iter().enumerate() {
+                        if show(&f.name) {
+                            println!("  field {fi}: {} ({:?})", f.name, f.field_type);
+                        }
+                    }
+                    for rec in 0..table.record_count().min(5) {
+                        println!("  record {rec}:");
+                        dump(rec);
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
         // `m3:Archive://path.m3` — parse a model, print structure stats, and
         // (with an .ppm out path) rasterize a shaded orthographic preview.
         Some(q) if q.starts_with("m3:") => {
@@ -397,4 +467,16 @@ fn render_m3_ppm(m: &openstar_vfs::m3::Model, out: &str) {
 /// Signed area of the triangle (a, b, p) in screen space.
 fn edge(a: (f32, f32, f32), b: (f32, f32, f32), p: (f32, f32, f32)) -> f32 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+}
+
+/// Format one table cell by its field type, for the `tbl:` preview.
+fn tbl_value(table: &openstar_vfs::tbl::Tbl, rec: usize, field: usize) -> String {
+    use openstar_vfs::tbl::FieldType;
+    match table.fields()[field].field_type {
+        FieldType::Single => format!("{:.6}", table.get_single(rec, field)),
+        FieldType::Boolean => table.get_bool(rec, field).to_string(),
+        FieldType::ULong => table.get_ulong(rec, field).to_string(),
+        FieldType::String => format!("{:?}", table.get_string(rec, field)),
+        _ => table.get_uint(rec, field).to_string(),
+    }
 }

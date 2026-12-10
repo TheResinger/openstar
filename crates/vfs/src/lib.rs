@@ -30,6 +30,7 @@ mod compress;
 mod kcap;
 pub mod m3;
 pub mod sky;
+pub mod tbl;
 pub mod tex;
 mod tex_dct;
 
