@@ -237,6 +237,22 @@ impl GfxContext {
         Ok(())
     }
 
+    /// Show `model` as the selected character on the stage (char-select). No-op
+    /// until a scene exists.
+    pub fn set_character(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_character(model, fs)?;
+        }
+        Ok(())
+    }
+
+    /// Clear the character from the stage (back to the login backdrop).
+    pub fn clear_character(&mut self) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.clear_character();
+        }
+    }
+
     fn egui(&mut self) -> &mut Renderer {
         self.egui.as_mut().expect("egui renderer present until drop")
     }

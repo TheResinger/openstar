@@ -203,6 +203,38 @@ fn load_login_model(fs: &FileSystem) -> anyhow::Result<openstar_vfs::m3::Model> 
     Ok(openstar_vfs::m3::Model::parse(&bytes)?)
 }
 
+/// Resolve a character's base body model path from `Race.tbl`: the race id keys a
+/// record whose male/female asset path (by `sex`, 0 = male, 1 = female) is the
+/// body `.m3`, e.g. `Art\Character\Human\Male\Human_M.M3`.
+fn resolve_body_path(fs: &FileSystem, race_id: u8, sex: u8) -> Option<String> {
+    let bytes = fs.read("ClientData://DB/Race.tbl").ok()?;
+    let race = openstar_vfs::tbl::Tbl::parse(&bytes).ok()?;
+    let record = race.record_for_id(race_id as u32)?;
+    let field = race.field_index(if sex == 1 {
+        "femaleAssetPath"
+    } else {
+        "maleAssetPath"
+    })?;
+    let raw = race.get_string(record, field);
+    (!raw.is_empty()).then(|| format!("ClientData://{}", raw.replace('\\', "/")))
+}
+
+/// Resolve and parse a character's base body model (no gear/customization yet).
+fn load_body_model(fs: &FileSystem, race_id: u8, sex: u8) -> Option<openstar_vfs::m3::Model> {
+    let path = resolve_body_path(fs, race_id, sex)?;
+    match fs.read(&path).map(|b| openstar_vfs::m3::Model::parse(&b)) {
+        Ok(Ok(model)) => Some(model),
+        Ok(Err(e)) => {
+            log::warn!("body {path} parse failed: {e}");
+            None
+        }
+        Err(e) => {
+            log::warn!("body {path} unavailable: {e}");
+            None
+        }
+    }
+}
+
 /// Read a `.tex` from the VFS, decode it, and upload it to egui.
 fn load_texture(
     ctx: &egui::Context,
@@ -232,6 +264,9 @@ struct App {
     /// Decoded login art; populated once, on the first frame.
     assets: LoginAssets,
     assets_loaded: bool,
+    /// The character id currently shown on the 3D stage, to avoid rebuilding the
+    /// model every frame. `None` = nothing shown (login backdrop).
+    displayed_character: Option<u64>,
 }
 
 impl App {
@@ -249,10 +284,51 @@ impl App {
             vfs,
             assets: LoginAssets::default(),
             assets_loaded: false,
+            displayed_character: None,
+        }
+    }
+
+    /// Show the selected character's body on the 3D stage (or clear it) when the
+    /// selection changes. Called each frame; it only rebuilds the model on a
+    /// change, so it is cheap to poll.
+    fn sync_character(&mut self) {
+        let want = (self.login.status == Status::CharacterList)
+            .then_some(self.login.selected)
+            .flatten();
+        if want == self.displayed_character {
+            return;
+        }
+        let (Some(gfx), Some(fs)) = (self.gfx.as_mut(), self.vfs.as_ref()) else {
+            return;
+        };
+        self.displayed_character = want;
+        let Some(id) = want else {
+            gfx.clear_character();
+            return;
+        };
+        let Some(ch) = self.login.characters.iter().find(|c| c.id == id) else {
+            gfx.clear_character();
+            return;
+        };
+        match load_body_model(fs, ch.race, ch.sex) {
+            Some(model) => {
+                if let Err(e) = gfx.set_character(&model, Some(fs)) {
+                    self.login.push_log(format!("character model unavailable: {e}"));
+                    gfx.clear_character();
+                }
+            }
+            None => {
+                self.login
+                    .push_log(format!("no body model for race {} sex {}", ch.race, ch.sex));
+                gfx.clear_character();
+            }
         }
     }
 
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
+        // Keep the 3D stage's character in step with the selection.
+        self.sync_character();
+
         let (Some(window), Some(gfx), Some(egui_state)) =
             (self.window.as_ref(), self.gfx.as_mut(), self.egui_state.as_mut())
         else {
