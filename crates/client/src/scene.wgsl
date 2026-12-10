@@ -5,6 +5,9 @@ struct Push {
     mvp: mat4x4<f32>,
     // xyz: world-space light direction. w: 1 = unlit (emissive skybox), 0 = lit.
     light_dir: vec4<f32>,
+    // RGBA tint multiplied into the sampled texel (sky time-of-day tint; white
+    // for the planet).
+    tint: vec4<f32>,
 };
 // naga spells the push-constant address space `immediate`; its SPIR-V backend
 // emits it as the PushConstant storage class.
@@ -41,7 +44,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = 0.45 + 0.55 * ndl;
     // Skybox models are emissive (stars, nebula) and drawn full-bright.
     let shade = mix(lit, 1.0, clamp(pc.light_dir.w, 0.0, 1.0));
-    let texel = textureSample(tex, samp, in.uv);
+    let texel = textureSample(tex, samp, in.uv) * pc.tint;
     // Alpha is carried through for the blended passes; the opaque pipeline has
     // blending disabled and ignores it.
     return vec4<f32>(texel.rgb * shade, texel.a);

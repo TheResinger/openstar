@@ -277,9 +277,14 @@ same way) draws first, unlit and camera-centred through a rotation-only view, so
 star domes and nebulae read as an infinitely distant backdrop (three matching
 depth-less pipelines). Celestial sprites (the sun — sky model `kind & 0x1`) are
 **billboarded**: a per-frame model-view keeps the sprite's anchor in view space
-but screen-aligns its quad so it always faces the camera. (Sky models whose
-geometry passes through the sky origin need per-model placement we don't parse
-yet and are skipped.) The **camera** is the authentic login rig: `vfs::m3` now
+but screen-aligns its quad so it always faces the camera. Each sky model is
+**placed** by its per-model time-of-day track (`vfs::sky` reads the direction +
+tint keyed by second-of-day): sampled at noon (the game's default clock), the
+direction becomes a rotation-only transform (no translation, matching the
+reference) and the tint multiplies into the material — so a black-tinted layer
+drops out and the Halon Ring nebula lands where it belongs. A non-billboard
+shell is skipped only if an *indexed* vertex sits on the sky origin (unreferenced
+padding verts are ignored). The **camera** is the authentic login rig: `vfs::m3` now
 decodes bones + animation tracks, and `scene.rs` samples `Camera_Login.m3`'s
 animated bone gimbal (the leaf bone's world transform, −Z forward / +Y up) over
 its looping sequence, retargeted to frame the planet. If the rig is missing it
