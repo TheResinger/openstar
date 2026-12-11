@@ -1,0 +1,13 @@
+[package]
+name = "openstar-lua"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+log.workspace = true
+mlua.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true
