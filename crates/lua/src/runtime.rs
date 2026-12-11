@@ -3,24 +3,15 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Instant;
 
-use mlua::{
-    Function, HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Value, Variadic, VmState,
-};
+use mlua::{Function, HookTriggers, Lua, MultiValue, Table, Value, Variadic, VmState};
 
 use crate::profiler::{FrameSample, Profiler, ProfilerConfig, Runaway};
-use crate::{ApiModule, Error, Result};
+use crate::{stdlib, ApiModule, Error, Result};
 
-/// Registry key of the table that holds the libraries `require` can return.
-const MODULES_KEY: &str = "openstar.modules";
-
-/// Standard libraries opened for addons. **PROVISIONAL**: the real client's
-/// sandbox (which of io/os/debug/package it removes) is still being RE'd; until
-/// then addons get only the pure libraries.
-fn addon_stdlib() -> StdLib {
-    StdLib::TABLE | StdLib::STRING | StdLib::MATH
-}
-
-/// One Lua state with the addon API installed.
+/// One Lua state with the addon API installed: one per UI environment, as in
+/// the client, where each CUIMgr (PreGame, in-game, Options, ...) owns its own
+/// `lua_State` and all of that environment's addons share it (`LUA_API.md`
+/// sections 2 and 3).
 ///
 /// Every entry from native code into Lua should go through
 /// [`call_as`](Self::call_as) (or [`exec`](Self::exec)) so the profiler can
@@ -40,10 +31,8 @@ impl LuaRuntime {
     }
 
     pub fn with_profiler(config: ProfilerConfig) -> Result<Self> {
-        let lua = Lua::new_with(addon_stdlib(), LuaOptions::default())?;
-        lua.set_named_registry_value(MODULES_KEY, lua.create_table()?)?;
+        let lua = stdlib::new_state()?;
         install_print(&lua)?;
-        install_require(&lua)?;
 
         let watchdog_interval = config.watchdog_interval;
         let profiler = Rc::new(RefCell::new(Profiler::new(config)));
@@ -70,16 +59,29 @@ impl LuaRuntime {
         self.profiler.borrow_mut()
     }
 
-    /// Install a native library: set it as a global and make it `require`-able.
-    pub fn register(&mut self, module: &dyn ApiModule) -> Result<()> {
+    /// Install a native library the way the client does (see [`ApiModule`]):
+    /// eagerly like `luaL_register` (global + `package.loaded`), or lazily
+    /// through `package.preload` so the first `require` builds it.
+    pub fn register(&mut self, module: impl ApiModule + 'static) -> Result<()> {
         let name = module.name();
         if !self.modules.insert(name) {
             return Err(Error::DuplicateModule(name.to_owned()));
         }
-        let table = module.build(&self.lua)?;
-        let modules: Table = self.lua.named_registry_value(MODULES_KEY)?;
-        modules.set(name, &table)?;
-        self.lua.globals().set(name, table)?;
+        let package: Table = self.lua.globals().get("package")?;
+        if module.preload() {
+            let opener = self.lua.create_function(move |lua, _: Value| {
+                let table = module.build(lua)?;
+                // PROVISIONAL: the client's openers are assumed to call
+                // luaL_register, which also sets the global.
+                lua.globals().set(module.name(), &table)?;
+                Ok(table)
+            })?;
+            package.get::<Table>("preload")?.set(name, opener)?;
+        } else {
+            let table = module.build(&self.lua)?;
+            package.get::<Table>("loaded")?.set(name, &table)?;
+            self.lua.globals().set(name, table)?;
+        }
         Ok(())
     }
 
@@ -155,10 +157,19 @@ fn install_watchdog(lua: &Lua, interval: u32, profiler: Rc<RefCell<Profiler>>) -
                 addon,
                 label,
                 elapsed,
-            }) => Err(mlua::Error::runtime(format!(
-                "{addon}:{label} aborted by watchdog after {:.0} ms",
-                elapsed.as_secs_f64() * 1000.0
-            ))),
+                limit,
+            }) => {
+                log::error!(
+                    target: "lua::perf",
+                    "{addon}:{label} stopped by the watchdog after {:.0} ms",
+                    elapsed.as_secs_f64() * 1000.0
+                );
+                // The client's message (hook FUN_1400f45f0).
+                Err(mlua::Error::runtime(format!(
+                    "Lua event handler has exceeded {} ms.",
+                    limit.as_millis()
+                )))
+            }
         }
     })
 }
@@ -179,21 +190,6 @@ fn install_print(lua: &Lua) -> mlua::Result<()> {
         Ok(())
     })?;
     lua.globals().set("print", print)
-}
-
-/// `require "Name"` returns a registered native library. Loading Lua files
-/// through `require` (addon-to-addon dependencies) is not wired up yet.
-fn install_require(lua: &Lua) -> mlua::Result<()> {
-    let require = lua.create_function(|lua, name: String| {
-        let modules: Table = lua.named_registry_value(MODULES_KEY)?;
-        match modules.get::<Value>(name.as_str())? {
-            Value::Nil => Err(mlua::Error::runtime(format!(
-                "require: no native library named `{name}`"
-            ))),
-            v => Ok(v),
-        }
-    })?;
-    lua.globals().set("require", require)
 }
 
 #[cfg(test)]
@@ -222,7 +218,7 @@ mod tests {
     #[test]
     fn require_returns_registered_module() {
         let mut rt = runtime();
-        rt.register(&Answer).unwrap();
+        rt.register(Answer).unwrap();
         let v = rt
             .eval(
                 "test",
@@ -241,17 +237,56 @@ mod tests {
     #[test]
     fn duplicate_module_rejected() {
         let mut rt = runtime();
-        rt.register(&Answer).unwrap();
+        rt.register(Answer).unwrap();
         assert!(matches!(
-            rt.register(&Answer),
+            rt.register(Answer),
             Err(Error::DuplicateModule(_))
         ));
     }
 
+    struct Lazy(Rc<RefCell<u32>>);
+
+    impl ApiModule for Lazy {
+        fn name(&self) -> &'static str {
+            "LazyLib"
+        }
+        fn preload(&self) -> bool {
+            true
+        }
+        fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+            *self.0.borrow_mut() += 1;
+            lua.create_table()
+        }
+    }
+
     #[test]
-    fn unsafe_libs_absent() {
+    fn preload_module_built_on_first_require() {
+        let mut rt = runtime();
+        let builds = Rc::new(RefCell::new(0));
+        rt.register(Lazy(Rc::clone(&builds))).unwrap();
+        let v = rt.eval("test", "return LazyLib == nil").unwrap();
+        assert_eq!(v.into_iter().next().unwrap().as_boolean(), Some(true));
+        assert_eq!(*builds.borrow(), 0);
+
+        let v = rt
+            .eval(
+                "test",
+                r#"local a = require "LazyLib"; local b = require "LazyLib"; return a == b and a == LazyLib"#,
+            )
+            .unwrap();
+        assert_eq!(v.into_iter().next().unwrap().as_boolean(), Some(true));
+        assert_eq!(*builds.borrow(), 1);
+    }
+
+    #[test]
+    fn client_library_set() {
         let rt = runtime();
-        let v = rt.eval("test", "return io == nil and os == nil").unwrap();
+        let v = rt
+            .eval(
+                "test",
+                "return io == nil and coroutine == nil and os.time ~= nil and bit32 ~= nil",
+            )
+            .unwrap();
         assert_eq!(v.into_iter().next().unwrap().as_boolean(), Some(true));
     }
 
@@ -298,7 +333,11 @@ mod tests {
         let err = rt
             .exec("Spinner", "spin.lua", b"while true do end")
             .unwrap_err();
-        assert!(err.to_string().contains("watchdog"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("Lua event handler has exceeded 50 ms."),
+            "{err}"
+        );
 
         let p = rt.profiler();
         assert_eq!(p.depth(), 0);

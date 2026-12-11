@@ -10,7 +10,11 @@
 //!
 //! On top of that it keeps a short per-frame history, warns when Lua work
 //! blows the frame budget, and runs a watchdog that catches runaway scripts.
-//! The thresholds are our own debug values, not taken from the client.
+//! The watchdog defaults are the client's (hook FUN_1400f45f0: a count hook
+//! every 100 instructions that raises "Lua event handler has exceeded %d ms."
+//! after 15000 ms, or 2500 ms in a strict mode whose trigger is not yet known).
+//! The frame budget, slow-call and early-warning thresholds are our own debug
+//! values.
 //!
 //! **PROVISIONAL** (not yet confirmed by RE):
 //! - time is attributed *exclusively*: when addon A calls into addon B, B's time
@@ -23,6 +27,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
+
+/// The client's watchdog limit (FUN_1400f45f0). Its strict mode uses
+/// [`CLIENT_WATCHDOG_STRICT_LIMIT`] when the UI manager flag at +0x188 is set.
+pub const CLIENT_WATCHDOG_LIMIT: Duration = Duration::from_millis(15_000);
+/// The client's strict-mode watchdog limit (0x9c4 ms).
+pub const CLIENT_WATCHDOG_STRICT_LIMIT: Duration = Duration::from_millis(2_500);
+/// The client's count-hook interval, in VM instructions.
+pub const CLIENT_WATCHDOG_INTERVAL: u32 = 100;
 
 /// Thresholds and switches. Defaults suit a 60 fps client.
 #[derive(Debug, Clone)]
@@ -49,8 +61,8 @@ impl Default for ProfilerConfig {
             frame_budget: Duration::from_millis(4),
             slow_call: Duration::from_millis(16),
             runaway_warn: Duration::from_secs(1),
-            runaway_abort: None,
-            watchdog_interval: 10_000,
+            runaway_abort: Some(CLIENT_WATCHDOG_LIMIT),
+            watchdog_interval: CLIENT_WATCHDOG_INTERVAL,
             history_frames: 240,
             report_every_frames: 0,
         }
@@ -135,6 +147,8 @@ pub enum Runaway {
         addon: String,
         label: String,
         elapsed: Duration,
+        /// The configured limit, reported in the error message.
+        limit: Duration,
     },
 }
 
@@ -330,36 +344,36 @@ impl Profiler {
         sample
     }
 
-    /// Watchdog check for the outermost running call.
+    /// Watchdog check for the outermost running call. Runs from the VM hook
+    /// (every [`ProfilerConfig::watchdog_interval`] instructions), so the
+    /// common no-verdict path does not allocate.
     pub fn check_runaway(&mut self, now: Instant) -> Option<Runaway> {
-        let warn_after = self.config.runaway_warn;
-        let abort_after = self.config.runaway_abort;
-        let call = self.stack.first_mut()?;
-        let elapsed = now.saturating_duration_since(call.start);
+        let outer = self.stack.first_mut()?;
+        let elapsed = now.saturating_duration_since(outer.start);
+        let abort = self.config.runaway_abort.filter(|&a| elapsed >= a);
+        let warn = !outer.warned && elapsed >= self.config.runaway_warn;
+        if abort.is_none() && !warn {
+            return None;
+        }
+        if abort.is_none() {
+            outer.warned = true;
+        }
         // Name the innermost call: that is where the time is going.
-        let (addon, label, warned) = (call.addon.clone(), call.label.clone(), call.warned);
-        let (addon, label) = self
-            .stack
-            .last()
-            .map(|c| (c.addon.clone(), c.label.clone()))
-            .unwrap_or((addon, label));
-
-        if abort_after.is_some_and(|a| elapsed >= a) {
-            return Some(Runaway::Abort {
+        let inner = self.stack.last()?;
+        let (addon, label) = (inner.addon.clone(), inner.label.clone());
+        Some(match abort {
+            Some(limit) => Runaway::Abort {
                 addon,
                 label,
                 elapsed,
-            });
-        }
-        if !warned && elapsed >= warn_after {
-            self.stack[0].warned = true;
-            return Some(Runaway::Warn {
+                limit,
+            },
+            None => Runaway::Warn {
                 addon,
                 label,
                 elapsed,
-            });
-        }
-        None
+            },
+        })
     }
 
     /// The addon that used the most time in the last completed frame.

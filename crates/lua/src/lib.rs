@@ -5,8 +5,9 @@
 //! crate hosts that interpreter: it owns the Lua state, installs the native
 //! libraries ([`ApiModule`]) and runs addon source.
 //!
-//! The Lua variant is **PROVISIONAL**: Lua 5.1 (mlua `lua51`, vendored) until
-//! the RE of `WildStar64.exe` confirms it. See `LUA_API.md`.
+//! The client embeds stock Lua 5.1.4 (`LUA_API.md` section 1); mlua's `lua51`
+//! feature (5.1.5, a bug-fix release) matches. The library set is reproduced in
+//! [`stdlib`](crate::stdlib).
 //!
 //! Like `protocol` and `vfs`, this crate has no networking or GPU dependencies:
 //! modules that need game state receive it from the client.
@@ -15,6 +16,7 @@ mod error;
 mod module;
 pub mod profiler;
 mod runtime;
+mod stdlib;
 
 pub use error::{Error, Result};
 pub use module::ApiModule;
