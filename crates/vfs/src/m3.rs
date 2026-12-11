@@ -48,6 +48,27 @@ pub struct Model {
     /// The table's full layout (4 chains of `{boneCount, rootBone, stiffness,
     /// damping, …}` behind nested pools) is documented but not yet parsed.
     pub has_physics: bool,
+    /// Geoset look-up table (header slot `0x200`, one `u32` per geoset id): low 16
+    /// bits = the geoset's **key** (0 = never drawn unless a key selects it… see
+    /// [`Model::geoset_key`]), bit 16 = on by default. Indexed by
+    /// [`Submesh::geoset_id`]. Empty when the model has no geosets.
+    pub geoset_lut: Vec<u32>,
+}
+
+impl Model {
+    /// The gating key of a geoset id: `None` = ungated (always drawn: the id is out
+    /// of the table, e.g. `0xFFFF`), `Some(0)` = no key, `Some(k)` = drawn only when
+    /// key `k` is active. An `ItemDisplay`'s `modelMeshId00..03` are such keys.
+    pub fn geoset_key(&self, geoset_id: u16) -> Option<u16> {
+        self.geoset_lut.get(geoset_id as usize).map(|v| (v & 0xFFFF) as u16)
+    }
+
+    /// Whether a geoset is flagged on-by-default (LUT bit 16).
+    pub fn geoset_default_on(&self, geoset_id: u16) -> bool {
+        self.geoset_lut
+            .get(geoset_id as usize)
+            .is_some_and(|v| (v >> 16) & 1 != 0)
+    }
 }
 
 /// A skeleton bone and its animation tracks. A bone's local transform at time
@@ -140,6 +161,20 @@ pub struct Submesh {
     /// texturing is done through the composited atlas instead (see
     /// `client/src/costume.rs`), so this is kept only for future submesh gating.
     pub anatomy_id: i16,
+    /// Geoset id (`groupId | groupRelated << 8`, record `+0x1E`/`+0x1F`): indexes
+    /// [`Model::geoset_lut`] to find the key that gates this submesh's visibility
+    /// (`0xFFFF` = ungated). Matches the reference tool's `GeosetId`.
+    pub geoset_id: u16,
+    /// Render flags (record `+0x38`): `0x02` hidden in the main pass, `0x04`
+    /// hidden by the renderer, `0x08` hidden in the shadow pass.
+    pub flags: u8,
+}
+
+impl Submesh {
+    /// Not drawn in the main (colour) pass (flag `0x02`).
+    pub fn hidden_in_main_pass(&self) -> bool {
+        self.flags & 0x02 != 0
+    }
 }
 
 /// A material: an ordered list of layers. Layer 0 carries the diffuse texture.
@@ -152,6 +187,16 @@ pub struct Material {
 }
 
 impl Material {
+    /// Blend mode 1: alpha-tested cutout (reference `BlendAlphaTest`, ref 0.5).
+    pub fn is_alpha_tested(&self) -> bool {
+        self.blend == 1
+    }
+
+    /// Material flag `0x4`: draw both faces (no back-face culling).
+    pub fn is_two_sided(&self) -> bool {
+        self.flags & 0x4 != 0
+    }
+
     /// Index into [`Model::textures`] for this material's diffuse (albedo) map.
     pub fn diffuse_texture(&self) -> Option<usize> {
         self.layers.first().and_then(|l| l.texture_a)
@@ -164,6 +209,47 @@ impl Material {
 pub struct MaterialLayer {
     pub texture_a: Option<usize>,
     pub texture_b: Option<usize>,
+    /// Channel sources (layer `+0x04`, five `u32`s: height, opacity, gloss, glow,
+    /// shader). Values: 0 constant, 1 colour alpha, 2 colour alpha inverted, 3/4
+    /// normal blue (inv), 5/6 normal red (inv). Matches the reference tool's
+    /// `M3MaterialLayer.Sources`.
+    pub sources: [u32; 5],
+    /// Per-channel gates (layer `+0x90`, five `u32`s): when non-zero the channel's
+    /// value track scales its sampled source.
+    pub gates: [u32; 5],
+    /// First key of each channel's value track (layer `+0x18 + 0x18·c`; height,
+    /// opacity, gloss, glow, shader), `None` when the track has no keys.
+    pub channel_values: [Option<f32>; 5],
+    /// First key of the layer's glow-colour track (layer `+0x108`, RGB floats).
+    pub glow_colour: Option<[f32; 3]>,
+}
+
+impl MaterialLayer {
+    /// Whether opacity is read from the colour map's alpha (source 1 or 2).
+    pub fn opacity_from_colour_alpha(&self) -> bool {
+        matches!(self.sources[1], 1 | 2)
+    }
+
+    /// Whether that alpha is inverted (source 2).
+    pub fn opacity_inverted(&self) -> bool {
+        self.sources[1] == 2
+    }
+
+    /// Self-illumination (glow): where it comes from and its scale, mirroring the
+    /// reference tool's `ChannelScale`. Source 0 = constant (the channel track's
+    /// value, default 0 = no glow), 1 = colour alpha, 2 = colour alpha inverted;
+    /// a sampled source is scaled by its track value only when its gate is set.
+    /// Normal-map sources aren't supported and read as no glow.
+    pub fn glow(&self) -> (u32, f32) {
+        const GLOW: usize = 3;
+        let value = self.channel_values[GLOW];
+        match self.sources[GLOW] {
+            0 => (0, value.unwrap_or(0.0)),
+            s @ (1 | 2) if self.gates[GLOW] != 0 => (s, value.unwrap_or(1.0)),
+            s @ (1 | 2) => (s, 1.0),
+            _ => (0, 0.0),
+        }
+    }
 }
 
 /// A texture reference: an archive-qualified path and an optional substitution
@@ -210,6 +296,8 @@ const SLOT_BONES: usize = 0x180;
 /// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
 const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
+/// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
+const SLOT_GEOSET_LUT: usize = 0x200;
 /// Physics/dangle-chain table (`u32` count at `0x328`, `i64` offset at `0x330`).
 /// Only its presence (count > 0) is read; the chain records are not yet parsed.
 const SLOT_PHYSICS: usize = 0x328;
@@ -346,6 +434,7 @@ impl Model {
             bones,
             animations,
             has_physics,
+            geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
         })
     }
 
@@ -448,9 +537,29 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
                     let l = layers_at + k * MATERIAL_LAYER_SIZE;
                     let a = u16_at(bytes, l)?;
                     let b = u16_at(bytes, l + 2)?;
+                    let mut sources = [0u32; 5];
+                    for (c, src) in sources.iter_mut().enumerate() {
+                        *src = u32_at(bytes, l + 0x04 + c * 4)?;
+                    }
+                    let mut gates = [0u32; 5];
+                    for (c, gate) in gates.iter_mut().enumerate() {
+                        *gate = u32_at(bytes, l + 0x90 + c * 4)?;
+                    }
+                    // Tracks' key/value offsets are relative to the data that follows
+                    // the layer array.
+                    let layer_nested = layers_at + align_up_16(layer_count * MATERIAL_LAYER_SIZE);
+                    let channel_values =
+                        std::array::from_fn(|c| first_track_value(bytes, l + 0x18 + c * 0x18, layer_nested, 1))
+                            .map(|v| v.map(|v| v[0]));
+                    let glow_colour = first_track_value(bytes, l + 0x108, layer_nested, 3)
+                        .map(|v| [v[0], v[1], v[2]]);
                     layers.push(MaterialLayer {
                         texture_a: texture_index(a),
                         texture_b: texture_index(b),
+                        sources,
+                        gates,
+                        channel_values,
+                        glow_colour,
                     });
                 }
             }
@@ -584,6 +693,43 @@ fn read_matrix(bytes: &[u8], at: usize) -> Result<[f32; 16]> {
         *slot = f32_at(bytes, at + i * 4)?;
     }
     Ok(m)
+}
+
+/// The first key's value of a float track record at `track` (`u32` key count,
+/// then `i64` key-times and values offsets relative to `nested`), as `n` floats.
+/// `None` when the track is empty or out of range.
+fn first_track_value(bytes: &[u8], track: usize, nested: usize, n: usize) -> Option<[f32; 3]> {
+    let count = u32_at(bytes, track).ok()?;
+    if count == 0 {
+        return None;
+    }
+    let values = i64_at(bytes, track + 0x10).ok()?;
+    if values < 0 {
+        return None;
+    }
+    let at = nested + values as usize;
+    let mut out = [0.0; 3];
+    for (c, v) in out.iter_mut().enumerate().take(n) {
+        *v = f32_at(bytes, at + c * 4).ok()?;
+    }
+    Some(out)
+}
+
+/// Read a header-slot array of `u32`s (count at `slot`, offset at `slot + 8`
+/// relative to the header end). Empty when absent or out of range.
+fn read_u32_slot(bytes: &[u8], slot: usize) -> Vec<u32> {
+    let (Ok(count), Ok(offset)) = (u32_at(bytes, slot), i64_at(bytes, slot + 8)) else {
+        return Vec::new();
+    };
+    let count = count as usize;
+    if count == 0 || offset < 0 {
+        return Vec::new();
+    }
+    let data = HEADER_SIZE + offset as usize;
+    if count > (1 << 20) || data + count * 4 > bytes.len() {
+        return Vec::new();
+    }
+    (0..count).filter_map(|i| u32_at(bytes, data + i * 4).ok()).collect()
 }
 
 /// Read the bone map (`SLOT_BONE_IDS`): a `u16` per packed vertex bone index,
@@ -853,6 +999,8 @@ fn read_geometry(
             material,
             group_id: bytes.get(r + 0x1E).map(|&b| b as i8).unwrap_or(-1),
             anatomy_id: i16_at(bytes, r + 0x22)?,
+            geoset_id: u16_at(bytes, r + 0x1E)?,
+            flags: bytes.get(r + 0x38).copied().unwrap_or(0),
         });
     }
 
@@ -866,6 +1014,8 @@ fn read_geometry(
             material: None,
             group_id: -1,
             anatomy_id: 0,
+            geoset_id: 0xFFFF,
+            flags: 0,
         });
     }
 
