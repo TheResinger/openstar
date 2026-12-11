@@ -103,6 +103,10 @@ struct Material {
     // x: the layer-combine family; y: one bit per layer that reads its
     // textures (see `layered`).
     combine: vec4<f32>,
+    // Per-layer animated texture transform, rows 2i and 2i + 1 for layer i,
+    // applied after the UV-mode scale: u' = dot(r0.xyw, (u, v, 1)), v' the
+    // same with r1 (`scene.rs` `TextureAnimator`).
+    uv_transform: array<vec4<f32>, 8>,
 };
 @group(2) @binding(0) var colour0: texture_2d<f32>;
 @group(2) @binding(1) var colour1: texture_2d<f32>;
@@ -298,6 +302,12 @@ fn layer_uv(uv: vec2<f32>, s: f32) -> vec2<f32> {
     return vec2<f32>(uv.x * s, uv.y * s + 1.0 - s);
 }
 
+// Layer i's UV: the UV-mode scale, then its texture animation.
+fn animated_uv(uv: vec2<f32>, i: u32) -> vec2<f32> {
+    let p = vec3<f32>(layer_uv(uv, mat.uv_scale[i]), 1.0);
+    return vec2<f32>(dot(mat.uv_transform[2u * i].xyw, p), dot(mat.uv_transform[2u * i + 1u].xyw, p));
+}
+
 // Layer i's channels: each is its selector dotted with (colour.a, mask.b,
 // mask.r, 1) when the layer reads its textures (combine.y bit i), else with
 // (0, 0, 0, 1), its constant term alone. The client compiles the texture terms
@@ -349,15 +359,15 @@ fn layered(in: VsOut) -> vec4<f32> {
     let family = i32(mat.combine.x + 0.5);
     let v5 = in.blend_weights;
     var ls: array<Layer, 4>;
-    let uv0 = layer_uv(in.uv, mat.uv_scale[0]);
+    let uv0 = animated_uv(in.uv, 0u);
     let c0 = textureSample(colour0, samp, uv0);
     ls[0] = shade_layer(0, c0, textureSample(mask0, samp, uv0));
-    let uv1 = layer_uv(in.uv, mat.uv_scale[1]);
+    let uv1 = animated_uv(in.uv, 1u);
     let c1 = textureSample(colour1, samp, uv1);
     ls[1] = shade_layer(1, c1, textureSample(mask1, samp, uv1));
-    let uv2 = layer_uv(in.uv, mat.uv_scale[2]);
+    let uv2 = animated_uv(in.uv, 2u);
     ls[2] = shade_layer(2, textureSample(colour2, samp, uv2), textureSample(mask2, samp, uv2));
-    let uv3 = layer_uv(in.uv, mat.uv_scale[3]);
+    let uv3 = animated_uv(in.uv, 3u);
     ls[3] = shade_layer(3, textureSample(colour3, samp, uv3), textureSample(mask3, samp, uv3));
 
     var diffuse = ls[0].diffuse;

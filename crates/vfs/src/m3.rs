@@ -55,6 +55,26 @@ pub struct Model {
     /// [`Model::geoset_key`]), bit 16 = on by default. Indexed by
     /// [`Submesh::geoset_id`]. Empty when the model has no geosets.
     pub geoset_lut: Vec<u32>,
+    /// Texture-coordinate animations (header slot `0x1E0`), indexed by
+    /// [`Submesh::uv_animations`].
+    pub texture_animations: Vec<TextureAnimation>,
+}
+
+/// One texture-coordinate animation (header slot `0x1E0`, 152-byte records).
+/// Its tracks have the bones' formats and are read by the same functions in
+/// the client's per-frame update (`FUN_140300fd0`, the `0x20` step): scale
+/// at `+0x08` (`FUN_140306eb0`, default 1), rotation at `+0x38`
+/// (`FUN_140307280`, default identity) and translation at `+0x68`
+/// (`FUN_140307720`, default 0). The track after each (`+0x20`, `+0x50`,
+/// `+0x80`) blends further sequences in and is not read. The client builds
+/// `M = scale · rotation · translation` (row vectors) and gives a layer
+/// `D · M⁻¹ · D` (`FUN_1401afc20` inverts; `D` maps v to 1 − v,
+/// `DAT_140dc0d60`), after the layer's UV-mode matrix (`FUN_1403283c0`).
+#[derive(Debug, Clone, Default)]
+pub struct TextureAnimation {
+    pub scale: Vec<(u32, [f32; 3])>,
+    pub rotation: Vec<(u32, [f32; 4])>,
+    pub translation: Vec<(u32, [f32; 3])>,
 }
 
 impl Model {
@@ -244,6 +264,10 @@ pub struct Submesh {
     /// Render flags (record `+0x38`): `0x02` hidden in the main pass, `0x04`
     /// hidden by the renderer, `0x08` hidden in the shadow pass.
     pub flags: u8,
+    /// Per-layer texture animation (record `+0x30`, four `u16`s): an index
+    /// into [`Model::texture_animations`], or `0xFFFF` for none
+    /// (`FUN_1403283c0` reads it for each of the material's layers).
+    pub uv_animations: [u16; 4],
 }
 
 impl Submesh {
@@ -468,6 +492,8 @@ const SLOT_BONES: usize = 0x180;
 /// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
 const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
+const SLOT_TEXTURE_ANIMATIONS: usize = 0x1E0;
+const TEXTURE_ANIMATION_RECORD_SIZE: usize = 152;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
 const SLOT_GEOSET_LUT: usize = 0x200;
 /// Attachment points (4-byte records; see [`Attachment`]). The id → record
@@ -625,6 +651,10 @@ impl Model {
             cameras,
             attachments,
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
+            texture_animations: read_texture_animations(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: texture animation table unreadable: {e}");
+                Vec::new()
+            }),
         })
     }
 
@@ -995,6 +1025,26 @@ fn read_u32_slot(bytes: &[u8], slot: usize) -> Vec<u32> {
     (0..count).filter_map(|i| u32_at(bytes, data + i * 4).ok()).collect()
 }
 
+/// Read the texture animations (`SLOT_TEXTURE_ANIMATIONS`).
+fn read_texture_animations(bytes: &[u8]) -> Result<Vec<TextureAnimation>> {
+    if u32_at(bytes, SLOT_TEXTURE_ANIMATIONS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) =
+        resolve_array(bytes, SLOT_TEXTURE_ANIMATIONS, HEADER_SIZE, TEXTURE_ANIMATION_RECORD_SIZE)?;
+    let nested = data + align_up_16(count * TEXTURE_ANIMATION_RECORD_SIZE);
+    (0..count)
+        .map(|i| {
+            let r = data + i * TEXTURE_ANIMATION_RECORD_SIZE;
+            Ok(TextureAnimation {
+                scale: read_half3_track(bytes, nested, r + 0x08)?,
+                rotation: read_quat_track(bytes, nested, r + 0x38)?,
+                translation: read_vec3_track(bytes, nested, r + 0x68)?,
+            })
+        })
+        .collect()
+}
+
 /// Read the bone map (`SLOT_BONE_IDS`): a `u16` per packed vertex bone index,
 /// mapping it to a real index into [`Model::bones`]. Empty when absent.
 fn read_bone_map(bytes: &[u8]) -> Result<Vec<u16>> {
@@ -1278,6 +1328,12 @@ fn read_geometry(
             anatomy_id: i16_at(bytes, r + 0x22)?,
             geoset_id: u16_at(bytes, r + 0x1E)?,
             flags: bytes.get(r + 0x38).copied().unwrap_or(0),
+            uv_animations: [
+                u16_at(bytes, r + 0x30)?,
+                u16_at(bytes, r + 0x32)?,
+                u16_at(bytes, r + 0x34)?,
+                u16_at(bytes, r + 0x36)?,
+            ],
         });
     }
 
@@ -1293,6 +1349,7 @@ fn read_geometry(
             anatomy_id: 0,
             geoset_id: 0xFFFF,
             flags: 0,
+            uv_animations: [0xFFFF; 4],
         });
     }
 

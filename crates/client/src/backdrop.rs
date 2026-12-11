@@ -326,12 +326,34 @@ impl Rig {
 /// **PROVISIONAL**: bones with some tracks ignore the bind matrix, which holds
 /// for every rig used here (their tracked bones have identity binds).
 pub fn rig_pose(bones: &[Bone], t_ms: f32) -> Vec<Mat4> {
+    pose_bones(bones, t_ms, true)
+}
+
+/// Model-space bone transforms of a skinned prop or sky model at `t_ms`, as
+/// the client's bone update poses them (`FUN_140300fd0`): a missing scale,
+/// rotation or translation track takes its default (scale 1, identity, zero),
+/// so a bone with no tracks sits at its parent's transform, not at its bind
+/// matrix. Its skinning matrix is then just the inverse bind.
+/// `PRP_Planet_All_000` depends on it: its limb shell (bone 10) and halo
+/// (bone 11) have no tracks and inverse binds that scale by 1.0127 and 0.794;
+/// posed at the bind, the shell lay exactly on the planet's surface and
+/// fought it in dashes along the limb.
+/// **PROVISIONAL**: the client also inherits the parent's scale and rotation
+/// into an untracked bone unless its flags 0x10 / 0x20 are set; that is not
+/// done (the planet's untracked bones hang off the identity root). The actor
+/// rigs keep [`rig_pose`], whose attachment mounts need the bind matrix,
+/// though the client reaches them some other way that isn't traced.
+pub fn prop_pose(bones: &[Bone], t_ms: f32) -> Vec<Mat4> {
+    pose_bones(bones, t_ms, false)
+}
+
+fn pose_bones(bones: &[Bone], t_ms: f32, untracked_at_bind: bool) -> Vec<Mat4> {
     let mut world: Vec<Mat4> = Vec::with_capacity(bones.len());
     for bone in bones {
         let parent = bone.parent.and_then(|p| world.get(p).copied());
         let untracked =
             bone.translation.is_empty() && bone.rotation.is_empty() && bone.scale.is_empty();
-        let m = if untracked {
+        let m = if untracked && untracked_at_bind {
             let bind = Mat4::from_cols_array(&bone.bind);
             match (parent, bone.parent) {
                 (Some(pw), Some(p)) => {
@@ -502,6 +524,16 @@ mod tests {
         fixed.bind = Mat4::from_translation(Vec3::new(1.0, 8.5, -13.0)).to_cols_array();
         let pose = rig_pose(&[bone(None), fixed], 0.0);
         assert_eq!(pose[1].transform_point3(Vec3::ZERO), Vec3::new(1.0, 8.5, -13.0));
+    }
+
+    #[test]
+    fn untracked_prop_bone_takes_track_defaults() {
+        let mut shell = bone(Some(0));
+        shell.bind = Mat4::from_scale(Vec3::splat(0.9875)).to_cols_array();
+        let mut root = bone(None);
+        root.translation = vec![(0, [0.0, 2.0, 0.0])];
+        let pose = prop_pose(&[root, shell], 0.0);
+        assert_eq!(pose[1], Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)));
     }
 
     #[test]
