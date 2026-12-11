@@ -12,6 +12,7 @@ mod config;
 mod costume;
 mod dye;
 mod loader;
+mod lua_host;
 mod renderer;
 mod scene;
 
@@ -257,6 +258,9 @@ struct App {
     /// The character id currently shown on the 3D stage, to avoid rebuilding the
     /// model every frame. `None` = nothing shown (login backdrop).
     displayed_character: Option<u64>,
+    /// The UI addons' Lua runtime and its profiler overlay (F9). `None` if Lua
+    /// failed to start; the client runs without it.
+    lua: Option<lua_host::LuaHost>,
 }
 
 /// Radians of character spin per point of horizontal drag on the stage.
@@ -267,6 +271,7 @@ impl App {
         let mut login = LoginState::new(&cfg);
         let vfs = mount_data(data, &mut login).map(Arc::new);
         let costumes = vfs.clone().map(loader::CostumeLoader::new);
+        let lua = lua_host::LuaHost::new(|line| login.push_log(line));
         App {
             cfg,
             window: None,
@@ -280,6 +285,7 @@ impl App {
             assets: LoginAssets::default(),
             assets_loaded: false,
             displayed_character: None,
+            lua,
         }
     }
 
@@ -366,9 +372,13 @@ impl App {
         let net_active = self.net.is_some();
         let mut action: Option<UiAction> = None;
         let scene_only = std::env::var("OPENSTAR_SCENE_ONLY").is_ok();
+        let lua = &mut self.lua;
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
             if !scene_only {
                 action = draw_login(ctx, login, net_active, assets);
+                if let Some(lua) = lua.as_mut() {
+                    lua.ui(ctx);
+                }
             }
         });
         egui_state.handle_platform_output(window, full_output.platform_output);
@@ -379,6 +389,9 @@ impl App {
             log::error!("render error: {e}");
             event_loop.exit();
             return;
+        }
+        if let Some(lua) = self.lua.as_mut() {
+            lua.end_frame();
         }
 
         // Headless capture mode (OPENSTAR_CAPTURE): quit once the frame is saved.
