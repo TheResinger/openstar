@@ -9,9 +9,11 @@ Openstar is a from-scratch reimplementation of the **WildStar** game client in
 binary (`Client64/WildStar64.exe`) and cross-checked against open-source server
 emulators (bezgelor / NexusForever) and asset viewers (The-Ham-Sandwich).
 
-Current scope: login screen (3D planet + skybox + egui form), full STS/SRP6 login,
+Current scope: login screen (3D planet + skybox), full STS/SRP6 login,
 realm handshake, world connection, and a character-select screen with 3D
-characters (costumes, skin atlas, dyes, animation). Character create/delete and
+characters (costumes, skin atlas, dyes, animation). Both screens' UI is the
+game's own PreGame Lua addons and form XML, run by `openstar-lua` and drawn
+through `openstar-ui` and our Vulkan renderer. Character create/delete and
 in-world gameplay are not built yet.
 
 ## Workspace layout
@@ -21,10 +23,12 @@ in-world gameplay are not built yet.
 | `openstar-protocol` | `crates/protocol` | Wire format: 6-byte frame header `[u32 size][u16 opcode]`, opcodes, bit-packed reader/writer (`bits`), `PacketCrypt` (`crypt`), SRP6 (`srp6`), RC4 (`rc4`), message bodies (`messages`). No I/O. |
 | `openstar-net` | `crates/net` | TCP connections: STS auth (`sts`, port 6600), realm (23115) and world connections, emits `NetEvent`s to the client. |
 | `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables. |
-| `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, matching the client's 5.1.4), `stdlib` (the client's library set: no io/coroutine, trimmed os, bit32), `ApiModule` trait for native libraries registered eagerly or via `package.preload`, addon loading (`addon`: toc.xml, `OnLoad` order) through an `AddonSource`, event/timer dispatch (`host`), the `Apollo`, `ApolloTimer`, `ApolloColor` and `PreGameLib` libraries, per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. Status table in `LUA_API.md`. |
-| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `scene.rs` + `scene.wgsl` (3D scene), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`. |
+| `openstar-ui` | `crates/ui` | Retained window tree for the game's UI: form XML (`form`, `template`), anchors and layout, sprites (`sprite`), colours, fonts and glyph atlas (fontdue), AML markup (`aml`), input and window events (`input`), and a `DrawList` of textured quads (`render`, `draw`). No GPU or I/O: files come through `UiFiles`. |
+| `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, matching the client's 5.1.4), `stdlib` (the client's library set: no io/coroutine, trimmed os, bit32), `ApiModule` trait for native libraries registered eagerly or via `package.preload`, addon loading (`addon`: toc.xml, `OnLoad` order) through an `AddonSource`, event/timer dispatch (`host`), the `Apollo`, `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib` libraries, the window bindings (`window`: `Apollo.LoadForm`, `XmlDoc`, the `Window` classes over `openstar-ui`), per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. Status table in `LUA_API.md`. |
+| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `scene.rs` + `scene.wgsl` (3D scene), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`, `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
 
-Dependency direction: `client → net → protocol`, `client → vfs`. Keep `protocol`
+Dependency direction: `client → net → protocol`, `client → vfs`,
+`client → lua → ui`. Keep `protocol`
 and `vfs` free of networking/GPU dependencies. Shared dependency versions live in
 the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = true`.
 
@@ -96,7 +100,8 @@ The renderer can be checked without anyone looking at the screen:
   thresholds; `OPENSTAR_LUA_WATCHDOG_ABORT_MS` aborts runaway calls.
   In the client, F9 toggles the profiler overlay (`OPENSTAR_LUA_OVERLAY=1`
   opens it at startup) and `OPENSTAR_LUA_SCRIPT=<file.lua>` runs a Lua file at
-  startup (`crates/client/src/lua_host.rs`).
+  startup (`crates/client/src/lua_host.rs`). F8 toggles the dev log
+  (`OPENSTAR_LOG_OVERLAY=1` opens it at startup).
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;
   grep for them before adding a new one, and document any you add for others to use.
 
@@ -119,8 +124,9 @@ the user provides test credentials. Don't hard-code credentials in source or tes
   (see existing tests in `protocol` and `vfs`). Tests must not need game data or
   a network unless they are clearly gated.
 - Keep heavy asset decoding off the render thread (`loader.rs`).
-- Shaders live in `crates/client/src/scene.wgsl`; vertex layouts in `scene.rs`
-  must stay in sync with the WGSL inputs.
+- Shaders live in `crates/client/src/scene.wgsl` and `ui.wgsl`; vertex layouts
+  in `scene.rs` / `ui_render.rs` must stay in sync with the WGSL inputs. WGSL
+  clip space is y-up: naga's SPIR-V writer flips y for Vulkan.
 
 ## Git
 

@@ -9,9 +9,9 @@
 //! - numbers `r, g, b[, a]` in 0..1;
 //! - a table `{ r, g, b, a }` (what `ToTable` returns).
 //!
-//! **PROVISIONAL**: named colours resolve through [`Host::colors`]
-//! (crate::host), which the client has not filled from game data yet; an
-//! unknown name is opaque white. `GetColorString` returns the name for a
+//! Named colours resolve through [`Host::colors`](crate::host), then the
+//! attached window system's colour table (`ApolloColors.xml` plus the
+//! client's built-in names). **PROVISIONAL**: an unknown name is opaque white. `GetColorString` returns the name for a
 //! linked colour and `AARRGGBB` otherwise.
 
 use mlua::{AnyUserData, Lua, MetaMethod, Table, UserData, UserDataMethods, Value, Variadic};
@@ -54,11 +54,15 @@ fn from_args(lua: &Lua, args: Variadic<Value>) -> mlua::Result<ApolloColor> {
             if let Some(rgba) = parse_argb(&s) {
                 return Ok(ApolloColor { name: None, rgba });
             }
-            let rgba = host(lua)
-                .colors
-                .borrow()
-                .get(&s)
-                .copied()
+            let named = host(lua).colors.borrow().get(&s).copied();
+            // Then the window system's colour table (ApolloColors.xml and the
+            // client's built-in names), when one is attached.
+            let rgba = named
+                .or_else(|| {
+                    let ui = crate::window::ui(lua).ok()?;
+                    let c = ui.res.borrow().colors.resolve(&s)?;
+                    Some(c.to_array())
+                })
                 .unwrap_or([1.0; 4]);
             Ok(ApolloColor {
                 name: Some(s),

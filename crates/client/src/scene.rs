@@ -123,9 +123,9 @@ struct DrawCall {
 }
 
 /// A GPU buffer plus its allocation.
-struct GpuBuffer {
-    buffer: vk::Buffer,
-    allocation: Option<Allocation>,
+pub(crate) struct GpuBuffer {
+    pub(crate) buffer: vk::Buffer,
+    pub(crate) allocation: Option<Allocation>,
 }
 
 /// A GPU image plus its view and allocation.
@@ -2193,7 +2193,7 @@ fn build_pipeline(
 }
 
 /// Create a host-visible buffer and copy `data` into it.
-fn upload_buffer(
+pub(crate) fn upload_buffer(
     device: &ash::Device,
     allocator: &Arc<Mutex<Allocator>>,
     data: &[u8],
@@ -2535,7 +2535,7 @@ impl GpuImage {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn texture_barrier(
+pub(crate) fn texture_barrier(
     device: &ash::Device,
     cb: vk::CommandBuffer,
     image: vk::Image,

@@ -5,6 +5,7 @@ members = [
     "crates/net",
     "crates/vfs",
     "crates/lua",
+    "crates/ui",
     "crates/client",
 ]
 
@@ -18,6 +19,7 @@ openstar-protocol = { path = "crates/protocol" }
 openstar-net = { path = "crates/net" }
 openstar-vfs = { path = "crates/vfs" }
 openstar-lua = { path = "crates/lua" }
+openstar-ui = { path = "crates/ui" }
 
 anyhow = "1"
 thiserror = "1"
@@ -53,7 +55,9 @@ glam = "0.29" # math (matrices/vectors) for the 3D camera
 # PROVISIONAL: lua51 until the RE confirms the client's Lua variant (LUA_API.md).
 # `vendored` builds Lua from source with the C compiler, no system Lua needed.
 mlua = { version = "0.12", features = ["lua51", "vendored"] }
-roxmltree = "0.21" # addon toc.xml (read-only XML tree, no dependencies)
+roxmltree = "0.21" # addon toc.xml and UI forms (read-only XML tree, no dependencies)
+fontdue = "0.9"   # TTF rasterisation for the UI text (pure Rust, the fonts ship in the game data)
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }   # Caps Lock state for the login form (winit does not report it)
 
 # Debug builds: optimise dependencies and the asset crate. Character loading is
 # dominated by LZMA decompression + DCT texture decoding (openstar-vfs, lzma-rs),

@@ -1,0 +1,1274 @@
+//! The retained window tree: every window an environment's addons (and the
+//! client itself) have created, their layout, state and stacking order.
+//!
+//! Windows live in strata (named layers the screen sets up, e.g. the Login
+//! screen's `Top` and `Login`, FUN_140036bf0); each stratum holds top-level
+//! windows, each window its children. Layout follows the forms' anchors: each
+//! edge is `parent edge position + point × parent size + offset`, e.g.
+//! `left = parent.left + LAnchorPoint × parent.width + LAnchorOffset`.
+//!
+//! Behaviour not confirmed in the client is marked **PROVISIONAL**.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::aml::Paragraph;
+use crate::color::Color;
+use crate::form::FormNode;
+use crate::geom::Rect;
+use crate::resources::UiResources;
+
+/// A handle to a window. Stale handles (destroyed windows) resolve to `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WindowId {
+    index: u32,
+    generation: u32,
+}
+
+impl WindowId {
+    pub fn to_bits(self) -> u64 {
+        ((self.generation as u64) << 32) | self.index as u64
+    }
+
+    pub fn from_bits(bits: u64) -> Self {
+        Self {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        }
+    }
+}
+
+/// Where a new window goes.
+#[derive(Debug, Clone, Copy)]
+pub enum Parent<'a> {
+    Window(WindowId),
+    /// A stratum by name (`Apollo.LoadForm(doc, "Form", "Navigation", self)`).
+    Stratum(&'a str),
+    /// The screen's default stratum.
+    Default,
+}
+
+/// Win32-style text flags (`DT_CENTER="1"` ... in the forms).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextFlags {
+    pub center: bool,
+    pub vcenter: bool,
+    pub right: bool,
+    pub bottom: bool,
+    pub wordbreak: bool,
+    pub singleline: bool,
+}
+
+impl TextFlags {
+    pub fn from_attrs(a: &dyn Fn(&str) -> bool) -> Self {
+        Self {
+            center: a("DT_CENTER"),
+            vcenter: a("DT_VCENTER"),
+            right: a("DT_RIGHT"),
+            bottom: a("DT_BOTTOM"),
+            wordbreak: a("DT_WORDBREAK"),
+            singleline: a("DT_SINGLELINE"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ButtonData {
+    /// The AutoButton skin (`Base="BK3:btnHolo_Blue_Med"`).
+    pub base: String,
+    /// `ButtonType="Check"`.
+    pub check: bool,
+    pub checked: bool,
+    pub radio_group: String,
+    pub global_radio_group: String,
+    pub radio_disallow_none: bool,
+    pub draw_as_checkbox: bool,
+    pub checkbox_right: bool,
+    /// Normal, Pressed, Flyby, PressedFlyby, Disabled.
+    pub text_colors: [Option<Color>; 5],
+    pub text_margin: (f32, f32),
+    pub process_right_click: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EditData {
+    /// Caret position in chars.
+    pub cursor: usize,
+    /// Selection anchor (chars); equal to `cursor` when nothing is selected.
+    pub anchor: usize,
+    pub password: bool,
+    pub max_len: Option<usize>,
+    pub prompt: String,
+    pub prompt_color: Option<Color>,
+    pub prompt_font: String,
+    pub read_only: bool,
+    pub multi_line: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pixie {
+    pub id: u32,
+    pub points: [f32; 4],
+    pub offsets: [f32; 4],
+    pub sprite: String,
+    pub bg_color: Color,
+    pub text: String,
+    pub font: String,
+    pub text_color: Color,
+    pub flags: TextFlags,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProgressData {
+    pub max: f64,
+    pub value: f64,
+    pub full_sprite: String,
+    pub empty_sprite: String,
+    pub bar_color: Option<Color>,
+    pub vertical: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GridCell {
+    pub text: String,
+    pub sort_text: String,
+    pub image: String,
+    pub data: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GridData {
+    pub columns: Vec<(String, f32)>,
+    pub rows: Vec<Vec<GridCell>>,
+    pub current_row: Option<usize>,
+    pub sort_column: Option<usize>,
+    pub sort_ascending: bool,
+    pub row_height: f32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SliderData {
+    pub min: f64,
+    pub max: f64,
+    pub value: f64,
+    pub tick: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Window {
+    /// Lua class (`Window`, `Button`, `EditBox`, `MLWindow`, `GridWindow`, ...).
+    pub class: String,
+    pub name: String,
+    pub(crate) parent: Option<WindowId>,
+    pub(crate) children: Vec<WindowId>,
+    pub(crate) stratum: usize,
+
+    /// Left, top, right, bottom.
+    pub anchor_points: [f32; 4],
+    pub anchor_offsets: [f32; 4],
+    pub original_points: [f32; 4],
+    pub original_offsets: [f32; 4],
+    pub relative_to_client: bool,
+
+    /// Screen rect, computed by [`WindowTree::layout`].
+    pub rect: Rect,
+    /// Screen client rect (inside template margins).
+    pub client: Rect,
+
+    pub shown: bool,
+    pub enabled: bool,
+    pub text: String,
+    pub font: String,
+    pub text_color: Color,
+    pub bg_color: Color,
+    pub sprite: String,
+    pub draw_sprite: bool,
+    /// When the sprite was set (seconds of tree time), for animation.
+    pub sprite_start: f64,
+    pub template: String,
+    pub border: bool,
+    pub flags: TextFlags,
+    pub ignore_mouse: bool,
+    pub no_clip: bool,
+    pub escapable: bool,
+    pub opacity: f32,
+    pub bg_opacity: f32,
+    pub nc_opacity: f32,
+    pub rotation: f32,
+    pub scale: f32,
+    pub tooltip: String,
+    pub tooltip_type: String,
+
+    pub button: Option<ButtonData>,
+    pub edit: Option<EditData>,
+    /// MLWindow content.
+    pub ml: Option<Vec<Paragraph>>,
+    pub ml_source: String,
+    pub progress: Option<ProgressData>,
+    pub grid: Option<GridData>,
+    pub slider: Option<SliderData>,
+    pub pixies: Vec<Pixie>,
+    pub(crate) next_pixie: u32,
+
+    /// Window events mapped to handler functions (`<Event>` and
+    /// `AddEventHandler`).
+    pub events: Vec<(String, String)>,
+    /// The `LoadForm` handler table this window reports to (an opaque key the
+    /// script host maps to its table).
+    pub handler: Option<u32>,
+
+    pub vscroll_enabled: bool,
+    pub hscroll_enabled: bool,
+    pub vscroll: f32,
+    pub hscroll: f32,
+    /// Content size (from `RecalculateContentExtents` / layout).
+    pub content: (f32, f32),
+
+    pub sizing_min: (f32, f32),
+    pub sizing_max: (f32, f32),
+    pub styles: HashSet<String>,
+    /// Every attribute of the form node it came from.
+    pub attrs: Arc<HashMap<String, String>>,
+    /// A running `TransitionMove`.
+    pub transition: Option<Transition>,
+}
+
+/// An anchor animation started by `Window:TransitionMove`: the anchors move
+/// from one location to another over `duration` seconds of tree time.
+/// **PROVISIONAL**: linear interpolation of points and offsets (the
+/// `Window.MoveMethod` easing curves are not applied yet).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transition {
+    pub from: ([f32; 4], [f32; 4]),
+    pub to: ([f32; 4], [f32; 4]),
+    pub start: f64,
+    pub duration: f64,
+}
+
+impl Window {
+    /// A window with default state (what an empty `<Form/>` gives).
+    pub fn new(class: &str, name: &str) -> Self {
+        Self {
+            class: class.to_owned(),
+            name: name.to_owned(),
+            parent: None,
+            children: Vec::new(),
+            stratum: 0,
+            anchor_points: [0.0; 4],
+            anchor_offsets: [0.0; 4],
+            original_points: [0.0; 4],
+            original_offsets: [0.0; 4],
+            relative_to_client: true,
+            rect: Rect::default(),
+            client: Rect::default(),
+            shown: true,
+            enabled: true,
+            text: String::new(),
+            font: "Default".into(),
+            text_color: Color::WHITE,
+            bg_color: Color::WHITE,
+            sprite: String::new(),
+            draw_sprite: false,
+            sprite_start: 0.0,
+            template: String::new(),
+            border: false,
+            flags: TextFlags::default(),
+            ignore_mouse: false,
+            no_clip: false,
+            escapable: false,
+            opacity: 1.0,
+            bg_opacity: 1.0,
+            nc_opacity: 1.0,
+            rotation: 0.0,
+            scale: 1.0,
+            tooltip: String::new(),
+            tooltip_type: String::new(),
+            button: None,
+            edit: None,
+            ml: None,
+            ml_source: String::new(),
+            progress: None,
+            grid: None,
+            slider: None,
+            pixies: Vec::new(),
+            next_pixie: 1,
+            events: Vec::new(),
+            handler: None,
+            vscroll_enabled: false,
+            hscroll_enabled: false,
+            vscroll: 0.0,
+            hscroll: 0.0,
+            content: (0.0, 0.0),
+            sizing_min: (0.0, 0.0),
+            sizing_max: (0.0, 0.0),
+            styles: HashSet::new(),
+            attrs: Arc::default(),
+            transition: None,
+        }
+    }
+
+    pub fn parent(&self) -> Option<WindowId> {
+        self.parent
+    }
+
+    pub fn children(&self) -> &[WindowId] {
+        &self.children
+    }
+
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.get(name).map(String::as_str)
+    }
+
+    /// The handler function bound to `event`, if any.
+    pub fn event_function(&self, event: &str) -> Option<&str> {
+        self.events
+            .iter()
+            .rev()
+            .find(|(e, _)| e == event)
+            .map(|(_, f)| f.as_str())
+    }
+
+    /// Add a pixie; returns its id (`Window:AddPixie`).
+    pub fn add_pixie(&mut self, mut p: Pixie) -> u32 {
+        p.id = self.next_pixie;
+        self.next_pixie += 1;
+        let id = p.id;
+        self.pixies.push(p);
+        id
+    }
+
+    /// Width and height from the anchors when both edges share a point.
+    pub fn anchored_size(&self) -> (f32, f32) {
+        (
+            self.anchor_offsets[2] - self.anchor_offsets[0],
+            self.anchor_offsets[3] - self.anchor_offsets[1],
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Stratum {
+    pub name: String,
+    pub(crate) roots: Vec<WindowId>,
+}
+
+/// A window event for the script host to dispatch: the event bubbles from
+/// `target` to the first ancestor (or itself) with a handler for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiEvent {
+    pub name: String,
+    pub target: WindowId,
+    pub args: Vec<EventArg>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventArg {
+    Int(i64),
+    Num(f64),
+    Bool(bool),
+    Str(String),
+}
+
+struct Slot {
+    generation: u32,
+    window: Option<Window>,
+}
+
+pub struct WindowTree {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    /// Topmost first.
+    strata: Vec<Stratum>,
+    default_stratum: usize,
+    pub(crate) screen: Rect,
+    pub(crate) events: Vec<UiEvent>,
+    pub(crate) hover: Option<WindowId>,
+    pub(crate) pressed: Option<(WindowId, u8)>,
+    pub(crate) focus: Option<WindowId>,
+    pub(crate) mouse: (f32, f32),
+    pub(crate) last_click: Option<(WindowId, f64)>,
+    pub(crate) time: f64,
+    dirty: bool,
+}
+
+impl Default for WindowTree {
+    fn default() -> Self {
+        Self::new(&["DefaultStratum"])
+    }
+}
+
+impl WindowTree {
+    /// A tree with the given strata, topmost first (the order the client's
+    /// screen setup adds them, e.g. `["Top", "Login"]`). **PROVISIONAL**: the
+    /// first stratum added is taken to be the top one; windows loaded with no
+    /// parent go to `DefaultStratum` if present, else the last stratum.
+    pub fn new(strata: &[&str]) -> Self {
+        let mut strata: Vec<Stratum> = strata
+            .iter()
+            .map(|n| Stratum {
+                name: (*n).to_owned(),
+                roots: Vec::new(),
+            })
+            .collect();
+        if strata.is_empty() {
+            strata.push(Stratum {
+                name: "DefaultStratum".into(),
+                roots: Vec::new(),
+            });
+        }
+        let default_stratum = strata
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case("DefaultStratum"))
+            .unwrap_or(strata.len() - 1);
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            strata,
+            default_stratum,
+            screen: Rect::new(0.0, 0.0, 1280.0, 720.0),
+            events: Vec::new(),
+            hover: None,
+            pressed: None,
+            focus: None,
+            mouse: (0.0, 0.0),
+            last_click: None,
+            time: 0.0,
+            dirty: true,
+        }
+    }
+
+    pub(crate) fn strata_slice(&self) -> &[Stratum] {
+        &self.strata
+    }
+
+    pub fn strata(&self) -> impl Iterator<Item = &str> {
+        self.strata.iter().map(|s| s.name.as_str())
+    }
+
+    pub fn set_screen_size(&mut self, width: f32, height: f32) {
+        let r = Rect::new(0.0, 0.0, width, height);
+        if r != self.screen {
+            self.screen = r;
+            self.dirty = true;
+        }
+    }
+
+    pub fn screen(&self) -> Rect {
+        self.screen
+    }
+
+    /// Advance the tree clock (sprite animation, caret blink, double clicks).
+    pub fn advance(&mut self, dt: f64) {
+        self.time += dt;
+        let now = self.time;
+        let mut moved = false;
+        for slot in &mut self.slots {
+            let Some(w) = slot.window.as_mut() else { continue };
+            let Some(t) = &w.transition else { continue };
+            let f = if t.duration <= 0.0 {
+                1.0
+            } else {
+                ((now - t.start) / t.duration).clamp(0.0, 1.0) as f32
+            };
+            let lerp = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
+            w.anchor_points = lerp(t.from.0, t.to.0);
+            w.anchor_offsets = lerp(t.from.1, t.to.1);
+            if f >= 1.0 {
+                w.transition = None;
+            }
+            moved = true;
+        }
+        if moved {
+            self.dirty = true;
+        }
+    }
+
+    /// Start moving `id`'s anchors to `to` over `duration` seconds.
+    pub fn transition_move(&mut self, id: WindowId, to: ([f32; 4], [f32; 4]), duration: f64) {
+        let now = self.time;
+        if let Some(w) = self.get_mut(id) {
+            w.transition = Some(Transition {
+                from: (w.anchor_points, w.anchor_offsets),
+                to,
+                start: now,
+                duration,
+            });
+        }
+    }
+
+    /// Put `id`'s children in the given order (ids not among its children
+    /// are ignored; children missing from `order` keep their relative order
+    /// after the listed ones).
+    pub fn reorder_children(&mut self, id: WindowId, order: &[WindowId]) {
+        let Some(w) = self.get_mut(id) else { return };
+        let mut rest: Vec<WindowId> = w.children.clone();
+        let mut out: Vec<WindowId> = Vec::with_capacity(rest.len());
+        for o in order {
+            if let Some(i) = rest.iter().position(|c| c == o) {
+                out.push(rest.remove(i));
+            }
+        }
+        out.extend(rest);
+        w.children = out;
+    }
+
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    pub fn get(&self, id: WindowId) -> Option<&Window> {
+        let s = self.slots.get(id.index as usize)?;
+        (s.generation == id.generation).then_some(s.window.as_ref()).flatten()
+    }
+
+    /// Mutable access; marks the layout dirty.
+    pub fn get_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        self.dirty = true;
+        let s = self.slots.get_mut(id.index as usize)?;
+        if s.generation != id.generation {
+            return None;
+        }
+        s.window.as_mut()
+    }
+
+    pub fn contains(&self, id: WindowId) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.window.is_some()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn focus(&self) -> Option<WindowId> {
+        self.focus
+    }
+
+    pub fn hover(&self) -> Option<WindowId> {
+        self.hover
+    }
+
+    pub fn mouse(&self) -> (f32, f32) {
+        self.mouse
+    }
+
+    pub fn set_focus(&mut self, id: Option<WindowId>) {
+        let old = self.focus;
+        if old == id {
+            return;
+        }
+        self.focus = id;
+        if let Some(o) = old.filter(|o| self.contains(*o)) {
+            self.push_event("WindowLostFocus", o, vec![]);
+        }
+        if let Some(n) = id {
+            self.push_event("WindowGainedFocus", n, vec![]);
+        }
+    }
+
+    pub fn take_events(&mut self) -> Vec<UiEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn push_event(&mut self, name: &str, target: WindowId, args: Vec<EventArg>) {
+        self.events.push(UiEvent {
+            name: name.to_owned(),
+            target,
+            args,
+        });
+    }
+
+    fn alloc(&mut self, w: Window) -> WindowId {
+        if let Some(index) = self.free.pop() {
+            let slot = &mut self.slots[index as usize];
+            slot.window = Some(w);
+            WindowId {
+                index,
+                generation: slot.generation,
+            }
+        } else {
+            self.slots.push(Slot {
+                generation: 1,
+                window: Some(w),
+            });
+            WindowId {
+                index: self.slots.len() as u32 - 1,
+                generation: 1,
+            }
+        }
+    }
+
+    /// Insert a window under `parent`. Returns its id.
+    pub fn insert(&mut self, mut w: Window, parent: Parent) -> WindowId {
+        self.dirty = true;
+        match parent {
+            Parent::Window(p) if self.contains(p) => {
+                w.parent = Some(p);
+                w.stratum = self.get(p).map_or(0, |pw| pw.stratum);
+                let id = self.alloc(w);
+                self.get_mut(p).unwrap().children.push(id);
+                id
+            }
+            other => {
+                let stratum = match other {
+                    Parent::Stratum(name) => self.stratum_index(name),
+                    _ => self.default_stratum,
+                };
+                w.parent = None;
+                w.stratum = stratum;
+                let id = self.alloc(w);
+                self.strata[stratum].roots.push(id);
+                id
+            }
+        }
+    }
+
+    /// The stratum named `name`, created at the bottom if unknown.
+    fn stratum_index(&mut self, name: &str) -> usize {
+        if let Some(i) = self.strata.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
+            return i;
+        }
+        self.strata.push(Stratum {
+            name: name.to_owned(),
+            roots: Vec::new(),
+        });
+        self.strata.len() - 1
+    }
+
+    /// Build windows from a form node (recursively). `handler` is the
+    /// `LoadForm` handler key every created window reports events to.
+    pub fn create_form(
+        &mut self,
+        node: &FormNode,
+        parent: Parent,
+        handler: Option<u32>,
+        res: &UiResources,
+    ) -> WindowId {
+        let w = window_from_node(node, handler, res, self.time);
+        let id = self.insert(w, parent);
+        for child in &node.children {
+            self.create_form(child, Parent::Window(id), handler, res);
+        }
+        id
+    }
+
+    /// Destroy a window and its descendants. Returns every destroyed id
+    /// (deepest first) so the script host can drop their Lua state.
+    pub fn destroy(&mut self, id: WindowId) -> Vec<WindowId> {
+        let Some(w) = self.get(id) else {
+            return Vec::new();
+        };
+        let (parent, stratum) = (w.parent, w.stratum);
+        match parent {
+            Some(p) => {
+                if let Some(pw) = self.get_mut(p) {
+                    pw.children.retain(|c| *c != id);
+                }
+            }
+            None => self.strata[stratum].roots.retain(|r| *r != id),
+        }
+        let mut out = Vec::new();
+        self.collect_destroy(id, &mut out);
+        for d in &out {
+            let slot = &mut self.slots[d.index as usize];
+            slot.window = None;
+            slot.generation = slot.generation.wrapping_add(1).max(1);
+            self.free.push(d.index);
+        }
+        let gone = |x: &Option<WindowId>| x.is_some_and(|x| out.contains(&x));
+        if gone(&self.hover) {
+            self.hover = None;
+        }
+        if gone(&self.focus) {
+            self.focus = None;
+        }
+        if self.pressed.is_some_and(|(p, _)| out.contains(&p)) {
+            self.pressed = None;
+        }
+        self.dirty = true;
+        out
+    }
+
+    fn collect_destroy(&self, id: WindowId, out: &mut Vec<WindowId>) {
+        if let Some(w) = self.get(id) {
+            for &c in &w.children {
+                self.collect_destroy(c, out);
+            }
+            out.push(id);
+        }
+    }
+
+    /// Destroy everything (screen change).
+    pub fn clear(&mut self) -> Vec<WindowId> {
+        let roots: Vec<WindowId> = self.strata.iter().flat_map(|s| s.roots.clone()).collect();
+        roots.into_iter().flat_map(|r| self.destroy(r)).collect()
+    }
+
+    /// Top-level windows, topmost stratum first, each stratum back to front.
+    pub fn roots(&self) -> Vec<WindowId> {
+        self.strata.iter().flat_map(|s| s.roots.iter().copied()).collect()
+    }
+
+    pub fn stratum_of(&self, id: WindowId) -> Option<&str> {
+        self.get(id).map(|w| self.strata[w.stratum].name.as_str())
+    }
+
+    /// Depth-first search of the descendants (not `id` itself) for `name`,
+    /// like `Window:FindChild` (Login.lua finds a grandchild with it).
+    pub fn find_child(&self, id: WindowId, name: &str) -> Option<WindowId> {
+        let w = self.get(id)?;
+        for &c in &w.children {
+            if self.get(c).is_some_and(|cw| cw.name == name) {
+                return Some(c);
+            }
+        }
+        w.children.iter().find_map(|&c| self.find_child(c, name))
+    }
+
+    /// Shown, and every ancestor shown.
+    pub fn is_visible(&self, id: WindowId) -> bool {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            match self.get(c) {
+                Some(w) if w.shown => cur = w.parent,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub fn is_ancestor(&self, ancestor: WindowId, mut id: WindowId) -> bool {
+        while let Some(p) = self.get(id).and_then(|w| w.parent) {
+            if p == ancestor {
+                return true;
+            }
+            id = p;
+        }
+        false
+    }
+
+    /// The top-level window `id` belongs to.
+    pub fn root_of(&self, mut id: WindowId) -> WindowId {
+        while let Some(p) = self.get(id).and_then(|w| w.parent) {
+            id = p;
+        }
+        id
+    }
+
+    /// Move `id` to the end of its sibling list (drawn last, on top).
+    pub fn bring_to_top(&mut self, id: WindowId) {
+        let Some(w) = self.get(id) else { return };
+        let (parent, stratum) = (w.parent, w.stratum);
+        let list = match parent {
+            Some(p) => match self.get_mut(p) {
+                Some(pw) => &mut pw.children,
+                None => return,
+            },
+            None => &mut self.strata[stratum].roots,
+        };
+        list.retain(|c| *c != id);
+        list.push(id);
+    }
+
+    /// Move `id` to the front of its sibling list (drawn first, underneath).
+    pub fn send_to_bottom(&mut self, id: WindowId) {
+        let Some(w) = self.get(id) else { return };
+        let (parent, stratum) = (w.parent, w.stratum);
+        let list = match parent {
+            Some(p) => match self.get_mut(p) {
+                Some(pw) => &mut pw.children,
+                None => return,
+            },
+            None => &mut self.strata[stratum].roots,
+        };
+        list.retain(|c| *c != id);
+        list.insert(0, id);
+    }
+
+    // --- layout ---
+
+    /// Recompute every window's rect if anything changed.
+    pub fn layout(&mut self, res: &UiResources) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let screen = self.screen;
+        for r in self.roots() {
+            self.layout_window(r, screen, screen, (0.0, 0.0), res);
+        }
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn layout_window(
+        &mut self,
+        id: WindowId,
+        parent_rect: Rect,
+        parent_client: Rect,
+        scroll: (f32, f32),
+        res: &UiResources,
+    ) {
+        let Some(w) = self.get(id) else { return };
+        let base = if w.relative_to_client {
+            parent_client
+        } else {
+            parent_rect
+        };
+        let rect = anchor_rect(base, w.anchor_points, w.anchor_offsets).translate(-scroll.0, -scroll.1);
+        let margins = if w.border {
+            res.templates
+                .get(&w.template)
+                .and_then(|t| t.margins)
+                .unwrap_or([0.0; 4])
+        } else {
+            [0.0; 4]
+        };
+        let client = rect.inset(margins[0], margins[1], margins[2], margins[3]);
+        let children = w.children.clone();
+        let child_scroll = (w.hscroll, w.vscroll);
+        let w = self.slot_mut(id);
+        w.rect = rect;
+        w.client = client;
+
+        let mut extent: (f32, f32) = (0.0, 0.0);
+        for c in children {
+            self.layout_window(c, rect, client, child_scroll, res);
+            if let Some(cw) = self.get(c).filter(|cw| cw.shown) {
+                extent.0 = extent.0.max(cw.rect.right + child_scroll.0 - client.left);
+                extent.1 = extent.1.max(cw.rect.bottom + child_scroll.1 - client.top);
+            }
+        }
+        let w = self.slot_mut(id);
+        w.content = extent;
+        // Keep the scroll position in range.
+        let max_v = (extent.1 - client.height()).max(0.0);
+        if w.vscroll > max_v {
+            w.vscroll = max_v;
+        }
+    }
+
+    fn slot_mut(&mut self, id: WindowId) -> &mut Window {
+        self.slots[id.index as usize].window.as_mut().unwrap()
+    }
+
+    /// The rect `id` would have, for queries between layouts.
+    pub fn rect(&mut self, id: WindowId, res: &UiResources) -> Rect {
+        self.layout(res);
+        self.get(id).map(|w| w.rect).unwrap_or_default()
+    }
+
+    /// Rect of the parent's client area (or the screen) a window anchors to.
+    pub fn parent_client(&self, id: WindowId) -> Rect {
+        match self.get(id).and_then(|w| w.parent).and_then(|p| self.get(p)) {
+            Some(p) => p.client,
+            None => self.screen,
+        }
+    }
+
+    /// Stack the shown children top to bottom (`ArrangeChildrenVert`).
+    /// `origin`: 0 = top, 1 = middle, 2 = bottom (`Window.CodeEnumArrangeOrigin`).
+    /// Children keep their heights; anchors become top-relative. Returns the
+    /// total height. **PROVISIONAL**: spacing and the exact anchor rewrite.
+    pub fn arrange_vert(&mut self, id: WindowId, origin: u8, res: &UiResources) -> f32 {
+        self.arrange(id, origin, true, res)
+    }
+
+    pub fn arrange_horz(&mut self, id: WindowId, origin: u8, res: &UiResources) -> f32 {
+        self.arrange(id, origin, false, res)
+    }
+
+    fn arrange(&mut self, id: WindowId, origin: u8, vertical: bool, res: &UiResources) -> f32 {
+        self.layout(res);
+        let Some(w) = self.get(id) else { return 0.0 };
+        let client = w.client;
+        let kids: Vec<WindowId> = w
+            .children
+            .iter()
+            .copied()
+            .filter(|c| self.get(*c).is_some_and(|cw| cw.shown))
+            .collect();
+        let sizes: Vec<f32> = kids
+            .iter()
+            .map(|c| {
+                let r = self.get(*c).unwrap().rect;
+                if vertical {
+                    r.height()
+                } else {
+                    r.width()
+                }
+            })
+            .collect();
+        let total: f32 = sizes.iter().sum();
+        let span = if vertical { client.height() } else { client.width() };
+        let mut pos = match origin {
+            1 => ((span - total) / 2.0).max(0.0),
+            2 => (span - total).max(0.0),
+            _ => 0.0,
+        };
+        for (c, size) in kids.into_iter().zip(sizes) {
+            let cw = self.get_mut(c).unwrap();
+            if vertical {
+                cw.anchor_points[1] = 0.0;
+                cw.anchor_points[3] = 0.0;
+                cw.anchor_offsets[1] = pos;
+                cw.anchor_offsets[3] = pos + size;
+            } else {
+                cw.anchor_points[0] = 0.0;
+                cw.anchor_points[2] = 0.0;
+                cw.anchor_offsets[0] = pos;
+                cw.anchor_offsets[2] = pos + size;
+            }
+            pos += size;
+        }
+        self.layout(res);
+        total
+    }
+
+    /// Flow the shown children left to right, wrapping rows
+    /// (`ArrangeChildrenTiles`). Returns the total height.
+    pub fn arrange_tiles(&mut self, id: WindowId, res: &UiResources) -> f32 {
+        self.layout(res);
+        let Some(w) = self.get(id) else { return 0.0 };
+        let width = w.client.width();
+        let kids: Vec<(WindowId, f32, f32)> = w
+            .children
+            .iter()
+            .filter_map(|c| {
+                let cw = self.get(*c).filter(|cw| cw.shown)?;
+                Some((*c, cw.rect.width(), cw.rect.height()))
+            })
+            .collect();
+        let (mut x, mut y, mut row_h) = (0.0f32, 0.0f32, 0.0f32);
+        for (c, cw, ch) in kids {
+            if x > 0.0 && x + cw > width {
+                x = 0.0;
+                y += row_h;
+                row_h = 0.0;
+            }
+            let w = self.get_mut(c).unwrap();
+            w.anchor_points = [0.0; 4];
+            w.anchor_offsets = [x, y, x + cw, y + ch];
+            x += cw;
+            row_h = row_h.max(ch);
+        }
+        self.layout(res);
+        y + row_h
+    }
+
+    /// Scroll so `child` is inside `id`'s client area (`EnsureChildVisible`).
+    pub fn ensure_child_visible(&mut self, id: WindowId, child: WindowId, res: &UiResources) {
+        self.layout(res);
+        let (Some(w), Some(c)) = (self.get(id), self.get(child)) else {
+            return;
+        };
+        let (client, r, v) = (w.client, c.rect, w.vscroll);
+        let new_v = if r.top < client.top {
+            v - (client.top - r.top)
+        } else if r.bottom > client.bottom {
+            v + (r.bottom - client.bottom)
+        } else {
+            v
+        };
+        if let Some(w) = self.get_mut(id) {
+            w.vscroll = new_v.max(0.0);
+        }
+        self.layout(res);
+    }
+}
+
+/// `edge = base edge + point × base size + offset` for each edge.
+pub fn anchor_rect(base: Rect, points: [f32; 4], offsets: [f32; 4]) -> Rect {
+    let (w, h) = (base.width(), base.height());
+    Rect::new(
+        base.left + points[0] * w + offsets[0],
+        base.top + points[1] * h + offsets[1],
+        base.left + points[2] * w + offsets[2],
+        base.top + points[3] * h + offsets[3],
+    )
+}
+
+/// The Lua class for a form `Class` (`Grid` is `Apollo.GridWindow`, ...).
+pub fn lua_class(xml_class: &str) -> &str {
+    match xml_class {
+        "Grid" => "GridWindow",
+        "Movie" => "MovieWindow",
+        "" => "Window",
+        other => other,
+    }
+}
+
+fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, time: f64) -> Window {
+    let a = |k: &str| node.attr(k);
+    let flag = |k: &str| a(k).is_some_and(|v| v.trim() == "1");
+    let num = |k: &str| a(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    let color = |k: &str| a(k).and_then(|v| res.colors.resolve(v));
+
+    let class = lua_class(&node.class);
+    let mut w = Window::new(class, &node.name);
+    w.anchor_points = [
+        num("LAnchorPoint"),
+        num("TAnchorPoint"),
+        num("RAnchorPoint"),
+        num("BAnchorPoint"),
+    ];
+    w.anchor_offsets = [
+        num("LAnchorOffset"),
+        num("TAnchorOffset"),
+        num("RAnchorOffset"),
+        num("BAnchorOffset"),
+    ];
+    w.original_points = w.anchor_points;
+    w.original_offsets = w.anchor_offsets;
+    // PROVISIONAL: absent RelativeToClient anchors to the client area.
+    w.relative_to_client = a("RelativeToClient").is_none_or(|v| v.trim() != "0");
+    w.shown = a("Visible").is_none_or(|v| v.trim() != "0");
+    w.enabled = a("Enabled").is_none_or(|v| v.trim() != "0");
+    let text_id = a("TextId").unwrap_or("");
+    w.text = match res.string(text_id) {
+        Some(s) if !text_id.is_empty() => s.to_owned(),
+        _ => a("Text").unwrap_or("").to_owned(),
+    };
+    w.font = a("Font").filter(|f| !f.is_empty()).unwrap_or("Default").to_owned();
+    w.text_color = color("TextColor").unwrap_or(Color::WHITE);
+    w.bg_color = color("BGColor").unwrap_or(Color::WHITE);
+    w.sprite = a("Sprite").unwrap_or("").to_owned();
+    // PROVISIONAL: an absent Picture attribute draws the sprite if one is set.
+    w.draw_sprite = a("Picture").map_or(!w.sprite.is_empty(), |v| v.trim() == "1");
+    w.sprite_start = time;
+    w.template = a("Template").unwrap_or("").to_owned();
+    w.border = flag("Border");
+    w.flags = TextFlags::from_attrs(&flag);
+    w.ignore_mouse = flag("IgnoreMouse");
+    w.no_clip = flag("NoClip");
+    w.escapable = flag("Escapable");
+    w.vscroll_enabled = flag("VScroll");
+    w.hscroll_enabled = flag("HScroll");
+    w.tooltip = a("Tooltip").unwrap_or("").to_owned();
+    w.tooltip_type = a("TooltipType").unwrap_or("").to_owned();
+    if let Some(o) = a("BGOpacity").and_then(|v| v.trim().parse().ok()) {
+        w.bg_opacity = o;
+    }
+    w.events = node.events.clone();
+    w.handler = handler;
+    w.attrs = Arc::new(node.attrs.clone());
+
+    match class {
+        "Button" => {
+            let tc = |k: &str| color(k);
+            w.button = Some(ButtonData {
+                base: a("Base").unwrap_or("").to_owned(),
+                check: a("ButtonType") == Some("Check"),
+                checked: false,
+                radio_group: a("RadioGroup").unwrap_or("").to_owned(),
+                global_radio_group: a("GlobalRadioGroup").unwrap_or("").to_owned(),
+                radio_disallow_none: flag("RadioDisallowNonSelection"),
+                draw_as_checkbox: flag("DrawAsCheckbox"),
+                checkbox_right: flag("CheckboxRight"),
+                text_colors: [
+                    tc("NormalTextColor"),
+                    tc("PressedTextColor"),
+                    tc("FlybyTextColor"),
+                    tc("PressedFlybyTextColor"),
+                    tc("DisabledTextColor"),
+                ],
+                text_margin: (num("ButtonTextXMargin"), num("ButtonTextYMargin")),
+                process_right_click: flag("ProcessRightClick"),
+            });
+        }
+        "EditBox" => {
+            let prompt_id = a("PromptTextId").unwrap_or("");
+            w.edit = Some(EditData {
+                password: flag("Password"),
+                max_len: a("MaxTextLength")
+                    .and_then(|v| v.trim().parse().ok())
+                    .filter(|&n: &usize| n > 0),
+                prompt: res
+                    .string(prompt_id)
+                    .map(str::to_owned)
+                    .or_else(|| a("Prompt").map(str::to_owned))
+                    .unwrap_or_default(),
+                prompt_color: color("PromptColor"),
+                prompt_font: a("PromptFont").unwrap_or("").to_owned(),
+                read_only: flag("ReadOnly"),
+                multi_line: flag("MultiLine"),
+                cursor: w.text.chars().count(),
+                anchor: w.text.chars().count(),
+            });
+        }
+        "MLWindow" => {
+            w.ml_source = w.text.clone();
+            w.ml = Some(crate::aml::parse(&w.text));
+        }
+        "ProgressBar" => {
+            w.progress = Some(ProgressData {
+                max: a("Max").and_then(|v| v.trim().parse().ok()).unwrap_or(100.0),
+                value: 0.0,
+                full_sprite: a("ProgressFull").unwrap_or("").to_owned(),
+                empty_sprite: a("ProgressEmpty").unwrap_or("").to_owned(),
+                bar_color: color("BarColor"),
+                vertical: flag("VerticallyAligned"),
+            });
+        }
+        "GridWindow" => {
+            w.grid = Some(GridData {
+                columns: node
+                    .columns
+                    .iter()
+                    .map(|c| {
+                        let text_id = c.get("TextId").map(String::as_str).unwrap_or("");
+                        let title = res
+                            .string(text_id)
+                            .map(str::to_owned)
+                            .or_else(|| c.get("Name").cloned())
+                            .unwrap_or_default();
+                        let width = c.get("Width").and_then(|v| v.parse().ok()).unwrap_or(100.0);
+                        (title, width)
+                    })
+                    .collect(),
+                row_height: a("RowHeight").and_then(|v| v.parse().ok()).unwrap_or(20.0),
+                sort_ascending: true,
+                ..GridData::default()
+            });
+        }
+        "SliderBar" => {
+            w.slider = Some(SliderData {
+                min: a("Min").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                max: a("Max").and_then(|v| v.parse().ok()).unwrap_or(100.0),
+                value: a("InitialValue").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                tick: a("TickAmount").and_then(|v| v.parse().ok()).unwrap_or(1.0),
+            });
+        }
+        _ => {}
+    }
+
+    for p in &node.pixies {
+        let pa = |k: &str| p.get(k).map(String::as_str);
+        let pn = |k: &str| pa(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        let text_id = pa("TextId").unwrap_or("");
+        let pixie = Pixie {
+            id: 0,
+            points: [
+                pn("LAnchorPoint"),
+                pn("TAnchorPoint"),
+                pn("RAnchorPoint"),
+                pn("BAnchorPoint"),
+            ],
+            offsets: [
+                pn("LAnchorOffset"),
+                pn("TAnchorOffset"),
+                pn("RAnchorOffset"),
+                pn("BAnchorOffset"),
+            ],
+            sprite: pa("Sprite").unwrap_or("").to_owned(),
+            bg_color: pa("BGColor")
+                .and_then(|v| res.colors.resolve(v))
+                .unwrap_or(Color::WHITE),
+            text: res
+                .string(text_id)
+                .filter(|_| !text_id.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| pa("Text").unwrap_or("").to_owned()),
+            font: pa("Font").unwrap_or("Default").to_owned(),
+            text_color: pa("TextColor")
+                .and_then(|v| res.colors.resolve(v))
+                .unwrap_or(Color::WHITE),
+            flags: TextFlags::from_attrs(&|k| pa(k).is_some_and(|v| v.trim() == "1")),
+        };
+        w.add_pixie(pixie);
+    }
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::form::FormDoc;
+
+    const LOGIN: &str = r#"<Forms>
+    <Form Class="Window" Name="VersionString" LAnchorPoint="0" LAnchorOffset="0" TAnchorPoint="0" TAnchorOffset="22" RAnchorPoint="1" RAnchorOffset="-10" BAnchorPoint="0" BAnchorOffset="45" Text="v1" DT_RIGHT="1" IgnoreMouse="1"/>
+    <Form Class="Window" Name="Container" LAnchorPoint="0" LAnchorOffset="10" TAnchorPoint="0" TAnchorOffset="10" RAnchorPoint="0" RAnchorOffset="410" BAnchorPoint="0" BAnchorOffset="87" Visible="1">
+        <Control Class="Window" Name="Frame" LAnchorPoint="0" LAnchorOffset="2" TAnchorPoint="0" TAnchorOffset="2" RAnchorPoint="1" RAnchorOffset="-2" BAnchorPoint="1" BAnchorOffset="-2">
+            <Control Class="MLWindow" Name="RealmMessage" LAnchorPoint="0" LAnchorOffset="5" RAnchorPoint="1" RAnchorOffset="-5"/>
+        </Control>
+    </Form>
+</Forms>"#;
+
+    #[test]
+    fn anchors_resolve_against_parent() {
+        let res = UiResources::empty();
+        let doc = FormDoc::parse(LOGIN).unwrap();
+        let mut tree = WindowTree::new(&["Top", "Login"]);
+        tree.set_screen_size(1000.0, 800.0);
+        let v = tree.create_form(&doc.form("VersionString").unwrap(), Parent::Default, None, &res);
+        let c = tree.create_form(&doc.form("Container").unwrap(), Parent::Default, Some(7), &res);
+        tree.layout(&res);
+        assert_eq!(tree.get(v).unwrap().rect, Rect::new(0.0, 22.0, 990.0, 45.0));
+        assert_eq!(tree.stratum_of(v), Some("Login"));
+        let m = tree.find_child(c, "RealmMessage").unwrap();
+        assert_eq!(tree.get(m).unwrap().class, "MLWindow");
+        assert_eq!(tree.get(m).unwrap().handler, Some(7));
+        let frame = tree.find_child(c, "Frame").unwrap();
+        assert_eq!(tree.get(frame).unwrap().rect, Rect::new(12.0, 12.0, 408.0, 85.0));
+        assert_eq!(tree.get(m).unwrap().rect, Rect::new(17.0, 12.0, 403.0, 12.0));
+        assert!(tree.find_child(c, "Container").is_none());
+    }
+
+    #[test]
+    fn destroy_invalidates_ids_and_reuses_slots() {
+        let res = UiResources::empty();
+        let doc = FormDoc::parse(LOGIN).unwrap();
+        let mut tree = WindowTree::default();
+        let c = tree.create_form(&doc.form("Container").unwrap(), Parent::Default, None, &res);
+        let m = tree.find_child(c, "RealmMessage").unwrap();
+        let gone = tree.destroy(c);
+        assert_eq!(gone.len(), 3);
+        assert_eq!(*gone.last().unwrap(), c);
+        assert!(!tree.contains(m) && !tree.contains(c));
+        let again = tree.create_form(&doc.form("VersionString").unwrap(), Parent::Default, None, &res);
+        assert_ne!(again, c, "a reused slot gets a new generation");
+        assert!(tree.get(c).is_none());
+        assert_eq!(tree.len(), 1);
+    }
+
+    #[test]
+    fn visibility_follows_ancestors() {
+        let res = UiResources::empty();
+        let doc = FormDoc::parse(LOGIN).unwrap();
+        let mut tree = WindowTree::default();
+        let c = tree.create_form(&doc.form("Container").unwrap(), Parent::Default, None, &res);
+        let m = tree.find_child(c, "RealmMessage").unwrap();
+        assert!(tree.is_visible(m));
+        tree.get_mut(c).unwrap().shown = false;
+        assert!(!tree.is_visible(m));
+        assert!(tree.is_ancestor(c, m));
+        assert_eq!(tree.root_of(m), c);
+    }
+
+    #[test]
+    fn arrange_vert_stacks_children() {
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(100.0, 100.0);
+        let mut list = Window::new("Window", "List");
+        list.anchor_points = [0.0, 0.0, 1.0, 1.0];
+        let list = tree.insert(list, Parent::Default);
+        for h in [10.0, 20.0, 30.0] {
+            let mut item = Window::new("Window", "Item");
+            item.anchor_points = [0.0, 0.0, 1.0, 0.0];
+            item.anchor_offsets = [0.0, 0.0, 0.0, h];
+            tree.insert(item, Parent::Window(list));
+        }
+        assert_eq!(tree.arrange_vert(list, 0, &res), 60.0);
+        let tops: Vec<f32> = tree.get(list).unwrap().children.iter().map(|c| tree.get(*c).unwrap().rect.top).collect();
+        assert_eq!(tops, [0.0, 10.0, 30.0]);
+        tree.arrange_vert(list, 2, &res);
+        let first = tree.get(list).unwrap().children[0];
+        assert_eq!(tree.get(first).unwrap().rect.top, 40.0);
+    }
+}

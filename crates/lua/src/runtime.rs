@@ -12,7 +12,9 @@ use crate::apollo::{Apollo, ApolloTimerLib};
 use crate::color::ApolloColorLib;
 use crate::host::{AddonId, AddonRecord, AddonStatus, CVar, Host, KeyMods};
 use crate::profiler::{FrameSample, Profiler, ProfilerConfig, Runaway};
+use crate::window::{UiHost, WindowLib, WindowLocationLib, XmlDocLib};
 use crate::{stdlib, ApiModule, Error, Result};
+use openstar_ui::{UiFiles, UiResources, WindowId, WindowTree};
 
 /// One Lua state with the addon API installed: one per UI environment, as in
 /// the client, where each CUIMgr (PreGame, in-game, Options, ...) owns its own
@@ -61,6 +63,11 @@ impl LuaRuntime {
         rt.register(Apollo)?;
         rt.register(ApolloTimerLib)?;
         rt.register(ApolloColorLib)?;
+        rt.register(WindowLocationLib)?;
+        rt.register(XmlDocLib)?;
+        rt.register(WindowLib)?;
+        rt.register(crate::vector::Vector3Lib)?;
+        rt.register(crate::ccolor::CColorLib)?;
         Ok(rt)
     }
 
@@ -353,6 +360,67 @@ impl LuaRuntime {
     /// Set a console variable visible to `Apollo.GetConsoleVariable`.
     pub fn set_console_variable(&self, name: &str, value: CVar) {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
+    }
+
+    // --- windows ---
+
+    /// Attach the window system: `Apollo.LoadForm`, `XmlDoc` and the window
+    /// methods work on `tree` from now on, drawing with `res` and reading
+    /// form files through `files`. The resources' localised strings also
+    /// back `Apollo.GetString`.
+    pub fn attach_ui(
+        &mut self,
+        tree: Rc<RefCell<WindowTree>>,
+        res: Rc<RefCell<UiResources>>,
+        files: Rc<dyn UiFiles>,
+    ) {
+        self.set_strings(
+            res.borrow()
+                .strings
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        self.lua
+            .set_app_data(Rc::new(UiHost::new(tree, res, files)));
+    }
+
+    /// The attached window system, if any.
+    pub fn ui(&self) -> Option<Rc<UiHost>> {
+        crate::window::ui(&self.lua).ok()
+    }
+
+    /// Deliver queued window events (clicks, edit-box returns, ...) and
+    /// `XmlDoc` load callbacks to their Lua handlers. Call once per frame
+    /// after feeding input to the tree. Handler errors are caught and
+    /// recorded on their addon.
+    pub fn dispatch_ui_events(&self) {
+        if let Err(e) = crate::window::dispatch(&self.lua) {
+            log::warn!(target: "lua", "window event dispatch: {e}");
+        }
+    }
+
+    /// Load a form with a handler table built by native code (the client's
+    /// own forms, e.g. `LoginWindow` in `UI/ClientLoginForms.xml`).
+    /// `parent` is a stratum name or `None` for the default stratum.
+    pub fn load_form(
+        &self,
+        path: &str,
+        form: &str,
+        parent: Option<&str>,
+        handler: Table,
+    ) -> Result<Option<WindowId>> {
+        let source = Value::String(self.lua.create_string(path)?);
+        let parent = match parent {
+            Some(p) => Value::String(self.lua.create_string(p)?),
+            None => Value::Nil,
+        };
+        Ok(crate::window::load_form(
+            &self.lua,
+            source,
+            form,
+            parent,
+            Some(handler),
+        )?)
     }
 
     /// Localised strings for `Apollo.GetString`.

@@ -362,19 +362,75 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | Event multimap, dispatch to running addons under a caught error, global handlers, `RemoveEventHandler` | Done (`host.rs`) |
 | Named timers and `ApolloTimer` (start on creation) | Done; timer callbacks get no arguments (**PROVISIONAL**) |
 | `Apollo`: addon/event/timer/console-variable/string/key-state functions, `GetAddonInfo`, `RegisterWindowSubclass` (recorded only), enums | Done (`apollo.rs`) |
-| `ApolloColor` | Done (`color.rs`); named colours are not yet read from game data |
-| `PreGameLib`: `Event_FireGenericEvent`, `IsDemo`, `GetGameMode`, all enums | Done (`pregame.rs`) |
-| `Apollo.LoadForm`, `XmlDoc`, `Window` and the window classes | Not started (needs the window system) |
-| `CharacterScreenLib`, `RealmSelectScreenLib`, `AccountItemLib`, `StorefrontLib`, `AlienFxLib`, `Sound`, `CColor`, `Vector3`, `Money` | Not started |
+| `ApolloColor` | Done (`color.rs`); named colours resolve through the UI colour table (`ApolloColors.xml` + the built-in names) |
+| `PreGameLib`: `Event_FireGenericEvent`, `IsDemo`, `GetGameMode`, all enums, `GetVersionString`, `GetTimeBasedSeed`, `String_GetWeaselString`, `GetLastRealmMessages`, `SetMusic`/`InvokeOptions`/`OnEULA`/`OnCredits` (queued as requests for the client) | Done (`pregame.rs`); `uScene` is a logging stub (no 3D bindings yet) |
+| `Apollo.LoadForm`, `XmlDoc`, `WindowLocation`, `Window` (all 151 base methods), Button, EditBox, MLWindow, Grid, ProgressBar and SliderBar methods; the `Apollo` window functions (`GetScreenSize`, `FindWindowByName`, `GetStrata`, `GetTextWidth`, ...) | Done (`window.rs`, over the `openstar-ui` window tree); other catalogue methods are logged no-ops; see "Window system" below |
+| `Vector3`, `CColor` | Done in Lua over tables (`vector.rs`, `ccolor.rs`); **PROVISIONAL** semantics |
+| `CharacterScreenLib`, `AccountItemLib`, `StorefrontLib`, `AlienFxLib`, `Sound` | Stand-ins in the client (`crates/client/src/charscreen.rs`): enough for Character/CharacterSelection to list, select and enter; store/entitlement data are defaults |
+| `RealmSelectScreenLib`, `Money`, the other window classes (TreeControl, ComboBox, ModelWindow, ...) | Not started |
 | Saved variables (`OnSave` / `OnRestore`) | Not started |
 
-The client loads `UI/Util` from the game data into the PreGame environment at
-startup (`crates/client/src/lua_host.rs`); it runs with no errors.
+The client runs the PreGame addons from the game data
+(`crates/client/src/lua_host.rs`), one fresh Lua state per screen:
+
+- Login: `UI/Util`, `UI/PreGame/Login`, plus the client's own `LoginWindow`
+  form; strata `Top`, `Login`.
+- Character select: `UI/Util`, `UI/PreGame/Character`,
+  `UI/PreGame/CharacterSelection`; strata `Top`, `AccountServices`,
+  `Navigation`, `DefaultStratum`, `TempBlocker`.
+
+Both load and run with no Lua errors. Login.lua's
+`LoadForm("Login.xml", "WildstarLogo")` returns nil because Login.xml has no
+such form (the logo is a child of `LoginWindow`); the addon never uses the
+result, so the shipped client must behave the same.
+
+### Window system
+
+The forms are drawn by our own retained window tree (`crates/ui`,
+`openstar-ui`) and Vulkan pass (`crates/client/src/ui_render.rs`,
+`ui.wgsl`); egui only hosts the F8 log and F9 profiler overlays.
+
+- **Forms.** `<Forms><Form Class Name ...>` with nested `<Control>`,
+  `<Event Name Function/>` and `<Pixie>`; `zzControl` elements are editor
+  leftovers and are skipped. Edges are `parent edge + point * size + offset`
+  (`L/T/R/BAnchorPoint`/`Offset`), relative to the parent's client area when
+  `RelativeToClient="1"`. `LoadForm(file, name, parent, handler)` takes a
+  colon path for nested forms (`"CreditsHolder:CreditsForm:GroupHeader"`,
+  Credits.lua) and a parent that is a window, a stratum name or nil (the
+  `DefaultStratum`, or the last stratum when there is none). `FindChild`
+  also takes colon paths and searches recursively.
+- **Event dispatch.** A window event goes to the first window from the target
+  upwards that has an `<Event>` binding for it and a handler table; the call
+  is `handler[Function](handler, wndHandler, wndControl, ...)`. Arguments as
+  the addons read them: ButtonSignal `eMouseButton`; MouseButtonDown/Up
+  `eButton, nX, nY, bDoubleClick`; EditBoxReturn/Changed `strText`.
+  `XmlDoc:RegisterCallback("OnDocLoaded", ...)` and `WindowLoad` are queued
+  until the next dispatch (**PROVISIONAL** timing).
+- **Strings.** `TextId` / `Apollo.GetString` keys resolve through
+  `ClientData://DB/LocalizedEnum.tbl` (enum name → `localizedTextId`) and
+  the LTEX file `ClientDataEN://en-US.bin` (`openstar-vfs::ltex`). Weasel
+  strings (`String_GetWeaselString`) substitute `$1`..`$9` with an optional
+  type letter (`$1n`, `$2c`, seen: `n c f t p s`); only plain substitution is
+  implemented (**PROVISIONAL**: no plural/gender forms).
+- **Colours.** `ApolloColors.xml` plus the client's built-in names (table at
+  0x140b581d0).
+- **The native login form.** `LoginWindow` (`UI/ClientLoginForms.xml`) is
+  driven by the client's handler table at 0x140c56540: OnLoginReturn,
+  OnLoginTab, OnLoginEscape, OnLoginSaveCheck, OnLoginOptions, OnEULA,
+  OnEULAAccept/Decline, OnCredits, OnIpVerifyOkay, OnSaveIpCheck,
+  OnOtpAuthInputA..J, OnOtpAuthSubmit/Cancel/Backspace and
+  OnCharacterDeleteYes/No. We implement Return (log in with the Account and
+  Password edit boxes), Tab and Escape; the others log. `CapsLockIndicator`
+  is shown while Caps Lock is on.
+- **MLWindow `SetText`** parses markup: CharacterSelect.lua:306 passes
+  `<P Align="Center"><T ...>` to `RealmLabel:SetText`.
+- Not done: grids, tooltips, easing curves for `TransitionMove`
+  (linear, **PROVISIONAL**), drag and drop, the 3D model windows.
 
 ## 6. Open questions
 
-- Where the Login globals table @0x140c56540 is registered, and how the
-  native Login form handlers interact with Login.lua.
+- Where the Login handler table @0x140c56540 is registered. (What it
+  handles is in "Window system" above: the `LoginWindow` form's events.)
 - The marshaller codes `W`, `K`, `X`, `y`, `F`, `@`, `e`, `M` and `U` have no
   type string. (`U` is presumably Game.Unit.)
 - `PreGameLib.CodeEnumGameMode`, `CharacterScreenLib.CodeEnumGameMode`,

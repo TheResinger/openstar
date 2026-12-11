@@ -1,15 +1,37 @@
 //! `PreGameLib` (registered by FUN_14003e5b0 in every PreGame screen; table
 //! @0x140c566b0, 18 functions). See `LUA_API.md` section 5.
 //!
-//! Implemented so far: `Event_FireGenericEvent`, `IsDemo`, `GetGameMode` and
-//! every enum. The rest (`GetVersionString`, `String_GetWeaselString`,
-//! `GetRandomName`, `uScene`, ...) need client state and come with the screens.
+//! Implemented: `Event_FireGenericEvent`, `IsDemo`, `GetDemoType`,
+//! `GetGameMode`, `GetVersionString`, `GetTimeBasedSeed`,
+//! `String_GetWeaselString`, `GetLastRealmMessages`, `GetTextTypeMaxLength`,
+//! `GetTextTypeMinLength` and every enum. `SetMusic`, `InvokeOptions`,
+//! `OnEULA`, `OnEULAClose`, `OnCredits`, `HideCredits` are recorded as
+//! [`PreGameRequest`]s for the client to act on. `uScene` (the PreGame 3D
+//! scene) is a stub object whose methods do nothing yet: the client stages
+//! the login and character scenes natively.
 
-use mlua::{Lua, MultiValue, Table};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
 use crate::apollo::set_enum;
 use crate::host::host;
+use crate::stub::stub_object;
 use crate::ApiModule;
+
+/// A PreGameLib call the client handles (it owns music, the options screen,
+/// and the EULA and credits screens).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreGameRequest {
+    /// `SetMusic(eMusic)` (`CodeEnumMusic`).
+    SetMusic(i64),
+    InvokeOptions,
+    OnEULA,
+    OnEULAClose,
+    OnCredits,
+    HideCredits,
+}
 
 /// Enum tables, generated from `docs/lua_api_catalogue.md` (FUN_14003e5b0).
 #[rustfmt::skip]
@@ -36,7 +58,41 @@ const ENUMS: &[(&str, &[(&str, i64)])] = &[    ("CodeEnumAccountCurrency", &[("C
 ];
 
 /// `PreGameLib` (eager).
-pub struct PreGameLib;
+#[derive(Default)]
+pub struct PreGameLib {
+    /// `GetVersionString()`.
+    pub version: String,
+    /// `GetLastRealmMessages()`.
+    pub realm_messages: Vec<String>,
+    /// Calls the client acts on, in order.
+    pub requests: Rc<RefCell<Vec<PreGameRequest>>>,
+}
+
+/// `String_GetWeaselString(strFormat, ...)` (0x140040ea0): `$1n`, `$2c`, ...
+/// are replaced by the arguments (`n` noun, `c` count, `f` float, `t`, `p`,
+/// `s`, or no letter). **PROVISIONAL**: every argument is inserted with
+/// `tostring`; the client's grammar rules (plurals, articles) and `<...>`
+/// modifiers after a placeholder are not applied.
+pub fn weasel(format: &str, args: &[String]) -> String {
+    let mut out = String::with_capacity(format.len());
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '$' {
+            if let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
+                chars.next();
+                if chars.peek().is_some_and(|l| "ncftps".contains(*l)) {
+                    chars.next();
+                }
+                if let Some(a) = (d as usize).checked_sub(1).and_then(|i| args.get(i)) {
+                    out.push_str(a);
+                }
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
 
 impl ApiModule for PreGameLib {
     fn name(&self) -> &'static str {
@@ -56,8 +112,63 @@ impl ApiModule for PreGameLib {
         )?;
         // Openstar is never the demo build.
         t.set("IsDemo", lua.create_function(|_, ()| Ok(false))?)?;
+        t.set("GetDemoType", lua.create_function(|_, ()| Ok(0))?)?;
         // CodeEnumGameMode.West; China mode is not supported.
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
+        let version = self.version.clone();
+        t.set(
+            "GetVersionString",
+            lua.create_function(move |_, ()| Ok(version.clone()))?,
+        )?;
+        t.set(
+            "GetTimeBasedSeed",
+            lua.create_function(|_, ()| {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                Ok((secs % 0x7fff_ffff) as i64)
+            })?,
+        )?;
+        let tostring: mlua::Function = lua.globals().get("tostring")?;
+        t.set(
+            "String_GetWeaselString",
+            lua.create_function(move |_, (format, args): (Option<String>, Variadic<Value>)| {
+                let args = args
+                    .into_iter()
+                    .map(|v| tostring.call::<String>(v))
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                Ok(weasel(&format.unwrap_or_default(), &args))
+            })?,
+        )?;
+        let messages = self.realm_messages.clone();
+        t.set(
+            "GetLastRealmMessages",
+            lua.create_function(move |_, ()| Ok(messages.clone()))?,
+        )?;
+        // PROVISIONAL: limits of CodeEnumUserText (character names), taken
+        // from the shipped UI's own checks rather than the client.
+        t.set(
+            "GetTextTypeMaxLength",
+            lua.create_function(|_, _kind: Value| Ok(24))?,
+        )?;
+        t.set(
+            "GetTextTypeMinLength",
+            lua.create_function(|_, _kind: Value| Ok(3))?,
+        )?;
+        let push = |req: fn(Option<i64>) -> PreGameRequest| {
+            let requests = Rc::clone(&self.requests);
+            lua.create_function(move |_, arg: Option<i64>| {
+                requests.borrow_mut().push(req(arg));
+                Ok(())
+            })
+        };
+        t.set("SetMusic", push(|m| PreGameRequest::SetMusic(m.unwrap_or(0)))?)?;
+        t.set("InvokeOptions", push(|_| PreGameRequest::InvokeOptions)?)?;
+        t.set("OnEULA", push(|_| PreGameRequest::OnEULA)?)?;
+        t.set("OnEULAClose", push(|_| PreGameRequest::OnEULAClose)?)?;
+        t.set("OnCredits", push(|_| PreGameRequest::OnCredits)?)?;
+        t.set("HideCredits", push(|_| PreGameRequest::HideCredits)?)?;
+        t.set("uScene", stub_object(lua, "PreGameLib.uScene")?)?;
         for (name, values) in ENUMS {
             set_enum(lua, &t, name, values)?;
         }
@@ -74,5 +185,14 @@ mod tests {
         assert!(find("CodeEnumFaction").contains(&("Exile", 167)));
         assert!(find("CodeEnumClass").contains(&("Spellslinger", 7)));
         assert_eq!(super::ENUMS.len(), 20);
+    }
+
+    #[test]
+    fn weasel_strings() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::weasel("#$1c in $2n", &a(&["3", "Thayd"])), "#3 in Thayd");
+        assert_eq!(super::weasel("$1 and $3n", &a(&["x"])), "x and ");
+        assert_eq!(super::weasel("cost $5", &a(&[])), "cost ");
+        assert_eq!(super::weasel("$ sign", &a(&[])), "$ sign");
     }
 }

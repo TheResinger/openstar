@@ -14,6 +14,7 @@
 
 pub mod addon;
 mod apollo;
+mod ccolor;
 mod color;
 mod error;
 mod host;
@@ -22,6 +23,10 @@ mod pregame;
 pub mod profiler;
 mod runtime;
 mod stdlib;
+mod stub;
+mod vector;
+pub mod window;
+mod window_methods;
 
 pub use addon::{AddonSource, Toc};
 pub use apollo::{Apollo, ApolloTimerLib};
@@ -29,9 +34,16 @@ pub use color::{ApolloColor, ApolloColorLib};
 pub use error::{Error, Result};
 pub use host::{AddonRecord, AddonStatus, CVar, KeyMods};
 pub use module::ApiModule;
-pub use pregame::PreGameLib;
+pub use pregame::{PreGameLib, PreGameRequest};
+pub use stub::stub_object;
+pub use ccolor::CColorLib;
+pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
+pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
+
+/// Re-exported: the window system the `Window` API drives.
+pub use openstar_ui;
 
 /// Re-exported so API modules can be written without a direct `mlua` dependency.
 pub use mlua;

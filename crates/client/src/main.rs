@@ -1,13 +1,14 @@
 //! Openstar client — entry point.
 //!
-//! Brings up a Vulkan-rendered window showing the login screen and drives the
-//! network handshake against the configured server (default `192.168.1.11`).
-//!
-//! MVP milestone: the window shows the login form, "Connect" performs the TCP +
-//! protocol handshake, and the status line reaches **Connected** on success.
+//! Brings up a Vulkan window with the 3D login/character scene and the
+//! WildStar UI on top of it: the shipped PreGame addons (Login, Character,
+//! CharacterSelection) run in Lua and build a retained window tree
+//! (openstar-ui) drawn by our renderer. egui is kept only for debug overlays
+//! (F8 log, F9 Lua profiler).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod charscreen;
 mod config;
 mod costume;
 mod dye;
@@ -15,8 +16,10 @@ mod loader;
 mod lua_host;
 mod renderer;
 mod scene;
+mod ui_render;
 
 use config::DataConfig;
+use lua_host::{LuaHost, PreGameAction, Screen};
 use openstar_net::{Character, NetEvent, NetHandle, ServerConfig, Status};
 use openstar_vfs::FileSystem;
 use renderer::GfxContext;
@@ -29,10 +32,6 @@ use winit::window::{Window, WindowId};
 const CONFIG_PATH: &str = "config/client.toml";
 
 struct LoginState {
-    username: String,
-    password: String,
-    host: String,
-    port: String,
     status: Status,
     log: Vec<String>,
     characters: Vec<Character>,
@@ -40,7 +39,7 @@ struct LoginState {
 }
 
 impl LoginState {
-    fn new(cfg: &ServerConfig) -> Self {
+    fn new() -> Self {
         // Dev hook: OPENSTAR_FAKE_CHARACTERS=1 seeds a sample roster so the
         // character-select screen can be iterated/captured without a live server.
         let (characters, status, selected) = if let Ok(v) = std::env::var("OPENSTAR_FAKE_CHARACTERS") {
@@ -64,10 +63,6 @@ impl LoginState {
             (Vec::new(), Status::Idle, None)
         };
         LoginState {
-            username: String::new(),
-            password: String::new(),
-            host: cfg.host.clone(),
-            port: cfg.port.to_string(),
             status,
             log: vec!["Openstar client ready.".into()],
             characters,
@@ -76,28 +71,33 @@ impl LoginState {
     }
 
     fn push_log(&mut self, line: impl Into<String>) {
-        self.log.push(line.into());
+        let line = line.into();
+        log::info!(target: "client", "{line}");
+        self.log.push(line);
         if self.log.len() > 200 {
             let drop = self.log.len() - 200;
             self.log.drain(0..drop);
         }
     }
+}
 
-    fn status_text(&self) -> (egui::Color32, String) {
-        match &self.status {
-            Status::Idle => (egui::Color32::GRAY, "Not connected".into()),
-            Status::Connecting => (egui::Color32::YELLOW, "Connecting…".into()),
-            Status::Handshaking => (egui::Color32::YELLOW, "Handshaking…".into()),
-            Status::Connected => (egui::Color32::LIGHT_GREEN, "Connected — handshake OK".into()),
-            Status::Authenticating => (egui::Color32::YELLOW, "Authenticating…".into()),
-            Status::ConnectingWorld => (egui::Color32::YELLOW, "Connecting to world server…".into()),
-            Status::CharacterList => (egui::Color32::LIGHT_GREEN, "Choose a character".into()),
-            Status::EnteringWorld => (egui::Color32::YELLOW, "Entering world…".into()),
-            Status::InWorld => (egui::Color32::GREEN, "In world".into()),
-            Status::Authenticated => (egui::Color32::GREEN, "Logged in".into()),
-            Status::Failed(e) => (egui::Color32::LIGHT_RED, format!("Failed: {e}")),
-        }
-    }
+/// The text the login screen's `NetworkStatus` message shows for a
+/// connection state, or `None` to hide it. **PROVISIONAL**: the client's own
+/// strings for these states are not identified yet.
+fn network_status_text(status: &Status) -> Option<String> {
+    Some(match status {
+        Status::Connecting => "Connecting…".into(),
+        Status::Handshaking => "Connecting…".into(),
+        Status::Authenticating => "Authenticating…".into(),
+        Status::ConnectingWorld => "Connecting to the world server…".into(),
+        Status::EnteringWorld => "Entering the world…".into(),
+        Status::Failed(e) => format!("Login failed: {e}"),
+        Status::Idle
+        | Status::Connected
+        | Status::Authenticated
+        | Status::CharacterList
+        | Status::InWorld => return None,
+    })
 }
 
 /// A sample roster for iterating the character-select screen offline (dev only).
@@ -133,86 +133,6 @@ fn sample_characters() -> Vec<Character> {
     ]
 }
 
-/// WildStar race ids → names (0/unknown shown numerically by the caller).
-fn race_name(id: u8) -> &'static str {
-    match id {
-        1 => "Human",
-        3 => "Granok",
-        4 => "Aurin",
-        5 => "Draken",
-        12 => "Mechari",
-        13 => "Chua",
-        16 => "Mordesh",
-        _ => "Race?",
-    }
-}
-
-/// WildStar class ids → names.
-fn class_name(id: u8) -> &'static str {
-    match id {
-        1 => "Warrior",
-        2 => "Engineer",
-        3 => "Esper",
-        4 => "Medic",
-        5 => "Stalker",
-        7 => "Spellslinger",
-        _ => "Class?",
-    }
-}
-
-fn sex_name(id: u8) -> &'static str {
-    match id {
-        0 => "Male",
-        1 => "Female",
-        _ => "?",
-    }
-}
-
-enum UiAction {
-    Connect,
-    Login,
-    Disconnect,
-    SelectCharacter(u64),
-    EnterWorld(u64),
-    /// Spin the staged character by this many radians (stage click-and-drag).
-    RotateCharacter(f32),
-}
-
-/// Real WildStar login art, decoded from the mounted archives into egui textures.
-#[derive(Default)]
-struct LoginAssets {
-    /// The holographic login window panel (an atlas page that is essentially the
-    /// whole `UI_Login_Frame` sprite).
-    frame: Option<egui::TextureHandle>,
-    logo: Option<egui::TextureHandle>,
-}
-
-impl LoginAssets {
-    const FRAME: &'static str = "ClientData://UI/Assets/TexPieces/UI_CRB_Login_0_0.tex";
-    const LOGO: &'static str = "ClientData://UI/Assets/Textures/UI_Login_Logo.tex";
-
-    fn load(ctx: &egui::Context, fs: &FileSystem, login: &mut LoginState) -> Self {
-        let mut assets = LoginAssets::default();
-        let mut loaded = 0;
-        for (slot, qualified, name) in [
-            (&mut assets.frame, Self::FRAME, "login_frame"),
-            (&mut assets.logo, Self::LOGO, "login_logo"),
-        ] {
-            match load_texture(ctx, fs, qualified, name) {
-                Ok(handle) => {
-                    *slot = Some(handle);
-                    loaded += 1;
-                }
-                Err(e) => login.push_log(format!("texture {name} unavailable: {e}")),
-            }
-        }
-        if loaded > 0 {
-            login.push_log(format!("loaded {loaded} login texture(s) from client data"));
-        }
-        assets
-    }
-}
-
 /// The login scene's hero model: the Nexus planet (`SetMap(1559)` login scene).
 const LOGIN_MODEL: &str = "ClientData://Art/Prop/Natural/Planet/PRP_Planet_Nexus_000.m3";
 
@@ -220,22 +140,6 @@ const LOGIN_MODEL: &str = "ClientData://Art/Prop/Natural/Planet/PRP_Planet_Nexus
 fn load_login_model(fs: &FileSystem) -> anyhow::Result<openstar_vfs::m3::Model> {
     let bytes = fs.read(LOGIN_MODEL)?;
     Ok(openstar_vfs::m3::Model::parse(&bytes)?)
-}
-
-/// Read a `.tex` from the VFS, decode it, and upload it to egui.
-fn load_texture(
-    ctx: &egui::Context,
-    fs: &FileSystem,
-    qualified: &str,
-    name: &str,
-) -> anyhow::Result<egui::TextureHandle> {
-    let bytes = fs.read(qualified)?;
-    let tex = openstar_vfs::tex::decode(&bytes)?;
-    let image = egui::ColorImage::from_rgba_unmultiplied(
-        [tex.width as usize, tex.height as usize],
-        &tex.rgba,
-    );
-    Ok(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
 }
 
 struct App {
@@ -252,26 +156,27 @@ struct App {
     /// Assembles character costumes off the render thread (and caches them).
     /// `None` without mounted data.
     costumes: Option<loader::CostumeLoader>,
-    /// Decoded login art; populated once, on the first frame.
-    assets: LoginAssets,
-    assets_loaded: bool,
     /// The character id currently shown on the 3D stage, to avoid rebuilding the
     /// model every frame. `None` = nothing shown (login backdrop).
     displayed_character: Option<u64>,
-    /// The UI addons' Lua runtime and its profiler overlay (F9). `None` if Lua
-    /// failed to start; the client runs without it.
-    lua: Option<lua_host::LuaHost>,
+    /// The PreGame UI: the screens' Lua addons and their window tree.
+    lua: LuaHost,
+    /// The egui dev log (F8).
+    log_open: bool,
 }
-
-/// Radians of character spin per point of horizontal drag on the stage.
-const ROTATE_SENSITIVITY: f32 = 0.01;
 
 impl App {
     fn new(cfg: ServerConfig, data: &DataConfig) -> Self {
-        let mut login = LoginState::new(&cfg);
+        let mut login = LoginState::new();
         let vfs = mount_data(data, &mut login).map(Arc::new);
         let costumes = vfs.clone().map(loader::CostumeLoader::new);
-        let lua = lua_host::LuaHost::new(vfs.as_deref(), |line| login.push_log(line));
+        let mut lua = LuaHost::new(vfs.clone(), |line| login.push_log(line));
+        if login.characters.is_empty() {
+            lua.enter_login(|line| login.push_log(line));
+        } else {
+            let roster = login.characters.clone();
+            lua.enter_character_select(&roster, |line| login.push_log(line));
+        }
         App {
             cfg,
             window: None,
@@ -282,10 +187,9 @@ impl App {
             net: None,
             vfs,
             costumes,
-            assets: LoginAssets::default(),
-            assets_loaded: false,
             displayed_character: None,
             lua,
+            log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
         }
     }
 
@@ -358,41 +262,42 @@ impl App {
             return;
         };
 
-        // Decode login art once, now that egui and the VFS are both ready.
-        if !self.assets_loaded {
-            self.assets_loaded = true;
-            if let Some(fs) = &self.vfs {
-                self.assets = LoginAssets::load(&self.egui_ctx, fs, &mut self.login);
-            }
-        }
-
-        let raw_input = egui_state.take_egui_input(window);
-        let login = &mut self.login;
-        let assets = &self.assets;
-        let net_active = self.net.is_some();
-        let mut action: Option<UiAction> = None;
+        // The WildStar UI: Lua timers and window events, layout, draw list.
         let scene_only = std::env::var("OPENSTAR_SCENE_ONLY").is_ok();
+        let size = window.inner_size();
+        self.lua.frame(size.width as f32, size.height as f32);
+        gfx.hold_capture_ui(!scene_only && gfx.ui_pending() > 0);
+
+        // egui: debug overlays only.
+        let raw_input = egui_state.take_egui_input(window);
+        let login = &self.login;
         let lua = &mut self.lua;
+        let log_open = &mut self.log_open;
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
+            if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
+                *log_open = !*log_open;
+            }
             if !scene_only {
-                action = draw_login(ctx, login, net_active, assets);
-                if let Some(lua) = lua.as_mut() {
-                    lua.ui(ctx);
+                if *log_open {
+                    draw_log(ctx, login);
                 }
+                lua.ui(ctx);
             }
         });
         egui_state.handle_platform_output(window, full_output.platform_output);
         let ppp = full_output.pixels_per_point;
         let primitives = self.egui_ctx.tessellate(full_output.shapes, ppp);
 
-        if let Err(e) = gfx.render(window, ppp, &primitives, &full_output.textures_delta) {
+        let result = self.lua.with_draw_data(|list, atlas| {
+            let ui = (!scene_only).then_some((list, atlas));
+            gfx.render(window, ppp, &primitives, &full_output.textures_delta, ui)
+        });
+        if let Err(e) = result {
             log::error!("render error: {e}");
             event_loop.exit();
             return;
         }
-        if let Some(lua) = self.lua.as_mut() {
-            lua.end_frame();
-        }
+        self.lua.end_frame();
 
         // Headless capture mode (OPENSTAR_CAPTURE): quit once the frame is saved.
         if gfx.capture_finished() {
@@ -400,38 +305,65 @@ impl App {
             return;
         }
 
+        for action in self.lua.take_actions() {
+            self.handle_action(action, event_loop);
+        }
+        for request in self.lua.take_requests() {
+            log::debug!(target: "client", "PreGame request {request:?} (not handled yet)");
+        }
+    }
+
+    fn handle_action(&mut self, action: PreGameAction, event_loop: &ActiveEventLoop) {
         match action {
-            Some(UiAction::Connect) => {
-                let port = self.login.port.parse::<u16>().unwrap_or(self.cfg.port);
-                let this_cfg = ServerConfig {
-                    host: self.login.host.clone(),
-                    port,
-                    ..self.cfg.clone()
-                };
-                self.login.push_log(format!("connecting to {}:{}", this_cfg.host, port));
-                self.net = Some(openstar_net::connect(this_cfg));
+            PreGameAction::Login { account, password } => {
+                // A new attempt replaces any previous connection.
+                self.net = None;
+                self.login
+                    .push_log(format!("connecting to {}:{}", self.cfg.host, self.cfg.port));
+                let handle = openstar_net::connect(self.cfg.clone());
+                handle.submit_credentials(account, password);
+                self.net = Some(handle);
             }
-            Some(UiAction::Login) => {
-                if let Some(h) = &self.net {
-                    h.submit_credentials(self.login.username.clone(), self.login.password.clone());
-                }
-            }
-            Some(UiAction::Disconnect) => {
+            PreGameAction::Exit => event_loop.exit(),
+            PreGameAction::ExitToLogin => {
                 self.net = None; // Drop disconnects + joins the thread.
                 self.login.status = Status::Idle;
                 self.login.characters.clear();
                 self.login.selected = None;
+                let login = &mut self.login;
+                self.lua.enter_login(|line| login.push_log(line));
             }
-            Some(UiAction::EnterWorld(id)) => {
+            PreGameAction::SelectCharacter(id) => self.login.selected = Some(id),
+            PreGameAction::EnterWorld(id) => {
                 if let Some(h) = &self.net {
                     h.select_character(id);
                 }
             }
-            // Selection is resolved inside the character-select screen; it never
-            // reaches here, but keep the match exhaustive.
-            Some(UiAction::SelectCharacter(id)) => self.login.selected = Some(id),
-            Some(UiAction::RotateCharacter(delta)) => gfx.rotate_character(delta),
-            None => {}
+        }
+    }
+
+    /// Apply a network event to the client state and the UI.
+    fn on_net_event(&mut self, ev: NetEvent) {
+        match ev {
+            NetEvent::Status(s) => {
+                if self.lua.screen() == Screen::Login {
+                    if let Status::Failed(e) = &s {
+                        self.lua.fire("LoginError", e.clone());
+                    }
+                    self.lua.fire("NetworkStatus", network_status_text(&s));
+                }
+                self.login.push_log(format!("status: {s:?}"));
+                self.login.status = s;
+            }
+            NetEvent::Log(l) => self.login.push_log(l),
+            NetEvent::Characters(chars) => {
+                self.login.selected = chars.first().map(|c| c.id);
+                self.login.characters = chars;
+                let roster = self.login.characters.clone();
+                let login = &mut self.login;
+                self.lua
+                    .enter_character_select(&roster, |line| login.push_log(line));
+            }
         }
     }
 }
@@ -443,7 +375,7 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("Openstar — WildStar (Vulkan)")
-            .with_inner_size(winit::dpi::LogicalSize::new(960.0, 600.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
 
         let mut gfx = match GfxContext::new(&window) {
@@ -454,6 +386,9 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        if let Err(e) = gfx.init_ui(self.vfs.clone()) {
+            self.login.push_log(format!("UI renderer unavailable: {e:#}"));
+        }
 
         // Build the 3D login scene (the Nexus planet) from mounted data.
         if let Some(fs) = &self.vfs {
@@ -493,20 +428,18 @@ impl ApplicationHandler for App {
         _id: WindowId,
         event: WindowEvent,
     ) {
-        // Drain network events into the UI state.
-        if let Some(handle) = &self.net {
-            while let Ok(ev) = handle.events.try_recv() {
-                match ev {
-                    NetEvent::Status(s) => self.login.status = s,
-                    NetEvent::Log(l) => self.login.push_log(l),
-                    NetEvent::Characters(chars) => {
-                        self.login.selected = chars.first().map(|c| c.id);
-                        self.login.characters = chars;
-                    }
-                }
-            }
+        // Drain network events into the client state and the UI.
+        let events: Vec<NetEvent> = self
+            .net
+            .as_ref()
+            .map(|h| h.events.try_iter().collect())
+            .unwrap_or_default();
+        for ev in events {
+            self.on_net_event(ev);
         }
 
+        // The WildStar UI takes input first; egui only hosts debug overlays.
+        self.lua.window_event(&event);
         if let (Some(window), Some(egui_state)) = (self.window.as_ref(), self.egui_state.as_mut()) {
             let resp = egui_state.on_window_event(window, &event);
             if resp.repaint {
@@ -762,333 +695,21 @@ fn print_costume(fs: &FileSystem, ch: &Character) {
     }
 }
 
-fn draw_login(
-    ctx: &egui::Context,
-    login: &mut LoginState,
-    connected: bool,
-    assets: &LoginAssets,
-) -> Option<UiAction> {
-    let mut action = None;
-
-    // A compact, semi-transparent dev log docked at the bottom, so the 3D scene
-    // still shows behind it rather than a solid black bar.
-    let log_frame = egui::Frame::none()
-        .fill(egui::Color32::from_black_alpha(150))
+/// The dev log (F8), docked at the bottom over the scene.
+fn draw_log(ctx: &egui::Context, login: &LoginState) {
+    let frame = egui::Frame::none()
+        .fill(egui::Color32::from_black_alpha(170))
         .inner_margin(6.0);
     egui::TopBottomPanel::bottom("log_panel")
-        .frame(log_frame)
+        .frame(frame)
         .resizable(true)
-        .default_height(78.0)
+        .default_height(120.0)
         .show(ctx, |ui| {
-            ui.label(egui::RichText::new("Log").strong());
+            ui.label(egui::RichText::new(format!("Log — {:?}", login.status)).strong());
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                 for line in &login.log {
                     ui.monospace(line);
                 }
             });
         });
-
-    // Once the world server has returned characters, show the selection screen.
-    // It composes over the live 3D backdrop (the login/character-select map), so
-    // the panels are translucent Areas rather than an opaque CentralPanel.
-    if !login.characters.is_empty() {
-        return draw_character_select(ctx, login, assets);
-    }
-
-    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-
-    // The 3D login scene (planet + space) renders underneath as the backdrop;
-    // the panel is transparent so it shows through. Just the WildStar logo here.
-    egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-        let full = ui.max_rect();
-
-        if let Some(logo) = &assets.logo {
-            let target_w = (full.width() * 0.5).min(440.0);
-            let size = logo.size_vec2() * (target_w / logo.size_vec2().x);
-            let dst = egui::Rect::from_min_size(
-                egui::pos2(full.center().x - size.x / 2.0, full.top() + full.height() * 0.10),
-                size,
-            );
-            ui.painter().image(logo.id(), dst, uv, egui::Color32::WHITE);
-        }
-    });
-
-    // The login window: the real holographic frame panel with the form laid over
-    // it, floating centred.
-    egui::Area::new(egui::Id::new("login_form"))
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 40.0))
-        .show(ctx, |ui| {
-            // Panel sized to the frame art's aspect ratio (476x356).
-            let panel = egui::vec2(460.0, 344.0);
-            let (rect, _) = ui.allocate_exact_size(panel, egui::Sense::hover());
-
-            if let Some(frame) = &assets.frame {
-                ui.painter().image(frame.id(), rect, uv, egui::Color32::WHITE);
-            } else {
-                ui.painter().rect_filled(
-                    rect,
-                    8.0,
-                    egui::Color32::from_rgba_unmultiplied(8, 12, 24, 230),
-                );
-            }
-
-            // Lay the form inside the frame art's interior panel. The holographic
-            // frame has a thick glowing border, so the working area is inset well
-            // in from the allocated rect (asymmetrically); these insets match the
-            // art (476x356) so fields sit cleanly within the panel.
-            let inner = egui::Rect::from_min_max(
-                rect.left_top() + egui::vec2(84.0, 80.0),
-                rect.right_bottom() - egui::vec2(90.0, 66.0),
-            );
-            let builder = egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(egui::Layout::top_down(egui::Align::Center));
-            ui.allocate_new_ui(builder, |ui| {
-                action = draw_login_form(ui, login, connected);
-            });
-        });
-
-    action
-}
-
-/// The credential fields + buttons, drawn inside the login frame panel.
-fn draw_login_form(ui: &mut egui::Ui, login: &mut LoginState, connected: bool) -> Option<UiAction> {
-    let mut action = None;
-
-    let field_w = 168.0;
-    egui::Grid::new("server_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-        ui.label("Server");
-        ui.add_enabled(!connected, egui::TextEdit::singleline(&mut login.host).desired_width(field_w));
-        ui.end_row();
-
-        ui.label("Port");
-        ui.add_enabled(!connected, egui::TextEdit::singleline(&mut login.port).desired_width(field_w));
-        ui.end_row();
-
-        ui.label("Username");
-        ui.add(egui::TextEdit::singleline(&mut login.username).desired_width(field_w));
-        ui.end_row();
-
-        ui.label("Password");
-        ui.add(egui::TextEdit::singleline(&mut login.password).password(true).desired_width(field_w));
-        ui.end_row();
-    });
-
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if !connected {
-            if ui.button("Connect").clicked() {
-                action = Some(UiAction::Connect);
-            }
-        } else {
-            let can_login = matches!(login.status, Status::Connected);
-            if ui.add_enabled(can_login, egui::Button::new("Log In")).clicked() {
-                action = Some(UiAction::Login);
-            }
-            if ui.button("Disconnect").clicked() {
-                action = Some(UiAction::Disconnect);
-            }
-        }
-    });
-
-    ui.add_space(8.0);
-    let (color, text) = login.status_text();
-    ui.horizontal(|ui| {
-        ui.label("Status:");
-        ui.colored_label(color, text);
-    });
-
-    action
-}
-
-/// Accent colour of the WildStar holo UI (cyan), used for headings/selection.
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(130, 224, 255);
-
-/// A translucent dark panel matching the holographic UI, for composing over the
-/// 3D backdrop.
-fn holo_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(egui::Color32::from_rgba_unmultiplied(6, 14, 24, 220))
-        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(40, 90, 120)))
-        .rounding(6.0)
-        .inner_margin(egui::Margin::same(14.0))
-}
-
-/// The character-selection screen, composed over the live 3D backdrop (the same
-/// map WildStar uses for login and character select). The character list floats
-/// on the left; the right of the stage is where the selected character's 3D
-/// model will stand once skinned-mesh rendering lands.
-fn draw_character_select(
-    ctx: &egui::Context,
-    login: &mut LoginState,
-    assets: &LoginAssets,
-) -> Option<UiAction> {
-    let mut action = None;
-    let entering = matches!(login.status, Status::EnteringWorld);
-
-    // Transparent central panel so the 3D scene shows through; a small logo keeps
-    // continuity with the login screen.
-    egui::CentralPanel::default()
-        .frame(egui::Frame::none())
-        .show(ctx, |ui| {
-            // Click-and-drag anywhere on the open stage to spin the character
-            // about its vertical axis (the live client's paper-doll turntable).
-            // This is the background layer, so the roster/action Areas drawn on
-            // top take their own drags first.
-            let drag = ui.interact(
-                ui.max_rect(),
-                egui::Id::new("stage_turntable"),
-                egui::Sense::drag(),
-            );
-            let dx = drag.drag_delta().x;
-            if dx != 0.0 {
-                action = Some(UiAction::RotateCharacter(dx * ROTATE_SENSITIVITY));
-            }
-            if drag.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            }
-            if let Some(logo) = &assets.logo {
-                let full = ui.max_rect();
-                let target_w = (full.width() * 0.32).min(320.0);
-                let size = logo.size_vec2() * (target_w / logo.size_vec2().x);
-                let dst = egui::Rect::from_min_size(
-                    egui::pos2(full.center().x - size.x / 2.0, full.top() + 24.0),
-                    size,
-                );
-                ui.painter().image(
-                    logo.id(),
-                    dst,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-            }
-        });
-
-    // --- Left: the character roster ------------------------------------------
-    egui::Area::new(egui::Id::new("char_roster"))
-        .anchor(egui::Align2::LEFT_CENTER, egui::vec2(28.0, 0.0))
-        .show(ctx, |ui| {
-            holo_frame().show(ui, |ui| {
-                ui.set_width(268.0);
-                ui.label(
-                    egui::RichText::new("CHARACTERS")
-                        .color(ACCENT)
-                        .strong()
-                        .size(18.0),
-                );
-                ui.label(
-                    egui::RichText::new(format!("{} on this realm", login.characters.len()))
-                        .weak()
-                        .italics(),
-                );
-                ui.add_space(8.0);
-
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for c in &login.characters {
-                        if let Some(a) = character_card(ui, login.selected == Some(c.id), c, entering)
-                        {
-                            action = Some(a);
-                        }
-                        ui.add_space(6.0);
-                    }
-                });
-
-                ui.add_space(6.0);
-                // Create New Character — not wired to the server yet.
-                ui.add_enabled(false, egui::Button::new("＋  Create New Character"))
-                    .on_disabled_hover_text("Character creation is coming soon");
-            });
-        });
-
-    // Clicking a card selects it (we resolve the selection after the closure so
-    // the borrow of `login` inside the list stays immutable).
-    if let Some(UiAction::SelectCharacter(id)) = action {
-        login.selected = Some(id);
-        action = None;
-    }
-
-    // --- Bottom: actions + status --------------------------------------------
-    egui::Area::new(egui::Id::new("char_actions"))
-        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -70.0))
-        .show(ctx, |ui| {
-            holo_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let can_enter = login.selected.is_some() && !entering;
-                    if ui
-                        .add_enabled(can_enter, egui::Button::new("  Enter World  "))
-                        .clicked()
-                    {
-                        if let Some(id) = login.selected {
-                            action = Some(UiAction::EnterWorld(id));
-                        }
-                    }
-                    ui.add_enabled(false, egui::Button::new("Delete"))
-                        .on_disabled_hover_text("Character deletion is coming soon");
-                    if ui.button("Back").clicked() {
-                        action = Some(UiAction::Disconnect);
-                    }
-                    ui.separator();
-                    let (color, text) = login.status_text();
-                    ui.colored_label(color, text);
-                });
-            });
-        });
-
-    action
-}
-
-/// Draw one character as a selectable card. Returns a [`UiAction`] when the row
-/// is clicked (select) or double-clicked (enter world).
-fn character_card(
-    ui: &mut egui::Ui,
-    selected: bool,
-    c: &Character,
-    entering: bool,
-) -> Option<UiAction> {
-    let mut action = None;
-    let fill = if selected {
-        egui::Color32::from_rgba_unmultiplied(20, 70, 96, 200)
-    } else {
-        egui::Color32::from_rgba_unmultiplied(12, 26, 40, 160)
-    };
-    let stroke = if selected {
-        egui::Stroke::new(1.5_f32, ACCENT)
-    } else {
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(40, 70, 90))
-    };
-    let resp = egui::Frame::none()
-        .fill(fill)
-        .stroke(stroke)
-        .rounding(4.0)
-        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(&c.name).strong().size(16.0));
-            ui.label(
-                egui::RichText::new(format!(
-                    "Level {} {} {} · {}",
-                    c.level,
-                    sex_name(c.sex),
-                    race_name(c.race),
-                    class_name(c.class),
-                ))
-                .weak()
-                .size(12.0),
-            );
-            if c.requires_rename {
-                ui.label(egui::RichText::new("Rename required").color(egui::Color32::YELLOW).size(11.0));
-            } else if c.is_locked {
-                ui.label(egui::RichText::new("Locked").color(egui::Color32::LIGHT_RED).size(11.0));
-            }
-        })
-        .response
-        .interact(egui::Sense::click());
-
-    if resp.clicked() {
-        action = Some(UiAction::SelectCharacter(c.id));
-    }
-    if resp.double_clicked() && !entering {
-        action = Some(UiAction::EnterWorld(c.id));
-    }
-    action
 }

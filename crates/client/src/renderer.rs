@@ -10,6 +10,9 @@
 //! scene renderer.
 
 use crate::scene::Scene;
+use crate::ui_render::UiRenderer;
+use openstar_lua::openstar_ui::font::GlyphAtlas;
+use openstar_lua::openstar_ui::DrawList;
 use anyhow::{anyhow, Context, Result};
 use ash::vk;
 use egui_ash_renderer::{DynamicRendering, Options, Renderer};
@@ -62,9 +65,13 @@ pub struct GfxContext {
     /// Defers the capture past `capture_at` while set (the selected character is
     /// still loading in the background), so captures always show the figure.
     capture_hold: bool,
+    /// Also defers the capture while UI textures are still decoding.
+    capture_hold_ui: bool,
 
     // Dropped (in this order) before the device in `Drop`:
     scene: Option<Scene>,
+    /// The window system's renderer (openstar-ui draw lists).
+    ui: Option<UiRenderer>,
     egui: Option<Renderer>,
     allocator: Option<Arc<Mutex<Allocator>>>,
 }
@@ -217,7 +224,9 @@ impl GfxContext {
                 .unwrap_or(90),
             capture_done: false,
             capture_hold: false,
+            capture_hold_ui: false,
             scene: None,
+            ui: None,
             egui: Some(egui),
             allocator: Some(allocator),
         })
@@ -239,6 +248,18 @@ impl GfxContext {
         )?;
         self.scene = Some(scene);
         Ok(())
+    }
+
+    /// Create the window-system renderer; `fs` supplies sprite textures.
+    pub fn init_ui(&mut self, fs: Option<Arc<FileSystem>>) -> Result<()> {
+        let allocator = self.allocator.as_ref().expect("allocator present until drop");
+        self.ui = Some(UiRenderer::new(&self.device, allocator, self.surface_format.format, fs)?);
+        Ok(())
+    }
+
+    /// UI textures still decoding (a headless capture waits for none).
+    pub fn ui_pending(&self) -> usize {
+        self.ui.as_ref().map_or(0, UiRenderer::pending)
     }
 
     /// Show `model` as the selected character on the stage (char-select). No-op
@@ -270,6 +291,9 @@ impl GfxContext {
 
     /// Spin the staged character about its vertical axis by `delta` radians
     /// (click-and-drag turntable). No-op until a scene/character exists.
+    // Unused until Character.lua's mouse-catcher drag reaches the stage through
+    // real uScene actor bindings (the egui screen that called it is gone).
+    #[allow(dead_code)]
     pub fn rotate_character(&mut self, delta: f32) {
         if let Some(scene) = self.scene.as_mut() {
             scene.rotate_character(delta);
@@ -347,7 +371,8 @@ impl GfxContext {
         }
     }
 
-    /// Render one frame of the egui output. Returns `Ok(())` even when the
+    /// Render one frame: the 3D scene, the window system's draw list (if
+    /// any) and the egui output over it. Returns `Ok(())` even when the
     /// swapchain was recreated (the frame is simply skipped).
     pub fn render(
         &mut self,
@@ -355,9 +380,15 @@ impl GfxContext {
         pixels_per_point: f32,
         primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
+        ui_frame: Option<(&DrawList, &mut GlyphAtlas)>,
     ) -> Result<()> {
         unsafe {
             self.device.wait_for_fences(&[self.in_flight], true, u64::MAX)?;
+
+            // The last frame is done: UI uploads may replace what it used.
+            if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
+                ui.prepare(self.queue, self.command_pool, list, atlas)?;
+            }
 
             // Upload/free egui textures (does its own internal submit).
             if !textures_delta.set.is_empty() {
@@ -454,7 +485,7 @@ impl GfxContext {
                 self.device.cmd_end_rendering(cb);
             }
 
-            // ---- Pass 2: egui overlay (loads the colour from pass 1) --------
+            // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --
             // When there is no scene yet, this pass clears; otherwise it keeps
             // the 3D image underneath.
             let color_load = if self.scene.is_some() {
@@ -474,6 +505,9 @@ impl GfxContext {
                 .color_attachments(&color_attachment);
 
             self.device.cmd_begin_rendering(cb, &rendering_info);
+            if let Some(ui) = self.ui.as_ref() {
+                ui.draw(cb, extent);
+            }
             self.egui
                 .as_mut()
                 .unwrap()
@@ -484,6 +518,7 @@ impl GfxContext {
             let do_capture = self.capture_path.is_some()
                 && !self.capture_done
                 && !self.capture_hold
+                && !self.capture_hold_ui
                 && self.frame >= self.capture_at;
 
             // Optionally copy the finished colour image into a readback buffer
@@ -585,6 +620,11 @@ impl GfxContext {
         self.capture_hold = hold;
     }
 
+    /// Hold a pending headless capture while the UI is still loading.
+    pub fn hold_capture_ui(&mut self, hold: bool) {
+        self.capture_hold_ui = hold;
+    }
+
     /// True once a requested headless capture has been written (so the caller
     /// can exit). Always false when no capture was requested.
     pub fn capture_finished(&self) -> bool {
@@ -600,6 +640,7 @@ impl Drop for GfxContext {
             // and egui renderer return their allocations to the allocator, then
             // the allocator frees device memory.
             drop(self.scene.take());
+            drop(self.ui.take());
             drop(self.egui.take());
             self.destroy_depth();
             drop(self.allocator.take());
