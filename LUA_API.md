@@ -35,6 +35,17 @@ Implication for Openstar: a stock Lua 5.1 interpreter (e.g. `mlua` with
 `lua51`) matches. Remove `io` and `coroutine`, trim `os`, and add a `bit32`
 module.
 
+Implemented in `crates/lua/src/stdlib.rs`, with two deliberate deviations
+for memory safety (the shipped UI uses neither):
+- `debug` keeps only `traceback`, `getinfo`, `getlocal` and `gethook`;
+  `getregistry`, `setmetatable`, `setupvalue`, `sethook` and the rest can
+  corrupt host userdata or replace the watchdog hook.
+- `package` cannot load native modules: `loadlib` and the C searchers are
+  removed. Lua-file `require` and `package.preload` behave as stock.
+
+The watchdog defaults (`crates/lua/src/profiler.rs`) match the client: a
+check every 100 instructions and the same error message after 15000 ms.
+
 ## 2. How natives are registered
 
 Each UI environment owns a **CUIMgr** (0xe30 bytes, constructor FUN_1400e2ef0,
