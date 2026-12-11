@@ -196,6 +196,16 @@ pub struct Vertex {
     /// The weight for each entry of [`bone_indices`](Self::bone_indices), summing
     /// to ~1. `[1, 0, 0, 0]` on an unskinned model (rigid to bone 0).
     pub bone_weights: [f32; 4],
+    /// Vertex colour (slot 6, RGBA bytes). The client's vertex shader doubles the
+    /// RGB (`ModelVS` scales it by `(2, 2, 2, 1)`), so 128 is neutral; the
+    /// pixel shader multiplies lit colour by it and opacity by its alpha.
+    /// `[128, 128, 128, 255]` when absent (**PROVISIONAL**: the engine's default
+    /// stream for a missing slot is not confirmed).
+    pub colour: [u8; 4],
+    /// Layer blend weights (slot 7, RGBA bytes; `ModelPS` input `v5`): x/y/z weight
+    /// the base layers' height blend, w scales the top layer. `[255; 4]` when
+    /// absent (**PROVISIONAL**, as for `colour`).
+    pub blend_weights: [u8; 4],
 }
 
 /// A contiguous slice of the index buffer drawn with one material.
@@ -279,6 +289,16 @@ pub struct MaterialLayer {
     pub channel_values: [Option<f32>; 5],
     /// First key of the layer's glow-colour track (layer `+0x108`, RGB floats).
     pub glow_colour: Option<[f32; 3]>,
+    /// First key of the four scalar tracks after the gates (layer `+0xA8`,
+    /// `+0xC0`, `+0xD8`, `+0xF0`). `ModelPS` uses the first two as the height
+    /// blend's per-layer scale (`max(v, 0)`) and offset (`v + 0.001`)
+    /// (`FUN_1403283c0`, layer constants at floats 96..103); the other two are
+    /// passed through unused by the shaders read so far.
+    pub extra_values: [Option<f32>; 4],
+    /// UV transform mode (layer `+0x120`, default 3): indexes a 0x40-byte table
+    /// of per-layer texture-coordinate transforms (`DAT_140c79e10`, filled at
+    /// start-up) that `ModelVS` applies. The table's contents are not decoded.
+    pub uv_mode: u32,
 }
 
 impl MaterialLayer {
@@ -307,7 +327,52 @@ impl MaterialLayer {
             _ => (0, 0.0),
         }
     }
+
+    /// The client's per-channel constant for this layer: a vector the pixel
+    /// shader dots with `(colour.a, normal.b, normal.r, 1)` sampled from this
+    /// layer's two textures to get the channel's value (`FUN_1403282e0` fills
+    /// it; `ModelPS` reads it as `cb1[4·channel + layer]`). Source 0 is the
+    /// constant `(0, 0, 0, value)`; a sampled source is scaled by the channel's
+    /// value only when its gate is set. An empty value track keeps the state's
+    /// initial value, [`CHANNEL_DEFAULTS`].
+    pub fn channel_selector(&self, channel: usize) -> [f32; 4] {
+        let source = self.sources[channel] as usize;
+        let selector = CHANNEL_SOURCE_SELECTORS
+            .get(source)
+            .copied()
+            .unwrap_or(CHANNEL_SOURCE_SELECTORS[0]);
+        if source == 0 || self.gates[channel] != 0 {
+            let value = self.channel_values[channel].unwrap_or(CHANNEL_DEFAULTS[channel]);
+            selector.map(|x| x * value)
+        } else {
+            selector
+        }
+    }
 }
+
+/// A channel's value while its track is empty (height, opacity, gloss, glow,
+/// shader). The client evaluates each non-empty layer track every frame into a
+/// per-layer state (`FUN_140300fd0`) and skips empty ones, so these are the
+/// state's initial values (`FUN_1402f39e0`, which allocates it at 0xE0 bytes a
+/// layer). The same initialiser sets the two height-blend tracks after the gates
+/// to 1 (scale) and 0 (offset), and the glow colour to white.
+pub const CHANNEL_DEFAULTS: [f32; 5] = [1.0, 1.0, 1.0, 0.0, 0.0];
+
+/// Channel-source selectors, indexed by a layer's `sources[c]` and dotted with
+/// `(colour.a, normal.b, normal.r, 1)`: 0 constant, 1/2 colour alpha (inverted),
+/// 3/4 normal-map blue (inverted), 5/6 normal-map red (inverted). The client
+/// builds this table on first use in `FUN_1403282e0` (`DAT_140dc0e20`); the
+/// sample vector's order is from `ModelPS` (e.g. permutation 2800 builds it as
+/// `(t0.w, t4.z, t4.x, 1)`).
+pub const CHANNEL_SOURCE_SELECTORS: [[f32; 4]; 7] = [
+    [0.0, 0.0, 0.0, 1.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [-1.0, 0.0, 0.0, 1.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, -1.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, -1.0, 1.0],
+];
 
 /// A texture reference: an archive-qualified path and an optional substitution
 /// slot (`0xFFFF` means "not substitutable", surfaced here as `None`).
@@ -342,6 +407,8 @@ const SLOT_POSITION: usize = 0;
 const SLOT_NORMAL: usize = 2;
 const SLOT_BONE_INDICES: usize = 4;
 const SLOT_BONE_WEIGHTS: usize = 5;
+const SLOT_COLOUR: usize = 6;
+const SLOT_BLEND_WEIGHTS: usize = 7;
 const SLOT_UV0: usize = 8;
 const SLOT_UV1: usize = 9;
 
@@ -638,6 +705,10 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
                             .map(|v| v.map(|v| v[0]));
                     let glow_colour = first_track_value(bytes, l + 0x108, layer_nested, 3)
                         .map(|v| [v[0], v[1], v[2]]);
+                    let extra_values =
+                        std::array::from_fn(|k| first_track_value(bytes, l + 0xA8 + k * 0x18, layer_nested, 1))
+                            .map(|v| v.map(|v| v[0]));
+                    let uv_mode = u32_at(bytes, l + 0x120)?;
                     layers.push(MaterialLayer {
                         texture_a: texture_index(a),
                         texture_b: texture_index(b),
@@ -645,6 +716,8 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
                         gates,
                         channel_values,
                         glow_colour,
+                        extra_values,
+                        uv_mode,
                     });
                 }
             }
@@ -1080,6 +1153,8 @@ fn read_geometry(
     let uv1 = fields[SLOT_UV1];
     let bone_idx = fields[SLOT_BONE_INDICES];
     let bone_wt = fields[SLOT_BONE_WEIGHTS];
+    let colour = fields[SLOT_COLOUR];
+    let blend_weights = fields[SLOT_BLEND_WEIGHTS];
     let skinned = bone_idx.offset.is_some() && bone_count != 0;
 
     let mut vertices = Vec::with_capacity(vertex_count);
@@ -1110,6 +1185,8 @@ fn read_geometry(
             uv1: t1,
             bone_indices,
             bone_weights,
+            colour: read_bytes4(v, colour).unwrap_or([128, 128, 128, 255]),
+            blend_weights: read_bytes4(v, blend_weights).unwrap_or([255; 4]),
         });
     }
 
@@ -1166,6 +1243,16 @@ fn read_geometry(
     }
 
     Ok((vertices, indices, submeshes))
+}
+
+/// A `Bytes4` field's four bytes, or `None` when the field is absent, of another
+/// type, or runs past the vertex.
+fn read_bytes4(vertex: &[u8], field: Field) -> Option<[u8; 4]> {
+    if field.ty != FieldType::Bytes4 {
+        return None;
+    }
+    let o = field.offset?;
+    vertex.get(o..o + 4).map(|b| [b[0], b[1], b[2], b[3]])
 }
 
 fn read_position(vertex: &[u8], field: Field) -> Result<[f32; 3]> {
@@ -1295,6 +1382,34 @@ fn f32_at(b: &[u8], at: usize) -> Result<f32> {
 
 #[cfg(test)]
 mod tests {
+
+    fn layer(sources: [u32; 5], gates: [u32; 5], values: [Option<f32>; 5]) -> MaterialLayer {
+        MaterialLayer {
+            texture_a: None,
+            texture_b: None,
+            sources,
+            gates,
+            channel_values: values,
+            glow_colour: None,
+            extra_values: [None; 4],
+            uv_mode: 3,
+        }
+    }
+
+    #[test]
+    fn channel_selectors_follow_source_and_gate() {
+        // CharacterCreation_BG_001.m3 material 4, layer 0: opacity from the
+        // inverted normal-map red, gated by 0.2; glow from the colour alpha,
+        // ungated; height has no track, so it keeps its initial 1.
+        let l = layer([0, 6, 0, 1, 0], [0, 1, 0, 0, 0], [None, Some(0.2), Some(0.0), Some(0.01), None]);
+        assert_eq!(l.channel_selector(0), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(l.channel_selector(1), [0.0, 0.0, -0.2, 0.2]);
+        assert_eq!(l.channel_selector(2), [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(l.channel_selector(3), [1.0, 0.0, 0.0, 0.0]);
+        // A constant source carries its value in w.
+        let c = layer([0; 5], [0; 5], [Some(0.5); 5]);
+        assert_eq!(c.channel_selector(4), [0.0, 0.0, 0.0, 0.5]);
+    }
     use super::*;
 
     fn write_u16(b: &mut [u8], at: usize, v: u16) {

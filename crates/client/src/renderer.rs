@@ -18,7 +18,6 @@ use ash::vk;
 use egui_ash_renderer::{DynamicRendering, Options, Renderer};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator, AllocatorCreateDesc};
 use gpu_allocator::MemoryLocation;
-use openstar_vfs::m3::Model;
 use openstar_vfs::FileSystem;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::ffi::CStr;
@@ -232,9 +231,9 @@ impl GfxContext {
         })
     }
 
-    /// Build the 3D scene renderer from a model, uploading its geometry and
-    /// textures. Called once, after the data folder is mounted.
-    pub fn set_scene(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+    /// Build the 3D PreGame scene from the mounted data, uploading its geometry
+    /// and textures. Called once, after the data folder is mounted.
+    pub fn set_scene(&mut self, fs: &FileSystem) -> Result<()> {
         let allocator = self.allocator.as_ref().expect("allocator present until drop");
         let scene = Scene::new(
             &self.device,
@@ -243,7 +242,6 @@ impl GfxContext {
             self.command_pool,
             self.surface_format.format,
             self.depth_format,
-            model,
             fs,
         )?;
         self.scene = Some(scene);
@@ -262,12 +260,20 @@ impl GfxContext {
         self.ui.as_ref().map_or(0, UiRenderer::pending)
     }
 
-    /// Show `model` as the selected character on the stage (char-select). No-op
-    /// until a scene exists.
+    /// Show which PreGame screen's backdrop. No-op until a scene exists.
+    pub fn set_backdrop(&mut self, backdrop: crate::backdrop::Backdrop) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_backdrop(backdrop);
+        }
+    }
+
+    /// Show `costume` as the selected character on the stage (char-select), with
+    /// the stage camera sequence for its race and sex. No-op until a scene exists.
     pub fn set_character(
         &mut self,
         costume: &crate::costume::Costume,
         fs: Option<&FileSystem>,
+        camera_sequence: u16,
     ) -> Result<()> {
         if self.scene.is_some() {
             // Replacing the character frees the old one's buffers; the last
@@ -275,7 +281,7 @@ impl GfxContext {
             self.wait_frame_idle();
         }
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_character(costume, fs)?;
+            scene.set_character(costume, fs, camera_sequence)?;
         }
         Ok(())
     }
@@ -289,8 +295,8 @@ impl GfxContext {
         }
     }
 
-    /// Spin the staged character about its vertical axis by `delta` radians
-    /// (click-and-drag turntable). No-op until a scene/character exists.
+    /// Turn the stage's turntable by `delta` revolutions (click-and-drag). No-op
+    /// until a scene/character exists.
     // Unused until Character.lua's mouse-catcher drag reaches the stage through
     // real uScene actor bindings (the egui screen that called it is gone).
     #[allow(dead_code)]

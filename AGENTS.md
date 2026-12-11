@@ -25,7 +25,7 @@ in-world gameplay are not built yet.
 | `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables, `.area` map tiles (placed props). |
 | `openstar-ui` | `crates/ui` | Retained window tree for the game's UI: form XML (`form`, `template`), anchors and layout, sprites (`sprite`), colours, fonts and glyph atlas (fontdue), AML markup (`aml`), input and window events (`input`), and a `DrawList` of textured quads (`render`, `draw`). No GPU or I/O: files come through `UiFiles`. |
 | `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, matching the client's 5.1.4), `stdlib` (the client's library set: no io/coroutine, trimmed os, bit32), `ApiModule` trait for native libraries registered eagerly or via `package.preload`, addon loading (`addon`: toc.xml, `OnLoad` order) through an `AddonSource`, event/timer dispatch (`host`), the `Apollo`, `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib` libraries, the window bindings (`window`: `Apollo.LoadForm`, `XmlDoc`, the `Window` classes over `openstar-ui`), per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. Status table in `LUA_API.md`. |
-| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `scene.rs` + `scene.wgsl` (3D scene), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`, `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
+| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `backdrop.rs` (the PreGame scenes as the scripts build them: map props, skies, actor rigs, cameras), `scene.rs` + `scene.wgsl` (draws them), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`, `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
 
 Dependency direction: `client → net → protocol`, `client → vfs`,
 `client → lua → ui`. Keep `protocol`
@@ -89,7 +89,12 @@ The renderer can be checked without anyone looking at the screen:
   frame to a PPM and exits. `OPENSTAR_SCENE_ONLY=1` hides the UI.
 - `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
-  `OPENSTAR_CHAR_ZOOM` / `OPENSTAR_CHAR_FOCUS` frame close-ups.
+  `OPENSTAR_CHAR_ZOOM=<0..1>` sets the char-select camera slider (1 = the
+  client's face close-up). `OPENSTAR_HIDE_PROPS=<substr>,...` drops map props
+  by path; `OPENSTAR_SHOW_ALL_PROPS=1` also draws the ones held back until their
+  materials can be shaded (`backdrop::is_unshaded_prop`).
+- `openstar --dump-backdrop [<race> <sex> <faction>]` prints both PreGame
+  scenes' cameras, the char-select stage layout and the nearby map props.
 - `openstar --dump-costume <race> <sex>` prints an assembled costume;
   `--dump-atlas <race> <sex> <out_dir>` writes the composited skin atlas;
   `--dump-account <email> <password>` logs in to the live server and dumps

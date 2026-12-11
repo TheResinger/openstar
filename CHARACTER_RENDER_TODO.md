@@ -5,8 +5,8 @@ render against the real-client reference shots (saved in Claude memory under
 `reference-characters/<race>_<sex>.png`). Grouped by character; `[ ]` open, `[x]` done.
 
 Captures were taken offline via `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` (one combo
-selected on the stage), with `OPENSTAR_CHAR_ZOOM=<factor>` /
-`OPENSTAR_CHAR_FOCUS=<half-heights above centre>` for close-ups. Inspect the
+selected on the stage), with `OPENSTAR_CHAR_ZOOM=1` for the client's own face
+close-up (the char-select camera slider, 0..1). Inspect the
 composited skin atlas with `--dump-atlas <race> <sex> <out_dir>`; drop atlas layers
 with `OPENSTAR_ATLAS_SKIP=<slot>,<slot>` to isolate one. `vfs_ls` has
 `grep:<substr>` (find paths) and `tblgrep:<table>|<substr>` (find table rows).
