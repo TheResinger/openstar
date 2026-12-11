@@ -59,6 +59,9 @@ pub struct GfxContext {
     capture_path: Option<String>,
     capture_at: u64,
     capture_done: bool,
+    /// Defers the capture past `capture_at` while set (the selected character is
+    /// still loading in the background), so captures always show the figure.
+    capture_hold: bool,
 
     // Dropped (in this order) before the device in `Drop`:
     scene: Option<Scene>,
@@ -213,6 +216,7 @@ impl GfxContext {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(90),
             capture_done: false,
+            capture_hold: false,
             scene: None,
             egui: Some(egui),
             allocator: Some(allocator),
@@ -239,15 +243,44 @@ impl GfxContext {
 
     /// Show `model` as the selected character on the stage (char-select). No-op
     /// until a scene exists.
-    pub fn set_character(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+    pub fn set_character(
+        &mut self,
+        costume: &crate::costume::Costume,
+        fs: Option<&FileSystem>,
+    ) -> Result<()> {
+        if self.scene.is_some() {
+            // Replacing the character frees the old one's buffers; the last
+            // submitted frame may still be drawing them.
+            self.wait_frame_idle();
+        }
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_character(model, fs)?;
+            scene.set_character(costume, fs)?;
         }
         Ok(())
     }
 
+    /// Block until the last submitted frame has finished on the GPU, so its
+    /// resources can be freed. Cheap: just the in-flight fence `render` waits on
+    /// anyway (waiting does not reset it, so `render`'s own wait still passes).
+    fn wait_frame_idle(&self) {
+        unsafe {
+            let _ = self.device.wait_for_fences(&[self.in_flight], true, u64::MAX);
+        }
+    }
+
+    /// Spin the staged character about its vertical axis by `delta` radians
+    /// (click-and-drag turntable). No-op until a scene/character exists.
+    pub fn rotate_character(&mut self, delta: f32) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.rotate_character(delta);
+        }
+    }
+
     /// Clear the character from the stage (back to the login backdrop).
     pub fn clear_character(&mut self) {
+        if self.scene.is_some() {
+            self.wait_frame_idle();
+        }
         if let Some(scene) = self.scene.as_mut() {
             scene.clear_character();
         }
@@ -448,8 +481,10 @@ impl GfxContext {
                 .map_err(|e| anyhow!("egui cmd_draw: {e}"))?;
             self.device.cmd_end_rendering(cb);
 
-            let do_capture =
-                self.capture_path.is_some() && !self.capture_done && self.frame >= self.capture_at;
+            let do_capture = self.capture_path.is_some()
+                && !self.capture_done
+                && !self.capture_hold
+                && self.frame >= self.capture_at;
 
             // Optionally copy the finished colour image into a readback buffer
             // before presenting it.
@@ -543,6 +578,11 @@ impl GfxContext {
             self.frame += 1;
         }
         Ok(())
+    }
+
+    /// Hold a pending headless capture (`true`) until released (`false`).
+    pub fn hold_capture(&mut self, hold: bool) {
+        self.capture_hold = hold;
     }
 
     /// True once a requested headless capture has been written (so the caller
