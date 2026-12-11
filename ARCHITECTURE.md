@@ -300,29 +300,102 @@ depth-less pipelines). Celestial sprites (the sun — sky model `kind & 0x1`) ar
 **billboarded**: a per-frame model-view keeps the sprite's anchor in view space
 but screen-aligns its quad so it always faces the camera. Each sky model is
 **placed** by its per-model time-of-day track (`vfs::sky` reads the direction +
-tint keyed by second-of-day): sampled at noon (the game's default clock), the
+tint keyed by second-of-day): sampled at the scripts' 06:00, the
 direction becomes a rotation-only transform (no translation, matching the
 reference) and the tint multiplies into the material — so a black-tinted layer
 drops out and the Halon Ring nebula lands where it belongs. A non-billboard
 shell is skipped only if an *indexed* vertex sits on the sky origin (unreferenced
-padding verts are ignored). The **camera** is the authentic login rig: `vfs::m3` now
-decodes bones + animation tracks, and `scene.rs` samples `Camera_Login.m3`'s
-animated bone gimbal (the leaf bone's world transform, −Z forward / +Y up) over
-its looping sequence, retargeted to frame the planet. If the rig is missing it
-falls back to a slow orbit. Shaders are authored in WGSL (`scene.wgsl`) and
+padding verts are ignored). The scene itself, the camera and the time of day
+now follow the PreGame scripts: see the next section. Shaders are authored in WGSL (`scene.wgsl`) and
 compiled to SPIR-V at startup with `naga`, so the build needs no external shader
 toolchain. Setting `OPENSTAR_CAPTURE=<file.ppm>` (optionally
 `OPENSTAR_CAPTURE_FRAME=<n>`) renders that frame to a PPM and exits — a headless
 way to verify the renderer; `OPENSTAR_SCENE_ONLY=1` hides the UI for debugging.
 
+### Layered M3 materials
+
+Props, the pedestal and the alarm lights are drawn through a layered path
+(`scene.rs` `MaterialUniform`, `scene.wgsl` `layered`) that follows the client's
+forward `ModelPS` shader. Skies and characters keep the single-texture path. The
+evidence is the decompiled client plus the shader archives
+`ModelPS.ps_4_0.sho` / `ModelVS.vs_4_0.sho` (STGT v3: the entry table at 0x50
+holds (u64 size, u64 offset) pairs relative to the first DXBC; they disassemble
+with D3DCompiler_47 `D3DDisassemble`).
+
+- **Texture slots.** t0..t3 are layers 0..3's colour maps (`texture_a`), and
+  t4..t7 are their normal/mask maps (`texture_b`). The permutation bits are
+  `0x80 << i` and `0x80 << (i + 4)`. Empty slots get `Art\Dev\BLANK_Color.tex`
+  (4×4 white) and `Art\Dev\BLANK_Normal.tex` (64×64, 128/128/254/255)
+  (`FUN_140725700`). The draw's own fallbacks (renderer +0x860/+0x868) are
+  **PROVISIONAL**ly taken to be the same.
+- **Layer constants (cb1, 0x1E0 bytes, `FUN_1403283c0`):**
+  - Registers 0..19: channel c, layer i at `[4c + i]`. Channels: 0 height,
+    1 opacity, 2 gloss, 3 glow, 4 shader.
+  - Each register is a selector vector dotted with the sample vector
+    (colour.a, mask.b, mask.r, 1).
+  - 20..23: per-layer glow colour.
+  - 24: `max(height scale, 0)`.
+  - 25: `height offset + 0.001`.
+  - 26/27: parallax values.
+  - 28.zw: near fade; 29.xy: soft-particle fade; 29.zw: facing fade.
+- **Selectors** (`DAT_140dc0e20`, built in `FUN_1403282e0`): source 0..6 →
+  (0,0,0,1), (1,0,0,0), (−1,0,0,1), (0,1,0,0), (0,−1,0,1), (0,0,1,0),
+  (0,0,−1,1). A constant source (0), or a non-zero gate, scales the selector by
+  the channel's animated value. Otherwise the selector stands alone
+  (`m3::MaterialLayer::channel_selector`).
+- **Per-layer state** is evaluated in `FUN_140300fd0`; empty tracks keep the
+  initial values from `FUN_1402f39e0`:
+  - channel defaults: height 1, opacity 1, gloss 1, glow 0, shader 0
+  - height scale 1, height offset 0
+  - glow colour (1,1,1,1)
+- **Forward combine** (permutations 9583 for two layers and 9805 for four):
+  - Layers 0..n−2 blend by normalised squared weights
+    `h_i = (height_i · scale_i + offset_i) · v5_i`. With a single base layer,
+    that layer's weight is 1.
+  - The top layer lerps over the base by `Σw·height · opacity_top · v5.w`.
+  - Per layer, diffuse = `A.rgb · (1 − glow)` and emissive =
+    `A.rgb · glow · glowColour`.
+  - Output rgb = `diffuse · lighting · vcol + emissive`.
+  - Opacity = the base's opacity × vertex alpha.
+- **Vertex streams.** Slot 6 is colour; `ModelVS` multiplies it by (2,2,2,1),
+  so 128 is neutral. Slot 7 holds the layer weights (`v5`).
+- **Blend states** (material blend u16 → src/dst):
+  - 3: ONE/ONE
+  - 4: SRC_ALPHA/ONE
+  - 5: DEST_COLOR/ZERO
+  - 6: DEST_COLOR/SRC_COLOR
+  - 10: ONE/INV_SRC_COLOR
+  - default (2): SRC_ALPHA/INV_SRC_ALPHA
+  - cb2[0].w is 1 for blends below 3 and 0 for blends 3..6, which the client
+    premultiplies by opacity itself.
+  - The sort priority (`FUN_14032ac20`) is 0/1→0, 2→1, 3/4→4, 5/6→2, 8..11→3,
+    12→4.
+- **Material flags.** 0x4000 enables a near fade `sat(depth · 0.2)` and a
+  facing fade `sat(|V·N| · 3.333)` (`DAT_140c423f0`, `DAT_140c42390`).
+  0x2000 enables a soft-particle fade (scale 2.0, `DAT_140c422f0`) that needs
+  scene depth; it is **not implemented**.
+
+Known gaps:
+
+- **The combine depends on a per-material permutation key** (precomputed at
+  `local_3b8 + 0x58`) that isn't decoded. Deferred permutation 2800 weights all
+  four layers by `v5`. Deferred 1600 is a two-layer detail overlay,
+  `col0 · (1 + op1 · (2·col1 − 1))`, with parallax. Only the forward base+top
+  combine is implemented. Layered submeshes with no layer-0 colour map are
+  skipped (**PROVISIONAL**).
+- **Lighting.** The client lights through SH from the sky's time of day and
+  the CC_LIT rigs. We use a stand-in `0.45 + 0.55 · N·L`, which over-brightens
+  the char-select room.
+- **UV modes.** Layer +0x120 (default 3) indexes a runtime-initialised table
+  (`DAT_140c79e10`) that isn't decoded. Layer +0x124 is unknown (seen 0, 7, 9).
+
 ### How the real client builds the PreGame backdrops
 
 Both PreGame backdrops are real-time 3D scenes in the same map: neither is a
 static image or a video. Each is built from the map's own placed props plus
-actors that the PreGame Lua adds through `PreGameLib.uScene`. The current
-`scene.rs` approximates the login screen with a hand-picked planet, a retargeted
-camera and noon lighting. The findings below are what a faithful version needs.
-Sources: `UI/PreGame/Login/Login.lua`, `UI/PreGame/Character/Character.lua`,
+actors that the PreGame Lua adds through `PreGameLib.uScene`. `backdrop.rs`
+encodes the findings below and `scene.rs` draws both screens from them (see
+"Implementation" at the end of this section). Sources: `UI/PreGame/Login/Login.lua`, `UI/PreGame/Character/Character.lua`,
 `UI/PreGame/CharacterSelection/CharacterSelect.lua`, and the map's `.area` files,
 all read from the shipped archives.
 
@@ -378,7 +451,8 @@ It attaches camera 6 (`ModelCamera_Cinematic`) and loops sequence 150. Tile
   (0, 0, -0.1175, 0.993), about −13.5° around Z, at (-4369.48, -879.25, -2812.37).
   This is a single **composite** model: the Nexus surface, clouds, the Nexus tech
   overlay, two asteroid belts, the orange Serrasar planet and a moon. It is what
-  the live screen shows, not the bare `PRP_Planet_Nexus_000.m3` we load now.
+  the live screen shows, not the bare `PRP_Planet_Nexus_000.m3` the first
+  version of `scene.rs` used.
 - `Art\Sky\NightSky\Sky_Night_StarBase_000.m3` at scale 4.81 (a star shell
   around the planet).
 
@@ -451,11 +525,59 @@ physics data lives is still unknown.
 
 **Renderer gaps these scenes expose:**
 
-- Vertex slot 6 (4 × u8, probably colour) is used by `BG_001`, the pedestal and
-  `PRP_Planet_All_000`, and `vfs::m3` drops it. `BG_001`'s main 12.5k-vertex
-  submesh is textured with `Art\Dev\BLANK_Grey.tex` and a two-layer additive
-  material, so its colour must come from the vertex colour and the material
-  layers (**PROVISIONAL**).
-- Only layer 0's first texture is sampled today. Multi-layer materials and UV
-  animation (the scrolling tech textures) are not handled.
+- Vertex slots 6 (colour) and 7 (layer blend weights) are now read; the
+  layered material path is described under **Layered M3 materials** below.
+  UV animation (the scrolling tech textures) and the per-layer UV mode are not
+  handled.
 - The map's `LIT_*` light props (point and spot lights) are not handled.
+
+**Implementation (`backdrop.rs`, `scene.rs`).** `Scene::new` loads every
+`PROp` of map 1559 (via `World.tbl` `assetPath`) whose bounds come within the
+far plane (512) of either screen's rig, both skies (`WorldSky.tbl` 467 and 383
+→ `assetPath`), `Camera_Login.m3` and the `MainScene`, turntable, pedestal and
+alarm-light models. `set_backdrop` switches screens, following the active Lua
+screen. Each frame:
+
+- **Login:** the camera is camera 6 of `Camera_Login.m3`, translated to
+  `tPlanetPosition`, at `elapsed mod 106.667 s` of sequence 150. Its FOV comes
+  from the camera's track (50°). Near and far are 0.1 and 512. `--dump-backdrop`
+  shows it 15.6–16.1 units from the planet's centre, looking down −Z with the
+  authored roll.
+- **Character select:** `MainScene` is held at `start + slider · length` of
+  the character's camera sequence (`Character.lua` `c_cameraZoomAnimation`:
+  7725–7739 by race, sex and, for humans, faction; 150 with no character). Its
+  camera 7 stands at (0, 1.13, 5.33) looking down −Z at slider 0, and at about
+  1.3 units from the face at slider 1. The pedestal follows `PropMisc01` (bone
+  13, at (0.04, −0.41, −1.25)). The turntable follows the pedestal's
+  `PropMisc01` (bone 0), and the character follows the turntable's
+  `PropMisc01` (bone 1), whose sequence 1120 turns one revolution over 0–33.3 s
+  (slider = `g_nCharCurrentRot`). The alarm lights sit on points 76/77 at
+  (5.70, 8.48, −13.27) and (−6.77, 8.48, −13.27).
+- **Rig bones with no tracks sit at their `bind` matrix.** `MainScene`'s
+  attachment points 76/77 (bones 17/18) have no animation tracks at all. Their
+  placement, including a 180° flip about X (they hang from the ceiling), is
+  only in the bind matrix. Bones with tracks have identity binds on every rig
+  used here. **PROVISIONAL** for bones that have only some tracks.
+- `Sky\Character_Creation_New01.sky` (WorldSky 383) has **no sky models**. The
+  char-select backdrop is the room prop alone.
+- Characters are Y-up models that face +Z. The first renderer flipped Y twice
+  (once in the projection, once in naga's SPIR-V coordinate adjustment), so it
+  drew everything upside down and mirrored and compensated with a −Y "up". The
+  projection is now the plain y-up one, and character meshes cull back faces.
+
+What is still missing:
+
+- The room `CharacterCreation_BG_001.m3` is held back
+  (`backdrop::is_unshaded_prop`; `OPENSTAR_SHOW_ALL_PROPS=1` draws it). It now
+  renders through the layered material path (geometry, teal shell, scanlines),
+  but without the client's lighting it comes out washed cyan-white: the blend-2
+  vignette plane (material 0) reads as a grey veil and the additive scanlines
+  (material 1) as bright white. It stays held back until the sky / CC_LIT
+  lighting is decoded.
+- Layered submeshes whose layer 0 has no colour map (`PRP_Planet_All_000`
+  material 11) are still skipped: they need a layer combine this path doesn't
+  implement (see the permutation-key gap below).
+- Which sequence a prop or an actor plays when no script animates it is
+  unconfirmed. Skinned props loop sequence 150, else their first looping
+  sequence (**PROVISIONAL**). The CC_LIT light rigs and the no-character
+  Rowsdower are not added.

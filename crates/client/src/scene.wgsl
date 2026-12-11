@@ -1,5 +1,10 @@
-// Scene shader for the login planet: textured, head-lit Lambert shading.
+// Scene shader for the PreGame backdrops: skies, map props and characters.
 // Compiled to SPIR-V at startup by naga (see scene.rs).
+//
+// Two paths share it. The legacy path (skies, characters) samples one texture
+// and is driven by the push constants. The layered path (map props) follows the
+// client's `ModelPS` permutations: up to four material layers, each with a
+// colour map and a normal/mask map, combined from the constants in `mat`.
 
 struct Push {
     mvp: mat4x4<f32>,
@@ -29,6 +34,12 @@ struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    // Vertex colour with RGB doubled, as `ModelVS` passes it (128 = neutral).
+    @location(2) colour: vec4<f32>,
+    // Layer blend weights (`ModelPS` input v5).
+    @location(3) blend_weights: vec4<f32>,
+    // Model-space position (the layered path's fades).
+    @location(4) model_pos: vec3<f32>,
 };
 
 @vertex
@@ -38,6 +49,8 @@ fn vs_main(
     @location(2) uv: vec2<f32>,
     @location(3) bone_indices: vec4<u32>,
     @location(4) bone_weights: vec4<f32>,
+    @location(5) colour: vec4<f32>,
+    @location(6) blend_weights: vec4<f32>,
 ) -> VsOut {
     // Linear-blend skinning: weighted sum of the four bound bones' transforms.
     let m = skin[bone_indices.x] * bone_weights.x
@@ -52,11 +65,137 @@ fn vs_main(
     // non-uniform scale); keep it unnormalized here, fs_main normalizes.
     out.normal = (m * vec4<f32>(normal, 0.0)).xyz;
     out.uv = uv;
+    out.colour = colour * vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.blend_weights = blend_weights;
+    out.model_pos = skinned.xyz;
     return out;
 }
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
+
+// Layered material constants, laid out like the client's per-draw layer
+// constant buffer (`FUN_1403283c0`, `ModelPS` cb1), plus a header.
+struct Material {
+    // x: layer count (0 = legacy single-texture path). y: output mode: 0 opaque,
+    // 1 premultiplied by the output alpha (blend 2), 2 colour × opacity with
+    // alpha 1 (blend 3, the client's ONE/ONE), 3 colour × opacity with the
+    // output alpha (blend 4, SRC_ALPHA/ONE). z: alpha-test cutoff (discard
+    // below). w: opacity floor.
+    info: vec4<f32>,
+    // Channel c of layer i at [4c + i]: a selector dotted with the layer's
+    // (colour.a, normal.b, normal.r, 1). Channels: 0 height, 1 opacity,
+    // 2 gloss, 3 glow, 4 shader.
+    channels: array<vec4<f32>, 20>,
+    // Per-layer glow colour (rgb).
+    glow_colour: array<vec4<f32>, 4>,
+    // Per-layer height-blend scale and offset (one layer per component).
+    height_scale: vec4<f32>,
+    height_offset: vec4<f32>,
+    // Output-alpha fades, saturate(x · scale + bias): (near scale, near bias,
+    // facing scale, facing bias). Near takes the view depth, facing |V·N|.
+    fades: vec4<f32>,
+};
+@group(2) @binding(0) var colour0: texture_2d<f32>;
+@group(2) @binding(1) var colour1: texture_2d<f32>;
+@group(2) @binding(2) var colour2: texture_2d<f32>;
+@group(2) @binding(3) var colour3: texture_2d<f32>;
+@group(2) @binding(4) var mask0: texture_2d<f32>;
+@group(2) @binding(5) var mask1: texture_2d<f32>;
+@group(2) @binding(6) var mask2: texture_2d<f32>;
+@group(2) @binding(7) var mask3: texture_2d<f32>;
+@group(2) @binding(8) var<uniform> mat: Material;
+
+// One layer after sampling: colour split by its glow, plus its channels.
+struct Layer {
+    diffuse: vec3<f32>,
+    emissive: vec3<f32>,
+    height: f32,
+    opacity: f32,
+};
+
+fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
+    let src = vec4<f32>(colour.a, mask.b, mask.r, 1.0);
+    var l: Layer;
+    l.height = dot(mat.channels[i], src);
+    l.opacity = dot(mat.channels[4 + i], src);
+    let glow = dot(mat.channels[12 + i], src);
+    l.diffuse = colour.rgb * (1.0 - glow);
+    l.emissive = colour.rgb * glow * mat.glow_colour[i].rgb;
+    return l;
+}
+
+// The client's layer combine (`ModelPS` forward permutations, e.g. 9583 for two
+// layers and 9805 for four): two or three base layers (all but the top one)
+// blend by normalised squared heights, (height · scale + offset) · vertex
+// weight; a single base layer is taken as is. The top layer is then laid over
+// the base by (Σ weight · height) · top opacity · weight.w. The opacity is the
+// base's. With one layer it is that layer alone.
+fn layered(in: VsOut, shade: f32) -> vec4<f32> {
+    let count = i32(mat.info.x + 0.5);
+    var ls: array<Layer, 4>;
+    ls[0] = shade_layer(0, textureSample(colour0, samp, in.uv), textureSample(mask0, samp, in.uv));
+    ls[1] = shade_layer(1, textureSample(colour1, samp, in.uv), textureSample(mask1, samp, in.uv));
+    ls[2] = shade_layer(2, textureSample(colour2, samp, in.uv), textureSample(mask2, samp, in.uv));
+    ls[3] = shade_layer(3, textureSample(colour3, samp, in.uv), textureSample(mask3, samp, in.uv));
+
+    var diffuse = ls[0].diffuse;
+    var emissive = ls[0].emissive;
+    var opacity = ls[0].opacity;
+    if (count > 1) {
+        let base = count - 1;
+        var h = vec4<f32>(0.0);
+        for (var i = 0; i < 3; i++) {
+            if (i < base) {
+                h[i] = (ls[i].height * mat.height_scale[i] + mat.height_offset[i]) * in.blend_weights[i];
+            }
+        }
+        var w = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+        if (base > 1) {
+            w = h * h / max(dot(h, h), 1e-12);
+        }
+        diffuse = vec3<f32>(0.0);
+        emissive = vec3<f32>(0.0);
+        opacity = 0.0;
+        var height = 0.0;
+        for (var i = 0; i < 3; i++) {
+            diffuse += w[i] * ls[i].diffuse;
+            emissive += w[i] * ls[i].emissive;
+            opacity += w[i] * ls[i].opacity;
+            height += w[i] * ls[i].height;
+        }
+        let top = ls[base];
+        let t = height * top.opacity * in.blend_weights.w;
+        diffuse = mix(diffuse, top.diffuse, t);
+        emissive = mix(emissive, top.emissive, t);
+    }
+
+    let alpha = opacity * in.colour.a;
+    if (alpha < mat.info.z) {
+        discard;
+    }
+    let a = clamp(max(alpha, mat.info.w), 0.0, 1.0);
+    let rgb = diffuse * shade * in.colour.rgb + emissive;
+
+    // The fades scale only the output alpha (ModelPS). The camera comes in the
+    // push constants in model space: eye in params.xyz, view axis in glow.xyz.
+    let to_eye = pc.params.xyz - in.model_pos;
+    let facing = abs(dot(normalize(to_eye), normalize(in.normal)));
+    let depth = dot(-to_eye, pc.glow.xyz);
+    let fade = clamp(depth * mat.fades.x + mat.fades.y, 0.0, 1.0)
+             * clamp(facing * mat.fades.z + mat.fades.w, 0.0, 1.0);
+    let mode = i32(mat.info.y + 0.5);
+    if (mode == 1) {
+        return vec4<f32>(rgb * a * fade, a * fade);
+    }
+    if (mode == 2) {
+        return vec4<f32>(rgb * a, 1.0);
+    }
+    if (mode == 3) {
+        return vec4<f32>(rgb * a, a * fade);
+    }
+    return vec4<f32>(rgb, a);
+}
 
 // Emitted light of a fully glowing texel, as a multiple of its colour.
 const GLOW_BOOST: f32 = 1.2;
@@ -70,6 +209,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = 0.45 + 0.55 * ndl;
     // Skybox models are emissive (stars, nebula) and drawn full-bright.
     let shade = mix(lit, 1.0, clamp(pc.light_dir.w, 0.0, 1.0));
+    if (mat.info.x > 0.5) {
+        return layered(in, shade);
+    }
     let sampled = textureSample(tex, samp, in.uv);
     var a = 1.0;
     if (pc.params.y > 0.5) {

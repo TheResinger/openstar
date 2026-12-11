@@ -1,60 +1,44 @@
-//! Real-time 3D scene renderer: the login planet in its skybox.
+//! Real-time 3D scene renderer: the PreGame backdrops.
 //!
-//! This is the first slice of Openstar's world renderer. It draws the Nexus
-//! planet ([`openstar_vfs::m3::Model`]) inside the login skybox (a set of star /
-//! nebula / distant-planet meshes named by a [`openstar_vfs::sky::Sky`]), with a
-//! perspective camera and per-submesh textures. Vulkan 1.3 dynamic rendering lets
-//! it compose with the existing egui pass in [`crate::renderer`] (3D first, into
-//! a depth-tested colour+depth pass; egui second, loading the same colour image).
+//! Draws the login and character-select scenes the way the real client builds
+//! them (see [`crate::backdrop`]): the PreGame map's placed props, each screen's
+//! sky at 06:00, and the camera carried by the screen's actor rig. On character
+//! select the pedestal, alarm lights and the selected character hang off the
+//! `MainScene` rig's attachment points. Vulkan 1.3 dynamic rendering lets it
+//! compose with the UI passes in [`crate::renderer`] (3D first, into a
+//! depth-tested colour+depth pass; the UI second, loading the same colour image).
 //!
-//! The skybox meshes are drawn first, centred on the camera and unlit (emissive),
-//! with no depth; then the planet is drawn depth-tested on top. Within each mesh
-//! submeshes are grouped by material blend (opaque / alpha / additive).
+//! The sky meshes are drawn first, centred on the camera and unlit (emissive),
+//! with no depth. Then every mesh in view is drawn depth-tested, all opaque
+//! submeshes first, then alpha-blended, then additive.
 //!
 //! Shaders are authored in WGSL and compiled to SPIR-V at startup with `naga`,
-//! so the build needs no external shader toolchain.
+//! so the build needs no external shader toolchain. naga's SPIR-V writer flips
+//! clip-space Y for Vulkan, so the projection here is the plain y-up one.
 
 use anyhow::{anyhow, Result};
 use ash::vk;
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
+use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
 use crate::costume::Costume;
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::{sky::Sky, FileSystem};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
-
-/// The login skybox. This is the sky the login map (World 1559,
-/// `Map\CharacterSelectionLighting`) assigns at the login viewpoint — resolved
-/// via its `.area` chunks' sky ids → `WorldSky.tbl` id 467. Starfields, the
-/// Halon Ring plasma fields, a nebula and a small sun.
-const LOGIN_SKY: &str = "ClientData://Sky/Planets_Character_Login.sky";
-
-/// The authentic login camera rig (Login.lua: `Camera_Login.m3` + `Animate`).
-const LOGIN_CAMERA: &str = "ClientData://Art/Cinematics/Zones/Login/Camera_Login.m3";
-
-/// Vertical field of view for the login camera.
-const FOV_Y: f32 = 45.0;
-
-/// Time of day (seconds since midnight) at which we sample the sky's per-model
-/// placement tracks. Noon is the reference's default game clock.
-const NOON_SECONDS: u32 = 43_200;
-
-/// How far the camera sits from the planet, in planet radii. Frames the planet
-/// large and central as a login backdrop.
-const FRAMING_RADII: f32 = 1.8;
 
 /// The `BodyFace` customization slot (`ItemSlot.tbl`), i.e. the head piece. It is
 /// drawn without back-face culling because its eye submesh is wound opposite the
 /// skin, so neither single cull mode suits the whole piece.
 const FACE_SLOT: u16 = 25;
 
-/// A GPU vertex: position, normal, uv, then the skin (four bone indices + four
-/// weights) — 56 bytes, matching the WGSL inputs. Static meshes set bone 0 with
+/// A GPU vertex: position, normal, uv, the skin (four bone indices + four
+/// weights), then the vertex colour and layer blend weights (RGBA8 each) —
+/// 64 bytes, matching the WGSL inputs. Static meshes set bone 0 with
 /// weight 1 so skinning reduces to identity.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -64,6 +48,92 @@ struct GpuVertex {
     uv: [f32; 2],
     bone_indices: [u16; 4],
     bone_weights: [f32; 4],
+    colour: [u8; 4],
+    blend_weights: [u8; 4],
+}
+
+/// Layered material constants (`scene.wgsl`'s `Material`): a header, then the
+/// client's per-layer constants in its own order (`FUN_1403283c0` builds them
+/// for `ModelPS`: five channel selectors × four layers, the glow colours, and
+/// the height-blend scale and offset).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MaterialUniform {
+    /// x: layer count (0 = legacy path), y: output mode (see `scene.wgsl`),
+    /// z: alpha-test cutoff, w: opacity floor.
+    info: [f32; 4],
+    channels: [[f32; 4]; 20],
+    glow_colour: [[f32; 4]; 4],
+    height_scale: [f32; 4],
+    height_offset: [f32; 4],
+    /// Output-alpha fades as `saturate(x · scale + bias)`: (near scale, near
+    /// bias, facing scale, facing bias), the client's cb1[28].zw and cb1[29].zw.
+    fades: [f32; 4],
+}
+
+/// Bytes between consecutive [`MaterialUniform`]s in a mesh's uniform buffer:
+/// the struct rounded up to the largest `minUniformBufferOffsetAlignment`
+/// Vulkan allows (256).
+const MATERIAL_UNIFORM_STRIDE: usize = 512;
+
+impl MaterialUniform {
+    /// The legacy single-texture path (layer count 0).
+    const LEGACY: MaterialUniform = MaterialUniform {
+        info: [0.0; 4],
+        channels: [[0.0; 4]; 20],
+        glow_colour: [[0.0; 4]; 4],
+        height_scale: [0.0; 4],
+        height_offset: [0.0; 4],
+        fades: [0.0, 1.0, 0.0, 1.0],
+    };
+
+    /// The constants for an M3 material's first four layers.
+    fn from_material(material: &openstar_vfs::m3::Material) -> MaterialUniform {
+        let mut u = MaterialUniform::LEGACY;
+        let layers = &material.layers[..material.layers.len().min(4)];
+        // How the output meets the blend state (`FUN_1403283c0` and ModelPS):
+        // the client scales colour by opacity itself for blends 3–4 and leaves
+        // it to SRC_ALPHA for blend 2; its output alpha also carries the fades.
+        // Our alpha pipeline is premultiplied and our additive one is
+        // SRC_ALPHA/ONE, so: 1 = premultiply by the output alpha (blend 2),
+        // 2 = colour × opacity with alpha 1 (blend 3, ONE/ONE), 3 = colour ×
+        // opacity with the output alpha (blend 4, SRC_ALPHA/ONE).
+        let mode = match Blend::from_material(material.blend) {
+            Blend::Opaque => 0.0,
+            Blend::Alpha => 1.0,
+            Blend::Additive if material.blend == 4 => 3.0,
+            Blend::Additive => 2.0,
+        };
+        // Alpha test (cb2[1].xy): blend 1 cuts out at 0.5 with full output
+        // alpha; blend 0 never discards; the blended ones discard below 1/255.
+        let (cutoff, floor) = match material.blend {
+            0 => (0.0, 1.0),
+            1 => (0.5, 1.0),
+            _ => (1.0 / 255.0, 0.0),
+        };
+        u.info = [layers.len() as f32, mode, cutoff, floor];
+        // Material flag 0x4000 turns on the near-camera and facing fades with the
+        // client's per-quality constants (`FUN_1403283c0` reads `DAT_140c423f0`
+        // = 0.2 and `DAT_140c42390` = 3.333; both tables hold the same value at
+        // every quality). Without it the fades are neutral. Flag 0x2000 adds a
+        // soft-particle fade against scene depth (scale 2.0, `DAT_140c422f0`),
+        // which needs a depth copy this renderer doesn't make yet.
+        if material.flags & 0x4000 != 0 {
+            u.fades = [0.2, 0.0, 10.0 / 3.0, 0.0];
+        }
+        for (i, layer) in layers.iter().enumerate() {
+            for c in 0..5 {
+                u.channels[4 * c + i] = layer.channel_selector(c);
+            }
+            // Empty tracks keep the state's initial values (`FUN_1402f39e0`):
+            // white glow, height scale 1, offset 0.
+            let [r, g, b] = layer.glow_colour.unwrap_or([1.0; 3]);
+            u.glow_colour[i] = [r, g, b, 0.0];
+            u.height_scale[i] = layer.extra_values[0].unwrap_or(1.0).max(0.0);
+            u.height_offset[i] = layer.extra_values[1].unwrap_or(0.0) + 0.001;
+        }
+        u
+    }
 }
 
 /// Push constants: the combined model-view-projection matrix, a world-space
@@ -120,6 +190,11 @@ struct DrawCall {
     glow: [f32; 2],
     /// Material is two-sided: drawn with culling off.
     two_sided: bool,
+    /// Set 2: the layered material (layer textures + constants), or the
+    /// scene's legacy set.
+    material_set: vk::DescriptorSet,
+    /// Drawn by the layered path, which takes the camera in its push constants.
+    layered: bool,
 }
 
 /// A GPU buffer plus its allocation.
@@ -160,6 +235,8 @@ struct Mesh {
     skin_set: vk::DescriptorSet,
     /// The skin buffer, when this mesh owns one (skinned). `None` = shared.
     skin_buffer: Option<GpuBuffer>,
+    /// This mesh's layered-material constants, when it has any.
+    material_buffer: Option<GpuBuffer>,
 }
 
 /// Free a standalone [`GpuImage`] (one not owned by a [`Mesh`]'s texture list),
@@ -206,9 +283,9 @@ impl Mesh {
             if let Some(a) = self.index_buffer.allocation.take() {
                 let _ = alloc.free(a);
             }
-            if let Some(skin) = &mut self.skin_buffer {
-                device.destroy_buffer(skin.buffer, None);
-                if let Some(a) = skin.allocation.take() {
+            for buf in [&mut self.skin_buffer, &mut self.material_buffer].into_iter().flatten() {
+                device.destroy_buffer(buf.buffer, None);
+                if let Some(a) = buf.allocation.take() {
                     let _ = alloc.free(a);
                 }
             }
@@ -237,113 +314,6 @@ impl Pipelines {
             (true, Blend::Alpha) => self.sky_alpha,
             (true, Blend::Additive) => self.sky_additive,
         }
-    }
-}
-
-/// The authentic login camera, driven by `Camera_Login.m3`'s animated bone
-/// gimbal. The rig is a short chain of bones whose world transform at the leaf
-/// gives the camera eye and orientation; sampling it over the looping sequence
-/// reproduces the gentle floating motion of the real login screen.
-///
-/// The rig is authored for the login *map*'s world space, so its motion is
-/// retargeted onto our hero planet: the rig's reference focus (where it looks at
-/// t = 0) maps to the planet centre, and the rig's eye-to-focus distance scales
-/// to a comfortable framing distance. This keeps the authored sway and roll
-/// while keeping the planet framed, without needing the full map layout.
-struct CameraRig {
-    bones: Vec<Bone>,
-    /// Index of the leaf bone that carries the camera.
-    camera_bone: usize,
-    /// Loop length of the sequence, in milliseconds.
-    loop_ms: f32,
-    /// The point the rig looks at on the forward ray at t = 0 (rig space).
-    rig_focus: Vec3,
-    /// Eye-to-focus distance at t = 0 (rig space), the rig's natural scale.
-    focus_dist: f32,
-}
-
-impl CameraRig {
-    /// Build a rig from a parsed camera model, or `None` if it has no animated
-    /// bones (nothing to drive the camera with).
-    fn from_model(model: &Model) -> Option<CameraRig> {
-        let bones = &model.bones;
-        let animated = bones
-            .iter()
-            .any(|b| b.rotation.len() > 1 || b.translation.len() > 1);
-        if bones.is_empty() || !animated {
-            return None;
-        }
-
-        // The camera is the leaf: a bone that is no other bone's parent.
-        let parents: HashSet<usize> = bones.iter().filter_map(|b| b.parent).collect();
-        let camera_bone = (0..bones.len())
-            .rev()
-            .find(|i| !parents.contains(i))
-            .unwrap_or(bones.len() - 1);
-
-        // Loop length: the first looping sequence, else the latest keyframe.
-        let anim_loop = model
-            .animations
-            .iter()
-            .find(|a| a.loops() && a.duration_ms() > 0)
-            .map(|a| a.duration_ms());
-        let max_key = bones
-            .iter()
-            .flat_map(|b| {
-                b.rotation
-                    .iter()
-                    .map(|k| k.0)
-                    .chain(b.translation.iter().map(|k| k.0))
-            })
-            .max()
-            .unwrap_or(0);
-        let loop_ms = anim_loop.unwrap_or(max_key).max(1) as f32;
-
-        let mut rig = CameraRig {
-            bones: bones.clone(),
-            camera_bone,
-            loop_ms,
-            rig_focus: Vec3::ZERO,
-            focus_dist: 1.0,
-        };
-
-        // Reference frame at t = 0: look along the forward ray and treat the
-        // point at the eye's own distance from the origin as the focus.
-        let (eye0, fwd0, _up0) = rig.sample_rig(0.0);
-        rig.focus_dist = eye0.length().max(1.0);
-        rig.rig_focus = eye0 + fwd0 * rig.focus_dist;
-        Some(rig)
-    }
-
-    /// Sample the leaf bone's world transform at `t_ms`, returning
-    /// `(eye, forward, up)` in rig space.
-    fn sample_rig(&self, t_ms: f32) -> (Vec3, Vec3, Vec3) {
-        // World transform per bone (parents precede children in these files).
-        let mut world: Vec<(Vec3, Quat)> = Vec::with_capacity(self.bones.len());
-        for bone in &self.bones {
-            let local_t = sample_vec3(&bone.translation, t_ms);
-            let local_r = sample_quat(&bone.rotation, t_ms);
-            let (pos, rot) = match bone.parent.and_then(|p| world.get(p)) {
-                Some(&(ppos, prot)) => (ppos + prot * local_t, prot * local_r),
-                None => (local_t, local_r),
-            };
-            world.push((pos, rot));
-        }
-        let (eye, rot) = world[self.camera_bone];
-        let basis = Mat3::from_quat(rot);
-        // Bone convention: -Z forward, +Y up (verified against the login rig).
-        (eye, basis * Vec3::NEG_Z, basis * Vec3::Y)
-    }
-
-    /// The view matrix at elapsed time `secs`, framing a planet at `center`
-    /// with the given `radius`.
-    fn view(&self, secs: f32, center: Vec3, radius: f32) -> (Mat4, Vec3, Vec3) {
-        let t_ms = (secs * 1000.0).rem_euclid(self.loop_ms);
-        let (eye_rig, fwd, up) = self.sample_rig(t_ms);
-        let framing = radius * FRAMING_RADII;
-        let scale = framing / self.focus_dist;
-        let eye = center + (eye_rig - self.rig_focus) * scale;
-        (Mat4::look_at_rh(eye, eye + fwd, up), fwd, up)
     }
 }
 
@@ -432,7 +402,8 @@ fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
 
 /// A character standing on the character-select stage: its skinned body mesh,
 /// the animator looping its idle, the costume pieces attached to the body
-/// skeleton (head/eyes/hair/…), and the posed bounds used to frame the camera.
+/// skeleton (head/eyes/hair/…). The stage places its model origin (see
+/// [`backdrop::StageLayout::character`]).
 struct Character {
     mesh: Mesh,
     animator: Option<Animator>,
@@ -444,10 +415,6 @@ struct Character {
     /// Per body bone: whether it's a soft-body "dangle" bone (tail/hair/cloth) held
     /// at bind. Empty when the model has no physics. See [`dangle_bones`].
     dangle: Vec<bool>,
-    /// Centre of the standing (posed) figure, in model space.
-    center: Vec3,
-    /// Half-extents of the standing figure per axis; the largest is its height.
-    extents: Vec3,
     /// The composited skin atlas texture, bound by the body and every piece. Owned
     /// here (not by any one mesh) and freed when the character leaves the stage.
     skin_atlas: Option<GpuImage>,
@@ -488,6 +455,7 @@ pub struct Scene {
     pipeline_layout: vk::PipelineLayout,
     set_layout: vk::DescriptorSetLayout,
     skin_set_layout: vk::DescriptorSetLayout,
+    material_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     sampler: vk::Sampler,
 
@@ -499,37 +467,95 @@ pub struct Scene {
     identity_skin: GpuBuffer,
     /// Descriptor set for the identity skin, reused when building a character.
     identity_skin_set: vk::DescriptorSet,
+    /// [`MaterialUniform::LEGACY`] and the set-2 descriptor set every
+    /// single-texture draw binds.
+    legacy_material: GpuBuffer,
+    legacy_material_set: vk::DescriptorSet,
 
-    planet: Mesh,
-    skybox: Vec<Mesh>,
-
-    /// Radius / centre of the planet's bounds, for framing the camera.
-    radius: f32,
-    center: Vec3,
-    /// The authentic login camera rig, if `Camera_Login.m3` loaded; otherwise
-    /// `draw` falls back to a slow generic orbit.
-    camera: Option<CameraRig>,
+    /// Which PreGame screen is shown.
+    backdrop: Backdrop,
+    /// Each screen's sky meshes, indexed like [`Backdrop::ALL`].
+    skies: [Vec<Mesh>; 2],
+    /// One uploaded mesh per distinct prop or actor model.
+    prop_meshes: Vec<PropMesh>,
+    /// The map's props near either screen, placed in world space.
+    props: Vec<PlacedProp>,
+    /// `Camera_Login.m3`, the login camera rig.
+    login_rig: Option<Rig>,
+    /// The character-select rigs (`MainScene`, turntable, pedestal).
+    stage: Option<CharacterStage>,
+    /// The pedestal and alarm-light actors' meshes (indices into `prop_meshes`).
+    pedestal_mesh: Option<usize>,
+    alarm_mesh: Option<usize>,
+    /// `MainScene` camera sequence for the shown character (150 with none).
+    camera_sequence: u16,
+    /// Camera slider: 0 = full body, 1 = face (`g_cameraSlider`).
+    camera_zoom: f32,
+    /// Turntable slider, 0..1 = one revolution (`g_nCharCurrentRot`).
+    turn: f32,
     start: Instant,
-    /// The selected character shown on the char-select stage, if any. When set,
-    /// the camera frames it (front, upright) instead of orbiting the planet.
+    /// The selected character shown on the char-select stage, if any.
     character: Option<Character>,
-    /// User-controlled turntable angle (radians) for the character on the stage:
-    /// click-and-drag on the viewport spins the figure about its vertical axis,
-    /// as the live client's paper doll does. Reset to 0 (front-facing) whenever
-    /// the character changes. See [`Scene::rotate_character`].
-    turntable_yaw: f32,
-    /// Drives the hero's idle animation each frame (into `planet.skin_buffer`),
-    /// when the hero is skinned and has a loopable sequence. `None` leaves the
-    /// hero at whatever static pose it was built with (bind pose, or a frozen
-    /// `OPENSTAR_POSE_MS`).
-    animator: Option<Animator>,
+}
+
+/// A prop or actor model uploaded once and drawn at every placement.
+struct PropMesh {
+    mesh: Mesh,
+    /// Drives a skinned model's looping sequence (into `mesh.skin_buffer`).
+    animator: Option<PropAnimator>,
+    /// Model-space bounding sphere, for far-plane culling.
+    center: Vec3,
+    radius: f32,
+}
+
+/// One placed map prop.
+struct PlacedProp {
+    mesh: usize,
+    world: Mat4,
+    /// The screens whose far plane can reach it.
+    backdrops: Vec<Backdrop>,
+}
+
+/// Loops a skinned prop's sequence: `rig_pose(t) · inverse_bind` per bone.
+struct PropAnimator {
+    bones: Vec<Bone>,
+    inverse_bind: Vec<Mat4>,
+    start_ms: f32,
+    length_ms: f32,
+}
+
+impl PropAnimator {
+    /// Sequence 150 (`DefaultStand`) if the model has it, else its first
+    /// looping sequence. **PROVISIONAL**: which sequence an unanimated actor or
+    /// map prop plays has not been confirmed in the binary.
+    fn new(model: &Model) -> Option<PropAnimator> {
+        let anim = model
+            .animations
+            .iter()
+            .find(|a| a.sequence_id == 150 && a.end_ms > a.start_ms)
+            .or_else(|| model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms))?;
+        Some(PropAnimator {
+            bones: model.bones.clone(),
+            inverse_bind: model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect(),
+            start_ms: anim.start_ms as f32,
+            length_ms: (anim.end_ms - anim.start_ms) as f32,
+        })
+    }
+
+    fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
+        let t = self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0));
+        backdrop::rig_pose(&self.bones, t)
+            .iter()
+            .zip(&self.inverse_bind)
+            .map(|(w, ib)| *w * *ib)
+            .collect()
+    }
 }
 
 impl Scene {
-    /// Build the scene: the planet plus the login skybox, uploading geometry and
-    /// textures. `fs` supplies textures and the skybox models; missing textures
-    /// fall back to white and a missing skybox is simply skipped.
-    #[allow(clippy::too_many_arguments)]
+    /// Build both PreGame backdrops from the mounted data: the map props near
+    /// each screen, both skies and the actor rigs. Missing pieces are logged and
+    /// skipped; missing textures fall back to white.
     pub fn new(
         device: &ash::Device,
         allocator: &Arc<Mutex<Allocator>>,
@@ -537,8 +563,7 @@ impl Scene {
         command_pool: vk::CommandPool,
         color_format: vk::Format,
         depth_format: vk::Format,
-        planet_model: &Model,
-        fs: Option<&FileSystem>,
+        fs: &FileSystem,
     ) -> Result<Scene> {
         let (vs_module, fs_module) = compile_shaders(device)?;
 
@@ -562,6 +587,31 @@ impl Scene {
             )?
         };
 
+        // --- descriptor set 2: layered material: 4 colour + 4 mask maps, then
+        // the constants (binding 8) ---------------------------------------------
+        let material_bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..8)
+            .map(|b| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(b)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+            })
+            .chain(std::iter::once(
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(8)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            ))
+            .collect();
+        let material_set_layout = unsafe {
+            device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&material_bindings),
+                None,
+            )?
+        };
+
         // --- descriptor set 1: per-mesh skinning-matrix storage buffer -------
         let skin_bindings = [vk::DescriptorSetLayoutBinding::default()
             .binding(0)
@@ -579,7 +629,7 @@ impl Scene {
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
             .size(std::mem::size_of::<PushConstants>() as u32)];
-        let set_layouts = [set_layout, skin_set_layout];
+        let set_layouts = [set_layout, skin_set_layout, material_set_layout];
         let pipeline_layout = unsafe {
             device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -610,9 +660,9 @@ impl Scene {
             device.destroy_shader_module(fs_module, None);
         }
 
-        // A generous shared pool: the planet plus every skybox mesh's textures.
+        // A generous shared pool: every prop's and sky model's textures.
         // (Each staged character gets its own pool; see `set_character`.)
-        let descriptor_pool = create_descriptor_pool(device, 512)?;
+        let descriptor_pool = create_descriptor_pool(device, 1024)?;
 
         let sampler = unsafe {
             device.create_sampler(
@@ -638,76 +688,149 @@ impl Scene {
             device, allocator, descriptor_pool, skin_set_layout, &[Mat4::IDENTITY],
         )?;
 
-        // --- hero mesh ------------------------------------------------------
-        // Normally the login planet. The dev hook OPENSTAR_CHARACTER_MODEL swaps
-        // in another model (e.g. a skinned creature) to exercise GPU skinning: if
-        // it has a skeleton we pose it (OPENSTAR_POSE_MS, default bind pose) and
-        // render it skinned.
-        let hero_override = std::env::var("OPENSTAR_CHARACTER_MODEL")
-            .ok()
-            .and_then(|path| fs.and_then(|fs| load_model(fs, &path)));
-        let hero_model: &Model = hero_override.as_ref().unwrap_or(planet_model);
-
-        // A skinned hero animates its idle in-scene unless OPENSTAR_POSE_MS pins
-        // it to one frame (a dev probe). The initial pose it's built with is that
-        // frozen frame, the idle's first frame, or the bind pose.
-        let static_pose_ms = std::env::var("OPENSTAR_POSE_MS")
-            .ok()
-            .and_then(|s| s.parse::<f32>().ok());
-        let animator = if is_skinned(hero_model) && static_pose_ms.is_none() {
-            Animator::new(hero_model)
-        } else {
-            None
-        };
-        let pose: Option<Vec<Mat4>> = if is_skinned(hero_model) {
-            Some(match (&animator, static_pose_ms) {
-                (Some(a), _) => a.pose(0.0),
-                (None, Some(t)) => skin_matrices(&hero_model.bones, Some(t)),
-                (None, None) => vec![Mat4::IDENTITY; hero_model.bones.len()],
-            })
-        } else {
-            None
-        };
-        let planet = build_mesh(
-            device, allocator, queue, command_pool, descriptor_pool, set_layout, skin_set_layout,
-            sampler, white_set, identity_skin_set, hero_model, fs, false, Mat4::IDENTITY, Vec4::ONE,
-            pose.as_deref(),
-            None,
+        let legacy_material = upload_buffer(
+            device, allocator, bytemuck_cast(&[MaterialUniform::LEGACY]),
+            vk::BufferUsageFlags::UNIFORM_BUFFER, "scene.legacy_material",
+        )?;
+        let legacy_material_set = allocate_material_set(
+            device, descriptor_pool, material_set_layout, legacy_material.buffer, 0,
+            [white.view; 8],
         )?;
 
-        // --- skybox meshes (best-effort) ------------------------------------
-        let mut skybox = Vec::new();
-        if let Some(fs) = fs {
-            match load_sky_meshes(
-                device, allocator, queue, command_pool, descriptor_pool, set_layout,
-                skin_set_layout, sampler, white_set, identity_skin_set, fs,
-            ) {
-                Ok(meshes) => skybox = meshes,
-                Err(e) => log::warn!("login skybox unavailable: {e}"),
+        let shared = SharedSets {
+            set_layout,
+            skin_set_layout,
+            material_set_layout,
+            sampler,
+            white_set,
+            white_view: white.view,
+            identity_skin_set,
+            legacy_material_set,
+        };
+        // Skies keep the single-texture path; map props and actors shade their
+        // material layers.
+        let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: bool| {
+            build_mesh(
+                device, allocator, queue, command_pool, descriptor_pool, &shared, model, Some(fs),
+                billboard, rotation, tint, pose, None, layered,
+            )
+        };
+
+        // --- skies -----------------------------------------------------------
+        let mut skies: [Vec<Mesh>; 2] = [Vec::new(), Vec::new()];
+        for (i, b) in Backdrop::ALL.into_iter().enumerate() {
+            match backdrop::sky_path(fs, b.sky_id()) {
+                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b| upload(m, r, t, b, None, false)) {
+                    Ok(meshes) => skies[i] = meshes,
+                    Err(e) => log::warn!("{b:?} sky {path} unavailable: {e}"),
+                },
+                None => log::warn!("{b:?}: WorldSky {} not found", b.sky_id()),
             }
         }
+
+        // --- map props and actors ---------------------------------------------
+        let mut prop_meshes: Vec<PropMesh> = Vec::new();
+        let mut by_path: HashMap<String, Option<usize>> = HashMap::new();
+        let mut load_prop = |path: &str, prop_meshes: &mut Vec<PropMesh>| -> Option<usize> {
+            if let Some(&known) = by_path.get(path) {
+                return known;
+            }
+            let index = load_model(fs, &backdrop::qualify(path))
+                .filter(|m| !m.indices.is_empty())
+                .and_then(|model| {
+                    let animator = if is_skinned(&model) { PropAnimator::new(&model) } else { None };
+                    let pose = animator.as_ref().map(|a| a.pose(0.0));
+                    let min = Vec3::from_array(model.aabb_min);
+                    let max = Vec3::from_array(model.aabb_max);
+                    match upload(&model, Mat4::IDENTITY, Vec4::ONE, false, pose.as_deref(), true) {
+                        Ok(mesh) => {
+                            prop_meshes.push(PropMesh {
+                                mesh,
+                                animator,
+                                center: (min + max) * 0.5,
+                                radius: (max - min).length() * 0.5,
+                            });
+                            Some(prop_meshes.len() - 1)
+                        }
+                        Err(e) => {
+                            log::warn!("scene prop {path}: {e}");
+                            None
+                        }
+                    }
+                });
+            by_path.insert(path.to_string(), index);
+            index
+        };
+
+        // The client draws what its far plane reaches; a prop is kept for a
+        // screen when its bounds come within the far plane of that screen's rig.
+        // OPENSTAR_HIDE_PROPS=<substr>,... drops props whose path contains any
+        // of the substrings (case-insensitive), to isolate one in a capture.
+        let hidden: Vec<String> = std::env::var("OPENSTAR_HIDE_PROPS")
+            .map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        // OPENSTAR_SHOW_ALL_PROPS=1 also draws the props held back until the
+        // renderer can shade their materials (see `backdrop::is_unshaded_prop`).
+        let show_all = std::env::var_os("OPENSTAR_SHOW_ALL_PROPS").is_some();
+        let mut props = Vec::new();
+        for prop in backdrop::load_props(fs) {
+            if prop.path.is_empty() || prop.model_type != openstar_vfs::area::ModelType::M3 {
+                continue;
+            }
+            let lower = prop.path.to_ascii_lowercase();
+            if hidden.iter().any(|h| lower.contains(h.as_str())) {
+                continue;
+            }
+            if !show_all && backdrop::is_unshaded_prop(&prop.path) {
+                log::info!("scene: holding back {} (its materials aren't shaded yet)", prop.path);
+                continue;
+            }
+            let world = backdrop::prop_transform(&prop);
+            let pos = Vec3::from_array(prop.position);
+            let near: Vec<Backdrop> = Backdrop::ALL
+                .into_iter()
+                .filter(|b| (pos - b.anchor()).length() < backdrop::CAMERA_FAR * 2.0)
+                .collect();
+            if near.is_empty() {
+                continue;
+            }
+            let Some(mesh) = load_prop(&prop.path, &mut prop_meshes) else {
+                continue;
+            };
+            let pm = &prop_meshes[mesh];
+            let center = world.transform_point3(pm.center);
+            let radius = pm.radius * prop.scale;
+            let backdrops: Vec<Backdrop> = near
+                .into_iter()
+                .filter(|b| (center - b.anchor()).length() - radius < backdrop::CAMERA_FAR)
+                .collect();
+            if !backdrops.is_empty() {
+                log::info!("scene: prop {} for {backdrops:?}", prop.path);
+                props.push(PlacedProp { mesh, world, backdrops });
+            }
+        }
+
+        let login_rig = Rig::load(fs, backdrop::LOGIN_CAMERA_RIG);
+        let stage = CharacterStage::load(fs);
+        let pedestal_mesh = load_prop(backdrop::PEDESTAL, &mut prop_meshes);
+        let alarm_mesh = load_prop(backdrop::ALARM_LIGHT, &mut prop_meshes);
         log::info!(
-            "scene: hero ({} verts{}{}) + {} skybox meshes",
-            hero_model.vertices.len(),
-            if pose.is_some() { ", skinned" } else { "" },
-            match &animator {
-                Some(a) => format!(", idle {:.2}s loop", a.duration_ms / 1000.0),
-                None => String::new(),
-            },
-            skybox.len(),
+            "scene: {} props ({} models), skies {}/{} meshes, login rig {}, stage rig {}",
+            props.len(),
+            prop_meshes.len(),
+            skies[0].len(),
+            skies[1].len(),
+            login_rig.is_some(),
+            stage.is_some(),
         );
 
-        let min = Vec3::from_array(hero_model.aabb_min);
-        let max = Vec3::from_array(hero_model.aabb_max);
-        let center = (min + max) * 0.5;
-        let radius = ((max - min).length() * 0.5).max(1.0);
-
-        // Authentic login camera (best-effort): parse Camera_Login.m3's rig.
-        let camera = fs.and_then(load_camera_rig);
-        match &camera {
-            Some(rig) => log::info!("scene: login camera rig ({:.1}s loop)", rig.loop_ms / 1000.0),
-            None => log::info!("scene: no camera rig; using generic orbit"),
-        }
+        // OPENSTAR_CHAR_ZOOM=<0..1> sets the char-select camera slider (1 = the
+        // face close-up the client zooms to), for render-accuracy captures.
+        let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
 
         Ok(Scene {
             device: device.clone(),
@@ -718,30 +841,53 @@ impl Scene {
             pipeline_layout,
             set_layout,
             skin_set_layout,
+            material_set_layout,
             descriptor_pool,
             sampler,
             white,
             white_set,
             identity_skin,
             identity_skin_set,
-            planet,
-            skybox,
-            radius,
-            center,
-            camera,
+            legacy_material,
+            legacy_material_set,
+            backdrop: Backdrop::Login,
+            skies,
+            prop_meshes,
+            props,
+            login_rig,
+            stage,
+            pedestal_mesh,
+            alarm_mesh,
+            camera_sequence: 150,
+            camera_zoom,
+            turn: 0.0,
             start: Instant::now(),
             character: None,
-            turntable_yaw: 0.0,
-            animator,
         })
+    }
+
+    /// Show which PreGame screen's scene.
+    pub fn set_backdrop(&mut self, backdrop: Backdrop) {
+        if self.backdrop != backdrop {
+            log::info!("scene: {backdrop:?} backdrop");
+            self.backdrop = backdrop;
+        }
     }
 
     /// Show `costume` as the selected character on the stage (replacing any
     /// current one): the skinned body looping its idle, plus each costume piece
-    /// (head/eyes/hair/…) riding the body skeleton. The camera then frames it.
-    /// Pass the same `fs` the scene was built from so textures resolve.
-    pub fn set_character(&mut self, costume: &Costume, fs: Option<&FileSystem>) -> Result<()> {
+    /// (head/eyes/hair/…) riding the body skeleton. `camera_sequence` is the
+    /// `MainScene` camera sequence for its race and sex
+    /// ([`backdrop::camera_sequence`]). Pass the same `fs` the scene was built
+    /// from so textures resolve.
+    pub fn set_character(
+        &mut self,
+        costume: &Costume,
+        fs: Option<&FileSystem>,
+        camera_sequence: u16,
+    ) -> Result<()> {
         self.clear_character();
+        self.camera_sequence = camera_sequence;
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, 64)?;
@@ -831,11 +977,6 @@ impl Scene {
             }
         }
 
-        // Framing bounds: the union of the posed body and every rendered costume
-        // piece, so ears/hair rising above the head (and the settled tail) stay in
-        // frame and the figure sits centred.
-        let (mut fmin, mut fmax) = posed_aabb(model, Some(&body_skin0));
-
         // Diagnostic: OPENSTAR_ONLY_SLOT=<n> renders only that costume slot.
         let only_slot: Option<u16> =
             std::env::var("OPENSTAR_ONLY_SLOT").ok().and_then(|s| s.parse().ok());
@@ -863,10 +1004,6 @@ impl Scene {
             }
             let init = attachment_skin(&driver, &body_skin0);
             let pmesh = self.build_character_mesh(pm, Some(&init), atlas_set, fs, pool)?;
-            // Include the piece in the framing bounds (it is drawn).
-            let (pmin, pmax) = posed_aabb(pm, Some(&init));
-            fmin = fmin.min(pmin);
-            fmax = fmax.max(pmax);
             log::info!(
                 "scene: costume piece slot {} ({} verts, {} bones, {} driven)",
                 piece.slot,
@@ -877,21 +1014,11 @@ impl Scene {
             attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver });
         }
 
-        // Frame from the posed standing bounds (body + pieces), not the
-        // animation-inclusive aabb; fall back to a unit box if degenerate.
-        let (center, extents) = if fmin.is_finite() && fmax.is_finite() {
-            ((fmin + fmax) * 0.5, (fmax - fmin) * 0.5)
-        } else {
-            (Vec3::ZERO, Vec3::ONE)
-        };
         log::info!(
-            "scene: character ({} verts, {} bones, {} pieces, extents {:.2},{:.2},{:.2})",
+            "scene: character ({} verts, {} bones, {} pieces)",
             model.vertices.len(),
             model.bones.len(),
             attachments.len(),
-            extents.x,
-            extents.y,
-            extents.z,
         );
         Ok(Character {
             mesh,
@@ -899,8 +1026,6 @@ impl Scene {
             body_bones: model.bones.clone(),
             attachments,
             dangle,
-            center,
-            extents,
             skin_atlas,
             descriptor_pool: pool,
         })
@@ -918,17 +1043,23 @@ impl Scene {
         fs: Option<&FileSystem>,
         pool: vk::DescriptorPool,
     ) -> Result<Mesh> {
+        let shared = SharedSets {
+            set_layout: self.set_layout,
+            skin_set_layout: self.skin_set_layout,
+            material_set_layout: self.material_set_layout,
+            sampler: self.sampler,
+            white_set: self.white_set,
+            white_view: self.white.view,
+            identity_skin_set: self.identity_skin_set,
+            legacy_material_set: self.legacy_material_set,
+        };
         build_mesh(
             &self.device,
             &self.allocator,
             self.queue,
             self.command_pool,
             pool,
-            self.set_layout,
-            self.skin_set_layout,
-            self.sampler,
-            self.white_set,
-            self.identity_skin_set,
+            &shared,
             model,
             fs,
             false,
@@ -936,36 +1067,41 @@ impl Scene {
             Vec4::ONE,
             pose,
             atlas_set,
+            false,
         )
     }
 
-    /// Remove the character from the stage (back to framing the planet). The
-    /// caller must ensure the GPU is no longer drawing it (see
-    /// `GfxContext::clear_character`, which waits on the in-flight frame).
+    /// Remove the character from the stage. The caller must ensure the GPU is
+    /// no longer drawing it (see `GfxContext::clear_character`, which waits on
+    /// the in-flight frame).
     pub fn clear_character(&mut self) {
-        self.turntable_yaw = 0.0;
+        // CharacterSelect.lua resets g_nCharCurrentRot for each new figure, and
+        // the camera returns to the default sequence until one is shown.
+        self.turn = 0.0;
+        self.camera_sequence = 150;
         if let Some(mut c) = self.character.take() {
             destroy_character(&self.device, &self.allocator, &mut c);
         }
     }
 
-    /// Spin the staged character about its vertical axis by `delta` radians
-    /// (click-and-drag turntable, like the live client's paper doll). A no-op
-    /// when no character is shown.
+    /// Turn the stage's turntable by `delta` revolutions (`Character.lua`
+    /// drags it by `dx / 480` per pixel). A no-op when no character is shown.
     pub fn rotate_character(&mut self, delta: f32) {
         if self.character.is_some() {
-            self.turntable_yaw += delta;
+            self.turn = (self.turn + delta).rem_euclid(1.0);
         }
     }
 
-    /// Advance the hero's idle animation and upload the new pose. Call once per
-    /// frame before [`Scene::draw`], while the GPU is idle (the renderer waits on
-    /// its in-flight fence first), since it writes the host-mapped skin buffer the
-    /// draw then reads. A no-op when the hero isn't animated.
+    /// Advance the animated props and the character, uploading their poses.
+    /// Call once per frame before [`Scene::draw`], while the GPU is idle (the
+    /// renderer waits on its in-flight fence first), since it writes the
+    /// host-mapped skin buffers the draw then reads.
     pub fn update(&mut self) {
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        if let (Some(anim), Some(buf)) = (&self.animator, &mut self.planet.skin_buffer) {
-            write_skin_buffer(buf, &anim.pose(elapsed_ms));
+        for pm in &mut self.prop_meshes {
+            if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
+                write_skin_buffer(buf, &anim.pose(elapsed_ms));
+            }
         }
         if let Some(c) = &mut self.character {
             // The body's skinning matrices this frame; reused to drive the pieces.
@@ -1019,44 +1155,89 @@ impl Scene {
         }
     }
 
+    /// This frame's camera, and on character select the stage layout.
+    fn camera(&self, elapsed: f32) -> (CameraPose, Option<backdrop::StageLayout>) {
+        let fallback = |anchor: Vec3| CameraPose {
+            eye: anchor + Vec3::new(0.0, 0.0, 16.0),
+            forward: Vec3::NEG_Z,
+            up: Vec3::Y,
+            fov_y: backdrop::CAMERA_FOV_DEG.to_radians(),
+        };
+        match self.backdrop {
+            Backdrop::Login => {
+                let camera = self.login_rig.as_ref().and_then(|r| backdrop::login_camera(r, elapsed));
+                (camera.unwrap_or_else(|| fallback(Backdrop::Login.anchor())), None)
+            }
+            Backdrop::CharacterSelect => match &self.stage {
+                Some(stage) => {
+                    let layout = stage.layout(self.camera_sequence, self.camera_zoom, self.turn);
+                    let camera = layout.camera.unwrap_or_else(|| fallback(Vec3::ZERO));
+                    (camera, Some(layout))
+                }
+                None => (fallback(Vec3::ZERO), None),
+            },
+        }
+    }
+
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
     /// with a bound colour+depth attachment of the pipeline's formats).
     pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D) {
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
+        let elapsed = self.start.elapsed().as_secs_f32();
 
-        let t = self.start.elapsed().as_secs_f32();
-        let mut proj = Mat4::perspective_rh(FOV_Y.to_radians(), aspect, 0.1, 5000.0);
-        proj.y_axis.y *= -1.0; // Vulkan clip space has +Y down.
+        let (camera, stage) = self.camera(elapsed);
+        let proj = Mat4::perspective_rh(camera.fov_y, aspect, backdrop::CAMERA_NEAR, backdrop::CAMERA_FAR);
+        let view_proj = proj * camera.view();
 
-        // With a character on the stage, frame it (front, upright); otherwise use
-        // the authentic login camera rig, falling back to a slow orbit.
-        let (view, forward, up) = match (&self.character, &self.camera) {
-            (Some(c), _) => character_view(c, t),
-            (None, Some(rig)) => rig.view(t, self.center, self.radius),
-            (None, None) => {
-                let dist = self.radius * FRAMING_RADII;
-                let angle = t * 0.06;
-                let eye = self.center
-                    + Vec3::new(angle.sin() * dist, self.radius * 0.15, angle.cos() * dist);
-                (
-                    Mat4::look_at_rh(eye, self.center, Vec3::Y),
-                    (self.center - eye).normalize(),
-                    Vec3::Y,
-                )
-            }
-        };
-
-        // The planet uses the plain view. The skybox is a direction-only dome:
-        // the camera sits at the sky's authoring origin and only *rotates*, so a
-        // sky model shows at its authored angular size (a distant moon stays
-        // small) and has no parallax — an infinitely distant backdrop. It uses
-        // the camera's own orientation (forward + up), so it rolls and pans with
-        // the login camera.
-        let mvp_scene = proj * view;
-        let view_rot = Mat4::look_at_rh(Vec3::ZERO, forward, up);
-        let mvp_sky = proj * view_rot;
+        // The sky is a direction-only dome: the camera sits at the sky's origin
+        // and only rotates, so sky models show at their authored angular size
+        // with no parallax.
+        let view_rot = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
+        let sky_proj = Mat4::perspective_rh(camera.fov_y, aspect, 0.1, 5000.0);
+        let mvp_sky = sky_proj * view_rot;
         let light = Vec3::new(0.4, 0.6, 0.7).normalize();
+
+        // Everything drawn depth-tested this frame: (mesh, model-to-world, cull).
+        // Props and actors are drawn unculled (many are open or two-sided shells);
+        // character meshes cull back faces so closed surfaces (ears especially)
+        // don't show their far side, except the head piece, whose eye submesh is
+        // wound opposite the skin.
+        let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags)> = Vec::new();
+        let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
+        for prop in &self.props {
+            if !prop.backdrops.contains(&self.backdrop) {
+                continue;
+            }
+            let pm = &self.prop_meshes[prop.mesh];
+            let scale = prop.world.x_axis.truncate().length();
+            let center = prop.world.transform_point3(pm.center);
+            if (center - camera.eye).length() - pm.radius * scale > backdrop::CAMERA_FAR {
+                continue;
+            }
+            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE));
+        }
+        if let Some(layout) = &stage {
+            if let Some(i) = self.pedestal_mesh {
+                items.push((&self.prop_meshes[i].mesh, layout.pedestal, vk::CullModeFlags::NONE));
+            }
+            if let Some(i) = self.alarm_mesh {
+                for m in &layout.alarm_lights {
+                    items.push((&self.prop_meshes[i].mesh, *m, vk::CullModeFlags::NONE));
+                }
+            }
+            if let Some(c) = &self.character {
+                items.push((&c.mesh, layout.character, vk::CullModeFlags::BACK));
+                for att in &c.attachments {
+                    let cull = if att.slot == FACE_SLOT {
+                        vk::CullModeFlags::NONE
+                    } else {
+                        vk::CullModeFlags::BACK
+                    };
+                    items.push((&att.mesh, layout.character, cull));
+                }
+            }
+        }
 
         unsafe {
             let viewport = vk::Viewport {
@@ -1074,68 +1255,61 @@ impl Scene {
             device.cmd_set_viewport(cb, 0, &[viewport]);
             device.cmd_set_scissor(cb, 0, &[scissor]);
 
-            // Skybox first (unlit, no depth), then the planet (lit, depth-tested).
-            // Billboard sprites get a per-frame camera-facing matrix.
-            for mesh in &self.skybox {
+            // Sky first (unlit, no depth). Billboard sprites get a per-frame
+            // camera-facing matrix.
+            for mesh in &self.skies[screen] {
                 let mvp = if mesh.billboard {
                     // Place the sprite's pivot by its sampled direction, then
                     // face it to the camera at that rotated position.
                     let anchor = mesh.rotation.transform_point3(mesh.anchor);
-                    billboard_mvp(proj, view_rot, anchor)
+                    billboard_mvp(sky_proj, view_rot, anchor)
                 } else {
                     mvp_sky * mesh.rotation
                 };
-                self.draw_mesh(cb, mesh, mvp, light, true, vk::CullModeFlags::NONE);
-            }
-            // The character stands on the stage; otherwise the planet is the hero.
-            // Character meshes cull their interior/far side so detailed closed
-            // surfaces — ears especially — don't bleed through as dark patches. The
-            // mesh winding is CCW-front in model space, but the projection flips Y
-            // for Vulkan (inverting framebuffer winding), so the faces to cull are
-            // FRONT in Vulkan's CCW-front convention. The face/head piece is the
-            // exception: its eye submesh is wound opposite the skin, so no single
-            // cull mode suits both — it's drawn unculled (it has no bleed-through).
-            match &self.character {
-                Some(c) => {
-                    // Turntable: spin the figure about its vertical axis around its
-                    // own centre (identity at yaw 0, so the default framing is
-                    // unchanged). The same transform drives body and attachments so
-                    // the costume rides with the body.
-                    let up = axis_env("OPENSTAR_CHAR_UP").unwrap_or(Vec3::NEG_Y).normalize();
-                    let spin = Mat4::from_translation(c.center)
-                        * Mat4::from_axis_angle(up, self.turntable_yaw)
-                        * Mat4::from_translation(-c.center);
-                    let mvp_char = mvp_scene * spin;
-                    self.draw_mesh(cb, &c.mesh, mvp_char, light, false, vk::CullModeFlags::FRONT);
-                    for att in &c.attachments {
-                        let cull = if att.slot == FACE_SLOT {
-                            vk::CullModeFlags::NONE
-                        } else {
-                            vk::CullModeFlags::FRONT
-                        };
-                        self.draw_mesh(cb, &att.mesh, mvp_char, light, false, cull);
-                    }
+                for blend in [Blend::Opaque, Blend::Alpha, Blend::Additive] {
+                    self.draw_mesh(cb, mesh, mvp, None, light, true, vk::CullModeFlags::NONE, blend);
                 }
-                None => {
-                    self.draw_mesh(cb, &self.planet, mvp_scene, light, false, vk::CullModeFlags::NONE)
+            }
+            // Then the scene, one blend pass at a time across every mesh, so
+            // translucent surfaces land over all the opaque ones.
+            for blend in [Blend::Opaque, Blend::Alpha, Blend::Additive] {
+                for &(mesh, world, cull) in &items {
+                    // The camera in the mesh's model space, for the layered
+                    // path's fades: the eye, and the view direction mapped so
+                    // that dot(model offset, it) is the world view depth.
+                    let eye = world.inverse().transform_point3(camera.eye);
+                    let forward = Mat3::from_mat4(world).transpose() * camera.forward;
+                    let mvp = view_proj * world;
+                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), light, false, cull, blend);
                 }
             }
         }
     }
 
-    /// Record one mesh's draws, grouped by blend. `sky` selects the depth-less
+    /// Record one mesh's draws of one blend group. `sky` selects the depth-less
     /// pipelines and the unlit shading flag.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_mesh(
         &self,
         cb: vk::CommandBuffer,
         mesh: &Mesh,
         mvp: Mat4,
+        // The camera eye and view depth axis in model space (layered draws).
+        camera: Option<(Vec3, Vec3)>,
         light: Vec3,
         sky: bool,
         cull: vk::CullModeFlags,
+        blend: Blend,
     ) {
+        let draws = match blend {
+            Blend::Opaque => &mesh.opaque_draws,
+            Blend::Alpha => &mesh.alpha_draws,
+            Blend::Additive => &mesh.additive_draws,
+        };
+        if draws.is_empty() {
+            return;
+        }
         let device = &self.device;
-        device.cmd_set_cull_mode(cb, cull);
         let mut push = PushConstants {
             mvp: mvp.to_cols_array(),
             light_dir: [light.x, light.y, light.z, if sky { 1.0 } else { 0.0 }],
@@ -1154,41 +1328,48 @@ impl Scene {
             &[mesh.skin_set],
             &[],
         );
-        for (blend, draws) in [
-            (Blend::Opaque, &mesh.opaque_draws),
-            (Blend::Alpha, &mesh.alpha_draws),
-            (Blend::Additive, &mesh.additive_draws),
-        ] {
-            if draws.is_empty() {
-                continue;
-            }
-            device.cmd_bind_pipeline(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.pipelines.for_blend(sky, blend),
-            );
-            for d in draws {
+        device.cmd_bind_pipeline(
+            cb,
+            vk::PipelineBindPoint::GRAPHICS,
+            self.pipelines.for_blend(sky, blend),
+        );
+        for d in draws {
+            if d.layered {
+                // The layered path has no use for params/glow; they carry the
+                // camera instead.
+                let (eye, forward) = camera.unwrap_or((Vec3::ZERO, Vec3::ZERO));
+                push.params = [eye.x, eye.y, eye.z, 0.0];
+                push.glow = [forward.x, forward.y, forward.z, 0.0];
+            } else {
                 push.params = d.params;
                 let premultiply = if blend == Blend::Alpha { 1.0 } else { 0.0 };
                 push.glow = [d.glow[0], d.glow[1], premultiply, 0.0];
-                device.cmd_push_constants(
-                    cb,
-                    self.pipeline_layout,
-                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                    0,
-                    push_bytes(&push),
-                );
-                device.cmd_set_cull_mode(cb, if d.two_sided { vk::CullModeFlags::NONE } else { cull });
-                device.cmd_bind_descriptor_sets(
-                    cb,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    self.pipeline_layout,
-                    0,
-                    &[d.descriptor_set],
-                    &[],
-                );
-                device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
             }
+            device.cmd_push_constants(
+                cb,
+                self.pipeline_layout,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                push_bytes(&push),
+            );
+            device.cmd_set_cull_mode(cb, if d.two_sided { vk::CullModeFlags::NONE } else { cull });
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline_layout,
+                0,
+                &[d.descriptor_set],
+                &[],
+            );
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline_layout,
+                2,
+                &[d.material_set],
+                &[],
+            );
+            device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
         }
     }
 }
@@ -1197,12 +1378,14 @@ impl Drop for Scene {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
-            self.planet.destroy(&self.device, &self.allocator);
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }
-            for mesh in &mut self.skybox {
+            for mesh in self.skies.iter_mut().flatten() {
                 mesh.destroy(&self.device, &self.allocator);
+            }
+            for pm in &mut self.prop_meshes {
+                pm.mesh.destroy(&self.device, &self.allocator);
             }
             // Shared white fallback.
             self.device.destroy_image_view(self.white.view, None);
@@ -1210,16 +1393,20 @@ impl Drop for Scene {
             if let Some(a) = self.white.allocation.take() {
                 let _ = self.allocator.lock().unwrap().free(a);
             }
-            // Shared identity skin buffer.
-            self.device.destroy_buffer(self.identity_skin.buffer, None);
-            if let Some(a) = self.identity_skin.allocation.take() {
-                let _ = self.allocator.lock().unwrap().free(a);
+            // Shared identity skin and legacy material buffers.
+            for buf in [&mut self.identity_skin, &mut self.legacy_material] {
+                self.device.destroy_buffer(buf.buffer, None);
+                if let Some(a) = buf.allocation.take() {
+                    let _ = self.allocator.lock().unwrap().free(a);
+                }
             }
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.skin_set_layout, None);
+            self.device
+                .destroy_descriptor_set_layout(self.material_set_layout, None);
             for p in [
                 self.pipelines.scene_opaque,
                 self.pipelines.scene_alpha,
@@ -1237,6 +1424,19 @@ impl Drop for Scene {
 
 // --- mesh / skybox construction ----------------------------------------------
 
+/// The scene-wide layouts, sampler and fallback sets a mesh build draws on.
+#[derive(Clone, Copy)]
+struct SharedSets {
+    set_layout: vk::DescriptorSetLayout,
+    skin_set_layout: vk::DescriptorSetLayout,
+    material_set_layout: vk::DescriptorSetLayout,
+    sampler: vk::Sampler,
+    white_set: vk::DescriptorSet,
+    white_view: vk::ImageView,
+    identity_skin_set: vk::DescriptorSet,
+    legacy_material_set: vk::DescriptorSet,
+}
+
 /// Upload one model into a [`Mesh`]: geometry buffers, per-submesh textures
 /// (deduplicated by path, white fallback), and draws grouped by blend.
 #[allow(clippy::too_many_arguments)]
@@ -1246,11 +1446,7 @@ fn build_mesh(
     queue: vk::Queue,
     command_pool: vk::CommandPool,
     descriptor_pool: vk::DescriptorPool,
-    set_layout: vk::DescriptorSetLayout,
-    skin_set_layout: vk::DescriptorSetLayout,
-    sampler: vk::Sampler,
-    white_set: vk::DescriptorSet,
-    identity_skin_set: vk::DescriptorSet,
+    shared: &SharedSets,
     model: &Model,
     fs: Option<&FileSystem>,
     billboard: bool,
@@ -1264,7 +1460,11 @@ fn build_mesh(
     // bypassed. Used for character models, whose embedded textures are placeholders
     // and whose UVs address the composited atlas. `None` keeps embedded textures.
     atlas_set: Option<vk::DescriptorSet>,
+    // Shade every material's layers as the client does (map props). Otherwise
+    // only layer 0's colour map is drawn (skies, characters).
+    layered: bool,
 ) -> Result<Mesh> {
+    let SharedSets { set_layout, skin_set_layout, sampler, white_set, identity_skin_set, .. } = *shared;
     let skinned = pose.is_some();
     let vertices: Vec<GpuVertex> = model
         .vertices
@@ -1280,6 +1480,8 @@ fn build_mesh(
             } else {
                 [1.0, 0.0, 0.0, 0.0]
             },
+            colour: v.colour,
+            blend_weights: v.blend_weights,
         })
         .collect();
     let vertex_buffer = upload_buffer(
@@ -1319,6 +1521,31 @@ fn build_mesh(
             }
         };
 
+    // Layered materials: every layer texture as an image view (cached by path,
+    // white when missing), and each draw's constants in one uniform buffer.
+    let mut views_by_path: HashMap<String, vk::ImageView> = HashMap::new();
+    let mut load_view = |p: &str, textures: &mut Vec<GpuImage>| -> vk::ImageView {
+        if let Some(&v) = views_by_path.get(p) {
+            return v;
+        }
+        let view = match load_texture_image(device, allocator, queue, command_pool, fs, p) {
+            Ok(img) => {
+                let view = img.view;
+                textures.push(img);
+                view
+            }
+            Err(e) => {
+                log::warn!("scene texture {p} unavailable: {e}");
+                shared.white_view
+            }
+        };
+        views_by_path.insert(p.to_string(), view);
+        view
+    };
+    let mut uniforms: Vec<u8> = Vec::new();
+    // (blend group, index in it, layer views, offset into `uniforms`).
+    let mut layered_draws: Vec<(Blend, usize, [vk::ImageView; 8], usize)> = Vec::new();
+
     for sm in model.submeshes.iter() {
         if sm.index_count == 0 {
             continue;
@@ -1327,6 +1554,58 @@ fn build_mesh(
         let blend = material
             .map(|m| Blend::from_material(m.blend))
             .unwrap_or(Blend::Opaque);
+
+        if let Some(m) = material.filter(|m| layered && atlas_set.is_none() && !m.layers.is_empty()) {
+            // A layer 0 with no colour map at all (e.g. the login planet's
+            // material 11, blend 4, Glow_001 only on layer 1) needs a combine
+            // other than the forward base+top one this path implements: the
+            // client picks the layer combine from a per-material shader
+            // permutation key that isn't decoded yet. Drawn with our combine it
+            // becomes a solid yellow slab across the planet, so it stays left out
+            // as before. **PROVISIONAL** until the permutation key is decoded.
+            if m.layers[0].texture_a.and_then(|t| model.textures.get(t)).is_none_or(|t| t.path.is_empty()) {
+                continue;
+            }
+            // Texture slots as `ModelPS` binds them: t0..t3 the layers' colour
+            // maps, t4..t7 their normal/mask maps. A missing colour map samples
+            // white and a missing mask map the flat `BLANK_Normal`, the fills the
+            // client names for empty layer slots (`FUN_140725700`; the draw's
+            // own fallbacks, renderer +0x860/+0x868, are **PROVISIONAL**ly taken
+            // to be the same). `Art/Dev` fills are real inputs here.
+            let blank_normal = load_view(BLANK_NORMAL, &mut textures);
+            let mut views = [shared.white_view, shared.white_view, shared.white_view, shared.white_view,
+                blank_normal, blank_normal, blank_normal, blank_normal];
+            for (i, layer) in m.layers.iter().take(4).enumerate() {
+                for (k, tex) in [layer.texture_a, layer.texture_b].into_iter().enumerate() {
+                    let path = tex.and_then(|t| model.textures.get(t)).map(|t| t.path.as_str());
+                    if let Some(p) = path.filter(|p| !p.is_empty()) {
+                        views[i + 4 * k] = load_view(p, &mut textures);
+                    }
+                }
+            }
+            let offset = uniforms.len();
+            uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m)]));
+            uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
+            let draw = DrawCall {
+                first_index: sm.start_index,
+                index_count: sm.index_count,
+                vertex_offset: sm.start_vertex as i32,
+                descriptor_set: white_set,
+                params: [0.0; 4],
+                glow: [0.0; 2],
+                two_sided: m.is_two_sided(),
+                material_set: shared.legacy_material_set,
+                layered: true,
+            };
+            let list = match blend {
+                Blend::Opaque => &mut opaque_draws,
+                Blend::Alpha => &mut alpha_draws,
+                Blend::Additive => &mut additive_draws,
+            };
+            list.push(draw);
+            layered_draws.push((blend, list.len() - 1, views, offset));
+            continue;
+        }
         let path = material
             .and_then(|m| m.diffuse_texture())
             .and_then(|ti| model.textures.get(ti))
@@ -1343,7 +1622,11 @@ fn build_mesh(
             }
             match path {
                 Some(p) if !p.is_empty() => load_cached(p, &mut textures, &mut sets_by_path),
-                _ => white_set,
+                // No colour map on layer 0: the surface comes from the other
+                // material layers, which aren't shaded yet. Drawing it plain
+                // white is wrong (a white ring through the login planet), so
+                // it is left out.
+                _ => continue,
             }
         };
 
@@ -1380,6 +1663,8 @@ fn build_mesh(
             ],
             glow: [glow_source as f32, glow_scale],
             two_sided: material.is_some_and(|m| m.is_two_sided()),
+            material_set: shared.legacy_material_set,
+            layered: false,
         };
         match blend {
             Blend::Opaque => opaque_draws.push(draw),
@@ -1387,6 +1672,28 @@ fn build_mesh(
             Blend::Additive => additive_draws.push(draw),
         }
     }
+
+    // Upload the layered constants and point each layered draw at its own set.
+    let material_buffer = if layered_draws.is_empty() {
+        None
+    } else {
+        let buffer = upload_buffer(
+            device, allocator, &uniforms, vk::BufferUsageFlags::UNIFORM_BUFFER, "mesh.materials",
+        )?;
+        for (blend, index, views, offset) in layered_draws {
+            let set = allocate_material_set(
+                device, descriptor_pool, shared.material_set_layout, buffer.buffer,
+                offset as vk::DeviceSize, views,
+            )?;
+            let list = match blend {
+                Blend::Opaque => &mut opaque_draws,
+                Blend::Alpha => &mut alpha_draws,
+                Blend::Additive => &mut additive_draws,
+            };
+            list[index].material_set = set;
+        }
+        Some(buffer)
+    };
 
     let anchor = (Vec3::from_array(model.aabb_min) + Vec3::from_array(model.aabb_max)) * 0.5;
 
@@ -1414,26 +1721,19 @@ fn build_mesh(
         tint,
         skin_set,
         skin_buffer,
+        material_buffer,
     })
 }
 
-/// Load the login skybox: parse the `.sky`, then upload each model it names.
-/// Individual models that fail to load are skipped.
-#[allow(clippy::too_many_arguments)]
+/// Load a sky: parse the `.sky` at `path`, then upload each model it names with
+/// `upload(model, rotation, tint, billboard)`. Individual models that fail to
+/// load are skipped.
 fn load_sky_meshes(
-    device: &ash::Device,
-    allocator: &Arc<Mutex<Allocator>>,
-    queue: vk::Queue,
-    command_pool: vk::CommandPool,
-    descriptor_pool: vk::DescriptorPool,
-    set_layout: vk::DescriptorSetLayout,
-    skin_set_layout: vk::DescriptorSetLayout,
-    sampler: vk::Sampler,
-    white_set: vk::DescriptorSet,
-    identity_skin_set: vk::DescriptorSet,
     fs: &FileSystem,
+    path: &str,
+    upload: &dyn Fn(&Model, Mat4, Vec4, bool) -> Result<Mesh>,
 ) -> Result<Vec<Mesh>> {
-    let bytes = fs.read(LOGIN_SKY)?;
+    let bytes = fs.read(path)?;
     let sky = Sky::parse(&bytes)?;
 
     let mut meshes = Vec::new();
@@ -1456,11 +1756,11 @@ fn load_sky_meshes(
         let billboard = sm.kind & 0x1 != 0;
 
         // Per-model placement: each sky model carries a time-of-day track of a
-        // direction (where it sits on the sky dome) and a tint. The reference
-        // places models at noon (its default clock, 43200s) and applies the
-        // direction as a rotation-only transform (no translation) plus the tint.
-        // An untracked model stays at identity with a white tint.
-        let (rotation, tint) = match sm.sample(NOON_SECONDS) {
+        // direction (where it sits on the sky dome) and a tint, sampled at the
+        // scripts' SetMapTimeOfDay (06:00). The direction is a rotation-only
+        // transform (no translation, as in the reference's SkyRoot). An
+        // untracked model stays at identity with a white tint.
+        let (rotation, tint) = match sm.sample(backdrop::SCENE_TIME_OF_DAY) {
             Some(v) => (
                 sky_model_rotation(v.elevation, v.azimuth),
                 Vec4::from_array(v.tint),
@@ -1490,36 +1790,12 @@ fn load_sky_meshes(
             }
         }
 
-        match build_mesh(
-            device, allocator, queue, command_pool, descriptor_pool, set_layout, skin_set_layout,
-            sampler, white_set, identity_skin_set, &model, Some(fs), billboard, rotation, tint, None,
-            None,
-        ) {
+        match upload(&model, rotation, tint, billboard) {
             Ok(mesh) => meshes.push(mesh),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
         }
     }
     Ok(meshes)
-}
-
-/// Load and parse the login camera rig from `Camera_Login.m3`. Returns `None`
-/// (and logs) if the file is missing or carries no animated bones.
-fn load_camera_rig(fs: &FileSystem) -> Option<CameraRig> {
-    let bytes = match fs.read(LOGIN_CAMERA) {
-        Ok(b) => b,
-        Err(e) => {
-            log::warn!("login camera {LOGIN_CAMERA} unavailable: {e}");
-            return None;
-        }
-    };
-    let model = match Model::parse(&bytes) {
-        Ok(m) => m,
-        Err(e) => {
-            log::warn!("login camera parse failed: {e}");
-            return None;
-        }
-    };
-    CameraRig::from_model(&model)
 }
 
 /// Load and parse a model from the VFS, logging (and returning `None`) on error.
@@ -1751,69 +2027,6 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
             "piece slot {} center [{:.2} {:.2} {:.2}]  half-extents [{:.2} {:.2} {:.2}]  (y range {:.2}..{:.2})",
             piece.slot, pc.x, pc.y, pc.z, pe.x, pe.y, pe.z, pc.y - pe.y, pc.y + pe.y,
         );
-    }
-}
-
-/// A front, upright camera framing a character on the stage. The up axis is the
-/// figure's tallest extent; it's viewed along its shallowest horizontal axis (so
-/// the wider dimension — a humanoid's shoulders — faces the camera), at a
-/// distance that fits its height in the vertical field of view.
-fn character_view(c: &Character, _t: f32) -> (Mat4, Vec3, Vec3) {
-    // WildStar character models stand along -Y (head up at -Y) and face +Z, so
-    // the camera sits on the +Z side (looking along -Z) to see the figure's
-    // front rather than its back. Both are overridable for tuning via
-    // OPENSTAR_CHAR_UP / OPENSTAR_CHAR_FRONT (e.g. "z", "-y").
-    let up = axis_env("OPENSTAR_CHAR_UP").unwrap_or(Vec3::NEG_Y);
-    let front = axis_env("OPENSTAR_CHAR_FRONT").unwrap_or(Vec3::Z);
-
-    // Height is the extent along the up axis; depth is along the view direction.
-    let half_h = c.extents.dot(up.abs()).max(0.1);
-    let depth = c.extents.dot(front.abs());
-    let dist = half_h / (FOV_Y.to_radians() * 0.5).tan() * 1.05 + depth;
-
-    // Drop the figure down the frame so its head clears the login logo at the top.
-    // The projection flips Y, so world `-up` is the framebuffer-top direction;
-    // panning the look-at target (and eye) that way slides the figure DOWN on
-    // screen. In half-height units; tunable (negative raises it).
-    let drop = std::env::var("OPENSTAR_CHAR_Y_OFFSET")
-        .ok()
-        .and_then(|s| s.parse::<f32>().ok())
-        .unwrap_or(0.35);
-    let mut target = c.center - up * (half_h * drop);
-    let mut dist = dist;
-    // Dev close-up (OPENSTAR_CHAR_ZOOM=<factor>): divide the camera distance and
-    // aim at a point `OPENSTAR_CHAR_FOCUS` half-heights above centre (default 0.8,
-    // ~the head) — for render-accuracy captures of faces.
-    if let Some(zoom) = std::env::var("OPENSTAR_CHAR_ZOOM").ok().and_then(|s| s.parse::<f32>().ok()) {
-        let focus = std::env::var("OPENSTAR_CHAR_FOCUS")
-            .ok()
-            .and_then(|s| s.parse::<f32>().ok())
-            .unwrap_or(0.8);
-        target = c.center - up * (half_h * focus); // `-up` is toward the head
-        dist = (dist - depth) / zoom.max(0.01) + depth;
-    }
-    let eye = target + front * dist;
-    (Mat4::look_at_rh(eye, target, up), (target - eye).normalize(), up)
-}
-
-/// A signed unit axis (`i` in 0..3, scaled by `s`).
-fn signed_axis(i: usize, s: f32) -> Vec3 {
-    match i {
-        0 => Vec3::X * s,
-        1 => Vec3::Y * s,
-        _ => Vec3::Z * s,
-    }
-}
-
-/// Parse an axis override like `z` or `-y` from an env var, if set.
-fn axis_env(var: &str) -> Option<Vec3> {
-    let v = std::env::var(var).ok()?;
-    let (sign, name) = v.strip_prefix('-').map_or((1.0, v.as_str()), |r| (-1.0, r));
-    match name {
-        "x" | "X" => Some(signed_axis(0, sign)),
-        "y" | "Y" => Some(signed_axis(1, sign)),
-        "z" | "Z" => Some(signed_axis(2, sign)),
-        _ => None,
     }
 }
 
@@ -2105,6 +2318,17 @@ fn build_pipeline(
             .binding(0)
             .format(vk::Format::R32G32B32A32_SFLOAT)
             .offset(40),
+        // Vertex colour and layer blend weights, RGBA8 each.
+        vk::VertexInputAttributeDescription::default()
+            .location(5)
+            .binding(0)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .offset(56),
+        vk::VertexInputAttributeDescription::default()
+            .location(6)
+            .binding(0)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .offset(60),
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding)
@@ -2240,11 +2464,15 @@ pub(crate) fn upload_buffer(
 }
 
 /// A descriptor pool holding up to `count` sets of any of the scene's layouts
-/// (texture = sampled image + sampler, skin = storage buffer).
+/// (texture = sampled image + sampler, skin = storage buffer, material = eight
+/// sampled images + a uniform buffer).
 fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::DescriptorPool> {
     let sizes = [
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(count * 9),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::UNIFORM_BUFFER)
             .descriptor_count(count),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLER)
@@ -2295,6 +2523,58 @@ fn allocate_texture_set(
             .descriptor_type(vk::DescriptorType::SAMPLER)
             .image_info(&sampler_info),
     ];
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
+    Ok(set)
+}
+
+/// Allocate a set-2 (layered material) descriptor set: `views` at bindings 0..7
+/// and the [`MaterialUniform`] at `offset` in `buffer` at binding 8.
+fn allocate_material_set(
+    device: &ash::Device,
+    pool: vk::DescriptorPool,
+    layout: vk::DescriptorSetLayout,
+    buffer: vk::Buffer,
+    offset: vk::DeviceSize,
+    views: [vk::ImageView; 8],
+) -> Result<vk::DescriptorSet> {
+    let layouts = [layout];
+    let set = unsafe {
+        device.allocate_descriptor_sets(
+            &vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(pool)
+                .set_layouts(&layouts),
+        )?[0]
+    };
+    let image_infos: Vec<[vk::DescriptorImageInfo; 1]> = views
+        .iter()
+        .map(|&v| {
+            [vk::DescriptorImageInfo::default()
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image_view(v)]
+        })
+        .collect();
+    let buffer_info = [vk::DescriptorBufferInfo::default()
+        .buffer(buffer)
+        .offset(offset)
+        .range(std::mem::size_of::<MaterialUniform>() as vk::DeviceSize)];
+    let mut writes: Vec<vk::WriteDescriptorSet> = image_infos
+        .iter()
+        .enumerate()
+        .map(|(b, info)| {
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(b as u32)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(info)
+        })
+        .collect();
+    writes.push(
+        vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(8)
+            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+            .buffer_info(&buffer_info),
+    );
     unsafe { device.update_descriptor_sets(&writes, &[]) };
     Ok(set)
 }
@@ -2366,16 +2646,32 @@ fn load_texture_set(
     fs: Option<&FileSystem>,
     model_path: &str,
 ) -> Result<(GpuImage, vk::DescriptorSet)> {
+    let image = load_texture_image(device, allocator, queue, command_pool, fs, model_path)?;
+    let set = allocate_texture_set(device, descriptor_pool, set_layout, sampler, image.view)?;
+    Ok((image, set))
+}
+
+/// Decode a `.tex` from the VFS and upload it.
+fn load_texture_image(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+    fs: Option<&FileSystem>,
+    model_path: &str,
+) -> Result<GpuImage> {
     let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
     let qualified = qualify_path(model_path);
     let bytes = fs.read(&qualified)?;
     let tex = openstar_vfs::tex::decode(&bytes)?;
-    let image = GpuImage::upload_rgba(
+    GpuImage::upload_rgba(
         device, allocator, queue, command_pool, tex.width, tex.height, &tex.rgba, model_path,
-    )?;
-    let set = allocate_texture_set(device, descriptor_pool, set_layout, sampler, image.view)?;
-    Ok((image, set))
+    )
 }
+
+/// The flat normal map (RGBA 128, 128, 254, 255) the client puts in an empty
+/// layer's normal/mask slot.
+const BLANK_NORMAL: &str = "Art\\Dev\\BLANK_Normal.tex";
 
 /// Dev/placeholder textures (solid BLANK fills under `Art/Dev`) are not real art.
 fn is_placeholder_texture(path: &str) -> bool {

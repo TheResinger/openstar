@@ -8,6 +8,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod backdrop;
 mod charscreen;
 mod config;
 mod costume;
@@ -133,15 +134,6 @@ fn sample_characters() -> Vec<Character> {
     ]
 }
 
-/// The login scene's hero model: the Nexus planet (`SetMap(1559)` login scene).
-const LOGIN_MODEL: &str = "ClientData://Art/Prop/Natural/Planet/PRP_Planet_Nexus_000.m3";
-
-/// Read and parse the login planet model from the mounted data.
-fn load_login_model(fs: &FileSystem) -> anyhow::Result<openstar_vfs::m3::Model> {
-    let bytes = fs.read(LOGIN_MODEL)?;
-    Ok(openstar_vfs::m3::Model::parse(&bytes)?)
-}
-
 struct App {
     cfg: ServerConfig,
     window: Option<Arc<Window>>,
@@ -199,6 +191,12 @@ impl App {
     /// of the roster as a prefetch), and only the GPU upload happens here, once
     /// the selected costume is ready. Until then the previous figure stays up.
     fn sync_character(&mut self) {
+        if let Some(gfx) = self.gfx.as_mut() {
+            gfx.set_backdrop(match self.lua.screen() {
+                Screen::Character => backdrop::Backdrop::CharacterSelect,
+                _ => backdrop::Backdrop::Login,
+            });
+        }
         let (Some(gfx), Some(loader)) = (self.gfx.as_mut(), self.costumes.as_mut()) else {
             return;
         };
@@ -235,7 +233,8 @@ impl App {
                 self.displayed_character = want;
                 gfx.hold_capture(false);
                 let t = std::time::Instant::now();
-                let result = gfx.set_character(costume, self.vfs.as_deref());
+                let sequence = backdrop::camera_sequence(ch.race as u32, ch.sex as u32, ch.faction);
+                let result = gfx.set_character(costume, self.vfs.as_deref(), sequence);
                 log::debug!("character {} uploaded in {:?}", ch.id, t.elapsed());
                 if let Err(e) = result {
                     self.login.push_log(format!("character model unavailable: {e}"));
@@ -390,21 +389,10 @@ impl ApplicationHandler for App {
             self.login.push_log(format!("UI renderer unavailable: {e:#}"));
         }
 
-        // Build the 3D login scene (the Nexus planet) from mounted data.
+        // Build the 3D PreGame scene (both backdrops) from mounted data.
         if let Some(fs) = &self.vfs {
-            match load_login_model(fs) {
-                Ok(model) => {
-                    if let Err(e) = gfx.set_scene(&model, Some(&**fs)) {
-                        self.login.push_log(format!("3D scene unavailable: {e}"));
-                    } else {
-                        self.login.push_log(format!(
-                            "login scene: {} verts, {} tris",
-                            model.vertices.len(),
-                            model.triangle_count()
-                        ));
-                    }
-                }
-                Err(e) => self.login.push_log(format!("login model unavailable: {e}")),
+            if let Err(e) = gfx.set_scene(fs) {
+                self.login.push_log(format!("3D scene unavailable: {e}"));
             }
         }
 
@@ -524,6 +512,12 @@ fn main() -> anyhow::Result<()> {
         let password = args.get(i + 2).cloned().unwrap_or_default();
         return dump_account(&cfg, &data_cfg, &email, &password);
     }
+    // Dev tool: `--dump-backdrop [<race> <sex> <faction>]` prints where the
+    // PreGame scenes put their cameras, actors and props (no window).
+    if let Some(i) = args.iter().position(|a| a == "--dump-backdrop") {
+        let arg = |k: usize, default: u32| args.get(i + k).and_then(|s| s.parse().ok()).unwrap_or(default);
+        return dump_backdrop(&data_cfg, arg(1, 1), arg(2, 0), arg(3, 167));
+    }
 
     log::info!("server target {}:{}", cfg.host, cfg.port);
 
@@ -532,6 +526,58 @@ fn main() -> anyhow::Result<()> {
 
     let mut app = App::new(cfg, &data_cfg);
     event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+/// Print the PreGame scene layouts (dev tool; see `--dump-backdrop`).
+fn dump_backdrop(data_cfg: &DataConfig, race: u32, sex: u32, faction: u32) -> anyhow::Result<()> {
+    use backdrop::{Backdrop, CharacterStage, Rig};
+    let fs = FileSystem::mount(data_cfg.resolve_data_dir())?;
+    for b in Backdrop::ALL {
+        println!("{b:?}: sky {} = {:?}", b.sky_id(), backdrop::sky_path(&fs, b.sky_id()));
+    }
+    let fmt = |c: &backdrop::CameraPose| {
+        format!(
+            "eye {:.2?} fwd {:.3?} up {:.3?} fov {:.1}°",
+            c.eye.to_array(),
+            c.forward.to_array(),
+            c.up.to_array(),
+            c.fov_y.to_degrees()
+        )
+    };
+    if let Some(rig) = Rig::load(&fs, backdrop::LOGIN_CAMERA_RIG) {
+        for secs in [0.0, 25.0, 50.0, 75.0] {
+            if let Some(c) = backdrop::login_camera(&rig, secs) {
+                let dist = (c.eye - backdrop::LOGIN_PLANET_POSITION).length();
+                println!("login t={secs:>4}s: {} (planet {dist:.1} away)", fmt(&c));
+            }
+        }
+    }
+    if let Some(stage) = CharacterStage::load(&fs) {
+        let seq = backdrop::camera_sequence(race, sex, faction);
+        for (seq, zoom) in [(150, 0.0), (seq, 0.0), (seq, 1.0)] {
+            let l = stage.layout(seq, zoom, 0.0);
+            let at = |m: glam::Mat4| m.transform_point3(glam::Vec3::ZERO).to_array();
+            println!("stage seq {seq} zoom {zoom}: camera {}", l.camera.as_ref().map_or("none".into(), fmt));
+            println!(
+                "  pedestal {:.2?} character {:.2?} facing {:.2?} alarms {:.2?}",
+                at(l.pedestal),
+                at(l.character),
+                l.character.transform_vector3(glam::Vec3::Z).to_array(),
+                l.alarm_lights.iter().map(|m| at(*m)).collect::<Vec<_>>()
+            );
+        }
+    }
+    for p in backdrop::load_props(&fs) {
+        let pos = glam::Vec3::from_array(p.position);
+        let near: Vec<_> = Backdrop::ALL
+            .into_iter()
+            .filter(|b| (pos - b.anchor()).length() < backdrop::CAMERA_FAR * 2.0)
+            .collect();
+        if !near.is_empty() && !p.path.is_empty() {
+            println!("prop {:?} {:.2?} s={:.3} {}", near, p.position, p.scale, p.path);
+        }
+    }
     Ok(())
 }
 
