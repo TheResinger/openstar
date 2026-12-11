@@ -106,6 +106,50 @@ struct Material {
 @group(2) @binding(7) var mask3: texture_2d<f32>;
 @group(2) @binding(8) var<uniform> mat: Material;
 
+// Scene lighting (set 3, `scene.rs` `SceneLighting`): the shown sky's model
+// SH, one RGB triple per coefficient in sh[0..9], the direction toward the sun
+// in sh[9], the directional colour in sh[10] and the sky dome's SH in
+// sh[12..21]; then each drawn item's
+// model-to-world matrix, indexed by the layered draw's params.w.
+struct Lighting {
+    sh: array<vec4<f32>, 24>,
+    worlds: array<mat4x4<f32>>,
+};
+@group(3) @binding(0) var<storage, read> lighting: Lighting;
+
+// Second-order SH lighting for a world-space unit normal, in the client's basis
+// and sign convention with no cosine-lobe convolution (`FUN_140262900`; the
+// forward `ModelPS` evaluates the same polynomial from cb0[0..6]).
+fn eval_sh(at: u32, n: vec3<f32>) -> vec3<f32> {
+    let x = n.x;
+    let y = n.y;
+    let z = n.z;
+    var c = lighting.sh[at].rgb * 0.2820948;
+    c += lighting.sh[at + 1u].rgb * (-0.48860252 * y);
+    c += lighting.sh[at + 2u].rgb * (0.48860252 * z);
+    c += lighting.sh[at + 3u].rgb * (-0.48860252 * x);
+    c += lighting.sh[at + 4u].rgb * (1.0925485 * x * y);
+    c += lighting.sh[at + 5u].rgb * (-1.0925485 * z * y);
+    c += lighting.sh[at + 6u].rgb * (0.31539157 * (3.0 * z * z - 1.0));
+    c += lighting.sh[at + 7u].rgb * (-1.0925485 * x * z);
+    c += lighting.sh[at + 8u].rgb * (0.54627424 * (x * x - y * y));
+    return c;
+}
+
+// The sky dome's colour toward world direction `d` (`SkyVS`: SH at the vertex
+// direction plus its gradient band, which we leave out; `SkyPS`: min 1.5).
+fn sky_dome(d: vec3<f32>) -> vec3<f32> {
+    return min(eval_sh(12u, normalize(d)), vec3<f32>(1.5));
+}
+
+fn sky_sh(n: vec3<f32>) -> vec3<f32> {
+    var c = eval_sh(0u, n);
+    // Plus the sky's directional light (`FUN_140262900`: colour at +0x24 times
+    // saturate(n . dir at +0x2c)).
+    c += lighting.sh[10].rgb * clamp(dot(n, lighting.sh[9].xyz), 0.0, 1.0);
+    return c;
+}
+
 // One layer after sampling: colour split by its glow, plus its channels.
 struct Layer {
     diffuse: vec3<f32>,
@@ -131,7 +175,7 @@ fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
 // weight; a single base layer is taken as is. The top layer is then laid over
 // the base by (Σ weight · height) · top opacity · weight.w. The opacity is the
 // base's. With one layer it is that layer alone.
-fn layered(in: VsOut, shade: f32) -> vec4<f32> {
+fn layered(in: VsOut) -> vec4<f32> {
     let count = i32(mat.info.x + 0.5);
     var ls: array<Layer, 4>;
     ls[0] = shade_layer(0, textureSample(colour0, samp, in.uv), textureSample(mask0, samp, in.uv));
@@ -170,15 +214,29 @@ fn layered(in: VsOut, shade: f32) -> vec4<f32> {
         emissive = mix(emissive, top.emissive, t);
     }
 
-    let alpha = opacity * in.colour.a;
+    // The push tint is the sky model's time-of-day tint (white for props).
+    let alpha = opacity * in.colour.a * pc.tint.a;
     if (alpha < mat.info.z) {
         discard;
     }
     let a = clamp(max(alpha, mat.info.w), 0.0, 1.0);
-    let rgb = diffuse * shade * in.colour.rgb + emissive;
+    // Diffuse is lit by the sky SH on the vertex normal brought to world space
+    // (the client also bends it by the layers' normal maps, not done here). An
+    // empty sky gives no diffuse light at all; only emissive shows.
+    let world = lighting.worlds[u32(pc.params.w + 0.5)];
+    let world_normal = normalize((world * vec4<f32>(normalize(in.normal), 0.0)).xyz);
+    // Sky models (light_dir.w = 1) are drawn unlit: full-bright diffuse.
+    // **PROVISIONAL**: which lighting the client gives sky models is not yet
+    // traced; the old single-texture path drew them full-bright too.
+    var light = sky_sh(world_normal);
+    if (pc.light_dir.w > 0.5) {
+        light = vec3<f32>(1.0);
+    }
+    let rgb = (diffuse * light * in.colour.rgb + emissive) * pc.tint.rgb;
 
     // The fades scale only the output alpha (ModelPS). The camera comes in the
-    // push constants in model space: eye in params.xyz, view axis in glow.xyz.
+    // push constants in model space: eye in params.xyz, view axis in glow.xyz
+    // (params.w is the item index above).
     let to_eye = pc.params.xyz - in.model_pos;
     let facing = abs(dot(normalize(to_eye), normalize(in.normal)));
     let depth = dot(-to_eye, pc.glow.xyz);
@@ -202,16 +260,19 @@ const GLOW_BOOST: f32 = 1.2;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (pc.light_dir.w > 1.5) {
+        return vec4<f32>(sky_dome(in.model_pos), 1.0);
+    }
     let n = normalize(in.normal);
-    // Soft directional light with generous ambient so the dark hemisphere still
-    // reads (a planet lit by a star plus scattered light).
+    if (mat.info.x > 0.5) {
+        return layered(in);
+    }
+    // Legacy path: a stand-in directional light with generous ambient
+    // (characters, until their CC_LIT light rigs are decoded).
     let ndl = clamp(dot(n, normalize(pc.light_dir.xyz)), 0.0, 1.0);
     let lit = 0.45 + 0.55 * ndl;
     // Skybox models are emissive (stars, nebula) and drawn full-bright.
     let shade = mix(lit, 1.0, clamp(pc.light_dir.w, 0.0, 1.0));
-    if (mat.info.x > 0.5) {
-        return layered(in, shade);
-    }
     let sampled = textureSample(tex, samp, in.uv);
     var a = 1.0;
     if (pc.params.y > 0.5) {
