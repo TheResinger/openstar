@@ -1,0 +1,130 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository.
+
+## What this is
+
+Openstar is a from-scratch reimplementation of the **WildStar** game client in
+**Rust** with a **Vulkan** renderer. The design is reconstructed from the shipped
+binary (`Client64/WildStar64.exe`) and cross-checked against open-source server
+emulators (bezgelor / NexusForever) and asset viewers (The-Ham-Sandwich).
+
+Current scope: login screen (3D planet + skybox + egui form), full STS/SRP6 login,
+realm handshake, world connection, and a character-select screen with 3D
+characters (costumes, skin atlas, dyes, animation). Character create/delete and
+in-world gameplay are not built yet.
+
+## Workspace layout
+
+| Crate | Path | Role |
+|-------|------|------|
+| `openstar-protocol` | `crates/protocol` | Wire format: 6-byte frame header `[u32 size][u16 opcode]`, opcodes, bit-packed reader/writer (`bits`), `PacketCrypt` (`crypt`), SRP6 (`srp6`), RC4 (`rc4`), message bodies (`messages`). No I/O. |
+| `openstar-net` | `crates/net` | TCP connections: STS auth (`sts`, port 6600), realm (23115) and world connections, emits `NetEvent`s to the client. |
+| `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables. |
+| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `scene.rs` + `scene.wgsl` (3D scene), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`. |
+
+Dependency direction: `client → net → protocol`, `client → vfs`. Keep `protocol`
+and `vfs` free of networking/GPU dependencies. Shared dependency versions live in
+the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = true`.
+
+## Reference docs (read before changing the related area)
+
+- `ARCHITECTURE.md`: RE findings and how they map to the code (transport,
+  framing, crypto, STS, world connection, renderer).
+- `ARCHIVE_FORMAT.md`: `.index`/`.archive` format.
+- `CHARACTER_CUSTOMIZATION.md`: how appearance data resolves to models and textures.
+- `CHARACTER_RENDER_TODO.md`: open character rendering issues, plus debugging tips.
+- `SERVER_OPCODES_TODO.md`: the 278 client→server opcodes as a roadmap. It is
+  **generated**: regenerate with `python tools/gen_server_opcodes.py <bezgelor-repo> SERVER_OPCODES_TODO.md`
+  instead of hand-editing the table, and tick boxes when you implement an opcode.
+- `tools/frida/`: Frida scripts for capturing the real client's traffic.
+
+Update these docs when your change confirms, corrects or extends what they say.
+Mark guesses as **PROVISIONAL** and confirmed facts with their source (decompiled
+address, emulator file, or verified against real data).
+
+## Build, test, run
+
+Windows, stable Rust, a Vulkan runtime (`vulkan-1.dll`). No Vulkan SDK or shader
+toolchain is needed: WGSL shaders are compiled to SPIR-V at startup with `naga`.
+
+```sh
+cargo build --workspace
+cargo test  --workspace
+cargo clippy --workspace
+
+cargo run -p openstar-client                                  # GUI client (reads config/client.toml)
+cargo run -p openstar-net  --example handshake [-- host port] # headless handshake probe
+cargo run -p openstar-vfs  --example vfs_ls -- <Patch dir> [path|grep:<s>|tblgrep:<table>|<s>] [out]
+cargo run -p openstar-vfs  --example m3_lut -- <Patch dir> <vfs path>
+```
+
+Dependencies and `openstar-vfs` are built at `opt-level = 3` even in dev builds
+(LZMA + DCT decoding is ~10x slower otherwise). Don't remove that profile override.
+
+### Configuration and game data
+
+- `config/client.toml`: server `host`, `port` (realm), `sts_port`, and
+  `data_path` (the WildStar `Patch` folder). If `data_path` is unset, the client
+  mounts `Patch` next to the exe. The client still starts without game data,
+  using fallback visuals.
+- `Client64/` holds the original proprietary client binaries. It is git-ignored
+  and **must never be committed**. The same applies to any extracted game assets,
+  captures, or dumps: write those outside the repo or to a git-ignored location.
+
+### Headless verification
+
+The renderer can be checked without anyone looking at the screen:
+
+- `OPENSTAR_CAPTURE=<file.ppm>` (+ `OPENSTAR_CAPTURE_FRAME=<n>`) renders that
+  frame to a PPM and exits. `OPENSTAR_SCENE_ONLY=1` hides the UI.
+- `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
+  `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
+  `OPENSTAR_CHAR_ZOOM` / `OPENSTAR_CHAR_FOCUS` frame close-ups.
+- `openstar --dump-costume <race> <sex>` prints an assembled costume;
+  `--dump-atlas <race> <sex> <out_dir>` writes the composited skin atlas;
+  `--dump-account <email> <password>` logs in to the live server and dumps
+  each character's real costume. `OPENSTAR_ATLAS_SKIP=<slot>,...` drops atlas layers.
+- Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;
+  grep for them before adding a new one, and document any you add for others to use.
+
+Live-server testing needs the emulator on the LAN (`192.168.1.11` by default);
+the user provides test credentials. Don't hard-code credentials in source or tests.
+
+## Conventions
+
+- **Fidelity first.** The goal is to match the real client. Base behaviour on
+  evidence (decompilation, emulator source, the real data files), not on
+  guesses that happen to look right. When you can't confirm something, say so in a
+  comment and in the relevant doc.
+- **Port knowledge, not code.** Reference projects are read to learn formats and
+  protocols. Don't copy their source (check licences; bezgelor is GPL).
+- Cite the source in comments where it helps: e.g. the decompiled function
+  (`FUN_14033bb50`), the table/field name verbatim from `.tbl`, the emulator file.
+- Errors: `thiserror` in library crates, `anyhow` in the client binary. Use
+  `log` macros, not `println!`, outside examples and dev dump tools.
+- Unit-test format parsers and crypto with known vectors or real-data round trips
+  (see existing tests in `protocol` and `vfs`). Tests must not need game data or
+  a network unless they are clearly gated.
+- Keep heavy asset decoding off the render thread (`loader.rs`).
+- Shaders live in `crates/client/src/scene.wgsl`; vertex layouts in `scene.rs`
+  must stay in sync with the WGSL inputs.
+
+## Git
+
+- Work on a feature branch; `main` is the integration branch.
+- Run `cargo test --workspace` and make sure the workspace builds before committing.
+
+## Commits, issues and documents
+
+* Write commit messages in the repository's style: a short imperative-ish summary line (`git log --oneline` shows
+  it), then a body that says why when the change is not obvious.
+* **No attribution of how the work was produced.** Do not add co-author trailers naming a tool, "made by"
+  footers or similar lines to commits, pull requests, issues, comments, code, documents, changelogs or
+  release notes. The person who submits a change takes responsibility for it. Language models as a subject of the
+  software (an LLM gateway, a model name in a config example) are fine; talk about how a change was made is not.
+* Do not push, force-push, rewrite published history or change remotes unless the person you work for asks you to.
+* Keep changes focused. Do not reformat files you did not otherwise touch, and do not delete tests to make a
+  suite pass.
+* If something looks wrong in the data or the protocol, report it with its evidence (a file and line, a packet
+  dump, a recording) rather than silently changing it.

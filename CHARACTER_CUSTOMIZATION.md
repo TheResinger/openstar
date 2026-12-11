@@ -77,7 +77,7 @@ The fields that matter for body pieces:
 - `componentRegionFlags` — which body regions this piece occupies (so overlapped
   body parts can be hidden under armor). Bitmask.
 - `dyeChannelFlags`, `itemColorSetId` — dye/tint channels (colour14/dye32 from the
-  ItemVisual drive these).
+  ItemVisual drive these). See "Dyes" below.
 
 ### Worked example (Human Male)
 
@@ -209,4 +209,46 @@ The fields that matter for body pieces:
   submeshes (36 for Human M); the variant groups overlap but read acceptably.
   `m3::Submesh::anatomy_id` is the `ModelMesh` id to gate on — not yet applied.
 - Facial animation: facial bones are static (neutral); only the shared neck/head
-  bones follow the body idle. Dyes/tints (colour14/dye32) not applied.
+  bones follow the body idle.
+- **Armour dyes.** Only the skin path (component map 0, single ramp) is
+  implemented; armour's three-channel packing (below) waits on gear layering.
+
+## Dyes (implemented — `crates/client/src/dye.rs`)
+
+Reverse-engineered from `WildStar64.exe` (component compositor around
+`0x1401e5bc0`, layer loader `0x1401e4b60`, colour-set packer `0x1401dc0d0`) and
+the disassembled `Shaders/ComponentPS.ps_4_0.sho` (12 permutations, D3DCompiler).
+
+**Data chain.** A dyeable display has a `skinDyeMap` (split per region like the
+other maps, `<stem>_Dye.<Region>.tex`) and an `itemColorSetId`. `ItemColorSet`
+gives three `DyeColorRamp` ids (one per dye channel); `DyeColorRamp.rampIndex` is
+a row of `Art/Dev/DyeColor_Skin_Ramp.tex` (256×300 BGRA strip, rows 1..108 used;
+`componentMapEnum` 0 = skin ramps, ids 161..343; the armour ramps live in
+`DyeColor_Armor_Ramp.tex`). Hair colour choices in `CharacterCustomization` are
+just different display rows that share textures and differ only by colour set
+(e.g. Mordesh F `Hair_Black_06` = set 44, `Hair_Purple_06` = set 40).
+
+**Packed dye.** The client packs the three rampIndex values as
+`0x80000000 | r2<<20 | r1<<10 | r0` (10 bits each). The server
+`ItemVisual.dye_data` uses the same layout and wins when its high bit is set;
+otherwise the display's colour set is packed. The dye map is only loaded when
+the layer has a packed dye.
+
+**Shader.** Per texel with dye value `d` (red channel) > 0:
+`rgb = lerp(rgb, ramp(u = d − 0.5/255, row = r0), weight)`; normals pass through;
+the result is then masked like any layer. The cbuffer is
+`cb0 = (u scale, u offset)`, `cb1 = (v0, v1−v0, v2−v1, rowScale)` with
+`vN = rN·rowScale + rowOffset`; the `cb1.w < v` test means *rampIndex ≥ 1*
+(row 0 = undyed). Permutation index = `(dyeMap not L8) + 2·(skin ? 1 : 2) + 6·hasMask`:
+- **Skin** uses only ramp 0 over the full `d` range.
+- **Armour** (map ≠ 0) packs three channels into thirds of `d`:
+  `s = 3d − 1.5/255`, channel = ⌊s⌋ selects r0/r1/r2, `u = frac(s)`.
+- **Weight**: dye maps stored as **L8** (format 6, which is every character dye
+  map; the client uploads them as `R8_UNORM`, so green reads 0) use the dyed fraction
+  of the 3×3 neighbourhood (1 inside, an anti-aliased edge); other formats use
+  the dye map's green channel.
+
+A dyed layer with no colour map (Chua hair, Mordesh F `Hair_06_XXXX`) dyes the
+client's default 1×1 colour texture, opaque black. Dev probe:
+`OPENSTAR_DYE_SET=<slot>:<colourSetId>,…` re-dyes a slot with another colour set
+(e.g. `28:40` = purple hair) for comparing against reference shots.

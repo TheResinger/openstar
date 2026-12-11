@@ -37,6 +37,24 @@ use openstar_vfs::tbl::Tbl;
 use openstar_vfs::tex;
 use openstar_vfs::FileSystem;
 
+use crate::dye::{self, SkinDyes};
+
+/// One body visual to assemble: the body slot, its `ItemDisplay` id, and the
+/// server's packed dye for it (`ItemVisual.dye_data`; only honoured when its high
+/// bit is set, otherwise the display's own `itemColorSetId` supplies the dye).
+#[derive(Clone, Copy, Debug)]
+struct Visual {
+    slot: u16,
+    display: u32,
+    dye: u32,
+}
+
+impl Visual {
+    fn new(slot: u16, display: u32) -> Visual {
+        Visual { slot, display, dye: 0 }
+    }
+}
+
 /// Body customization slots (`ItemSlot.tbl` EnumName `Body*`).
 mod slot {
     pub const BODY_SKIN: u16 = 24;
@@ -110,11 +128,12 @@ pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
     // no model of their own — they contribute only to the atlas (BodyEye paints
     // the eye region that the face model's eye submesh samples).
     let mut pieces = Vec::new();
-    for &(slot_id, display_id) in &visuals {
+    for v in &visuals {
+        let slot_id = v.slot;
         if slot_id == slot::BODY_SKIN || slot_id == slot::BODY_EYE {
             continue;
         }
-        let Some(d) = ItemDisplayRow::lookup(itd, display_id) else { continue };
+        let Some(d) = ItemDisplayRow::lookup(itd, v.display) else { continue };
         let Some(stem) = d.skinned_model.as_deref() else { continue };
         let Some(path) = rewrite_skinned_path(stem) else {
             log::warn!("costume slot {slot_id}: can't resolve skinned model path {stem:?}");
@@ -137,7 +156,7 @@ pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
     // on ANOTHER piece's model.
     let mut active: Vec<u16> = visuals
         .iter()
-        .filter_map(|&(_, d)| ItemDisplayRow::lookup(itd, d))
+        .filter_map(|v| ItemDisplayRow::lookup(itd, v.display))
         .flat_map(|row| row.mesh_ids)
         .filter(|&k| k != 0)
         .collect();
@@ -246,7 +265,7 @@ fn build_skin_atlas(
     ch: &Character,
     body: &Model,
     itd: &Tbl,
-    visuals: &[(u16, u32)],
+    visuals: &[Visual],
 ) -> Option<SkinAtlas> {
     let layout = component_layout_id(fs, ch.race, ch.sex)?;
     let rects = skin_region_rects(fs, layout)?;
@@ -285,25 +304,52 @@ fn build_skin_atlas(
     // through that greyscale mask's red channel; a visual without one owns its
     // regions outright and replaces them (the face replaces Skin_Head, the eye
     // Skin_Eye, …).
-    let mut ordered: Vec<(u16, u32, ItemDisplayRow)> = visuals
+    let mut ordered: Vec<(Visual, ItemDisplayRow)> = visuals
         .iter()
-        .filter_map(|&(s, d)| ItemDisplayRow::lookup(itd, d).map(|row| (s, d, row)))
+        .filter_map(|&v| ItemDisplayRow::lookup(itd, v.display).map(|row| (v, row)))
         .collect();
-    ordered.sort_by_key(|(s, _, row)| {
+    ordered.sort_by_key(|(v, row)| {
         (
-            *s != slot::BODY_SKIN,
+            v.slot != slot::BODY_SKIN,
             row.priority,
-            slot::ALL.iter().position(|a| a == s).unwrap_or(usize::MAX),
+            slot::ALL.iter().position(|&a| a == v.slot).unwrap_or(usize::MAX),
         )
     });
     // Dev probe: OPENSTAR_ATLAS_SKIP=<slot>,<slot> leaves those layers out.
     let skip: Vec<u16> = std::env::var("OPENSTAR_ATLAS_SKIP")
         .map(|s| s.split(',').filter_map(|t| t.trim().parse().ok()).collect())
         .unwrap_or_default();
-    for (slot_id, display_id, row) in &ordered {
-        let (slot_id, display_id) = (*slot_id, *display_id);
+    // Dev probe: OPENSTAR_DYE_SET=<slot>:<itemColorSetId>,... dyes those layers
+    // with another colour set (e.g. `28:40` = purple hair) to compare against
+    // reference shots without a matching live character.
+    let dye_override: HashMap<u16, u32> = std::env::var("OPENSTAR_DYE_SET")
+        .map(|s| {
+            s.split(',')
+                .filter_map(|t| {
+                    let (a, b) = t.split_once(':')?;
+                    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let dyes = SkinDyes::load(fs);
+    for (visual, row) in &ordered {
+        let (slot_id, display_id) = (visual.slot, visual.display);
         if skip.contains(&slot_id) {
             continue;
+        }
+        // The packed dye for this layer: the server's when it carries one, else
+        // the display's colour set (or a dev override).
+        let dye = match (&dyes, row.skin_dye_map.is_some()) {
+            (Some(dyes), true) => match dye_override.get(&slot_id) {
+                Some(&set) => dyes.pack_colour_set(set),
+                None if visual.dye & dye::HAS_DYE != 0 => visual.dye,
+                None => dyes.pack_colour_set(row.color_set_id),
+            },
+            _ => 0,
+        };
+        if dye != 0 {
+            log::debug!("visual slot {slot_id} display {display_id}: dye {dye:#010X}");
         }
         if log::log_enabled!(log::Level::Debug) {
             if let Some(rec) = itd.record_for_id(display_id) {
@@ -343,15 +389,35 @@ fn build_skin_atlas(
                     None => continue,
                 },
             };
-            if let Some(stem) = row.skin_color_map.as_deref() {
-                if let Some(mut crop) = ctx.load(stem, "color") {
-                    // BodySkin's colour map is sometimes authored with a zero alpha
-                    // channel; the base layer must land opaque.
-                    if is_body_skin {
-                        crop.rgba.chunks_exact_mut(4).for_each(|px| px[3] = 255);
+            // The dye crop, when this layer is dyed (and its dye map has a split here).
+            let dye_crop = match (&dyes, row.skin_dye_map.as_deref()) {
+                (Some(_), Some(stem)) if dye != 0 => ctx.load(stem, "dye"),
+                _ => None,
+            };
+            let color_crop = match row.skin_color_map.as_deref() {
+                Some(stem) => ctx.load(stem, "color"),
+                None => None,
+            }
+            // A dyed layer with no colour map (Chua hair, some Mordesh hair) dyes
+            // the client's default colour texture: opaque black.
+            .or_else(|| dye_crop.as_ref().map(Crop::black_like));
+            if let Some(mut crop) = color_crop {
+                if let (Some(dyes), Some(d)) = (&dyes, &dye_crop) {
+                    if d.same_rect(&crop) {
+                        dyes.apply(&mut crop.rgba, &d.rgba, crop.w, crop.h, d.l8, dye);
+                    } else {
+                        log::warn!(
+                            "skin atlas: slot {slot_id} dye {region} is {}x{}, colour {}x{}; undyed",
+                            d.w, d.h, crop.w, crop.h
+                        );
                     }
-                    composite(&mut color, width, &crop, &mode);
                 }
+                // BodySkin's colour map is sometimes authored with a zero alpha
+                // channel; the base layer must land opaque.
+                if is_body_skin {
+                    crop.rgba.chunks_exact_mut(4).for_each(|px| px[3] = 255);
+                }
+                composite(&mut color, width, &crop, &mode);
             }
             if let Some(stem) = row.skin_normal_map.as_deref() {
                 if let Some(crop) = ctx.load(stem, "normal") {
@@ -372,6 +438,20 @@ struct Crop {
     h: u32,
     x0: u32,
     y0: u32,
+    /// Stored as single-channel L8 (matters for dye maps; see [`crate::dye`]).
+    l8: bool,
+}
+
+impl Crop {
+    /// An opaque-black crop covering the same atlas rectangle as `other`.
+    fn black_like(other: &Crop) -> Crop {
+        let rgba = [0, 0, 0, 255].repeat((other.w * other.h) as usize);
+        Crop { rgba, l8: false, ..*other }
+    }
+
+    fn same_rect(&self, other: &Crop) -> bool {
+        (self.w, self.h, self.x0, self.y0) == (other.w, other.h, other.x0, other.y0)
+    }
 }
 
 /// How a layer's crop combines with what is already in the atlas.
@@ -399,7 +479,11 @@ impl CropCtx<'_> {
     fn load(&self, stem: &str, kind: &str) -> Option<Crop> {
         let (region, rect, slot_id) = (self.region, self.rect, self.slot_id);
         let path = resolve_region_split(self.fs, stem, region)?;
-        let tex = match self.fs.read(&path).map(|b| tex::decode(&b)) {
+        let mut l8 = false;
+        let tex = match self.fs.read(&path).map(|b| {
+            l8 = tex::is_luminance8(&b);
+            tex::decode(&b)
+        }) {
             Ok(Ok(t)) => t,
             Ok(Err(e)) => {
                 log::warn!("skin atlas: decode {path} failed: {e}");
@@ -437,7 +521,7 @@ impl CropCtx<'_> {
             );
             return None;
         };
-        Some(Crop { rgba: tex.rgba, w: tex.width, h: tex.height, x0, y0 })
+        Some(Crop { rgba: tex.rgba, w: tex.width, h: tex.height, x0, y0, l8 })
     }
 }
 
@@ -643,12 +727,12 @@ fn race_sex_token(qualified: &str) -> Option<String> {
 
 /// The (slot, displayId) pairs to assemble: the character's own appearance body
 /// visuals if present, otherwise a default per slot from `CharacterCustomization`.
-fn body_visuals(fs: &FileSystem, ch: &Character) -> Vec<(u16, u32)> {
-    let from_appearance: Vec<(u16, u32)> = ch
+fn body_visuals(fs: &FileSystem, ch: &Character) -> Vec<Visual> {
+    let from_appearance: Vec<Visual> = ch
         .appearance
         .iter()
         .filter(|v| slot::ALL.contains(&v.slot))
-        .map(|v| (v.slot, v.display_id))
+        .map(|v| Visual { slot: v.slot, display: v.display_id, dye: v.dye_data })
         .collect();
     if !from_appearance.is_empty() {
         return from_appearance;
@@ -660,7 +744,7 @@ fn body_visuals(fs: &FileSystem, ch: &Character) -> Vec<(u16, u32)> {
 /// A default display id per body slot for a race/sex, taken from the first
 /// matching `CharacterCustomization` row. Used for the offline dev roster and as
 /// a fallback for slots the server omitted.
-fn default_visuals(fs: &FileSystem, race: u8, sex: u8) -> Vec<(u16, u32)> {
+fn default_visuals(fs: &FileSystem, race: u8, sex: u8) -> Vec<Visual> {
     let Some(cc) = read_tbl(fs, "ClientData://DB/CharacterCustomization.tbl") else {
         return Vec::new();
     };
@@ -681,7 +765,7 @@ fn default_visuals(fs: &FileSystem, race: u8, sex: u8) -> Vec<(u16, u32)> {
             {
                 let display = cc.get_uint(r, f_display);
                 if display != 0 {
-                    out.push((want_slot, display));
+                    out.push(Visual::new(want_slot, display));
                     break;
                 }
             }
@@ -699,6 +783,11 @@ struct ItemDisplayRow {
     /// Greyscale coverage mask for the colour/normal maps (hair hairlines/brows);
     /// `None` means the visual owns its regions outright.
     skin_mask_map: Option<String>,
+    /// Dye map (red = ramp position, see [`crate::dye`]); `None` = not dyeable.
+    skin_dye_map: Option<String>,
+    /// `itemColorSetId`: the colour set dyeing this display when the server
+    /// supplies no dye of its own (0 = none).
+    color_set_id: u32,
     /// `modelMeshId00..03`: geoset keys this visual switches on (0 = unused).
     mesh_ids: [u16; 4],
     /// `componentPriority`: layer order within the atlas (lower composites first).
@@ -728,6 +817,8 @@ impl ItemDisplayRow {
             skin_color_map: get("skinColorMap"),
             skin_normal_map: get("skinNormalMap"),
             skin_mask_map: get("skinMaskMap"),
+            skin_dye_map: get("skinDyeMap"),
+            color_set_id: itd.field_index("itemColorSetId").map(|f| itd.get_uint(rec, f)).unwrap_or(0),
             mesh_ids: std::array::from_fn(|i| {
                 itd.field_index(&format!("modelMeshId0{i}"))
                     .map(|f| itd.get_uint(rec, f) as u16)
@@ -758,7 +849,7 @@ pub fn resolve_body_path(fs: &FileSystem, race_id: u8, sex: u8) -> Option<String
 /// `itemDisplayIdUnderwearLegs{Male,Female}`, plus `itemDisplayIdUnderwearChestFemale`
 /// for females. They are masked skin-atlas layers (no model) over Skin_Body/Arm,
 /// which the real client shows wherever no legs/chest armour covers the body.
-fn underwear_visuals(fs: &FileSystem, race_id: u8, sex: u8) -> Vec<(u16, u32)> {
+fn underwear_visuals(fs: &FileSystem, race_id: u8, sex: u8) -> Vec<Visual> {
     let Some(race) = read_tbl(fs, "ClientData://DB/Race.tbl") else { return Vec::new() };
     let Some(record) = race.record_for_id(race_id as u32) else { return Vec::new() };
     let female = sex == 1;
@@ -774,7 +865,7 @@ fn underwear_visuals(fs: &FileSystem, race_id: u8, sex: u8) -> Vec<(u16, u32)> {
         .iter()
         .filter_map(|&(slot_id, name)| {
             let id = race.get_uint(record, race.field_index(name)?);
-            (id != 0).then_some((slot_id, id))
+            (id != 0).then_some(Visual::new(slot_id, id))
         })
         .collect()
 }
