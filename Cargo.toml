@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "crates/net",
     "crates/vfs",
+    "crates/lua",
     "crates/client",
 ]
 
@@ -46,6 +47,11 @@ egui-ash-renderer = { version = "0.7", features = ["dynamic-rendering", "gpu-all
 gpu-allocator = { version = "0.27", features = ["vulkan"], default-features = false }
 naga = { version = "31", features = ["wgsl-in", "spv-out"] } # pure-Rust WGSL -> SPIR-V, no external toolchain
 glam = "0.29" # math (matrices/vectors) for the 3D camera
+
+# --- UI addon scripting ---
+# PROVISIONAL: lua51 until the RE confirms the client's Lua variant (LUA_API.md).
+# `vendored` builds Lua from source with the C compiler, no system Lua needed.
+mlua = { version = "0.12", features = ["lua51", "vendored"] }
 
 # Debug builds: optimise dependencies and the asset crate. Character loading is
 # dominated by LZMA decompression + DCT texture decoding (openstar-vfs, lzma-rs),
