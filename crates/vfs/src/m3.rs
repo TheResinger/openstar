@@ -41,6 +41,13 @@ pub struct Model {
     pub bones: Vec<Bone>,
     /// Animation sequence headers (empty for static models).
     pub animations: Vec<Animation>,
+    /// Whether the model carries a physics table (header slot `0x328`, count > 0).
+    /// WildStar drives tails/ears/hair as soft-body "dangle" chains from that
+    /// table at runtime; we don't simulate it yet, so this gates the interim that
+    /// holds such chains at their bind pose instead of flinging the raw keyframes.
+    /// The table's full layout (4 chains of `{boneCount, rootBone, stiffness,
+    /// damping, …}` behind nested pools) is documented but not yet parsed.
+    pub has_physics: bool,
 }
 
 /// A skeleton bone and its animation tracks. A bone's local transform at time
@@ -49,6 +56,11 @@ pub struct Model {
 /// hierarchy (honouring the per-bone inheritance flags).
 #[derive(Debug, Clone)]
 pub struct Bone {
+    /// Global skeleton bone id (`KeyBoneId`), shared across a race/sex's models:
+    /// a body and its attachment pieces (head, hair, …) name the SAME bone by
+    /// this id even though their local bone *indices* differ. Used to drive an
+    /// attachment with the body's animated pose (see the costume assembly).
+    pub id: u16,
     /// Parent bone index, or `None` for a root (stored as `0xFFFF` on disk).
     pub parent: Option<usize>,
     /// Bone behaviour flags (billboard / inheritance; see the M3 bone flags).
@@ -117,6 +129,17 @@ pub struct Submesh {
     pub vertex_count: u32,
     /// Index into [`Model::materials`], or `None` when out of range.
     pub material: Option<usize>,
+    /// LOD group id (`0xFF`/-1 = always drawn). WildStar keeps several LODs in one
+    /// model; the renderer draws only the lowest present group plus the always-on
+    /// submeshes. Matches the reference tool's `groupId`.
+    pub group_id: i8,
+    /// Per-submesh `ModelMesh` id (submesh record `+0x22`; the reference tool's
+    /// `anatomyId`). It selects a body mesh *group* for gating (an `ItemDisplay`'s
+    /// `modelMeshId00..03` pick which groups a piece shows), not a texture region:
+    /// a head's eye submesh shares its group id with the skin submeshes. Skin
+    /// texturing is done through the composited atlas instead (see
+    /// `client/src/costume.rs`), so this is kept only for future submesh gating.
+    pub anatomy_id: i16,
 }
 
 /// A material: an ordered list of layers. Layer 0 carries the diffuse texture.
@@ -187,6 +210,9 @@ const SLOT_BONES: usize = 0x180;
 /// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
 const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
+/// Physics/dangle-chain table (`u32` count at `0x328`, `i64` offset at `0x330`).
+/// Only its presence (count > 0) is read; the chain records are not yet parsed.
+const SLOT_PHYSICS: usize = 0x328;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
 
@@ -200,6 +226,7 @@ const BONE_RECORD_SIZE: usize = 352;
 const ANIMATION_RECORD_SIZE: usize = 112;
 
 // Field offsets inside a bone record.
+const BONE_ID: usize = 0x00;
 const BONE_FLAGS: usize = 0x02;
 const BONE_PARENT: usize = 0x04;
 const BONE_SCALE_TRACK: usize = 0x10;
@@ -299,6 +326,7 @@ impl Model {
         let bones = read_bones(bytes)?;
         let bone_map = read_bone_map(bytes)?;
         let animations = read_animations(bytes)?;
+        let has_physics = u32_at(bytes, SLOT_PHYSICS).unwrap_or(0) != 0;
 
         let geometry_count = u32_at(bytes, SLOT_GEOMETRY)? as usize;
         let (vertices, indices, submeshes) = if geometry_count == 0 {
@@ -317,6 +345,7 @@ impl Model {
             aabb_max,
             bones,
             animations,
+            has_physics,
         })
     }
 
@@ -490,6 +519,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
     let mut bones = Vec::with_capacity(count);
     for i in 0..count {
         let r = data + i * BONE_RECORD_SIZE;
+        let id = u16_at(bytes, r + BONE_ID)?;
         let flags = u16_at(bytes, r + BONE_FLAGS)?;
         let parent_raw = u16_at(bytes, r + BONE_PARENT)?;
         let parent = (parent_raw != NO_PARENT).then_some(parent_raw as usize);
@@ -505,6 +535,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
             f32_at(bytes, r + BONE_BIND_POSITION + 8)?,
         ];
         bones.push(Bone {
+            id,
             parent,
             flags,
             scale,
@@ -820,6 +851,8 @@ fn read_geometry(
             index_count: u32_at(bytes, r + 0x08)?,
             vertex_count: u32_at(bytes, r + 0x0C)?,
             material,
+            group_id: bytes.get(r + 0x1E).map(|&b| b as i8).unwrap_or(-1),
+            anatomy_id: i16_at(bytes, r + 0x22)?,
         });
     }
 
@@ -831,6 +864,8 @@ fn read_geometry(
             start_vertex: 0,
             vertex_count: vertex_count as u32,
             material: None,
+            group_id: -1,
+            anatomy_id: 0,
         });
     }
 
