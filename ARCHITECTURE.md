@@ -317,8 +317,7 @@ way to verify the renderer; `OPENSTAR_SCENE_ONLY=1` hides the UI for debugging.
 Props, the pedestal and the alarm lights are drawn through a layered path
 (`scene.rs` `MaterialUniform`, `scene.wgsl` `layered`) that follows the client's
 forward `ModelPS` shader. Characters keep the single-texture path; sky models
-use the layered path where every layer has UV mode 3 (see *Sky dome and sky
-models* below). The
+use the layered path too (see *Sky dome and sky models* below). The
 evidence is the decompiled client plus the shader archives
 `ModelPS.ps_4_0.sho` / `ModelVS.vs_4_0.sho` (STGT v3: the entry table at 0x50
 holds (u64 size, u64 offset) pairs relative to the first DXBC; they disassemble
@@ -350,15 +349,52 @@ with D3DCompiler_47 `D3DDisassemble`).
   - channel defaults: height 1, opacity 1, gloss 1, glow 0, shader 0
   - height scale 1, height offset 0
   - glow colour (1,1,1,1)
-- **Forward combine** (permutations 9583 for two layers and 9805 for four):
-  - Layers 0..n−2 blend by normalised squared weights
-    `h_i = (height_i · scale_i + offset_i) · v5_i`. With a single base layer,
-    that layer's weight is 1.
-  - The top layer lerps over the base by `Σw·height · opacity_top · v5.w`.
+- **Permutation key.** The pixel-shader key comes from `FUN_14030e690`:
+  `family · 128 + L0 · 16 + L1 · 8 + L2 · 4 + L3 · 2`, plus 1 when the
+  instance material record `+0x50` is set (a variant with a 3D LUT in t14,
+  added in `FUN_1403283c0`; not handled).
+  - `family` = `DAT_140b64088[material +0x10]`, the table
+    `[0,1,2,3,4,5,6,6,7,7,8,8]` (`m3::Material::combine` /
+    `combine_family`).
+  - `Li` is set when layer i has any non-zero channel source. L1 counts only
+    in families above 0, L2 and L3 only above 5
+    (`m3::Material::layer_reads_textures`). Where a layer's bit is clear its
+    channels use only their constant term (the selector's `.w`); the shader
+    doesn't sample them.
+  - The draw item's key (item `+0x58`, `FUN_140310f70`) is `0xD80 +` that
+    value `+` a pass offset: `+0x2400` deferred opaque, `+0x5A00` deferred
+    translucency (blend 2), and `+0x9000`/`0xA200`/`0xB400`/`0xC600` for the
+    forward pass (chosen in `FUN_1403283c0` from instance `+0x524` and
+    flags). Keys span 13 groups of 0x1200.
+  - `ModelPS.ps_4_0.sho` maps keys to shaders through a u32 table at file
+    offset `0x4EEC3D0` (`0xEA00` entries; header offsets are relative to
+    0x50). The forward families' base shaders are at `0x9D80 + F · 0x80`.
+  - The vertex-side key (`FUN_14030e510`) is a different value: vertex class
+    7/8/9 (16/32/48-byte GPU vertex, `FUN_14030dbb0`) and submesh `+0x14`. It
+    doesn't select the combine.
+  - **Verified with Frida** (2026-12-11, real client at the login screen):
+    the sky and planet draw items carry keys 0xD80/0xD90 (family 0), 0xF80
+    (4) and 0x1090..0x109E (6), matching the materials' `+0x10` and layer
+    sources. The base 0xD80 was constant across the capture.
+- **Forward combine by family** (`scene.wgsl` `layered`; c = layer colour,
+  op = layer opacity; output opacity is layer 0's unless noted):
+  - 0: layer 0 alone.
+  - 1, 2: layer 1 over layer 0 by `t = v5.w · op1 · height0`.
+  - 3: additive, `c0 + op1 · c1`.
+  - 4: multiply detail, `c0 · lerp(1, c1, op1)`.
+  - 5: overlay detail, `c0 · (1 + op1 · (2 · c1 − 1))`.
+  - 6: four layers by normalised squared weights
+    `w = h² / Σh²`, `h_i = (height_i · scale_i + offset_i) · v5_i` over
+    xyzw; opacity `Σ w · op`.
+  - 7, 8: three base layers the same way (v5.xyz), then layer 3 over them by
+    `(Σ w · height) · v5.w · op3`; opacity `Σ w · op` of the base.
   - Per layer, diffuse = `A.rgb · (1 − glow)` and emissive =
     `A.rgb · glow · glowColour`.
-  - Output rgb = `diffuse · lighting · vcol + emissive`.
-  - Opacity = the base's opacity × vertex alpha.
+  - Output rgb = `diffuse · lighting · vcol + emissive`; opacity × vertex
+    alpha.
+  - Families 1–8 were read from the permutations with no layer bits beyond
+    those listed; the shaders also do parallax (v10, cb1[26/27]) and normal
+    mapping, which we skip.
 - **Vertex streams.** Slot 6 is colour; `ModelVS` multiplies it by (2,2,2,1),
   so 128 is neutral. Slot 7 holds the layer weights (`v5`).
 - **Blend states** (material blend u16 → src/dst):
@@ -375,16 +411,20 @@ with D3DCompiler_47 `D3DDisassemble`).
 - **Material flags.** 0x4000 enables a near fade `sat(depth · 0.2)` and a
   facing fade `sat(|V·N| · 3.333)` (`DAT_140c423f0`, `DAT_140c42390`).
   0x2000 enables a soft-particle fade (scale 2.0, `DAT_140c422f0`) that needs
-  scene depth; it is **not implemented**.
+  scene depth; it is **not implemented**, and submeshes with that flag are
+  skipped. The login planet's material 11 (blend 4, family 6) is one: drawn
+  without the fade it is a solid yellow band across the planet, which the
+  real client doesn't show (**PROVISIONAL**).
 
 Known gaps:
 
-- **The combine depends on a per-material permutation key** (precomputed at
-  `local_3b8 + 0x58`) that isn't decoded. Deferred permutation 2800 weights all
-  four layers by `v5`. Deferred 1600 is a two-layer detail overlay,
-  `col0 · (1 + op1 · (2·col1 − 1))`, with parallax. Only the forward base+top
-  combine is implemented. Layered submeshes with no layer-0 colour map are
-  skipped (**PROVISIONAL**).
+- **Deferred passes.** Opaque and blend-2 materials go through the client's
+  deferred G-buffer passes (`+0x2400`, `+0x5A00`); we draw everything
+  forward. The login nebula cards (`Sky_HalonRing_Nebula_002`, material 0
+  blend 2) are
+  nearly invisible in our render, where the real client shows purple streaks
+  behind the planet: their texture-alpha opacity is very low in our forward
+  combine. The cause is not traced.
 - **Lighting.** Layered materials are lit by the sky's model lighting (see
   *Sky lighting* below). The legacy path, which draws the characters, still
   uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
@@ -455,14 +495,13 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   1–2 have opacity 0, so the cards fade out toward their edges. Drawn with
   layer 0 alone (the old path) they were hard-edged translucent panels across
   the login sky. They now go through the layered path, unlit (**PROVISIONAL**:
-  which lighting the client gives sky models is not traced). Materials with a
-  layer outside UV mode 3 (the star and plasma domes' layer 0, mode 5) keep the
-  single-texture path, now tiled by layer 0's UV mode (below): with the layered
-  combine (permutation 9583) their second layer, a radial falloff, still lays
-  a flat wash over the whole dome (the green starfield turns solid teal). In
-  the real client the plasma domes show only as a purple patch behind the
-  planet, so the radial layer most likely masks the tiled one; which combine
-  the client picks is not decoded (**PROVISIONAL**).
+  which lighting the client gives sky models is not traced). The star dome
+  uses family 4 (tiled stars × a radial detail layer). The plasma domes use
+  family 6: their vertex weights put at most 30/255 on layer 0, so the tiled
+  layer barely shows and they no longer wash the sky purple. With the
+  family-correct combines the login sky matches a real-client screenshot
+  (blue starfield shading to green, blue rings, no purple wash), apart from
+  the nebula streaks (see *Layered M3 materials*, known gaps).
 - **UV modes** (`DAT_140c79e10`, filled by the static initialiser at
   `0x14093be50`; used in `FUN_1403283c0`). Layer `+0x120` indexes eight 4×4
   matrices; entry `m` is `diag(s, s, s, 1)` with translation `(0, 1 − s, 0)`,
@@ -476,14 +515,9 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   offset from their *unrotated* model-space pivot. `billboard_mvp` used to
   subtract the rotated pivot, which moved the login sun from above the top
   edge (where the real client shows its glow) to beside the planet.
-- Still wrong: the Deradune plasma dome's rim shows as a hard diagonal edge on
-  the login screen. Its material (blend 6, layers in UV modes 5 and 3) puts
-  most vertex weight on y, which selects its zero-opacity second layer, so the
-  rim probably fades in the client. Our two-layer combine (permutation 9583)
-  uses only w, and which permutation the client picks is not decoded. The
-  orange `Explode_01_OGE` card in the nebula (material 4) is now invisible:
-  its base layers have opacity 0 and the top layer adds no opacity in our
-  combine. Whether the client shows it is unconfirmed.
+- The Deradune plasma dome's rim, once a hard diagonal edge, now fades:
+  family 6 weighs all four layers by v5, and most of its weight selects the
+  zero-opacity second layer.
 
 ### How the real client builds the PreGame backdrops
 
@@ -693,9 +727,9 @@ What is still missing:
 - The room `CharacterCreation_BG_001.m3` now draws, lit by the sky's model
   lighting (none, for sky 383), so only its emissive teal shell and scanlines
   show. The CC_LIT rig lights, which would add local light, are not drawn.
-- Layered submeshes whose layer 0 has no colour map (`PRP_Planet_All_000`
-  material 11) are still skipped: they need a layer combine this path doesn't
-  implement (see the permutation-key gap below).
+- Soft-particle submeshes (material flag 0x2000, e.g. `PRP_Planet_All_000`
+  material 11) are skipped until the depth fade exists (see **Layered M3
+  materials**).
 - Which sequence a prop or an actor plays when no script animates it is
   unconfirmed. Skinned props loop sequence 150, else their first looping
   sequence (**PROVISIONAL**). The CC_LIT light rigs and the no-character
