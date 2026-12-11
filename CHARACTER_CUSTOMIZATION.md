@@ -136,28 +136,77 @@ The fields that matter for body pieces:
   and accumulate piece-only bones (facial) down the piece hierarchy from there;
   skin matrix = `world · piece.inverse_bind`, as normal. No special scale fix-up
   needed — the matching bind space absorbs it. (`attachment_skin` in scene.rs.)
-- **Texture stem expansion.** `skinColorMap` is a stem: the real files split per
-  region as `{base}.{Region}.tex` (head = `Skin_Head`; body = Arm/Body/Eye/Head),
-  and the stem may also omit the `_{race}_{sex}` token. We index all character
-  `.tex` files once and match by directory + name substring, excluding
-  normal/mask/dye maps, preferring the region that fits the slot (`TexIndex`).
+- **Skin is a composited atlas, not per-submesh textures (the component system).**
+  This replaced an earlier approach that guessed a region per submesh from material
+  "region" bytes (actually specular fields) and bound per-region split files with
+  name/size heuristics. How it really works, confirmed against the data:
+  - `ComponentRegion.tbl` names each region (`Skin_Head`, `Skin_Eye`, `Skin_Body`,
+    …) and its `componentMap` (0 = skin, 1 = armor, 2 = guild, 3 = hoverboard).
+  - `ComponentRegionRect.tbl` gives, per `(componentLayoutId, regionId)`, the pixel
+    rectangle that region occupies in a 1024² skin atlas. The race's
+    `componentLayoutId` comes from `Race.tbl` (`componentLayoutId{Male,Female}`;
+    Human = 2).
+  - Each source skin map ships **pre-cropped to exactly that rectangle** as a
+    `<stem>.<RegionEnumName>.tex` sibling — verified: `Skin_Head` = 704×384 = the
+    `(320,640)-(1024,1024)` rect of layout 2, `Skin_Eye` = 192×128, `Skin_Body`
+    = 320×1024, all exact.
+  - A single model's UVs address the **whole atlas** (a head model's submeshes
+    sample the eye-rect, head-rect, body-rect, … — so you cannot bind a per-region
+    crop per submesh). `costume::build_skin_atlas` composites: it seeds colour +
+    normal from the body model's embedded (full-atlas) skin maps, then alpha-overs
+    each body visual's region crops into their rects, in a fixed slot order (skin
+    first, then face/eye/ear, hair/tail last). The finished atlas is bound to the
+    body **and every piece**, colour → substitution slot 1, normal → slot 2.
+  - **Each visual only paints the regions it owns — this is essential, not an
+    optimisation.** A skin colour map ships a `.<Region>.tex` split for EVERY region
+    (a hair map carries an opaque-black `Skin_Body`/`Skin_Arm` split; an eye map a
+    black `Skin_Arm`; …). Blitting every split that happens to exist on disk makes a
+    hair piece paint the whole torso black — which is exactly what broke every female
+    and Mordesh body (males happened to ship no black body split, so they looked OK).
+    Two gates fix it:
+    1. **`componentRegionFlags` gate.** Each `ItemDisplay` row carries a bitmask over
+       `ComponentRegion` ids: region `r` is owned iff bit `r` is set (verified: eye
+       `256`=bit 8=`Skin_Eye`; Human hair `30`=bits 1,2,3,4=`FacialHair/Hair/EarHorn/Head`,
+       *not* Body/Arm). A visual composites a region only when its bit is set.
+    2. **Body/arm are BodySkin-exclusive.** The flag gate alone is not enough: some
+       races' overlay flags *do* claim the body (Aurin hair `54` sets bit 5 =`Skin_Body`,
+       and its hair map's `Skin_Body` split is opaque black). Overlays are separate
+       meshes textured from their own regions and never repaint the torso, so
+       `Skin_Body`/`Skin_Arm` are only ever written by `BodySkin` (slot 24).
+  - **BodySkin composites opaquely.** Some races author the base skin colour map with
+    a **zero alpha channel** (alpha is unused for the bottom layer — e.g. Human F,
+    `CHR_Human_F_Skin_01_Color` is fully transparent). Alpha-over would skip it and
+    leave only the seed, so `BodySkin` crops are forced opaque; overlays keep alpha
+    blending so the hairline/face/eye detail layers over the skin.
+  - This also dissolved the old eye problem: the eyeball submesh's native UVs
+    already point at the atlas eye-rect once the atlas is bound (no UV reprojection
+    hack), and `BodyEye` (slot 26, model-less) simply contributes the iris crop to
+    the `Skin_Eye` rect like any other visual.
+- **Stem → crop resolution** is exact (`resolve_region_split`): `<stem>.<Region>.tex`
+  via the case-insensitive VFS, with a `_{Race}_{Sex}` token inserted before the
+  `_Color`/`_Normal` suffix for the races that store a token-less stem. No fuzzy
+  name/size matching.
 - **Model path token** (`Face_01.M3` → `Face_01_Human_M.m3`) handled by
   `rewrite_skinned_path` (reads race/sex from the path's own folders).
 - **Default appearance.** When the summary's `appearance` list is empty (offline
   dev roster), defaults come from the first `CharacterCustomization` row per
   (race, gender, body slot) — so the fake roster shows a face/ears/hair too.
-- Dev tool: `openstar-client --dump-costume <race> <sex>` prints the assembled
-  costume (body + pieces + textures) with no window.
+- Dev tools (no window): `--dump-costume <race> <sex>` prints the assembled costume
+  (body, skin-atlas size, pieces) from `CharacterCustomization` defaults;
+  `--dump-atlas <race> <sex> <out_dir>` writes the composited colour + normal atlas
+  as raw RGBA8 (`<w>x<h>.rgba`) for off-line inspection; `--dump-account <email>
+  <password>` logs in against the live server and dumps each real character's costume
+  (the real `appearance` path, which the offline roster can't exercise).
+  `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds a single selected character of that
+  race/sex on the stage (for capturing one combo without driving the UI).
 
 ## Still open / deferred
 
-- **Submesh gating (`modelMeshId00..03`).** We draw ALL base-body submeshes (36
-  for Human M); the variant groups overlap but read acceptably. `vfs::m3` does not
-  yet expose a per-submesh mesh-group id — parse it to gate properly.
-- **Body skin override** (BodySkin display) is NOT applied — the body keeps its
-  own working texture. Applying the customization skin needs the multi-region
-  split mapped per body submesh.
-- Pieces whose `skinColorMap` is empty (e.g. some Chua hair) render untextured
-  (invisible, since their in-file texture is the skipped placeholder).
+- **Normal atlas is built but not sampled.** `SkinAtlas.normal` (slot 2) is
+  composited, but the scene shader is a single-texture Lambert lit from vertex
+  normals; wire a second binding when it gains normal mapping.
+- **Submesh gating (`modelMeshId00..03` / `anatomy_id`).** We draw ALL base-body
+  submeshes (36 for Human M); the variant groups overlap but read acceptably.
+  `m3::Submesh::anatomy_id` is the `ModelMesh` id to gate on — not yet applied.
 - Facial animation: facial bones are static (neutral); only the shared neck/head
   bones follow the body idle. Dyes/tints (colour14/dye32) not applied.
