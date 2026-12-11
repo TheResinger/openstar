@@ -175,6 +175,14 @@ fn main() -> ExitCode {
                     println!("{qualified}: {} models", s.models.len());
                     for m in &s.models {
                         println!("  sort {:>3} kind 0x{:04X}  {}", m.sort_order, m.kind, m.path);
+                        // Placement and tint at 06:00 (the PreGame scenes' time).
+                        if let Some(v) = m.sample(6 * 3600) {
+                            println!(
+                                "      @06:00 elev {:.1} azim {:.1} tint [{:.2} {:.2} {:.2} {:.2}] ({} keys)",
+                                v.elevation, v.azimuth, v.tint[0], v.tint[1], v.tint[2], v.tint[3],
+                                m.track.keys.len()
+                            );
+                        }
                     }
                     ExitCode::SUCCESS
                 }
@@ -348,6 +356,17 @@ fn main() -> ExitCode {
                             mat.flags,
                             mat.layers.len(),
                         );
+                        for (li, l) in mat.layers.iter().enumerate() {
+                            let tex = |t: Option<usize>| {
+                                t.and_then(|t| m.textures.get(t)).map_or("-".to_string(), |t| {
+                                    t.path.rsplit('\\').next().unwrap_or(&t.path).to_string()
+                                })
+                            };
+                            println!(
+                                "      layer {li}: uv_mode {} sources {:?} gates {:?} values {:?} a={} b={}",
+                                l.uv_mode, l.sources, l.gates, l.channel_values, tex(l.texture_a), tex(l.texture_b)
+                            );
+                        }
                     }
                     // Skinning / skeleton summary.
                     let skinned = m
@@ -378,7 +397,7 @@ fn main() -> ExitCode {
                             (a.min(v), b.max(v))
                         });
                         println!(
-                            "  camera {}: bone {} aspect {:.3} fov {:.1}..{:.1} deg ({} keys) near {} far {}",
+                            "  camera {}: bone {} aspect {:.3} fov {:.1}..{:.1} deg ({} keys) near {} far {}{}",
                             c.id,
                             c.bone,
                             c.aspect,
@@ -387,6 +406,7 @@ fn main() -> ExitCode {
                             c.fov.len(),
                             c.near,
                             c.far,
+                            if c.orthographic { format!(" ortho size {}", c.ortho_size) } else { String::new() },
                         );
                     }
                     if !m.attachments.is_empty() {
@@ -477,6 +497,11 @@ fn main() -> ExitCode {
                             b.parent, b.flags,
                             b.bind_position[0], b.bind_position[1], b.bind_position[2],
                             b.inverse_bind[12], b.inverse_bind[13], b.inverse_bind[14],
+                        );
+                        let r = &b.inverse_bind;
+                        println!(
+                            "      invbind rot cols [{:.3} {:.3} {:.3}] [{:.3} {:.3} {:.3}] [{:.3} {:.3} {:.3}]",
+                            r[0], r[1], r[2], r[4], r[5], r[6], r[8], r[9], r[10]
                         );
                     }
                     if let Some(out) = out_file {

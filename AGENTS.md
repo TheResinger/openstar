@@ -94,6 +94,10 @@ The renderer can be checked without anyone looking at the screen:
   by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;
   `OPENSTAR_SHOW_ALL_PROPS=1` also draws the ones held back until their
   materials can be shaded (`backdrop::is_unshaded_prop`).
+- `OPENSTAR_WINDOW_SIZE=<w>x<h>` sets the window size in physical pixels (to
+  match a reference screenshot's aspect); `OPENSTAR_SCENE_TIME=<seconds>`
+  starts the scene clock (camera loop, animated props) that far in, so
+  captures are reproducible.
 - `openstar --dump-backdrop [<race> <sex> <faction>]` prints both PreGame
   scenes' cameras, the char-select stage layout and the nearby map props.
 - `openstar --dump-costume <race> <sex>` prints an assembled costume;

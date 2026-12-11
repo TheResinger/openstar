@@ -204,6 +204,18 @@ impl CameraPose {
     pub fn view(&self) -> Mat4 {
         Mat4::look_at_rh(self.eye, self.eye + self.forward, self.up)
     }
+    /// The vertical FOV the client renders a model camera with in a viewport of
+    /// `aspect` (width / height). Narrower than 16:9, it keeps the horizontal
+    /// FOV a 16:9 frame would have: `2·atan(tan(fov/2) · (16/9) / aspect)`;
+    /// at 16:9 or wider the camera's FOV is used as is (`FUN_14004d360`, the
+    /// ScreenModelManager's per-frame update of an attached camera).
+    pub fn fov_for_aspect(&self, aspect: f32) -> f32 {
+        const AUTHORED_ASPECT: f32 = 16.0 / 9.0;
+        if aspect >= AUTHORED_ASPECT || aspect <= 0.0 {
+            return self.fov_y;
+        }
+        2.0 * ((self.fov_y * 0.5).tan() * AUTHORED_ASPECT / aspect).atan()
+    }
 }
 
 /// How a script plays an actor's sequence: `Animate(slot, sequence, ..., speed,
@@ -278,7 +290,20 @@ impl Rig {
     /// `t_ms`. The camera looks down its bone's −Z with +Y up.
     pub fn camera(&self, world: Mat4, pose: &[Mat4], t_ms: f32, id: u16) -> Option<CameraPose> {
         let camera = self.model.camera(id)?;
-        let bone = world * *pose.get(camera.bone)?;
+        // The client places a model camera by its bone's *skinning* matrix,
+        // pose · inverse bind (`FUN_1402fc550`: view = inverse(bones[bone]) ·
+        // inverse(world), from the instance's 0x40-byte matrix palette).
+        // Camera_Login.m3's camera bone has a 14.5° roll in its inverse bind;
+        // without it the login planet sits high and the horizon over-tilts.
+        // **PROVISIONAL**: that the palette holds pose · inverse bind (not the
+        // bare pose) is inferred from the rendered login matching the real
+        // client's framing, not read from the palette's writer.
+        let inverse_bind = self
+            .model
+            .bones
+            .get(camera.bone)
+            .map_or(Mat4::IDENTITY, |b| Mat4::from_cols_array(&b.inverse_bind));
+        let bone = world * *pose.get(camera.bone)? * inverse_bind;
         let fov_y = sample_scalar(&camera.fov, t_ms)
             .filter(|f| *f > 0.01 && *f < 3.0)
             .unwrap_or(CAMERA_FOV_DEG.to_radians());
@@ -501,6 +526,19 @@ mod tests {
         assert_eq!(i, 1);
         assert!((f - 0.5).abs() < 1e-6);
         assert_eq!(segment(std::iter::empty(), 1.0), None);
+    }
+
+    #[test]
+    fn narrow_viewports_keep_the_16_9_horizontal_fov() {
+        let c = CameraPose { eye: Vec3::ZERO, forward: Vec3::NEG_Z, up: Vec3::Y, fov_y: 50f32.to_radians() };
+        // At and above 16:9 the authored FOV stands.
+        assert_eq!(c.fov_for_aspect(16.0 / 9.0), c.fov_y);
+        assert_eq!(c.fov_for_aspect(2.39), c.fov_y);
+        // At 16:10 the horizontal extent matches the 16:9 frame's.
+        let fov = c.fov_for_aspect(1.6);
+        let h169 = (c.fov_y * 0.5).tan() * 16.0 / 9.0;
+        assert!(((fov * 0.5).tan() * 1.6 - h169).abs() < 1e-5);
+        assert!(fov > c.fov_y);
     }
 
     #[test]

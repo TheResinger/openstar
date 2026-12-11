@@ -95,6 +95,9 @@ struct Material {
     // Output-alpha fades, saturate(x · scale + bias): (near scale, near bias,
     // facing scale, facing bias). Near takes the view depth, facing |V·N|.
     fades: vec4<f32>,
+    // Per-layer UV scale s from the layer's UV mode: the layer samples at
+    // (s·u, s·v + 1 − s) (the client's DAT_140c79e10 table, applied in ModelVS).
+    uv_scale: vec4<f32>,
 };
 @group(2) @binding(0) var colour0: texture_2d<f32>;
 @group(2) @binding(1) var colour1: texture_2d<f32>;
@@ -158,6 +161,13 @@ struct Layer {
     opacity: f32,
 };
 
+// A layer's texture coordinates under its UV-mode scale s: the client's
+// table matrix diag(s, s) with translation (0, 1 − s), so the tiling is
+// anchored at v = 1.
+fn layer_uv(uv: vec2<f32>, s: f32) -> vec2<f32> {
+    return vec2<f32>(uv.x * s, uv.y * s + 1.0 - s);
+}
+
 fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
     let src = vec4<f32>(colour.a, mask.b, mask.r, 1.0);
     var l: Layer;
@@ -178,10 +188,14 @@ fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
 fn layered(in: VsOut) -> vec4<f32> {
     let count = i32(mat.info.x + 0.5);
     var ls: array<Layer, 4>;
-    ls[0] = shade_layer(0, textureSample(colour0, samp, in.uv), textureSample(mask0, samp, in.uv));
-    ls[1] = shade_layer(1, textureSample(colour1, samp, in.uv), textureSample(mask1, samp, in.uv));
-    ls[2] = shade_layer(2, textureSample(colour2, samp, in.uv), textureSample(mask2, samp, in.uv));
-    ls[3] = shade_layer(3, textureSample(colour3, samp, in.uv), textureSample(mask3, samp, in.uv));
+    let uv0 = layer_uv(in.uv, mat.uv_scale[0]);
+    ls[0] = shade_layer(0, textureSample(colour0, samp, uv0), textureSample(mask0, samp, uv0));
+    let uv1 = layer_uv(in.uv, mat.uv_scale[1]);
+    ls[1] = shade_layer(1, textureSample(colour1, samp, uv1), textureSample(mask1, samp, uv1));
+    let uv2 = layer_uv(in.uv, mat.uv_scale[2]);
+    ls[2] = shade_layer(2, textureSample(colour2, samp, uv2), textureSample(mask2, samp, uv2));
+    let uv3 = layer_uv(in.uv, mat.uv_scale[3]);
+    ls[3] = shade_layer(3, textureSample(colour3, samp, uv3), textureSample(mask3, samp, uv3));
 
     var diffuse = ls[0].diffuse;
     var emissive = ls[0].emissive;
@@ -273,7 +287,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = 0.45 + 0.55 * ndl;
     // Skybox models are emissive (stars, nebula) and drawn full-bright.
     let shade = mix(lit, 1.0, clamp(pc.light_dir.w, 0.0, 1.0));
-    let sampled = textureSample(tex, samp, in.uv);
+    // Layer 0's UV-mode tiling (glow.w; 0 from draws that set none = 1).
+    let uv_s = select(pc.glow.w, 1.0, pc.glow.w <= 0.0);
+    let sampled = textureSample(tex, samp, layer_uv(in.uv, uv_s));
     var a = 1.0;
     if (pc.params.y > 0.5) {
         a = select(sampled.a, 1.0 - sampled.a, pc.params.z > 0.5);
