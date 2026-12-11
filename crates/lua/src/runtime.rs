@@ -136,7 +136,11 @@ fn install_watchdog(lua: &Lua, interval: u32, profiler: Rc<RefCell<Profiler>>) -
         let verdict = profiler.borrow_mut().check_runaway(Instant::now());
         match verdict {
             None => Ok(VmState::Continue),
-            Some(Runaway::Warn { addon, label, elapsed }) => {
+            Some(Runaway::Warn {
+                addon,
+                label,
+                elapsed,
+            }) => {
                 let src = debug.source();
                 log::warn!(
                     target: "lua::perf",
@@ -147,7 +151,11 @@ fn install_watchdog(lua: &Lua, interval: u32, profiler: Rc<RefCell<Profiler>>) -
                 );
                 Ok(VmState::Continue)
             }
-            Some(Runaway::Abort { addon, label, elapsed }) => Err(mlua::Error::runtime(format!(
+            Some(Runaway::Abort {
+                addon,
+                label,
+                elapsed,
+            }) => Err(mlua::Error::runtime(format!(
                 "{addon}:{label} aborted by watchdog after {:.0} ms",
                 elapsed.as_secs_f64() * 1000.0
             ))),
@@ -216,7 +224,10 @@ mod tests {
         let mut rt = runtime();
         rt.register(&Answer).unwrap();
         let v = rt
-            .eval("test", r#"local A = require "AnswerLib"; return A.Get() + AnswerLib.Get()"#)
+            .eval(
+                "test",
+                r#"local A = require "AnswerLib"; return A.Get() + AnswerLib.Get()"#,
+            )
             .unwrap();
         assert_eq!(v.into_iter().next().unwrap().as_i64(), Some(84));
     }
@@ -231,7 +242,10 @@ mod tests {
     fn duplicate_module_rejected() {
         let mut rt = runtime();
         rt.register(&Answer).unwrap();
-        assert!(matches!(rt.register(&Answer), Err(Error::DuplicateModule(_))));
+        assert!(matches!(
+            rt.register(&Answer),
+            Err(Error::DuplicateModule(_))
+        ));
     }
 
     #[test]
@@ -244,14 +258,19 @@ mod tests {
     #[test]
     fn print_does_not_error() {
         let rt = runtime();
-        rt.exec("Test", "test", br#"print("hi", 1, nil, {})"#).unwrap();
+        rt.exec("Test", "test", br#"print("hi", 1, nil, {})"#)
+            .unwrap();
     }
 
     #[test]
     fn exec_is_profiled_per_addon() {
         let rt = runtime();
-        rt.exec("Alpha", "a.lua", b"Big = {} for i = 1, 10000 do Big[i] = i end")
-            .unwrap();
+        rt.exec(
+            "Alpha",
+            "a.lua",
+            b"Big = {} for i = 1, 10000 do Big[i] = i end",
+        )
+        .unwrap();
         rt.exec("Beta", "b.lua", b"local x = 1").unwrap();
         rt.exec("Beta", "b.lua", b"error('boom')").unwrap_err();
         let frame = rt.end_frame();
@@ -276,7 +295,9 @@ mod tests {
             ..ProfilerConfig::default()
         })
         .unwrap();
-        let err = rt.exec("Spinner", "spin.lua", b"while true do end").unwrap_err();
+        let err = rt
+            .exec("Spinner", "spin.lua", b"while true do end")
+            .unwrap_err();
         assert!(err.to_string().contains("watchdog"), "{err}");
 
         let p = rt.profiler();

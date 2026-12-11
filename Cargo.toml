@@ -17,6 +17,7 @@ license = "MIT OR Apache-2.0"
 openstar-protocol = { path = "crates/protocol" }
 openstar-net = { path = "crates/net" }
 openstar-vfs = { path = "crates/vfs" }
+openstar-lua = { path = "crates/lua" }
 
 anyhow = "1"
 thiserror = "1"

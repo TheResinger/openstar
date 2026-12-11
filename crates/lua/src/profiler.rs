@@ -125,9 +125,17 @@ pub struct FrameSample {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Runaway {
     /// Over the warning threshold; logged once per call.
-    Warn { addon: String, label: String, elapsed: Duration },
+    Warn {
+        addon: String,
+        label: String,
+        elapsed: Duration,
+    },
     /// Over the abort threshold: the call should be stopped.
-    Abort { addon: String, label: String, elapsed: Duration },
+    Abort {
+        addon: String,
+        label: String,
+        elapsed: Duration,
+    },
 }
 
 #[derive(Debug)]
@@ -337,11 +345,19 @@ impl Profiler {
             .unwrap_or((addon, label));
 
         if abort_after.is_some_and(|a| elapsed >= a) {
-            return Some(Runaway::Abort { addon, label, elapsed });
+            return Some(Runaway::Abort {
+                addon,
+                label,
+                elapsed,
+            });
         }
         if !warned && elapsed >= warn_after {
             self.stack[0].warned = true;
-            return Some(Runaway::Warn { addon, label, elapsed });
+            return Some(Runaway::Warn {
+                addon,
+                label,
+                elapsed,
+            });
         }
         None
     }
@@ -362,7 +378,12 @@ impl Profiler {
             return (Duration::ZERO, Duration::ZERO);
         }
         let total: Duration = self.history.iter().map(|f| f.lua_time).sum();
-        let worst = self.history.iter().map(|f| f.lua_time).max().unwrap_or_default();
+        let worst = self
+            .history
+            .iter()
+            .map(|f| f.lua_time)
+            .max()
+            .unwrap_or_default();
         (total / n, worst)
     }
 
@@ -465,7 +486,10 @@ mod tests {
         p.end_frame(64);
         assert_eq!(p.history().count(), 2);
         assert_eq!(p.addon("A").unwrap().call_time_per_frame, Duration::ZERO);
-        assert_eq!(p.addon("A").unwrap().peak_frame_time, Duration::from_millis(3));
+        assert_eq!(
+            p.addon("A").unwrap().peak_frame_time,
+            Duration::from_millis(3)
+        );
     }
 
     #[test]
@@ -479,8 +503,14 @@ mod tests {
         assert_eq!(p.check_runaway(t), None);
         p.enter("A", "loop", t, 0);
         assert_eq!(p.check_runaway(at(t, 5)), None);
-        assert!(matches!(p.check_runaway(at(t, 20)), Some(Runaway::Warn { .. })));
+        assert!(matches!(
+            p.check_runaway(at(t, 20)),
+            Some(Runaway::Warn { .. })
+        ));
         assert_eq!(p.check_runaway(at(t, 30)), None);
-        assert!(matches!(p.check_runaway(at(t, 60)), Some(Runaway::Abort { .. })));
+        assert!(matches!(
+            p.check_runaway(at(t, 60)),
+            Some(Runaway::Abort { .. })
+        ));
     }
 }
