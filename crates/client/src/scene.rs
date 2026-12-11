@@ -75,6 +75,13 @@ struct PushConstants {
     mvp: [f32; 16],
     light_dir: [f32; 4],
     tint: [f32; 4],
+    /// Per-draw material params: x = alpha-test cutoff (0 = none), y = 1 when
+    /// opacity comes from the texture alpha (else alpha is 1), z = 1 to invert it,
+    params: [f32; 4],
+    /// Glow: x = source (0 constant, 1 texture alpha, 2 texture alpha inverted),
+    /// y = scale (the constant itself for source 0), z = 1 when the output must be
+    /// premultiplied (the alpha pass, whose blend takes colour as ONE).
+    glow: [f32; 4],
 }
 
 /// How a submesh's material composites with what's already drawn.
@@ -107,6 +114,12 @@ struct DrawCall {
     /// first vertex, so each draw offsets into the shared vertex buffer.
     vertex_offset: i32,
     descriptor_set: vk::DescriptorSet,
+    /// Material params pushed with this draw (see [`PushConstants::params`]).
+    params: [f32; 4],
+    /// Glow source and scale (see [`PushConstants::glow`]).
+    glow: [f32; 2],
+    /// Material is two-sided: drawn with culling off.
+    two_sided: bool,
 }
 
 /// A GPU buffer plus its allocation.
@@ -830,16 +843,12 @@ impl Scene {
                 continue;
             }
             let pm = &piece.model;
-            if !is_skinned(pm) {
-                log::warn!("costume piece (slot {}) not skinned; skipping", piece.slot);
-                continue;
-            }
-            let mut driver = piece_drivers(&pm.bones, &model.bones);
+            let mut driver = piece_driver(pm, &model.bones);
             // Diagnostic: OPENSTAR_ATTACH_WHOLE rigidly binds the entire piece to
             // the body's head bone (id 73), ignoring per-bone drivers.
             if std::env::var("OPENSTAR_ATTACH_WHOLE").is_ok() {
                 if let Some(head) = model.bones.iter().position(|b| b.id == 73) {
-                    driver = vec![Some(head); pm.bones.len()];
+                    driver = vec![Some(head); pm.bones.len().max(1)];
                 }
             }
             let shared = driver.iter().filter(|x| x.is_some()).count();
@@ -1125,10 +1134,12 @@ impl Scene {
     ) {
         let device = &self.device;
         device.cmd_set_cull_mode(cb, cull);
-        let push = PushConstants {
+        let mut push = PushConstants {
             mvp: mvp.to_cols_array(),
             light_dir: [light.x, light.y, light.z, if sky { 1.0 } else { 0.0 }],
             tint: mesh.tint.to_array(),
+            params: [0.0; 4],
+            glow: [0.0; 4],
         };
         device.cmd_bind_vertex_buffers(cb, 0, &[mesh.vertex_buffer.buffer], &[0]);
         device.cmd_bind_index_buffer(cb, mesh.index_buffer.buffer, 0, vk::IndexType::UINT32);
@@ -1141,14 +1152,6 @@ impl Scene {
             &[mesh.skin_set],
             &[],
         );
-        device.cmd_push_constants(
-            cb,
-            self.pipeline_layout,
-            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-            0,
-            push_bytes(&push),
-        );
-
         for (blend, draws) in [
             (Blend::Opaque, &mesh.opaque_draws),
             (Blend::Alpha, &mesh.alpha_draws),
@@ -1163,6 +1166,17 @@ impl Scene {
                 self.pipelines.for_blend(sky, blend),
             );
             for d in draws {
+                push.params = d.params;
+                let premultiply = if blend == Blend::Alpha { 1.0 } else { 0.0 };
+                push.glow = [d.glow[0], d.glow[1], premultiply, 0.0];
+                device.cmd_push_constants(
+                    cb,
+                    self.pipeline_layout,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    push_bytes(&push),
+                );
+                device.cmd_set_cull_mode(cb, if d.two_sided { vk::CullModeFlags::NONE } else { cull });
                 device.cmd_bind_descriptor_sets(
                     cb,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -1331,11 +1345,39 @@ fn build_mesh(
             }
         };
 
+        // Opacity: alpha-tested materials cut out at the reference 0.5; blended ones
+        // take alpha from the texture only when the layer says so (otherwise the
+        // texture alpha is some other channel and the surface is fully opaque).
+        let layer = material.and_then(|m| m.layers.first());
+        let alpha_from_tex = layer.is_some_and(|l| l.opacity_from_colour_alpha());
+        let inverted = layer.is_some_and(|l| l.opacity_inverted());
+        // Glow is only honoured on characters: the sky and planet are already drawn
+        // full-bright and were tuned without it.
+        let (glow_source, glow_scale) = match (layer, atlas_set) {
+            (Some(l), Some(_)) => l.glow(),
+            _ => (0, 0.0),
+        };
+        let cutoff = if material.is_some_and(|m| m.is_alpha_tested()) && alpha_from_tex {
+            0.5
+        } else {
+            0.0
+        };
+        // Non-character meshes (sky, planet) keep their historical behaviour: texture
+        // alpha always drives the blended passes.
+        let alpha_from_tex = alpha_from_tex || atlas_set.is_none();
         let draw = DrawCall {
             first_index: sm.start_index,
             index_count: sm.index_count,
             vertex_offset: sm.start_vertex as i32,
             descriptor_set: set,
+            params: [
+                cutoff,
+                if alpha_from_tex { 1.0 } else { 0.0 },
+                if inverted { 1.0 } else { 0.0 },
+                0.0,
+            ],
+            glow: [glow_source as f32, glow_scale],
+            two_sided: material.is_some_and(|m| m.is_two_sided()),
         };
         match blend {
             Blend::Opaque => opaque_draws.push(draw),
@@ -1678,10 +1720,7 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
     }
     let (mut fmin, mut fmax) = posed_aabb(body, Some(&settled));
     for piece in &costume.pieces {
-        if !is_skinned(&piece.model) {
-            continue;
-        }
-        let driver = piece_drivers(&piece.model.bones, &body.bones);
+        let driver = piece_driver(&piece.model, &body.bones);
         let (pmin, pmax) = posed_aabb(&piece.model, Some(&attachment_skin(&driver, &settled)));
         fmin = fmin.min(pmin);
         fmax = fmax.max(pmax);
@@ -1703,10 +1742,7 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
     }
     for piece in &costume.pieces {
         let pm = &piece.model;
-        if !is_skinned(pm) {
-            continue;
-        }
-        let driver = piece_drivers(&pm.bones, &body.bones);
+        let driver = piece_driver(pm, &body.bones);
         let pskin = attachment_skin(&driver, &body_skin);
         let (pc, pe) = posed_bounds(pm, Some(&pskin));
         println!(
@@ -1741,7 +1777,19 @@ fn character_view(c: &Character, _t: f32) -> (Mat4, Vec3, Vec3) {
         .ok()
         .and_then(|s| s.parse::<f32>().ok())
         .unwrap_or(0.35);
-    let target = c.center - up * (half_h * drop);
+    let mut target = c.center - up * (half_h * drop);
+    let mut dist = dist;
+    // Dev close-up (OPENSTAR_CHAR_ZOOM=<factor>): divide the camera distance and
+    // aim at a point `OPENSTAR_CHAR_FOCUS` half-heights above centre (default 0.8,
+    // ~the head) — for render-accuracy captures of faces.
+    if let Some(zoom) = std::env::var("OPENSTAR_CHAR_ZOOM").ok().and_then(|s| s.parse::<f32>().ok()) {
+        let focus = std::env::var("OPENSTAR_CHAR_FOCUS")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.8);
+        target = c.center - up * (half_h * focus); // `-up` is toward the head
+        dist = (dist - depth) / zoom.max(0.01) + depth;
+    }
     let eye = target + front * dist;
     (Mat4::look_at_rh(eye, target, up), (target - eye).normalize(), up)
 }
@@ -1810,6 +1858,23 @@ fn dangle_bones(bones: &[Bone]) -> Vec<bool> {
     }
     dangle
 }
+
+/// The body bone driving each bone of a costume piece. A piece with per-vertex
+/// skin weights rides the body bone by bone ([`piece_drivers`]). A piece with
+/// none (every vertex on bone 0 — Granok hair spikes, earrings) is authored in
+/// the body's bind space as one rigid part of the head, so all its bones follow
+/// the body's head bone (KeyBoneId 73). Always at least one entry, so a bone-less
+/// piece still gets a one-matrix skin to ride on.
+fn piece_driver(piece: &Model, body_bones: &[Bone]) -> Vec<Option<usize>> {
+    if is_skinned(piece) {
+        return piece_drivers(&piece.bones, body_bones);
+    }
+    let head = body_bones.iter().position(|b| b.id == HEAD_BONE_ID);
+    vec![head; piece.bones.len().max(1)]
+}
+
+/// The head's global KeyBoneId (shared by every race's body and head pieces).
+const HEAD_BONE_ID: u16 = 73;
 
 /// For each piece bone, the body bone index whose skinning matrix drives it: the
 /// bone's own shared id if it has one, else its nearest ancestor's (parents
@@ -2068,10 +2133,12 @@ fn build_pipeline(
         Blend::Opaque => vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
             .blend_enable(false),
+        // Premultiplied: the shader scales colour by alpha itself, so glow can add
+        // light that a mostly-clear surface (Mordesh glass) doesn't attenuate.
         Blend::Alpha => vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)
             .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .src_color_blend_factor(vk::BlendFactor::ONE)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
