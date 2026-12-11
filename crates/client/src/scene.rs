@@ -878,6 +878,62 @@ impl PropAnimator {
             .map(|(w, ib)| *w * *ib)
             .collect()
     }
+
+    /// [`PropAnimator::pose`] with the billboard bones turned toward the
+    /// camera, for a model drawn at `world` seen from `eye` with screen-up
+    /// `up` (world space).
+    fn pose_facing(&self, elapsed_ms: f32, world: Mat4, eye: Vec3, up: Vec3) -> Vec<Mat4> {
+        let mut skin = self.pose(elapsed_ms);
+        billboard_bones(&mut skin, &self.bones, world, eye, up);
+        skin
+    }
+}
+
+/// Turn the skinning matrices of billboard bones (M3 bone flag `0x1`) toward
+/// the camera, as the client's bone update does (`FUN_140300fd0`, the
+/// `flags & 1` case of the `flags & 0x428f` modes). It works on the bone's
+/// skinning matrix in the instance's space, with up `U = (0, 1, 0)`
+/// (`DAT_140c77870`, set in `FUN_1401a3470`):
+///
+/// - `e = −normalize(translation)`, toward the camera;
+/// - X axis ← `|X| · normalize(U × e)`, Y axis ← `|Y| · e`,
+///   Z axis ← `−|Z| · (e × X̂)`; the translation stays.
+///
+/// That space is view space: `ModelVS` passes the palette-transformed
+/// position on as the pixel shader's view position (`ModelPS` fades on its
+/// `−z` and against linear scene depth), so the camera sits at the origin
+/// and `U` is screen up. Cross products don't depend on the frame, so this
+/// is done in world space with the camera's up. If the client's view space
+/// is mirrored, its X axis is flipped, which a round glow doesn't show.
+///
+/// So a bone's XZ plane faces the camera: the planets' atmosphere glow quads
+/// (`PRP_Planet_All_000` material 11, bones 3, 11 and 18) lie in it. The
+/// other modes (0x2, 0x4, 0x8, 0x80, 0x200, 0x4000) are not ported.
+fn billboard_bones(skin: &mut [Mat4], bones: &[Bone], world: Mat4, eye: Vec3, up: Vec3) {
+    let inverse_world = world.inverse();
+    for (m, bone) in skin.iter_mut().zip(bones) {
+        if bone.flags & 0x1 == 0 {
+            continue;
+        }
+        let s = world * *m;
+        let to_bone = s.w_axis.truncate() - eye;
+        if to_bone.length_squared() < 1e-12 {
+            continue;
+        }
+        let e = -to_bone.normalize();
+        let a = up.cross(e).normalize_or_zero();
+        if a == Vec3::ZERO {
+            continue;
+        }
+        let b = e.cross(a);
+        let facing = Mat4::from_cols(
+            (a * s.x_axis.truncate().length()).extend(0.0),
+            (e * s.y_axis.truncate().length()).extend(0.0),
+            (-b * s.z_axis.truncate().length()).extend(0.0),
+            s.w_axis,
+        );
+        *m = inverse_world * facing;
+    }
 }
 
 impl Scene {
@@ -1488,15 +1544,27 @@ impl Scene {
     /// host-mapped skin buffers the draw then reads.
     pub fn update(&mut self) {
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        for pm in &mut self.prop_meshes {
+        // Billboard bones face this frame's camera. A prop mesh's skin buffer
+        // is shared by its placements, so it faces from the first placement
+        // on the shown screen.
+        let camera = self.camera(elapsed_ms / 1000.0).0;
+        let (eye, view) = (camera.eye, camera.view());
+        let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
+        for (i, pm) in self.prop_meshes.iter_mut().enumerate() {
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
-                write_skin_buffer(buf, &anim.pose(elapsed_ms));
+                let world = self
+                    .props
+                    .iter()
+                    .find(|p| p.mesh == i && p.backdrops.contains(&self.backdrop))
+                    .map_or(Mat4::IDENTITY, |p| p.world);
+                write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
         }
+        // Skies are drawn around the camera: the eye is their origin.
         for (meshes, animators) in self.skies.iter_mut().zip(&self.sky_animators) {
             for (mesh, anim) in meshes.iter_mut().zip(animators) {
                 if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
-                    write_skin_buffer(buf, &anim.pose(elapsed_ms));
+                    write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
                 }
             }
         }
@@ -1992,14 +2060,12 @@ fn build_mesh(
 
         if let Some(m) = material.filter(|m| layered == LayeredMaterials::All && atlas_set.is_none() && !m.layers.is_empty()) {
             // Soft-particle materials (flag 0x2000) fade against the scene
-            // depth, which this renderer doesn't copy yet. The one in the
-            // PreGame scenes, the login planet's material 11 (blend 4, family
-            // 6, Glow_001 on layer 1), draws as a solid yellow band across the
-            // planet without it, where the real client shows none, so they are
-            // left out until the fade exists. **PROVISIONAL**.
-            if m.flags & 0x2000 != 0 {
-                continue;
-            }
+            // depth (`ModelPS` t11), which this renderer doesn't copy yet, so
+            // they draw unfaded. The one in the PreGame scenes is the login
+            // planets' atmosphere glow (material 11: camera-facing quads
+            // through each planet's centre, see `billboard_bones`), where the
+            // planet's near half hides the quad anyway and the fade would
+            // only soften the limb. **PROVISIONAL**.
             // Texture slots as `ModelPS` binds them: t0..t3 the layers' colour
             // maps, t4..t7 their normal/mask maps. A missing colour map samples
             // white and a missing mask map the flat `BLANK_Normal`, the fills the

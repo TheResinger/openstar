@@ -435,11 +435,31 @@ with D3DCompiler_47 `D3DDisassemble`).
     12→4.
 - **Material flags.** 0x4000 enables a near fade `sat(depth · 0.2)` and a
   facing fade `sat(|V·N| · 3.333)` (`DAT_140c423f0`, `DAT_140c42390`).
-  0x2000 enables a soft-particle fade (scale 2.0, `DAT_140c422f0`) that needs
-  scene depth; it is **not implemented**, and submeshes with that flag are
-  skipped. The login planet's material 11 (blend 4, family 6) is one: drawn
-  without the fade it is a solid yellow band across the planet, which the
-  real client doesn't show (**PROVISIONAL**).
+  0x2000 enables a soft-particle fade (scale 2.0, `DAT_140c422f0`): `ModelPS`
+  linearises the scene depth from t11 (cb0[12]) and fades by
+  `sat((depth + v1.z) · cb1[29].x + cb1[29].y)`. It is **not implemented**;
+  those submeshes draw unfaded. The only one in the PreGame scenes is the
+  planets' atmosphere glow (see *Atmosphere glow* below), where the planet
+  hides the quad's inner part anyway (**PROVISIONAL**).
+- **Atmosphere glow.** `PRP_Planet_All_000` material 11 (blend 4, family 6,
+  flags 0x6002; layer 1 = `PRP_Planet_Glow_001`, a soft white disc) is
+  submeshes 8 and 12: flat quads (±5.2 in XZ, normal +Y) through the centre
+  of each planet, on bones 11 (main planet, vertex colour cyan), 18 (the
+  grey moon) and 3 (the orange planet). Those bones have flag 0x1, so the
+  bone update (`FUN_140300fd0`) turns their skinning matrices to face the
+  camera (`scene.rs` `billboard_bones`): with `e` toward the camera from the
+  matrix's translation and `U = (0,1,0)` (`DAT_140c77870`), X ←
+  `|X|·normalize(U × e)`, Y ← `|Y|·e`, Z ← `−|Z|·(e × X̂)`. The matrix is
+  `inverse bind × pose × instance` (bone `+0x110` times the animated bone,
+  then `param_1 + 0x9e`) and lives in view space: `ModelVS` passes the
+  palette-transformed position to `ModelPS` as v1, which fades on `−v1.z` and
+  against linear scene depth. So `U` is screen up.
+  - The glow's colour is the forward light below: texture × vertex colour ×
+    SH. Lit by the world-space SH plus the sun term, it got almost no light
+    and didn't show. Lit as `ModelPS` does, it is a faint cyan haze around
+    the planet, like the real client's.
+  - The flag's other modes (0x2, 0x4, 0x8, 0x80 (the planet's flare bones 5
+    and 10), 0x200, 0x4000) are not ported.
 
 Known gaps:
 
@@ -487,8 +507,19 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   (**PROVISIONAL**: we use the static values).
 - **Evaluation** (`FUN_140262900`, verified): the plain SH basis with no
   cosine convolution, `[Y00, −Y1·y, Y1·z, −Y1·x, Y2a·xy, −Y2a·zy, Y20(3z²−1),
-  −Y2a·xz, Y22(x²−y²)]`, plus colour (+0x24) × `saturate(n · dir (+0x2c))`. The
-  forward `ModelPS` evaluates the same SH from cb0[0..6].
+  −Y2a·xz, Y22(x²−y²)]`, plus colour (+0x24) × `saturate(n · dir (+0x2c))`.
+  This is a CPU evaluation; the shaders don't use it.
+- **Forward light** (`ModelPS` forward permutations, e.g. shader 10161 for
+  key 0xA080, family 6 with no layer bits): `diffuse · cb2[6..7] · vcol ·
+  SH(n) + emissive`, then fog toward cb2[0] (cb0[7..9], cb2[2].x = 1 unless
+  material flag 0x8000). There is no sun term. cb0[0..6] is filled in
+  `FUN_1403283c0` by `FUN_140262d50`, the same irradiance-weighted packing
+  as the deferred pass (cb0[7..9] by `FUN_140262750`). Its normal is in the
+  same view space, so `scene.wgsl` evaluates it like `deferred_light`: the
+  normal in the client's view space, the SH unrotated (**PROVISIONAL**, as
+  there). Not done: cb2[6..7] (instance colour × renderer values, taken as
+  1), the rim term toward cb2[9] (instance values +0x40..+0x50, not traced),
+  fog, and normal maps.
 - We light from block 0 of one sky; the client blends several skies by weight.
   Which block feeds the model SH is **PROVISIONAL** (block 0, as the reference
   viewer does).
@@ -541,7 +572,7 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     - k = 3: environment, by the same facing term; w desaturates it.
 - **Constants** (`FUN_14025e420` cb0, `FUN_14025e8c0` cb1):
   - cb1[0..6]: the frame SH packed by `FUN_140262d50`, with irradiance band
-    weights 1, 2/3 and 1/4. This differs from the forward evaluation above.
+    weights 1, 2/3 and 1/4, as the forward `ModelPS` cb0[0..6].
   - cb1[7]: frame +0xb0, the toward-sun vector (world space, copied as is).
   - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a shadow lerp.
   - cb1[9]: +0xa0, the sun track colour × 3, used for specular.
