@@ -10,6 +10,7 @@
 
 mod config;
 mod costume;
+mod dye;
 mod loader;
 mod renderer;
 mod scene;
