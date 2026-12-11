@@ -41,13 +41,15 @@ pub struct Model {
     pub bones: Vec<Bone>,
     /// Animation sequence headers (empty for static models).
     pub animations: Vec<Animation>,
-    /// Whether the model carries a physics table (header slot `0x328`, count > 0).
-    /// WildStar drives tails/ears/hair as soft-body "dangle" chains from that
-    /// table at runtime; we don't simulate it yet, so this gates the interim that
-    /// holds such chains at their bind pose instead of flinging the raw keyframes.
-    /// The table's full layout (4 chains of `{boneCount, rootBone, stiffness,
-    /// damping, …}` behind nested pools) is documented but not yet parsed.
-    pub has_physics: bool,
+    /// Cameras the model carries (header slot `0x328`): the PreGame camera rigs
+    /// (`Camera_Login.m3` id 6, `CharacterCreation_MainScene.m3` id 7) and the
+    /// portrait cameras every player body and creature ships. Look up by id with
+    /// [`Model::camera`].
+    pub cameras: Vec<Camera>,
+    /// Attachment points (header slot `0x260`): where other models attach
+    /// (`AttachToActor` / `FollowActor` in the PreGame Lua). Look up by id with
+    /// [`Model::attachment`].
+    pub attachments: Vec<Attachment>,
     /// Geoset look-up table (header slot `0x200`, one `u32` per geoset id): low 16
     /// bits = the geoset's **key** (0 = never drawn unless a key selects it… see
     /// [`Model::geoset_key`]), bit 16 = on by default. Indexed by
@@ -124,6 +126,61 @@ impl Animation {
     pub fn duration_ms(&self) -> u32 {
         self.end_ms.saturating_sub(self.start_ms)
     }
+}
+
+/// A camera carried by a model: it sits on a bone and looks down that bone's
+/// −Z with +Y up (verified on `Camera_Login.m3`).
+///
+/// Record layout (56 bytes; checked on 9 models, every record agreeing with the
+/// id lookup at slot `0x338`): id `u16@0`, bone `u16@2`, aspect `f32@8`, a FOV
+/// track descriptor `@0x10` (half-float radians), near `f32@0x28`, an unknown
+/// `f32@0x2C` (0.01 on every model sampled), far `f32@0x30`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Camera {
+    /// The camera id the scripts ask for (`AttachCamera(6)` =
+    /// `ModelCamera_Cinematic`, `7` = `Cinematic_01`; portraits use 1, 2, 4, 5).
+    pub id: u16,
+    /// Index into [`Model::bones`] of the bone that carries the camera.
+    pub bone: usize,
+    /// Authored aspect ratio (1.778 on the PreGame rigs, 1.0/1.333 on portraits).
+    pub aspect: f32,
+    /// Field of view in radians, keyed by ms on the model's animation timeline.
+    /// **PROVISIONAL**: assumed vertical (it matches `Login.lua`'s
+    /// `SetCameraFoVNearFar(50, …)` and our vertical-FOV projection).
+    pub fov: Vec<(u32, f32)>,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl Camera {
+    /// The field of view (radians) at `time_ms`: linear between keys, held
+    /// before the first key and after the last. `None` if the track is empty.
+    pub fn fov_at(&self, time_ms: u32) -> Option<f32> {
+        let (first, last) = (self.fov.first()?, self.fov.last()?);
+        if time_ms <= first.0 {
+            return Some(first.1);
+        }
+        if time_ms >= last.0 {
+            return Some(last.1);
+        }
+        let next = self.fov.iter().position(|&(t, _)| t > time_ms)?;
+        let (t0, v0) = self.fov[next - 1];
+        let (t1, v1) = self.fov[next];
+        let f = (time_ms - t0) as f32 / (t1 - t0) as f32;
+        Some(v0 + (v1 - v0) * f)
+    }
+}
+
+/// An attachment point: a bone other models attach to by id.
+///
+/// Records are 4 bytes, `(id u16, bone u16)`; slot `0x270` holds a `u16`
+/// id → record lookup (checked to agree on 7 models). Ids are the client's
+/// `ModelAttachment` enum (`PropMisc01` = 17, `FXMisc07` = 70, …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: u16,
+    /// Index into [`Model::bones`].
+    pub bone: usize,
 }
 
 /// A single decoded vertex.
@@ -298,9 +355,17 @@ const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
 const SLOT_GEOSET_LUT: usize = 0x200;
-/// Physics/dangle-chain table (`u32` count at `0x328`, `i64` offset at `0x330`).
-/// Only its presence (count > 0) is read; the chain records are not yet parsed.
-const SLOT_PHYSICS: usize = 0x328;
+/// Attachment points (4-byte records; see [`Attachment`]). The id → record
+/// lookup at `0x270` is not read: ids are unique, so [`Model::attachment`]
+/// searches the records.
+const SLOT_ATTACHMENTS: usize = 0x260;
+const ATTACHMENT_RECORD_SIZE: usize = 4;
+/// Cameras (56-byte records; see [`Camera`]). An earlier reading took these
+/// for physics presets; the id lookup at `0x338` and the PreGame scripts'
+/// camera ids show they are cameras. As with attachments, the lookup is not read.
+const SLOT_CAMERAS: usize = 0x328;
+const CAMERA_RECORD_SIZE: usize = 56;
+const CAMERA_FOV_TRACK: usize = 0x10;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
 
@@ -414,7 +479,16 @@ impl Model {
         let bones = read_bones(bytes)?;
         let bone_map = read_bone_map(bytes)?;
         let animations = read_animations(bytes)?;
-        let has_physics = u32_at(bytes, SLOT_PHYSICS).unwrap_or(0) != 0;
+        // Neither table is needed to draw the model, so a bad one is dropped
+        // with a warning instead of failing the parse.
+        let cameras = read_cameras(bytes, bones.len()).unwrap_or_else(|e| {
+            log::warn!("m3: camera table unreadable: {e}");
+            Vec::new()
+        });
+        let attachments = read_attachments(bytes, bones.len()).unwrap_or_else(|e| {
+            log::warn!("m3: attachment table unreadable: {e}");
+            Vec::new()
+        });
 
         let geometry_count = u32_at(bytes, SLOT_GEOMETRY)? as usize;
         let (vertices, indices, submeshes) = if geometry_count == 0 {
@@ -433,9 +507,20 @@ impl Model {
             aabb_max,
             bones,
             animations,
-            has_physics,
+            cameras,
+            attachments,
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
         })
+    }
+
+    /// The camera with this id (`AttachCamera(id)`), if the model carries one.
+    pub fn camera(&self, id: u16) -> Option<&Camera> {
+        self.cameras.iter().find(|c| c.id == id)
+    }
+
+    /// The attachment point with this id, if the model has one.
+    pub fn attachment(&self, id: u16) -> Option<&Attachment> {
+        self.attachments.iter().find(|a| a.id == id)
     }
 
     /// Triangle count across every submesh.
@@ -605,6 +690,57 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
         });
     }
     Ok(animations)
+}
+
+/// Read the camera table (slot `0x328`). A camera whose bone is out of range is
+/// skipped with a warning rather than failing the model.
+fn read_cameras(bytes: &[u8], bone_count: usize) -> Result<Vec<Camera>> {
+    if u32_at(bytes, SLOT_CAMERAS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) = resolve_array(bytes, SLOT_CAMERAS, HEADER_SIZE, CAMERA_RECORD_SIZE)?;
+    let nested = data + align_up_16(count * CAMERA_RECORD_SIZE);
+    let mut cameras = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = data + i * CAMERA_RECORD_SIZE;
+        let id = u16_at(bytes, r)?;
+        let bone = u16_at(bytes, r + 2)? as usize;
+        if bone >= bone_count {
+            log::warn!("m3: camera {id} sits on bone {bone} of {bone_count}; skipped");
+            continue;
+        }
+        cameras.push(Camera {
+            id,
+            bone,
+            aspect: f32_at(bytes, r + 8)?,
+            fov: read_half_track(bytes, nested, r + CAMERA_FOV_TRACK)?,
+            near: f32_at(bytes, r + 0x28)?,
+            far: f32_at(bytes, r + 0x30)?,
+        });
+    }
+    Ok(cameras)
+}
+
+/// Read the attachment points (slot `0x260`). Points on an out-of-range bone
+/// are skipped with a warning.
+fn read_attachments(bytes: &[u8], bone_count: usize) -> Result<Vec<Attachment>> {
+    if u32_at(bytes, SLOT_ATTACHMENTS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) =
+        resolve_array(bytes, SLOT_ATTACHMENTS, HEADER_SIZE, ATTACHMENT_RECORD_SIZE)?;
+    let mut attachments = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = data + i * ATTACHMENT_RECORD_SIZE;
+        let id = u16_at(bytes, r)?;
+        let bone = u16_at(bytes, r + 2)? as usize;
+        if bone >= bone_count {
+            log::warn!("m3: attachment {id} sits on bone {bone} of {bone_count}; skipped");
+            continue;
+        }
+        attachments.push(Attachment { id, bone });
+    }
+    Ok(attachments)
 }
 
 /// Read the skeleton bones with their translation + rotation tracks (slot
@@ -830,6 +966,16 @@ fn read_half3_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32
         ));
     }
     Ok(out)
+}
+
+/// A scalar half-float track: one IEEE-754 half per key (a camera's FOV).
+fn read_half_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, f32)>> {
+    let (times, values) = read_track_header(bytes, nested, desc, 2)?;
+    Ok(times
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| (t, half_to_f32(u16_le(bytes, values + i * 2))))
+        .collect())
 }
 
 /// A `Quaternion16` track: four `int16` per key, each scaled by [`ROTATION_SCALE`].
@@ -1231,6 +1377,98 @@ mod tests {
         assert!(model.submeshes.is_empty());
         assert!(model.bones.is_empty());
         assert!(model.animations.is_empty());
+    }
+
+    /// A model with `bone_count` bare root bones, plus room past them for the
+    /// caller's tables. Returns the buffer and the first free offset.
+    fn model_with_bones(bone_count: usize, extra: usize) -> (Vec<u8>, usize) {
+        let bone_table = HEADER_SIZE;
+        let free = bone_table + align_up_16(bone_count * BONE_RECORD_SIZE);
+        let mut buf = vec![0u8; free + extra];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        write_u32(&mut buf, SLOT_BONES, bone_count as u32);
+        write_i64(&mut buf, SLOT_BONES + 8, 0);
+        for i in 0..bone_count {
+            write_u16(&mut buf, bone_table + i * BONE_RECORD_SIZE + BONE_PARENT, NO_PARENT);
+        }
+        (buf, free)
+    }
+
+    #[test]
+    fn parses_cameras_and_attachments() {
+        // Shaped like CharacterCreation_MainScene.m3: camera 7 on a bone with an
+        // animated FOV (35° → 30°), plus attachment points such as PropMisc01.
+        let (mut buf, cams) = model_with_bones(3, 512);
+        write_u32(&mut buf, SLOT_CAMERAS, 2);
+        write_i64(&mut buf, SLOT_CAMERAS + 8, (cams - HEADER_SIZE) as i64);
+        let nested = cams + align_up_16(2 * CAMERA_RECORD_SIZE);
+
+        write_u16(&mut buf, cams, 7); // id
+        write_u16(&mut buf, cams + 2, 2); // bone
+        write_f32(&mut buf, cams + 8, 1.7778);
+        write_u32(&mut buf, cams + CAMERA_FOV_TRACK, 2);
+        write_i64(&mut buf, cams + CAMERA_FOV_TRACK + TRACK_KEYS_PTR, 0);
+        write_i64(&mut buf, cams + CAMERA_FOV_TRACK + TRACK_VALUES_PTR, 16);
+        write_f32(&mut buf, cams + 0x28, 0.1);
+        write_f32(&mut buf, cams + 0x30, 512.0);
+        write_u32(&mut buf, nested, 0);
+        write_u32(&mut buf, nested + 4, 1000);
+        write_u16(&mut buf, nested + 16, 0x3C00); // 1.0 rad
+        write_u16(&mut buf, nested + 18, 0x3800); // 0.5 rad
+        // A second camera on a bone the model doesn't have: skipped.
+        write_u16(&mut buf, cams + CAMERA_RECORD_SIZE, 6);
+        write_u16(&mut buf, cams + CAMERA_RECORD_SIZE + 2, 9);
+
+        let atts = nested + 64;
+        write_u32(&mut buf, SLOT_ATTACHMENTS, 3);
+        write_i64(&mut buf, SLOT_ATTACHMENTS + 8, (atts - HEADER_SIZE) as i64);
+        for (i, (id, bone)) in [(17u16, 1u16), (76, 2), (99, 5)].into_iter().enumerate() {
+            write_u16(&mut buf, atts + i * 4, id);
+            write_u16(&mut buf, atts + i * 4 + 2, bone);
+        }
+
+        let model = Model::parse(&buf).expect("model parses");
+        assert_eq!(model.cameras.len(), 1);
+        let cam = model.camera(7).expect("camera 7");
+        assert_eq!(cam.bone, 2);
+        assert_eq!(cam.aspect, 1.7778);
+        assert_eq!(cam.fov, vec![(0, 1.0), (1000, 0.5)]);
+        assert_eq!((cam.near, cam.far), (0.1, 512.0));
+        assert_eq!(cam.fov_at(0), Some(1.0));
+        assert_eq!(cam.fov_at(500), Some(0.75));
+        assert_eq!(cam.fov_at(5000), Some(0.5));
+        assert!(model.camera(6).is_none());
+
+        assert_eq!(model.attachments.len(), 2);
+        assert_eq!(model.attachment(17), Some(&Attachment { id: 17, bone: 1 }));
+        assert_eq!(model.attachment(76).map(|a| a.bone), Some(2));
+        assert!(model.attachment(99).is_none());
+    }
+
+    #[test]
+    fn bad_camera_table_does_not_fail_the_model() {
+        let (mut buf, _) = model_with_bones(1, 0);
+        write_u32(&mut buf, SLOT_CAMERAS, 4);
+        write_i64(&mut buf, SLOT_CAMERAS + 8, 1 << 20); // past the end
+        let model = Model::parse(&buf).expect("model still parses");
+        assert!(model.cameras.is_empty());
+        assert_eq!(model.bones.len(), 1);
+    }
+
+    #[test]
+    fn camera_fov_holds_a_single_key() {
+        let cam = Camera {
+            id: 6,
+            bone: 3,
+            aspect: 1.7778,
+            fov: vec![(0, 0.8726)],
+            near: 0.1,
+            far: 512.0,
+        };
+        assert_eq!(cam.fov_at(0), Some(0.8726));
+        assert_eq!(cam.fov_at(106_667), Some(0.8726));
+        assert_eq!(Camera { fov: Vec::new(), ..cam }.fov_at(0), None);
     }
 
     #[test]

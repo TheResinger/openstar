@@ -373,6 +373,27 @@ fn main() -> ExitCode {
                     println!(
                         "  bone order: {out_of_order} with parent >= self; {no_rot} no-rot, {no_trans} no-trans tracks"
                     );
+                    for c in &m.cameras {
+                        let (lo, hi) = c.fov.iter().fold((f32::MAX, f32::MIN), |(a, b), &(_, v)| {
+                            (a.min(v), b.max(v))
+                        });
+                        println!(
+                            "  camera {}: bone {} aspect {:.3} fov {:.1}..{:.1} deg ({} keys) near {} far {}",
+                            c.id,
+                            c.bone,
+                            c.aspect,
+                            lo.to_degrees(),
+                            hi.to_degrees(),
+                            c.fov.len(),
+                            c.near,
+                            c.far,
+                        );
+                    }
+                    if !m.attachments.is_empty() {
+                        let list: Vec<String> =
+                            m.attachments.iter().map(|a| format!("{}→{}", a.id, a.bone)).collect();
+                        println!("  attachments (id→bone): {}", list.join(" "));
+                    }
                     if std::env::var("OPENSTAR_M3_BONEIDS").is_ok() {
                         let keyed: std::collections::BTreeSet<u16> =
                             m.bones.iter().map(|b| b.id).filter(|&id| id != 0xFFFF).collect();
