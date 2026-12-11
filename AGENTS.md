@@ -21,7 +21,7 @@ in-world gameplay are not built yet.
 | `openstar-protocol` | `crates/protocol` | Wire format: 6-byte frame header `[u32 size][u16 opcode]`, opcodes, bit-packed reader/writer (`bits`), `PacketCrypt` (`crypt`), SRP6 (`srp6`), RC4 (`rc4`), message bodies (`messages`). No I/O. |
 | `openstar-net` | `crates/net` | TCP connections: STS auth (`sts`, port 6600), realm (23115) and world connections, emits `NetEvent`s to the client. |
 | `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables. |
-| `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, **PROVISIONAL** until RE confirms), `ApiModule` trait for native libraries addons `require` (`Apollo`, `Window`, ...). No I/O. See `LUA_API.md`. |
+| `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, **PROVISIONAL** until RE confirms), `ApiModule` trait for native libraries addons `require` (`Apollo`, `Window`, ...), per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. See `LUA_API.md`. |
 | `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `scene.rs` + `scene.wgsl` (3D scene), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`. |
 
 Dependency direction: `client → net → protocol`, `client → vfs`. Keep `protocol`
@@ -86,6 +86,10 @@ The renderer can be checked without anyone looking at the screen:
   `--dump-atlas <race> <sex> <out_dir>` writes the composited skin atlas;
   `--dump-account <email> <password>` logs in to the live server and dumps
   each character's real costume. `OPENSTAR_ATLAS_SKIP=<slot>,...` drops atlas layers.
+- Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
+  `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
+  `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning
+  thresholds; `OPENSTAR_LUA_WATCHDOG_ABORT_MS` aborts runaway calls.
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;
   grep for them before adding a new one, and document any you add for others to use.
 
