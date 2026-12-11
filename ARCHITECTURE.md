@@ -458,8 +458,12 @@ with D3DCompiler_47 `D3DDisassemble`).
     SH. Lit by the world-space SH plus the sun term, it got almost no light
     and didn't show. Lit as `ModelPS` does, it is a faint cyan haze around
     the planet, like the real client's.
-  - The flag's other modes (0x2, 0x4, 0x8, 0x80 (the planet's flare bones 5
-    and 10), 0x200, 0x4000) are not ported.
+  - Flag 0x80 (tested before 0x1) turns the matrix the same way but points
+    Z at the camera: X ← `|X|·X̂`, Y ← `|Y|·(e × X̂)`, Z ← `|Z|·e`. The
+    planet's bones 5 and 10 carry it, under the limb shells of materials 7
+    and 8 (blend 4). Unturned, the main planet's shell (submesh 6) showed as
+    a jagged band across its lower left.
+  - The other modes (0x2, 0x4, 0x8, 0x200, 0x4000) are not ported.
 
 Known gaps:
 
@@ -477,8 +481,23 @@ Known gaps:
   uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
   CC_LIT light rigs, whose M3 lights are not decoded. Layer normal maps do not
   bend the lighting normal yet.
-- **UV modes.** Layer +0x120 (default 3) indexes a runtime-initialised table
-  (`DAT_140c79e10`) that isn't decoded. Layer +0x124 is unknown (seen 0, 7, 9).
+- **UV modes.** Layer +0x120 (default 3) indexes a table of 4×4 matrices
+  (`DAT_140c79e10`); entry `m` scales by `2^(m − 3)` (`scene.rs`
+  `uv_mode_scale`). Layer +0x124 is unknown (seen 0, 7, 9).
+- **Texture animations.** Submesh `+0x30` holds a `u16` per layer
+  (`FUN_1403283c0`): `0xFFFF`, or an index into header slot `0x1E0`
+  (152-byte records, `m3::TextureAnimation`). Those records carry scale
+  (+0x08), rotation (+0x38) and translation (+0x68) tracks in the bones'
+  formats, evaluated with the bones in `FUN_140300fd0` (its `0x20` step)
+  into `M = scale · rotation · translation`. The layer's UV matrix is the
+  mode matrix times `D · M⁻¹ · D` (row vectors; `FUN_1401afc20` is a 4×4
+  inverse, `D` = `DAT_140dc0d60` maps v to 1 − v). `scene.rs`
+  `TextureAnimator` rewrites the layer's rows of the material constants
+  every frame, on the bones' looped sequence.
+  - The login planet's green runes (submesh 7, material 9, rigid to the
+    root bone) scroll this way: animation 3 moves U from 0 to 20 over the
+    666.6 s loop. The orange planet's layers use animations 0–2.
+  - The blend tracks after each (+0x20, +0x50, +0x80) are not read.
 
 ### Sky lighting
 
@@ -864,6 +883,18 @@ screen. Each frame:
   placement, including a 180° flip about X (they hang from the ceiling), is
   only in the bind matrix. Bones with tracks have identity binds on every rig
   used here. **PROVISIONAL** for bones that have only some tracks.
+  - That is not what the client's bone update does for a model it skins
+    (`FUN_140300fd0`). There, a missing scale, rotation or translation track
+    takes the parent's scale (unless bone flag 0x10), the parent's rotation
+    (unless 0x20) and zero translation; the bind matrix isn't read. Skinned
+    props and sky models are posed that way (`backdrop::prop_pose`, without
+    the inheritance; **PROVISIONAL**). The rigs keep the bind for their
+    attachment points; how the client places those is not traced.
+  - `PRP_Planet_All_000` shows the difference: its untracked limb-shell bone
+    10 has inverse-bind scale 1.0127 and its halo bone 11 has 0.794. Posed
+    at the bind, the shell lay exactly on the planet surface (same radius,
+    2.913) and the two fought in dashes along the limb, and the halo was
+    26% too large.
 - `Sky\Character_Creation_New01.sky` (WorldSky 383) has **no sky models**. The
   char-select backdrop is the room prop alone.
 - Characters are Y-up models that face +Z. The first renderer flipped Y twice

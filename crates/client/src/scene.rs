@@ -78,6 +78,60 @@ struct MaterialUniform {
     /// (`m3::Material::layer_reads_textures`); zw: the lighting-material ids
     /// (`m3::Material::light_ids`) of a deferred-lit material, else −1.
     combine: [f32; 4],
+    /// Per-layer animated texture transform, two rows per layer applied
+    /// after the UV-mode scale: `u' = r0.x·u + r0.y·v + r0.w`, `v'` from r1
+    /// (see [`TextureAnimator`]). Identity for unanimated layers.
+    uv_transform: [[f32; 4]; 8],
+}
+
+/// Byte offset of [`MaterialUniform::uv_transform`].
+const UV_TRANSFORM_OFFSET: usize = 4 * 4 * 30;
+
+/// The identity rows of [`MaterialUniform::uv_transform`].
+const UV_IDENTITY: [[f32; 4]; 8] = {
+    let mut rows = [[0.0; 4]; 8];
+    let mut i = 0;
+    while i < 4 {
+        rows[2 * i][0] = 1.0;
+        rows[2 * i + 1][1] = 1.0;
+        i += 1;
+    }
+    rows
+};
+
+/// Animates one material layer's texture coordinates from an M3 texture
+/// animation (`m3::TextureAnimation`, picked by the submesh's
+/// `uv_animations`), rewriting that layer's rows of the mesh's material
+/// constants each frame. The client evaluates the tracks in its bone update
+/// (`FUN_140300fd0`, the `0x20` step) and hands the layer
+/// `D · M⁻¹ · D` (row vectors) after the layer's UV-mode matrix
+/// (`FUN_1403283c0`), where `M = scale · rotation · translation`,
+/// `FUN_1401afc20` is the inverse and `D` (`DAT_140dc0d60`, last row
+/// `DAT_140b7aee0` = (0, 1, 0, 1)) maps v to 1 − v. The tracks share the
+/// model's timeline with its bones, so they loop the same sequence.
+struct TextureAnimator {
+    /// Byte offset of the layer's two rows in the mesh's material buffer.
+    offset: usize,
+    animation: openstar_vfs::m3::TextureAnimation,
+    start_ms: f32,
+    length_ms: f32,
+}
+
+impl TextureAnimator {
+    fn rows(&self, elapsed_ms: f32) -> [[f32; 4]; 2] {
+        let t = self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0));
+        let a = &self.animation;
+        let scale = if a.scale.is_empty() { Vec3::ONE } else { sample_vec3(&a.scale, t) };
+        let m = Mat4::from_scale_rotation_translation(
+            scale,
+            sample_quat(&a.rotation, t),
+            sample_vec3(&a.translation, t),
+        );
+        let flip = Mat4::from_cols(Vec4::X, -Vec4::Y, Vec4::Z, Vec4::new(0.0, 1.0, 0.0, 1.0));
+        let uv = flip * m.inverse() * flip;
+        let (r0, r1) = (uv.row(0), uv.row(1));
+        [[r0.x, r0.y, 0.0, r0.w], [r1.x, r1.y, 0.0, r1.w]]
+    }
 }
 
 /// The UV scale of a layer's UV mode (`MaterialLayer::uv_mode`, layer
@@ -86,8 +140,8 @@ struct MaterialUniform {
 /// hands `ModelVS` two rows of it per layer (`FUN_1403283c0`). Entry `m` is
 /// `diag(s, s, s, 1)` with translation `(0, 1 − s, 0)` for `s = 2^(m − 3)`:
 /// mode 3 (the default) is the identity, mode 5 tiles 4×.
-/// **PROVISIONAL**: a layer with an animated texture transform (its index is
-/// not 0xFFFF) multiplies this by the animated matrix; that is not applied.
+/// A layer with an animated texture transform then takes that transform as
+/// well ([`TextureAnimator`]).
 fn uv_mode_scale(mode: u32) -> f32 {
     match mode {
         0..=7 => 2f32.powi(mode as i32 - 3),
@@ -98,7 +152,7 @@ fn uv_mode_scale(mode: u32) -> f32 {
 /// Bytes between consecutive [`MaterialUniform`]s in a mesh's uniform buffer:
 /// the struct rounded up to the largest `minUniformBufferOffsetAlignment`
 /// Vulkan allows (256).
-const MATERIAL_UNIFORM_STRIDE: usize = 512;
+const MATERIAL_UNIFORM_STRIDE: usize = 768;
 
 impl MaterialUniform {
     /// The legacy single-texture path (layer count 0).
@@ -111,6 +165,7 @@ impl MaterialUniform {
         fades: [0.0, 1.0, 0.0, 1.0],
         uv_scale: [1.0; 4],
         combine: [0.0; 4],
+        uv_transform: UV_IDENTITY,
     };
 
     /// The constants for an M3 material's first four layers.
@@ -311,6 +366,7 @@ fn build_dome_mesh(
         skin_set: shared.identity_skin_set,
         skin_buffer: None,
         material_buffer: None,
+        texture_animators: Vec::new(),
         dome: true,
     })
 }
@@ -544,6 +600,8 @@ struct Mesh {
     skin_buffer: Option<GpuBuffer>,
     /// This mesh's layered-material constants, when it has any.
     material_buffer: Option<GpuBuffer>,
+    /// Layers whose texture coordinates animate (rows in `material_buffer`).
+    texture_animators: Vec<TextureAnimator>,
     /// The sky dome: drawn with the dome colour (`scene.wgsl` `sky_dome`)
     /// instead of a texture.
     dome: bool,
@@ -575,6 +633,23 @@ fn destroy_character(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, c:
 }
 
 impl Mesh {
+    /// Write this frame's animated texture transforms (see
+    /// [`TextureAnimator`]) into the host-mapped material constants.
+    fn animate_textures(&mut self, elapsed_ms: f32) {
+        if self.texture_animators.is_empty() {
+            return;
+        }
+        let Some(alloc) = self.material_buffer.as_mut().and_then(|b| b.allocation.as_mut()) else { return };
+        let Some(dst) = alloc.mapped_slice_mut() else { return };
+        for a in &self.texture_animators {
+            let rows = a.rows(elapsed_ms);
+            let bytes = bytemuck_cast(&rows);
+            if let Some(d) = dst.get_mut(a.offset..a.offset + bytes.len()) {
+                d.copy_from_slice(bytes);
+            }
+        }
+    }
+
     fn destroy(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
         unsafe {
             let mut alloc = allocator.lock().unwrap();
@@ -844,7 +919,7 @@ struct PlacedProp {
     backdrops: Vec<Backdrop>,
 }
 
-/// Loops a skinned prop's sequence: `rig_pose(t) · inverse_bind` per bone.
+/// Loops a skinned prop's sequence: `prop_pose(t) · inverse_bind` per bone.
 struct PropAnimator {
     bones: Vec<Bone>,
     inverse_bind: Vec<Mat4>,
@@ -857,22 +932,28 @@ impl PropAnimator {
     /// looping sequence. **PROVISIONAL**: which sequence an unanimated actor or
     /// map prop plays has not been confirmed in the binary.
     fn new(model: &Model) -> Option<PropAnimator> {
+        let (start_ms, length_ms) = PropAnimator::sequence(model)?;
+        Some(PropAnimator {
+            bones: model.bones.clone(),
+            inverse_bind: model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect(),
+            start_ms,
+            length_ms,
+        })
+    }
+
+    /// The looped sequence's start and length in ms.
+    fn sequence(model: &Model) -> Option<(f32, f32)> {
         let anim = model
             .animations
             .iter()
             .find(|a| a.sequence_id == 150 && a.end_ms > a.start_ms)
             .or_else(|| model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms))?;
-        Some(PropAnimator {
-            bones: model.bones.clone(),
-            inverse_bind: model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect(),
-            start_ms: anim.start_ms as f32,
-            length_ms: (anim.end_ms - anim.start_ms) as f32,
-        })
+        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
     }
 
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
         let t = self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0));
-        backdrop::rig_pose(&self.bones, t)
+        backdrop::prop_pose(&self.bones, t)
             .iter()
             .zip(&self.inverse_bind)
             .map(|(w, ib)| *w * *ib)
@@ -889,15 +970,17 @@ impl PropAnimator {
     }
 }
 
-/// Turn the skinning matrices of billboard bones (M3 bone flag `0x1`) toward
-/// the camera, as the client's bone update does (`FUN_140300fd0`, the
-/// `flags & 1` case of the `flags & 0x428f` modes). It works on the bone's
-/// skinning matrix in the instance's space, with up `U = (0, 1, 0)`
-/// (`DAT_140c77870`, set in `FUN_1401a3470`):
+/// Turn the skinning matrices of billboard bones (M3 bone flags `0x1` and
+/// `0x80`) toward the camera, as the client's bone update does
+/// (`FUN_140300fd0`, two of the `flags & 0x428f` modes; `0x80` is tested
+/// first). It works on the bone's skinning matrix in the instance's space,
+/// with up `U = (0, 1, 0)` (`DAT_140c77870`, set in `FUN_1401a3470`),
+/// `e = −normalize(translation)` toward the camera and `X̂ = normalize(U × e)`;
+/// the translation stays, each axis keeps its length:
 ///
-/// - `e = −normalize(translation)`, toward the camera;
-/// - X axis ← `|X| · normalize(U × e)`, Y axis ← `|Y| · e`,
-///   Z axis ← `−|Z| · (e × X̂)`; the translation stays.
+/// - `0x1`: X ← X̂, Y ← e, Z ← −(e × X̂), so the bone's XZ plane faces the
+///   camera;
+/// - `0x80`: X ← X̂, Y ← e × X̂, Z ← e, so its XY plane does.
 ///
 /// That space is view space: `ModelVS` passes the palette-transformed
 /// position on as the pixel shader's view position (`ModelPS` fades on its
@@ -906,13 +989,15 @@ impl PropAnimator {
 /// is done in world space with the camera's up. If the client's view space
 /// is mirrored, its X axis is flipped, which a round glow doesn't show.
 ///
-/// So a bone's XZ plane faces the camera: the planets' atmosphere glow quads
-/// (`PRP_Planet_All_000` material 11, bones 3, 11 and 18) lie in it. The
-/// other modes (0x2, 0x4, 0x8, 0x80, 0x200, 0x4000) are not ported.
+/// In `PRP_Planet_All_000` the atmosphere glow quads (material 11) hang on
+/// `0x1` bones 3, 11 and 18, and the limb shells of materials 7 and 8 on
+/// `0x80` bones 5 and 10: without the turn, the main planet's shell showed
+/// as a jagged band across its lower left. The other modes (0x2, 0x4, 0x8,
+/// 0x200, 0x4000) are not ported.
 fn billboard_bones(skin: &mut [Mat4], bones: &[Bone], world: Mat4, eye: Vec3, up: Vec3) {
     let inverse_world = world.inverse();
     for (m, bone) in skin.iter_mut().zip(bones) {
-        if bone.flags & 0x1 == 0 {
+        if bone.flags & 0x81 == 0 {
             continue;
         }
         let s = world * *m;
@@ -926,10 +1011,11 @@ fn billboard_bones(skin: &mut [Mat4], bones: &[Bone], world: Mat4, eye: Vec3, up
             continue;
         }
         let b = e.cross(a);
+        let (y, z) = if bone.flags & 0x80 != 0 { (b, e) } else { (e, -b) };
         let facing = Mat4::from_cols(
             (a * s.x_axis.truncate().length()).extend(0.0),
-            (e * s.y_axis.truncate().length()).extend(0.0),
-            (-b * s.z_axis.truncate().length()).extend(0.0),
+            (y * s.y_axis.truncate().length()).extend(0.0),
+            (z * s.z_axis.truncate().length()).extend(0.0),
             s.w_axis,
         );
         *m = inverse_world * facing;
@@ -1551,6 +1637,7 @@ impl Scene {
         let (eye, view) = (camera.eye, camera.view());
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         for (i, pm) in self.prop_meshes.iter_mut().enumerate() {
+            pm.mesh.animate_textures(elapsed_ms);
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
                 let world = self
                     .props
@@ -1563,6 +1650,7 @@ impl Scene {
         // Skies are drawn around the camera: the eye is their origin.
         for (meshes, animators) in self.skies.iter_mut().zip(&self.sky_animators) {
             for (mesh, anim) in meshes.iter_mut().zip(animators) {
+                mesh.animate_textures(elapsed_ms);
                 if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
                     write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
                 }
@@ -2046,6 +2134,20 @@ fn build_mesh(
         view
     };
     let mut uniforms: Vec<u8> = Vec::new();
+    let mut texture_animators: Vec<TextureAnimator> = Vec::new();
+    // The timeline texture animations loop over: the sequence the bones play
+    // (`PropAnimator::new`), else the tracks' whole length.
+    let sequence = PropAnimator::sequence(model).unwrap_or_else(|| {
+        let end = model
+            .texture_animations
+            .iter()
+            .flat_map(|a| {
+                a.scale.iter().map(|k| k.0).chain(a.rotation.iter().map(|k| k.0)).chain(a.translation.iter().map(|k| k.0))
+            })
+            .max()
+            .unwrap_or(0);
+        (0.0, end as f32)
+    });
     // (blend group, index in it, layer views, offset into `uniforms`).
     let mut layered_draws: Vec<(Blend, usize, [vk::ImageView; 8], usize)> = Vec::new();
 
@@ -2086,6 +2188,16 @@ fn build_mesh(
             let offset = uniforms.len();
             uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m)]));
             uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
+            for (layer, &index) in sm.uv_animations.iter().enumerate().take(m.layers.len().min(4)) {
+                if let Some(animation) = model.texture_animations.get(usize::from(index)) {
+                    texture_animators.push(TextureAnimator {
+                        offset: offset + UV_TRANSFORM_OFFSET + 2 * 16 * layer,
+                        animation: animation.clone(),
+                        start_ms: sequence.0,
+                        length_ms: sequence.1,
+                    });
+                }
+            }
             let draw = DrawCall {
                 first_index: sm.start_index,
                 index_count: sm.index_count,
@@ -2229,6 +2341,7 @@ fn build_mesh(
         skin_set,
         skin_buffer,
         material_buffer,
+        texture_animators,
         dome: false,
     })
 }
