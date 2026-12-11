@@ -185,14 +185,6 @@ fn to_client_view(d: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(d, right), dot(d, up), dot(d, cross(up, right)));
 }
 
-fn sky_sh(n: vec3<f32>) -> vec3<f32> {
-    var c = eval_sh(0u, n);
-    // Plus the sky's directional light (`FUN_140262900`: colour at +0x24 times
-    // saturate(n . dir at +0x2c)).
-    c += lighting.sh[10].rgb * clamp(dot(n, lighting.sh[9].xyz), 0.0, 1.0);
-    return c;
-}
-
 fn table_texel(i: u32) -> vec4<f32> {
     let t = light_tables[i];
     return vec4<f32>(unpack2x16float(t.x), unpack2x16float(t.y));
@@ -440,8 +432,13 @@ fn layered(in: VsOut) -> vec4<f32> {
     // **PROVISIONAL**: which lighting the client gives sky models is not yet
     // traced; the old single-texture path drew them full-bright too.
     // Deferred-lit materials (lighting ids in combine.zw) take the client's
-    // deferred light when the lighting tables loaded; the rest are lit by
-    // the forward path's SH plus directional term.
+    // deferred light when the lighting tables loaded. The rest are lit like
+    // the forward `ModelPS`: the frame SH alone, no sun term, from cb0[0..6],
+    // which `FUN_1403283c0` fills with the same irradiance-weighted packing
+    // (`FUN_140262d50`) as the deferred pass. Its normals are in the same
+    // view space (the instance palette maps to view space: the shader fades
+    // on `-v1.z` and against linear scene depth), so the light is evaluated
+    // there, with the SH unrotated, as `deferred_light` does (PROVISIONAL).
     var rgb: vec3<f32>;
     if (pc.light_dir.w > 0.5) {
         rgb = diffuse * in.colour.rgb + emissive;
@@ -452,7 +449,7 @@ fn layered(in: VsOut) -> vec4<f32> {
             clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
         );
     } else {
-        rgb = diffuse * sky_sh(world_normal) * in.colour.rgb + emissive;
+        rgb = diffuse * irradiance_sh(to_client_view(world_normal)) * in.colour.rgb + emissive;
     }
     rgb *= pc.tint.rgb;
 
