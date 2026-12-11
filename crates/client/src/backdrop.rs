@@ -154,16 +154,12 @@ fn table_string(fs: &FileSystem, table: &str, id: u32, field: &str) -> Option<St
 }
 
 /// Map props placed faithfully but held back from drawing because the renderer
-/// cannot shade their materials yet. `CharacterCreation_BG_001.m3` (the
-/// character-select room) is additive planes with black-and-white mask textures
-/// plus a 12.5k-vertex shell textured `BLANK_Grey`; its vertex colours are flat
-/// grey (127/128), so its colour comes from the material layers. The layered
-/// material path (`scene.rs`, `scene.wgsl`) now draws it with the client's layer
-/// selectors and combine, but under our stand-in lighting (no sky SH / CC_LIT
-/// rig lighting yet) the room still comes out washed cyan-white: the blend-2
-/// vignette plane (material 0) reads as a grey veil and the additive scanlines
-/// (material 1) as bright white. `OPENSTAR_SHOW_ALL_PROPS=1` draws it anyway.
-const UNSHADED_PROPS: &[&str] = &["charactercreation_bg_001.m3"];
+/// cannot shade their materials yet; `OPENSTAR_SHOW_ALL_PROPS=1` draws them
+/// anyway. Empty for now: the character-select room
+/// (`CharacterCreation_BG_001.m3`) was held back while it rendered washed
+/// cyan-white under the stand-in light, and draws since the layered path is lit
+/// by the sky's model lighting (its sky has none, so only emissive shows).
+const UNSHADED_PROPS: &[&str] = &[];
 
 /// Whether `path` is one of the [`UNSHADED_PROPS`].
 pub fn is_unshaded_prop(path: &str) -> bool {

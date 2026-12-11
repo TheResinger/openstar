@@ -316,7 +316,9 @@ way to verify the renderer; `OPENSTAR_SCENE_ONLY=1` hides the UI for debugging.
 
 Props, the pedestal and the alarm lights are drawn through a layered path
 (`scene.rs` `MaterialUniform`, `scene.wgsl` `layered`) that follows the client's
-forward `ModelPS` shader. Skies and characters keep the single-texture path. The
+forward `ModelPS` shader. Characters keep the single-texture path; sky models
+use the layered path where every layer has UV mode 3 (see *Sky dome and sky
+models* below). The
 evidence is the decompiled client plus the shader archives
 `ModelPS.ps_4_0.sho` / `ModelVS.vs_4_0.sho` (STGT v3: the entry table at 0x50
 holds (u64 size, u64 offset) pairs relative to the first DXBC; they disassemble
@@ -383,11 +385,89 @@ Known gaps:
   `col0 · (1 + op1 · (2·col1 − 1))`, with parallax. Only the forward base+top
   combine is implemented. Layered submeshes with no layer-0 colour map are
   skipped (**PROVISIONAL**).
-- **Lighting.** The client lights through SH from the sky's time of day and
-  the CC_LIT rigs. We use a stand-in `0.45 + 0.55 · N·L`, which over-brightens
-  the char-select room.
+- **Lighting.** Layered materials are lit by the sky's model lighting (see
+  *Sky lighting* below). The legacy path, which draws the characters, still
+  uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
+  CC_LIT light rigs, whose M3 lights are not decoded. Layer normal maps do not
+  bend the lighting normal yet.
 - **UV modes.** Layer +0x120 (default 3) indexes a runtime-initialised table
   (`DAT_140c79e10`) that isn't decoded. Layer +0x124 is unknown (seen 0, 7, 9).
+
+### Sky lighting
+
+`vfs::sky` reads the `.sky`'s four lighting blocks (152 bytes each at header
++40; flag, then track arrays: ambient, directional, hemisphere, cone, sphere,
+SH, and a base-SH track at +104) and the colour track at +648 and sun track at
++672. Light tracks are sampled clamped (model placement tracks wrap).
+
+- **Accumulation** (`FUN_1407d3ff0`, verified): SH starts at zero; ambient adds
+  `c · 2√π` to the DC term; then directional, hemisphere, SH, cone, sphere and
+  base-SH lights, in that order. Light directions are
+  `(cos az·cos el, sin el, sin az·cos el)` from degrees. The block flag is not
+  read there (727 shipped blocks with lights have flag 1, so it is not an
+  inherit marker). Hemisphere/cone/sphere projections follow the Ham Sandwich
+  viewer and are **not re-derived** from the binary.
+- **Frame lighting** (`FUN_1407c4fc0`, object +0xbc0): SH rows R/G/B at
+  +0xbc0/+0xbf0/+0xc20 = (blended block SH + night ambient (+0x1530) ×
+  `DAT_140c56160[q]` on the DC) × `DAT_140c561c0[q]`; +0xc50 = colour track
+  648 (`vtbl+0xd0`, `FUN_1407d7260`) × `DAT_140c56220[q]`; +0xc60 = the sun
+  track's colour × the same; +0xc70 = toward-sun
+  `(−sin az·cos el, sin el, −cos az·cos el)` from the sun track (`vtbl+0xc8`,
+  `FUN_1407d7240`). The per-sky blend objects' vtable is at `0x140b79a90`.
+  The scale tables' static values: `DAT_140c561c0` 1.0, `DAT_140c56220` 3.0,
+  `DAT_140c56160` 0.0. They are tunables indexed by a quality setting
+  (`DAT_140c63750`), so a setting could change them at run time
+  (**PROVISIONAL**: we use the static values).
+- **Evaluation** (`FUN_140262900`, verified): the plain SH basis with no
+  cosine convolution, `[Y00, −Y1·y, Y1·z, −Y1·x, Y2a·xy, −Y2a·zy, Y20(3z²−1),
+  −Y2a·xz, Y22(x²−y²)]`, plus colour (+0x24) × `saturate(n · dir (+0x2c))`. The
+  forward `ModelPS` evaluates the same SH from cb0[0..6].
+- We light from block 0 of one sky; the client blends several skies by weight.
+  Which block feeds the model SH is **PROVISIONAL** (block 0, as the reference
+  viewer does).
+- Login sky 467 at 06:00: SH DC ≈ (0.158, 0.181, 0.187), directional light
+  (0.41, 0.56, 0.62) from (30°, 45°). It lights the planet's limb toward the
+  sun model. The planet still reads darker than with the stand-in light, which
+  may come from the post-processing track (+760) that is not read yet.
+- Char-select sky 383 has empty lighting blocks and no colour or sun keys, so
+  the room gets no diffuse light and shows only its emissive layers.
+- CC_LIT M3 lights (header slot 0x318, 400-byte records of 16 tracks;
+  `CC_LIT_CharacterSelected` has 2, `CC_LIT_CharacterSolo` 4) are not decoded.
+  The deferred `ModelPS` permutations write a G-buffer, so the real client
+  probably applies those lights in a light pass.
+
+### Sky dome and sky models
+
+- **Dome** (`SkyVS.vs_4_0.sho` / `SkyPS.ps_4_0.sho`, disassembled): `SkyVS`
+  colours each dome vertex with SH at its normalised direction (cb0[8..14],
+  the same packed basis as `ModelPS`) plus a gradient band colour
+  cb0[15 + band] (16 bands, the band index in the vertex's second stream);
+  `SkyPS` outputs `min(colour, 1.5)`. We draw it as a camera-centred cube
+  evaluated per pixel (`scene.rs` `build_dome_mesh`, `scene.wgsl`
+  `sky_dome`). That block 1 (SKY) feeds the dome SH is from the reference
+  viewer (**PROVISIONAL**: any scale on it is not traced). The gradient track
+  (block +128: yaw, pitch, then 16 RGBA bands at +16) is not read: both
+  PreGame skies' bands are black and their yaw/pitch 0. Login sky 467's block 1
+  holds three coloured sphere lights; char-select sky 383's is empty, so its
+  dome is black.
+- **Sky models.** `Sky_HalonRing_Nebula_002.m3` is cards whose materials
+  (blend 4, UV mode 3) pick layers by vertex blend weights; the picked layers
+  1–2 have opacity 0, so the cards fade out toward their edges. Drawn with
+  layer 0 alone (the old path) they were hard-edged translucent panels across
+  the login sky. They now go through the layered path, unlit (**PROVISIONAL**:
+  which lighting the client gives sky models is not traced). Materials with a
+  layer in UV mode 5 (the star and plasma domes' layer 0) keep the old
+  single-texture path: mode 5's transform (`DAT_140c79e10`) is not decoded,
+  and untransformed their two-layer combine lays the second layer (a white
+  radial blob) over the whole dome.
+- Still wrong: the Deradune plasma dome's rim shows as a hard diagonal edge on
+  the login screen. Its material (blend 6, layers in UV modes 5 and 3) puts
+  most vertex weight on y, which selects its zero-opacity second layer, so the
+  rim probably fades in the client. Our two-layer combine (permutation 9583)
+  uses only w, and which permutation the client picks is not decoded. The
+  orange `Explode_01_OGE` card in the nebula (material 4) is now invisible:
+  its base layers have opacity 0 and the top layer adds no opacity in our
+  combine. Whether the client shows it is unconfirmed.
 
 ### How the real client builds the PreGame backdrops
 
@@ -567,13 +647,9 @@ screen. Each frame:
 
 What is still missing:
 
-- The room `CharacterCreation_BG_001.m3` is held back
-  (`backdrop::is_unshaded_prop`; `OPENSTAR_SHOW_ALL_PROPS=1` draws it). It now
-  renders through the layered material path (geometry, teal shell, scanlines),
-  but without the client's lighting it comes out washed cyan-white: the blend-2
-  vignette plane (material 0) reads as a grey veil and the additive scanlines
-  (material 1) as bright white. It stays held back until the sky / CC_LIT
-  lighting is decoded.
+- The room `CharacterCreation_BG_001.m3` now draws, lit by the sky's model
+  lighting (none, for sky 383), so only its emissive teal shell and scanlines
+  show. The CC_LIT rig lights, which would add local light, are not drawn.
 - Layered submeshes whose layer 0 has no colour map (`PRP_Planet_All_000`
   material 11) are still skipped: they need a layer combine this path doesn't
   implement (see the permutation-key gap below).

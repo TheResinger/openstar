@@ -24,7 +24,8 @@ use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
 use crate::costume::Costume;
 use openstar_vfs::m3::{Bone, Model};
-use openstar_vfs::{sky::Sky, FileSystem};
+use openstar_vfs::sky::{ModelLighting, Sky, SH_COEFFICIENTS};
+use openstar_vfs::FileSystem;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -197,10 +198,180 @@ struct DrawCall {
     layered: bool,
 }
 
+/// The sky dome (`SkyVS`/`SkyPS`): a camera-centred cube whose fragments
+/// take their colour from the dome SH at their direction (`scene.wgsl`
+/// `sky_dome`). The client draws a ring-tessellated dome and evaluates the SH
+/// per vertex; evaluating it per pixel is smoother but otherwise the same.
+fn build_dome_mesh(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    shared: &SharedSets,
+) -> Result<Mesh> {
+    let vertices: Vec<GpuVertex> = (0..8u32)
+        .map(|i| {
+            let p = [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|b| if b == 1 { 1.0 } else { -1.0 });
+            GpuVertex {
+                position: p,
+                normal: p,
+                uv: [0.0; 2],
+                bone_indices: [0; 4],
+                bone_weights: [1.0, 0.0, 0.0, 0.0],
+                colour: [128, 128, 128, 255],
+                blend_weights: [255; 4],
+            }
+        })
+        .collect();
+    // Two triangles per face, corner bits (x, y, z) = (1, 2, 4).
+    let faces: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    let indices: Vec<u32> = faces.iter().flat_map(|f| [f[0], f[1], f[2], f[0], f[2], f[3]]).collect();
+    let vertex_buffer = upload_buffer(
+        device, allocator, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER, "scene.dome.vertices",
+    )?;
+    let index_buffer = upload_buffer(
+        device, allocator, bytemuck_cast(&indices), vk::BufferUsageFlags::INDEX_BUFFER, "scene.dome.indices",
+    )?;
+    let draw = DrawCall {
+        first_index: 0,
+        index_count: indices.len() as u32,
+        vertex_offset: 0,
+        descriptor_set: shared.white_set,
+        params: [0.0; 4],
+        glow: [0.0; 2],
+        two_sided: true,
+        material_set: shared.legacy_material_set,
+        layered: false,
+    };
+    Ok(Mesh {
+        vertex_buffer,
+        index_buffer,
+        textures: Vec::new(),
+        opaque_draws: vec![draw],
+        alpha_draws: Vec::new(),
+        additive_draws: Vec::new(),
+        billboard: false,
+        anchor: Vec3::ZERO,
+        rotation: Mat4::IDENTITY,
+        tint: Vec4::ONE,
+        skin_set: shared.identity_skin_set,
+        skin_buffer: None,
+        material_buffer: None,
+        dome: true,
+    })
+}
+
+/// Which of a model's materials [`build_mesh`] shades through their layers (the
+/// client's combine, `scene.wgsl` `layered`); the rest draw only layer 0's
+/// colour map on the legacy path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayeredMaterials {
+    /// None (characters: they paint from the skin atlas).
+    None,
+    /// Every material (map props).
+    All,
+    /// Materials whose layers all use UV mode 3 (sky models). Sky materials
+    /// select layers by vertex blend weights (the nebula cards fade out at
+    /// their edges through zero-opacity layers), so they need the layered
+    /// combine; but the domes' star and plasma layers use UV mode 5, whose
+    /// transform (`DAT_140c79e10`) is not decoded, and drawn untransformed
+    /// their combine washes the sky. Those keep the legacy path.
+    /// **PROVISIONAL** until the UV-mode table is decoded.
+    DefaultUvOnly,
+}
+
+impl LayeredMaterials {
+    fn covers(self, material: &openstar_vfs::m3::Material) -> bool {
+        match self {
+            LayeredMaterials::None => false,
+            LayeredMaterials::All => true,
+            LayeredMaterials::DefaultUvOnly => material.layers.iter().all(|l| l.uv_mode == 3),
+        }
+    }
+}
+
 /// A GPU buffer plus its allocation.
 pub(crate) struct GpuBuffer {
     pub(crate) buffer: vk::Buffer,
     pub(crate) allocation: Option<Allocation>,
+}
+
+/// Set 3's storage buffer (`scene.wgsl` `Lighting`): a header of
+/// [`LIGHTING_HEADER_VEC4`] vec4s: the sky SH (RGB per coefficient) in the
+/// first nine, the direction toward the sun in the tenth, the directional
+/// colour in the eleventh and the dome SH in the thirteenth to twenty-first;
+/// then one model-to-world matrix per drawn item, which the
+/// layered path uses to bring its model-space normals into the SH's world
+/// space. Push constants are full, so the matrices travel here, indexed by
+/// the draw's `params.w`.
+struct SceneLighting {
+    buffer: GpuBuffer,
+    set: vk::DescriptorSet,
+    /// How many item matrices fit.
+    capacity: usize,
+}
+
+/// vec4s before the item matrices in [`SceneLighting`] (a multiple of 4, so
+/// the matrices stay 64-byte aligned).
+const LIGHTING_HEADER_VEC4: usize = 24;
+
+/// First vec4 of the dome SH in [`SceneLighting`]'s header.
+const DOME_SH_VEC4: usize = 12;
+
+impl SceneLighting {
+    fn new(
+        device: &ash::Device,
+        allocator: &Arc<Mutex<Allocator>>,
+        pool: vk::DescriptorPool,
+        layout: vk::DescriptorSetLayout,
+        capacity: usize,
+    ) -> Result<SceneLighting> {
+        let bytes = vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * 16) * 4];
+        let buffer = upload_buffer(
+            device, allocator, &bytes, vk::BufferUsageFlags::STORAGE_BUFFER, "scene.lighting",
+        )?;
+        let layouts = [layout];
+        let set = unsafe {
+            device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(pool)
+                    .set_layouts(&layouts),
+            )?[0]
+        };
+        let buffer_info = [vk::DescriptorBufferInfo::default()
+            .buffer(buffer.buffer)
+            .offset(0)
+            .range(bytes.len() as vk::DeviceSize)];
+        let writes = [vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(0)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(&buffer_info)];
+        unsafe { device.update_descriptor_sets(&writes, &[]) };
+        Ok(SceneLighting { buffer, set, capacity })
+    }
+
+    /// Write the sky lighting and the item matrices (host-mapped; the GPU
+    /// must be idle).
+    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4]) {
+        let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
+        for (i, c) in light.sh.iter().enumerate() {
+            data[4 * i..4 * i + 3].copy_from_slice(c);
+        }
+        let d = 4 * SH_COEFFICIENTS;
+        data[d..d + 3].copy_from_slice(&light.light_dir);
+        data[d + 4..d + 7].copy_from_slice(&light.light_colour);
+        for (i, c) in light.dome_sh.iter().enumerate() {
+            let at = 4 * (DOME_SH_VEC4 + i);
+            data[at..at + 3].copy_from_slice(c);
+        }
+        for m in worlds.iter().take(self.capacity) {
+            data.extend_from_slice(&m.to_cols_array());
+        }
+        let Some(alloc) = self.buffer.allocation.as_mut() else { return };
+        let Some(dst) = alloc.mapped_slice_mut() else { return };
+        let bytes = bytemuck_cast(&data);
+        let n = bytes.len().min(dst.len());
+        dst[..n].copy_from_slice(&bytes[..n]);
+    }
 }
 
 /// A GPU image plus its view and allocation.
@@ -237,6 +408,9 @@ struct Mesh {
     skin_buffer: Option<GpuBuffer>,
     /// This mesh's layered-material constants, when it has any.
     material_buffer: Option<GpuBuffer>,
+    /// The sky dome: drawn with the dome colour (`scene.wgsl` `sky_dome`)
+    /// instead of a texture.
+    dome: bool,
 }
 
 /// Free a standalone [`GpuImage`] (one not owned by a [`Mesh`]'s texture list),
@@ -471,6 +645,14 @@ pub struct Scene {
     /// single-texture draw binds.
     legacy_material: GpuBuffer,
     legacy_material_set: vk::DescriptorSet,
+    /// Set 3: the shown sky's lighting SH and each drawn item's model-to-world
+    /// matrix ([`SceneLighting`]), rewritten every frame by [`Scene::draw`]
+    /// while the GPU is idle.
+    lighting_set_layout: vk::DescriptorSetLayout,
+    lighting: Mutex<SceneLighting>,
+    /// Each screen's model-lighting SH from its sky at the scene's time of day,
+    /// indexed like [`Backdrop::ALL`].
+    sky_light: [ModelLighting; 2],
 
     /// Which PreGame screen is shown.
     backdrop: Backdrop,
@@ -625,11 +807,24 @@ impl Scene {
             )?
         };
 
+        // --- descriptor set 3: scene lighting (sky SH + per-item world matrices)
+        let lighting_bindings = [vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+        let lighting_set_layout = unsafe {
+            device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&lighting_bindings),
+                None,
+            )?
+        };
+
         let push_ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
             .size(std::mem::size_of::<PushConstants>() as u32)];
-        let set_layouts = [set_layout, skin_set_layout, material_set_layout];
+        let set_layouts = [set_layout, skin_set_layout, material_set_layout, lighting_set_layout];
         let pipeline_layout = unsafe {
             device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -707,9 +902,9 @@ impl Scene {
             identity_skin_set,
             legacy_material_set,
         };
-        // Skies keep the single-texture path; map props and actors shade their
-        // material layers.
-        let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: bool| {
+        // Map props and actors shade their material layers; sky models only
+        // where we can (see `LayeredMaterials::DefaultUvOnly`).
+        let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: LayeredMaterials| {
             build_mesh(
                 device, allocator, queue, command_pool, descriptor_pool, &shared, model, Some(fs),
                 billboard, rotation, tint, pose, None, layered,
@@ -718,10 +913,31 @@ impl Scene {
 
         // --- skies -----------------------------------------------------------
         let mut skies: [Vec<Mesh>; 2] = [Vec::new(), Vec::new()];
+        let dark = ModelLighting {
+            sh: [[0.0; 3]; SH_COEFFICIENTS],
+            dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
+            light_dir: [0.0, 1.0, 0.0],
+            light_colour: [0.0; 3],
+        };
+        let mut sky_light = [dark; 2];
         for (i, b) in Backdrop::ALL.into_iter().enumerate() {
             match backdrop::sky_path(fs, b.sky_id()) {
-                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b| upload(m, r, t, b, None, false)) {
-                    Ok(meshes) => skies[i] = meshes,
+                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b| upload(m, r, t, b, None, LayeredMaterials::DefaultUvOnly)) {
+                    Ok((meshes, light)) => {
+                        // The dome goes first: everything else draws over it.
+                        match build_dome_mesh(device, allocator, &shared) {
+                            Ok(dome) => skies[i].push(dome),
+                            Err(e) => log::warn!("{b:?} sky dome: {e}"),
+                        }
+                        skies[i].extend(meshes);
+                        sky_light[i] = light;
+                        log::info!(
+                            "{b:?} sky {path}: model SH DC {:?}, light {:?} toward {:?}",
+                            light.sh[0],
+                            light.light_colour,
+                            light.light_dir
+                        );
+                    }
                     Err(e) => log::warn!("{b:?} sky {path} unavailable: {e}"),
                 },
                 None => log::warn!("{b:?}: WorldSky {} not found", b.sky_id()),
@@ -742,7 +958,7 @@ impl Scene {
                     let pose = animator.as_ref().map(|a| a.pose(0.0));
                     let min = Vec3::from_array(model.aabb_min);
                     let max = Vec3::from_array(model.aabb_max);
-                    match upload(&model, Mat4::IDENTITY, Vec4::ONE, false, pose.as_deref(), true) {
+                    match upload(&model, Mat4::IDENTITY, Vec4::ONE, false, pose.as_deref(), LayeredMaterials::All) {
                         Ok(mesh) => {
                             prop_meshes.push(PropMesh {
                                 mesh,
@@ -826,6 +1042,12 @@ impl Scene {
 
         // OPENSTAR_CHAR_ZOOM=<0..1> sets the char-select camera slider (1 = the
         // face close-up the client zooms to), for render-accuracy captures.
+        // Room for every placed prop plus the stage actors and a character's
+        // costume pieces.
+        let lighting = SceneLighting::new(
+            device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256,
+        )?;
+
         let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
@@ -850,6 +1072,9 @@ impl Scene {
             identity_skin_set,
             legacy_material,
             legacy_material_set,
+            lighting_set_layout,
+            lighting: Mutex::new(lighting),
+            sky_light,
             backdrop: Backdrop::Login,
             skies,
             prop_meshes,
@@ -1067,7 +1292,7 @@ impl Scene {
             Vec4::ONE,
             pose,
             atlas_set,
-            false,
+            LayeredMaterials::None,
         )
     }
 
@@ -1196,6 +1421,8 @@ impl Scene {
         let view_rot = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
         let sky_proj = Mat4::perspective_rh(camera.fov_y, aspect, 0.1, 5000.0);
         let mvp_sky = sky_proj * view_rot;
+        // The legacy path's stand-in light (skies ignore it; characters still
+        // use it until the CC_LIT rigs' M3 lights are decoded).
         let light = Vec3::new(0.4, 0.6, 0.7).normalize();
 
         // Everything drawn depth-tested this frame: (mesh, model-to-world, cull).
@@ -1239,7 +1466,29 @@ impl Scene {
             }
         }
 
+        // Set 3: this screen's sky SH and every item's model-to-world matrix.
+        // Safe to write: the renderer waited on the in-flight fence first.
+        let lighting_set = {
+            let mut lighting = self.lighting.lock().unwrap();
+            // Sky meshes follow the items: their world is their sky rotation.
+            let worlds: Vec<Mat4> = items
+                .iter()
+                .map(|&(_, world, _)| world)
+                .chain(self.skies[screen].iter().map(|m| m.rotation))
+                .collect();
+            lighting.write(&self.sky_light[screen], &worlds);
+            lighting.set
+        };
+
         unsafe {
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline_layout,
+                3,
+                &[lighting_set],
+                &[],
+            );
             let viewport = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
@@ -1257,7 +1506,11 @@ impl Scene {
 
             // Sky first (unlit, no depth). Billboard sprites get a per-frame
             // camera-facing matrix.
-            for mesh in &self.skies[screen] {
+            for (i, mesh) in self.skies[screen].iter().enumerate() {
+                let item = (items.len() + i) as u32;
+                // Sky meshes are camera-centred: the eye sits at the model
+                // origin and the view axis is the camera's, unrotated.
+                let sky_camera = (Vec3::ZERO, Mat3::from_mat4(mesh.rotation).transpose() * camera.forward);
                 let mvp = if mesh.billboard {
                     // Place the sprite's pivot by its sampled direction, then
                     // face it to the camera at that rotated position.
@@ -1267,20 +1520,20 @@ impl Scene {
                     mvp_sky * mesh.rotation
                 };
                 for blend in [Blend::Opaque, Blend::Alpha, Blend::Additive] {
-                    self.draw_mesh(cb, mesh, mvp, None, light, true, vk::CullModeFlags::NONE, blend);
+                    self.draw_mesh(cb, mesh, mvp, Some(sky_camera), light, true, vk::CullModeFlags::NONE, blend, item);
                 }
             }
             // Then the scene, one blend pass at a time across every mesh, so
             // translucent surfaces land over all the opaque ones.
             for blend in [Blend::Opaque, Blend::Alpha, Blend::Additive] {
-                for &(mesh, world, cull) in &items {
+                for (item, &(mesh, world, cull)) in items.iter().enumerate() {
                     // The camera in the mesh's model space, for the layered
                     // path's fades: the eye, and the view direction mapped so
                     // that dot(model offset, it) is the world view depth.
                     let eye = world.inverse().transform_point3(camera.eye);
                     let forward = Mat3::from_mat4(world).transpose() * camera.forward;
                     let mvp = view_proj * world;
-                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), light, false, cull, blend);
+                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), light, false, cull, blend, item as u32);
                 }
             }
         }
@@ -1300,6 +1553,8 @@ impl Scene {
         sky: bool,
         cull: vk::CullModeFlags,
         blend: Blend,
+        // Index of this draw's model-to-world matrix in the set-3 buffer.
+        item: u32,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -1312,7 +1567,7 @@ impl Scene {
         let device = &self.device;
         let mut push = PushConstants {
             mvp: mvp.to_cols_array(),
-            light_dir: [light.x, light.y, light.z, if sky { 1.0 } else { 0.0 }],
+            light_dir: [light.x, light.y, light.z, if mesh.dome { 2.0 } else if sky { 1.0 } else { 0.0 }],
             tint: mesh.tint.to_array(),
             params: [0.0; 4],
             glow: [0.0; 4],
@@ -1338,7 +1593,7 @@ impl Scene {
                 // The layered path has no use for params/glow; they carry the
                 // camera instead.
                 let (eye, forward) = camera.unwrap_or((Vec3::ZERO, Vec3::ZERO));
-                push.params = [eye.x, eye.y, eye.z, 0.0];
+                push.params = [eye.x, eye.y, eye.z, item as f32];
                 push.glow = [forward.x, forward.y, forward.z, 0.0];
             } else {
                 push.params = d.params;
@@ -1393,8 +1648,9 @@ impl Drop for Scene {
             if let Some(a) = self.white.allocation.take() {
                 let _ = self.allocator.lock().unwrap().free(a);
             }
-            // Shared identity skin and legacy material buffers.
-            for buf in [&mut self.identity_skin, &mut self.legacy_material] {
+            // Shared identity skin, legacy material and lighting buffers.
+            let lighting = &mut self.lighting.get_mut().unwrap().buffer;
+            for buf in [&mut self.identity_skin, &mut self.legacy_material, lighting] {
                 self.device.destroy_buffer(buf.buffer, None);
                 if let Some(a) = buf.allocation.take() {
                     let _ = self.allocator.lock().unwrap().free(a);
@@ -1407,6 +1663,8 @@ impl Drop for Scene {
                 .destroy_descriptor_set_layout(self.skin_set_layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.material_set_layout, None);
+            self.device
+                .destroy_descriptor_set_layout(self.lighting_set_layout, None);
             for p in [
                 self.pipelines.scene_opaque,
                 self.pipelines.scene_alpha,
@@ -1460,9 +1718,8 @@ fn build_mesh(
     // bypassed. Used for character models, whose embedded textures are placeholders
     // and whose UVs address the composited atlas. `None` keeps embedded textures.
     atlas_set: Option<vk::DescriptorSet>,
-    // Shade every material's layers as the client does (map props). Otherwise
-    // only layer 0's colour map is drawn (skies, characters).
-    layered: bool,
+    // Which materials are shaded through their layers as the client does.
+    layered: LayeredMaterials,
 ) -> Result<Mesh> {
     let SharedSets { set_layout, skin_set_layout, sampler, white_set, identity_skin_set, .. } = *shared;
     let skinned = pose.is_some();
@@ -1555,7 +1812,7 @@ fn build_mesh(
             .map(|m| Blend::from_material(m.blend))
             .unwrap_or(Blend::Opaque);
 
-        if let Some(m) = material.filter(|m| layered && atlas_set.is_none() && !m.layers.is_empty()) {
+        if let Some(m) = material.filter(|m| layered.covers(m) && atlas_set.is_none() && !m.layers.is_empty()) {
             // A layer 0 with no colour map at all (e.g. the login planet's
             // material 11, blend 4, Glow_001 only on layer 1) needs a combine
             // other than the forward base+top one this path implements: the
@@ -1722,23 +1979,35 @@ fn build_mesh(
         skin_set,
         skin_buffer,
         material_buffer,
+        dome: false,
     })
 }
 
 /// Load a sky: parse the `.sky` at `path`, then upload each model it names with
 /// `upload(model, rotation, tint, billboard)`. Individual models that fail to
-/// load are skipped.
+/// load are skipped. Also returns the SH the sky lights models with at the
+/// scene's time of day.
 fn load_sky_meshes(
     fs: &FileSystem,
     path: &str,
     upload: &dyn Fn(&Model, Mat4, Vec4, bool) -> Result<Mesh>,
-) -> Result<Vec<Mesh>> {
+) -> Result<(Vec<Mesh>, ModelLighting)> {
     let bytes = fs.read(path)?;
     let sky = Sky::parse(&bytes)?;
+    let light = sky.model_lighting(backdrop::SCENE_TIME_OF_DAY);
 
+    // OPENSTAR_HIDE_SKY=<substr>,... drops sky models whose path contains any
+    // of the substrings (case-insensitive), for isolating one layer.
+    let hidden: Vec<String> = std::env::var("OPENSTAR_HIDE_SKY")
+        .map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
     let mut meshes = Vec::new();
     for sm in &sky.models {
         let qualified = qualify_path(&sm.path);
+        let lower = qualified.to_ascii_lowercase();
+        if hidden.iter().any(|h| lower.contains(h.as_str())) {
+            continue;
+        }
         let model = match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| {
             Model::parse(&b).map_err(anyhow::Error::from)
         }) {
@@ -1754,6 +2023,36 @@ fn load_sky_meshes(
         // kind bit 0x1 marks a celestial billboard sprite (sun / moon) — a flat
         // quad that must face the camera; domes and nebulae do not set it.
         let billboard = sm.kind & 0x1 != 0;
+        log::debug!(
+            "sky model {qualified}: kind {:#x}, {} vertices, {} materials",
+            sm.kind,
+            model.vertices.len(),
+            model.materials.len()
+        );
+        if log::log_enabled!(log::Level::Trace) {
+            for (i, sub) in model.submeshes.iter().enumerate() {
+                let Some(mat) = sub.material.and_then(|m| model.materials.get(m)) else { continue };
+                let tex: Vec<String> = mat
+                    .layers
+                    .iter()
+                    .map(|l| {
+                        let name = |t: Option<usize>| {
+                            t.and_then(|t| model.textures.get(t)).map(|t| t.path.clone()).unwrap_or_default()
+                        };
+                        format!("[{} | {} src {:?} val {:?}]", name(l.texture_a), name(l.texture_b), l.sources, l.channel_values)
+                    })
+                    .collect();
+                log::trace!(
+                    "  submesh {i}: {} indices, material {:?} blend {} flags {:#x} type {} layers {}",
+                    sub.index_count,
+                    sub.material,
+                    mat.blend,
+                    mat.flags,
+                    mat.type_id,
+                    tex.join(" ")
+                );
+            }
+        }
 
         // Per-model placement: each sky model carries a time-of-day track of a
         // direction (where it sits on the sky dome) and a tint, sampled at the
@@ -1795,7 +2094,7 @@ fn load_sky_meshes(
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
         }
     }
-    Ok(meshes)
+    Ok((meshes, light))
 }
 
 /// Load and parse a model from the VFS, logging (and returning `None`) on error.

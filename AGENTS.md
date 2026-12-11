@@ -91,7 +91,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
   `OPENSTAR_CHAR_ZOOM=<0..1>` sets the char-select camera slider (1 = the
   client's face close-up). `OPENSTAR_HIDE_PROPS=<substr>,...` drops map props
-  by path; `OPENSTAR_SHOW_ALL_PROPS=1` also draws the ones held back until their
+  by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;
+  `OPENSTAR_SHOW_ALL_PROPS=1` also draws the ones held back until their
   materials can be shaded (`backdrop::is_unshaded_prop`).
 - `openstar --dump-backdrop [<race> <sex> <faction>]` prints both PreGame
   scenes' cameras, the char-select stage layout and the nearby map props.
