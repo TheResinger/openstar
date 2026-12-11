@@ -13,8 +13,8 @@ fn main() {
     }
     for (i, mat) in m.materials.iter().enumerate() {
         println!(
-            "  material {i}: type {} flags 0x{:X} blend {} combine {} (family {}) layers {}",
-            mat.type_id, mat.flags, mat.blend, mat.combine, mat.combine_family(), mat.layers.len()
+            "  material {i}: type {} flags 0x{:X} blend {} combine {} (family {}) light ids {:?} layers {}",
+            mat.type_id, mat.flags, mat.blend, mat.combine, mat.combine_family(), mat.light_ids, mat.layers.len()
         );
         for (k, l) in mat.layers.iter().enumerate() {
             println!(

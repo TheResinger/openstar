@@ -209,6 +209,54 @@ pub fn decode(bytes: &[u8]) -> Result<Texture> {
     })
 }
 
+/// A full-resolution image of four 16-bit floats per texel (format 18), kept
+/// as raw IEEE half bit patterns, row-major, top-left origin.
+#[derive(Debug, Clone)]
+pub struct HalfTexture {
+    pub width: u32,
+    pub height: u32,
+    pub texels: Vec<[u16; 4]>,
+}
+
+/// Raw format 18: four half floats (`R16G16B16A16_FLOAT`, 8 bytes a texel).
+/// The client's lighting tables `Art\Dev\MaterialConstant` and
+/// `Art\Dev\MaterialData` use it (verified against the files: 8 bytes per
+/// texel with no padding, one mip, values that read as sensible halves).
+const FORMAT_HALF4: u32 = 18;
+
+/// Decode a raw format-18 `.tex` (four half floats per texel) at full
+/// resolution, keeping the half bit patterns.
+pub fn decode_half4(bytes: &[u8]) -> Result<HalfTexture> {
+    let err = |detail: &str| VfsError::Decompress {
+        what: "tex".into(),
+        detail: detail.into(),
+    };
+    if bytes.len() < DATA_START || u32_at(bytes, 0) != MAGIC || u32_at(bytes, 4) != VERSION {
+        return Err(err("not a GFX v3 texture"));
+    }
+    let (width, height) = (u32_at(bytes, 0x08), u32_at(bytes, 0x0C));
+    let (depth, faces, mips) = (u32_at(bytes, 0x10), u32_at(bytes, 0x14), u32_at(bytes, 0x18));
+    if u32_at(bytes, 0x1C) != FORMAT_HALF4 || u32_at(bytes, 0x20) != 0 {
+        return Err(err("not a raw four-half-float texture"));
+    }
+    if width == 0 || height == 0 || mips == 0 || mips > 12 || depth != 1 || faces != 1 {
+        return Err(err("implausible dimensions"));
+    }
+    // Mips are stored smallest-first; the full-resolution level is last.
+    let level = |mip: u32| 8 * (width >> mip).max(1) as usize * (height >> mip).max(1) as usize;
+    let start = DATA_START + (1..mips).map(level).sum::<usize>();
+    let data = bytes
+        .get(start..start + level(0))
+        .ok_or_else(|| err("level data runs past the end of the file"))?;
+    let texels = data
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|t| std::array::from_fn(|c| u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))
+        .collect();
+    Ok(HalfTexture { width, height, texels })
+}
+
 fn decode_level(src: &[u8], width: usize, height: usize, format: u32, rgba: &mut [u8]) {
     match format {
         0 => linear32(src, width, height, rgba, true),
@@ -474,6 +522,21 @@ mod tests {
         let tex = decode(&bytes).unwrap();
         assert_eq!((tex.width, tex.height), (1, 1));
         assert_eq!(tex.rgba, vec![0x30, 0x20, 0x10, 0x40]); // R,G,B,A
+    }
+
+    #[test]
+    fn decodes_half4_full_resolution_level() {
+        // 2×1 with two mips: the 1×1 level comes first, then the full level.
+        let mut bytes = header(2, 1, FORMAT_HALF4);
+        bytes[0x18..0x1C].copy_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&[0xAA; 8]); // mip 1
+        for h in [0x3C00u16, 0x3800, 0x0000, 0xC000, 0x3555, 0x0001, 0x7BFF, 0x3C00] {
+            bytes.extend_from_slice(&h.to_le_bytes());
+        }
+        let tex = decode_half4(&bytes).unwrap();
+        assert_eq!((tex.width, tex.height), (2, 1));
+        assert_eq!(tex.texels, vec![[0x3C00, 0x3800, 0x0000, 0xC000], [0x3555, 0x0001, 0x7BFF, 0x3C00]]);
+        assert!(decode_half4(&header(1, 1, 0)).is_err());
     }
 
     #[test]

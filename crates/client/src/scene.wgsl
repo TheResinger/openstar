@@ -116,14 +116,20 @@ struct Material {
 
 // Scene lighting (set 3, `scene.rs` `SceneLighting`): the shown sky's model
 // SH, one RGB triple per coefficient in sh[0..9], the direction toward the sun
-// in sh[9], the directional colour in sh[10] and the sky dome's SH in
-// sh[12..21]; then each drawn item's
-// model-to-world matrix, indexed by the layered draw's params.w.
+// in sh[9], the directional colour in sh[10], the sun's specular colour in
+// sh[11] (w: 1 when the lighting tables loaded), the sky dome's SH in
+// sh[12..21], the lighting tables' sizes in sh[21] (constant w, h, data
+// w, h) and the camera's right and up axes in sh[22], sh[23]; then each
+// drawn item's model-to-world matrix, indexed by the layered draw's params.w.
 struct Lighting {
     sh: array<vec4<f32>, 24>,
     worlds: array<mat4x4<f32>>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
+// The client's lighting tables (`scene.rs` `LightingTables`): MaterialConstant
+// then MaterialData, one texel of four halves per element (r | g << 16,
+// b | a << 16).
+@group(3) @binding(1) var<storage, read> light_tables: array<vec2<u32>>;
 
 // Second-order SH lighting for a world-space unit normal, in the client's basis
 // and sign convention with no cosine-lobe convolution (`FUN_140262900`; the
@@ -150,11 +156,136 @@ fn sky_dome(d: vec3<f32>) -> vec3<f32> {
     return min(eval_sh(12u, normalize(d)), vec3<f32>(1.5));
 }
 
+// The model SH as the deferred light pass evaluates it: the coefficients
+// packed by `FUN_140262d50` carry the irradiance (cosine-lobe) band weights
+// 1, 2/3 and 1/4 (its constants 0.325735 = 0.48860252 · 2/3, 0.27313712 =
+// 1.0925485 / 4, …), with no directional term.
+fn irradiance_sh(n: vec3<f32>) -> vec3<f32> {
+    let x = n.x;
+    let y = n.y;
+    let z = n.z;
+    let b1 = 0.48860252 * 2.0 / 3.0;
+    var c = lighting.sh[0].rgb * 0.2820948;
+    c += lighting.sh[1].rgb * (-b1 * y);
+    c += lighting.sh[2].rgb * (b1 * z);
+    c += lighting.sh[3].rgb * (-b1 * x);
+    c += lighting.sh[4].rgb * (0.27313712 * x * y);
+    c += lighting.sh[5].rgb * (-0.27313712 * z * y);
+    c += lighting.sh[6].rgb * (0.078847893 * (3.0 * z * z - 1.0));
+    c += lighting.sh[7].rgb * (-0.27313712 * x * z);
+    c += lighting.sh[8].rgb * (0.13656856 * (x * x - y * y));
+    return c;
+}
+
+// A world-space direction in the client's view space as the deferred light
+// pass sees it: x right, y up, z into the screen.
+fn to_client_view(d: vec3<f32>) -> vec3<f32> {
+    let right = lighting.sh[22].xyz;
+    let up = lighting.sh[23].xyz;
+    return vec3<f32>(dot(d, right), dot(d, up), dot(d, cross(up, right)));
+}
+
 fn sky_sh(n: vec3<f32>) -> vec3<f32> {
     var c = eval_sh(0u, n);
     // Plus the sky's directional light (`FUN_140262900`: colour at +0x24 times
     // saturate(n . dir at +0x2c)).
     c += lighting.sh[10].rgb * clamp(dot(n, lighting.sh[9].xyz), 0.0, 1.0);
+    return c;
+}
+
+fn table_texel(i: u32) -> vec4<f32> {
+    let t = light_tables[i];
+    return vec4<f32>(unpack2x16float(t.x), unpack2x16float(t.y));
+}
+
+// MaterialConstant column `col` of lighting id `id` (read at the texel
+// centre, as cb0[4]/cb0[5] address it).
+fn light_constant(id: f32, col: u32) -> vec4<f32> {
+    let size = lighting.sh[21];
+    let row = min(u32(max(id, 0.0) + 0.5), u32(size.y) - 1u);
+    return table_texel(row * u32(size.x) + col);
+}
+
+// MaterialData ramp k of lighting id `id` at x in [0, 1], filtered along x
+// between texel centres (cb0[6..9]: u = x·(1 − 1/w) + 0.5/w, v at row
+// 4·id + k).
+fn light_ramp(id: f32, k: u32, x: f32) -> vec4<f32> {
+    let size = lighting.sh[21];
+    let w = u32(size.z);
+    let row = min(u32(max(id, 0.0) + 0.5) * 4u + k, u32(size.w) - 1u);
+    let base = u32(size.x * size.y) + row * w;
+    let f = clamp(x, 0.0, 1.0) * f32(w - 1u);
+    let i = min(u32(f), w - 1u);
+    return mix(table_texel(base + i), table_texel(base + min(i + 1u, w - 1u)), f - f32(i));
+}
+
+// One lighting id's rim term (`LightSunSkyPS`, t6 row 4·id + 2): the ramp by
+// facing, tinted toward the albedo by |w| − 1 and, when w ≥ 0, by the
+// directional light.
+fn light_rim(id: f32, facing: f32, albedo: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let r = light_ramp(id, 2u, facing);
+    let tint = vec3<f32>(1.0) + (abs(r.w) - 1.0) * (albedo - vec3<f32>(1.0));
+    return r.rgb * tint * select(vec3<f32>(1.0), sun, r.w >= 0.0);
+}
+
+// The client's deferred sun-and-sky light (`LightSunSkyPS.ps_4_0.sho`,
+// shader 0, its lighting-mode-0 case), for a world-space normal `n`, view
+// direction `v` (eye to point), diffuse albedo, emissive, gloss (G-buffer
+// o1.w) and the mix `s` between lighting ids `ids` (o1.xy, o1.z).
+//
+// The pass works on G-buffer normals and positions in view space (it rotates
+// its reflection vector to world space by cb0[10..12] for the cube lookups),
+// but takes the sun direction (cb1[7]) and SH straight from the sky's frame
+// lighting (`FUN_14025e8c0` copies frame +0xb0; `FUN_140262d50` packs the
+// SH unrotated). **PROVISIONAL**: no transform of either into view space was
+// found, so both are applied here to the normal and view vector in the
+// client's view space (x right, y up, z into the screen). Evaluated in world
+// space instead, the login sun (elevation 30°, azimuth 45°) lights the
+// planet from behind; this way it lights it from the upper left, as the
+// real client's login screen shows.
+//
+//
+//   albedo · (SH(n) · const.rgb + ramp0(n·l · 0.5 + 0.5) · sun · shadow)
+//   + emissive
+//   + ramp1((n·h)⁴) · sun specular · lerp(1, albedo, ramp1.w) · gloss
+//     · (0.2 + 0.8 · shadow) · ramp0.w
+//   + rim
+//   + environment
+//
+// The SH is the model SH with irradiance weights and no directional term;
+// "sun" is the directional colour (cb1[8]) and "sun specular" the sun track's
+// colour (cb1[9]). **PROVISIONAL**: the shadow term is taken as 1 (no sun
+// shadow map, cloud shadow or the G-buffer's per-vertex term o2.z); the
+// environment term (the sky reflection cube `Art\Dev\SkyReflection` × SH ×
+// ramp3 × gloss) is left out; lighting mode 1 (refraction-like, ids 61, 64,
+// 65, 67) is lit as mode 0; the gloss scale cb2[1].w (instance +0x28) is
+// taken as 1.
+fn deferred_light(
+    n_world: vec3<f32>, v_world: vec3<f32>, albedo: vec3<f32>, emissive: vec3<f32>,
+    gloss: f32, s: f32, ids: vec2<f32>,
+) -> vec3<f32> {
+    let n = to_client_view(n_world);
+    let v = to_client_view(v_world);
+    let l = lighting.sh[9].xyz;
+    let sun = lighting.sh[10].rgb;
+    let sun_spec = lighting.sh[11].rgb;
+    let shadow = 1.0;
+    let half_lambert = dot(n, l) * 0.5 + 0.5;
+    let n_h = clamp(dot(n, normalize(l - v)), 0.0, 1.0);
+    let n_h4 = n_h * n_h * n_h * n_h;
+    let facing = clamp(-dot(n, v), 0.0, 1.0);
+
+    let ambient = mix(light_constant(ids.x, 0u), light_constant(ids.y, 0u), s);
+    let diffuse = mix(light_ramp(ids.x, 0u, half_lambert), light_ramp(ids.y, 0u, half_lambert), s);
+    var c = albedo * (irradiance_sh(n) * ambient.rgb + diffuse.rgb * sun * shadow) + emissive;
+
+    let lit = 0.2 + 0.8 * shadow;
+    let spec = mix(light_ramp(ids.x, 1u, n_h4), light_ramp(ids.y, 1u, n_h4), s);
+    let metal = vec3<f32>(1.0) + spec.w * (albedo - vec3<f32>(1.0));
+    c += spec.rgb * sun_spec * metal * gloss * lit * diffuse.w;
+
+    let rim_sun = sun * lit;
+    c += mix(light_rim(ids.x, facing, albedo, rim_sun), light_rim(ids.y, facing, albedo, rim_sun), s);
     return c;
 }
 
@@ -164,6 +295,8 @@ struct Layer {
     emissive: vec3<f32>,
     height: f32,
     opacity: f32,
+    gloss: f32,
+    shader: f32,
 };
 
 // A layer's texture coordinates under its UV-mode scale s: the client's
@@ -185,6 +318,8 @@ fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
     var l: Layer;
     l.height = dot(mat.channels[i], src);
     l.opacity = dot(mat.channels[4 + i], src);
+    l.gloss = dot(mat.channels[8 + i], src);
+    l.shader = dot(mat.channels[16 + i], src);
     let glow = dot(mat.channels[12 + i], src);
     l.diffuse = colour.rgb * (1.0 - glow);
     l.emissive = colour.rgb * glow * mat.glow_colour[i].rgb;
@@ -236,6 +371,13 @@ fn layered(in: VsOut) -> vec4<f32> {
     var diffuse = ls[0].diffuse;
     var emissive = ls[0].emissive;
     var opacity = ls[0].opacity;
+    // The deferred G-buffer's gloss and lighting-id mix: layer 0's gloss and
+    // shader channels (the family-0 deferred `ModelPS`, shader 1465 for key
+    // 0x3190, writes o1.w = saturate(gloss · cb2[1].w) and o1.z = shader).
+    // **PROVISIONAL**: the height-blended families are taken to weight them
+    // like the colour; their deferred permutations are not disassembled.
+    var gloss = ls[0].gloss;
+    var shader = ls[0].shader;
     if (family == 1 || family == 2) {
         let t = v5.w * ls[1].opacity * ls[0].height;
         diffuse = mix(diffuse, ls[1].diffuse, t);
@@ -263,11 +405,15 @@ fn layered(in: VsOut) -> vec4<f32> {
         emissive = vec3<f32>(0.0);
         opacity = 0.0;
         var height = 0.0;
+        gloss = 0.0;
+        shader = 0.0;
         for (var i = 0; i < 4; i++) {
             diffuse += w[i] * ls[i].diffuse;
             emissive += w[i] * ls[i].emissive;
             opacity += w[i] * ls[i].opacity;
             height += w[i] * ls[i].height;
+            gloss += w[i] * ls[i].gloss;
+            shader += w[i] * ls[i].shader;
         }
         if (family != 6) {
             let t = height * v5.w * ls[3].opacity;
@@ -287,19 +433,30 @@ fn layered(in: VsOut) -> vec4<f32> {
     // empty sky gives no diffuse light at all; only emissive shows.
     let world = lighting.worlds[u32(pc.params.w + 0.5)];
     let world_normal = normalize((world * vec4<f32>(normalize(in.normal), 0.0)).xyz);
+    // The camera comes in the push constants in model space: eye in
+    // params.xyz, view axis in glow.xyz (params.w is the item index above).
+    let to_eye = pc.params.xyz - in.model_pos;
     // Sky models (light_dir.w = 1) are drawn unlit: full-bright diffuse.
     // **PROVISIONAL**: which lighting the client gives sky models is not yet
     // traced; the old single-texture path drew them full-bright too.
-    var light = sky_sh(world_normal);
+    // Deferred-lit materials (lighting ids in combine.zw) take the client's
+    // deferred light when the lighting tables loaded; the rest are lit by
+    // the forward path's SH plus directional term.
+    var rgb: vec3<f32>;
     if (pc.light_dir.w > 0.5) {
-        light = vec3<f32>(1.0);
+        rgb = diffuse * in.colour.rgb + emissive;
+    } else if (mat.combine.z >= 0.0 && lighting.sh[11].w > 0.5) {
+        let view = normalize((world * vec4<f32>(-to_eye, 0.0)).xyz);
+        rgb = deferred_light(
+            world_normal, view, diffuse * in.colour.rgb, emissive,
+            clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
+        );
+    } else {
+        rgb = diffuse * sky_sh(world_normal) * in.colour.rgb + emissive;
     }
-    let rgb = (diffuse * light * in.colour.rgb + emissive) * pc.tint.rgb;
+    rgb *= pc.tint.rgb;
 
-    // The fades scale only the output alpha (ModelPS). The camera comes in the
-    // push constants in model space: eye in params.xyz, view axis in glow.xyz
-    // (params.w is the item index above).
-    let to_eye = pc.params.xyz - in.model_pos;
+    // The fades scale only the output alpha (ModelPS).
     let facing = abs(dot(normalize(to_eye), normalize(in.normal)));
     let depth = dot(-to_eye, pc.glow.xyz);
     let fade = clamp(depth * mat.fades.x + mat.fades.y, 0.0, 1.0)

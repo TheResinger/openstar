@@ -75,7 +75,8 @@ struct MaterialUniform {
     uv_scale: [f32; 4],
     /// x: the layer-combine family (`m3::Material::combine_family`); y: the
     /// layers whose channels read their textures, one bit per layer
-    /// (`m3::Material::layer_reads_textures`); zw unused.
+    /// (`m3::Material::layer_reads_textures`); zw: the lighting-material ids
+    /// (`m3::Material::light_ids`) of a deferred-lit material, else −1.
     combine: [f32; 4],
 }
 
@@ -116,7 +117,13 @@ impl MaterialUniform {
     fn from_material(material: &openstar_vfs::m3::Material) -> MaterialUniform {
         let mut u = MaterialUniform::LEGACY;
         let bits = (0..4).filter(|&i| material.layer_reads_textures(i)).fold(0u32, |b, i| b | 1 << i);
-        u.combine = [material.combine_family() as f32, bits as f32, 0.0, 0.0];
+        // Blends 0–2 go through the client's deferred passes (draw keys
+        // +0x2400 opaque, +0x5A00 translucent; `FUN_1403283c0`) and are lit by
+        // `LightSunSkyPS` from the lighting tables; the rest are forward-lit.
+        // zw carry the two lighting ids, or −1 for forward lighting.
+        let [a, b] = material.light_ids.map(f32::from);
+        let (id_a, id_b) = if material.blend <= 2 { (a, b) } else { (-1.0, -1.0) };
+        u.combine = [material.combine_family() as f32, bits as f32, id_a, id_b];
         let layers = &material.layers[..material.layers.len().min(4)];
         // How the output meets the blend state (`FUN_1403283c0` and ModelPS):
         // the client scales colour by opacity itself for blends 3–4 and leaves
@@ -328,16 +335,77 @@ pub(crate) struct GpuBuffer {
 /// Set 3's storage buffer (`scene.wgsl` `Lighting`): a header of
 /// [`LIGHTING_HEADER_VEC4`] vec4s: the sky SH (RGB per coefficient) in the
 /// first nine, the direction toward the sun in the tenth, the directional
-/// colour in the eleventh and the dome SH in the thirteenth to twenty-first;
-/// then one model-to-world matrix per drawn item, which the
+/// colour in the eleventh, the sun's specular colour in the twelfth (w: 1
+/// when the lighting tables loaded), the dome SH in the thirteenth to
+/// twenty-first, the tables' sizes in the twenty-second and the camera's
+/// right and up axes in the last two; then one
+/// model-to-world matrix per drawn item, which the
 /// layered path uses to bring its model-space normals into the SH's world
 /// space. Push constants are full, so the matrices travel here, indexed by
 /// the draw's `params.w`.
+///
+/// Binding 1 holds the client's lighting tables ([`LightingTables`]), written
+/// once.
 struct SceneLighting {
     buffer: GpuBuffer,
+    tables: GpuBuffer,
+    /// (constant width, constant height, data width, data height), or zeros
+    /// when the tables are missing.
+    table_sizes: [f32; 4],
     set: vk::DescriptorSet,
     /// How many item matrices fit.
     capacity: usize,
+}
+
+/// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
+/// the G-buffer's lighting-material id (`m3::Material::light_ids`). Both are
+/// loaded at renderer start-up (`FUN_140253a90`, as `MaterialConstant.dds`
+/// and `MaterialData.dds`; the archive holds them as `.tex`) and bound as t4
+/// and t5/t6 (`FUN_14025e420`).
+///
+/// - `Art\Dev\MaterialConstant` (4 × 69): one row per id. Column 0: the
+///   ambient (SH) scale in rgb and the environment map's mip level in w.
+///   Column 1: x the lighting mode (the shader's switch; the client also
+///   copies it to a CPU table), y/z mode-1 parameters.
+/// - `Art\Dev\MaterialData` (256 × 276): four ramps per id, row `4·id + k`:
+///   k = 0 diffuse by half-Lambert N·L, 1 specular by (N·H)⁴, 2 rim by
+///   facing, 3 environment by facing.
+///
+/// The texel addressing comes from the constants `FUN_140258fa0` builds
+/// (renderer +0x720..+0x78c): constants are read at texel centres, ramps
+/// filtered along x with u mapped to texel centres `x·(1 − 1/w) + 0.5/w`.
+struct LightingTables {
+    constant: openstar_vfs::tex::HalfTexture,
+    data: openstar_vfs::tex::HalfTexture,
+}
+
+impl LightingTables {
+    fn load(fs: &FileSystem) -> Option<LightingTables> {
+        let load = |path: &str| {
+            let bytes = fs
+                .read(path)
+                .map_err(|e| log::warn!("lighting table {path}: {e}"))
+                .ok()?;
+            openstar_vfs::tex::decode_half4(&bytes)
+                .map_err(|e| log::warn!("lighting table {path}: {e}"))
+                .ok()
+        };
+        Some(LightingTables {
+            constant: load("ClientData://Art/Dev/MaterialConstant.tex")?,
+            data: load("ClientData://Art/Dev/MaterialData.tex")?,
+        })
+    }
+
+    /// Both tables' texels as packed halves (r | g << 16, b | a << 16), the
+    /// constants first.
+    fn packed(&self) -> Vec<u32> {
+        self.constant
+            .texels
+            .iter()
+            .chain(&self.data.texels)
+            .flat_map(|t| [t[0] as u32 | (t[1] as u32) << 16, t[2] as u32 | (t[3] as u32) << 16])
+            .collect()
+    }
 }
 
 /// vec4s before the item matrices in [`SceneLighting`] (a multiple of 4, so
@@ -347,6 +415,13 @@ const LIGHTING_HEADER_VEC4: usize = 24;
 /// First vec4 of the dome SH in [`SceneLighting`]'s header.
 const DOME_SH_VEC4: usize = 12;
 
+/// The vec4 of [`SceneLighting`]'s header holding the lighting tables' sizes.
+const TABLE_SIZES_VEC4: usize = 21;
+
+/// The first of the two vec4s of [`SceneLighting`]'s header holding the
+/// camera's right and up axes.
+const CAMERA_AXES_VEC4: usize = 22;
+
 impl SceneLighting {
     fn new(
         device: &ash::Device,
@@ -354,10 +429,19 @@ impl SceneLighting {
         pool: vk::DescriptorPool,
         layout: vk::DescriptorSetLayout,
         capacity: usize,
+        tables: Option<&LightingTables>,
     ) -> Result<SceneLighting> {
         let bytes = vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * 16) * 4];
         let buffer = upload_buffer(
             device, allocator, &bytes, vk::BufferUsageFlags::STORAGE_BUFFER, "scene.lighting",
+        )?;
+        let packed = tables.map(LightingTables::packed).unwrap_or_else(|| vec![0; 2]);
+        let table_sizes = tables.map_or([0.0; 4], |t| {
+            [t.constant.width, t.constant.height, t.data.width, t.data.height].map(|v| v as f32)
+        });
+        let tables = upload_buffer(
+            device, allocator, bytemuck_cast(&packed), vk::BufferUsageFlags::STORAGE_BUFFER,
+            "scene.lighting_tables",
         )?;
         let layouts = [layout];
         let set = unsafe {
@@ -371,18 +455,29 @@ impl SceneLighting {
             .buffer(buffer.buffer)
             .offset(0)
             .range(bytes.len() as vk::DeviceSize)];
-        let writes = [vk::WriteDescriptorSet::default()
-            .dst_set(set)
-            .dst_binding(0)
-            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-            .buffer_info(&buffer_info)];
+        let tables_info = [vk::DescriptorBufferInfo::default()
+            .buffer(tables.buffer)
+            .offset(0)
+            .range(vk::WHOLE_SIZE)];
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&buffer_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&tables_info),
+        ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
-        Ok(SceneLighting { buffer, set, capacity })
+        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity })
     }
 
-    /// Write the sky lighting and the item matrices (host-mapped; the GPU
-    /// must be idle).
-    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4]) {
+    /// Write the sky lighting, the camera's rotation `view` and the item
+    /// matrices (host-mapped; the GPU must be idle).
+    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], view: Mat4) {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
@@ -390,10 +485,19 @@ impl SceneLighting {
         let d = 4 * SH_COEFFICIENTS;
         data[d..d + 3].copy_from_slice(&light.light_dir);
         data[d + 4..d + 7].copy_from_slice(&light.light_colour);
+        data[d + 8..d + 11].copy_from_slice(&light.sun_colour);
+        data[d + 11] = if self.table_sizes[0] > 0.0 { 1.0 } else { 0.0 };
         for (i, c) in light.dome_sh.iter().enumerate() {
             let at = 4 * (DOME_SH_VEC4 + i);
             data[at..at + 3].copy_from_slice(c);
         }
+        let at = 4 * TABLE_SIZES_VEC4;
+        data[at..at + 4].copy_from_slice(&self.table_sizes);
+        // The camera's right and up axes (the view matrix's first two rows),
+        // for the deferred light's view space.
+        let rows = view.transpose();
+        data[4 * CAMERA_AXES_VEC4..4 * CAMERA_AXES_VEC4 + 3].copy_from_slice(&rows.x_axis.truncate().to_array());
+        data[4 * CAMERA_AXES_VEC4 + 4..4 * CAMERA_AXES_VEC4 + 7].copy_from_slice(&rows.y_axis.truncate().to_array());
         for m in worlds.iter().take(self.capacity) {
             data.extend_from_slice(&m.to_cols_array());
         }
@@ -850,11 +954,13 @@ impl Scene {
         };
 
         // --- descriptor set 3: scene lighting (sky SH + per-item world matrices)
-        let lighting_bindings = [vk::DescriptorSetLayoutBinding::default()
-            .binding(0)
-            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-            .descriptor_count(1)
-            .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+        let lighting_bindings = [0, 1].map(|b| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(b)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+        });
         let lighting_set_layout = unsafe {
             device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&lighting_bindings),
@@ -962,6 +1068,7 @@ impl Scene {
             dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
             light_dir: [0.0, 1.0, 0.0],
             light_colour: [0.0; 3],
+            sun_colour: [0.0; 3],
         };
         let mut sky_light = [dark; 2];
         for (i, b) in Backdrop::ALL.into_iter().enumerate() {
@@ -1094,8 +1201,9 @@ impl Scene {
         // face close-up the client zooms to), for render-accuracy captures.
         // Room for every placed prop plus the stage actors and a character's
         // costume pieces.
+        let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
-            device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256,
+            device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256, tables.as_ref(),
         )?;
 
         let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
@@ -1542,7 +1650,7 @@ impl Scene {
                 .map(|&(_, world, _)| world)
                 .chain(self.skies[screen].iter().map(|m| m.rotation))
                 .collect();
-            lighting.write(&self.sky_light[screen], &worlds);
+            lighting.write(&self.sky_light[screen], &worlds, view_rot);
             lighting.set
         };
 
@@ -1716,8 +1824,8 @@ impl Drop for Scene {
                 let _ = self.allocator.lock().unwrap().free(a);
             }
             // Shared identity skin, legacy material and lighting buffers.
-            let lighting = &mut self.lighting.get_mut().unwrap().buffer;
-            for buf in [&mut self.identity_skin, &mut self.legacy_material, lighting] {
+            let lighting = self.lighting.get_mut().unwrap();
+            for buf in [&mut self.identity_skin, &mut self.legacy_material, &mut lighting.buffer, &mut lighting.tables] {
                 self.device.destroy_buffer(buf.buffer, None);
                 if let Some(a) = buf.allocation.take() {
                     let _ = self.allocator.lock().unwrap().free(a);

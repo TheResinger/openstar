@@ -445,7 +445,8 @@ Known gaps:
 
 - **Deferred passes.** Opaque and blend-2 materials go through the client's
   deferred G-buffer passes (`+0x2400`, `+0x5A00`); we draw everything
-  forward.
+  forward, but light blends 0–2 the way the deferred light pass does (see
+  *Deferred sun-and-sky light* below).
   - The deferred-translucency shader for the nebula's material 0 (key
     0x6A9E, shader 6513) computes the same colour and opacity as the forward
     one. It writes them to a G-buffer: colour in o0, emissive share in o0.w,
@@ -492,15 +493,85 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   Which block feeds the model SH is **PROVISIONAL** (block 0, as the reference
   viewer does).
 - Login sky 467 at 06:00: SH DC ≈ (0.158, 0.181, 0.187), directional light
-  (0.41, 0.56, 0.62) from (30°, 45°). It lights the planet's limb toward the
-  sun model. The planet still reads darker than with the stand-in light, which
-  may come from the post-processing track (+760) that is not read yet.
+  (0.41, 0.56, 0.62) from (30°, 45°), sun track colour (0.29, 0.22, 0.22)
+  (× 3 for the specular colour).
 - Char-select sky 383 has empty lighting blocks and no colour or sun keys, so
   the room gets no diffuse light and shows only its emissive layers.
 - CC_LIT M3 lights (header slot 0x318, 400-byte records of 16 tracks;
   `CC_LIT_CharacterSelected` has 2, `CC_LIT_CharacterSolo` 4) are not decoded.
   The deferred `ModelPS` permutations write a G-buffer, so the real client
-  probably applies those lights in a light pass.
+  probably applies those lights in a light pass (`LightPS.sho`, not traced).
+
+### Deferred sun-and-sky light
+
+Blend 0–2 materials are lit like the client's deferred light pass,
+`LightSunSkyPS.ps_4_0.sho` (96 shaders, first DXBC at 0x650; shader 0
+disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
+
+- **G-buffer** (family-0 deferred `ModelPS`, key 0x3190 → shader 1465):
+  - o0: colour, with the emissive share in o0.w.
+  - o1.xy: two lighting-material ids, cb1[28].xy / 255.
+  - o1.z: layer 0's shader channel (cb1[16]), the mix between the two ids.
+  - o1.w: `saturate(gloss channel (cb1[8]) · cb2[1].w)`.
+  - o2: octahedral view-space normal, with o2.z = a vertex term.
+- **Lighting ids.** `FUN_1403283c0` fills cb1[28].xy from the runtime
+  material's bytes +0x58/+0x59. Each passes through a renderer table
+  (+0x8d0 rows, +0x8d4 columns, +0x8d8 data, column = item +0x50) when in
+  range, and instance +0x35c/+0x360 override them when ≥ 0.
+  - We read the ids from M3 material record bytes +0x18 and +0x1C
+    (`m3::Material::light_ids`). The planet's surface gives 43/4 and the sky
+    domes 1/1.
+  - **PROVISIONAL**: the file-to-runtime mapping and the identity remap are
+    inferred, not traced.
+- **Tables.** `FUN_140253a90` loads `Art\Dev\MaterialConstant.dds` (t4) and
+  `Art\Dev\MaterialData.dds` (t5 and t6); the archive stores them as `.tex`,
+  raw format 18 = RGBA16F. It also loads `Art\Dev\SkyReflection.dds`, a
+  128² DXT5 cube with 8 mips, as the fallback t7.
+  - The addressing constants come from `FUN_140258fa0`.
+  - MaterialConstant is 4 × 69, one row per id:
+    - column 0: ambient scale in rgb, environment mip in w;
+    - column 1: mode in x (also copied to a CPU table at renderer +0x450),
+      mode-1 parameters in y/z;
+    - column 2: a colour the light pass doesn't read.
+  - MaterialData is 256 × 276, four ramps per id, row `4·id + k`:
+    - k = 0: diffuse, by `0.5·N·L + 0.5`;
+    - k = 1: specular, by `(N·H)⁴`, with w = how far it is tinted by albedo;
+    - k = 2: rim, by `saturate(−N·V)`; |w| − 1 tints it by albedo, and w ≥ 0
+      also multiplies it by the sun colour;
+    - k = 3: environment, by the same facing term; w desaturates it.
+- **Constants** (`FUN_14025e420` cb0, `FUN_14025e8c0` cb1):
+  - cb1[0..6]: the frame SH packed by `FUN_140262d50`, with irradiance band
+    weights 1, 2/3 and 1/4. This differs from the forward evaluation above.
+  - cb1[7]: frame +0xb0, the toward-sun vector (world space, copied as is).
+  - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a shadow lerp.
+  - cb1[9]: +0xa0, the sun track colour × 3, used for specular.
+  - cb1[10]: a cloud-shadow cube transform.
+- **Mode 0 result:**
+  - `albedo · (SH·const0.rgb + ramp0·sun·shadow) + emissive`
+  - `+ ramp1·sunSpec·lerp(1, albedo, ramp1.w)·gloss·(0.2 + 0.8·shadow)·ramp0.w`
+  - `+ rim`
+  - `+ env(R, mip const0.w)·SH·ramp3·gloss`
+  - Ids are mixed by o1.z. Mode 1 refracts (ids 61, 64, 65, 67); any other
+    mode outputs green.
+- **View space (PROVISIONAL).** The pass reconstructs view-space positions
+  and rotates its reflection vector to world space (cb0[10..12]), so its
+  normals are view-space. Yet cb1[7] and the SH come straight from the
+  world-space frame, and no transform of them was found; the pass's caller
+  is virtual.
+  - We evaluate the light with the normal and view vector in the client's
+    view space (x right, y up, z into the screen), with the sun vector and SH
+    unrotated.
+  - In world space the login sun (30°, 45°) lights the planet from behind,
+    and the planet is nearly black. In this view space it is lit from the
+    upper left, matching the real client's login screen.
+- **Not done:**
+  - shadow (taken as 1);
+  - the environment term;
+  - mode 1 (lit as mode 0);
+  - cb2[1].w, which is instance +0x28 (taken as 1).
+  - The rim term needs no light, so it also brightens the char-select room,
+    whose sky has no lighting. That room is not checked against the real
+    client.
 
 ### Sky dome and sky models
 
