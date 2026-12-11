@@ -38,6 +38,10 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
 - `SERVER_OPCODES_TODO.md`: the 278 client→server opcodes as a roadmap. It is
   **generated**: regenerate with `python tools/gen_server_opcodes.py <bezgelor-repo> SERVER_OPCODES_TODO.md`
   instead of hand-editing the table, and tick boxes when you implement an opcode.
+- `LUA_API.md`: the client's embedded Lua (5.1.4 + sandbox), how natives are
+  registered, addon lifecycle, event dispatch and the PreGame minimum API. The
+  full generated catalogue is `docs/lua_api_catalogue.md`; regenerate it with
+  the scripts in `tools/lua_api/` (commands in `LUA_API.md`).
 - `tools/frida/`: Frida scripts for capturing the real client's traffic.
 
 Update these docs when your change confirms, corrects or extends what they say.
