@@ -409,23 +409,45 @@ is a **map prop**: `Art\Prop\Character_Creation\Background\CharacterCreation_BG_
 at scale 0.21, position (0.3, -12.0, -38.6). The same tiles also place an editor
 `Human_M.m3` at (0, -26.5, 0), below the floor and probably never visible.
 
-**M3 cameras and attachments (new, verified on Camera_Login.m3 and MainScene.m3).**
+**M3 cameras and attachments, parsed by `vfs::m3` (`Model::cameras`,
+`Model::attachments`; `vfs_ls m3:` prints both).**
 
-- Header slot **0x328** = cameras. Each record is 64 bytes: camera id u16@0,
-  bone index u16@2, aspect f32@8, then a FOV track (24-byte track descriptor @0x10:
-  count, key-times pointer, values pointer; values are **half-float radians**),
-  near f32@0x28 and far f32@0x30. Nested data starts at the record base plus
-  align16(64·count).
-  - `Camera_Login.m3`: id 6 → bone 3 (the leaf bone we already use), FOV 0.8726
-    rad = 50°.
-  - `MainScene.m3`: id 7 → bone 24, with an animated FOV (105 keys, about 35°
-    falling to 30°).
+- Header slot **0x328** = cameras. Each record is **56 bytes**:
+
+  | Offset | Type | Field |
+  |---|---|---|
+  | 0x00 | u16 | camera id (what `AttachCamera(id)` asks for) |
+  | 0x02 | u16 | bone index; the camera looks down the bone's −Z with +Y up |
+  | 0x08 | f32 | aspect ratio |
+  | 0x10 | track | FOV: 24-byte descriptor (count, key-times pointer, values pointer); u32 ms keys, **half-float radians** |
+  | 0x28 | f32 | near |
+  | 0x2C | f32 | unknown, 0.01 on every model sampled |
+  | 0x30 | f32 | far |
+
+  Nested data starts at the table base plus align16(56·count).
+  - `Camera_Login.m3`: id 6 → bone 3 (the leaf bone we already use), FOV
+    0.8726 rad = 50°, which matches `Login.lua`.
+  - `MainScene.m3`: id 7 → bone 24, with an animated FOV (105 keys, 35° falling
+    to 30°).
+  - Player bodies and creatures carry portrait cameras (ids 1, 2, 4, 5, plus
+    49–54 on `Human_M`) at 20–33°, and `PRP_Planet_All_000` carries its own id 2
+    at 37°.
 - Slot **0x338** = camera lookup: a u16 array indexed by camera id (0xFFFF means
-  none).
-- Slot **0x260** = attachment points as (attachment id u16, bone u16), and slot
-  **0x270** = attachment lookup, a u16 array indexed by attachment id. Checked
-  against the Lua: `PropMisc01` = 17 → entry 12 = bone 13, and the alarm-light ids
-  76/77 resolve.
+  none). It agreed with the records on all 9 models checked by hand.
+- Slot **0x260** = attachment points as 4-byte (attachment id u16, bone u16)
+  records, and slot **0x270** = attachment lookup, a u16 array indexed by
+  attachment id. Lookup and records agreed on all 7 models with attachments.
+  Checked against the Lua: `PropMisc01` = 17 → bone 13 on `MainScene`, and the
+  alarm-light ids 76/77 resolve.
+- A sample of 600 models (every 50th `.m3` in the archive) parses with no
+  warnings: 61 cameras, all with near 0.1 and aspect 1.0, 1.333 or 1.778.
+
+**Correction:** an earlier note read slot 0x328 as soft-body physics presets
+(camera id as "bone count", near/0.01 as "stiffness/damping"). The id lookup at
+0x338 and the PreGame camera ids show it is the camera table. `m3::Model` no
+longer has `has_physics`. The interim dangle-bone hold in `scene.rs` now gates on
+"has cameras", which selects the same character bodies. Where the client's real
+physics data lives is still unknown.
 
 **Renderer gaps these scenes expose:**
 

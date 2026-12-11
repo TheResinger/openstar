@@ -804,11 +804,13 @@ impl Scene {
 
         let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, fs, pool)?;
 
-        // Soft-body dangle chains (tail/hair/cloth) are driven by a physics table
-        // we don't simulate yet; their raw idle keyframes fling out. Hold them at
-        // bind so they hang naturally. Only models that carry a physics table have
-        // them, so gate on that to leave rigged-everywhere models untouched.
-        let dangle = if model.has_physics {
+        // Soft-body dangle chains (tail/hair/cloth) are simulated by the client,
+        // which we don't do yet; their raw idle keyframes fling out. Hold them at
+        // bind so they hang naturally. The gate is "carries cameras": every player
+        // body ships portrait cameras, so it selects exactly the bodies the hold
+        // was verified on (it was once thought to be a physics table, see
+        // `m3::Camera`). The real physics data has not been found yet.
+        let dangle = if !model.cameras.is_empty() {
             let d = dangle_bones(&model.bones);
             let count = d.iter().filter(|&&x| x).count();
             if count > 0 {
@@ -1711,7 +1713,7 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
 
     // The SETTLED body skin (dangle bones held at bind), matching what the scene
     // actually draws and frames, and the union frame over body + all pieces.
-    let dangle = if body.has_physics { dangle_bones(&body.bones) } else { Vec::new() };
+    let dangle = if !body.cameras.is_empty() { dangle_bones(&body.bones) } else { Vec::new() };
     let mut settled = body_skin.clone();
     for (i, &d) in dangle.iter().enumerate() {
         if d && i < settled.len() {
