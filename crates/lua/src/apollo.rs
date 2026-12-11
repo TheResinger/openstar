@@ -3,8 +3,10 @@
 //! 70 functions, see `docs/lua_api_catalogue.md`).
 //!
 //! Implemented so far: the addon, event, timer, console-variable, string and
-//! key-state functions the Util and PreGame addons call outside of windows.
-//! Forms (`LoadForm`, `XmlDoc`) need the window system and come later.
+//! key-state functions the Util and PreGame addons call, plus the window
+//! functions (`LoadForm`, `GetMouse`, `GetScreenSize`, ...) in
+//! [`crate::window`], which need a window tree attached
+//! ([`LuaRuntime::attach_ui`](crate::LuaRuntime::attach_ui)).
 //! Behaviour not confirmed by decompilation is marked **PROVISIONAL**.
 
 use std::cell::RefCell;
@@ -220,6 +222,9 @@ impl ApiModule for Apollo {
             })?,
         )?;
         t.set("NoOp", lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;
+
+        // --- windows ---
+        crate::window::install_apollo(lua, &t)?;
 
         // --- enums (FUN_140119250) ---
         set_enum(

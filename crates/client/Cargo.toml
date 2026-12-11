@@ -29,3 +29,6 @@ egui-ash-renderer.workspace = true
 gpu-allocator.workspace = true
 naga.workspace = true
 glam.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

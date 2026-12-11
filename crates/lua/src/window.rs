@@ -1,0 +1,2416 @@
+//! The window system's Lua side: `Apollo.LoadForm`, `XmlDoc`,
+//! `WindowLocation`, the `Window` library and the window userdata with the
+//! 151 base methods (table 0x140c56a80) plus the `Button`, `EditBox`,
+//! `MLWindow`, `GridWindow`, `ProgressBar` and `SliderBar` class methods.
+//!
+//! The windows themselves live in an [`openstar_ui::WindowTree`] the client
+//! owns and draws; a Lua window is a handle (`Wnd`) to a [`WindowId`]. Each
+//! live window has one userdata, so windows compare equal and work as table
+//! keys. Methods on a destroyed window do nothing and return nil
+//! (`IsValid` returns false).
+//!
+//! Window events (`ButtonSignal`, `EditBoxReturn`, ...) queue in the tree and
+//! are dispatched by [`dispatch`]: each event goes to the first window from
+//! the target up whose form binds it (`<Event Name Function/>`), and calls
+//! `tHandler[Function](tHandler, wndHandler, wndControl, ...)`, where
+//! `tHandler` is the table given to `Apollo.LoadForm` (LUA_API.md section 3.5,
+//! FUN_14011cf30).
+//!
+//! Methods of the other window classes (`CostumeWindow`, `ComboBox`, ...) are
+//! not modelled yet: calling one logs once and returns nil
+//! ([`WINDOW_CLASS_METHODS`]). Behaviour not confirmed by decompilation is
+//! marked **PROVISIONAL**.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use mlua::{
+    AnyUserData, Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData,
+    UserDataMethods, Value, Variadic,
+};
+use openstar_ui::aml::{self, Paragraph, Run};
+use openstar_ui::tree::{Pixie, TextFlags};
+use openstar_ui::{
+    Color, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
+    WindowTree,
+};
+
+use crate::addon::normalize;
+use crate::color::ApolloColor;
+use crate::host::{host, AddonId};
+use crate::window_methods::WINDOW_CLASS_METHODS;
+use crate::ApiModule;
+
+/// The window system attached to a Lua state (mlua app data).
+pub struct UiHost {
+    pub tree: Rc<RefCell<WindowTree>>,
+    pub res: Rc<RefCell<UiResources>>,
+    files: Rc<dyn UiFiles>,
+    /// Parsed form files by lower-cased path.
+    docs: RefCell<HashMap<String, Rc<FormDoc>>>,
+    /// `LoadForm` handler tables; a window's `handler` key is index + 1.
+    handlers: RefCell<Vec<(Table, Option<AddonId>)>>,
+    /// `Window:SetData`.
+    data: RefCell<HashMap<WindowId, Value>>,
+    /// Other per-window values scripts set and read back.
+    props: RefCell<HashMap<(WindowId, &'static str), Value>>,
+    /// Grid cell Lua data, by (window, row, column), 1-based.
+    cells: RefCell<HashMap<(WindowId, usize, usize), Value>>,
+    /// The userdata of each live window.
+    cache: RefCell<HashMap<WindowId, AnyUserData>>,
+    /// `XmlDoc:RegisterCallback` calls waiting for the next dispatch.
+    doc_callbacks: RefCell<Vec<(Table, String, Option<AddonId>)>>,
+    warned: RefCell<HashSet<String>>,
+}
+
+impl UiHost {
+    pub fn new(
+        tree: Rc<RefCell<WindowTree>>,
+        res: Rc<RefCell<UiResources>>,
+        files: Rc<dyn UiFiles>,
+    ) -> Self {
+        Self {
+            tree,
+            res,
+            files,
+            docs: RefCell::default(),
+            handlers: RefCell::default(),
+            data: RefCell::default(),
+            props: RefCell::default(),
+            cells: RefCell::default(),
+            cache: RefCell::default(),
+            doc_callbacks: RefCell::default(),
+            warned: RefCell::default(),
+        }
+    }
+
+    /// Drop the Lua state of destroyed windows.
+    pub fn forget(&self, ids: &[WindowId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let gone: HashSet<WindowId> = ids.iter().copied().collect();
+        self.cache.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.data.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.props.borrow_mut().retain(|k, _| !gone.contains(&k.0));
+        self.cells.borrow_mut().retain(|k, _| !gone.contains(&k.0));
+    }
+
+    fn handler_key(&self, table: Option<Table>, addon: Option<AddonId>) -> Option<u32> {
+        let table = table?;
+        let mut handlers = self.handlers.borrow_mut();
+        if let Some(i) = handlers.iter().position(|(t, _)| *t == table) {
+            return Some(i as u32 + 1);
+        }
+        handlers.push((table, addon));
+        Some(handlers.len() as u32)
+    }
+
+    /// Read and parse a form file (cached).
+    fn doc(&self, path: &str) -> Option<Rc<FormDoc>> {
+        let key = path.to_ascii_lowercase();
+        if let Some(d) = self.docs.borrow().get(&key) {
+            return Some(Rc::clone(d));
+        }
+        let bytes = self.files.read(path)?;
+        let text = String::from_utf8_lossy(&bytes);
+        match FormDoc::parse(&text) {
+            Ok(d) => {
+                let d = Rc::new(d);
+                self.docs.borrow_mut().insert(key, Rc::clone(&d));
+                Some(d)
+            }
+            Err(e) => {
+                log::warn!(target: "ui", "{path}: {e}");
+                None
+            }
+        }
+    }
+
+    fn warn_once(&self, what: &str) {
+        if self.warned.borrow_mut().insert(what.to_owned()) {
+            log::debug!(target: "ui", "not modelled yet: {what}");
+        }
+    }
+}
+
+pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
+    lua.app_data_ref::<Rc<UiHost>>()
+        .map(|r| Rc::clone(&r))
+        .ok_or_else(|| mlua::Error::runtime("the window system is not attached to this Lua state"))
+}
+
+// --- window handles ---
+
+/// A window userdata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wnd(pub WindowId);
+
+/// The userdata for `id` (one per window), or nil if it no longer exists.
+pub fn wnd_value(lua: &Lua, id: WindowId) -> mlua::Result<Value> {
+    let ui = ui(lua)?;
+    if !ui.tree.borrow().contains(id) {
+        return Ok(Value::Nil);
+    }
+    if let Some(ud) = ui.cache.borrow().get(&id) {
+        return Ok(Value::UserData(ud.clone()));
+    }
+    let ud = lua.create_userdata(Wnd(id))?;
+    ui.cache.borrow_mut().insert(id, ud.clone());
+    Ok(Value::UserData(ud))
+}
+
+fn wnd_arg(v: &Value) -> Option<WindowId> {
+    match v {
+        Value::UserData(ud) => ud.borrow::<Wnd>().ok().map(|w| w.0),
+        _ => None,
+    }
+}
+
+fn read<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&Window) -> R) -> mlua::Result<Option<R>> {
+    let ui = ui(lua)?;
+    let t = ui.tree.borrow();
+    Ok(t.get(id).map(f))
+}
+
+fn write(lua: &Lua, id: WindowId, f: impl FnOnce(&mut Window)) -> mlua::Result<()> {
+    let ui = ui(lua)?;
+    let mut t = ui.tree.borrow_mut();
+    if let Some(w) = t.get_mut(id) {
+        f(w);
+    }
+    Ok(())
+}
+
+/// Lay the tree out, then read `id`.
+fn laid_out<R>(
+    lua: &Lua,
+    id: WindowId,
+    f: impl FnOnce(&WindowTree, &Window) -> R,
+) -> mlua::Result<Option<R>> {
+    let ui = ui(lua)?;
+    let mut t = ui.tree.borrow_mut();
+    t.layout(&ui.res.borrow());
+    let t: &WindowTree = &t;
+    Ok(t.get(id).map(|w| f(t, w)))
+}
+
+fn with_tree<R>(lua: &Lua, f: impl FnOnce(&mut WindowTree, &UiHost) -> R) -> mlua::Result<R> {
+    let ui = ui(lua)?;
+    let mut t = ui.tree.borrow_mut();
+    Ok(f(&mut t, &ui))
+}
+
+fn get_prop(lua: &Lua, id: WindowId, key: &'static str) -> mlua::Result<Value> {
+    Ok(ui(lua)?.props.borrow().get(&(id, key)).cloned().unwrap_or(Value::Nil))
+}
+
+fn set_prop(lua: &Lua, id: WindowId, key: &'static str, v: Value) -> mlua::Result<()> {
+    let ui = ui(lua)?;
+    if ui.tree.borrow().contains(id) {
+        ui.props.borrow_mut().insert((id, key), v);
+    }
+    Ok(())
+}
+
+// --- conversions ---
+
+/// A colour argument: a name or `AARRGGBB` string, an `ApolloColor`, or a
+/// `{ r, g, b, a }` table.
+pub(crate) fn color_arg(lua: &Lua, v: &Value) -> Option<Color> {
+    match v {
+        Value::String(s) => {
+            let s = s.to_str().ok()?;
+            ui(lua).ok()?.res.borrow().colors.resolve(&s)
+        }
+        Value::UserData(ud) => ud.borrow::<ApolloColor>().ok().map(|c| {
+            let [r, g, b, a] = c.rgba;
+            Color { r, g, b, a }
+        }),
+        Value::Table(t) => Some(Color {
+            r: t.get::<Option<f32>>("r").ok()??,
+            g: t.get::<Option<f32>>("g").ok()??,
+            b: t.get::<Option<f32>>("b").ok()??,
+            a: t.get::<Option<f32>>("a").ok().flatten().unwrap_or(1.0),
+        }),
+        _ => None,
+    }
+}
+
+fn color_value(lua: &Lua, c: Color) -> mlua::Result<Value> {
+    lua.create_userdata(ApolloColor {
+        name: None,
+        rgba: c.to_array(),
+    })
+    .map(Value::UserData)
+}
+
+fn arg_value(lua: &Lua, a: &EventArg) -> mlua::Result<Value> {
+    Ok(match a {
+        EventArg::Int(i) => Value::Integer(*i),
+        EventArg::Num(n) => Value::Number(*n),
+        EventArg::Bool(b) => Value::Boolean(*b),
+        EventArg::Str(s) => Value::String(lua.create_string(s)?),
+    })
+}
+
+fn quad(t: &Table) -> mlua::Result<[f32; 4]> {
+    Ok([t.get(1)?, t.get(2)?, t.get(3)?, t.get(4)?])
+}
+
+fn quad_table(lua: &Lua, q: [f32; 4]) -> mlua::Result<Table> {
+    lua.create_sequence_from(q)
+}
+
+fn rect_table(lua: &Lua, l: f32, t: f32, r: f32, b: f32) -> mlua::Result<Table> {
+    let tb = lua.create_table()?;
+    tb.set("nLeft", l)?;
+    tb.set("nTop", t)?;
+    tb.set("nRight", r)?;
+    tb.set("nBottom", b)?;
+    tb.set("nWidth", r - l)?;
+    tb.set("nHeight", b - t)?;
+    Ok(tb)
+}
+
+fn point_table(lua: &Lua, x: f32, y: f32) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("x", x)?;
+    t.set("y", y)?;
+    Ok(t)
+}
+
+fn set_flag(flags: &mut TextFlags, name: &str, on: bool) -> bool {
+    let f = match name {
+        "DT_CENTER" => &mut flags.center,
+        "DT_VCENTER" => &mut flags.vcenter,
+        "DT_RIGHT" => &mut flags.right,
+        "DT_BOTTOM" => &mut flags.bottom,
+        "DT_WORDBREAK" => &mut flags.wordbreak,
+        "DT_SINGLELINE" => &mut flags.singleline,
+        _ => return false,
+    };
+    *f = on;
+    true
+}
+
+/// Set a window's text the way each class shows it.
+fn set_text(w: &mut Window, text: String) {
+    if let Some(e) = &mut w.edit {
+        let n = text.chars().count();
+        e.cursor = n;
+        e.anchor = n;
+    }
+    if w.ml.is_some() {
+        // An MLWindow's SetText takes markup too: CharacterSelect.lua:306
+        // builds the realm label as `<P Align="Center"><T ...>` and passes it
+        // to `RealmLabel:SetText` (RealmLabel is an MLWindow).
+        if text.trim_start().starts_with('<') {
+            w.ml = Some(aml::parse(&text));
+            w.ml_source = text.clone();
+            w.text = aml::plain_text(&text);
+            return;
+        }
+        w.ml = Some(plain_paragraphs(&text));
+        w.ml_source = text.clone();
+    }
+    w.text = text;
+}
+
+fn plain_paragraphs(text: &str) -> Vec<Paragraph> {
+    text.split('\n')
+        .map(|line| Paragraph {
+            runs: if line.is_empty() {
+                Vec::new()
+            } else {
+                vec![Run {
+                    text: line.to_owned(),
+                    ..Run::default()
+                }]
+            },
+            ..Paragraph::default()
+        })
+        .collect()
+}
+
+/// Map a style name to the window state it controls. Unmapped styles are
+/// only recorded. **PROVISIONAL**: names taken from the form attributes.
+fn apply_style(w: &mut Window, name: &str, on: bool) {
+    match name {
+        "IgnoreMouse" => w.ignore_mouse = on,
+        "Escapable" => w.escapable = on,
+        "NoClip" => w.no_clip = on,
+        "Picture" => w.draw_sprite = on,
+        "Border" => w.border = on,
+        "VScroll" => w.vscroll_enabled = on,
+        "HScroll" => w.hscroll_enabled = on,
+        _ => {
+            set_flag(&mut w.flags, name, on);
+        }
+    }
+    if on {
+        w.styles.insert(name.to_owned());
+    } else {
+        w.styles.remove(name);
+    }
+}
+
+fn style_on(w: &Window, name: &str) -> bool {
+    match name {
+        "IgnoreMouse" => w.ignore_mouse,
+        "Escapable" => w.escapable,
+        "NoClip" => w.no_clip,
+        "Picture" => w.draw_sprite,
+        "Border" => w.border,
+        "VScroll" => w.vscroll_enabled,
+        "HScroll" => w.hscroll_enabled,
+        _ => w.styles.contains(name) || w.attr(name).is_some_and(|v| v.trim() == "1"),
+    }
+}
+
+// --- WindowLocation ---
+
+/// `WindowLocation` (library 0x140c57b30, methods 0x140c57b60): anchor
+/// points and offsets, `{ fPoints = {l,t,r,b}, nOffsets = {l,t,r,b} }`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WindowLocation {
+    pub points: [f32; 4],
+    pub offsets: [f32; 4],
+}
+
+impl WindowLocation {
+    fn from_table(t: &Table) -> mlua::Result<Self> {
+        let q = |k: &str| -> mlua::Result<[f32; 4]> {
+            match t.get::<Option<Table>>(k)? {
+                Some(t) => quad(&t),
+                None => Ok([0.0; 4]),
+            }
+        };
+        Ok(Self {
+            points: q("fPoints")?,
+            offsets: q("nOffsets")?,
+        })
+    }
+
+    fn to_table(self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("fPoints", quad_table(lua, self.points)?)?;
+        t.set("nOffsets", quad_table(lua, self.offsets)?)?;
+        Ok(t)
+    }
+}
+
+fn loc_arg(v: &Value) -> mlua::Result<WindowLocation> {
+    match v {
+        Value::UserData(ud) => Ok(*ud.borrow::<WindowLocation>()?),
+        Value::Table(t) => WindowLocation::from_table(t),
+        _ => Err(mlua::Error::runtime("expected a WindowLocation")),
+    }
+}
+
+impl UserData for WindowLocation {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method_mut("SetPoints", |_, this, (l, t, r, b): (f32, f32, f32, f32)| {
+            this.points = [l, t, r, b];
+            Ok(())
+        });
+        m.add_method("GetPoints", |_, this, ()| {
+            let [l, t, r, b] = this.points;
+            Ok((l, t, r, b))
+        });
+        m.add_method_mut("SetOffsets", |_, this, (l, t, r, b): (f32, f32, f32, f32)| {
+            this.offsets = [l, t, r, b];
+            Ok(())
+        });
+        m.add_method("GetOffsets", |_, this, ()| {
+            let [l, t, r, b] = this.offsets;
+            Ok((l, t, r, b))
+        });
+        m.add_method("ToTable", |lua, this, ()| this.to_table(lua));
+    }
+}
+
+pub struct WindowLocationLib;
+
+impl ApiModule for WindowLocationLib {
+    fn name(&self) -> &'static str {
+        "WindowLocation"
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        let new = lua.create_function(|_, v: Option<Table>| match v {
+            Some(t) => WindowLocation::from_table(&t),
+            None => Ok(WindowLocation::default()),
+        })?;
+        t.set("new", &new)?;
+        // PROVISIONAL: ReadLocation (0x140001ba0) is assumed to read a table too.
+        t.set("ReadLocation", new)?;
+        Ok(t)
+    }
+}
+
+// --- XmlDoc ---
+
+/// An `XmlDoc`: a form document, or a document built line by line for
+/// tooltips (`AddLine`, `AppendText`).
+pub struct XmlDoc {
+    pub forms: Rc<FormDoc>,
+    pub path: String,
+    lines: RefCell<Vec<String>>,
+}
+
+impl XmlDoc {
+    fn text(&self) -> String {
+        self.lines.borrow().join("\n")
+    }
+}
+
+fn node_table(lua: &Lua, node: &FormNode, tag: &str) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("__XmlNode", tag)?;
+    for (k, v) in &node.attrs {
+        t.set(k.as_str(), v.as_str())?;
+    }
+    let mut i = 1;
+    for (event, function) in &node.events {
+        let e = lua.create_table()?;
+        e.set("__XmlNode", "Event")?;
+        e.set("Name", event.as_str())?;
+        e.set("Function", function.as_str())?;
+        t.set(i, e)?;
+        i += 1;
+    }
+    for c in &node.children {
+        t.set(i, node_table(lua, c, "Control")?)?;
+        i += 1;
+    }
+    Ok(t)
+}
+
+impl UserData for XmlDoc {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_14012f270: the callback runs once the document has loaded; ours
+        // load synchronously, so it is queued for the next dispatch.
+        m.add_method(
+            "RegisterCallback",
+            |lua, _, (function, handler): (String, Table)| {
+                let ui = ui(lua)?;
+                let addon = host(lua).current_addon();
+                ui.doc_callbacks.borrow_mut().push((handler, function, addon));
+                Ok(())
+            },
+        );
+        m.add_method("IsLoaded", |_, _, ()| Ok(true));
+        // PROVISIONAL: the table shape (`__XmlNode` + attributes + children).
+        m.add_method("ToTable", |lua, this, ()| {
+            let t = lua.create_table()?;
+            t.set("__XmlNode", "Forms")?;
+            for (i, f) in this.forms.forms.iter().enumerate() {
+                t.set(i + 1, node_table(lua, f, "Form")?)?;
+            }
+            Ok(t)
+        });
+        m.add_method("ToTableGeneric", |lua, this, ()| {
+            let t = lua.create_table()?;
+            for (i, f) in this.forms.forms.iter().enumerate() {
+                t.set(i + 1, node_table(lua, f, "Form")?)?;
+            }
+            Ok(t)
+        });
+        m.add_method("ToString", |_, this, ()| Ok(this.text()));
+        m.add_method("AddLine", |_, this, (text, _rest): (Option<String>, Variadic<Value>)| {
+            this.lines.borrow_mut().push(text.unwrap_or_default());
+            Ok(())
+        });
+        m.add_method("AppendText", |_, this, (text, _rest): (Option<String>, Variadic<Value>)| {
+            let mut lines = this.lines.borrow_mut();
+            match lines.last_mut() {
+                Some(l) => l.push_str(&text.unwrap_or_default()),
+                None => lines.push(text.unwrap_or_default()),
+            }
+            Ok(())
+        });
+        for name in [
+            "StartTooltip",
+            "AppendImage",
+            "AppendDoc",
+            "AddTable",
+            "AddTableRow",
+            "AddTableData",
+        ] {
+            m.add_method(name, move |lua, _, _: Variadic<Value>| {
+                ui(lua)?.warn_once(&format!("XmlDoc:{name}"));
+                Ok(())
+            });
+        }
+    }
+}
+
+pub struct XmlDocLib;
+
+impl ApiModule for XmlDocLib {
+    fn name(&self) -> &'static str {
+        "XmlDoc"
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set(
+            "CreateFromFile",
+            lua.create_function(|lua, path: String| {
+                let Some((path, forms)) = load_doc(lua, &path)? else {
+                    return Ok(Value::Nil);
+                };
+                lua.create_userdata(XmlDoc {
+                    forms,
+                    path,
+                    lines: RefCell::default(),
+                })
+                .map(Value::UserData)
+            })?,
+        )?;
+        let empty = |lua: &Lua| {
+            lua.create_userdata(XmlDoc {
+                forms: Rc::new(FormDoc::default()),
+                path: String::new(),
+                lines: RefCell::default(),
+            })
+        };
+        t.set("new", lua.create_function(move |lua, _: Variadic<Value>| empty(lua))?)?;
+        // PROVISIONAL: building a document from a table is not modelled.
+        t.set(
+            "CreateFromTable",
+            lua.create_function(move |lua, _: Variadic<Value>| empty(lua))?,
+        )?;
+        t.set(
+            "is",
+            lua.create_function(|_, v: Value| {
+                Ok(matches!(v, Value::UserData(ud) if ud.is::<XmlDoc>()))
+            })?,
+        )?;
+        Ok(t)
+    }
+}
+
+/// Resolve a form path the way `XmlDoc.CreateFromFile` does (relative to the
+/// running addon's folder, FUN_14012d680), falling back to a data-root path
+/// (`"UI\\Pregame\\ErrorScreen\\Status.xml"` in Login.lua).
+fn load_doc(lua: &Lua, path: &str) -> mlua::Result<Option<(String, Rc<FormDoc>)>> {
+    let ui = ui(lua)?;
+    let path = normalize(path);
+    let h = host(lua);
+    let folder = h
+        .current_addon()
+        .and_then(|id| h.addons.borrow().get(id).map(|a| a.folder.clone()));
+    let mut candidates = Vec::new();
+    if let Some(f) = folder {
+        candidates.push(format!("{f}/{path}"));
+    }
+    candidates.push(path.clone());
+    for c in candidates {
+        if let Some(d) = ui.doc(&c) {
+            return Ok(Some((c, d)));
+        }
+    }
+    log::warn!(target: "ui", "Asset does not exist: {path}");
+    Ok(None)
+}
+
+// --- LoadForm and dispatch ---
+
+/// Find `A:B:C` (a top-level form, then nested controls) in a document.
+fn find_form(doc: &FormDoc, name: &str) -> Option<FormNode> {
+    let mut parts = name.split(':');
+    let top = doc.form(parts.next()?)?;
+    let mut node: &FormNode = &top;
+    for part in parts {
+        node = node
+            .children
+            .iter()
+            .find(|c| c.name == part)
+            .or_else(|| node.find(part))?;
+    }
+    Some(node.clone())
+}
+
+/// `Apollo.LoadForm(xmlDocOrFile, strForm, parent, tHandler)` (FUN_14011cf30).
+pub fn load_form(
+    lua: &Lua,
+    source: Value,
+    form: &str,
+    parent: Value,
+    handler: Option<Table>,
+) -> mlua::Result<Option<WindowId>> {
+    let ui = ui(lua)?;
+    let doc = match &source {
+        Value::UserData(ud) if ud.is::<XmlDoc>() => Some(Rc::clone(&ud.borrow::<XmlDoc>()?.forms)),
+        Value::String(s) => load_doc(lua, &s.to_str()?)?.map(|(_, d)| d),
+        _ => return Err(mlua::Error::runtime("LoadForm: expected an XmlDoc or a file name")),
+    };
+    let Some(doc) = doc else { return Ok(None) };
+    let Some(node) = find_form(&doc, form) else {
+        log::warn!(target: "ui", "LoadForm: no form `{form}`");
+        return Ok(None);
+    };
+    let addon = host(lua).current_addon();
+    let key = ui.handler_key(handler, addon);
+
+    let mut tree = ui.tree.borrow_mut();
+    let parent_name;
+    let parent = match &parent {
+        Value::UserData(_) => match wnd_arg(&parent) {
+            Some(p) => Parent::Window(p),
+            None => Parent::Default,
+        },
+        Value::String(s) => {
+            parent_name = s.to_str()?.to_owned();
+            // A stratum name, or else a top-level window's name. PROVISIONAL.
+            if tree.strata().any(|n| n.eq_ignore_ascii_case(&parent_name)) {
+                Parent::Stratum(&parent_name)
+            } else if let Some(w) = tree
+                .roots()
+                .into_iter()
+                .find(|r| tree.get(*r).is_some_and(|w| w.name == parent_name))
+            {
+                Parent::Window(w)
+            } else {
+                Parent::Stratum(&parent_name)
+            }
+        }
+        _ => Parent::Default,
+    };
+    let id = tree.create_form(&node, parent, key, &ui.res.borrow());
+    // PROVISIONAL: WindowLoad is queued rather than called during LoadForm.
+    for d in tree.descendants(id) {
+        if tree.get(d).is_some_and(|w| w.event_function("WindowLoad").is_some()) {
+            tree.push_event("WindowLoad", d, Vec::new());
+        }
+    }
+    Ok(Some(id))
+}
+
+/// Deliver queued window events and `OnDocLoaded` callbacks. Handlers may
+/// queue more; those run too, up to a few rounds. Returns the number of
+/// handler calls.
+pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
+    let ui = ui(lua)?;
+    let h = host(lua);
+    let mut calls = 0;
+    for _ in 0..8 {
+        let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
+        let events = ui.tree.borrow_mut().take_events();
+        if callbacks.is_empty() && events.is_empty() {
+            break;
+        }
+        let none = MultiValue::new();
+        for (table, function, addon) in callbacks {
+            h.invoke(lua, addon, &function, Some(&table), &function, &none);
+            calls += 1;
+        }
+        for ev in events {
+            let found = {
+                let tree = ui.tree.borrow();
+                let mut cur = Some(ev.target);
+                let mut found = None;
+                while let Some(c) = cur {
+                    let Some(w) = tree.get(c) else { break };
+                    if let (Some(f), Some(k)) = (w.event_function(&ev.name), w.handler) {
+                        found = Some((c, f.to_owned(), k));
+                        break;
+                    }
+                    cur = w.parent();
+                }
+                found
+            };
+            let Some((handler_wnd, function, key)) = found else { continue };
+            let Some((table, addon)) = ui.handlers.borrow().get(key as usize - 1).cloned() else {
+                continue;
+            };
+            let mut args = vec![wnd_value(lua, handler_wnd)?, wnd_value(lua, ev.target)?];
+            for a in &ev.args {
+                args.push(arg_value(lua, a)?);
+            }
+            let label = format!("{}:{function}", ev.name);
+            h.invoke(lua, addon, &label, Some(&table), &function, &MultiValue::from_vec(args));
+            calls += 1;
+        }
+    }
+    Ok(calls)
+}
+
+/// The `Apollo` functions that need the window system.
+pub(crate) fn install_apollo(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "LoadForm",
+        lua.create_function(
+            |lua, (source, form, parent, handler): (Value, String, Value, Option<Table>)| {
+                match load_form(lua, source, &form, parent, handler)? {
+                    Some(id) => wnd_value(lua, id),
+                    None => Ok(Value::Nil),
+                }
+            },
+        )?,
+    )?;
+    t.set(
+        "GetMouse",
+        lua.create_function(|lua, ()| {
+            let (x, y) = ui(lua)?.tree.borrow().mouse();
+            point_table(lua, x, y)
+        })?,
+    )?;
+    let screen = lua.create_function(|lua, ()| {
+        let r = ui(lua)?.tree.borrow().screen();
+        let t = lua.create_table()?;
+        t.set("nWidth", r.width())?;
+        t.set("nHeight", r.height())?;
+        Ok(t)
+    })?;
+    t.set("GetScreenSize", &screen)?;
+    // PROVISIONAL: no UI scaling, so the display and screen sizes agree.
+    t.set("GetDisplaySize", screen)?;
+    t.set(
+        "GetMouseTargetWindow",
+        lua.create_function(|lua, ()| {
+            let hover = ui(lua)?.tree.borrow().hover();
+            match hover {
+                Some(id) => wnd_value(lua, id),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    t.set(
+        "FindWindowByName",
+        lua.create_function(|lua, name: String| {
+            let found = with_tree(lua, |t, _| {
+                t.all_windows()
+                    .into_iter()
+                    .find(|id| t.get(*id).is_some_and(|w| w.name == name))
+            })?;
+            match found {
+                Some(id) => wnd_value(lua, id),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    t.set(
+        "GetStrata",
+        lua.create_function(|lua, ()| {
+            let names: Vec<String> =
+                ui(lua)?.tree.borrow().strata().map(str::to_owned).collect();
+            Ok(names)
+        })?,
+    )?;
+    t.set(
+        "GetWindowsInStratum",
+        lua.create_function(|lua, name: String| {
+            let ids = with_tree(lua, |t, _| {
+                t.roots()
+                    .into_iter()
+                    .filter(|r| t.stratum_of(*r).is_some_and(|s| s.eq_ignore_ascii_case(&name)))
+                    .collect::<Vec<_>>()
+            })?;
+            let out = lua.create_table()?;
+            for (i, id) in ids.into_iter().enumerate() {
+                out.set(i + 1, wnd_value(lua, id)?)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    t.set(
+        "GetTextWidth",
+        lua.create_function(|lua, (font, text): (String, String)| {
+            Ok(ui(lua)?.res.borrow_mut().fonts.measure(&text, &font).0)
+        })?,
+    )?;
+    let exists = lua.create_function(|lua, name: String| {
+        Ok(ui(lua)?.res.borrow().sprites.get(&name).is_some())
+    })?;
+    t.set("DoesSpriteExist", &exists)?;
+    t.set("IsSpriteLoaded", exists)?;
+    t.set(
+        "LoadSprites",
+        lua.create_function(|lua, (path, _rest): (String, Variadic<Value>)| {
+            let ui = ui(lua)?;
+            let h = host(lua);
+            let folder = h
+                .current_addon()
+                .and_then(|id| h.addons.borrow().get(id).map(|a| a.folder.clone()));
+            let path = normalize(&path);
+            let full = match folder {
+                Some(f) if ui.files.read(&format!("{f}/{path}")).is_some() => format!("{f}/{path}"),
+                _ => path,
+            };
+            ui.res.borrow_mut().load_sprite_sheet(&*ui.files, &full);
+            Ok(true)
+        })?,
+    )?;
+    t.set(
+        "CloseEscapableWindows",
+        lua.create_function(|lua, ()| {
+            with_tree(lua, |t, _| {
+                for id in t.all_windows() {
+                    if t.get(id).is_some_and(|w| w.escapable && w.shown) {
+                        t.get_mut(id).unwrap().shown = false;
+                        t.push_event("WindowClosed", id, Vec::new());
+                    }
+                }
+            })
+        })?,
+    )?;
+    Ok(())
+}
+
+// --- the Window library ---
+
+/// `Window` (preload; FUN_1400d5450): `is` and the layout enums.
+pub struct WindowLib;
+
+impl ApiModule for WindowLib {
+    fn name(&self) -> &'static str {
+        "Window"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set(
+            "is",
+            lua.create_function(|_, v: Value| Ok(wnd_arg(&v).is_some()))?,
+        )?;
+        crate::apollo::set_enum(
+            lua,
+            &t,
+            "CodeEnumArrangeOrigin",
+            &[("LeftOrTop", 0), ("Middle", 1), ("RightOrBottom", 2)],
+        )?;
+        let methods: Vec<(&str, i64)> = [
+            "Nothing", "Simple", "EaseInSine", "EaseOutSine", "EaseInOutSine", "EaseInQuad",
+            "EaseOutQuad", "EaseInOutQuad", "EaseInCubic", "EaseOutCubic", "EaseInOutCubic",
+            "EaseInQuart", "EaseOutQuart", "EaseInOutQuart", "EaseInQuint", "EaseOutQuint",
+            "EaseInOutQuint", "EaseInExpo", "EaseOutExpo", "EaseInOutExpo", "EaseInCirc",
+            "EaseOutCirc", "EaseInOutCirc", "EaseInBack", "EaseOutBack", "EaseInOutBack",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, i as i64))
+        .collect();
+        crate::apollo::set_enum(lua, &t, "MoveMethod", &methods)?;
+        Ok(t)
+    }
+}
+
+// --- pixies ---
+
+fn pixie_from_table(lua: &Lua, t: &Table, mut p: Pixie) -> mlua::Result<Pixie> {
+    if let Some(s) = t.get::<Option<String>>("strSprite")? {
+        p.sprite = s;
+    }
+    if let Some(c) = color_arg(lua, &t.get::<Value>("cr")?) {
+        p.bg_color = c;
+    }
+    if let Some(s) = t.get::<Option<String>>("strText")? {
+        p.text = s;
+    }
+    if let Some(s) = t.get::<Option<String>>("strFont")? {
+        p.font = s;
+    }
+    if let Some(c) = color_arg(lua, &t.get::<Value>("crText")?) {
+        p.text_color = c;
+    }
+    if let Some(loc) = t.get::<Option<Table>>("loc")? {
+        let l = WindowLocation::from_table(&loc)?;
+        p.points = l.points;
+        p.offsets = l.offsets;
+    }
+    if let Some(flags) = t.get::<Option<Table>>("flagsText")? {
+        for pair in flags.pairs::<String, bool>() {
+            let (k, v) = pair?;
+            set_flag(&mut p.flags, &k, v);
+        }
+    }
+    Ok(p)
+}
+
+fn pixie_table(lua: &Lua, p: &Pixie) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("id", p.id)?;
+    t.set("strSprite", p.sprite.as_str())?;
+    t.set("cr", color_value(lua, p.bg_color)?)?;
+    t.set("strText", p.text.as_str())?;
+    t.set("strFont", p.font.as_str())?;
+    t.set("crText", color_value(lua, p.text_color)?)?;
+    t.set(
+        "loc",
+        WindowLocation {
+            points: p.points,
+            offsets: p.offsets,
+        }
+        .to_table(lua)?,
+    )?;
+    Ok(t)
+}
+
+fn default_pixie() -> Pixie {
+    Pixie {
+        id: 0,
+        points: [0.0; 4],
+        offsets: [0.0; 4],
+        sprite: String::new(),
+        bg_color: Color::WHITE,
+        text: String::new(),
+        font: "Default".into(),
+        text_color: Color::WHITE,
+        flags: TextFlags::default(),
+    }
+}
+
+// --- radio groups ---
+
+/// Buttons of `group` under `scope` (or anywhere, for global groups), in
+/// tree order. **PROVISIONAL**: the client's numbering of a group.
+fn radio_buttons(t: &WindowTree, scope: WindowId, group: &str, global: bool) -> Vec<WindowId> {
+    let ids = if global {
+        t.all_windows()
+    } else {
+        t.descendants(scope)
+    };
+    ids.into_iter()
+        .filter(|id| {
+            t.get(*id).and_then(|w| w.button.as_ref()).is_some_and(|b| {
+                if global {
+                    b.global_radio_group == group
+                } else {
+                    b.radio_group == group
+                }
+            })
+        })
+        .collect()
+}
+
+fn radio_sel(t: &WindowTree, buttons: &[WindowId]) -> Option<(usize, WindowId)> {
+    buttons.iter().enumerate().find_map(|(i, id)| {
+        t.get(*id)
+            .and_then(|w| w.button.as_ref())
+            .filter(|b| b.checked)
+            .map(|_| (i + 1, *id))
+    })
+}
+
+fn radio_set(t: &mut WindowTree, buttons: &[WindowId], sel: Option<WindowId>) {
+    for id in buttons {
+        if let Some(b) = t.get_mut(*id).and_then(|w| w.button.as_mut()) {
+            b.checked = Some(*id) == sel;
+        }
+    }
+}
+
+// --- arranging ---
+
+/// `ArrangeChildren*` arguments: an optional origin number and an optional
+/// sort function, in either position.
+fn arrange_args(args: &Variadic<Value>) -> (u8, Option<Function>) {
+    let mut origin = 0;
+    let mut sort = None;
+    for a in args.iter() {
+        match a {
+            Value::Integer(i) => origin = *i as u8,
+            Value::Number(n) => origin = *n as u8,
+            Value::Function(f) => sort = Some(f.clone()),
+            _ => {}
+        }
+    }
+    (origin, sort)
+}
+
+/// Reorder `id`'s children with a Lua comparator (`fn(a, b) -> a before b`).
+fn sort_children(lua: &Lua, id: WindowId, sort: &Function) -> mlua::Result<()> {
+    let kids: Vec<WindowId> = read(lua, id, |w| w.children().to_vec())?.unwrap_or_default();
+    let mut items: Vec<(WindowId, Value)> = Vec::with_capacity(kids.len());
+    for k in kids {
+        items.push((k, wnd_value(lua, k)?));
+    }
+    // Insertion sort: stable, and the comparator may fail without panicking.
+    for i in 1..items.len() {
+        let mut j = i;
+        while j > 0 {
+            let before: bool = sort.call((items[j].1.clone(), items[j - 1].1.clone()))?;
+            if !before {
+                break;
+            }
+            items.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+    let order: Vec<WindowId> = items.into_iter().map(|(k, _)| k).collect();
+    with_tree(lua, |t, _| t.reorder_children(id, &order))
+}
+
+/// Size the window to its AML content (`MLWindow:SetHeightToContentHeight`).
+fn content_size(lua: &Lua, id: WindowId) -> mlua::Result<Option<(f32, f32)>> {
+    let ui = ui(lua)?;
+    let mut tree = ui.tree.borrow_mut();
+    tree.layout(&ui.res.borrow());
+    let Some(w) = tree.get(id) else { return Ok(None) };
+    let doc = w.ml.clone().unwrap_or_else(|| plain_paragraphs(&w.text));
+    let (font, color, width) = (w.font.clone(), w.text_color, w.client.width());
+    let mut res = ui.res.borrow_mut();
+    let layouts = openstar_ui::render::layout_aml(&mut res, &doc, &font, color, width);
+    let h: f32 = layouts.iter().map(|(l, _)| l.height).sum();
+    let wmax = layouts.iter().map(|(l, _)| l.width).fold(0.0, f32::max);
+    Ok(Some((wmax, h)))
+}
+
+// --- the window userdata ---
+
+fn stub<M: UserDataMethods<Wnd>>(m: &mut M, class: &'static str, name: &'static str) {
+    m.add_method(name, move |lua, _, _: Variadic<Value>| {
+        ui(lua)?.warn_once(&format!("{class}:{name}"));
+        Ok(())
+    });
+}
+
+impl UserData for Wnd {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        add_base_methods(m);
+        add_button_methods(m);
+        add_edit_methods(m);
+        add_ml_methods(m);
+        add_grid_methods(m);
+        add_progress_methods(m);
+
+        m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
+            Ok(wnd_arg(&other) == Some(this.0))
+        });
+        m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
+            let name = read(lua, this.0, |w| format!("{} ({})", w.name, w.class))?;
+            Ok(format!("Window: {}", name.unwrap_or_else(|| "<destroyed>".into())))
+        });
+        // Methods of classes not modelled yet resolve to a logged no-op.
+        m.add_meta_method(MetaMethod::Index, |lua, _, key: Value| {
+            let Value::String(s) = &key else { return Ok(Value::Nil) };
+            let name = s.to_str()?.to_owned();
+            if !WINDOW_CLASS_METHODS.contains(&name.as_str()) {
+                return Ok(Value::Nil);
+            }
+            let f = lua.create_function(move |lua, _: Variadic<Value>| {
+                ui(lua)?.warn_once(&format!("Window:{name}"));
+                Ok(())
+            })?;
+            Ok(Value::Function(f))
+        });
+    }
+}
+
+fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // --- events ---
+    m.add_method(
+        "AddEventHandler",
+        |lua, this, (event, function, handler): (String, String, Option<Table>)| {
+            let ui = ui(lua)?;
+            let key = ui.handler_key(handler, host(lua).current_addon());
+            write(lua, this.0, |w| {
+                w.events.retain(|(e, _)| *e != event);
+                w.events.push((event, function));
+                if key.is_some() {
+                    w.handler = key;
+                }
+            })
+        },
+    );
+    m.add_method("RemoveEventHandler", |lua, this, (event, _h): (String, Value)| {
+        write(lua, this.0, |w| w.events.retain(|(e, _)| *e != event))
+    });
+
+    // --- hierarchy ---
+    m.add_method("BringChildToTop", |lua, _, child: Value| {
+        if let Some(c) = wnd_arg(&child) {
+            with_tree(lua, |t, _| t.bring_to_top(c))?;
+        }
+        Ok(())
+    });
+    m.add_method("BringDescendantToTop", |lua, this, d: Value| {
+        if let Some(mut c) = wnd_arg(&d) {
+            with_tree(lua, |t, _| {
+                while c != this.0 {
+                    t.bring_to_top(c);
+                    match t.get(c).and_then(Window::parent) {
+                        Some(p) => c = p,
+                        None => break,
+                    }
+                }
+            })?;
+        }
+        Ok(())
+    });
+    m.add_method("SendChildToBottom", |lua, _, child: Value| {
+        if let Some(c) = wnd_arg(&child) {
+            with_tree(lua, |t, _| t.send_to_bottom(c))?;
+        }
+        Ok(())
+    });
+    m.add_method("ToFront", |lua, this, ()| {
+        with_tree(lua, |t, _| {
+            let root = t.root_of(this.0);
+            t.bring_to_top(root);
+            t.bring_to_top(this.0);
+        })
+    });
+    m.add_method("Contains", |lua, this, other: Value| {
+        let Some(o) = wnd_arg(&other) else { return Ok(false) };
+        with_tree(lua, |t, _| o == this.0 || t.is_ancestor(this.0, o))
+    });
+    m.add_method("ContainsMouse", |lua, this, ()| {
+        Ok(laid_out(lua, this.0, |t, w| {
+            let (x, y) = t.mouse();
+            w.rect.contains(x, y)
+        })?
+        .unwrap_or(false))
+    });
+    m.add_method("Destroy", |lua, this, ()| {
+        let ui = ui(lua)?;
+        let gone = ui.tree.borrow_mut().destroy(this.0);
+        ui.forget(&gone);
+        Ok(())
+    });
+    m.add_method("DestroyChildren", |lua, this, ()| {
+        let ui = ui(lua)?;
+        let kids = read(lua, this.0, |w| w.children().to_vec())?.unwrap_or_default();
+        let mut gone = Vec::new();
+        for k in kids {
+            gone.extend(ui.tree.borrow_mut().destroy(k));
+        }
+        ui.forget(&gone);
+        Ok(())
+    });
+    // `"A:B:C"` finds A, then B under it, ... (Character.lua uses paths).
+    m.add_method("FindChild", |lua, this, name: String| {
+        let found = with_tree(lua, |t, _| {
+            name.split(':')
+                .try_fold(this.0, |cur, part| t.find_child(cur, part))
+        })?;
+        match found {
+            Some(id) => wnd_value(lua, id),
+            None => Ok(Value::Nil),
+        }
+    });
+    m.add_method("FindChildByUserData", |lua, this, data: Value| {
+        let ui = ui(lua)?;
+        let ids = ui.tree.borrow().descendants(this.0);
+        let found = {
+            let map = ui.data.borrow();
+            ids.into_iter()
+                .skip(1)
+                .find(|id| map.get(id).is_some_and(|v| *v == data))
+        };
+        match found {
+            Some(id) => wnd_value(lua, id),
+            None => Ok(Value::Nil),
+        }
+    });
+    m.add_method("GetChildren", |lua, this, ()| {
+        let kids = read(lua, this.0, |w| w.children().to_vec())?.unwrap_or_default();
+        let t = lua.create_table()?;
+        for (i, k) in kids.into_iter().enumerate() {
+            t.set(i + 1, wnd_value(lua, k)?)?;
+        }
+        Ok(t)
+    });
+    m.add_method("GetParent", |lua, this, ()| {
+        match read(lua, this.0, Window::parent)?.flatten() {
+            Some(p) => wnd_value(lua, p),
+            None => Ok(Value::Nil),
+        }
+    });
+    m.add_method("GetId", |_, this, ()| Ok(this.0.to_bits() as i64));
+    m.add_method("GetName", |lua, this, ()| read(lua, this.0, |w| w.name.clone()));
+    m.add_method("SetName", |lua, this, name: String| write(lua, this.0, |w| w.name = name));
+    m.add_method("IsValid", |lua, this, ()| Ok(ui(lua)?.tree.borrow().contains(this.0)));
+
+    // --- data ---
+    m.add_method("GetData", |lua, this, ()| {
+        Ok(ui(lua)?.data.borrow().get(&this.0).cloned().unwrap_or(Value::Nil))
+    });
+    m.add_method("SetData", |lua, this, v: Value| {
+        let ui = ui(lua)?;
+        if ui.tree.borrow().contains(this.0) {
+            ui.data.borrow_mut().insert(this.0, v);
+        }
+        Ok(())
+    });
+
+    // --- visibility and state ---
+    m.add_method("Show", |lua, this, (show, _immediate): (bool, Value)| {
+        write(lua, this.0, |w| w.shown = show)
+    });
+    m.add_method("Close", |lua, this, ()| {
+        with_tree(lua, |t, _| {
+            if let Some(w) = t.get_mut(this.0) {
+                w.shown = false;
+                t.push_event("WindowClosed", this.0, Vec::new());
+            }
+        })
+    });
+    // PROVISIONAL: Invoke shows the window and brings it to the front.
+    m.add_method("Invoke", |lua, this, ()| {
+        with_tree(lua, |t, _| {
+            if let Some(w) = t.get_mut(this.0) {
+                w.shown = true;
+            }
+            let root = t.root_of(this.0);
+            t.bring_to_top(root);
+        })
+    });
+    m.add_method("IsShown", |lua, this, ()| Ok(read(lua, this.0, |w| w.shown)?.unwrap_or(false)));
+    m.add_method("IsVisible", |lua, this, ()| with_tree(lua, |t, _| t.is_visible(this.0)));
+    m.add_method("Enable", |lua, this, on: bool| write(lua, this.0, |w| w.enabled = on));
+    m.add_method("IsEnabled", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.enabled)?.unwrap_or(false))
+    });
+    m.add_method("IsMouseTarget", |lua, this, ()| {
+        Ok(ui(lua)?.tree.borrow().hover() == Some(this.0))
+    });
+    m.add_method("IsChildOfMouseTarget", |lua, this, ()| {
+        with_tree(lua, |t, _| t.hover().is_some_and(|h| t.is_ancestor(h, this.0)))
+    });
+    m.add_method("IsParentOfMouseTarget", |lua, this, ()| {
+        with_tree(lua, |t, _| t.hover().is_some_and(|h| t.is_ancestor(this.0, h)))
+    });
+    m.add_method("SetFocus", |lua, this, ()| with_tree(lua, |t, _| t.set_focus(Some(this.0))));
+    m.add_method("ClearFocus", |lua, this, ()| {
+        with_tree(lua, |t, _| {
+            if t.focus() == Some(this.0) {
+                t.set_focus(None);
+            }
+        })
+    });
+    m.add_method("SetLoaded", |_, _, _: Variadic<Value>| Ok(()));
+    m.add_method("Reposition", |lua, _, ()| with_tree(lua, |t, _| t.mark_dirty()));
+    m.add_method("RecalculateContentExtents", |lua, _, ()| {
+        with_tree(lua, |t, ui| {
+            t.mark_dirty();
+            t.layout(&ui.res.borrow());
+        })
+    });
+
+    // --- text ---
+    m.add_method("GetText", |lua, this, ()| read(lua, this.0, |w| w.text.clone()));
+    m.add_method("SetText", |lua, this, text: Option<String>| {
+        write(lua, this.0, |w| set_text(w, text.unwrap_or_default()))
+    });
+    m.add_method("SetTextRaw", |lua, this, text: Option<String>| {
+        write(lua, this.0, |w| set_text(w, text.unwrap_or_default()))
+    });
+    m.add_method("GetTextColor", |lua, this, ()| {
+        match read(lua, this.0, |w| w.text_color)? {
+            Some(c) => color_value(lua, c),
+            None => Ok(Value::Nil),
+        }
+    });
+    m.add_method("SetTextColor", |lua, this, c: Value| {
+        let c = color_arg(lua, &c);
+        write(lua, this.0, |w| {
+            if let Some(c) = c {
+                w.text_color = c;
+            }
+        })
+    });
+    m.add_method("SetTextFlags", |lua, this, (flag, on): (String, bool)| {
+        write(lua, this.0, |w| {
+            set_flag(&mut w.flags, &flag, on);
+        })
+    });
+    m.add_method("GetFont", |lua, this, ()| read(lua, this.0, |w| w.font.clone()));
+    m.add_method("SetFont", |lua, this, font: String| write(lua, this.0, |w| w.font = font));
+
+    // --- colours, opacity, sprites ---
+    m.add_method("GetBGColor", |lua, this, ()| match read(lua, this.0, |w| w.bg_color)? {
+        Some(c) => color_value(lua, c),
+        None => Ok(Value::Nil),
+    });
+    m.add_method("SetBGColor", |lua, this, c: Value| {
+        let c = color_arg(lua, &c);
+        write(lua, this.0, |w| {
+            if let Some(c) = c {
+                w.bg_color = c;
+            }
+        })
+    });
+    m.add_method("SetOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
+        write(lua, this.0, |w| w.opacity = o.clamp(0.0, 1.0))
+    });
+    m.add_method("GetOpacity", |lua, this, ()| read(lua, this.0, |w| w.opacity));
+    m.add_method("SetBGOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
+        write(lua, this.0, |w| w.bg_opacity = o.clamp(0.0, 1.0))
+    });
+    m.add_method("GetBGOpacity", |lua, this, ()| read(lua, this.0, |w| w.bg_opacity));
+    m.add_method("SetNCOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
+        write(lua, this.0, |w| w.nc_opacity = o.clamp(0.0, 1.0))
+    });
+    m.add_method("GetNCOpacity", |lua, this, ()| read(lua, this.0, |w| w.nc_opacity));
+    m.add_method("SetSprite", |lua, this, sprite: Option<String>| {
+        with_tree(lua, |t, _| {
+            let now = t.time();
+            if let Some(w) = t.get_mut(this.0) {
+                let s = sprite.unwrap_or_default();
+                // PROVISIONAL: setting a sprite makes the window draw it.
+                w.draw_sprite = !s.is_empty();
+                w.sprite = s;
+                w.sprite_start = now;
+            }
+        })
+    });
+    m.add_method("GetSprite", |lua, this, ()| read(lua, this.0, |w| w.sprite.clone()));
+    m.add_method("SetClientSprite", |lua, this, s: Value| set_prop(lua, this.0, "client_sprite", s));
+    for name in [
+        "SetSpriteRate",
+        "SetSpriteProgress",
+        "SetSpriteTime",
+        "SetSpriteTargetDuration",
+    ] {
+        stub(m, "Window", name);
+    }
+    m.add_method("GetScale", |lua, this, ()| read(lua, this.0, |w| w.scale));
+    m.add_method("SetScale", |lua, this, s: f32| write(lua, this.0, |w| w.scale = s));
+    m.add_method("GetRotation", |lua, this, ()| read(lua, this.0, |w| w.rotation));
+    m.add_method("SetRotation", |lua, this, r: f32| write(lua, this.0, |w| w.rotation = r));
+
+    // --- geometry ---
+    m.add_method("GetHeight", |lua, this, ()| laid_out(lua, this.0, |_, w| w.rect.height()));
+    m.add_method("GetWidth", |lua, this, ()| laid_out(lua, this.0, |_, w| w.rect.width()));
+    // PROVISIONAL: GetRect/GetPos are relative to the rect the window anchors to.
+    m.add_method("GetRect", |lua, this, ()| {
+        let r = laid_out(lua, this.0, |t, w| {
+            let base = t.parent_client(this.0);
+            w.rect.translate(-base.left, -base.top)
+        })?
+        .unwrap_or_default();
+        Ok((r.left, r.top, r.right, r.bottom))
+    });
+    m.add_method("GetPos", |lua, this, ()| {
+        let r = laid_out(lua, this.0, |t, w| {
+            let base = t.parent_client(this.0);
+            w.rect.translate(-base.left, -base.top)
+        })?
+        .unwrap_or_default();
+        Ok((r.left, r.top))
+    });
+    m.add_method("GetClientRect", |lua, this, ()| {
+        let (c, r) = laid_out(lua, this.0, |_, w| (w.client, w.rect))?.unwrap_or_default();
+        rect_table(
+            lua,
+            c.left - r.left,
+            c.top - r.top,
+            c.right - r.left,
+            c.bottom - r.top,
+        )
+    });
+    m.add_method("GetMouse", |lua, this, ()| {
+        let (x, y) = laid_out(lua, this.0, |t, w| {
+            let (mx, my) = t.mouse();
+            (mx - w.rect.left, my - w.rect.top)
+        })?
+        .unwrap_or_default();
+        point_table(lua, x, y)
+    });
+    m.add_method("WindowPointToClientPoint", |lua, this, (x, y): (f32, f32)| {
+        let (dx, dy) = laid_out(lua, this.0, |_, w| {
+            (w.client.left - w.rect.left, w.client.top - w.rect.top)
+        })?
+        .unwrap_or_default();
+        point_table(lua, x - dx, y - dy)
+    });
+    m.add_method("ClientPointToWindowPoint", |lua, this, (x, y): (f32, f32)| {
+        let (dx, dy) = laid_out(lua, this.0, |_, w| {
+            (w.client.left - w.rect.left, w.client.top - w.rect.top)
+        })?
+        .unwrap_or_default();
+        point_table(lua, x + dx, y + dy)
+    });
+    m.add_method("GetAnchorOffsets", |lua, this, ()| {
+        let [l, t, r, b] = read(lua, this.0, |w| w.anchor_offsets)?.unwrap_or_default();
+        Ok((l, t, r, b))
+    });
+    m.add_method(
+        "SetAnchorOffsets",
+        |lua, this, (l, t, r, b): (f32, f32, f32, f32)| {
+            write(lua, this.0, |w| {
+                w.anchor_offsets = [l, t, r, b];
+                w.transition = None;
+            })
+        },
+    );
+    m.add_method("GetAnchorPoints", |lua, this, ()| {
+        let [l, t, r, b] = read(lua, this.0, |w| w.anchor_points)?.unwrap_or_default();
+        Ok((l, t, r, b))
+    });
+    m.add_method(
+        "SetAnchorPoints",
+        |lua, this, (l, t, r, b): (f32, f32, f32, f32)| {
+            write(lua, this.0, |w| {
+                w.anchor_points = [l, t, r, b];
+                w.transition = None;
+            })
+        },
+    );
+    stub(m, "Window", "SetNamedAnchor");
+    stub(m, "Window", "SetSelfAnchor");
+    // PROVISIONAL: Move(x, y, w, h) pins the window to its parent's top-left.
+    m.add_method("Move", |lua, this, (x, y, wd, ht): (f32, f32, f32, f32)| {
+        write(lua, this.0, |w| {
+            w.anchor_points = [0.0; 4];
+            w.anchor_offsets = [x, y, x + wd, y + ht];
+            w.transition = None;
+        })
+    });
+    let move_to = |lua: &Lua, this: &Wnd, loc: Value| {
+        let l = loc_arg(&loc)?;
+        write(lua, this.0, |w| {
+            w.anchor_points = l.points;
+            w.anchor_offsets = l.offsets;
+            w.transition = None;
+        })
+    };
+    m.add_method("MoveToLocation", move_to);
+    m.add_method("MoveToLoc", move_to);
+    m.add_method("GetLocation", |lua, this, ()| {
+        let l = read(lua, this.0, |w| WindowLocation {
+            points: w.anchor_points,
+            offsets: w.anchor_offsets,
+        })?;
+        Ok(l)
+    });
+    m.add_method("GetOriginalLocation", |lua, this, ()| {
+        read(lua, this.0, |w| WindowLocation {
+            points: w.original_points,
+            offsets: w.original_offsets,
+        })
+    });
+    m.add_method("GetTransLocation", |lua, this, ()| {
+        read(lua, this.0, |w| {
+            let (points, offsets) = w
+                .transition
+                .as_ref()
+                .map_or((w.anchor_points, w.anchor_offsets), |t| t.to);
+            WindowLocation { points, offsets }
+        })
+    });
+    m.add_method(
+        "TransitionMove",
+        |lua, this, (loc, seconds, _method): (Value, Option<f64>, Value)| {
+            let l = loc_arg(&loc)?;
+            with_tree(lua, |t, _| {
+                t.transition_move(this.0, (l.points, l.offsets), seconds.unwrap_or(0.0))
+            })
+        },
+    );
+    // PROVISIONAL: moves from `loc` back to the current location.
+    m.add_method(
+        "TransitionMoveFrom",
+        |lua, this, (loc, seconds, _method): (Value, Option<f64>, Value)| {
+            let l = loc_arg(&loc)?;
+            with_tree(lua, |t, _| {
+                let Some(w) = t.get_mut(this.0) else { return };
+                let to = (w.anchor_points, w.anchor_offsets);
+                w.anchor_points = l.points;
+                w.anchor_offsets = l.offsets;
+                t.transition_move(this.0, to, seconds.unwrap_or(0.0));
+            })
+        },
+    );
+    m.add_method("SetSizingMinimum", |lua, this, (x, y): (f32, f32)| {
+        write(lua, this.0, |w| w.sizing_min = (x, y))
+    });
+    m.add_method("GetSizingMinimum", |lua, this, ()| {
+        let (x, y) = read(lua, this.0, |w| w.sizing_min)?.unwrap_or_default();
+        Ok((x, y))
+    });
+    m.add_method("SetSizingMaximum", |lua, this, (x, y): (f32, f32)| {
+        write(lua, this.0, |w| w.sizing_max = (x, y))
+    });
+    m.add_method("GetSizingMaximum", |lua, this, ()| {
+        let (x, y) = read(lua, this.0, |w| w.sizing_max)?.unwrap_or_default();
+        Ok((x, y))
+    });
+    stub(m, "Window", "SetCanResize");
+
+    // --- arranging and scrolling ---
+    for (name, kind) in [
+        ("ArrangeChildrenVert", 0u8),
+        ("ArrangeChildrenHorz", 1),
+        ("ArrangeChildrenTiles", 2),
+    ] {
+        m.add_method(name, move |lua, this, args: Variadic<Value>| {
+            let (origin, sort) = arrange_args(&args);
+            if let Some(f) = &sort {
+                sort_children(lua, this.0, f)?;
+            }
+            with_tree(lua, |t, ui| {
+                let res = ui.res.borrow();
+                match kind {
+                    0 => t.arrange_vert(this.0, origin, &res),
+                    1 => t.arrange_horz(this.0, origin, &res),
+                    _ => t.arrange_tiles(this.0, &res),
+                }
+            })
+        });
+    }
+    m.add_method("EnsureChildVisible", |lua, this, child: Value| {
+        if let Some(c) = wnd_arg(&child) {
+            with_tree(lua, |t, ui| t.ensure_child_visible(this.0, c, &ui.res.borrow()))?;
+        }
+        Ok(())
+    });
+    m.add_method("GetVScrollPos", |lua, this, ()| read(lua, this.0, |w| w.vscroll));
+    m.add_method("SetVScrollPos", |lua, this, v: f32| {
+        write(lua, this.0, |w| w.vscroll = v.max(0.0))
+    });
+    m.add_method("GetVScrollRange", |lua, this, ()| {
+        laid_out(lua, this.0, |_, w| (w.content.1 - w.client.height()).max(0.0))
+    });
+    m.add_method("GetHScrollPos", |lua, this, ()| read(lua, this.0, |w| w.hscroll));
+    m.add_method("SetHScrollPos", |lua, this, v: f32| {
+        write(lua, this.0, |w| w.hscroll = v.max(0.0))
+    });
+    m.add_method("GetHScrollRange", |lua, this, ()| {
+        laid_out(lua, this.0, |_, w| (w.content.0 - w.client.width()).max(0.0))
+    });
+    stub(m, "Window", "SetVScrollInfo");
+    stub(m, "Window", "SetHScrollInfo");
+
+    // --- radio groups ---
+    let get_sel = |global: bool| {
+        move |lua: &Lua, this: &Wnd, group: String| {
+            with_tree(lua, |t, _| {
+                let b = radio_buttons(t, this.0, &group, global);
+                radio_sel(t, &b).map_or(0, |(i, _)| i)
+            })
+        }
+    };
+    m.add_method("GetRadioSel", get_sel(false));
+    m.add_method("GetGlobalRadioSel", get_sel(true));
+    let get_sel_button = |global: bool| {
+        move |lua: &Lua, this: &Wnd, group: String| {
+            let sel = with_tree(lua, |t, _| {
+                let b = radio_buttons(t, this.0, &group, global);
+                radio_sel(t, &b).map(|(_, id)| id)
+            })?;
+            match sel {
+                Some(id) => wnd_value(lua, id),
+                None => Ok(Value::Nil),
+            }
+        }
+    };
+    m.add_method("GetRadioSelButton", get_sel_button(false));
+    m.add_method("GetGlobalRadioSelButton", get_sel_button(true));
+    let set_sel = |global: bool| {
+        move |lua: &Lua, this: &Wnd, (group, n): (String, i64)| {
+            with_tree(lua, |t, _| {
+                let b = radio_buttons(t, this.0, &group, global);
+                let sel = usize::try_from(n - 1).ok().and_then(|i| b.get(i).copied());
+                radio_set(t, &b, sel);
+            })
+        }
+    };
+    m.add_method("SetRadioSel", set_sel(false));
+    m.add_method("SetGlobalRadioSel", set_sel(true));
+    m.add_method("SetRadioSelButton", |lua, this, (group, button): (String, Value)| {
+        let sel = wnd_arg(&button);
+        with_tree(lua, |t, _| {
+            let b = radio_buttons(t, this.0, &group, false);
+            radio_set(t, &b, sel);
+        })
+    });
+
+    // --- pixies ---
+    m.add_method("AddPixie", |lua, this, t: Table| {
+        let p = pixie_from_table(lua, &t, default_pixie())?;
+        let ui = ui(lua)?;
+        let mut tree = ui.tree.borrow_mut();
+        Ok(tree.get_mut(this.0).map(|w| w.add_pixie(p)))
+    });
+    m.add_method("UpdatePixie", |lua, this, (id, t): (u32, Table)| {
+        let old = read(lua, this.0, |w| w.pixies.iter().find(|p| p.id == id).cloned())?.flatten();
+        let Some(old) = old else { return Ok(()) };
+        let p = pixie_from_table(lua, &t, old)?;
+        write(lua, this.0, |w| {
+            if let Some(slot) = w.pixies.iter_mut().find(|q| q.id == id) {
+                *slot = p;
+            }
+        })
+    });
+    m.add_method("GetPixieInfo", |lua, this, id: u32| {
+        match read(lua, this.0, |w| w.pixies.iter().find(|p| p.id == id).cloned())?.flatten() {
+            Some(p) => Ok(Value::Table(pixie_table(lua, &p)?)),
+            None => Ok(Value::Nil),
+        }
+    });
+    m.add_method("DestroyPixie", |lua, this, id: u32| {
+        write(lua, this.0, |w| w.pixies.retain(|p| p.id != id))
+    });
+    m.add_method("DestroyAllPixies", |lua, this, ()| write(lua, this.0, |w| w.pixies.clear()));
+    stub(m, "Window", "RestartPixieSprite");
+
+    // --- styles ---
+    for (name, on) in [("AddStyle", true), ("RemoveStyle", false), ("AddStyleEx", true), ("RemoveStyleEx", false)] {
+        m.add_method(name, move |lua, this, style: String| {
+            write(lua, this.0, |w| apply_style(w, &style, on))
+        });
+    }
+    for name in ["SetStyle", "SetStyleEx"] {
+        m.add_method(name, |lua, this, (style, on): (String, bool)| {
+            write(lua, this.0, |w| apply_style(w, &style, on))
+        });
+    }
+    for name in ["IsStyleOn", "IsStyleExOn"] {
+        m.add_method(name, |lua, this, style: String| {
+            Ok(read(lua, this.0, |w| style_on(w, &style))?.unwrap_or(false))
+        });
+    }
+
+    // --- tooltips ---
+    m.add_method("SetTooltip", |lua, this, s: Option<String>| {
+        write(lua, this.0, |w| w.tooltip = s.unwrap_or_default())
+    });
+    m.add_method("SetTooltipType", |lua, this, s: Option<String>| {
+        write(lua, this.0, |w| w.tooltip_type = s.unwrap_or_default())
+    });
+    for name in ["SetTooltipDoc", "SetTooltipDocSecondary"] {
+        m.add_method(name, |lua, this, doc: Value| {
+            let text = match &doc {
+                Value::UserData(ud) => ud.borrow::<XmlDoc>().map(|d| d.text()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            write(lua, this.0, |w| w.tooltip = text)
+        });
+    }
+    for (name, key) in [("SetTooltipForm", "tooltip_form"), ("SetTooltipFormSecondary", "tooltip_form2")] {
+        m.add_method(name, move |lua, this, form: Value| set_prop(lua, this.0, key, form));
+    }
+    // PROVISIONAL: tooltip forms are created hidden in a "Tooltip" stratum.
+    for (name, key) in [("LoadTooltipForm", "tooltip_form"), ("LoadTooltipFormSecondary", "tooltip_form2")] {
+        m.add_method(
+            name,
+            move |lua, this, (source, form, handler): (Value, String, Option<Table>)| {
+                let tip = lua.create_string("Tooltip")?;
+                let Some(id) = load_form(lua, source, &form, Value::String(tip), handler)? else {
+                    return Ok(Value::Nil);
+                };
+                write(lua, id, |w| w.shown = false)?;
+                let v = wnd_value(lua, id)?;
+                set_prop(lua, this.0, key, v.clone())?;
+                Ok(v)
+            },
+        );
+    }
+    m.add_method("SetTooltipToWindow", |lua, this, v: Value| set_prop(lua, this.0, "tooltip_form", v));
+    m.add_method("HasTooltip", |lua, this, ()| {
+        let text = read(lua, this.0, |w| !w.tooltip.is_empty())?.unwrap_or(false);
+        Ok(text || !get_prop(lua, this.0, "tooltip_form")?.is_nil())
+    });
+    m.add_method("HasTooltipSecondary", |lua, this, ()| {
+        Ok(!get_prop(lua, this.0, "tooltip_form2")?.is_nil())
+    });
+
+    // --- animations (not modelled) ---
+    for name in [
+        "AttachAnim",
+        "DetachAnim",
+        "PlayAnim",
+        "UnpauseAnim",
+        "PauseAnim",
+        "SetAnimElapsedTime",
+        "SetAnimPlaybackRate",
+        "ClearInterrupt",
+        "SetInterrupt",
+    ] {
+        stub(m, "Window", name);
+    }
+    m.add_method("IsAnimPlaying", |_, _, _: Variadic<Value>| Ok(false));
+    m.add_method("GetAnimElapsedTime", |_, _, _: Variadic<Value>| Ok(0.0));
+    m.add_method("GetFrame", |lua, _, _: Variadic<Value>| {
+        ui(lua)?.warn_once("Window:GetFrame");
+        Ok(Value::Nil)
+    });
+
+    // --- subclasses and templates ---
+    m.add_method("SetWindowSubclass", |lua, this, v: Value| set_prop(lua, this.0, "subclass", v));
+    m.add_method("GetWindowSubclass", |lua, this, ()| get_prop(lua, this.0, "subclass"));
+    m.add_method("ResetSubclass", |lua, this, ()| set_prop(lua, this.0, "subclass", Value::Nil));
+    m.add_method("SetWindowTemplate", |lua, this, name: String| {
+        write(lua, this.0, |w| w.template = name)
+    });
+}
+
+fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    m.add_method("ChangeArt", |lua, this, base: String| {
+        write(lua, this.0, |w| {
+            if let Some(b) = &mut w.button {
+                b.base = base;
+            }
+        })
+    });
+    m.add_method("SetCheck", |lua, this, on: bool| {
+        write(lua, this.0, |w| {
+            if let Some(b) = &mut w.button {
+                b.checked = on;
+            }
+        })
+    });
+    m.add_method("IsChecked", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.button.as_ref().is_some_and(|b| b.checked))?.unwrap_or(false))
+    });
+    for (name, i) in [
+        ("SetNormalTextColor", 0usize),
+        ("SetPressedTextColor", 1),
+        ("SetFlybyTextColor", 2),
+        ("SetPressedFlybyTextColor", 3),
+        ("SetDisabledTextColor", 4),
+    ] {
+        m.add_method(name, move |lua, this, c: Value| {
+            let c = color_arg(lua, &c);
+            write(lua, this.0, |w| {
+                if let Some(b) = &mut w.button {
+                    b.text_colors[i] = c;
+                }
+            })
+        });
+    }
+    for (get, set, key) in [
+        ("GetContentType", "SetContentType", "content_type"),
+        ("GetContentId", "SetContentId", "content_id"),
+    ] {
+        m.add_method(get, move |lua, this, ()| get_prop(lua, this.0, key));
+        m.add_method(set, move |lua, this, v: Value| set_prop(lua, this.0, key, v));
+    }
+    stub(m, "Button", "AttachWindow");
+    stub(m, "Button", "SetInnerMargin");
+}
+
+fn add_edit_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    m.add_method("ClearText", |lua, this, ()| write(lua, this.0, |w| set_text(w, String::new())));
+    m.add_method("SetSel", |lua, this, (start, end): (usize, Option<usize>)| {
+        write(lua, this.0, |w| {
+            let n = w.text.chars().count();
+            if let Some(e) = &mut w.edit {
+                e.anchor = start.min(n);
+                e.cursor = end.unwrap_or(start).min(n);
+            }
+        })
+    });
+    m.add_method("GetSel", |lua, this, ()| {
+        let (a, c) = read(lua, this.0, |w| w.edit.as_ref().map(|e| (e.anchor, e.cursor)))?
+            .flatten()
+            .unwrap_or_default();
+        Ok((a.min(c), a.max(c)))
+    });
+    m.add_method("InsertText", |lua, this, s: String| {
+        write(lua, this.0, |w| {
+            let Some(e) = &mut w.edit else { return };
+            let mut chars: Vec<char> = w.text.chars().collect();
+            let (a, b) = (e.anchor.min(e.cursor).min(chars.len()), e.anchor.max(e.cursor).min(chars.len()));
+            chars.splice(a..b, s.chars());
+            e.cursor = a + s.chars().count();
+            e.anchor = e.cursor;
+            w.text = chars.into_iter().collect();
+        })
+    });
+    m.add_method("SetPrompt", |lua, this, s: Option<String>| {
+        write(lua, this.0, |w| {
+            if let Some(e) = &mut w.edit {
+                e.prompt = s.unwrap_or_default();
+            }
+        })
+    });
+    m.add_method("SetPromptColor", |lua, this, c: Value| {
+        let c = color_arg(lua, &c);
+        write(lua, this.0, |w| {
+            if let Some(e) = &mut w.edit {
+                e.prompt_color = c;
+            }
+        })
+    });
+    m.add_method("SetMaxTextLength", |lua, this, n: usize| {
+        write(lua, this.0, |w| {
+            if let Some(e) = &mut w.edit {
+                e.max_len = (n > 0).then_some(n);
+            }
+        })
+    });
+    m.add_method("GetMaxTextLength", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.edit.as_ref().and_then(|e| e.max_len))?.flatten().unwrap_or(0))
+    });
+    for name in [
+        "AddHistoryString",
+        "ClearHistoryStrings",
+        "PasteTextFromClipboard",
+        "AddLink",
+        "RemoveLinks",
+    ] {
+        stub(m, "EditBox", name);
+    }
+    m.add_method("GetHistoryStrings", |lua, _, ()| lua.create_table());
+    m.add_method("GetAllLinks", |lua, _, ()| lua.create_table());
+    m.add_method("HitTest", |lua, _, _: Variadic<Value>| {
+        ui(lua)?.warn_once("HitTest");
+        Ok(Value::Nil)
+    });
+}
+
+fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    m.add_method("SetAML", |lua, this, s: Option<String>| {
+        let s = s.unwrap_or_default();
+        write(lua, this.0, |w| {
+            w.ml = Some(aml::parse(&s));
+            w.text = aml::plain_text(&s);
+            w.ml_source = s;
+        })
+    });
+    m.add_method("SetDoc", |lua, this, doc: Value| {
+        let text = match &doc {
+            Value::UserData(ud) => ud.borrow::<XmlDoc>().map(|d| d.text()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        write(lua, this.0, |w| {
+            w.ml = Some(plain_paragraphs(&text));
+            w.ml_source = text.clone();
+            w.text = text;
+        })
+    });
+    m.add_method("GetContentSize", |lua, this, ()| {
+        let (w, h) = content_size(lua, this.0)?.unwrap_or_default();
+        Ok((w, h))
+    });
+    // PROVISIONAL: the bottom edge moves to fit the content; margins kept.
+    // Returns the content's width and height (Login.lua reads them).
+    m.add_method("SetHeightToContentHeight", |lua, this, ()| {
+        let Some((cw, h)) = content_size(lua, this.0)? else { return Ok((0.0, 0.0)) };
+        with_tree(lua, |t, _| {
+            let base = t.parent_client(this.0);
+            let Some(w) = t.get_mut(this.0) else { return };
+            let nc = w.rect.height() - w.client.height();
+            let top = w.rect.top;
+            let bottom_base = base.top + w.anchor_points[3] * base.height();
+            w.anchor_offsets[3] = top + h + nc - bottom_base;
+        })?;
+        Ok((cw, h))
+    });
+    for name in ["BeginDoogie", "PauseDoogie", "StopDoogie"] {
+        stub(m, "MLWindow", name);
+    }
+    m.add_method("IsReadyToDraw", |_, _, ()| Ok(true));
+}
+
+fn grid_cell<R>(
+    lua: &Lua,
+    id: WindowId,
+    row: usize,
+    col: usize,
+    f: impl FnOnce(&mut openstar_ui::tree::GridCell) -> R,
+) -> mlua::Result<Option<R>> {
+    let ui = ui(lua)?;
+    let mut t = ui.tree.borrow_mut();
+    let Some(g) = t.get_mut(id).and_then(|w| w.grid.as_mut()) else { return Ok(None) };
+    let cols = g.columns.len().max(col);
+    let Some(r) = row.checked_sub(1).and_then(|r| g.rows.get_mut(r)) else { return Ok(None) };
+    if r.len() < cols {
+        r.resize(cols, Default::default());
+    }
+    Ok(col.checked_sub(1).and_then(|c| r.get_mut(c)).map(f))
+}
+
+fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    m.add_method(
+        "AddRow",
+        |lua, this, (text, image, data): (Option<String>, Option<String>, Value)| {
+            let row = with_tree(lua, |t, _| {
+                let g = t.get_mut(this.0)?.grid.as_mut()?;
+                let mut cells = vec![Default::default(); g.columns.len().max(1)];
+                let c: &mut openstar_ui::tree::GridCell = &mut cells[0];
+                c.text = text.unwrap_or_default();
+                c.image = image.unwrap_or_default();
+                g.rows.push(cells);
+                Some(g.rows.len())
+            })?;
+            if let (Some(r), false) = (row, data.is_nil()) {
+                ui(lua)?.cells.borrow_mut().insert((this.0, r, 1), data);
+            }
+            Ok(row)
+        },
+    );
+    m.add_method("AddCol", |lua, this, (title, width): (Option<String>, Option<f32>)| {
+        write(lua, this.0, |w| {
+            if let Some(g) = &mut w.grid {
+                g.columns.push((title.unwrap_or_default(), width.unwrap_or(100.0)));
+            }
+        })
+    });
+    let clear = |cols: bool| {
+        move |lua: &Lua, this: &Wnd, ()| {
+            ui(lua)?.cells.borrow_mut().retain(|k, _| k.0 != this.0);
+            write(lua, this.0, |w| {
+                if let Some(g) = &mut w.grid {
+                    g.rows.clear();
+                    g.current_row = None;
+                    if cols {
+                        g.columns.clear();
+                    }
+                }
+            })
+        }
+    };
+    m.add_method("DeleteAll", clear(false));
+    m.add_method("DeleteAllRowsAndColumns", clear(true));
+    m.add_method("DeleteRow", |lua, this, row: usize| {
+        let ui = ui(lua)?;
+        let removed = with_tree(lua, |t, _| {
+            let g = t.get_mut(this.0)?.grid.as_mut()?;
+            (row >= 1 && row <= g.rows.len()).then(|| g.rows.remove(row - 1))
+        })?;
+        if removed.is_some() {
+            let mut cells = ui.cells.borrow_mut();
+            let moved: Vec<_> = cells
+                .keys()
+                .filter(|k| k.0 == this.0 && k.1 >= row)
+                .copied()
+                .collect();
+            let mut keep = Vec::new();
+            for k in moved {
+                let v = cells.remove(&k).unwrap();
+                if k.1 > row {
+                    keep.push(((k.0, k.1 - 1, k.2), v));
+                }
+            }
+            cells.extend(keep);
+        }
+        Ok(())
+    });
+    m.add_method("GetRowCount", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().map_or(0, |g| g.rows.len()))?.unwrap_or(0))
+    });
+    m.add_method("GetColumnCount", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().map_or(0, |g| g.columns.len()))?.unwrap_or(0))
+    });
+    m.add_method("GetColumnWidth", |lua, this, col: usize| {
+        Ok(read(lua, this.0, |w| {
+            w.grid.as_ref().and_then(|g| g.columns.get(col.wrapping_sub(1))).map(|c| c.1)
+        })?
+        .flatten())
+    });
+    m.add_method("SetColumnWidth", |lua, this, (col, width): (usize, f32)| {
+        write(lua, this.0, |w| {
+            if let Some(c) = w.grid.as_mut().and_then(|g| g.columns.get_mut(col.wrapping_sub(1))) {
+                c.1 = width;
+            }
+        })
+    });
+    m.add_method("SetColumnText", |lua, this, (col, text): (usize, String)| {
+        write(lua, this.0, |w| {
+            if let Some(c) = w.grid.as_mut().and_then(|g| g.columns.get_mut(col.wrapping_sub(1))) {
+                c.0 = text;
+            }
+        })
+    });
+    m.add_method("GetCurrentRow", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().and_then(|g| g.current_row).map(|r| r + 1))?
+            .flatten())
+    });
+    m.add_method("SetCurrentRow", |lua, this, row: Option<usize>| {
+        write(lua, this.0, |w| {
+            if let Some(g) = &mut w.grid {
+                g.current_row = row.and_then(|r| r.checked_sub(1)).filter(|r| *r < g.rows.len());
+            }
+        })
+    });
+    m.add_method("SelectCell", |lua, this, (row, _col): (Option<usize>, Value)| {
+        write(lua, this.0, |w| {
+            if let Some(g) = &mut w.grid {
+                g.current_row = row.and_then(|r| r.checked_sub(1)).filter(|r| *r < g.rows.len());
+            }
+        })
+    });
+    m.add_method("IsCellSelected", |lua, this, (row, _col): (usize, Value)| {
+        Ok(read(lua, this.0, |w| {
+            w.grid.as_ref().is_some_and(|g| g.current_row == row.checked_sub(1))
+        })?
+        .unwrap_or(false))
+    });
+    m.add_method("GetCurrentColumn", |_, _, ()| Ok(1));
+    m.add_method("GetSortColumn", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().and_then(|g| g.sort_column).map(|c| c + 1))?
+            .flatten())
+    });
+    m.add_method("SetSortColumn", |lua, this, (col, asc): (Option<usize>, Option<bool>)| {
+        write(lua, this.0, |w| {
+            if let Some(g) = &mut w.grid {
+                g.sort_column = col.and_then(|c| c.checked_sub(1));
+                g.sort_ascending = asc.unwrap_or(true);
+            }
+        })
+    });
+    m.add_method("IsSortAscending", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().is_some_and(|g| g.sort_ascending))?
+            .unwrap_or(true))
+    });
+    m.add_method("GetCellText", |lua, this, (row, col): (usize, usize)| {
+        grid_cell(lua, this.0, row, col, |c| c.text.clone())
+    });
+    m.add_method("SetCellText", |lua, this, (row, col, text): (usize, usize, Option<String>)| {
+        grid_cell(lua, this.0, row, col, |c| c.text = text.unwrap_or_default()).map(|_| ())
+    });
+    m.add_method("SetCellSortText", |lua, this, (row, col, text): (usize, usize, Option<String>)| {
+        grid_cell(lua, this.0, row, col, |c| c.sort_text = text.unwrap_or_default()).map(|_| ())
+    });
+    m.add_method("SetCellImage", |lua, this, (row, col, img): (usize, usize, Option<String>)| {
+        grid_cell(lua, this.0, row, col, |c| c.image = img.unwrap_or_default()).map(|_| ())
+    });
+    // SetCellData(row, col, strText, strImage, data). PROVISIONAL argument order.
+    m.add_method(
+        "SetCellData",
+        |lua, this, (row, col, text, image, data): (usize, usize, Option<String>, Option<String>, Value)| {
+            let ok = grid_cell(lua, this.0, row, col, |c| {
+                if let Some(t) = text {
+                    c.text = t;
+                }
+                if let Some(i) = image {
+                    c.image = i;
+                }
+            })?;
+            if ok.is_some() && !data.is_nil() {
+                ui(lua)?.cells.borrow_mut().insert((this.0, row, col), data);
+            }
+            Ok(())
+        },
+    );
+    m.add_method("SetCellLuaData", |lua, this, (row, col, data): (usize, usize, Value)| {
+        ui(lua)?.cells.borrow_mut().insert((this.0, row, col), data);
+        Ok(())
+    });
+    for name in ["GetCellData", "GetCellLuaData"] {
+        m.add_method(name, |lua, this, (row, col): (usize, usize)| {
+            Ok(ui(lua)?.cells.borrow().get(&(this.0, row, col)).cloned().unwrap_or(Value::Nil))
+        });
+    }
+    for name in [
+        "DeleteRowsByData",
+        "EnableCell",
+        "EnableRow",
+        "EnsureCellVisible",
+        "SelectCellByData",
+        "SetCellIconOverlays",
+        "SetCellDoc",
+        "SetCellImageColor",
+        "SetCurrentColumn",
+        "SetCellBGBase",
+        "SetHeaderBGBase",
+    ] {
+        stub(m, "GridWindow", name);
+    }
+    m.add_method("GetFocusRow", |_, _, ()| Ok(Value::Nil));
+    m.add_method("GetFocusColumn", |_, _, ()| Ok(Value::Nil));
+}
+
+fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // ProgressBar
+    m.add_method("SetMax", |lua, this, v: f64| {
+        write(lua, this.0, |w| {
+            if let Some(p) = &mut w.progress {
+                p.max = v;
+            }
+        })
+    });
+    m.add_method("GetMax", |lua, this, ()| {
+        read(lua, this.0, |w| {
+            w.progress
+                .as_ref()
+                .map(|p| p.max)
+                .or(w.slider.as_ref().map(|s| s.max))
+        })
+        .map(Option::flatten)
+    });
+    m.add_method("SetProgress", |lua, this, (v, _rate): (f64, Option<f64>)| {
+        write(lua, this.0, |w| {
+            if let Some(p) = &mut w.progress {
+                p.value = v;
+            }
+        })
+    });
+    m.add_method("GetProgress", |lua, this, ()| {
+        read(lua, this.0, |w| w.progress.as_ref().map(|p| p.value)).map(Option::flatten)
+    });
+    m.add_method("SetFloor", |lua, this, v: Value| set_prop(lua, this.0, "floor", v));
+    m.add_method("GetFloor", |lua, this, ()| get_prop(lua, this.0, "floor"));
+    for (name, full) in [("SetFullSprite", true), ("SetFillSprite", true), ("SetEmptySprite", false)] {
+        m.add_method(name, move |lua, this, s: Option<String>| {
+            write(lua, this.0, |w| {
+                if let Some(p) = &mut w.progress {
+                    if full {
+                        p.full_sprite = s.unwrap_or_default();
+                    } else {
+                        p.empty_sprite = s.unwrap_or_default();
+                    }
+                }
+            })
+        });
+    }
+    m.add_method("SetBarColor", |lua, this, c: Value| {
+        let c = color_arg(lua, &c);
+        write(lua, this.0, |w| {
+            if let Some(p) = &mut w.progress {
+                p.bar_color = c;
+            }
+        })
+    });
+    for name in [
+        "SetRadialMin",
+        "SetRadialMax",
+        "SetGlowSprite",
+        "EnableGlow",
+        "SetTickSprites",
+        "SetTickLocations",
+        "SetClipPoints",
+    ] {
+        stub(m, "ProgressBar", name);
+    }
+    m.add_method("GetClipPoints", |_, _, ()| Ok((0.0, 1.0)));
+
+    // SliderBar
+    m.add_method("GetValue", |lua, this, ()| {
+        read(lua, this.0, |w| w.slider.as_ref().map(|s| s.value)).map(Option::flatten)
+    });
+    m.add_method("GetMin", |lua, this, ()| {
+        read(lua, this.0, |w| w.slider.as_ref().map(|s| s.min)).map(Option::flatten)
+    });
+    m.add_method("SetMinMax", |lua, this, (min, max, tick): (f64, f64, Option<f64>)| {
+        write(lua, this.0, |w| {
+            if let Some(s) = &mut w.slider {
+                s.min = min;
+                s.max = max;
+                if let Some(t) = tick {
+                    s.tick = t;
+                }
+                s.value = s.value.clamp(min.min(max), max.max(min));
+            }
+        })
+    });
+    m.add_method("SetValue", |lua, this, v: f64| {
+        write(lua, this.0, |w| {
+            if let Some(s) = &mut w.slider {
+                s.value = v.clamp(s.min.min(s.max), s.max.max(s.min));
+            }
+        })
+    });
+    m.add_method("IsThumbDragging", |_, _, ()| Ok(false));
+}
+
+/// Convert anything `IntoLua` (helper for the client's native handler tables).
+pub fn to_value(lua: &Lua, v: impl IntoLua) -> mlua::Result<Value> {
+    v.into_lua(lua)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiler::ProfilerConfig;
+    use crate::LuaRuntime;
+
+    struct Files(HashMap<String, String>);
+
+    impl UiFiles for Files {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.0
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(path))
+                .map(|(_, v)| v.as_bytes().to_vec())
+        }
+        fn list(&self, _dir: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    const FORMS: &str = r#"<Forms>
+  <Form Class="Window" Name="Main" LAnchorPoint="0" TAnchorPoint="0" RAnchorPoint="0" BAnchorPoint="0"
+        LAnchorOffset="10" TAnchorOffset="20" RAnchorOffset="210" BAnchorOffset="120">
+    <Control Class="Button" Name="Ok" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="50" BAnchorOffset="20">
+      <Event Name="ButtonSignal" Function="OnOk"/>
+    </Control>
+    <Control Class="Window" Name="Inner" LAnchorOffset="0" TAnchorOffset="30" RAnchorOffset="100" BAnchorOffset="60">
+      <Control Class="EditBox" Name="Name" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="20"/>
+    </Control>
+    <Event Name="EditBoxReturn" Function="OnReturn"/>
+  </Form>
+  <Form Class="Window" Name="Holder">
+    <Control Class="Window" Name="Row" Text="row"/>
+  </Form>
+</Forms>"#;
+
+    fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>) {
+        let mut rt = LuaRuntime::with_profiler(ProfilerConfig::default()).unwrap();
+        let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
+        let res = Rc::new(RefCell::new(UiResources::empty()));
+        let files = Files(HashMap::from([("UI/Test/Test.xml".to_owned(), FORMS.to_owned())]));
+        rt.attach_ui(Rc::clone(&tree), res, Rc::new(files));
+        (rt, tree)
+    }
+
+    fn eval_bool(rt: &LuaRuntime, src: &str) -> bool {
+        rt.eval("test", src).unwrap().into_iter().next().unwrap().as_boolean().unwrap()
+    }
+
+    #[test]
+    fn load_form_and_query() {
+        let (rt, _tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            H = {}
+            local xml = XmlDoc.CreateFromFile("UI/Test/Test.xml")
+            W = Apollo.LoadForm(xml, "Main", nil, H)
+            assert(W:GetName() == "Main")
+            local l, t, r, b = W:GetAnchorOffsets()
+            assert(l == 10 and b == 120)
+            assert(W:GetWidth() == 200 and W:GetHeight() == 100)
+            local edit = W:FindChild("Name")       -- a grandchild
+            assert(edit ~= nil and edit:GetParent():GetName() == "Inner")
+            assert(W:FindChild("Ok") == W:FindChild("Ok"))
+            local seen = {}; seen[W:FindChild("Ok")] = true
+            assert(seen[W:FindChild("Ok")])
+            edit:SetText("abc")
+            assert(edit:GetText() == "abc")
+            W:SetData({ n = 5 })
+            assert(W:GetData().n == 5)
+            assert(#W:GetChildren() == 2)
+            local row = Apollo.LoadForm(xml, "Holder:Row", W, H)
+            assert(row:GetText() == "row" and row:GetParent() == W)
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn events_reach_the_handler() {
+        let (rt, tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            H = { hits = 0 }
+            function H:OnOk(wndHandler, wndControl, eButton)
+                self.hits = self.hits + 1
+                self.button = eButton
+                self.same = wndHandler == wndControl
+            end
+            function H:OnReturn(wndHandler, wndControl, strText)
+                self.text = strText
+                self.handler = wndHandler:GetName()
+                self.control = wndControl:GetName()
+            end
+            W = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, H)
+            "#,
+        )
+        .unwrap();
+        {
+            let mut t = tree.borrow_mut();
+            t.layout(&UiResources::empty());
+            t.mouse_move(15.0, 25.0);
+            t.mouse_button(openstar_ui::MouseButton::Left, true);
+            t.mouse_button(openstar_ui::MouseButton::Left, false);
+        }
+        rt.dispatch_ui_events();
+        assert!(eval_bool(&rt, "return H.hits == 1 and H.button == 0 and H.same"));
+
+        {
+            let mut t = tree.borrow_mut();
+            let edit = t.all_windows().into_iter().find(|id| t.get(*id).unwrap().name == "Name").unwrap();
+            t.set_focus(Some(edit));
+            t.text_input("hi");
+            t.key_down(openstar_ui::Key::Enter);
+        }
+        rt.dispatch_ui_events();
+        // EditBoxReturn bubbles from the edit box to the form's root.
+        assert!(eval_bool(
+            &rt,
+            "return H.text == 'hi' and H.handler == 'Main' and H.control == 'Name'"
+        ));
+    }
+
+    #[test]
+    fn destroy_invalidates_handles() {
+        let (rt, _tree) = runtime();
+        let ok = eval_bool(
+            &rt,
+            r#"
+            local w = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
+            local ok = w:FindChild("Ok")
+            w:Destroy()
+            return not w:IsValid() and not ok:IsValid() and w:GetName() == nil
+            "#,
+        );
+        assert!(ok);
+    }
+
+    #[test]
+    fn doc_loaded_callback_and_locations() {
+        let (rt, tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            A = {}
+            function A:OnDocLoaded() self.loaded = self.xml:IsLoaded() end
+            A.xml = XmlDoc.CreateFromFile("UI/Test/Test.xml")
+            A.xml:RegisterCallback("OnDocLoaded", A)
+            W = Apollo.LoadForm(A.xml, "Main", "Top", A)
+            local loc = WindowLocation.new({ fPoints = {0, 0, 0, 0}, nOffsets = {0, 0, 100, 50} })
+            W:TransitionMove(loc, 1.0)
+            "#,
+        )
+        .unwrap();
+        rt.dispatch_ui_events();
+        assert!(eval_bool(&rt, "return A.loaded == true"));
+        tree.borrow_mut().advance(0.5);
+        assert!(eval_bool(&rt, "local l, t, r, b = W:GetAnchorOffsets() return l == 5 and r == 155"));
+        tree.borrow_mut().advance(1.0);
+        assert!(eval_bool(
+            &rt,
+            "return W:GetLocation():ToTable().nOffsets[4] == 50 and W:GetTransLocation():ToTable().nOffsets[3] == 100"
+        ));
+    }
+
+    #[test]
+    fn unmodelled_methods_are_noops_and_unknown_ones_fail() {
+        let (rt, _tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            local w = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
+            assert(w:SetCostume(nil) == nil)               -- CostumeWindow
+            assert(not pcall(function() w:NoSuchMethod() end))
+            local Window = require "Window"
+            assert(Window.is(w) and not Window.is({}))
+            assert(Window.CodeEnumArrangeOrigin.Middle == 1)
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn radio_groups() {
+        let (rt, _tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            local w = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
+            assert(w:GetRadioSel("G") == 0)
+            "#,
+        )
+        .unwrap();
+    }
+}

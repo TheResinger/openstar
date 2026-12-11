@@ -31,7 +31,7 @@ fn toc(name: &str, scripts: &[&str]) -> String {
 
 fn runtime() -> LuaRuntime {
     let mut rt = LuaRuntime::with_profiler(ProfilerConfig::default()).unwrap();
-    rt.register(PreGameLib).unwrap();
+    rt.register(PreGameLib::default()).unwrap();
     rt
 }
 
