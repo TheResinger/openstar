@@ -456,10 +456,26 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   layer 0 alone (the old path) they were hard-edged translucent panels across
   the login sky. They now go through the layered path, unlit (**PROVISIONAL**:
   which lighting the client gives sky models is not traced). Materials with a
-  layer in UV mode 5 (the star and plasma domes' layer 0) keep the old
-  single-texture path: mode 5's transform (`DAT_140c79e10`) is not decoded,
-  and untransformed their two-layer combine lays the second layer (a white
-  radial blob) over the whole dome.
+  layer outside UV mode 3 (the star and plasma domes' layer 0, mode 5) keep the
+  single-texture path, now tiled by layer 0's UV mode (below): with the layered
+  combine (permutation 9583) their second layer, a radial falloff, still lays
+  a flat wash over the whole dome (the green starfield turns solid teal). In
+  the real client the plasma domes show only as a purple patch behind the
+  planet, so the radial layer most likely masks the tiled one; which combine
+  the client picks is not decoded (**PROVISIONAL**).
+- **UV modes** (`DAT_140c79e10`, filled by the static initialiser at
+  `0x14093be50`; used in `FUN_1403283c0`). Layer `+0x120` indexes eight 4×4
+  matrices; entry `m` is `diag(s, s, s, 1)` with translation `(0, 1 − s, 0)`,
+  `s = 2^(m − 3)`: modes 0–7 scale UVs by 1/8, 1/4, 1/2, **1** (default), 2,
+  **4**, 8, 16 about v = 1. `ModelVS` gets two rows per layer:
+  `u' = s·u`, `v' = s·v + 1 − s`. A layer with an animated texture transform
+  (its index is not 0xFFFF) multiplies this by the material's animated matrix
+  (instance +0x350 table, stride 0x110, matrix at +0xD0); that is not applied
+  yet. Implemented in `scene.rs` `uv_mode_scale` and `scene.wgsl` `layer_uv`.
+- **Billboard placement fix.** Celestial sprites (sky model `kind & 1`) are
+  offset from their *unrotated* model-space pivot. `billboard_mvp` used to
+  subtract the rotated pivot, which moved the login sun from above the top
+  edge (where the real client shows its glow) to beside the planet.
 - Still wrong: the Deradune plasma dome's rim shows as a hard diagonal edge on
   the login screen. Its material (blend 6, layers in UV modes 5 and 3) puts
   most vertex weight on y, which selects its zero-opacity second layer, so the
@@ -540,8 +556,33 @@ So the faithful login view is: draw the props at their world transforms, draw
 the camera at `tPlanetPosition · rig(bone 3)` with no retargeting, use the
 sky-467 backdrop at 06:00, and FOV 50. (`SetCameraPosition` in `Login.lua`
 points at a second, older planet setup in tile `3336`; the attached cinematic
-camera replaces that view, **PROVISIONAL** until the camera override order is
-confirmed in the binary.)
+camera replaces that view. Confirmed: `SetCameraPosition` (`FUN_14004e640`)
+writes a look-at view into the ScreenModelManager at +0x30 and clears the
+attached camera at +0x18; `AttachCamera` (`FUN_14004ad10`) then sets +0x18/+0x20
+to the actor and camera id, and the per-frame update (`FUN_14004d360`) uses the
+attached camera whenever one is set.)
+
+**How the client places a model camera** (`FUN_1402fc550`, reached from
+`FUN_14004d360` through the model's vtable +0x428):
+
+- The camera's world transform is `instanceWorld · palette[record.bone]`,
+  where the palette is the instance's per-bone 0x40-byte matrices; the view is
+  its inverse. We take the palette entry to be the skinning matrix
+  `pose · inverseBind` (**PROVISIONAL**: inferred from the result, the
+  palette's writer was not read). It matters on the login: `Camera_Login.m3`'s
+  bone 3 has a 14.5° roll about its own Z in its inverse bind. With it, the
+  planet circles the screen centre over the loop (ndc y −0.13…+0.19) and the
+  frame matches a real-client screenshot at t ≈ 40–48 s (planet, both rings,
+  the sun's glow above the top edge). Without it the planet sat 0…+0.34 above
+  centre with too much roll. The char-select camera bones have identity binds,
+  so their framing is unchanged.
+- Projection: `cot(fov/2)` on y, so the track's FOV is **vertical**. Record
+  `+0x04` ≠ 0 selects an orthographic camera; near is `+0x2C` and far `+0x30`
+  (so the field the table below calls "near", `+0x28`, is the ortho size).
+- `FUN_14004d360` widens the FOV of an attached camera in viewports narrower
+  than 16:9 so the horizontal FOV stays that of a 16:9 frame:
+  `fov' = 2·atan(tan(fov/2) · 1.7778 / aspect)`; at 16:9 or wider the camera's
+  FOV is used as is (`CameraPose::fov_for_aspect`).
 
 **Character select.** `Character.lua` adds these actors at the origin:
 
@@ -574,8 +615,9 @@ at scale 0.21, position (0.3, -12.0, -38.6). The same tiles also place an editor
   | 0x02 | u16 | bone index; the camera looks down the bone's −Z with +Y up |
   | 0x08 | f32 | aspect ratio |
   | 0x10 | track | FOV: 24-byte descriptor (count, key-times pointer, values pointer); u32 ms keys, **half-float radians** |
-  | 0x28 | f32 | near |
-  | 0x2C | f32 | unknown, 0.01 on every model sampled |
+  | 0x04 | u32 | projection: 0 perspective, else orthographic (`FUN_1402fc550`) |
+  | 0x28 | f32 | orthographic size (read as "near" before; 0.1 on every model sampled) |
+  | 0x2C | f32 | near (0.01 on every model sampled) |
   | 0x30 | f32 | far |
 
   Nested data starts at the table base plus align16(56·count).
@@ -594,7 +636,7 @@ at scale 0.21, position (0.3, -12.0, -38.6). The same tiles also place an editor
   Checked against the Lua: `PropMisc01` = 17 → bone 13 on `MainScene`, and the
   alarm-light ids 76/77 resolve.
 - A sample of 600 models (every 50th `.m3` in the archive) parses with no
-  warnings: 61 cameras, all with near 0.1 and aspect 1.0, 1.333 or 1.778.
+  warnings: 61 cameras, all with 0.1 at +0x28 and aspect 1.0, 1.333 or 1.778.
 
 **Correction:** an earlier note read slot 0x328 as soft-body physics presets
 (camera id as "bone count", near/0.01 as "stiffness/damping"). The id lookup at
@@ -622,7 +664,8 @@ screen. Each frame:
   `tPlanetPosition`, at `elapsed mod 106.667 s` of sequence 150. Its FOV comes
   from the camera's track (50°). Near and far are 0.1 and 512. `--dump-backdrop`
   shows it 15.6–16.1 units from the planet's centre, looking down −Z with the
-  authored roll.
+  authored roll, and where the planet's centre lands on screen. The camera
+  bone's inverse bind is applied (see "How the client places a model camera").
 - **Character select:** `MainScene` is held at `start + slider · length` of
   the character's camera sequence (`Character.lua` `c_cameraZoomAnimation`:
   7725–7739 by race, sex and, for humans, faction; 150 with no character). Its

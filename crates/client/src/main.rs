@@ -372,9 +372,19 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        // `OPENSTAR_WINDOW_SIZE=<w>x<h>` (physical pixels) overrides the default
+        // 1280×800, e.g. to match a reference screenshot's aspect in captures.
+        let size: winit::dpi::Size = std::env::var("OPENSTAR_WINDOW_SIZE")
+            .ok()
+            .and_then(|s| {
+                let (w, h) = s.split_once('x')?;
+                Some(winit::dpi::PhysicalSize::new(w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
+            })
+            .map(Into::into)
+            .unwrap_or_else(|| winit::dpi::LogicalSize::new(1280.0, 800.0).into());
         let attrs = Window::default_attributes()
             .with_title("Openstar — WildStar (Vulkan)")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0));
+            .with_inner_size(size);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
 
         let mut gfx = match GfxContext::new(&window) {
@@ -546,10 +556,20 @@ fn dump_backdrop(data_cfg: &DataConfig, race: u32, sex: u32, faction: u32) -> an
         )
     };
     if let Some(rig) = Rig::load(&fs, backdrop::LOGIN_CAMERA_RIG) {
-        for secs in [0.0, 25.0, 50.0, 75.0] {
+        for secs in [0.0, 12.5, 25.0, 37.5, 48.0, 50.0, 62.5, 75.0, 87.5, 100.0] {
             if let Some(c) = backdrop::login_camera(&rig, secs) {
                 let dist = (c.eye - backdrop::LOGIN_PLANET_POSITION).length();
-                println!("login t={secs:>4}s: {} (planet {dist:.1} away)", fmt(&c));
+                // Where the planet's centre lands, as tangents of the angle off
+                // the view axis (right, up): divide by tan(fov/2) for NDC y.
+                let v = c.view().transform_point3(backdrop::LOGIN_PLANET_POSITION);
+                let (tx, ty) = (v.x / -v.z, v.y / -v.z);
+                let half = (c.fov_y * 0.5).tan();
+                println!(
+                    "login t={secs:>5}s: {} (planet {dist:.1} away, ndc y {:+.3}, x·aspect {:+.3})",
+                    fmt(&c),
+                    ty / half,
+                    tx / half
+                );
             }
         }
     }

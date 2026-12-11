@@ -70,6 +70,24 @@ struct MaterialUniform {
     /// Output-alpha fades as `saturate(x · scale + bias)`: (near scale, near
     /// bias, facing scale, facing bias), the client's cb1[28].zw and cb1[29].zw.
     fades: [f32; 4],
+    /// Per-layer UV scale from the layer's UV mode (one layer per component):
+    /// each layer samples at `(s·u, s·v + 1 − s)` (see [`uv_mode_scale`]).
+    uv_scale: [f32; 4],
+}
+
+/// The UV scale of a layer's UV mode (`MaterialLayer::uv_mode`, layer
+/// `+0x120`). The client indexes a table of eight 4×4 matrices
+/// (`DAT_140c79e10`, filled by a static initialiser at `0x14093be50`) and
+/// hands `ModelVS` two rows of it per layer (`FUN_1403283c0`). Entry `m` is
+/// `diag(s, s, s, 1)` with translation `(0, 1 − s, 0)` for `s = 2^(m − 3)`:
+/// mode 3 (the default) is the identity, mode 5 tiles 4×.
+/// **PROVISIONAL**: a layer with an animated texture transform (its index is
+/// not 0xFFFF) multiplies this by the animated matrix; that is not applied.
+fn uv_mode_scale(mode: u32) -> f32 {
+    match mode {
+        0..=7 => 2f32.powi(mode as i32 - 3),
+        _ => 1.0,
+    }
 }
 
 /// Bytes between consecutive [`MaterialUniform`]s in a mesh's uniform buffer:
@@ -86,6 +104,7 @@ impl MaterialUniform {
         height_scale: [0.0; 4],
         height_offset: [0.0; 4],
         fades: [0.0, 1.0, 0.0, 1.0],
+        uv_scale: [1.0; 4],
     };
 
     /// The constants for an M3 material's first four layers.
@@ -132,6 +151,7 @@ impl MaterialUniform {
             u.glow_colour[i] = [r, g, b, 0.0];
             u.height_scale[i] = layer.extra_values[0].unwrap_or(1.0).max(0.0);
             u.height_offset[i] = layer.extra_values[1].unwrap_or(0.0) + 0.001;
+            u.uv_scale[i] = uv_mode_scale(layer.uv_mode);
         }
         u
     }
@@ -151,7 +171,8 @@ struct PushConstants {
     params: [f32; 4],
     /// Glow: x = source (0 constant, 1 texture alpha, 2 texture alpha inverted),
     /// y = scale (the constant itself for source 0), z = 1 when the output must be
-    /// premultiplied (the alpha pass, whose blend takes colour as ONE).
+    /// premultiplied (the alpha pass, whose blend takes colour as ONE),
+    /// w = the legacy path's UV-mode scale (0 is read as 1).
     glow: [f32; 4],
 }
 
@@ -189,6 +210,9 @@ struct DrawCall {
     params: [f32; 4],
     /// Glow source and scale (see [`PushConstants::glow`]).
     glow: [f32; 2],
+    /// Layer 0's UV-mode scale ([`uv_mode_scale`]); the legacy path samples at
+    /// `(s·u, s·v + 1 − s)`.
+    uv_scale: f32,
     /// Material is two-sided: drawn with culling off.
     two_sided: bool,
     /// Set 2: the layered material (layer textures + constants), or the
@@ -237,6 +261,7 @@ fn build_dome_mesh(
         descriptor_set: shared.white_set,
         params: [0.0; 4],
         glow: [0.0; 2],
+        uv_scale: 1.0,
         two_sided: true,
         material_set: shared.legacy_material_set,
         layered: false,
@@ -268,13 +293,15 @@ enum LayeredMaterials {
     None,
     /// Every material (map props).
     All,
-    /// Materials whose layers all use UV mode 3 (sky models). Sky materials
-    /// select layers by vertex blend weights (the nebula cards fade out at
-    /// their edges through zero-opacity layers), so they need the layered
-    /// combine; but the domes' star and plasma layers use UV mode 5, whose
-    /// transform (`DAT_140c79e10`) is not decoded, and drawn untransformed
-    /// their combine washes the sky. Those keep the legacy path.
-    /// **PROVISIONAL** until the UV-mode table is decoded.
+    /// Materials whose layers all use the default UV mode 3 (sky models). Sky
+    /// materials select layers by vertex blend weights (the nebula cards fade
+    /// out at their edges through zero-opacity layers), so they need the
+    /// layered combine. The star and plasma domes put layer 0 in UV mode 5
+    /// (4× tiling, now decoded: [`uv_mode_scale`]) over a radial second layer,
+    /// and our combine (permutation 9583) lays that second layer over the
+    /// whole dome as a flat wash, where the client shows tiled stars. Which
+    /// combine the client picks for them is not decoded, so they draw layer 0
+    /// alone, tiled by its UV mode. **PROVISIONAL**.
     DefaultUvOnly,
 }
 
@@ -521,15 +548,18 @@ fn quat_of(q: [f32; 4]) -> Quat {
 }
 
 /// Build an MVP for a camera-facing billboard sprite under the rotation-only sky
-/// view. The sprite's `anchor` keeps its rotated view-space position, but each
-/// vertex's in-plane offset from the anchor (the quad is authored in model XY) is
-/// applied straight in view space, so the quad always faces the camera at its
-/// authored size. (`view_rot` has no translation, so it rotates the anchor only.)
-fn billboard_mvp(proj: Mat4, view_rot: Mat4, anchor: Vec3) -> Mat4 {
-    let view_anchor = view_rot.transform_point3(anchor);
+/// view. `placed` is the sprite's pivot after the model's placement rotation and
+/// keeps its view-space position; each vertex's in-plane offset from the
+/// *unrotated* `pivot` (the quad is authored in model XY around it) is applied
+/// straight in view space, so the quad always faces the camera at its authored
+/// size. (`view_rot` has no translation, so it rotates the pivot only.)
+fn billboard_mvp(proj: Mat4, view_rot: Mat4, placed: Vec3, pivot: Vec3) -> Mat4 {
+    let view_anchor = view_rot.transform_point3(placed);
     // model-view: linear part diag(1, 1, 0) screen-aligns the XY offset; the
-    // translation restores the anchor's view-space position.
-    let t = view_anchor - Vec3::new(anchor.x, anchor.y, 0.0);
+    // translation restores the pivot's view-space position. The offset must be
+    // taken from the model-space pivot: subtracting the rotated one shifted
+    // the login sun from above the frame to beside the planet.
+    let t = view_anchor - Vec3::new(pivot.x, pivot.y, 0.0);
     let model_view = Mat4::from_cols(
         Vec4::new(1.0, 0.0, 0.0, 0.0),
         Vec4::new(0.0, 1.0, 0.0, 0.0),
@@ -1086,7 +1116,13 @@ impl Scene {
             camera_sequence: 150,
             camera_zoom,
             turn: 0.0,
-            start: Instant::now(),
+            // `OPENSTAR_SCENE_TIME=<seconds>` starts the scene clock (camera
+            // loop, animated props) that far in, for reproducible captures.
+            start: std::env::var("OPENSTAR_SCENE_TIME")
+                .ok()
+                .and_then(|s| s.parse::<f32>().ok())
+                .and_then(|secs| Instant::now().checked_sub(std::time::Duration::from_secs_f32(secs.max(0.0))))
+                .unwrap_or_else(Instant::now),
             character: None,
         })
     }
@@ -1412,14 +1448,16 @@ impl Scene {
         let elapsed = self.start.elapsed().as_secs_f32();
 
         let (camera, stage) = self.camera(elapsed);
-        let proj = Mat4::perspective_rh(camera.fov_y, aspect, backdrop::CAMERA_NEAR, backdrop::CAMERA_FAR);
+        // Both PreGame screens look through a model-attached camera.
+        let fov_y = camera.fov_for_aspect(aspect);
+        let proj = Mat4::perspective_rh(fov_y, aspect, backdrop::CAMERA_NEAR, backdrop::CAMERA_FAR);
         let view_proj = proj * camera.view();
 
         // The sky is a direction-only dome: the camera sits at the sky's origin
         // and only rotates, so sky models show at their authored angular size
         // with no parallax.
         let view_rot = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
-        let sky_proj = Mat4::perspective_rh(camera.fov_y, aspect, 0.1, 5000.0);
+        let sky_proj = Mat4::perspective_rh(fov_y, aspect, 0.1, 5000.0);
         let mvp_sky = sky_proj * view_rot;
         // The legacy path's stand-in light (skies ignore it; characters still
         // use it until the CC_LIT rigs' M3 lights are decoded).
@@ -1515,7 +1553,7 @@ impl Scene {
                     // Place the sprite's pivot by its sampled direction, then
                     // face it to the camera at that rotated position.
                     let anchor = mesh.rotation.transform_point3(mesh.anchor);
-                    billboard_mvp(sky_proj, view_rot, anchor)
+                    billboard_mvp(sky_proj, view_rot, anchor, mesh.anchor)
                 } else {
                     mvp_sky * mesh.rotation
                 };
@@ -1598,7 +1636,7 @@ impl Scene {
             } else {
                 push.params = d.params;
                 let premultiply = if blend == Blend::Alpha { 1.0 } else { 0.0 };
-                push.glow = [d.glow[0], d.glow[1], premultiply, 0.0];
+                push.glow = [d.glow[0], d.glow[1], premultiply, d.uv_scale];
             }
             device.cmd_push_constants(
                 cb,
@@ -1850,6 +1888,7 @@ fn build_mesh(
                 descriptor_set: white_set,
                 params: [0.0; 4],
                 glow: [0.0; 2],
+                uv_scale: 1.0,
                 two_sided: m.is_two_sided(),
                 material_set: shared.legacy_material_set,
                 layered: true,
@@ -1919,6 +1958,9 @@ fn build_mesh(
                 0.0,
             ],
             glow: [glow_source as f32, glow_scale],
+            uv_scale: material
+                .and_then(|m| m.layers.first())
+                .map_or(1.0, |l| uv_mode_scale(l.uv_mode)),
             two_sided: material.is_some_and(|m| m.is_two_sided()),
             material_set: shared.legacy_material_set,
             layered: false,

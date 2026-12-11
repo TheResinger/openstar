@@ -132,9 +132,12 @@ impl Animation {
 /// −Z with +Y up (verified on `Camera_Login.m3`).
 ///
 /// Record layout (56 bytes; checked on 9 models, every record agreeing with the
-/// id lookup at slot `0x338`): id `u16@0`, bone `u16@2`, aspect `f32@8`, a FOV
-/// track descriptor `@0x10` (half-float radians), near `f32@0x28`, an unknown
-/// `f32@0x2C` (0.01 on every model sampled), far `f32@0x30`.
+/// id lookup at slot `0x338`): id `u16@0`, bone `u16@2`, projection `u32@4`
+/// (0 perspective, else orthographic), aspect `f32@8`, a FOV track descriptor
+/// `@0x10` (half-float radians), orthographic size `f32@0x28`, near
+/// `f32@0x2C`, far `f32@0x30`. The client's camera evaluator
+/// (`FUN_1402fc550`) builds its projection from these: `cot(fov/2)` on y, so
+/// the FOV is vertical; an orthographic camera uses `2 / size` instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
     /// The camera id the scripts ask for (`AttachCamera(6)` =
@@ -144,10 +147,13 @@ pub struct Camera {
     pub bone: usize,
     /// Authored aspect ratio (1.778 on the PreGame rigs, 1.0/1.333 on portraits).
     pub aspect: f32,
-    /// Field of view in radians, keyed by ms on the model's animation timeline.
-    /// **PROVISIONAL**: assumed vertical (it matches `Login.lua`'s
-    /// `SetCameraFoVNearFar(50, …)` and our vertical-FOV projection).
+    /// Vertical field of view in radians, keyed by ms on the model's
+    /// animation timeline (vertical per `FUN_1402fc550`).
     pub fov: Vec<(u32, f32)>,
+    /// Orthographic projection (record `+0x04` non-zero) instead of perspective.
+    pub orthographic: bool,
+    /// Orthographic view height (`+0x28`; 0.1 on every perspective camera seen).
+    pub ortho_size: f32,
     pub near: f32,
     pub far: f32,
 }
@@ -787,7 +793,9 @@ fn read_cameras(bytes: &[u8], bone_count: usize) -> Result<Vec<Camera>> {
             bone,
             aspect: f32_at(bytes, r + 8)?,
             fov: read_half_track(bytes, nested, r + CAMERA_FOV_TRACK)?,
-            near: f32_at(bytes, r + 0x28)?,
+            orthographic: u32_at(bytes, r + 4)? != 0,
+            ortho_size: f32_at(bytes, r + 0x28)?,
+            near: f32_at(bytes, r + 0x2C)?,
             far: f32_at(bytes, r + 0x30)?,
         });
     }
@@ -1525,7 +1533,8 @@ mod tests {
         write_u32(&mut buf, cams + CAMERA_FOV_TRACK, 2);
         write_i64(&mut buf, cams + CAMERA_FOV_TRACK + TRACK_KEYS_PTR, 0);
         write_i64(&mut buf, cams + CAMERA_FOV_TRACK + TRACK_VALUES_PTR, 16);
-        write_f32(&mut buf, cams + 0x28, 0.1);
+        write_f32(&mut buf, cams + 0x28, 0.1); // ortho size
+        write_f32(&mut buf, cams + 0x2C, 0.01); // near
         write_f32(&mut buf, cams + 0x30, 512.0);
         write_u32(&mut buf, nested, 0);
         write_u32(&mut buf, nested + 4, 1000);
@@ -1549,7 +1558,9 @@ mod tests {
         assert_eq!(cam.bone, 2);
         assert_eq!(cam.aspect, 1.7778);
         assert_eq!(cam.fov, vec![(0, 1.0), (1000, 0.5)]);
-        assert_eq!((cam.near, cam.far), (0.1, 512.0));
+        assert_eq!((cam.near, cam.far), (0.01, 512.0));
+        assert!(!cam.orthographic);
+        assert_eq!(cam.ortho_size, 0.1);
         assert_eq!(cam.fov_at(0), Some(1.0));
         assert_eq!(cam.fov_at(500), Some(0.75));
         assert_eq!(cam.fov_at(5000), Some(0.5));
@@ -1578,7 +1589,9 @@ mod tests {
             bone: 3,
             aspect: 1.7778,
             fov: vec![(0, 0.8726)],
-            near: 0.1,
+            orthographic: false,
+            ortho_size: 0.1,
+            near: 0.01,
             far: 512.0,
         };
         assert_eq!(cam.fov_at(0), Some(0.8726));
