@@ -45,8 +45,14 @@ mod slot {
     pub const BODY_EAR: u16 = 27;
     pub const BODY_HAIR: u16 = 28;
     pub const BODY_TAIL: u16 = 30;
+    pub const BODY_FACIAL_HAIR: u16 = 39;
+    /// Pseudo-slots (not `ItemSlot` ids) for the default underwear the client
+    /// shows when no legs/chest gear is equipped (see [`super::underwear_visuals`]).
+    pub const UNDERWEAR_LEGS: u16 = 0xFF00;
+    pub const UNDERWEAR_CHEST: u16 = 0xFF01;
     /// Slots we assemble, in draw order (skin first as it seeds the atlas).
-    pub const ALL: [u16; 6] = [BODY_SKIN, BODY_FACE, BODY_EYE, BODY_EAR, BODY_HAIR, BODY_TAIL];
+    pub const ALL: [u16; 7] =
+        [BODY_SKIN, BODY_FACE, BODY_EYE, BODY_EAR, BODY_HAIR, BODY_TAIL, BODY_FACIAL_HAIR];
 }
 
 /// A costume piece: a skinned model that rides the body skeleton. It is textured
@@ -87,7 +93,7 @@ pub struct Costume {
 /// still shows.
 pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
     let body_path = resolve_body_path(fs, ch.race, ch.sex)?;
-    let body = load_model(fs, &body_path)?;
+    let mut body = load_model(fs, &body_path)?;
 
     let item_display = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl");
     let Some(itd) = &item_display else {
@@ -95,7 +101,9 @@ pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
         return Some(Costume { body, skin: None, pieces: Vec::new() });
     };
 
-    let visuals = body_visuals(fs, ch);
+    let mut visuals = body_visuals(fs, ch);
+    // Gear isn't layered yet, so the character always shows its race's underwear.
+    visuals.extend(underwear_visuals(fs, ch.race, ch.sex));
     let skin = build_skin_atlas(fs, ch, &body, itd, &visuals);
 
     // Load the attachment models (face/ears/hair/tail). BodySkin and BodyEye have
@@ -121,7 +129,93 @@ pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
         }
     }
 
+    // Geoset gating: a model can carry several mutually-exclusive variants of a
+    // part as gated submeshes (a Human face holds ten beards/moustaches, keys
+    // 52..60/113). A visual's `modelMeshId00..03` name the keys it switches on —
+    // e.g. the BodyFacialHair visual activates exactly one beard on the face model.
+    // Keys are pooled across all visuals because a visual usually gates geometry
+    // on ANOTHER piece's model.
+    let mut active: Vec<u16> = visuals
+        .iter()
+        .filter_map(|&(_, d)| ItemDisplayRow::lookup(itd, d))
+        .flat_map(|row| row.mesh_ids)
+        .filter(|&k| k != 0)
+        .collect();
+    // `Hat_Hair*` geosets (ModelMesh 124..) are the parts of a hairstyle that
+    // headgear removes; with no helmet equipped (gear isn't layered yet) they show.
+    active.extend(model_mesh_keys(fs, "Hat_Hair"));
+    apply_geoset_gating(&mut body, &active, "body");
+    drop_placeholder_submeshes(&mut body, "body");
+    for p in &mut pieces {
+        apply_geoset_gating(&mut p.model, &active, &format!("slot {}", p.slot));
+        drop_placeholder_submeshes(&mut p.model, &format!("slot {}", p.slot));
+    }
+
     Some(Costume { body, skin, pieces })
+}
+
+/// Drop submeshes whose vertices all share one UV. Such a submesh can't show
+/// anything from the skin atlas: the Mordesh and Mechari bodies carry a bald
+/// stand-in head like this (anatomy 15, `BLANK_Grey`, every UV at 0,0) that sits
+/// over the attached face piece. With repeat wrapping, a bilinear sample at (0,0)
+/// averages the atlas's four corner texels, one of which is in the eye rect, so
+/// the shell tinted the whole face with the eye colour.
+fn drop_placeholder_submeshes(model: &mut Model, what: &str) {
+    let verts = &model.vertices;
+    let before = model.submeshes.len();
+    model.submeshes.retain(|s| {
+        let start = s.start_vertex as usize;
+        let Some(vs) = verts.get(start..start + s.vertex_count as usize) else { return true };
+        let Some(first) = vs.first() else { return true };
+        !vs.iter().all(|v| v.uv0 == first.uv0)
+    });
+    let dropped = before - model.submeshes.len();
+    if dropped > 0 {
+        log::info!("costume {what}: dropped {dropped} placeholder submesh(es) with degenerate UVs");
+    }
+}
+
+/// The `ModelMesh.tbl` ids whose EnumName starts with `prefix` (e.g. `Hat_Hair`).
+fn model_mesh_keys(fs: &FileSystem, prefix: &str) -> Vec<u16> {
+    let Some(t) = read_tbl(fs, "ClientData://DB/ModelMesh.tbl") else { return Vec::new() };
+    let (Some(f_id), Some(f_name)) = (t.field_index("ID"), t.field_index("EnumName")) else {
+        return Vec::new();
+    };
+    (0..t.record_count())
+        .filter(|&r| t.get_string(r, f_name).starts_with(prefix))
+        .map(|r| t.get_uint(r, f_id) as u16)
+        .collect()
+}
+
+/// Drop the submeshes of `model` that its geoset table hides for the `active`
+/// keys (and any flagged hidden in the main pass). A submesh is drawn when it is
+/// ungated (geoset id outside the table), when its key is active, or when it is
+/// flagged on-by-default and none of the model's own keys is active (so a variant
+/// set with a default shows that default until something picks another).
+fn apply_geoset_gating(model: &mut Model, active: &[u16], what: &str) {
+    let own_keys_active = model
+        .submeshes
+        .iter()
+        .filter_map(|s| model.geoset_key(s.geoset_id))
+        .any(|k| k != 0 && active.contains(&k));
+    let before = model.submeshes.len();
+    let lut = model.geoset_lut.clone();
+    let key_of = |id: u16| lut.get(id as usize).map(|v| (v & 0xFFFF) as u16);
+    let default_on = |id: u16| lut.get(id as usize).is_some_and(|v| (v >> 16) & 1 != 0);
+    model.submeshes.retain(|s| {
+        if s.hidden_in_main_pass() {
+            return false;
+        }
+        match key_of(s.geoset_id) {
+            None => true,
+            Some(k) if k != 0 && active.contains(&k) => true,
+            Some(_) => default_on(s.geoset_id) && !own_keys_active,
+        }
+    });
+    let hidden = before - model.submeshes.len();
+    if hidden > 0 {
+        log::info!("costume {what}: geoset gating hid {hidden} of {before} submeshes (active keys {active:?})");
+    }
 }
 
 // --- skin atlas compositing --------------------------------------------------
@@ -179,41 +273,90 @@ fn build_skin_atlas(
     // a skin colour map ships a `.<Region>.tex` split for EVERY region (hair maps
     // carry an opaque-black `Skin_Body`/`Skin_Arm` split, eye maps carry a black
     // `Skin_Arm`, …), so without the gate a hair piece paints the whole body black.
-    // The flags say a hair piece owns only Skin_Hair/Head/FacialHair, an eye only
-    // Skin_Eye, the body skin only Skin_Body/Arm — so each crop lands where it should.
     //
-    // Composite in a fixed slot order (skin first, then face/eye/ear, hair/tail
-    // last) so an overlay that shares a region — e.g. a hairline's translucent
-    // `Skin_Head` crop — always blends over the face rather than under it,
-    // regardless of the order the server listed the visuals in.
-    let mut ordered: Vec<(u16, u32)> = visuals.to_vec();
-    ordered.sort_by_key(|(s, _)| slot::ALL.iter().position(|a| a == s).unwrap_or(usize::MAX));
-    for &(slot_id, display_id) in &ordered {
-        let Some(row) = ItemDisplayRow::lookup(itd, display_id) else { continue };
-        // BodySkin is the base skin layer: its colour map defines the skin itself,
-        // and some races author it with a zero alpha channel (alpha is unused for
-        // the bottom layer). Composite it opaquely so the skin tone lands; overlays
-        // (face/eye/hair) keep alpha blending so they layer over the skin.
+    // Layers stack in `componentPriority` order (BodySkin first as the base, then
+    // e.g. face 10 → eye 15 → hair 20 → jewelry 30), so a later layer that shares a
+    // region lands on top of the earlier ones.
+    //
+    // **Coverage comes from the mask map, not the colour alpha.** A colour map's
+    // alpha is a constant per texture (0, 184 or 255 — a material channel, not
+    // coverage), so alpha-over either paints nothing or the whole region. A visual
+    // that ships a `skinMaskMap` (hair: hairline, brows, sideburns) blends its colour
+    // through that greyscale mask's red channel; a visual without one owns its
+    // regions outright and replaces them (the face replaces Skin_Head, the eye
+    // Skin_Eye, …).
+    let mut ordered: Vec<(u16, u32, ItemDisplayRow)> = visuals
+        .iter()
+        .filter_map(|&(s, d)| ItemDisplayRow::lookup(itd, d).map(|row| (s, d, row)))
+        .collect();
+    ordered.sort_by_key(|(s, _, row)| {
+        (
+            *s != slot::BODY_SKIN,
+            row.priority,
+            slot::ALL.iter().position(|a| a == s).unwrap_or(usize::MAX),
+        )
+    });
+    // Dev probe: OPENSTAR_ATLAS_SKIP=<slot>,<slot> leaves those layers out.
+    let skip: Vec<u16> = std::env::var("OPENSTAR_ATLAS_SKIP")
+        .map(|s| s.split(',').filter_map(|t| t.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    for (slot_id, display_id, row) in &ordered {
+        let (slot_id, display_id) = (*slot_id, *display_id);
+        if skip.contains(&slot_id) {
+            continue;
+        }
+        if log::log_enabled!(log::Level::Debug) {
+            if let Some(rec) = itd.record_for_id(display_id) {
+                let mut s = String::new();
+                for (f, desc) in itd.fields().iter().enumerate() {
+                    let v = itd.display(rec, f);
+                    if !v.is_empty() && v != "0" {
+                        s.push_str(&format!(" {}={v}", desc.name));
+                    }
+                }
+                log::debug!("visual slot {slot_id} display {display_id}:{s}");
+            }
+        }
         let is_body_skin = slot_id == slot::BODY_SKIN;
-        let opaque = is_body_skin;
         for (region, &(region_id, rect)) in &rects {
             // Skip regions this display does not own.
             if row.region_flags & (1 << region_id) == 0 {
                 continue;
             }
-            // The core torso/limb skin (Skin_Body, Skin_Arm) is owned exclusively by
-            // BodySkin. Overlays (hair/eye/face/ear/tail) are separate meshes textured
-            // from their own regions; they still ship a `.Skin_Body.tex` split on disk
-            // (opaque-black filler), and some races' flags even claim it (Aurin hair),
-            // so without this guard that black filler would paint over the body.
-            if !is_body_skin && (region == "Skin_Body" || region == "Skin_Arm") {
+            // The core torso/limb skin (Skin_Body, Skin_Arm) belongs to BodySkin.
+            // Unmasked overlays (face/eye/ear/tail) still ship a `.Skin_Body.tex`
+            // split on disk (opaque-black filler) and some even claim the region, so
+            // they must not paint it. Masked layers are different: the mask decides
+            // coverage, so their filler can't land, and some genuinely draw on the
+            // body: underwear on the torso, Aurin ear jewelry in a corner of the
+            // Skin_Body rect (the ear's jewelry geometry samples it there).
+            if !is_body_skin && row.skin_mask_map.is_none() && (region == "Skin_Body" || region == "Skin_Arm") {
                 continue;
             }
+            let ctx = CropCtx { fs, aw: width, ah: height, rect: &rect, region, slot_id };
+            let mode = match row.skin_mask_map.as_deref() {
+                None => Coverage::Replace,
+                Some(stem) => match ctx.load(stem, "mask") {
+                    Some(mask) => Coverage::Masked(mask),
+                    // A masked visual with no mask split for this region paints nothing
+                    // there (its colour split is filler, e.g. a black Skin_FacialHair).
+                    None => continue,
+                },
+            };
             if let Some(stem) = row.skin_color_map.as_deref() {
-                overlay_region(fs, &mut color, width, height, stem, region, &rect, slot_id, "color", opaque);
+                if let Some(mut crop) = ctx.load(stem, "color") {
+                    // BodySkin's colour map is sometimes authored with a zero alpha
+                    // channel; the base layer must land opaque.
+                    if is_body_skin {
+                        crop.rgba.chunks_exact_mut(4).for_each(|px| px[3] = 255);
+                    }
+                    composite(&mut color, width, &crop, &mode);
+                }
             }
             if let Some(stem) = row.skin_normal_map.as_deref() {
-                overlay_region(fs, &mut normal, width, height, stem, region, &rect, slot_id, "normal", false);
+                if let Some(crop) = ctx.load(stem, "normal") {
+                    composite(&mut normal, width, &crop, &mode);
+                }
             }
         }
     }
@@ -222,71 +365,120 @@ fn build_skin_atlas(
     Some(SkinAtlas { width, height, color, normal })
 }
 
-/// Resolve one `<stem>.<region>.tex` crop and composite it into `rect`, if it
-/// exists and its size matches the rect (a per-region crop) or the whole atlas (a
-/// full-atlas map). Silently does nothing when the stem has no split for `region`.
-#[allow(clippy::too_many_arguments)]
-fn overlay_region(
-    fs: &FileSystem,
-    atlas: &mut [u8],
+/// A decoded region crop and where it lands in the atlas.
+struct Crop {
+    rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    x0: u32,
+    y0: u32,
+}
+
+/// How a layer's crop combines with what is already in the atlas.
+enum Coverage {
+    /// The layer owns the region: copy its texels over (RGBA).
+    Replace,
+    /// Blend through a greyscale mask crop (coverage = mask red channel).
+    Masked(Crop),
+}
+
+/// Everything needed to resolve one region's crop from a map stem.
+struct CropCtx<'a> {
+    fs: &'a FileSystem,
     aw: u32,
     ah: u32,
-    stem: &str,
-    region: &str,
-    rect: &Rect,
+    rect: &'a Rect,
+    region: &'a str,
     slot_id: u16,
-    kind: &str,
-    // Force the crop fully opaque (ignore its source alpha). Used for the base
-    // skin layer, whose colour map some races author with a zero alpha channel.
-    opaque: bool,
-) {
-    let Some(path) = resolve_region_split(fs, stem, region) else { return };
-    let mut tex = match fs.read(&path).map(|b| tex::decode(&b)) {
-        Ok(Ok(t)) => t,
-        Ok(Err(e)) => {
-            log::warn!("skin atlas: decode {path} failed: {e}");
-            return;
+}
+
+impl CropCtx<'_> {
+    /// Resolve `<stem>.<region>.tex` and decode it, accepting either a per-region
+    /// crop (rect-sized, placed at the rect) or a full-atlas map (placed at 0,0).
+    /// `None` when the stem has no split for the region or it doesn't fit.
+    fn load(&self, stem: &str, kind: &str) -> Option<Crop> {
+        let (region, rect, slot_id) = (self.region, self.rect, self.slot_id);
+        let path = resolve_region_split(self.fs, stem, region)?;
+        let tex = match self.fs.read(&path).map(|b| tex::decode(&b)) {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => {
+                log::warn!("skin atlas: decode {path} failed: {e}");
+                return None;
+            }
+            Err(e) => {
+                log::warn!("skin atlas: read {path} failed: {e}");
+                return None;
+            }
+        };
+        if log::log_enabled!(log::Level::Debug) {
+            let n = (tex.rgba.len() / 4).max(1) as u64;
+            let (mut a_sum, mut a_min, mut a_max, mut rgb) = (0u64, 255u8, 0u8, [0u64; 3]);
+            for px in tex.rgba.chunks_exact(4) {
+                a_sum += px[3] as u64;
+                a_min = a_min.min(px[3]);
+                a_max = a_max.max(px[3]);
+                for c in 0..3 {
+                    rgb[c] += px[c] as u64;
+                }
+            }
+            log::debug!(
+                "atlas: slot {slot_id} {kind} {region} <- {path} {}x{} avg rgb [{} {} {}] alpha avg {} min {a_min} max {a_max}",
+                tex.width, tex.height, rgb[0] / n, rgb[1] / n, rgb[2] / n, a_sum / n,
+            );
         }
-        Err(e) => {
-            log::warn!("skin atlas: read {path} failed: {e}");
-            return;
-        }
-    };
-    if opaque {
-        for px in tex.rgba.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
-    }
-    if tex.width == rect.width() && tex.height == rect.height() {
-        blit(atlas, aw, &tex.rgba, tex.width, tex.height, rect.min_x, rect.min_y);
-    } else if tex.width == aw && tex.height == ah {
-        blit(atlas, aw, &tex.rgba, tex.width, tex.height, 0, 0);
-    } else {
-        log::warn!(
-            "skin atlas: slot {slot_id} {kind} {region} is {}x{}, expected {}x{} (rect) or {aw}x{ah} (atlas); skipped",
-            tex.width, tex.height, rect.width(), rect.height()
-        );
+        let (x0, y0) = if tex.width == rect.width() && tex.height == rect.height() {
+            (rect.min_x, rect.min_y)
+        } else if tex.width == self.aw && tex.height == self.ah {
+            (0, 0)
+        } else {
+            log::warn!(
+                "skin atlas: slot {slot_id} {kind} {region} is {}x{}, expected {}x{} (rect) or {}x{} (atlas); skipped",
+                tex.width, tex.height, rect.width(), rect.height(), self.aw, self.ah
+            );
+            return None;
+        };
+        Some(Crop { rgba: tex.rgba, w: tex.width, h: tex.height, x0, y0 })
     }
 }
 
-/// Alpha-over `src` (RGBA, `sw * sh`) onto `dst` (RGBA, row pitch `dw`) at
-/// `(x0, y0)`. Opaque source pixels replace; translucent ones blend (so an
-/// overlay crop that owns a region overwrites it, while a detail layer blends).
-fn blit(dst: &mut [u8], dw: u32, src: &[u8], sw: u32, sh: u32, x0: u32, y0: u32) {
+/// Composite `crop` into the atlas `dst` (RGBA, row pitch `dw`) under `mode`.
+fn composite(dst: &mut [u8], dw: u32, crop: &Crop, mode: &Coverage) {
+    match mode {
+        Coverage::Replace => blit(dst, dw, &crop.rgba, crop.w, crop.h, crop.x0, crop.y0, None),
+        Coverage::Masked(mask) => {
+            if (mask.w, mask.h, mask.x0, mask.y0) != (crop.w, crop.h, crop.x0, crop.y0) {
+                log::warn!(
+                    "skin atlas: mask {}x{} doesn't match its colour crop {}x{}; skipped",
+                    mask.w, mask.h, crop.w, crop.h
+                );
+                return;
+            }
+            blit(dst, dw, &crop.rgba, crop.w, crop.h, crop.x0, crop.y0, Some(&mask.rgba));
+        }
+    }
+}
+
+/// Write `src` (RGBA, `sw * sh`) into `dst` (RGBA, row pitch `dw`) at `(x0, y0)`.
+/// With no `mask` every texel (alpha included) is copied over; with a mask (RGBA,
+/// same size) each texel is blended by the mask's red channel as coverage.
+#[allow(clippy::too_many_arguments)]
+fn blit(dst: &mut [u8], dw: u32, src: &[u8], sw: u32, sh: u32, x0: u32, y0: u32, mask: Option<&[u8]>) {
     for y in 0..sh {
         for x in 0..sw {
             let si = ((y * sw + x) * 4) as usize;
             let Some(sp) = src.get(si..si + 4) else { continue };
-            let a = sp[3] as u32;
             let di = (((y0 + y) * dw + (x0 + x)) * 4) as usize;
             let Some(dp) = dst.get_mut(di..di + 4) else { continue };
-            if a == 255 {
+            let cov = match mask {
+                None => 255,
+                Some(m) => m.get(si).copied().unwrap_or(0) as u32,
+            };
+            if cov == 255 {
                 dp.copy_from_slice(sp);
-            } else if a != 0 {
-                for c in 0..3 {
-                    dp[c] = ((sp[c] as u32 * a + dp[c] as u32 * (255 - a)) / 255) as u8;
+            } else if cov != 0 {
+                for c in 0..4 {
+                    dp[c] = ((sp[c] as u32 * cov + dp[c] as u32 * (255 - cov)) / 255) as u8;
                 }
-                dp[3] = dp[3].max(sp[3]);
             }
         }
     }
@@ -302,7 +494,7 @@ fn base_layer(fs: &FileSystem, path: Option<&str>, width: u32, height: u32, fill
         Ok(Ok(t)) => {
             // Decodes, but not atlas-sized: start flat and blit it where it fits.
             let mut base = flat();
-            blit(&mut base, width, &t.rgba, t.width.min(width), t.height.min(height), 0, 0);
+            blit(&mut base, width, &t.rgba, t.width.min(width), t.height.min(height), 0, 0, None);
             base
         }
         _ => flat(),
@@ -418,7 +610,10 @@ fn resolve_region_split(fs: &FileSystem, stem: &str, region: &str) -> Option<Str
     }
     let token = race_sex_token(&qualified)?;
     let lower = base.to_ascii_lowercase();
-    for suffix in ["_color", "_normal"] {
+    // The token goes before the map-kind suffix (`CHR_Eyes_Mask` →
+    // `CHR_Eyes_Mordesh_M_Mask`); masks matter most, as every masked layer (eyes,
+    // hairlines, brows) paints nothing when its mask doesn't resolve.
+    for suffix in ["_color", "_normal", "_mask", "_dye"] {
         if let Some(pos) = lower.rfind(suffix) {
             let candidate = format!("{}{token}{}.{region}.tex", &base[..pos], &base[pos..]);
             if fs.find(&candidate).is_some() {
@@ -501,6 +696,13 @@ struct ItemDisplayRow {
     skinned_model: Option<String>,
     skin_color_map: Option<String>,
     skin_normal_map: Option<String>,
+    /// Greyscale coverage mask for the colour/normal maps (hair hairlines/brows);
+    /// `None` means the visual owns its regions outright.
+    skin_mask_map: Option<String>,
+    /// `modelMeshId00..03`: geoset keys this visual switches on (0 = unused).
+    mesh_ids: [u16; 4],
+    /// `componentPriority`: layer order within the atlas (lower composites first).
+    priority: u32,
     /// Which skin regions this display owns, as a bitmask over `ComponentRegion`
     /// ids (region `r` is owned iff bit `r` is set). Gates atlas compositing so a
     /// piece only paints the regions it provides (a hair → Skin_Hair/Head, not the
@@ -525,6 +727,16 @@ impl ItemDisplayRow {
             skinned_model,
             skin_color_map: get("skinColorMap"),
             skin_normal_map: get("skinNormalMap"),
+            skin_mask_map: get("skinMaskMap"),
+            mesh_ids: std::array::from_fn(|i| {
+                itd.field_index(&format!("modelMeshId0{i}"))
+                    .map(|f| itd.get_uint(rec, f) as u16)
+                    .unwrap_or(0)
+            }),
+            priority: itd
+                .field_index("componentPriority")
+                .map(|f| itd.get_uint(rec, f))
+                .unwrap_or(0),
             region_flags,
         })
     }
@@ -540,6 +752,31 @@ pub fn resolve_body_path(fs: &FileSystem, race_id: u8, sex: u8) -> Option<String
     let field = race.field_index(if sex == 1 { "femaleAssetPath" } else { "maleAssetPath" })?;
     let raw = race.get_string(record, field);
     (!raw.is_empty()).then(|| qualify(&raw))
+}
+
+/// The race's default underwear, as (pseudo-slot, displayId) visuals: `Race.tbl`'s
+/// `itemDisplayIdUnderwearLegs{Male,Female}`, plus `itemDisplayIdUnderwearChestFemale`
+/// for females. They are masked skin-atlas layers (no model) over Skin_Body/Arm,
+/// which the real client shows wherever no legs/chest armour covers the body.
+fn underwear_visuals(fs: &FileSystem, race_id: u8, sex: u8) -> Vec<(u16, u32)> {
+    let Some(race) = read_tbl(fs, "ClientData://DB/Race.tbl") else { return Vec::new() };
+    let Some(record) = race.record_for_id(race_id as u32) else { return Vec::new() };
+    let female = sex == 1;
+    let fields: &[(u16, &str)] = if female {
+        &[
+            (slot::UNDERWEAR_LEGS, "itemDisplayIdUnderwearLegsFemale"),
+            (slot::UNDERWEAR_CHEST, "itemDisplayIdUnderwearChestFemale"),
+        ]
+    } else {
+        &[(slot::UNDERWEAR_LEGS, "itemDisplayIdUnderwearLegsMale")]
+    };
+    fields
+        .iter()
+        .filter_map(|&(slot_id, name)| {
+            let id = race.get_uint(record, race.field_index(name)?);
+            (id != 0).then_some((slot_id, id))
+        })
+        .collect()
 }
 
 /// Rewrite an `ItemDisplay.skinnedModel` stem into the real on-disk VFS path. The
@@ -660,15 +897,21 @@ mod tests {
     }
 
     #[test]
-    fn blit_replaces_opaque_and_blends_translucent() {
-        // 2×1 destination, overwrite the left pixel opaque, blend the right 50%.
-        let mut dst = vec![0u8; 2 * 1 * 4];
-        let src = [10, 20, 30, 255, 100, 100, 100, 128];
-        blit(&mut dst, 2, &src, 2, 1, 0, 0);
-        assert_eq!(&dst[0..4], &[10, 20, 30, 255]); // opaque replace
-        // 100 * 128/255 ≈ 50 over a 0 background.
-        assert_eq!(dst[4], 50);
-        assert_eq!(dst[7], 128);
+    fn blit_replaces_without_mask_and_blends_through_mask() {
+        // No mask: the source texel (alpha included) replaces the destination,
+        // regardless of the source alpha — colour-map alpha is not coverage.
+        let mut dst = vec![0u8; 2 * 4];
+        let src = [10, 20, 30, 184, 100, 100, 100, 0];
+        blit(&mut dst, 2, &src, 2, 1, 0, 0, None);
+        assert_eq!(&dst, &[10, 20, 30, 184, 100, 100, 100, 0]);
+        // Mask: full coverage replaces, ~50% blends, zero leaves the dest alone.
+        let mut dst = vec![200u8; 3 * 4];
+        let src = [0u8; 3 * 4];
+        let mask = [255, 255, 255, 255, 128, 128, 128, 255, 0, 0, 0, 255];
+        blit(&mut dst, 3, &src, 3, 1, 0, 0, Some(&mask));
+        assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
+        assert_eq!(dst[4], 99); // 200 * 127/255
+        assert_eq!(&dst[8..12], &[200; 4]);
     }
 
     #[test]
@@ -676,7 +919,7 @@ mod tests {
         // 2×2 atlas; write a 1×1 opaque pixel at (1,1) only.
         let mut dst = vec![0u8; 2 * 2 * 4];
         let src = [9, 9, 9, 255];
-        blit(&mut dst, 2, &src, 1, 1, 1, 1);
+        blit(&mut dst, 2, &src, 1, 1, 1, 1, None);
         assert_eq!(&dst[0..12], &[0; 12]); // first three pixels untouched
         assert_eq!(&dst[12..16], &[9, 9, 9, 255]); // (1,1) written
     }
