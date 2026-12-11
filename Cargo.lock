@@ -1748,6 +1748,7 @@ dependencies = [
  "gpu-allocator",
  "log",
  "naga",
+ "openstar-lua",
  "openstar-net",
  "openstar-protocol",
  "openstar-vfs",

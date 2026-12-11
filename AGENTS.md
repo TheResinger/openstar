@@ -90,6 +90,9 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
   `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning
   thresholds; `OPENSTAR_LUA_WATCHDOG_ABORT_MS` aborts runaway calls.
+  In the client, F9 toggles the profiler overlay (`OPENSTAR_LUA_OVERLAY=1`
+  opens it at startup) and `OPENSTAR_LUA_SCRIPT=<file.lua>` runs a Lua file at
+  startup (`crates/client/src/lua_host.rs`).
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;
   grep for them before adding a new one, and document any you add for others to use.
 
