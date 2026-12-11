@@ -22,7 +22,7 @@ in-world gameplay are not built yet.
 |-------|------|------|
 | `openstar-protocol` | `crates/protocol` | Wire format: 6-byte frame header `[u32 size][u16 opcode]`, opcodes, bit-packed reader/writer (`bits`), `PacketCrypt` (`crypt`), SRP6 (`srp6`), RC4 (`rc4`), message bodies (`messages`). No I/O. |
 | `openstar-net` | `crates/net` | TCP connections: STS auth (`sts`, port 6600), realm (23115) and world connections, emits `NetEvent`s to the client. |
-| `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables. |
+| `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables, `.area` map tiles (placed props). |
 | `openstar-ui` | `crates/ui` | Retained window tree for the game's UI: form XML (`form`, `template`), anchors and layout, sprites (`sprite`), colours, fonts and glyph atlas (fontdue), AML markup (`aml`), input and window events (`input`), and a `DrawList` of textured quads (`render`, `draw`). No GPU or I/O: files come through `UiFiles`. |
 | `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, matching the client's 5.1.4), `stdlib` (the client's library set: no io/coroutine, trimmed os, bit32), `ApiModule` trait for native libraries registered eagerly or via `package.preload`, addon loading (`addon`: toc.xml, `OnLoad` order) through an `AddonSource`, event/timer dispatch (`host`), the `Apollo`, `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib` libraries, the window bindings (`window`: `Apollo.LoadForm`, `XmlDoc`, the `Window` classes over `openstar-ui`), per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. Status table in `LUA_API.md`. |
 | `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `scene.rs` + `scene.wgsl` (3D scene), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`, `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
@@ -64,7 +64,7 @@ cargo clippy --workspace
 
 cargo run -p openstar-client                                  # GUI client (reads config/client.toml)
 cargo run -p openstar-net  --example handshake [-- host port] # headless handshake probe
-cargo run -p openstar-vfs  --example vfs_ls -- <Patch dir> [path|grep:<s>|tblgrep:<table>|<s>] [out]
+cargo run -p openstar-vfs  --example vfs_ls -- <Patch dir> [path|grep:<s>|tblgrep:<table>|props:<map>|<s>] [out]
 cargo run -p openstar-vfs  --example m3_lut -- <Patch dir> <vfs path>
 ```
 

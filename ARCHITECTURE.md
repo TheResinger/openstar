@@ -314,3 +314,126 @@ compiled to SPIR-V at startup with `naga`, so the build needs no external shader
 toolchain. Setting `OPENSTAR_CAPTURE=<file.ppm>` (optionally
 `OPENSTAR_CAPTURE_FRAME=<n>`) renders that frame to a PPM and exits — a headless
 way to verify the renderer; `OPENSTAR_SCENE_ONLY=1` hides the UI for debugging.
+
+### How the real client builds the PreGame backdrops
+
+Both PreGame backdrops are real-time 3D scenes in the same map: neither is a
+static image or a video. Each is built from the map's own placed props plus
+actors that the PreGame Lua adds through `PreGameLib.uScene`. The current
+`scene.rs` approximates the login screen with a hand-picked planet, a retargeted
+camera and noon lighting. The findings below are what a faithful version needs.
+Sources: `UI/PreGame/Login/Login.lua`, `UI/PreGame/Character/Character.lua`,
+`UI/PreGame/CharacterSelection/CharacterSelect.lua`, and the map's `.area` files,
+all read from the shipped archives.
+
+**Scene setup (both screens; confirmed from the Lua):**
+`uScene:SetMap(1559)` (World.tbl → `Map\CharacterSelectionLighting`),
+`SetCameraFoVNearFar(50, 0.1, 512)` and `SetMapTimeOfDay(6*60*60)`. The time of
+day is **06:00**, not the noon we currently sample the sky at.
+
+**Map tiles.** `.area` files are named `<Map>.<zz><xx>.area`, two hex bytes per
+axis, where tile = `floor(coord / 512) + 64`, Z first and then X. This is
+confirmed by the prop positions below, each of which falls inside its own tile.
+An `.area` file is `aera`, version u32, then blocks `[tag u32][size u32][data]`.
+Tags seen in this map are `CHNK` and `PROp`.
+
+**`PROp` block (placed props), parsed by `vfs::area`:** `count u32`, then
+`count` records of 104 bytes, then a UTF-16 string heap. `area::load_map_props`
+reads every tile of a map and de-duplicates by unique id. `vfs_ls
+"props:Map\<Name>"` lists the result. The layout was checked on 2 654 props in 74
+tiles across several maps, and every tile of Western (226 122 props), Eastern
+(144 555 props), WorldStory01 and CharacterSelectionLighting parses without
+errors.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0x00 | u32 | unique id (a prop that spans tiles repeats in each tile with the same id) |
+| 0x04, 0x08, 0x0C | u32 | ids of other props (**PROVISIONAL**: links or groups) |
+| 0x10 | u32 | model type: 0 `.m3`, 1 `.i3`, 3 `.dgn`, 4 no model (seen on records with no path) |
+| 0x14 | u32 | model path offset, from the start of the block (UTF-16, `Art\...\X.m3`; 0 = none) |
+| 0x1C | f32 | uniform scale |
+| 0x20 | f32×4 | rotation quaternion (x, y, z, w) |
+| 0x30 | f32×3 | world position |
+| 0x3C | u16×4 | bounds in 32-unit chunks (**PROVISIONAL**: the login planet's (883, 932)–(892, 940) contains its position) |
+| 0x50 | u32 | `0xAARRGGBB`, `ff7f7f7f` on 95 % of props (**PROVISIONAL**: colour) |
+
+Fields 0x48, 0x4C, 0x58 and 0x64 were zero on every prop sampled.
+
+**`CHNK` sky layers.** A chunk whose flags are `0xC0` carries only layer 6 (sky
+ids, 16 × u32) and layer 7 (sky weights, 16 × u8). Summing the weights per tile
+(verified on the files):
+
+- Login tile `3a37` → WorldSky **467** = `Sky\Planets_Character_Login.sky`. This
+  confirms by position the sky we had picked by name.
+- Char-select tiles `3f3f`/`3f40`/`403f`/`4040` (around the origin) → WorldSky
+  **383** = `Sky\Character_Creation_New01.sky`, a different sky.
+
+**Login screen.** `Login.lua` places the camera rig
+`Art\Cinematics\Zones\Login\Camera_Login.m3` at
+`tPlanetPosition = (-4369.47, -879.143, -2812.23)` with zero rotation and scale 1.
+It attaches camera 6 (`ModelCamera_Cinematic`) and loops sequence 150. Tile
+`3a37` places exactly two props at that same point:
+
+- `Art\Prop\Natural\Planet\PRP_Planet_All_000.m3`, scale 1.0, quaternion
+  (0, 0, -0.1175, 0.993), about −13.5° around Z, at (-4369.48, -879.25, -2812.37).
+  This is a single **composite** model: the Nexus surface, clouds, the Nexus tech
+  overlay, two asteroid belts, the orange Serrasar planet and a moon. It is what
+  the live screen shows, not the bare `PRP_Planet_Nexus_000.m3` we load now.
+- `Art\Sky\NightSky\Sky_Night_StarBase_000.m3` at scale 4.81 (a star shell
+  around the planet).
+
+So the faithful login view is: draw the props at their world transforms, draw
+the camera at `tPlanetPosition · rig(bone 3)` with no retargeting, use the
+sky-467 backdrop at 06:00, and FOV 50. (`SetCameraPosition` in `Login.lua`
+points at a second, older planet setup in tile `3336`; the attached cinematic
+camera replaces that view, **PROVISIONAL** until the camera override order is
+confirmed in the binary.)
+
+**Character select.** `Character.lua` adds these actors at the origin:
+
+- `Art\Prop\Character_Creation\MainScene\CharacterCreation_MainScene.m3`: no
+  geometry, 25 bones. It is the **camera and anchor rig**. It attaches camera 7
+  (`Cinematic_01`) and plays sequence 150 at speed 0, so the slider picks the
+  frame: 0 = full body, 1 = face zoom.
+- `PRP_CharacterCreation_BG_Pedistal_000.m3` follows `MainScene` attachment
+  `PropMisc01` (17).
+- `CharacterCreation_MainScene_CharacterRotation.m3` follows the pedestal's
+  `PropMisc01`, and drives the turntable with sequence 1120 at speed 0, where the
+  slider is the rotation.
+- The character follows the rotation rig's `PropMisc01`.
+- Red alarm lights attach to `MainScene` attachments 76 and 77, and the
+  `CC_LIT_*` light rigs follow it as well.
+
+The surrounding "data centre" (the vertical light pillars and the circuit floor)
+is a **map prop**: `Art\Prop\Character_Creation\Background\CharacterCreation_BG_001.m3`
+at scale 0.21, position (0.3, -12.0, -38.6). The same tiles also place an editor
+`Human_M.m3` at (0, -26.5, 0), below the floor and probably never visible.
+
+**M3 cameras and attachments (new, verified on Camera_Login.m3 and MainScene.m3).**
+
+- Header slot **0x328** = cameras. Each record is 64 bytes: camera id u16@0,
+  bone index u16@2, aspect f32@8, then a FOV track (24-byte track descriptor @0x10:
+  count, key-times pointer, values pointer; values are **half-float radians**),
+  near f32@0x28 and far f32@0x30. Nested data starts at the record base plus
+  align16(64·count).
+  - `Camera_Login.m3`: id 6 → bone 3 (the leaf bone we already use), FOV 0.8726
+    rad = 50°.
+  - `MainScene.m3`: id 7 → bone 24, with an animated FOV (105 keys, about 35°
+    falling to 30°).
+- Slot **0x338** = camera lookup: a u16 array indexed by camera id (0xFFFF means
+  none).
+- Slot **0x260** = attachment points as (attachment id u16, bone u16), and slot
+  **0x270** = attachment lookup, a u16 array indexed by attachment id. Checked
+  against the Lua: `PropMisc01` = 17 → entry 12 = bone 13, and the alarm-light ids
+  76/77 resolve.
+
+**Renderer gaps these scenes expose:**
+
+- Vertex slot 6 (4 × u8, probably colour) is used by `BG_001`, the pedestal and
+  `PRP_Planet_All_000`, and `vfs::m3` drops it. `BG_001`'s main 12.5k-vertex
+  submesh is textured with `Art\Dev\BLANK_Grey.tex` and a two-layer additive
+  material, so its colour must come from the vertex colour and the material
+  layers (**PROVISIONAL**).
+- Only layer 0's first texture is sampled today. Multi-layer materials and UV
+  animation (the scrolling tech textures) are not handled.
+- The map's `LIT_*` light props (point and spot lights) are not handled.

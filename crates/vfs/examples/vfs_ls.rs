@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use openstar_vfs::FileSystem;
 
 fn main() -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut args = std::env::args().skip(1);
     let Some(dir) = args.next() else {
         eprintln!("usage: vfs_ls <dir> [\"Archive://inner/path\"] [out-file]");
@@ -56,6 +57,21 @@ fn main() -> ExitCode {
                     println!("    … {} more", files.len() - 10);
                 }
             }
+            ExitCode::SUCCESS
+        }
+        // `props:<map asset>` lists every prop placed in a map's tiles, e.g.
+        // `props:Map\CharacterSelectionLighting` (World.tbl assetPath).
+        Some(t) if t.starts_with("props:") => {
+            let props = openstar_vfs::area::load_map_props(&fs, &t["props:".len()..]);
+            for p in &props {
+                let [x, y, z] = p.position;
+                let [qx, qy, qz, qw] = p.rotation;
+                println!(
+                    "{:8x} {:?} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) {}",
+                    p.unique_id, p.model_type, p.scale, p.path
+                );
+            }
+            println!("{} props", props.len());
             ExitCode::SUCCESS
         }
         // `grep:<substr>` lists every path containing `substr` (case-insensitive).
