@@ -26,6 +26,7 @@
 //! ```
 
 mod archive;
+pub mod area;
 mod compress;
 mod kcap;
 pub mod ltex;
