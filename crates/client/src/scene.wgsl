@@ -80,7 +80,9 @@ struct Material {
     // x: layer count (0 = legacy single-texture path). y: output mode: 0 opaque,
     // 1 premultiplied by the output alpha (blend 2), 2 colour × opacity with
     // alpha 1 (blend 3, the client's ONE/ONE), 3 colour × opacity with the
-    // output alpha (blend 4, SRC_ALPHA/ONE). z: alpha-test cutoff (discard
+    // output alpha (blend 4, SRC_ALPHA/ONE), 4 lerp(0.5, colour, opacity)
+    // (blend 6, 2× modulate), 5 lerp(1, colour, opacity) / 2 (blend 5,
+    // multiply, through the same 2× pipeline). z: alpha-test cutoff (discard
     // below). w: opacity floor.
     info: vec4<f32>,
     // Channel c of layer i at [4c + i]: a selector dotted with the layer's
@@ -311,6 +313,16 @@ fn layered(in: VsOut) -> vec4<f32> {
     }
     if (mode == 3) {
         return vec4<f32>(rgb * a, a * fade);
+    }
+    // Modulating blends: lerp from the neutral colour to the colour by
+    // opacity (the fades scale only the output alpha, which the blend
+    // ignores), 0.5 for blend 6 and white, halved for the 2× pipeline, for
+    // blend 5.
+    if (mode == 4) {
+        return vec4<f32>(mix(vec3<f32>(0.5), rgb, a), a * fade);
+    }
+    if (mode == 5) {
+        return vec4<f32>(mix(vec3<f32>(1.0), rgb, a) * 0.5, a * fade);
     }
     return vec4<f32>(rgb, a);
 }

@@ -397,6 +397,18 @@ with D3DCompiler_47 `D3DDisassemble`).
     mapping, which we skip.
 - **Vertex streams.** Slot 6 is colour; `ModelVS` multiplies it by (2,2,2,1),
   so 128 is neutral. Slot 7 holds the layer weights (`v5`).
+  - **Byte order.** The client binds every 4-byte vertex element as
+    `B8G8R8A8_UNORM`. Its input layouts are built in `FUN_140276670` from the
+    declarations at `PTR_DAT_140c38350` (counts at `DAT_140ae5d90`, records of
+    semantic, format, slot and class). Vertex class 9's 11 elements are
+    POSITION `R32G32B32_FLOAT`; COLOR2–4, BLENDINDICES, BLENDWEIGHT, COLOR0 and
+    COLOR1 in format 0; TEXCOORD0/1 `R16G16_FLOAT`; and an instanced R32.
+    Format 0 of the DXGI table at `0x140ae7d28` is 0x57, `B8G8R8A8_UNORM`.
+  - So the shader's x is the field's byte 2 and z its byte 0, for the colour
+    and for `v5`. `m3::read_bgra4` returns `[b2, b1, b0, b3]`.
+  - That the client's repacked GPU vertex keeps these bytes unchanged is
+    **PROVISIONAL**. Read the other way round, the login plasma domes' and
+    nebula's textured layers got no weight and never showed.
 - **Blend states** (material blend u16 → src/dst):
   - 3: ONE/ONE
   - 4: SRC_ALPHA/ONE
@@ -406,6 +418,19 @@ with D3DCompiler_47 `D3DDisassemble`).
   - default (2): SRC_ALPHA/INV_SRC_ALPHA
   - cb2[0].w is 1 for blends below 3 and 0 for blends 3..6, which the client
     premultiplies by opacity itself.
+  - The output colour is `lerp(cb2[0].xyz, rgb, opacity)`
+    (`FUN_1403283c0`; ModelPS `mad o0.xyz, r0.w, rgb − cb2[0], cb2[0]`).
+    cb2[0].xyz is the neutral colour of the blend:
+    - black (`DAT_140c79700`) below blend 5;
+    - white for blend 5 (`DAT_140c79710`, filled with 1.0 by the static
+      initialiser `FUN_1401a3470`);
+    - 0.5 for blend 6.
+  - A clear modulating surface therefore leaves the scene unchanged. We draw
+    blends 5 and 6 through one DEST_COLOR/SRC_COLOR pipeline: blend 6 outputs
+    `lerp(0.5, rgb, op)`, and blend 5 outputs `lerp(1, rgb, op) / 2`.
+  - They used to draw as alpha-over. The Deradune plasma dome (blend 6) was
+    then a grey-pink cloud across the right of the login sky.
+  - Blend 10 takes the default branch (black, w 1).
   - The sort priority (`FUN_14032ac20`) is 0/1→0, 2→1, 3/4→4, 5/6→2, 8..11→3,
     12→4.
 - **Material flags.** 0x4000 enables a near fade `sat(depth · 0.2)` and a
@@ -420,11 +445,12 @@ Known gaps:
 
 - **Deferred passes.** Opaque and blend-2 materials go through the client's
   deferred G-buffer passes (`+0x2400`, `+0x5A00`); we draw everything
-  forward. The login nebula cards (`Sky_HalonRing_Nebula_002`, material 0
-  blend 2) are
-  nearly invisible in our render, where the real client shows purple streaks
-  behind the planet: their texture-alpha opacity is very low in our forward
-  combine. The cause is not traced.
+  forward.
+  - The deferred-translucency shader for the nebula's material 0 (key
+    0x6A9E, shader 6513) computes the same colour and opacity as the forward
+    one. It writes them to a G-buffer: colour in o0, emissive share in o0.w,
+    opacity in o2.w.
+  - How the G-buffer is composited is not traced.
 - **Lighting.** Layered materials are lit by the sky's model lighting (see
   *Sky lighting* below). The legacy path, which draws the characters, still
   uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
@@ -497,11 +523,33 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   the login sky. They now go through the layered path, unlit (**PROVISIONAL**:
   which lighting the client gives sky models is not traced). The star dome
   uses family 4 (tiled stars × a radial detail layer). The plasma domes use
-  family 6: their vertex weights put at most 30/255 on layer 0, so the tiled
-  layer barely shows and they no longer wash the sky purple. With the
+  family 6 with two layers: their vertex weights (read BGRA, see *Vertex
+  streams*) put the textured layer 0 on part of the dome and the clear layer
+  1 on the rest, and `PlasmaField_000`'s purple tint gives the wash on the
+  left of the login screen. With the
   family-correct combines the login sky matches a real-client screenshot
-  (blue starfield shading to green, blue rings, no purple wash), apart from
-  the nebula streaks (see *Layered M3 materials*, known gaps).
+  (blue starfield shading to green, blue rings).
+- **Skinned sky models.** `Sky_HalonRing_Nebula_002` has 47 bones and
+  sequence 150 (3.3–66.7 s, looping).
+  - Its cards are authored at the sky origin and on its +Z side. The bones
+    carry them out to z ≈ −2.3..−3.8, in front of the login camera and behind
+    the planet: the purple streaks of the real login screen.
+  - Drawn in the bind pose, they were behind the camera.
+  - Sky models with a skeleton now loop their sequence on the scene clock,
+    like map props (`scene.rs` `load_sky_meshes`; **PROVISIONAL**, as for
+    props).
+  - Models whose per-model flag (`vtbl+0xc0`) has bit 1 instead get sequence
+    150 at `time of day / 86400 × length` (`FUN_1407d6080`). No PreGame sky
+    model sets it, and that mode is not implemented.
+- **Sky model placement** (`FUN_1407d6080`, verified). Each record is 0x20
+  bytes:
+  - model at +0;
+  - elevation at +8 and azimuth at +0xC, in degrees;
+  - tint at +0x10, whose alpha (+0x1C) is scaled by a fade.
+  - The world matrix is the yaw/pitch rotation `scene.rs`
+    `sky_model_rotation` builds, so model +Z goes to
+    `(sin az · cos el, −sin el, cos az · cos el)`.
+  - A reflection pass (`param_3 & 2`) mirrors it in Y.
 - **UV modes** (`DAT_140c79e10`, filled by the static initialiser at
   `0x14093be50`; used in `FUN_1403283c0`). Layer `+0x120` indexes eight 4×4
   matrices; entry `m` is `diag(s, s, s, 1)` with translation `(0, 1 − s, 0)`,
@@ -515,9 +563,8 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   offset from their *unrotated* model-space pivot. `billboard_mvp` used to
   subtract the rotated pivot, which moved the login sun from above the top
   edge (where the real client shows its glow) to beside the planet.
-- The Deradune plasma dome's rim, once a hard diagonal edge, now fades:
-  family 6 weighs all four layers by v5, and most of its weight selects the
-  zero-opacity second layer.
+- The Deradune plasma dome (blend 6, family 6) now modulates the sky (see
+  *Layered M3 materials*, blend states).
 
 ### How the real client builds the PreGame backdrops
 

@@ -202,13 +202,16 @@ pub struct Vertex {
     /// The weight for each entry of [`bone_indices`](Self::bone_indices), summing
     /// to ~1. `[1, 0, 0, 0]` on an unskinned model (rigid to bone 0).
     pub bone_weights: [f32; 4],
-    /// Vertex colour (slot 6, RGBA bytes). The client's vertex shader doubles the
+    /// Vertex colour (slot 6) as the shader sees it, RGBA: the file stores the
+    /// bytes in B, G, R, A order (see [`read_bgra4`]). The client's vertex shader doubles the
     /// RGB (`ModelVS` scales it by `(2, 2, 2, 1)`), so 128 is neutral; the
     /// pixel shader multiplies lit colour by it and opacity by its alpha.
     /// `[128, 128, 128, 255]` when absent (**PROVISIONAL**: the engine's default
     /// stream for a missing slot is not confirmed).
     pub colour: [u8; 4],
-    /// Layer blend weights (slot 7, RGBA bytes; `ModelPS` input `v5`): x/y/z weight
+    /// Layer blend weights (slot 7; `ModelPS` input `v5`), x, y, z, w as the
+    /// shader sees them: the file stores them in z, y, x, w byte order (see
+    /// [`read_bgra4`]). x/y/z weight
     /// the base layers' height blend, w scales the top layer. `[255; 4]` when
     /// absent (**PROVISIONAL**, as for `colour`).
     pub blend_weights: [u8; 4],
@@ -1223,8 +1226,8 @@ fn read_geometry(
             uv1: t1,
             bone_indices,
             bone_weights,
-            colour: read_bytes4(v, colour).unwrap_or([128, 128, 128, 255]),
-            blend_weights: read_bytes4(v, blend_weights).unwrap_or([255; 4]),
+            colour: read_bgra4(v, colour).unwrap_or([128, 128, 128, 255]),
+            blend_weights: read_bgra4(v, blend_weights).unwrap_or([255; 4]),
         });
     }
 
@@ -1285,12 +1288,21 @@ fn read_geometry(
 
 /// A `Bytes4` field's four bytes, or `None` when the field is absent, of another
 /// type, or runs past the vertex.
-fn read_bytes4(vertex: &[u8], field: Field) -> Option<[u8; 4]> {
+/// A 4-byte field read the way the client's input layouts bind it: every
+/// 4-byte vertex element of the model declarations (`COLOR0..4`,
+/// `BLENDWEIGHT`, `BLENDINDICES`) uses format index 0 of the DXGI table at
+/// `0x140ae7d28`, `B8G8R8A8_UNORM` (0x57; declarations built in
+/// `FUN_140276670` from `PTR_DAT_140c38350`, vertex classes 7–9). The shader's
+/// x is byte 2 and z is byte 0, so this returns `[b2, b1, b0, b3]`. That the
+/// client copies these bytes unchanged into its repacked GPU vertex is
+/// **PROVISIONAL** (the repack is not traced), but the login nebula and
+/// plasma weights only make sense this way round.
+fn read_bgra4(vertex: &[u8], field: Field) -> Option<[u8; 4]> {
     if field.ty != FieldType::Bytes4 {
         return None;
     }
     let o = field.offset?;
-    vertex.get(o..o + 4).map(|b| [b[0], b[1], b[2], b[3]])
+    vertex.get(o..o + 4).map(|b| [b[2], b[1], b[0], b[3]])
 }
 
 fn read_position(vertex: &[u8], field: Field) -> Result<[f32; 3]> {

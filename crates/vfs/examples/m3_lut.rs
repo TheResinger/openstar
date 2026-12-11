@@ -13,8 +13,8 @@ fn main() {
     }
     for (i, mat) in m.materials.iter().enumerate() {
         println!(
-            "  material {i}: type {} flags 0x{:X} blend {} layers {}",
-            mat.type_id, mat.flags, mat.blend, mat.layers.len()
+            "  material {i}: type {} flags 0x{:X} blend {} combine {} (family {}) layers {}",
+            mat.type_id, mat.flags, mat.blend, mat.combine, mat.combine_family(), mat.layers.len()
         );
         for (k, l) in mat.layers.iter().enumerate() {
             println!(
@@ -46,5 +46,8 @@ fn main() {
             }
         }
         println!("      colour {clo:?}..{chi:?}  blend weights {wlo:?}..{whi:?}");
+        let (mut plo, mut phi, mut c) = ([f32::MAX; 3], [f32::MIN; 3], [0f32; 3]);
+        for v in vs { for k in 0..3 { plo[k] = plo[k].min(v.position[k]); phi[k] = phi[k].max(v.position[k]); c[k] += v.position[k] / vs.len() as f32; } }
+        println!("      position {plo:.1?}..{phi:.1?} centre {c:.1?}");
     }
 }
