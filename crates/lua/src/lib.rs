@@ -13,10 +13,12 @@
 
 mod error;
 mod module;
+pub mod profiler;
 mod runtime;
 
 pub use error::{Error, Result};
 pub use module::ApiModule;
+pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
 
 /// Re-exported so API modules can be written without a direct `mlua` dependency.
