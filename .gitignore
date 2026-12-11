@@ -5,6 +5,9 @@
 target/
 **/*.rs.bk
 
+# Python tool caches
+__pycache__/
+
 # Editor / OS cruft
 .vscode/
 .idea/
