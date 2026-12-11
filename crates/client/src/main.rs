@@ -10,6 +10,7 @@
 
 mod config;
 mod costume;
+mod loader;
 mod renderer;
 mod scene;
 
@@ -40,8 +41,21 @@ impl LoginState {
     fn new(cfg: &ServerConfig) -> Self {
         // Dev hook: OPENSTAR_FAKE_CHARACTERS=1 seeds a sample roster so the
         // character-select screen can be iterated/captured without a live server.
-        let (characters, status, selected) = if std::env::var("OPENSTAR_FAKE_CHARACTERS").is_ok() {
-            let chars = sample_characters();
+        let (characters, status, selected) = if let Ok(v) = std::env::var("OPENSTAR_FAKE_CHARACTERS") {
+            // `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds a single selected
+            // character of that race/sex (for capturing one combo on the stage);
+            // any other value seeds the default sample roster.
+            let chars = match v.split_once(':') {
+                Some((r, s)) if r.parse::<u8>().is_ok() && s.parse::<u8>().is_ok() => {
+                    let (race, sex) = (r.parse().unwrap(), s.parse().unwrap());
+                    vec![Character {
+                        race,
+                        sex,
+                        ..sample_characters().into_iter().next().unwrap()
+                    }]
+                }
+                _ => sample_characters(),
+            };
             let first = chars.first().map(|c| c.id);
             (chars, Status::CharacterList, first)
         } else {
@@ -158,6 +172,8 @@ enum UiAction {
     Disconnect,
     SelectCharacter(u64),
     EnterWorld(u64),
+    /// Spin the staged character by this many radians (stage click-and-drag).
+    RotateCharacter(f32),
 }
 
 /// Real WildStar login art, decoded from the mounted archives into egui textures.
@@ -228,8 +244,12 @@ struct App {
     egui_state: Option<egui_winit::State>,
     login: LoginState,
     net: Option<NetHandle>,
-    /// Mounted WildStar client data, if a data folder was found.
-    vfs: Option<FileSystem>,
+    /// Mounted WildStar client data, if a data folder was found. Shared with the
+    /// background costume loader.
+    vfs: Option<Arc<FileSystem>>,
+    /// Assembles character costumes off the render thread (and caches them).
+    /// `None` without mounted data.
+    costumes: Option<loader::CostumeLoader>,
     /// Decoded login art; populated once, on the first frame.
     assets: LoginAssets,
     assets_loaded: bool,
@@ -238,10 +258,14 @@ struct App {
     displayed_character: Option<u64>,
 }
 
+/// Radians of character spin per point of horizontal drag on the stage.
+const ROTATE_SENSITIVITY: f32 = 0.01;
+
 impl App {
     fn new(cfg: ServerConfig, data: &DataConfig) -> Self {
         let mut login = LoginState::new(&cfg);
-        let vfs = mount_data(data, &mut login);
+        let vfs = mount_data(data, &mut login).map(Arc::new);
+        let costumes = vfs.clone().map(loader::CostumeLoader::new);
         App {
             cfg,
             window: None,
@@ -251,42 +275,65 @@ impl App {
             login,
             net: None,
             vfs,
+            costumes,
             assets: LoginAssets::default(),
             assets_loaded: false,
             displayed_character: None,
         }
     }
 
-    /// Show the selected character's body on the 3D stage (or clear it) when the
-    /// selection changes. Called each frame; it only rebuilds the model on a
-    /// change, so it is cheap to poll.
+    /// Keep the 3D stage in step with the selected character. Called each frame
+    /// and never blocks on asset loading: costumes are assembled by the
+    /// background [`loader::CostumeLoader`] (the selected one first, then the rest
+    /// of the roster as a prefetch), and only the GPU upload happens here, once
+    /// the selected costume is ready. Until then the previous figure stays up.
     fn sync_character(&mut self) {
-        let want = (self.login.status == Status::CharacterList)
-            .then_some(self.login.selected)
-            .flatten();
+        let (Some(gfx), Some(loader)) = (self.gfx.as_mut(), self.costumes.as_mut()) else {
+            return;
+        };
+        loader.poll();
+
+        let in_select = self.login.status == Status::CharacterList;
+        // Free costumes of characters that left the roster (all of them once we
+        // leave character select), then queue the roster for prefetch.
+        loader.retain_roster(if in_select { &self.login.characters } else { &[] });
+        let want = in_select.then_some(self.login.selected).flatten();
+        let selected = want.and_then(|id| self.login.characters.iter().find(|c| c.id == id));
+        if let Some(ch) = selected {
+            loader.request(ch, true);
+        }
+        if in_select {
+            for ch in &self.login.characters {
+                loader.request(ch, false);
+            }
+        }
+
+        // Headless captures wait for the selected figure to reach the stage.
+        gfx.hold_capture(want != self.displayed_character);
         if want == self.displayed_character {
             return;
         }
-        let (Some(gfx), Some(fs)) = (self.gfx.as_mut(), self.vfs.as_ref()) else {
-            return;
-        };
-        self.displayed_character = want;
-        let Some(id) = want else {
+        let Some(ch) = selected else {
+            self.displayed_character = None;
             gfx.clear_character();
             return;
         };
-        let Some(ch) = self.login.characters.iter().find(|c| c.id == id) else {
-            gfx.clear_character();
-            return;
-        };
-        match costume::assemble(fs, ch) {
-            Some(costume) => {
-                if let Err(e) = gfx.set_character(&costume, Some(fs)) {
+        match loader.get(ch) {
+            loader::Lookup::Loading => {} // keep showing the old figure for now
+            loader::Lookup::Ready(costume) => {
+                self.displayed_character = want;
+                gfx.hold_capture(false);
+                let t = std::time::Instant::now();
+                let result = gfx.set_character(costume, self.vfs.as_deref());
+                log::debug!("character {} uploaded in {:?}", ch.id, t.elapsed());
+                if let Err(e) = result {
                     self.login.push_log(format!("character model unavailable: {e}"));
                     gfx.clear_character();
                 }
             }
-            None => {
+            loader::Lookup::Failed => {
+                self.displayed_character = want;
+                gfx.hold_capture(false);
                 self.login
                     .push_log(format!("no body model for race {} sex {}", ch.race, ch.sex));
                 gfx.clear_character();
@@ -369,6 +416,7 @@ impl App {
             // Selection is resolved inside the character-select screen; it never
             // reaches here, but keep the match exhaustive.
             Some(UiAction::SelectCharacter(id)) => self.login.selected = Some(id),
+            Some(UiAction::RotateCharacter(delta)) => gfx.rotate_character(delta),
             None => {}
         }
     }
@@ -397,7 +445,7 @@ impl ApplicationHandler for App {
         if let Some(fs) = &self.vfs {
             match load_login_model(fs) {
                 Ok(model) => {
-                    if let Err(e) = gfx.set_scene(&model, Some(fs)) {
+                    if let Err(e) = gfx.set_scene(&model, Some(&**fs)) {
                         self.login.push_log(format!("3D scene unavailable: {e}"));
                     } else {
                         self.login.push_log(format!(
@@ -511,6 +559,24 @@ fn main() -> anyhow::Result<()> {
         let sex: u8 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0);
         return dump_costume(&data_cfg, race, sex);
     }
+    // Dev tool: `--dump-atlas <race> <sex> <out_dir>` assembles the costume and
+    // writes the composited skin atlas (colour + normal) as raw RGBA8 files, for
+    // off-line inspection of what the character is actually textured with.
+    if let Some(i) = args.iter().position(|a| a == "--dump-atlas") {
+        let race: u8 = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let sex: u8 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let out = args.get(i + 3).cloned().unwrap_or_else(|| ".".into());
+        return dump_atlas(&data_cfg, race, sex, &out);
+    }
+    // Dev tool: `--dump-account <email> <password>` logs in against the live server
+    // via the real net stack, then dumps each returned character's costume (no
+    // window). Exercises the REAL appearance-data path, unlike `--dump-costume`
+    // which uses the offline `CharacterCustomization` defaults.
+    if let Some(i) = args.iter().position(|a| a == "--dump-account") {
+        let email = args.get(i + 1).cloned().unwrap_or_default();
+        let password = args.get(i + 2).cloned().unwrap_or_default();
+        return dump_account(&cfg, &data_cfg, &email, &password);
+    }
 
     log::info!("server target {}:{}", cfg.host, cfg.port);
 
@@ -533,15 +599,113 @@ fn dump_costume(data_cfg: &DataConfig, race: u8, sex: u8) -> anyhow::Result<()> 
         race,
         ..sample_characters().into_iter().next().unwrap()
     };
-    match costume::assemble(&fs, &ch) {
+    print_costume(&fs, &ch);
+    Ok(())
+}
+
+/// Assemble a character and write its composited skin atlas (colour + normal) as
+/// raw RGBA8 (`width x height x 4`) files, named `<race>_<sex>.color.<w>x<h>.rgba`
+/// (dev tool; see `--dump-atlas`). View by converting the raw buffer to a PNG.
+fn dump_atlas(data_cfg: &DataConfig, race: u8, sex: u8, out_dir: &str) -> anyhow::Result<()> {
+    let dir = data_cfg.resolve_data_dir();
+    let fs = FileSystem::mount(&dir)?;
+    let ch = Character {
+        id: 0,
+        name: "probe".into(),
+        sex,
+        race,
+        ..sample_characters().into_iter().next().unwrap()
+    };
+    let costume = costume::assemble(&fs, &ch)
+        .ok_or_else(|| anyhow::anyhow!("could not assemble costume for race {race} sex {sex}"))?;
+    let skin = costume
+        .skin
+        .ok_or_else(|| anyhow::anyhow!("no skin atlas was built (fell back to embedded textures)"))?;
+    std::fs::create_dir_all(out_dir)?;
+    for (kind, buf) in [("color", &skin.color), ("normal", &skin.normal)] {
+        let path = format!(
+            "{out_dir}/r{race}_s{sex}.{kind}.{}x{}.rgba",
+            skin.width, skin.height
+        );
+        std::fs::write(&path, buf)?;
+        println!("wrote {path} ({} bytes)", buf.len());
+    }
+    Ok(())
+}
+
+/// Log in against the live server with `email`/`password`, then dump each returned
+/// character's costume (dev tool; see `--dump-account`). Exercises the real
+/// appearance-data path rather than the offline customization defaults.
+fn dump_account(
+    cfg: &ServerConfig,
+    data_cfg: &DataConfig,
+    email: &str,
+    password: &str,
+) -> anyhow::Result<()> {
+    let dir = data_cfg.resolve_data_dir();
+    let fs = FileSystem::mount(&dir)?;
+
+    println!("connecting to {}:{} as {email}", cfg.host, cfg.port);
+    let handle = openstar_net::connect(cfg.clone());
+    handle.submit_credentials(email.to_string(), password.to_string());
+
+    // Pump events until characters arrive, the session fails, or we time out.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let characters = loop {
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("timed out waiting for character list");
+        }
+        match handle.events.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(NetEvent::Characters(chars)) => break chars,
+            Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
+            Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("login failed: {e}"),
+            Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                anyhow::bail!("net thread ended before returning characters")
+            }
+        }
+    };
+
+    println!("\n=== {} character(s) ===", characters.len());
+    for ch in &characters {
+        println!(
+            "\n# {} (id {}, race {}, sex {}, level {})",
+            ch.name, ch.id, ch.race, ch.sex, ch.level
+        );
+        let mut vis: Vec<_> = ch
+            .appearance
+            .iter()
+            .map(|v| (v.slot, v.display_id))
+            .collect();
+        vis.sort();
+        println!("  appearance slots: {vis:?}");
+        print_costume(&fs, ch);
+    }
+    Ok(())
+}
+
+/// Assemble `ch`'s costume from `fs` and print the body + pieces + per-submesh
+/// region texture resolution (shared by `--dump-costume` and `--dump-account`).
+fn print_costume(fs: &FileSystem, ch: &Character) {
+    match costume::assemble(fs, ch) {
         Some(c) => {
-            println!(
-                "body: {} verts, {} bones, {} submeshes; skin tex {:?}",
-                c.body.vertices.len(),
-                c.body.bones.len(),
-                c.body.submeshes.len(),
-                c.body_texture,
-            );
+            match &c.skin {
+                Some(s) => println!(
+                    "body: {} verts, {} bones, {} submeshes; skin atlas {}x{} (color+normal)",
+                    c.body.vertices.len(),
+                    c.body.bones.len(),
+                    c.body.submeshes.len(),
+                    s.width,
+                    s.height,
+                ),
+                None => println!(
+                    "body: {} verts, {} bones, {} submeshes; no skin atlas (embedded textures)",
+                    c.body.vertices.len(),
+                    c.body.bones.len(),
+                    c.body.submeshes.len(),
+                ),
+            }
             println!("pieces: {}", c.pieces.len());
             for p in &c.pieces {
                 let nbones = p.model.bones.len();
@@ -572,10 +736,9 @@ fn dump_costume(data_cfg: &DataConfig, race: u8, sex: u8) -> anyhow::Result<()> 
                         (lo.min(v.position[1]), hi.max(v.position[1]))
                     });
                 println!(
-                    "  slot {}: {} verts, {nbones} bones, max bone_idx {max_idx}, {oob} oob, {zero_w} zero-weight, raw y {ymin:.2}..{ymax:.2}, tex {:?}",
+                    "  slot {}: {} verts, {nbones} bones, max bone_idx {max_idx}, {oob} oob, {zero_w} zero-weight, raw y {ymin:.2}..{ymax:.2}",
                     p.slot,
                     p.model.vertices.len(),
-                    p.texture,
                 );
             }
             println!("--- posed bounds (idle t=500ms) ---");
@@ -583,7 +746,6 @@ fn dump_costume(data_cfg: &DataConfig, race: u8, sex: u8) -> anyhow::Result<()> 
         }
         None => println!("no costume (base body did not resolve)"),
     }
-    Ok(())
 }
 
 fn draw_login(
@@ -755,6 +917,22 @@ fn draw_character_select(
     egui::CentralPanel::default()
         .frame(egui::Frame::none())
         .show(ctx, |ui| {
+            // Click-and-drag anywhere on the open stage to spin the character
+            // about its vertical axis (the live client's paper-doll turntable).
+            // This is the background layer, so the roster/action Areas drawn on
+            // top take their own drags first.
+            let drag = ui.interact(
+                ui.max_rect(),
+                egui::Id::new("stage_turntable"),
+                egui::Sense::drag(),
+            );
+            let dx = drag.drag_delta().x;
+            if dx != 0.0 {
+                action = Some(UiAction::RotateCharacter(dx * ROTATE_SENSITIVITY));
+            }
+            if drag.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
             if let Some(logo) = &assets.logo {
                 let full = ui.max_rect();
                 let target_w = (full.width() * 0.32).min(320.0);

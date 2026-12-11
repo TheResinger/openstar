@@ -129,6 +129,17 @@ pub struct Submesh {
     pub vertex_count: u32,
     /// Index into [`Model::materials`], or `None` when out of range.
     pub material: Option<usize>,
+    /// LOD group id (`0xFF`/-1 = always drawn). WildStar keeps several LODs in one
+    /// model; the renderer draws only the lowest present group plus the always-on
+    /// submeshes. Matches the reference tool's `groupId`.
+    pub group_id: i8,
+    /// Per-submesh `ModelMesh` id (submesh record `+0x22`; the reference tool's
+    /// `anatomyId`). It selects a body mesh *group* for gating (an `ItemDisplay`'s
+    /// `modelMeshId00..03` pick which groups a piece shows), not a texture region:
+    /// a head's eye submesh shares its group id with the skin submeshes. Skin
+    /// texturing is done through the composited atlas instead (see
+    /// `client/src/costume.rs`), so this is kept only for future submesh gating.
+    pub anatomy_id: i16,
 }
 
 /// A material: an ordered list of layers. Layer 0 carries the diffuse texture.
@@ -840,6 +851,8 @@ fn read_geometry(
             index_count: u32_at(bytes, r + 0x08)?,
             vertex_count: u32_at(bytes, r + 0x0C)?,
             material,
+            group_id: bytes.get(r + 0x1E).map(|&b| b as i8).unwrap_or(-1),
+            anatomy_id: i16_at(bytes, r + 0x22)?,
         });
     }
 
@@ -851,6 +864,8 @@ fn read_geometry(
             start_vertex: 0,
             vertex_count: vertex_count as u32,
             material: None,
+            group_id: -1,
+            anatomy_id: 0,
         });
     }
 

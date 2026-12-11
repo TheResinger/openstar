@@ -48,6 +48,11 @@ const NOON_SECONDS: u32 = 43_200;
 /// large and central as a login backdrop.
 const FRAMING_RADII: f32 = 1.8;
 
+/// The `BodyFace` customization slot (`ItemSlot.tbl`), i.e. the head piece. It is
+/// drawn without back-face culling because its eye submesh is wound opposite the
+/// skin, so neither single cull mode suits the whole piece.
+const FACE_SLOT: u16 = 25;
+
 /// A GPU vertex: position, normal, uv, then the skin (four bone indices + four
 /// weights) — 56 bytes, matching the WGSL inputs. Static meshes set bone 0 with
 /// weight 1 so skinning reduces to identity.
@@ -142,6 +147,31 @@ struct Mesh {
     skin_set: vk::DescriptorSet,
     /// The skin buffer, when this mesh owns one (skinned). `None` = shared.
     skin_buffer: Option<GpuBuffer>,
+}
+
+/// Free a standalone [`GpuImage`] (one not owned by a [`Mesh`]'s texture list),
+/// such as the character skin atlas. A no-op for `None`.
+fn destroy_image(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, image: Option<GpuImage>) {
+    if let Some(mut img) = image {
+        unsafe {
+            device.destroy_image_view(img.view, None);
+            device.destroy_image(img.image, None);
+        }
+        if let Some(a) = img.allocation.take() {
+            let _ = allocator.lock().unwrap().free(a);
+        }
+    }
+}
+
+/// Free a staged character's GPU objects: its meshes, skin atlas, and its own
+/// descriptor pool (which releases every set allocated for it).
+fn destroy_character(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, c: &mut Character) {
+    c.mesh.destroy(device, allocator);
+    for att in &mut c.attachments {
+        att.mesh.destroy(device, allocator);
+    }
+    destroy_image(device, allocator, c.skin_atlas.take());
+    unsafe { device.destroy_descriptor_pool(c.descriptor_pool, None) };
 }
 
 impl Mesh {
@@ -405,6 +435,13 @@ struct Character {
     center: Vec3,
     /// Half-extents of the standing figure per axis; the largest is its height.
     extents: Vec3,
+    /// The composited skin atlas texture, bound by the body and every piece. Owned
+    /// here (not by any one mesh) and freed when the character leaves the stage.
+    skin_atlas: Option<GpuImage>,
+    /// This character's own descriptor pool (atlas + skin + any embedded-texture
+    /// sets). Destroying it frees every set at once when the character leaves the
+    /// stage, so switching characters never exhausts the scene's shared pool.
+    descriptor_pool: vk::DescriptorPool,
 }
 
 /// A costume piece attached to the body skeleton. The piece is a skinned model
@@ -414,6 +451,10 @@ struct Character {
 /// head's facial bones) hang off them at their bind offset.
 struct Attachment {
     mesh: Mesh,
+    /// The body customization slot this piece fills (`ItemSlot` id), used to pick a
+    /// per-piece cull mode (the face/head is drawn unculled so its eye submesh,
+    /// wound opposite the skin, still renders).
+    slot: u16,
     /// For each piece bone, the body bone index whose skinning matrix drives it:
     /// the bone's own shared id if it has one, else its nearest ancestor's. `None`
     /// for a piece bone with no shared ancestor (stays at its bind position).
@@ -459,6 +500,11 @@ pub struct Scene {
     /// The selected character shown on the char-select stage, if any. When set,
     /// the camera frames it (front, upright) instead of orbiting the planet.
     character: Option<Character>,
+    /// User-controlled turntable angle (radians) for the character on the stage:
+    /// click-and-drag on the viewport spins the figure about its vertical axis,
+    /// as the live client's paper doll does. Reset to 0 (front-facing) whenever
+    /// the character changes. See [`Scene::rotate_character`].
+    turntable_yaw: f32,
     /// Drives the hero's idle animation each frame (into `planet.skin_buffer`),
     /// when the hero is skinned and has a loopable sequence. `None` leaves the
     /// hero at whatever static pose it was built with (bind pose, or a frozen
@@ -552,26 +598,8 @@ impl Scene {
         }
 
         // A generous shared pool: the planet plus every skybox mesh's textures.
-        let descriptor_pool = unsafe {
-            let count = 512;
-            let sizes = [
-                vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                    .descriptor_count(count),
-                vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::SAMPLER)
-                    .descriptor_count(count),
-                vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::STORAGE_BUFFER)
-                    .descriptor_count(count),
-            ];
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(count)
-                    .pool_sizes(&sizes),
-                None,
-            )?
-        };
+        // (Each staged character gets its own pool; see `set_character`.)
+        let descriptor_pool = create_descriptor_pool(device, 512)?;
 
         let sampler = unsafe {
             device.create_sampler(
@@ -690,6 +718,7 @@ impl Scene {
             camera,
             start: Instant::now(),
             character: None,
+            turntable_yaw: 0.0,
             animator,
         })
     }
@@ -700,6 +729,31 @@ impl Scene {
     /// Pass the same `fs` the scene was built from so textures resolve.
     pub fn set_character(&mut self, costume: &Costume, fs: Option<&FileSystem>) -> Result<()> {
         self.clear_character();
+        // Sets per character: the atlas, one skin set per mesh (body + pieces), and
+        // — only without an atlas — one per embedded texture. 64 is ample.
+        let pool = create_descriptor_pool(&self.device, 64)?;
+        match self.build_character(costume, fs, pool) {
+            Ok(c) => {
+                self.character = Some(c);
+                Ok(())
+            }
+            Err(e) => {
+                // GPU objects built before the failure are not reclaimed here
+                // (rare: out of device memory); the pool at least goes.
+                unsafe { self.device.destroy_descriptor_pool(pool, None) };
+                Err(e)
+            }
+        }
+    }
+
+    /// Upload `costume` into a staged [`Character`], allocating every descriptor
+    /// set from `pool` (which the character then owns).
+    fn build_character(
+        &self,
+        costume: &Costume,
+        fs: Option<&FileSystem>,
+        pool: vk::DescriptorPool,
+    ) -> Result<Character> {
         let model = &costume.body;
 
         let animator = if is_skinned(model) {
@@ -717,11 +771,55 @@ impl Scene {
         } else {
             None
         };
-        let mesh = self.build_character_mesh(model, pose.as_deref(), costume.body_texture.as_deref(), fs)?;
+        // Composite the skin atlas once and bind it to the body and every piece:
+        // each model's own UVs address the whole atlas (see `costume`). Its colour
+        // map goes to the models' substitution slot 1. When the atlas can't be
+        // built, pieces fall back to their embedded textures (bare skin).
+        let (atlas_set, skin_atlas) = match &costume.skin {
+            Some(skin) => {
+                let img = GpuImage::upload_rgba(
+                    &self.device, &self.allocator, self.queue, self.command_pool,
+                    skin.width, skin.height, &skin.color, "skin.atlas.color",
+                )?;
+                let set = allocate_texture_set(
+                    &self.device, pool, self.set_layout, self.sampler, img.view,
+                )?;
+                (Some(set), Some(img))
+            }
+            None => (None, None),
+        };
 
-        // The body's skinning matrices at t=0, to seed each attachment's initial
-        // pose so pieces sit correctly on the very first frame (before `update`).
-        let body_skin0 = pose.clone().unwrap_or_else(|| vec![Mat4::IDENTITY; model.bones.len()]);
+        let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, fs, pool)?;
+
+        // Soft-body dangle chains (tail/hair/cloth) are driven by a physics table
+        // we don't simulate yet; their raw idle keyframes fling out. Hold them at
+        // bind so they hang naturally. Only models that carry a physics table have
+        // them, so gate on that to leave rigged-everywhere models untouched.
+        let dangle = if model.has_physics {
+            let d = dangle_bones(&model.bones);
+            let count = d.iter().filter(|&&x| x).count();
+            if count > 0 {
+                log::info!("scene: holding {} dangle bone(s) at bind", count);
+            }
+            d
+        } else {
+            Vec::new()
+        };
+
+        // The body's skinning matrices at t=0, SETTLED (dangle bones held at bind),
+        // to seed each attachment's initial pose so pieces sit correctly on the very
+        // first frame, and to frame the figure exactly as it is actually drawn.
+        let mut body_skin0 = pose.clone().unwrap_or_else(|| vec![Mat4::IDENTITY; model.bones.len()]);
+        for (i, &is_dangle) in dangle.iter().enumerate() {
+            if is_dangle && i < body_skin0.len() {
+                body_skin0[i] = Mat4::IDENTITY;
+            }
+        }
+
+        // Framing bounds: the union of the posed body and every rendered costume
+        // piece, so ears/hair rising above the head (and the settled tail) stay in
+        // frame and the figure sits centred.
+        let (mut fmin, mut fmax) = posed_aabb(model, Some(&body_skin0));
 
         // Diagnostic: OPENSTAR_ONLY_SLOT=<n> renders only that costume slot.
         let only_slot: Option<u16> =
@@ -753,7 +851,11 @@ impl Scene {
                 continue;
             }
             let init = attachment_skin(&driver, &body_skin0);
-            let pmesh = self.build_character_mesh(pm, Some(&init), piece.texture.as_deref(), fs)?;
+            let pmesh = self.build_character_mesh(pm, Some(&init), atlas_set, fs, pool)?;
+            // Include the piece in the framing bounds (it is drawn).
+            let (pmin, pmax) = posed_aabb(pm, Some(&init));
+            fmin = fmin.min(pmin);
+            fmax = fmax.max(pmax);
             log::info!(
                 "scene: costume piece slot {} ({} verts, {} bones, {} driven)",
                 piece.slot,
@@ -761,26 +863,16 @@ impl Scene {
                 pm.bones.len(),
                 shared,
             );
-            attachments.push(Attachment { mesh: pmesh, driver });
+            attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver });
         }
 
-        // Soft-body dangle chains (tail/hair/cloth) are driven by a physics table
-        // we don't simulate yet; their raw idle keyframes fling out. Hold them at
-        // bind so they hang naturally. Only models that carry a physics table have
-        // them, so gate on that to leave rigged-everywhere models untouched.
-        let dangle = if model.has_physics {
-            let d = dangle_bones(&model.bones);
-            let count = d.iter().filter(|&&x| x).count();
-            if count > 0 {
-                log::info!("scene: holding {} dangle bone(s) at bind", count);
-            }
-            d
+        // Frame from the posed standing bounds (body + pieces), not the
+        // animation-inclusive aabb; fall back to a unit box if degenerate.
+        let (center, extents) = if fmin.is_finite() && fmax.is_finite() {
+            ((fmin + fmax) * 0.5, (fmax - fmin) * 0.5)
         } else {
-            Vec::new()
+            (Vec3::ZERO, Vec3::ONE)
         };
-
-        // Frame from the standing pose's bounds, not the animation-inclusive aabb.
-        let (center, extents) = posed_bounds(model, pose.as_deref());
         log::info!(
             "scene: character ({} verts, {} bones, {} pieces, extents {:.2},{:.2},{:.2})",
             model.vertices.len(),
@@ -790,7 +882,7 @@ impl Scene {
             extents.y,
             extents.z,
         );
-        self.character = Some(Character {
+        Ok(Character {
             mesh,
             animator,
             body_bones: model.bones.clone(),
@@ -798,24 +890,29 @@ impl Scene {
             dangle,
             center,
             extents,
-        });
-        Ok(())
+            skin_atlas,
+            descriptor_pool: pool,
+        })
     }
 
     /// Build a skinned character/costume mesh with the scene's shared resources.
+    /// When `atlas_set` is set, every submesh paints from the shared skin atlas
+    /// (the models' embedded textures are dev placeholders); otherwise each submesh
+    /// keeps its own embedded texture.
     fn build_character_mesh(
         &self,
         model: &Model,
         pose: Option<&[Mat4]>,
-        tex_override: Option<&str>,
+        atlas_set: Option<vk::DescriptorSet>,
         fs: Option<&FileSystem>,
+        pool: vk::DescriptorPool,
     ) -> Result<Mesh> {
         build_mesh(
             &self.device,
             &self.allocator,
             self.queue,
             self.command_pool,
-            self.descriptor_pool,
+            pool,
             self.set_layout,
             self.skin_set_layout,
             self.sampler,
@@ -827,17 +924,26 @@ impl Scene {
             Mat4::IDENTITY,
             Vec4::ONE,
             pose,
-            tex_override,
+            atlas_set,
         )
     }
 
-    /// Remove the character from the stage (back to framing the planet).
+    /// Remove the character from the stage (back to framing the planet). The
+    /// caller must ensure the GPU is no longer drawing it (see
+    /// `GfxContext::clear_character`, which waits on the in-flight frame).
     pub fn clear_character(&mut self) {
+        self.turntable_yaw = 0.0;
         if let Some(mut c) = self.character.take() {
-            c.mesh.destroy(&self.device, &self.allocator);
-            for att in &mut c.attachments {
-                att.mesh.destroy(&self.device, &self.allocator);
-            }
+            destroy_character(&self.device, &self.allocator, &mut c);
+        }
+    }
+
+    /// Spin the staged character about its vertical axis by `delta` radians
+    /// (click-and-drag turntable, like the live client's paper doll). A no-op
+    /// when no character is shown.
+    pub fn rotate_character(&mut self, delta: f32) {
+        if self.character.is_some() {
+            self.turntable_yaw += delta;
         }
     }
 
@@ -968,17 +1074,40 @@ impl Scene {
                 } else {
                     mvp_sky * mesh.rotation
                 };
-                self.draw_mesh(cb, mesh, mvp, light, true);
+                self.draw_mesh(cb, mesh, mvp, light, true, vk::CullModeFlags::NONE);
             }
             // The character stands on the stage; otherwise the planet is the hero.
+            // Character meshes cull their interior/far side so detailed closed
+            // surfaces — ears especially — don't bleed through as dark patches. The
+            // mesh winding is CCW-front in model space, but the projection flips Y
+            // for Vulkan (inverting framebuffer winding), so the faces to cull are
+            // FRONT in Vulkan's CCW-front convention. The face/head piece is the
+            // exception: its eye submesh is wound opposite the skin, so no single
+            // cull mode suits both — it's drawn unculled (it has no bleed-through).
             match &self.character {
                 Some(c) => {
-                    self.draw_mesh(cb, &c.mesh, mvp_scene, light, false);
+                    // Turntable: spin the figure about its vertical axis around its
+                    // own centre (identity at yaw 0, so the default framing is
+                    // unchanged). The same transform drives body and attachments so
+                    // the costume rides with the body.
+                    let up = axis_env("OPENSTAR_CHAR_UP").unwrap_or(Vec3::NEG_Y).normalize();
+                    let spin = Mat4::from_translation(c.center)
+                        * Mat4::from_axis_angle(up, self.turntable_yaw)
+                        * Mat4::from_translation(-c.center);
+                    let mvp_char = mvp_scene * spin;
+                    self.draw_mesh(cb, &c.mesh, mvp_char, light, false, vk::CullModeFlags::FRONT);
                     for att in &c.attachments {
-                        self.draw_mesh(cb, &att.mesh, mvp_scene, light, false);
+                        let cull = if att.slot == FACE_SLOT {
+                            vk::CullModeFlags::NONE
+                        } else {
+                            vk::CullModeFlags::FRONT
+                        };
+                        self.draw_mesh(cb, &att.mesh, mvp_char, light, false, cull);
                     }
                 }
-                None => self.draw_mesh(cb, &self.planet, mvp_scene, light, false),
+                None => {
+                    self.draw_mesh(cb, &self.planet, mvp_scene, light, false, vk::CullModeFlags::NONE)
+                }
             }
         }
     }
@@ -992,8 +1121,10 @@ impl Scene {
         mvp: Mat4,
         light: Vec3,
         sky: bool,
+        cull: vk::CullModeFlags,
     ) {
         let device = &self.device;
+        device.cmd_set_cull_mode(cb, cull);
         let push = PushConstants {
             mvp: mvp.to_cols_array(),
             light_dir: [light.x, light.y, light.z, if sky { 1.0 } else { 0.0 }],
@@ -1052,10 +1183,7 @@ impl Drop for Scene {
             let _ = self.device.device_wait_idle();
             self.planet.destroy(&self.device, &self.allocator);
             if let Some(c) = &mut self.character {
-                c.mesh.destroy(&self.device, &self.allocator);
-                for att in &mut c.attachments {
-                    att.mesh.destroy(&self.device, &self.allocator);
-                }
+                destroy_character(&self.device, &self.allocator, c);
             }
             for mesh in &mut self.skybox {
                 mesh.destroy(&self.device, &self.allocator);
@@ -1115,11 +1243,11 @@ fn build_mesh(
     // Per-bone skinning matrices when this mesh is skinned; `None` renders it
     // static (each vertex bound rigidly to the shared identity skin).
     pose: Option<&[Mat4]>,
-    // When set, every submesh paints with this one VFS-qualified texture instead
-    // of its own material texture. Used for costume pieces (e.g. a head) whose
-    // in-file textures are dev placeholders; the real texture comes from
-    // `ItemDisplay.skinColorMap`. Also bypasses the placeholder-skip.
-    tex_override: Option<&str>,
+    // When set, every submesh paints from this one descriptor set (the shared skin
+    // atlas) instead of its own material texture, and the dev-placeholder skip is
+    // bypassed. Used for character models, whose embedded textures are placeholders
+    // and whose UVs address the composited atlas. `None` keeps embedded textures.
+    atlas_set: Option<vk::DescriptorSet>,
 ) -> Result<Mesh> {
     let skinned = pose.is_some();
     let vertices: Vec<GpuVertex> = model
@@ -1153,27 +1281,29 @@ fn build_mesh(
     let mut alpha_draws = Vec::new();
     let mut additive_draws = Vec::new();
 
-    // A costume piece's override texture: resolved once, used for every submesh.
-    let override_set = match tex_override {
-        Some(p) if !p.is_empty() => Some(
+    // Load a texture by path into a descriptor set, caching by path (white on
+    // failure). Used by the embedded-texture path when there is no skin atlas.
+    let load_cached =
+        |p: &str, textures: &mut Vec<GpuImage>, sets: &mut HashMap<String, vk::DescriptorSet>| {
+            if let Some(&s) = sets.get(p) {
+                return s;
+            }
             match load_texture_set(
-                device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler, fs,
-                p,
+                device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler, fs, p,
             ) {
                 Ok((img, set)) => {
                     textures.push(img);
+                    sets.insert(p.to_string(), set);
                     set
                 }
                 Err(e) => {
-                    log::warn!("costume texture {p} unavailable: {e}");
+                    log::warn!("scene texture {p} unavailable: {e}");
                     white_set
                 }
-            },
-        ),
-        _ => None,
-    };
+            }
+        };
 
-    for sm in &model.submeshes {
+    for sm in model.submeshes.iter() {
         if sm.index_count == 0 {
             continue;
         }
@@ -1186,36 +1316,18 @@ fn build_mesh(
             .and_then(|ti| model.textures.get(ti))
             .map(|t| t.path.as_str());
 
-        let set = match override_set {
-            Some(s) => s,
-            None => {
-                // Skip dev-placeholder shells (e.g. Art/Dev/BLANK_Black).
-                if path.is_some_and(is_placeholder_texture) {
-                    continue;
-                }
-                match path {
-                    Some(p) if !p.is_empty() => {
-                        if let Some(&s) = sets_by_path.get(p) {
-                            s
-                        } else {
-                            match load_texture_set(
-                                device, allocator, queue, command_pool, descriptor_pool,
-                                set_layout, sampler, fs, p,
-                            ) {
-                                Ok((img, set)) => {
-                                    textures.push(img);
-                                    sets_by_path.insert(p.to_string(), set);
-                                    set
-                                }
-                                Err(e) => {
-                                    log::warn!("scene texture {p} unavailable: {e}");
-                                    white_set
-                                }
-                            }
-                        }
-                    }
-                    _ => white_set,
-                }
+        // Character models paint from the shared skin atlas (their embedded
+        // textures are dev placeholders); everything else uses its own embedded
+        // texture, skipping dev-placeholder shells.
+        let set = if let Some(s) = atlas_set {
+            s
+        } else {
+            if path.is_some_and(is_placeholder_texture) {
+                continue;
+            }
+            match path {
+                Some(p) if !p.is_empty() => load_cached(p, &mut textures, &mut sets_by_path),
+                _ => white_set,
             }
         };
 
@@ -1493,6 +1605,18 @@ impl Animator {
 /// vertices if `pose` is `None`). Characters are authored in a packed bind space,
 /// so their standing bounds come from the posed vertices, not the stored aabb.
 fn posed_bounds(model: &Model, pose: Option<&[Mat4]>) -> (Vec3, Vec3) {
+    let (min, max) = posed_aabb(model, pose);
+    if !min.is_finite() {
+        return (Vec3::ZERO, Vec3::ONE);
+    }
+    ((min + max) * 0.5, (max - min) * 0.5)
+}
+
+/// The world-space AABB (`min`, `max`) of `model`'s vertices once skinned by
+/// `pose` (or at their raw authored positions when `pose` is `None`). Returns a
+/// non-finite min/max for an empty mesh; callers decide the fallback. Separated
+/// from [`posed_bounds`] so several meshes can be unioned into one frame.
+fn posed_aabb(model: &Model, pose: Option<&[Mat4]>) -> (Vec3, Vec3) {
     let skin = |v: &openstar_vfs::m3::Vertex| -> Vec3 {
         let Some(mats) = pose else {
             return Vec3::from_array(v.position);
@@ -1519,10 +1643,7 @@ fn posed_bounds(model: &Model, pose: Option<&[Mat4]>) -> (Vec3, Vec3) {
         min = min.min(p);
         max = max.max(p);
     }
-    if !min.is_finite() {
-        return (Vec3::ZERO, Vec3::ONE);
-    }
-    ((min + max) * 0.5, (max - min) * 0.5)
+    (min, max)
 }
 
 /// Debug (no GPU): run the real posing + attachment math and print the posed
@@ -1544,6 +1665,32 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
     println!(
         "body posed  center [{:.2} {:.2} {:.2}]  half-extents [{:.2} {:.2} {:.2}]  (y range {:.2}..{:.2})",
         bc.x, bc.y, bc.z, be.x, be.y, be.z, bc.y - be.y, bc.y + be.y,
+    );
+
+    // The SETTLED body skin (dangle bones held at bind), matching what the scene
+    // actually draws and frames, and the union frame over body + all pieces.
+    let dangle = if body.has_physics { dangle_bones(&body.bones) } else { Vec::new() };
+    let mut settled = body_skin.clone();
+    for (i, &d) in dangle.iter().enumerate() {
+        if d && i < settled.len() {
+            settled[i] = Mat4::IDENTITY;
+        }
+    }
+    let (mut fmin, mut fmax) = posed_aabb(body, Some(&settled));
+    for piece in &costume.pieces {
+        if !is_skinned(&piece.model) {
+            continue;
+        }
+        let driver = piece_drivers(&piece.model.bones, &body.bones);
+        let (pmin, pmax) = posed_aabb(&piece.model, Some(&attachment_skin(&driver, &settled)));
+        fmin = fmin.min(pmin);
+        fmax = fmax.max(pmax);
+    }
+    let fc = (fmin + fmax) * 0.5;
+    let fe = (fmax - fmin) * 0.5;
+    println!(
+        "FRAME (settled body+pieces) center [{:.2} {:.2} {:.2}]  half-extents [{:.2} {:.2} {:.2}]  (y {:.2}..{:.2}, z {:.2}..{:.2})",
+        fc.x, fc.y, fc.z, fe.x, fe.y, fe.z, fmin.y, fmax.y, fmin.z, fmax.z,
     );
     // Ground truth: where the body's own key bones sit when posed. The head
     // (id 73) should be at the "up" end; low-id root bones near the feet/base.
@@ -1585,8 +1732,18 @@ fn character_view(c: &Character, _t: f32) -> (Mat4, Vec3, Vec3) {
     let half_h = c.extents.dot(up.abs()).max(0.1);
     let depth = c.extents.dot(front.abs());
     let dist = half_h / (FOV_Y.to_radians() * 0.5).tan() * 1.05 + depth;
-    let eye = c.center + front * dist;
-    (Mat4::look_at_rh(eye, c.center, up), (c.center - eye).normalize(), up)
+
+    // Drop the figure down the frame so its head clears the login logo at the top.
+    // The projection flips Y, so world `-up` is the framebuffer-top direction;
+    // panning the look-at target (and eye) that way slides the figure DOWN on
+    // screen. In half-height units; tunable (negative raises it).
+    let drop = std::env::var("OPENSTAR_CHAR_Y_OFFSET")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(0.35);
+    let target = c.center - up * (half_h * drop);
+    let eye = target + front * dist;
+    (Mat4::look_at_rh(eye, target, up), (target - eye).normalize(), up)
 }
 
 /// A signed unit axis (`i` in 0..3, scaled by `s`).
@@ -1933,7 +2090,13 @@ fn build_pipeline(
     let blend_state =
         vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
 
-    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    // Cull mode is set per-draw: the skybox is viewed from inside (unculled), while
+    // character meshes cull back-faces so interior/far surfaces don't bleed through.
+    let dynamic_states = [
+        vk::DynamicState::VIEWPORT,
+        vk::DynamicState::SCISSOR,
+        vk::DynamicState::CULL_MODE,
+    ];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
     let color_formats = [color_format];
@@ -2004,6 +2167,30 @@ fn upload_buffer(
     Ok(GpuBuffer {
         buffer,
         allocation: Some(allocation),
+    })
+}
+
+/// A descriptor pool holding up to `count` sets of any of the scene's layouts
+/// (texture = sampled image + sampler, skin = storage buffer).
+fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::DescriptorPool> {
+    let sizes = [
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(count),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::SAMPLER)
+            .descriptor_count(count),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(count),
+    ];
+    Ok(unsafe {
+        device.create_descriptor_pool(
+            &vk::DescriptorPoolCreateInfo::default()
+                .max_sets(count)
+                .pool_sizes(&sizes),
+            None,
+        )?
     })
 }
 
