@@ -379,6 +379,12 @@ pub struct ModelLighting {
     /// The colour track at header 648 × [`LIGHT_COLOUR_SCALE`]. Black when
     /// the track is empty.
     pub light_colour: [f32; 3],
+    /// The sun track's own colour (header 672, value bytes 16..28) ×
+    /// [`LIGHT_COLOUR_SCALE`]: frame lighting `+0xa0` (`FUN_1407c4fc0`, from
+    /// `vtbl+0xc8`, scaled by the same `DAT_140c56220`), which
+    /// `LightSunSkyPS` takes as cb1[9], the colour of the sun's specular term.
+    /// Black when the track is empty.
+    pub sun_colour: [f32; 3],
 }
 
 /// The direction toward the sun from its (elevation, azimuth) in degrees:
@@ -427,8 +433,14 @@ impl Sky {
             .sample(time)
             .map(|v| [v[0], v[1], v[2]].map(|x| x * LIGHT_COLOUR_SCALE))
             .unwrap_or([0.0; 3]);
+        let sun_colour = self
+            .sun
+            .sample(time)
+            .filter(|v| v.len() >= 7)
+            .map(|v| [v[4], v[5], v[6]].map(|x| x * LIGHT_COLOUR_SCALE))
+            .unwrap_or([0.0; 3]);
         let dome_sh = self.blocks.get(1).map(|b| b.sh(time)).unwrap_or([[0.0; 3]; SH_COEFFICIENTS]);
-        ModelLighting { sh, dome_sh, light_dir, light_colour }
+        ModelLighting { sh, dome_sh, light_dir, light_colour, sun_colour }
     }
 }
 

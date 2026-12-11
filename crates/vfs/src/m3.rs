@@ -264,6 +264,17 @@ pub struct Material {
     /// `DAT_140b64088` to the pixel-shader family that combines the layers
     /// (`FUN_14030e690`); see [`Material::combine_family`].
     pub combine: u32,
+    /// The two lighting-material ids (record bytes `+0x18` and `+0x1C`): rows
+    /// of the client's `Art\Dev\MaterialConstant` / `MaterialData` lighting
+    /// tables. The deferred `ModelPS` writes both to the G-buffer (cb1[28].xy,
+    /// from the runtime material's `+0x58`/`+0x59` in `FUN_1403283c0`) with
+    /// layer 0's shader channel as the mix between them, and
+    /// `LightSunSkyPS` lights each pixel by those rows.
+    /// **PROVISIONAL**: that these file bytes become the runtime `+0x58`/`+0x59`
+    /// is inferred from the values (the planet's 43/4, the sky domes' 1/1),
+    /// not traced through the loader; the client may also remap the ids
+    /// through a renderer table (`+0x8d8`), assumed to be the identity.
+    pub light_ids: [u8; 2],
 }
 
 impl Material {
@@ -761,12 +772,14 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
             }
         }
 
+        let light_ids = [bytes[r + 0x18], bytes[r + 0x1C]];
         materials.push(Material {
             layers,
             type_id,
             combine,
             flags,
             blend,
+            light_ids,
         });
     }
     Ok(materials)
@@ -1465,7 +1478,7 @@ mod tests {
     fn combine_family_and_texture_bits_follow_the_client() {
         let textured = layer([0, 1, 0, 0, 0], [0; 5], [None; 5]);
         let constant = layer([0; 5], [0; 5], [None; 5]);
-        let material = |combine, layers: Vec<MaterialLayer>| Material { layers, type_id: 0, flags: 0, blend: 4, combine };
+        let material = |combine, layers: Vec<MaterialLayer>| Material { layers, type_id: 0, flags: 0, blend: 4, combine, light_ids: [0; 2] };
         // Modes 6 and 7 share family 6; out-of-range modes fall back to 0.
         assert_eq!(material(7, vec![]).combine_family(), 6);
         assert_eq!(material(11, vec![]).combine_family(), 8);
