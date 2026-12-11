@@ -271,7 +271,7 @@ impl App {
         let mut login = LoginState::new(&cfg);
         let vfs = mount_data(data, &mut login).map(Arc::new);
         let costumes = vfs.clone().map(loader::CostumeLoader::new);
-        let lua = lua_host::LuaHost::new(|line| login.push_log(line));
+        let lua = lua_host::LuaHost::new(vfs.as_deref(), |line| login.push_log(line));
         App {
             cfg,
             window: None,

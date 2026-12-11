@@ -352,6 +352,25 @@ the first target for `openstar-lua`.
 Names the addons use that are **not** native: `Promise.*`, `LuaEnumState.*`
 and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 
+## Implementation status in `openstar-lua`
+
+| Area | Status |
+|---|---|
+| Lua state, library set, watchdog | Done (`stdlib.rs`, `profiler.rs`); deviations in section 1 |
+| Registration (`luaL_register` / `package.preload`) | Done (`ApiModule::preload`) |
+| toc.xml, script loading, `RegisterAddon`, `OnLoad` in dependency order, `OnDependencyError`, `GetAsyncLoadStatus` polling | Done (`addon.rs`, `runtime.rs`); ordering details **PROVISIONAL** |
+| Event multimap, dispatch to running addons under a caught error, global handlers, `RemoveEventHandler` | Done (`host.rs`) |
+| Named timers and `ApolloTimer` (start on creation) | Done; timer callbacks get no arguments (**PROVISIONAL**) |
+| `Apollo`: addon/event/timer/console-variable/string/key-state functions, `GetAddonInfo`, `RegisterWindowSubclass` (recorded only), enums | Done (`apollo.rs`) |
+| `ApolloColor` | Done (`color.rs`); named colours are not yet read from game data |
+| `PreGameLib`: `Event_FireGenericEvent`, `IsDemo`, `GetGameMode`, all enums | Done (`pregame.rs`) |
+| `Apollo.LoadForm`, `XmlDoc`, `Window` and the window classes | Not started (needs the window system) |
+| `CharacterScreenLib`, `RealmSelectScreenLib`, `AccountItemLib`, `StorefrontLib`, `AlienFxLib`, `Sound`, `CColor`, `Vector3`, `Money` | Not started |
+| Saved variables (`OnSave` / `OnRestore`) | Not started |
+
+The client loads `UI/Util` from the game data into the PreGame environment at
+startup (`crates/client/src/lua_host.rs`); it runs with no errors.
+
 ## 6. Open questions
 
 - Where the Login globals table @0x140c56540 is registered, and how the

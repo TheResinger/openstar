@@ -3,8 +3,14 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Instant;
 
-use mlua::{Function, HookTriggers, Lua, MultiValue, Table, Value, Variadic, VmState};
+use mlua::{
+    Function, HookTriggers, IntoLuaMulti, Lua, MultiValue, Table, Value, Variadic, VmState,
+};
 
+use crate::addon::{normalize, parse_toc, AddonSource};
+use crate::apollo::{Apollo, ApolloTimerLib};
+use crate::color::ApolloColorLib;
+use crate::host::{AddonId, AddonRecord, AddonStatus, CVar, Host, KeyMods};
 use crate::profiler::{FrameSample, Profiler, ProfilerConfig, Runaway};
 use crate::{stdlib, ApiModule, Error, Result};
 
@@ -18,6 +24,8 @@ use crate::{stdlib, ApiModule, Error, Result};
 /// attribute time and memory to the addon, and the client should call
 /// [`end_frame`](Self::end_frame) once per rendered frame.
 pub struct LuaRuntime {
+    // `host` holds Lua references; it is declared first so it drops first.
+    host: Rc<Host>,
     lua: Lua,
     modules: HashSet<&'static str>,
     profiler: Rc<RefCell<Profiler>>,
@@ -40,11 +48,20 @@ impl LuaRuntime {
             install_watchdog(&lua, watchdog_interval, Rc::clone(&profiler))?;
         }
 
-        Ok(Self {
+        let host = Rc::new(Host::new(Rc::clone(&profiler)));
+        lua.set_app_data(Rc::clone(&host));
+
+        let mut rt = Self {
+            host,
             lua,
             modules: HashSet::new(),
             profiler,
-        })
+        };
+        // The base environment's libraries (FUN_140119860), in every environment.
+        rt.register(Apollo)?;
+        rt.register(ApolloTimerLib)?;
+        rt.register(ApolloColorLib)?;
+        Ok(rt)
     }
 
     pub fn lua(&self) -> &Lua {
@@ -94,14 +111,9 @@ impl LuaRuntime {
         label: &str,
         f: impl FnOnce(&Lua) -> mlua::Result<R>,
     ) -> Result<R> {
-        self.profiler
-            .borrow_mut()
-            .enter(addon, label, Instant::now(), self.lua.used_memory());
-        let result = f(&self.lua);
-        self.profiler
-            .borrow_mut()
-            .exit(Instant::now(), self.lua.used_memory(), result.is_ok());
-        Ok(result?)
+        Ok(self
+            .host
+            .profiled(&self.lua, addon, label, || f(&self.lua))?)
     }
 
     /// Run a chunk of `addon`'s source. `chunk_name` shows up in error
@@ -128,6 +140,229 @@ impl LuaRuntime {
     pub fn memory_bytes(&self) -> usize {
         self.lua.used_memory()
     }
+
+    // --- addons ---
+
+    /// Read `folder/toc.xml` and run the addon's scripts in order, as that
+    /// addon (so `Apollo.RegisterAddon` binds to it). A script error stops the
+    /// addon's remaining scripts and is recorded in its `arErrors`; it is not
+    /// returned. Only a missing or malformed toc.xml is an `Err`.
+    pub fn add_addon(&self, source: &dyn AddonSource, folder: &str) -> Result<AddonId> {
+        let folder = normalize(folder).trim_end_matches('/').to_owned();
+        let toc_path = format!("{folder}/toc.xml");
+        let toc = parse_toc(&source.read(&toc_path).ok_or(Error::MissingFile(toc_path))?)?;
+
+        let id = {
+            let mut addons = self.host.addons.borrow_mut();
+            addons.push(AddonRecord {
+                name: toc.name.clone(),
+                folder: folder.clone(),
+                status: AddonStatus::Added,
+                registrations: Vec::new(),
+                errors: Vec::new(),
+                author: toc.author.clone(),
+                api_version: toc.api_version,
+                replaces: toc.replaces.clone(),
+            });
+            addons.len() - 1
+        };
+
+        let mut status = AddonStatus::Registered;
+        for script in &toc.scripts {
+            let path = format!("{folder}/{script}");
+            let Some(src) = source.read(&path) else {
+                self.host
+                    .push_error(Some(id), format!("script not found: {path}"));
+                status = AddonStatus::ScriptError;
+                break;
+            };
+            let result = self.host.run_as(&self.lua, Some(id), script, || {
+                self.lua.load(&src[..]).set_name(&path).exec()
+            });
+            if let Err(e) = result {
+                self.host.push_error(Some(id), e.to_string());
+                status = AddonStatus::ScriptError;
+                break;
+            }
+        }
+        self.host.addons.borrow_mut()[id].status = status;
+        log::info!(
+            target: "lua",
+            "addon {} ({folder}): {} script(s), {status:?}",
+            toc.name,
+            toc.scripts.len()
+        );
+        Ok(id)
+    }
+
+    /// Call `OnLoad` on every registered addon whose dependencies are loaded,
+    /// repeating until no more can load (FUN_140139ae0). Addons left over have
+    /// a missing or circular dependency; their `OnDependencyError(strDep)` is
+    /// called if they define one. **PROVISIONAL**: the client's exact ordering
+    /// and its use of OnDependencyError's result are not traced yet.
+    pub fn load_addons(&self) {
+        loop {
+            let ready: Vec<AddonId> = {
+                let addons = self.host.addons.borrow();
+                addons
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.status == AddonStatus::Registered)
+                    .filter(|(_, a)| {
+                        a.registrations
+                            .iter()
+                            .flat_map(|r| &r.dependencies)
+                            .all(|dep| {
+                                *dep == a.name
+                                    || addons.iter().any(|o| &o.name == dep && o.running())
+                            })
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            if ready.is_empty() {
+                break;
+            }
+            for id in ready {
+                self.start_addon(id);
+            }
+        }
+
+        let stuck: Vec<(AddonId, Table, String)> = {
+            let addons = self.host.addons.borrow();
+            addons
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.status == AddonStatus::Registered)
+                .flat_map(|(i, a)| {
+                    let addons = &addons;
+                    a.registrations.iter().flat_map(move |r| {
+                        r.dependencies
+                            .iter()
+                            .filter(|d| !addons.iter().any(|o| &o.name == *d && o.running()))
+                            .map(move |d| (i, r.table.clone(), d.clone()))
+                    })
+                })
+                .collect()
+        };
+        for (id, table, dep) in stuck {
+            self.host.addons.borrow_mut()[id].status = AddonStatus::DependencyError;
+            self.host
+                .push_error(Some(id), format!("missing dependency: {dep}"));
+            if has_function(&table, "OnDependencyError") {
+                let Ok(args) = dep.as_str().into_lua_multi(&self.lua) else {
+                    continue;
+                };
+                let label = "OnDependencyError";
+                self.host
+                    .invoke(&self.lua, Some(id), label, Some(&table), label, &args);
+            }
+        }
+    }
+
+    fn start_addon(&self, id: AddonId) {
+        let tables: Vec<Table> = {
+            let mut addons = self.host.addons.borrow_mut();
+            let a = &mut addons[id];
+            a.status = AddonStatus::Running;
+            a.registrations.iter_mut().for_each(|r| r.loaded = true);
+            a.registrations.iter().map(|r| r.table.clone()).collect()
+        };
+        let none = MultiValue::new();
+        for (i, table) in tables.iter().enumerate() {
+            if has_function(table, "OnLoad") {
+                self.host
+                    .invoke(&self.lua, Some(id), "OnLoad", Some(table), "OnLoad", &none);
+            }
+            if has_function(table, "GetAsyncLoadStatus") {
+                self.host.addons.borrow_mut()[id].registrations[i].async_pending = true;
+            }
+        }
+    }
+
+    /// Snapshot of the addon records (for diagnostics and `GetAddonInfo`).
+    pub fn addons(&self) -> Vec<AddonRecord> {
+        self.host.addons.borrow().clone()
+    }
+
+    // --- events, timers, input ---
+
+    /// Fire an event from native code to every running handler. Handler
+    /// errors are caught and recorded on their addon. Returns each handler's
+    /// results (for events with a return format, e.g. `LoginError` `"S>b"`).
+    pub fn fire_event(&self, event: &str, args: impl IntoLuaMulti) -> Result<Vec<MultiValue>> {
+        let args = args.into_lua_multi(&self.lua)?;
+        Ok(self.host.fire(&self.lua, event, &args))
+    }
+
+    /// Advance timers by `dt` seconds and poll addons still loading
+    /// asynchronously. Call once per frame, before [`end_frame`](Self::end_frame).
+    pub fn update(&self, dt: f64) {
+        self.host.advance_timers(&self.lua, dt);
+        self.poll_async_loads();
+    }
+
+    /// Poll `GetAsyncLoadStatus` (`Apollo.AddonLoadStatus`: LoadingError -1,
+    /// Loading 0, Loaded 1) until it reports done.
+    fn poll_async_loads(&self) {
+        let pending: Vec<(AddonId, usize, Table)> = {
+            let addons = self.host.addons.borrow();
+            addons
+                .iter()
+                .enumerate()
+                .flat_map(|(i, a)| {
+                    a.registrations
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.async_pending)
+                        .map(move |(j, r)| (i, j, r.table.clone()))
+                })
+                .collect()
+        };
+        let none = MultiValue::new();
+        for (id, reg, table) in pending {
+            let status = self
+                .host
+                .invoke(
+                    &self.lua,
+                    Some(id),
+                    "GetAsyncLoadStatus",
+                    Some(&table),
+                    "GetAsyncLoadStatus",
+                    &none,
+                )
+                .and_then(|v| v.into_iter().next())
+                .and_then(|v| v.as_i64());
+            // PROVISIONAL: anything but Loading ends polling.
+            if status == Some(0) {
+                continue;
+            }
+            self.host.addons.borrow_mut()[id].registrations[reg].async_pending = false;
+            if status == Some(-1) {
+                self.host
+                    .push_error(Some(id), "asynchronous load failed".into());
+            }
+        }
+    }
+
+    /// Modifier key state for `Apollo.Is*KeyDown`.
+    pub fn set_key_mods(&self, keys: KeyMods) {
+        self.host.keys.set(keys);
+    }
+
+    /// Set a console variable visible to `Apollo.GetConsoleVariable`.
+    pub fn set_console_variable(&self, name: &str, value: CVar) {
+        self.host.cvars.borrow_mut().insert(name.to_owned(), value);
+    }
+
+    /// Localised strings for `Apollo.GetString`.
+    pub fn set_strings(&self, strings: impl IntoIterator<Item = (String, String)>) {
+        self.host.strings.borrow_mut().extend(strings);
+    }
+}
+
+fn has_function(t: &Table, name: &str) -> bool {
+    t.get::<Value>(name).is_ok_and(|v| v.is_function())
 }
 
 /// Check every `interval` VM instructions whether the running call has gone on
