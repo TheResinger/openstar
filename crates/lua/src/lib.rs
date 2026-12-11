@@ -12,14 +12,24 @@
 //! Like `protocol` and `vfs`, this crate has no networking or GPU dependencies:
 //! modules that need game state receive it from the client.
 
+pub mod addon;
+mod apollo;
+mod color;
 mod error;
+mod host;
 mod module;
+mod pregame;
 pub mod profiler;
 mod runtime;
 mod stdlib;
 
+pub use addon::{AddonSource, Toc};
+pub use apollo::{Apollo, ApolloTimerLib};
+pub use color::{ApolloColor, ApolloColorLib};
 pub use error::{Error, Result};
+pub use host::{AddonRecord, AddonStatus, CVar, KeyMods};
 pub use module::ApiModule;
+pub use pregame::PreGameLib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
 

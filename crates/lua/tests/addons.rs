@@ -1,0 +1,382 @@
+//! Addon lifecycle, events and timers, driven through whole addons loaded
+//! from an in-memory source (no game data needed).
+
+use std::collections::HashMap;
+
+use openstar_lua::{AddonStatus, LuaRuntime, PreGameLib, ProfilerConfig};
+
+struct Files(HashMap<String, String>);
+
+impl Files {
+    fn new(files: &[(&str, &str)]) -> Self {
+        Self(
+            files
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+    fn source(&self) -> impl Fn(&str) -> Option<Vec<u8>> + '_ {
+        |p| self.0.get(p).map(|s| s.as_bytes().to_vec())
+    }
+}
+
+fn toc(name: &str, scripts: &[&str]) -> String {
+    let s: String = scripts
+        .iter()
+        .map(|s| format!("<Script Name=\"{s}\"/>"))
+        .collect();
+    format!("<Addon Name=\"{name}\" Version=\"1\">{s}</Addon>")
+}
+
+fn runtime() -> LuaRuntime {
+    let mut rt = LuaRuntime::with_profiler(ProfilerConfig::default()).unwrap();
+    rt.register(PreGameLib).unwrap();
+    rt
+}
+
+fn global<T: mlua::FromLua>(rt: &LuaRuntime, expr: &str) -> T {
+    rt.lua().load(format!("return {expr}")).eval().unwrap()
+}
+
+/// The shape of a real addon: a table with `new`/`Init`, RegisterAddon in
+/// Init, handlers registered in OnLoad.
+const ADDON: &str = r#"
+local Addon = {}
+function Addon:new(o) o = o or {} setmetatable(o, self) self.__index = self return o end
+function Addon:Init() Apollo.RegisterAddon(self, false, "", DEPS) end
+function Addon:OnLoad()
+    Log[#Log + 1] = NAME .. ":OnLoad"
+    Apollo.RegisterEventHandler("Ping", "OnPing", self)
+end
+function Addon:OnPing(a, b) Log[#Log + 1] = NAME .. ":Ping:" .. tostring(a) .. ":" .. tostring(b) return true end
+Addon:new():Init()
+"#;
+
+fn addon_src(name: &str, deps: &str) -> String {
+    format!("local NAME, DEPS = {name:?}, {deps}\n{ADDON}")
+}
+
+#[test]
+fn util_style_addon_loads_and_receives_events() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a1.lua", "a2.lua"])),
+        ("UI/A/a1.lua", "Log = {}\n"),
+        ("UI/A/a2.lua", &addon_src("A", "nil")),
+    ]);
+    let rt = runtime();
+    let id = rt.add_addon(&files.source(), "UI\\A").unwrap();
+    assert_eq!(rt.addons()[id].status, AddonStatus::Registered);
+    rt.load_addons();
+    assert_eq!(rt.addons()[id].status, AddonStatus::Running);
+
+    let results = rt.fire_event("Ping", (1, "x")).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].iter().next().and_then(|v| v.as_boolean()),
+        Some(true)
+    );
+    assert_eq!(
+        global::<String>(&rt, "table.concat(Log, ',')"),
+        "A:OnLoad,A:Ping:1:x"
+    );
+
+    // Time spent in OnLoad and the handler is attributed to the addon.
+    let p = rt.profiler();
+    let stats = p.addon("A").unwrap();
+    assert_eq!(stats.total_calls, 4, "2 scripts + OnLoad + Ping");
+}
+
+#[test]
+fn dependencies_order_onload_and_report_missing() {
+    let files = Files::new(&[
+        ("UI/B/toc.xml", &toc("B", &["b.lua"])),
+        (
+            "UI/B/b.lua",
+            &format!("Log = Log or {{}}\n{}", addon_src("B", "{'A'}")),
+        ),
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            &format!("Log = Log or {{}}\n{}", addon_src("A", "nil")),
+        ),
+        ("UI/C/toc.xml", &toc("C", &["c.lua"])),
+        (
+            "UI/C/c.lua",
+            r#"local C = {}
+               function C:OnLoad() Log[#Log + 1] = "C:OnLoad" end
+               function C:OnDependencyError(dep) Log[#Log + 1] = "C:missing:" .. dep end
+               Apollo.RegisterAddon(C, false, "", { "Nope" })"#,
+        ),
+    ]);
+    let rt = runtime();
+    let b = rt.add_addon(&files.source(), "UI/B").unwrap();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    let c = rt.add_addon(&files.source(), "UI/C").unwrap();
+    rt.load_addons();
+
+    assert_eq!(
+        global::<String>(&rt, "table.concat(Log, ',')"),
+        "A:OnLoad,B:OnLoad,C:missing:Nope"
+    );
+    let addons = rt.addons();
+    assert_eq!(addons[b].status, AddonStatus::Running);
+    assert_eq!(addons[c].status, AddonStatus::DependencyError);
+}
+
+#[test]
+fn script_error_stops_addon_and_is_recorded() {
+    let files = Files::new(&[
+        ("UI/E/toc.xml", &toc("E", &["bad.lua", "never.lua"])),
+        ("UI/E/bad.lua", "error('broken')"),
+        ("UI/E/never.lua", "Ran = true"),
+    ]);
+    let rt = runtime();
+    let id = rt.add_addon(&files.source(), "UI/E").unwrap();
+    let rec = &rt.addons()[id];
+    assert_eq!(rec.status, AddonStatus::ScriptError);
+    assert!(rec.errors[0].contains("broken"), "{:?}", rec.errors);
+    assert!(global::<bool>(&rt, "Ran == nil"));
+    // Missing toc is a hard error.
+    assert!(rt.add_addon(&files.source(), "UI/Missing").is_err());
+}
+
+#[test]
+fn handler_errors_are_contained_and_listed_by_get_addon_info() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"local A = {}
+               function A:OnLoad()
+                   Apollo.RegisterEventHandler("Ping", "OnPing", self)
+                   Apollo.RegisterEventHandler("Ping", "Missing", self)
+               end
+               function A:OnPing() error("handler failed") end
+               Apollo.RegisterAddon(A)
+               Calls = 0
+               function GlobalPing() Calls = Calls + 1 end
+               Apollo.RegisterEventHandler("Ping", "GlobalPing")"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.load_addons();
+    rt.fire_event("Ping", ()).unwrap();
+
+    assert_eq!(global::<i64>(&rt, "Calls"), 1, "global handler still ran");
+    assert_eq!(global::<i64>(&rt, "#Apollo.GetAddonInfo('A').arErrors"), 2);
+    assert!(global::<bool>(&rt, "Apollo.GetAddonInfo('A').bRunning"));
+    assert!(global::<bool>(
+        &rt,
+        "Apollo.GetAddonInfo('A').nTotalCalls >= 3"
+    ));
+    assert!(global::<bool>(&rt, "Apollo.GetAddonInfo('Nope') == nil"));
+}
+
+#[test]
+fn handlers_of_addons_not_running_are_skipped() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"Hits = 0
+               local A = {}
+               function A:OnPing() Hits = Hits + 1 end
+               Apollo.RegisterAddon(A)
+               Apollo.RegisterEventHandler("Ping", "OnPing", A)"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.fire_event("Ping", ()).unwrap();
+    assert_eq!(global::<i64>(&rt, "Hits"), 0, "before OnLoad");
+    rt.load_addons();
+    rt.fire_event("Ping", ()).unwrap();
+    assert_eq!(global::<i64>(&rt, "Hits"), 1);
+
+    rt.lua()
+        .load(r#"Apollo.RemoveEventHandler("Ping", nil)"#)
+        .exec()
+        .unwrap();
+    rt.fire_event("Ping", ()).unwrap();
+    assert_eq!(
+        global::<i64>(&rt, "Hits"),
+        2,
+        "removing global handlers keeps table ones"
+    );
+}
+
+#[test]
+fn generic_events_carry_lua_values_between_addons() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"local A = {}
+               function A:OnLoad() Apollo.RegisterEventHandler("SelectCharacter", "OnSelect", self) end
+               function A:OnSelect(t, n) Got = t.name .. n end
+               Apollo.RegisterAddon(A)"#,
+        ),
+        ("UI/B/toc.xml", &toc("B", &["b.lua"])),
+        (
+            "UI/B/b.lua",
+            r#"local B = {}
+               function B:OnLoad() Apollo.RegisterEventHandler("Go", "OnGo", self) end
+               function B:OnGo() PreGameLib.Event_FireGenericEvent("SelectCharacter", { name = "Ana" }, 3) end
+               Apollo.RegisterAddon(B)"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.add_addon(&files.source(), "UI/B").unwrap();
+    rt.load_addons();
+    rt.fire_event("Go", ()).unwrap();
+    assert_eq!(global::<String>(&rt, "Got"), "Ana3");
+    let p = rt.profiler();
+    assert_eq!(
+        p.addon("A").unwrap().total_calls,
+        3,
+        "script + OnLoad + OnSelect"
+    );
+    assert_eq!(p.depth(), 0);
+}
+
+#[test]
+fn named_and_object_timers() {
+    let files = Files::new(&[
+        ("UI/T/toc.xml", &toc("T", &["t.lua"])),
+        (
+            "UI/T/t.lua",
+            r#"Ticks, Once, Obj = 0, 0, 0
+               local T = {}
+               function T:OnLoad()
+                   Apollo.RegisterTimerHandler("Tick", "OnTick", self)
+                   Apollo.CreateTimer("Tick", 1.0, true)
+                   Apollo.RegisterTimerHandler("Idle", "OnOnce", self)
+                   Apollo.CreateTimer("Idle", 0.5, false)
+                   Apollo.StopTimer("Idle")
+                   self.timer = ApolloTimer.Create(2.0, false, "OnObj", self)
+               end
+               function T:OnTick() Ticks = Ticks + 1 end
+               function T:OnOnce() Once = Once + 1 end
+               function T:OnObj() Obj = Obj + 1 end
+               Apollo.RegisterAddon(T)"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/T").unwrap();
+    rt.load_addons();
+    for _ in 0..10 {
+        rt.update(0.25); // 2.5 s
+    }
+    assert_eq!(global::<i64>(&rt, "Ticks"), 2);
+    assert_eq!(
+        global::<i64>(&rt, "Once"),
+        0,
+        "stopped right after creation"
+    );
+    assert_eq!(global::<i64>(&rt, "Obj"), 1, "one-shot fires once");
+
+    rt.lua()
+        .load(r#"Apollo.StartTimer("Idle")"#)
+        .exec()
+        .unwrap();
+    rt.update(0.5);
+    rt.update(0.5);
+    assert_eq!(global::<i64>(&rt, "Once"), 1);
+    assert!(global::<bool>(
+        &rt,
+        "ApolloTimer.is(TimerProbe or ApolloTimer.Create(1, false, 'x', {}))"
+    ));
+}
+
+#[test]
+fn util_promise_delay_pattern_works() {
+    // Promise:Delay (UI/Util/Promise.lua) creates a timer, stops it, and
+    // starts it later from a callback.
+    let rt = runtime();
+    rt.lua()
+        .load(
+            r#"Fired = false
+               local owner = {}
+               local timer = ApolloTimer.Create(1.0, false, "Cb", owner)
+               timer:Stop()
+               owner.Cb = function(self) Fired = true end
+               Later = function() timer:Start() end"#,
+        )
+        .exec()
+        .unwrap();
+    rt.update(2.0);
+    assert!(!global::<bool>(&rt, "Fired"));
+    rt.lua().load("Later()").exec().unwrap();
+    rt.update(1.0);
+    assert!(global::<bool>(&rt, "Fired"));
+}
+
+#[test]
+fn strings_cvars_and_keys() {
+    let rt = runtime();
+    rt.set_strings([("CRB_Yes".to_string(), "Yes".to_string())]);
+    rt.set_console_variable("ui.enableAddonProfiling", openstar_lua::CVar::Bool(true));
+    rt.set_key_mods(openstar_lua::KeyMods {
+        shift: true,
+        ..Default::default()
+    });
+    assert_eq!(global::<String>(&rt, "Apollo.GetString('CRB_Yes')"), "Yes");
+    assert!(global::<bool>(
+        &rt,
+        "Apollo.GetConsoleVariable('ui.enableAddonProfiling')"
+    ));
+    assert!(global::<bool>(
+        &rt,
+        "Apollo.IsShiftKeyDown() and not Apollo.IsAltKeyDown()"
+    ));
+    assert_eq!(global::<i64>(&rt, "Apollo.StringLength('héllo')"), 5);
+    assert_eq!(
+        global::<String>(&rt, "Apollo.StringToLower('ÉCLAIR')"),
+        "éclair"
+    );
+    assert_eq!(global::<i64>(&rt, "PreGameLib.CodeEnumRace.Mordesh"), 16);
+    assert!(global::<bool>(
+        &rt,
+        "require('Apollo') == Apollo and require('PreGameLib') == PreGameLib"
+    ));
+}
+
+#[test]
+fn apollo_color_forms() {
+    let rt = runtime();
+    assert!(global::<bool>(
+        &rt,
+        "ApolloColor.new('ItemQuality_Good'):IsLinked()"
+    ));
+    assert_eq!(
+        global::<String>(&rt, "ApolloColor.new('ItemQuality_Good'):GetColorString()"),
+        "ItemQuality_Good"
+    );
+    assert!(global::<bool>(
+        &rt,
+        "not ApolloColor.new('80FF0000'):IsLinked()"
+    ));
+    assert!(global::<bool>(
+        &rt,
+        "ApolloColor.new('FFFF0000'):ToTable().r == 1"
+    ));
+    assert_eq!(
+        global::<String>(&rt, "ApolloColor.new(1, 0, 0, 1):GetColorString()"),
+        "FFFF0000"
+    );
+    assert!(global::<bool>(
+        &rt,
+        "ApolloColor.new(1, 0, 0) == ApolloColor.new('FFFF0000')"
+    ));
+    assert!(global::<bool>(
+        &rt,
+        "ApolloColor.new({ r = 0, g = 1, b = 0 }):IsSameColorAs(ApolloColor.new('FF00FF00'))"
+    ));
+    assert!(global::<bool>(
+        &rt,
+        "ApolloColor.is(ApolloColor.new('x')) and not ApolloColor.is({})"
+    ));
+}
