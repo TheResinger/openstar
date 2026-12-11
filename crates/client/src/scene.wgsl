@@ -98,6 +98,9 @@ struct Material {
     // Per-layer UV scale s from the layer's UV mode: the layer samples at
     // (s·u, s·v + 1 − s) (the client's DAT_140c79e10 table, applied in ModelVS).
     uv_scale: vec4<f32>,
+    // x: the layer-combine family; y: one bit per layer that reads its
+    // textures (see `layered`).
+    combine: vec4<f32>,
 };
 @group(2) @binding(0) var colour0: texture_2d<f32>;
 @group(2) @binding(1) var colour1: texture_2d<f32>;
@@ -168,8 +171,15 @@ fn layer_uv(uv: vec2<f32>, s: f32) -> vec2<f32> {
     return vec2<f32>(uv.x * s, uv.y * s + 1.0 - s);
 }
 
+// Layer i's channels: each is its selector dotted with (colour.a, mask.b,
+// mask.r, 1) when the layer reads its textures (combine.y bit i), else with
+// (0, 0, 0, 1), its constant term alone. The client compiles the texture terms
+// out of permutations whose key bit for the layer is clear (`FUN_14030e690`).
 fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
-    let src = vec4<f32>(colour.a, mask.b, mask.r, 1.0);
+    var src = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (((u32(mat.combine.y + 0.5) >> u32(i)) & 1u) != 0u) {
+        src = vec4<f32>(colour.a, mask.b, mask.r, 1.0);
+    }
     var l: Layer;
     l.height = dot(mat.channels[i], src);
     l.opacity = dot(mat.channels[4 + i], src);
@@ -179,19 +189,43 @@ fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
     return l;
 }
 
-// The client's layer combine (`ModelPS` forward permutations, e.g. 9583 for two
-// layers and 9805 for four): two or three base layers (all but the top one)
-// blend by normalised squared heights, (height · scale + offset) · vertex
-// weight; a single base layer is taken as is. The top layer is then laid over
-// the base by (Σ weight · height) · top opacity · weight.w. The opacity is the
-// base's. With one layer it is that layer alone.
+// A layer's weight in the height blends: (height · scale + offset) · its
+// vertex blend weight. Layers past the material's count have zero constants
+// (the client clears them too), so they weigh nothing.
+fn layer_weight(l: Layer, i: i32, v5: vec4<f32>) -> f32 {
+    return (l.height * mat.height_scale[i] + mat.height_offset[i]) * v5[i];
+}
+
+// The client's layer combine. The forward `ModelPS` permutation is keyed by
+// the material's combine family (`m3::Material::combine_family`, material
+// +0x10 through `DAT_140b64088`) and one bit per layer that reads its
+// textures (`FUN_14030e690`; draw key 0xD80 + family · 0x80 + bits · 2, e.g.
+// 0x9D90 shader 10021 for family 0). Per family, with c the layers' colours
+// and op their opacities; output opacity is layer 0's unless noted:
+//
+// - 0: layer 0 alone.
+// - 1, 2: layer 1 over layer 0 by t = v5.w · op1 · height0.
+// - 3: additive, c0 + op1 · c1.
+// - 4: multiply detail, c0 · lerp(1, c1, op1).
+// - 5: overlay detail, c0 · (1 + op1 · (2 · c1 − 1)).
+// - 6: four layers by normalised squared weights w (see `layer_weight`, using
+//   v5.xyzw); opacity Σ w · op.
+// - 7, 8: three base layers the same way (v5.xyz), then layer 3 laid over
+//   them by (Σ w · height) · v5.w · op3; opacity Σ w · op over the base.
+//
+// Verified against the real client: the PreGame sky and planet draws use
+// keys 0xD80/0xD90 (family 0), 0xF80 (4) and 0x1090..0x109E (6) (Frida,
+// 2026-12-11). Parallax and normal-map lighting are not applied.
 fn layered(in: VsOut) -> vec4<f32> {
-    let count = i32(mat.info.x + 0.5);
+    let family = i32(mat.combine.x + 0.5);
+    let v5 = in.blend_weights;
     var ls: array<Layer, 4>;
     let uv0 = layer_uv(in.uv, mat.uv_scale[0]);
-    ls[0] = shade_layer(0, textureSample(colour0, samp, uv0), textureSample(mask0, samp, uv0));
+    let c0 = textureSample(colour0, samp, uv0);
+    ls[0] = shade_layer(0, c0, textureSample(mask0, samp, uv0));
     let uv1 = layer_uv(in.uv, mat.uv_scale[1]);
-    ls[1] = shade_layer(1, textureSample(colour1, samp, uv1), textureSample(mask1, samp, uv1));
+    let c1 = textureSample(colour1, samp, uv1);
+    ls[1] = shade_layer(1, c1, textureSample(mask1, samp, uv1));
     let uv2 = layer_uv(in.uv, mat.uv_scale[2]);
     ls[2] = shade_layer(2, textureSample(colour2, samp, uv2), textureSample(mask2, samp, uv2));
     let uv3 = layer_uv(in.uv, mat.uv_scale[3]);
@@ -200,32 +234,44 @@ fn layered(in: VsOut) -> vec4<f32> {
     var diffuse = ls[0].diffuse;
     var emissive = ls[0].emissive;
     var opacity = ls[0].opacity;
-    if (count > 1) {
-        let base = count - 1;
+    if (family == 1 || family == 2) {
+        let t = v5.w * ls[1].opacity * ls[0].height;
+        diffuse = mix(diffuse, ls[1].diffuse, t);
+        emissive = mix(emissive, ls[1].emissive, t);
+    } else if (family == 3) {
+        diffuse += ls[1].opacity * ls[1].diffuse;
+        emissive += ls[1].opacity * ls[1].emissive;
+    } else if (family == 4 || family == 5) {
+        var detail = mix(vec3<f32>(1.0), c1.rgb, ls[1].opacity);
+        if (family == 5) {
+            detail = vec3<f32>(1.0) + ls[1].opacity * (2.0 * c1.rgb - vec3<f32>(1.0));
+        }
+        diffuse *= detail;
+        emissive *= detail;
+    } else if (family >= 6) {
+        let base = select(3, 4, family == 6);
         var h = vec4<f32>(0.0);
-        for (var i = 0; i < 3; i++) {
+        for (var i = 0; i < 4; i++) {
             if (i < base) {
-                h[i] = (ls[i].height * mat.height_scale[i] + mat.height_offset[i]) * in.blend_weights[i];
+                h[i] = layer_weight(ls[i], i, v5);
             }
         }
-        var w = vec4<f32>(1.0, 0.0, 0.0, 0.0);
-        if (base > 1) {
-            w = h * h / max(dot(h, h), 1e-12);
-        }
+        let w = h * h / max(dot(h, h), 1e-12);
         diffuse = vec3<f32>(0.0);
         emissive = vec3<f32>(0.0);
         opacity = 0.0;
         var height = 0.0;
-        for (var i = 0; i < 3; i++) {
+        for (var i = 0; i < 4; i++) {
             diffuse += w[i] * ls[i].diffuse;
             emissive += w[i] * ls[i].emissive;
             opacity += w[i] * ls[i].opacity;
             height += w[i] * ls[i].height;
         }
-        let top = ls[base];
-        let t = height * top.opacity * in.blend_weights.w;
-        diffuse = mix(diffuse, top.diffuse, t);
-        emissive = mix(emissive, top.emissive, t);
+        if (family != 6) {
+            let t = height * v5.w * ls[3].opacity;
+            diffuse = mix(diffuse, ls[3].diffuse, t);
+            emissive = mix(emissive, ls[3].emissive, t);
+        }
     }
 
     // The push tint is the sky model's time-of-day tint (white for props).

@@ -73,6 +73,10 @@ struct MaterialUniform {
     /// Per-layer UV scale from the layer's UV mode (one layer per component):
     /// each layer samples at `(s·u, s·v + 1 − s)` (see [`uv_mode_scale`]).
     uv_scale: [f32; 4],
+    /// x: the layer-combine family (`m3::Material::combine_family`); y: the
+    /// layers whose channels read their textures, one bit per layer
+    /// (`m3::Material::layer_reads_textures`); zw unused.
+    combine: [f32; 4],
 }
 
 /// The UV scale of a layer's UV mode (`MaterialLayer::uv_mode`, layer
@@ -105,11 +109,14 @@ impl MaterialUniform {
         height_offset: [0.0; 4],
         fades: [0.0, 1.0, 0.0, 1.0],
         uv_scale: [1.0; 4],
+        combine: [0.0; 4],
     };
 
     /// The constants for an M3 material's first four layers.
     fn from_material(material: &openstar_vfs::m3::Material) -> MaterialUniform {
         let mut u = MaterialUniform::LEGACY;
+        let bits = (0..4).filter(|&i| material.layer_reads_textures(i)).fold(0u32, |b, i| b | 1 << i);
+        u.combine = [material.combine_family() as f32, bits as f32, 0.0, 0.0];
         let layers = &material.layers[..material.layers.len().min(4)];
         // How the output meets the blend state (`FUN_1403283c0` and ModelPS):
         // the client scales colour by opacity itself for blends 3–4 and leaves
@@ -291,28 +298,8 @@ fn build_dome_mesh(
 enum LayeredMaterials {
     /// None (characters: they paint from the skin atlas).
     None,
-    /// Every material (map props).
+    /// Every material (map props, actors and sky models).
     All,
-    /// Materials whose layers all use the default UV mode 3 (sky models). Sky
-    /// materials select layers by vertex blend weights (the nebula cards fade
-    /// out at their edges through zero-opacity layers), so they need the
-    /// layered combine. The star and plasma domes put layer 0 in UV mode 5
-    /// (4× tiling, now decoded: [`uv_mode_scale`]) over a radial second layer,
-    /// and our combine (permutation 9583) lays that second layer over the
-    /// whole dome as a flat wash, where the client shows tiled stars. Which
-    /// combine the client picks for them is not decoded, so they draw layer 0
-    /// alone, tiled by its UV mode. **PROVISIONAL**.
-    DefaultUvOnly,
-}
-
-impl LayeredMaterials {
-    fn covers(self, material: &openstar_vfs::m3::Material) -> bool {
-        match self {
-            LayeredMaterials::None => false,
-            LayeredMaterials::All => true,
-            LayeredMaterials::DefaultUvOnly => material.layers.iter().all(|l| l.uv_mode == 3),
-        }
-    }
 }
 
 /// A GPU buffer plus its allocation.
@@ -932,8 +919,7 @@ impl Scene {
             identity_skin_set,
             legacy_material_set,
         };
-        // Map props and actors shade their material layers; sky models only
-        // where we can (see `LayeredMaterials::DefaultUvOnly`).
+        // Map props, actors and sky models shade their material layers.
         let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: LayeredMaterials| {
             build_mesh(
                 device, allocator, queue, command_pool, descriptor_pool, &shared, model, Some(fs),
@@ -952,7 +938,7 @@ impl Scene {
         let mut sky_light = [dark; 2];
         for (i, b) in Backdrop::ALL.into_iter().enumerate() {
             match backdrop::sky_path(fs, b.sky_id()) {
-                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b| upload(m, r, t, b, None, LayeredMaterials::DefaultUvOnly)) {
+                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b| upload(m, r, t, b, None, LayeredMaterials::All)) {
                     Ok((meshes, light)) => {
                         // The dome goes first: everything else draws over it.
                         match build_dome_mesh(device, allocator, &shared) {
@@ -1850,15 +1836,14 @@ fn build_mesh(
             .map(|m| Blend::from_material(m.blend))
             .unwrap_or(Blend::Opaque);
 
-        if let Some(m) = material.filter(|m| layered.covers(m) && atlas_set.is_none() && !m.layers.is_empty()) {
-            // A layer 0 with no colour map at all (e.g. the login planet's
-            // material 11, blend 4, Glow_001 only on layer 1) needs a combine
-            // other than the forward base+top one this path implements: the
-            // client picks the layer combine from a per-material shader
-            // permutation key that isn't decoded yet. Drawn with our combine it
-            // becomes a solid yellow slab across the planet, so it stays left out
-            // as before. **PROVISIONAL** until the permutation key is decoded.
-            if m.layers[0].texture_a.and_then(|t| model.textures.get(t)).is_none_or(|t| t.path.is_empty()) {
+        if let Some(m) = material.filter(|m| layered == LayeredMaterials::All && atlas_set.is_none() && !m.layers.is_empty()) {
+            // Soft-particle materials (flag 0x2000) fade against the scene
+            // depth, which this renderer doesn't copy yet. The one in the
+            // PreGame scenes, the login planet's material 11 (blend 4, family
+            // 6, Glow_001 on layer 1), draws as a solid yellow band across the
+            // planet without it, where the real client shows none, so they are
+            // left out until the fade exists. **PROVISIONAL**.
+            if m.flags & 0x2000 != 0 {
                 continue;
             }
             // Texture slots as `ModelPS` binds them: t0..t3 the layers' colour

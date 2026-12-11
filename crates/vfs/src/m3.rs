@@ -257,9 +257,37 @@ pub struct Material {
     pub type_id: u32,
     pub flags: u32,
     pub blend: u32,
+    /// Layer-combine mode (record `+0x10`). The client maps it through
+    /// `DAT_140b64088` to the pixel-shader family that combines the layers
+    /// (`FUN_14030e690`); see [`Material::combine_family`].
+    pub combine: u32,
 }
 
 impl Material {
+    /// The `ModelPS` layer-combine family for [`Material::combine`]
+    /// (`DAT_140b64088`: modes 0..11 → 0, 1, 2, 3, 4, 5, 6, 6, 7, 7, 8, 8; out of
+    /// range → 0, as `FUN_14030e690` leaves it).
+    pub fn combine_family(&self) -> u32 {
+        const FAMILY: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 6, 7, 7, 8, 8];
+        FAMILY.get(self.combine as usize).copied().unwrap_or(0)
+    }
+
+    /// Whether layer `i` takes any channel from its textures (a non-zero
+    /// source). The client sets a shader-key bit per such layer
+    /// (`FUN_14030e690`; layer 1 only in families above 0, layers 2–3 only
+    /// above 5), and only those layers' channels read the textures: the
+    /// others use their constant terms alone.
+    pub fn layer_reads_textures(&self, i: usize) -> bool {
+        let family = self.combine_family();
+        let allowed = match i {
+            0 => true,
+            1 => family > 0,
+            2 | 3 => family > 5,
+            _ => false,
+        };
+        allowed && self.layers.get(i).is_some_and(|l| l.sources.iter().any(|&s| s != 0))
+    }
+
     /// Blend mode 1: alpha-tested cutout (reference `BlendAlphaTest`, ref 0.5).
     pub fn is_alpha_tested(&self) -> bool {
         self.blend == 1
@@ -682,6 +710,7 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
     for i in 0..count {
         let r = data + i * MATERIAL_RECORD_SIZE;
         let type_id = u32_at(bytes, r + 0x08)?;
+        let combine = u32_at(bytes, r + 0x10)?;
         let flags = u32_at(bytes, r + 0x0C)?;
         let blend = u32_at(bytes, r + 0x14)?;
 
@@ -732,6 +761,7 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
         materials.push(Material {
             layers,
             type_id,
+            combine,
             flags,
             blend,
         });
@@ -1417,6 +1447,25 @@ mod tests {
         // A constant source carries its value in w.
         let c = layer([0; 5], [0; 5], [Some(0.5); 5]);
         assert_eq!(c.channel_selector(4), [0.0, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn combine_family_and_texture_bits_follow_the_client() {
+        let textured = layer([0, 1, 0, 0, 0], [0; 5], [None; 5]);
+        let constant = layer([0; 5], [0; 5], [None; 5]);
+        let material = |combine, layers: Vec<MaterialLayer>| Material { layers, type_id: 0, flags: 0, blend: 4, combine };
+        // Modes 6 and 7 share family 6; out-of-range modes fall back to 0.
+        assert_eq!(material(7, vec![]).combine_family(), 6);
+        assert_eq!(material(11, vec![]).combine_family(), 8);
+        assert_eq!(material(12, vec![]).combine_family(), 0);
+        // Layer 1's bit needs a family above 0, layers 2-3 one above 5.
+        let four = vec![textured.clone(), textured.clone(), textured.clone(), constant.clone()];
+        let m = material(0, four.clone());
+        assert!(m.layer_reads_textures(0) && !m.layer_reads_textures(1));
+        let m = material(4, four.clone());
+        assert!(m.layer_reads_textures(1) && !m.layer_reads_textures(2));
+        let m = material(6, four);
+        assert!(m.layer_reads_textures(2) && !m.layer_reads_textures(3));
     }
     use super::*;
 
