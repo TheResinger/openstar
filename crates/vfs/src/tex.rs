@@ -74,6 +74,17 @@ fn level_size(f: &FormatDesc, width: u32, height: u32) -> usize {
     (row * (((h + f.height_add) >> f.height_shift) as u64)) as usize
 }
 
+/// Whether a `.tex` is stored as raw single-channel luminance (format 6, `L8`).
+/// The client uploads L8 as a one-channel GPU texture (`R8_UNORM`), so shaders
+/// see `(l, 0, 0, 1)` where [`decode`] yields `(l, l, l, 255)`; callers that
+/// emulate a shader reading more than red need to know.
+pub fn is_luminance8(bytes: &[u8]) -> bool {
+    bytes.len() >= DATA_START
+        && u32_at(bytes, 0) == MAGIC
+        && u32_at(bytes, 0x20) == 0 // raw storage
+        && u32_at(bytes, 0x1C) == 6
+}
+
 /// Decode a `.tex`'s full-resolution image to RGBA8.
 pub fn decode(bytes: &[u8]) -> Result<Texture> {
     let err = |detail: &str| VfsError::Decompress {

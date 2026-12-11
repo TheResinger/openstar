@@ -41,8 +41,18 @@ legitimately differ from the reference shots. Only compare structure and texturi
   (`costume::underwear_visuals`). Mordesh M and Draken M have none in the table
   (Mordesh M's shorts are part of its base skin).
 - [ ] Underwear should hide when legs/chest gear is equipped (gear not layered yet).
-- [ ] Dyes (`skinDyeMap` + `dyeChannelFlags`) not applied; Mordesh hair renders its
-  undyed grey.
+- [x] Dyes (`skinDyeMap` + `itemColorSetId` / server `dye_data`). Reverse-engineered
+  from the client's atlas compositor + `Shaders/ComponentPS`; implemented in
+  `crates/client/src/dye.rs` (write-up in `CHARACTER_CUSTOMIZATION.md`, "Dyes").
+  Verified against the references: Mordesh F with `OPENSTAR_DYE_SET=28:40`
+  (Hair_Purple) matches the purple-haired reference; every Aurin F hair colour
+  (Gold/Blue/White/Orange/Green…) now renders its named colour, where before all
+  of them showed the shared purple colour map; Mordesh F `Eye_Orange_01` gives
+  orange irises and glow tanks. The fake roster's Mordesh M hair (2602) has no
+  colour set at all, so it is legitimately undyed grey; a real character's
+  colour arrives via the server `dye_data`. Live check (`--dump-account`): the real
+  Mordesh Woman's hair is display 5996 `Hair_Purple_07` → ramp row 28, the same
+  purple that matches her reference shot.
 
 ## Aurin — Female
 
