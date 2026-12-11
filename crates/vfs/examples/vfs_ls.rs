@@ -58,6 +58,18 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // `grep:<substr>` lists every path containing `substr` (case-insensitive).
+        Some(t) if t.starts_with("grep:") => {
+            let needle = t["grep:".len()..].to_ascii_lowercase();
+            for archive in fs.archives() {
+                for (path, file) in archive.walk() {
+                    if path.to_ascii_lowercase().contains(&needle) {
+                        println!("{}://{path}  ({} bytes)", archive.name(), file.uncompressed_size);
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
         // `find:substr` — search every archive's paths for a case-insensitive
         // substring and print the matches.
         Some(q) if q.starts_with("find:") => {
@@ -118,6 +130,10 @@ fn main() -> ExitCode {
                             }
                             std::fs::write(&out, ppm).ok();
                             println!("wrote preview {out}");
+                        } else if out.ends_with(".rgba") {
+                            // Raw RGBA8 (alpha kept), dimensions in the line above.
+                            std::fs::write(&out, &t.rgba).ok();
+                            println!("wrote raw {out} ({}x{})", t.width, t.height);
                         }
                     }
                     ExitCode::SUCCESS
@@ -156,6 +172,39 @@ fn main() -> ExitCode {
         // its columns. With no suffix, prints the field list and the first few
         // records; `@id` dumps the single record with that id (all fields); a
         // trailing `#substr` filters which columns are shown.
+        // `tblgrep:<table path>|<substr>` prints every record with a field whose
+        // value contains `substr` (case-insensitive), non-zero fields only.
+        Some(q) if q.starts_with("tblgrep:") => {
+            let Some((path, needle)) = q["tblgrep:".len()..].split_once('|') else {
+                eprintln!("usage: tblgrep:<table path>|<substr>");
+                return ExitCode::FAILURE;
+            };
+            let needle = needle.to_lowercase();
+            let table = match fs.read(path).map(|b| openstar_vfs::tbl::Tbl::parse(&b)) {
+                Ok(Ok(t)) => t,
+                _ => {
+                    eprintln!("can't read table {path}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            for rec in 0..table.record_count() {
+                let vals: Vec<(String, String)> = table
+                    .fields()
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, f)| (f.name.clone(), table.display(rec, fi)))
+                    .collect();
+                if vals.iter().any(|(_, v)| v.to_lowercase().contains(&needle)) {
+                    let line: Vec<String> = vals
+                        .into_iter()
+                        .filter(|(_, v)| !v.is_empty() && v != "0")
+                        .map(|(n, v)| format!("{n}={v}"))
+                        .collect();
+                    println!("{}", line.join(" "));
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Some(q) if q.starts_with("tbl:") => {
             let spec = &q["tbl:".len()..];
             let (spec, field_filter) = match spec.split_once('#') {
@@ -260,13 +309,19 @@ fn main() -> ExitCode {
                             .and_then(|ti| m.textures.get(ti))
                             .map(|t| t.path.as_str())
                             .unwrap_or("<none>");
+                        let key = m.geoset_key(s.geoset_id);
                         println!(
-                            "  submesh {i}: idx {}..+{}  vtx {}..+{}  mat {:?}  tex {tex}",
+                            "  submesh {i}: idx {}..+{}  vtx {}..+{}  mat {:?}  geoset {} key {:?}{} anat {} flags 0x{:02X}  tex {tex}",
                             s.start_index,
                             s.index_count,
                             s.start_vertex,
                             s.vertex_count,
                             s.material,
+                            s.geoset_id,
+                            key,
+                            if m.geoset_default_on(s.geoset_id) { " default" } else { "" },
+                            s.anatomy_id,
+                            s.flags,
                         );
                     }
                     for (i, mat) in m.materials.iter().enumerate() {

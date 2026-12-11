@@ -277,6 +277,17 @@ impl Tbl {
         let at = self.record_start + offset;
         read_wide_until_nul(&self.data, at)
     }
+
+    /// Render any field of a record as text, by its declared type (debugging aid).
+    pub fn display(&self, record_index: usize, field: usize) -> String {
+        match self.fields.get(field).map(|f| f.field_type) {
+            Some(FieldType::String) => self.get_string(record_index, field),
+            Some(FieldType::Single) => format!("{}", self.get_single(record_index, field)),
+            Some(FieldType::ULong) => format!("{}", self.get_ulong(record_index, field)),
+            Some(_) => format!("{}", self.get_uint(record_index, field)),
+            None => String::new(),
+        }
+    }
 }
 
 /// Round `value` up to the next multiple of `to` (a power of two).
