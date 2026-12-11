@@ -124,12 +124,18 @@ impl MaterialUniform {
         // Our alpha pipeline is premultiplied and our additive one is
         // SRC_ALPHA/ONE, so: 1 = premultiply by the output alpha (blend 2),
         // 2 = colour × opacity with alpha 1 (blend 3, ONE/ONE), 3 = colour ×
-        // opacity with the output alpha (blend 4, SRC_ALPHA/ONE).
+        // opacity with the output alpha (blend 4, SRC_ALPHA/ONE). The
+        // modulating blends lerp from a neutral colour (cb2[0].xyz) to the
+        // colour by opacity: white for blend 5 (DEST_COLOR/ZERO, `DAT_140c79710`)
+        // and 0.5 for blend 6 (DEST_COLOR/SRC_COLOR, 2 × src × dst). Both draw
+        // through the 2× pipeline: 4 = blend 6 as is, 5 = blend 5 halved.
         let mode = match Blend::from_material(material.blend) {
             Blend::Opaque => 0.0,
             Blend::Alpha => 1.0,
             Blend::Additive if material.blend == 4 => 3.0,
             Blend::Additive => 2.0,
+            Blend::Modulate if material.blend == 5 => 5.0,
+            Blend::Modulate => 4.0,
         };
         // Alpha test (cb2[1].xy): blend 1 cuts out at 0.5 with full output
         // alpha; blend 0 never discards; the blended ones discard below 1/255.
@@ -192,14 +198,24 @@ enum Blend {
     Alpha,
     /// Additive (city lights, atmosphere glow, stars).
     Additive,
+    /// Multiplies what is behind: blends 5 (DEST_COLOR/ZERO) and 6
+    /// (DEST_COLOR/SRC_COLOR), both through one 2 × src × dst pipeline (see
+    /// `MaterialUniform::from_material`). Layered materials only; the legacy
+    /// path draws them as [`Blend::Alpha`], as before.
+    Modulate,
 }
 
 impl Blend {
+    /// The order the blend groups draw in, following the client's sort
+    /// priorities (`FUN_14032ac20`: blend 2 → 1, 5/6 → 2, 3/4 → 4).
+    const DRAW_ORDER: [Blend; 4] = [Blend::Opaque, Blend::Alpha, Blend::Modulate, Blend::Additive];
+
     /// Classify an M3 material blend value (see `M3Material` blend constants).
     fn from_material(blend: u32) -> Blend {
         match blend {
             0 | 1 => Blend::Opaque,            // opaque / alpha-test
             3 | 4 | 9 | 10 => Blend::Additive, // additive variants
+            5 | 6 => Blend::Modulate,          // multiply / 2× modulate
             _ => Blend::Alpha,                 // 2 (alpha) and other translucent modes
         }
     }
@@ -280,6 +296,7 @@ fn build_dome_mesh(
         opaque_draws: vec![draw],
         alpha_draws: Vec::new(),
         additive_draws: Vec::new(),
+        modulate_draws: Vec::new(),
         billboard: false,
         anchor: Vec3::ZERO,
         rotation: Mat4::IDENTITY,
@@ -404,6 +421,7 @@ struct Mesh {
     opaque_draws: Vec<DrawCall>,
     alpha_draws: Vec<DrawCall>,
     additive_draws: Vec<DrawCall>,
+    modulate_draws: Vec<DrawCall>,
     /// A camera-facing sprite (e.g. the sun): its flat quad is re-oriented each
     /// frame to face the camera, pivoting about [`anchor`](Self::anchor).
     billboard: bool,
@@ -487,9 +505,11 @@ struct Pipelines {
     scene_opaque: vk::Pipeline,
     scene_alpha: vk::Pipeline,
     scene_additive: vk::Pipeline,
+    scene_modulate: vk::Pipeline,
     sky_opaque: vk::Pipeline,
     sky_alpha: vk::Pipeline,
     sky_additive: vk::Pipeline,
+    sky_modulate: vk::Pipeline,
 }
 
 impl Pipelines {
@@ -498,9 +518,11 @@ impl Pipelines {
             (false, Blend::Opaque) => self.scene_opaque,
             (false, Blend::Alpha) => self.scene_alpha,
             (false, Blend::Additive) => self.scene_additive,
+            (false, Blend::Modulate) => self.scene_modulate,
             (true, Blend::Opaque) => self.sky_opaque,
             (true, Blend::Alpha) => self.sky_alpha,
             (true, Blend::Additive) => self.sky_additive,
+            (true, Blend::Modulate) => self.sky_modulate,
         }
     }
 }
@@ -675,6 +697,9 @@ pub struct Scene {
     backdrop: Backdrop,
     /// Each screen's sky meshes, indexed like [`Backdrop::ALL`].
     skies: [Vec<Mesh>; 2],
+    /// The animator of each sky mesh (parallel to `skies`), for skinned sky
+    /// models.
+    sky_animators: [Vec<Option<PropAnimator>>; 2],
     /// One uploaded mesh per distinct prop or actor model.
     prop_meshes: Vec<PropMesh>,
     /// The map's props near either screen, placed in world space.
@@ -862,9 +887,11 @@ impl Scene {
             scene_opaque: build(true, true, Blend::Opaque)?,
             scene_alpha: build(true, false, Blend::Alpha)?,
             scene_additive: build(true, false, Blend::Additive)?,
+            scene_modulate: build(true, false, Blend::Modulate)?,
             sky_opaque: build(false, false, Blend::Opaque)?,
             sky_alpha: build(false, false, Blend::Alpha)?,
             sky_additive: build(false, false, Blend::Additive)?,
+            sky_modulate: build(false, false, Blend::Modulate)?,
         };
 
         unsafe {
@@ -929,6 +956,7 @@ impl Scene {
 
         // --- skies -----------------------------------------------------------
         let mut skies: [Vec<Mesh>; 2] = [Vec::new(), Vec::new()];
+        let mut sky_animators: [Vec<Option<PropAnimator>>; 2] = [Vec::new(), Vec::new()];
         let dark = ModelLighting {
             sh: [[0.0; 3]; SH_COEFFICIENTS],
             dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
@@ -938,14 +966,20 @@ impl Scene {
         let mut sky_light = [dark; 2];
         for (i, b) in Backdrop::ALL.into_iter().enumerate() {
             match backdrop::sky_path(fs, b.sky_id()) {
-                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b| upload(m, r, t, b, None, LayeredMaterials::All)) {
+                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b, pose| upload(m, r, t, b, pose, LayeredMaterials::All)) {
                     Ok((meshes, light)) => {
                         // The dome goes first: everything else draws over it.
                         match build_dome_mesh(device, allocator, &shared) {
-                            Ok(dome) => skies[i].push(dome),
+                            Ok(dome) => {
+                                skies[i].push(dome);
+                                sky_animators[i].push(None);
+                            }
                             Err(e) => log::warn!("{b:?} sky dome: {e}"),
                         }
-                        skies[i].extend(meshes);
+                        for (mesh, animator) in meshes {
+                            skies[i].push(mesh);
+                            sky_animators[i].push(animator);
+                        }
                         sky_light[i] = light;
                         log::info!(
                             "{b:?} sky {path}: model SH DC {:?}, light {:?} toward {:?}",
@@ -1093,6 +1127,7 @@ impl Scene {
             sky_light,
             backdrop: Backdrop::Login,
             skies,
+            sky_animators,
             prop_meshes,
             props,
             login_rig,
@@ -1350,6 +1385,13 @@ impl Scene {
                 write_skin_buffer(buf, &anim.pose(elapsed_ms));
             }
         }
+        for (meshes, animators) in self.skies.iter_mut().zip(&self.sky_animators) {
+            for (mesh, anim) in meshes.iter_mut().zip(animators) {
+                if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
+                    write_skin_buffer(buf, &anim.pose(elapsed_ms));
+                }
+            }
+        }
         if let Some(c) = &mut self.character {
             // The body's skinning matrices this frame; reused to drive the pieces.
             let body_skin = match &c.animator {
@@ -1543,13 +1585,13 @@ impl Scene {
                 } else {
                     mvp_sky * mesh.rotation
                 };
-                for blend in [Blend::Opaque, Blend::Alpha, Blend::Additive] {
+                for blend in Blend::DRAW_ORDER {
                     self.draw_mesh(cb, mesh, mvp, Some(sky_camera), light, true, vk::CullModeFlags::NONE, blend, item);
                 }
             }
             // Then the scene, one blend pass at a time across every mesh, so
             // translucent surfaces land over all the opaque ones.
-            for blend in [Blend::Opaque, Blend::Alpha, Blend::Additive] {
+            for blend in Blend::DRAW_ORDER {
                 for (item, &(mesh, world, cull)) in items.iter().enumerate() {
                     // The camera in the mesh's model space, for the layered
                     // path's fades: the eye, and the view direction mapped so
@@ -1584,6 +1626,7 @@ impl Scene {
             Blend::Opaque => &mesh.opaque_draws,
             Blend::Alpha => &mesh.alpha_draws,
             Blend::Additive => &mesh.additive_draws,
+            Blend::Modulate => &mesh.modulate_draws,
         };
         if draws.is_empty() {
             return;
@@ -1693,9 +1736,11 @@ impl Drop for Scene {
                 self.pipelines.scene_opaque,
                 self.pipelines.scene_alpha,
                 self.pipelines.scene_additive,
+                self.pipelines.scene_modulate,
                 self.pipelines.sky_opaque,
                 self.pipelines.sky_alpha,
                 self.pipelines.sky_additive,
+                self.pipelines.sky_modulate,
             ] {
                 self.device.destroy_pipeline(p, None);
             }
@@ -1779,6 +1824,7 @@ fn build_mesh(
     let mut opaque_draws = Vec::new();
     let mut alpha_draws = Vec::new();
     let mut additive_draws = Vec::new();
+    let mut modulate_draws = Vec::new();
 
     // Load a texture by path into a descriptor set, caching by path (white on
     // failure). Used by the embedded-texture path when there is no skin atlas.
@@ -1882,6 +1928,7 @@ fn build_mesh(
                 Blend::Opaque => &mut opaque_draws,
                 Blend::Alpha => &mut alpha_draws,
                 Blend::Additive => &mut additive_draws,
+                Blend::Modulate => &mut modulate_draws,
             };
             list.push(draw);
             layered_draws.push((blend, list.len() - 1, views, offset));
@@ -1952,7 +1999,7 @@ fn build_mesh(
         };
         match blend {
             Blend::Opaque => opaque_draws.push(draw),
-            Blend::Alpha => alpha_draws.push(draw),
+            Blend::Alpha | Blend::Modulate => alpha_draws.push(draw),
             Blend::Additive => additive_draws.push(draw),
         }
     }
@@ -1973,6 +2020,7 @@ fn build_mesh(
                 Blend::Opaque => &mut opaque_draws,
                 Blend::Alpha => &mut alpha_draws,
                 Blend::Additive => &mut additive_draws,
+                Blend::Modulate => &mut modulate_draws,
             };
             list[index].material_set = set;
         }
@@ -1999,6 +2047,7 @@ fn build_mesh(
         opaque_draws,
         alpha_draws,
         additive_draws,
+        modulate_draws,
         billboard,
         anchor,
         rotation,
@@ -2010,15 +2059,23 @@ fn build_mesh(
     })
 }
 
+/// Uploads one sky model: `(model, rotation, tint, billboard, pose)`.
+type SkyUpload<'a> = dyn Fn(&Model, Mat4, Vec4, bool, Option<&[Mat4]>) -> Result<Mesh> + 'a;
+
+/// A loaded sky's meshes, each with its animator when skinned, and the SH it
+/// lights models with.
+type SkyMeshes = (Vec<(Mesh, Option<PropAnimator>)>, ModelLighting);
+
 /// Load a sky: parse the `.sky` at `path`, then upload each model it names with
-/// `upload(model, rotation, tint, billboard)`. Individual models that fail to
-/// load are skipped. Also returns the SH the sky lights models with at the
+/// `upload(model, rotation, tint, billboard, pose)`. Individual models that fail
+/// to load are skipped. Skinned sky models come back with the animator that
+/// loops their sequence. Also returns the SH the sky lights models with at the
 /// scene's time of day.
 fn load_sky_meshes(
     fs: &FileSystem,
     path: &str,
-    upload: &dyn Fn(&Model, Mat4, Vec4, bool) -> Result<Mesh>,
-) -> Result<(Vec<Mesh>, ModelLighting)> {
+    upload: &SkyUpload,
+) -> Result<SkyMeshes> {
     let bytes = fs.read(path)?;
     let sky = Sky::parse(&bytes)?;
     let light = sky.model_lighting(backdrop::SCENE_TIME_OF_DAY);
@@ -2099,8 +2156,22 @@ fn load_sky_meshes(
         // sits on the camera and smears across the view. Measure only indexed
         // (rendered) vertices — unreferenced padding verts often sit at the
         // origin and must not count. Real shells keep well clear of it.
+        // Skinned models are left out: their bones move the geometry away
+        // from where it is authored.
+        //
+        // Sky models with a skeleton play their sequence: the
+        // `Sky_HalonRing_Nebula_002` cards are authored around the origin
+        // and the sky origin's far side (+Z), and its bones carry them out to
+        // z ≈ −2.3..−3.8, in front of the login camera and behind the planet.
+        // Drawn in the bind pose they were all behind the camera. The client
+        // drives sequence 150 from the time of day instead for models whose
+        // per-model flag (`vtbl+0xc0`) has bit 1 (`FUN_1407d6080`); no PreGame
+        // sky model sets it, and that mode is not implemented. Otherwise the
+        // sequence loops on the scene clock like a map prop's
+        // ([`PropAnimator`], **PROVISIONAL** as there).
+        let animator = if is_skinned(&model) { PropAnimator::new(&model) } else { None };
         const SKY_ORIGIN_CLEARANCE: f32 = 1e-3;
-        if !billboard {
+        if !billboard && animator.is_none() {
             let nearest = model
                 .indices
                 .iter()
@@ -2116,8 +2187,9 @@ fn load_sky_meshes(
             }
         }
 
-        match upload(&model, rotation, tint, billboard) {
-            Ok(mesh) => meshes.push(mesh),
+        let pose = animator.as_ref().map(|a| a.pose(0.0));
+        match upload(&model, rotation, tint, billboard, pose.as_deref()) {
+            Ok(mesh) => meshes.push((mesh, animator)),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
         }
     }
@@ -2701,6 +2773,17 @@ fn build_pipeline(
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::ADD),
+        // The client's blend 6, DEST_COLOR/SRC_COLOR = 2 × src × dst (blend 5,
+        // DEST_COLOR/ZERO, comes through it with its colour halved).
+        Blend::Modulate => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::DST_COLOR)
+            .dst_color_blend_factor(vk::BlendFactor::SRC_COLOR)
             .color_blend_op(vk::BlendOp::ADD)
             .src_alpha_blend_factor(vk::BlendFactor::ZERO)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE)
