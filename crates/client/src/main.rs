@@ -23,7 +23,7 @@ mod ui_render;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
-use openstar_net::{Character, NetEvent, NetHandle, ServerConfig, Status};
+use openstar_net::{ChangeWorld, Character, NetEvent, NetHandle, ServerConfig, Status};
 use openstar_vfs::FileSystem;
 use renderer::GfxContext;
 use std::sync::Arc;
@@ -39,6 +39,9 @@ struct LoginState {
     log: Vec<String>,
     characters: Vec<Character>,
     selected: Option<u64>,
+    /// The world the server last told us to load (`ServerChangeWorld`). Not
+    /// loaded yet: kept for the world renderer (WORLD_LOADING.md).
+    world: Option<ChangeWorld>,
 }
 
 impl LoginState {
@@ -68,6 +71,7 @@ impl LoginState {
         LoginState {
             status,
             log: vec!["Openstar client ready.".into()],
+            world: None,
             characters,
             selected,
         }
@@ -364,6 +368,13 @@ impl App {
                 let login = &mut self.login;
                 self.lua
                     .enter_character_select(&roster, |line| login.push_log(line));
+            }
+            NetEvent::ChangeWorld(cw) => {
+                log::info!(
+                    "ChangeWorld: world {} at {:?} yaw {} pitch {}",
+                    cw.world_id, cw.position, cw.yaw, cw.pitch
+                );
+                self.login.world = Some(cw);
             }
         }
     }
@@ -675,6 +686,7 @@ fn dump_account(
             Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
             Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("login failed: {e}"),
             Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
+            Ok(NetEvent::ChangeWorld(_)) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 anyhow::bail!("net thread ended before returning characters")
