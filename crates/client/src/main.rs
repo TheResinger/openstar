@@ -535,6 +535,16 @@ fn main() -> anyhow::Result<()> {
         let password = args.get(i + 2).cloned().unwrap_or_default();
         return dump_account(&cfg, &data_cfg, &email, &password);
     }
+    // Dev tool: `--dump-change-world <email> <password> [<character index>]`
+    // logs in, enters the world with that character (default the first) and
+    // prints the decoded ServerChangeWorld with its World.tbl row (no window).
+    // This really enters the world on the server.
+    if let Some(i) = args.iter().position(|a| a == "--dump-change-world") {
+        let email = args.get(i + 1).cloned().unwrap_or_default();
+        let password = args.get(i + 2).cloned().unwrap_or_default();
+        let index = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(0);
+        return dump_change_world(&cfg, &data_cfg, &email, &password, index);
+    }
     // Dev tool: `--dump-backdrop [<race> <sex> <faction>]` prints where the
     // PreGame scenes put their cameras, actors and props (no window).
     if let Some(i) = args.iter().position(|a| a == "--dump-backdrop") {
@@ -671,6 +681,33 @@ fn dump_account(
     let dir = data_cfg.resolve_data_dir();
     let fs = FileSystem::mount(&dir)?;
 
+    let (_handle, characters) = login_for_characters(cfg, email, password)?;
+
+    println!("\n=== {} character(s) ===", characters.len());
+    for ch in &characters {
+        println!(
+            "\n# {} (id {}, race {}, sex {}, level {})",
+            ch.name, ch.id, ch.race, ch.sex, ch.level
+        );
+        let mut vis: Vec<_> = ch
+            .appearance
+            .iter()
+            .map(|v| (v.slot, v.display_id))
+            .collect();
+        vis.sort();
+        println!("  appearance slots: {vis:?}");
+        print_costume(&fs, ch);
+    }
+    Ok(())
+}
+
+/// Log in through the real net stack and wait for the character list (dev
+/// tools). The handle is returned so the session stays open.
+fn login_for_characters(
+    cfg: &ServerConfig,
+    email: &str,
+    password: &str,
+) -> anyhow::Result<(NetHandle, Vec<Character>)> {
     println!("connecting to {}:{} as {email}", cfg.host, cfg.port);
     let handle = openstar_net::connect(cfg.clone());
     handle.submit_credentials(email.to_string(), password.to_string());
@@ -693,21 +730,73 @@ fn dump_account(
             }
         }
     };
+    Ok((handle, characters))
+}
+
+/// Enter the world with character `index` and print the decoded
+/// `ServerChangeWorld` next to the character list's saved location and the
+/// world's `World.tbl` row (dev tool; see `--dump-change-world`).
+fn dump_change_world(
+    cfg: &ServerConfig,
+    data_cfg: &DataConfig,
+    email: &str,
+    password: &str,
+    index: usize,
+) -> anyhow::Result<()> {
+    let fs = FileSystem::mount(&data_cfg.resolve_data_dir())?;
+    let (handle, characters) = login_for_characters(cfg, email, password)?;
 
     println!("\n=== {} character(s) ===", characters.len());
-    for ch in &characters {
+    for (i, ch) in characters.iter().enumerate() {
         println!(
-            "\n# {} (id {}, race {}, sex {}, level {})",
-            ch.name, ch.id, ch.race, ch.sex, ch.level
+            "  [{i}] {} (id {}): world {} zone {} at {:?} yaw {} pitch {}",
+            ch.name, ch.id, ch.world_id, ch.world_zone_id, ch.position, ch.yaw, ch.pitch
         );
-        let mut vis: Vec<_> = ch
-            .appearance
-            .iter()
-            .map(|v| (v.slot, v.display_id))
-            .collect();
-        vis.sort();
-        println!("  appearance slots: {vis:?}");
-        print_costume(&fs, ch);
+    }
+    let ch = characters
+        .get(index)
+        .ok_or_else(|| anyhow::anyhow!("no character at index {index}"))?;
+    println!("\nentering world with [{index}] {}", ch.name);
+    handle.select_character(ch.id);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut change: Option<ChangeWorld> = None;
+    loop {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        match handle.events.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(NetEvent::ChangeWorld(cw)) => change = Some(cw),
+            Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
+            Ok(NetEvent::Status(Status::InWorld)) => {
+                println!("  [net] status InWorld");
+                break;
+            }
+            Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("entering world failed: {e}"),
+            Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
+            Ok(NetEvent::Characters(_)) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    handle.disconnect();
+
+    let cw = change.ok_or_else(|| anyhow::anyhow!("no ServerChangeWorld received"))?;
+    println!("\n=== ServerChangeWorld ===");
+    println!("  world_id  {}", cw.world_id);
+    println!("  position  {:?}", cw.position);
+    println!("  yaw/pitch {} / {}", cw.yaw, cw.pitch);
+    println!(
+        "  vs character list: world {} at {:?} yaw {} pitch {}",
+        ch.world_id, ch.position, ch.yaw, ch.pitch
+    );
+    let field = |f: &str| {
+        backdrop::table_string(&fs, "ClientData://DB/World.tbl", cw.world_id, f)
+            .unwrap_or_else(|| "-".into())
+    };
+    println!("\n=== World.tbl row {} ===", cw.world_id);
+    for f in ["assetPath", "screenPath", "screenModelPath"] {
+        println!("  {f:16} {}", field(f));
     }
     Ok(())
 }

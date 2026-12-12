@@ -146,7 +146,8 @@ pub fn sky_path(fs: &FileSystem, sky_id: u32) -> Option<String> {
     table_string(fs, "ClientData://DB/WorldSky.tbl", sky_id, "assetPath").map(|p| qualify(&p))
 }
 
-fn table_string(fs: &FileSystem, table: &str, id: u32, field: &str) -> Option<String> {
+/// A string field of a `.tbl` row, `None` when the row or field is missing or empty.
+pub(crate) fn table_string(fs: &FileSystem, table: &str, id: u32, field: &str) -> Option<String> {
     let tbl = fs.read(table).ok().and_then(|b| Tbl::parse(&b).ok())?;
     let record = tbl.record_for_id(id)?;
     let field = tbl.field_index(field)?;
