@@ -107,6 +107,8 @@ The renderer can be checked without anyone looking at the screen:
   `--dump-atlas <race> <sex> <out_dir>` writes the composited skin atlas;
   `--dump-account <email> <password>` logs in to the live server and dumps
   each character's real costume. `OPENSTAR_ATLAS_SKIP=<slot>,...` drops atlas layers.
+  `--dump-change-world <email> <password> [<index>]` enters the world with
+  that character and prints the decoded `ServerChangeWorld` and its World.tbl row.
 - Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
   `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
   `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning
