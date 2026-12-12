@@ -33,8 +33,8 @@ fn main() {
             }
         }
         println!(
-            "  submesh {i}: mat {:?} geoset {} anat {} flags 0x{:02X} verts {} uv0 u {:.3}..{:.3} v {:.3}..{:.3}   uv1 u {:.3}..{:.3} v {:.3}..{:.3}",
-            s.material, s.geoset_id, s.anatomy_id, s.flags, s.vertex_count, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3]
+            "  submesh {i}: mat {:?} geoset {} anat {} flags 0x{:02X} verts {} idx {}+{} uv0 u {:.3}..{:.3} v {:.3}..{:.3}   uv1 u {:.3}..{:.3} v {:.3}..{:.3}",
+            s.material, s.geoset_id, s.anatomy_id, s.flags, s.vertex_count, s.start_index, s.index_count, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3]
         );
         let (mut clo, mut chi, mut wlo, mut whi) = ([255u8; 4], [0u8; 4], [255u8; 4], [0u8; 4]);
         for v in vs {

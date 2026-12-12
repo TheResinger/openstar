@@ -25,7 +25,7 @@ use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
 use crate::costume::Costume;
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use openstar_vfs::m3::{Bone, Model};
-use openstar_vfs::sky::{ModelLighting, Sky, SH_COEFFICIENTS};
+use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -1262,6 +1262,7 @@ impl Scene {
             light_dir: [0.0, 1.0, 0.0],
             light_colour: [0.0; 3],
             sun_colour: [0.0; 3],
+            post: PostProcess::NEUTRAL,
         };
         let mut sky_light = [dark; 2];
         for (i, b) in Backdrop::ALL.into_iter().enumerate() {
@@ -1453,6 +1454,12 @@ impl Scene {
     }
 
     /// Show which PreGame screen's scene.
+    /// The current backdrop's sky post-processing (bloom and colour grade).
+    pub fn post_process(&self) -> PostProcess {
+        let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
+        self.sky_light[screen].post
+    }
+
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
         if self.backdrop != backdrop {
             log::info!("scene: {backdrop:?} backdrop");

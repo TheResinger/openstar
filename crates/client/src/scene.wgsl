@@ -154,49 +154,33 @@ struct Lighting {
 @group(3) @binding(2) var env_map: texture_cube<f32>;
 @group(3) @binding(3) var env_sampler: sampler;
 
-// Second-order SH lighting for a world-space unit normal, in the client's basis
-// and sign convention with no cosine-lobe convolution (`FUN_140262900`; the
-// forward `ModelPS` evaluates the same polynomial from cb0[0..6]).
-fn eval_sh(at: u32, n: vec3<f32>) -> vec3<f32> {
-    let x = n.x;
-    let y = n.y;
-    let z = n.z;
-    var c = lighting.sh[at].rgb * 0.2820948;
-    c += lighting.sh[at + 1u].rgb * (-0.48860252 * y);
-    c += lighting.sh[at + 2u].rgb * (0.48860252 * z);
-    c += lighting.sh[at + 3u].rgb * (-0.48860252 * x);
-    c += lighting.sh[at + 4u].rgb * (1.0925485 * x * y);
-    c += lighting.sh[at + 5u].rgb * (-1.0925485 * z * y);
-    c += lighting.sh[at + 6u].rgb * (0.31539157 * (3.0 * z * z - 1.0));
-    c += lighting.sh[at + 7u].rgb * (-1.0925485 * x * z);
-    c += lighting.sh[at + 8u].rgb * (0.54627424 * (x * x - y * y));
-    return c;
-}
-
 // The sky dome's colour toward world direction `d` (`SkyVS`: SH at the vertex
 // direction plus its gradient band, which we leave out; `SkyPS`: min 1.5).
+// The dome's SH reaches SkyVS packed by `FUN_140262d50` (`FUN_1407cad20`,
+// sky +0xED0: lighting block 1, verified with Frida), so it carries the same
+// irradiance band weights as the model SH.
 fn sky_dome(d: vec3<f32>) -> vec3<f32> {
-    return min(eval_sh(12u, normalize(d)), vec3<f32>(1.5));
+    return min(irradiance_sh(12u, normalize(d)), vec3<f32>(1.5));
 }
 
 // The model SH as the deferred light pass evaluates it: the coefficients
 // packed by `FUN_140262d50` carry the irradiance (cosine-lobe) band weights
 // 1, 2/3 and 1/4 (its constants 0.325735 = 0.48860252 · 2/3, 0.27313712 =
 // 1.0925485 / 4, …), with no directional term.
-fn irradiance_sh(n: vec3<f32>) -> vec3<f32> {
+fn irradiance_sh(at: u32, n: vec3<f32>) -> vec3<f32> {
     let x = n.x;
     let y = n.y;
     let z = n.z;
     let b1 = 0.48860252 * 2.0 / 3.0;
-    var c = lighting.sh[0].rgb * 0.2820948;
-    c += lighting.sh[1].rgb * (-b1 * y);
-    c += lighting.sh[2].rgb * (b1 * z);
-    c += lighting.sh[3].rgb * (-b1 * x);
-    c += lighting.sh[4].rgb * (0.27313712 * x * y);
-    c += lighting.sh[5].rgb * (-0.27313712 * z * y);
-    c += lighting.sh[6].rgb * (0.078847893 * (3.0 * z * z - 1.0));
-    c += lighting.sh[7].rgb * (-0.27313712 * x * z);
-    c += lighting.sh[8].rgb * (0.13656856 * (x * x - y * y));
+    var c = lighting.sh[at].rgb * 0.2820948;
+    c += lighting.sh[at + 1u].rgb * (-b1 * y);
+    c += lighting.sh[at + 2u].rgb * (b1 * z);
+    c += lighting.sh[at + 3u].rgb * (-b1 * x);
+    c += lighting.sh[at + 4u].rgb * (0.27313712 * x * y);
+    c += lighting.sh[at + 5u].rgb * (-0.27313712 * z * y);
+    c += lighting.sh[at + 6u].rgb * (0.078847893 * (3.0 * z * z - 1.0));
+    c += lighting.sh[at + 7u].rgb * (-0.27313712 * x * z);
+    c += lighting.sh[at + 8u].rgb * (0.13656856 * (x * x - y * y));
     return c;
 }
 
@@ -283,7 +267,7 @@ fn deferred_light(
 
     let ambient = mix(light_constant(ids.x, 0u), light_constant(ids.y, 0u), s);
     let diffuse = mix(light_ramp(ids.x, 0u, half_lambert), light_ramp(ids.y, 0u, half_lambert), s);
-    var c = albedo * (irradiance_sh(n) * ambient.rgb + diffuse.rgb * sun * shadow) + emissive;
+    var c = albedo * (irradiance_sh(0u, n) * ambient.rgb + diffuse.rgb * sun * shadow) + emissive;
 
     let lit = 0.2 + 0.8 * shadow;
     let spec = mix(light_ramp(ids.x, 1u, n_h4), light_ramp(ids.y, 1u, n_h4), s);
@@ -497,7 +481,7 @@ fn layered(in: VsOut) -> vec4<f32> {
             clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
         );
     } else {
-        rgb = diffuse * irradiance_sh(world_normal) * in.colour.rgb + emissive;
+        rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
     }
     rgb *= pc.tint.rgb;
 

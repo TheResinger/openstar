@@ -6,8 +6,8 @@
 //! path to an `.m3` plus a sort order, kind and placement track) and the four
 //! **lighting blocks**, which it accumulates into second-order SH the way the
 //! client does (`FUN_1407d3ff0`), plus the sun and light-colour tracks that
-//! make the directional term of model lighting. Fog, clouds and
-//! post-processing are not read yet.
+//! make the directional term of model lighting, and the post-processing
+//! track (bloom and colour grade). Fog and clouds are not read yet.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
 //! version 16, with a fixed `0x4C0`-byte header. Ported from the Ham Sandwich
@@ -401,6 +401,72 @@ pub struct ModelLighting {
     /// `LightSunSkyPS` takes as cb1[9], the colour of the sun's specular term.
     /// Black when the track is empty.
     pub sun_colour: [f32; 3],
+    /// The bloom and colour grade the frame ends with (header 760).
+    pub post: PostProcess,
+}
+
+/// One sample of a sky's post-processing track (header 760, 24 floats per
+/// key): the block the client hands, unchanged, to its bloom chain
+/// (`FUN_140258740`) and to the final `WorldPS` grade (`FUN_140258cc0`).
+/// Verified with Frida on the login screen: the live block equals
+/// `Planets_Character_Login.sky`'s key byte for byte. The field roles come
+/// from how those two functions place the floats in the shader constants.
+/// Floats 4, 5, 10–14 and 18–23 are not used by either pass (**PROVISIONAL**:
+/// the exe also names `LuminanceMin`, `StarBright`, `StarAttenuation`,
+/// `StarAdd`, `Decay`, `Weight` and `Exposure` near `BloomBright`, `BloomAdd`
+/// and `BloomExp`, which may be some of them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostProcess {
+    /// Floats 0–2: the colour the luminance is tinted toward when
+    /// desaturating (`WorldPS` cb0[1].rgb).
+    pub tint: [f32; 3],
+    /// Float 3: the contrast pivot is `tint × pivot_scale` (cb0[2].rgb).
+    pub pivot_scale: f32,
+    /// Float 6: `lerp(luma·tint, colour, saturation)` (cb0[0].y).
+    pub saturation: f32,
+    /// Float 7: `lerp(pivot, colour, contrast)` (cb0[0].z).
+    pub contrast: f32,
+    /// Float 8: final multiplier (cb0[0].w).
+    pub brightness: f32,
+    /// Float 9: the scene colour is raised to this power before the bloom is
+    /// added (cb0[2].w).
+    pub exponent: f32,
+    /// Float 15 (+0x3c): subtracted in `BrightPassPS` (cb0[0].x).
+    pub bloom_threshold: f32,
+    /// Float 16 (+0x40): `AccPS`'s vertex colour, quantised to a byte.
+    pub bloom_intensity: f32,
+    /// Float 17 (+0x44): `BrightPassPS`'s power (cb0[0].y).
+    pub bloom_power: f32,
+}
+
+impl PostProcess {
+    /// No bloom and an identity grade, for a scene without a sky track.
+    /// **PROVISIONAL**: what the client does with an empty track is not traced.
+    pub const NEUTRAL: PostProcess = PostProcess {
+        tint: [0.5; 3],
+        pivot_scale: 1.0,
+        saturation: 1.0,
+        contrast: 1.0,
+        brightness: 1.0,
+        exponent: 1.0,
+        bloom_threshold: 0.0,
+        bloom_intensity: 0.0,
+        bloom_power: 1.0,
+    };
+
+    fn from_record(v: &[f32]) -> PostProcess {
+        PostProcess {
+            tint: [v[0], v[1], v[2]],
+            pivot_scale: v[3],
+            saturation: v[6],
+            contrast: v[7],
+            brightness: v[8],
+            exponent: v[9],
+            bloom_threshold: v[15],
+            bloom_intensity: v[16],
+            bloom_power: v[17],
+        }
+    }
 }
 
 /// The direction toward the sun from its (elevation, azimuth) in degrees:
@@ -425,6 +491,8 @@ pub struct Sky {
     /// Sun track at header 672: direction (elevation, azimuth, 2 reserved) +
     /// RGBA colour (`vtbl+0xc8`, `FUN_1407d7240`, object +0x9d0).
     pub sun: FloatTrack,
+    /// Post-processing track at header 760 ([`PostProcess`]).
+    pub post: FloatTrack,
 }
 
 impl Sky {
@@ -456,7 +524,13 @@ impl Sky {
             .map(|v| [v[4], v[5], v[6]].map(|x| x * LIGHT_COLOUR_SCALE))
             .unwrap_or([0.0; 3]);
         let dome_sh = self.blocks.get(1).map(|b| b.sh(time)).unwrap_or([[0.0; 3]; SH_COEFFICIENTS]);
-        ModelLighting { sh, dome_sh, light_dir, light_colour, sun_colour }
+        let post = self
+            .post
+            .sample(time)
+            .filter(|v| v.len() >= POST_VALUE_SIZE / 4)
+            .map(|v| PostProcess::from_record(&v))
+            .unwrap_or(PostProcess::NEUTRAL);
+        ModelLighting { sh, dome_sh, light_dir, light_colour, sun_colour, post }
     }
 }
 
@@ -484,6 +558,10 @@ const MODEL_RECORD_SIZE: usize = 48;
 const MODEL_TRACK_OFFSET: usize = 24;
 /// Size of one track value: Direction (elev f32, azim f32, 8 reserved) + Tint rgba.
 const MODEL_VALUE_SIZE: usize = 32;
+/// Header offset of the post-processing track descriptor.
+const POST_DESCRIPTOR: usize = 760;
+/// Size of one post-processing record: 24 floats.
+const POST_VALUE_SIZE: usize = 96;
 
 impl Sky {
     /// Parse the model list from a `.sky` file's bytes.
@@ -505,7 +583,8 @@ impl Sky {
             .collect::<Result<Vec<_>>>()?;
         let light_colour = read_float_track(bytes, HEADER_SIZE, 648, 16)?;
         let sun = read_float_track(bytes, HEADER_SIZE, 672, 32)?;
-        Ok(Sky { models, blocks, light_colour, sun })
+        let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
+        Ok(Sky { models, blocks, light_colour, sun, post })
     }
 }
 
@@ -753,6 +832,33 @@ mod tests {
             buf[values + 4 * i..values + 4 * i + 4].copy_from_slice(&c.to_le_bytes());
         }
         buf
+    }
+
+    /// The post track's fields land where `FUN_140258740`/`FUN_140258cc0`
+    /// read them, using the login sky's record; no track is neutral.
+    #[test]
+    fn post_process_track_reads_bloom_and_grade() {
+        let mut buf = vec![0u8; HEADER_SIZE + 16 + POST_VALUE_SIZE];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        assert_eq!(Sky::parse(&buf).unwrap().model_lighting(0).post, PostProcess::NEUTRAL);
+        let d = POST_DESCRIPTOR;
+        buf[d..d + 4].copy_from_slice(&1u32.to_le_bytes());
+        buf[d + 8..d + 16].copy_from_slice(&0u64.to_le_bytes());
+        buf[d + 16..d + 24].copy_from_slice(&16u64.to_le_bytes());
+        let record: [f32; 24] = [
+            0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 1.0, 1.05, 1.05, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.984_375, 1.0, 0.960_937_5, 8.4375, 0.703_125, 0.5625, 0.0, 0.0,
+        ];
+        for (i, v) in record.iter().enumerate() {
+            let at = HEADER_SIZE + 16 + 4 * i;
+            buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let post = Sky::parse(&buf).unwrap().model_lighting(0).post;
+        assert_eq!(post.tint, [0.5; 3]);
+        assert_eq!((post.saturation, post.contrast, post.brightness), (1.0, 1.05, 1.05));
+        assert_eq!(post.exponent, 1.0);
+        assert_eq!((post.bloom_threshold, post.bloom_intensity, post.bloom_power), (0.0, 0.984_375, 1.0));
     }
 
     #[test]

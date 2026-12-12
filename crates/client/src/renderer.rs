@@ -9,6 +9,7 @@
 //! which is what the MVP needs. Pipelining can come later alongside the real
 //! scene renderer.
 
+use crate::post::{self, PostChain};
 use crate::scene::Scene;
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
@@ -69,6 +70,8 @@ pub struct GfxContext {
 
     // Dropped (in this order) before the device in `Drop`:
     scene: Option<Scene>,
+    /// Bloom and colour grade between the scene and the UI (with the scene).
+    post: Option<PostChain>,
     /// The window system's renderer (openstar-ui draw lists).
     ui: Option<UiRenderer>,
     egui: Option<Renderer>,
@@ -225,6 +228,7 @@ impl GfxContext {
             capture_hold: false,
             capture_hold_ui: false,
             scene: None,
+            post: None,
             ui: None,
             egui: Some(egui),
             allocator: Some(allocator),
@@ -240,10 +244,11 @@ impl GfxContext {
             allocator,
             self.queue,
             self.command_pool,
-            self.surface_format.format,
+            post::SCENE_FORMAT,
             self.depth_format,
             fs,
         )?;
+        self.post = Some(PostChain::new(&self.device, allocator, self.surface_format.format, self.extent)?);
         self.scene = Some(scene);
         Ok(())
     }
@@ -345,6 +350,9 @@ impl GfxContext {
         self.depth_image = depth_image;
         self.depth_view = depth_view;
         self.depth_allocation = Some(depth_allocation);
+        if let Some(post) = self.post.as_mut() {
+            post.resize(extent)?;
+        }
         Ok(())
     }
 
@@ -461,9 +469,10 @@ impl GfxContext {
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
-            if let Some(scene) = self.scene.as_ref() {
+            if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_ref()) {
                 // The sky environment cube the scene's lighting reflects.
                 scene.draw_env(cb);
+                post.begin_scene(cb);
 
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
                 depth_barrier(&self.device, cb, self.depth_image);
@@ -472,7 +481,7 @@ impl GfxContext {
                     depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 },
                 };
                 let color_attachment = [vk::RenderingAttachmentInfo::default()
-                    .image_view(view)
+                    .image_view(post.scene_view())
                     .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                     .load_op(vk::AttachmentLoadOp::CLEAR)
                     .store_op(vk::AttachmentStoreOp::STORE)
@@ -492,6 +501,15 @@ impl GfxContext {
                 self.device.cmd_begin_rendering(cb, &rendering_info);
                 scene.draw(cb, extent);
                 self.device.cmd_end_rendering(cb);
+
+                // Bloom and the colour grade write the frame.
+                // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).
+                let settings = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
+                    openstar_vfs::sky::PostProcess::NEUTRAL
+                } else {
+                    scene.post_process()
+                };
+                post.run(cb, &settings, view, extent);
             }
 
             // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --
@@ -649,6 +667,7 @@ impl Drop for GfxContext {
             // and egui renderer return their allocations to the allocator, then
             // the allocator frees device memory.
             drop(self.scene.take());
+            drop(self.post.take());
             drop(self.ui.take());
             drop(self.egui.take());
             self.destroy_depth();
