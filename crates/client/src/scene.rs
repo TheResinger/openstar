@@ -23,6 +23,7 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
 use crate::costume::Costume;
+use crate::env_map::{self, EnvMap, ENV_SIZE};
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::sky::{ModelLighting, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
@@ -486,6 +487,7 @@ impl SceneLighting {
         layout: vk::DescriptorSetLayout,
         capacity: usize,
         tables: Option<&LightingTables>,
+        env_map: &EnvMap,
     ) -> Result<SceneLighting> {
         let bytes = vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * 16) * 4];
         let buffer = upload_buffer(
@@ -515,6 +517,10 @@ impl SceneLighting {
             .buffer(tables.buffer)
             .offset(0)
             .range(vk::WHOLE_SIZE)];
+        let env_info = [vk::DescriptorImageInfo::default()
+            .image_view(env_map.cube_view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let env_sampler_info = [vk::DescriptorImageInfo::default().sampler(env_map.sampler)];
         let writes = [
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -526,6 +532,16 @@ impl SceneLighting {
                 .dst_binding(1)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(&tables_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(2)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&env_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(3)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .image_info(&env_sampler_info),
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
         Ok(SceneLighting { buffer, tables, table_sizes, set, capacity })
@@ -868,6 +884,9 @@ pub struct Scene {
     /// while the GPU is idle.
     lighting_set_layout: vk::DescriptorSetLayout,
     lighting: Mutex<SceneLighting>,
+    /// The sky rendered into a cube each frame ([`Scene::draw_env`]), which
+    /// the deferred light reflects.
+    env_map: EnvMap,
     /// Each screen's model-lighting SH from its sky at the scene's time of day,
     /// indexed like [`Backdrop::ALL`].
     sky_light: [ModelLighting; 2],
@@ -1095,11 +1114,18 @@ impl Scene {
             )?
         };
 
-        // --- descriptor set 3: scene lighting (sky SH + per-item world matrices)
-        let lighting_bindings = [0, 1].map(|b| {
+        // --- descriptor set 3: scene lighting (sky SH + per-item world
+        // matrices, the lighting tables, the sky environment cube + sampler)
+        let lighting_bindings = [
+            (0, vk::DescriptorType::STORAGE_BUFFER),
+            (1, vk::DescriptorType::STORAGE_BUFFER),
+            (2, vk::DescriptorType::SAMPLED_IMAGE),
+            (3, vk::DescriptorType::SAMPLER),
+        ]
+        .map(|(b, ty)| {
             vk::DescriptorSetLayoutBinding::default()
                 .binding(b)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_type(ty)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT)
         });
@@ -1344,8 +1370,10 @@ impl Scene {
         // Room for every placed prop plus the stage actors and a character's
         // costume pieces.
         let tables = LightingTables::load(fs);
+        let env_map = EnvMap::new(device, allocator, color_format, depth_format)?;
         let lighting = SceneLighting::new(
             device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256, tables.as_ref(),
+            &env_map,
         )?;
 
         let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
@@ -1374,6 +1402,7 @@ impl Scene {
             legacy_material_set,
             lighting_set_layout,
             lighting: Mutex::new(lighting),
+            env_map,
             sky_light,
             backdrop: Backdrop::Login,
             skies,
@@ -1737,9 +1766,8 @@ impl Scene {
     pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D) {
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
-        let elapsed = self.start.elapsed().as_secs_f32();
-
-        let (camera, stage) = self.camera(elapsed);
+        let frame = self.frame();
+        let camera = &frame.camera;
         // Both PreGame screens look through a model-attached camera.
         let fov_y = camera.fov_for_aspect(aspect);
         let proj = Mat4::perspective_rh(fov_y, aspect, backdrop::CAMERA_NEAR, backdrop::CAMERA_FAR);
@@ -1750,10 +1778,91 @@ impl Scene {
         // with no parallax.
         let view_rot = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
         let sky_proj = Mat4::perspective_rh(fov_y, aspect, 0.1, 5000.0);
-        let mvp_sky = sky_proj * view_rot;
-        // The legacy path's stand-in light (skies ignore it; characters still
-        // use it until the CC_LIT rigs' M3 lights are decoded).
-        let light = Vec3::new(0.4, 0.6, 0.7).normalize();
+
+        unsafe {
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline_layout,
+                3,
+                &[frame.lighting_set],
+                &[],
+            );
+            set_viewport(device, cb, extent);
+
+            // Sky first (unlit, no depth).
+            self.draw_sky(cb, &frame, sky_proj, view_rot, camera.forward);
+            // Then the scene, one blend pass at a time across every mesh, so
+            // translucent surfaces land over all the opaque ones.
+            for blend in Blend::DRAW_ORDER {
+                for (item, &(mesh, world, cull)) in frame.items.iter().enumerate() {
+                    // The camera in the mesh's model space, for the layered
+                    // path's fades: the eye, and the view direction mapped so
+                    // that dot(model offset, it) is the world view depth.
+                    let eye = world.inverse().transform_point3(camera.eye);
+                    let forward = Mat3::from_mat4(world).transpose() * camera.forward;
+                    let mvp = view_proj * world;
+                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item as u32);
+                }
+            }
+        }
+    }
+
+    /// Render the shown sky into the environment cube ([`EnvMap`]), outside
+    /// any rendering pass and before [`Scene::draw`] in the same command
+    /// buffer: the client redraws its env map every frame (`FUN_1407cd580`),
+    /// one 90° camera per face at the sky's origin.
+    pub fn draw_env(&self, cb: vk::CommandBuffer) {
+        let device = &self.device;
+        let frame = self.frame();
+        let extent = vk::Extent2D { width: ENV_SIZE, height: ENV_SIZE };
+        let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 5000.0);
+        self.env_map.begin(device, cb);
+        for face in 0..6 {
+            let colour = [vk::RenderingAttachmentInfo::default()
+                .image_view(self.env_map.face_views[face])
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } })];
+            let depth = vk::RenderingAttachmentInfo::default()
+                .image_view(self.env_map.depth_view)
+                .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .clear_value(vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 },
+                });
+            let info = vk::RenderingInfo::default()
+                .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent })
+                .layer_count(1)
+                .color_attachments(&colour)
+                .depth_attachment(&depth);
+            let (forward, _) = env_map::face_axes(face);
+            unsafe {
+                device.cmd_begin_rendering(cb, &info);
+                device.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    self.pipeline_layout,
+                    3,
+                    &[frame.lighting_set],
+                    &[],
+                );
+                set_viewport(device, cb, extent);
+                self.draw_sky(cb, &frame, proj, env_map::face_view(face), forward);
+                device.cmd_end_rendering(cb);
+            }
+        }
+        self.env_map.finish(device, cb);
+    }
+
+    /// This frame's camera and depth-tested items, with set 3 written for
+    /// them. Safe to write: the renderer waited on the in-flight fence first,
+    /// and every call in one frame writes the same contents.
+    fn frame(&self) -> Frame<'_> {
+        let elapsed = self.start.elapsed().as_secs_f32();
+        let (camera, stage) = self.camera(elapsed);
 
         // Everything drawn depth-tested this frame: (mesh, model-to-world, cull).
         // Props and actors are drawn unculled (many are open or two-sided shells);
@@ -1797,7 +1906,7 @@ impl Scene {
         }
 
         // Set 3: this screen's sky SH and every item's model-to-world matrix.
-        // Safe to write: the renderer waited on the in-flight fence first.
+        let view_rot = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
         let lighting_set = {
             let mut lighting = self.lighting.lock().unwrap();
             // Sky meshes follow the items: their world is their sky rotation.
@@ -1809,62 +1918,28 @@ impl Scene {
             lighting.write(&self.sky_light[screen], &worlds, view_rot);
             lighting.set
         };
+        Frame { camera, items, screen, lighting_set }
+    }
 
-        unsafe {
-            device.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.pipeline_layout,
-                3,
-                &[lighting_set],
-                &[],
-            );
-            let viewport = vk::Viewport {
-                x: 0.0,
-                y: 0.0,
-                width: extent.width as f32,
-                height: extent.height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
+    /// Draw the shown sky through `proj · view_rot` (a camera at the sky's
+    /// origin looking along `forward`). Billboard sprites get a per-frame
+    /// camera-facing matrix.
+    unsafe fn draw_sky(&self, cb: vk::CommandBuffer, frame: &Frame, proj: Mat4, view_rot: Mat4, forward: Vec3) {
+        for (i, mesh) in self.skies[frame.screen].iter().enumerate() {
+            let item = (frame.items.len() + i) as u32;
+            // Sky meshes are camera-centred: the eye sits at the model
+            // origin and the view axis is the camera's, unrotated.
+            let sky_camera = (Vec3::ZERO, Mat3::from_mat4(mesh.rotation).transpose() * forward);
+            let mvp = if mesh.billboard {
+                // Place the sprite's pivot by its sampled direction, then
+                // face it to the camera at that rotated position.
+                let anchor = mesh.rotation.transform_point3(mesh.anchor);
+                billboard_mvp(proj, view_rot, anchor, mesh.anchor)
+            } else {
+                proj * view_rot * mesh.rotation
             };
-            let scissor = vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent,
-            };
-            device.cmd_set_viewport(cb, 0, &[viewport]);
-            device.cmd_set_scissor(cb, 0, &[scissor]);
-
-            // Sky first (unlit, no depth). Billboard sprites get a per-frame
-            // camera-facing matrix.
-            for (i, mesh) in self.skies[screen].iter().enumerate() {
-                let item = (items.len() + i) as u32;
-                // Sky meshes are camera-centred: the eye sits at the model
-                // origin and the view axis is the camera's, unrotated.
-                let sky_camera = (Vec3::ZERO, Mat3::from_mat4(mesh.rotation).transpose() * camera.forward);
-                let mvp = if mesh.billboard {
-                    // Place the sprite's pivot by its sampled direction, then
-                    // face it to the camera at that rotated position.
-                    let anchor = mesh.rotation.transform_point3(mesh.anchor);
-                    billboard_mvp(sky_proj, view_rot, anchor, mesh.anchor)
-                } else {
-                    mvp_sky * mesh.rotation
-                };
-                for blend in Blend::DRAW_ORDER {
-                    self.draw_mesh(cb, mesh, mvp, Some(sky_camera), light, true, vk::CullModeFlags::NONE, blend, item);
-                }
-            }
-            // Then the scene, one blend pass at a time across every mesh, so
-            // translucent surfaces land over all the opaque ones.
             for blend in Blend::DRAW_ORDER {
-                for (item, &(mesh, world, cull)) in items.iter().enumerate() {
-                    // The camera in the mesh's model space, for the layered
-                    // path's fades: the eye, and the view direction mapped so
-                    // that dot(model offset, it) is the world view depth.
-                    let eye = world.inverse().transform_point3(camera.eye);
-                    let forward = Mat3::from_mat4(world).transpose() * camera.forward;
-                    let mvp = view_proj * world;
-                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), light, false, cull, blend, item as u32);
-                }
+                self.draw_mesh(cb, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item);
             }
         }
     }
@@ -1960,6 +2035,37 @@ impl Scene {
     }
 }
 
+/// What [`Scene::frame`] sets up for one frame's draws.
+struct Frame<'a> {
+    camera: CameraPose,
+    /// Depth-tested items: (mesh, model-to-world, cull). Their set-3 matrices
+    /// come first, then the sky meshes'.
+    items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags)>,
+    /// Index of the shown screen in [`Backdrop::ALL`].
+    screen: usize,
+    lighting_set: vk::DescriptorSet,
+}
+
+/// The legacy path's stand-in light (skies ignore it; characters still use it
+/// until the CC_LIT rigs' M3 lights are decoded).
+const LEGACY_LIGHT: Vec3 = Vec3::new(0.398_014_88, 0.597_022_3, 0.696_526_03); // (0.4, 0.6, 0.7) normalized
+
+fn set_viewport(device: &ash::Device, cb: vk::CommandBuffer, extent: vk::Extent2D) {
+    let viewport = vk::Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: extent.width as f32,
+        height: extent.height as f32,
+        min_depth: 0.0,
+        max_depth: 1.0,
+    };
+    let scissor = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
+    unsafe {
+        device.cmd_set_viewport(cb, 0, &[viewport]);
+        device.cmd_set_scissor(cb, 0, &[scissor]);
+    }
+}
+
 impl Drop for Scene {
     fn drop(&mut self) {
         unsafe {
@@ -1987,6 +2093,7 @@ impl Drop for Scene {
                     let _ = self.allocator.lock().unwrap().free(a);
                 }
             }
+            self.env_map.destroy(&self.device, &self.allocator);
             self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);

@@ -134,6 +134,10 @@ struct Lighting {
 // then MaterialData, one texel of four halves per element (r | g << 16,
 // b | a << 16).
 @group(3) @binding(1) var<storage, read> light_tables: array<vec2<u32>>;
+// The sky rendered into a cube this frame (`env_map.rs`), in world axes: the
+// deferred light's t7.
+@group(3) @binding(2) var env_map: texture_cube<f32>;
+@group(3) @binding(3) var env_sampler: sampler;
 
 // Second-order SH lighting for a world-space unit normal, in the client's basis
 // and sign convention with no cosine-lobe convolution (`FUN_140262900`; the
@@ -246,14 +250,14 @@ fn light_rim(id: f32, facing: f32, albedo: vec3<f32>, sun: vec3<f32>) -> vec3<f3
 //   + ramp1((n·h)⁴) · sun specular · lerp(1, albedo, ramp1.w) · gloss
 //     · (0.2 + 0.8 · shadow) · ramp0.w
 //   + rim
-//   + environment
+//   + env(reflect(v, n), mip const.w) desaturated by ramp3.w · lerp(1, albedo, ramp1.w)
+//     · ramp3(facing) · gloss
 //
 // The SH is the model SH with irradiance weights and no directional term;
 // "sun" is the directional colour (cb1[8]) and "sun specular" the sun track's
 // colour (cb1[9]). **PROVISIONAL**: the shadow term is taken as 1 (no sun
 // shadow map, cloud shadow or the G-buffer's per-vertex term o2.z); the
-// environment term (the sky reflection cube `Art\Dev\SkyReflection` × SH ×
-// ramp3 × gloss) is left out; lighting mode 1 (refraction-like, ids 61, 64,
+// environment cube is our own render of the sky (`env_map.rs`); lighting mode 1 (refraction-like, ids 61, 64,
 // 65, 67) is lit as mode 0; the gloss scale cb2[1].w (instance +0x28) is
 // taken as 1.
 fn deferred_light(
@@ -282,6 +286,17 @@ fn deferred_light(
 
     let rim_sun = sun * lit;
     c += mix(light_rim(ids.x, facing, albedo, rim_sun), light_rim(ids.y, facing, albedo, rim_sun), s);
+
+    // Environment (LightSunSkyPS t7): the sky cube along the view ray
+    // reflected about the normal, at the material's mip (constant w),
+    // desaturated toward its luminance by ramp 3's w, then scaled by the same
+    // metal tint as the specular, ramp 3's colour (by facing) and the gloss.
+    // The client reflects in view space and rotates the ray to world by
+    // cb0[10..12]; reflecting in world space is the same ray.
+    let env_ramp = mix(light_ramp(ids.x, 3u, facing), light_ramp(ids.y, 3u, facing), s);
+    var env = textureSampleLevel(env_map, env_sampler, reflect(v_world, n_world), ambient.w).rgb;
+    env = mix(env, vec3<f32>(dot(env, vec3<f32>(0.2125, 0.7154, 0.0721))), env_ramp.w);
+    c += env * metal * env_ramp.rgb * gloss;
     return c;
 }
 

@@ -576,7 +576,7 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
 - **Tables.** `FUN_140253a90` loads `Art\Dev\MaterialConstant.dds` (t4) and
   `Art\Dev\MaterialData.dds` (t5 and t6); the archive stores them as `.tex`,
   raw format 18 = RGBA16F. It also loads `Art\Dev\SkyReflection.dds`, a
-  128² DXT5 cube with 8 mips, as the fallback t7.
+  128² DXT5 cube with 8 mips, as the fallback t7 (see Environment below).
   - The addressing constants come from `FUN_140258fa0`.
   - MaterialConstant is 4 × 69, one row per id:
     - column 0: ambient scale in rgb, environment mip in w;
@@ -600,7 +600,7 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - `albedo · (SH·const0.rgb + ramp0·sun·shadow) + emissive`
   - `+ ramp1·sunSpec·lerp(1, albedo, ramp1.w)·gloss·(0.2 + 0.8·shadow)·ramp0.w`
   - `+ rim`
-  - `+ env(R, mip const0.w)·SH·ramp3·gloss`
+  - `+ env(R, mip const0.w)·lerp(1, albedo, ramp1.w)·ramp3·gloss`
   - Ids are mixed by o1.z. Mode 1 refracts (ids 61, 64, 65, 67); any other
     mode outputs green.
 - **View space (PROVISIONAL).** The pass reconstructs view-space positions
@@ -614,9 +614,35 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - In world space the login sun (30°, 45°) lights the planet from behind,
     and the planet is nearly black. In this view space it is lit from the
     upper left, matching the real client's login screen.
+- **Environment** (`lss0.asm` lines 185–196):
+  - R = V − 2(N·V)N in view space, rotated to world by cb0[10..12].
+  - `env = sample_l(t7, R, const0.w)`, then lerped toward its luminance
+    (0.2125, 0.7154, 0.0721) by ramp3.w.
+  - It is multiplied by r14, which line 162 overwrites with the specular's
+    metal tint `1 + ramp1.w·(albedo − 1)`; the SH that r14 held at line 155
+    is not used. Then by ramp3.rgb and the gloss (o1.w). Mode 1 does the
+    same at line 300.
+  - **t7** is the per-view cube at +0x2f8 (`FUN_14025e8c0`), and
+    `SkyReflection.dds` (renderer +0x718) only when that is null. The
+    fallback is a placeholder meadow under a blue sky. Its `.tex` stores all
+    six faces of a mip together, smallest mip first.
+  - The cube is the sky's env map, redrawn every frame (`FUN_1407cd580`).
+    For each face it draws the sky (`FUN_1407cbe00`, flags 0x3c / 0xbc) and
+    composites up to four baked sky-layer cubes with `CompositeEnvMapPS`.
+    Then, for each mip, it runs `DownsampleEnvMapPS` (`FUN_1407cd220` /
+    `FUN_1407cc9a0`) and `FilterEnvMapPS` (`FUN_1407cd3f0`).
+  - We do the same in `env_map.rs` and `Scene::draw_env`: six 90° sky draws
+    at the sky's origin in world axes, a full mip chain by linear blits, and
+    the lookup with the world-space reflection.
+  - **PROVISIONAL**: the face size (the client's `lod.envMapSize`; we use
+    128); the blit in place of the client's filter kernel; the composited
+    sky-layer cubes are not drawn.
+  - On the login planet the term only touches the oceans (ramp 3 is about 0
+    on land and up to about 0.04 over water) and stays under one 8-bit
+    level, so it does not change the picture. On char select it adds 1–3
+    levels on a few wall panels.
 - **Not done:**
   - shadow (taken as 1);
-  - the environment term;
   - mode 1 (lit as mode 0);
   - cb2[1].w, which is instance +0x28 (taken as 1).
   - The rim term needs no light, so it also brightens the char-select room,

@@ -462,6 +462,9 @@ impl GfxContext {
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
             if let Some(scene) = self.scene.as_ref() {
+                // The sky environment cube the scene's lighting reflects.
+                scene.draw_env(cb);
+
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
                 depth_barrier(&self.device, cb, self.depth_image);
 
