@@ -37,6 +37,8 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
 - `ARCHITECTURE.md`: RE findings and how they map to the code (transport,
   framing, crypto, STS, world connection, renderer).
 - `ARCHIVE_FORMAT.md`: `.index`/`.archive` format.
+- `WORLD_LOADING.md`: what `ServerChangeWorld` carries and how the client turns
+  a world id into files (World.tbl, `.map`, `.area` tiles, loading screen).
 - `CHARACTER_CUSTOMIZATION.md`: how appearance data resolves to models and textures.
 - `CHARACTER_RENDER_TODO.md`: open character rendering issues, plus debugging tips.
 - `SERVER_OPCODES_TODO.md`: the 278 client→server opcodes as a roadmap. It is
