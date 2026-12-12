@@ -198,9 +198,11 @@ pub fn decode(bytes: &[u8]) -> Result<Texture> {
         decode_level(&bytes[mip0_off..mip0_off + size0], w, h, format, &mut rgba);
     }
 
-    if pixel_mode == 1 {
-        repack_normal(&mut rgba);
-    }
+    // Pixel mode 1 (normal maps) is returned as stored, the way the client
+    // uploads it: `ModelPS` samples it raw (`t4.yzxw`), rebuilds the normal
+    // from A (x) and G (y) itself, and reads R and B as the layer's mask
+    // channels (see `m3::CHANNEL_SOURCE_SELECTORS`). Repacking it into an
+    // RGB normal, as a viewer would, overwrote those masks.
 
     Ok(Texture {
         width,
@@ -480,19 +482,6 @@ fn decode_bc3(blk: &[u8], block: &mut [u8; 64]) {
     }
     for i in 0..16 {
         block[i * 4 + 3] = alpha[((codes >> (i * 3)) & 7) as usize];
-    }
-}
-
-/// Reconstruct a normal map stored with the Z channel dropped (pixel mode 1).
-fn repack_normal(rgba: &mut [u8]) {
-    for px in rgba.as_chunks_mut::<4>().0 {
-        let nx = px[3] as f32 / 255.0 * 2.0 - 1.0;
-        let ny = px[1] as f32 / 255.0 * 2.0 - 1.0;
-        let nz = (1.0 - nx * nx - ny * ny).clamp(0.0, 1.0).sqrt();
-        px[0] = ((nx * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-        px[1] = ((ny * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-        px[2] = ((nz * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-        px[3] = 255;
     }
 }
 

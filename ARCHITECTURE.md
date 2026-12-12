@@ -324,9 +324,16 @@ holds (u64 size, u64 offset) pairs relative to the first DXBC; they disassemble
 with D3DCompiler_47 `D3DDisassemble`).
 
 - **Texture slots.** t0..t3 are layers 0..3's colour maps (`texture_a`), and
-  t4..t7 are their normal/mask maps (`texture_b`). The permutation bits are
+  t4..t7 are their normal/mask maps (`texture_b`).
+  - Normal maps (`.tex` pixel mode 1) are sampled raw. `ModelPS` reads
+    `t4.yzxw`, rebuilds the normal from A (x) and G (y) as
+    `xy·2 − 1, z = sqrt(1 − x² − y²)` (shader 1465), and reads R and B as
+    the mask channels the selectors dot with. `tex::decode` used to repack
+    them into an RGB normal, which overwrote R and B. That inverted the
+    char-select room's traces: its opacity is `0.2·(1 − R)`, and R is the
+    inverted trace mask. The permutation bits are
   `0x80 << i` and `0x80 << (i + 4)`. Empty slots get `Art\Dev\BLANK_Color.tex`
-  (4×4 white) and `Art\Dev\BLANK_Normal.tex` (64×64, 128/128/254/255)
+  (4×4 white) and `Art\Dev\BLANK_Normal.tex` (64×64, stored 0/128/255/128)
   (`FUN_140725700`). The draw's own fallbacks (renderer +0x860/+0x868) are
   **PROVISIONAL**ly taken to be the same.
 - **Layer constants (cb1, 0x1E0 bytes, `FUN_1403283c0`):**
@@ -393,8 +400,16 @@ with D3DCompiler_47 `D3DDisassemble`).
   - Output rgb = `diffuse · lighting · vcol + emissive`; opacity × vertex
     alpha.
   - Families 1–8 were read from the permutations with no layer bits beyond
-    those listed; the shaders also do parallax (v10, cb1[26/27]) and normal
-    mapping, which we skip.
+    those listed; the shaders also do parallax (v10, cb1[26/27]), which we
+    skip, and normal mapping, which we do for family 0 only.
+  - **Normal mapping** (family 0: deferred shader 1465, forward 10021):
+    `N' = normalize(x·T + y·B + sqrt(1 − min(x² + y², 1))·N)` with
+    x = 2A − 1 and y = 2G − 1 of layer 0's normal map (t4). T and B come
+    from M3 vertex slots 1 and 3, octahedron-packed like the normal and
+    skinned like it (`ModelVS` vs112, o8/o9). **PROVISIONAL**: slot 1 = T
+    and slot 3 = B is the reference viewer's naming, not traced through the
+    client's vertex repack; the other families' permutations are not read
+    for this.
 - **Vertex streams.** Slot 6 is colour; `ModelVS` multiplies it by (2,2,2,1),
   so 128 is neutral. Slot 7 holds the layer weights (`v5`).
   - **Byte order.** The client binds every 4-byte vertex element as
@@ -467,15 +482,16 @@ with D3DCompiler_47 `D3DDisassemble`).
 
 Known gaps:
 
-- **Deferred passes.** Opaque and blend-2 materials go through the client's
-  deferred G-buffer passes (`+0x2400`, `+0x5A00`); we draw everything
-  forward, but light blends 0–2 the way the deferred light pass does (see
-  *Deferred sun-and-sky light* below).
+- **Deferred passes.** Opaque and blend-2 materials without material flag
+  0x2 go through the client's deferred G-buffer passes (`+0x2400`,
+  `+0x5A00`); we draw everything forward, but light those the way the
+  deferred light pass does (see *Deferred sun-and-sky light* below, and
+  *Which materials are deferred* there).
   - The deferred-translucency shader for the nebula's material 0 (key
     0x6A9E, shader 6513) computes the same colour and opacity as the forward
     one. It writes them to a G-buffer: colour in o0, emissive share in o0.w,
     opacity in o2.w.
-  - How the G-buffer is composited is not traced.
+  - The composite is traced under *Deferred translucency* below.
 - **Lighting.** Layered materials are lit by the sky's model lighting (see
   *Sky lighting* below). The legacy path, which draws the characters, still
   uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
@@ -511,8 +527,18 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   base-SH lights, in that order. Light directions are
   `(cos az·cos el, sin el, sin az·cos el)` from degrees. The block flag is not
   read there (727 shipped blocks with lights have flag 1, so it is not an
-  inherit marker). Hemisphere/cone/sphere projections follow the Ham Sandwich
-  viewer and are **not re-derived** from the binary.
+  inherit marker).
+- **Projections** (decompiled 2026-12-11):
+  - directional `FUN_1401af0b0`: basis(d) × colour × **2.956793**. The
+    reference viewer has no such factor; without it our login SH was ≈ 2.9×
+    below the real client's forward cb0 (Frida, login screen).
+  - hemisphere `FUN_1401aefa0`: as the reference viewer.
+  - cone `FUN_1401af310`: below 0.0001 rad it is directional; otherwise
+    colour / sin²(angle), then a disc lobe.
+  - sphere `FUN_1401af740`: the same lobe with half-angle
+    asin(radius / distance), with no divide and no directional fallback.
+    Inside the sphere the decompiled angle is unassigned; we use π/2 (the
+    reference viewer's value, **PROVISIONAL**).
 - **Frame lighting** (`FUN_1407c4fc0`, object +0xbc0): SH rows R/G/B at
   +0xbc0/+0xbf0/+0xc20 = (blended block SH + night ambient (+0x1530) ×
   `DAT_140c56160[q]` on the DC) × `DAT_140c561c0[q]`; +0xc50 = colour track
@@ -533,10 +559,9 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   SH(n) + emissive`, then fog toward cb2[0] (cb0[7..9], cb2[2].x = 1 unless
   material flag 0x8000). There is no sun term. cb0[0..6] is filled in
   `FUN_1403283c0` by `FUN_140262d50`, the same irradiance-weighted packing
-  as the deferred pass (cb0[7..9] by `FUN_140262750`). Its normal is in the
-  same view space, so `scene.wgsl` evaluates it like `deferred_light`: the
-  normal in the client's view space, the SH unrotated (**PROVISIONAL**, as
-  there). Not done: cb2[6..7] (instance colour × renderer values, taken as
+  as the deferred pass (cb0[7..9] by `FUN_140262750`). Normal and SH are
+  both in view space (see *View space* below), so `scene.wgsl` evaluates
+  it in world space, like `deferred_light`. Not done: cb2[6..7] (instance colour × renderer values, taken as
   1), the rim term toward cb2[9] (instance values +0x40..+0x50, not traced),
   fog, and normal maps.
 - We light from block 0 of one sky; the client blends several skies by weight.
@@ -592,10 +617,15 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
 - **Constants** (`FUN_14025e420` cb0, `FUN_14025e8c0` cb1):
   - cb1[0..6]: the frame SH packed by `FUN_140262d50`, with irradiance band
     weights 1, 2/3 and 1/4, as the forward `ModelPS` cb0[0..6].
-  - cb1[7]: frame +0xb0, the toward-sun vector (world space, copied as is).
+  - cb1[7]: frame +0xb0, the toward-sun vector, already in view space (see
+    below).
   - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a shadow lerp.
   - cb1[9]: +0xa0, the sun track colour × 3, used for specular.
   - cb1[10]: a cloud-shadow cube transform.
+  - Login values (Frida, 2026-12-11): cb1[7] = (−0.666, 0.293, −0.686);
+    cb1[8] = (0.41, 0.557, 0.621), equal to our colour track × 3;
+    cb1[9] = (0.879, 0.663, 0.663), w = 24; cb1[10] = (0.823, 0.366,
+    0.426, 0); cb1[11..14] = 0. The light pass ran in state 8.
 - **Mode 0 result:**
   - `albedo · (SH·const0.rgb + ramp0·sun·shadow) + emissive`
   - `+ ramp1·sunSpec·lerp(1, albedo, ramp1.w)·gloss·(0.2 + 0.8·shadow)·ramp0.w`
@@ -603,17 +633,27 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - `+ env(R, mip const0.w)·lerp(1, albedo, ramp1.w)·ramp3·gloss`
   - Ids are mixed by o1.z. Mode 1 refracts (ids 61, 64, 65, 67); any other
     mode outputs green.
-- **View space (PROVISIONAL).** The pass reconstructs view-space positions
-  and rotates its reflection vector to world space (cb0[10..12]), so its
-  normals are view-space. Yet cb1[7] and the SH come straight from the
-  world-space frame, and no transform of them was found; the pass's caller
-  is virtual.
-  - We evaluate the light with the normal and view vector in the client's
-    view space (x right, y up, z into the screen), with the sun vector and SH
-    unrotated.
-  - In world space the login sun (30°, 45°) lights the planet from behind,
-    and the planet is nearly black. In this view space it is lit from the
-    upper left, matching the real client's login screen.
+- **View space** (verified with Frida on the login screen, 2026-12-11).
+  The pass reconstructs view-space positions and rotates its reflection
+  vector to world space by cb0[10..12] (rows; w = the eye; determinant −1,
+  with view x right, y up, z toward the viewer). The frame lighting it
+  copies is already in that view space:
+  - cb1[7] = (−0.666, 0.293, −0.686) is our world sun (−0.612, 0.5,
+    −0.612) along the camera's (right, up, −forward): (−0.661, 0.315,
+    −0.682) at the nearest camera time.
+  - cb1[0]'s linear terms (−0.115, 0.232, −0.045) are our world SH's,
+    rotated the same way: (−0.109, 0.235, −0.044).
+  - Every term is a dot product or an SH evaluation of rotated vectors, so
+    `scene.wgsl` evaluates the light in world space. The login sun lights
+    the planet from behind: the ocean is lit by the SH ambient and the land
+    by the diffuse ramp.
+  - The earlier port treated cb1[7] and the SH as world values next to
+    view-space normals. That lit the ocean from the front, bright and flat,
+    and hid the clouds.
+  - **Light on/off test**: zeroing cb1[8..9] (sun) or cb1[0..6] (SH) in the
+    real client showed the ocean nearly black without the SH and still teal
+    without the sun. Our render with the same terms removed matches that
+    only with the world-space evaluation.
 - **Environment** (`lss0.asm` lines 185–196):
   - R = V − 2(N·V)N in view space, rotated to world by cb0[10..12].
   - `env = sample_l(t7, R, const0.w)`, then lerped toward its luminance
@@ -645,9 +685,91 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - shadow (taken as 1);
   - mode 1 (lit as mode 0);
   - cb2[1].w, which is instance +0x28 (taken as 1).
-  - The rim term needs no light, so it also brightens the char-select room,
-    whose sky has no lighting. That room is not checked against the real
-    client.
+  - The rim term needs no light, so a deferred material under an empty sky
+    still shows id-dependent colour.
+- **Which materials are deferred** (`FUN_140310f70`): a material goes to
+  the deferred lists only when renderer flag 0x20 is clear, its record's
+  flags (`+0xC`) lack bit 0x2, and its blend is 0–2 or 7. Blends 0/1 with
+  opacity ≥ 0.996 go to list 0 (the G-buffer, key +0x2400/+0x3600/+0x4800),
+  the rest of 0–2 and blend 7 to list 1 (+0x5A00, +0x6C00 for 7).
+  Everything else, flag 0x2 included, is list 5, the forward pass. We light
+  blends 0–2 without flag 0x2 by the deferred light (`scene.rs`
+  `MaterialUniform::from_material`), the rest forward.
+  - **Verified with Frida** (2026-12-11, real client at char select): the
+    room `CharacterCreation_BG_001` (all its materials have flags 0x2) draws
+    entirely in the forward pass (state 19) into the main target: submesh
+    1 (blend 2) with SRC_ALPHA/INV_SRC_ALPHA, submeshes 0 and 2 (blend 3)
+    ONE/ONE, submesh 3 (blend 4) SRC_ALPHA/ONE.
+  - So submesh 1, which we had lit by id 41's rim ramp (grey to cyan, never
+    below 0.13 red), is forward-lit under the empty char-select sky: black,
+    laid over the scene by its opacity `1 − R` of `Grad_Center_02_BnW`. The
+    wall's navy comes from submeshes 2 and 3 (`TechGradient_01_BLU`, glow
+    colours (0.04, 0.27, 0.23) and (0.06, 0.45, 0.39)). Our capture now
+    matches the reference: wall (0, 12, 19) vs ours (0, 0, 0) to
+    (7, 36, 40), black at the far sides.
+  - The login planet's cloud layer (`PRP_Planet_All_000` material 4, blend
+    2, flags 0x2) moved to forward lighting by the same rule and came out
+    dimmer than in the real client. Frida on the live login screen
+    (instruction hooks in `FUN_1403283c0` at its unmap sites 0x140329114,
+    0x1403295c5, 0x14032988b and 0x140329fe7) read the cloud draw's
+    constants:
+    - cb2[6] = cb2[7] = 0.9961 and cb2[3] = 0, so the instance colours are
+      not the cause.
+    - cb1[4] = (1, 0, 0, 0) (opacity from colour alpha), glow 0.3, ids 45/0.
+    - cb0[0..6] (the SH) was ≈ 2.9× ours, which was the missing directional
+      scale above. With it our packed SH is within ≈ 2–4% of the client's
+      (constant 0.172 vs 0.168; the x and z terms differ more, possibly from
+      the view rotation).
+    - The cloud draw is forward shader 10021 (key 0x9D90). With the live
+      constants it reduces to rgb = `A.rgb · (0.7 · vcol · SH(n) + 0.3)`
+      and alpha = `A.a · vcol.a` (vcol = COLOR0 × 2 from vs112). Fog,
+      rim, saturation and the soft-depth fade are all neutral, which is
+      what `scene.wgsl` computes. The cloud texture is white, with the
+      clouds in alpha (mean 53/255).
+    - **Cloud on/off experiment** (Frida, 2026-12-11, 3440×1440): zeroing
+      the cloud draw's cb1[4] in the real client shows a cloudless ocean
+      that is dark teal, median (0, 25, 19), with a bright cyan limb and a
+      strong falloff. The clouds then add crisp white and grey streaks.
+      Ours, cloudless, is lit far brighter and flatter, and shows the
+      colour texture's own mottling. The low cloud contrast therefore
+      comes from the **deferred light on the ocean** (ids 43/4), not from
+      the cloud draw. In the same test the environment term changed our
+      planet by < 1 level and the SH scale by 2–5 levels. The cause was the
+      light pass's view space (see *View space* below); with that fixed the
+      ocean is dark teal and the clouds stand out as in the real client.
+- **Deferred translucency** (2026-12-11; for blend-2 materials without flag
+  0x2):
+  - The pass states run from the table at `PTR_FUN_140b60480` (stepped by
+    `FUN_14025a310`, current state at renderer +0x30; +0x930..+0x948 are
+    MRT 0..3, +0x950 depth, +0x968..+0x970 the engine blend codes applied
+    by `FUN_14025ac90` through device +0x1a8). The render targets are
+    renderer +0x670..+0x6b8, 8-bit `B8G8R8A8_UNORM` except the depth ones.
+  - State 0 is the opaque G-buffer: o0..o3 into +0x688, +0x690, +0x698,
+    +0x6b0. State 10 writes +0x688..+0x698 again for list 1. Frida shows
+    both with blending **off** (D3D blend state with BlendEnable 0), so a
+    translucent pixel's normal, ids and opacity reach the light pass
+    unmixed. State 12 lights them into +0x678.
+  - The light pass binds its inputs in `FUN_14025e420`: t0 +0x688
+    (albedo), t1 +0x690 (ids, gloss), t2 +0x698 (normal, o2.w), t3 the
+    depth (+0x6b8; +0x6a8 in state 17), t4..t6 the lighting tables, and in
+    state 17 only t8 = +0x670, the lit opaque scene. Light draws add with
+    ONE/ONE.
+  - `FUN_14025ec20` picks the `LightSunSkyPS` variant
+    `c3 + 2·env + 12·[state 17] + 24·[fog 0] + 48·c2`, with c2 = 1 in
+    states 8 and 12 and c3 = 1 in state 8 only. The 96 variants are stored
+    in order. The state-12 variants (e.g. 50) differ from the opaque ones
+    (51) only in not scaling the ambient/diffuse term by the G-buffer's
+    o2.w. The state-17 ones (e.g. 14) add a screen-space reflection from
+    t8, mixed with the cube.
+  - `FUN_140255a10(0)` (state 14) composites into +0x670 with
+    `CompositePS` variant 1: rgb = t0 (+0x678, the lit translucents),
+    alpha = t1.w (+0x698.w, the opacity), D3D SRC_ALPHA/INV_SRC_ALPHA.
+    Our alpha-blended deferred light gives the same result for one layer.
+  - The lighting ids pass through a remap table (`FUN_1403283c0` at
+    0x14032940c: `table[id · cols + column]`, the table owner's +0x8d0 rows,
+    +0x8d4 columns, +0x8d8 data) and an instance override (+0x35c/+0x360
+    when ≥ 0). Frida at char select: 60 × 13, column 0 used, which is the
+    identity, and no override; the ids reach the shader as stored.
 
 ### Sky dome and sky models
 
@@ -706,6 +828,28 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   (its index is not 0xFFFF) multiplies this by the material's animated matrix
   (instance +0x350 table, stride 0x110, matrix at +0xD0); that is not applied
   yet. Implemented in `scene.rs` `uv_mode_scale` and `scene.wgsl` `layer_uv`.
+- **Texture-coordinate sets** (verified: `FUN_14030e510` plus the `ModelVS`
+  key→shader map). Submesh record `+0x28..+0x2E` holds one `u16` per layer:
+  1 = TEXCOORD0, 2 = TEXCOORD1, 3 = the default (TEXCOORD0). The shader key
+  takes one bit per layer where the value is 2:
+  `key = ((((class·16 + type − 1)·2 + [+0x28 == 2])·2 + [+0x2A == 2])·2 +
+  [+0x2C == 2])·2 + [+0x2E == 2]`, then the four "layer transformed" bits.
+  - `ModelVS.vs_4_0.sho` has the same STGT layout as `ModelPS`: 3312
+    variants, blobs from 0xCF50, and a u32 map of 12288 keys at header+0x20,
+    plus 0x50.
+  - Each layer's UV is `o3.xy`, `o3.zw`, `o4.xy` or `o4.zw`. Each is either
+    the raw coordinate or a `dp4` with `cb1[2i]`/`cb1[2i + 1]`, taken from
+    TEXCOORD0 or TEXCOORD1.
+  - Key 8268 (the login planet's cloud submeshes 9 and 11, `[1, 2, 3, 3]`)
+    is variant 316, which reads layer 1 from TEXCOORD1. Key 8324 (the
+    char-select room, `CharacterCreation_BG_001` submesh 4, `[2, 1, 3, 3]`)
+    is variant 372, which reads layer 0 raw from TEXCOORD1.
+  - In the PreGame models only submeshes whose two UV sets differ carry
+    values other than 3.
+  - Sampled with UV0, the room's circuit-lines map (layer 0's mask) was
+    stretched across the walls as soft blobs.
+  - Implemented in `m3::Submesh::layer_uses_uv1`, `scene.rs`
+    `MaterialUniform::uv_set` and `scene.wgsl` `animated_uv`.
 - **Billboard placement fix.** Celestial sprites (sky model `kind & 1`) are
   offset from their *unrotated* model-space pivot. `billboard_mvp` used to
   subtract the rotated pivot, which moved the login sun from above the top
