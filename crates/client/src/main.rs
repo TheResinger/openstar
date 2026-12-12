@@ -13,6 +13,7 @@ mod charscreen;
 mod config;
 mod costume;
 mod dye;
+mod env_map;
 mod loader;
 mod lua_host;
 mod renderer;
