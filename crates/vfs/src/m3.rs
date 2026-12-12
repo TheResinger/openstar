@@ -214,6 +214,15 @@ pub struct Attachment {
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    /// Tangent (slot 1) and bitangent (slot 3), octahedron-packed like the
+    /// normal; `[0; 3]` when absent. `ModelVS` decodes and skins them like the
+    /// normal and passes them to the deferred `ModelPS`, which rebuilds the
+    /// normal-mapped normal as `x·T + y·B + z·N` from the normal map's A (x)
+    /// and G (y) (shader 1465; vs112 outputs o8/o9). **PROVISIONAL**: that
+    /// slot 1 is T and slot 3 is B is from the reference viewer's field names,
+    /// not traced through the client's vertex repack.
+    pub tangent: [f32; 3],
+    pub bitangent: [f32; 3],
     pub uv0: [f32; 2],
     pub uv1: [f32; 2],
     /// Up to four bone indices (into [`Model::bones`]) this vertex is skinned to,
@@ -268,9 +277,26 @@ pub struct Submesh {
     /// into [`Model::texture_animations`], or `0xFFFF` for none
     /// (`FUN_1403283c0` reads it for each of the material's layers).
     pub uv_animations: [u16; 4],
+    /// Per-layer texture-coordinate set (record `+0x28`, four `u16`s):
+    /// 1 = the first set, 2 = the second, 3 = the default (the first). See
+    /// [`Submesh::layer_uses_uv1`].
+    pub layer_uv_sets: [u16; 4],
 }
 
 impl Submesh {
+    /// Whether material layer `layer` samples the vertex's second
+    /// texture-coordinate set. The client's shader key (`FUN_14030e510`)
+    /// sets one bit per layer where this field is `2`, and the `ModelVS`
+    /// variants with that bit read the layer's UVs from TEXCOORD1 (checked
+    /// against the key→shader map: key 8268, the login planet's `[1, 2, 3, 3]`
+    /// submeshes, is variant 316, which reads layer 1 from TEXCOORD1; key
+    /// 8324, the char-select room's `[2, 1, 3, 3]`, is variant 372, which
+    /// reads layer 0 from it). In the PreGame models only submeshes whose two
+    /// UV sets differ carry values other than 3.
+    pub fn layer_uses_uv1(&self, layer: usize) -> bool {
+        self.layer_uv_sets.get(layer) == Some(&2)
+    }
+
     /// Not drawn in the main (colour) pass (flag `0x02`).
     pub fn hidden_in_main_pass(&self) -> bool {
         self.flags & 0x02 != 0
@@ -476,7 +502,9 @@ const SLOT_COUNT: usize = 11;
 
 // Vertex slot indices (mask bit positions / field array indices).
 const SLOT_POSITION: usize = 0;
+const SLOT_TANGENT: usize = 1;
 const SLOT_NORMAL: usize = 2;
+const SLOT_BITANGENT: usize = 3;
 const SLOT_BONE_INDICES: usize = 4;
 const SLOT_BONE_WEIGHTS: usize = 5;
 const SLOT_COLOUR: usize = 6;
@@ -1253,6 +1281,8 @@ fn read_geometry(
     // Decode every vertex once into the shared buffer.
     let pos = fields[SLOT_POSITION];
     let normal = fields[SLOT_NORMAL];
+    let tangent = fields[SLOT_TANGENT];
+    let bitangent = fields[SLOT_BITANGENT];
     let uv0 = fields[SLOT_UV0];
     let uv1 = fields[SLOT_UV1];
     let bone_idx = fields[SLOT_BONE_INDICES];
@@ -1268,6 +1298,10 @@ fn read_geometry(
         let n = match normal.offset {
             Some(o) => decode_oct(v, o),
             None => [0.0, 1.0, 0.0],
+        };
+        let oct_or_zero = |f: Field| match (f.ty, f.offset) {
+            (FieldType::PackedOct2, Some(o)) => decode_oct(v, o),
+            _ => [0.0; 3],
         };
         let t0 = match uv0.offset {
             Some(o) => read_half2(v, o),
@@ -1285,6 +1319,8 @@ fn read_geometry(
         vertices.push(Vertex {
             position,
             normal: n,
+            tangent: oct_or_zero(tangent),
+            bitangent: oct_or_zero(bitangent),
             uv0: t0,
             uv1: t1,
             bone_indices,
@@ -1334,6 +1370,12 @@ fn read_geometry(
                 u16_at(bytes, r + 0x34)?,
                 u16_at(bytes, r + 0x36)?,
             ],
+            layer_uv_sets: [
+                u16_at(bytes, r + 0x28)?,
+                u16_at(bytes, r + 0x2A)?,
+                u16_at(bytes, r + 0x2C)?,
+                u16_at(bytes, r + 0x2E)?,
+            ],
         });
     }
 
@@ -1350,6 +1392,7 @@ fn read_geometry(
             geoset_id: 0xFFFF,
             flags: 0,
             uv_animations: [0xFFFF; 4],
+            layer_uv_sets: [0; 4],
         });
     }
 

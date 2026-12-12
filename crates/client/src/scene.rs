@@ -52,6 +52,14 @@ struct GpuVertex {
     bone_weights: [f32; 4],
     colour: [u8; 4],
     blend_weights: [u8; 4],
+    /// The second texture-coordinate set (M3 slot 9; a copy of `uv` when the
+    /// model has one set). Layers pick theirs per submesh, see
+    /// [`MaterialUniform::uv_set`].
+    uv1: [f32; 2],
+    /// Tangent and bitangent (M3 slots 1 and 3; zero when absent), for the
+    /// deferred `ModelPS`'s normal mapping.
+    tangent: [f32; 3],
+    bitangent: [f32; 3],
 }
 
 /// Layered material constants (`scene.wgsl`'s `Material`): a header, then the
@@ -83,6 +91,10 @@ struct MaterialUniform {
     /// after the UV-mode scale: `u' = r0.x·u + r0.y·v + r0.w`, `v'` from r1
     /// (see [`TextureAnimator`]). Identity for unanimated layers.
     uv_transform: [[f32; 4]; 8],
+    /// Per-layer texture-coordinate set (one layer per component): 1 samples
+    /// the vertex's second set, 0 its first. From the submesh, see
+    /// [`MaterialUniform::with_uv_sets`].
+    uv_set: [f32; 4],
 }
 
 /// Byte offset of [`MaterialUniform::uv_transform`].
@@ -167,7 +179,20 @@ impl MaterialUniform {
         uv_scale: [1.0; 4],
         combine: [0.0; 4],
         uv_transform: UV_IDENTITY,
+        uv_set: [0.0; 4],
     };
+
+    /// Select each layer's texture-coordinate set from the submesh
+    /// (`m3::Submesh::layer_uses_uv1`). The client builds this into the
+    /// shader key (`FUN_14030e510`, one bit per layer) and the chosen
+    /// `ModelVS` variant reads that layer's coordinates from TEXCOORD1
+    /// instead of TEXCOORD0, before the layer's UV-mode and animation rows.
+    fn with_uv_sets(mut self, submesh: &openstar_vfs::m3::Submesh) -> MaterialUniform {
+        for (i, set) in self.uv_set.iter_mut().enumerate() {
+            *set = if submesh.layer_uses_uv1(i) { 1.0 } else { 0.0 };
+        }
+        self
+    }
 
     /// The constants for an M3 material's first four layers.
     fn from_material(material: &openstar_vfs::m3::Material) -> MaterialUniform {
@@ -175,10 +200,15 @@ impl MaterialUniform {
         let bits = (0..4).filter(|&i| material.layer_reads_textures(i)).fold(0u32, |b, i| b | 1 << i);
         // Blends 0–2 go through the client's deferred passes (draw keys
         // +0x2400 opaque, +0x5A00 translucent; `FUN_1403283c0`) and are lit by
-        // `LightSunSkyPS` from the lighting tables; the rest are forward-lit.
-        // zw carry the two lighting ids, or −1 for forward lighting.
+        // `LightSunSkyPS` from the lighting tables, unless material flag 0x2
+        // is set: `FUN_140310f70` sends those to the forward list (list 5)
+        // whatever their blend. Verified with Frida on the char-select room
+        // (2026-12-11): its blend-2 backdrop (flags 0x2) draws in the forward
+        // pass with SRC_ALPHA/INV_SRC_ALPHA, not into the G-buffer. zw carry
+        // the two lighting ids, or −1 for forward lighting.
         let [a, b] = material.light_ids.map(f32::from);
-        let (id_a, id_b) = if material.blend <= 2 { (a, b) } else { (-1.0, -1.0) };
+        let deferred = material.blend <= 2 && material.flags & 0x2 == 0;
+        let (id_a, id_b) = if deferred { (a, b) } else { (-1.0, -1.0) };
         u.combine = [material.combine_family() as f32, bits as f32, id_a, id_b];
         let layers = &material.layers[..material.layers.len().min(4)];
         // How the output meets the blend state (`FUN_1403283c0` and ModelPS):
@@ -328,6 +358,9 @@ fn build_dome_mesh(
                 bone_weights: [1.0, 0.0, 0.0, 0.0],
                 colour: [128, 128, 128, 255],
                 blend_weights: [255; 4],
+                uv1: [0.0; 2],
+                tangent: [0.0; 3],
+                bitangent: [0.0; 3],
             }
         })
         .collect();
@@ -394,8 +427,7 @@ pub(crate) struct GpuBuffer {
 /// first nine, the direction toward the sun in the tenth, the directional
 /// colour in the eleventh, the sun's specular colour in the twelfth (w: 1
 /// when the lighting tables loaded), the dome SH in the thirteenth to
-/// twenty-first, the tables' sizes in the twenty-second and the camera's
-/// right and up axes in the last two; then one
+/// twenty-first and the tables' sizes in the last; then one
 /// model-to-world matrix per drawn item, which the
 /// layered path uses to bring its model-space normals into the SH's world
 /// space. Push constants are full, so the matrices travel here, indexed by
@@ -467,17 +499,13 @@ impl LightingTables {
 
 /// vec4s before the item matrices in [`SceneLighting`] (a multiple of 4, so
 /// the matrices stay 64-byte aligned).
-const LIGHTING_HEADER_VEC4: usize = 24;
+const LIGHTING_HEADER_VEC4: usize = 22;
 
 /// First vec4 of the dome SH in [`SceneLighting`]'s header.
 const DOME_SH_VEC4: usize = 12;
 
 /// The vec4 of [`SceneLighting`]'s header holding the lighting tables' sizes.
 const TABLE_SIZES_VEC4: usize = 21;
-
-/// The first of the two vec4s of [`SceneLighting`]'s header holding the
-/// camera's right and up axes.
-const CAMERA_AXES_VEC4: usize = 22;
 
 impl SceneLighting {
     fn new(
@@ -547,9 +575,9 @@ impl SceneLighting {
         Ok(SceneLighting { buffer, tables, table_sizes, set, capacity })
     }
 
-    /// Write the sky lighting, the camera's rotation `view` and the item
-    /// matrices (host-mapped; the GPU must be idle).
-    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], view: Mat4) {
+    /// Write the sky lighting and the item matrices (host-mapped; the GPU
+    /// must be idle).
+    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4]) {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
@@ -565,11 +593,6 @@ impl SceneLighting {
         }
         let at = 4 * TABLE_SIZES_VEC4;
         data[at..at + 4].copy_from_slice(&self.table_sizes);
-        // The camera's right and up axes (the view matrix's first two rows),
-        // for the deferred light's view space.
-        let rows = view.transpose();
-        data[4 * CAMERA_AXES_VEC4..4 * CAMERA_AXES_VEC4 + 3].copy_from_slice(&rows.x_axis.truncate().to_array());
-        data[4 * CAMERA_AXES_VEC4 + 4..4 * CAMERA_AXES_VEC4 + 7].copy_from_slice(&rows.y_axis.truncate().to_array());
         for m in worlds.iter().take(self.capacity) {
             data.extend_from_slice(&m.to_cols_array());
         }
@@ -728,7 +751,7 @@ fn sample_vec3(track: &[(u32, [f32; 3])], t_ms: f32) -> Vec3 {
         [] => Vec3::ZERO,
         [single] => Vec3::from_array(single.1),
         _ => {
-            let (i, f) = track_segment(track.iter().map(|k| k.0), t_ms);
+            let (i, f) = track_segment(track, t_ms);
             Vec3::from_array(track[i].1).lerp(Vec3::from_array(track[i + 1].1), f)
         }
     }
@@ -740,7 +763,7 @@ fn sample_quat(track: &[(u32, [f32; 4])], t_ms: f32) -> Quat {
         [] => Quat::IDENTITY,
         [single] => quat_of(single.1),
         _ => {
-            let (i, f) = track_segment(track.iter().map(|k| k.0), t_ms);
+            let (i, f) = track_segment(track, t_ms);
             quat_of(track[i].1).slerp(quat_of(track[i + 1].1), f)
         }
     }
@@ -790,21 +813,23 @@ fn sky_model_rotation(elevation: f32, azimuth: f32) -> Mat4 {
 
 /// Find the keyframe segment containing `t_ms`: the index of the key at or
 /// before `t_ms` and the `[0, 1]` blend to the next key.
-fn track_segment(times: impl Iterator<Item = u32>, t_ms: f32) -> (usize, f32) {
-    let times: Vec<f32> = times.map(|t| t as f32).collect();
-    if t_ms <= times[0] {
+fn track_segment<T>(track: &[(u32, T)], t_ms: f32) -> (usize, f32) {
+    // Binary search: a character's tracks carry keys for every sequence on one
+    // global timeline (thousands of keys), and this runs per track, per bone,
+    // per frame, so a linear scan was the bulk of the scene's frame time.
+    let last = track.len() - 1;
+    if t_ms <= track[0].0 as f32 {
         return (0, 0.0);
     }
-    let last = times.len() - 1;
-    if t_ms >= times[last] {
+    if t_ms >= track[last].0 as f32 {
         return (last - 1, 1.0);
     }
-    let mut i = 0;
-    while i + 1 < last && times[i + 1] <= t_ms {
-        i += 1;
-    }
-    let span = times[i + 1] - times[i];
-    let f = if span > 0.0 { (t_ms - times[i]) / span } else { 0.0 };
+    // First key strictly after `t_ms` (in 1..=last); its predecessor starts the span.
+    let next = track.partition_point(|k| k.0 as f32 <= t_ms).clamp(1, last);
+    let i = next - 1;
+    let (t0, t1) = (track[i].0 as f32, track[next].0 as f32);
+    let span = t1 - t0;
+    let f = if span > 0.0 { (t_ms - t0) / span } else { 0.0 };
     (i, f)
 }
 
@@ -1906,7 +1931,6 @@ impl Scene {
         }
 
         // Set 3: this screen's sky SH and every item's model-to-world matrix.
-        let view_rot = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
         let lighting_set = {
             let mut lighting = self.lighting.lock().unwrap();
             // Sky meshes follow the items: their world is their sky rotation.
@@ -1915,7 +1939,7 @@ impl Scene {
                 .map(|&(_, world, _)| world)
                 .chain(self.skies[screen].iter().map(|m| m.rotation))
                 .collect();
-            lighting.write(&self.sky_light[screen], &worlds, view_rot);
+            lighting.write(&self.sky_light[screen], &worlds);
             lighting.set
         };
         Frame { camera, items, screen, lighting_set }
@@ -2179,6 +2203,9 @@ fn build_mesh(
             },
             colour: v.colour,
             blend_weights: v.blend_weights,
+            uv1: v.uv1,
+            tangent: v.tangent,
+            bitangent: v.bitangent,
         })
         .collect();
     let vertex_buffer = upload_buffer(
@@ -2293,7 +2320,7 @@ fn build_mesh(
                 }
             }
             let offset = uniforms.len();
-            uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m)]));
+            uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m).with_uv_sets(sm)]));
             uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
             for (layer, &index) in sm.uv_animations.iter().enumerate().take(m.layers.len().min(4)) {
                 if let Some(animation) = model.texture_animations.get(usize::from(index)) {
@@ -2946,6 +2973,9 @@ fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
     let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
     let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
     let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
+    // Diagnostic switch, read once rather than per bone per frame.
+    static NO_SCALE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let no_scale = *NO_SCALE.get_or_init(|| std::env::var_os("OPENSTAR_NO_SCALE").is_some());
 
     let local_v = |track: &[(u32, [f32; 3])], fallback: Vec3| match track {
         [] => fallback,
@@ -2975,7 +3005,7 @@ fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
                 }
             }
         }
-        if std::env::var("OPENSTAR_NO_SCALE").is_ok() {
+        if no_scale {
             local_scale = Vec3::ONE;
         }
         let local_rot = local_q(&bone.rotation);
@@ -3121,6 +3151,23 @@ fn build_pipeline(
             .binding(0)
             .format(vk::Format::R8G8B8A8_UNORM)
             .offset(60),
+        // The second texture-coordinate set.
+        vk::VertexInputAttributeDescription::default()
+            .location(7)
+            .binding(0)
+            .format(vk::Format::R32G32_SFLOAT)
+            .offset(64),
+        // Tangent and bitangent.
+        vk::VertexInputAttributeDescription::default()
+            .location(8)
+            .binding(0)
+            .format(vk::Format::R32G32B32_SFLOAT)
+            .offset(72),
+        vk::VertexInputAttributeDescription::default()
+            .location(9)
+            .binding(0)
+            .format(vk::Format::R32G32B32_SFLOAT)
+            .offset(84),
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding)
@@ -3472,7 +3519,8 @@ fn load_texture_image(
     )
 }
 
-/// The flat normal map (RGBA 128, 128, 254, 255) the client puts in an empty
+/// The flat normal map (stored RGBA 0, 128, 255, 128: normal x in A, y in G,
+/// masks R = 0 and B = 1) the client puts in an empty
 /// layer's normal/mask slot.
 const BLANK_NORMAL: &str = "Art\\Dev\\BLANK_Normal.tex";
 

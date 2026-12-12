@@ -290,20 +290,23 @@ fn add_raw(sh: &mut ShRgb, v: &[f32]) {
     }
 }
 
+/// `FUN_1401af0b0` scales a directional light's colour by this before
+/// projecting it (verified: the login sky's forward SH in the real client,
+/// cb0[0..6], is ≈ 2.9× what the unscaled projection gives).
+const DIRECTIONAL_SCALE: f32 = 2.956_793;
+
 /// Project a directional light: the basis at its direction times its colour
-/// (`FUN_1401af0b0`).
+/// × [`DIRECTIONAL_SCALE`] (`FUN_1401af0b0`).
 fn add_directional(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3]) {
     for (coeff, b) in sh.iter_mut().zip(sh_basis(d)) {
         for c in 0..3 {
-            coeff[c] += b * colour[c];
+            coeff[c] += b * colour[c] * DIRECTIONAL_SCALE;
         }
     }
 }
 
-// The hemisphere, cone and sphere projections follow the reference's
-// `SkyLighting.cs` (`FUN_1401aefa0`, `FUN_1401af310`, `FUN_1401af740`); they
-// were not re-derived from the binary, and neither PreGame sky's model block
-// uses them.
+// The hemisphere (`FUN_1401aefa0`), cone (`FUN_1401af310`) and sphere
+// (`FUN_1401af740`) projections are checked against the binary.
 
 fn add_hemisphere(sh: &mut ShRgb, sky: [f32; 3], ground: [f32; 3], d: [f32; 3]) {
     for c in 0..3 {
@@ -316,11 +319,20 @@ fn add_hemisphere(sh: &mut ShRgb, sky: [f32; 3], ground: [f32; 3], d: [f32; 3]) 
     }
 }
 
+/// Project a cone light (`FUN_1401af310`): below 0.0001 rad it is a
+/// directional light; otherwise the colour is divided by `sin²(angle)` first.
 fn add_cone(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3], angle: f32) {
     if angle < 0.000_1 {
         add_directional(sh, colour, d);
         return;
     }
+    let sin2 = angle.sin() * angle.sin();
+    add_lobe(sh, colour.map(|v| v / sin2), d, angle);
+}
+
+/// The SH of a uniform disc of half-angle `angle` toward `d`, shared by the
+/// cone (`FUN_1401af310`) and the sphere (`FUN_1401af740`).
+fn add_lobe(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3], angle: f32) {
     let [x, y, z] = d;
     let (cos_a, sin_a) = (angle.cos(), angle.sin());
     let c0 = 1.772_453_9 - cos_a * 1.772_453_9;
@@ -346,11 +358,15 @@ fn add_cone(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3], angle: f32) {
     }
 }
 
+/// Project a sphere light (`FUN_1401af740`): a lobe of half-angle
+/// `asin(radius / distance)` toward it, with no colour divide and no
+/// directional fallback. **PROVISIONAL**: inside the sphere the decompiled
+/// angle is unassigned; π/2 is the reference viewer's value.
 fn add_sphere(sh: &mut ShRgb, colour: [f32; 3], position: [f32; 3], radius: f32) {
     let length = position.iter().map(|v| v * v).sum::<f32>().sqrt();
     let d = if length > 0.0 { position.map(|v| v / length) } else { [0.0; 3] };
     let angle = if length <= radius { std::f32::consts::FRAC_PI_2 } else { (radius / length).asin() };
-    add_cone(sh, colour, d, angle);
+    add_lobe(sh, colour, d, angle);
 }
 
 /// The client's default scale on the sky's directional-light colour
@@ -783,8 +799,9 @@ mod tests {
         // Unconvolved second-order SH rings (the band-2 back lobe), so only
         // the facing direction is guaranteed brightest.
         assert!(up > side && up > down, "up {up} side {side} down {down}");
-        // A projected delta evaluated at its own direction: Σ basis².
-        let expected: f32 = sh_basis(d).iter().map(|b| b * b).sum();
+        // A projected delta evaluated at its own direction: Σ basis², times
+        // the client's directional scale.
+        let expected: f32 = sh_basis(d).iter().map(|b| b * b).sum::<f32>() * DIRECTIONAL_SCALE;
         assert!((up - expected).abs() < 1e-5);
     }
 

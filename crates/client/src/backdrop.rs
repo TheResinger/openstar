@@ -455,14 +455,14 @@ impl CharacterStage {
 }
 
 fn sample_scalar(track: &[(u32, f32)], t_ms: f32) -> Option<f32> {
-    let (i, f) = segment(track.iter().map(|k| k.0), t_ms)?;
+    let (i, f) = segment(track, t_ms)?;
     let a = track[i].1;
     let b = track.get(i + 1).map_or(a, |k| k.1);
     Some(a + (b - a) * f)
 }
 
 fn sample_vec3(track: &[(u32, [f32; 3])], t_ms: f32, fallback: Vec3) -> Vec3 {
-    match segment(track.iter().map(|k| k.0), t_ms) {
+    match segment(track, t_ms) {
         None => fallback,
         Some((i, f)) => {
             let a = Vec3::from_array(track[i].1);
@@ -474,7 +474,7 @@ fn sample_vec3(track: &[(u32, [f32; 3])], t_ms: f32, fallback: Vec3) -> Vec3 {
 
 fn sample_quat(track: &[(u32, [f32; 4])], t_ms: f32) -> Quat {
     let q = |v: [f32; 4]| Quat::from_xyzw(v[0], v[1], v[2], v[3]).normalize();
-    match segment(track.iter().map(|k| k.0), t_ms) {
+    match segment(track, t_ms) {
         None => Quat::IDENTITY,
         Some((i, f)) => {
             let a = q(track[i].1);
@@ -485,18 +485,20 @@ fn sample_quat(track: &[(u32, [f32; 4])], t_ms: f32) -> Quat {
 
 /// The key at or before `t_ms` and the 0..1 blend towards the next one, clamped
 /// at both ends. `None` for an empty track.
-fn segment(times: impl Iterator<Item = u32>, t_ms: f32) -> Option<(usize, f32)> {
-    let times: Vec<f32> = times.map(|t| t as f32).collect();
-    let last = times.len().checked_sub(1)?;
-    if last == 0 || t_ms <= times[0] {
+fn segment<T>(track: &[(u32, T)], t_ms: f32) -> Option<(usize, f32)> {
+    let last = track.len().checked_sub(1)?;
+    if last == 0 || t_ms <= track[0].0 as f32 {
         return Some((0, 0.0));
     }
-    if t_ms >= times[last] {
+    if t_ms >= track[last].0 as f32 {
         return Some((last, 0.0));
     }
-    let i = times.iter().rposition(|&k| k <= t_ms).unwrap_or(0).min(last - 1);
-    let span = times[i + 1] - times[i];
-    Some((i, if span > 0.0 { (t_ms - times[i]) / span } else { 0.0 }))
+    // Binary search: actor tracks hold keys for every sequence on one global
+    // timeline (a character skeleton has ~1.5M), sampled per bone per frame.
+    let i = track.partition_point(|k| k.0 as f32 <= t_ms).clamp(1, last) - 1;
+    let (t0, t1) = (track[i].0 as f32, track[i + 1].0 as f32);
+    let span = t1 - t0;
+    Some((i, if span > 0.0 { (t_ms - t0) / span } else { 0.0 }))
 }
 
 #[cfg(test)]
@@ -551,13 +553,15 @@ mod tests {
 
     #[test]
     fn segment_clamps_and_blends() {
-        let t = [0u32, 100, 300];
-        assert_eq!(segment(t.into_iter(), -5.0), Some((0, 0.0)));
-        assert_eq!(segment(t.into_iter(), 400.0), Some((2, 0.0)));
-        let (i, f) = segment(t.into_iter(), 200.0).unwrap();
+        let t = [(0u32, ()), (100, ()), (300, ())];
+        assert_eq!(segment(&t, -5.0), Some((0, 0.0)));
+        assert_eq!(segment(&t, 400.0), Some((2, 0.0)));
+        let (i, f) = segment(&t, 200.0).unwrap();
         assert_eq!(i, 1);
         assert!((f - 0.5).abs() < 1e-6);
-        assert_eq!(segment(std::iter::empty(), 1.0), None);
+        // Exactly on an inner key: that key starts the span.
+        assert_eq!(segment(&t, 100.0), Some((1, 0.0)));
+        assert_eq!(segment::<()>(&[], 1.0), None);
     }
 
     #[test]

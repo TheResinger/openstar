@@ -40,6 +40,11 @@ struct VsOut {
     @location(3) blend_weights: vec4<f32>,
     // Model-space position (the layered path's fades).
     @location(4) model_pos: vec3<f32>,
+    // The second texture-coordinate set (layers pick theirs: `mat.uv_set`).
+    @location(5) uv1: vec2<f32>,
+    // Tangent and bitangent, skinned like the normal (`ModelVS` o8/o9).
+    @location(6) tangent: vec3<f32>,
+    @location(7) bitangent: vec3<f32>,
 };
 
 @vertex
@@ -51,6 +56,9 @@ fn vs_main(
     @location(4) bone_weights: vec4<f32>,
     @location(5) colour: vec4<f32>,
     @location(6) blend_weights: vec4<f32>,
+    @location(7) uv1: vec2<f32>,
+    @location(8) tangent: vec3<f32>,
+    @location(9) bitangent: vec3<f32>,
 ) -> VsOut {
     // Linear-blend skinning: weighted sum of the four bound bones' transforms.
     let m = skin[bone_indices.x] * bone_weights.x
@@ -64,7 +72,10 @@ fn vs_main(
     // Transform the normal by the same blend's linear part (good enough without
     // non-uniform scale); keep it unnormalized here, fs_main normalizes.
     out.normal = (m * vec4<f32>(normal, 0.0)).xyz;
+    out.tangent = (m * vec4<f32>(tangent, 0.0)).xyz;
+    out.bitangent = (m * vec4<f32>(bitangent, 0.0)).xyz;
     out.uv = uv;
+    out.uv1 = uv1;
     out.colour = colour * vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.blend_weights = blend_weights;
     out.model_pos = skinned.xyz;
@@ -107,6 +118,10 @@ struct Material {
     // applied after the UV-mode scale: u' = dot(r0.xyw, (u, v, 1)), v' the
     // same with r1 (`scene.rs` `TextureAnimator`).
     uv_transform: array<vec4<f32>, 8>,
+    // Per-layer texture-coordinate set: 1 = the vertex's second set
+    // (TEXCOORD1), 0 = its first. The client picks the ModelVS variant per
+    // submesh (record +0x28, one u16 per layer, 2 = second set).
+    uv_set: vec4<f32>,
 };
 @group(2) @binding(0) var colour0: texture_2d<f32>;
 @group(2) @binding(1) var colour1: texture_2d<f32>;
@@ -122,11 +137,11 @@ struct Material {
 // SH, one RGB triple per coefficient in sh[0..9], the direction toward the sun
 // in sh[9], the directional colour in sh[10], the sun's specular colour in
 // sh[11] (w: 1 when the lighting tables loaded), the sky dome's SH in
-// sh[12..21], the lighting tables' sizes in sh[21] (constant w, h, data
-// w, h) and the camera's right and up axes in sh[22], sh[23]; then each
+// sh[12..21] and the lighting tables' sizes in sh[21] (constant w, h, data
+// w, h); then each
 // drawn item's model-to-world matrix, indexed by the layered draw's params.w.
 struct Lighting {
-    sh: array<vec4<f32>, 24>,
+    sh: array<vec4<f32>, 22>,
     worlds: array<mat4x4<f32>>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
@@ -185,14 +200,6 @@ fn irradiance_sh(n: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
-// A world-space direction in the client's view space as the deferred light
-// pass sees it: x right, y up, z into the screen.
-fn to_client_view(d: vec3<f32>) -> vec3<f32> {
-    let right = lighting.sh[22].xyz;
-    let up = lighting.sh[23].xyz;
-    return vec3<f32>(dot(d, right), dot(d, up), dot(d, cross(up, right)));
-}
-
 fn table_texel(i: u32) -> vec4<f32> {
     let t = light_tables[i];
     return vec4<f32>(unpack2x16float(t.x), unpack2x16float(t.y));
@@ -233,16 +240,15 @@ fn light_rim(id: f32, facing: f32, albedo: vec3<f32>, sun: vec3<f32>) -> vec3<f3
 // direction `v` (eye to point), diffuse albedo, emissive, gloss (G-buffer
 // o1.w) and the mix `s` between lighting ids `ids` (o1.xy, o1.z).
 //
-// The pass works on G-buffer normals and positions in view space (it rotates
-// its reflection vector to world space by cb0[10..12] for the cube lookups),
-// but takes the sun direction (cb1[7]) and SH straight from the sky's frame
-// lighting (`FUN_14025e8c0` copies frame +0xb0; `FUN_140262d50` packs the
-// SH unrotated). **PROVISIONAL**: no transform of either into view space was
-// found, so both are applied here to the normal and view vector in the
-// client's view space (x right, y up, z into the screen). Evaluated in world
-// space instead, the login sun (elevation 30°, azimuth 45°) lights the
-// planet from behind; this way it lights it from the upper left, as the
-// real client's login screen shows.
+// The pass works in view space: G-buffer normals and positions, and a sun
+// direction (cb1[7]) and SH (cb1[0..6]) that the frame lighting already
+// holds rotated into the same view space. Verified with Frida on the login
+// screen (2026-12-11): cb1[7] = (−0.666, 0.293, −0.686) is our world sun
+// expressed along the camera's (right, up, −forward), and cb1[0]'s linear
+// terms are our world SH's rotated the same way (−0.115, 0.232, −0.045 vs
+// −0.109, 0.235, −0.044). Every term is a dot product or an SH evaluation
+// of rotated vectors, so it is evaluated here in world space. The login sun
+// lights the planet from behind.
 //
 //
 //   albedo · (SH(n) · const.rgb + ramp0(n·l · 0.5 + 0.5) · sun · shadow)
@@ -264,8 +270,8 @@ fn deferred_light(
     n_world: vec3<f32>, v_world: vec3<f32>, albedo: vec3<f32>, emissive: vec3<f32>,
     gloss: f32, s: f32, ids: vec2<f32>,
 ) -> vec3<f32> {
-    let n = to_client_view(n_world);
-    let v = to_client_view(v_world);
+    let n = n_world;
+    let v = v_world;
     let l = lighting.sh[9].xyz;
     let sun = lighting.sh[10].rgb;
     let sun_spec = lighting.sh[11].rgb;
@@ -317,8 +323,10 @@ fn layer_uv(uv: vec2<f32>, s: f32) -> vec2<f32> {
     return vec2<f32>(uv.x * s, uv.y * s + 1.0 - s);
 }
 
-// Layer i's UV: the UV-mode scale, then its texture animation.
-fn animated_uv(uv: vec2<f32>, i: u32) -> vec2<f32> {
+// Layer i's UV: its coordinate set, the UV-mode scale, then its texture
+// animation (ModelVS: dp4 of TEXCOORD0 or TEXCOORD1 with the layer's rows).
+fn animated_uv(in: VsOut, i: u32) -> vec2<f32> {
+    let uv = select(in.uv, in.uv1, mat.uv_set[i] > 0.5);
     let p = vec3<f32>(layer_uv(uv, mat.uv_scale[i]), 1.0);
     return vec2<f32>(dot(mat.uv_transform[2u * i].xyw, p), dot(mat.uv_transform[2u * i + 1u].xyw, p));
 }
@@ -374,15 +382,16 @@ fn layered(in: VsOut) -> vec4<f32> {
     let family = i32(mat.combine.x + 0.5);
     let v5 = in.blend_weights;
     var ls: array<Layer, 4>;
-    let uv0 = animated_uv(in.uv, 0u);
+    let uv0 = animated_uv(in, 0u);
     let c0 = textureSample(colour0, samp, uv0);
-    ls[0] = shade_layer(0, c0, textureSample(mask0, samp, uv0));
-    let uv1 = animated_uv(in.uv, 1u);
+    let m0 = textureSample(mask0, samp, uv0);
+    ls[0] = shade_layer(0, c0, m0);
+    let uv1 = animated_uv(in, 1u);
     let c1 = textureSample(colour1, samp, uv1);
     ls[1] = shade_layer(1, c1, textureSample(mask1, samp, uv1));
-    let uv2 = animated_uv(in.uv, 2u);
+    let uv2 = animated_uv(in, 2u);
     ls[2] = shade_layer(2, textureSample(colour2, samp, uv2), textureSample(mask2, samp, uv2));
-    let uv3 = animated_uv(in.uv, 3u);
+    let uv3 = animated_uv(in, 3u);
     ls[3] = shade_layer(3, textureSample(colour3, samp, uv3), textureSample(mask3, samp, uv3));
 
     var diffuse = ls[0].diffuse;
@@ -445,11 +454,25 @@ fn layered(in: VsOut) -> vec4<f32> {
         discard;
     }
     let a = clamp(max(alpha, mat.info.w), 0.0, 1.0);
-    // Diffuse is lit by the sky SH on the vertex normal brought to world space
-    // (the client also bends it by the layers' normal maps, not done here). An
+    // Diffuse is lit by the sky SH on the normal brought to world space. An
     // empty sky gives no diffuse light at all; only emissive shows.
     let world = lighting.worlds[u32(pc.params.w + 0.5)];
-    let world_normal = normalize((world * vec4<f32>(normalize(in.normal), 0.0)).xyz);
+    // Family 0 bends the normal by layer 0's normal map as both its deferred
+    // and forward `ModelPS` do (shaders 1465 and 10021): x = 2A − 1 along the
+    // tangent, y = 2G − 1 along the bitangent, z = sqrt(1 − min(x² + y², 1))
+    // along the normal, then normalised. **PROVISIONAL**: the other
+    // families' permutations are not read for this, so they keep the vertex
+    // normal; the shaders' parallax offset (cb1[26..27]) is not applied.
+    var model_normal = normalize(in.normal);
+    if (family == 0) {
+        let xy = vec2<f32>(m0.a, m0.g) * 2.0 - vec2<f32>(1.0);
+        let z = sqrt(1.0 - min(dot(xy, xy), 1.0));
+        let bent = xy.x * in.tangent + xy.y * in.bitangent + z * model_normal;
+        if (dot(bent, bent) > 1e-12) {
+            model_normal = normalize(bent);
+        }
+    }
+    let world_normal = normalize((world * vec4<f32>(model_normal, 0.0)).xyz);
     // The camera comes in the push constants in model space: eye in
     // params.xyz, view axis in glow.xyz (params.w is the item index above).
     let to_eye = pc.params.xyz - in.model_pos;
@@ -460,10 +483,10 @@ fn layered(in: VsOut) -> vec4<f32> {
     // deferred light when the lighting tables loaded. The rest are lit like
     // the forward `ModelPS`: the frame SH alone, no sun term, from cb0[0..6],
     // which `FUN_1403283c0` fills with the same irradiance-weighted packing
-    // (`FUN_140262d50`) as the deferred pass. Its normals are in the same
-    // view space (the instance palette maps to view space: the shader fades
-    // on `-v1.z` and against linear scene depth), so the light is evaluated
-    // there, with the SH unrotated, as `deferred_light` does (PROVISIONAL).
+    // (`FUN_140262d50`) as the deferred pass. Its normals and that SH are in
+    // the same view space (Frida: the login cloud draw's cb0[0..6] is our
+    // world SH rotated to the camera), so it is evaluated in world space, as
+    // `deferred_light` is.
     var rgb: vec3<f32>;
     if (pc.light_dir.w > 0.5) {
         rgb = diffuse * in.colour.rgb + emissive;
@@ -474,7 +497,7 @@ fn layered(in: VsOut) -> vec4<f32> {
             clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
         );
     } else {
-        rgb = diffuse * irradiance_sh(to_client_view(world_normal)) * in.colour.rgb + emissive;
+        rgb = diffuse * irradiance_sh(world_normal) * in.colour.rgb + emissive;
     }
     rgb *= pc.tint.rgb;
 
