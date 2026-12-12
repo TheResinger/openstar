@@ -16,6 +16,7 @@ mod dye;
 mod env_map;
 mod loader;
 mod lua_host;
+mod post;
 mod renderer;
 mod scene;
 mod ui_render;

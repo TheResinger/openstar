@@ -779,8 +779,17 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   cb0[15 + band] (16 bands, the band index in the vertex's second stream);
   `SkyPS` outputs `min(colour, 1.5)`. We draw it as a camera-centred cube
   evaluated per pixel (`scene.rs` `build_dome_mesh`, `scene.wgsl`
-  `sky_dome`). That block 1 (SKY) feeds the dome SH is from the reference
-  viewer (**PROVISIONAL**: any scale on it is not traced). The gradient track
+  `sky_dome`).
+  - **Verified with Frida** (2026-12-11): the main view's dome draw takes
+    its constants from `FUN_1407cad20`, which packs sky manager +0xED0 with
+    `FUN_140262d50`. That SH is lighting block 1 accumulated with weight 1 on
+    the login screen, equal to our `ModelLighting::dome_sh` value for value.
+  - The packing carries the irradiance band weights (1, 2/3, 1/4), as for the
+    model SH, so SkyVS sees the bands scaled. We evaluated the raw polynomial,
+    which made the login sky about 2× too bright in green and blue.
+  - The siblings `FUN_1407ca8e0` (+0xBC0, the model SH × the SH scale) and
+    `FUN_1407cb160` (+0xF60, block 2) fill the same constants for other
+    draws. The env-cube pass draws one with a flat SH (DC 1.738). The gradient track
   (block +128: yaw, pitch, then 16 RGBA bands at +16) is not read: both
   PreGame skies' bands are black and their yaw/pitch 0. Login sky 467's block 1
   holds three coloured sphere lights; char-select sky 383's is empty, so its
@@ -789,15 +798,29 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   (blend 4, UV mode 3) pick layers by vertex blend weights; the picked layers
   1–2 have opacity 0, so the cards fade out toward their edges. Drawn with
   layer 0 alone (the old path) they were hard-edged translucent panels across
-  the login sky. They now go through the layered path, unlit (**PROVISIONAL**:
-  which lighting the client gives sky models is not traced). The star dome
+  the login sky. They now go through the layered path, unlit.
+  - **Verified with Frida** (2026-12-11): sky models are forward `ModelPS`
+    draws in pass states 3 (main view) and 23 (env cube). Keys: star base
+    0x9D80, starfield 0x9F80, plasma domes 0xA090, nebula 0xA092/0xA098/0xA09E,
+    sun 0x9D90.
+  - Their cb0 SH is flat 1 per channel, so they are effectively unlit.
+  - cb2[6..7] is the sky track's tint (equal to ours); the tint alpha reaches
+    the draw separately (we multiply it into opacity).
+  - Disassembled key 0xA090: `(diffuse · vcol + emissive) · tint + cb2[3]`.
+    Fog, rim and saturation are neutral with these constants. The result is
+    multiplied by opacity when `cb2[0].w` = 0. The star dome
   uses family 4 (tiled stars × a radial detail layer). The plasma domes use
   family 6 with two layers: their vertex weights (read BGRA, see *Vertex
   streams*) put the textured layer 0 on part of the dome and the clear layer
   1 on the rest, and `PlasmaField_000`'s purple tint gives the wash on the
   left of the login screen. With the
-  family-correct combines the login sky matches a real-client screenshot
-  (blue starfield shading to green, blue rings).
+  family-correct combines the login sky matched a real-client screenshot
+  (blue starfield shading to green, blue rings). That screenshot includes
+  the bloom, which roughly doubles the sky (see *Post chain*). The excess
+  this left was the dome's SH evaluation (above), not the sky models. With
+  that fixed, the sky without post matches the real client's, and with post
+  the upper-left sky matches its final frame. The nebula's purple streaks
+  are still weaker than the real client's (not traced).
 - **Skinned sky models.** `Sky_HalonRing_Nebula_002` has 47 bones and
   sequence 150 (3.3–66.7 s, looping).
   - Its cards are authored at the sky origin and on its +Z side. The bones
@@ -856,6 +879,63 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   edge (where the real client shows its glow) to beside the planet.
 - The Deradune plasma dome (blend 6, family 6) now modulates the sky (see
   *Layered M3 materials*, blend states).
+
+### Post chain: bloom and colour grade
+
+Traced 2026-12-11 (`FUN_140262400` → `FUN_140258740` bloom, `FUN_140258cc0`
+grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
++0x8c0 `BrightPassPS`, +0x8c8 `GaussianBlurPS`, +0x8d0 `AccPS`, +0x8d8
+`WorldPS`). Implemented in `post.rs` / `post.wgsl`.
+
+- **Source of the values (verified).** One 24-float record, the sky's
+  post-processing track (header +760, descriptor count/keys/values like the
+  other tracks; `sky.rs` `PostProcess`). Frida on `FUN_140258740`/`cc0`
+  (R8) read the live block on the login screen, and it equals
+  `Planets_Character_Login.sky`'s key byte for byte.
+  - Login: tint 0.5, pivot 1, saturation 1, contrast 1.05, brightness 1.05,
+    exponent 1; bloom threshold 0, intensity 0.984, power 1.
+  - Char select (sky 383): contrast 1, brightness 0.9; bloom threshold 2,
+    intensity 1, power 4.
+- **Bloom** (`FUN_140258740`):
+  1. Downsample the scene (+0x670) to 1/2 with `Downsample1_2PS` #1
+     (`FUN_140257ad0`). This encodes the colour: `m = clamp(max(r, g, b, 1), 4)`,
+     rgb/m, alpha `(m − 1)/3`.
+  2. Downsample to 1/4 with #0, which copies rgb and writes alpha 0.
+  3. `BrightPassPS` (`FUN_1402584d0`, variant `(power ≠ 1) + 2·(threshold ≠ 0)`)
+     at 1/4: decode `rgb·(1 + 3a)`, `4·(x/4)^power − threshold`, encode as in
+     step 1.
+  4. Separable Gaussian (`FUN_140257d20(…, 13, 8/3)`):
+     - σ is capped at 13/6 and floored at 5/6;
+     - centre weight `2/(√(2π)σ)`, plus three bilinear pairs (taps 1–2, 3–4, 5–6);
+     - each of the two draws is scaled by vertex colour 128/255.
+  5. Downsample and blur the same way into 1/8, 1/16, 1/32 and 1/64.
+  6. `AccPS` (1/4, +0x800): `0.2·Σ levels × intensity`. The intensity is
+     passed as a byte vertex colour.
+- **Grade** (`WorldPS`, cb0 from `FUN_140258cc0`):
+  - `x = scene^exponent + bloom.rgb`
+  - `x = lerp(luma·tint, x, saturation)`, luma = (0.2125, 0.7154, 0.0721)
+  - `x = lerp(tint·pivot, x, contrast)`
+  - `x ×= brightness`
+  - `x = x^gamma`; gamma is the user setting `DAT_140c40120[min(DAT_140c40110, quality)]`, 1 by default
+  - Variant #1 looks `x·15/16 + 1/32` up in a 3D LUT (texture at the block's
+    +0x60) before the gamma. It is enabled at quality 1 (`DAT_140c400e0`)
+    but **not implemented**.
+- **Effect (Frida, verified).** Each part was turned off in the real client
+  (bloom intensity 0; grade values forced to 1) for login screenshots.
+  - With the bloom off, the ocean's upper left drops from about (107,149,113)
+    to (47,62,31), and the sky to about half.
+  - The grade alone changes little (contrast 1.05 darkens the blacks by
+    about 6/255).
+  - With both off, the real ocean matches our pre-post render. The ocean's
+    missing brightness and haze were the bloom, not the light pass.
+- **PROVISIONAL** in our port:
+  - Target formats: the scene is RGBA16F, the bloom targets RGBA8.
+  - The Gaussian tap function `FUN_1408fc7f0` is taken to be `exp(−x²/2σ²)`.
+  - The minimum target size (`DAT_140c77768`) is taken to be 1.
+  - The block's floats 4, 5, 10–14 and 18–23 are unused by these passes. The
+    exe names `LuminanceMin`, `StarBright`, `StarAttenuation`, `StarAdd`,
+    `BloomBright`, `BloomAdd`, `BloomExp`, `Decay`, `Weight` and `Exposure`
+    together (0x140b54900); their parser is not found.
 
 ### How the real client builds the PreGame backdrops
 
