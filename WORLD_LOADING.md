@@ -1,8 +1,10 @@
 # World loading: how the server tells the client what to load
 
 What the client is told after `ClientCharacterSelect`, and how it turns that
-into files to load. Status: **research**. Nothing here is implemented beyond the
-`ClientEnteredWorld` ack in `crates/net/src/lib.rs`.
+into files to load. Status: **research**. Implemented so far: `ServerChangeWorld` is decoded
+(`protocol::ServerChangeWorld`) and reaches the client as
+`NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. Nothing is
+loaded from it yet.
 
 ## The short answer
 
@@ -134,12 +136,15 @@ settings:
 
 - `backdrop.rs` resolves World.tbl `assetPath` for the PreGame world (1559) and
   `vfs::area` reads its `.area` tiles' props. The same path serves any world id.
-- `net` acks `ServerChangeWorld` with `ClientEnteredWorld` but does not parse it.
+- `protocol::ServerChangeWorld` decodes the packet (unit-tested against the
+  emulator's bit layout, **not yet checked against a live capture**); `net`
+  emits `NetEvent::ChangeWorld` and acks with `ClientEnteredWorld`; the client
+  keeps the last one in `LoginState::world`.
 
 ## Next steps
 
-1. Parse `ServerChangeWorld` (world id + position + yaw/pitch) in `protocol` and
-   emit it as a `NetEvent` instead of only logging it.
+1. Confirm the decode on the live server: the logged world id should be a
+   World.tbl row and the position should match the character list's.
 2. Trace tile streaming: who reads +0x7260 (the spawn position) and which tiles
    it requests around it (the 0x1860 world object, `FUN_140353720`, and the four
    callbacks). This also settles `chunkBounds`.

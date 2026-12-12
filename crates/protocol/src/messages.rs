@@ -350,6 +350,46 @@ impl ServerHello {
     }
 }
 
+/// Decoded `ServerChangeWorld` (opcode 0x00AD): the world to load and where the
+/// player stands in it. The server names no files; the client resolves the id
+/// through `DB\World.tbl` (see `WORLD_LOADING.md`).
+///
+/// Wire layout from the emulator (bezgelor `packets/world/server_world_enter.ex`,
+/// NexusForever `ServerChangeWorld`): world id in 15 bits, then position x/y/z,
+/// yaw and pitch as f32s continuing the bit stream (no byte alignment). The
+/// client handler (`FUN_1403b6de0`) receives it as `{u32 world_id, f32 x, f32 y,
+/// f32 z, …}`. The 15-bit width matches the character list's world id, which
+/// is verified against the live server.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServerChangeWorld {
+    /// `World.tbl` row id.
+    pub world_id: u32,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl ServerChangeWorld {
+    pub fn decode(payload: &[u8]) -> std::result::Result<Self, BitError> {
+        let mut r = BitReader::new(payload);
+        let world_id = r.read_bits(15)? as u32;
+        let position = [r.read_f32()?, r.read_f32()?, r.read_f32()?];
+        let yaw = r.read_f32()?;
+        let pitch = r.read_f32()?;
+        Ok(ServerChangeWorld { world_id, position, yaw, pitch })
+    }
+
+    /// The emulator's encoding, for tests and tools.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.write_bits(self.world_id as u64, 15);
+        for v in [self.position[0], self.position[1], self.position[2], self.yaw, self.pitch] {
+            w.write_bits(v.to_bits() as u64, 32);
+        }
+        w.into_bytes()
+    }
+}
+
 /// Build the payload of an encrypted-wrapper frame (`ServerAuthEncrypted`,
 /// `ServerRealmEncrypted` or `ClientEncrypted`): `[u32 size][encrypted]`, where
 /// `size = encrypted.len() + 4` and the encrypted body is `[u16 opcode][payload]`.
@@ -574,5 +614,28 @@ mod tests {
         assert_eq!(hello.realm_group_id, 21);
         assert_eq!(hello.connection_type, 3);
         assert_eq!(hello.auth_message, 0x97998A0);
+    }
+
+    #[test]
+    fn server_change_world_bit_layout() {
+        // Hand-packed: 15-bit world id 51 (Map\Eastern), then the f32s
+        // straight on from bit 15, as the emulator writes them.
+        let mut w = BitWriter::new();
+        w.write_bits(51, 15);
+        for v in [-3830.5f32, -886.25, -5370.0, 1.5, 0.0] {
+            w.write_bits(v.to_bits() as u64, 32);
+        }
+        let bytes = w.into_bytes();
+        // 15 + 5*32 = 175 bits -> 22 bytes.
+        assert_eq!(bytes.len(), 22);
+
+        let m = ServerChangeWorld::decode(&bytes).unwrap();
+        assert_eq!(m.world_id, 51);
+        assert_eq!(m.position, [-3830.5, -886.25, -5370.0]);
+        assert_eq!(m.yaw, 1.5);
+        assert_eq!(m.pitch, 0.0);
+        assert_eq!(m.encode(), bytes);
+
+        assert!(ServerChangeWorld::decode(&bytes[..21]).is_err());
     }
 }

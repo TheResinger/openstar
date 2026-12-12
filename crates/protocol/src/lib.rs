@@ -42,7 +42,8 @@ pub use bits::{BitReader, BitWriter};
 pub use crypt::{key_from_auth_build, key_from_ticket, PacketCrypt};
 pub use messages::{
     game_token_from_guid, parse_character_list, unwrap_encrypted, wrap_encrypted, CharacterSummary,
-    ClientHelloAuth, ClientHelloRealm, ItemVisual, ServerHello as ServerHelloMsg, ServerRealmInfo,
+    ClientHelloAuth, ClientHelloRealm, ItemVisual, ServerChangeWorld, ServerHello as ServerHelloMsg,
+    ServerRealmInfo,
 };
 pub use rc4::Rc4;
 pub use srp6::{respond as srp6_respond, Srp6Response};
