@@ -1,0 +1,391 @@
+//! The `Apollo` library and `ApolloTimer` class (base environment, registered
+//! in every UI environment by FUN_140119860; `Apollo` table @0x140b57250 has
+//! 70 functions, see `docs/lua_api_catalogue.md`).
+//!
+//! Implemented so far: the addon, event, timer, console-variable, string and
+//! key-state functions the Util and PreGame addons call, plus the window
+//! functions (`LoadForm`, `GetMouse`, `GetScreenSize`, ...) in
+//! [`crate::window`], which need a window tree attached
+//! ([`LuaRuntime::attach_ui`](crate::LuaRuntime::attach_ui)).
+//! Behaviour not confirmed by decompilation is marked **PROVISIONAL**.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use mlua::{AnyUserData, Lua, MetaMethod, Table, UserData, UserDataMethods, Value, Variadic};
+
+use crate::host::{host, CVar, Handler, NamedTimer, ObjectTimer, Registration};
+use crate::ApiModule;
+
+/// `Apollo` (eager: `luaL_register` from FUN_140119250).
+pub struct Apollo;
+
+impl ApiModule for Apollo {
+    fn name(&self) -> &'static str {
+        "Apollo"
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+
+        // --- addons (FUN_14013b140 and neighbours) ---
+        t.set(
+            "RegisterAddon",
+            lua.create_function(
+                |lua,
+                 (table, has_configure, configure_text, deps): (
+                    Table,
+                    Option<bool>,
+                    Option<String>,
+                    Option<Vec<String>>,
+                )| {
+                    let h = host(lua);
+                    let Some(id) = h.current_addon() else {
+                        return Err(mlua::Error::runtime(
+                            "Apollo.RegisterAddon called outside of an addon's scripts",
+                        ));
+                    };
+                    h.addons.borrow_mut()[id].registrations.push(Registration {
+                        table,
+                        has_configure: has_configure.unwrap_or(false),
+                        configure_text: configure_text.unwrap_or_default(),
+                        dependencies: deps.unwrap_or_default(),
+                        loaded: false,
+                        async_pending: false,
+                    });
+                    Ok(())
+                },
+            )?,
+        )?;
+        t.set(
+            "AddAddonErrorText",
+            lua.create_function(|lua, (table, text): (Table, String)| {
+                let h = host(lua);
+                let id = h.addon_of_table(&table).or_else(|| h.current_addon());
+                h.push_error(id, text);
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "GetAddonInfo",
+            lua.create_function(|lua, name: String| addon_info(lua, &name))?,
+        )?;
+
+        // --- events (FUN_140119b60 / FUN_140119ce0) ---
+        let register = lua.create_function(
+            |lua, (event, function, target): (String, String, Option<Table>)| {
+                let h = host(lua);
+                let addon = h.current_addon();
+                h.register_handler(
+                    &event,
+                    Handler {
+                        function,
+                        target,
+                        addon,
+                    },
+                );
+                Ok(())
+            },
+        )?;
+        t.set("RegisterEventHandler", &register)?;
+        // Timers use the same multimap: a named timer fires the event of its name.
+        t.set("RegisterTimerHandler", register)?;
+        t.set(
+            "RemoveEventHandler",
+            lua.create_function(|lua, (event, target): (String, Option<Table>)| {
+                host(lua).remove_handlers(&event, target.as_ref());
+                Ok(())
+            })?,
+        )?;
+
+        // --- named timers (FUN_14011b2f0 / 14011b4f0 / 14011b450) ---
+        // Created timers start at once: the shipped UI calls StopTimer right
+        // after CreateTimer when it wants one idle.
+        t.set(
+            "CreateTimer",
+            lua.create_function(|lua, (name, period, repeat): (String, f64, Option<bool>)| {
+                host(lua).named_timers.borrow_mut().insert(
+                    name,
+                    NamedTimer {
+                        period,
+                        repeat: repeat.unwrap_or(false),
+                        running: true,
+                        elapsed: 0.0,
+                    },
+                );
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "StartTimer",
+            lua.create_function(|lua, name: String| {
+                // PROVISIONAL: (re)starting counts the period from now.
+                if let Some(t) = host(lua).named_timers.borrow_mut().get_mut(&name) {
+                    t.running = true;
+                    t.elapsed = 0.0;
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "StopTimer",
+            lua.create_function(|lua, name: String| {
+                if let Some(t) = host(lua).named_timers.borrow_mut().get_mut(&name) {
+                    t.running = false;
+                }
+                Ok(())
+            })?,
+        )?;
+
+        // --- console variables (FUN_14011eb60 / FUN_14011e290) ---
+        t.set(
+            "GetConsoleVariable",
+            lua.create_function(|lua, name: String| {
+                Ok(match host(lua).cvars.borrow().get(&name) {
+                    Some(CVar::Bool(b)) => Value::Boolean(*b),
+                    Some(CVar::Number(n)) => Value::Number(*n),
+                    Some(CVar::String(s)) => Value::String(lua.create_string(s)?),
+                    None => Value::Nil,
+                })
+            })?,
+        )?;
+        t.set(
+            "SetConsoleVariable",
+            lua.create_function(|lua, (name, value): (String, Value)| {
+                let v = match value {
+                    Value::Boolean(b) => CVar::Bool(b),
+                    Value::Integer(i) => CVar::Number(i as f64),
+                    Value::Number(n) => CVar::Number(n),
+                    Value::String(s) => CVar::String(s.to_str()?.to_owned()),
+                    other => {
+                        return Err(mlua::Error::runtime(format!(
+                            "SetConsoleVariable: unsupported value type {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                host(lua).cvars.borrow_mut().insert(name, v);
+                Ok(())
+            })?,
+        )?;
+
+        // --- strings (FUN_14011fab0 / 14011f7a0 / 14011f960) ---
+        t.set(
+            "GetString",
+            lua.create_function(|lua, key: String| {
+                // PROVISIONAL: unknown keys return the key itself until the
+                // client's localisation tables are loaded.
+                let h = host(lua);
+                let s = h.strings.borrow().get(&key).cloned();
+                Ok(s.unwrap_or(key))
+            })?,
+        )?;
+        t.set(
+            "StringToLower",
+            lua.create_function(|_, s: String| Ok(s.to_lowercase()))?,
+        )?;
+        t.set(
+            "StringLength",
+            // PROVISIONAL: counted in UTF-16 units, as the engine's strings are wide.
+            lua.create_function(|_, s: String| Ok(s.encode_utf16().count()))?,
+        )?;
+
+        // --- input and misc ---
+        t.set(
+            "IsShiftKeyDown",
+            lua.create_function(|lua, ()| Ok(host(lua).keys.get().shift))?,
+        )?;
+        t.set(
+            "IsControlKeyDown",
+            lua.create_function(|lua, ()| Ok(host(lua).keys.get().control))?,
+        )?;
+        t.set(
+            "IsAltKeyDown",
+            lua.create_function(|lua, ()| Ok(host(lua).keys.get().alt))?,
+        )?;
+        t.set(
+            "GetTickCount",
+            lua.create_function(|lua, ()| Ok(host(lua).start.elapsed().as_millis() as f64))?,
+        )?;
+        t.set(
+            "RegisterWindowSubclass",
+            // PROVISIONAL: recorded only; applied once windows exist.
+            lua.create_function(|lua, (name, _rest): (String, Variadic<Value>)| {
+                host(lua).window_subclasses.borrow_mut().insert(name);
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "IsWindowSubclassRegistered",
+            lua.create_function(|lua, name: String| {
+                Ok(host(lua).window_subclasses.borrow().contains(&name))
+            })?,
+        )?;
+        t.set("NoOp", lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;
+
+        // --- windows ---
+        crate::window::install_apollo(lua, &t)?;
+
+        // --- enums (FUN_140119250) ---
+        set_enum(
+            lua,
+            &t,
+            "AddonLoadStatus",
+            &[("LoadingError", -1), ("Loading", 0), ("Loaded", 1)],
+        )?;
+        set_enum(
+            lua,
+            &t,
+            "DragDropCancelReason",
+            &[
+                ("EscapeKey", 0),
+                ("DroppedOnNothing", 1),
+                ("ClickedOnNothing", 2),
+                ("ClickedOnWorld", 3),
+                ("WindowMove", 4),
+            ],
+        )?;
+        set_enum(
+            lua,
+            &t,
+            "DragDropQueryResult",
+            &[("PassOn", 0), ("Ignore", 1), ("Accept", 2), ("Invalid", 3)],
+        )?;
+        Ok(t)
+    }
+}
+
+/// `Apollo.GetAddonInfo` (FUN_14013c8b0): the addon record plus its profile.
+/// `eStatus` is left out until the client's status values are mapped.
+fn addon_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
+    let h = host(lua);
+    let addons = h.addons.borrow();
+    let Some(a) = addons.iter().find(|a| a.name == name) else {
+        return Ok(Value::Nil);
+    };
+    let p = h.profiler.borrow();
+    let stats = p.addon(name).cloned().unwrap_or_default();
+    let t = lua.create_table()?;
+    t.set("strName", a.name.as_str())?;
+    t.set("strAuthor", a.author.as_str())?;
+    t.set("nAPIVersion", a.api_version)?;
+    t.set("arErrors", a.errors.clone())?;
+    t.set("arReplacedAddons", a.replaces.clone())?;
+    t.set(
+        "bHasConfigure",
+        a.registrations.iter().any(|r| r.has_configure),
+    )?;
+    t.set("bRunning", a.running())?;
+    t.set("nMemoryUsage", stats.memory_bytes)?;
+    t.set("nTotalCalls", stats.total_calls)?;
+    t.set("fTotalTime", stats.total_time.as_secs_f64())?;
+    t.set("fLongestCall", stats.longest_call.as_secs_f64())?;
+    t.set("fCallTimePerFrame", stats.call_time_per_frame.as_secs_f64())?;
+    Ok(Value::Table(t))
+}
+
+/// Create `parent[name] = { key = value, ... }`.
+pub(crate) fn set_enum(
+    lua: &Lua,
+    parent: &Table,
+    name: &str,
+    values: &[(&str, i64)],
+) -> mlua::Result<()> {
+    let t = lua.create_table_with_capacity(0, values.len())?;
+    for &(k, v) in values {
+        t.set(k, v)?;
+    }
+    parent.set(name, t)
+}
+
+/// An `ApolloTimer` userdata. Dropping the last Lua reference stops the timer,
+/// like the class's `__gc` (0x140133540).
+#[derive(Clone)]
+pub struct ApolloTimerHandle(pub Rc<RefCell<ObjectTimer>>);
+
+impl UserData for ApolloTimerHandle {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("Start", |_, this, ()| {
+            let mut t = this.0.borrow_mut();
+            t.running = true;
+            t.elapsed = 0.0;
+            Ok(())
+        });
+        methods.add_method("Stop", |_, this, ()| {
+            this.0.borrow_mut().running = false;
+            Ok(())
+        });
+        // PROVISIONAL: Set takes Create's arguments, each optional.
+        methods.add_method(
+            "Set",
+            |_,
+             this,
+             (period, repeat, function, target): (
+                Option<f64>,
+                Option<bool>,
+                Option<String>,
+                Option<Table>,
+            )| {
+                let mut t = this.0.borrow_mut();
+                if let Some(p) = period {
+                    t.period = p;
+                }
+                if let Some(r) = repeat {
+                    t.repeat = r;
+                }
+                if let Some(f) = function {
+                    t.function = f;
+                }
+                if target.is_some() {
+                    t.target = target;
+                }
+                Ok(())
+            },
+        );
+        methods.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
+            Ok(other
+                .borrow::<ApolloTimerHandle>()
+                .is_ok_and(|o| Rc::ptr_eq(&this.0, &o.0)))
+        });
+    }
+}
+
+/// `ApolloTimer` (eager, registered from 0x140133b36): `Create` and `is`.
+pub struct ApolloTimerLib;
+
+impl ApiModule for ApolloTimerLib {
+    fn name(&self) -> &'static str {
+        "ApolloTimer"
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set(
+            "Create",
+            lua.create_function(
+                |lua, (period, repeat, function, target): (f64, Option<bool>, String, Option<Table>)| {
+                    let h = host(lua);
+                    // Starts at once: Promise:Delay stops a fresh timer to keep it idle.
+                    let timer = Rc::new(RefCell::new(ObjectTimer {
+                        period,
+                        repeat: repeat.unwrap_or(false),
+                        running: true,
+                        elapsed: 0.0,
+                        function,
+                        target,
+                        addon: h.current_addon(),
+                    }));
+                    h.object_timers.borrow_mut().push(Rc::downgrade(&timer));
+                    lua.create_userdata(ApolloTimerHandle(timer))
+                },
+            )?,
+        )?;
+        t.set(
+            "is",
+            lua.create_function(|_, v: Value| {
+                Ok(matches!(v, Value::UserData(ud) if ud.is::<ApolloTimerHandle>()))
+            })?,
+        )?;
+        Ok(t)
+    }
+}

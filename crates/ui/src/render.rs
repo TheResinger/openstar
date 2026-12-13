@@ -1,0 +1,465 @@
+//! Turning the window tree into a [`DrawList`].
+//!
+//! Per window, back to front (**PROVISIONAL** order and rules, from how the
+//! forms combine their attributes rather than from the client's draw code):
+//! 1. the template's `SingleBorderFrame`, when `Border="1"`;
+//! 2. the window sprite (`Sprite`, when `Picture="1"`), tinted by `BGColor`;
+//! 3. a button's `Base` AutoButton skin in its current state;
+//! 4. pixies, in order;
+//! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
+//! 6. children, clipped to the window unless they have `NoClip="1"`.
+//!
+//! `Opacity` multiplies down the tree; `BGOpacity` applies to 1–4.
+
+use crate::aml::Align;
+use crate::color::Color;
+use crate::draw::{DrawList, Quad, TexRef};
+use crate::font::{Layout, TextStyle};
+use crate::geom::Rect;
+use crate::resources::UiResources;
+use crate::sprite::{slice, ButtonState};
+use crate::tree::{anchor_rect, TextFlags, Window, WindowId, WindowTree};
+
+/// Caret blink half-period in seconds.
+const CARET_BLINK: f64 = 0.5;
+
+impl WindowTree {
+    /// Lay out and draw every shown window, bottom stratum first.
+    pub fn draw(&mut self, res: &mut UiResources, out: &mut DrawList) {
+        self.layout(res);
+        let screen = self.screen;
+        let strata: Vec<Vec<WindowId>> = self.strata_roots().cloned().collect();
+        for roots in strata.iter().rev() {
+            for &r in roots {
+                self.draw_window(r, res, out, screen, 1.0);
+            }
+        }
+    }
+
+    fn draw_window(
+        &self,
+        id: WindowId,
+        res: &mut UiResources,
+        out: &mut DrawList,
+        clip: Rect,
+        parent_opacity: f32,
+    ) {
+        let Some(w) = self.get(id) else { return };
+        if !w.shown {
+            return;
+        }
+        let opacity = parent_opacity * w.opacity;
+        if opacity <= 0.0 {
+            return;
+        }
+        let rect = w.rect;
+        // A window's own content is clipped by what its parent allows (the
+        // parent's rect unless this window is NoClip, decided by the caller).
+        let own_clip = clip;
+        if rect.intersect(&own_clip).is_empty() && !w.no_clip && w.children().is_empty() {
+            return;
+        }
+        let bg_alpha = opacity * w.bg_opacity;
+        let t = (self.time - w.sprite_start) as f32;
+
+        // 1. Template frame.
+        if w.border {
+            if let Some(frame) = res
+                .templates
+                .get(&w.template)
+                .and_then(|t| t.single_border_frame.clone())
+            {
+                draw_sprite(res, &frame, rect, Color::WHITE, bg_alpha * w.nc_opacity, t, None, &own_clip, out);
+            }
+        }
+        // 2. Window sprite.
+        if w.draw_sprite && !w.sprite.is_empty() {
+            draw_sprite(res, &w.sprite, rect, w.bg_color, bg_alpha, t, None, &own_clip, out);
+        }
+        // 3. Button skin.
+        let state = self.button_state(id, w);
+        let mut text_rect = w.client;
+        if let Some(b) = &w.button {
+            if !b.base.is_empty() {
+                let skin_rect = if b.draw_as_checkbox {
+                    // The box keeps its cell size, at the left (or right) edge,
+                    // vertically centred; the text goes beside it.
+                    let (cw, ch) = res
+                        .sprites
+                        .get(&b.base)
+                        .and_then(|s| s.frames.first().map(|f| (f.x[5] - f.x[0], f.y[5] - f.y[0])))
+                        .unwrap_or((rect.height(), rect.height()));
+                    let top = rect.top + (rect.height() - ch) / 2.0;
+                    let r = if b.checkbox_right {
+                        Rect::new(rect.right - cw, top, rect.right, top + ch)
+                    } else {
+                        Rect::new(rect.left, top, rect.left + cw, top + ch)
+                    };
+                    if b.checkbox_right {
+                        text_rect.right = r.left - 4.0;
+                    } else {
+                        text_rect.left = r.right + 4.0;
+                    }
+                    r
+                } else {
+                    rect
+                };
+                draw_sprite(res, &b.base, skin_rect, w.bg_color, bg_alpha, t, state, &own_clip, out);
+            }
+            text_rect = text_rect.inset(b.text_margin.0, b.text_margin.1, b.text_margin.0, b.text_margin.1);
+        }
+        // 4. Pixies.
+        for p in &w.pixies {
+            let pr = anchor_rect(rect, p.points, p.offsets);
+            if !p.sprite.is_empty() {
+                draw_sprite(res, &p.sprite, pr, p.bg_color, bg_alpha, t, None, &own_clip, out);
+            }
+            if !p.text.is_empty() {
+                let style = TextStyle {
+                    font: res.fonts.table.resolve(&p.font),
+                    color: p.text_color,
+                };
+                draw_text(res, &[(&p.text, &style)], pr, p.flags, opacity, &own_clip, out);
+            }
+        }
+        // Progress bar fill.
+        if let Some(p) = &w.progress {
+            if !p.empty_sprite.is_empty() {
+                draw_sprite(res, &p.empty_sprite, rect, Color::WHITE, bg_alpha, t, None, &own_clip, out);
+            }
+            let frac = if p.max > 0.0 { (p.value / p.max).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let fill_clip = if p.vertical {
+                Rect::new(rect.left, rect.bottom - rect.height() * frac, rect.right, rect.bottom)
+            } else {
+                Rect::new(rect.left, rect.top, rect.left + rect.width() * frac, rect.bottom)
+            }
+            .intersect(&own_clip);
+            if !p.full_sprite.is_empty() {
+                let tint = p.bar_color.unwrap_or(Color::WHITE);
+                draw_sprite(res, &p.full_sprite, rect, tint, bg_alpha, t, None, &fill_clip, out);
+            } else if let Some(c) = p.bar_color {
+                out.fill(rect, c.with_alpha(c.a * bg_alpha).to_array(), &fill_clip);
+            }
+        }
+
+        // 5. Text.
+        let text_color = match (&w.button, state) {
+            (Some(b), Some(s)) => b.text_colors[s as usize].unwrap_or(w.text_color),
+            _ => w.text_color,
+        };
+        if let Some(e) = &w.edit {
+            self.draw_edit(id, w, e, res, text_rect, text_color, opacity, &own_clip, out);
+        } else if let Some(doc) = &w.ml {
+            draw_aml(res, doc, &w.font, text_color, text_rect, w.flags, opacity, &own_clip, out);
+        } else if !w.text.is_empty() {
+            let style = TextStyle {
+                font: res.fonts.table.resolve(&w.font),
+                color: text_color,
+            };
+            draw_text(res, &[(&w.text, &style)], text_rect, w.flags, opacity, &own_clip, out);
+        }
+
+        // 6. Children.
+        let child_clip = if w.no_clip { clip } else { clip.intersect(&rect) };
+        for &c in w.children() {
+            let no_clip = self.get(c).is_some_and(|cw| cw.no_clip);
+            self.draw_window(c, res, out, if no_clip { clip } else { child_clip }, opacity);
+        }
+    }
+
+    /// The AutoButton state to draw a button in (`None` for non-buttons).
+    fn button_state(&self, id: WindowId, w: &Window) -> Option<ButtonState> {
+        let b = w.button.as_ref()?;
+        if !self.enabled_in_tree(id) {
+            return Some(ButtonState::Disabled);
+        }
+        let hover = self.hover == Some(id);
+        let pressed = self.pressed.is_some_and(|(p, _)| p == id) && hover;
+        Some(match (pressed || b.checked, hover) {
+            (true, true) => ButtonState::PressedFlyby,
+            (true, false) => ButtonState::Pressed,
+            (false, true) => ButtonState::Flyby,
+            (false, false) => ButtonState::Normal,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_edit(
+        &self,
+        id: WindowId,
+        w: &Window,
+        e: &crate::tree::EditData,
+        res: &mut UiResources,
+        rect: Rect,
+        color: Color,
+        opacity: f32,
+        clip: &Rect,
+        out: &mut DrawList,
+    ) {
+        let focused = self.focus == Some(id);
+        let shown: String = if e.password {
+            "*".repeat(w.text.chars().count())
+        } else {
+            w.text.clone()
+        };
+        let mut flags = w.flags;
+        if !e.multi_line {
+            flags.wordbreak = false;
+            // An unflagged single-line box centres vertically (PROVISIONAL).
+            flags.vcenter = true;
+        }
+        let clip = clip.intersect(&rect);
+        if shown.is_empty() && !focused && !e.prompt.is_empty() {
+            let font = if e.prompt_font.is_empty() { &w.font } else { &e.prompt_font };
+            let style = TextStyle {
+                font: res.fonts.table.resolve(font),
+                color: e.prompt_color.unwrap_or(color.with_alpha(color.a * 0.5)),
+            };
+            draw_text(res, &[(&e.prompt, &style)], rect, flags, opacity, &clip, out);
+            return;
+        }
+        let style = TextStyle {
+            font: res.fonts.table.resolve(&w.font),
+            color,
+        };
+        let origin = draw_text(res, &[(&shown, &style)], rect, flags, opacity, &clip, out);
+        if focused && ((self.time / CARET_BLINK) as u64).is_multiple_of(2) {
+            let before: String = shown.chars().take(e.cursor).collect();
+            let (cx, _) = res.fonts.measure(&before, &w.font);
+            let (_, _, line_h) = res.fonts.line_metrics(&style.font);
+            let (x, y) = origin.unwrap_or((rect.left, rect.top + (rect.height() - line_h) / 2.0));
+            let caret = Rect::new(x + cx, y, x + cx + 1.0, y + line_h);
+            out.fill(caret, color.with_alpha(color.a * opacity).to_array(), &clip);
+        }
+    }
+
+    pub(crate) fn strata_roots(&self) -> impl Iterator<Item = &Vec<WindowId>> {
+        self.strata_slice().iter().map(|s| &s.roots)
+    }
+}
+
+/// Draw `name` into `dst`, tinted. `state` selects an AutoButton cell.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_sprite(
+    res: &UiResources,
+    name: &str,
+    dst: Rect,
+    tint: Color,
+    alpha: f32,
+    t: f32,
+    state: Option<ButtonState>,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    let Some(sprite) = res.sprites.get(name) else {
+        return;
+    };
+    let (x, y, texture, frame_color) = match state.filter(|_| sprite.button.is_some()) {
+        Some(s) => {
+            let Some((x, y)) = sprite.button_cell(s) else { return };
+            let f = &sprite.frames[0];
+            (x, y, f.texture.clone(), f.start_color)
+        }
+        None => {
+            let Some(f) = sprite.frame_at(t) else { return };
+            (f.x, f.y, f.texture.clone(), f.start_color)
+        }
+    };
+    let c = tint.tint(frame_color);
+    let color = [c.r, c.g, c.b, c.a * alpha];
+    for (d, s) in slice(&x, &y, dst) {
+        out.push_clipped(
+            Quad {
+                dst: d,
+                src: s,
+                tex: TexRef::Texture(texture.clone()),
+                color,
+            },
+            clip,
+        );
+    }
+}
+
+/// Lay out runs in `rect` with `flags` and draw them. Returns the top-left of
+/// the first line (for carets), if anything was laid out.
+pub fn draw_text(
+    res: &mut UiResources,
+    runs: &[(&str, &TextStyle)],
+    rect: Rect,
+    flags: TextFlags,
+    opacity: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) -> Option<(f32, f32)> {
+    let wrap = (flags.wordbreak && !flags.singleline).then_some(rect.width().max(1.0));
+    let layout = res.fonts.layout(runs, wrap);
+    let align = if flags.center {
+        Align::Center
+    } else if flags.right {
+        Align::Right
+    } else {
+        Align::Left
+    };
+    let top = if flags.vcenter {
+        rect.top + ((rect.height() - layout.height) / 2.0).round()
+    } else if flags.bottom {
+        rect.bottom - layout.height
+    } else {
+        rect.top
+    };
+    emit_layout(&layout, rect, top, align, opacity, clip, out);
+    let first_x = line_x(&layout, 0, rect, align);
+    Some((first_x, top))
+}
+
+fn line_x(layout: &Layout, line: usize, rect: Rect, align: Align) -> f32 {
+    let w = layout.line_widths.get(line).copied().unwrap_or(0.0);
+    match align {
+        Align::Left => rect.left,
+        Align::Center => (rect.left + (rect.width() - w) / 2.0).round(),
+        Align::Right => rect.right - w,
+    }
+}
+
+fn emit_layout(
+    layout: &Layout,
+    rect: Rect,
+    top: f32,
+    align: Align,
+    opacity: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    for g in &layout.glyphs {
+        let x = line_x(layout, g.line, rect, align) + g.x + g.glyph.left;
+        let y = top + g.baseline - g.glyph.top;
+        let gw = g.glyph;
+        let dst = Rect::new(x.round(), y.round(), x.round() + gw.w as f32, y.round() + gw.h as f32);
+        let src = Rect::new(gw.x as f32, gw.y as f32, (gw.x + gw.w) as f32, (gw.y + gw.h) as f32);
+        let a = g.color.a * opacity;
+        let mut quad = |dx: f32, dy: f32, color: [f32; 4]| {
+            out.push_clipped(
+                Quad {
+                    dst: dst.translate(dx, dy),
+                    src,
+                    tex: TexRef::Glyphs,
+                    color,
+                },
+                clip,
+            )
+        };
+        if g.outline {
+            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                quad(dx, dy, [0.0, 0.0, 0.0, a]);
+            }
+        } else if g.shadow {
+            quad(1.0, 1.0, [0.0, 0.0, 0.0, a * 0.8]);
+        }
+        quad(0.0, 0.0, [g.color.r, g.color.g, g.color.b, a]);
+    }
+}
+
+/// Draw AML paragraphs top to bottom, each with its own alignment.
+#[allow(clippy::too_many_arguments)]
+fn draw_aml(
+    res: &mut UiResources,
+    doc: &[crate::aml::Paragraph],
+    default_font: &str,
+    default_color: Color,
+    rect: Rect,
+    flags: TextFlags,
+    opacity: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    let layouts = layout_aml(res, doc, default_font, default_color, rect.width());
+    let total: f32 = layouts.iter().map(|(l, _)| l.height).sum();
+    let mut top = if flags.vcenter {
+        rect.top + ((rect.height() - total) / 2.0).round()
+    } else {
+        rect.top
+    };
+    for (layout, align) in &layouts {
+        emit_layout(layout, rect, top, *align, opacity, clip, out);
+        top += layout.height;
+    }
+}
+
+/// Lay out AML for a given width (also used for `SetHeightToContentHeight`).
+pub fn layout_aml(
+    res: &mut UiResources,
+    doc: &[crate::aml::Paragraph],
+    default_font: &str,
+    default_color: Color,
+    width: f32,
+) -> Vec<(Layout, Align)> {
+    doc.iter()
+        .map(|p| {
+            let styles: Vec<TextStyle> = p
+                .runs
+                .iter()
+                .map(|r| TextStyle {
+                    font: res.fonts.table.resolve(r.font.as_deref().unwrap_or(default_font)),
+                    color: r
+                        .color
+                        .as_deref()
+                        .and_then(|c| res.colors.resolve(c))
+                        .unwrap_or(default_color),
+                })
+                .collect();
+            let runs: Vec<(&str, &TextStyle)> = p
+                .runs
+                .iter()
+                .zip(&styles)
+                .map(|(r, s)| (r.text.as_str(), s))
+                .collect();
+            let mut layout = res.fonts.layout(&runs, Some(width.max(1.0)));
+            if runs.is_empty() {
+                // An empty paragraph (`<BR/>`) still takes a line.
+                let def = res.fonts.table.resolve(default_font);
+                layout.height = res.fonts.line_metrics(&def).2;
+            }
+            (layout, p.align)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::form::FormDoc;
+    use crate::tree::Parent;
+
+    #[test]
+    fn draws_sprites_with_clipping_and_skips_hidden() {
+        let mut res = UiResources::empty();
+        res.sprites
+            .load_sheet(
+                "S",
+                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite>
+                <AutoButton Name="Btn" Texture="btn.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10" StateBits="31" Direction="Across"/></Sprites>"#,
+                &res.colors.clone(),
+            )
+            .unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" Sprite="S:Box" Picture="1" RAnchorOffset="100" BAnchorOffset="100">
+                <Control Name="C" Sprite="S:Box" Picture="1" LAnchorOffset="50" TAnchorOffset="50" RAnchorOffset="150" BAnchorOffset="150"/>
+                <Control Name="H" Sprite="S:Box" Picture="1" Visible="0" RAnchorOffset="10" BAnchorOffset="10"/>
+                <Control Class="Button" Name="B" Base="S:Btn" RAnchorOffset="10" BAnchorOffset="10"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let b = tree.find_child(p, "B").unwrap();
+        tree.get_mut(b).unwrap().enabled = false;
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        // Parent, clipped child, disabled button (hidden child skipped).
+        assert_eq!(list.quads.len(), 3, "{:#?}", list.quads);
+        assert_eq!(list.quads[1].dst, Rect::new(50.0, 50.0, 100.0, 100.0));
+        assert_eq!(list.quads[1].src, Rect::new(0.0, 0.0, 5.0, 5.0));
+        // Disabled state is the fifth cell.
+        assert_eq!(list.quads[2].src.left, 40.0);
+    }
+}

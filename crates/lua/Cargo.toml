@@ -8,6 +8,8 @@ license.workspace = true
 thiserror.workspace = true
 log.workspace = true
 mlua.workspace = true
+roxmltree.workspace = true
+openstar-ui.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

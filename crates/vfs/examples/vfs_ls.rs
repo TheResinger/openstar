@@ -3,6 +3,7 @@
 //! Usage:
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir>
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "ClientData://path/to/file" [out]
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "terrain:Map/Eastern[@x,z]"
 //!
 //! With no qualified path it prints each mounted archive, its file count, and a
 //! sample of paths. With one it reads the file and either writes it to `out` or
@@ -13,6 +14,7 @@ use std::process::ExitCode;
 use openstar_vfs::FileSystem;
 
 fn main() -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut args = std::env::args().skip(1);
     let Some(dir) = args.next() else {
         eprintln!("usage: vfs_ls <dir> [\"Archive://inner/path\"] [out-file]");
@@ -58,6 +60,25 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // `props:<map asset>` lists every prop placed in a map's tiles, e.g.
+        // `props:Map\CharacterSelectionLighting` (World.tbl assetPath).
+        Some(t) if t.starts_with("props:") => {
+            let props = openstar_vfs::area::load_map_props(&fs, &t["props:".len()..]);
+            for p in &props {
+                let [x, y, z] = p.position;
+                let [qx, qy, qz, qw] = p.rotation;
+                println!(
+                    "{:8x} {:?} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) {}",
+                    p.unique_id, p.model_type, p.scale, p.path
+                );
+            }
+            println!("{} props", props.len());
+            ExitCode::SUCCESS
+        }
+        // `terrain:<map asset>` parses every tile's terrain cells and reports
+        // counts, the height range and how many props stand on the terrain;
+        // `terrain:<map asset>@<x>,<z>` prints the terrain height there.
+        Some(t) if t.starts_with("terrain:") => terrain(&fs, &t["terrain:".len()..]),
         // `grep:<substr>` lists every path containing `substr` (case-insensitive).
         Some(t) if t.starts_with("grep:") => {
             let needle = t["grep:".len()..].to_ascii_lowercase();
@@ -159,6 +180,14 @@ fn main() -> ExitCode {
                     println!("{qualified}: {} models", s.models.len());
                     for m in &s.models {
                         println!("  sort {:>3} kind 0x{:04X}  {}", m.sort_order, m.kind, m.path);
+                        // Placement and tint at 06:00 (the PreGame scenes' time).
+                        if let Some(v) = m.sample(6 * 3600) {
+                            println!(
+                                "      @06:00 elev {:.1} azim {:.1} tint [{:.2} {:.2} {:.2} {:.2}] ({} keys)",
+                                v.elevation, v.azimuth, v.tint[0], v.tint[1], v.tint[2], v.tint[3],
+                                m.track.keys.len()
+                            );
+                        }
                     }
                     ExitCode::SUCCESS
                 }
@@ -332,6 +361,17 @@ fn main() -> ExitCode {
                             mat.flags,
                             mat.layers.len(),
                         );
+                        for (li, l) in mat.layers.iter().enumerate() {
+                            let tex = |t: Option<usize>| {
+                                t.and_then(|t| m.textures.get(t)).map_or("-".to_string(), |t| {
+                                    t.path.rsplit('\\').next().unwrap_or(&t.path).to_string()
+                                })
+                            };
+                            println!(
+                                "      layer {li}: uv_mode {} sources {:?} gates {:?} values {:?} a={} b={}",
+                                l.uv_mode, l.sources, l.gates, l.channel_values, tex(l.texture_a), tex(l.texture_b)
+                            );
+                        }
                     }
                     // Skinning / skeleton summary.
                     let skinned = m
@@ -357,6 +397,28 @@ fn main() -> ExitCode {
                     println!(
                         "  bone order: {out_of_order} with parent >= self; {no_rot} no-rot, {no_trans} no-trans tracks"
                     );
+                    for c in &m.cameras {
+                        let (lo, hi) = c.fov.iter().fold((f32::MAX, f32::MIN), |(a, b), &(_, v)| {
+                            (a.min(v), b.max(v))
+                        });
+                        println!(
+                            "  camera {}: bone {} aspect {:.3} fov {:.1}..{:.1} deg ({} keys) near {} far {}{}",
+                            c.id,
+                            c.bone,
+                            c.aspect,
+                            lo.to_degrees(),
+                            hi.to_degrees(),
+                            c.fov.len(),
+                            c.near,
+                            c.far,
+                            if c.orthographic { format!(" ortho size {}", c.ortho_size) } else { String::new() },
+                        );
+                    }
+                    if !m.attachments.is_empty() {
+                        let list: Vec<String> =
+                            m.attachments.iter().map(|a| format!("{}→{}", a.id, a.bone)).collect();
+                        println!("  attachments (id→bone): {}", list.join(" "));
+                    }
                     if std::env::var("OPENSTAR_M3_BONEIDS").is_ok() {
                         let keyed: std::collections::BTreeSet<u16> =
                             m.bones.iter().map(|b| b.id).filter(|&id| id != 0xFFFF).collect();
@@ -440,6 +502,11 @@ fn main() -> ExitCode {
                             b.parent, b.flags,
                             b.bind_position[0], b.bind_position[1], b.bind_position[2],
                             b.inverse_bind[12], b.inverse_bind[13], b.inverse_bind[14],
+                        );
+                        let r = &b.inverse_bind;
+                        println!(
+                            "      invbind rot cols [{:.3} {:.3} {:.3}] [{:.3} {:.3} {:.3}] [{:.3} {:.3} {:.3}]",
+                            r[0], r[1], r[2], r[4], r[5], r[6], r[8], r[9], r[10]
                         );
                     }
                     if let Some(out) = out_file {
@@ -604,4 +671,59 @@ fn tbl_value(table: &openstar_vfs::tbl::Tbl, rec: usize, field: usize) -> String
         FieldType::String => format!("{:?}", table.get_string(rec, field)),
         _ => table.get_uint(rec, field).to_string(),
     }
+}
+
+/// The `terrain:` mode.
+fn terrain(fs: &FileSystem, spec: &str) -> ExitCode {
+    use openstar_vfs::area;
+
+    if let Some((map, point)) = spec.split_once('@') {
+        let coords: Vec<f32> = point.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        let [x, z] = coords[..] else {
+            eprintln!("usage: terrain:<map asset>@<x>,<z>");
+            return ExitCode::FAILURE;
+        };
+        match area::terrain_height(fs, map, x, z) {
+            Some(h) => println!("height at ({x}, {z}) = {h:.3}"),
+            None => println!("no terrain at ({x}, {z})"),
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let dir = spec.replace('\\', "/");
+    let dir = dir.trim_matches('/');
+    let stem = dir.rsplit('/').next().unwrap_or(dir);
+    let Some(files) = fs.archive("ClientData").and_then(|a| a.list_dir(dir)) else {
+        eprintln!("no map directory {dir}");
+        return ExitCode::FAILURE;
+    };
+    let (mut tiles, mut cells, mut with_heights, mut props, mut grounded) = (0, 0, 0, 0, 0);
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for (tx, tz) in files.iter().filter_map(|f| area::parse_tile_file_name(stem, &f.name)) {
+        let Some(tile) = area::load_tile(fs, spec, tx, tz) else {
+            eprintln!("tile {tz:02x}{tx:02x} failed");
+            continue;
+        };
+        tiles += 1;
+        cells += tile.cells.len();
+        for cell in tile.cells.iter().filter(|c| c.heights.is_some()) {
+            with_heights += 1;
+            for v in 0..17 * 17 {
+                let h = cell.vertex_height(v % 17, v / 17).unwrap();
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+        }
+        for p in &tile.props {
+            let [x, y, z] = p.position;
+            let local = (x - area::tile_origin(tx), z - area::tile_origin(tz));
+            if let Some(h) = tile.height_at(local.0, local.1) {
+                props += 1;
+                grounded += usize::from((h - y).abs() < 1.0);
+            }
+        }
+    }
+    println!("{tiles} tiles, {cells} cells, {with_heights} with heights, heights {lo:.2}..{hi:.2}");
+    println!("{grounded} of {props} props over terrain are within 1 unit of it");
+    ExitCode::SUCCESS
 }

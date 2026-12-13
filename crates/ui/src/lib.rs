@@ -1,0 +1,36 @@
+//! The WildStar UI window system: a retained tree of windows built from the
+//! client's form XML, laid out by anchors, drawn from sprite sheets and
+//! TrueType fonts, and driven by mouse/keyboard input.
+//!
+//! This is the engine behind `Apollo.LoadForm`, `XmlDoc` and the `Window`
+//! methods (see `LUA_API.md`). Like `protocol` and `vfs` it has no GPU,
+//! networking or Lua dependency: the script host (`openstar-lua`) calls into
+//! the tree and dispatches its [`UiEvent`]s, and the client renders the
+//! [`DrawList`] it produces.
+//!
+//! - [`form`]: `<Forms>` documents.
+//! - [`sprite`], [`color`], [`font`], [`template`]: the shared UI data,
+//!   bundled in [`UiResources`].
+//! - [`tree`]: windows, strata, layout; [`input`]: events; [`render`]: drawing.
+
+pub mod aml;
+mod builtin_colors;
+pub mod color;
+pub mod draw;
+pub mod font;
+pub mod form;
+pub mod geom;
+pub mod input;
+pub mod render;
+pub mod resources;
+pub mod sprite;
+pub mod template;
+pub mod tree;
+
+pub use color::{Color, ColorTable};
+pub use draw::{DrawList, Quad, TexRef};
+pub use form::{FormDoc, FormNode};
+pub use geom::Rect;
+pub use input::{Key, MouseButton};
+pub use resources::{UiFiles, UiResources};
+pub use tree::{EventArg, Parent, Transition, UiEvent, Window, WindowId, WindowTree};

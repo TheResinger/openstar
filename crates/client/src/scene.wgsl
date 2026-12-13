@@ -1,5 +1,10 @@
-// Scene shader for the login planet: textured, head-lit Lambert shading.
+// Scene shader for the PreGame backdrops: skies, map props and characters.
 // Compiled to SPIR-V at startup by naga (see scene.rs).
+//
+// Two paths share it. The legacy path (skies, characters) samples one texture
+// and is driven by the push constants. The layered path (map props) follows the
+// client's `ModelPS` permutations: up to four material layers, each with a
+// colour map and a normal/mask map, combined from the constants in `mat`.
 
 struct Push {
     mvp: mat4x4<f32>,
@@ -29,6 +34,17 @@ struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    // Vertex colour with RGB doubled, as `ModelVS` passes it (128 = neutral).
+    @location(2) colour: vec4<f32>,
+    // Layer blend weights (`ModelPS` input v5).
+    @location(3) blend_weights: vec4<f32>,
+    // Model-space position (the layered path's fades).
+    @location(4) model_pos: vec3<f32>,
+    // The second texture-coordinate set (layers pick theirs: `mat.uv_set`).
+    @location(5) uv1: vec2<f32>,
+    // Tangent and bitangent, skinned like the normal (`ModelVS` o8/o9).
+    @location(6) tangent: vec3<f32>,
+    @location(7) bitangent: vec3<f32>,
 };
 
 @vertex
@@ -38,6 +54,11 @@ fn vs_main(
     @location(2) uv: vec2<f32>,
     @location(3) bone_indices: vec4<u32>,
     @location(4) bone_weights: vec4<f32>,
+    @location(5) colour: vec4<f32>,
+    @location(6) blend_weights: vec4<f32>,
+    @location(7) uv1: vec2<f32>,
+    @location(8) tangent: vec3<f32>,
+    @location(9) bitangent: vec3<f32>,
 ) -> VsOut {
     // Linear-blend skinning: weighted sum of the four bound bones' transforms.
     let m = skin[bone_indices.x] * bone_weights.x
@@ -51,26 +72,468 @@ fn vs_main(
     // Transform the normal by the same blend's linear part (good enough without
     // non-uniform scale); keep it unnormalized here, fs_main normalizes.
     out.normal = (m * vec4<f32>(normal, 0.0)).xyz;
+    out.tangent = (m * vec4<f32>(tangent, 0.0)).xyz;
+    out.bitangent = (m * vec4<f32>(bitangent, 0.0)).xyz;
     out.uv = uv;
+    out.uv1 = uv1;
+    out.colour = colour * vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.blend_weights = blend_weights;
+    out.model_pos = skinned.xyz;
     return out;
 }
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
 
+// Layered material constants, laid out like the client's per-draw layer
+// constant buffer (`FUN_1403283c0`, `ModelPS` cb1), plus a header.
+struct Material {
+    // x: layer count (0 = legacy single-texture path). y: output mode: 0 opaque,
+    // 1 premultiplied by the output alpha (blend 2), 2 colour × opacity with
+    // alpha 1 (blend 3, the client's ONE/ONE), 3 colour × opacity with the
+    // output alpha (blend 4, SRC_ALPHA/ONE), 4 lerp(0.5, colour, opacity)
+    // (blend 6, 2× modulate), 5 lerp(1, colour, opacity) / 2 (blend 5,
+    // multiply, through the same 2× pipeline). z: alpha-test cutoff (discard
+    // below). w: opacity floor.
+    info: vec4<f32>,
+    // Channel c of layer i at [4c + i]: a selector dotted with the layer's
+    // (colour.a, normal.b, normal.r, 1). Channels: 0 height, 1 opacity,
+    // 2 gloss, 3 glow, 4 shader.
+    channels: array<vec4<f32>, 20>,
+    // Per-layer glow colour (rgb).
+    glow_colour: array<vec4<f32>, 4>,
+    // Per-layer height-blend scale and offset (one layer per component).
+    height_scale: vec4<f32>,
+    height_offset: vec4<f32>,
+    // Output-alpha fades, saturate(x · scale + bias): (near scale, near bias,
+    // facing scale, facing bias). Near takes the view depth, facing |V·N|.
+    fades: vec4<f32>,
+    // Per-layer UV scale s from the layer's UV mode: the layer samples at
+    // (s·u, s·v + 1 − s) (the client's DAT_140c79e10 table, applied in ModelVS).
+    uv_scale: vec4<f32>,
+    // x: the layer-combine family; y: one bit per layer that reads its
+    // textures (see `layered`).
+    combine: vec4<f32>,
+    // Per-layer animated texture transform, rows 2i and 2i + 1 for layer i,
+    // applied after the UV-mode scale: u' = dot(r0.xyw, (u, v, 1)), v' the
+    // same with r1 (`scene.rs` `TextureAnimator`).
+    uv_transform: array<vec4<f32>, 8>,
+    // Per-layer texture-coordinate set: 1 = the vertex's second set
+    // (TEXCOORD1), 0 = its first. The client picks the ModelVS variant per
+    // submesh (record +0x28, one u16 per layer, 2 = second set).
+    uv_set: vec4<f32>,
+};
+@group(2) @binding(0) var colour0: texture_2d<f32>;
+@group(2) @binding(1) var colour1: texture_2d<f32>;
+@group(2) @binding(2) var colour2: texture_2d<f32>;
+@group(2) @binding(3) var colour3: texture_2d<f32>;
+@group(2) @binding(4) var mask0: texture_2d<f32>;
+@group(2) @binding(5) var mask1: texture_2d<f32>;
+@group(2) @binding(6) var mask2: texture_2d<f32>;
+@group(2) @binding(7) var mask3: texture_2d<f32>;
+@group(2) @binding(8) var<uniform> mat: Material;
+
+// Scene lighting (set 3, `scene.rs` `SceneLighting`): the shown sky's model
+// SH, one RGB triple per coefficient in sh[0..9], the direction toward the sun
+// in sh[9], the directional colour in sh[10], the sun's specular colour in
+// sh[11] (w: 1 when the lighting tables loaded), the sky dome's SH in
+// sh[12..21] and the lighting tables' sizes in sh[21] (constant w, h, data
+// w, h); then each
+// drawn item's model-to-world matrix, indexed by the layered draw's params.w.
+struct Lighting {
+    sh: array<vec4<f32>, 22>,
+    worlds: array<mat4x4<f32>>,
+};
+@group(3) @binding(0) var<storage, read> lighting: Lighting;
+// The client's lighting tables (`scene.rs` `LightingTables`): MaterialConstant
+// then MaterialData, one texel of four halves per element (r | g << 16,
+// b | a << 16).
+@group(3) @binding(1) var<storage, read> light_tables: array<vec2<u32>>;
+// The sky rendered into a cube this frame (`env_map.rs`), in world axes: the
+// deferred light's t7.
+@group(3) @binding(2) var env_map: texture_cube<f32>;
+@group(3) @binding(3) var env_sampler: sampler;
+
+// The sky dome's colour toward world direction `d` (`SkyVS`: SH at the vertex
+// direction plus its gradient band, which we leave out; `SkyPS`: min 1.5).
+// The dome's SH reaches SkyVS packed by `FUN_140262d50` (`FUN_1407cad20`,
+// sky +0xED0: lighting block 1, verified with Frida), so it carries the same
+// irradiance band weights as the model SH.
+fn sky_dome(d: vec3<f32>) -> vec3<f32> {
+    return min(irradiance_sh(12u, normalize(d)), vec3<f32>(1.5));
+}
+
+// The model SH as the deferred light pass evaluates it: the coefficients
+// packed by `FUN_140262d50` carry the irradiance (cosine-lobe) band weights
+// 1, 2/3 and 1/4 (its constants 0.325735 = 0.48860252 · 2/3, 0.27313712 =
+// 1.0925485 / 4, …), with no directional term.
+fn irradiance_sh(at: u32, n: vec3<f32>) -> vec3<f32> {
+    let x = n.x;
+    let y = n.y;
+    let z = n.z;
+    let b1 = 0.48860252 * 2.0 / 3.0;
+    var c = lighting.sh[at].rgb * 0.2820948;
+    c += lighting.sh[at + 1u].rgb * (-b1 * y);
+    c += lighting.sh[at + 2u].rgb * (b1 * z);
+    c += lighting.sh[at + 3u].rgb * (-b1 * x);
+    c += lighting.sh[at + 4u].rgb * (0.27313712 * x * y);
+    c += lighting.sh[at + 5u].rgb * (-0.27313712 * z * y);
+    c += lighting.sh[at + 6u].rgb * (0.078847893 * (3.0 * z * z - 1.0));
+    c += lighting.sh[at + 7u].rgb * (-0.27313712 * x * z);
+    c += lighting.sh[at + 8u].rgb * (0.13656856 * (x * x - y * y));
+    return c;
+}
+
+fn table_texel(i: u32) -> vec4<f32> {
+    let t = light_tables[i];
+    return vec4<f32>(unpack2x16float(t.x), unpack2x16float(t.y));
+}
+
+// MaterialConstant column `col` of lighting id `id` (read at the texel
+// centre, as cb0[4]/cb0[5] address it).
+fn light_constant(id: f32, col: u32) -> vec4<f32> {
+    let size = lighting.sh[21];
+    let row = min(u32(max(id, 0.0) + 0.5), u32(size.y) - 1u);
+    return table_texel(row * u32(size.x) + col);
+}
+
+// MaterialData ramp k of lighting id `id` at x in [0, 1], filtered along x
+// between texel centres (cb0[6..9]: u = x·(1 − 1/w) + 0.5/w, v at row
+// 4·id + k).
+fn light_ramp(id: f32, k: u32, x: f32) -> vec4<f32> {
+    let size = lighting.sh[21];
+    let w = u32(size.z);
+    let row = min(u32(max(id, 0.0) + 0.5) * 4u + k, u32(size.w) - 1u);
+    let base = u32(size.x * size.y) + row * w;
+    let f = clamp(x, 0.0, 1.0) * f32(w - 1u);
+    let i = min(u32(f), w - 1u);
+    return mix(table_texel(base + i), table_texel(base + min(i + 1u, w - 1u)), f - f32(i));
+}
+
+// One lighting id's rim term (`LightSunSkyPS`, t6 row 4·id + 2): the ramp by
+// facing, tinted toward the albedo by |w| − 1 and, when w ≥ 0, by the
+// directional light.
+fn light_rim(id: f32, facing: f32, albedo: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let r = light_ramp(id, 2u, facing);
+    let tint = vec3<f32>(1.0) + (abs(r.w) - 1.0) * (albedo - vec3<f32>(1.0));
+    return r.rgb * tint * select(vec3<f32>(1.0), sun, r.w >= 0.0);
+}
+
+// The client's deferred sun-and-sky light (`LightSunSkyPS.ps_4_0.sho`,
+// shader 0, its lighting-mode-0 case), for a world-space normal `n`, view
+// direction `v` (eye to point), diffuse albedo, emissive, gloss (G-buffer
+// o1.w) and the mix `s` between lighting ids `ids` (o1.xy, o1.z).
+//
+// The pass works in view space: G-buffer normals and positions, and a sun
+// direction (cb1[7]) and SH (cb1[0..6]) that the frame lighting already
+// holds rotated into the same view space. Verified with Frida on the login
+// screen (2026-12-11): cb1[7] = (−0.666, 0.293, −0.686) is our world sun
+// expressed along the camera's (right, up, −forward), and cb1[0]'s linear
+// terms are our world SH's rotated the same way (−0.115, 0.232, −0.045 vs
+// −0.109, 0.235, −0.044). Every term is a dot product or an SH evaluation
+// of rotated vectors, so it is evaluated here in world space. The login sun
+// lights the planet from behind.
+//
+//
+//   albedo · (SH(n) · const.rgb + ramp0(n·l · 0.5 + 0.5) · sun · shadow)
+//   + emissive
+//   + ramp1((n·h)⁴) · sun specular · lerp(1, albedo, ramp1.w) · gloss
+//     · (0.2 + 0.8 · shadow) · ramp0.w
+//   + rim
+//   + env(reflect(v, n), mip const.w) desaturated by ramp3.w · lerp(1, albedo, ramp1.w)
+//     · ramp3(facing) · gloss
+//
+// The SH is the model SH with irradiance weights and no directional term;
+// "sun" is the directional colour (cb1[8]) and "sun specular" the sun track's
+// colour (cb1[9]). **PROVISIONAL**: the shadow term is taken as 1 (no sun
+// shadow map, cloud shadow or the G-buffer's per-vertex term o2.z); the
+// environment cube is our own render of the sky (`env_map.rs`); lighting mode 1 (refraction-like, ids 61, 64,
+// 65, 67) is lit as mode 0; the gloss scale cb2[1].w (instance +0x28) is
+// taken as 1.
+fn deferred_light(
+    n_world: vec3<f32>, v_world: vec3<f32>, albedo: vec3<f32>, emissive: vec3<f32>,
+    gloss: f32, s: f32, ids: vec2<f32>,
+) -> vec3<f32> {
+    let n = n_world;
+    let v = v_world;
+    let l = lighting.sh[9].xyz;
+    let sun = lighting.sh[10].rgb;
+    let sun_spec = lighting.sh[11].rgb;
+    let shadow = 1.0;
+    let half_lambert = dot(n, l) * 0.5 + 0.5;
+    let n_h = clamp(dot(n, normalize(l - v)), 0.0, 1.0);
+    let n_h4 = n_h * n_h * n_h * n_h;
+    let facing = clamp(-dot(n, v), 0.0, 1.0);
+
+    let ambient = mix(light_constant(ids.x, 0u), light_constant(ids.y, 0u), s);
+    let diffuse = mix(light_ramp(ids.x, 0u, half_lambert), light_ramp(ids.y, 0u, half_lambert), s);
+    var c = albedo * (irradiance_sh(0u, n) * ambient.rgb + diffuse.rgb * sun * shadow) + emissive;
+
+    let lit = 0.2 + 0.8 * shadow;
+    let spec = mix(light_ramp(ids.x, 1u, n_h4), light_ramp(ids.y, 1u, n_h4), s);
+    let metal = vec3<f32>(1.0) + spec.w * (albedo - vec3<f32>(1.0));
+    c += spec.rgb * sun_spec * metal * gloss * lit * diffuse.w;
+
+    let rim_sun = sun * lit;
+    c += mix(light_rim(ids.x, facing, albedo, rim_sun), light_rim(ids.y, facing, albedo, rim_sun), s);
+
+    // Environment (LightSunSkyPS t7): the sky cube along the view ray
+    // reflected about the normal, at the material's mip (constant w),
+    // desaturated toward its luminance by ramp 3's w, then scaled by the same
+    // metal tint as the specular, ramp 3's colour (by facing) and the gloss.
+    // The client reflects in view space and rotates the ray to world by
+    // cb0[10..12]; reflecting in world space is the same ray.
+    let env_ramp = mix(light_ramp(ids.x, 3u, facing), light_ramp(ids.y, 3u, facing), s);
+    var env = textureSampleLevel(env_map, env_sampler, reflect(v_world, n_world), ambient.w).rgb;
+    env = mix(env, vec3<f32>(dot(env, vec3<f32>(0.2125, 0.7154, 0.0721))), env_ramp.w);
+    c += env * metal * env_ramp.rgb * gloss;
+    return c;
+}
+
+// One layer after sampling: colour split by its glow, plus its channels.
+struct Layer {
+    diffuse: vec3<f32>,
+    emissive: vec3<f32>,
+    height: f32,
+    opacity: f32,
+    gloss: f32,
+    shader: f32,
+};
+
+// A layer's texture coordinates under its UV-mode scale s: the client's
+// table matrix diag(s, s) with translation (0, 1 − s), so the tiling is
+// anchored at v = 1.
+fn layer_uv(uv: vec2<f32>, s: f32) -> vec2<f32> {
+    return vec2<f32>(uv.x * s, uv.y * s + 1.0 - s);
+}
+
+// Layer i's UV: its coordinate set, the UV-mode scale, then its texture
+// animation (ModelVS: dp4 of TEXCOORD0 or TEXCOORD1 with the layer's rows).
+fn animated_uv(in: VsOut, i: u32) -> vec2<f32> {
+    let uv = select(in.uv, in.uv1, mat.uv_set[i] > 0.5);
+    let p = vec3<f32>(layer_uv(uv, mat.uv_scale[i]), 1.0);
+    return vec2<f32>(dot(mat.uv_transform[2u * i].xyw, p), dot(mat.uv_transform[2u * i + 1u].xyw, p));
+}
+
+// Layer i's channels: each is its selector dotted with (colour.a, mask.b,
+// mask.r, 1) when the layer reads its textures (combine.y bit i), else with
+// (0, 0, 0, 1), its constant term alone. The client compiles the texture terms
+// out of permutations whose key bit for the layer is clear (`FUN_14030e690`).
+fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
+    var src = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (((u32(mat.combine.y + 0.5) >> u32(i)) & 1u) != 0u) {
+        src = vec4<f32>(colour.a, mask.b, mask.r, 1.0);
+    }
+    var l: Layer;
+    l.height = dot(mat.channels[i], src);
+    l.opacity = dot(mat.channels[4 + i], src);
+    l.gloss = dot(mat.channels[8 + i], src);
+    l.shader = dot(mat.channels[16 + i], src);
+    let glow = dot(mat.channels[12 + i], src);
+    l.diffuse = colour.rgb * (1.0 - glow);
+    l.emissive = colour.rgb * glow * mat.glow_colour[i].rgb;
+    return l;
+}
+
+// A layer's weight in the height blends: (height · scale + offset) · its
+// vertex blend weight. Layers past the material's count have zero constants
+// (the client clears them too), so they weigh nothing.
+fn layer_weight(l: Layer, i: i32, v5: vec4<f32>) -> f32 {
+    return (l.height * mat.height_scale[i] + mat.height_offset[i]) * v5[i];
+}
+
+// The client's layer combine. The forward `ModelPS` permutation is keyed by
+// the material's combine family (`m3::Material::combine_family`, material
+// +0x10 through `DAT_140b64088`) and one bit per layer that reads its
+// textures (`FUN_14030e690`; draw key 0xD80 + family · 0x80 + bits · 2, e.g.
+// 0x9D90 shader 10021 for family 0). Per family, with c the layers' colours
+// and op their opacities; output opacity is layer 0's unless noted:
+//
+// - 0: layer 0 alone.
+// - 1, 2: layer 1 over layer 0 by t = v5.w · op1 · height0.
+// - 3: additive, c0 + op1 · c1.
+// - 4: multiply detail, c0 · lerp(1, c1, op1).
+// - 5: overlay detail, c0 · (1 + op1 · (2 · c1 − 1)).
+// - 6: four layers by normalised squared weights w (see `layer_weight`, using
+//   v5.xyzw); opacity Σ w · op.
+// - 7, 8: three base layers the same way (v5.xyz), then layer 3 laid over
+//   them by (Σ w · height) · v5.w · op3; opacity Σ w · op over the base.
+//
+// Verified against the real client: the PreGame sky and planet draws use
+// keys 0xD80/0xD90 (family 0), 0xF80 (4) and 0x1090..0x109E (6) (Frida,
+// 2026-12-11). Parallax and normal-map lighting are not applied.
+fn layered(in: VsOut) -> vec4<f32> {
+    let family = i32(mat.combine.x + 0.5);
+    let v5 = in.blend_weights;
+    var ls: array<Layer, 4>;
+    let uv0 = animated_uv(in, 0u);
+    let c0 = textureSample(colour0, samp, uv0);
+    let m0 = textureSample(mask0, samp, uv0);
+    ls[0] = shade_layer(0, c0, m0);
+    let uv1 = animated_uv(in, 1u);
+    let c1 = textureSample(colour1, samp, uv1);
+    ls[1] = shade_layer(1, c1, textureSample(mask1, samp, uv1));
+    let uv2 = animated_uv(in, 2u);
+    ls[2] = shade_layer(2, textureSample(colour2, samp, uv2), textureSample(mask2, samp, uv2));
+    let uv3 = animated_uv(in, 3u);
+    ls[3] = shade_layer(3, textureSample(colour3, samp, uv3), textureSample(mask3, samp, uv3));
+
+    var diffuse = ls[0].diffuse;
+    var emissive = ls[0].emissive;
+    var opacity = ls[0].opacity;
+    // The deferred G-buffer's gloss and lighting-id mix: layer 0's gloss and
+    // shader channels (the family-0 deferred `ModelPS`, shader 1465 for key
+    // 0x3190, writes o1.w = saturate(gloss · cb2[1].w) and o1.z = shader).
+    // **PROVISIONAL**: the height-blended families are taken to weight them
+    // like the colour; their deferred permutations are not disassembled.
+    var gloss = ls[0].gloss;
+    var shader = ls[0].shader;
+    if (family == 1 || family == 2) {
+        let t = v5.w * ls[1].opacity * ls[0].height;
+        diffuse = mix(diffuse, ls[1].diffuse, t);
+        emissive = mix(emissive, ls[1].emissive, t);
+    } else if (family == 3) {
+        diffuse += ls[1].opacity * ls[1].diffuse;
+        emissive += ls[1].opacity * ls[1].emissive;
+    } else if (family == 4 || family == 5) {
+        var detail = mix(vec3<f32>(1.0), c1.rgb, ls[1].opacity);
+        if (family == 5) {
+            detail = vec3<f32>(1.0) + ls[1].opacity * (2.0 * c1.rgb - vec3<f32>(1.0));
+        }
+        diffuse *= detail;
+        emissive *= detail;
+    } else if (family >= 6) {
+        let base = select(3, 4, family == 6);
+        var h = vec4<f32>(0.0);
+        for (var i = 0; i < 4; i++) {
+            if (i < base) {
+                h[i] = layer_weight(ls[i], i, v5);
+            }
+        }
+        let w = h * h / max(dot(h, h), 1e-12);
+        diffuse = vec3<f32>(0.0);
+        emissive = vec3<f32>(0.0);
+        opacity = 0.0;
+        var height = 0.0;
+        gloss = 0.0;
+        shader = 0.0;
+        for (var i = 0; i < 4; i++) {
+            diffuse += w[i] * ls[i].diffuse;
+            emissive += w[i] * ls[i].emissive;
+            opacity += w[i] * ls[i].opacity;
+            height += w[i] * ls[i].height;
+            gloss += w[i] * ls[i].gloss;
+            shader += w[i] * ls[i].shader;
+        }
+        if (family != 6) {
+            let t = height * v5.w * ls[3].opacity;
+            diffuse = mix(diffuse, ls[3].diffuse, t);
+            emissive = mix(emissive, ls[3].emissive, t);
+        }
+    }
+
+    // The push tint is the sky model's time-of-day tint (white for props).
+    let alpha = opacity * in.colour.a * pc.tint.a;
+    if (alpha < mat.info.z) {
+        discard;
+    }
+    let a = clamp(max(alpha, mat.info.w), 0.0, 1.0);
+    // Diffuse is lit by the sky SH on the normal brought to world space. An
+    // empty sky gives no diffuse light at all; only emissive shows.
+    let world = lighting.worlds[u32(pc.params.w + 0.5)];
+    // Family 0 bends the normal by layer 0's normal map as both its deferred
+    // and forward `ModelPS` do (shaders 1465 and 10021): x = 2A − 1 along the
+    // tangent, y = 2G − 1 along the bitangent, z = sqrt(1 − min(x² + y², 1))
+    // along the normal, then normalised. **PROVISIONAL**: the other
+    // families' permutations are not read for this, so they keep the vertex
+    // normal; the shaders' parallax offset (cb1[26..27]) is not applied.
+    var model_normal = normalize(in.normal);
+    if (family == 0) {
+        let xy = vec2<f32>(m0.a, m0.g) * 2.0 - vec2<f32>(1.0);
+        let z = sqrt(1.0 - min(dot(xy, xy), 1.0));
+        let bent = xy.x * in.tangent + xy.y * in.bitangent + z * model_normal;
+        if (dot(bent, bent) > 1e-12) {
+            model_normal = normalize(bent);
+        }
+    }
+    let world_normal = normalize((world * vec4<f32>(model_normal, 0.0)).xyz);
+    // The camera comes in the push constants in model space: eye in
+    // params.xyz, view axis in glow.xyz (params.w is the item index above).
+    let to_eye = pc.params.xyz - in.model_pos;
+    // Sky models (light_dir.w = 1) are drawn unlit: full-bright diffuse.
+    // **PROVISIONAL**: which lighting the client gives sky models is not yet
+    // traced; the old single-texture path drew them full-bright too.
+    // Deferred-lit materials (lighting ids in combine.zw) take the client's
+    // deferred light when the lighting tables loaded. The rest are lit like
+    // the forward `ModelPS`: the frame SH alone, no sun term, from cb0[0..6],
+    // which `FUN_1403283c0` fills with the same irradiance-weighted packing
+    // (`FUN_140262d50`) as the deferred pass. Its normals and that SH are in
+    // the same view space (Frida: the login cloud draw's cb0[0..6] is our
+    // world SH rotated to the camera), so it is evaluated in world space, as
+    // `deferred_light` is.
+    var rgb: vec3<f32>;
+    if (pc.light_dir.w > 0.5) {
+        rgb = diffuse * in.colour.rgb + emissive;
+    } else if (mat.combine.z >= 0.0 && lighting.sh[11].w > 0.5) {
+        let view = normalize((world * vec4<f32>(-to_eye, 0.0)).xyz);
+        rgb = deferred_light(
+            world_normal, view, diffuse * in.colour.rgb, emissive,
+            clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
+        );
+    } else {
+        rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
+    }
+    rgb *= pc.tint.rgb;
+
+    // The fades scale only the output alpha (ModelPS).
+    let facing = abs(dot(normalize(to_eye), normalize(in.normal)));
+    let depth = dot(-to_eye, pc.glow.xyz);
+    let fade = clamp(depth * mat.fades.x + mat.fades.y, 0.0, 1.0)
+             * clamp(facing * mat.fades.z + mat.fades.w, 0.0, 1.0);
+    let mode = i32(mat.info.y + 0.5);
+    if (mode == 1) {
+        return vec4<f32>(rgb * a * fade, a * fade);
+    }
+    if (mode == 2) {
+        return vec4<f32>(rgb * a, 1.0);
+    }
+    if (mode == 3) {
+        return vec4<f32>(rgb * a, a * fade);
+    }
+    // Modulating blends: lerp from the neutral colour to the colour by
+    // opacity (the fades scale only the output alpha, which the blend
+    // ignores), 0.5 for blend 6 and white, halved for the 2× pipeline, for
+    // blend 5.
+    if (mode == 4) {
+        return vec4<f32>(mix(vec3<f32>(0.5), rgb, a), a * fade);
+    }
+    if (mode == 5) {
+        return vec4<f32>(mix(vec3<f32>(1.0), rgb, a) * 0.5, a * fade);
+    }
+    return vec4<f32>(rgb, a);
+}
+
 // Emitted light of a fully glowing texel, as a multiple of its colour.
 const GLOW_BOOST: f32 = 1.2;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (pc.light_dir.w > 1.5) {
+        return vec4<f32>(sky_dome(in.model_pos), 1.0);
+    }
     let n = normalize(in.normal);
-    // Soft directional light with generous ambient so the dark hemisphere still
-    // reads (a planet lit by a star plus scattered light).
+    if (mat.info.x > 0.5) {
+        return layered(in);
+    }
+    // Legacy path: a stand-in directional light with generous ambient
+    // (characters, until their CC_LIT light rigs are decoded).
     let ndl = clamp(dot(n, normalize(pc.light_dir.xyz)), 0.0, 1.0);
     let lit = 0.45 + 0.55 * ndl;
     // Skybox models are emissive (stars, nebula) and drawn full-bright.
     let shade = mix(lit, 1.0, clamp(pc.light_dir.w, 0.0, 1.0));
-    let sampled = textureSample(tex, samp, in.uv);
+    // Layer 0's UV-mode tiling (glow.w; 0 from draws that set none = 1).
+    let uv_s = select(pc.glow.w, 1.0, pc.glow.w <= 0.0);
+    let sampled = textureSample(tex, samp, layer_uv(in.uv, uv_s));
     var a = 1.0;
     if (pc.params.y > 0.5) {
         a = select(sampled.a, 1.0 - sampled.a, pc.params.z > 0.5);

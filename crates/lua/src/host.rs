@@ -1,0 +1,363 @@
+//! State shared between the runtime and the native API: addon records, event
+//! handlers, timers and console variables. One [`Host`] per Lua state, stored
+//! as mlua app data so native functions can reach it.
+//!
+//! Mirrors the client's CUIMgr (`LUA_API.md` sections 2-4): the addon manager
+//! (+0x9c0), the event multimap (+0xce0), and the "addon currently running"
+//! slot (DAT_140c63650+0x310) used for per-addon accounting and relative paths.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::{Rc, Weak};
+use std::time::Instant;
+
+use mlua::{Function, Lua, MultiValue, Table, Value};
+
+use crate::profiler::Profiler;
+
+/// Index of an addon in [`Host::addons`].
+pub type AddonId = usize;
+
+/// Addon load state, in the order the client compares it (it skips event
+/// handlers of addons whose status is <= 5, "not running").
+/// **PROVISIONAL**: the client's numeric values are not mapped yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddonStatus {
+    /// toc.xml read; scripts not run yet.
+    Added,
+    /// A script failed to load or run.
+    ScriptError,
+    /// A dependency is missing; OnLoad was not called.
+    DependencyError,
+    /// Scripts ran; waiting for OnLoad.
+    Registered,
+    /// OnLoad ran (and GetAsyncLoadStatus, if any, is still being polled).
+    Running,
+}
+
+/// One `Apollo.RegisterAddon` call. A folder may register several (Util does).
+#[derive(Debug, Clone)]
+pub struct Registration {
+    pub table: Table,
+    pub has_configure: bool,
+    pub configure_text: String,
+    pub dependencies: Vec<String>,
+    pub loaded: bool,
+    /// Still polling `GetAsyncLoadStatus`.
+    pub async_pending: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AddonRecord {
+    /// toc.xml `Name`.
+    pub name: String,
+    /// Folder in the data, `/`-separated (e.g. `UI/Util`).
+    pub folder: String,
+    pub status: AddonStatus,
+    pub registrations: Vec<Registration>,
+    /// `arErrors` in `GetAddonInfo`.
+    pub errors: Vec<String>,
+    pub author: String,
+    pub api_version: Option<i64>,
+    pub replaces: Vec<String>,
+}
+
+impl AddonRecord {
+    pub fn running(&self) -> bool {
+        self.status == AddonStatus::Running
+    }
+}
+
+/// One `Apollo.RegisterEventHandler` (or `RegisterTimerHandler`) entry.
+#[derive(Debug, Clone)]
+pub struct Handler {
+    pub function: String,
+    /// The handler table; `None` calls the global function instead (the
+    /// client's registry ref -2 case, FUN_1400f3040).
+    pub target: Option<Table>,
+    pub addon: Option<AddonId>,
+}
+
+/// A named timer (`Apollo.CreateTimer`): it fires the event of the same name.
+#[derive(Debug, Clone)]
+pub struct NamedTimer {
+    pub period: f64,
+    pub repeat: bool,
+    pub running: bool,
+    pub elapsed: f64,
+}
+
+/// An `ApolloTimer` object: it calls `target[function](target)` directly.
+#[derive(Debug)]
+pub struct ObjectTimer {
+    pub period: f64,
+    pub repeat: bool,
+    pub running: bool,
+    pub elapsed: f64,
+    pub function: String,
+    pub target: Option<Table>,
+    pub addon: Option<AddonId>,
+}
+
+/// A console variable value (`Apollo.Get/SetConsoleVariable`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CVar {
+    Bool(bool),
+    Number(f64),
+    String(String),
+}
+
+/// Modifier keys reported by `Apollo.Is*KeyDown`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyMods {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
+pub struct Host {
+    pub profiler: Rc<RefCell<Profiler>>,
+    pub addons: RefCell<Vec<AddonRecord>>,
+    /// Addons whose code is on the stack, innermost last.
+    pub current: RefCell<Vec<AddonId>>,
+    pub events: RefCell<HashMap<String, Vec<Handler>>>,
+    pub named_timers: RefCell<BTreeMap<String, NamedTimer>>,
+    pub object_timers: RefCell<Vec<Weak<RefCell<ObjectTimer>>>>,
+    pub cvars: RefCell<HashMap<String, CVar>>,
+    pub window_subclasses: RefCell<HashSet<String>>,
+    pub strings: RefCell<HashMap<String, String>>,
+    /// Named colours for `ApolloColor.new("Name")`, RGBA in 0..1.
+    pub colors: RefCell<HashMap<String, [f32; 4]>>,
+    pub keys: Cell<KeyMods>,
+    pub start: Instant,
+}
+
+impl Host {
+    pub fn new(profiler: Rc<RefCell<Profiler>>) -> Self {
+        Self {
+            profiler,
+            addons: RefCell::default(),
+            current: RefCell::default(),
+            events: RefCell::default(),
+            named_timers: RefCell::default(),
+            object_timers: RefCell::default(),
+            cvars: RefCell::default(),
+            window_subclasses: RefCell::default(),
+            strings: RefCell::default(),
+            colors: RefCell::default(),
+            keys: Cell::default(),
+            start: Instant::now(),
+        }
+    }
+
+    pub fn current_addon(&self) -> Option<AddonId> {
+        self.current.borrow().last().copied()
+    }
+
+    pub fn addon_name(&self, id: Option<AddonId>) -> String {
+        id.and_then(|i| self.addons.borrow().get(i).map(|a| a.name.clone()))
+            .unwrap_or_else(|| "<global>".to_owned())
+    }
+
+    /// The addon whose registration owns `table`.
+    pub fn addon_of_table(&self, table: &Table) -> Option<AddonId> {
+        self.addons
+            .borrow()
+            .iter()
+            .position(|a| a.registrations.iter().any(|r| &r.table == table))
+    }
+
+    pub fn push_error(&self, addon: Option<AddonId>, message: String) {
+        log::warn!(target: "lua", "{}: {message}", self.addon_name(addon));
+        if let Some(id) = addon {
+            if let Some(a) = self.addons.borrow_mut().get_mut(id) {
+                a.errors.push(message);
+            }
+        }
+    }
+
+    /// Run `f` as `addon`'s code: it becomes the current addon (for
+    /// registration and relative paths) and its time and heap use are
+    /// profiled under the addon's name.
+    pub fn run_as<R>(
+        &self,
+        lua: &Lua,
+        addon: Option<AddonId>,
+        label: &str,
+        f: impl FnOnce() -> mlua::Result<R>,
+    ) -> mlua::Result<R> {
+        let name = self.addon_name(addon);
+        if let Some(id) = addon {
+            self.current.borrow_mut().push(id);
+        }
+        let result = self.profiled(lua, &name, label, f);
+        if addon.is_some() {
+            self.current.borrow_mut().pop();
+        }
+        result
+    }
+
+    pub fn profiled<R>(
+        &self,
+        lua: &Lua,
+        name: &str,
+        label: &str,
+        f: impl FnOnce() -> mlua::Result<R>,
+    ) -> mlua::Result<R> {
+        self.profiler
+            .borrow_mut()
+            .enter(name, label, Instant::now(), lua.used_memory());
+        let result = f();
+        self.profiler
+            .borrow_mut()
+            .exit(Instant::now(), lua.used_memory(), result.is_ok());
+        result
+    }
+
+    /// Call `target[function](target, args...)`, or the global `function`
+    /// when there is no target. Errors are caught, logged and recorded on the
+    /// addon, as the client's `pcall` wrapper does (FUN_1400f2730).
+    pub fn invoke(
+        &self,
+        lua: &Lua,
+        addon: Option<AddonId>,
+        label: &str,
+        target: Option<&Table>,
+        function: &str,
+        args: &MultiValue,
+    ) -> Option<MultiValue> {
+        let result = self.run_as(lua, addon, label, || {
+            let f: Value = match target {
+                Some(t) => t.get(function)?,
+                None => lua.globals().get(function)?,
+            };
+            let Value::Function(f) = f else {
+                return Err(mlua::Error::runtime(format!(
+                    "handler `{function}` for `{label}` is not a function"
+                )));
+            };
+            call_method(&f, target, args)
+        });
+        match result {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.push_error(addon, format!("{label}: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Dispatch `event` to every registered handler of a running addon (or a
+    /// global handler). Returns each handler's results, in registration order.
+    pub fn fire(&self, lua: &Lua, event: &str, args: &MultiValue) -> Vec<MultiValue> {
+        // Snapshot: handlers may (un)register handlers while running.
+        let handlers = self.events.borrow().get(event).cloned().unwrap_or_default();
+        let mut out = Vec::with_capacity(handlers.len());
+        for h in handlers {
+            if let Some(id) = h.addon {
+                let running = self
+                    .addons
+                    .borrow()
+                    .get(id)
+                    .is_some_and(AddonRecord::running);
+                if !running {
+                    continue;
+                }
+            }
+            if let Some(v) = self.invoke(lua, h.addon, event, h.target.as_ref(), &h.function, args)
+            {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    pub fn register_handler(&self, event: &str, handler: Handler) {
+        let mut events = self.events.borrow_mut();
+        let list = events.entry(event.to_owned()).or_default();
+        // PROVISIONAL: re-registering the same (handler, target) replaces it.
+        list.retain(|h| !(h.function == handler.function && h.target == handler.target));
+        list.push(handler);
+    }
+
+    pub fn remove_handlers(&self, event: &str, target: Option<&Table>) {
+        if let Some(list) = self.events.borrow_mut().get_mut(event) {
+            list.retain(|h| h.target.as_ref() != target);
+        }
+    }
+
+    /// Advance timers by `dt` seconds and fire those that are due.
+    pub fn advance_timers(&self, lua: &Lua, dt: f64) {
+        let mut due = Vec::new();
+        for (name, t) in self.named_timers.borrow_mut().iter_mut() {
+            if tick(&mut t.running, &mut t.elapsed, t.period, t.repeat, dt) {
+                due.push(name.clone());
+            }
+        }
+        let none = MultiValue::new();
+        for name in due {
+            self.fire(lua, &name, &none);
+        }
+
+        let timers: Vec<_> = {
+            let mut list = self.object_timers.borrow_mut();
+            list.retain(|w| w.strong_count() > 0);
+            list.iter().filter_map(Weak::upgrade).collect()
+        };
+        for timer in timers {
+            let call = {
+                let mut t = timer.borrow_mut();
+                let (period, repeat) = (t.period, t.repeat);
+                let ObjectTimer {
+                    running, elapsed, ..
+                } = &mut *t;
+                tick(running, elapsed, period, repeat, dt)
+                    .then(|| (t.addon, t.target.clone(), t.function.clone()))
+            };
+            if let Some((addon, target, function)) = call {
+                self.invoke(lua, addon, &function, target.as_ref(), &function, &none);
+            }
+        }
+    }
+}
+
+/// Advance one timer; true when it fires. Repeating timers keep the
+/// remainder; one-shot timers stop.
+fn tick(running: &mut bool, elapsed: &mut f64, period: f64, repeat: bool, dt: f64) -> bool {
+    if !*running {
+        return false;
+    }
+    *elapsed += dt;
+    if *elapsed < period {
+        return false;
+    }
+    if repeat && period > 0.0 {
+        *elapsed %= period;
+    } else {
+        *elapsed = 0.0;
+        *running = repeat;
+    }
+    true
+}
+
+/// Call `f` as a method on `target` (self first) or as a plain function.
+pub fn call_method(
+    f: &Function,
+    target: Option<&Table>,
+    args: &MultiValue,
+) -> mlua::Result<MultiValue> {
+    let all: MultiValue = target
+        .map(|t| Value::Table(t.clone()))
+        .into_iter()
+        .chain(args.iter().cloned())
+        .collect();
+    f.call(all)
+}
+
+/// The [`Host`] of a Lua state.
+pub fn host(lua: &Lua) -> Rc<Host> {
+    Rc::clone(
+        &lua.app_data_ref::<Rc<Host>>()
+            .expect("openstar-lua: Host not installed"),
+    )
+}

@@ -1,0 +1,136 @@
+//! Form documents: the `<Forms>` XML files addons load with `XmlDoc` /
+//! `Apollo.LoadForm` (e.g. `UI/PreGame/Login/Login.xml`) and the client's own
+//! `UI/ClientLoginForms.xml`.
+//!
+//! ```xml
+//! <Forms>
+//!   <Form Class="Window" Name="LoginForm" LAnchorPoint="0.25" LAnchorOffset="-238" ...>
+//!     <Control Class="Button" Name="Login" Base="BK3:btnHolo_Blue_Med" ...>
+//!       <Event Name="ButtonSignal" Function="OnLoginReturn"/>
+//!     </Control>
+//!     <Pixie LAnchorPoint="0" ... Sprite="BK3:UI_BK3_Holo_InsetSimple"/>
+//!   </Form>
+//! </Forms>
+//! ```
+//!
+//! `<Form>` is a top-level form, `<Control>` a child window, `<Event>` binds a
+//! window event to a handler function name, `<Pixie>` is a decoration drawn by
+//! its window, and `<Column>` describes a grid column. Elements renamed
+//! `<zzControl>` (disabled by the designers) are ignored.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FormNode {
+    /// `Class` attribute as written (`Window`, `Button`, `Grid`, ...).
+    pub class: String,
+    pub name: String,
+    /// Every attribute, by name as written.
+    pub attrs: HashMap<String, String>,
+    /// `(event, function)` pairs in document order.
+    pub events: Vec<(String, String)>,
+    pub pixies: Vec<HashMap<String, String>>,
+    pub columns: Vec<HashMap<String, String>>,
+    pub children: Vec<FormNode>,
+}
+
+impl FormNode {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.get(name).map(String::as_str)
+    }
+
+    /// The first descendant (depth-first, self included) named `name`.
+    pub fn find(&self, name: &str) -> Option<&FormNode> {
+        if self.name == name {
+            return Some(self);
+        }
+        self.children.iter().find_map(|c| c.find(name))
+    }
+}
+
+/// A parsed `<Forms>` document.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FormDoc {
+    pub forms: Vec<Arc<FormNode>>,
+}
+
+impl FormDoc {
+    pub fn parse(xml: &str) -> Result<FormDoc, roxmltree::Error> {
+        let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
+        let forms = doc
+            .root_element()
+            .children()
+            .filter(|n| n.has_tag_name("Form"))
+            .map(|n| Arc::new(parse_node(&n)))
+            .collect();
+        Ok(FormDoc { forms })
+    }
+
+    /// The top-level form named `name` (case-sensitive, as `LoadForm` is
+    /// assumed to be; **PROVISIONAL**).
+    pub fn form(&self, name: &str) -> Option<Arc<FormNode>> {
+        self.forms.iter().find(|f| f.name == name).cloned()
+    }
+}
+
+fn attrs_of(n: &roxmltree::Node) -> HashMap<String, String> {
+    n.attributes()
+        .map(|a| (a.name().to_owned(), a.value().to_owned()))
+        .collect()
+}
+
+fn parse_node(n: &roxmltree::Node) -> FormNode {
+    let attrs = attrs_of(n);
+    let mut node = FormNode {
+        class: attrs.get("Class").cloned().unwrap_or_else(|| "Window".into()),
+        name: attrs.get("Name").cloned().unwrap_or_default(),
+        attrs,
+        ..FormNode::default()
+    };
+    for c in n.children().filter(roxmltree::Node::is_element) {
+        match c.tag_name().name() {
+            "Control" => node.children.push(parse_node(&c)),
+            "Event" => {
+                if let (Some(e), Some(f)) = (c.attribute("Name"), c.attribute("Function")) {
+                    node.events.push((e.to_owned(), f.to_owned()));
+                }
+            }
+            "Pixie" => node.pixies.push(attrs_of(&c)),
+            "Column" => node.columns.push(attrs_of(&c)),
+            _ => {}
+        }
+    }
+    node
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_nested_forms() {
+        // Abridged from UI/PreGame/Login/Login.xml.
+        let doc = FormDoc::parse(r#"<?xml version="1.0" ?>
+<Forms>
+    <!-- forms go here -->
+    <Form Class="Window" LAnchorPoint="0" LAnchorOffset="10" Name="RealmMessagesContainer" Sprite="BK3:UI_BK3_Holo_InsetSimple">
+        <Control Class="Window" Name="RealmMessagesFrame" VScroll="1">
+            <Control Class="MLWindow" Name="RealmMessage" DT_WORDBREAK="1"/>
+        </Control>
+        <zzControl Class="Window" Name="Disabled"/>
+        <Pixie LAnchorPoint="0" Sprite="BK3:UI_BK3_Holo_InsetSimple" BGColor="white"/>
+        <Event Name="ButtonSignal" Function="OnX"/>
+    </Form>
+    <Form Class="Button" Name="Second"/>
+</Forms>"#).unwrap();
+        assert_eq!(doc.forms.len(), 2);
+        let f = doc.form("RealmMessagesContainer").unwrap();
+        assert_eq!(f.children.len(), 1);
+        assert_eq!(f.events, [("ButtonSignal".to_owned(), "OnX".to_owned())]);
+        assert_eq!(f.pixies.len(), 1);
+        assert_eq!(f.find("RealmMessage").unwrap().class, "MLWindow");
+        assert_eq!(f.attr("LAnchorOffset"), Some("10"));
+        assert!(doc.form("Missing").is_none());
+    }
+}

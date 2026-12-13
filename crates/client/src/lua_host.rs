@@ -1,46 +1,266 @@
-//! The client's Lua host: owns the [`LuaRuntime`] the UI addons will run in,
-//! closes its profiler frame once per rendered frame, and draws the profiler
-//! overlay (F9).
+//! The PreGame UI: the Lua addon environment of the current screen, the
+//! retained window tree its addons build (openstar-ui, drawn by
+//! [`crate::ui_render`]), input routing, and the Lua profiler overlay (F9).
 //!
-//! No addons are loaded yet: the native API they need (`Apollo`, `Window`, ...)
-//! is still being reverse-engineered (`LUA_API.md`). Until then the runtime
-//! runs only the optional debug script below.
+//! Each screen gets a fresh Lua state and window tree, as the client's PreGame
+//! screens each set up their own strata and addons (FUN_140040310):
+//! - **Login**: strata `Top`, `Login`; addons `UI/Util`, `UI/PreGame/Login`,
+//!   plus the client's own `LoginWindow` form (`UI/ClientLoginForms.xml`),
+//!   whose handlers are native ([`login_handlers`], the 23-entry table at
+//!   0x140c56540).
+//! - **Character select**: strata `Top`, `AccountServices`, `Navigation`,
+//!   `DefaultStratum`, `TempBlocker`; addons `UI/Util`, `UI/PreGame/Character`,
+//!   `UI/PreGame/CharacterSelection` (see [`crate::charscreen`]).
+//!
+//! Shared UI data (sprites, fonts, colours, templates, strings) loads once.
 //!
 //! Debug switches:
 //! - `OPENSTAR_LUA_OVERLAY=1`: show the profiler overlay from startup.
-//! - `OPENSTAR_LUA_SCRIPT=<file.lua>`: run a Lua file at startup (attributed to
-//!   the addon name `DebugScript`), e.g. to load-test the runtime.
+//! - `OPENSTAR_LUA_SCRIPT=<file.lua>`: run a Lua file when a screen starts
+//!   (attributed to the addon name `DebugScript`).
 //! - Profiler thresholds: see `ProfilerConfig::from_env` in `openstar-lua`.
 
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use openstar_lua::{FrameSample, LuaRuntime};
+use openstar_lua::mlua::{self, Lua, Table, Value, Variadic};
+use openstar_lua::openstar_ui::font::GlyphAtlas;
+use openstar_lua::openstar_ui::{
+    DrawList, Key, MouseButton, UiFiles, UiResources, WindowId, WindowTree,
+};
+use openstar_lua::{
+    AddonStatus, FrameSample, KeyMods, LuaRuntime, PreGameLib, PreGameRequest,
+};
+use openstar_net::Character;
+use openstar_vfs::FileSystem;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{Key as WKey, NamedKey};
 
 /// Addon name the startup debug script is attributed to.
 const DEBUG_SCRIPT_ADDON: &str = "DebugScript";
 
+/// Addons loaded into PreGame before any screen (FUN_140040310).
+const PREGAME_BASE_ADDONS: &[&str] = &["UI/Util"];
+
+const LOGIN_STRATA: &[&str] = &["Top", "Login"];
+const LOGIN_ADDONS: &[&str] = &["UI/PreGame/Login"];
+const LOGIN_FORMS: &str = "UI/ClientLoginForms.xml";
+
+const CHARACTER_STRATA: &[&str] = &[
+    "Top",
+    "AccountServices",
+    "Navigation",
+    "DefaultStratum",
+    "TempBlocker",
+];
+const CHARACTER_ADDONS: &[&str] = &["UI/PreGame/Character", "UI/PreGame/CharacterSelection"];
+
+/// What the PreGame UI asks the client to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreGameAction {
+    /// The login form was submitted.
+    Login { account: String, password: String },
+    /// Quit the game (the login screen's exit button).
+    Exit,
+    /// Back to the login screen (character select's logout).
+    ExitToLogin,
+    /// A character was selected on the roster.
+    SelectCharacter(u64),
+    /// Enter the world as this character.
+    EnterWorld(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    None,
+    Login,
+    Character,
+}
+
+/// The UI files in the mounted archives. The localised archive is tried
+/// first. **PROVISIONAL**: whether the client lets `ClientDataEN` override
+/// UI files.
+pub struct VfsFiles(pub Arc<FileSystem>);
+
+impl UiFiles for VfsFiles {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        read_ui_file(&self.0, path)
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        let Some(archive) = self.0.archive("ClientData") else {
+            return Vec::new();
+        };
+        let mut block = archive.root_block();
+        for part in dir.split('/').filter(|p| !p.is_empty()) {
+            let (dirs, _) = archive.read_dir(block);
+            match dirs.into_iter().find(|d| d.name.eq_ignore_ascii_case(part)) {
+                Some(d) => block = d.block,
+                None => return Vec::new(),
+            }
+        }
+        let (_, files) = archive.read_dir(block);
+        files
+            .into_iter()
+            .map(|f| format!("{}/{}", dir.trim_end_matches('/'), f.name))
+            .collect()
+    }
+}
+
+fn read_ui_file(fs: &FileSystem, path: &str) -> Option<Vec<u8>> {
+    ["ClientDataEN", "ClientData"]
+        .iter()
+        .find_map(|archive| fs.read(&format!("{archive}://{path}")).ok())
+}
+
+/// `TextId` / `Apollo.GetString` keys: `DB/LocalizedEnum.tbl` maps each
+/// `enumName` to a `localizedTextId` in `ClientDataEN://en-US.bin`.
+fn load_strings(fs: &FileSystem) -> anyhow::Result<HashMap<String, String>> {
+    let tbl = openstar_vfs::tbl::Tbl::parse(&fs.read("ClientData://DB/LocalizedEnum.tbl")?)?;
+    let text = openstar_vfs::ltex::LanguageFile::parse(&fs.read("ClientDataEN://en-US.bin")?)?;
+    let (Some(name), Some(id)) = (tbl.field_index("enumName"), tbl.field_index("localizedTextId"))
+    else {
+        anyhow::bail!("LocalizedEnum.tbl: missing enumName/localizedTextId");
+    };
+    let mut out = HashMap::with_capacity(tbl.record_count());
+    for r in 0..tbl.record_count() {
+        if let Some(s) = text.get(tbl.get_uint(r, id)) {
+            out.insert(tbl.get_string(r, name), s);
+        }
+    }
+    Ok(out)
+}
+
 pub struct LuaHost {
-    runtime: LuaRuntime,
+    fs: Option<Arc<FileSystem>>,
+    files: Option<Rc<VfsFiles>>,
+    runtime: Option<LuaRuntime>,
+    pub tree: Rc<RefCell<WindowTree>>,
+    pub res: Rc<RefCell<UiResources>>,
+    draw: DrawList,
+    actions: Rc<RefCell<Vec<PreGameAction>>>,
+    requests: Rc<RefCell<Vec<PreGameRequest>>>,
+    screen: Screen,
+    /// `LoginWindow:CapsLockIndicator`, which the client shows while Caps
+    /// Lock is on.
+    caps_indicator: Option<WindowId>,
+    keys: KeyMods,
     overlay_open: bool,
     last_frame: FrameSample,
+    last_update: Instant,
+    version: String,
 }
 
 impl LuaHost {
-    /// Create the runtime and run the debug script, if any. Failures are logged
-    /// (and pushed to `log_line`) rather than fatal: the client works without Lua.
-    pub fn new(mut log_line: impl FnMut(String)) -> Option<Self> {
-        let runtime = match LuaRuntime::new() {
+    /// Load the shared UI data from `fs`. Nothing runs until a screen is
+    /// entered. Failures are logged (and pushed to `log_line`).
+    pub fn new(fs: Option<Arc<FileSystem>>, mut log_line: impl FnMut(String)) -> Self {
+        let res = match &fs {
+            Some(fs) => {
+                let t = Instant::now();
+                let files = VfsFiles(Arc::clone(fs));
+                let font_fs = Arc::clone(fs);
+                let mut res = UiResources::load(&files, move |file| {
+                    read_ui_file(&font_fs, &format!("UI/Fonts/{file}"))
+                });
+                match load_strings(fs) {
+                    Ok(s) => res.strings = s,
+                    Err(e) => log_line(format!("UI strings unavailable: {e}")),
+                }
+                log_line(format!(
+                    "UI data: {} sprites, {} strings ({:.1}s)",
+                    res.sprites.sprite_count(),
+                    res.strings.len(),
+                    t.elapsed().as_secs_f32()
+                ));
+                res
+            }
+            None => UiResources::empty(),
+        };
+        Self {
+            files: fs.as_ref().map(|fs| Rc::new(VfsFiles(Arc::clone(fs)))),
+            fs,
+            runtime: None,
+            tree: Rc::new(RefCell::new(WindowTree::default())),
+            res: Rc::new(RefCell::new(res)),
+            draw: DrawList::default(),
+            actions: Rc::default(),
+            requests: Rc::default(),
+            screen: Screen::None,
+            keys: KeyMods::default(),
+            caps_indicator: None,
+            overlay_open: std::env::var("OPENSTAR_LUA_OVERLAY").is_ok(),
+            last_frame: FrameSample::default(),
+            last_update: Instant::now(),
+            version: format!("Openstar {}", env!("CARGO_PKG_VERSION")),
+        }
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    /// Start a screen: a new Lua state and window tree, the base addons and
+    /// the screen's own, then `OnLoad`. `setup` registers screen libraries
+    /// before the addons run; `after` runs once they have loaded.
+    fn start_screen(
+        &mut self,
+        screen: Screen,
+        strata: &[&str],
+        addons: &[&str],
+        setup: impl FnOnce(&mut LuaRuntime, &Self) -> mlua::Result<()>,
+        log_line: &mut dyn FnMut(String),
+    ) {
+        // Drop the previous screen's state before building the next one.
+        self.runtime = None;
+        *self.tree.borrow_mut() = WindowTree::new(strata);
+        self.screen = screen;
+        self.caps_indicator = None;
+
+        let mut runtime = match LuaRuntime::new() {
             Ok(rt) => rt,
             Err(e) => {
                 log_line(format!("Lua runtime unavailable: {e}"));
-                return None;
+                return;
             }
         };
-        log::info!(
-            "Lua runtime started ({} KiB heap)",
-            runtime.memory_bytes() / 1024
-        );
-
+        let pregame = PreGameLib {
+            version: self.version.clone(),
+            realm_messages: Vec::new(),
+            requests: Rc::clone(&self.requests),
+        };
+        if let Err(e) = runtime.register(pregame) {
+            log_line(format!("PreGameLib unavailable: {e}"));
+        }
+        if let Some(files) = &self.files {
+            runtime.attach_ui(
+                Rc::clone(&self.tree),
+                Rc::clone(&self.res),
+                Rc::clone(files) as Rc<dyn UiFiles>,
+            );
+        }
+        if let Err(e) = setup(&mut runtime, self) {
+            log_line(format!("screen setup failed: {e}"));
+        }
+        if let Some(fs) = &self.fs {
+            let source = |path: &str| read_ui_file(fs, path);
+            for folder in PREGAME_BASE_ADDONS.iter().chain(addons) {
+                if let Err(e) = runtime.add_addon(&source, folder) {
+                    log_line(format!("addon {folder}: {e}"));
+                }
+            }
+            runtime.load_addons();
+            for a in runtime.addons() {
+                let state = match a.status {
+                    AddonStatus::Running if a.errors.is_empty() => "loaded".to_owned(),
+                    other => format!("{other:?}: {}", a.errors.join("; ")),
+                };
+                log_line(format!("addon {}: {state}", a.name));
+            }
+        }
         if let Ok(path) = std::env::var("OPENSTAR_LUA_SCRIPT") {
             match std::fs::read(&path) {
                 Ok(src) => match runtime.exec(DEBUG_SCRIPT_ADDON, &path, &src) {
@@ -50,25 +270,181 @@ impl LuaHost {
                 Err(e) => log_line(format!("cannot read Lua script {path}: {e}")),
             }
         }
-
-        Some(Self {
-            runtime,
-            overlay_open: std::env::var("OPENSTAR_LUA_OVERLAY").is_ok(),
-            last_frame: FrameSample::default(),
-        })
+        log::info!(
+            "{screen:?} screen: Lua heap {} KiB, {} window(s)",
+            runtime.memory_bytes() / 1024,
+            self.tree.borrow().len()
+        );
+        self.runtime = Some(runtime);
     }
 
-    #[allow(dead_code)] // used once addons are loaded
-    pub fn runtime(&self) -> &LuaRuntime {
-        &self.runtime
+    /// The login screen.
+    pub fn enter_login(&mut self, mut log_line: impl FnMut(String)) {
+        self.start_screen(Screen::Login, LOGIN_STRATA, LOGIN_ADDONS, |_, _| Ok(()), &mut log_line);
+        let Some(rt) = &self.runtime else { return };
+        let handlers = match login_handlers(rt.lua(), &self.tree, &self.actions) {
+            Ok(h) => h,
+            Err(e) => {
+                log_line(format!("login handlers: {e}"));
+                return;
+            }
+        };
+        match rt.load_form(LOGIN_FORMS, "LoginWindow", Some("Login"), handlers) {
+            Ok(Some(root)) => {
+                let mut tree = self.tree.borrow_mut();
+                let account = tree.find_child(root, "Account");
+                tree.set_focus(account);
+                self.caps_indicator = tree.find_child(root, "CapsLockIndicator");
+            }
+            Ok(None) => log_line(format!("{LOGIN_FORMS}: no LoginWindow form")),
+            Err(e) => log_line(format!("{LOGIN_FORMS}: {e}")),
+        }
+    }
+
+    /// The character-select screen for `characters`.
+    pub fn enter_character_select(
+        &mut self,
+        characters: &[Character],
+        mut log_line: impl FnMut(String),
+    ) {
+        let roster = characters.to_vec();
+        let actions = Rc::clone(&self.actions);
+        self.start_screen(
+            Screen::Character,
+            CHARACTER_STRATA,
+            CHARACTER_ADDONS,
+            move |rt, _| crate::charscreen::install(rt, roster, actions),
+            &mut log_line,
+        );
+        if let Some(rt) = &self.runtime {
+            crate::charscreen::fire_character_list(rt, characters);
+        }
+    }
+
+    /// Fire an event to the current screen's addons.
+    pub fn fire(&self, event: &str, args: impl mlua::IntoLuaMulti) {
+        if let Some(rt) = &self.runtime {
+            if let Err(e) = rt.fire_event(event, args) {
+                log::warn!(target: "lua", "{event}: {e}");
+            }
+        }
+    }
+
+    pub fn take_actions(&self) -> Vec<PreGameAction> {
+        std::mem::take(&mut *self.actions.borrow_mut())
+    }
+
+    pub fn take_requests(&self) -> Vec<PreGameRequest> {
+        std::mem::take(&mut *self.requests.borrow_mut())
+    }
+
+    /// Feed a window event to the UI. Returns true if a window took it.
+    pub fn window_event(&mut self, event: &WindowEvent) -> bool {
+        let mut tree = self.tree.borrow_mut();
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                tree.mouse_move(position.x as f32, position.y as f32);
+                tree.hover().is_some()
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let b = match button {
+                    winit::event::MouseButton::Left => MouseButton::Left,
+                    winit::event::MouseButton::Right => MouseButton::Right,
+                    winit::event::MouseButton::Middle => MouseButton::Middle,
+                    _ => return false,
+                };
+                tree.mouse_button(b, *state == ElementState::Pressed)
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let notches = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 30.0,
+                };
+                tree.mouse_wheel(notches)
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let s = m.state();
+                self.keys = KeyMods {
+                    shift: s.shift_key(),
+                    control: s.control_key(),
+                    alt: s.alt_key(),
+                };
+                false
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let key = match &event.logical_key {
+                    WKey::Named(NamedKey::Enter) => Some(Key::Enter),
+                    WKey::Named(NamedKey::Tab) => Some(Key::Tab),
+                    WKey::Named(NamedKey::Escape) => Some(Key::Escape),
+                    WKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+                    WKey::Named(NamedKey::Delete) => Some(Key::Delete),
+                    WKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+                    WKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
+                    WKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
+                    WKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+                    WKey::Named(NamedKey::Home) => Some(Key::Home),
+                    WKey::Named(NamedKey::End) => Some(Key::End),
+                    _ => None,
+                };
+                let mut used = key.is_some_and(|k| tree.key_down(k));
+                if let Some(text) = &event.text {
+                    let printable: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !printable.is_empty() && !self.keys.control && !self.keys.alt {
+                        used |= tree.text_input(&printable);
+                    }
+                }
+                used
+            }
+            _ => false,
+        }
+    }
+
+    /// Run the frame's UI work: Lua timers, window animations, event
+    /// dispatch, layout, and the draw list for a `width`×`height` screen.
+    pub fn frame(&mut self, width: f32, height: f32) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_update).as_secs_f64();
+        self.last_update = now;
+        {
+            let mut tree = self.tree.borrow_mut();
+            let resized = tree.screen().width() != width || tree.screen().height() != height;
+            tree.set_screen_size(width, height);
+            tree.advance(dt);
+            if let Some(w) = self.caps_indicator.and_then(|id| tree.get_mut(id)) {
+                w.shown = caps_lock_on();
+            }
+            drop(tree);
+            if resized && self.screen != Screen::None {
+                self.fire("ApplicationWindowSizeChanged", ());
+            }
+        }
+        if let Some(rt) = &self.runtime {
+            rt.set_key_mods(self.keys);
+            rt.update(dt);
+            rt.dispatch_ui_events();
+        }
+        let mut res = self.res.borrow_mut();
+        let mut tree = self.tree.borrow_mut();
+        tree.layout(&res);
+        self.draw.clear();
+        tree.draw(&mut res, &mut self.draw);
+    }
+
+    /// The draw list and glyph atlas for the renderer (borrowed for the
+    /// frame's `render` call).
+    pub fn with_draw_data<R>(&self, f: impl FnOnce(&DrawList, &mut GlyphAtlas) -> R) -> R {
+        let mut res = self.res.borrow_mut();
+        f(&self.draw, &mut res.fonts.atlas)
     }
 
     /// Close the profiler frame. Call once per rendered frame.
     pub fn end_frame(&mut self) {
-        self.last_frame = self.runtime.end_frame();
+        if let Some(rt) = &self.runtime {
+            self.last_frame = rt.end_frame();
+        }
     }
 
-    /// Handle the overlay toggle and draw the overlay if it is open.
+    /// Handle the overlay toggle and draw the profiler overlay if it is open.
     pub fn ui(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::F9)) {
             self.overlay_open = !self.overlay_open;
@@ -87,7 +463,11 @@ impl LuaHost {
     }
 
     fn overlay_contents(&mut self, ui: &mut egui::Ui) {
-        let p = self.runtime.profiler();
+        let Some(runtime) = &self.runtime else {
+            ui.weak("no screen loaded");
+            return;
+        };
+        let p = runtime.profiler();
         let budget = p.config().frame_budget;
         let (avg, worst) = p.frame_time_summary();
         let frame = self.last_frame;
@@ -102,8 +482,10 @@ impl LuaHost {
             ms(budget),
         ));
         ui.label(format!(
-            "heap {:.1} KiB",
-            self.runtime.memory_bytes() as f64 / 1024.0
+            "{:?} screen   heap {:.1} KiB   {} window(s)",
+            self.screen,
+            runtime.memory_bytes() as f64 / 1024.0,
+            self.tree.borrow().len()
         ));
 
         let samples: Vec<Duration> = p.history().map(|f| f.lua_time).collect();
@@ -143,9 +525,116 @@ impl LuaHost {
 
         drop(p);
         if ui.button("Reset counters").clicked() {
-            self.runtime.profiler_mut().reset_counters();
+            runtime.profiler_mut().reset_counters();
         }
     }
+}
+
+/// The text of the first edit box named `name` (the login form's fields).
+fn edit_text(tree: &WindowTree, name: &str) -> String {
+    tree.all_windows()
+        .into_iter()
+        .filter_map(|id| tree.get(id))
+        .find(|w| w.name == name && w.edit.is_some())
+        .map(|w| w.text.clone())
+        .unwrap_or_default()
+}
+
+fn find_edit(tree: &WindowTree, name: &str) -> Option<WindowId> {
+    tree.all_windows()
+        .into_iter()
+        .find(|id| tree.get(*id).is_some_and(|w| w.name == name && w.edit.is_some()))
+}
+
+/// The native handlers of `LoginWindow` (the client's table at 0x140c56540).
+/// Credential submission, tab and exit are implemented; the two-step
+/// verification, IP verification, EULA, credits and options handlers only
+/// log for now.
+fn login_handlers(
+    lua: &Lua,
+    tree: &Rc<RefCell<WindowTree>>,
+    actions: &Rc<RefCell<Vec<PreGameAction>>>,
+) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    {
+        let (tree, actions) = (Rc::clone(tree), Rc::clone(actions));
+        t.set(
+            "OnLoginReturn",
+            lua.create_function(move |_, _: Variadic<Value>| {
+                let tr = tree.borrow();
+                let account = edit_text(&tr, "Account");
+                let password = edit_text(&tr, "Password");
+                if !account.is_empty() && !password.is_empty() {
+                    actions
+                        .borrow_mut()
+                        .push(PreGameAction::Login { account, password });
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let tree = Rc::clone(tree);
+        t.set(
+            "OnLoginTab",
+            lua.create_function(move |_, _: Variadic<Value>| {
+                let mut tr = tree.borrow_mut();
+                let account = find_edit(&tr, "Account");
+                let next = if tr.focus() == account {
+                    find_edit(&tr, "Password")
+                } else {
+                    account
+                };
+                tr.set_focus(next);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let actions = Rc::clone(actions);
+        t.set(
+            "OnLoginEscape",
+            lua.create_function(move |_, _: Variadic<Value>| {
+                actions.borrow_mut().push(PreGameAction::Exit);
+                Ok(())
+            })?,
+        )?;
+    }
+    for name in [
+        "OnLoginSaveCheck",
+        "OnLoginOptions",
+        "OnEULA",
+        "OnEULAAccept",
+        "OnEULADecline",
+        "OnCredits",
+        "OnIpVerifyOkay",
+        "OnSaveIpCheck",
+        "OnOtpAuthSubmit",
+        "OnOtpAuthCancel",
+        "OnOtpAuthBackspace",
+        "OnCharacterDeleteYes",
+        "OnCharacterDeleteNo",
+    ] {
+        t.set(
+            name,
+            lua.create_function(move |_, _: Variadic<Value>| {
+                log::info!(target: "ui", "login form: {name} is not implemented yet");
+                Ok(())
+            })?,
+        )?;
+    }
+    for c in 'A'..='J' {
+        let name = format!("OnOtpAuthInput{c}");
+        let label = name.clone();
+        t.set(
+            name,
+            lua.create_function(move |_, _: Variadic<Value>| {
+                log::info!(target: "ui", "login form: {label} is not implemented yet");
+                Ok(())
+            })?,
+        )?;
+    }
+    Ok(t)
 }
 
 /// Bar graph of Lua time per frame, scaled to twice the budget, with the
@@ -180,10 +669,23 @@ fn frame_graph(ui: &mut egui::Ui, samples: &[Duration], budget: Duration) {
     let y = y_of(budget);
     painter.line_segment(
         [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-        egui::Stroke::new(1.0_f32,egui::Color32::from_rgb(240, 200, 80)),
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(240, 200, 80)),
     );
 }
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
+}
+
+/// Whether Caps Lock is on (winit does not report lock-key state).
+#[cfg(windows)]
+fn caps_lock_on() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
+    // SAFETY: GetKeyState only reads the calling thread's keyboard state.
+    unsafe { GetKeyState(VK_CAPITAL as i32) & 1 != 0 }
+}
+
+#[cfg(not(windows))]
+fn caps_lock_on() -> bool {
+    false
 }

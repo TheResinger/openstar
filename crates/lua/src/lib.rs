@@ -5,21 +5,45 @@
 //! crate hosts that interpreter: it owns the Lua state, installs the native
 //! libraries ([`ApiModule`]) and runs addon source.
 //!
-//! The Lua variant is **PROVISIONAL**: Lua 5.1 (mlua `lua51`, vendored) until
-//! the RE of `WildStar64.exe` confirms it. See `LUA_API.md`.
+//! The client embeds stock Lua 5.1.4 (`LUA_API.md` section 1); mlua's `lua51`
+//! feature (5.1.5, a bug-fix release) matches. The library set is reproduced in
+//! [`stdlib`](crate::stdlib).
 //!
 //! Like `protocol` and `vfs`, this crate has no networking or GPU dependencies:
 //! modules that need game state receive it from the client.
 
+pub mod addon;
+mod apollo;
+mod ccolor;
+mod color;
 mod error;
+mod host;
 mod module;
+mod pregame;
 pub mod profiler;
 mod runtime;
+mod stdlib;
+mod stub;
+mod vector;
+pub mod window;
+mod window_methods;
 
+pub use addon::{AddonSource, Toc};
+pub use apollo::{Apollo, ApolloTimerLib};
+pub use color::{ApolloColor, ApolloColorLib};
 pub use error::{Error, Result};
+pub use host::{AddonRecord, AddonStatus, CVar, KeyMods};
 pub use module::ApiModule;
+pub use pregame::{PreGameLib, PreGameRequest};
+pub use stub::stub_object;
+pub use ccolor::CColorLib;
+pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
+pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
+
+/// Re-exported: the window system the `Window` API drives.
+pub use openstar_ui;
 
 /// Re-exported so API modules can be written without a direct `mlua` dependency.
 pub use mlua;
