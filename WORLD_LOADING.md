@@ -234,8 +234,10 @@ the props stand on the terrain. Not yet run against the live server.
 
 What is ours, not the client's (**PROVISIONAL**):
 
-- The load radius (768 units, `world::LOAD_RADIUS`) and the far plane (the
-  same), the 60° FOV and the orbit camera and controls.
+- Whole tiles are loaded by the client's default view distance (640, see
+  "Tile streaming"), not cell by cell; the far plane is the same distance, and
+  no `_Low` terrain is drawn past it. The 60° FOV, the orbit camera and the
+  controls are ours.
 - The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
   server's `ServerTimeOfDay` is not read).
 - Terrain is untextured: grey, lit by the sky's SH and sun
@@ -250,8 +252,61 @@ What is ours, not the client's (**PROVISIONAL**):
   freed as they go out of range). Loading is slow (about a minute on a slow
   laptop), mostly texture decoding, repeated for textures several models share.
 
+## Tile streaming (traced)
+
+From `WildStar64.exe` (Ghidra):
+
+- Each frame `FUN_1403e85d0` hands the land renderer (`world+0x7248`, ctor
+  `FUN_140351a20`) its settings (slot 0x50) and a focus point `world+0x7260`
+  (slot 0x38, `FUN_140367c70`). `FUN_140641520` overwrites that point with
+  the camera object's `+0x40` each frame, so the spawn is only the first
+  focus (**PROVISIONAL** that `+0x40` is the eye).
+- Detail cells (`FUN_140354f90` → `FUN_140355440`): focus cell
+  `p/32 + 1024`, radius `r = ceil(viewDistance / 32)`, window `c−r−1..c+r+1`
+  plus one cell of hysteresis toward the motion. A cell counts as loaded when
+  the XZ distance from the focus to its bounds is ≤ viewDistance
+  (`FUN_140368740`).
+- Low cells (`FUN_140355150` → `FUN_140355800`): 256-unit cells from the
+  `_Low` map, radius `ceil(farFogDistance / 256)`. A `_Low` tile covers
+  8 × 8 normal tiles and is named by tile / 8, z first (`Eastern_Low.0607`).
+  How the two layers meet is not traced.
+- Settings (renderer `+0x80`, filled by `FUN_14043ddb0`, defaults at
+  `0x140c42a08`): `lod.viewDistance` 640 (at least 256; lowered when virtual
+  memory runs low), `lod.farFogDistance` 1536, `lod.landLod` 1, clutter
+  distance 64, shadow map 2048. The lod values come per quality level.
+- `FUN_1403e8000` decides the load is done (renderer slots 0x98, 0xa0, and a
+  raycast for the spawn's height, slot 0x1a8).
+
+## Terrain cell fields (traced)
+
+`FUN_1402e4ec0` parses a cell from a 56-byte-per-bit table at
+`DAT_140c4134c`; the land renderer uploads fields as textures with
+`FUN_140350a20` (format 0xd DXT1, 0xe DXT5). Sizes and the ones used:
+
+| Bit | Size | Layout | Use |
+|---|---|---|---|
+| 9 | 2178 | 33 × 33 u16 | `_Low` heightmap, 8-unit spacing, same encoding as bit 0 |
+| 10 | 4 | 2 u16 | `_Low`: min and max raw height |
+| 13 | 4624 | DXT5 68 × 68 (65 used) | colour map, slot 5: RGB tint, ~0x80 neutral |
+| 16 | 4096 | 64 × 64 u8 | zone bounds (slot 10 with flag 0x8000) |
+| 17 | 2312 | DXT1 68 × 68 | blend map of layers 0–3, slot 3 (`FUN_14037eab0`) |
+| 18 | 2312 | DXT1 68 × 68 | slot 4, near-constant grey; meaning unknown |
+| 19, 20, 31 | 2312 | DXT1 | the water layers' maps (slots 3, 4, 7) |
+| 22 | 16 | 4 u32 | `WorldWaterLayer` ids |
+| 26 | 21316 | 69 × 69 × 4 | slot 9 when flags2 & 1 |
+| 28 | 16 | 4 u32 | zone ids |
+
+Other sizes, bits 8–31: 4225, 2178, 4, 578, 1, 4624, 2312, 8450, 4096, 2312
+(×5), 1, 16, 16900, 8, 8450, 21316, 4096, 16, 8450, 8450, 2312. Bit 17's
+R + G + B never exceeds 255, so **PROVISIONAL**: layers 1–3 weigh R, G, B and
+layer 0 the rest (the land shader is stripped DXBC and was not read).
+WorldLayer rows give `colorMapPath` (+0x28) and `normalMapPath` (+0x30);
+how `metersPerTextureTile` reaches the shader is not traced.
+
 ## Next steps
 
+0. Tile streaming and the cell layout are traced (above); texturing (step 4)
+   can now read bits 13 and 17.
 1. Confirm the decode on the live server: the logged world id should be a
    World.tbl row and the position should match the character list's.
    `--dump-change-world` now also prints the terrain under the spawn, which

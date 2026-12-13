@@ -51,9 +51,16 @@
 //! | 6 | 64 | 16 `WorldSky.tbl` ids |
 //! | 7 | 16 | 16 `u8` weights for those skies (Eastern `3c46` → 375 `Celestion_Main_LessFog_003.sky`) |
 //!
-//! The later fields (DXT blend and colour maps, zone ids, …) are not read. A
-//! cell's size is often a few bytes larger than the sum of its fields' sizes,
-//! so the cell's own size is what steps to the next one.
+//! The later fields are not read yet. The client parses a cell in
+//! `FUN_1402e4ec0` from a per-bit size table (`DAT_140c4134c`); with it the
+//! fields of bits 0..31 plus a trailing list of tagged sub-chunks (`PROP`,
+//! `WAtG`, `curD`, `wbsP`) add up to each cell's size exactly (33 479 cells
+//! of 153 tiles checked). The ones the land renderer uses, from that trace
+//! (layouts in WORLD_LOADING.md): 9 the `_Low` tiles' 33 × 33 heightmap,
+//! 13 the colour map (DXT5), 17 the blend map of the four layers (DXT1),
+//! 18 a second DXT1 map, 19/20/31 the same for the water layers, 22 four
+//! `WorldWaterLayer` ids, 28 four zone ids. Until all bits are read, the
+//! cell's own size is what steps to the next one.
 //!
 //! Which axis is which was checked against the props: with column = X and
 //! row = Z, 248 of the 694 props of Eastern `3c46` sit within 1 unit of the

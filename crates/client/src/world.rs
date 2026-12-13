@@ -10,9 +10,10 @@
 //!   the prop models they place, decoding the models' textures too, so the
 //!   render thread only uploads ([`crate::scene`]).
 //!
-//! **PROVISIONAL**: the load radius ([`LOAD_RADIUS`]) is our own choice. Which
-//! tiles the client requests around the player, and when it switches to the
-//! `_Low` tiles, is not traced yet (WORLD_LOADING.md, next steps).
+//! The client keeps the terrain cells within `lod.viewDistance` of its focus
+//! (the camera) loaded, 640 units by default ([`LOAD_RADIUS`]); we stream
+//! whole tiles by the same distance. The `_Low` tiles out to
+//! `lod.farFogDistance` are not drawn yet (WORLD_LOADING.md).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -31,8 +32,11 @@ use crate::backdrop;
 use crate::scene::TextureSource;
 
 /// Tiles whose square comes within this many units (in X/Z) of the camera
-/// are loaded. **PROVISIONAL**: our choice, not the client's (not traced).
-pub const LOAD_RADIUS: f32 = 768.0;
+/// are loaded: the client's default `lod.viewDistance` (settings defaults at
+/// `0x140c42a08`, read by `FUN_14043ddb0`). The client tests each 32-unit
+/// cell's bounding box against it (`FUN_140368740`); we load whole tiles, so
+/// we hold a little more. The setting varies with the quality level.
+pub const LOAD_RADIUS: f32 = 640.0;
 /// Loaded tiles are dropped once their square is this far away, a margin
 /// past [`LOAD_RADIUS`] so a tile on the edge does not load and unload as
 /// the camera moves along it.
