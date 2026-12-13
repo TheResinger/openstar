@@ -31,6 +31,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+mod world_view;
+
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
 
 /// The `BodyFace` customization slot (`ItemSlot.tbl`), i.e. the head piece. It is
@@ -402,6 +404,7 @@ fn build_dome_mesh(
         material_buffer: None,
         texture_animators: Vec::new(),
         dome: true,
+        terrain: false,
     })
 }
 
@@ -644,6 +647,8 @@ struct Mesh {
     /// The sky dome: drawn with the dome colour (`scene.wgsl` `sky_dome`)
     /// instead of a texture.
     dome: bool,
+    /// World terrain: world-space geometry lit by the shader's terrain path.
+    terrain: bool,
 }
 
 /// Free a standalone [`GpuImage`] (one not owned by a [`Mesh`]'s texture list),
@@ -943,6 +948,9 @@ pub struct Scene {
     start: Instant,
     /// The selected character shown on the char-select stage, if any.
     character: Option<Character>,
+    /// The world the player is in; while set, it is drawn instead of the
+    /// PreGame backdrops.
+    world: Option<world_view::WorldView>,
 }
 
 /// A prop or actor model uploaded once and drawn at every placement.
@@ -1248,8 +1256,8 @@ impl Scene {
         // Map props, actors and sky models shade their material layers.
         let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: LayeredMaterials| {
             build_mesh(
-                device, allocator, queue, command_pool, descriptor_pool, &shared, model, Some(fs),
-                billboard, rotation, tint, pose, None, layered,
+                device, allocator, queue, command_pool, descriptor_pool, &shared, model,
+                Some(fs as &dyn TextureSource), billboard, rotation, tint, pose, None, layered,
             )
         };
 
@@ -1450,12 +1458,16 @@ impl Scene {
                 .and_then(|secs| Instant::now().checked_sub(std::time::Duration::from_secs_f32(secs.max(0.0))))
                 .unwrap_or_else(Instant::now),
             character: None,
+            world: None,
         })
     }
 
     /// Show which PreGame screen's scene.
     /// The current backdrop's sky post-processing (bloom and colour grade).
     pub fn post_process(&self) -> PostProcess {
+        if let Some(w) = &self.world {
+            return w.post_process();
+        }
         let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
         self.sky_light[screen].post
     }
@@ -1654,7 +1666,7 @@ impl Scene {
             pool,
             &shared,
             model,
-            fs,
+            fs.map(|f| f as &dyn TextureSource),
             false,
             Mat4::IDENTITY,
             Vec4::ONE,
@@ -1691,6 +1703,10 @@ impl Scene {
     /// host-mapped skin buffers the draw then reads.
     pub fn update(&mut self) {
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        if let Some(w) = &mut self.world {
+            w.update(elapsed_ms);
+            return;
+        }
         // Billboard bones face this frame's camera. A prop mesh's skin buffer
         // is shared by its placements, so it faces from the first placement
         // on the shown screen.
@@ -1802,7 +1818,7 @@ impl Scene {
         let camera = &frame.camera;
         // Both PreGame screens look through a model-attached camera.
         let fov_y = camera.fov_for_aspect(aspect);
-        let proj = Mat4::perspective_rh(fov_y, aspect, backdrop::CAMERA_NEAR, backdrop::CAMERA_FAR);
+        let proj = Mat4::perspective_rh(fov_y, aspect, frame.near, frame.far);
         let view_proj = proj * camera.view();
 
         // The sky is a direction-only dome: the camera sits at the sky's origin
@@ -1893,6 +1909,9 @@ impl Scene {
     /// them. Safe to write: the renderer waited on the in-flight fence first,
     /// and every call in one frame writes the same contents.
     fn frame(&self) -> Frame<'_> {
+        if let Some(w) = &self.world {
+            return w.frame();
+        }
         let elapsed = self.start.elapsed().as_secs_f32();
         let (camera, stage) = self.camera(elapsed);
 
@@ -1949,14 +1968,21 @@ impl Scene {
             lighting.write(&self.sky_light[screen], &worlds);
             lighting.set
         };
-        Frame { camera, items, screen, lighting_set }
+        Frame {
+            camera,
+            items,
+            skies: &self.skies[screen],
+            lighting_set,
+            near: backdrop::CAMERA_NEAR,
+            far: backdrop::CAMERA_FAR,
+        }
     }
 
     /// Draw the shown sky through `proj · view_rot` (a camera at the sky's
     /// origin looking along `forward`). Billboard sprites get a per-frame
     /// camera-facing matrix.
     unsafe fn draw_sky(&self, cb: vk::CommandBuffer, frame: &Frame, proj: Mat4, view_rot: Mat4, forward: Vec3) {
-        for (i, mesh) in self.skies[frame.screen].iter().enumerate() {
+        for (i, mesh) in frame.skies.iter().enumerate() {
             let item = (frame.items.len() + i) as u32;
             // Sky meshes are camera-centred: the eye sits at the model
             // origin and the view axis is the camera's, unrotated.
@@ -2004,7 +2030,20 @@ impl Scene {
         let device = &self.device;
         let mut push = PushConstants {
             mvp: mvp.to_cols_array(),
-            light_dir: [light.x, light.y, light.z, if mesh.dome { 2.0 } else if sky { 1.0 } else { 0.0 }],
+            light_dir: [
+                light.x,
+                light.y,
+                light.z,
+                if mesh.terrain {
+                    3.0
+                } else if mesh.dome {
+                    2.0
+                } else if sky {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
             tint: mesh.tint.to_array(),
             params: [0.0; 4],
             glow: [0.0; 4],
@@ -2072,9 +2111,12 @@ struct Frame<'a> {
     /// Depth-tested items: (mesh, model-to-world, cull). Their set-3 matrices
     /// come first, then the sky meshes'.
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags)>,
-    /// Index of the shown screen in [`Backdrop::ALL`].
-    screen: usize,
+    /// The shown sky's meshes (their set-3 matrices follow the items').
+    skies: &'a [Mesh],
     lighting_set: vk::DescriptorSet,
+    /// Clip planes.
+    near: f32,
+    far: f32,
 }
 
 /// The legacy path's stand-in light (skies ignore it; characters still use it
@@ -2101,6 +2143,7 @@ impl Drop for Scene {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            self.leave_world();
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }
@@ -2177,7 +2220,8 @@ fn build_mesh(
     descriptor_pool: vk::DescriptorPool,
     shared: &SharedSets,
     model: &Model,
-    fs: Option<&FileSystem>,
+    // Where the model's textures come from (`None`: every texture is white).
+    fs: Option<&dyn TextureSource>,
     billboard: bool,
     rotation: Mat4,
     tint: Vec4,
@@ -2484,6 +2528,7 @@ fn build_mesh(
         material_buffer,
         texture_animators,
         dome: false,
+        terrain: false,
     })
 }
 
@@ -3500,7 +3545,7 @@ fn load_texture_set(
     descriptor_pool: vk::DescriptorPool,
     set_layout: vk::DescriptorSetLayout,
     sampler: vk::Sampler,
-    fs: Option<&FileSystem>,
+    fs: Option<&dyn TextureSource>,
     model_path: &str,
 ) -> Result<(GpuImage, vk::DescriptorSet)> {
     let image = load_texture_image(device, allocator, queue, command_pool, fs, model_path)?;
@@ -3508,19 +3553,33 @@ fn load_texture_set(
     Ok((image, set))
 }
 
-/// Decode a `.tex` from the VFS and upload it.
+/// Where [`build_mesh`] gets its decoded textures: the archives themselves
+/// (decoding on the calling thread), or a cache a background thread filled
+/// ([`world::DecodedTextures`] for the world's streamed props).
+pub(crate) trait TextureSource {
+    /// The texture at a model's path (`Art\...\Foo.tex`, either slash, or
+    /// already qualified), decoded to RGBA8.
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>>;
+}
+
+impl TextureSource for FileSystem {
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>> {
+        let bytes = self.read(&qualify_path(path))?;
+        Ok(std::borrow::Cow::Owned(openstar_vfs::tex::decode(&bytes)?))
+    }
+}
+
+/// Decode a `.tex` (from `fs`) and upload it.
 fn load_texture_image(
     device: &ash::Device,
     allocator: &Arc<Mutex<Allocator>>,
     queue: vk::Queue,
     command_pool: vk::CommandPool,
-    fs: Option<&FileSystem>,
+    fs: Option<&dyn TextureSource>,
     model_path: &str,
 ) -> Result<GpuImage> {
     let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
-    let qualified = qualify_path(model_path);
-    let bytes = fs.read(&qualified)?;
-    let tex = openstar_vfs::tex::decode(&bytes)?;
+    let tex = fs.texture(model_path)?;
     GpuImage::upload_rgba(
         device, allocator, queue, command_pool, tex.width, tex.height, &tex.rgba, model_path,
     )

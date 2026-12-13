@@ -85,6 +85,16 @@ pub fn is_luminance8(bytes: &[u8]) -> bool {
         && u32_at(bytes, 0x1C) == 6
 }
 
+/// A `.tex`'s full-resolution width and height from its header, without
+/// decoding; `None` when the header is not a `.tex` one.
+pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < DATA_START || u32_at(bytes, 0) != MAGIC || u32_at(bytes, 4) != VERSION {
+        return None;
+    }
+    let (width, height) = (u32_at(bytes, 0x08), u32_at(bytes, 0x0C));
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// Decode a `.tex`'s full-resolution image to RGBA8.
 pub fn decode(bytes: &[u8]) -> Result<Texture> {
     let err = |detail: &str| VfsError::Decompress {
@@ -488,6 +498,13 @@ fn decode_bc3(blk: &[u8], block: &mut [u8; 64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dimensions_reads_the_header_only() {
+        assert_eq!(dimensions(&header(640, 360, 13)), Some((640, 360)));
+        assert_eq!(dimensions(&header(640, 360, 13)[..50]), None);
+        assert_eq!(dimensions(&header(0, 360, 13)), None);
+    }
 
     fn header(width: u32, height: u32, format: u32) -> Vec<u8> {
         let mut h = vec![0u8; DATA_START];

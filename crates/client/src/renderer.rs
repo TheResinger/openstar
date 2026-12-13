@@ -291,6 +291,28 @@ impl GfxContext {
         Ok(())
     }
 
+    /// The scene, for changes that only add to what it draws (or none).
+    pub fn scene_mut(&mut self) -> Option<&mut Scene> {
+        self.scene.as_mut()
+    }
+
+    /// The scene once the last submitted frame has finished on the GPU, for
+    /// changes that free or replace what it may be drawing (world tiles leaving,
+    /// a new sky, entering or leaving a world).
+    pub fn scene_idle(&mut self) -> Option<&mut Scene> {
+        self.scene_idle_if(|_| true)
+    }
+
+    /// [`GfxContext::scene_idle`] when `want` says the scene needs the change,
+    /// so the wait is only paid when there is something to do.
+    pub fn scene_idle_if(&mut self, want: impl FnOnce(&Scene) -> bool) -> Option<&mut Scene> {
+        if !want(self.scene.as_ref()?) {
+            return None;
+        }
+        self.wait_frame_idle();
+        self.scene.as_mut()
+    }
+
     /// Block until the last submitted frame has finished on the GPU, so its
     /// resources can be freed. Cheap: just the in-flight fence `render` waits on
     /// anyway (waiting does not reset it, so `render`'s own wait still passes).
@@ -400,6 +422,9 @@ impl GfxContext {
             self.device.wait_for_fences(&[self.in_flight], true, u64::MAX)?;
 
             // The last frame is done: UI uploads may replace what it used.
+            // Without a draw list this frame there is no UI (the last one's
+            // vertices are not drawn again).
+            let draw_ui = ui_frame.is_some();
             if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
                 ui.prepare(self.queue, self.command_pool, list, atlas)?;
             }
@@ -532,7 +557,7 @@ impl GfxContext {
                 .color_attachments(&color_attachment);
 
             self.device.cmd_begin_rendering(cb, &rendering_info);
-            if let Some(ui) = self.ui.as_ref() {
+            if let Some(ui) = self.ui.as_ref().filter(|_| draw_ui) {
                 ui.draw(cb, extent);
             }
             self.egui

@@ -518,6 +518,18 @@ const GLOW_BOOST: f32 = 1.2;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // World terrain (`scene/world_view.rs`, light_dir.w = 3): world-space
+    // geometry lit by the sky's SH and its sun, the diffuse half of
+    // `deferred_light` without the material tables. **PROVISIONAL**: a
+    // stand-in until the client's terrain shader and the cells' texture
+    // layers are read; the albedo is the vertex colour times the bound
+    // texture (white).
+    if (pc.light_dir.w > 2.5) {
+        let n_terrain = normalize(in.normal);
+        let albedo = textureSample(tex, samp, in.uv).rgb * in.colour.rgb;
+        let sun = lighting.sh[10].rgb * max(dot(n_terrain, lighting.sh[9].xyz), 0.0);
+        return vec4<f32>(albedo * (irradiance_sh(0u, n_terrain) + sun), 1.0);
+    }
     if (pc.light_dir.w > 1.5) {
         return vec4<f32>(sky_dome(in.model_pos), 1.0);
     }
