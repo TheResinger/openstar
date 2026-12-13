@@ -1,0 +1,399 @@
+//! The windowed client in the world: after `ServerChangeWorld` it streams
+//! the world's tiles around the player ([`crate::world::Streamer`]), shows
+//! the world's loading screen until the ground and its props are up and the
+//! server has said `ServerPlayerEnteredWorld`, then lets the player walk with
+//! the keyboard and look around with the mouse, telling the server where we
+//! are as the headless client does (`headless.rs`).
+//!
+//! What is real and what is not:
+//! - World.tbl, the tiles, the props and the cell's sky are the client's data.
+//! - The movement messages are the headless client's, verified against the
+//!   emulator (WORLD_LOADING.md).
+//! - The player is invisible and follows the terrain with no collision: on a
+//!   structure (a bridge, a city floor) it walks on the ground below it.
+//! - Controls and camera are our own (**PROVISIONAL**, not the client's):
+//!   W/S/A/D or the arrows walk relative to the camera, a mouse drag turns the
+//!   camera and the wheel zooms.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use glam::Vec3;
+use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
+use openstar_lua::openstar_ui::geom::Rect;
+use openstar_net::{NetEvent, NetHandle, Status};
+use openstar_protocol::{ClientEntityCommand, EntityCommand, OpCode};
+use openstar_vfs::area::{self, Area};
+use openstar_vfs::FileSystem;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+use crate::backdrop::CameraPose;
+use crate::renderer::GfxContext;
+use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
+
+/// Walking speed, the headless client's (under the emulator's speed check).
+const WALK_SPEED: f32 = 7.0;
+/// Movement send interval until `ServerInstanceSettings` gives one.
+const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
+/// The camera's vertical field of view. **PROVISIONAL**: not traced.
+const FOV_Y_DEG: f32 = 60.0;
+/// The point the camera orbits, above the player's feet.
+const EYE_HEIGHT: f32 = 1.8;
+/// Time per frame spent uploading prop models once the world is shown; the
+/// loading screen allows more.
+const UPLOAD_BUDGET: Duration = Duration::from_millis(6);
+const LOADING_UPLOAD_BUDGET: Duration = Duration::from_millis(60);
+/// The loading screen gives up waiting for the props after this long.
+const LOADING_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// A world being played.
+pub struct WorldSession {
+    pub def: WorldDef,
+    fs: Arc<FileSystem>,
+    streamer: Streamer,
+    /// Loaded tiles, for heights and skies.
+    areas: HashMap<TileId, Arc<Area>>,
+    /// Models read and waiting for their upload, and how many were uploaded.
+    models: VecDeque<LoadedModel>,
+    models_uploaded: usize,
+    /// The tiles that must arrive before the loading screen goes.
+    spawn_tiles: Vec<TileId>,
+    loading: bool,
+    loading_since: Instant,
+    /// `ServerPlayerEnteredWorld` arrived (or there is no server).
+    server_ready: bool,
+    /// The loading screen texture (UI path) and its size.
+    loading_screen: Option<(Arc<str>, f32, f32)>,
+
+    position: Vec3,
+    yaw: f32,
+    cam_yaw: f32,
+    cam_pitch: f32,
+    cam_distance: f32,
+    keys: HashSet<KeyCode>,
+    dragging: bool,
+    cursor: Option<(f64, f64)>,
+
+    unit: Option<u32>,
+    control: bool,
+    interval: Duration,
+    started: Instant,
+    last_send: Instant,
+    /// What the server last heard from us.
+    sent: Option<(Vec3, f32)>,
+    last_tick: Instant,
+}
+
+impl WorldSession {
+    /// Start loading `def` with the player at `position` facing `yaw`.
+    /// `offline`: no server to wait for (`OPENSTAR_WORLD`).
+    pub fn new(fs: Arc<FileSystem>, def: WorldDef, position: [f32; 3], yaw: f32, offline: bool) -> WorldSession {
+        let position = Vec3::from_array(position);
+        let streamer = Streamer::new(fs.clone(), def.asset_path.clone());
+        let loading_screen = loading_screen(&fs, def.loading_screen());
+        let now = Instant::now();
+        // `OPENSTAR_WORLD_CAMERA=<distance> <pitch radians>` sets the starting
+        // camera orbit, for captures.
+        let orbit: Vec<f32> = std::env::var("OPENSTAR_WORLD_CAMERA")
+            .unwrap_or_default()
+            .split([' ', ','])
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        WorldSession {
+            spawn_tiles: world::tiles_within(position.x, position.z, world::LOAD_RADIUS),
+            def,
+            fs,
+            streamer,
+            areas: HashMap::new(),
+            models: VecDeque::new(),
+            models_uploaded: 0,
+            loading: true,
+            loading_since: now,
+            server_ready: offline,
+            loading_screen,
+            position,
+            yaw,
+            cam_yaw: yaw,
+            cam_pitch: orbit.get(1).copied().unwrap_or(0.3),
+            cam_distance: orbit.first().copied().unwrap_or(8.0),
+            keys: HashSet::new(),
+            dragging: false,
+            cursor: None,
+            unit: None,
+            control: false,
+            interval: DEFAULT_INTERVAL,
+            started: now,
+            last_send: now,
+            sent: Some((position, yaw)),
+            last_tick: now,
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// This frame's camera: behind the player, orbiting the eye point.
+    pub fn camera(&self) -> CameraPose {
+        let target = self.position + Vec3::Y * EYE_HEIGHT;
+        let (sy, cy) = self.cam_yaw.sin_cos();
+        let (sp, cp) = self.cam_pitch.sin_cos();
+        // Yaw 0 faces −z (`headless::forward`); positive pitch looks down.
+        let forward = Vec3::new(-sy * cp, -sp, -cy * cp);
+        let mut eye = target - forward * self.cam_distance;
+        if let Some(ground) = self.height_at(eye.x, eye.z) {
+            eye.y = eye.y.max(ground + 0.5);
+        }
+        CameraPose {
+            eye,
+            forward: (target - eye).normalize_or(forward),
+            up: Vec3::Y,
+            fov_y: FOV_Y_DEG.to_radians(),
+        }
+    }
+
+    /// Terrain height under world `(x, z)` from the loaded tiles.
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let tile = area::tile_at(x, z)?;
+        self.areas
+            .get(&tile)?
+            .height_at(x - area::tile_origin(tile.0), z - area::tile_origin(tile.1))
+    }
+
+    /// Take the in-world part of a network event.
+    pub fn on_net_event(&mut self, ev: &NetEvent) {
+        match ev {
+            NetEvent::Status(Status::InWorld) => self.server_ready = true,
+            NetEvent::PlayerUnit(u) => self.unit = Some(*u),
+            NetEvent::InstanceSettings(s) if s.client_entity_send_update_interval > 0 => {
+                self.interval = Duration::from_millis(s.client_entity_send_update_interval.into());
+            }
+            NetEvent::MovementControl(m) => {
+                self.control = m.unit_id != 0 && Some(m.unit_id) == self.unit;
+                log::info!("world: movement control {}", if self.control { "ours" } else { "not ours" });
+            }
+            NetEvent::EntityCommand(c) if Some(c.guid) == self.unit => {
+                // The server moving our own unit: a correction or a forced move.
+                if let Some(p) = c.position() {
+                    log::info!("world: the server moved us to {p:?}");
+                    self.position = Vec3::from_array(p);
+                    self.sent = Some((self.position, self.yaw));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Keyboard and mouse. Returns whether the event was used.
+    pub fn window_event(&mut self, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else { return false };
+                match event.state {
+                    ElementState::Pressed => self.keys.insert(code),
+                    ElementState::Released => self.keys.remove(&code),
+                };
+                true
+            }
+            WindowEvent::MouseInput { button: MouseButton::Left | MouseButton::Right, state, .. } => {
+                self.dragging = *state == ElementState::Pressed;
+                true
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let now = (position.x, position.y);
+                if let (true, Some(last)) = (self.dragging, self.cursor) {
+                    self.cam_yaw -= (now.0 - last.0) as f32 * 0.005;
+                    self.cam_pitch = (self.cam_pitch + (now.1 - last.1) as f32 * 0.005).clamp(-1.2, 1.4);
+                }
+                self.cursor = Some(now);
+                true
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                self.cam_distance = (self.cam_distance * 0.9f32.powf(lines)).clamp(2.0, 80.0);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// One frame: stream tiles around the player, upload what arrived, walk,
+    /// tell the server, and hand the camera to the scene.
+    pub fn tick(&mut self, gfx: &mut GfxContext, net: Option<&NetHandle>) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
+        self.last_tick = now;
+        if !self.loading {
+            self.walk(dt);
+        }
+        self.stream(gfx);
+        self.send_movement(net);
+        if let Some(scene) = gfx.scene_mut() {
+            scene.set_world_camera(self.camera());
+        }
+        if self.loading {
+            let (tiles, _) = self.streamer.queued();
+            let ground = self.spawn_tiles.iter().all(|t| self.areas.contains_key(t));
+            let props = self.models.is_empty() && self.streamer.models_outstanding() == 0;
+            let timed_out = self.loading_since.elapsed() > LOADING_TIMEOUT;
+            if self.server_ready && ground && (props || timed_out) {
+                self.loading = false;
+                let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
+                log::info!(
+                    "world {} loaded in {:.1?}: {} tiles, {} props, {} models{}",
+                    self.def.id,
+                    self.loading_since.elapsed(),
+                    stats.tiles,
+                    stats.props,
+                    stats.models,
+                    if props { String::new() } else { format!(" ({tiles} tiles still queued; gave up waiting for props)") },
+                );
+            }
+        }
+    }
+
+    fn stream(&mut self, gfx: &mut GfxContext) {
+        let far = self.streamer.update(self.position.x, self.position.z);
+        if !far.is_empty() {
+            if let Some(scene) = gfx.scene_idle() {
+                for t in &far {
+                    scene.world_remove_tile(*t);
+                }
+            }
+            for t in &far {
+                self.areas.remove(t);
+            }
+        }
+        for loaded in self.streamer.poll() {
+            match loaded {
+                Loaded::Tile(tile) => {
+                    // A tile can arrive after it went out of range.
+                    if !self.streamer.is_requested(tile.id) {
+                        continue;
+                    }
+                    if let Some(scene) = gfx.scene_mut() {
+                        scene.world_add_tile(&tile);
+                    }
+                    self.areas.insert(tile.id, tile.area);
+                }
+                Loaded::Model(m) => self.models.push_back(*m),
+            }
+        }
+        let budget = if self.loading { LOADING_UPLOAD_BUDGET } else { UPLOAD_BUDGET };
+        let start = Instant::now();
+        while start.elapsed() < budget {
+            let Some(m) = self.models.pop_front() else { break };
+            let t = Instant::now();
+            if let Some(scene) = gfx.scene_mut() {
+                scene.world_add_model(&m);
+            }
+            log::debug!("world: uploaded {} in {:.1?}", m.path, t.elapsed());
+            self.models_uploaded += 1;
+        }
+        // The sky of the cell the player stands in.
+        let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
+            world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)
+        });
+        if let Some(sky) = sky {
+            let fs = self.fs.clone();
+            if let Some(scene) = gfx.scene_idle_if(|s| s.world_sky() != Some(sky)) {
+                scene.world_set_sky(sky, &fs);
+            }
+        }
+    }
+
+    /// Walk with the held keys, relative to the camera, on the terrain.
+    fn walk(&mut self, dt: f32) {
+        let held = |codes: &[KeyCode]| codes.iter().any(|c| self.keys.contains(c));
+        let ahead = held(&[KeyCode::KeyW, KeyCode::ArrowUp]) as i32 - held(&[KeyCode::KeyS, KeyCode::ArrowDown]) as i32;
+        let side = held(&[KeyCode::KeyD, KeyCode::ArrowRight]) as i32 - held(&[KeyCode::KeyA, KeyCode::ArrowLeft]) as i32;
+        if ahead == 0 && side == 0 {
+            return;
+        }
+        let (sy, cy) = self.cam_yaw.sin_cos();
+        let forward = Vec3::new(-sy, 0.0, -cy);
+        let right = Vec3::new(cy, 0.0, -sy);
+        let dir = (forward * ahead as f32 + right * side as f32).normalize();
+        self.position += dir * WALK_SPEED * dt;
+        // Face where we walk: yaw = atan2(−dx, −dz) (`headless::yaw_towards`).
+        self.yaw = (-dir.x).atan2(-dir.z);
+        if let Some(ground) = self.height_at(self.position.x, self.position.z) {
+            self.position.y = ground;
+        }
+    }
+
+    /// Send our position and facing at the server's interval when they
+    /// changed (`ClientEntityCommand`, as `headless.rs` does).
+    fn send_movement(&mut self, net: Option<&NetHandle>) {
+        let Some(net) = net else { return };
+        if !self.control || self.last_send.elapsed() < self.interval {
+            return;
+        }
+        let mut commands = Vec::new();
+        let (sent_pos, sent_yaw) = self.sent.unwrap_or((Vec3::NAN, f32::NAN));
+        if sent_pos != self.position {
+            commands.push(EntityCommand::SetPosition { position: self.position.to_array(), blend: false });
+        }
+        if sent_yaw != self.yaw {
+            commands.push(EntityCommand::SetRotation { rotation: [self.yaw, 0.0, 0.0], blend: false });
+        }
+        if commands.is_empty() {
+            return;
+        }
+        let time = self.started.elapsed().as_millis() as u32;
+        net.send_world(OpCode::ClientEntityCommand, ClientEntityCommand { time, commands }.encode());
+        self.sent = Some((self.position, self.yaw));
+        self.last_send = Instant::now();
+    }
+
+    /// The loading screen as a UI draw list: the world's picture covering the
+    /// window and a progress bar (our own; the client's progress texture is
+    /// `UI_CRB_LoadingProgress.tex`, not laid out yet).
+    pub fn loading_draw_list(&self, width: f32, height: f32) -> DrawList {
+        let mut list = DrawList::default();
+        let screen = Rect::new(0.0, 0.0, width, height);
+        list.fill(screen, [0.0, 0.0, 0.0, 1.0], &screen);
+        if let Some((path, tw, th)) = &self.loading_screen {
+            // Cover the window, keeping the picture's aspect.
+            let scale = (width / tw).max(height / th);
+            let (w, h) = (tw * scale, th * scale);
+            let dst = Rect::new((width - w) * 0.5, (height - h) * 0.5, (width + w) * 0.5, (height + h) * 0.5);
+            list.push_clipped(
+                Quad {
+                    dst,
+                    src: Rect::new(0.0, 0.0, *tw, *th),
+                    tex: TexRef::Texture(path.clone()),
+                    color: [1.0; 4],
+                },
+                &screen,
+            );
+        }
+        // Tiles, then the models they place as those become known.
+        let tiles = self.spawn_tiles.iter().filter(|t| self.areas.contains_key(t)).count();
+        let done = tiles + self.models_uploaded;
+        let total = self.spawn_tiles.len() + self.models_uploaded + self.models.len() + self.streamer.models_outstanding();
+        let progress = if total == 0 { 1.0 } else { done as f32 / total as f32 };
+        let bar = Rect::new(width * 0.2, height - 40.0, width * 0.8, height - 32.0);
+        list.fill(bar, [0.0, 0.0, 0.0, 0.6], &screen);
+        let filled = Rect::new(bar.left, bar.top, bar.left + bar.width() * progress, bar.bottom);
+        list.fill(filled, [0.85, 0.75, 0.3, 1.0], &screen);
+        list
+    }
+}
+
+/// The loading screen texture as a UI path with its size, or `None` when it
+/// cannot be read.
+fn loading_screen(fs: &FileSystem, path: &str) -> Option<(Arc<str>, f32, f32)> {
+    let ui_path = path.replace('\\', "/");
+    let bytes = ["ClientDataEN", "ClientData"].iter().find_map(|a| fs.read(&format!("{a}://{ui_path}")).ok());
+    let Some((w, h)) = bytes.as_deref().and_then(openstar_vfs::tex::dimensions) else {
+        log::warn!("world: loading screen {path} unavailable");
+        return None;
+    };
+    Some((Arc::from(ui_path.as_str()), w as f32, h as f32))
+}

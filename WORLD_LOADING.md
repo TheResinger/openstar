@@ -1,11 +1,12 @@
 # World loading: how the server tells the client what to load
 
 What the client is told after `ClientCharacterSelect`, and how it turns that
-into files to load. Status: **research**. Implemented so far: `ServerChangeWorld` is decoded
-(`protocol::ServerChangeWorld`) and reaches the client as
-`NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. Nothing is
-loaded from it yet. The headless client (`openstar --headless`, below) enters
-the world and moves the player, verified against the emulator.
+into files to load. Status: **first world rendering**. `ServerChangeWorld` is
+decoded (`protocol::ServerChangeWorld`), reaches the client as
+`NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. The
+windowed client then loads and draws the world (below, "Windowed client in the
+world"); the headless client (`openstar --headless`) enters the world and moves
+the player, verified against the emulator.
 
 ## The short answer
 
@@ -210,6 +211,45 @@ Not done: the player is a point with no physics. It keeps the height the server
 gave it, with no terrain following or collision. The `time` field is ms since
 world entry (**PROVISIONAL**: the real client's time base is not traced).
 
+## Windowed client in the world
+
+On `ChangeWorld` the windowed client (`play.rs`) reads the World.tbl row
+(`world::WorldDef`), streams the map's tiles around the player on background
+threads (`world::Streamer`: the `.area` file, its terrain mesh, then each new
+prop model with its textures decoded), shows the world's `screenPath` picture
+with a progress bar until the tiles around the spawn and their props are
+uploaded and `ServerPlayerEnteredWorld` has arrived, then draws the world
+(`scene/world_view.rs`) instead of the PreGame scenes. W/S/A/D walk relative to
+the camera, a mouse drag turns it, the wheel zooms; position and facing go to
+the server as the headless client sends them.
+
+```sh
+# No server: enter a world at a position (Everstar Grove start) and capture it.
+OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_WORLD_CAMERA="40 0.5" \
+OPENSTAR_CAPTURE=world.ppm openstar
+```
+
+Checked offline on world 990 (2026-12-13): 11 tiles, 4 230 props, 355 models;
+the props stand on the terrain. Not yet run against the live server.
+
+What is ours, not the client's (**PROVISIONAL**):
+
+- The load radius (768 units, `world::LOAD_RADIUS`) and the far plane (the
+  same), the 60° FOV and the orbit camera and controls.
+- The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
+  server's `ServerTimeOfDay` is not read).
+- Terrain is untextured: grey, lit by the sky's SH and sun
+  (`scene.wgsl`, `light_dir.w` = 3), until the texture layers and blend maps
+  are read.
+- The player is invisible and follows the terrain with no collision, so on a
+  structure it walks on the ground below it.
+- `chunkBounds` are logged, not applied: every tile in range is loaded.
+- Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
+- No in-game UI in the window (the headless client runs the addons).
+- Prop models stay uploaded for the world's life (tiles and placements are
+  freed as they go out of range). Loading is slow (about a minute on a slow
+  laptop), mostly texture decoding, repeated for textures several models share.
+
 ## Next steps
 
 1. Confirm the decode on the live server: the logged world id should be a
@@ -219,9 +259,10 @@ world entry (**PROVISIONAL**: the real client's time base is not traced).
 2. Trace tile streaming: who reads +0x7260 (the spawn position) and which tiles
    it requests around it (the 0x1860 world object, `FUN_140353720`, and the four
    callbacks). That gives the load radius and the `_Low` tile switch.
-3. Show the World.tbl loading screen (`screenPath` / `screenModelPath`) until
-   `ServerPlayerEnteredWorld`.
-4. Draw the world: terrain meshes from the parsed cells and the tiles' props
-   around the spawn. Terrain texturing needs `WorldLayer.tbl` (colour and
-   normal maps, `MetersPerTextureTile`) and the cells' blend maps (the DXT
-   fields after bit 7, not read yet).
+3. The loading screen's 3D model (`screenModelPath`) and the client's progress
+   and tip textures.
+4. Texture the terrain: `WorldLayer.tbl` (colour and normal maps,
+   `MetersPerTextureTile`) and the cells' blend maps (the DXT fields after
+   bit 7, not read yet).
+5. Draw the player's character at its position, and the other entities the
+   server creates.
