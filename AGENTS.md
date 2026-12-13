@@ -129,7 +129,8 @@ The renderer can be checked without anyone looking at the screen:
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
   <pitch>` sets its starting camera orbit. Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
-  character is the player.
+  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasd`) holds
+  those movement keys from the start, to capture the figure moving.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;

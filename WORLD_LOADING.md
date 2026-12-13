@@ -221,8 +221,7 @@ with a progress bar until the tiles around the spawn and their props are
 uploaded and `ServerPlayerEnteredWorld` has arrived, then draws the world
 (`scene/world_view.rs`) instead of the PreGame scenes, with the player's
 character (the costume character select showed, from the same background
-loader, `App::sync_world_character`) standing at the player's position, playing
-its idle. W/S/A/D walk relative to
+loader, `App::sync_world_character`) standing at the player's position. W/S/A/D walk relative to
 the camera, a mouse drag turns it, the wheel zooms; position and facing go to
 the server as the headless client sends them.
 
@@ -246,11 +245,26 @@ What is ours, not the client's (**PROVISIONAL**):
 - Terrain shading: the four layer colour maps blended and tinted as below
   ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
   parallax or the client's land shader, which is stripped).
-- The player's figure plays its idle even while walking (no walk or run
-  sequence yet), turns by yaw + π (the model faces +z; checked on screen) and
-  follows the terrain with no collision, so on a structure it walks on the
-  ground below it. Other players and creatures (`ServerEntityCreate`) are not
-  drawn.
+- The player's figure turns by yaw + π (the model faces +z; checked on
+  screen) and follows the terrain with no collision, so on a structure it
+  walks on the ground below it. Other players and creatures
+  (`ServerEntityCreate`) are not drawn.
+- Movement sequences (below) switch instantly, with no blend and no
+  start/stop sequences, play at their authored speed whatever the walking
+  speed, and the controls that pick them are ours.
+
+### Player animation
+
+M3 `sequence_id` is the `ModelSequence.tbl` ID: every playable body (all
+races, both sexes; `costume::tests::body_sequences`, ignored, needs game data)
+carries 150 `Default_Stand`, 152 `Default_Run`, 153 `Default_Walk` and 154
+`Default_WalkBackwards` as loops, 0.67–1.27 s long. `play.rs` plays 150
+standing, 152 moving forward, 154 moving backward (facing away from the
+camera) and 7544/7545 `Default_StrafeLeft`/`Right` moving sideways (the Aurin
+female body has them; a body without them turns and runs). A model lacking a
+sequence follows the row's `FallBackID` chain (153 → 152). Checked offline
+with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 154 holding S+D,
+150 → 7545 holding D).
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
 - Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
 - No in-game UI in the window (the headless client runs the addons).
@@ -345,5 +359,6 @@ How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
    bit 18's map, the water layers (bits 19, 20, 22, 31) and the `_Low` tiles
    past the view distance.
-5. Animate the player's figure by its movement (the run/walk sequences),
-   and draw the other entities the server creates.
+5. Draw the other entities the server creates; blend between the player's
+   sequences (`ModelSequenceTransition.tbl`) and trace the client's movement
+   controls and speeds.
