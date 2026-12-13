@@ -11,7 +11,7 @@
 > (protocol-layer defaults) + `apps/bezgelor_world/.../handler_registration.ex`
 > (world-layer, registered at runtime) + `.../opcode/table.ex`.
 
-**Coverage:** 6 implemented, 1 partial, 271 to do (of 278 handled client opcodes).
+**Coverage:** 8 implemented, 2 partial, 272 to do (of 282 handled client opcodes).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 
@@ -36,16 +36,17 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 | [ ] | `0x07A4` | ClientRealmList | `Handler.RealmListHandler` |
 | [ ] | `0x07DF` | ClientRealmSelect | `Handler.RealmSelectHandler` |
 
-## Character management  (2/4 done)
+## Character management  (2/5 done)
 
 | | Opcode | Message | Server handler |
 |---|---|---|---|
+| [ ] | `0x0144` | ClientCharacterAppearanceChange | `StylistHandler` |
 | [ ] | `0x025B` | ClientCharacterCreate | `Handler.CharacterCreateHandler` |
 | [ ] | `0x0352` | ClientCharacterDelete | `Handler.CharacterDeleteHandler` |
 | [x] | `0x07DD` | ClientCharacterSelect | `Handler.CharacterSelectHandler` |
 | [x] | `0x07E0` | ClientCharacterList | `Handler.CharacterListHandler` |
 
-## Movement, entity & world state  (0/12 done)
+## Movement, entity & world state  (2/12 done)
 
 | | Opcode | Message | Server handler |
 |---|---|---|---|
@@ -55,8 +56,8 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 | [ ] | `0x017E` | ClientSetSprintState | `Handler.SprintStateHandler` |
 | [ ] | `0x0185` | ClientEntitySelect | `Handler.EntitySelectHandler` |
 | [ ] | `0x0356` | ClientDialogOpened | `Handler.DialogOpenedHandler` |
-| [ ] | `0x0635` | Server0635 | `Handler.MovementControlAckHandler` |
-| [ ] | `0x0637` | ClientEntityCommand | `Handler.EntityCommandHandler` |
+| [x] | `0x0635` | Server0635 | `Handler.MovementControlAckHandler` |
+| [x] | `0x0637` | ClientEntityCommand | `Handler.EntityCommandHandler` |
 | [ ] | `0x063A` | ClientZoneChange | `Handler.ZoneChangeHandler` |
 | [ ] | `0x063B` | ClientPlayerMovementSpeedUpdate | `Handler.MovementSpeedUpdateHandler` |
 | [ ] | `0x0720` | ClientCinematicState | `CinematicHandler` |
@@ -98,10 +99,11 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 | [ ] | `0x0174` | ClientSetSpec | `SpecHandler.SetSpec` |
 | [ ] | `0x01A2` | ClientCommitAmpSpec | `SpecHandler.CommitAmps` |
 
-## Items & inventory  (0/9 done)
+## Items & inventory  (0/10 done)
 
 | | Opcode | Message | Server handler |
 |---|---|---|---|
+| [ ] | `0x00B6` | ClientItemBankOperation | `BezgelorWorld.Handler.ItemBankOperationHandler` |
 | [ ] | `0x012A` | ClientItemMoveToSupplySatchel | `MoveToSatchel` |
 | [ ] | `0x0149` | ClientItemDelete | `ItemDeleteHandler` |
 | [ ] | `0x014C` | ClientRepairItems | `RepairHandler` |
@@ -144,7 +146,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 | [ ] | `0x0127` | ClientMailTakeCash | `MailHandler.TakeCash` |
 | [ ] | `0x0168` | ClientMailSend | `MailHandler.Send` |
 
-## Quests & dialog  (0/8 done)
+## Quests & dialog  (0/9 done)
 
 | | Opcode | Message | Server handler |
 |---|---|---|---|
@@ -154,6 +156,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 | [ ] | `0x035E` | ClientQuestSetIgnore | `QuestHandler.SetIgnore` |
 | [ ] | `0x0360` | ClientCommunicatorAction | `QuestHandler.CommunicatorAction` |
 | [ ] | `0x0364` | ClientQuestSetTracked | `QuestHandler.SetTracked` |
+| [ ] | `0x0365` | ClientQuestRetry | `QuestHandler.Retry` |
 | [ ] | `0x045E` | ClientQuestShareResult | `QuestHandler.ShareResult` |
 | [ ] | `0x045F` | ClientQuestShare | `QuestHandler.Share` |
 
@@ -198,7 +201,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 | [ ] | `0x01BA` | ClientChatJoin | `SocialHandler.Join` |
 | [ ] | `0x01BD` | ClientChatKick | `SocialHandler.Kick` |
 | [ ] | `0x01BE` | ClientChatLeave | `SocialHandler.Leave` |
-| [ ] | `0x01C3` | ClientChat | `ClientChatHandler` |
+| [~] | `0x01C3` | ClientChat | `ClientChatHandler` |
 | [ ] | `0x01CD` | ClientChatModerator | `SocialHandler.Moderator` |
 | [ ] | `0x01CE` | ClientChatMute | `SocialHandler.Mute` |
 | [ ] | `0x01CF` | ClientChatOwner | `SocialHandler.Owner` |
@@ -459,6 +462,12 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
 |---|---|---|---|
 | [ ] | `0x0096` | ClientGameCommand | `BezgelorWorld.Handler.GameCommandHandler` |
 | [ ] | `0x03E0` | ClientCheat | `BezgelorWorld.Handler.ClientCheatHandler` |
+
+## Uncategorized  (0/1 done)
+
+| | Opcode | Message | Server handler |
+|---|---|---|---|
+| [ ] | `0x0459` | ClientZoneMapPing | `GroupHandler.MapPing` |
 
 ---
 

@@ -30,9 +30,15 @@ impl DataConfig {
         }
     }
 
-    /// The directory to mount: the configured `data_path` if given, otherwise
-    /// `<exe dir>/Patch` (falling back to `./Patch` if the exe path is unknown).
+    /// The directory to mount: `OPENSTAR_DATA_PATH` if set, then the
+    /// configured `data_path`, otherwise `<exe dir>/Patch` (falling back to
+    /// `./Patch` if the exe path is unknown). The variable lets a second machine
+    /// (e.g. Linux next to the Windows install) point elsewhere without editing
+    /// the checked-in config.
     pub fn resolve_data_dir(&self) -> PathBuf {
+        if let Some(path) = std::env::var_os("OPENSTAR_DATA_PATH") {
+            return PathBuf::from(path);
+        }
         if let Some(path) = &self.data_path {
             return PathBuf::from(path);
         }

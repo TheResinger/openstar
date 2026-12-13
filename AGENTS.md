@@ -119,6 +119,14 @@ The renderer can be checked without anyone looking at the screen:
   opens it at startup) and `OPENSTAR_LUA_SCRIPT=<file.lua>` runs a Lua file at
   startup (`crates/client/src/lua_host.rs`). F8 toggles the dev log
   (`OPENSTAR_LOG_OVERLAY=1` opens it at startup).
+- `openstar --headless [<email> <password>] [--host <h>] [--char <i|name>]
+  [--cmd "a; b"] [--script <file>] [--verify [<m>]] [--no-ui] [--interactive]`
+  enters the world with no window, loads the in-game addons and takes movement
+  commands (`help`); `--verify` walks and checks the server followed via the
+  emulator's `!where` (exit code 1 on failure). Credentials can come from
+  `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `WORLD_LOADING.md`.
+- `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
+  next to the Windows config).
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;
   grep for them before adding a new one, and document any you add for others to use.
 

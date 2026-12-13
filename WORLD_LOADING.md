@@ -4,7 +4,8 @@ What the client is told after `ClientCharacterSelect`, and how it turns that
 into files to load. Status: **research**. Implemented so far: `ServerChangeWorld` is decoded
 (`protocol::ServerChangeWorld`) and reaches the client as
 `NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. Nothing is
-loaded from it yet.
+loaded from it yet. The headless client (`openstar --headless`, below) enters
+the world and moves the player, verified against the emulator.
 
 ## The short answer
 
@@ -172,6 +173,42 @@ probably stands on a structure.
   emulator's bit layout, **not yet checked against a live capture**); `net`
   emits `NetEvent::ChangeWorld` and acks with `ClientEnteredWorld`; the client
   keeps the last one in `LoginState::world`.
+
+## Headless client: world entry and movement, verified
+
+`openstar --headless` (`crates/client/src/headless.rs`) logs in, selects a
+character, enters the world, loads the in-game addons into a Lua state (no
+window) and takes movement commands from stdin, `--cmd "a; b"` or
+`--script <file>`. `help` lists them.
+
+```sh
+OPENSTAR_EMAIL=... OPENSTAR_PASSWORD=... \
+  openstar --headless --host 127.0.0.1 --verify 5   # exit code 1 if a check fails
+```
+
+Verified against the emulator (bezgelor on localhost, 2026-12-13):
+
+- `ServerChangeWorld` decodes (world 990 at the character list's position), then
+  `ServerPlayerChanged` names our unit and `ServerMovementControl` gives it to us.
+  The net thread acks every `ServerMovementControl` with 0x0635 + ticket, as the
+  client does (bezgelor `movement_control_ack_handler.ex`, `0x14057a630`).
+- `ClientEntityCommand` (0x0637: time u32, count u32, then 5-bit command ids and
+  their models) with `SetPosition` and `SetRotation` moves the player: the
+  emulator's `!where` chat command (a `ClientChat` line, answered by a System
+  `ServerChat`) returns exactly the position we walked to, and the next login
+  starts there (the position is saved).
+- Facing: `yaw = atan2(-dx, -dz)` (NexusForever `Spline.GetRotation`, bezgelor
+  `creature_movement.ex`), sent as `SetRotation (yaw, pitch, roll)`. Yaw 0 faces −z.
+- We send at `ServerInstanceSettings.client_entity_send_update_interval` (125 ms)
+  and walk at 7 m/s, under the emulator's speed check (10 m/s × 1.5).
+- Not exercised live: the emulator's movement-check correction. It is in `:log`
+  mode locally, so a 60 m/s walk was accepted. The client handles the
+  correction (a `ServerEntityCommand` for our unit with `SetPosition` between two
+  `ServerMovementControl`s), which is covered by unit tests only.
+
+Not done: the player is a point with no physics. It keeps the height the server
+gave it, with no terrain following or collision. The `time` field is ms since
+world entry (**PROVISIONAL**: the real client's time base is not traced).
 
 ## Next steps
 

@@ -19,7 +19,7 @@
 use base64::Engine as _;
 use openstar_protocol::{game_token_from_guid, srp6_respond, Rc4};
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 const B64: base64::engine::general_purpose::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -36,12 +36,8 @@ pub fn obtain_game_token(
     timeout: Duration,
     log: &Logger,
 ) -> anyhow::Result<[u8; 16]> {
-    let addr = (host, port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("no address for {host}:{port}"))?;
     log(format!("STS: connecting to {host}:{port}"));
-    let stream = TcpStream::connect_timeout(&addr, timeout)?;
+    let stream = crate::connect_host(host, port, timeout)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_millis(250)))?;
 

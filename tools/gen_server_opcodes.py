@@ -60,8 +60,11 @@ for a in atoms:
     rows.append((v, n, a, handler_of.get(a, "")))
 
 # implemented client->server opcodes in Openstar (by value)
-done = {0x0592, 0x058F, 0x0244, 0x07E0, 0x07DD, 0x00F2}
-partial = {0x0000}  # client_state: Openstar sends 0x0000 as an in-world keepalive
+done = {0x0592, 0x058F, 0x0244, 0x07E0, 0x07DD, 0x00F2,
+        0x0635,  # movement control ack (net acks every ServerMovementControl)
+        0x0637}  # ClientEntityCommand (headless client: SetPosition/SetRotation)
+partial = {0x0000,  # client_state: Openstar sends 0x0000 as an in-world keepalive
+           0x01C3}  # ClientChat: Say lines without item/quest link formats
 
 # category rules: (title, predicate on canonical atom name)
 def cat(a):

@@ -27,6 +27,12 @@ pub struct Toc {
     pub api_version: Option<i64>,
     /// `FrontEndScreen="1"`: a PreGame addon.
     pub front_end_screen: bool,
+    /// `ExternalTool="1"` (FUN_140135ad0). **PROVISIONAL**: presumably an addon
+    /// for an external tool, not loaded in game.
+    pub external_tool: bool,
+    /// `OptionsScreen="1"` (FUN_140135ad0). **PROVISIONAL**: presumably the
+    /// options screen's own addons.
+    pub options_screen: bool,
     pub scripts: Vec<String>,
     pub forms: Vec<String>,
     pub sprites: Vec<String>,
@@ -51,6 +57,8 @@ pub fn parse_toc(bytes: &[u8]) -> Result<Toc> {
         version: attr("Version"),
         api_version: attr("APIVersion").and_then(|v| v.trim().parse().ok()),
         front_end_screen: attr("FrontEndScreen").is_some_and(|v| v.trim() == "1"),
+        external_tool: attr("ExternalTool").is_some_and(|v| v.trim() == "1"),
+        options_screen: attr("OptionsScreen").is_some_and(|v| v.trim() == "1"),
         ..Toc::default()
     };
     for child in root.children().filter(roxmltree::Node::is_element) {
