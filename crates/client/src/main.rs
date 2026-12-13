@@ -24,7 +24,7 @@ mod ui_render;
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
 use openstar_net::{ChangeWorld, Character, NetEvent, NetHandle, ServerConfig, Status};
-use openstar_vfs::FileSystem;
+use openstar_vfs::{area, tbl::Tbl, FileSystem};
 use renderer::GfxContext;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
@@ -545,6 +545,17 @@ fn main() -> anyhow::Result<()> {
         let index = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(0);
         return dump_change_world(&cfg, &data_cfg, &email, &password, index);
     }
+    // Dev tool: `--dump-spawn <world id> <x> <y> <z>` prints the spawn report
+    // of `--dump-change-world` for a given position, offline.
+    if let Some(i) = args.iter().position(|a| a == "--dump-spawn") {
+        let num = |k: usize| args.get(i + k).and_then(|s| s.parse::<f32>().ok());
+        let (Some(world), Some(x), Some(y), Some(z)) = (num(1), num(2), num(3), num(4)) else {
+            anyhow::bail!("usage: --dump-spawn <world id> <x> <y> <z>");
+        };
+        let fs = FileSystem::mount(data_cfg.resolve_data_dir())?;
+        print_spawn(&fs, world as u32, [x, y, z]);
+        return Ok(());
+    }
     // Dev tool: `--dump-backdrop [<race> <sex> <faction>]` prints where the
     // PreGame scenes put their cameras, actors and props (no window).
     if let Some(i) = args.iter().position(|a| a == "--dump-backdrop") {
@@ -798,7 +809,46 @@ fn dump_change_world(
     for f in ["assetPath", "screenPath", "screenModelPath"] {
         println!("  {f:16} {}", field(f));
     }
+
+    print_spawn(&fs, cw.world_id, cw.position);
     Ok(())
+}
+
+/// Where a spawn position falls in its world: tile, terrain height under it,
+/// and whether it lies inside the world's `chunkBounds` (`--dump-change-world`
+/// and `--dump-spawn`).
+fn print_spawn(fs: &FileSystem, world_id: u32, position: [f32; 3]) {
+    // The spawn should stand on the terrain (or on a structure above it) and
+    // inside the world's chunkBounds: (minX, minZ, maxX, maxZ) in 32-unit
+    // chunks counted from the grid corner (WORLD_LOADING.md).
+    let [x, y, z] = position;
+    println!("\n=== Spawn in world {world_id} at {position:?} ===");
+    match area::tile_at(x, z) {
+        Some((tx, tz)) => println!("  tile      {tz:02x}{tx:02x}"),
+        None => println!("  tile      outside the map grid"),
+    }
+    if let Some(asset) = backdrop::world_asset_path(fs, world_id) {
+        match area::terrain_height(fs, &asset, x, z) {
+            Some(h) => println!("  terrain   {h:.2} (spawn y {y:.2}, {:+.2} above)", y - h),
+            None => println!("  terrain   none under the spawn"),
+        }
+    }
+    let bounds = fs
+        .read("ClientData://DB/World.tbl")
+        .ok()
+        .and_then(|b| Tbl::parse(&b).ok())
+        .and_then(|t| {
+            let rec = t.record_for_id(world_id)?;
+            let get = |f: &str| t.field_index(f).map(|i| t.get_uint(rec, i));
+            Some([get("chunkBounds00")?, get("chunkBounds01")?, get("chunkBounds02")?, get("chunkBounds03")?])
+        });
+    if let Some([x0, z0, x1, z1]) = bounds {
+        let chunk = |c: f32| (c / area::CELL_SIZE).floor() as i64 + 1024;
+        let (cx, cz) = (chunk(x), chunk(z));
+        let inside = (x0 as i64..=x1 as i64).contains(&cx) && (z0 as i64..=z1 as i64).contains(&cz);
+        println!("  chunk     ({cx}, {cz}); chunkBounds x {x0}..{x1} z {z0}..{z1}: {}",
+            if inside { "inside" } else { "OUTSIDE" });
+    }
 }
 
 /// Assemble `ch`'s costume from `fs` and print the body + pieces + per-submesh
