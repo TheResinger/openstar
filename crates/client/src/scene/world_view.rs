@@ -10,8 +10,9 @@ use crate::world::{self, LoadedModel, LoadedTile, TerrainMesh, TileId, WorldDef}
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 const WORLD_NEAR: f32 = 0.25;
-/// Far plane in the world. **PROVISIONAL**: the load radius, not the client's
-/// view distance (not traced).
+/// Far plane in the world: the view distance ([`world::LOAD_RADIUS`]).
+/// **PROVISIONAL**: the client draws `_Low` terrain further, out to
+/// `lod.farFogDistance` (1536), and its far plane is not traced.
 const WORLD_FAR: f32 = world::LOAD_RADIUS;
 
 /// Item matrices set 3 holds in the world (terrain tiles, props, sky models).
