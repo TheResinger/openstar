@@ -45,6 +45,8 @@ pub(super) struct WorldView {
     light: ModelLighting,
     lighting: Mutex<SceneLighting>,
     camera: CameraPose,
+    /// Where the player's character stands: its model-to-world transform.
+    player: Option<Mat4>,
 }
 
 /// A ground layer's colour map on the GPU (`None`: missing, drawn white) and
@@ -113,6 +115,7 @@ impl Scene {
             },
             lighting: Mutex::new(lighting),
             camera,
+            player: None,
         });
         Ok(())
     }
@@ -159,6 +162,20 @@ impl Scene {
     pub fn set_world_camera(&mut self, camera: CameraPose) {
         if let Some(w) = &mut self.world {
             w.camera = camera;
+        }
+    }
+
+    /// Stand the shown character (see [`Scene::set_character`]) at `position`
+    /// facing `yaw` (the game's: 0 faces −z). The model faces +z in its own
+    /// space, so it turns by `yaw + π`: checked on screen (offline Everstar
+    /// capture), where the camera behind the player sees the character's
+    /// back. Not traced in the client.
+    pub fn set_world_player(&mut self, position: Vec3, yaw: f32) {
+        if let Some(w) = &mut self.world {
+            w.player = Some(Mat4::from_rotation_translation(
+                Quat::from_rotation_y(yaw + std::f32::consts::PI),
+                position,
+            ));
         }
     }
 
@@ -348,9 +365,17 @@ fn sets_needed(model: &Model) -> u32 {
 impl WorldView {
     /// This frame's camera, the items in range and the sky, with set 3
     /// written for them (see [`Scene::frame`]).
-    pub(super) fn frame(&self) -> Frame<'_> {
+    pub(super) fn frame<'a>(&'a self, character: Option<&'a Character>) -> Frame<'a> {
         let camera = self.camera;
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags)> = Vec::new();
+        // The player's character, culled as on the stage (`Scene::frame`).
+        if let (Some(c), Some(at)) = (character, self.player) {
+            items.push((&c.mesh, at, vk::CullModeFlags::BACK));
+            for att in &c.attachments {
+                let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
+                items.push((&att.mesh, at, cull));
+            }
+        }
         for mesh in self.terrain.values() {
             items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE));
         }

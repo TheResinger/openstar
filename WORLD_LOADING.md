@@ -219,7 +219,10 @@ threads (`world::Streamer`: the `.area` file, its terrain mesh, then each new
 prop model with its textures decoded), shows the world's `screenPath` picture
 with a progress bar until the tiles around the spawn and their props are
 uploaded and `ServerPlayerEnteredWorld` has arrived, then draws the world
-(`scene/world_view.rs`) instead of the PreGame scenes. W/S/A/D walk relative to
+(`scene/world_view.rs`) instead of the PreGame scenes, with the player's
+character (the costume character select showed, from the same background
+loader, `App::sync_world_character`) standing at the player's position, playing
+its idle. W/S/A/D walk relative to
 the camera, a mouse drag turns it, the wheel zooms; position and facing go to
 the server as the headless client sends them.
 
@@ -243,8 +246,11 @@ What is ours, not the client's (**PROVISIONAL**):
 - Terrain shading: the four layer colour maps blended and tinted as below
   ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
   parallax or the client's land shader, which is stripped).
-- The player is invisible and follows the terrain with no collision, so on a
-  structure it walks on the ground below it.
+- The player's figure plays its idle even while walking (no walk or run
+  sequence yet), turns by yaw + π (the model faces +z; checked on screen) and
+  follows the terrain with no collision, so on a structure it walks on the
+  ground below it. Other players and creatures (`ServerEntityCreate`) are not
+  drawn.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
 - Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
 - No in-game UI in the window (the headless client runs the addons).
@@ -339,5 +345,5 @@ How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
    bit 18's map, the water layers (bits 19, 20, 22, 31) and the `_Low` tiles
    past the view distance.
-5. Draw the player's character at its position, and the other entities the
-   server creates.
+5. Animate the player's figure by its movement (the run/walk sequences),
+   and draw the other entities the server creates.
