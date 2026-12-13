@@ -10,7 +10,8 @@
 //! - The movement messages are the headless client's, verified against the
 //!   emulator (WORLD_LOADING.md).
 //! - The player is drawn as its costume, the one character select showed,
-//!   playing its idle (no walk animation yet). It follows the terrain with no
+//!   playing the `ModelSequence.tbl` sequence for how it moves (stand, run,
+//!   walk backwards, strafe; see [`Motion`]). It follows the terrain with no
 //!   collision: on a structure (a bridge, a city floor) it walks on the
 //!   ground below it.
 //! - Controls and camera are our own (**PROVISIONAL**, not the client's):
@@ -27,6 +28,7 @@ use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_protocol::{ClientEntityCommand, EntityCommand, OpCode};
 use openstar_vfs::area::{self, Area};
+use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -49,6 +51,64 @@ const UPLOAD_BUDGET: Duration = Duration::from_millis(6);
 const LOADING_UPLOAD_BUDGET: Duration = Duration::from_millis(60);
 /// The loading screen gives up waiting for the props after this long.
 const LOADING_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// `ModelSequence.tbl` ids of the player's movement sequences. Every playable
+/// body carries 150, 152 and 154 as loops (`costume::tests::body_sequences`).
+const SEQ_STAND: u16 = 150; // Default_Stand
+const SEQ_RUN: u16 = 152; // Default_Run
+const SEQ_WALK_BACKWARDS: u16 = 154; // Default_WalkBackwards
+const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
+const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
+
+/// What the player's figure is doing, which picks its sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Stand,
+    Run,
+    Backward,
+    StrafeLeft,
+    StrafeRight,
+}
+
+impl Motion {
+    fn sequence(self) -> u16 {
+        match self {
+            Motion::Stand => SEQ_STAND,
+            Motion::Run => SEQ_RUN,
+            Motion::Backward => SEQ_WALK_BACKWARDS,
+            Motion::StrafeLeft => SEQ_STRAFE_LEFT,
+            Motion::StrafeRight => SEQ_STRAFE_RIGHT,
+        }
+    }
+}
+
+/// `ModelSequence.tbl` `FallBackID` by ID: the sequence a model plays when it
+/// lacks one (0 = none).
+fn sequence_fallbacks(fs: &FileSystem) -> HashMap<u16, u16> {
+    let Some(tbl) = fs.read("ClientData://DB/ModelSequence.tbl").ok().and_then(|b| Tbl::parse(&b).ok()) else {
+        log::warn!("world: ModelSequence.tbl unavailable");
+        return HashMap::new();
+    };
+    let (Some(id), Some(fallback)) = (tbl.field_index("ID"), tbl.field_index("FallBackID")) else {
+        return HashMap::new();
+    };
+    (0..tbl.record_count())
+        .map(|r| (tbl.get_uint(r, id) as u16, tbl.get_uint(r, fallback) as u16))
+        .filter(|&(_, f)| f != 0)
+        .collect()
+}
+
+/// `id` followed by its `FallBackID` chain (stopping at a repeat).
+fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
+    let mut chain = vec![id];
+    while let Some(&next) = fallbacks.get(chain.last().unwrap()) {
+        if chain.contains(&next) {
+            break;
+        }
+        chain.push(next);
+    }
+    chain
+}
 
 /// A world being played.
 pub struct WorldSession {
@@ -86,6 +146,12 @@ pub struct WorldSession {
     /// What the server last heard from us.
     sent: Option<(Vec3, f32)>,
     last_tick: Instant,
+    /// The figure's movement and the sequences it can fall back on.
+    motion: Motion,
+    fallbacks: HashMap<u16, u16>,
+    /// Whether the figure has strafe sequences (learned on the first
+    /// strafe); without them it turns and runs sideways.
+    can_strafe: Option<bool>,
 }
 
 impl WorldSession {
@@ -95,6 +161,7 @@ impl WorldSession {
         let position = Vec3::from_array(position);
         let streamer = Streamer::new(fs.clone(), def.asset_path.clone());
         let loading_screen = loading_screen(&fs, def.loading_screen());
+        let fs_for_tables = fs.clone();
         let now = Instant::now();
         // `OPENSTAR_WORLD_CAMERA=<distance> <pitch radians>` sets the starting
         // camera orbit, for captures.
@@ -120,7 +187,19 @@ impl WorldSession {
             cam_yaw: yaw,
             cam_pitch: orbit.get(1).copied().unwrap_or(0.3),
             cam_distance: orbit.first().copied().unwrap_or(8.0),
-            keys: HashSet::new(),
+            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d) holds those keys
+            // from the start, to capture the figure moving.
+            keys: std::env::var("OPENSTAR_WORLD_HOLD")
+                .unwrap_or_default()
+                .chars()
+                .filter_map(|c| match c.to_ascii_lowercase() {
+                    'w' => Some(KeyCode::KeyW),
+                    'a' => Some(KeyCode::KeyA),
+                    's' => Some(KeyCode::KeyS),
+                    'd' => Some(KeyCode::KeyD),
+                    _ => None,
+                })
+                .collect(),
             dragging: false,
             cursor: None,
             unit: None,
@@ -130,6 +209,9 @@ impl WorldSession {
             last_send: now,
             sent: Some((position, yaw)),
             last_tick: now,
+            motion: Motion::Stand,
+            fallbacks: sequence_fallbacks(&fs_for_tables),
+            can_strafe: None,
         }
     }
 
@@ -230,14 +312,20 @@ impl WorldSession {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
-        if !self.loading {
-            self.walk(dt);
-        }
+        self.motion = if self.loading { Motion::Stand } else { self.walk(dt) };
         self.stream(gfx);
         self.send_movement(net);
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             scene.set_world_player(self.position, self.yaw);
+            if self.can_strafe.is_none() {
+                self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
+                if self.can_strafe == Some(false) {
+                    log::info!("world: the player's figure has no strafe sequences; it turns and runs sideways");
+                }
+            }
+            let chain = sequence_chain(&self.fallbacks, self.motion.sequence());
+            scene.play_character_sequence(&chain);
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();
@@ -310,23 +398,50 @@ impl WorldSession {
         }
     }
 
-    /// Walk with the held keys, relative to the camera, on the terrain.
-    fn walk(&mut self, dt: f32) {
+    /// Walk with the held keys, relative to the camera, on the terrain, and
+    /// say how the figure moves. Forward (and diagonally forward) it faces
+    /// and runs where it goes; backward it keeps facing away from the camera
+    /// and walks backwards; sideways it faces away from the camera and
+    /// strafes, or turns and runs when its model has no strafe sequences.
+    /// **PROVISIONAL**: our controls, not the client's (its keyboard turning,
+    /// strafing on a held mouse button and backpedal speed are not traced),
+    /// and one speed for every direction.
+    fn walk(&mut self, dt: f32) -> Motion {
         let held = |codes: &[KeyCode]| codes.iter().any(|c| self.keys.contains(c));
         let ahead = held(&[KeyCode::KeyW, KeyCode::ArrowUp]) as i32 - held(&[KeyCode::KeyS, KeyCode::ArrowDown]) as i32;
         let side = held(&[KeyCode::KeyD, KeyCode::ArrowRight]) as i32 - held(&[KeyCode::KeyA, KeyCode::ArrowLeft]) as i32;
         if ahead == 0 && side == 0 {
-            return;
+            return Motion::Stand;
         }
         let (sy, cy) = self.cam_yaw.sin_cos();
         let forward = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
         let dir = (forward * ahead as f32 + right * side as f32).normalize();
         self.position += dir * WALK_SPEED * dt;
-        // Face where we walk: yaw = atan2(−dx, −dz) (`headless::yaw_towards`).
-        self.yaw = (-dir.x).atan2(-dir.z);
         if let Some(ground) = self.height_at(self.position.x, self.position.z) {
             self.position.y = ground;
+        }
+        // yaw = atan2(−dx, −dz) faces along (dx, dz) (`headless::yaw_towards`).
+        let facing = |d: Vec3| (-d.x).atan2(-d.z);
+        let strafe = if side < 0 { Motion::StrafeLeft } else { Motion::StrafeRight };
+        match ahead {
+            1 => {
+                self.yaw = facing(dir);
+                Motion::Run
+            }
+            -1 => {
+                // Backwards: face against the motion.
+                self.yaw = facing(-dir);
+                Motion::Backward
+            }
+            _ if self.can_strafe != Some(false) => {
+                self.yaw = self.cam_yaw;
+                strafe
+            }
+            _ => {
+                self.yaw = facing(dir);
+                Motion::Run
+            }
         }
     }
 
@@ -399,4 +514,18 @@ fn loading_screen(fs: &FileSystem, path: &str) -> Option<(Arc<str>, f32, f32)> {
         return None;
     };
     Some((Arc::from(ui_path.as_str()), w as f32, h as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follows_fallbacks() {
+        // ModelSequence.tbl: 153 Default_Walk falls back to 152 Default_Run.
+        let fallbacks = HashMap::from([(153, 152), (119, 153), (5, 6), (6, 5)]);
+        assert_eq!(sequence_chain(&fallbacks, 119), vec![119, 153, 152]);
+        assert_eq!(sequence_chain(&fallbacks, 150), vec![150]);
+        assert_eq!(sequence_chain(&fallbacks, 5), vec![5, 6]);
+    }
 }

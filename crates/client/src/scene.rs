@@ -1690,6 +1690,21 @@ impl Scene {
         }
     }
 
+    /// Play the first of `ids` (`ModelSequence.tbl` ids, in preference order)
+    /// the shown character carries; a no-op when it already plays it.
+    /// Returns the sequence played, `None` without a character or a match.
+    pub fn play_character_sequence(&mut self, ids: &[u16]) -> Option<u16> {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms)
+    }
+
+    /// Whether the shown character carries sequence `id`; `None` without a
+    /// character (or without an animator).
+    pub fn character_has_sequence(&self, id: u16) -> Option<bool> {
+        let animator = self.character.as_ref()?.animator.as_ref()?;
+        Some(animator.sequences.iter().any(|a| a.sequence_id == id && a.end_ms > a.start_ms))
+    }
+
     /// Turn the stage's turntable by `delta` revolutions (`Character.lua`
     /// drags it by `dx / 480` per pixel). A no-op when no character is shown.
     pub fn rotate_character(&mut self, delta: f32) {
@@ -2712,8 +2727,16 @@ struct Animator {
     rest_inverse: Vec<Mat4>,
     /// The file's forward bind matrices per bone (a diagnostic).
     bind: Vec<Mat4>,
+    /// The played sequence's window on the shared timeline.
     start_ms: f32,
     duration_ms: f32,
+    /// Every sequence the model carries (`sequence_id` = `ModelSequence.tbl`
+    /// ID), for [`Animator::play`].
+    sequences: Vec<openstar_vfs::m3::Animation>,
+    /// The sequence switched to by [`Animator::play`], and the scene time
+    /// (ms) its loop started at. `None`: the idle chosen in [`Animator::new`].
+    playing: Option<u16>,
+    offset_ms: f32,
 }
 
 impl Animator {
@@ -2766,13 +2789,42 @@ impl Animator {
             bind,
             start_ms: idle.start_ms as f32,
             duration_ms: (idle.end_ms - idle.start_ms) as f32,
+            sequences: anims.clone(),
+            playing: None,
+            offset_ms: 0.0,
         })
     }
 
-    /// The skinning matrices at `elapsed_ms` since the loop began (wrapped into
-    /// the idle window): `world(pose) * inverse(world(rest))` per bone.
+    /// Switch to the first of `ids` the model carries, its loop starting at
+    /// scene time `now_ms`. Returns the sequence played, or `None` (and
+    /// keeps the current one) when the model has none of them. Switching is
+    /// immediate, with no blend (**PROVISIONAL**: the client's transitions,
+    /// `ModelSequenceTransition.tbl`, are not ported).
+    fn play(&mut self, ids: &[u16], now_ms: f32) -> Option<u16> {
+        let anim = ids
+            .iter()
+            .find_map(|&id| self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms))?;
+        if self.playing != Some(anim.sequence_id) {
+            log::debug!(
+                "character plays sequence {} ({} ms{})",
+                anim.sequence_id,
+                anim.duration_ms(),
+                if anim.loops() { ", loops" } else { "" }
+            );
+            self.playing = Some(anim.sequence_id);
+            self.start_ms = anim.start_ms as f32;
+            self.duration_ms = anim.duration_ms() as f32;
+            self.offset_ms = now_ms;
+        }
+        Some(anim.sequence_id)
+    }
+
+    /// The skinning matrices at scene time `elapsed_ms` (wrapped into the
+    /// played sequence's window from when it started):
+    /// `world(pose) * inverse(world(rest))` per bone.
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        self.pose_absolute(self.start_ms + elapsed_ms.rem_euclid(self.duration_ms.max(1.0)))
+        let t = (elapsed_ms - self.offset_ms).rem_euclid(self.duration_ms.max(1.0));
+        self.pose_absolute(self.start_ms + t)
     }
 
 
