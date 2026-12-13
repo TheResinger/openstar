@@ -136,6 +136,8 @@ pub enum BitError {
     Eof,
     #[error("invalid utf-16 in wide string")]
     BadUtf16,
+    #[error("invalid value: {0}")]
+    Invalid(&'static str),
 }
 
 impl<'a> BitReader<'a> {

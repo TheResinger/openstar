@@ -369,6 +369,7 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | `CharacterScreenLib`, `AccountItemLib`, `StorefrontLib`, `AlienFxLib`, `Sound` | Stand-ins in the client (`crates/client/src/charscreen.rs`): enough for Character/CharacterSelection to list, select and enter; store/entitlement data are defaults |
 | `RealmSelectScreenLib`, `Money`, the other window classes (TreeControl, ComboBox, ModelWindow, ...) | Not started |
 | Saved variables (`OnSave` / `OnRestore`) | Not started |
+| In-game addons | Loaded by `openstar --headless` (`crates/client/src/headless.rs`): every `UI/**/toc.xml` without `FrontEndScreen` / `ExternalTool` / `OptionsScreen`, `UI/Util` first (**PROVISIONAL** set and order: the engine's built-in list, FUN_1401395d0, and `Addons.xml` are not traced). 148 addons: 12 run, 135 stop in a script (mostly a `require` of a missing library), 1 has a missing dependency. `addons` prints the missing natives, most hit first: `GameLib`, `Unit`, `Sound`, `DialogSys`, `ChatSystemLib`, `Money`, ... |
 
 The client runs the PreGame addons from the game data
 (`crates/client/src/lua_host.rs`), one fresh Lua state per screen:

@@ -44,6 +44,7 @@ fn main() {
             Ok(NetEvent::Log(l)) => println!("  log: {l}"),
             Ok(NetEvent::Characters(cs)) => println!("  characters: {}", cs.len()),
             Ok(NetEvent::ChangeWorld(cw)) => println!("  change world: {} at {:?}", cw.world_id, cw.position),
+            Ok(_) => {}
             Err(_) if Instant::now() >= deadline => {
                 println!("timed out");
                 break;
