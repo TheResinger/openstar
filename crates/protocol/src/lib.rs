@@ -37,6 +37,7 @@ pub mod crypt;
 pub mod messages;
 pub mod rc4;
 pub mod srp6;
+pub mod world;
 
 pub use bits::{BitReader, BitWriter};
 pub use crypt::{key_from_auth_build, key_from_ticket, PacketCrypt};
@@ -47,6 +48,10 @@ pub use messages::{
 };
 pub use rc4::Rc4;
 pub use srp6::{respond as srp6_respond, Srp6Response};
+pub use world::{
+    ClientChat, ClientEntityCommand, EntityCommand, ServerChat, ServerEntityCommand,
+    ServerInstanceSettings, ServerMovementControl, ServerPlayerChanged,
+};
 
 /// Bytes of fixed header: `size` (4) + `opcode` (2).
 pub const HEADER_LEN: usize = 6;
@@ -84,10 +89,22 @@ pub enum OpCode {
     ServerChangeWorld = 0x00AD,
     /// C→S: the client finished loading the world it was sent (zero-byte ack).
     ClientEnteredWorld = 0x00F2,
+    /// S→C: instance difficulty/flags and the movement send interval.
+    ServerInstanceSettings = 0x00F1,
     /// S→C: the account's character list.
     ServerCharacterList = 0x0117,
     /// S→C: character selection was refused.
     ServerCharacterSelectFail = 0x0162,
+    /// S→C: "this unit is you" (the player's entity guid).
+    ServerPlayerChanged = 0x019B,
+    /// S→C: a chat line (or command) was accepted.
+    ServerChatAccept = 0x01C2,
+    /// C→S: a chat line typed by the player.
+    ClientChat = 0x01C3,
+    /// S→C: a chat line shown to the player.
+    ServerChat = 0x01C8,
+    /// S→C: the player's own entity (and other units).
+    ServerEntityCreate = 0x0262,
     /// S→C: encrypted auth/realm packet wrapper.
     ServerAuthEncrypted = 0x0076,
     /// C→S: encrypted client packet wrapper.
@@ -106,6 +123,15 @@ pub enum OpCode {
     ClientRealmInfoRequest = 0x059C,
     /// S→C: realm info response.
     ServerRealmInfoResponse = 0x059D,
+    /// C→S: acknowledges a `ServerMovementControl` with its ticket
+    /// ("Server0635" in NexusForever; sent by the client).
+    ClientMovementControlAck = 0x0635,
+    /// S→C: which unit the player controls.
+    ServerMovementControl = 0x0636,
+    /// C→S: the player's movement (entity commands).
+    ClientEntityCommand = 0x0637,
+    /// S→C: entity commands for a unit (movement of others, corrections).
+    ServerEntityCommand = 0x0638,
     /// S→C: auth denied.
     ServerAuthDenied = 0x063D,
     /// S→C: realm login notices shown at character select.
@@ -125,9 +151,15 @@ impl OpCode {
             0x0003 => ServerHello,
             0x0061 => ServerPlayerEnteredWorld,
             0x00AD => ServerChangeWorld,
+            0x00F1 => ServerInstanceSettings,
             0x00F2 => ClientEnteredWorld,
             0x0117 => ServerCharacterList,
             0x0162 => ServerCharacterSelectFail,
+            0x019B => ServerPlayerChanged,
+            0x01C2 => ServerChatAccept,
+            0x01C3 => ClientChat,
+            0x01C8 => ServerChat,
+            0x0262 => ServerEntityCreate,
             0x0076 => ServerAuthEncrypted,
             0x0244 => ClientEncrypted,
             0x03DB => ServerRealmInfo,
@@ -137,6 +169,10 @@ impl OpCode {
             0x0592 => ClientHelloAuth,
             0x059C => ClientRealmInfoRequest,
             0x059D => ServerRealmInfoResponse,
+            0x0635 => ClientMovementControlAck,
+            0x0636 => ServerMovementControl,
+            0x0637 => ClientEntityCommand,
+            0x0638 => ServerEntityCommand,
             0x063D => ServerAuthDenied,
             0x0763 => ServerRealmMessages,
             0x07DD => ClientCharacterSelect,
