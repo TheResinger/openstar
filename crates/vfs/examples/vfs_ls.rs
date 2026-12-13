@@ -3,6 +3,7 @@
 //! Usage:
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir>
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "ClientData://path/to/file" [out]
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "terrain:Map/Eastern[@x,z]"
 //!
 //! With no qualified path it prints each mounted archive, its file count, and a
 //! sample of paths. With one it reads the file and either writes it to `out` or
@@ -74,6 +75,10 @@ fn main() -> ExitCode {
             println!("{} props", props.len());
             ExitCode::SUCCESS
         }
+        // `terrain:<map asset>` parses every tile's terrain cells and reports
+        // counts, the height range and how many props stand on the terrain;
+        // `terrain:<map asset>@<x>,<z>` prints the terrain height there.
+        Some(t) if t.starts_with("terrain:") => terrain(&fs, &t["terrain:".len()..]),
         // `grep:<substr>` lists every path containing `substr` (case-insensitive).
         Some(t) if t.starts_with("grep:") => {
             let needle = t["grep:".len()..].to_ascii_lowercase();
@@ -666,4 +671,59 @@ fn tbl_value(table: &openstar_vfs::tbl::Tbl, rec: usize, field: usize) -> String
         FieldType::String => format!("{:?}", table.get_string(rec, field)),
         _ => table.get_uint(rec, field).to_string(),
     }
+}
+
+/// The `terrain:` mode.
+fn terrain(fs: &FileSystem, spec: &str) -> ExitCode {
+    use openstar_vfs::area;
+
+    if let Some((map, point)) = spec.split_once('@') {
+        let coords: Vec<f32> = point.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        let [x, z] = coords[..] else {
+            eprintln!("usage: terrain:<map asset>@<x>,<z>");
+            return ExitCode::FAILURE;
+        };
+        match area::terrain_height(fs, map, x, z) {
+            Some(h) => println!("height at ({x}, {z}) = {h:.3}"),
+            None => println!("no terrain at ({x}, {z})"),
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let dir = spec.replace('\\', "/");
+    let dir = dir.trim_matches('/');
+    let stem = dir.rsplit('/').next().unwrap_or(dir);
+    let Some(files) = fs.archive("ClientData").and_then(|a| a.list_dir(dir)) else {
+        eprintln!("no map directory {dir}");
+        return ExitCode::FAILURE;
+    };
+    let (mut tiles, mut cells, mut with_heights, mut props, mut grounded) = (0, 0, 0, 0, 0);
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for (tx, tz) in files.iter().filter_map(|f| area::parse_tile_file_name(stem, &f.name)) {
+        let Some(tile) = area::load_tile(fs, spec, tx, tz) else {
+            eprintln!("tile {tz:02x}{tx:02x} failed");
+            continue;
+        };
+        tiles += 1;
+        cells += tile.cells.len();
+        for cell in tile.cells.iter().filter(|c| c.heights.is_some()) {
+            with_heights += 1;
+            for v in 0..17 * 17 {
+                let h = cell.vertex_height(v % 17, v / 17).unwrap();
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+        }
+        for p in &tile.props {
+            let [x, y, z] = p.position;
+            let local = (x - area::tile_origin(tx), z - area::tile_origin(tz));
+            if let Some(h) = tile.height_at(local.0, local.1) {
+                props += 1;
+                grounded += usize::from((h - y).abs() < 1.0);
+            }
+        }
+    }
+    println!("{tiles} tiles, {cells} cells, {with_heights} with heights, heights {lo:.2}..{hi:.2}");
+    println!("{grounded} of {props} props over terrain are within 1 unit of it");
+    ExitCode::SUCCESS
 }

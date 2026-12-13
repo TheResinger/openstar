@@ -980,7 +980,8 @@ errors.
 
 Fields 0x48, 0x4C, 0x58 and 0x64 were zero on every prop sampled.
 
-**`CHNK` sky layers.** A chunk whose flags are `0xC0` carries only layer 6 (sky
+**`CHNK` sky layers.** `vfs::area` parses `CHNK` cells (heights, texture
+layers, skies; layout in its module docs). A cell whose flags are `0xC0` carries only layer 6 (sky
 ids, 16 × u32) and layer 7 (sky weights, 16 × u8). Summing the weights per tile
 (verified on the files):
 
