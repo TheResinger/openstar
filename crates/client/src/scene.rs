@@ -1693,16 +1693,20 @@ impl Scene {
     /// Play the first of `ids` (`ModelSequence.tbl` ids, in preference order)
     /// the shown character carries; a no-op when it already plays it.
     /// Returns the sequence played, `None` without a character or a match.
-    pub fn play_character_sequence(&mut self, ids: &[u16]) -> Option<u16> {
+    pub fn play_character_sequence(
+        &mut self,
+        ids: &[u16],
+        transitions: &HashMap<(u16, u16), u16>,
+    ) -> Option<u16> {
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms)
+        self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms, transitions)
     }
 
     /// Whether the shown character carries sequence `id`; `None` without a
     /// character (or without an animator).
     pub fn character_has_sequence(&self, id: u16) -> Option<bool> {
         let animator = self.character.as_ref()?.animator.as_ref()?;
-        Some(animator.sequences.iter().any(|a| a.sequence_id == id && a.end_ms > a.start_ms))
+        Some(animator.sequence(id).is_some())
     }
 
     /// Turn the stage's turntable by `delta` revolutions (`Character.lua`
@@ -1756,6 +1760,9 @@ impl Scene {
     /// Pose the shown character (on the stage or in the world) for this frame.
     fn update_character(&mut self, elapsed_ms: f32) {
         if let Some(c) = &mut self.character {
+            if let Some(anim) = &mut c.animator {
+                anim.advance(elapsed_ms);
+            }
             // The body's skinning matrices this frame; reused to drive the pieces.
             let body_skin = match &c.animator {
                 Some(anim) => {
@@ -2727,16 +2734,60 @@ struct Animator {
     rest_inverse: Vec<Mat4>,
     /// The file's forward bind matrices per bone (a diagnostic).
     bind: Vec<Mat4>,
-    /// The played sequence's window on the shared timeline.
-    start_ms: f32,
-    duration_ms: f32,
     /// Every sequence the model carries (`sequence_id` = `ModelSequence.tbl`
     /// ID), for [`Animator::play`].
     sequences: Vec<openstar_vfs::m3::Animation>,
-    /// The sequence switched to by [`Animator::play`], and the scene time
-    /// (ms) its loop started at. `None`: the idle chosen in [`Animator::new`].
-    playing: Option<u16>,
+    /// The sequence being played.
+    current: Clip,
+    /// The sequence fading out under `current`, and the scene time (ms) the
+    /// fade began; `None` once the fade is over.
+    fading: Option<(Clip, f32)>,
+    /// The sequence to move on to when `current`, a one-shot transition from
+    /// `ModelSequenceTransition.tbl`, ends.
+    queued: Option<u16>,
+}
+
+/// How long (ms) the pose takes to move from one sequence to the next, the
+/// old one's weight falling linearly while it keeps playing.
+/// **PROVISIONAL**: the length and curve are not in the sequence tables
+/// (`ModelSequence.tbl`, `ModelSequenceTransition.tbl`); 200 ms is a guess
+/// until the client's blend is traced.
+const CROSSFADE_MS: f32 = 200.0;
+
+/// One sequence's window on the model's shared timeline, and the scene time
+/// (ms) its play began.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Clip {
+    id: u16,
+    start_ms: f32,
+    duration_ms: f32,
     offset_ms: f32,
+    /// Loops, or plays once and holds its last frame.
+    loops: bool,
+}
+
+impl Clip {
+    fn new(anim: &openstar_vfs::m3::Animation, now_ms: f32, loops: bool) -> Clip {
+        Clip {
+            id: anim.sequence_id,
+            start_ms: anim.start_ms as f32,
+            duration_ms: anim.end_ms.saturating_sub(anim.start_ms) as f32,
+            offset_ms: now_ms,
+            loops,
+        }
+    }
+
+    /// The track time at scene time `now_ms`.
+    fn track_time(&self, now_ms: f32) -> f32 {
+        let d = self.duration_ms.max(1.0);
+        let t = now_ms - self.offset_ms;
+        self.start_ms + if self.loops { t.rem_euclid(d) } else { t.clamp(0.0, d) }
+    }
+
+    /// Whether a one-shot clip has played through by `now_ms`.
+    fn finished(&self, now_ms: f32) -> bool {
+        !self.loops && now_ms - self.offset_ms >= self.duration_ms
+    }
 }
 
 impl Animator {
@@ -2787,46 +2838,106 @@ impl Animator {
             bones: model.bones.clone(),
             rest_inverse,
             bind,
-            start_ms: idle.start_ms as f32,
-            duration_ms: (idle.end_ms - idle.start_ms) as f32,
             sequences: anims.clone(),
-            playing: None,
-            offset_ms: 0.0,
+            // The idle loops whatever its flags say, as it always has here.
+            current: Clip::new(idle, 0.0, true),
+            fading: None,
+            queued: None,
         })
     }
 
-    /// Switch to the first of `ids` the model carries, its loop starting at
-    /// scene time `now_ms`. Returns the sequence played, or `None` (and
-    /// keeps the current one) when the model has none of them. Switching is
-    /// immediate, with no blend (**PROVISIONAL**: the client's transitions,
-    /// `ModelSequenceTransition.tbl`, are not ported).
-    fn play(&mut self, ids: &[u16], now_ms: f32) -> Option<u16> {
-        let anim = ids
-            .iter()
-            .find_map(|&id| self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms))?;
-        if self.playing != Some(anim.sequence_id) {
-            log::debug!(
-                "character plays sequence {} ({} ms{})",
-                anim.sequence_id,
-                anim.duration_ms(),
-                if anim.loops() { ", loops" } else { "" }
-            );
-            self.playing = Some(anim.sequence_id);
-            self.start_ms = anim.start_ms as f32;
-            self.duration_ms = anim.duration_ms() as f32;
-            self.offset_ms = now_ms;
+    /// Move to the first of `ids` the model carries, at scene time `now_ms`.
+    /// Returns the sequence aimed at, or `None` (keeping the current one)
+    /// when the model has none of them.
+    ///
+    /// When `transitions` (`ModelSequenceTransition.tbl`: from, to →
+    /// transition; a from of 0 matches any sequence, **PROVISIONAL**) has a
+    /// row for the move and the model carries its transition, that plays
+    /// once first. Each change crossfades over [`CROSSFADE_MS`].
+    fn play(&mut self, ids: &[u16], now_ms: f32, transitions: &HashMap<(u16, u16), u16>) -> Option<u16> {
+        let target = ids.iter().find_map(|&id| self.sequence(id))?.sequence_id;
+        if self.current.id == target || self.queued == Some(target) {
+            return Some(target);
         }
-        Some(anim.sequence_id)
+        let via = transitions
+            .get(&(self.current.id, target))
+            .or_else(|| transitions.get(&(0, target)))
+            .and_then(|&id| self.sequence(id))
+            .map(|a| Clip::new(a, now_ms, false));
+        match via {
+            Some(clip) => {
+                self.queued = Some(target);
+                self.start(clip, now_ms);
+            }
+            None => {
+                self.queued = None;
+                self.start_sequence(target, now_ms);
+            }
+        }
+        Some(target)
     }
 
-    /// The skinning matrices at scene time `elapsed_ms` (wrapped into the
-    /// played sequence's window from when it started):
-    /// `world(pose) * inverse(world(rest))` per bone.
+    /// The model's sequence `id`, if it has one with a length.
+    fn sequence(&self, id: u16) -> Option<&openstar_vfs::m3::Animation> {
+        self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)
+    }
+
+    /// Start sequence `id` (which the model carries) with its own loop flag.
+    fn start_sequence(&mut self, id: u16, now_ms: f32) {
+        if let Some(clip) = self.sequence(id).map(|a| Clip::new(a, now_ms, a.loops())) {
+            self.start(clip, now_ms);
+        }
+    }
+
+    /// Crossfade from the current clip to `clip`. A fade still running is
+    /// dropped: the new one starts from the current clip alone.
+    fn start(&mut self, clip: Clip, now_ms: f32) {
+        log::debug!(
+            "character plays sequence {} ({} ms{})",
+            clip.id,
+            clip.duration_ms,
+            if clip.loops { ", loops" } else { "" }
+        );
+        self.fading = Some((self.current, now_ms));
+        self.current = clip;
+    }
+
+    /// Advance to scene time `now_ms`: end a finished fade, and move on from
+    /// a transition that has played through.
+    fn advance(&mut self, now_ms: f32) {
+        if self.fading.is_some_and(|(_, since)| now_ms - since >= CROSSFADE_MS) {
+            self.fading = None;
+        }
+        if self.current.finished(now_ms) {
+            if let Some(next) = self.queued.take() {
+                // The transition ended at offset + duration: the next clip
+                // begins there, so its loop phase does not depend on frame time.
+                let end = self.current.offset_ms + self.current.duration_ms;
+                self.start_sequence(next, end.min(now_ms));
+            }
+        }
+    }
+
+    /// The skinning matrices at scene time `elapsed_ms`:
+    /// `world(pose) * inverse(world(rest))` per bone, the pose blended from
+    /// the fading clip while a crossfade runs.
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        let t = (elapsed_ms - self.offset_ms).rem_euclid(self.duration_ms.max(1.0));
-        self.pose_absolute(self.start_ms + t)
+        let current = local_pose(&self.bones, Some(self.current.track_time(elapsed_ms)));
+        let locals = match self.fading {
+            Some((old, since)) if elapsed_ms - since < CROSSFADE_MS => {
+                let w = ((elapsed_ms - since) / CROSSFADE_MS).clamp(0.0, 1.0);
+                let old = local_pose(&self.bones, Some(old.track_time(elapsed_ms)));
+                blend_pose(&old, &current, w)
+            }
+            _ => current,
+        };
+        self.skin(&compose_pose(&self.bones, &locals))
     }
 
+    /// Model-space bone matrices to skinning matrices.
+    fn skin(&self, pose: &[Mat4]) -> Vec<Mat4> {
+        pose.iter().zip(&self.rest_inverse).map(|(p, r)| *p * *r).collect()
+    }
 
     /// Skinning matrices for an absolute track time (no wrapping) — a diagnostic.
     fn pose_absolute(&self, t: f32) -> Vec<Mat4> {
@@ -2845,9 +2956,7 @@ impl Animator {
                 &far[..far.len().min(12)]
             );
         }
-        (0..self.bones.len())
-            .map(|i| pose[i] * self.rest_inverse[i])
-            .collect()
+        self.skin(&pose)
     }
 }
 
@@ -3081,9 +3190,20 @@ fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
 /// shear children, honouring the per-bone no-inherit flags. `time = Some(t)`
 /// samples the tracks at `t`; `None` uses each track's first key (the rest pose).
 fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
-    let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
-    let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
-    let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
+    compose_pose(bones, &local_pose(bones, time))
+}
+
+/// One bone's local scale, rotation and translation (before its parent's).
+#[derive(Clone, Copy)]
+struct LocalTransform {
+    scale: Vec3,
+    rotation: Quat,
+    translation: Vec3,
+}
+
+/// Every bone's local transform at track time `time` (`None`: each track's
+/// first key, the rest pose), as [`world_transforms`] composes them.
+fn local_pose(bones: &[Bone], time: Option<f32>) -> Vec<LocalTransform> {
     // Diagnostic switch, read once rather than per bone per frame.
     static NO_SCALE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let no_scale = *NO_SCALE.get_or_init(|| std::env::var_os("OPENSTAR_NO_SCALE").is_some());
@@ -3103,7 +3223,7 @@ fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
         },
     };
 
-    for bone in bones {
+    bones.iter().map(|bone| {
         // Scale is divided by its divisor track per component (matching the
         // reference), guarding against a zero divisor. Applied to the local
         // scale before inheritance, for both the rest and posed evaluations.
@@ -3119,9 +3239,37 @@ fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
         if no_scale {
             local_scale = Vec3::ONE;
         }
-        let local_rot = local_q(&bone.rotation);
-        let local_trans = local_v(&bone.translation, Vec3::ZERO);
+        LocalTransform {
+            scale: local_scale,
+            rotation: local_q(&bone.rotation),
+            translation: local_v(&bone.translation, Vec3::ZERO),
+        }
+    })
+    .collect()
+}
 
+/// Blend two local poses: `t` = 0 is `a`, 1 is `b`. Rotations slerp (the
+/// short way), scales and translations lerp, bone by bone, before the
+/// hierarchy is composed.
+fn blend_pose(a: &[LocalTransform], b: &[LocalTransform], t: f32) -> Vec<LocalTransform> {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| LocalTransform {
+            scale: a.scale.lerp(b.scale, t),
+            rotation: a.rotation.normalize().slerp(b.rotation.normalize(), t),
+            translation: a.translation.lerp(b.translation, t),
+        })
+        .collect()
+}
+
+/// Compose local transforms down the hierarchy into model-space bone
+/// matrices, honouring the bones' no-inherit flags.
+fn compose_pose(bones: &[Bone], locals: &[LocalTransform]) -> Vec<Mat4> {
+    let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
+    let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
+    let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
+    for (bone, local) in bones.iter().zip(locals) {
+        let (local_scale, local_rot, local_trans) = (local.scale, local.rotation, local.translation);
         let (scale, rot, trans) = match bone.parent.filter(|&p| p < w_mat.len()) {
             Some(p) => (
                 if bone.flags & NO_INHERIT_SCALE != 0 {
@@ -3871,5 +4019,117 @@ pub(crate) fn texture_barrier(
             &[],
             &[barrier],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openstar_vfs::m3::Animation;
+
+    const IDLE: u16 = 150;
+    const RUN: u16 = 152;
+    const TRANSITION: u16 = 626;
+    const SIT: u16 = 625;
+
+    /// One root bone whose x translation is 0 through the idle (0..1000 ms),
+    /// 10 through the run (1000..2000), 20 through the transition
+    /// (3000..3500) and 30 through the sit (4000..5000).
+    fn animator() -> Animator {
+        let bone = Bone {
+            id: 0,
+            parent: None,
+            flags: 0,
+            scale: Vec::new(),
+            scale_divisor: Vec::new(),
+            translation: [(0, 0.0), (999, 0.0), (1000, 10.0), (2000, 10.0), (3000, 20.0), (3500, 20.0), (4000, 30.0), (5000, 30.0)]
+                .map(|(t, x)| (t, [x, 0.0, 0.0]))
+                .to_vec(),
+            rotation: Vec::new(),
+            bind: Mat4::IDENTITY.to_cols_array(),
+            inverse_bind: Mat4::IDENTITY.to_cols_array(),
+            bind_position: [0.0; 3],
+        };
+        let seq = |sequence_id, flags, start_ms, end_ms| Animation { sequence_id, flags, start_ms, end_ms };
+        let sequences = vec![
+            seq(IDLE, 1, 0, 999),
+            seq(RUN, 1, 1000, 2000),
+            seq(TRANSITION, 0, 3000, 3500),
+            seq(SIT, 1, 4000, 5000),
+        ];
+        Animator {
+            bones: vec![bone],
+            rest_inverse: vec![Mat4::IDENTITY],
+            bind: vec![Mat4::IDENTITY],
+            current: Clip::new(&sequences[0], 0.0, true),
+            sequences,
+            fading: None,
+            queued: None,
+        }
+    }
+
+    fn x_at(animator: &mut Animator, now_ms: f32) -> f32 {
+        animator.advance(now_ms);
+        animator.pose(now_ms)[0].w_axis.x
+    }
+
+    #[test]
+    fn blends_local_transforms() {
+        let a = LocalTransform { scale: Vec3::ONE, rotation: Quat::IDENTITY, translation: Vec3::ZERO };
+        let b = LocalTransform {
+            scale: Vec3::splat(3.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            translation: Vec3::new(4.0, 0.0, 0.0),
+        };
+        let mid = blend_pose(&[a], &[b], 0.5)[0];
+        assert!((mid.scale - Vec3::splat(2.0)).length() < 1e-5);
+        assert!((mid.translation - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-5);
+        assert!(mid.rotation.angle_between(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4)) < 1e-4);
+        let end = blend_pose(&[a], &[b], 1.0)[0];
+        assert!(end.rotation.angle_between(b.rotation) < 1e-4);
+    }
+
+    #[test]
+    fn crossfades_between_sequences() {
+        let mut anim = animator();
+        assert_eq!(x_at(&mut anim, 100.0), 0.0);
+        assert_eq!(anim.play(&[RUN], 100.0, &HashMap::new()), Some(RUN));
+        // Halfway through the fade the pose is halfway between the two.
+        assert!((x_at(&mut anim, 100.0 + CROSSFADE_MS / 2.0) - 5.0).abs() < 1e-3);
+        assert_eq!(x_at(&mut anim, 100.0 + CROSSFADE_MS), 10.0);
+        assert!(anim.fading.is_none());
+        // Asking again for what already plays changes nothing.
+        anim.play(&[RUN], 500.0, &HashMap::new());
+        assert!(anim.fading.is_none());
+    }
+
+    #[test]
+    fn plays_the_transition_once_then_the_target() {
+        let mut anim = animator();
+        let transitions = HashMap::from([((IDLE, SIT), TRANSITION)]);
+        assert_eq!(anim.play(&[SIT], 0.0, &transitions), Some(SIT));
+        assert_eq!(anim.current.id, TRANSITION);
+        assert_eq!(anim.queued, Some(SIT));
+        // Asked again mid-transition: still on the way.
+        anim.play(&[SIT], 100.0, &transitions);
+        assert_eq!(anim.current.id, TRANSITION);
+        assert_eq!(x_at(&mut anim, 400.0), 20.0);
+        // The transition (500 ms) has played through: on to the target,
+        // fading from the transition's last frame.
+        assert!((x_at(&mut anim, 500.0 + CROSSFADE_MS / 2.0) - 25.0).abs() < 1e-3);
+        assert_eq!(anim.current.id, SIT);
+        assert_eq!(anim.queued, None);
+        assert_eq!(x_at(&mut anim, 900.0), 30.0);
+    }
+
+    #[test]
+    fn a_from_of_zero_matches_any_sequence() {
+        let mut anim = animator();
+        anim.play(&[SIT], 0.0, &HashMap::from([((0, SIT), TRANSITION)]));
+        assert_eq!(anim.current.id, TRANSITION);
+        // No row for the move, or a transition the model lacks: a plain fade.
+        let mut anim = animator();
+        anim.play(&[SIT], 0.0, &HashMap::from([((RUN, SIT), TRANSITION), ((0, SIT), 9999)]));
+        assert_eq!(anim.current.id, SIT);
     }
 }

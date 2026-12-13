@@ -249,9 +249,15 @@ What is ours, not the client's (**PROVISIONAL**):
   screen) and follows the terrain with no collision, so on a structure it
   walks on the ground below it. Other players and creatures
   (`ServerEntityCreate`) are not drawn.
-- Movement sequences (below) switch instantly, with no blend and no
-  start/stop sequences, play at their authored speed whatever the walking
-  speed, and the controls that pick them are ours.
+- Movement sequences (below) crossfade over 200 ms with no start/stop
+  sequences, play at their authored speed whatever the walking speed, and the
+  controls that pick them are ours.
+- `chunkBounds` are logged, not applied: every tile in range is loaded.
+- Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
+- No in-game UI in the window (the headless client runs the addons).
+- Prop models stay uploaded for the world's life (tiles and placements are
+  freed as they go out of range). Loading is slow (about a minute on a slow
+  laptop), mostly texture decoding, repeated for textures several models share.
 
 ### Player animation
 
@@ -263,14 +269,24 @@ standing, 152 moving forward, 154 moving backward (facing away from the
 camera) and 7544/7545 `Default_StrafeLeft`/`Right` moving sideways (the Aurin
 female body has them; a body without them turns and runs). A model lacking a
 sequence follows the row's `FallBackID` chain (153 → 152). Checked offline
-with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 154 holding S+D,
-150 → 7545 holding D).
-- `chunkBounds` are logged, not applied: every tile in range is loaded.
-- Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
-- No in-game UI in the window (the headless client runs the addons).
-- Prop models stay uploaded for the world's life (tiles and placements are
-  freed as they go out of range). Loading is slow (about a minute on a slow
-  laptop), mostly texture decoding, repeated for textures several models share.
+with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 152 holding W,
+150 → 154 holding S+D, 150 → 7545 holding D).
+
+Blending (`scene.rs`, `Animator`):
+
+- A change of sequence crossfades: the old sequence keeps playing while its
+  weight falls linearly to 0 over `CROSSFADE_MS`. Bones are blended in local
+  space (rotations slerped, scales and translations lerped) before the
+  hierarchy is composed. A change during a fade drops the older fade.
+  **PROVISIONAL**: the 200 ms length and the linear curve are not in the
+  sequence tables; they are ours until the client's blend is traced.
+- `ModelSequenceTransition.tbl` (25 rows: `modelSequenceIdFrom`,
+  `modelSequenceIdTo`, `modelSequenceIdTransition`) names a sequence played
+  once between two others, e.g. 150 → 625 via 626 and 1467 → 150 via 1468.
+  When a move has a row and the model carries the transition, it plays once
+  (crossfaded in), then fades into the target. A from of 0 (row 24, any →
+  1213 via 165) is read as "from any sequence" (**PROVISIONAL**). No row
+  covers the movement sequences, so walking only ever crossfades.
 
 ## Tile streaming (traced)
 
