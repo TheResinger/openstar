@@ -240,9 +240,9 @@ What is ours, not the client's (**PROVISIONAL**):
   controls are ours.
 - The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
   server's `ServerTimeOfDay` is not read).
-- Terrain is untextured: grey, lit by the sky's SH and sun
-  (`scene.wgsl`, `light_dir.w` = 3), until the texture layers and blend maps
-  are read.
+- Terrain shading: the four layer colour maps blended and tinted as below
+  ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
+  parallax or the client's land shader, which is stripped).
 - The player is invisible and follows the terrain with no collision, so on a
   structure it walks on the ground below it.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
@@ -297,16 +297,36 @@ From `WildStar64.exe` (Ghidra):
 | 28 | 16 | 4 u32 | zone ids |
 
 Other sizes, bits 8–31: 4225, 2178, 4, 578, 1, 4624, 2312, 8450, 4096, 2312
-(×5), 1, 16, 16900, 8, 8450, 21316, 4096, 16, 8450, 8450, 2312. Bit 17's
-R + G + B never exceeds 255, so **PROVISIONAL**: layers 1–3 weigh R, G, B and
-layer 0 the rest (the land shader is stripped DXBC and was not read).
+(×5), 1, 16, 16900, 8, 8450, 21316, 4096, 16, 8450, 8450, 2312.
 WorldLayer rows give `colorMapPath` (+0x28) and `normalMapPath` (+0x30);
 how `metersPerTextureTile` reaches the shader is not traced.
 
+## Ground textures
+
+How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
+`scene.wgsl` terrain path):
+
+- Each cell's four `WorldLayer` ids (bit 1) name colour maps, tiled every
+  `MetersPerTextureTile` units of world X/Z (**PROVISIONAL**: tiling by world
+  position, not traced).
+- The blend map (bit 17) and colour map (bit 13) are 68 × 68 with 65 texels
+  used, one every half unit: vertex `v` of the cell sits on texel `4·v`. Rows
+  run along Z, columns along X. **Verified** on Eastern (`cell_map_seams`,
+  an ignored test needing game data): neighbouring cells' shared edge texels
+  of the colour map match exactly as stored (mean mismatch 0.00, 57–86
+  transposed).
+- **Blend: R, G, B weigh layers 0, 1, 2 and layer 3 takes 1 − R − G − B.**
+  Verified by the per-layer weight agreeing across cell edges whatever order
+  the neighbours list their layers in (`blend_channel_mapping`): mean
+  mismatch 0.0007–0.0017 on three Eastern tiles, against 0.08–0.54 for
+  "layer 0 takes the rest" and 0.14–0.75 for ARGB.
+- The colour map tints the blend by 2 × RGB, 0x80 neutral
+  (**PROVISIONAL**; its alpha is unused).
+- Layer colour maps get a CPU box-filtered mip chain (the `.tex` mips are not
+  read).
+
 ## Next steps
 
-0. Tile streaming and the cell layout are traced (above); texturing (step 4)
-   can now read bits 13 and 17.
 1. Confirm the decode on the live server: the logged world id should be a
    World.tbl row and the position should match the character list's.
    `--dump-change-world` now also prints the terrain under the spawn, which
@@ -316,8 +336,8 @@ how `metersPerTextureTile` reaches the shader is not traced.
    callbacks). That gives the load radius and the `_Low` tile switch.
 3. The loading screen's 3D model (`screenModelPath`) and the client's progress
    and tip textures.
-4. Texture the terrain: `WorldLayer.tbl` (colour and normal maps,
-   `MetersPerTextureTile`) and the cells' blend maps (the DXT fields after
-   bit 7, not read yet).
+4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
+   bit 18's map, the water layers (bits 19, 20, 22, 31) and the `_Low` tiles
+   past the view distance.
 5. Draw the player's character at its position, and the other entities the
    server creates.

@@ -519,14 +519,28 @@ const GLOW_BOOST: f32 = 1.2;
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // World terrain (`scene/world_view.rs`, light_dir.w = 3): world-space
-    // geometry lit by the sky's SH and its sun, the diffuse half of
-    // `deferred_light` without the material tables. **PROVISIONAL**: a
-    // stand-in until the client's terrain shader and the cells' texture
-    // layers are read; the albedo is the vertex colour times the bound
-    // texture (white).
+    // geometry. Set 2 holds the cell's four `WorldLayer` colour maps
+    // (colour0..3, tiled over world X/Z by mat.uv_scale = 1 / meters per
+    // tile), the tile's blend-map atlas (mask0, cell field 17) and colour-map
+    // atlas (mask1, field 13), both at in.uv. Blend R, G, B weigh layers
+    // 0..2 and layer 3 takes the rest: with that mapping each layer's weight
+    // agrees across cell edges to DXT precision, whichever order the
+    // neighbours list their layers in (`world.rs` `blend_channel_mapping`;
+    // `LandPS` itself is stripped and unread). **PROVISIONAL**: the colour
+    // map tints by 2 × RGB (0x80 neutral) and its alpha is unused;
+    // no normal maps; lit by the sky's SH and sun, the diffuse half of
+    // `deferred_light` without the material tables.
     if (pc.light_dir.w > 2.5) {
         let n_terrain = normalize(in.normal);
-        let albedo = textureSample(tex, samp, in.uv).rgb * in.colour.rgb;
+        let weights = textureSample(mask0, samp, in.uv).rgb;
+        let w3 = max(1.0 - weights.r - weights.g - weights.b, 0.0);
+        let ground = in.uv1;
+        let layers = textureSample(colour0, samp, ground * mat.uv_scale.x).rgb * weights.r
+            + textureSample(colour1, samp, ground * mat.uv_scale.y).rgb * weights.g
+            + textureSample(colour2, samp, ground * mat.uv_scale.z).rgb * weights.b
+            + textureSample(colour3, samp, ground * mat.uv_scale.w).rgb * w3;
+        let tint = textureSample(mask1, samp, in.uv).rgb * 2.0;
+        let albedo = layers * tint * in.colour.rgb;
         let sun = lighting.sh[10].rgb * max(dot(n_terrain, lighting.sh[9].xyz), 0.0);
         return vec4<f32>(albedo * (irradiance_sh(0u, n_terrain) + sun), 1.0);
     }

@@ -51,7 +51,8 @@
 //! | 6 | 64 | 16 `WorldSky.tbl` ids |
 //! | 7 | 16 | 16 `u8` weights for those skies (Eastern `3c46` → 375 `Celestion_Main_LessFog_003.sky`) |
 //!
-//! The later fields are not read yet. The client parses a cell in
+//! Of the later fields, bits 13 (colour map) and 17 (blend map) are read
+//! (kept as their DXT blocks); the rest are not. The client parses a cell in
 //! `FUN_1402e4ec0` from a per-bit size table (`DAT_140c4134c`); with it the
 //! fields of bits 0..31 plus a trailing list of tagged sub-chunks (`PROP`,
 //! `WAtG`, `curD`, `wbsP`) add up to each cell's size exactly (33 479 cells
@@ -97,9 +98,24 @@ const FLAG_HEIGHTMAP: u32 = 1 << 0;
 const FLAG_LAYERS: u32 = 1 << 1;
 const FLAG_SKY_IDS: u32 = 1 << 6;
 const FLAG_SKY_WEIGHTS: u32 = 1 << 7;
-/// Sizes of the fields of flags 0..7. A field's offset is the sum of the sizes
-/// of the set flags below it, so only fields up to bit 7 can be located.
-const FIELD_SIZES: [usize; 8] = [HEIGHTMAP_SIDE * HEIGHTMAP_SIDE * 2, 16, 8450, 8450, 8450, 4, 64, 16];
+const FLAG_COLOUR_MAP: u32 = 1 << 13;
+const FLAG_BLEND_MAP: u32 = 1 << 17;
+/// Sizes of the fields of flags 0..31, from the client's per-bit table
+/// (`DAT_140c4134c`, read by `FUN_1402e4ec0`). A field's offset is the sum of
+/// the sizes of the set flags below it.
+const FIELD_SIZES: [usize; 32] = [
+    HEIGHTMAP_SIDE * HEIGHTMAP_SIDE * 2, 16, 8450, 8450, 8450, 4, 64, 16,
+    4225, 2178, 4, 578, 1, 4624, 2312, 8450,
+    4096, 2312, 2312, 2312, 2312, 1, 16, 16900,
+    8, 8450, 21316, 4096, 16, 8450, 8450, 2312,
+];
+
+/// Side of a cell's blend and colour maps in texels: 17 × 17 DXT blocks, of
+/// which the first 65 texels are used (one every half unit, on the vertices
+/// and between them).
+pub const CELL_MAP_SIDE: usize = 68;
+/// Texels of a cell map used along each side.
+pub const CELL_MAP_USED: usize = 65;
 
 /// What kind of model a prop places.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +192,13 @@ pub struct TerrainCell {
     /// `WorldSky.tbl` ids and their weights.
     pub sky_ids: Option<[u32; 16]>,
     pub sky_weights: Option<[u8; 16]>,
+    /// Bit 17: how the four layers blend, a DXT1 [`CELL_MAP_SIDE`]² image as
+    /// stored (decode with [`crate::tex::decode_blocks`] format 13). The
+    /// land renderer binds it as slot 3 (`FUN_14037eab0`).
+    pub blend_map: Option<Box<[u8]>>,
+    /// Bit 13: a colour tint over the layers, DXT5 (format 15), ~0x80 grey
+    /// neutral; land renderer slot 5.
+    pub colour_map: Option<Box<[u8]>>,
 }
 
 impl TerrainCell {
@@ -406,6 +429,14 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         Some(at) => Some(slice(at, 16)?.try_into().unwrap()),
         None => None,
     };
+    let raw = |flag: u32| -> Result<Option<Box<[u8]>>> {
+        match field(flag) {
+            Some(at) => Ok(Some(slice(at, FIELD_SIZES[flag.trailing_zeros() as usize])?.into())),
+            None => Ok(None),
+        }
+    };
+    let blend_map = raw(FLAG_BLEND_MAP)?;
+    let colour_map = raw(FLAG_COLOUR_MAP)?;
     Ok(TerrainCell {
         x: (index % CELLS_PER_SIDE) as u8,
         z: (index / CELLS_PER_SIDE) as u8,
@@ -414,6 +445,8 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         layers,
         sky_ids,
         sky_weights,
+        blend_map,
+        colour_map,
     })
 }
 
@@ -816,6 +849,8 @@ mod tests {
             layers: None,
             sky_ids: None,
             sky_weights: None,
+            blend_map: None,
+            colour_map: None,
         };
         // The near triangle (sx + sz < 1) does not use vertex (1, 1).
         assert_eq!(cell.height_at(0.9, 0.9), Some(0.0));
@@ -824,6 +859,28 @@ mod tests {
         assert_eq!(cell.height_at(1.5, 1.5), Some(2.0));
         // The far edge of the cell is its own last vertex row, not the border.
         assert_eq!(cell.height_at(32.0, 32.0), Some(0.0));
+    }
+
+    #[test]
+    fn locates_the_colour_and_blend_maps_past_other_fields() {
+        // Bits 1 (layers), 9 (2178), 13 (colour), 16 (4096) and 17 (blend):
+        // each field filled with its bit number.
+        let flags: u32 = (1 << 1) | (1 << 9) | (1 << 13) | (1 << 16) | (1 << 17);
+        let mut c = flags.to_le_bytes().to_vec();
+        for bit in [1usize, 9, 13, 16, 17] {
+            c.extend(std::iter::repeat_n(bit as u8, FIELD_SIZES[bit]));
+        }
+        c.extend_from_slice(&[0xEE; 8]); // trailing sub-chunks, not read
+        let area = Area::parse(&area_file(&[(TAG_CHUNK, cell_entry(0, &c))])).expect("parses");
+        let cell = &area.cells[0];
+        let colour = cell.colour_map.as_deref().expect("colour map");
+        let blend = cell.blend_map.as_deref().expect("blend map");
+        assert_eq!((colour.len(), blend.len()), (4624, 2312));
+        assert!(colour.iter().all(|&b| b == 13));
+        assert!(blend.iter().all(|&b| b == 17));
+        // 17 × 17 blocks of 16 and 8 bytes: 68 texels a side.
+        assert_eq!(colour.len(), (CELL_MAP_SIDE / 4).pow(2) * 16);
+        assert_eq!(blend.len(), (CELL_MAP_SIDE / 4).pow(2) * 8);
     }
 
     #[test]

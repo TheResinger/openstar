@@ -269,6 +269,18 @@ pub fn decode_half4(bytes: &[u8]) -> Result<HalfTexture> {
     Ok(HalfTexture { width, height, texels })
 }
 
+/// Decode raw block-compressed data (`format` 13 DXT1, 14 DXT3, 15 DXT5,
+/// as in a `.tex` header) of a `width` × `height` image to RGBA8, as stored
+/// in terrain cells (`area::TerrainCell::blend_map`). Missing blocks decode
+/// as zero.
+pub fn decode_blocks(src: &[u8], width: usize, height: usize, format: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; width * height * 4];
+    if matches!(format, 13..=15) {
+        decode_level(src, width, height, format, &mut rgba);
+    }
+    rgba
+}
+
 fn decode_level(src: &[u8], width: usize, height: usize, format: u32, rgba: &mut [u8]) {
     match format {
         0 => linear32(src, width, height, rgba, true),

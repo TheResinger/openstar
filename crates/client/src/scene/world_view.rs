@@ -2,11 +2,12 @@
 //! props [`crate::world::Streamer`] delivers, and the sky of the cell the
 //! camera is over. While a world is shown the PreGame backdrops are not drawn.
 //!
-//! Terrain is untextured for now: lit grey under the sky's light, until the
-//! cells' texture layers and blend maps are read (WORLD_LOADING.md).
+//! Terrain blends each cell's four `WorldLayer` textures by the cell's blend
+//! map and tints them by its colour map (`scene.wgsl` terrain path,
+//! WORLD_LOADING.md).
 
 use super::*;
-use crate::world::{self, LoadedModel, LoadedTile, TerrainMesh, TileId, WorldDef};
+use crate::world::{self, LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 const WORLD_NEAR: f32 = 0.25;
@@ -21,10 +22,8 @@ const WORLD_ITEM_CAPACITY: usize = 16384;
 /// Descriptor sets per world pool; another pool is added when one is full.
 const WORLD_POOL_SETS: u32 = 2048;
 
-/// Untextured terrain's albedo as a vertex colour (the shader doubles RGB, so
-/// 128 is 1.0; 48 is 0.38). **PROVISIONAL** stand-in until the texture
-/// layers are read.
-const TERRAIN_GREY: [u8; 4] = [48, 48, 48, 255];
+/// Terrain's vertex colour: neutral (the shader doubles RGB, so 128 is 1.0).
+const TERRAIN_COLOUR: [u8; 4] = [128, 128, 128, 255];
 
 /// The world's GPU state.
 pub(super) struct WorldView {
@@ -33,6 +32,8 @@ pub(super) struct WorldView {
     pools: Vec<vk::DescriptorPool>,
     sets_left: u32,
     terrain: HashMap<TileId, Mesh>,
+    /// Ground layer textures by `WorldLayer` id, kept for the world's life.
+    ground: HashMap<u32, GroundTexture>,
     /// Uploaded prop models by `.area` path (`None`: missing or failed).
     models: HashMap<String, Option<usize>>,
     meshes: Vec<PropMesh>,
@@ -44,6 +45,13 @@ pub(super) struct WorldView {
     light: ModelLighting,
     lighting: Mutex<SceneLighting>,
     camera: CameraPose,
+}
+
+/// A ground layer's colour map on the GPU (`None`: missing, drawn white) and
+/// its tiling.
+struct GroundTexture {
+    image: Option<GpuImage>,
+    meters_per_tile: f32,
 }
 
 /// A prop placed by one or more loaded tiles (a prop spanning tiles is
@@ -88,6 +96,7 @@ impl Scene {
             pools: vec![pool],
             sets_left: WORLD_POOL_SETS - 1,
             terrain: HashMap::new(),
+            ground: HashMap::new(),
             models: HashMap::new(),
             meshes: Vec::new(),
             props: HashMap::new(),
@@ -117,6 +126,9 @@ impl Scene {
         }
         for pm in &mut w.meshes {
             pm.mesh.destroy(device, allocator);
+        }
+        for (_, g) in w.ground.drain() {
+            destroy_image(device, allocator, g.image);
         }
         let lighting = w.lighting.get_mut().unwrap();
         for buf in [&mut lighting.buffer, &mut lighting.tables] {
@@ -153,11 +165,11 @@ impl Scene {
     /// Add a streamed tile: its terrain mesh and its props (drawn once their
     /// model arrives, see [`Scene::world_add_model`]).
     pub fn world_add_tile(&mut self, tile: &LoadedTile) {
-        let shared = self.shared_sets();
+        self.upload_ground(tile);
         let terrain = if tile.terrain.indices.is_empty() {
             None
         } else {
-            match build_terrain_mesh(&self.device, &self.allocator, &shared, &tile.terrain) {
+            match self.build_terrain(tile) {
                 Ok(mesh) => Some(mesh),
                 Err(e) => {
                     log::warn!("world: terrain of tile {:02x}{:02x}: {e}", tile.id.1, tile.id.0);
@@ -397,66 +409,142 @@ impl WorldView {
     }
 }
 
-/// Upload a tile's terrain as one static mesh in world space, drawn opaque
-/// through the shader's terrain path (`scene.wgsl`, `light_dir.w` = 3).
-fn build_terrain_mesh(
-    device: &ash::Device,
-    allocator: &Arc<Mutex<Allocator>>,
-    shared: &SharedSets,
-    terrain: &TerrainMesh,
-) -> Result<Mesh> {
-    let vertices: Vec<GpuVertex> = terrain
-        .vertices
-        .iter()
-        .map(|v| GpuVertex {
-            position: v.position,
-            normal: v.normal,
-            uv: v.uv,
-            bone_indices: [0; 4],
-            bone_weights: [1.0, 0.0, 0.0, 0.0],
-            colour: TERRAIN_GREY,
-            blend_weights: [255; 4],
-            uv1: v.uv,
-            tangent: [0.0; 3],
-            bitangent: [0.0; 3],
+impl Scene {
+    /// Upload the ground layers `tile` names that no tile brought before.
+    fn upload_ground(&mut self, tile: &LoadedTile) {
+        for layer in &tile.layers {
+            if self.world.as_ref().is_none_or(|w| w.ground.contains_key(&layer.id)) {
+                continue;
+            }
+            let image = layer.colour.as_ref().and_then(|(width, height, mips)| {
+                let levels: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
+                GpuImage::upload_rgba_mips(
+                    &self.device, &self.allocator, self.queue, self.command_pool, *width, *height, &levels,
+                    "world.ground",
+                )
+                .map_err(|e| log::warn!("world: ground layer {}: {e}", layer.id))
+                .ok()
+            });
+            if let Some(w) = &mut self.world {
+                w.ground.insert(layer.id, GroundTexture { image, meters_per_tile: layer.meters_per_tile });
+            }
+        }
+    }
+
+    /// Upload a tile's terrain as one static mesh in world space, drawn
+    /// opaque through the shader's terrain path (`scene.wgsl`, `light_dir.w`
+    /// = 3), one draw per cell. Set 2 carries the cell's four layer colour
+    /// maps (t0..t3), the tile's blend and colour map atlases (t4, t5) and the
+    /// layers' tiling (`uv_scale`); each distinct set of four layers in the
+    /// tile gets one set.
+    fn build_terrain(&mut self, tile: &LoadedTile) -> Result<Mesh> {
+        let terrain = &tile.terrain;
+        let mut combos: Vec<[u32; 4]> = Vec::new();
+        for cell in &terrain.cells {
+            if !combos.contains(&cell.layers) {
+                combos.push(cell.layers);
+            }
+        }
+        let pool = self.world_pool(combos.len() as u32).ok_or_else(|| anyhow!("no descriptor pool"))?;
+        let shared = self.shared_sets();
+        let (device, allocator) = (&self.device, &self.allocator);
+        let w = self.world.as_ref().ok_or_else(|| anyhow!("no world"))?;
+
+        let vertices: Vec<GpuVertex> = terrain
+            .vertices
+            .iter()
+            .map(|v| GpuVertex {
+                position: v.position,
+                normal: v.normal,
+                uv: v.uv,
+                bone_indices: [0; 4],
+                bone_weights: [1.0, 0.0, 0.0, 0.0],
+                colour: TERRAIN_COLOUR,
+                blend_weights: [255; 4],
+                // World X/Z: the layers tile by world distance.
+                uv1: [v.position[0], v.position[2]],
+                tangent: [0.0; 3],
+                bitangent: [0.0; 3],
+            })
+            .collect();
+        let side = world::TILE_MAP_SIDE as u32;
+        let upload = |rgba: &[u8], name: &str| {
+            GpuImage::upload_rgba(device, allocator, self.queue, self.command_pool, side, side, rgba, name)
+        };
+        let textures = vec![upload(&tile.maps.blend, "world.blend")?, upload(&tile.maps.colour, "world.colour")?];
+
+        let mut uniforms = vec![0u8; combos.len() * MATERIAL_UNIFORM_STRIDE];
+        let mut sets = Vec::with_capacity(combos.len());
+        for (i, combo) in combos.iter().enumerate() {
+            let mut views = [shared.white_view; 8];
+            let mut material = MaterialUniform::LEGACY;
+            for (k, id) in combo.iter().enumerate() {
+                let Some(g) = w.ground.get(id) else { continue };
+                if let Some(img) = &g.image {
+                    views[k] = img.view;
+                }
+                if g.meters_per_tile > 0.0 {
+                    material.uv_scale[k] = 1.0 / g.meters_per_tile;
+                }
+            }
+            views[4] = textures[0].view;
+            views[5] = textures[1].view;
+            let offset = i * MATERIAL_UNIFORM_STRIDE;
+            let bytes = bytemuck_cast(std::slice::from_ref(&material));
+            uniforms[offset..offset + bytes.len()].copy_from_slice(bytes);
+            sets.push((offset, views));
+        }
+        let material_buffer = upload_buffer(
+            device, allocator, &uniforms, vk::BufferUsageFlags::UNIFORM_BUFFER, "world.terrain.material",
+        )?;
+        let sets: Vec<vk::DescriptorSet> = sets
+            .into_iter()
+            .map(|(offset, views)| {
+                allocate_material_set(device, pool, shared.material_set_layout, material_buffer.buffer, offset as u64, views)
+            })
+            .collect::<Result<_>>()?;
+
+        let vertex_buffer = upload_buffer(
+            device, allocator, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER, "world.terrain.vertices",
+        )?;
+        let index_buffer = upload_buffer(
+            device, allocator, bytemuck_cast(&terrain.indices), vk::BufferUsageFlags::INDEX_BUFFER,
+            "world.terrain.indices",
+        )?;
+        let draws = terrain
+            .cells
+            .iter()
+            .map(|cell| DrawCall {
+                first_index: cell.first_index,
+                index_count: cell.index_count,
+                vertex_offset: 0,
+                descriptor_set: shared.white_set,
+                params: [0.0; 4],
+                glow: [0.0; 2],
+                uv_scale: 1.0,
+                two_sided: false,
+                material_set: sets[combos.iter().position(|c| *c == cell.layers).unwrap_or(0)],
+                layered: false,
+            })
+            .collect();
+        Ok(Mesh {
+            vertex_buffer,
+            index_buffer,
+            textures,
+            opaque_draws: draws,
+            alpha_draws: Vec::new(),
+            additive_draws: Vec::new(),
+            modulate_draws: Vec::new(),
+            billboard: false,
+            anchor: Vec3::ZERO,
+            rotation: Mat4::IDENTITY,
+            tint: Vec4::ONE,
+            skin_set: shared.identity_skin_set,
+            skin_buffer: None,
+            material_buffer: Some(material_buffer),
+            texture_animators: Vec::new(),
+            dome: false,
+            terrain: true,
         })
-        .collect();
-    let vertex_buffer = upload_buffer(
-        device, allocator, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER, "world.terrain.vertices",
-    )?;
-    let index_buffer = upload_buffer(
-        device, allocator, bytemuck_cast(&terrain.indices), vk::BufferUsageFlags::INDEX_BUFFER,
-        "world.terrain.indices",
-    )?;
-    let draw = DrawCall {
-        first_index: 0,
-        index_count: terrain.indices.len() as u32,
-        vertex_offset: 0,
-        descriptor_set: shared.white_set,
-        params: [0.0; 4],
-        glow: [0.0; 2],
-        uv_scale: 1.0,
-        two_sided: false,
-        material_set: shared.legacy_material_set,
-        layered: false,
-    };
-    Ok(Mesh {
-        vertex_buffer,
-        index_buffer,
-        textures: Vec::new(),
-        opaque_draws: vec![draw],
-        alpha_draws: Vec::new(),
-        additive_draws: Vec::new(),
-        modulate_draws: Vec::new(),
-        billboard: false,
-        anchor: Vec3::ZERO,
-        rotation: Mat4::IDENTITY,
-        tint: Vec4::ONE,
-        skin_set: shared.identity_skin_set,
-        skin_buffer: None,
-        material_buffer: None,
-        texture_animators: Vec::new(),
-        dome: false,
-        terrain: true,
-    })
+    }
 }
