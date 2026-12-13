@@ -110,11 +110,15 @@ ID=1559 assetPath=Map\CharacterSelectionLighting chunkBounds=880,920,905,1010
 - Several ids share one `assetPath` with different `chunkBounds` (2988 is a
   small region of NewCentral). The id selects the folder *and* a region.
 - `type=4` rows are "plug" maps, pieces stamped into another world.
-- **Open:** the units of `chunkBounds`. Worlds with no bounds give `0,0,2048,2048`
-  (128 tiles × 16 chunks), so the units look like 32-unit chunks. But
-  CharacterSelectionLighting's tiles are z=0x32, x=0x31–0x36, and its bounds
-  880–1010 do not map onto that range by /16. The order (x/z, min/max) or the
-  tile-name byte order needs checking against the code that reads them.
+- **`chunkBounds` is (minX, minZ, maxX, maxZ) in 32-unit chunks** counted from
+  the grid corner: chunk = `floor(coord / 32) + 1024`, so tile = chunk / 16.
+  Worlds with no bounds give `0,0,2048,2048`, the whole 128 × 128-tile grid.
+  Verified against the data: each world's bounds fall inside its map's tiles
+  (Eastern tiles x 57–81, z 45–78 vs bounds /16 = x 61.6–78.8, z 50–77.3), and
+  NewCentral rules out the swapped order (its bounds' first pair /16 is
+  59–78.9, outside its z tiles 42–76). All six start spawns below also fall
+  inside their world's bounds. The reading code in the client is not traced, so
+  whether the max is inclusive is **PROVISIONAL**.
 
 ## Data: `<name>.map`
 
@@ -132,10 +136,38 @@ settings:
 </Map>
 ```
 
+## Data: terrain (`.area` `CHNK`)
+
+Each tile is 16 × 16 cells of 32 units; a cell's heightmap is 17 × 17 vertices
+2 units apart (plus a border copied from the neighbours), height
+`raw / 8 − 2048`. The cell also names its four `WorldLayer.tbl` texture layers
+and its `WorldSky.tbl` skies. Layout and evidence: `crates/vfs/src/area.rs`
+module docs. `vfs::area::terrain_height` samples it, and every tile of Eastern,
+Western, NewCentral and Arcterra (about 2 900) parses.
+
+**Spawn check** (`openstar --dump-spawn`), the start locations from bezgelor
+`bezgelor_core/zone.ex` (NexusForever `character_create`):
+
+| Start | World | Tile | Terrain | Spawn y − terrain |
+|---|---|---|---|---|
+| Northern Wilds | 426 | `3548` | −660.23 | +1.60 |
+| Everstar Grove | 990 | `3b3e` | −904.33 | +0.05 |
+| Levian Bay | 1387 | `3438` | −980.25 | +0.03 |
+| Crimson Isle | 870 | `3f2f` | −995.51 | +0.04 |
+| Thayd (level 50) | 51 | `3b47` | −797.88 | +0.04 |
+| Illium (level 50) | 22 | `3e39` | −887.50 | +0.04 |
+
+The heights, the tile naming and the world coordinates line up. Northern Wilds
+probably stands on a structure.
+
 ## What Openstar already has
 
 - `backdrop.rs` resolves World.tbl `assetPath` for the PreGame world (1559) and
-  `vfs::area` reads its `.area` tiles' props. The same path serves any world id.
+  `vfs::area` reads its `.area` tiles' props and terrain cells. The same path
+  serves any world id (`area::load_tile`, `area::terrain_height`).
+- `openstar --dump-spawn <world> <x> <y> <z>` reports a position's tile, terrain
+  height and `chunkBounds`; `--dump-change-world` prints the same for the
+  server's spawn.
 - `protocol::ServerChangeWorld` decodes the packet (unit-tested against the
   emulator's bit layout, **not yet checked against a live capture**); `net`
   emits `NetEvent::ChangeWorld` and acks with `ClientEnteredWorld`; the client
@@ -145,10 +177,14 @@ settings:
 
 1. Confirm the decode on the live server: the logged world id should be a
    World.tbl row and the position should match the character list's.
+   `--dump-change-world` now also prints the terrain under the spawn, which
+   should be within a unit or two of its y.
 2. Trace tile streaming: who reads +0x7260 (the spawn position) and which tiles
    it requests around it (the 0x1860 world object, `FUN_140353720`, and the four
-   callbacks). This also settles `chunkBounds`.
+   callbacks). That gives the load radius and the `_Low` tile switch.
 3. Show the World.tbl loading screen (`screenPath` / `screenModelPath`) until
    `ServerPlayerEnteredWorld`.
-4. Load the world's tiles around the spawn position with the existing `.area`
-   loader; terrain (`CHNK`) is still unparsed.
+4. Draw the world: terrain meshes from the parsed cells and the tiles' props
+   around the spawn. Terrain texturing needs `WorldLayer.tbl` (colour and
+   normal maps, `MetersPerTextureTile`) and the cells' blend maps (the DXT
+   fields after bit 7, not read yet).
