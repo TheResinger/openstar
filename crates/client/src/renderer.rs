@@ -58,9 +58,12 @@ pub struct GfxContext {
 
     // Optional headless capture: write frame `capture_at` to a PPM then signal
     // done, so the render path can be verified without eyeballing the window.
+    // Frames count only while the capture is not held, so `capture_at` is
+    // that many frames past the loading.
     frame: u64,
     capture_path: Option<String>,
     capture_at: u64,
+    capture_frames: u64,
     capture_done: bool,
     /// Defers the capture past `capture_at` while set (the selected character is
     /// still loading in the background), so captures always show the figure.
@@ -224,6 +227,7 @@ impl GfxContext {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(90),
+            capture_frames: 0,
             capture_done: false,
             capture_hold: false,
             capture_hold_ui: false,
@@ -567,11 +571,14 @@ impl GfxContext {
                 .map_err(|e| anyhow!("egui cmd_draw: {e}"))?;
             self.device.cmd_end_rendering(cb);
 
+            let held = self.capture_hold || self.capture_hold_ui;
+            if !held {
+                self.capture_frames += 1;
+            }
             let do_capture = self.capture_path.is_some()
                 && !self.capture_done
-                && !self.capture_hold
-                && !self.capture_hold_ui
-                && self.frame >= self.capture_at;
+                && !held
+                && self.capture_frames > self.capture_at;
 
             // Optionally copy the finished colour image into a readback buffer
             // before presenting it.

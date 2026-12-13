@@ -88,7 +88,9 @@ Dependencies and `openstar-vfs` are built at `opt-level = 3` even in dev builds
 The renderer can be checked without anyone looking at the screen:
 
 - `OPENSTAR_CAPTURE=<file.ppm>` (+ `OPENSTAR_CAPTURE_FRAME=<n>`) renders that
-  frame to a PPM and exits. `OPENSTAR_SCENE_ONLY=1` hides the UI. `OPENSTAR_NO_POST=1` skips the bloom and colour
+  frame to a PPM and exits. Frames are counted only while nothing holds the
+  capture (the character, UI textures or the world still loading), so `<n>`
+  is that many frames after the wait. `OPENSTAR_SCENE_ONLY=1` hides the UI. `OPENSTAR_NO_POST=1` skips the bloom and colour
   grade (`post.rs`), to compare the scene as drawn.
 - `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.

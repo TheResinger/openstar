@@ -98,6 +98,28 @@ fn sequence_fallbacks(fs: &FileSystem) -> HashMap<u16, u16> {
         .collect()
 }
 
+/// `ModelSequenceTransition.tbl` as (`modelSequenceIdFrom`,
+/// `modelSequenceIdTo`) → `modelSequenceIdTransition`: the sequence played
+/// once between two others. A from of 0 is kept as "from any" (row 24, any →
+/// 1213 via 165; **PROVISIONAL** reading).
+fn sequence_transitions(fs: &FileSystem) -> HashMap<(u16, u16), u16> {
+    let Some(tbl) = fs.read("ClientData://DB/ModelSequenceTransition.tbl").ok().and_then(|b| Tbl::parse(&b).ok()) else {
+        log::warn!("world: ModelSequenceTransition.tbl unavailable");
+        return HashMap::new();
+    };
+    let (Some(from), Some(to), Some(via)) = (
+        tbl.field_index("modelSequenceIdFrom"),
+        tbl.field_index("modelSequenceIdTo"),
+        tbl.field_index("modelSequenceIdTransition"),
+    ) else {
+        return HashMap::new();
+    };
+    (0..tbl.record_count())
+        .map(|r| ((tbl.get_uint(r, from) as u16, tbl.get_uint(r, to) as u16), tbl.get_uint(r, via) as u16))
+        .filter(|&((_, to), via)| to != 0 && via != 0)
+        .collect()
+}
+
 /// `id` followed by its `FallBackID` chain (stopping at a repeat).
 fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
     let mut chain = vec![id];
@@ -149,6 +171,8 @@ pub struct WorldSession {
     /// The figure's movement and the sequences it can fall back on.
     motion: Motion,
     fallbacks: HashMap<u16, u16>,
+    /// `ModelSequenceTransition.tbl`, see [`sequence_transitions`].
+    transitions: HashMap<(u16, u16), u16>,
     /// Whether the figure has strafe sequences (learned on the first
     /// strafe); without them it turns and runs sideways.
     can_strafe: Option<bool>,
@@ -211,6 +235,7 @@ impl WorldSession {
             last_tick: now,
             motion: Motion::Stand,
             fallbacks: sequence_fallbacks(&fs_for_tables),
+            transitions: sequence_transitions(&fs_for_tables),
             can_strafe: None,
         }
     }
@@ -325,7 +350,7 @@ impl WorldSession {
                 }
             }
             let chain = sequence_chain(&self.fallbacks, self.motion.sequence());
-            scene.play_character_sequence(&chain);
+            scene.play_character_sequence(&chain, &self.transitions);
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();
