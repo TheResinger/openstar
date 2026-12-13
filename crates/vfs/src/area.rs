@@ -1,0 +1,844 @@
+//! Loader for WildStar map tiles (`.area`): the **props** placed in a map and
+//! its **terrain** (heights, texture layers, sky layers).
+//!
+//! A map (`World.tbl` `assetPath`, e.g. `Map\CharacterSelectionLighting`) is a
+//! 128 × 128 grid of 512-unit tiles. Each tile that has content is a file
+//! `<Map>/<Stem>.<zz><xx>.area`: two lowercase hex bytes, the Z tile first, then
+//! the X tile, where tile = `floor(coord / 512) + 64` (see [`tile_index`]).
+//!
+//! An `.area` file is the magic `aera` (`0x61726561` LE), a version `u32`, then
+//! blocks `[tag u32][size u32][data]`. Tags read as four characters with the
+//! bytes reversed (`CHNK`, `PROp`, `CURT`). This module reads `PROp` (props)
+//! and `CHNK` (terrain cells); other blocks are skipped.
+//!
+//! ## `PROp`
+//!
+//! `count u32`, then `count` records of 104 bytes, then a UTF-16 string
+//! heap. Offsets into the heap are relative to the start of the block (the
+//! `count` field). The record layout was reconstructed from the shipped data and
+//! checked on 2 654 props across 74 tiles of several maps (every path offset
+//! lands in the heap). The login map's placements also fall inside their own
+//! tiles, which is how the tile naming was confirmed:
+//!
+//! | Offset | Type | Field |
+//! |---|---|---|
+//! | 0x00 | u32 | unique id (a prop spanning tiles is repeated in each with the same id) |
+//! | 0x04, 0x08, 0x0C | u32 | ids of other props (**PROVISIONAL**: links/groups; not read) |
+//! | 0x10 | u32 | model type: 0 `.m3`, 1 `.i3`, 3 `.dgn`, 4 no model |
+//! | 0x14 | u32 | model path offset (0 = none) |
+//! | 0x1C | f32 | uniform scale |
+//! | 0x20 | f32×4 | rotation quaternion (x, y, z, w) |
+//! | 0x30 | f32×3 | world position |
+//! | 0x3C | u16×4 | bounds in 32-unit chunks (**PROVISIONAL**; not read) |
+//! | 0x50 | u32 | colour, `0xAARRGGBB` (**PROVISIONAL**: `ff7f7f7f` on 95 % of props) |
+//!
+//! ## `CHNK`
+//!
+//! A tile is 16 × 16 **cells** of 32 units. The block is a run of cells, each
+//! `[u32 info][size bytes]`: `info >> 24` is how many cell indices to skip
+//! after the previous cell (cells without data are left out), `info & 0xFFFFFF`
+//! the cell's size. A cell's index is `z * 16 + x`. Its data starts with a
+//! `u32` flags word, then one field per set flag, in bit order. Fields whose
+//! size is known (format knowledge from NexusForever's `ChnkCell`, offsets
+//! checked on the data as noted):
+//!
+//! | Bit | Size | Field |
+//! |---|---|---|
+//! | 0 | 722 | heightmap, 19 × 19 `u16`, z rows outer. The 17 × 17 vertices 2 units apart plus a border that repeats the neighbours' (seams match exactly across all 240 cell pairs of Eastern `3c46`). Height = `raw / 8 − 2048`. |
+//! | 1 | 16 | four `WorldLayer.tbl` ids, the cell's texture layers (Eastern `3c46`: 138 `Celestion_MossCoveredStone`, …) |
+//! | 2, 3, 4 | 8450 each | (not seen in the shipped maps) |
+//! | 5 | 4 | (not seen) |
+//! | 6 | 64 | 16 `WorldSky.tbl` ids |
+//! | 7 | 16 | 16 `u8` weights for those skies (Eastern `3c46` → 375 `Celestion_Main_LessFog_003.sky`) |
+//!
+//! The later fields (DXT blend and colour maps, zone ids, …) are not read. A
+//! cell's size is often a few bytes larger than the sum of its fields' sizes,
+//! so the cell's own size is what steps to the next one.
+//!
+//! Which axis is which was checked against the props: with column = X and
+//! row = Z, 248 of the 694 props of Eastern `3c46` sit within 1 unit of the
+//! nearest height vertex, against 14 with the axes swapped.
+
+use std::collections::HashSet;
+use std::convert::TryInto;
+
+use crate::FileSystem;
+
+/// Size of one map tile in world units.
+pub const TILE_SIZE: f32 = 512.0;
+/// Tile index of the world origin: tiles run `0..128`, centred on 64.
+pub const TILE_ORIGIN: i32 = 64;
+
+const MAGIC: u32 = 0x6172_6561; // "aera"
+const HEADER_SIZE: usize = 8;
+const TAG_PROP: u32 = 0x5052_4F70; // "PROp"
+const TAG_CHUNK: u32 = 0x4348_4E4B; // "CHNK"
+const PROP_RECORD_SIZE: usize = 104;
+
+/// Cells along each side of a tile.
+pub const CELLS_PER_SIDE: usize = 16;
+/// Size of one terrain cell in world units.
+pub const CELL_SIZE: f32 = 32.0;
+/// Height vertices along each side of a cell (16 quads of 2 units).
+pub const CELL_VERTICES: usize = 17;
+/// Distance between height vertices.
+pub const VERTEX_SPACING: f32 = 2.0;
+/// Side of the stored heightmap: the cell's vertices plus a one-vertex border.
+const HEIGHTMAP_SIDE: usize = CELL_VERTICES + 2;
+
+const FLAG_HEIGHTMAP: u32 = 1 << 0;
+const FLAG_LAYERS: u32 = 1 << 1;
+const FLAG_SKY_IDS: u32 = 1 << 6;
+const FLAG_SKY_WEIGHTS: u32 = 1 << 7;
+/// Sizes of the fields of flags 0..7. A field's offset is the sum of the sizes
+/// of the set flags below it, so only fields up to bit 7 can be located.
+const FIELD_SIZES: [usize; 8] = [HEIGHTMAP_SIDE * HEIGHTMAP_SIDE * 2, 16, 8450, 8450, 8450, 4, 64, 16];
+
+/// What kind of model a prop places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelType {
+    /// An animated/skinned model (`.m3`).
+    M3,
+    /// A static structure model (`.i3`).
+    I3,
+    /// A dungeon piece (`.dgn`).
+    Dgn,
+    /// No model: the record only groups or links other props (**PROVISIONAL**).
+    None,
+    /// A value not seen in the data yet.
+    Other(u32),
+}
+
+impl ModelType {
+    fn from_u32(value: u32) -> Self {
+        match value {
+            0 => ModelType::M3,
+            1 => ModelType::I3,
+            3 => ModelType::Dgn,
+            4 => ModelType::None,
+            other => ModelType::Other(other),
+        }
+    }
+}
+
+/// One prop placed in a map tile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prop {
+    /// Map-wide unique id. The same prop appears in every tile it overlaps.
+    pub unique_id: u32,
+    pub model_type: ModelType,
+    /// Model path as stored (`Art\Prop\...\Foo.m3`: backslashes, no archive
+    /// prefix). Empty when the record has no model.
+    pub path: String,
+    /// Uniform scale.
+    pub scale: f32,
+    /// Rotation quaternion `(x, y, z, w)`.
+    pub rotation: [f32; 4],
+    /// World-space position.
+    pub position: [f32; 3],
+}
+
+impl Prop {
+    /// The model path as an archive-qualified path
+    /// (`ClientData://Art/Prop/.../Foo.m3`), or `None` if the prop has no model.
+    pub fn qualified_path(&self) -> Option<String> {
+        if self.path.is_empty() {
+            return None;
+        }
+        Some(format!("ClientData://{}", self.path.replace('\\', "/")))
+    }
+}
+
+/// Raw height value to world Y.
+pub fn decode_height(raw: u16) -> f32 {
+    raw as f32 / 8.0 - 2048.0
+}
+
+/// One 32 × 32-unit terrain cell of a tile (`CHNK`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainCell {
+    /// Cell column (X) and row (Z) within the tile, `0..16`.
+    pub x: u8,
+    pub z: u8,
+    /// The cell's flags word; see the module docs for the fields read.
+    pub flags: u32,
+    /// 19 × 19 raw heights, rows along Z, border included ([`decode_height`]).
+    pub heights: Option<Box<[u16]>>,
+    /// The four `WorldLayer.tbl` ids the cell's terrain textures blend.
+    pub layers: Option<[u32; 4]>,
+    /// `WorldSky.tbl` ids and their weights.
+    pub sky_ids: Option<[u32; 16]>,
+    pub sky_weights: Option<[u8; 16]>,
+}
+
+impl TerrainCell {
+    /// Height of vertex `(vx, vz)`, where `0..=16` are the cell's own vertices
+    /// and `-1` / `17` the border repeated from the neighbours.
+    pub fn vertex_height(&self, vx: i32, vz: i32) -> Option<f32> {
+        let heights = self.heights.as_ref()?;
+        let range = -1..=CELL_VERTICES as i32;
+        if !range.contains(&vx) || !range.contains(&vz) {
+            return None;
+        }
+        let i = (vz + 1) as usize * HEIGHTMAP_SIDE + (vx + 1) as usize;
+        Some(decode_height(heights[i]))
+    }
+
+    /// Height at cell-local `(lx, lz)` in units (`0..=32`), interpolated on the
+    /// quad's two triangles split along the (x+1, z)–(x, z+1) diagonal.
+    /// **PROVISIONAL**: that split is how NexusForever's
+    /// `MapFileCell.GetTerrainHeight` does it; the client's own triangulation
+    /// is not confirmed.
+    pub fn height_at(&self, lx: f32, lz: f32) -> Option<f32> {
+        let max = (CELL_VERTICES - 1) as f32;
+        let fx = (lx / VERTEX_SPACING).clamp(0.0, max);
+        let fz = (lz / VERTEX_SPACING).clamp(0.0, max);
+        let vx = (fx.floor() as i32).min(CELL_VERTICES as i32 - 2);
+        let vz = (fz.floor() as i32).min(CELL_VERTICES as i32 - 2);
+        let (sx, sz) = (fx - vx as f32, fz - vz as f32);
+        let p1 = self.vertex_height(vx + 1, vz)?;
+        let p2 = self.vertex_height(vx, vz + 1)?;
+        if sx + sz < 1.0 {
+            let p0 = self.vertex_height(vx, vz)?;
+            Some(p0 + (p1 - p0) * sx + (p2 - p0) * sz)
+        } else {
+            let p3 = self.vertex_height(vx + 1, vz + 1)?;
+            Some(p3 + (p1 - p3) * (1.0 - sz) + (p2 - p3) * (1.0 - sx))
+        }
+    }
+}
+
+/// The parsed parts of an `.area` file this module understands.
+#[derive(Debug, Clone, Default)]
+pub struct Area {
+    pub props: Vec<Prop>,
+    /// Terrain cells, in file order (ascending index).
+    pub cells: Vec<TerrainCell>,
+}
+
+impl Area {
+    /// The cell at column `x`, row `z`.
+    pub fn cell(&self, x: usize, z: usize) -> Option<&TerrainCell> {
+        self.cells.iter().find(|c| c.x as usize == x && c.z as usize == z)
+    }
+
+    /// Terrain height at tile-local `(lx, lz)` in units (`0..512`).
+    pub fn height_at(&self, lx: f32, lz: f32) -> Option<f32> {
+        let tile = CELL_SIZE * CELLS_PER_SIDE as f32;
+        if !(0.0..tile).contains(&lx) || !(0.0..tile).contains(&lz) {
+            return None;
+        }
+        let (cx, cz) = ((lx / CELL_SIZE) as usize, (lz / CELL_SIZE) as usize);
+        self.cell(cx, cz)?
+            .height_at(lx - cx as f32 * CELL_SIZE, lz - cz as f32 * CELL_SIZE)
+    }
+}
+
+/// Errors produced while parsing an `.area` file.
+#[derive(Debug, thiserror::Error)]
+pub enum AreaError {
+    #[error("too short to be an area file ({0} bytes)")]
+    TooShort(usize),
+    #[error("not an area file (missing aera signature)")]
+    BadSignature,
+    #[error("{0}")]
+    Malformed(String),
+}
+
+type Result<T> = std::result::Result<T, AreaError>;
+
+impl Area {
+    /// Parse an `.area` file's bytes. Every `PROp` and `CHNK` block is read;
+    /// other blocks are skipped.
+    pub fn parse(bytes: &[u8]) -> Result<Area> {
+        if bytes.len() < HEADER_SIZE {
+            return Err(AreaError::TooShort(bytes.len()));
+        }
+        if u32_at(bytes, 0)? != MAGIC {
+            return Err(AreaError::BadSignature);
+        }
+
+        let mut props = Vec::new();
+        let mut cells = Vec::new();
+        let mut at = HEADER_SIZE;
+        while at < bytes.len() {
+            let tag = u32_at(bytes, at)?;
+            let size = u32_at(bytes, at + 4)? as usize;
+            let start = at + 8;
+            let end = start
+                .checked_add(size)
+                .filter(|&end| end <= bytes.len())
+                .ok_or_else(|| {
+                    AreaError::Malformed(format!("block at 0x{at:X} runs past the end"))
+                })?;
+            match tag {
+                TAG_PROP => read_props(&bytes[start..end], &mut props)?,
+                TAG_CHUNK => read_cells(&bytes[start..end], &mut cells)?,
+                _ => {}
+            }
+            at = end;
+        }
+        Ok(Area { props, cells })
+    }
+}
+
+fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
+    let count = u32_at(block, 0)? as usize;
+    let table_end = count
+        .checked_mul(PROP_RECORD_SIZE)
+        .and_then(|len| len.checked_add(4))
+        .filter(|&end| end <= block.len())
+        .ok_or_else(|| AreaError::Malformed(format!("{count} props overrun the block")))?;
+    out.reserve(count);
+    for i in 0..count {
+        let r = 4 + i * PROP_RECORD_SIZE;
+        let path_offset = u32_at(block, r + 0x14)? as usize;
+        let path = if path_offset == 0 {
+            String::new()
+        } else if path_offset < table_end {
+            return Err(AreaError::Malformed(format!(
+                "prop {i}: path offset 0x{path_offset:X} points into the record table"
+            )));
+        } else {
+            read_utf16z(block, path_offset)?
+        };
+        out.push(Prop {
+            unique_id: u32_at(block, r)?,
+            model_type: ModelType::from_u32(u32_at(block, r + 0x10)?),
+            path,
+            scale: f32_at(block, r + 0x1C)?,
+            rotation: [
+                f32_at(block, r + 0x20)?,
+                f32_at(block, r + 0x24)?,
+                f32_at(block, r + 0x28)?,
+                f32_at(block, r + 0x2C)?,
+            ],
+            position: [
+                f32_at(block, r + 0x30)?,
+                f32_at(block, r + 0x34)?,
+                f32_at(block, r + 0x38)?,
+            ],
+        });
+    }
+    Ok(())
+}
+
+fn read_cells(block: &[u8], out: &mut Vec<TerrainCell>) -> Result<()> {
+    let mut at = 0;
+    let mut next_index = 0usize;
+    while at < block.len() {
+        let info = u32_at(block, at)?;
+        let index = next_index + (info >> 24) as usize;
+        let size = (info & 0x00FF_FFFF) as usize;
+        let start = at + 4;
+        let end = start
+            .checked_add(size)
+            .filter(|&end| end <= block.len())
+            .ok_or_else(|| AreaError::Malformed(format!("cell {index} runs past its block")))?;
+        if index >= CELLS_PER_SIDE * CELLS_PER_SIDE {
+            return Err(AreaError::Malformed(format!("cell index {index} out of range")));
+        }
+        if size > 0 {
+            out.push(read_cell(&block[start..end], index)?);
+        }
+        next_index = index + 1;
+        at = end;
+    }
+    Ok(())
+}
+
+fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
+    let flags = u32_at(data, 0)?;
+    // Offset of `flag`'s field (one of bits 0..7), or None if it is clear.
+    let field = |flag: u32| -> Option<usize> {
+        let bit = flag.trailing_zeros() as usize;
+        (flags & flag != 0).then(|| {
+            4 + (0..bit).filter(|&b| flags & (1 << b) != 0).map(|b| FIELD_SIZES[b]).sum::<usize>()
+        })
+    };
+    let slice = |at: usize, len: usize| -> Result<&[u8]> {
+        data.get(at..at + len).ok_or_else(|| {
+            AreaError::Malformed(format!("cell {index}: field at 0x{at:X} runs past the cell"))
+        })
+    };
+
+    let heights = match field(FLAG_HEIGHTMAP) {
+        Some(at) => Some(
+            slice(at, FIELD_SIZES[0])?
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| u16::from_le_bytes(b))
+                .collect::<Box<[u16]>>(),
+        ),
+        None => None,
+    };
+    let u32s = |at: usize, out: &mut [u32]| -> Result<()> {
+        for (i, v) in out.iter_mut().enumerate() {
+            *v = u32_at(data, at + i * 4)?;
+        }
+        Ok(())
+    };
+    let layers = match field(FLAG_LAYERS) {
+        Some(at) => {
+            let mut ids = [0; 4];
+            u32s(at, &mut ids)?;
+            Some(ids)
+        }
+        None => None,
+    };
+    let sky_ids = match field(FLAG_SKY_IDS) {
+        Some(at) => {
+            let mut ids = [0; 16];
+            u32s(at, &mut ids)?;
+            Some(ids)
+        }
+        None => None,
+    };
+    let sky_weights = match field(FLAG_SKY_WEIGHTS) {
+        Some(at) => Some(slice(at, 16)?.try_into().unwrap()),
+        None => None,
+    };
+    Ok(TerrainCell {
+        x: (index % CELLS_PER_SIDE) as u8,
+        z: (index / CELLS_PER_SIDE) as u8,
+        flags,
+        heights,
+        layers,
+        sky_ids,
+        sky_weights,
+    })
+}
+
+/// The tile index that contains world coordinate `coord` (X or Z).
+pub fn tile_index(coord: f32) -> i32 {
+    (coord / TILE_SIZE).floor() as i32 + TILE_ORIGIN
+}
+
+/// The `.area` file name for tile `(tile_x, tile_z)` of a map whose files are
+/// named `stem` (e.g. `CharacterSelectionLighting.3a37.area`).
+pub fn tile_file_name(stem: &str, tile_x: u8, tile_z: u8) -> String {
+    format!("{stem}.{tile_z:02x}{tile_x:02x}.area")
+}
+
+/// Parse a tile file name (`<stem>.<zz><xx>.area`, case-insensitive) back into
+/// `(tile_x, tile_z)`. Returns `None` for other files, including the
+/// low-detail `<stem>_Low.*.area` tiles.
+pub fn parse_tile_file_name(stem: &str, name: &str) -> Option<(u8, u8)> {
+    let lower = name.to_ascii_lowercase();
+    let rest = lower.strip_prefix(&stem.to_ascii_lowercase())?;
+    let hex = rest.strip_prefix('.')?.strip_suffix(".area")?;
+    if hex.len() != 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let tile_z = u8::from_str_radix(&hex[..2], 16).ok()?;
+    let tile_x = u8::from_str_radix(&hex[2..], 16).ok()?;
+    Some((tile_x, tile_z))
+}
+
+/// Every prop placed in a map, read from all of its tiles in `ClientData`.
+///
+/// `map_asset` is the `World.tbl` `assetPath` (`Map\CharacterSelectionLighting`,
+/// either slash). Props repeated across tiles are kept once, in tile order. A
+/// tile that fails to read or parse is skipped with a warning, so one bad
+/// tile does not hide the rest of the map. Returns an empty list if the map's
+/// directory does not exist.
+pub fn load_map_props(fs: &FileSystem, map_asset: &str) -> Vec<Prop> {
+    let (dir, stem) = map_dir_and_stem(map_asset);
+    let (dir, stem) = (dir.as_str(), stem.as_str());
+    let Some(archive) = fs.archive("ClientData") else {
+        log::warn!("area: no ClientData archive mounted");
+        return Vec::new();
+    };
+    let Some(files) = archive.list_dir(dir) else {
+        log::warn!("area: map directory {dir} not found");
+        return Vec::new();
+    };
+
+    let mut tiles: Vec<_> = files
+        .into_iter()
+        .filter_map(|f| parse_tile_file_name(stem, &f.name).map(|tile| (tile, f)))
+        .collect();
+    tiles.sort_by_key(|&((x, z), _)| (z, x));
+
+    let mut seen = HashSet::new();
+    let mut props = Vec::new();
+    for (_, file) in tiles {
+        let area = match archive.read(&file).map_err(|e| e.to_string()).and_then(|bytes| {
+            Area::parse(&bytes).map_err(|e| e.to_string())
+        }) {
+            Ok(area) => area,
+            Err(e) => {
+                log::warn!("area: {dir}/{}: {e}", file.name);
+                continue;
+            }
+        };
+        props.extend(area.props.into_iter().filter(|p| seen.insert(p.unique_id)));
+    }
+    props
+}
+
+/// A map's directory (`Map/Eastern`) and file stem (`Eastern`) from its
+/// `World.tbl` `assetPath`, either slash.
+fn map_dir_and_stem(map_asset: &str) -> (String, String) {
+    let dir = map_asset.replace('\\', "/").trim_matches('/').to_string();
+    let stem = dir.rsplit('/').next().unwrap_or(&dir).to_string();
+    (dir, stem)
+}
+
+/// The tile `(x, z)` that contains world position `(x, z)`, or `None` outside
+/// the 128 × 128 grid.
+pub fn tile_at(x: f32, z: f32) -> Option<(u8, u8)> {
+    let (tx, tz) = (tile_index(x), tile_index(z));
+    let grid = 0..2 * TILE_ORIGIN;
+    (grid.contains(&tx) && grid.contains(&tz)).then_some((tx as u8, tz as u8))
+}
+
+/// World X/Z of the corner of tile `index` (its smallest coordinate).
+pub fn tile_origin(index: u8) -> f32 {
+    (index as i32 - TILE_ORIGIN) as f32 * TILE_SIZE
+}
+
+/// One tile of a map, or `None` if the map has no file for it or it fails to
+/// parse (logged).
+pub fn load_tile(fs: &FileSystem, map_asset: &str, tile_x: u8, tile_z: u8) -> Option<Area> {
+    let (dir, stem) = map_dir_and_stem(map_asset);
+    let path = format!("ClientData://{dir}/{}", tile_file_name(&stem, tile_x, tile_z));
+    let (archive, file) = fs.find(&path)?;
+    match archive.read(&file).map_err(|e| e.to_string()).and_then(|b| Area::parse(&b).map_err(|e| e.to_string())) {
+        Ok(area) => Some(area),
+        Err(e) => {
+            log::warn!("area: {path}: {e}");
+            None
+        }
+    }
+}
+
+/// Terrain height of a map at world `(x, z)`, or `None` where the map has no
+/// tile or no heightmap.
+pub fn terrain_height(fs: &FileSystem, map_asset: &str, x: f32, z: f32) -> Option<f32> {
+    let (tx, tz) = tile_at(x, z)?;
+    load_tile(fs, map_asset, tx, tz)?.height_at(x - tile_origin(tx), z - tile_origin(tz))
+}
+
+/// Read a NUL-terminated UTF-16LE string starting at `at`.
+fn read_utf16z(b: &[u8], at: usize) -> Result<String> {
+    let mut units = Vec::new();
+    let mut i = at;
+    loop {
+        let u = u16_at(b, i)?;
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+        i += 2;
+    }
+    Ok(String::from_utf16_lossy(&units))
+}
+
+fn u16_at(b: &[u8], at: usize) -> Result<u16> {
+    b.get(at..at + 2)
+        .map(|s| u16::from_le_bytes(s.try_into().unwrap()))
+        .ok_or_else(|| AreaError::Malformed(format!("read past end at 0x{at:X}")))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Result<u32> {
+    b.get(at..at + 4)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+        .ok_or_else(|| AreaError::Malformed(format!("read past end at 0x{at:X}")))
+}
+
+fn f32_at(b: &[u8], at: usize) -> Result<f32> {
+    u32_at(b, at).map(f32::from_bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A prop record's fields for building a synthetic `PROp` block.
+    struct Rec {
+        id: u32,
+        model_type: u32,
+        path: &'static str,
+        scale: f32,
+        rotation: [f32; 4],
+        position: [f32; 3],
+    }
+
+    fn prop_block(recs: &[Rec]) -> Vec<u8> {
+        let mut heap = Vec::new();
+        let heap_start = 4 + recs.len() * PROP_RECORD_SIZE;
+        let mut block = (recs.len() as u32).to_le_bytes().to_vec();
+        for rec in recs {
+            let mut r = vec![0u8; PROP_RECORD_SIZE];
+            let path_offset = if rec.path.is_empty() {
+                0
+            } else {
+                let offset = heap_start + heap.len();
+                for unit in rec.path.encode_utf16().chain([0]) {
+                    heap.extend_from_slice(&unit.to_le_bytes());
+                }
+                offset as u32
+            };
+            r[0..4].copy_from_slice(&rec.id.to_le_bytes());
+            r[0x10..0x14].copy_from_slice(&rec.model_type.to_le_bytes());
+            r[0x14..0x18].copy_from_slice(&path_offset.to_le_bytes());
+            r[0x1C..0x20].copy_from_slice(&rec.scale.to_le_bytes());
+            for (i, v) in rec.rotation.iter().enumerate() {
+                r[0x20 + i * 4..0x24 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            for (i, v) in rec.position.iter().enumerate() {
+                r[0x30 + i * 4..0x34 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            r[0x50..0x54].copy_from_slice(&0xFF7F_7F7Fu32.to_le_bytes());
+            block.extend_from_slice(&r);
+        }
+        block.extend_from_slice(&heap);
+        block
+    }
+
+    fn area_file(blocks: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let mut out = MAGIC.to_le_bytes().to_vec();
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for (tag, data) in blocks {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    const TAG_CURT: u32 = 0x4355_5254; // "CURT"
+
+    /// One `CHNK` cell entry: `skip` indices after the previous cell, `data`
+    /// starting with the flags word.
+    fn cell_entry(skip: u8, data: &[u8]) -> Vec<u8> {
+        let mut out = ((skip as u32) << 24 | data.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(data);
+        out
+    }
+
+    /// Raw heights where vertex `(vx, vz)` (border at -1 / 17) is `f(vx, vz)`.
+    fn heightmap(f: impl Fn(i32, i32) -> f32) -> Vec<u8> {
+        let mut out = Vec::new();
+        for vz in -1..18 {
+            for vx in -1..18 {
+                let raw = ((f(vx, vz) + 2048.0) * 8.0).round() as u16;
+                out.extend_from_slice(&raw.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rejects_short_and_bad_signature() {
+        assert!(matches!(Area::parse(&[0u8; 4]), Err(AreaError::TooShort(4))));
+        assert!(matches!(Area::parse(&[0u8; 8]), Err(AreaError::BadSignature)));
+    }
+
+    #[test]
+    fn reads_props_and_skips_other_blocks() {
+        // Mirrors the login planet tile (CharacterSelectionLighting.3a37.area).
+        let props = prop_block(&[
+            Rec {
+                id: 0xDD37,
+                model_type: 0,
+                path: r"Art\Sky\NightSky\Sky_Night_StarBase_000.m3",
+                scale: 4.809,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                position: [-4369.383, -879.691, -2812.369],
+            },
+            Rec {
+                id: 0x1_5D37,
+                model_type: 0,
+                path: r"Art\Prop\Natural\Planet\PRP_Planet_All_000.m3",
+                scale: 1.0,
+                rotation: [0.0, 0.0, -0.1175, 0.993],
+                position: [-4369.481, -879.248, -2812.365],
+            },
+            Rec {
+                id: 7,
+                model_type: 4,
+                path: "",
+                scale: 1.0,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                position: [0.0; 3],
+            },
+        ]);
+        let bytes = area_file(&[(TAG_CURT, vec![1, 2, 3]), (TAG_PROP, props)]);
+        let area = Area::parse(&bytes).expect("parses");
+        assert_eq!(area.props.len(), 3);
+
+        let planet = &area.props[1];
+        assert_eq!(planet.unique_id, 0x1_5D37);
+        assert_eq!(planet.model_type, ModelType::M3);
+        assert_eq!(planet.path, r"Art\Prop\Natural\Planet\PRP_Planet_All_000.m3");
+        assert_eq!(
+            planet.qualified_path().as_deref(),
+            Some("ClientData://Art/Prop/Natural/Planet/PRP_Planet_All_000.m3")
+        );
+        assert_eq!(planet.rotation, [0.0, 0.0, -0.1175, 0.993]);
+        assert_eq!(planet.position, [-4369.481, -879.248, -2812.365]);
+        assert_eq!(area.props[0].scale, 4.809);
+
+        let group = &area.props[2];
+        assert_eq!(group.model_type, ModelType::None);
+        assert!(group.path.is_empty());
+        assert_eq!(group.qualified_path(), None);
+    }
+
+    #[test]
+    fn rejects_overrunning_blocks_and_tables() {
+        let mut bytes = area_file(&[(TAG_PROP, vec![0; 8])]);
+        bytes[12..16].copy_from_slice(&100u32.to_le_bytes()); // block size past the end
+        assert!(matches!(Area::parse(&bytes), Err(AreaError::Malformed(_))));
+
+        let mut block = 5u32.to_le_bytes().to_vec(); // 5 records claimed, none present
+        block.extend_from_slice(&[0; 16]);
+        let bytes = area_file(&[(TAG_PROP, block)]);
+        assert!(matches!(Area::parse(&bytes), Err(AreaError::Malformed(_))));
+    }
+
+    #[test]
+    fn rejects_path_offset_inside_the_table() {
+        let mut block = prop_block(&[Rec {
+            id: 1,
+            model_type: 0,
+            path: "a.m3",
+            scale: 1.0,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            position: [0.0; 3],
+        }]);
+        block[4 + 0x14..4 + 0x18].copy_from_slice(&8u32.to_le_bytes());
+        let bytes = area_file(&[(TAG_PROP, block)]);
+        assert!(matches!(Area::parse(&bytes), Err(AreaError::Malformed(_))));
+    }
+
+    #[test]
+    fn tile_indices_match_the_login_map() {
+        // Login.lua's tPlanetPosition lies in tile file 3a37 (Z 0x3a, X 0x37).
+        assert_eq!(tile_index(-4369.47), 0x37);
+        assert_eq!(tile_index(-2812.23), 0x3A);
+        // The origin sits on the corner of tiles 0x3f and 0x40.
+        assert_eq!(tile_index(0.0), 0x40);
+        assert_eq!(tile_index(-0.1), 0x3F);
+        assert_eq!(
+            tile_file_name("CharacterSelectionLighting", 0x37, 0x3A),
+            "CharacterSelectionLighting.3a37.area"
+        );
+    }
+
+    #[test]
+    fn parses_tile_file_names() {
+        let stem = "CharacterSelectionLighting";
+        assert_eq!(
+            parse_tile_file_name(stem, "CharacterSelectionLighting.3a37.area"),
+            Some((0x37, 0x3A))
+        );
+        assert_eq!(parse_tile_file_name("Western", "western.2443.area"), Some((0x43, 0x24)));
+        assert_eq!(
+            parse_tile_file_name(stem, "CharacterSelectionLighting_Low.0606.area"),
+            None
+        );
+        assert_eq!(parse_tile_file_name(stem, "CharacterSelectionLighting.3a37.tex"), None);
+        assert_eq!(parse_tile_file_name(stem, "CharacterSelectionLighting.3g37.area"), None);
+    }
+
+    #[test]
+    fn reads_terrain_cells() {
+        // Cell 0: heights rising 1 unit per vertex along X, then layers, then
+        // (after an unread 4-byte field 5) sky ids and weights, plus 12 trailing
+        // bytes as the real cells have. Cell 18 (x 2, z 1): sky only.
+        let mut c0 = (0b1110_0011u32).to_le_bytes().to_vec();
+        c0.extend(heightmap(|vx, _| vx as f32));
+        for id in [138u32, 540, 0, 0] {
+            c0.extend_from_slice(&id.to_le_bytes());
+        }
+        c0.extend_from_slice(&[0; 4]);
+        for i in 0..16u32 {
+            c0.extend_from_slice(&(if i == 0 { 375u32 } else { 0 }).to_le_bytes());
+        }
+        c0.extend_from_slice(&[255; 16]);
+        c0.extend_from_slice(&[0xAA; 12]);
+
+        let mut c18 = (0xC0u32).to_le_bytes().to_vec();
+        c18.extend_from_slice(&[0; 64]);
+        c18.extend_from_slice(&[7; 16]);
+
+        let mut block = cell_entry(0, &c0);
+        block.extend(cell_entry(17, &c18));
+        let area = Area::parse(&area_file(&[(TAG_CHUNK, block)])).expect("parses");
+
+        assert_eq!(area.cells.len(), 2);
+        let cell = &area.cells[0];
+        assert_eq!((cell.x, cell.z), (0, 0));
+        assert_eq!(cell.layers, Some([138, 540, 0, 0]));
+        assert_eq!(cell.sky_ids.unwrap()[0], 375);
+        assert_eq!(cell.sky_weights, Some([255; 16]));
+        assert_eq!(cell.vertex_height(-1, 5), Some(-1.0));
+        assert_eq!(cell.vertex_height(16, 0), Some(16.0));
+        assert_eq!(cell.vertex_height(18, 0), None);
+
+        let sky = area.cell(2, 1).expect("cell 18");
+        assert_eq!(sky.heights, None);
+        assert_eq!(sky.layers, None);
+        assert_eq!(sky.sky_weights, Some([7; 16]));
+
+        // Tile-local lookups land in cell 0; 2 units per vertex.
+        assert_eq!(area.height_at(5.0, 9.0), Some(2.5));
+        assert_eq!(area.height_at(32.0, 0.0), None); // cell (1, 0) has no data
+        assert_eq!(area.height_at(-1.0, 0.0), None);
+    }
+
+    #[test]
+    fn interpolates_on_the_quad_triangles() {
+        let cell = TerrainCell {
+            x: 0,
+            z: 0,
+            flags: 1,
+            // Only vertex (1, 1) is raised: the far corner of quad (0, 0).
+            heights: Some(
+                heightmap(|vx, vz| if (vx, vz) == (1, 1) { 4.0 } else { 0.0 })
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| u16::from_le_bytes(b))
+                    .collect(),
+            ),
+            layers: None,
+            sky_ids: None,
+            sky_weights: None,
+        };
+        // The near triangle (sx + sz < 1) does not use vertex (1, 1).
+        assert_eq!(cell.height_at(0.9, 0.9), Some(0.0));
+        // On the far triangle it rises to the raised corner.
+        assert_eq!(cell.height_at(2.0, 2.0), Some(4.0));
+        assert_eq!(cell.height_at(1.5, 1.5), Some(2.0));
+        // The far edge of the cell is its own last vertex row, not the border.
+        assert_eq!(cell.height_at(32.0, 32.0), Some(0.0));
+    }
+
+    #[test]
+    fn rejects_overrunning_cells() {
+        let mut block = cell_entry(0, &1u32.to_le_bytes()); // heightmap flag, no data
+        assert!(matches!(
+            Area::parse(&area_file(&[(TAG_CHUNK, block.clone())])),
+            Err(AreaError::Malformed(_))
+        ));
+        block = (100u32).to_le_bytes().to_vec(); // claims 100 bytes, has none
+        assert!(matches!(Area::parse(&area_file(&[(TAG_CHUNK, block)])), Err(AreaError::Malformed(_))));
+        block = cell_entry(255, &0u32.to_le_bytes());
+        block.extend(cell_entry(5, &0u32.to_le_bytes())); // index 261
+        assert!(matches!(Area::parse(&area_file(&[(TAG_CHUNK, block)])), Err(AreaError::Malformed(_))));
+    }
+
+    #[test]
+    fn tiles_and_origins() {
+        assert_eq!(tile_at(-4369.47, -2812.23), Some((0x37, 0x3A)));
+        assert_eq!(tile_at(0.0, -32768.0), Some((0x40, 0)));
+        assert_eq!(tile_at(32768.0, 0.0), None);
+        assert_eq!(tile_origin(0x40), 0.0);
+        assert_eq!(tile_origin(0x37), -4608.0);
+    }
+}

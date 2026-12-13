@@ -1,0 +1,464 @@
+# WildStar UI Lua API (reverse-engineered)
+
+This document describes how `WildStar64.exe` hosts the Lua UI addons. It is a
+reference for the `openstar-lua` crate. Addresses are virtual addresses in the
+shipped 64-bit client (image base 0x140000000, `FUN_<addr>` = function start as
+Ghidra names it). Facts carry their source; guesses are marked **PROVISIONAL**.
+
+The full machine-generated list (every native table, function address, enum,
+event signature, and the PreGame cross-reference) is in
+[`docs/lua_api_catalogue.md`](docs/lua_api_catalogue.md). Regenerate it with
+the scripts in `tools/lua_api/` (see "Regenerating" at the end).
+
+## 1. Lua variant
+
+| Item | Finding | Source |
+|---|---|---|
+| Version | Stock PUC-Rio **Lua 5.1.4** | `"$Lua: Lua 5.1.4 Copyright (C) 1994-2008 ..."` @0x140a121af; `_VERSION = "Lua 5.1"` @0x140c3a3a8 |
+| State creation | Custom `luaL_newstate`: FUN_1400598c0, allocator FUN_140058040 (forwards to the engine heap FUN_14018c320), panic FUN_140058070 | FUN_1400f1a80 (CLuaState init) |
+| Standard libs | `luaL_openlibs` FUN_14078b630 iterates the list @0x140b50620: base, package, table, io, os, string, **bit32**, math, debug | table @0x140b50620/0x140b50630 |
+| `io` | **Removed**: its opener is a stub (`xor eax,eax; ret` @0x140001ba0), so there is no `io` global | disassembly |
+| `coroutine` | **Absent**: the base opener FUN_140794fe0 does not register it; the coroutine `luaL_Reg` @0x140b50b50 has no code reference | xref scan |
+| `os` | Trimmed to `clock`, `date`, `difftime`, `time` (no `execute`/`remove`/`rename`/`getenv`/`exit`/`tmpname`) | table @0x140b50dd0 |
+| `bit32` | Back-ported Lua 5.2 `bit32` (12 functions: `arshift` ... ) | table @0x140b507b0 |
+| `_G` | assert, collectgarbage, dofile, error, gcinfo, getfenv, getmetatable, loadfile, load, loadstring, next, pcall, print, rawequal, rawget, rawset, select, setfenv, setmetatable, tonumber, tostring, type, unpack, xpcall, plus ipairs/pairs/newproxy | table @0x140b50be0 |
+| `debug` | Full 5.1 debug library (14 entries) | table @0x140b506c0 |
+| `package` | Present, default `package.path` `".\?.lua;!\lua\?.lua;..."` @0x140c3a728. Addons rely on `require` for engine libs (see 2b) | table @0x140b50e20 |
+| Watchdog | A count hook (`LUA_MASKCOUNT`, every 100 instructions, hook FUN_1400f45f0) raises `"Lua event handler has exceeded %d ms."` after **15000 ms**, or **2500 ms** (0x9c4) when the UI manager flag at +0x188 is set | FUN_1400f45f0 |
+
+Not changed, as far as checked: the VM, `string`, `table`, `math`.
+`dofile`/`loadfile`/`loadstring` are still present in `_G`. Whether `dofile`
+and `loadfile` can reach the file system through the engine's file layer was
+not checked (**PROVISIONAL**: they look like stock `fopen`-based code).
+
+Implication for Openstar: a stock Lua 5.1 interpreter (e.g. `mlua` with
+`lua51`) matches. Remove `io` and `coroutine`, trim `os`, and add a `bit32`
+module.
+
+Implemented in `crates/lua/src/stdlib.rs`, with two deliberate deviations
+for memory safety (the shipped UI uses neither):
+- `debug` keeps only `traceback`, `getinfo`, `getlocal` and `gethook`;
+  `getregistry`, `setmetatable`, `setupvalue`, `sethook` and the rest can
+  corrupt host userdata or replace the watchdog hook.
+- `package` cannot load native modules: `loadlib` and the C searchers are
+  removed. Lua-file `require` and `package.preload` behave as stock.
+
+The watchdog defaults (`crates/lua/src/profiler.rs`) match the client: a
+check every 100 instructions and the same error message after 15000 ms.
+
+## 2. How natives are registered
+
+Each UI environment owns a **CUIMgr** (0xe30 bytes, constructor FUN_1400e2ef0,
+named `"ApolloMgr #%d"`). It holds the `CLuaState` at +0x180 and the
+`lua_State*` at +0x190, the addon manager at +0x9c0/+0x9e0, and the event
+multimap at +0xce0. All managers are listed in the global DAT_140c63650
+(+0x2f8 vector, +0x300 count; +0x308/+0x310 is the addon currently running).
+**Every native function first scans that list for the manager whose
+`lua_State` matches its `L`.** So natives are per-environment, not per-addon.
+
+Lua C API addresses (useful when reading decompiled natives):
+`luaL_register` FUN_140057020, `luaL_newmetatable` FUN_1400569b0, `luaL_ref`
+FUN_1400578c0, `luaL_unref` FUN_1400579e0, `lua_pushlstring` FUN_140058710,
+`lua_createtable` FUN_140058900, `lua_call` FUN_140061d30, `lua_error`
+FUN_14005ab30, `index2adr` FUN_1400580e0, `luaH_new` FUN_14005c1b0,
+`luaV_settable` FUN_14005ea50, `luaC_step` FUN_14005e2c0,
+`luaF_newCclosure` FUN_140060ab0. In `lua_State`, +0x10 is `top` and +0x78 is
+the globals table.
+
+Mechanisms (all confirmed in decompilation):
+
+a. **Libraries**: `luaL_register(L, "Name", luaL_Reg[])`. This also sets
+   `package.loaded.Name`, so `require "Name"` works afterwards.
+b. **Lazy libraries**: `package.preload[name] = opener` via FUN_1400f2440
+   (CLuaState*, name, opener). This is why addons start with
+   `local X = require "X"`. 92 preload names in total.
+c. **Plain globals**: FUN_1400e9c20(CUIMgr*, luaL_Reg*, count) pushes each
+   function as a closure into `_G`. The array is counted, not NULL-terminated.
+d. **Userdata classes**: `luaL_newmetatable("Game.X" | "Apollo.X" | "Client.X")`,
+   `mt.__index = mt`, the methods are set from a `luaL_Reg`, and then a small
+   static library is registered (usually `{is, new}` or `{is}`, e.g.
+   `Unit.is`). Most classes define `__eq` and `__gc`.
+e. **Window classes**: the 151-entry base window method table @0x140c56a80 is
+   merged with the subclass table, and both go into
+   `luaL_newmetatable("Apollo.<Class>")`. Every window userdata therefore has
+   all base `Window` methods.
+f. **Enums**: there are three shapes.
+   - Inline `createtable` + `t[key] = number`.
+   - FUN_1400eff50(L, _, key, int).
+   - Reflection enums via FUN_1400f0490(L, _, name, desc, count), where
+     `desc` is `{wchar_t* name; int value;}` with a 16-byte stride.
+
+   FUN_1400f06f0(L, _, wide key, int) sets one field. It is used both for
+   enums and to build return tables.
+g. **Engine-data enums**: some constants are generated at run time from the
+   engine's reflection registry, so they cannot be listed statically. Examples:
+   - The `Sound.PlayUI*` constants, from the `SoundUIContext` enum
+     (FUN_140121730).
+   - The `AccountItemLib.CodeEnum*` tables (FUN_1404e7f60).
+
+   **PROVISIONAL**: the values have to come from game data or a capture.
+
+### Environments
+
+All callers of the CUIMgr constructor:
+
+| Environment | Setup function | Extra registration |
+|---|---|---|
+| Base (every env) | FUN_140119860 | `Apollo` (+ enums DragDropQueryResult, DragDropCancelReason, AddonLoadStatus), WindowLocation, ApolloCursor, ApolloTimer, Vector2, Vector3, AaRect, Quaternion, EulerAngles, Time, Sound, CColor, GenericDialog (preload), `Window` (preload, + Anchor_*/TPT_*/CodeEnumArrangeOrigin/MoveMethod), the Apollo window classes (Window, Button, EditBox, MenuBarWindow, GridWindow, ProgressBar, TreeControl, SliderBar, Spinner, ComboBox, ModelWindow, IconListBox, TabWindow, MLWindow, XmlDoc, TickerWnd, ColorPicker, MovieWindow). The constructor also adds `Menu` and `ApolloColor`. Global `GetLoadingModuleFolder` (table 0x140c57760) is registered in every environment. |
+| Console | FUN_14002a3d0 | console callbacks (OnConsoleInputReturn ...) |
+| ErrorScreen | FUN_140033780 | stratum ErrorScreen |
+| **PreGame** | FUN_14003e2c0 (singleton DAT_140c63618), FUN_140040310 | see section 5 |
+| Options | FUN_140042520 | 35 globals @0x140c567e0 (CallConfigure..DoAddonsHaveErrors), OptionsScreen lib, DemoSummary (preload), AlienFxLib, AccountItemLib; addon `ProtectedAddons\Options` |
+| In-game (GameMgr) | FUN_1404218a0 | 68 globals @0x140c59af0 (Print, ...), 38 `Event_*` globals @0x140c59100 (callback FUN_140422f30), class preloads FUN_14050a3c0, lib preloads FUN_14050b520 (GameLib, ...) |
+| Storefront | FUN_140434a00 | 7 globals @0x140c59360 |
+| Gacha | FUN_140727a70 | 5 globals @0x140c5ebf0 |
+
+### Catalogue summary
+
+- 225 native function tables with 3548 entries: libraries, class methods and
+  global sets. Examples: `Apollo` 70, `GameLib` 241, `Game.Unit` 276, the base
+  `Window` methods 151.
+- 237 enum tables with 1977 values, plus 517 loose fields.
+- 689 distinct events fired from C++ with a format string. This is a lower
+  bound: arguments built in registers are missed.
+
+All of it is listed in `docs/lua_api_catalogue.md`.
+
+## 3. Addon loading and lifecycle
+
+1. **Discovery.** Addon folders come from `Addons.xml` (FUN_1401380c0 and
+   FUN_140138940; attributes `Addon`, `Folder`, `Carbine`, `LoadOnStart`,
+   `LoadCondition`, `IgnoreVersionForceLoad`, `SubLoc`, `APIVersion`). User
+   addons are under `%APPDATA%\NCSOFT\WildStar\Addons`, built with path format
+   `L"%s\\%s\\%s\\%s"` in FUN_1400446d0 and FUN_140135ad0. The engine adds
+   built-in addons itself with FUN_1401395d0(addonMgr, folder, name, flag, 2, 0, 0).
+2. **toc.xml.** Parsed by FUN_140135ad0. Root `<Addon>` has the attributes
+   `APIVersion`, `Author` (default `[Unknown]`), `Version`, and
+   `FrontEndScreen` (PreGame addons) / `ExternalTool` / `OptionsScreen`.
+   Child elements are `<Script Name=.../>` (in file order), `<Form>` /
+   `<FormXMLFile>`, `<SpriteXMLFile>` and `<ReplaceAddon>`.
+3. **Run.** Each `Script` runs as a chunk in the environment's shared
+   `lua_State`; there is no per-addon environment table. A script calls
+   `Apollo.RegisterAddon(tAddon, bHasConfigure, strConfigureText, tDependencies)`
+   (FUN_14013b140), which does `luaL_ref` on the table, creates the addon
+   record (FUN_140137c20) and records dependency names. FUN_140134800 binds
+   the callback names `OnLoad`, `OnRestore`, `OnSave` and
+   `GetAsyncLoadStatus`, plus `OnConfigure` when bHasConfigure is set.
+   `OnDependencyError` is called if a dependency is missing (FUN_140137770).
+4. **Load all.** FUN_140139ae0 calls `OnLoad` once every script has run, in
+   dependency order (**PROVISIONAL**: ordering details not traced).
+   `GetAsyncLoadStatus` is polled when present. `Apollo.GetAddonInfo` exposes
+   the record fields `arErrors`, `arReplacedAddons`, `bCarbine`,
+   `bHasConfigure`, `bIgnoreVersion`, `bLoadOnStart`, `bRunning`, `eStatus`,
+   `fCallTimePerFrame`, `fCallTimePerSecond`, `fLastModified`,
+   `fLongestCall`, `fTotalTime`, `nAPIVersion`, `nMemoryUsage` and
+   `nTotalCalls` (FUN_14013bd30).
+5. **Forms.**
+   - **XmlDoc.CreateFromFile(path)** (FUN_14012d680) resolves `path` relative
+     to the running addon's folder (current addon at DAT_140c63650+0x310,
+     joined with `\`). It returns nil and logs `"Asset does not exist"` if the
+     file is missing.
+   - **xmlDoc:RegisterCallback("OnDocLoaded", self)** (FUN_14012f270) creates
+     a unique internal event name `"ADL_%d"` and registers it like an event
+     handler. When the document finishes its (asynchronous) load, the engine
+     fires that event, which calls `self:OnDocLoaded()`. If the document is
+     already loaded, it queues the call instead (FUN_14012a290 /
+     FUN_14012a180). **PROVISIONAL**: exactly which frame the callback runs on.
+   - **Apollo.LoadForm(xmlDocOrFile, strFormName, parent, tHandler)**
+     (FUN_14011cf30):
+     - arg 1 is either an XmlDoc userdata (FUN_1400f5890) or a file-name
+       string (FUN_1400f52e0).
+     - arg 3 is a parent window userdata or a string (stratum/parent name),
+       or nil.
+     - arg 4 is the handler table (stored with `luaL_ref`).
+     - Returns the new window userdata, or nil.
+     - The XML event names (`<Event Name="ButtonSignal" Function="OnX"/>`)
+       resolve against the handler table.
+6. **Reload/diagnostics.** The console commands `pregamereloadui` and
+   `pregameGetLuaErrors` exist (FUN_14003d9b0).
+
+## 4. Event dispatch
+
+- **Apollo.RegisterEventHandler(strEvent, strHandler, tObj)** is
+  FUN_140119b60.
+  - It takes a `luaL_ref` on tObj, then FUN_1400e8d60 maps the name to the
+    80-entry built-in window event table PTR_DAT_140c2c4d0. Index 0 (`"UDE"`)
+    means "user-defined"; ApplicationWindowSizeChanged, WindowLoad,
+    ButtonSignal, ..., ModelLoaded are built-in.
+  - FUN_1400eb7d0 stores (event, handler name, addon, ref) in the multimap at
+    CUIMgr+0xce0.
+  - `RemoveEventHandler` undoes this. Timers (`Apollo.RegisterTimerHandler`,
+    `ApolloTimer.Create`) use the same mechanism.
+- **C++ fires** an event with FUN_1400ea3e0(CUIMgr*, "Event", fmt, ...),
+  which goes through FUN_1400ea400 (va_list form).
+  1. It iterates the handlers for that name.
+  2. It skips addons whose status is <= 5 (not running).
+  3. It sets the current addon (used for per-addon time accounting and
+     relative paths).
+  4. It calls FUN_1400f3040.
+- **FUN_1400f3040** gets `obj[handlerName]` from the registry reference and
+  calls it as a method (`self` first). With ref -2 it calls a global function
+  instead. The call goes through `pcall` (FUN_1400f2730) with error handler
+  FUN_1400f3ff0. It returns "handled".
+- **Format string.** There is one character per argument; after a `>` come
+  the expected return values. For example, `LoginError` is `"S>b"`: the
+  handler returns a bool, matching `return false` in Login.lua.
+  Per-character marshallers live at CLuaState+0x28+ch*8 (FUN_1400f1b30,
+  base set FUN_1400f16e0).
+
+| Code | Type |
+|---|---|
+| `i` | integer |
+| `b` | boolean |
+| `f` | number |
+| `s` | string |
+| `S` | string (from UTF-16) |
+| `T` | table |
+| `C`, `c` | CColor |
+| `2` | Vector2 |
+| `v` | Vector3 |
+| `q` | Quaternion |
+| `E` | EulerAngles |
+| `r` | AaRect |
+| `A` | Client.ScreenModelActor (PreGame) |
+| `W`, `K`, `X` | **PROVISIONAL**: unknown (base set) |
+
+  Game userdata codes (`Q` Quest, `Z` Game.Guild, `m` Money, `o`/`O`
+  Game.ItemData, ...) are listed in the catalogue.
+- **Lua-side events.** `PreGameLib.Event_FireGenericEvent(name, ...)`
+  (@0x140040e30) and the in-game `Event_FireGenericEvent` call FUN_1400e9d50.
+  They dispatch any name with the Lua arguments passed through unchanged. Most
+  addon-to-addon events (SelectCharacter, LoadFromCharacter, ShowDialog,
+  Pregame_CharacterSelected, ...) travel this way and have no C++ source.
+- Some events are fired from tiny tail-call thunks, e.g.
+  `AccountCurrencyChanged` at 0x140023d42/0x140426b2e/0x1404356a2. The scanner
+  counts these; see `scan_lua_envs.py`.
+
+## 5. PreGame (login, realm select, character select/create)
+
+The setup is FUN_140040310:
+
+1. Create the CUIMgr.
+2. Add strata.
+3. FUN_14003e5b0 registers the PreGame libraries.
+4. Register `GetLoadingModuleFolder`.
+5. Load the `Util` addon (`UI\Util`: Util.lua, Promise.lua,
+   ItemWindowSubclass.lua).
+6. Load each screen's addons via FUN_1401395d0(mgr, L"PreGame", name, 1, 2, 0, 0).
+7. Run FUN_140139ae0 (load all), then FUN_1400e74a0.
+8. Call the per-screen virtual hook (vtable+0x88), which registers that
+   screen's library.
+
+| Screen | Function | Strata | Addons | Screen library |
+|---|---|---|---|---|
+| Login | FUN_140036bf0 | Top, Login | Login, Credits | Login globals table @0x140c56540: OnLoginReturn ... OnIpVerifyWebsite (23 native form handlers). **PROVISIONAL**: registration site not found. Login.lua drives most of the form through these XML event names. |
+| RealmSelect | FUN_140045760 | Realm, DefaultStratum | RealmSelect | `RealmSelectScreenLib` FUN_140046750: GetRealmList, GetRealmMessages, SetCurrentRealm, SelectRealm, ExitToLogin, ExitToCharacter |
+| Character (select + create) | FUN_140020bc0 | Top, AccountServices, Navigation, DefaultStratum, TempBlocker | Character, CharacterSelection, AccountServices, Credits, MicroStore | FUN_140023c00: `CharacterScreenLib` (32 + enum CodeEnumGameMode), `AccountItemLib` (29), `AlienFxLib` (12), `StorefrontLib` (42, via FUN_1404f2860) |
+
+PreGame-wide libraries (FUN_14003e5b0):
+
+- `PreGameLib` (18 functions):
+  - IsDemo, GetDemoType, SetMusic, GetTimeBasedSeed, InvokeOptions,
+    GetVersionString, Event_FireGenericEvent, String_GetWeaselString,
+    GetLastRealmMessages, GetRandomName, GetGameMode, GetTextTypeMaxLength,
+    GetTextTypeMinLength, OnEULA, OnEULAClose, OnCredits, HideCredits,
+    GetCredits.
+  - Enums: CodeEnumMusic, CodeEnumGender, CodeEnumFaction, CodeEnumRace,
+    CodeEnumClass, CodeEnumCreationGearSet, CodeEnumRealmPopulation,
+    CodeEnumRealmPVPType, CodeEnumModelSequence, ...
+  - `PreGameLib.uScene`, the `Client.ScreenModelManager` userdata for the 3D
+    scene.
+- Classes:
+  - `Client.ScreenModelManager` (FUN_14004dcf0): AddActorByFile,
+    AddActorByRaceGenderClass, GetActor, SetCameraPosition,
+    SetCameraFoVNearFar, SetMap, RemoveAllActors, SetMapTimeOfDay.
+  - `Client.ScreenModelActor` (FUN_140049d20, 29 methods): SetPosition,
+    FollowActor, AttachToActor, Animate, SetBone, SetLook,
+    SetItemsByCreationId, SetItemsByCreationGearSet, Get/SetBySliderCodes,
+    SetWeaponSheath, SetDefaultSequence, SetMouseInteraction,
+    SetHighlightColor, ...
+  - `Apollo.ActorFixedWindow` (FUN_1400016d0).
+  - Window classes `Apollo.CostumeWindow` (55 methods: character creator
+    preview), `Apollo.CashWindow` and `Apollo.BinkWindow`.
+- `Money` (preload, `Game.Money` userdata, 23 methods).
+
+### PreGame minimum API
+
+Below is what the PreGame + Util addons actually reference (from
+`tools/lua_api/scan_addon_usage.py`, cross-checked in the catalogue). This is
+the first target for `openstar-lua`.
+
+- **`require` names:** AccountItemLib, AlienFxLib, Apollo, ApolloTimer,
+  CharacterScreenLib, Money, PreGameLib, Sound, StorefrontLib, Window,
+  WindowLocation.
+- **Apollo (12):** AddAddonErrorText, CreateTimer, GetConsoleVariable,
+  GetString, LoadForm, RegisterAddon, RegisterEventHandler,
+  RegisterTimerHandler, StartTimer, StopTimer, StringLength, StringToLower.
+- **PreGameLib:** IsDemo, GetCredits, HideCredits, OnCredits, OnEULA,
+  InvokeOptions, SetMusic, GetGameMode, GetLastRealmMessages, GetRandomName,
+  GetTextTypeMax/MinLength, GetTimeBasedSeed, GetVersionString,
+  Event_FireGenericEvent, String_GetWeaselString, `uScene`, and the enums
+  CodeEnumAccountCurrency, CharacterCreationStart, CharacterModifyResults,
+  CharacterSelectResults, Class, Faction, GameMode, Gender, ModelAttachment,
+  ModelSequence, Music, PlayerPathType, Race, RealmPVPType, RealmStatus and
+  UserText.
+- **CharacterScreenLib (27 of 32):**
+  - Navigation: ExitToLogin, ExitToRealmSelect.
+  - Character management: CreateCharacter, DeleteCharacter, SelectCharacter,
+    RenameCharacter.
+  - Character creation data: GetCharacterCreation(+ById, IdsByValues),
+    GetPlayerPaths, GetBaseCharacterSlots, IsCharacterCreationStartAllowed,
+    IsCharacterName(Part)Valid.
+  - Preview: ApplyCharacterToActor, ApplyCharacterToCostumeWindow.
+  - Realm and account: GetRealmInfo, GetFactionRestriction,
+    GetRealmTransferDestinations, RealmTransfer, GetSubscriptionExpired,
+    GetGameMode, HasReceivedCharacterList, InitiatePTRCharacterCopy,
+    GetFreeLevel50sRemaining, WasDisconnectedForLag.
+  - The CodeEnumGameMode enum.
+- **RealmSelectScreenLib (5):** GetRealmList, GetRealmMessages,
+  SetCurrentRealm, SelectRealm, ExitToCharacter.
+- **AccountItemLib (15 + 4 enums), StorefrontLib (14 + 4 enums), AlienFxLib
+  (CanUse, IsReady, SetLocationColor).** Stubs are enough for
+  login/select/create; these drive the store and account panels.
+- **Small classes:** ApolloTimer.Create, ApolloColor.new, CColor.new,
+  Money.new, Vector3.New/Zero, WindowLocation.new, XmlDoc.CreateFromFile,
+  Window.is, Window.CodeEnumArrangeOrigin, Sound.Play plus `Sound.PlayUI*`
+  constants (engine data, see 2g).
+- **Methods:** 135 distinct method names used on native objects. Most are base
+  Window methods (FindChild, Show, SetText, SetData, SetAnchorOffsets,
+  ArrangeChildrenVert, SetSprite, SetCheck, Grid*, ...), plus ScreenModelActor
+  and CostumeWindow methods and XmlDoc `RegisterCallback`/`IsLoaded`. The full
+  list is in the catalogue.
+- **Events.** The 52 events the PreGame addons register for, with their C++
+  formats where found:
+  - Login and network: LoginError `S>b`, NetworkStatus `S`, RealmListChanged,
+    RealmBroadcast `Si`, QueueStatus `iib`, QueueFinished,
+    SubscriptionExpired, ResolutionChanged `ii`.
+  - Characters: CharacterList `iTTi`, CharacterDelete `ii`,
+    CharacterSelectFail `i`, CharacterCreateFailed `i>b`, CharacterRename
+    `iS`, CharacterDisabled `ib`.
+  - 3D actors: AnimationFinished `Aii`, ActorClicked `Ab`,
+    ActorMouseEnter/Exit `A`.
+  - Account, transfer and store: TransferDestinationRealmList `T`,
+    RealmTransferResult `i`, CREDDRedeemResult `i`, TrustedIPListReady,
+    Character/AccountEntitlementUpdate `TSb`, PTRCharacterCopyQueued,
+    AccountItemUpdate, AccountCurrencyChanged, StoreCatalogReady.
+  - The built-in window event ApplicationWindowSizeChanged.
+  - The rest (SelectCharacter, LoadFromCharacter, ShowDialog,
+    Pregame_CharacterSelected, OpenCharacterCreateBtn, ...) are fired from
+    Lua through `PreGameLib.Event_FireGenericEvent`. `KeyDown` only appears in
+    a comment in Credits.lua.
+
+Names the addons use that are **not** native: `Promise.*`, `LuaEnumState.*`
+and `Item.CodeEnumItem2Family`, which Util defines in Lua.
+
+## Implementation status in `openstar-lua`
+
+| Area | Status |
+|---|---|
+| Lua state, library set, watchdog | Done (`stdlib.rs`, `profiler.rs`); deviations in section 1 |
+| Registration (`luaL_register` / `package.preload`) | Done (`ApiModule::preload`) |
+| toc.xml, script loading, `RegisterAddon`, `OnLoad` in dependency order, `OnDependencyError`, `GetAsyncLoadStatus` polling | Done (`addon.rs`, `runtime.rs`); ordering details **PROVISIONAL** |
+| Event multimap, dispatch to running addons under a caught error, global handlers, `RemoveEventHandler` | Done (`host.rs`) |
+| Named timers and `ApolloTimer` (start on creation) | Done; timer callbacks get no arguments (**PROVISIONAL**) |
+| `Apollo`: addon/event/timer/console-variable/string/key-state functions, `GetAddonInfo`, `RegisterWindowSubclass` (recorded only), enums | Done (`apollo.rs`) |
+| `ApolloColor` | Done (`color.rs`); named colours resolve through the UI colour table (`ApolloColors.xml` + the built-in names) |
+| `PreGameLib`: `Event_FireGenericEvent`, `IsDemo`, `GetGameMode`, all enums, `GetVersionString`, `GetTimeBasedSeed`, `String_GetWeaselString`, `GetLastRealmMessages`, `SetMusic`/`InvokeOptions`/`OnEULA`/`OnCredits` (queued as requests for the client) | Done (`pregame.rs`); `uScene` is a logging stub (no 3D bindings yet) |
+| `Apollo.LoadForm`, `XmlDoc`, `WindowLocation`, `Window` (all 151 base methods), Button, EditBox, MLWindow, Grid, ProgressBar and SliderBar methods; the `Apollo` window functions (`GetScreenSize`, `FindWindowByName`, `GetStrata`, `GetTextWidth`, ...) | Done (`window.rs`, over the `openstar-ui` window tree); other catalogue methods are logged no-ops; see "Window system" below |
+| `Vector3`, `CColor` | Done in Lua over tables (`vector.rs`, `ccolor.rs`); **PROVISIONAL** semantics |
+| `CharacterScreenLib`, `AccountItemLib`, `StorefrontLib`, `AlienFxLib`, `Sound` | Stand-ins in the client (`crates/client/src/charscreen.rs`): enough for Character/CharacterSelection to list, select and enter; store/entitlement data are defaults |
+| `RealmSelectScreenLib`, `Money`, the other window classes (TreeControl, ComboBox, ModelWindow, ...) | Not started |
+| Saved variables (`OnSave` / `OnRestore`) | Not started |
+
+The client runs the PreGame addons from the game data
+(`crates/client/src/lua_host.rs`), one fresh Lua state per screen:
+
+- Login: `UI/Util`, `UI/PreGame/Login`, plus the client's own `LoginWindow`
+  form; strata `Top`, `Login`.
+- Character select: `UI/Util`, `UI/PreGame/Character`,
+  `UI/PreGame/CharacterSelection`; strata `Top`, `AccountServices`,
+  `Navigation`, `DefaultStratum`, `TempBlocker`.
+
+Both load and run with no Lua errors. Login.lua's
+`LoadForm("Login.xml", "WildstarLogo")` returns nil because Login.xml has no
+such form (the logo is a child of `LoginWindow`); the addon never uses the
+result, so the shipped client must behave the same.
+
+### Window system
+
+The forms are drawn by our own retained window tree (`crates/ui`,
+`openstar-ui`) and Vulkan pass (`crates/client/src/ui_render.rs`,
+`ui.wgsl`); egui only hosts the F8 log and F9 profiler overlays.
+
+- **Forms.** `<Forms><Form Class Name ...>` with nested `<Control>`,
+  `<Event Name Function/>` and `<Pixie>`; `zzControl` elements are editor
+  leftovers and are skipped. Edges are `parent edge + point * size + offset`
+  (`L/T/R/BAnchorPoint`/`Offset`), relative to the parent's client area when
+  `RelativeToClient="1"`. `LoadForm(file, name, parent, handler)` takes a
+  colon path for nested forms (`"CreditsHolder:CreditsForm:GroupHeader"`,
+  Credits.lua) and a parent that is a window, a stratum name or nil (the
+  `DefaultStratum`, or the last stratum when there is none). `FindChild`
+  also takes colon paths and searches recursively.
+- **Event dispatch.** A window event goes to the first window from the target
+  upwards that has an `<Event>` binding for it and a handler table; the call
+  is `handler[Function](handler, wndHandler, wndControl, ...)`. Arguments as
+  the addons read them: ButtonSignal `eMouseButton`; MouseButtonDown/Up
+  `eButton, nX, nY, bDoubleClick`; EditBoxReturn/Changed `strText`.
+  `XmlDoc:RegisterCallback("OnDocLoaded", ...)` and `WindowLoad` are queued
+  until the next dispatch (**PROVISIONAL** timing).
+- **Strings.** `TextId` / `Apollo.GetString` keys resolve through
+  `ClientData://DB/LocalizedEnum.tbl` (enum name → `localizedTextId`) and
+  the LTEX file `ClientDataEN://en-US.bin` (`openstar-vfs::ltex`). Weasel
+  strings (`String_GetWeaselString`) substitute `$1`..`$9` with an optional
+  type letter (`$1n`, `$2c`, seen: `n c f t p s`); only plain substitution is
+  implemented (**PROVISIONAL**: no plural/gender forms).
+- **Colours.** `ApolloColors.xml` plus the client's built-in names (table at
+  0x140b581d0).
+- **The native login form.** `LoginWindow` (`UI/ClientLoginForms.xml`) is
+  driven by the client's handler table at 0x140c56540: OnLoginReturn,
+  OnLoginTab, OnLoginEscape, OnLoginSaveCheck, OnLoginOptions, OnEULA,
+  OnEULAAccept/Decline, OnCredits, OnIpVerifyOkay, OnSaveIpCheck,
+  OnOtpAuthInputA..J, OnOtpAuthSubmit/Cancel/Backspace and
+  OnCharacterDeleteYes/No. We implement Return (log in with the Account and
+  Password edit boxes), Tab and Escape; the others log. `CapsLockIndicator`
+  is shown while Caps Lock is on.
+- **MLWindow `SetText`** parses markup: CharacterSelect.lua:306 passes
+  `<P Align="Center"><T ...>` to `RealmLabel:SetText`.
+- Not done: grids, tooltips, easing curves for `TransitionMove`
+  (linear, **PROVISIONAL**), drag and drop, the 3D model windows.
+
+## 6. Open questions
+
+- Where the Login handler table @0x140c56540 is registered. (What it
+  handles is in "Window system" above: the `LoginWindow` form's events.)
+- The marshaller codes `W`, `K`, `X`, `y`, `F`, `@`, `e`, `M` and `U` have no
+  type string. (`U` is presumably Game.Unit.)
+- `PreGameLib.CodeEnumGameMode`, `CharacterScreenLib.CodeEnumGameMode`,
+  `AccountItemLib.CodeEnum*` and `Sound.PlayUI*` are filled at run time from
+  engine data. Their values need game data or a capture of the real client
+  (e.g. a Frida dump of the tables after login).
+- The exact order and timing of OnLoad, OnDocLoaded and
+  GetAsyncLoadStatus.
+- The arguments and return shapes of most natives are not decompiled; only
+  names and addresses are. Decompile on demand, starting with the PreGame
+  minimum set.
+- Not cross-checked yet against the community API docs
+  (Hammster/wildstar-api-docs).
+
+## Regenerating
+
+The binary is `Client64/WildStar64.exe` (never commit it or its output).
+Write JSON to a scratch directory outside the repo.
+
+```sh
+python -I tools/lua_api/scan_lua_regs.py   Client64/WildStar64.exe $T/regs.json [$T/regs.md]
+python -I tools/lua_api/scan_lua_envs.py   Client64/WildStar64.exe $T/regs.json $T/envs.json
+python -I tools/lua_api/scan_marshallers.py Client64/WildStar64.exe $T/marsh.json
+python -I tools/lua_api/parse_enums.py     <dir of Ghidra pseudocode <addr>.c> Client64/WildStar64.exe $T/envs.json $T/enums.json
+python -I tools/lua_api/scan_addon_usage.py <dumps>/UI/PreGame $T/pregame_usage.json
+python -I tools/lua_api/build_catalogue.py $T/regs.json $T/envs.json $T/enums.json $T/marsh.json $T/pregame_usage.json docs/lua_api_catalogue.md
+```
+
+`parse_enums.py` needs Ghidra pseudocode of the enum-building functions (the
+callers of FUN_1400eff50, FUN_1400f0490 and FUN_1400f06f0). Every other script
+reads only the PE file.

@@ -139,6 +139,21 @@ impl Archive {
         files.into_iter().find(|f| f.name.eq_ignore_ascii_case(last))
     }
 
+    /// The files directly inside a `/`-separated (or `\`) directory path, matched
+    /// case-insensitively. `None` if the directory does not exist; an empty
+    /// path lists the root.
+    pub fn list_dir(&self, path: &str) -> Option<Vec<FileEntry>> {
+        let mut block = self.root_block;
+        for part in path.split(['/', '\\']).filter(|p| !p.is_empty()) {
+            let (dirs, _) = self.read_dir(block);
+            block = dirs
+                .into_iter()
+                .find(|d| d.name.eq_ignore_ascii_case(part))?
+                .block;
+        }
+        Some(self.read_dir(block).1)
+    }
+
     /// Every file in the archive, paired with its full `/`-separated path.
     pub fn walk(&self) -> Vec<(String, FileEntry)> {
         let mut out = Vec::new();

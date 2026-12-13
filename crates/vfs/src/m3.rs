@@ -41,18 +41,40 @@ pub struct Model {
     pub bones: Vec<Bone>,
     /// Animation sequence headers (empty for static models).
     pub animations: Vec<Animation>,
-    /// Whether the model carries a physics table (header slot `0x328`, count > 0).
-    /// WildStar drives tails/ears/hair as soft-body "dangle" chains from that
-    /// table at runtime; we don't simulate it yet, so this gates the interim that
-    /// holds such chains at their bind pose instead of flinging the raw keyframes.
-    /// The table's full layout (4 chains of `{boneCount, rootBone, stiffness,
-    /// damping, …}` behind nested pools) is documented but not yet parsed.
-    pub has_physics: bool,
+    /// Cameras the model carries (header slot `0x328`): the PreGame camera rigs
+    /// (`Camera_Login.m3` id 6, `CharacterCreation_MainScene.m3` id 7) and the
+    /// portrait cameras every player body and creature ships. Look up by id with
+    /// [`Model::camera`].
+    pub cameras: Vec<Camera>,
+    /// Attachment points (header slot `0x260`): where other models attach
+    /// (`AttachToActor` / `FollowActor` in the PreGame Lua). Look up by id with
+    /// [`Model::attachment`].
+    pub attachments: Vec<Attachment>,
     /// Geoset look-up table (header slot `0x200`, one `u32` per geoset id): low 16
     /// bits = the geoset's **key** (0 = never drawn unless a key selects it… see
     /// [`Model::geoset_key`]), bit 16 = on by default. Indexed by
     /// [`Submesh::geoset_id`]. Empty when the model has no geosets.
     pub geoset_lut: Vec<u32>,
+    /// Texture-coordinate animations (header slot `0x1E0`), indexed by
+    /// [`Submesh::uv_animations`].
+    pub texture_animations: Vec<TextureAnimation>,
+}
+
+/// One texture-coordinate animation (header slot `0x1E0`, 152-byte records).
+/// Its tracks have the bones' formats and are read by the same functions in
+/// the client's per-frame update (`FUN_140300fd0`, the `0x20` step): scale
+/// at `+0x08` (`FUN_140306eb0`, default 1), rotation at `+0x38`
+/// (`FUN_140307280`, default identity) and translation at `+0x68`
+/// (`FUN_140307720`, default 0). The track after each (`+0x20`, `+0x50`,
+/// `+0x80`) blends further sequences in and is not read. The client builds
+/// `M = scale · rotation · translation` (row vectors) and gives a layer
+/// `D · M⁻¹ · D` (`FUN_1401afc20` inverts; `D` maps v to 1 − v,
+/// `DAT_140dc0d60`), after the layer's UV-mode matrix (`FUN_1403283c0`).
+#[derive(Debug, Clone, Default)]
+pub struct TextureAnimation {
+    pub scale: Vec<(u32, [f32; 3])>,
+    pub rotation: Vec<(u32, [f32; 4])>,
+    pub translation: Vec<(u32, [f32; 3])>,
 }
 
 impl Model {
@@ -126,11 +148,81 @@ impl Animation {
     }
 }
 
+/// A camera carried by a model: it sits on a bone and looks down that bone's
+/// −Z with +Y up (verified on `Camera_Login.m3`).
+///
+/// Record layout (56 bytes; checked on 9 models, every record agreeing with the
+/// id lookup at slot `0x338`): id `u16@0`, bone `u16@2`, projection `u32@4`
+/// (0 perspective, else orthographic), aspect `f32@8`, a FOV track descriptor
+/// `@0x10` (half-float radians), orthographic size `f32@0x28`, near
+/// `f32@0x2C`, far `f32@0x30`. The client's camera evaluator
+/// (`FUN_1402fc550`) builds its projection from these: `cot(fov/2)` on y, so
+/// the FOV is vertical; an orthographic camera uses `2 / size` instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Camera {
+    /// The camera id the scripts ask for (`AttachCamera(6)` =
+    /// `ModelCamera_Cinematic`, `7` = `Cinematic_01`; portraits use 1, 2, 4, 5).
+    pub id: u16,
+    /// Index into [`Model::bones`] of the bone that carries the camera.
+    pub bone: usize,
+    /// Authored aspect ratio (1.778 on the PreGame rigs, 1.0/1.333 on portraits).
+    pub aspect: f32,
+    /// Vertical field of view in radians, keyed by ms on the model's
+    /// animation timeline (vertical per `FUN_1402fc550`).
+    pub fov: Vec<(u32, f32)>,
+    /// Orthographic projection (record `+0x04` non-zero) instead of perspective.
+    pub orthographic: bool,
+    /// Orthographic view height (`+0x28`; 0.1 on every perspective camera seen).
+    pub ortho_size: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl Camera {
+    /// The field of view (radians) at `time_ms`: linear between keys, held
+    /// before the first key and after the last. `None` if the track is empty.
+    pub fn fov_at(&self, time_ms: u32) -> Option<f32> {
+        let (first, last) = (self.fov.first()?, self.fov.last()?);
+        if time_ms <= first.0 {
+            return Some(first.1);
+        }
+        if time_ms >= last.0 {
+            return Some(last.1);
+        }
+        let next = self.fov.iter().position(|&(t, _)| t > time_ms)?;
+        let (t0, v0) = self.fov[next - 1];
+        let (t1, v1) = self.fov[next];
+        let f = (time_ms - t0) as f32 / (t1 - t0) as f32;
+        Some(v0 + (v1 - v0) * f)
+    }
+}
+
+/// An attachment point: a bone other models attach to by id.
+///
+/// Records are 4 bytes, `(id u16, bone u16)`; slot `0x270` holds a `u16`
+/// id → record lookup (checked to agree on 7 models). Ids are the client's
+/// `ModelAttachment` enum (`PropMisc01` = 17, `FXMisc07` = 70, …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: u16,
+    /// Index into [`Model::bones`].
+    pub bone: usize,
+}
+
 /// A single decoded vertex.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    /// Tangent (slot 1) and bitangent (slot 3), octahedron-packed like the
+    /// normal; `[0; 3]` when absent. `ModelVS` decodes and skins them like the
+    /// normal and passes them to the deferred `ModelPS`, which rebuilds the
+    /// normal-mapped normal as `x·T + y·B + z·N` from the normal map's A (x)
+    /// and G (y) (shader 1465; vs112 outputs o8/o9). **PROVISIONAL**: that
+    /// slot 1 is T and slot 3 is B is from the reference viewer's field names,
+    /// not traced through the client's vertex repack.
+    pub tangent: [f32; 3],
+    pub bitangent: [f32; 3],
     pub uv0: [f32; 2],
     pub uv1: [f32; 2],
     /// Up to four bone indices (into [`Model::bones`]) this vertex is skinned to,
@@ -139,6 +231,19 @@ pub struct Vertex {
     /// The weight for each entry of [`bone_indices`](Self::bone_indices), summing
     /// to ~1. `[1, 0, 0, 0]` on an unskinned model (rigid to bone 0).
     pub bone_weights: [f32; 4],
+    /// Vertex colour (slot 6) as the shader sees it, RGBA: the file stores the
+    /// bytes in B, G, R, A order (see [`read_bgra4`]). The client's vertex shader doubles the
+    /// RGB (`ModelVS` scales it by `(2, 2, 2, 1)`), so 128 is neutral; the
+    /// pixel shader multiplies lit colour by it and opacity by its alpha.
+    /// `[128, 128, 128, 255]` when absent (**PROVISIONAL**: the engine's default
+    /// stream for a missing slot is not confirmed).
+    pub colour: [u8; 4],
+    /// Layer blend weights (slot 7; `ModelPS` input `v5`), x, y, z, w as the
+    /// shader sees them: the file stores them in z, y, x, w byte order (see
+    /// [`read_bgra4`]). x/y/z weight
+    /// the base layers' height blend, w scales the top layer. `[255; 4]` when
+    /// absent (**PROVISIONAL**, as for `colour`).
+    pub blend_weights: [u8; 4],
 }
 
 /// A contiguous slice of the index buffer drawn with one material.
@@ -168,9 +273,30 @@ pub struct Submesh {
     /// Render flags (record `+0x38`): `0x02` hidden in the main pass, `0x04`
     /// hidden by the renderer, `0x08` hidden in the shadow pass.
     pub flags: u8,
+    /// Per-layer texture animation (record `+0x30`, four `u16`s): an index
+    /// into [`Model::texture_animations`], or `0xFFFF` for none
+    /// (`FUN_1403283c0` reads it for each of the material's layers).
+    pub uv_animations: [u16; 4],
+    /// Per-layer texture-coordinate set (record `+0x28`, four `u16`s):
+    /// 1 = the first set, 2 = the second, 3 = the default (the first). See
+    /// [`Submesh::layer_uses_uv1`].
+    pub layer_uv_sets: [u16; 4],
 }
 
 impl Submesh {
+    /// Whether material layer `layer` samples the vertex's second
+    /// texture-coordinate set. The client's shader key (`FUN_14030e510`)
+    /// sets one bit per layer where this field is `2`, and the `ModelVS`
+    /// variants with that bit read the layer's UVs from TEXCOORD1 (checked
+    /// against the key→shader map: key 8268, the login planet's `[1, 2, 3, 3]`
+    /// submeshes, is variant 316, which reads layer 1 from TEXCOORD1; key
+    /// 8324, the char-select room's `[2, 1, 3, 3]`, is variant 372, which
+    /// reads layer 0 from it). In the PreGame models only submeshes whose two
+    /// UV sets differ carry values other than 3.
+    pub fn layer_uses_uv1(&self, layer: usize) -> bool {
+        self.layer_uv_sets.get(layer) == Some(&2)
+    }
+
     /// Not drawn in the main (colour) pass (flag `0x02`).
     pub fn hidden_in_main_pass(&self) -> bool {
         self.flags & 0x02 != 0
@@ -184,9 +310,48 @@ pub struct Material {
     pub type_id: u32,
     pub flags: u32,
     pub blend: u32,
+    /// Layer-combine mode (record `+0x10`). The client maps it through
+    /// `DAT_140b64088` to the pixel-shader family that combines the layers
+    /// (`FUN_14030e690`); see [`Material::combine_family`].
+    pub combine: u32,
+    /// The two lighting-material ids (record bytes `+0x18` and `+0x1C`): rows
+    /// of the client's `Art\Dev\MaterialConstant` / `MaterialData` lighting
+    /// tables. The deferred `ModelPS` writes both to the G-buffer (cb1[28].xy,
+    /// from the runtime material's `+0x58`/`+0x59` in `FUN_1403283c0`) with
+    /// layer 0's shader channel as the mix between them, and
+    /// `LightSunSkyPS` lights each pixel by those rows.
+    /// **PROVISIONAL**: that these file bytes become the runtime `+0x58`/`+0x59`
+    /// is inferred from the values (the planet's 43/4, the sky domes' 1/1),
+    /// not traced through the loader; the client may also remap the ids
+    /// through a renderer table (`+0x8d8`), assumed to be the identity.
+    pub light_ids: [u8; 2],
 }
 
 impl Material {
+    /// The `ModelPS` layer-combine family for [`Material::combine`]
+    /// (`DAT_140b64088`: modes 0..11 → 0, 1, 2, 3, 4, 5, 6, 6, 7, 7, 8, 8; out of
+    /// range → 0, as `FUN_14030e690` leaves it).
+    pub fn combine_family(&self) -> u32 {
+        const FAMILY: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 6, 7, 7, 8, 8];
+        FAMILY.get(self.combine as usize).copied().unwrap_or(0)
+    }
+
+    /// Whether layer `i` takes any channel from its textures (a non-zero
+    /// source). The client sets a shader-key bit per such layer
+    /// (`FUN_14030e690`; layer 1 only in families above 0, layers 2–3 only
+    /// above 5), and only those layers' channels read the textures: the
+    /// others use their constant terms alone.
+    pub fn layer_reads_textures(&self, i: usize) -> bool {
+        let family = self.combine_family();
+        let allowed = match i {
+            0 => true,
+            1 => family > 0,
+            2 | 3 => family > 5,
+            _ => false,
+        };
+        allowed && self.layers.get(i).is_some_and(|l| l.sources.iter().any(|&s| s != 0))
+    }
+
     /// Blend mode 1: alpha-tested cutout (reference `BlendAlphaTest`, ref 0.5).
     pub fn is_alpha_tested(&self) -> bool {
         self.blend == 1
@@ -222,6 +387,16 @@ pub struct MaterialLayer {
     pub channel_values: [Option<f32>; 5],
     /// First key of the layer's glow-colour track (layer `+0x108`, RGB floats).
     pub glow_colour: Option<[f32; 3]>,
+    /// First key of the four scalar tracks after the gates (layer `+0xA8`,
+    /// `+0xC0`, `+0xD8`, `+0xF0`). `ModelPS` uses the first two as the height
+    /// blend's per-layer scale (`max(v, 0)`) and offset (`v + 0.001`)
+    /// (`FUN_1403283c0`, layer constants at floats 96..103); the other two are
+    /// passed through unused by the shaders read so far.
+    pub extra_values: [Option<f32>; 4],
+    /// UV transform mode (layer `+0x120`, default 3): indexes a 0x40-byte table
+    /// of per-layer texture-coordinate transforms (`DAT_140c79e10`, filled at
+    /// start-up) that `ModelVS` applies. The table's contents are not decoded.
+    pub uv_mode: u32,
 }
 
 impl MaterialLayer {
@@ -250,7 +425,52 @@ impl MaterialLayer {
             _ => (0, 0.0),
         }
     }
+
+    /// The client's per-channel constant for this layer: a vector the pixel
+    /// shader dots with `(colour.a, normal.b, normal.r, 1)` sampled from this
+    /// layer's two textures to get the channel's value (`FUN_1403282e0` fills
+    /// it; `ModelPS` reads it as `cb1[4·channel + layer]`). Source 0 is the
+    /// constant `(0, 0, 0, value)`; a sampled source is scaled by the channel's
+    /// value only when its gate is set. An empty value track keeps the state's
+    /// initial value, [`CHANNEL_DEFAULTS`].
+    pub fn channel_selector(&self, channel: usize) -> [f32; 4] {
+        let source = self.sources[channel] as usize;
+        let selector = CHANNEL_SOURCE_SELECTORS
+            .get(source)
+            .copied()
+            .unwrap_or(CHANNEL_SOURCE_SELECTORS[0]);
+        if source == 0 || self.gates[channel] != 0 {
+            let value = self.channel_values[channel].unwrap_or(CHANNEL_DEFAULTS[channel]);
+            selector.map(|x| x * value)
+        } else {
+            selector
+        }
+    }
 }
+
+/// A channel's value while its track is empty (height, opacity, gloss, glow,
+/// shader). The client evaluates each non-empty layer track every frame into a
+/// per-layer state (`FUN_140300fd0`) and skips empty ones, so these are the
+/// state's initial values (`FUN_1402f39e0`, which allocates it at 0xE0 bytes a
+/// layer). The same initialiser sets the two height-blend tracks after the gates
+/// to 1 (scale) and 0 (offset), and the glow colour to white.
+pub const CHANNEL_DEFAULTS: [f32; 5] = [1.0, 1.0, 1.0, 0.0, 0.0];
+
+/// Channel-source selectors, indexed by a layer's `sources[c]` and dotted with
+/// `(colour.a, normal.b, normal.r, 1)`: 0 constant, 1/2 colour alpha (inverted),
+/// 3/4 normal-map blue (inverted), 5/6 normal-map red (inverted). The client
+/// builds this table on first use in `FUN_1403282e0` (`DAT_140dc0e20`); the
+/// sample vector's order is from `ModelPS` (e.g. permutation 2800 builds it as
+/// `(t0.w, t4.z, t4.x, 1)`).
+pub const CHANNEL_SOURCE_SELECTORS: [[f32; 4]; 7] = [
+    [0.0, 0.0, 0.0, 1.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [-1.0, 0.0, 0.0, 1.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, -1.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, -1.0, 1.0],
+];
 
 /// A texture reference: an archive-qualified path and an optional substitution
 /// slot (`0xFFFF` means "not substitutable", surfaced here as `None`).
@@ -282,9 +502,13 @@ const SLOT_COUNT: usize = 11;
 
 // Vertex slot indices (mask bit positions / field array indices).
 const SLOT_POSITION: usize = 0;
+const SLOT_TANGENT: usize = 1;
 const SLOT_NORMAL: usize = 2;
+const SLOT_BITANGENT: usize = 3;
 const SLOT_BONE_INDICES: usize = 4;
 const SLOT_BONE_WEIGHTS: usize = 5;
+const SLOT_COLOUR: usize = 6;
+const SLOT_BLEND_WEIGHTS: usize = 7;
 const SLOT_UV0: usize = 8;
 const SLOT_UV1: usize = 9;
 
@@ -296,11 +520,21 @@ const SLOT_BONES: usize = 0x180;
 /// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
 const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
+const SLOT_TEXTURE_ANIMATIONS: usize = 0x1E0;
+const TEXTURE_ANIMATION_RECORD_SIZE: usize = 152;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
 const SLOT_GEOSET_LUT: usize = 0x200;
-/// Physics/dangle-chain table (`u32` count at `0x328`, `i64` offset at `0x330`).
-/// Only its presence (count > 0) is read; the chain records are not yet parsed.
-const SLOT_PHYSICS: usize = 0x328;
+/// Attachment points (4-byte records; see [`Attachment`]). The id → record
+/// lookup at `0x270` is not read: ids are unique, so [`Model::attachment`]
+/// searches the records.
+const SLOT_ATTACHMENTS: usize = 0x260;
+const ATTACHMENT_RECORD_SIZE: usize = 4;
+/// Cameras (56-byte records; see [`Camera`]). An earlier reading took these
+/// for physics presets; the id lookup at `0x338` and the PreGame scripts'
+/// camera ids show they are cameras. As with attachments, the lookup is not read.
+const SLOT_CAMERAS: usize = 0x328;
+const CAMERA_RECORD_SIZE: usize = 56;
+const CAMERA_FOV_TRACK: usize = 0x10;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
 
@@ -414,7 +648,16 @@ impl Model {
         let bones = read_bones(bytes)?;
         let bone_map = read_bone_map(bytes)?;
         let animations = read_animations(bytes)?;
-        let has_physics = u32_at(bytes, SLOT_PHYSICS).unwrap_or(0) != 0;
+        // Neither table is needed to draw the model, so a bad one is dropped
+        // with a warning instead of failing the parse.
+        let cameras = read_cameras(bytes, bones.len()).unwrap_or_else(|e| {
+            log::warn!("m3: camera table unreadable: {e}");
+            Vec::new()
+        });
+        let attachments = read_attachments(bytes, bones.len()).unwrap_or_else(|e| {
+            log::warn!("m3: attachment table unreadable: {e}");
+            Vec::new()
+        });
 
         let geometry_count = u32_at(bytes, SLOT_GEOMETRY)? as usize;
         let (vertices, indices, submeshes) = if geometry_count == 0 {
@@ -433,9 +676,24 @@ impl Model {
             aabb_max,
             bones,
             animations,
-            has_physics,
+            cameras,
+            attachments,
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
+            texture_animations: read_texture_animations(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: texture animation table unreadable: {e}");
+                Vec::new()
+            }),
         })
+    }
+
+    /// The camera with this id (`AttachCamera(id)`), if the model carries one.
+    pub fn camera(&self, id: u16) -> Option<&Camera> {
+        self.cameras.iter().find(|c| c.id == id)
+    }
+
+    /// The attachment point with this id, if the model has one.
+    pub fn attachment(&self, id: u16) -> Option<&Attachment> {
+        self.attachments.iter().find(|a| a.id == id)
     }
 
     /// Triangle count across every submesh.
@@ -524,6 +782,7 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
     for i in 0..count {
         let r = data + i * MATERIAL_RECORD_SIZE;
         let type_id = u32_at(bytes, r + 0x08)?;
+        let combine = u32_at(bytes, r + 0x10)?;
         let flags = u32_at(bytes, r + 0x0C)?;
         let blend = u32_at(bytes, r + 0x14)?;
 
@@ -553,6 +812,10 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
                             .map(|v| v.map(|v| v[0]));
                     let glow_colour = first_track_value(bytes, l + 0x108, layer_nested, 3)
                         .map(|v| [v[0], v[1], v[2]]);
+                    let extra_values =
+                        std::array::from_fn(|k| first_track_value(bytes, l + 0xA8 + k * 0x18, layer_nested, 1))
+                            .map(|v| v.map(|v| v[0]));
+                    let uv_mode = u32_at(bytes, l + 0x120)?;
                     layers.push(MaterialLayer {
                         texture_a: texture_index(a),
                         texture_b: texture_index(b),
@@ -560,16 +823,21 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
                         gates,
                         channel_values,
                         glow_colour,
+                        extra_values,
+                        uv_mode,
                     });
                 }
             }
         }
 
+        let light_ids = [bytes[r + 0x18], bytes[r + 0x1C]];
         materials.push(Material {
             layers,
             type_id,
+            combine,
             flags,
             blend,
+            light_ids,
         });
     }
     Ok(materials)
@@ -605,6 +873,59 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
         });
     }
     Ok(animations)
+}
+
+/// Read the camera table (slot `0x328`). A camera whose bone is out of range is
+/// skipped with a warning rather than failing the model.
+fn read_cameras(bytes: &[u8], bone_count: usize) -> Result<Vec<Camera>> {
+    if u32_at(bytes, SLOT_CAMERAS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) = resolve_array(bytes, SLOT_CAMERAS, HEADER_SIZE, CAMERA_RECORD_SIZE)?;
+    let nested = data + align_up_16(count * CAMERA_RECORD_SIZE);
+    let mut cameras = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = data + i * CAMERA_RECORD_SIZE;
+        let id = u16_at(bytes, r)?;
+        let bone = u16_at(bytes, r + 2)? as usize;
+        if bone >= bone_count {
+            log::warn!("m3: camera {id} sits on bone {bone} of {bone_count}; skipped");
+            continue;
+        }
+        cameras.push(Camera {
+            id,
+            bone,
+            aspect: f32_at(bytes, r + 8)?,
+            fov: read_half_track(bytes, nested, r + CAMERA_FOV_TRACK)?,
+            orthographic: u32_at(bytes, r + 4)? != 0,
+            ortho_size: f32_at(bytes, r + 0x28)?,
+            near: f32_at(bytes, r + 0x2C)?,
+            far: f32_at(bytes, r + 0x30)?,
+        });
+    }
+    Ok(cameras)
+}
+
+/// Read the attachment points (slot `0x260`). Points on an out-of-range bone
+/// are skipped with a warning.
+fn read_attachments(bytes: &[u8], bone_count: usize) -> Result<Vec<Attachment>> {
+    if u32_at(bytes, SLOT_ATTACHMENTS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) =
+        resolve_array(bytes, SLOT_ATTACHMENTS, HEADER_SIZE, ATTACHMENT_RECORD_SIZE)?;
+    let mut attachments = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = data + i * ATTACHMENT_RECORD_SIZE;
+        let id = u16_at(bytes, r)?;
+        let bone = u16_at(bytes, r + 2)? as usize;
+        if bone >= bone_count {
+            log::warn!("m3: attachment {id} sits on bone {bone} of {bone_count}; skipped");
+            continue;
+        }
+        attachments.push(Attachment { id, bone });
+    }
+    Ok(attachments)
 }
 
 /// Read the skeleton bones with their translation + rotation tracks (slot
@@ -732,6 +1053,26 @@ fn read_u32_slot(bytes: &[u8], slot: usize) -> Vec<u32> {
     (0..count).filter_map(|i| u32_at(bytes, data + i * 4).ok()).collect()
 }
 
+/// Read the texture animations (`SLOT_TEXTURE_ANIMATIONS`).
+fn read_texture_animations(bytes: &[u8]) -> Result<Vec<TextureAnimation>> {
+    if u32_at(bytes, SLOT_TEXTURE_ANIMATIONS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) =
+        resolve_array(bytes, SLOT_TEXTURE_ANIMATIONS, HEADER_SIZE, TEXTURE_ANIMATION_RECORD_SIZE)?;
+    let nested = data + align_up_16(count * TEXTURE_ANIMATION_RECORD_SIZE);
+    (0..count)
+        .map(|i| {
+            let r = data + i * TEXTURE_ANIMATION_RECORD_SIZE;
+            Ok(TextureAnimation {
+                scale: read_half3_track(bytes, nested, r + 0x08)?,
+                rotation: read_quat_track(bytes, nested, r + 0x38)?,
+                translation: read_vec3_track(bytes, nested, r + 0x68)?,
+            })
+        })
+        .collect()
+}
+
 /// Read the bone map (`SLOT_BONE_IDS`): a `u16` per packed vertex bone index,
 /// mapping it to a real index into [`Model::bones`]. Empty when absent.
 fn read_bone_map(bytes: &[u8]) -> Result<Vec<u16>> {
@@ -832,6 +1173,16 @@ fn read_half3_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32
     Ok(out)
 }
 
+/// A scalar half-float track: one IEEE-754 half per key (a camera's FOV).
+fn read_half_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, f32)>> {
+    let (times, values) = read_track_header(bytes, nested, desc, 2)?;
+    Ok(times
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| (t, half_to_f32(u16_le(bytes, values + i * 2))))
+        .collect())
+}
+
 /// A `Quaternion16` track: four `int16` per key, each scaled by [`ROTATION_SCALE`].
 fn read_quat_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, [f32; 4])>> {
     let (times, values) = read_track_header(bytes, nested, desc, 8)?;
@@ -930,10 +1281,14 @@ fn read_geometry(
     // Decode every vertex once into the shared buffer.
     let pos = fields[SLOT_POSITION];
     let normal = fields[SLOT_NORMAL];
+    let tangent = fields[SLOT_TANGENT];
+    let bitangent = fields[SLOT_BITANGENT];
     let uv0 = fields[SLOT_UV0];
     let uv1 = fields[SLOT_UV1];
     let bone_idx = fields[SLOT_BONE_INDICES];
     let bone_wt = fields[SLOT_BONE_WEIGHTS];
+    let colour = fields[SLOT_COLOUR];
+    let blend_weights = fields[SLOT_BLEND_WEIGHTS];
     let skinned = bone_idx.offset.is_some() && bone_count != 0;
 
     let mut vertices = Vec::with_capacity(vertex_count);
@@ -943,6 +1298,10 @@ fn read_geometry(
         let n = match normal.offset {
             Some(o) => decode_oct(v, o),
             None => [0.0, 1.0, 0.0],
+        };
+        let oct_or_zero = |f: Field| match (f.ty, f.offset) {
+            (FieldType::PackedOct2, Some(o)) => decode_oct(v, o),
+            _ => [0.0; 3],
         };
         let t0 = match uv0.offset {
             Some(o) => read_half2(v, o),
@@ -960,10 +1319,14 @@ fn read_geometry(
         vertices.push(Vertex {
             position,
             normal: n,
+            tangent: oct_or_zero(tangent),
+            bitangent: oct_or_zero(bitangent),
             uv0: t0,
             uv1: t1,
             bone_indices,
             bone_weights,
+            colour: read_bgra4(v, colour).unwrap_or([128, 128, 128, 255]),
+            blend_weights: read_bgra4(v, blend_weights).unwrap_or([255; 4]),
         });
     }
 
@@ -1001,6 +1364,18 @@ fn read_geometry(
             anatomy_id: i16_at(bytes, r + 0x22)?,
             geoset_id: u16_at(bytes, r + 0x1E)?,
             flags: bytes.get(r + 0x38).copied().unwrap_or(0),
+            uv_animations: [
+                u16_at(bytes, r + 0x30)?,
+                u16_at(bytes, r + 0x32)?,
+                u16_at(bytes, r + 0x34)?,
+                u16_at(bytes, r + 0x36)?,
+            ],
+            layer_uv_sets: [
+                u16_at(bytes, r + 0x28)?,
+                u16_at(bytes, r + 0x2A)?,
+                u16_at(bytes, r + 0x2C)?,
+                u16_at(bytes, r + 0x2E)?,
+            ],
         });
     }
 
@@ -1016,10 +1391,31 @@ fn read_geometry(
             anatomy_id: 0,
             geoset_id: 0xFFFF,
             flags: 0,
+            uv_animations: [0xFFFF; 4],
+            layer_uv_sets: [0; 4],
         });
     }
 
     Ok((vertices, indices, submeshes))
+}
+
+/// A `Bytes4` field's four bytes, or `None` when the field is absent, of another
+/// type, or runs past the vertex.
+/// A 4-byte field read the way the client's input layouts bind it: every
+/// 4-byte vertex element of the model declarations (`COLOR0..4`,
+/// `BLENDWEIGHT`, `BLENDINDICES`) uses format index 0 of the DXGI table at
+/// `0x140ae7d28`, `B8G8R8A8_UNORM` (0x57; declarations built in
+/// `FUN_140276670` from `PTR_DAT_140c38350`, vertex classes 7–9). The shader's
+/// x is byte 2 and z is byte 0, so this returns `[b2, b1, b0, b3]`. That the
+/// client copies these bytes unchanged into its repacked GPU vertex is
+/// **PROVISIONAL** (the repack is not traced), but the login nebula and
+/// plasma weights only make sense this way round.
+fn read_bgra4(vertex: &[u8], field: Field) -> Option<[u8; 4]> {
+    if field.ty != FieldType::Bytes4 {
+        return None;
+    }
+    let o = field.offset?;
+    vertex.get(o..o + 4).map(|b| [b[2], b[1], b[0], b[3]])
 }
 
 fn read_position(vertex: &[u8], field: Field) -> Result<[f32; 3]> {
@@ -1149,6 +1545,53 @@ fn f32_at(b: &[u8], at: usize) -> Result<f32> {
 
 #[cfg(test)]
 mod tests {
+
+    fn layer(sources: [u32; 5], gates: [u32; 5], values: [Option<f32>; 5]) -> MaterialLayer {
+        MaterialLayer {
+            texture_a: None,
+            texture_b: None,
+            sources,
+            gates,
+            channel_values: values,
+            glow_colour: None,
+            extra_values: [None; 4],
+            uv_mode: 3,
+        }
+    }
+
+    #[test]
+    fn channel_selectors_follow_source_and_gate() {
+        // CharacterCreation_BG_001.m3 material 4, layer 0: opacity from the
+        // inverted normal-map red, gated by 0.2; glow from the colour alpha,
+        // ungated; height has no track, so it keeps its initial 1.
+        let l = layer([0, 6, 0, 1, 0], [0, 1, 0, 0, 0], [None, Some(0.2), Some(0.0), Some(0.01), None]);
+        assert_eq!(l.channel_selector(0), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(l.channel_selector(1), [0.0, 0.0, -0.2, 0.2]);
+        assert_eq!(l.channel_selector(2), [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(l.channel_selector(3), [1.0, 0.0, 0.0, 0.0]);
+        // A constant source carries its value in w.
+        let c = layer([0; 5], [0; 5], [Some(0.5); 5]);
+        assert_eq!(c.channel_selector(4), [0.0, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn combine_family_and_texture_bits_follow_the_client() {
+        let textured = layer([0, 1, 0, 0, 0], [0; 5], [None; 5]);
+        let constant = layer([0; 5], [0; 5], [None; 5]);
+        let material = |combine, layers: Vec<MaterialLayer>| Material { layers, type_id: 0, flags: 0, blend: 4, combine, light_ids: [0; 2] };
+        // Modes 6 and 7 share family 6; out-of-range modes fall back to 0.
+        assert_eq!(material(7, vec![]).combine_family(), 6);
+        assert_eq!(material(11, vec![]).combine_family(), 8);
+        assert_eq!(material(12, vec![]).combine_family(), 0);
+        // Layer 1's bit needs a family above 0, layers 2-3 one above 5.
+        let four = vec![textured.clone(), textured.clone(), textured.clone(), constant.clone()];
+        let m = material(0, four.clone());
+        assert!(m.layer_reads_textures(0) && !m.layer_reads_textures(1));
+        let m = material(4, four.clone());
+        assert!(m.layer_reads_textures(1) && !m.layer_reads_textures(2));
+        let m = material(6, four);
+        assert!(m.layer_reads_textures(2) && !m.layer_reads_textures(3));
+    }
     use super::*;
 
     fn write_u16(b: &mut [u8], at: usize, v: u16) {
@@ -1231,6 +1674,103 @@ mod tests {
         assert!(model.submeshes.is_empty());
         assert!(model.bones.is_empty());
         assert!(model.animations.is_empty());
+    }
+
+    /// A model with `bone_count` bare root bones, plus room past them for the
+    /// caller's tables. Returns the buffer and the first free offset.
+    fn model_with_bones(bone_count: usize, extra: usize) -> (Vec<u8>, usize) {
+        let bone_table = HEADER_SIZE;
+        let free = bone_table + align_up_16(bone_count * BONE_RECORD_SIZE);
+        let mut buf = vec![0u8; free + extra];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        write_u32(&mut buf, SLOT_BONES, bone_count as u32);
+        write_i64(&mut buf, SLOT_BONES + 8, 0);
+        for i in 0..bone_count {
+            write_u16(&mut buf, bone_table + i * BONE_RECORD_SIZE + BONE_PARENT, NO_PARENT);
+        }
+        (buf, free)
+    }
+
+    #[test]
+    fn parses_cameras_and_attachments() {
+        // Shaped like CharacterCreation_MainScene.m3: camera 7 on a bone with an
+        // animated FOV (35° → 30°), plus attachment points such as PropMisc01.
+        let (mut buf, cams) = model_with_bones(3, 512);
+        write_u32(&mut buf, SLOT_CAMERAS, 2);
+        write_i64(&mut buf, SLOT_CAMERAS + 8, (cams - HEADER_SIZE) as i64);
+        let nested = cams + align_up_16(2 * CAMERA_RECORD_SIZE);
+
+        write_u16(&mut buf, cams, 7); // id
+        write_u16(&mut buf, cams + 2, 2); // bone
+        write_f32(&mut buf, cams + 8, 1.7778);
+        write_u32(&mut buf, cams + CAMERA_FOV_TRACK, 2);
+        write_i64(&mut buf, cams + CAMERA_FOV_TRACK + TRACK_KEYS_PTR, 0);
+        write_i64(&mut buf, cams + CAMERA_FOV_TRACK + TRACK_VALUES_PTR, 16);
+        write_f32(&mut buf, cams + 0x28, 0.1); // ortho size
+        write_f32(&mut buf, cams + 0x2C, 0.01); // near
+        write_f32(&mut buf, cams + 0x30, 512.0);
+        write_u32(&mut buf, nested, 0);
+        write_u32(&mut buf, nested + 4, 1000);
+        write_u16(&mut buf, nested + 16, 0x3C00); // 1.0 rad
+        write_u16(&mut buf, nested + 18, 0x3800); // 0.5 rad
+        // A second camera on a bone the model doesn't have: skipped.
+        write_u16(&mut buf, cams + CAMERA_RECORD_SIZE, 6);
+        write_u16(&mut buf, cams + CAMERA_RECORD_SIZE + 2, 9);
+
+        let atts = nested + 64;
+        write_u32(&mut buf, SLOT_ATTACHMENTS, 3);
+        write_i64(&mut buf, SLOT_ATTACHMENTS + 8, (atts - HEADER_SIZE) as i64);
+        for (i, (id, bone)) in [(17u16, 1u16), (76, 2), (99, 5)].into_iter().enumerate() {
+            write_u16(&mut buf, atts + i * 4, id);
+            write_u16(&mut buf, atts + i * 4 + 2, bone);
+        }
+
+        let model = Model::parse(&buf).expect("model parses");
+        assert_eq!(model.cameras.len(), 1);
+        let cam = model.camera(7).expect("camera 7");
+        assert_eq!(cam.bone, 2);
+        assert_eq!(cam.aspect, 1.7778);
+        assert_eq!(cam.fov, vec![(0, 1.0), (1000, 0.5)]);
+        assert_eq!((cam.near, cam.far), (0.01, 512.0));
+        assert!(!cam.orthographic);
+        assert_eq!(cam.ortho_size, 0.1);
+        assert_eq!(cam.fov_at(0), Some(1.0));
+        assert_eq!(cam.fov_at(500), Some(0.75));
+        assert_eq!(cam.fov_at(5000), Some(0.5));
+        assert!(model.camera(6).is_none());
+
+        assert_eq!(model.attachments.len(), 2);
+        assert_eq!(model.attachment(17), Some(&Attachment { id: 17, bone: 1 }));
+        assert_eq!(model.attachment(76).map(|a| a.bone), Some(2));
+        assert!(model.attachment(99).is_none());
+    }
+
+    #[test]
+    fn bad_camera_table_does_not_fail_the_model() {
+        let (mut buf, _) = model_with_bones(1, 0);
+        write_u32(&mut buf, SLOT_CAMERAS, 4);
+        write_i64(&mut buf, SLOT_CAMERAS + 8, 1 << 20); // past the end
+        let model = Model::parse(&buf).expect("model still parses");
+        assert!(model.cameras.is_empty());
+        assert_eq!(model.bones.len(), 1);
+    }
+
+    #[test]
+    fn camera_fov_holds_a_single_key() {
+        let cam = Camera {
+            id: 6,
+            bone: 3,
+            aspect: 1.7778,
+            fov: vec![(0, 0.8726)],
+            orthographic: false,
+            ortho_size: 0.1,
+            near: 0.01,
+            far: 512.0,
+        };
+        assert_eq!(cam.fov_at(0), Some(0.8726));
+        assert_eq!(cam.fov_at(106_667), Some(0.8726));
+        assert_eq!(Camera { fov: Vec::new(), ..cam }.fov_at(0), None);
     }
 
     #[test]

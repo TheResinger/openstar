@@ -9,13 +9,16 @@
 //! which is what the MVP needs. Pipelining can come later alongside the real
 //! scene renderer.
 
+use crate::post::{self, PostChain};
 use crate::scene::Scene;
+use crate::ui_render::UiRenderer;
+use openstar_lua::openstar_ui::font::GlyphAtlas;
+use openstar_lua::openstar_ui::DrawList;
 use anyhow::{anyhow, Context, Result};
 use ash::vk;
 use egui_ash_renderer::{DynamicRendering, Options, Renderer};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator, AllocatorCreateDesc};
 use gpu_allocator::MemoryLocation;
-use openstar_vfs::m3::Model;
 use openstar_vfs::FileSystem;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::ffi::CStr;
@@ -62,9 +65,15 @@ pub struct GfxContext {
     /// Defers the capture past `capture_at` while set (the selected character is
     /// still loading in the background), so captures always show the figure.
     capture_hold: bool,
+    /// Also defers the capture while UI textures are still decoding.
+    capture_hold_ui: bool,
 
     // Dropped (in this order) before the device in `Drop`:
     scene: Option<Scene>,
+    /// Bloom and colour grade between the scene and the UI (with the scene).
+    post: Option<PostChain>,
+    /// The window system's renderer (openstar-ui draw lists).
+    ui: Option<UiRenderer>,
     egui: Option<Renderer>,
     allocator: Option<Arc<Mutex<Allocator>>>,
 }
@@ -217,36 +226,59 @@ impl GfxContext {
                 .unwrap_or(90),
             capture_done: false,
             capture_hold: false,
+            capture_hold_ui: false,
             scene: None,
+            post: None,
+            ui: None,
             egui: Some(egui),
             allocator: Some(allocator),
         })
     }
 
-    /// Build the 3D scene renderer from a model, uploading its geometry and
-    /// textures. Called once, after the data folder is mounted.
-    pub fn set_scene(&mut self, model: &Model, fs: Option<&FileSystem>) -> Result<()> {
+    /// Build the 3D PreGame scene from the mounted data, uploading its geometry
+    /// and textures. Called once, after the data folder is mounted.
+    pub fn set_scene(&mut self, fs: &FileSystem) -> Result<()> {
         let allocator = self.allocator.as_ref().expect("allocator present until drop");
         let scene = Scene::new(
             &self.device,
             allocator,
             self.queue,
             self.command_pool,
-            self.surface_format.format,
+            post::SCENE_FORMAT,
             self.depth_format,
-            model,
             fs,
         )?;
+        self.post = Some(PostChain::new(&self.device, allocator, self.surface_format.format, self.extent)?);
         self.scene = Some(scene);
         Ok(())
     }
 
-    /// Show `model` as the selected character on the stage (char-select). No-op
-    /// until a scene exists.
+    /// Create the window-system renderer; `fs` supplies sprite textures.
+    pub fn init_ui(&mut self, fs: Option<Arc<FileSystem>>) -> Result<()> {
+        let allocator = self.allocator.as_ref().expect("allocator present until drop");
+        self.ui = Some(UiRenderer::new(&self.device, allocator, self.surface_format.format, fs)?);
+        Ok(())
+    }
+
+    /// UI textures still decoding (a headless capture waits for none).
+    pub fn ui_pending(&self) -> usize {
+        self.ui.as_ref().map_or(0, UiRenderer::pending)
+    }
+
+    /// Show which PreGame screen's backdrop. No-op until a scene exists.
+    pub fn set_backdrop(&mut self, backdrop: crate::backdrop::Backdrop) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_backdrop(backdrop);
+        }
+    }
+
+    /// Show `costume` as the selected character on the stage (char-select), with
+    /// the stage camera sequence for its race and sex. No-op until a scene exists.
     pub fn set_character(
         &mut self,
         costume: &crate::costume::Costume,
         fs: Option<&FileSystem>,
+        camera_sequence: u16,
     ) -> Result<()> {
         if self.scene.is_some() {
             // Replacing the character frees the old one's buffers; the last
@@ -254,7 +286,7 @@ impl GfxContext {
             self.wait_frame_idle();
         }
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_character(costume, fs)?;
+            scene.set_character(costume, fs, camera_sequence)?;
         }
         Ok(())
     }
@@ -268,8 +300,11 @@ impl GfxContext {
         }
     }
 
-    /// Spin the staged character about its vertical axis by `delta` radians
-    /// (click-and-drag turntable). No-op until a scene/character exists.
+    /// Turn the stage's turntable by `delta` revolutions (click-and-drag). No-op
+    /// until a scene/character exists.
+    // Unused until Character.lua's mouse-catcher drag reaches the stage through
+    // real uScene actor bindings (the egui screen that called it is gone).
+    #[allow(dead_code)]
     pub fn rotate_character(&mut self, delta: f32) {
         if let Some(scene) = self.scene.as_mut() {
             scene.rotate_character(delta);
@@ -315,6 +350,9 @@ impl GfxContext {
         self.depth_image = depth_image;
         self.depth_view = depth_view;
         self.depth_allocation = Some(depth_allocation);
+        if let Some(post) = self.post.as_mut() {
+            post.resize(extent)?;
+        }
         Ok(())
     }
 
@@ -347,7 +385,8 @@ impl GfxContext {
         }
     }
 
-    /// Render one frame of the egui output. Returns `Ok(())` even when the
+    /// Render one frame: the 3D scene, the window system's draw list (if
+    /// any) and the egui output over it. Returns `Ok(())` even when the
     /// swapchain was recreated (the frame is simply skipped).
     pub fn render(
         &mut self,
@@ -355,9 +394,15 @@ impl GfxContext {
         pixels_per_point: f32,
         primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
+        ui_frame: Option<(&DrawList, &mut GlyphAtlas)>,
     ) -> Result<()> {
         unsafe {
             self.device.wait_for_fences(&[self.in_flight], true, u64::MAX)?;
+
+            // The last frame is done: UI uploads may replace what it used.
+            if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
+                ui.prepare(self.queue, self.command_pool, list, atlas)?;
+            }
 
             // Upload/free egui textures (does its own internal submit).
             if !textures_delta.set.is_empty() {
@@ -424,7 +469,11 @@ impl GfxContext {
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
-            if let Some(scene) = self.scene.as_ref() {
+            if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_ref()) {
+                // The sky environment cube the scene's lighting reflects.
+                scene.draw_env(cb);
+                post.begin_scene(cb);
+
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
                 depth_barrier(&self.device, cb, self.depth_image);
 
@@ -432,7 +481,7 @@ impl GfxContext {
                     depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 },
                 };
                 let color_attachment = [vk::RenderingAttachmentInfo::default()
-                    .image_view(view)
+                    .image_view(post.scene_view())
                     .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                     .load_op(vk::AttachmentLoadOp::CLEAR)
                     .store_op(vk::AttachmentStoreOp::STORE)
@@ -452,9 +501,18 @@ impl GfxContext {
                 self.device.cmd_begin_rendering(cb, &rendering_info);
                 scene.draw(cb, extent);
                 self.device.cmd_end_rendering(cb);
+
+                // Bloom and the colour grade write the frame.
+                // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).
+                let settings = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
+                    openstar_vfs::sky::PostProcess::NEUTRAL
+                } else {
+                    scene.post_process()
+                };
+                post.run(cb, &settings, view, extent);
             }
 
-            // ---- Pass 2: egui overlay (loads the colour from pass 1) --------
+            // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --
             // When there is no scene yet, this pass clears; otherwise it keeps
             // the 3D image underneath.
             let color_load = if self.scene.is_some() {
@@ -474,6 +532,9 @@ impl GfxContext {
                 .color_attachments(&color_attachment);
 
             self.device.cmd_begin_rendering(cb, &rendering_info);
+            if let Some(ui) = self.ui.as_ref() {
+                ui.draw(cb, extent);
+            }
             self.egui
                 .as_mut()
                 .unwrap()
@@ -484,6 +545,7 @@ impl GfxContext {
             let do_capture = self.capture_path.is_some()
                 && !self.capture_done
                 && !self.capture_hold
+                && !self.capture_hold_ui
                 && self.frame >= self.capture_at;
 
             // Optionally copy the finished colour image into a readback buffer
@@ -585,6 +647,11 @@ impl GfxContext {
         self.capture_hold = hold;
     }
 
+    /// Hold a pending headless capture while the UI is still loading.
+    pub fn hold_capture_ui(&mut self, hold: bool) {
+        self.capture_hold_ui = hold;
+    }
+
     /// True once a requested headless capture has been written (so the caller
     /// can exit). Always false when no capture was requested.
     pub fn capture_finished(&self) -> bool {
@@ -600,6 +667,8 @@ impl Drop for GfxContext {
             // and egui renderer return their allocations to the allocator, then
             // the allocator frees device memory.
             drop(self.scene.take());
+            drop(self.post.take());
+            drop(self.ui.take());
             drop(self.egui.take());
             self.destroy_depth();
             drop(self.allocator.take());

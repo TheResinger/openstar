@@ -2,10 +2,12 @@
 //!
 //! A `.sky` describes a skybox: a set of model references (dome/box/planet/
 //! nebula meshes drawn around the camera) plus time-of-day lighting, fog and
-//! cloud tracks. This loader reads just the part the renderer needs right now —
-//! the **model list** — where each entry is an archive path to an `.m3` plus a
-//! sort order and kind. The rest of the header (lighting, tracks) is left for
-//! later.
+//! cloud tracks. This loader reads the **model list** (each entry an archive
+//! path to an `.m3` plus a sort order, kind and placement track) and the four
+//! **lighting blocks**, which it accumulates into second-order SH the way the
+//! client does (`FUN_1407d3ff0`), plus the sun and light-colour tracks that
+//! make the directional term of model lighting, and the post-processing
+//! track (bloom and colour grade). Fog and clouds are not read yet.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
 //! version 16, with a fixed `0x4C0`-byte header. Ported from the Ham Sandwich
@@ -106,10 +108,430 @@ fn lerp_value(a: SkyModelValue, b: SkyModelValue, t: f32) -> SkyModelValue {
     }
 }
 
+/// A generic time-of-day track of fixed-size float records, sampled with
+/// clamping (before the first key it holds the first value, after the last key
+/// the last value). This is how the light tracks are sampled (reference
+/// `SkyTrack.Sample`); only the model tracks wrap across midnight.
+#[derive(Debug, Clone, Default)]
+pub struct FloatTrack {
+    /// Key times in seconds-of-day, ascending.
+    pub keys: Vec<u32>,
+    /// `keys.len() * width` floats, one record per key.
+    pub values: Vec<f32>,
+    /// Floats per record.
+    pub width: usize,
+}
+
+impl FloatTrack {
+    /// Sample the track at `time`, linearly interpolating each float. `None`
+    /// for an empty track.
+    pub fn sample(&self, time: u32) -> Option<Vec<f32>> {
+        let count = self.keys.len();
+        let w = self.width;
+        let record = |i: usize| &self.values[i * w..(i + 1) * w];
+        match count {
+            0 => None,
+            1 => Some(record(0).to_vec()),
+            _ => {
+                // First key strictly after `time`.
+                let hi = self.keys.partition_point(|&k| k <= time);
+                if hi == 0 {
+                    return Some(record(0).to_vec());
+                }
+                if hi == count {
+                    return Some(record(count - 1).to_vec());
+                }
+                let (k0, k1) = (self.keys[hi - 1], self.keys[hi]);
+                let t = if k1 == k0 { 0.0 } else { (time - k0) as f32 / (k1 - k0) as f32 };
+                let (a, b) = (record(hi - 1), record(hi));
+                Some(a.iter().zip(b).map(|(x, y)| x + (y - x) * t).collect())
+            }
+        }
+    }
+}
+
+/// One of the four lighting blocks of a `.sky` (block 0 lights models, 1 the
+/// sky dome, 2 fog, 3 clouds; reference `SkyFile.Blocks`). Each holds arrays of
+/// light tracks of each kind plus a base SH track.
+#[derive(Debug, Clone, Default)]
+pub struct SkyLightBlock {
+    /// `u32` at the block start. It is not read when the client builds the
+    /// block's SH (`FUN_1407d3ff0` starts at the counts) and is set on blocks
+    /// with and without lights alike, so its meaning is unknown.
+    pub flag: u32,
+    /// RGBA colour.
+    pub ambient: Vec<FloatTrack>,
+    /// Direction (elevation, azimuth in degrees, 2 reserved) + RGBA colour.
+    pub directional: Vec<FloatTrack>,
+    /// Direction + sky colour + ground colour.
+    pub hemisphere: Vec<FloatTrack>,
+    /// Direction + colour + cone angle (radians).
+    pub cone: Vec<FloatTrack>,
+    /// Direction + colour + radius + distance.
+    pub sphere: Vec<FloatTrack>,
+    /// 27 raw SH coefficients (9 per channel, R then G then B).
+    pub sh: Vec<FloatTrack>,
+    /// One more raw SH track added last.
+    pub base_sh: FloatTrack,
+}
+
+/// Size in bytes of one lighting block in the header.
+const LIGHT_BLOCK_SIZE: usize = 152;
+/// Header offset of the first lighting block.
+const LIGHT_BLOCKS_OFFSET: usize = 40;
+/// Number of lighting blocks.
+const LIGHT_BLOCK_COUNT: usize = 4;
+/// SH coefficients per colour channel (bands 0–2).
+pub const SH_COEFFICIENTS: usize = 9;
+
+/// Real SH basis constants (`FUN_140262900`, `FUN_1407d3ff0`).
+const Y00: f32 = 0.282_094_8;
+const Y1: f32 = 0.488_602_52;
+const Y2A: f32 = 1.092_548_5;
+const Y20: f32 = 0.315_391_57;
+const Y22: f32 = 0.546_274_24;
+/// `2·√π`: an ambient colour `c` adds `c · 2√π` to the DC term, so that the
+/// evaluated SH (`DC · Y00`) returns exactly `c`.
+const TWO_SQRT_PI: f32 = 3.544_907_8;
+
+/// The nine real SH basis functions in the client's sign convention, for a unit
+/// direction `d` (`FUN_140262900`).
+pub fn sh_basis(d: [f32; 3]) -> [f32; SH_COEFFICIENTS] {
+    let [x, y, z] = d;
+    [
+        Y00,
+        -Y1 * y,
+        Y1 * z,
+        -Y1 * x,
+        Y2A * x * y,
+        -Y2A * z * y,
+        Y20 * (3.0 * z * z - 1.0),
+        -Y2A * x * z,
+        Y22 * (x * x - y * y),
+    ]
+}
+
+/// A light's direction from its (elevation, azimuth) in degrees. The client
+/// builds `(cos az · cos el, sin el, sin az · cos el)` (`FUN_1407d3ff0`).
+pub fn light_direction(elevation_deg: f32, azimuth_deg: f32) -> [f32; 3] {
+    let (el, az) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
+    [az.cos() * el.cos(), el.sin(), az.sin() * el.cos()]
+}
+
+/// Second-order SH lighting, one RGB triple per coefficient.
+pub type ShRgb = [[f32; 3]; SH_COEFFICIENTS];
+
+/// Evaluate SH lighting for unit normal `n`: `Σ sh[i] · basis[i](n)`, with no
+/// cosine-lobe convolution, as the client evaluates it (`FUN_140262900`).
+pub fn evaluate_sh(sh: &ShRgb, n: [f32; 3]) -> [f32; 3] {
+    let basis = sh_basis(n);
+    let mut out = [0.0; 3];
+    for (coeff, b) in sh.iter().zip(basis) {
+        for c in 0..3 {
+            out[c] += coeff[c] * b;
+        }
+    }
+    out
+}
+
+impl SkyLightBlock {
+    /// Accumulate the block's lights into SH at `time` (seconds-of-day), in the
+    /// client's order (`FUN_1407d3ff0`): ambient, directional, hemisphere, SH,
+    /// cone, sphere, then the base SH. An empty block yields zero.
+    pub fn sh(&self, time: u32) -> ShRgb {
+        let mut sh: ShRgb = [[0.0; 3]; SH_COEFFICIENTS];
+        for t in &self.ambient {
+            if let Some(v) = t.sample(time) {
+                for c in 0..3 {
+                    sh[0][c] += v[c] * TWO_SQRT_PI;
+                }
+            }
+        }
+        for t in &self.directional {
+            if let Some(v) = t.sample(time) {
+                add_directional(&mut sh, [v[4], v[5], v[6]], light_direction(v[0], v[1]));
+            }
+        }
+        for t in &self.hemisphere {
+            if let Some(v) = t.sample(time) {
+                add_hemisphere(&mut sh, [v[4], v[5], v[6]], [v[8], v[9], v[10]], light_direction(v[0], v[1]));
+            }
+        }
+        for t in &self.sh {
+            if let Some(v) = t.sample(time) {
+                add_raw(&mut sh, &v);
+            }
+        }
+        for t in &self.cone {
+            if let Some(v) = t.sample(time) {
+                add_cone(&mut sh, [v[4], v[5], v[6]], light_direction(v[0], v[1]), v[8]);
+            }
+        }
+        for t in &self.sphere {
+            if let Some(v) = t.sample(time) {
+                let d = light_direction(v[0], v[1]);
+                let (radius, distance) = (v[8], v[9]);
+                add_sphere(&mut sh, [v[4], v[5], v[6]], d.map(|x| x * distance), radius);
+            }
+        }
+        if let Some(v) = self.base_sh.sample(time) {
+            add_raw(&mut sh, &v);
+        }
+        sh
+    }
+}
+
+/// Add a raw 27-float SH record (R coefficients, then G, then B).
+fn add_raw(sh: &mut ShRgb, v: &[f32]) {
+    for (i, coefficient) in sh.iter_mut().enumerate() {
+        for (c, channel) in coefficient.iter_mut().enumerate() {
+            *channel += v.get(c * SH_COEFFICIENTS + i).copied().unwrap_or(0.0);
+        }
+    }
+}
+
+/// `FUN_1401af0b0` scales a directional light's colour by this before
+/// projecting it (verified: the login sky's forward SH in the real client,
+/// cb0[0..6], is ≈ 2.9× what the unscaled projection gives).
+const DIRECTIONAL_SCALE: f32 = 2.956_793;
+
+/// Project a directional light: the basis at its direction times its colour
+/// × [`DIRECTIONAL_SCALE`] (`FUN_1401af0b0`).
+fn add_directional(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3]) {
+    for (coeff, b) in sh.iter_mut().zip(sh_basis(d)) {
+        for c in 0..3 {
+            coeff[c] += b * colour[c] * DIRECTIONAL_SCALE;
+        }
+    }
+}
+
+// The hemisphere (`FUN_1401aefa0`), cone (`FUN_1401af310`) and sphere
+// (`FUN_1401af740`) projections are checked against the binary.
+
+fn add_hemisphere(sh: &mut ShRgb, sky: [f32; 3], ground: [f32; 3], d: [f32; 3]) {
+    for c in 0..3 {
+        let average = (sky[c] + ground[c]) * 0.5;
+        let delta = (sky[c] - average) * 3.069_980_1;
+        sh[0][c] += average * 5.317_361_4;
+        sh[1][c] += delta * -d[1];
+        sh[2][c] += delta * d[2];
+        sh[3][c] += delta * -d[0];
+    }
+}
+
+/// Project a cone light (`FUN_1401af310`): below 0.0001 rad it is a
+/// directional light; otherwise the colour is divided by `sin²(angle)` first.
+fn add_cone(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3], angle: f32) {
+    if angle < 0.000_1 {
+        add_directional(sh, colour, d);
+        return;
+    }
+    let sin2 = angle.sin() * angle.sin();
+    add_lobe(sh, colour.map(|v| v / sin2), d, angle);
+}
+
+/// The SH of a uniform disc of half-angle `angle` toward `d`, shared by the
+/// cone (`FUN_1401af310`) and the sphere (`FUN_1401af740`).
+fn add_lobe(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3], angle: f32) {
+    let [x, y, z] = d;
+    let (cos_a, sin_a) = (angle.cos(), angle.sin());
+    let c0 = 1.772_453_9 - cos_a * 1.772_453_9;
+    let c1 = sin_a * sin_a * 3.069_980_1 * 0.5;
+    let c2 = (cos_a * cos_a - 1.0) * (cos_a * -3.963_327_4) * 0.5;
+    let k = 8.660_254_5;
+    let q = [
+        x * k * y * 0.2,
+        y * k * z * -0.2,
+        z * z - x * x * 0.5 - y * y * 0.5,
+        x * k * z * -0.2,
+        x * x * k * 0.1 - y * y * k * 0.1,
+    ];
+    for c in 0..3 {
+        let v = colour[c];
+        sh[0][c] += c0 * v;
+        sh[1][c] += c1 * v * -y;
+        sh[2][c] += c1 * v * z;
+        sh[3][c] += c1 * v * -x;
+        for (i, qi) in q.iter().enumerate() {
+            sh[4 + i][c] += c2 * v * qi;
+        }
+    }
+}
+
+/// Project a sphere light (`FUN_1401af740`): a lobe of half-angle
+/// `asin(radius / distance)` toward it, with no colour divide and no
+/// directional fallback. **PROVISIONAL**: inside the sphere the decompiled
+/// angle is unassigned; π/2 is the reference viewer's value.
+fn add_sphere(sh: &mut ShRgb, colour: [f32; 3], position: [f32; 3], radius: f32) {
+    let length = position.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let d = if length > 0.0 { position.map(|v| v / length) } else { [0.0; 3] };
+    let angle = if length <= radius { std::f32::consts::FRAC_PI_2 } else { (radius / length).asin() };
+    add_lobe(sh, colour, d, angle);
+}
+
+/// The client's default scale on the sky's directional-light colour
+/// (`DAT_140c56220`, a per-setting tunable whose shipped values are all 3.0).
+pub const LIGHT_COLOUR_SCALE: f32 = 3.0;
+/// The client's default scale on the model SH (`DAT_140c561c0`, all 1.0).
+pub const SH_SCALE: f32 = 1.0;
+
+/// How a sky lights the scene at one time of day: the dome colour, and the
+/// model lighting: the frame lighting the client
+/// assembles in `FUN_1407c4fc0` and evaluates as
+/// `SH(n) + light_colour · saturate(n · light_dir)` (`FUN_140262900`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelLighting {
+    /// Lighting block 0's SH × [`SH_SCALE`].
+    pub sh: ShRgb,
+    /// The sky dome's colour as SH: lighting block 1. `SkyVS` colours each
+    /// dome vertex with this SH at its direction plus a gradient band colour,
+    /// and `SkyPS` clamps the result to 1.5. **PROVISIONAL**: that block 1
+    /// feeds those constants (cb0[8..14]) is from the reference viewer; any
+    /// scale the client applies is not traced. The gradient bands are not read
+    /// (both PreGame skies' bands are black).
+    pub dome_sh: ShRgb,
+    /// Unit vector toward the sun, from the sun track (header 672).
+    pub light_dir: [f32; 3],
+    /// The colour track at header 648 × [`LIGHT_COLOUR_SCALE`]. Black when
+    /// the track is empty.
+    pub light_colour: [f32; 3],
+    /// The sun track's own colour (header 672, value bytes 16..28) ×
+    /// [`LIGHT_COLOUR_SCALE`]: frame lighting `+0xa0` (`FUN_1407c4fc0`, from
+    /// `vtbl+0xc8`, scaled by the same `DAT_140c56220`), which
+    /// `LightSunSkyPS` takes as cb1[9], the colour of the sun's specular term.
+    /// Black when the track is empty.
+    pub sun_colour: [f32; 3],
+    /// The bloom and colour grade the frame ends with (header 760).
+    pub post: PostProcess,
+}
+
+/// One sample of a sky's post-processing track (header 760, 24 floats per
+/// key): the block the client hands, unchanged, to its bloom chain
+/// (`FUN_140258740`) and to the final `WorldPS` grade (`FUN_140258cc0`).
+/// Verified with Frida on the login screen: the live block equals
+/// `Planets_Character_Login.sky`'s key byte for byte. The field roles come
+/// from how those two functions place the floats in the shader constants.
+/// Floats 4, 5, 10–14 and 18–23 are not used by either pass (**PROVISIONAL**:
+/// the exe also names `LuminanceMin`, `StarBright`, `StarAttenuation`,
+/// `StarAdd`, `Decay`, `Weight` and `Exposure` near `BloomBright`, `BloomAdd`
+/// and `BloomExp`, which may be some of them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostProcess {
+    /// Floats 0–2: the colour the luminance is tinted toward when
+    /// desaturating (`WorldPS` cb0[1].rgb).
+    pub tint: [f32; 3],
+    /// Float 3: the contrast pivot is `tint × pivot_scale` (cb0[2].rgb).
+    pub pivot_scale: f32,
+    /// Float 6: `lerp(luma·tint, colour, saturation)` (cb0[0].y).
+    pub saturation: f32,
+    /// Float 7: `lerp(pivot, colour, contrast)` (cb0[0].z).
+    pub contrast: f32,
+    /// Float 8: final multiplier (cb0[0].w).
+    pub brightness: f32,
+    /// Float 9: the scene colour is raised to this power before the bloom is
+    /// added (cb0[2].w).
+    pub exponent: f32,
+    /// Float 15 (+0x3c): subtracted in `BrightPassPS` (cb0[0].x).
+    pub bloom_threshold: f32,
+    /// Float 16 (+0x40): `AccPS`'s vertex colour, quantised to a byte.
+    pub bloom_intensity: f32,
+    /// Float 17 (+0x44): `BrightPassPS`'s power (cb0[0].y).
+    pub bloom_power: f32,
+}
+
+impl PostProcess {
+    /// No bloom and an identity grade, for a scene without a sky track.
+    /// **PROVISIONAL**: what the client does with an empty track is not traced.
+    pub const NEUTRAL: PostProcess = PostProcess {
+        tint: [0.5; 3],
+        pivot_scale: 1.0,
+        saturation: 1.0,
+        contrast: 1.0,
+        brightness: 1.0,
+        exponent: 1.0,
+        bloom_threshold: 0.0,
+        bloom_intensity: 0.0,
+        bloom_power: 1.0,
+    };
+
+    fn from_record(v: &[f32]) -> PostProcess {
+        PostProcess {
+            tint: [v[0], v[1], v[2]],
+            pivot_scale: v[3],
+            saturation: v[6],
+            contrast: v[7],
+            brightness: v[8],
+            exponent: v[9],
+            bloom_threshold: v[15],
+            bloom_intensity: v[16],
+            bloom_power: v[17],
+        }
+    }
+}
+
+/// The direction toward the sun from its (elevation, azimuth) in degrees:
+/// `(−sin az · cos el, sin el, −cos az · cos el)` (`FUN_1407c4fc0`, frame
+/// lighting +0xb0). Note the sky lights' own directions use a different
+/// convention ([`light_direction`]).
+pub fn sun_direction(elevation_deg: f32, azimuth_deg: f32) -> [f32; 3] {
+    let (el, az) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
+    [-(az.sin() * el.cos()), el.sin(), -(az.cos() * el.cos())]
+}
+
 /// The parsed parts of a `.sky` this crate understands.
 #[derive(Debug, Clone)]
 pub struct Sky {
     pub models: Vec<SkyModel>,
+    /// The four lighting blocks (0 models, 1 sky dome, 2 fog, 3 clouds).
+    pub blocks: Vec<SkyLightBlock>,
+    /// RGBA colour track at header 648 (reference "LightingColourA"): the
+    /// colour of the directional term (`vtbl+0xd0`, `FUN_1407d7260`, object
+    /// +0x9b0).
+    pub light_colour: FloatTrack,
+    /// Sun track at header 672: direction (elevation, azimuth, 2 reserved) +
+    /// RGBA colour (`vtbl+0xc8`, `FUN_1407d7240`, object +0x9d0).
+    pub sun: FloatTrack,
+    /// Post-processing track at header 760 ([`PostProcess`]).
+    pub post: FloatTrack,
+}
+
+impl Sky {
+    /// How the sky lights models at `time` (seconds-of-day), with the client's
+    /// default scales. Lighting block 0 supplies the SH (the frame SH that the
+    /// client's evaluator reads comes from the first block's accumulation).
+    /// **PROVISIONAL**: the client also adds a night-ambient track × a
+    /// tunable whose static value is 0; it is left out, and neither PreGame sky
+    /// has one. With several skies the client blends by weight; this is one sky.
+    pub fn model_lighting(&self, time: u32) -> ModelLighting {
+        let mut sh = self.blocks.first().map(|b| b.sh(time)).unwrap_or([[0.0; 3]; SH_COEFFICIENTS]);
+        for c in sh.iter_mut().flatten() {
+            *c *= SH_SCALE;
+        }
+        let light_dir = self
+            .sun
+            .sample(time)
+            .map(|v| sun_direction(v[0], v[1]))
+            .unwrap_or_else(|| sun_direction(0.0, 0.0));
+        let light_colour = self
+            .light_colour
+            .sample(time)
+            .map(|v| [v[0], v[1], v[2]].map(|x| x * LIGHT_COLOUR_SCALE))
+            .unwrap_or([0.0; 3]);
+        let sun_colour = self
+            .sun
+            .sample(time)
+            .filter(|v| v.len() >= 7)
+            .map(|v| [v[4], v[5], v[6]].map(|x| x * LIGHT_COLOUR_SCALE))
+            .unwrap_or([0.0; 3]);
+        let dome_sh = self.blocks.get(1).map(|b| b.sh(time)).unwrap_or([[0.0; 3]; SH_COEFFICIENTS]);
+        let post = self
+            .post
+            .sample(time)
+            .filter(|v| v.len() >= POST_VALUE_SIZE / 4)
+            .map(|v| PostProcess::from_record(&v))
+            .unwrap_or(PostProcess::NEUTRAL);
+        ModelLighting { sh, dome_sh, light_dir, light_colour, sun_colour, post }
+    }
 }
 
 /// Errors produced while parsing a `.sky` file.
@@ -136,6 +558,10 @@ const MODEL_RECORD_SIZE: usize = 48;
 const MODEL_TRACK_OFFSET: usize = 24;
 /// Size of one track value: Direction (elev f32, azim f32, 8 reserved) + Tint rgba.
 const MODEL_VALUE_SIZE: usize = 32;
+/// Header offset of the post-processing track descriptor.
+const POST_DESCRIPTOR: usize = 760;
+/// Size of one post-processing record: 24 floats.
+const POST_VALUE_SIZE: usize = 96;
 
 impl Sky {
     /// Parse the model list from a `.sky` file's bytes.
@@ -152,8 +578,65 @@ impl Sky {
         }
 
         let models = read_models(bytes)?;
-        Ok(Sky { models })
+        let blocks = (0..LIGHT_BLOCK_COUNT)
+            .map(|i| read_light_block(bytes, LIGHT_BLOCKS_OFFSET + i * LIGHT_BLOCK_SIZE))
+            .collect::<Result<Vec<_>>>()?;
+        let light_colour = read_float_track(bytes, HEADER_SIZE, 648, 16)?;
+        let sun = read_float_track(bytes, HEADER_SIZE, 672, 32)?;
+        let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
+        Ok(Sky { models, blocks, light_colour, sun, post })
     }
+}
+
+/// Read a lighting block at header offset `at`: flag `u32`, reserved `u32`,
+/// then six arrays of track descriptors (ambient, directional, hemisphere,
+/// cone, sphere, SH) at +8 + 16·k, the base SH track at +104 and the gradient
+/// track at +128 (not read here). Value sizes follow the reference
+/// (`SkyRecords.cs`): 16, 32, 48, 48, 48 and 108 bytes.
+fn read_light_block(bytes: &[u8], at: usize) -> Result<SkyLightBlock> {
+    let array = |k: usize, value_size: usize| read_track_array(bytes, at + 8 + 16 * k, value_size);
+    Ok(SkyLightBlock {
+        flag: u32_at(bytes, at)?,
+        ambient: array(0, 16)?,
+        directional: array(1, 32)?,
+        hemisphere: array(2, 48)?,
+        cone: array(3, 48)?,
+        sphere: array(4, 48)?,
+        sh: array(5, 108)?,
+        base_sh: read_float_track(bytes, HEADER_SIZE, at + 104, 108)?,
+    })
+}
+
+/// Read an array of track descriptors (count `u32` at `at`, offset `u64` at
+/// `at + 8` relative to the header end). The tracks' own offsets are relative
+/// to the 16-aligned end of the descriptor array.
+fn read_track_array(bytes: &[u8], at: usize, value_size: usize) -> Result<Vec<FloatTrack>> {
+    let count = u32_at(bytes, at)? as usize;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let start = HEADER_SIZE
+        .checked_add(u64_at(bytes, at + 8)? as usize)
+        .ok_or_else(|| SkyError::Malformed("light array offset overflow".into()))?;
+    let nested = start + align_up_16(24 * count);
+    (0..count).map(|i| read_float_track(bytes, nested, start + 24 * i, value_size)).collect()
+}
+
+/// Read one track descriptor at `at` (count, keys offset, values offset, both
+/// relative to `base`) holding `value_size`-byte float records.
+fn read_float_track(bytes: &[u8], base: usize, at: usize, value_size: usize) -> Result<FloatTrack> {
+    let width = value_size / 4;
+    let count = u32_at(bytes, at)? as usize;
+    if count == 0 {
+        return Ok(FloatTrack { width, ..Default::default() });
+    }
+    let keys_at = base + u64_at(bytes, at + 8)? as usize;
+    let values_at = base + u64_at(bytes, at + 16)? as usize;
+    let keys = (0..count).map(|i| u32_at(bytes, keys_at + 4 * i)).collect::<Result<Vec<_>>>()?;
+    let values = (0..count * width)
+        .map(|i| f32_at(bytes, values_at + 4 * i))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(FloatTrack { keys, values, width })
 }
 
 fn read_models(bytes: &[u8]) -> Result<Vec<SkyModel>> {
@@ -329,6 +812,121 @@ mod tests {
             path: "x".into(),
             track: SkyTrack { keys, values },
         }
+    }
+
+    /// A header-only sky whose model lighting block holds one ambient light.
+    fn sky_with_ambient(colour: [f32; 4]) -> Vec<u8> {
+        let mut buf = vec![0u8; HEADER_SIZE + 64];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        // Block 0's ambient array: one descriptor at the header end.
+        let at = LIGHT_BLOCKS_OFFSET + 8;
+        buf[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        // The descriptor: one key; keys and values after the aligned array.
+        let d = HEADER_SIZE;
+        buf[d..d + 4].copy_from_slice(&1u32.to_le_bytes());
+        buf[d + 8..d + 16].copy_from_slice(&0u64.to_le_bytes());
+        buf[d + 16..d + 24].copy_from_slice(&16u64.to_le_bytes());
+        let values = HEADER_SIZE + 32 + 16;
+        for (i, c) in colour.iter().enumerate() {
+            buf[values + 4 * i..values + 4 * i + 4].copy_from_slice(&c.to_le_bytes());
+        }
+        buf
+    }
+
+    /// The post track's fields land where `FUN_140258740`/`FUN_140258cc0`
+    /// read them, using the login sky's record; no track is neutral.
+    #[test]
+    fn post_process_track_reads_bloom_and_grade() {
+        let mut buf = vec![0u8; HEADER_SIZE + 16 + POST_VALUE_SIZE];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        assert_eq!(Sky::parse(&buf).unwrap().model_lighting(0).post, PostProcess::NEUTRAL);
+        let d = POST_DESCRIPTOR;
+        buf[d..d + 4].copy_from_slice(&1u32.to_le_bytes());
+        buf[d + 8..d + 16].copy_from_slice(&0u64.to_le_bytes());
+        buf[d + 16..d + 24].copy_from_slice(&16u64.to_le_bytes());
+        let record: [f32; 24] = [
+            0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 1.0, 1.05, 1.05, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.984_375, 1.0, 0.960_937_5, 8.4375, 0.703_125, 0.5625, 0.0, 0.0,
+        ];
+        for (i, v) in record.iter().enumerate() {
+            let at = HEADER_SIZE + 16 + 4 * i;
+            buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let post = Sky::parse(&buf).unwrap().model_lighting(0).post;
+        assert_eq!(post.tint, [0.5; 3]);
+        assert_eq!((post.saturation, post.contrast, post.brightness), (1.0, 1.05, 1.05));
+        assert_eq!(post.exponent, 1.0);
+        assert_eq!((post.bloom_threshold, post.bloom_intensity, post.bloom_power), (0.0, 0.984_375, 1.0));
+    }
+
+    #[test]
+    fn ambient_light_evaluates_to_its_colour() {
+        let sky = Sky::parse(&sky_with_ambient([0.25, 0.5, 1.0, 1.0])).expect("parses");
+        assert_eq!(sky.blocks.len(), 4);
+        assert_eq!(sky.blocks[0].ambient.len(), 1);
+        let sh = sky.model_lighting(21_600).sh;
+        // Ambient only fills the DC term, so every normal sees the colour.
+        for n in [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]] {
+            let rgb = evaluate_sh(&sh, n);
+            for (got, want) in rgb.iter().zip([0.25, 0.5, 1.0]) {
+                assert!((got - want).abs() < 1e-5, "{rgb:?} at {n:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_lighting_is_black() {
+        let mut buf = vec![0u8; HEADER_SIZE];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        let sky = Sky::parse(&buf).expect("parses");
+        let lighting = sky.model_lighting(21_600);
+        assert_eq!(lighting.sh, [[0.0; 3]; SH_COEFFICIENTS]);
+        assert_eq!(lighting.light_colour, [0.0; 3]);
+    }
+
+    #[test]
+    fn directional_light_is_brightest_facing_it() {
+        let mut block = SkyLightBlock::default();
+        // Straight overhead (elevation 90), white.
+        block.directional.push(FloatTrack {
+            keys: vec![0],
+            values: vec![90.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            width: 8,
+        });
+        let sh = block.sh(0);
+        let d = light_direction(90.0, 0.0);
+        assert!((d[1] - 1.0).abs() < 1e-6);
+        let up = evaluate_sh(&sh, [0.0, 1.0, 0.0])[0];
+        let side = evaluate_sh(&sh, [1.0, 0.0, 0.0])[0];
+        let down = evaluate_sh(&sh, [0.0, -1.0, 0.0])[0];
+        // Unconvolved second-order SH rings (the band-2 back lobe), so only
+        // the facing direction is guaranteed brightest.
+        assert!(up > side && up > down, "up {up} side {side} down {down}");
+        // A projected delta evaluated at its own direction: Σ basis², times
+        // the client's directional scale.
+        let expected: f32 = sh_basis(d).iter().map(|b| b * b).sum::<f32>() * DIRECTIONAL_SCALE;
+        assert!((up - expected).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sun_direction_points_up_at_zenith() {
+        let d = sun_direction(90.0, 123.0);
+        assert!(d[0].abs() < 1e-6 && (d[1] - 1.0).abs() < 1e-6 && d[2].abs() < 1e-6);
+        // Azimuth 0 on the horizon is −Z.
+        let d = sun_direction(0.0, 0.0);
+        assert!((d[2] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn float_track_clamps_and_interpolates() {
+        let t = FloatTrack { keys: vec![100, 200], values: vec![0.0, 10.0], width: 1 };
+        assert_eq!(t.sample(0), Some(vec![0.0]));
+        assert_eq!(t.sample(150), Some(vec![5.0]));
+        assert_eq!(t.sample(86_000), Some(vec![10.0]));
+        assert_eq!(FloatTrack::default().sample(0), None);
     }
 
     #[test]

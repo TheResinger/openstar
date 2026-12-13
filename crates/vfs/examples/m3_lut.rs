@@ -13,8 +13,8 @@ fn main() {
     }
     for (i, mat) in m.materials.iter().enumerate() {
         println!(
-            "  material {i}: type {} flags 0x{:X} blend {} layers {}",
-            mat.type_id, mat.flags, mat.blend, mat.layers.len()
+            "  material {i}: type {} flags 0x{:X} blend {} combine {} (family {}) light ids {:?} layers {}",
+            mat.type_id, mat.flags, mat.blend, mat.combine, mat.combine_family(), mat.light_ids, mat.layers.len()
         );
         for (k, l) in mat.layers.iter().enumerate() {
             println!(
@@ -33,8 +33,21 @@ fn main() {
             }
         }
         println!(
-            "  submesh {i}: mat {:?} geoset {} anat {} flags 0x{:02X} verts {} uv0 u {:.3}..{:.3} v {:.3}..{:.3}   uv1 u {:.3}..{:.3} v {:.3}..{:.3}",
-            s.material, s.geoset_id, s.anatomy_id, s.flags, s.vertex_count, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3]
+            "  submesh {i}: mat {:?} geoset {} anat {} flags 0x{:02X} verts {} idx {}+{} uv0 u {:.3}..{:.3} v {:.3}..{:.3}   uv1 u {:.3}..{:.3} v {:.3}..{:.3}",
+            s.material, s.geoset_id, s.anatomy_id, s.flags, s.vertex_count, s.start_index, s.index_count, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3]
         );
+        let (mut clo, mut chi, mut wlo, mut whi) = ([255u8; 4], [0u8; 4], [255u8; 4], [0u8; 4]);
+        for v in vs {
+            for c in 0..4 {
+                clo[c] = clo[c].min(v.colour[c]);
+                chi[c] = chi[c].max(v.colour[c]);
+                wlo[c] = wlo[c].min(v.blend_weights[c]);
+                whi[c] = whi[c].max(v.blend_weights[c]);
+            }
+        }
+        println!("      colour {clo:?}..{chi:?}  blend weights {wlo:?}..{whi:?}");
+        let (mut plo, mut phi, mut c) = ([f32::MAX; 3], [f32::MIN; 3], [0f32; 3]);
+        for v in vs { for k in 0..3 { plo[k] = plo[k].min(v.position[k]); phi[k] = phi[k].max(v.position[k]); c[k] += v.position[k] / vs.len() as f32; } }
+        println!("      position {plo:.1?}..{phi:.1?} centre {c:.1?}");
     }
 }

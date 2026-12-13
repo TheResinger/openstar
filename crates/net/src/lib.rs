@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub use openstar_protocol::CharacterSummary as Character;
 pub use openstar_protocol::ItemVisual;
+pub use openstar_protocol::ServerChangeWorld as ChangeWorld;
 use std::io::{BufReader, BufWriter, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -109,6 +110,9 @@ pub enum NetEvent {
     Log(String),
     /// The account's characters, for the selection screen.
     Characters(Vec<Character>),
+    /// `ServerChangeWorld`: load this `World.tbl` world, the player at this
+    /// position. Sent at login and on every teleport.
+    ChangeWorld(ChangeWorld),
 }
 
 /// Commands pushed from the UI to the I/O thread.
@@ -522,7 +526,24 @@ fn world_inner(inner_op: u16, payload: &[u8], tx: &Sender<NetEvent>) -> WorldRea
             WorldReaction::None
         }
         Some(OpCode::ServerChangeWorld) => {
-            emit(tx, NetEvent::Log("<- ServerChangeWorld — loading world, acking".into()));
+            match ChangeWorld::decode(payload) {
+                Ok(cw) => {
+                    let [x, y, z] = cw.position;
+                    emit(
+                        tx,
+                        NetEvent::Log(format!(
+                            "<- ServerChangeWorld: world {} at ({x:.1}, {y:.1}, {z:.1}) yaw {:.3} pitch {:.3}",
+                            cw.world_id, cw.yaw, cw.pitch
+                        )),
+                    );
+                    emit(tx, NetEvent::ChangeWorld(cw));
+                }
+                // Still ack: the server only spawns the player once we do.
+                Err(e) => emit(
+                    tx,
+                    NetEvent::Log(format!("ServerChangeWorld parse failed ({} bytes): {e}", payload.len())),
+                ),
+            }
             emit(tx, NetEvent::Status(Status::EnteringWorld));
             WorldReaction::AckEnteredWorld
         }

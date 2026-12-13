@@ -26,8 +26,10 @@
 //! ```
 
 mod archive;
+pub mod area;
 mod compress;
 mod kcap;
+pub mod ltex;
 pub mod m3;
 pub mod sky;
 pub mod tbl;
