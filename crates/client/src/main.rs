@@ -14,6 +14,7 @@ mod config;
 mod costume;
 mod dye;
 mod env_map;
+mod headless;
 mod loader;
 mod lua_host;
 mod post;
@@ -376,6 +377,13 @@ impl App {
                 );
                 self.login.world = Some(cw);
             }
+            // In-world traffic: the windowed client does not play the world yet
+            // (see `--headless`).
+            NetEvent::PlayerUnit(_)
+            | NetEvent::InstanceSettings(_)
+            | NetEvent::MovementControl(_)
+            | NetEvent::EntityCommand(_)
+            | NetEvent::Chat(_) => {}
         }
     }
 }
@@ -544,6 +552,13 @@ fn main() -> anyhow::Result<()> {
         let password = args.get(i + 2).cloned().unwrap_or_default();
         let index = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(0);
         return dump_change_world(&cfg, &data_cfg, &email, &password, index);
+    }
+    // `--headless [<email> <password>] [options]`: log in, enter the world,
+    // load the in-game UI and take movement commands from stdin or a script,
+    // with no window (see `headless.rs`). This really enters the world.
+    if let Some(i) = args.iter().position(|a| a == "--headless") {
+        let opts = headless::Options::parse(&args[i + 1..])?;
+        return headless::run(&cfg, &data_cfg, opts);
     }
     // Dev tool: `--dump-spawn <world id> <x> <y> <z>` prints the spawn report
     // of `--dump-change-world` for a given position, offline.
@@ -734,7 +749,7 @@ fn login_for_characters(
             Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
             Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("login failed: {e}"),
             Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
-            Ok(NetEvent::ChangeWorld(_)) => {}
+            Ok(_) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 anyhow::bail!("net thread ended before returning characters")
@@ -785,7 +800,7 @@ fn dump_change_world(
             }
             Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("entering world failed: {e}"),
             Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
-            Ok(NetEvent::Characters(_)) => {}
+            Ok(_) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }

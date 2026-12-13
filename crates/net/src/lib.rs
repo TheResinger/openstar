@@ -16,11 +16,15 @@ use openstar_protocol::{
     key_from_auth_build, key_from_ticket, parse_character_list, unwrap_encrypted, wrap_encrypted,
     ClientHelloAuth, ClientHelloRealm, Frame, OpCode, PacketCrypt, ServerHelloMsg, ServerRealmInfo,
 };
+use openstar_protocol::world::movement_control_ack;
 use serde::{Deserialize, Serialize};
 
 pub use openstar_protocol::CharacterSummary as Character;
 pub use openstar_protocol::ItemVisual;
 pub use openstar_protocol::ServerChangeWorld as ChangeWorld;
+pub use openstar_protocol::{
+    ServerChat, ServerEntityCommand, ServerInstanceSettings, ServerMovementControl,
+};
 use std::io::{BufReader, BufWriter, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -113,6 +117,18 @@ pub enum NetEvent {
     /// `ServerChangeWorld`: load this `World.tbl` world, the player at this
     /// position. Sent at login and on every teleport.
     ChangeWorld(ChangeWorld),
+    /// `ServerPlayerChanged`: the player's own unit (entity guid).
+    PlayerUnit(u32),
+    /// `ServerInstanceSettings` (carries the movement send interval).
+    InstanceSettings(ServerInstanceSettings),
+    /// `ServerMovementControl`: the unit the player now controls (0 = none).
+    /// The net thread has already acknowledged it.
+    MovementControl(ServerMovementControl),
+    /// `ServerEntityCommand`: commands for a unit (others' movement, or a
+    /// correction of our own).
+    EntityCommand(ServerEntityCommand),
+    /// `ServerChat`: a chat line (command replies arrive on the System channel).
+    Chat(ServerChat),
 }
 
 /// Commands pushed from the UI to the I/O thread.
@@ -121,6 +137,9 @@ pub enum NetCommand {
     SubmitCredentials { username: String, password: String },
     /// Enter the world with the character of this id.
     SelectCharacter { id: u64 },
+    /// Send one in-world message, wrapped in `ClientEncrypted` with the
+    /// session key. Ignored before the world connection is up.
+    SendWorld { opcode: u16, payload: Vec<u8> },
     Disconnect,
 }
 
@@ -137,6 +156,10 @@ impl NetHandle {
     }
     pub fn select_character(&self, id: u64) {
         let _ = self.cmds.send(NetCommand::SelectCharacter { id });
+    }
+    /// Send an in-world message (see [`NetCommand::SendWorld`]).
+    pub fn send_world(&self, opcode: OpCode, payload: Vec<u8>) {
+        let _ = self.cmds.send(NetCommand::SendWorld { opcode: opcode as u16, payload });
     }
     pub fn disconnect(&self) {
         let _ = self.cmds.send(NetCommand::Disconnect);
@@ -188,13 +211,30 @@ fn io_thread(cfg: ServerConfig, tx: Sender<NetEvent>, cmds: Receiver<NetCommand>
     }
 }
 
-fn tcp_connect(cfg: &ServerConfig) -> anyhow::Result<TcpStream> {
-    let addr = (cfg.host.as_str(), cfg.port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("no address for {}:{}", cfg.host, cfg.port))?;
+/// Connect to `host:port`, trying each address the name resolves to in turn.
+/// `localhost` often resolves to `::1` before `127.0.0.1`, and a server that
+/// listens on IPv4 only refuses the first; taking just the first address made
+/// such a setup fail with "Connection refused".
+pub(crate) fn connect_host(host: &str, port: u16, timeout: Duration) -> anyhow::Result<TcpStream> {
+    let mut last_err = None;
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => {
+                log::debug!("connect {addr} failed: {e}");
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(match last_err {
+        Some(e) => anyhow::anyhow!("connect to {host}:{port} failed: {e}"),
+        None => anyhow::anyhow!("no address for {host}:{port}"),
+    })
+}
 
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(cfg.connect_timeout_ms))?;
+fn tcp_connect(cfg: &ServerConfig) -> anyhow::Result<TcpStream> {
+    let stream =
+        connect_host(&cfg.host, cfg.port, Duration::from_millis(cfg.connect_timeout_ms))?;
 
     // Match CNetworkDriverIOCompletion::CreateSocket: TCP_NODELAY on.
     stream.set_nodelay(true)?;
@@ -298,6 +338,7 @@ fn run_session(
                 }
             }
             Ok(NetCommand::SelectCharacter { .. }) => {} // not in character-select yet
+            Ok(NetCommand::SendWorld { .. }) => {}      // no world connection yet
             Ok(NetCommand::Disconnect) => {
                 emit(tx, NetEvent::Log("disconnecting".into()));
                 return Ok(());
@@ -396,11 +437,7 @@ fn run_world(
         )),
     );
 
-    let addr = (host.as_str(), info.port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("no address for {host}:{}", info.port))?;
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(cfg.connect_timeout_ms))?;
+    let stream = connect_host(&host, info.port, Duration::from_millis(cfg.connect_timeout_ms))?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_millis(200)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -471,6 +508,12 @@ fn run_world(
                 emit(tx, NetEvent::Log("disconnecting".into()));
                 return Ok(());
             }
+            Ok(NetCommand::SendWorld { opcode, payload }) => {
+                let w = wrap_encrypted(&session, opcode, &payload);
+                Frame::new(OpCode::ClientEncrypted, w).write(&mut writer)?;
+                writer.flush()?;
+                log::trace!("-> world 0x{opcode:04x} ({} bytes)", payload.len());
+            }
             Ok(NetCommand::SubmitCredentials { .. }) => {} // already logged in
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return Ok(()),
@@ -480,8 +523,9 @@ fn run_world(
             match f.opcode() {
                 Some(OpCode::ServerRealmEncrypted) | Some(OpCode::ServerAuthEncrypted) => {
                     match unwrap_encrypted(&session, &f.payload) {
-                        Ok((inner_op, inner_payload)) => {
-                            if world_inner(inner_op, &inner_payload, tx) == WorldReaction::AckEnteredWorld {
+                        Ok((inner_op, inner_payload)) => match world_inner(inner_op, &inner_payload, tx) {
+                            WorldReaction::None => {}
+                            WorldReaction::AckEnteredWorld => {
                                 // The client has "loaded" the world it was sent;
                                 // acknowledge so the server spawns the player.
                                 let w = wrap_encrypted(&session, OpCode::ClientEnteredWorld as u16, &[]);
@@ -489,7 +533,21 @@ fn run_world(
                                 writer.flush()?;
                                 emit(tx, NetEvent::Log("-> ClientEnteredWorld (0x00F2)".into()));
                             }
-                        }
+                            WorldReaction::AckMovementControl(ticket) => {
+                                // The client acks before taking control (bezgelor
+                                // movement_control_ack_handler.ex, WildStar64.exe
+                                // 0x14057a630); the emulator drops our movement
+                                // after a correction until it does.
+                                let w = wrap_encrypted(
+                                    &session,
+                                    OpCode::ClientMovementControlAck as u16,
+                                    &movement_control_ack(ticket),
+                                );
+                                Frame::new(OpCode::ClientEncrypted, w).write(&mut writer)?;
+                                writer.flush()?;
+                                log::debug!("-> movement control ack (ticket {ticket})");
+                            }
+                        },
                         Err(e) => emit(tx, NetEvent::Log(format!("<- world frame decrypt failed: {e}"))),
                     }
                 }
@@ -509,6 +567,8 @@ enum WorldReaction {
     None,
     /// Reply with `ClientEnteredWorld` to finish loading.
     AckEnteredWorld,
+    /// Acknowledge a `ServerMovementControl` with its ticket (0x0635).
+    AckMovementControl(u32),
 }
 
 /// Act on the inner opcode of a decrypted world-server wrapper.
@@ -552,6 +612,55 @@ fn world_inner(inner_op: u16, payload: &[u8], tx: &Sender<NetEvent>) -> WorldRea
             emit(tx, NetEvent::Status(Status::InWorld));
             WorldReaction::None
         }
+        Some(OpCode::ServerPlayerChanged) => {
+            match openstar_protocol::ServerPlayerChanged::decode(payload) {
+                Ok(p) => {
+                    emit(tx, NetEvent::Log(format!("<- ServerPlayerChanged: unit {:#x}", p.guid)));
+                    emit(tx, NetEvent::PlayerUnit(p.guid));
+                }
+                Err(e) => emit(tx, NetEvent::Log(format!("ServerPlayerChanged parse failed: {e}"))),
+            }
+            WorldReaction::None
+        }
+        Some(OpCode::ServerInstanceSettings) => {
+            match ServerInstanceSettings::decode(payload) {
+                Ok(s) => emit(tx, NetEvent::InstanceSettings(s)),
+                Err(e) => emit(tx, NetEvent::Log(format!("ServerInstanceSettings parse failed: {e}"))),
+            }
+            WorldReaction::None
+        }
+        Some(OpCode::ServerMovementControl) => match ServerMovementControl::decode(payload) {
+            Ok(m) => {
+                emit(
+                    tx,
+                    NetEvent::Log(format!(
+                        "<- ServerMovementControl: ticket {} unit {:#x} immediate {}",
+                        m.ticket, m.unit_id, m.immediate
+                    )),
+                );
+                emit(tx, NetEvent::MovementControl(m));
+                WorldReaction::AckMovementControl(m.ticket)
+            }
+            Err(e) => {
+                emit(tx, NetEvent::Log(format!("ServerMovementControl parse failed: {e}")));
+                WorldReaction::None
+            }
+        },
+        Some(OpCode::ServerEntityCommand) => {
+            match ServerEntityCommand::decode(payload) {
+                Ok(c) => emit(tx, NetEvent::EntityCommand(c)),
+                Err(e) => log::debug!("ServerEntityCommand parse failed: {e}"),
+            }
+            WorldReaction::None
+        }
+        Some(OpCode::ServerChat) => {
+            match ServerChat::decode(payload) {
+                Ok(c) => emit(tx, NetEvent::Chat(c)),
+                Err(e) => emit(tx, NetEvent::Log(format!("ServerChat parse failed: {e}"))),
+            }
+            WorldReaction::None
+        }
+        Some(OpCode::ServerChatAccept) => WorldReaction::None,
         Some(OpCode::ServerCharacterSelectFail) => {
             emit(tx, NetEvent::Status(Status::Failed("character select refused by server".into())));
             WorldReaction::None

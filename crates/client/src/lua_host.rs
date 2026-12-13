@@ -110,7 +110,7 @@ impl UiFiles for VfsFiles {
     }
 }
 
-fn read_ui_file(fs: &FileSystem, path: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_ui_file(fs: &FileSystem, path: &str) -> Option<Vec<u8>> {
     ["ClientDataEN", "ClientData"]
         .iter()
         .find_map(|archive| fs.read(&format!("{archive}://{path}")).ok())
@@ -132,6 +132,29 @@ fn load_strings(fs: &FileSystem) -> anyhow::Result<HashMap<String, String>> {
         }
     }
     Ok(out)
+}
+
+/// The shared UI data (sprites, fonts, colours, templates, strings), loaded
+/// once and shared by every Lua state (PreGame screens and the headless
+/// client's in-game UI).
+pub(crate) fn load_ui_resources(fs: &Arc<FileSystem>, log_line: &mut dyn FnMut(String)) -> UiResources {
+    let t = Instant::now();
+    let files = VfsFiles(Arc::clone(fs));
+    let font_fs = Arc::clone(fs);
+    let mut res = UiResources::load(&files, move |file| {
+        read_ui_file(&font_fs, &format!("UI/Fonts/{file}"))
+    });
+    match load_strings(fs) {
+        Ok(s) => res.strings = s,
+        Err(e) => log_line(format!("UI strings unavailable: {e}")),
+    }
+    log_line(format!(
+        "UI data: {} sprites, {} strings ({:.1}s)",
+        res.sprites.sprite_count(),
+        res.strings.len(),
+        t.elapsed().as_secs_f32()
+    ));
+    res
 }
 
 pub struct LuaHost {
@@ -159,25 +182,7 @@ impl LuaHost {
     /// entered. Failures are logged (and pushed to `log_line`).
     pub fn new(fs: Option<Arc<FileSystem>>, mut log_line: impl FnMut(String)) -> Self {
         let res = match &fs {
-            Some(fs) => {
-                let t = Instant::now();
-                let files = VfsFiles(Arc::clone(fs));
-                let font_fs = Arc::clone(fs);
-                let mut res = UiResources::load(&files, move |file| {
-                    read_ui_file(&font_fs, &format!("UI/Fonts/{file}"))
-                });
-                match load_strings(fs) {
-                    Ok(s) => res.strings = s,
-                    Err(e) => log_line(format!("UI strings unavailable: {e}")),
-                }
-                log_line(format!(
-                    "UI data: {} sprites, {} strings ({:.1}s)",
-                    res.sprites.sprite_count(),
-                    res.strings.len(),
-                    t.elapsed().as_secs_f32()
-                ));
-                res
-            }
+            Some(fs) => load_ui_resources(fs, &mut log_line),
             None => UiResources::empty(),
         };
         Self {

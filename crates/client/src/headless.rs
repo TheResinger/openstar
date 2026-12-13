@@ -1,0 +1,955 @@
+//! Headless client (`openstar --headless`): logs in, enters the world with a
+//! character, loads the in-game UI addons into a Lua state (no window, no GPU),
+//! and drives the player with typed or scripted movement commands. It is how
+//! we check that the server and our client agree on world entry and
+//! movement before there is a 3D world to walk in.
+//!
+//! Verification uses the emulator's `!where` chat command (bezgelor
+//! `BezgelorWorld.Where`, public): it replies on the System channel with the
+//! position the zone holds for the player, and that position is the one our
+//! `ClientEntityCommand`s update. `verify` walks a few metres and checks that
+//! the server's position followed.
+//!
+//! What is real and what is not:
+//! - The login, world entry, movement-control ack and entity commands follow
+//!   the emulator's packet layouts (`crates/protocol/src/world.rs`).
+//! - The player is a point: no collision, gravity or terrain following. Its
+//!   height stays where the server put it, which the emulator accepts (falls
+//!   are free, rises count against the speed budget).
+//! - The in-game addon set is every `UI/**/toc.xml` that is not a PreGame,
+//!   external-tool or options-screen addon. **PROVISIONAL**: the real client
+//!   adds its built-in addons from the engine (FUN_1401395d0, `LUA_API.md`)
+//!   and the per-user `Addons.xml`; neither list is traced yet.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::BufRead;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use openstar_lua::openstar_ui::{UiFiles, WindowTree};
+use openstar_lua::{AddonStatus, LuaRuntime};
+use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
+use openstar_protocol::world::chat_channel;
+use openstar_protocol::{ClientChat, ClientEntityCommand, EntityCommand, OpCode};
+use openstar_vfs::FileSystem;
+
+use crate::config::DataConfig;
+use crate::lua_host::{load_ui_resources, read_ui_file, VfsFiles};
+
+/// Walking speed. The emulator allows `run_speed` 10 m/s times a 1.5
+/// tolerance (bezgelor `trust_checks.ex`); staying under it keeps every step
+/// legal. **PROVISIONAL**: the real client's run speed is a unit property.
+const DEFAULT_SPEED: f32 = 7.0;
+
+/// Movement send interval until `ServerInstanceSettings` gives one (the
+/// emulator sends 125 ms).
+const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
+
+/// How long to wait for a `!where` reply.
+const WHERE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The verify check passes when the server's position is within this many
+/// metres of where we walked to.
+const VERIFY_TOLERANCE: f32 = 0.5;
+
+/// Strata for the in-game window tree. **PROVISIONAL**: the in-game strata
+/// list is not traced; the forms fall back to the default stratum.
+const INGAME_STRATA: &[&str] = &["DefaultStratum"];
+
+/// Addon folders loaded before the others (the shared helpers).
+const BASE_ADDONS: &[&str] = &["UI/Util"];
+
+pub struct Options {
+    pub email: String,
+    pub password: String,
+    /// Character index or name (case-insensitive). Default: the first.
+    pub character: Option<String>,
+    /// Commands to run in order (from `--cmd` and `--script`).
+    pub commands: Vec<String>,
+    /// Keep reading stdin after the scripted commands finish.
+    pub interactive: bool,
+    /// Load the in-game addons.
+    pub ui: bool,
+    /// Server host override (`--host`), for an emulator elsewhere than the
+    /// config's `host` (e.g. localhost).
+    pub host: Option<String>,
+}
+
+impl Options {
+    /// Parse the arguments after `--headless`:
+    /// `[<email> <password>] [--host <host>] [--char <index|name>] [--cmd "<c>; <c>"]
+    /// [--script <file>] [--verify [<metres>]] [--no-ui] [--interactive]`.
+    /// The credentials default to `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`.
+    pub fn parse(args: &[String]) -> anyhow::Result<Self> {
+        let mut positional = Vec::new();
+        let mut o = Options {
+            email: std::env::var("OPENSTAR_EMAIL").unwrap_or_default(),
+            password: std::env::var("OPENSTAR_PASSWORD").unwrap_or_default(),
+            character: None,
+            commands: Vec::new(),
+            interactive: false,
+            ui: true,
+            host: None,
+        };
+        let mut scripted = false;
+        let mut it = args.iter().peekable();
+        while let Some(a) = it.next() {
+            let mut value = |flag: &str| {
+                it.next().cloned().ok_or_else(|| anyhow::anyhow!("{flag} needs a value"))
+            };
+            match a.as_str() {
+                "--char" => o.character = Some(value("--char")?),
+                "--host" => o.host = Some(value("--host")?),
+                "--cmd" => {
+                    o.commands.extend(split_commands(&value("--cmd")?));
+                    scripted = true;
+                }
+                "--script" => {
+                    let path = value("--script")?;
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|e| anyhow::anyhow!("cannot read script {path}: {e}"))?;
+                    o.commands.extend(
+                        text.lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                            .map(str::to_owned),
+                    );
+                    scripted = true;
+                }
+                "--verify" => {
+                    let metres = it.next_if(|s| s.parse::<f32>().is_ok()).cloned();
+                    o.commands.push(match metres {
+                        Some(m) => format!("verify {m}"),
+                        None => "verify".to_owned(),
+                    });
+                    scripted = true;
+                }
+                "--no-ui" => o.ui = false,
+                "--interactive" => o.interactive = true,
+                s if s.starts_with("--") => anyhow::bail!("unknown option {s}"),
+                _ => positional.push(a.clone()),
+            }
+        }
+        if let [email, password, ..] = positional.as_slice() {
+            o.email = email.clone();
+            o.password = password.clone();
+        }
+        if o.email.is_empty() || o.password.is_empty() {
+            anyhow::bail!(
+                "usage: openstar --headless [<email> <password>] [--host <host>] [--char <index|name>] \
+                 [--cmd \"<c>; <c>\"] [--script <file>] [--verify [<metres>]] [--no-ui] \
+                 [--interactive]\n(or set OPENSTAR_EMAIL / OPENSTAR_PASSWORD)"
+            );
+        }
+        if !scripted {
+            o.interactive = true;
+        }
+        Ok(o)
+    }
+}
+
+fn split_commands(s: &str) -> Vec<String> {
+    s.split(';').map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned).collect()
+}
+
+const HELP: &str = "\
+commands:
+  where                 ask the server where we are (!where); prints its position
+  pos                   our own idea of where we are
+  move <dx> <dz> [<dy>] walk by an offset in world axes (metres)
+  forward <m>           walk along our facing (negative: backwards)
+  goto <x> <y> <z>      walk to a point
+  turn <degrees>        turn on the spot (positive: to the left)
+  face <degrees>        face an absolute yaw
+  stop                  stop walking
+  speed <m/s>           walking speed (default 7)
+  say <text>            send a chat line on Say (a leading ! is a server command)
+  wait <seconds>        pause the command queue
+  waitmove              pause until we stop walking
+  verify [<m>]          walk <m> metres (default 5) and check the server followed
+  addons                in-game addon report
+  lua <code>            run Lua in the in-game UI state
+  help                  this text
+  quit                  log out and exit";
+
+/// Run the headless client until `quit`, the end of stdin or of the script.
+/// Returns an error when the session fails or a `verify` check fails.
+pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::Result<()> {
+    let data_dir = data_cfg.resolve_data_dir();
+    let fs = match FileSystem::mount(&data_dir) {
+        Ok(fs) => Some(Arc::new(fs)),
+        Err(e) => {
+            log::warn!("no game data at {} ({e}); the UI will not load", data_dir.display());
+            None
+        }
+    };
+
+    let mut cfg = cfg.clone();
+    if let Some(host) = &opts.host {
+        cfg.host = host.clone();
+    }
+    let (handle, characters) = crate::login_for_characters(&cfg, &opts.email, &opts.password)?;
+    println!("{} character(s):", characters.len());
+    for (i, ch) in characters.iter().enumerate() {
+        println!(
+            "  [{i}] {} (id {}, level {}): world {} at {:?}",
+            ch.name, ch.id, ch.level, ch.world_id, ch.position
+        );
+    }
+    let ch = match &opts.character {
+        None => characters.first(),
+        Some(sel) => match sel.parse::<usize>() {
+            Ok(i) => characters.get(i),
+            Err(_) => characters.iter().find(|c| c.name.eq_ignore_ascii_case(sel)),
+        },
+    }
+    .ok_or_else(|| anyhow::anyhow!("no such character: {:?}", opts.character))?;
+    println!("entering the world as {}", ch.name);
+    handle.select_character(ch.id);
+
+    let mut session = Session::new(handle);
+    session.wait_in_world()?;
+
+    let ui = match (&fs, opts.ui) {
+        (Some(fs), true) => load_ingame_ui(fs),
+        _ => None,
+    };
+    if let Some(ui) = &ui {
+        ui.print_report(false);
+    }
+
+    let stdin = if opts.interactive { Some(spawn_stdin()) } else { None };
+    if opts.interactive {
+        println!("type `help` for commands");
+    }
+    session.run(opts.commands, stdin, ui.as_ref())
+}
+
+/// Read stdin lines on a thread (blocking reads can't share the main loop).
+fn spawn_stdin() -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("stdin".into())
+        .spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("spawn stdin thread");
+    rx
+}
+
+/// The in-world state of the session and its movement.
+struct Session {
+    net: NetHandle,
+    /// Our unit (ServerPlayerChanged).
+    unit: Option<u32>,
+    /// Whether we control our unit (ServerMovementControl names it).
+    control: bool,
+    world_id: u32,
+    position: [f32; 3],
+    yaw: f32,
+    /// The facing last sent to the server.
+    sent_yaw: Option<f32>,
+    target: Option<[f32; 3]>,
+    speed: f32,
+    interval: Duration,
+    last_step: Instant,
+    started: Instant,
+    chat_seq: u16,
+    /// A `!where` in flight, and the last answer.
+    where_sent: Option<Instant>,
+    last_where: Option<[f32; 3]>,
+    /// The walk a `verify` is checking: where we should end up, and how far.
+    verify: Option<([f32; 3], f32)>,
+    failures: Vec<String>,
+}
+
+/// What a queued command is waiting for before the next one may run.
+enum Block {
+    None,
+    Until(Instant),
+    Stopped,
+    Where,
+}
+
+/// What a command asks of the queue.
+enum Flow {
+    Quit,
+    Block(Block),
+    /// Run these commands next, before the rest of the queue.
+    Expand(Vec<String>),
+}
+
+impl Session {
+    fn new(net: NetHandle) -> Self {
+        let now = Instant::now();
+        Session {
+            net,
+            unit: None,
+            control: false,
+            world_id: 0,
+            position: [0.0; 3],
+            yaw: 0.0,
+            sent_yaw: None,
+            target: None,
+            speed: DEFAULT_SPEED,
+            interval: DEFAULT_INTERVAL,
+            last_step: now,
+            started: now,
+            chat_seq: 0,
+            where_sent: None,
+            last_where: None,
+            verify: None,
+            failures: Vec::new(),
+        }
+    }
+
+    /// Pump events until `ServerPlayerEnteredWorld`.
+    fn wait_in_world(&mut self) -> anyhow::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if Instant::now() >= deadline {
+                anyhow::bail!("timed out entering the world");
+            }
+            match self.net.events.recv_timeout(Duration::from_millis(200)) {
+                Ok(NetEvent::Status(Status::InWorld)) => {
+                    println!(
+                        "in world {} at {} (unit {})",
+                        self.world_id,
+                        fmt_pos(self.position),
+                        self.unit.map_or("?".into(), |u| format!("{u:#x}"))
+                    );
+                    return Ok(());
+                }
+                Ok(ev) => self.on_event(ev)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("connection ended before entering the world")
+                }
+            }
+        }
+    }
+
+    fn on_event(&mut self, ev: NetEvent) -> anyhow::Result<()> {
+        match ev {
+            NetEvent::Status(Status::Failed(e)) => anyhow::bail!("session failed: {e}"),
+            NetEvent::Status(s) => log::debug!("status {s:?}"),
+            NetEvent::Log(l) => log::debug!("[net] {l}"),
+            NetEvent::Characters(_) => {}
+            NetEvent::ChangeWorld(cw) => {
+                println!(
+                    "ServerChangeWorld: world {} at {} yaw {:.3}",
+                    cw.world_id,
+                    fmt_pos(cw.position),
+                    cw.yaw
+                );
+                self.world_id = cw.world_id;
+                self.position = cw.position;
+                self.yaw = cw.yaw;
+                self.sent_yaw = Some(cw.yaw);
+                self.target = None;
+            }
+            NetEvent::PlayerUnit(u) => self.unit = Some(u),
+            NetEvent::InstanceSettings(s) => {
+                if s.client_entity_send_update_interval > 0 {
+                    self.interval =
+                        Duration::from_millis(s.client_entity_send_update_interval.into());
+                }
+            }
+            NetEvent::MovementControl(m) => {
+                let ours = m.unit_id != 0 && Some(m.unit_id) == self.unit;
+                if ours != self.control {
+                    println!(
+                        "{}",
+                        if ours { "movement control: ours" } else { "movement control: taken away" }
+                    );
+                }
+                self.control = ours;
+            }
+            NetEvent::EntityCommand(c) => {
+                // The server moving our own unit: a correction or a forced move.
+                if Some(c.guid) == self.unit {
+                    if let Some(p) = c.position() {
+                        println!("server moved us to {}", fmt_pos(p));
+                        self.position = p;
+                        self.target = None;
+                    }
+                }
+            }
+            NetEvent::Chat(c) => {
+                if let Some(p) = parse_where(&c.text) {
+                    self.last_where = Some(p);
+                    self.where_sent = None;
+                }
+                if c.from_name.is_empty() {
+                    println!("[chat {}] {}", c.channel_type, c.text);
+                } else {
+                    println!("[chat {}] {}: {}", c.channel_type, c.from_name, c.text);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The main loop: events, commands, movement, UI timers.
+    fn run(
+        &mut self,
+        script: Vec<String>,
+        stdin: Option<Receiver<String>>,
+        ui: Option<&IngameUi>,
+    ) -> anyhow::Result<()> {
+        let mut queue: VecDeque<String> = script.into();
+        let mut block = Block::None;
+        let mut stdin_open = stdin.is_some();
+        let mut last_frame = Instant::now();
+        loop {
+            loop {
+                match self.net.events.try_recv() {
+                    Ok(ev) => self.on_event(ev)?,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => anyhow::bail!("connection closed"),
+                }
+            }
+            if let Some(rx) = &stdin {
+                loop {
+                    match rx.try_recv() {
+                        Ok(line) => queue.extend(split_commands(&line)),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            stdin_open = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Run queued commands until one blocks.
+            loop {
+                if !self.unblocked(&mut block) {
+                    break;
+                }
+                let Some(cmd) = queue.pop_front() else { break };
+                match self.command(&cmd, ui)? {
+                    Some(Flow::Quit) => return self.finish(),
+                    Some(Flow::Block(b)) => block = b,
+                    Some(Flow::Expand(cmds)) => {
+                        for c in cmds.into_iter().rev() {
+                            queue.push_front(c);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
+            if idle && !stdin_open {
+                return self.finish();
+            }
+
+            if self.last_step.elapsed() >= self.interval {
+                let dt = self.last_step.elapsed().as_secs_f32();
+                self.last_step = Instant::now();
+                self.step(dt);
+            }
+            if let Some(ui) = ui {
+                ui.runtime.update(last_frame.elapsed().as_secs_f64());
+                ui.runtime.dispatch_ui_events();
+                last_frame = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn finish(&mut self) -> anyhow::Result<()> {
+        self.net.disconnect();
+        if self.failures.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!("{} check(s) failed:\n  {}", self.failures.len(), self.failures.join("\n  "))
+        }
+    }
+
+    /// Whether the queue may run its next command; clears a finished block.
+    fn unblocked(&mut self, block: &mut Block) -> bool {
+        let done = match block {
+            Block::None => true,
+            Block::Until(t) => Instant::now() >= *t,
+            Block::Stopped => self.target.is_none(),
+            Block::Where => self.where_done(),
+        };
+        if done {
+            *block = Block::None;
+        }
+        done
+    }
+
+    /// A `!where` has been answered or has timed out (and then counts as a
+    /// failure).
+    fn where_done(&mut self) -> bool {
+        match self.where_sent {
+            None => true,
+            Some(t) if t.elapsed() >= WHERE_TIMEOUT => {
+                self.where_sent = None;
+                self.last_where = None;
+                self.fail("no reply to !where".into());
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    fn fail(&mut self, msg: String) {
+        println!("FAIL: {msg}");
+        self.failures.push(msg);
+    }
+
+    fn check_verify(&mut self) {
+        let Some((expect, metres)) = self.verify.take() else { return };
+        let Some(server) = self.last_where else {
+            return; // already reported by where_done
+        };
+        let off = dist(server, expect);
+        if off <= VERIFY_TOLERANCE {
+            println!(
+                "PASS: walked {metres} m; the server has us at {} ({off:.2} m from where we walked to)",
+                fmt_pos(server)
+            );
+        } else {
+            self.fail(format!(
+                "walked {metres} m to {} but the server has us at {} ({off:.2} m off)",
+                fmt_pos(expect),
+                fmt_pos(server)
+            ));
+        }
+    }
+
+    fn command(&mut self, line: &str, ui: Option<&IngameUi>) -> anyhow::Result<Option<Flow>> {
+        let mut words = line.split_whitespace();
+        let Some(cmd) = words.next() else { return Ok(None) };
+        let args: Vec<&str> = words.collect();
+        let rest = line.trim_start()[cmd.len()..].trim();
+        let nums: Vec<f32> = args.iter().filter_map(|a| a.parse().ok()).collect();
+        let want = |n: usize, usage: &str| -> Option<()> {
+            if nums.len() >= n && nums.len() == args.len() {
+                Some(())
+            } else {
+                println!("usage: {usage}");
+                None
+            }
+        };
+        if !cmd.starts_with('_') {
+            println!("> {line}");
+        }
+        match cmd {
+            "help" | "?" => println!("{HELP}"),
+            "quit" | "exit" => return Ok(Some(Flow::Quit)),
+            "pos" => println!(
+                "we are at {} yaw {:.1}° (world {}, control {})",
+                fmt_pos(self.position),
+                self.yaw.to_degrees(),
+                self.world_id,
+                self.control
+            ),
+            "where" => {
+                self.send_chat("!where");
+                self.where_sent = Some(Instant::now());
+                return Ok(Some(Flow::Block(Block::Where)));
+            }
+            "say" => self.send_chat(rest),
+            "move" => {
+                if want(2, "move <dx> <dz> [<dy>]").is_some() {
+                    let dy = nums.get(2).copied().unwrap_or(0.0);
+                    let [x, y, z] = self.position;
+                    self.target = Some([x + nums[0], y + dy, z + nums[1]]);
+                }
+            }
+            "forward" => {
+                if want(1, "forward <m>").is_some() {
+                    let [dx, dz] = forward(self.yaw);
+                    let [x, y, z] = self.position;
+                    self.target = Some([x + dx * nums[0], y, z + dz * nums[0]]);
+                }
+            }
+            "goto" => {
+                if want(3, "goto <x> <y> <z>").is_some() {
+                    self.target = Some([nums[0], nums[1], nums[2]]);
+                }
+            }
+            "turn" => {
+                if want(1, "turn <degrees>").is_some() {
+                    self.yaw = wrap_angle(self.yaw + nums[0].to_radians());
+                    self.send_movement(false);
+                }
+            }
+            "face" => {
+                if want(1, "face <degrees>").is_some() {
+                    self.yaw = wrap_angle(nums[0].to_radians());
+                    self.send_movement(false);
+                }
+            }
+            "stop" => {
+                self.target = None;
+                self.send_movement(true);
+            }
+            "speed" => {
+                if want(1, "speed <m/s>").is_some() {
+                    self.speed = nums[0].max(0.1);
+                }
+            }
+            "wait" => {
+                if want(1, "wait <seconds>").is_some() {
+                    let until = Instant::now() + Duration::from_secs_f32(nums[0].max(0.0));
+                    return Ok(Some(Flow::Block(Block::Until(until))));
+                }
+            }
+            "waitmove" => return Ok(Some(Flow::Block(Block::Stopped))),
+            // `verify` asks where we are, walks, lets the last packet land,
+            // asks again and compares (steps below, run through the queue so
+            // events keep flowing).
+            "verify" => {
+                let metres = nums.first().copied().unwrap_or(5.0);
+                return Ok(Some(Flow::Expand(vec![
+                    "where".into(),
+                    format!("_verify_walk {metres}"),
+                    "waitmove".into(),
+                    "wait 0.5".into(),
+                    "where".into(),
+                    "_verify_check".into(),
+                ])));
+            }
+            "_verify_walk" => return Ok(self.verify_walk(nums.first().copied().unwrap_or(5.0))),
+            "_verify_check" => self.check_verify(),
+            "addons" => match ui {
+                Some(ui) => ui.print_report(true),
+                None => println!("the in-game UI is not loaded"),
+            },
+            "lua" => match ui {
+                Some(ui) => match ui.runtime.eval("headless", rest) {
+                    Ok(values) => {
+                        let out: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+                        if !out.is_empty() {
+                            println!("{}", out.join(", "));
+                        }
+                    }
+                    Err(e) => println!("lua error: {e}"),
+                },
+                None => println!("the in-game UI is not loaded"),
+            },
+            _ => println!("unknown command `{cmd}`; type `help`"),
+        }
+        Ok(None)
+    }
+
+    /// `verify`'s walk: from the position the server just gave (so a stale
+    /// local position can't fail the check), `metres` along our facing.
+    fn verify_walk(&mut self, metres: f32) -> Option<Flow> {
+        let Some(start) = self.last_where else {
+            self.fail("verify: no position from the server to start from".into());
+            return None;
+        };
+        if !self.control {
+            self.fail("verify: we don't control our unit, so the server would drop our movement".into());
+            return None;
+        }
+        if dist(start, self.position) > VERIFY_TOLERANCE {
+            println!(
+                "note: our position {} differs from the server's {}; starting from the server's",
+                fmt_pos(self.position),
+                fmt_pos(start)
+            );
+            self.position = start;
+        }
+        let [dx, dz] = forward(self.yaw);
+        let expect = [start[0] + dx * metres, start[1], start[2] + dz * metres];
+        println!("verify: walking {metres} m from {} to {}", fmt_pos(start), fmt_pos(expect));
+        self.target = Some(expect);
+        self.verify = Some((expect, metres));
+        None
+    }
+
+    /// One movement tick: walk toward the target and tell the server.
+    fn step(&mut self, dt: f32) {
+        let Some(target) = self.target else { return };
+        if !self.control {
+            return; // the emulator ignores movement until we hold control
+        }
+        let d = [
+            target[0] - self.position[0],
+            target[1] - self.position[1],
+            target[2] - self.position[2],
+        ];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let reach = self.speed * dt.min(0.5);
+        if d[0].abs() > 1e-3 || d[2].abs() > 1e-3 {
+            self.yaw = yaw_towards(d[0], d[2]);
+        }
+        if len <= reach {
+            self.position = target;
+            self.target = None;
+        } else {
+            let k = reach / len;
+            for (p, dd) in self.position.iter_mut().zip(d) {
+                *p += dd * k;
+            }
+        }
+        self.send_movement(true);
+    }
+
+    /// Send our position (when `with_position`) and our facing when it changed.
+    fn send_movement(&mut self, with_position: bool) {
+        let mut commands = Vec::new();
+        if with_position {
+            commands.push(EntityCommand::SetPosition { position: self.position, blend: false });
+        }
+        if self.sent_yaw != Some(self.yaw) {
+            commands.push(EntityCommand::SetRotation { rotation: [self.yaw, 0.0, 0.0], blend: false });
+            self.sent_yaw = Some(self.yaw);
+        }
+        if commands.is_empty() {
+            return;
+        }
+        let time = self.started.elapsed().as_millis() as u32;
+        let packet = ClientEntityCommand { time, commands };
+        self.net.send_world(OpCode::ClientEntityCommand, packet.encode());
+    }
+
+    fn send_chat(&mut self, text: &str) {
+        self.chat_seq = self.chat_seq.wrapping_add(1);
+        let chat = ClientChat {
+            channel_type: chat_channel::SAY,
+            chat_id: 0,
+            message: text.to_owned(),
+            chat_message_id: self.chat_seq,
+        };
+        self.net.send_world(OpCode::ClientChat, chat.encode());
+    }
+}
+
+/// Unit vector `[dx, dz]` the player faces at `yaw`: the inverse of
+/// `yaw = atan2(-dx, -dz)` (NexusForever `Spline.GetRotation`, bezgelor
+/// `creature_movement.ex`), so yaw 0 faces -z.
+fn forward(yaw: f32) -> [f32; 2] {
+    [-yaw.sin(), -yaw.cos()]
+}
+
+fn yaw_towards(dx: f32, dz: f32) -> f32 {
+    (-dx).atan2(-dz)
+}
+
+fn wrap_angle(a: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let a = a.rem_euclid(tau);
+    if a > std::f32::consts::PI { a - tau } else { a }
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn fmt_pos(p: [f32; 3]) -> String {
+    format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
+}
+
+/// The position in the emulator's `!where` reply:
+/// `Position: x 1.000 y 2.000 z 3.000 | world ...` (bezgelor `BezgelorWorld.Where.format`).
+fn parse_where(text: &str) -> Option<[f32; 3]> {
+    let rest = text.strip_prefix("Position: ")?;
+    let mut words = rest.split_whitespace();
+    let mut out = [0.0f32; 3];
+    for (slot, axis) in out.iter_mut().zip(["x", "y", "z"]) {
+        if words.next()? != axis {
+            return None;
+        }
+        *slot = words.next()?.parse().ok()?;
+    }
+    Some(out)
+}
+
+/// The in-game UI: a Lua state with the in-game addons and their window tree.
+struct IngameUi {
+    runtime: LuaRuntime,
+    tree: Rc<RefCell<WindowTree>>,
+    load_time: Duration,
+}
+
+/// Every in-game addon folder: `UI/**/toc.xml` minus PreGame, external-tool
+/// and options-screen addons, `UI/Util` first, then by path. **PROVISIONAL**
+/// set and order (module docs).
+fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
+    let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
+    let mut block = archive.root_block();
+    let (dirs, _) = archive.read_dir(block);
+    match dirs.into_iter().find(|d| d.name.eq_ignore_ascii_case("UI")) {
+        Some(d) => block = d.block,
+        None => return Vec::new(),
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![(block, "UI".to_owned(), 0)];
+    while let Some((block, path, depth)) = stack.pop() {
+        let (dirs, files) = archive.read_dir(block);
+        if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
+            found.push(path.clone());
+        }
+        if depth < 3 {
+            for d in dirs {
+                stack.push((d.block, format!("{path}/{}", d.name), depth + 1));
+            }
+        }
+    }
+    found.retain(|folder| {
+        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
+        match openstar_lua::addon::parse_toc(&bytes) {
+            Ok(toc) => !(toc.front_end_screen || toc.external_tool || toc.options_screen),
+            Err(e) => {
+                log::warn!("{folder}/toc.xml: {e}");
+                false
+            }
+        }
+    });
+    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
+    found
+}
+
+fn load_ingame_ui(fs: &Arc<FileSystem>) -> Option<IngameUi> {
+    let t = Instant::now();
+    let res = load_ui_resources(fs, &mut |line| log::info!("{line}"));
+    let mut runtime = match LuaRuntime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            println!("Lua runtime unavailable: {e}");
+            return None;
+        }
+    };
+    let tree = Rc::new(RefCell::new(WindowTree::new(INGAME_STRATA)));
+    let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
+    runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
+
+    let folders = ingame_addon_folders(fs);
+    println!("loading {} in-game addon(s)", folders.len());
+    let source = |path: &str| read_ui_file(fs, path);
+    for folder in &folders {
+        if let Err(e) = runtime.add_addon(&source, folder) {
+            println!("  addon {folder}: {e}");
+        }
+    }
+    runtime.load_addons();
+    Some(IngameUi { runtime, tree, load_time: t.elapsed() })
+}
+
+impl IngameUi {
+    /// Addon load results: totals, the natives addons missed most (the API
+    /// roadmap), and with `detail` every addon's status and first error.
+    fn print_report(&self, detail: bool) {
+        let addons = self.runtime.addons();
+        let mut by_status: BTreeMap<String, usize> = BTreeMap::new();
+        let mut missing: BTreeMap<String, usize> = BTreeMap::new();
+        for a in &addons {
+            let label = match a.status {
+                AddonStatus::Running if a.errors.is_empty() => "running".to_owned(),
+                AddonStatus::Running => "running with errors".to_owned(),
+                other => format!("{other:?}"),
+            };
+            *by_status.entry(label).or_default() += 1;
+            for e in &a.errors {
+                if let Some(name) = missing_global(e) {
+                    *missing.entry(name).or_default() += 1;
+                }
+            }
+        }
+        let summary: Vec<String> = by_status.iter().map(|(k, v)| format!("{v} {k}")).collect();
+        println!(
+            "in-game UI: {} addon(s) in {:.1}s: {}; {} window(s), Lua heap {} KiB",
+            addons.len(),
+            self.load_time.as_secs_f32(),
+            summary.join(", "),
+            self.tree.borrow().len(),
+            self.runtime.memory_bytes() / 1024
+        );
+        if !missing.is_empty() {
+            let mut top: Vec<_> = missing.into_iter().collect();
+            top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let shown: Vec<String> =
+                top.iter().take(20).map(|(n, c)| format!("{n} ({c})")).collect();
+            println!("  missing natives most hit: {}", shown.join(", "));
+        }
+        if detail {
+            for a in &addons {
+                let first = a.errors.first().map_or(String::new(), |e| {
+                    let e = e.lines().next().unwrap_or("");
+                    format!(": {}", e.chars().take(160).collect::<String>())
+                });
+                println!("  {:28} {:?}{first}", a.name, a.status);
+            }
+        }
+    }
+}
+
+/// The native an addon error tripped over: a library `require` could not
+/// find (`module 'GameLib' not found`) or a nil global (Lua 5.1's
+/// `attempt to index global 'GameLib' (a nil value)`, also `call`).
+fn missing_global(error: &str) -> Option<String> {
+    if let Some(i) = error.find("module '") {
+        let rest = &error[i + "module '".len()..];
+        let end = rest.find('\'')?;
+        if rest[end..].starts_with("' not found") {
+            return Some(rest[..end].to_owned());
+        }
+    }
+    let i = error.find(" global '")?;
+    let rest = &error[i + " global '".len()..];
+    let name = &rest[..rest.find('\'')?];
+    rest.contains("(a nil value)").then(|| name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_where_reply() {
+        let line = "Position: x -3825.500 y -797.880 z -4528.125 | world 51 | zone 1 | instance 1. \
+                    Teleport here: /c teleport coordinates -3825.500 -797.880 -4528.125 51";
+        assert_eq!(parse_where(line), Some([-3825.5, -797.88, -4528.125]));
+        assert_eq!(parse_where("You are not in a zone, so there is no position to show."), None);
+    }
+
+    #[test]
+    fn forward_inverts_yaw() {
+        for deg in [0.0f32, 45.0, 90.0, 180.0, -135.0] {
+            let yaw = deg.to_radians();
+            let [dx, dz] = forward(yaw);
+            assert!((wrap_angle(yaw_towards(dx, dz) - yaw)).abs() < 1e-5, "{deg}");
+        }
+        // yaw 0 faces -z.
+        let [dx, dz] = forward(0.0);
+        assert!(dx.abs() < 1e-6 && (dz + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn finds_missing_global() {
+        let e = "[string \"UI/XPBar/XPBar.lua\"]:40: attempt to index global 'GameLib' (a nil value)";
+        assert_eq!(missing_global(e).as_deref(), Some("GameLib"));
+        assert_eq!(missing_global("attempt to call field 'x' (a nil value)"), None);
+        let e = "[string \"UI/Abilities/AbilitiesBuilder.lua\"]:7: module 'Spell' not found:";
+        assert_eq!(missing_global(e).as_deref(), Some("Spell"));
+    }
+
+    #[test]
+    fn parses_options() {
+        let args: Vec<String> = ["a@b", "pw", "--char", "Zed", "--verify", "8", "--no-ui"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let o = Options::parse(&args).unwrap();
+        assert_eq!((o.email.as_str(), o.password.as_str()), ("a@b", "pw"));
+        assert_eq!(o.character.as_deref(), Some("Zed"));
+        assert_eq!(o.commands, ["verify 8"]);
+        assert!(!o.ui && !o.interactive);
+    }
+}
