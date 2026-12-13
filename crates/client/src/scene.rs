@@ -1706,6 +1706,7 @@ impl Scene {
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         if let Some(w) = &mut self.world {
             w.update(elapsed_ms);
+            self.update_character(elapsed_ms);
             return;
         }
         // Billboard bones face this frame's camera. A prop mesh's skin buffer
@@ -1734,6 +1735,11 @@ impl Scene {
                 }
             }
         }
+        self.update_character(elapsed_ms);
+    }
+
+    /// Pose the shown character (on the stage or in the world) for this frame.
+    fn update_character(&mut self, elapsed_ms: f32) {
         if let Some(c) = &mut self.character {
             // The body's skinning matrices this frame; reused to drive the pieces.
             let body_skin = match &c.animator {
@@ -1911,7 +1917,7 @@ impl Scene {
     /// and every call in one frame writes the same contents.
     fn frame(&self) -> Frame<'_> {
         if let Some(w) = &self.world {
-            return w.frame();
+            return w.frame(self.character.as_ref());
         }
         let elapsed = self.start.elapsed().as_secs_f32();
         let (camera, stage) = self.camera(elapsed);

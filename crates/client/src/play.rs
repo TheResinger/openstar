@@ -9,8 +9,10 @@
 //! - World.tbl, the tiles, the props and the cell's sky are the client's data.
 //! - The movement messages are the headless client's, verified against the
 //!   emulator (WORLD_LOADING.md).
-//! - The player is invisible and follows the terrain with no collision: on a
-//!   structure (a bridge, a city floor) it walks on the ground below it.
+//! - The player is drawn as its costume, the one character select showed,
+//!   playing its idle (no walk animation yet). It follows the terrain with no
+//!   collision: on a structure (a bridge, a city floor) it walks on the
+//!   ground below it.
 //! - Controls and camera are our own (**PROVISIONAL**, not the client's):
 //!   W/S/A/D or the arrows walk relative to the camera, a mouse drag turns the
 //!   camera and the wheel zooms.
@@ -235,6 +237,7 @@ impl WorldSession {
         self.send_movement(net);
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
+            scene.set_world_player(self.position, self.yaw);
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();

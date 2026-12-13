@@ -325,11 +325,50 @@ impl App {
         }
     }
 
+    /// Keep the world's player figure in step with the character we entered
+    /// with (the one selected on character select): its costume comes from
+    /// the same background loader. Returns whether it is still loading.
+    fn sync_world_character(&mut self) -> bool {
+        let (Some(gfx), Some(loader)) = (self.gfx.as_mut(), self.costumes.as_mut()) else {
+            return false;
+        };
+        loader.poll();
+        let Some(ch) = self.login.selected.and_then(|id| self.login.characters.iter().find(|c| c.id == id)).cloned()
+        else {
+            return false;
+        };
+        let ch = &ch;
+        // Only this character's costume stays cached while in the world.
+        loader.retain_roster(std::slice::from_ref(ch));
+        loader.request(ch, true);
+        if self.displayed_character == Some(ch.id) {
+            return false;
+        }
+        match loader.get(ch) {
+            loader::Lookup::Loading => return true,
+            loader::Lookup::Ready(costume) => {
+                let sequence = backdrop::camera_sequence(ch.race as u32, ch.sex as u32, ch.faction);
+                if let Err(e) = gfx.set_character(costume, self.vfs.as_deref(), sequence) {
+                    self.login.push_log(format!("player model unavailable: {e}"));
+                }
+            }
+            loader::Lookup::Failed => {
+                self.login.push_log(format!("no body model for race {} sex {}", ch.race, ch.sex));
+            }
+        }
+        self.displayed_character = Some(ch.id);
+        false
+    }
+
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
             session.tick(gfx, self.net.as_ref());
             // Headless captures wait for the loading screen to go.
-            gfx.hold_capture(session.is_loading());
+            let loading = session.is_loading();
+            let waiting = self.sync_world_character();
+            if let Some(gfx) = self.gfx.as_mut() {
+                gfx.hold_capture(loading || waiting);
+            }
         } else {
             // Keep the 3D stage's character in step with the selection.
             self.sync_character();
