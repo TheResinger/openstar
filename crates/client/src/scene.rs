@@ -1215,6 +1215,7 @@ impl Scene {
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
                     .min_filter(vk::Filter::LINEAR)
+                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
                     .address_mode_u(vk::SamplerAddressMode::REPEAT)
                     .address_mode_v(vk::SamplerAddressMode::REPEAT)
                     .address_mode_w(vk::SamplerAddressMode::REPEAT)
@@ -3623,7 +3624,24 @@ impl GpuImage {
         rgba: &[u8],
         name: &str,
     ) -> Result<GpuImage> {
+        GpuImage::upload_rgba_mips(device, allocator, queue, command_pool, width, height, &[rgba], name)
+    }
+
+    /// [`GpuImage::upload_rgba`] with a mip chain: `levels[i]` is mip `i`,
+    /// `max(1, width >> i)` × `max(1, height >> i)` texels.
+    #[allow(clippy::too_many_arguments)]
+    fn upload_rgba_mips(
+        device: &ash::Device,
+        allocator: &Arc<Mutex<Allocator>>,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        width: u32,
+        height: u32,
+        levels: &[&[u8]],
+        name: &str,
+    ) -> Result<GpuImage> {
         let format = vk::Format::R8G8B8A8_UNORM;
+        let level_count = levels.len().max(1) as u32;
         let extent = vk::Extent3D {
             width: width.max(1),
             height: height.max(1),
@@ -3636,7 +3654,7 @@ impl GpuImage {
                     .image_type(vk::ImageType::TYPE_2D)
                     .format(format)
                     .extent(extent)
-                    .mip_levels(1)
+                    .mip_levels(level_count)
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
@@ -3660,7 +3678,7 @@ impl GpuImage {
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
 
         let staging = upload_buffer(
-            device, allocator, rgba, vk::BufferUsageFlags::TRANSFER_SRC, "scene.staging",
+            device, allocator, &levels.concat(), vk::BufferUsageFlags::TRANSFER_SRC, "scene.staging",
         )?;
 
         let cb = unsafe {
@@ -3681,7 +3699,7 @@ impl GpuImage {
             let range = vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
-                level_count: 1,
+                level_count,
                 base_array_layer: 0,
                 layer_count: 1,
             };
@@ -3692,16 +3710,30 @@ impl GpuImage {
                 vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER,
             );
 
-            let region = vk::BufferImageCopy::default()
-                .image_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
+            let mut offset = 0u64;
+            let regions: Vec<vk::BufferImageCopy> = levels
+                .iter()
+                .enumerate()
+                .map(|(i, level)| {
+                    let region = vk::BufferImageCopy::default()
+                        .buffer_offset(offset)
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: i as u32,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: (extent.width >> i).max(1),
+                            height: (extent.height >> i).max(1),
+                            depth: 1,
+                        });
+                    offset += level.len() as u64;
+                    region
                 })
-                .image_extent(extent);
+                .collect();
             device.cmd_copy_buffer_to_image(
-                cb, staging.buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region],
+                cb, staging.buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions,
             );
 
             texture_barrier(
@@ -3733,7 +3765,7 @@ impl GpuImage {
                     .subresource_range(vk::ImageSubresourceRange {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
                         base_mip_level: 0,
-                        level_count: 1,
+                        level_count,
                         base_array_layer: 0,
                         layer_count: 1,
                     }),

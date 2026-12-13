@@ -103,9 +103,18 @@ impl WorldDef {
 pub struct TerrainVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    /// Cell-local texture coordinates, 0..1 across the cell (where a cell's
-    /// blend map will be sampled once it is read).
+    /// Where the vertex samples its cell's blend and colour maps in the
+    /// tile's atlases ([`TileMaps`]).
     pub uv: [f32; 2],
+}
+
+/// One cell's triangles in a [`TerrainMesh`] and the layers it blends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellDraw {
+    pub first_index: u32,
+    pub index_count: u32,
+    /// `WorldLayer.tbl` ids (0 = none).
+    pub layers: [u32; 4],
 }
 
 /// A tile's terrain as one indexed triangle list.
@@ -113,6 +122,51 @@ pub struct TerrainVertex {
 pub struct TerrainMesh {
     pub vertices: Vec<TerrainVertex>,
     pub indices: Vec<u32>,
+    /// One range per meshed cell.
+    pub cells: Vec<CellDraw>,
+}
+
+/// Cell maps across a tile's atlases: 16 cells of [`area::CELL_MAP_SIDE`].
+pub const TILE_MAP_SIDE: usize = area::CELLS_PER_SIDE * area::CELL_MAP_SIDE;
+
+/// A tile's cell maps packed into two [`TILE_MAP_SIDE`]² RGBA8 images, cell
+/// `(x, z)` at texel `(68·x, 68·z)`: the blend maps (cells without one are
+/// black, all layer 0) and the colour maps (cells without one neutral grey).
+pub struct TileMaps {
+    pub blend: Vec<u8>,
+    pub colour: Vec<u8>,
+}
+
+/// The colour map's neutral value: the shader doubles it, so 0x80 leaves the
+/// layers as they are.
+const NEUTRAL_COLOUR: [u8; 4] = [0x80, 0x80, 0x80, 0xFF];
+
+/// Decode every cell's blend (DXT1) and colour (DXT5) maps into the tile's
+/// atlases. Rows run along Z and columns along X, as the heightmap's do:
+/// that way neighbouring cells' shared edge texels match (`cell_map_seams`).
+/// Blend R, G, B weigh layers 0..2 and layer 3 takes the rest
+/// (`blend_channel_mapping`).
+pub fn tile_maps(area: &Area) -> TileMaps {
+    let side = TILE_MAP_SIDE;
+    let mut blend = vec![0u8; side * side * 4];
+    let mut colour: Vec<u8> = NEUTRAL_COLOUR.repeat(side * side);
+    let cell_side = area::CELL_MAP_SIDE;
+    let place = |atlas: &mut [u8], cell: &TerrainCell, rgba: &[u8]| {
+        for row in 0..cell_side {
+            let dst = ((cell.z as usize * cell_side + row) * side + cell.x as usize * cell_side) * 4;
+            let src = row * cell_side * 4;
+            atlas[dst..dst + cell_side * 4].copy_from_slice(&rgba[src..src + cell_side * 4]);
+        }
+    };
+    for cell in &area.cells {
+        if let Some(raw) = &cell.blend_map {
+            place(&mut blend, cell, &openstar_vfs::tex::decode_blocks(raw, cell_side, cell_side, 13));
+        }
+        if let Some(raw) = &cell.colour_map {
+            place(&mut colour, cell, &openstar_vfs::tex::decode_blocks(raw, cell_side, cell_side, 15));
+        }
+    }
+    TileMaps { blend, colour }
 }
 
 /// Mesh every cell of `area` that has a heightmap: 17 × 17 vertices 2 units
@@ -128,7 +182,14 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
             continue;
         }
         let base = mesh.vertices.len() as u32;
+        let first_index = mesh.indices.len() as u32;
         let (ox, oz) = cell_origin(tile, cell);
+        // The maps put a texel every half unit: vertex v on texel 4·v, read
+        // at its centre.
+        let map_uv = |cell_index: u8, v: i32| {
+            let texel = cell_index as usize * area::CELL_MAP_SIDE + 4 * v as usize;
+            (texel as f32 + 0.5) / TILE_MAP_SIDE as f32
+        };
         for vz in 0..side as i32 {
             for vx in 0..side as i32 {
                 let h = |x: i32, z: i32| cell.vertex_height(x, z).unwrap_or(0.0);
@@ -140,7 +201,6 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
                     h(vx, vz - 1) - h(vx, vz + 1),
                 ];
                 let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                let last = (side - 1) as f32;
                 mesh.vertices.push(TerrainVertex {
                     position: [
                         ox + vx as f32 * area::VERTEX_SPACING,
@@ -148,7 +208,7 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
                         oz + vz as f32 * area::VERTEX_SPACING,
                     ],
                     normal: [n[0] / len, n[1] / len, n[2] / len],
-                    uv: [vx as f32 / last, vz as f32 / last],
+                    uv: [map_uv(cell.x, vx), map_uv(cell.z, vz)],
                 });
             }
         }
@@ -159,6 +219,11 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
                 mesh.indices.extend_from_slice(&[i0, i2, i1, i1, i2, i3]);
             }
         }
+        mesh.cells.push(CellDraw {
+            first_index,
+            index_count: mesh.indices.len() as u32 - first_index,
+            layers: cell.layers.unwrap_or([0; 4]),
+        });
     }
     mesh
 }
@@ -221,6 +286,89 @@ pub struct LoadedTile {
     /// has no file for this tile (open sea, outside the map).
     pub area: Arc<Area>,
     pub terrain: TerrainMesh,
+    pub maps: TileMaps,
+    /// The ground layers its cells name, decoded (shared across tiles).
+    pub layers: Vec<Arc<GroundLayer>>,
+}
+
+/// A `WorldLayer.tbl` row's colour map with its mip chain, decoded on a
+/// streamer thread.
+pub struct GroundLayer {
+    pub id: u32,
+    /// World units one repeat of the texture covers (`MetersPerTextureTile`).
+    pub meters_per_tile: f32,
+    /// `(width, height, mips)`, mip 0 first; `None` when the texture is
+    /// missing (the layer draws white).
+    pub colour: Option<(u32, u32, Vec<Vec<u8>>)>,
+}
+
+/// The `WorldLayer.tbl` fields the ground uses, by id.
+struct LayerRow {
+    meters_per_tile: f32,
+    colour_map: String,
+}
+
+fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
+    let Some(tbl) = fs.read("ClientData://DB/WorldLayer.tbl").ok().and_then(|b| Tbl::parse(&b).ok()) else {
+        log::warn!("world: WorldLayer.tbl unavailable; the ground draws untextured");
+        return HashMap::new();
+    };
+    let (Some(id), Some(meters), Some(colour)) = (
+        tbl.field_index("ID"),
+        tbl.field_index("MetersPerTextureTile"),
+        tbl.field_index("ColorMapPath"),
+    ) else {
+        log::warn!("world: WorldLayer.tbl lacks its expected fields");
+        return HashMap::new();
+    };
+    (0..tbl.record_count())
+        .map(|r| {
+            let row = LayerRow { meters_per_tile: tbl.get_single(r, meters), colour_map: tbl.get_string(r, colour) };
+            (tbl.get_uint(r, id), row)
+        })
+        .collect()
+}
+
+/// Decode a ground layer's colour map and build its mips (2 × 2 box filter).
+fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer {
+    let meters_per_tile = row.map_or(0.0, |r| r.meters_per_tile);
+    let colour = row.filter(|r| !r.colour_map.is_empty()).and_then(|r| {
+        let path = backdrop::qualify(&r.colour_map);
+        match fs.read(&path).map_err(anyhow::Error::from).and_then(|b| {
+            openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
+        }) {
+            Ok(tex) => Some((tex.width, tex.height, mip_chain(tex.width, tex.height, tex.rgba))),
+            Err(e) => {
+                log::warn!("world: ground layer {id} {path}: {e}");
+                None
+            }
+        }
+    });
+    GroundLayer { id, meters_per_tile, colour }
+}
+
+/// `rgba` (`width` × `height`) and its halvings down to 1 × 1, each texel
+/// the mean of the 2 × 2 above it (edges clamp on odd sizes).
+fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> {
+    let (mut w, mut h) = (width.max(1) as usize, height.max(1) as usize);
+    let mut levels = vec![rgba];
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let src = levels.last().unwrap();
+        let mut dst = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let at = |sx: usize, sy: usize| src[(sy.min(h - 1) * w + sx.min(w - 1)) * 4 + c] as u32;
+                    let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1);
+                    dst[(y * nw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        levels.push(dst);
+        (w, h) = (nw, nh);
+    }
+    levels
 }
 
 /// A prop model read by the [`Streamer`], with its textures decoded.
@@ -312,6 +460,9 @@ struct Shared {
     stop: AtomicBool,
     /// Model paths already queued in this world (each is read once).
     seen_models: Mutex<HashSet<String>>,
+    /// `WorldLayer.tbl`, and the ground layers decoded so far.
+    layer_rows: HashMap<u32, LayerRow>,
+    layers: Mutex<HashMap<u32, Arc<GroundLayer>>>,
 }
 
 /// Reads tiles and prop models on background threads. Dropping it stops the
@@ -333,6 +484,8 @@ impl Streamer {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             seen_models: Mutex::new(HashSet::new()),
+            layer_rows: load_layer_rows(&fs),
+            layers: Mutex::new(HashMap::new()),
         });
         let (tx, rx) = mpsc::channel();
         let workers = (0..WORKERS)
@@ -434,6 +587,8 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             Job::Tile(id) => {
                 let area = area::load_tile(&fs, &map, id.0, id.1).unwrap_or_default();
                 let terrain = terrain_mesh(&area, id);
+                let maps = tile_maps(&area);
+                let layers = tile_layers(&fs, &shared, &area);
                 // Queue the models this tile places that no tile has yet.
                 let fresh: Vec<String> = {
                     let mut seen = shared.seen_models.lock().unwrap();
@@ -448,7 +603,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     shared.queue.lock().unwrap().models.extend(fresh);
                     shared.wake.notify_all();
                 }
-                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain })
+                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, maps, layers })
             }
             Job::Model(path) => {
                 let start = std::time::Instant::now();
@@ -470,6 +625,21 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             return; // the streamer is gone
         }
     }
+}
+
+/// The ground layers `area`'s cells name, decoding those no tile had yet.
+/// Two threads may decode the same new layer at once; one copy is kept.
+fn tile_layers(fs: &FileSystem, shared: &Shared, area: &Area) -> Vec<Arc<GroundLayer>> {
+    let ids: HashSet<u32> = area.cells.iter().filter_map(|c| c.layers).flatten().filter(|&id| id != 0).collect();
+    ids.into_iter()
+        .map(|id| {
+            if let Some(layer) = shared.layers.lock().unwrap().get(&id) {
+                return layer.clone();
+            }
+            let layer = Arc::new(decode_layer(fs, id, shared.layer_rows.get(&id)));
+            shared.layers.lock().unwrap().entry(id).or_insert(layer).clone()
+        })
+        .collect()
 }
 
 fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
@@ -506,6 +676,8 @@ mod tests {
             layers: None,
             sky_ids: None,
             sky_weights: None,
+            blend_map: None,
+            colour_map: None,
         }
     }
 
@@ -518,6 +690,12 @@ mod tests {
         // Tile (64, 65) starts at x 0, z 512; cell (1, 2) 32 and 64 in.
         assert_eq!(mesh.vertices[0].position, [32.0, 10.0, 512.0 + 64.0]);
         assert_eq!(mesh.vertices[17 * 17 - 1].position, [64.0, 10.0, 512.0 + 96.0]);
+        // Cell (1, 2)'s maps start at texel (68, 136); its last vertex is on
+        // texel 64 of them.
+        let texel = |t: f32| (t + 0.5) / TILE_MAP_SIDE as f32;
+        assert_eq!(mesh.vertices[0].uv, [texel(68.0), texel(136.0)]);
+        assert_eq!(mesh.vertices[17 * 17 - 1].uv, [texel(68.0 + 64.0), texel(136.0 + 64.0)]);
+        assert_eq!(mesh.cells, vec![CellDraw { first_index: 0, index_count: 16 * 16 * 6, layers: [0; 4] }]);
         assert!(mesh.vertices.iter().all(|v| v.normal == [0.0, 1.0, 0.0]));
         // Counter-clockwise seen from above: each triangle's normal is up.
         for tri in mesh.indices.chunks(3) {
@@ -581,6 +759,153 @@ mod tests {
         let area = Area { props: Vec::new(), cells: vec![c] };
         assert_eq!(sky_at(&area, (64, 64), 5.0, 5.0), Some(380));
         assert_eq!(sky_at(&area, (64, 64), 40.0, 5.0), None);
+    }
+
+    #[test]
+    fn mip_chain_halves_to_one_texel() {
+        // 4 × 2: left half black, right half white.
+        let rgba: Vec<u8> = (0..8).flat_map(|i| if i % 4 < 2 { [0u8; 4] } else { [255u8; 4] }).collect();
+        let mips = mip_chain(4, 2, rgba);
+        assert_eq!(mips.iter().map(Vec::len).collect::<Vec<_>>(), vec![32, 8, 4]);
+        assert_eq!(mips[1], [0, 0, 0, 0, 255, 255, 255, 255]);
+        assert_eq!(mips[2], [128; 4]);
+    }
+
+    #[test]
+    fn cell_maps_land_in_the_atlas() {
+        let mut c = cell(2, 1, |_, _| 0.0);
+        // A DXT1 block whose colours are both pure red: every texel red.
+        let block = [0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0];
+        c.blend_map = Some(block.repeat(17 * 17).into());
+        let maps = tile_maps(&Area { props: Vec::new(), cells: vec![c] });
+        let texel = |atlas: &[u8], x: usize, z: usize| atlas[(z * TILE_MAP_SIDE + x) * 4..][..4].to_vec();
+        assert_eq!(texel(&maps.blend, 2 * 68, 68), [255, 0, 0, 255]);
+        assert_eq!(texel(&maps.blend, 2 * 68 + 67, 68 + 67), [255, 0, 0, 255]);
+        assert_eq!(texel(&maps.blend, 2 * 68 - 1, 68), [0, 0, 0, 0]);
+        assert_eq!(texel(&maps.colour, 0, 0), NEUTRAL_COLOUR);
+    }
+
+    /// Neighbouring cells share their edge texels, so with the maps the right
+    /// way round the last column of cell x matches the first of cell x + 1
+    /// (and likewise rows along z). Needs game data:
+    /// `OPENSTAR_DATA_PATH=<Patch> cargo test -p openstar-client -- --ignored cell_map_seams`.
+    #[test]
+    #[ignore]
+    fn cell_map_seams() {
+        let fs = FileSystem::mount(std::env::var("OPENSTAR_DATA_PATH").expect("OPENSTAR_DATA_PATH")).unwrap();
+        let used = area::CELL_MAP_USED;
+        for (field, tile) in [(17, (0x3e, 0x3b)), (17, (0x46, 0x3c)), (13, (0x3e, 0x3b)), (13, (0x46, 0x3c))] {
+            let a = area::load_tile(&fs, r"Map\Eastern", tile.0, tile.1).expect("tile");
+            let mut hist = std::collections::BTreeMap::new();
+            for c in &a.cells {
+                *hist.entry(c.flags).or_insert(0) += 1;
+            }
+            println!("tile {tile:02x?}: {} cells, {} blend maps, {} colour maps, flags {hist:x?}", a.cells.len(), a.cells.iter().filter(|c| c.blend_map.is_some()).count(), a.cells.iter().filter(|c| c.colour_map.is_some()).count());
+            let side = area::CELL_MAP_SIDE;
+            let decode = |c: &TerrainCell| {
+                let (raw, format) = if field == 17 { (c.blend_map.as_deref(), 13) } else { (c.colour_map.as_deref(), 15) };
+                raw.map(|r| openstar_vfs::tex::decode_blocks(r, side, side, format))
+            };
+            let texel = |m: &[u8], col: usize, row: usize| -> [i32; 3] {
+                let at = (row * side + col) * 4;
+                [m[at] as i32, m[at + 1] as i32, m[at + 2] as i32]
+            };
+            // Mean |difference| across shared edges: as stored, and transposed.
+            let (mut straight, mut transposed, mut n) = (0i64, 0i64, 0i64);
+            for c in &a.cells {
+                let Some(m) = decode(c) else { continue };
+                let right = a.cell(c.x as usize + 1, c.z as usize).and_then(decode);
+                let below = a.cell(c.x as usize, c.z as usize + 1).and_then(decode);
+                for k in 0..used {
+                    let diff = |p: [i32; 3], q: [i32; 3]| (0..3).map(|i| (p[i] - q[i]).abs() as i64).sum::<i64>();
+                    if let Some(r) = &right {
+                        straight += diff(texel(&m, used - 1, k), texel(r, 0, k));
+                        transposed += diff(texel(&m, k, used - 1), texel(r, k, 0));
+                        n += 1;
+                    }
+                    if let Some(b) = &below {
+                        straight += diff(texel(&m, k, used - 1), texel(b, k, 0));
+                        transposed += diff(texel(&m, used - 1, k), texel(b, 0, k));
+                        n += 1;
+                    }
+                }
+            }
+            let (straight, transposed) = (straight as f64 / n.max(1) as f64, transposed as f64 / n.max(1) as f64);
+            println!("field {field} tile {tile:02x?}: mean edge mismatch {straight:.2} as stored, {transposed:.2} transposed ({n} texels)");
+            // Colour maps match exactly; blend maps match per layer only
+            // (neighbours order their layers differently), but still better
+            // as stored.
+            assert!(n > 0 && straight < transposed);
+            if field == 13 {
+                assert!(straight < 1.0);
+            }
+        }
+    }
+
+    /// Which channel weighs which of a cell's four layers: with the right
+    /// mapping, the weight of each layer id agrees across a cell edge even when
+    /// the neighbours list their layers in different orders. Needs game data
+    /// (see [`cell_map_seams`]).
+    #[test]
+    #[ignore]
+    fn blend_channel_mapping() {
+        let fs = FileSystem::mount(std::env::var("OPENSTAR_DATA_PATH").expect("OPENSTAR_DATA_PATH")).unwrap();
+        let (side, used) = (area::CELL_MAP_SIDE, area::CELL_MAP_USED);
+        // Each mapping turns a texel's RGBA into the four layers' weights.
+        type Mapping = fn([f32; 4]) -> [f32; 4];
+        let mappings: [(&str, Mapping); 5] = [
+            ("layer0 = rest, 1..3 = RGB", |t| [1.0 - t[0] - t[1] - t[2], t[0], t[1], t[2]]),
+            ("0..2 = RGB, layer3 = rest", |t| [t[0], t[1], t[2], 1.0 - t[0] - t[1] - t[2]]),
+            ("layer0 = rest, 1..3 = BGR", |t| [1.0 - t[0] - t[1] - t[2], t[2], t[1], t[0]]),
+            ("0..3 = RGBA", |t| [t[0], t[1], t[2], t[3]]),
+            ("0..3 = ARGB", |t| [t[3], t[0], t[1], t[2]]),
+        ];
+        for tile in [(0x3e, 0x3b), (0x46, 0x3c), (0x40, 0x40)] {
+            let Some(a) = area::load_tile(&fs, r"Map\Eastern", tile.0, tile.1) else { continue };
+            let maps: HashMap<(u8, u8), Vec<u8>> = a
+                .cells
+                .iter()
+                .filter_map(|c| Some(((c.x, c.z), openstar_vfs::tex::decode_blocks(c.blend_map.as_deref()?, side, side, 13))))
+                .collect();
+            for (name, map) in &mappings {
+                let weights = |c: &TerrainCell, col: usize, row: usize| -> HashMap<u32, f32> {
+                    let m = &maps[&(c.x, c.z)];
+                    let at = (row * side + col) * 4;
+                    let t = [0, 1, 2, 3].map(|i| m[at + i] as f32 / 255.0);
+                    let mut out = HashMap::new();
+                    for (id, w) in c.layers.unwrap_or([0; 4]).into_iter().zip(map(t)) {
+                        *out.entry(id).or_insert(0.0) += w;
+                    }
+                    out
+                };
+                let (mut total, mut n) = (0.0f64, 0usize);
+                for c in a.cells.iter().filter(|c| maps.contains_key(&(c.x, c.z))) {
+                    let pairs = [
+                        (a.cell(c.x as usize + 1, c.z as usize), true),
+                        (a.cell(c.x as usize, c.z as usize + 1), false),
+                    ];
+                    for (other, along_x) in pairs {
+                        let Some(o) = other.filter(|o| maps.contains_key(&(o.x, o.z))) else { continue };
+                        for k in 0..used {
+                            let (p, q) = if along_x {
+                                (weights(c, used - 1, k), weights(o, 0, k))
+                            } else {
+                                (weights(c, k, used - 1), weights(o, k, 0))
+                            };
+                            let ids: HashSet<u32> = p.keys().chain(q.keys()).copied().collect();
+                            total += ids.iter().map(|id| (p.get(id).unwrap_or(&0.0) - q.get(id).unwrap_or(&0.0)).abs() as f64).sum::<f64>();
+                            n += 1;
+                        }
+                    }
+                }
+                let mismatch = total / n.max(1) as f64;
+                println!("tile {tile:02x?} {name}: mean per-layer weight mismatch {mismatch:.4}");
+                if name.starts_with("0..2 = RGB") {
+                    // The mapping the shader uses: agreement to DXT1 rounding.
+                    assert!(n > 0 && mismatch < 0.01, "{name}: {mismatch}");
+                }
+            }
+        }
     }
 
     #[test]
