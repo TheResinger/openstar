@@ -361,6 +361,99 @@ How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
 - Layer colour maps get a CPU box-filtered mip chain (the `.tex` mips are not
   read).
 
+## Collision (traced)
+
+From `WildStar64.exe` (Ghidra) and the shipped models. Not implemented yet.
+
+### The data: an M3 collision mesh
+
+Every `.m3` carries collision geometry in header slot **0x490** (`u64` count,
+`i64` offset, like the other slots), which `m3.rs` does not read yet. The
+client's M3 loader `FUN_14030cac0` fixes it up in `FUN_14030f5b0` (0x40-byte
+records) and `FUN_14030aab0` (each record's four arrays). A record:
+
+| Offset | Array | Element |
+|---|---|---|
+| 0x00 | trees | 16 B: `u32` first node, `u32` first index, `u32` index count, `u16` geoset id (0xFFFF = always), `u16` kind 0–4 (meaning unknown) |
+| 0x10 | vertices | 12 B: `f32` x, y, z in model space |
+| 0x20 | indices | `u32`, three per triangle |
+| 0x30 | nodes | 20 B: `f32` split, `u32` first index, `u32` index count, `u32` left, `u32` right |
+
+Offsets are from the end of the record array (record + 0x40 × count; checked
+on single-record files). Header **0x4B0 / 0x4C0** hold the collision mesh's
+bounds (min, max); all zero when there is no mesh.
+
+The nodes form a kd-tree per tree entry: the split axis cycles x, y, z with
+depth, a node keeps the triangles that straddle its plane, a child index of 0
+means none, and the left child is always the next node. The walk
+(`FUN_1401d7e20`) visits the left side when the query box's min is below the
+split and the right side when its max is above it; each node's triangles are
+moved to world space by the instance matrix, box-tested and collected
+(`FUN_1401d8af0`).
+
+Checked on real files: the vertices span exactly the model's bounds, every
+index is in range, the node ranges add up to the index count, and the
+recovered axes cycle with depth. The meshes are much simpler than the
+render geometry (a 15 m rock: 321 vertices, 638 triangles). Of 60 random
+`Art/Prop` and `Art/Structure` models, 49 have a mesh; grass, bones and
+effects have an empty record. A few models have two records with the same
+counts; which one is used comes from a per-instance index (`model + 0x138`;
+**PROVISIONAL**: a state or LOD).
+
+A tree is skipped when its geoset is hidden (`FUN_1402fd530` looks the id up
+in the geoset table at header 0x200), so a building's collision follows the
+parts shown.
+
+### The query: triangles in a box
+
+The land renderer (vtable `0x140b65830`) gathers world triangles in an AABB
+through slot 0x1A0, `FUN_14036b8d0(box, flags, out, exclude)`:
+
+| Flag bits | Source |
+|---|---|
+| 0x1, 0x2 | terrain (`FUN_140388e70`); 0x2 also takes quads flagged as holes |
+| 0x4 | a third per-area object list (`FUN_140389a30`, not traced) |
+| 0x7F8 | placed props (`FUN_140378ff0` → model slot 0x528 = `FUN_1402fd530`) |
+| 0xF800 | dynamic objects (units) with a model |
+
+A prop gives its collision mesh (model flag 4) when the query has a bit of
+0x7C0 set and the prop answers yes at vtable +0x120 (not traced: probably
+"has collision"); 0x80–0x600 also compare per-prop flags (+0x168). Model
+flags 1 and 2 select the render submeshes instead.
+
+Terrain collision triangles are built per 2-unit quad as **four** triangles
+fanned around a centre vertex (rows of 17 corner heights then 16 centre
+heights, stride 33). Our terrain mesh uses two triangles per quad; where the
+centre height comes from is not traced. Quads flagged 0x8000 are holes.
+
+### The mover: a swept ellipsoid
+
+One mover per world: the world loader `FUN_1403e70d0` builds it
+(`FUN_1407b6140`, vtable `0x140b795f0`, 0x4D0 bytes) on top of the land
+renderer. Movement queries use flags **0x4041**: terrain, props' collision
+meshes and units that collide.
+
+- Shape (`FUN_1407b6330`): an upright ellipsoid fitted in the unit's box
+  (+0x20 min, +0x30 max): vertical radius = half the box height, both
+  horizontal radii = the mean of the X and Z half-widths, centred at the
+  box's mid-height. Which box the units pass in is not traced.
+- Move (slot +0x28, `FUN_1407ba850(dt)`): up to 64 collide-and-slide
+  iterations over the step. The triangles around the path are cached
+  (`FUN_1407b64c0`), turned into contact planes in the ellipsoid's unit
+  space (`FUN_1407b74e0`); a move into a contact plane is refused
+  (`FUN_1407b80b0`), otherwise the fraction of the move before the first
+  hit is found (`FUN_1407b93e0`, +0x480) and the rest slides.
+- Steps (`FUN_1407ba0d0`): rise by **⅔ of the vertical radius** (a third of
+  the height), move across, drop back down, and keep it if the progress
+  ratio passes a caller's threshold; +0x110 / +0x114 bound the result
+  (**PROVISIONAL**: slope limits).
+- `FUN_1407bc630` reports the shape wedged (two or more contacts);
+  `FUN_1407bc770` is a debug draw of contacts and cached triangles.
+
+Not traced yet: the unit code that fills the mover's box and position and
+calls it each frame, gravity and falling, the slope limit values, and the
+props' "has collision" answer.
+
 ## Next steps
 
 1. Confirm the decode on the live server: the logged world id should be a
@@ -375,6 +468,7 @@ How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
    bit 18's map, the water layers (bits 19, 20, 22, 31) and the `_Low` tiles
    past the view distance.
-5. Draw the other entities the server creates; blend between the player's
-   sequences (`ModelSequenceTransition.tbl`) and trace the client's movement
+5. Draw the other entities the server creates; trace the client's movement
    controls and speeds.
+6. Collision ("Collision (traced)"): read the M3 slot 0x490 meshes, build
+   terrain triangles the client's way, and port the swept-ellipsoid mover.
