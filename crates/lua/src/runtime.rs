@@ -95,6 +95,7 @@ impl LuaRuntime {
         if module.preload() {
             let opener = self.lua.create_function(move |lua, _: Value| {
                 let table = module.build(lua)?;
+                fill_unbuilt_natives(lua, name, &table)?;
                 // PROVISIONAL: the client's openers are assumed to call
                 // luaL_register, which also sets the global.
                 lua.globals().set(module.name(), &table)?;
@@ -103,10 +104,26 @@ impl LuaRuntime {
             package.get::<Table>("preload")?.set(name, opener)?;
         } else {
             let table = module.build(&self.lua)?;
+            fill_unbuilt_natives(&self.lua, name, &table)?;
             package.get::<Table>("loaded")?.set(name, &table)?;
             self.lua.globals().set(name, table)?;
         }
         Ok(())
+    }
+
+    /// Register every library in the client's catalogue ([`crate::catalog`]) that is not registered yet, from its
+    /// catalogue entry: its constants, and its natives as errors naming them until they are implemented. Returns
+    /// the names registered. For the in-game environment, which has all of them (`FUN_14050b520`).
+    pub fn register_catalog(&mut self) -> Result<Vec<&'static str>> {
+        let mut added = Vec::new();
+        for def in crate::catalog::libs() {
+            if self.modules.contains(def.name) {
+                continue;
+            }
+            self.register(crate::catalog::CatalogLib::new(def.name))?;
+            added.push(def.name);
+        }
+        Ok(added)
     }
 
     /// Run `f` as a call into `addon`, recording its time, heap change and
@@ -374,6 +391,11 @@ impl LuaRuntime {
         self.lua.set_app_data(data);
     }
 
+    /// Attach the table rows some libraries name constants after ([`crate::catalog::ROW_CONSTANTS`]).
+    pub fn attach_lib_rows(&mut self, rows: Rc<crate::catalog::LibRows>) {
+        self.lua.set_app_data(rows);
+    }
+
     /// Attach the item tables and strings the `Game.ItemData` methods read.
     pub fn attach_items(&mut self, data: Rc<crate::item::ItemData>) {
         self.lua.set_app_data(data);
@@ -490,6 +512,22 @@ fn has_function(t: &Table, name: &str) -> bool {
 
 /// Check every `interval` VM instructions whether the running call has gone on
 /// too long; warn, and abort it if the profiler is configured to.
+/// Give a library the client's natives its module does not build yet ([`crate::catalog`]), as errors naming them,
+/// so an addon calling one stops with that message instead of calling nil. A table with a metatable answers unknown
+/// names itself (the PreGame stand-ins) and is left alone.
+fn fill_unbuilt_natives(lua: &Lua, name: &'static str, table: &Table) -> mlua::Result<()> {
+    let Some(def) = crate::catalog::lib(name) else { return Ok(()) };
+    if table.metatable().is_some() {
+        return Ok(());
+    }
+    for &(f, addr) in def.functions {
+        if table.raw_get::<Value>(f)?.is_nil() {
+            table.raw_set(f, crate::catalog::unimplemented(lua, def.name, f, addr)?)?;
+        }
+    }
+    Ok(())
+}
+
 fn install_watchdog(lua: &Lua, interval: u32, profiler: Rc<RefCell<Profiler>>) -> mlua::Result<()> {
     let triggers = HookTriggers::new().every_nth_instruction(interval);
     lua.set_global_hook(triggers, move |_, debug| {

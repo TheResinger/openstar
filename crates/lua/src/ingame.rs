@@ -1,0 +1,87 @@
+//! The globals the in-game environment registers: GameMgr's 68 functions (`Print`, `GetUnit`, `IsInGame`, ...,
+//! the array at `0x140c59af0`) and its 38 `Event_*` functions (`Event_FireGenericEvent`, ..., `0x140c59100`), as
+//! listed in `generated/lua_libs.rs`.
+//!
+//! The ones built here follow their natives; the others raise an error naming the native, like the catalogue's
+//! libraries ([`crate::catalog`]).
+
+use mlua::{Function, Lua, MultiValue, Value, Variadic};
+
+use crate::catalog::unimplemented;
+use crate::generated::lua_libs::{INGAME_EVENT_GLOBALS, INGAME_GLOBALS};
+use crate::host::host;
+use crate::pregame::weasel;
+use crate::unit::{units, LuaUnit};
+
+/// Install every in-game global on `lua`'s globals.
+pub fn install_ingame_globals(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    for &(name, addr) in INGAME_GLOBALS.iter().chain(INGAME_EVENT_GLOBALS) {
+        let f = match native(lua, name)? {
+            Some(f) => f,
+            None => unimplemented(lua, "_G", name, addr)?,
+        };
+        g.raw_set(name, f)?;
+    }
+    Ok(())
+}
+
+/// The globals implemented here.
+fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
+    let f = match name {
+        // FUN_14042e320: `FUN_1400e9d50(host, L)`, the dispatcher PreGame's `Event_FireGenericEvent` also uses:
+        // the event named by argument 1, to every handler, with the other arguments unchanged.
+        "Event_FireGenericEvent" => lua.create_function(|lua, (event, args): (String, MultiValue)| {
+            host(lua).fire(lua, &event, &args);
+            Ok(())
+        })?,
+        // FUN_14050da00: PreGame's formatter (FUN_140040ea0) over the arguments from 2 on; it also takes units,
+        // items and text objects. PROVISIONAL: like PreGame's ([`weasel`]), every argument is inserted with
+        // `tostring`, so a unit or item does not give its name yet.
+        "String_GetWeaselString" => {
+            let tostring: Function = lua.globals().get("tostring")?;
+            lua.create_function(move |_, (format, args): (Option<String>, Variadic<Value>)| {
+                let args = args.into_iter().map(|v| tostring.call::<String>(v)).collect::<mlua::Result<Vec<_>>>()?;
+                Ok(weasel(&format.unwrap_or_default(), &args))
+            })?
+        }
+        // FUN_140512010: argument 1 (`tolstring`, else "") into the chat log's channel 3 (`FUN_140003890`). No
+        // chat log is kept yet, so it goes to the log.
+        "Print" => lua.create_function(|_, args: MultiValue| {
+            let text = match args.front() {
+                Some(Value::String(s)) => s.to_string_lossy(),
+                Some(Value::Integer(i)) => i.to_string(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => String::new(),
+            };
+            log::info!(target: "lua::chat", "{text}");
+            Ok(())
+        })?,
+        // 0x1400448e0: always true here (the in-game environment).
+        "IsInGame" => lua.create_function(|_, ()| Ok(true))?,
+        // 0x140044a40: whether the world (`DAT_140c65898`) exists: the in-game Lua state has one when it carries
+        // the unit store.
+        "IsGameValid" => lua.create_function(|lua, ()| Ok(units(lua).is_some()))?,
+        // 0x140019200 / 0x140019230: the demo flag and type (`DAT_140c635f0 + 0x1648` / `+0x164c`). Openstar is
+        // never the demo build, as in PreGame.
+        "IsDemo" => lua.create_function(|_, ()| Ok(false))?,
+        "GetDemoType" => lua.create_function(|_, ()| Ok(0))?,
+        // FUN_14050c130: `GetUnit(id)`, the unit with that id if the client has it, else nothing.
+        "GetUnit" => lua.create_function(|lua, id: Value| {
+            let id = match id {
+                Value::Integer(i) => u32::try_from(i).ok(),
+                Value::Number(n) => Some(n as u32),
+                _ => None,
+            };
+            let known = id.filter(|id| units(lua).is_some_and(|u| u.get(*id).is_some()));
+            match known {
+                Some(id) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(LuaUnit(id))?)])),
+                None => Ok(MultiValue::new()),
+            }
+        })?,
+        // FUN_14050c1d0: the unit under the mouse (`world + 0x64c4`). Nothing is under a mouse here, so nothing.
+        "GetMouseOverUnit" => lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
+        _ => return Ok(None),
+    };
+    Ok(Some(f))
+}
