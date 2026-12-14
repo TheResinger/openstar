@@ -68,6 +68,39 @@ pub struct PreGameLib {
     pub requests: Rc<RefCell<Vec<PreGameRequest>>>,
 }
 
+/// A text with named variables (`$n(unit)`, `$c(XP)`), as the client's text builder (`FUN_1400b7090` and the
+/// variables `FUN_1400b7480` adds) renders it: each `$<letter>(<name>)` becomes the variable of that name, ignoring
+/// case. **PROVISIONAL**: as [`weasel`], the letter's grammar is not applied; an unknown variable becomes "".
+pub fn weasel_named(format: &str, vars: &[(&str, String)]) -> String {
+    let mut out = String::with_capacity(format.len());
+    let mut rest = format;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let mut chars = after.char_indices();
+        let named = match (chars.next(), chars.next()) {
+            (Some((_, l)), Some((open, '('))) if l.is_ascii_alphabetic() => {
+                after[open + 1..].find(')').map(|close| (&after[open + 1..open + 1 + close], open + 1 + close + 1))
+            }
+            _ => None,
+        };
+        match named {
+            Some((name, end)) => {
+                if let Some((_, v)) = vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                    out.push_str(v);
+                }
+                rest = &after[end..];
+            }
+            None => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `String_GetWeaselString(strFormat, ...)` (0x140040ea0): `$1n`, `$2c`, ...
 /// are replaced by the arguments (`n` noun, `c` count, `f` float, `t`, `p`,
 /// `s`, or no letter). **PROVISIONAL**: every argument is inserted with
@@ -185,6 +218,15 @@ mod tests {
         assert!(find("CodeEnumFaction").contains(&("Exile", 167)));
         assert!(find("CodeEnumClass").contains(&("Spellslinger", 7)));
         assert_eq!(super::ENUMS.len(), 20);
+    }
+
+    #[test]
+    fn named_texts() {
+        let v = |n: &str| ("xp", n.to_string());
+        assert_eq!(super::weasel_named("+$c(XP) Path XP", &[v("5")]), "+5 Path XP");
+        assert_eq!(super::weasel_named("$n(unit)", &[("unit", "Tess".into())]), "Tess");
+        assert_eq!(super::weasel_named("$p(owner) Scanbot", &[]), " Scanbot");
+        assert_eq!(super::weasel_named("cost $5 $", &[]), "cost $5 $");
     }
 
     #[test]

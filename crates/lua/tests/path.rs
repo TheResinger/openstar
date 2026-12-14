@@ -1,0 +1,166 @@
+//! The local player's paths (0x06BC, 0x01AA, 0x06BE, 0x06B3, 0x06B4), a unit's path (0x08B8), the premium tier
+//! (0x097F) and the `PlayerPathLib` / `AccountItemLib` natives that read them.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{
+    AccountTier, AnyMessage, PathChangeResult, PathInitialization, PathRefresh, PathUnlockResult, PathXp,
+    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, UnitPath,
+};
+use openstar_lua::path::{PATH_LEVEL_TEXT, PATH_XP_TEXT};
+use openstar_lua::{AccountItemLib, LuaRuntime, LuaUnit, PlayerPathLib, UnitLib, Units};
+
+const PLAYER: u32 = 0x10;
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    // Settler (1) levels: 1 at 0, 2 at 30, 3 at 120.
+    let levels = HashMap::from([(1, vec![(0, 1), (30, 2), (120, 3)]), (3, vec![(0, 1), (30, 2)])]);
+    let texts = HashMap::from([(PATH_XP_TEXT, "+$c(XP) Path XP".to_string()), (PATH_LEVEL_TEXT, "Path Level $c(level)".to_string())]);
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_path_levels(levels).with_ui_texts(texts));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    rt.register(AccountItemLib).unwrap();
+    rt.register(UnitLib).unwrap();
+    (rt, units)
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
+    rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect()
+}
+
+fn register(units: &Units, id: u32, kind: RegisterUnitKindBody) {
+    let m = RegisterWorldUnit { unit_id: id, kind_body_08: kind, ..Default::default() };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+}
+
+fn player(units: &Units) {
+    register(units, PLAYER, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    units.set_player(Some(PLAYER));
+}
+
+/// Settler, 150 Settler XP, Settler and Explorer unlocked.
+fn init(units: &Units) {
+    let m = PathInitialization { active_path: 1, path_xp: [0, 150, 0, 40], unlocked_paths: 0b1010, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+}
+
+/// Records every path event in `Log` as `name:arg1:arg2`.
+const LOG_EVENTS: &str = "require 'PlayerPathLib' Log = {} Obj = {} \
+     for _, e in ipairs({'PlayerPathRefresh', 'UpdatePathXp', 'PathLevelUp', 'PathUnlockResult', 'PathChangeResult', \
+     'PremiumTierChanged'}) do \
+       Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
+         Log[#Log + 1] = table.concat(a, ':') end \
+       Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end";
+
+fn log(rt: &LuaRuntime) -> String {
+    rt.fire_unit_events();
+    eval(rt, "local s = table.concat(Log, ' ') Log = {} return s").join("")
+}
+
+#[test]
+fn without_a_manager_the_getters_answer_as_the_client_does() {
+    let (rt, _) = runtime();
+    assert_eq!(
+        eval(
+            &rt,
+            "require 'PlayerPathLib' local p = PlayerPathLib \
+             return p.GetPlayerPathType(), p.GetPathXP(), p.GetPathLevel(1), select('#', p.IsPathUnlocked(1))"
+        ),
+        ["Nil", "Integer(1)", "Integer(1)", "Integer(0)"]
+    );
+}
+
+#[test]
+fn path_initialization_builds_the_manager() {
+    let (rt, units) = runtime();
+    player(&units);
+    rt.eval("t", LOG_EVENTS).unwrap();
+    init(&units);
+    assert_eq!(log(&rt), "String(\"PlayerPathRefresh\")");
+    assert_eq!(
+        eval(
+            &rt,
+            "local p = PlayerPathLib \
+             return p.GetPlayerPathType(), p.GetPathXP(), p.GetPathLevel(), p.GetPathXP(3), p.GetPathLevel(3), \
+             p.GetPathLevel(0), p.GetPathXP(7), p.IsPathUnlocked(1), p.IsPathUnlocked(0), p.IsPathUnlocked(3)"
+        ),
+        // Soldier (0) has no `PathLevel` rows here, so its level stays 0.
+        ["Integer(1)", "Integer(150)", "Integer(3)", "Integer(40)", "Integer(2)", "Integer(0)", "Integer(0)", "Boolean(true)",
+         "Boolean(false)", "Boolean(true)"]
+    );
+}
+
+#[test]
+fn path_xp_fires_the_gain_and_a_level_up() {
+    let (rt, units) = runtime();
+    player(&units);
+    let m = PathInitialization { active_path: 1, path_xp: [0, 20, 0, 0], unlocked_paths: 0b0010, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    rt.eval("t", LOG_EVENTS).unwrap();
+    log(&rt);
+    units.apply(&AnyMessage::PathXp(PathXp { xp: 25 }));
+    assert_eq!(log(&rt), "String(\"UpdatePathXp:5:+5 Path XP\")");
+    units.apply(&AnyMessage::PathXp(PathXp { xp: 130 }));
+    assert_eq!(log(&rt), "String(\"UpdatePathXp:105:+105 Path XP PathLevelUp:3:Path Level 3\")");
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetPathLevel(), PlayerPathLib.GetPathXP()"), ["Integer(3)", "Integer(130)"]);
+}
+
+#[test]
+fn unlock_and_change_results() {
+    let (rt, units) = runtime();
+    player(&units);
+    init(&units);
+    rt.eval("t", LOG_EVENTS).unwrap();
+    log(&rt);
+    units.apply(&AnyMessage::PathUnlockResult(PathUnlockResult { result: 163, unlocked_mask: 0b1111 }));
+    assert_eq!(eval(&rt, "return PlayerPathLib.IsPathUnlocked(0)"), ["Boolean(false)"]);
+    units.apply(&AnyMessage::PathUnlockResult(PathUnlockResult { result: 0, unlocked_mask: 0b1111 }));
+    assert_eq!(eval(&rt, "return PlayerPathLib.IsPathUnlocked(0)"), ["Boolean(true)"]);
+    units.apply(&AnyMessage::PathChangeResult(PathChangeResult { result: 166 }));
+    units.apply(&AnyMessage::PathRefresh(PathRefresh::default()));
+    assert_eq!(
+        log(&rt),
+        "String(\"PathUnlockResult:163 PathUnlockResult:0 PathChangeResult:166 PlayerPathRefresh\")"
+    );
+    // A change result does not change the active path.
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetPlayerPathType()"), ["Integer(1)"]);
+}
+
+#[test]
+fn unit_path_is_a_players_own() {
+    let (rt, units) = runtime();
+    player(&units);
+    register(&units, 0x20, RegisterUnitKindBody::default());
+    rt.lua().globals().set("Me", LuaUnit(PLAYER)).unwrap();
+    rt.lua().globals().set("Other", LuaUnit(0x20)).unwrap();
+    let path = |rt: &LuaRuntime, who: &str| eval(rt, &format!("return {who}:GetPlayerPathType()"));
+    assert_eq!(path(&rt, "Me"), ["Integer(2147483647)"]);
+    units.apply(&AnyMessage::UnitPath(UnitPath { unit_id: PLAYER, path: 3 }));
+    units.apply(&AnyMessage::UnitPath(UnitPath { unit_id: 0x20, path: 2 }));
+    assert_eq!(path(&rt, "Me"), ["Integer(3)"]);
+    // Not a player: nil, whatever 0x08B8 set.
+    assert_eq!(path(&rt, "Other"), ["Nil"]);
+}
+
+#[test]
+fn the_premium_system_is_the_west_builds_and_the_tier_comes_from_account_tier() {
+    let (rt, units) = runtime();
+    player(&units);
+    rt.eval("t", LOG_EVENTS).unwrap();
+    assert_eq!(
+        eval(
+            &rt,
+            "require 'AccountItemLib' local a = AccountItemLib \
+             return a.GetPremiumSystem(), a.GetPremiumTierMax(), a.GetPremiumCurrency(), a.GetAlternativeCurrency(), \
+             a.GetPremiumTier(), a.CodeEnumPremiumSystem.Hybrid"
+        ),
+        ["Integer(1)", "Integer(1)", "Integer(11)", "Integer(6)", "Integer(255)", "Integer(1)"]
+    );
+    units.apply(&AnyMessage::AccountTier(AccountTier { tier: 1 }));
+    assert_eq!(log(&rt), "String(\"PremiumTierChanged:1:1\")");
+    rt.lua().globals().set("Me", LuaUnit(PLAYER)).unwrap();
+    assert_eq!(eval(&rt, "return AccountItemLib.GetPremiumTier(), Me:GetPremiumTier()"), ["Integer(1)", "Integer(1)"]);
+}

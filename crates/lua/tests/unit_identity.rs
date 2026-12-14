@@ -1,0 +1,99 @@
+//! A unit's name, race, class, sex, kind name and premium tier from its 0x0262 body (`FUN_140456960`).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{
+    AccountTier, AnyMessage, RegisterUnitCreature, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
+};
+use openstar_lua::{LuaRuntime, LuaUnit, Units, UNKNOWN_NAME_TEXT};
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    let names = HashMap::from([(100, "Bloodwing Swooper".to_string()), (101, String::new())]);
+    let texts = HashMap::from([(UNKNOWN_NAME_TEXT, "Unknown".to_string())]);
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_creature_names(names).with_ui_texts(texts));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    (rt, units)
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
+    rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect()
+}
+
+fn register(units: &Units, id: u32, kind: RegisterUnitKindBody) {
+    let m = RegisterWorldUnit { unit_id: id, kind_body_08: kind, ..Default::default() };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+}
+
+fn creature(id: u32) -> RegisterUnitKindBody {
+    RegisterUnitKindBody::NonPlayer(RegisterUnitCreature { creature_record_id: id, ..Default::default() })
+}
+
+fn identity(rt: &LuaRuntime, id: u32) -> Vec<String> {
+    rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+    eval(rt, "return U:GetName(), U:GetRaceId(), U:GetClassId(), U:GetGender(), U:GetType(), U:GetPremiumTier()")
+}
+
+#[test]
+fn a_player_is_who_its_body_says() {
+    let (rt, units) = runtime();
+    let body = RegisterUnitKind20 {
+        character_key_08: 7,
+        unknown_10: 1,
+        name_18: "Tessa".into(),
+        race: 3,
+        class: 7,
+        sex: 1,
+        unknown_74: 1,
+        unknown_78: 42,
+        ..Default::default()
+    };
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(body));
+    assert_eq!(
+        identity(&rt, 0x10),
+        ["String(\"Tessa\")", "Integer(3)", "Integer(7)", "Integer(1)", "String(\"Player\")", "Integer(1)"]
+    );
+    assert_eq!(units.get(0x10).unwrap().title, 42);
+}
+
+#[test]
+fn a_premium_tier_of_255_is_stored_as_0_and_account_tier_updates_the_player() {
+    let (rt, units) = runtime();
+    let body = RegisterUnitKind20 { name_18: "Tessa".into(), unknown_74: 0xff, ..Default::default() };
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(body));
+    units.set_player(Some(0x10));
+    assert_eq!(identity(&rt, 0x10)[5], "Integer(0)");
+    units.apply(&AnyMessage::AccountTier(AccountTier { tier: 1 }));
+    assert_eq!(identity(&rt, 0x10)[5], "Integer(1)");
+}
+
+#[test]
+fn a_creature_takes_its_creature2_name() {
+    let (rt, units) = runtime();
+    register(&units, 0x20, creature(100));
+    // No display info is resolved: race 0, sex 2, class 0 (module docs).
+    assert_eq!(
+        identity(&rt, 0x20),
+        ["String(\"Bloodwing Swooper\")", "Integer(0)", "Integer(0)", "Integer(2)", "String(\"NonPlayer\")", "Integer(0)"]
+    );
+    // A row with no name is "Unknown"; a creature the tables do not have keeps no name.
+    register(&units, 0x21, creature(101));
+    register(&units, 0x22, creature(999));
+    assert_eq!(identity(&rt, 0x21)[0], "String(\"Unknown\")");
+    assert_eq!(identity(&rt, 0x22)[..2], ["Nil", "Integer(1)"]);
+}
+
+#[test]
+fn a_missing_unit_answers_as_the_client_does() {
+    let (rt, _) = runtime();
+    rt.lua().globals().set("U", LuaUnit(0x99)).unwrap();
+    assert_eq!(
+        eval(
+            &rt,
+            "return U:GetName(), U:GetRaceId(), select('#', U:GetClassId()), select('#', U:GetGender()), U:GetType()"
+        ),
+        ["Nil", "Nil", "Integer(0)", "Integer(0)", "String(\"\")"]
+    );
+}

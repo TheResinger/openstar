@@ -102,6 +102,30 @@ impl Units {
                 self.update(m.unit_id, |u| u.posture = m.state_enum.into());
             }
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
+            AnyMessage::PathInitialization(m) => self.path_initialized(m),
+            AnyMessage::PathXp(m) => self.path_xp(m),
+            AnyMessage::PathUnlockResult(m) => self.path_unlock_result(m),
+            AnyMessage::PathChangeResult(m) => self.path_change_result(m),
+            AnyMessage::PathRefresh(_) => self.path_refresh(),
+            AnyMessage::UnitPath(m) => self.unit_path(m),
+            AnyMessage::AccountTier(m) => self.account_tier(m),
+            AnyMessage::GroupJoined(m) => self.group_joined(m),
+            AnyMessage::MatchJoined(m) => self.match_joined(m),
+            AnyMessage::MatchEntered(m) => self.match_entered(m),
+            AnyMessage::MatchExited(_) => self.match_exited(),
+            AnyMessage::MatchFinished(_) => self.match_finished(),
+            AnyMessage::MatchLeft(_) => self.match_left(),
+            AnyMessage::QueueState(m) => self.queue_state(m),
+            AnyMessage::PublicEventJoin(m) => self.public_event_join(m),
+            AnyMessage::PublicEventLeave(m) => self.public_event_leave(m),
+            AnyMessage::PublicEventEnd(m) => self.public_event_end(m),
+            AnyMessage::GroupLeft(m) => self.group_left(m),
+            AnyMessage::GroupMemberAdded(m) => self.group_member_added(m),
+            AnyMessage::GroupMemberRemoved(m) => self.group_member_removed(m),
+            AnyMessage::GroupLeaderChanged(m) => self.group_leader_changed(m),
+            AnyMessage::GroupFlagsChanged(m) => self.group_flags_changed(m),
+            AnyMessage::GroupMaxSizeChanged(m) => self.group_max_size_changed(m),
+            AnyMessage::GroupInstanceDifficultyChanged(m) => self.group_difficulty_changed(m),
             other => return self.apply_spell(other),
         }
         true
@@ -118,6 +142,7 @@ impl Units {
         u.tagger_unit_id = m.field_dc;
         u.tagger_group_id = m.field_e0;
         register_stats(&mut u, m);
+        self.set_identity(&mut u, &m.kind_body_08);
         u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
         // FUN_1400961d0 entries, applied by FUN_140466a90 after the base values.
         for p in &m.entries_a8 {

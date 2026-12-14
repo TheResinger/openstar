@@ -31,6 +31,7 @@ const LANGUAGE: &str = "ClientDataEN://en-US.bin";
 const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
+const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
@@ -95,6 +96,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
         .unwrap_or_default();
     let mut spell_texts = HashMap::new();
+    let mut ui_texts = HashMap::new();
+    let mut creature_names = HashMap::new();
+    let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
         match language(fs) {
@@ -108,11 +112,16 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cc_states = cc_state_names(fs, &text);
                 cast_results = cast_result_rows(fs, &text);
                 vitals = vital_names(fs, &text);
+                if let Some(c) = &creature2 {
+                    creature_names = creature_name_texts(c, &text);
+                }
+                for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT] {
+                    ui_texts.insert(id, text(id));
+                }
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
     }
-    let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
     log::info!(
@@ -134,11 +143,31 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_cc_state_names(cc_states)
         .with_cast_results(cast_results)
         .with_vital_names(vitals)
-        .with_open_tag_creatures(open_tag);
+        .with_open_tag_creatures(open_tag)
+        .with_ui_texts(ui_texts)
+        .with_creature_names(creature_names)
+        .with_path_levels(fs.map(path_levels).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// `Creature2.localizedTextIdName` by `ID`, as text (what `FUN_14045b030` names a creature).
+fn creature_name_texts(t: &Tbl, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
+    let Some([id, name]) = columns(t, CREATURE2, ["ID", "localizedTextIdName"]) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `PathLevel.tbl` per `pathTypeEnum`: `(pathXP, pathLevel)` in table order (`FUN_140491d60` searches them).
+fn path_levels(fs: &FileSystem) -> openstar_lua::path::PathLevels {
+    let mut levels = openstar_lua::path::PathLevels::new();
+    let Some(t) = table(fs, PATH_LEVEL) else { return levels };
+    let Some([path, level, xp]) = columns(&t, PATH_LEVEL, ["pathTypeEnum", "pathLevel", "pathXP"]) else { return levels };
+    for r in 0..t.row_count {
+        levels.entry(t.u32(r, path)).or_default().push((t.u32(r, xp), t.u32(r, level)));
+    }
+    levels
 }
 
 /// `CCStates.tbl` `localizedTextIdName` by `ID`, as text.

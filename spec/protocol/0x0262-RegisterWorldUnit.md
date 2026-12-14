@@ -289,11 +289,13 @@ Kind 20 selects reader `FUN_1400962d0` and setup branch `0x140456be5`. The setup
 | 12 | 64 × count_54 | u64[] | `words_58` |
 | 13 | 6 | bits | `count_60` |
 | 14 | 32 × count_60 | u32[] | `words_68` |
-| 15 | 3 | bits | `unknown_70` |
-| 16 | 8 | u8 | `unknown_74` |
+| 15 | 3 | bits | `unknown_70` (copied to `unit + 0x15a8` at `0x140456be5`; meaning unproven) |
+| 16 | 8 | u8 | `unknown_74`: the unit's premium tier (`unit + 0x1b2`, `Unit:GetPremiumTier` `FUN_140662110`; `0xff` is stored as `0`) |
 | 17 | 14 | bits | `title_id` (`unknown_78`) |
 
 The three identifiers are at packet offsets `0x20`, `0x24` and `0x28`. Pass the selected character's actual values. Zero-filled identity fields at `0x08` or `0x10` are rejected. Zero-filled race, class and sex reach their lookup paths, but the trace does not show that this produces a model. The loading gate needs the model at unit offset `0x16e8`.
+
+The same setup also fills the unit's identity: `FUN_14045b030` sets the name from `name_18` (empty: text `0x6c` "Unknown"; shown through text `0x9160f` `$n(unit)` at `unit + 0x10`, `Unit:GetName` `FUN_140651bd0`); `race` goes to `unit + 0xd8` and `+0xe8` (`Unit:GetRaceId` `FUN_14064a080`; above 17 the unit is rejected); `class` to `unit + 0xdc` through `FUN_14045a8b0` (`Unit:GetClassId` `FUN_14064a1a0`); `sex` to `unit + 0x34` and `+0xec` (`Unit:GetGender` `FUN_14064a200`; above 3 the unit is rejected) `[code]`.
 
 Field 17 (`unknown_78`, 14 bits read at `param_3 + 0x70` in `FUN_1400962d0`) is passed at `0x140456be5` (`case 0x14` of `FUN_140456960`) directly to `FUN_14045b6f0(unit, title_id)`, setting `unit + 0x168` (`CharacterTitle.tbl` ID, `0` = no active title) **without** firing Lua `"PlayerTitleChange"`. Always seed an entering player's active title via `unknown_78` rather than sending [0x0189 UnitTitleUpdate](0x0189-UnitTitleUpdate.md) during the world-entry burst (`Nameplates.lua` registers `"PlayerTitleChange"` in `OnDocumentReady()` before `OnRestore(Character)` populates `self.unitPlayer`, so an entry-time `0x0189` crashes `Nameplates.lua:1213`) `[code][table]`.
 
