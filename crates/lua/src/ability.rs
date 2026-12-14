@@ -79,9 +79,13 @@ impl Units {
                 for item in &m.items {
                     let r = &item.record;
                     a.add(r.location.location, r.location.slot, r.item_id);
+                    self.add_item_record(r);
                 }
             }
-            AnyMessage::ItemAdd(m) => a.add(m.item.location.location, m.item.location.slot, m.item.item_id),
+            AnyMessage::ItemAdd(m) => {
+                a.add(m.item.location.location, m.item.location.slot, m.item.item_id);
+                self.add_item_record(&m.item);
+            }
             // FUN_1403b7e80: the location is not checked.
             AnyMessage::AbilityItemRemove(m) => {
                 if let Ok(index) = u16::try_from(m.slot) {

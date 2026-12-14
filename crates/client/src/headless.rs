@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AddonStatus, ClientRequest, GameInfo, GameLib, CombatEvent, LuaRuntime, MoneyLib, Units};
+use openstar_lua::{rez_type, AddonStatus, ClientRequest, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -183,6 +183,7 @@ commands:
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
   money                 what the character and the account hold of each currency
+  items                 the character's items: location, slot, item id, stack, charges
   addons                in-game addon report
   lua <code>            run Lua in the in-game UI state
   help                  this text
@@ -757,6 +758,7 @@ impl Session {
             },
             "death" => self.print_death(),
             "money" => self.print_money(),
+            "items" => self.print_items(),
             "resurrect" => {
                 let rez = match rest {
                     "here" => Some(rez_type::WAKE_HERE),
@@ -898,6 +900,18 @@ impl Session {
         };
         println!("character currencies: {}", held(1..=14, &|t| w.currency(t)));
         println!("account currencies:   {}", held(1..=18, &|t| w.account_currency(t)));
+    }
+
+    /// `items`: the player's items as the `Item` class sees them (location, slot, item id, stack, charges).
+    fn print_items(&self) {
+        let items = self.units.items();
+        println!("{} item(s)", items.len());
+        for i in items {
+            println!(
+                "  loc {:>3} slot {:>3}  item {:>6}  x{}  charges {}  durability {:.2}  guid {:#x}",
+                i.location, i.slot, i.item_id, i.stack_count.max(1), i.charges, i.durability, i.guid
+            );
+        }
     }
 
     /// `death`: what `GameLib.GetPlayerDeathState` would answer.
@@ -1294,6 +1308,10 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     runtime.attach_currencies(Rc::new(crate::units::currencies(Some(fs))));
     if let Err(e) = runtime.register(MoneyLib) {
         println!("Money unavailable: {e}");
+    }
+    runtime.attach_items(Rc::new(crate::units::items(Some(fs))));
+    if let Err(e) = runtime.register(ItemLib) {
+        println!("Item unavailable: {e}");
     }
 
     let folders = ingame_addon_folders(fs);

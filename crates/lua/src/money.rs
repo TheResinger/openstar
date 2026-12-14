@@ -13,8 +13,8 @@
 //! PlayerCounterUpdate set the character's currencies, 0x0966 AccountCurrencyList and 0x0967 AccountCurrencyUpdate
 //! the account's.
 //!
-//! Not here: `AddToTooltip` / `AppendToTooltip` (tooltip windows), and items (`GetExchangeItem` returns nil, an
-//! exchange item's count is 0).
+//! Not here: `AddToTooltip` / `AppendToTooltip` (tooltip windows), and an exchange item's denomination, name and
+//! count (the item's icon and name, and how many the player holds).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,6 +23,7 @@ use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value}
 use openstar_wire::AnyMessage;
 
 use crate::apollo::set_enum;
+use crate::item::{self, LuaItem};
 use crate::module::ApiModule;
 use crate::unit::{units, Units};
 
@@ -361,7 +362,7 @@ impl Units {
                     self.wallet.borrow_mut().account[usize::from(m.currency_type)] = m.total;
                 }
             }
-            _ => return false,
+            other => return self.apply_items(other),
         }
         true
     }
@@ -429,8 +430,10 @@ impl UserData for Money {
         m.add_function("IsAccountCurrencyType", |_, this: Value| {
             Ok(money_of(&this).is_some_and(|m| m.is_account_currency_type()))
         });
-        // FUN_140501eb0: the exchange item's `ItemData`; items are not modelled.
-        m.add_function("GetExchangeItem", |_, _: MultiValue| Ok(Value::Nil));
+        // FUN_140501eb0: the exchange item's `ItemData`, nil when there is none.
+        m.add_function("GetExchangeItem", |_, this: Value| {
+            Ok(money_of(&this).filter(|m| m.exchange_item != 0).map(|m| LuaItem::Data(m.exchange_item)))
+        });
 
         // FUN_140502070: the type (1 by default), clearing the alt type, item and account currency.
         m.add_function("SetMoneyType", |_, args: MultiValue| {
@@ -448,10 +451,16 @@ impl UserData for Money {
             });
             Ok(())
         });
-        // FUN_140502190: an item, by its `ItemData` (0 when it is not one; items are not modelled, so always 0).
-        m.add_function("SetExchangeItem", |_, args: MultiValue| {
+        // FUN_140502190: an item, by its `ItemData` (0 when it is not one).
+        m.add_function("SetExchangeItem", |lua, args: MultiValue| {
+            let item = args.get(1).map_or(0, |v| item::data_id(lua, v).unwrap_or(0));
             update(args.front().unwrap_or(&Value::Nil), |m| {
-                *m = Money { amount: m.amount, money_type: currency_type::GROUP_CURRENCY, ..Money::default() };
+                *m = Money {
+                    amount: m.amount,
+                    money_type: currency_type::GROUP_CURRENCY,
+                    exchange_item: item,
+                    ..Money::default()
+                };
             });
             Ok(())
         });

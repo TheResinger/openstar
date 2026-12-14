@@ -19,6 +19,7 @@ use crate::ability::Abilities;
 use crate::cast::{Cast, CombatEvent, PendingCast};
 use crate::combat_state::Cooldown;
 use crate::death::DeathTracker;
+use crate::item::ItemInstance;
 use crate::money::Wallet;
 use openstar_wire::{ResurrectRequest, TargetUnitChanged};
 
@@ -213,6 +214,8 @@ pub struct Units {
     pub(crate) death: RefCell<DeathTracker>,
     /// The local player's currencies (`world + 0x15f0`, account `mgr + 0xd0`).
     pub(crate) wallet: RefCell<Wallet>,
+    /// The local player's items by guid (`world + 0xa0`).
+    pub(crate) inventory: RefCell<HashMap<u64, ItemInstance>>,
     /// Messages Lua asked the client to send, until the host sends them.
     requests: RefCell<Vec<ClientRequest>>,
 }
@@ -252,6 +255,7 @@ impl Units {
             creatures: None,
             death: RefCell::new(DeathTracker::default()),
             wallet: RefCell::new(Wallet::default()),
+            inventory: RefCell::new(HashMap::new()),
             requests: RefCell::new(Vec::new()),
         }
     }

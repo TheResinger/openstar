@@ -374,6 +374,11 @@ impl LuaRuntime {
         self.lua.set_app_data(data);
     }
 
+    /// Attach the item tables and strings the `Game.ItemData` methods read.
+    pub fn attach_items(&mut self, data: Rc<crate::item::ItemData>) {
+        self.lua.set_app_data(data);
+    }
+
     /// The attached units, if any.
     pub fn units(&self) -> Option<Rc<crate::unit::Units>> {
         crate::unit::units(&self.lua)
