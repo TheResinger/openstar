@@ -4,6 +4,7 @@
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir>
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "ClientData://path/to/file" [out]
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "terrain:Map/Eastern[@x,z]"
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "text:0x9160f,108"
 //!
 //! With no qualified path it prints each mounted archive, its file count, and a
 //! sample of paths. With one it reads the file and either writes it to `out` or
@@ -203,6 +204,29 @@ fn main() -> ExitCode {
         // trailing `#substr` filters which columns are shown.
         // `tblgrep:<table path>|<substr>` prints every record with a field whose
         // value contains `substr` (case-insensitive), non-zero fields only.
+        // `text:<id>[,<id>...]` prints those localized texts (`en-US.bin`), ids in decimal or 0x hex.
+        Some(q) if q.starts_with("text:") => {
+            let lang = match fs.read("ClientDataEN://en-US.bin").map_err(|e| e.to_string()).and_then(|b| {
+                openstar_vfs::ltex::LanguageFile::parse(&b).map_err(|e| e.to_string())
+            }) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("en-US.bin: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            for id in q["text:".len()..].split(',') {
+                let n = match id.strip_prefix("0x") {
+                    Some(h) => u32::from_str_radix(h, 16),
+                    None => id.parse(),
+                };
+                match n {
+                    Ok(n) => println!("{n} (0x{n:x}): {:?}", lang.get(n)),
+                    Err(_) => eprintln!("not an id: {id}"),
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Some(q) if q.starts_with("tblgrep:") => {
             let Some((path, needle)) = q["tblgrep:".len()..].split_once('|') else {
                 eprintln!("usage: tblgrep:<table path>|<substr>");
