@@ -1,8 +1,8 @@
 //! Keeping [`Units`] in step with the server: the world messages that create, change and remove units, applied as
 //! the client's handlers apply them to its `CUnit`s.
 //!
-//! Each handler cites the client function it mirrors. Only the state the `Unit` methods read is kept; animation,
-//! UI events and the rest of what those handlers also do belong to their own systems.
+//! Each handler cites the client function it mirrors. Only the state the `Unit` methods read is kept, and the Apollo
+//! events the handlers fire are queued ([`crate::ui_event`]); animation and the rest belong to their own systems.
 
 use openstar_rules::creature::effective_level;
 use openstar_rules::unit::PROPERTY_COUNT;
@@ -10,15 +10,26 @@ use openstar_rules::UnitProperties;
 use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterWorldUnit};
 
 use crate::cast::CombatEvent;
+use crate::ui_event::EventArg;
 use crate::unit::{stat, UnitState, Units};
 
 /// Unit kinds that never become dead (`FUN_14045ec90`, the mask `0x1042ce5d12` it tests at `0x14045ecaf`).
 const IMMORTAL_KINDS: u64 = 0x10_42ce_5d12;
 
 impl Units {
-    /// Applies `msg` if it is a unit message; returns whether it was one.
+    /// Applies `msg` if it is a unit, spell or combat message; returns whether it was one. The Apollo events the
+    /// client fires for it are queued for [`Units::drain_ui_events`].
     pub fn apply(&self, msg: &AnyMessage) -> bool {
+        let first = self.events.borrow().len();
+        let handled = self.apply_message(msg);
+        let new: Vec<CombatEvent> = self.events.borrow().get(first..).map(<[_]>::to_vec).unwrap_or_default();
+        self.queue_for(&new);
+        handled
+    }
+
+    fn apply_message(&self, msg: &AnyMessage) -> bool {
         match msg {
+            AnyMessage::CombatLog(m) => self.apply_combat_log(m),
             AnyMessage::RegisterWorldUnit(m) => self.register(m),
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
@@ -69,13 +80,21 @@ impl Units {
             }
             // FUN_14045c500: `unit + 0x2ac`.
             AnyMessage::UnitCombatState(m) => {
-                self.update(m.unit_id, |u| {
+                let known = self.update(m.unit_id, |u| {
                     u.in_combat = m.in_combat;
                     // Leaving combat wipes the aggro map (FUN_140008410(unit + 0x148), spec 0x0908).
                     if !m.in_combat {
                         u.aggro.clear();
                     }
                 });
+                // FUN_14042e120: `UnitEnteredCombat("Ub")`, and `EnteredCombat` when the local player enters.
+                // PROVISIONAL: fired for every message, not only on a change.
+                if known {
+                    self.fire("UnitEnteredCombat", vec![EventArg::Unit(m.unit_id), EventArg::Bool(m.in_combat)]);
+                    if m.in_combat && Some(m.unit_id) == self.player() {
+                        self.fire("EnteredCombat", Vec::new());
+                    }
+                }
             }
             AnyMessage::UnitDeathState(m) => self.death_state_changed(m),
             // `unit + 0x1b8` (0x093C).

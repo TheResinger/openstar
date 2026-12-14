@@ -1,0 +1,297 @@
+//! The Apollo events the client fires into the UI's Lua from what the server sends about units and casts.
+//!
+//! [`Units`] cannot reach a Lua state, so as it applies a message it queues each event the client would fire, with
+//! its arguments captured then ([`UiEvent`]); [`LuaRuntime::fire_unit_events`](crate::LuaRuntime::fire_unit_events)
+//! fires the queue. The gates the client tests (whose unit, which option) are evaluated when the event is queued,
+//! except the buff windows one, which the window system answers when the event fires.
+//!
+//! What fires, by the client function that fires it:
+//!
+//! - 0x0247 `CombatLog*`, `Floater*` (`FUN_1403c3190`; [`crate::combat_log`]);
+//! - `DamageOrHealingDone` (`FUN_140429630`, from `FUN_1405d79f0` / `FUN_1405d8350` via `FUN_140563930` and
+//!   `FUN_140563ad0`), `AttackMissed` (`FUN_1404296f0`), `SpellCastFailed` for 0x07FC (`FUN_1403a12a0`);
+//! - `ApplyCCState` / `RemoveCCState` (`FUN_14045d440` / `FUN_14045d9c0`), `TargetThreatListUpdated`
+//!   (`FUN_14042e1f0`), `UnitEnteredCombat` / `EnteredCombat` (`FUN_14042e120`), `CasterResurrectedPlayer`
+//!   (0x015B, `0x1403ef871`);
+//! - `BuffAdded` / `BuffUpdated` / `BuffRemoved` (`FUN_1405bbc70` / `FUN_1405bc0d0` / `FUN_1405bbef0`).
+
+use std::collections::HashMap;
+
+use mlua::{IntoLua, Lua, MultiValue, Value};
+
+use crate::buff::{Buff, LuaSpell};
+use crate::cast::CombatEvent;
+use crate::item::LuaItem;
+use crate::unit::{LuaUnit, Units};
+
+/// One argument of a [`UiEvent`], or one value of a table argument.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventArg {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    /// A `Unit` handle. Queued only for a unit the client knows, as the client pushes nothing for one it does not.
+    Unit(u32),
+    /// A `Game.Spell` (`Spell4` id), queued only for a spell the tables have.
+    Spell(u32),
+    /// A `Game.ItemData` (`Item2` id).
+    Item(u32),
+    /// A table with string keys; `Nil` values are left out.
+    Table(Vec<(&'static str, EventArg)>),
+    /// A list (`{ [1] = ..., [2] = ... }`).
+    List(Vec<EventArg>),
+}
+
+impl EventArg {
+    /// The value of table key `key`, if set.
+    pub fn get(&self, key: &str) -> Option<&EventArg> {
+        match self {
+            EventArg::Table(fields) => fields.iter().find(|(k, _)| *k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_value(self, lua: &Lua) -> mlua::Result<Value> {
+        Ok(match self {
+            EventArg::Nil => Value::Nil,
+            EventArg::Bool(b) => Value::Boolean(b),
+            EventArg::Int(i) => i.into_lua(lua)?,
+            EventArg::Float(f) => Value::Number(f),
+            EventArg::Str(s) => s.into_lua(lua)?,
+            EventArg::Unit(id) => Value::UserData(lua.create_userdata(LuaUnit(id))?),
+            EventArg::Spell(id) => Value::UserData(lua.create_userdata(LuaSpell(id))?),
+            EventArg::Item(id) => Value::UserData(lua.create_userdata(LuaItem::Data(id))?),
+            EventArg::Table(fields) => {
+                let t = lua.create_table()?;
+                for (k, v) in fields {
+                    if v != EventArg::Nil {
+                        t.set(k, v.into_value(lua)?)?;
+                    }
+                }
+                Value::Table(t)
+            }
+            EventArg::List(items) => {
+                let t = lua.create_table()?;
+                for (i, v) in items.into_iter().enumerate() {
+                    t.set(i + 1, v.into_value(lua)?)?;
+                }
+                Value::Table(t)
+            }
+        })
+    }
+}
+
+/// One Apollo event to fire, with its arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiEvent {
+    pub name: &'static str,
+    pub args: Vec<EventArg>,
+    /// For a buff event of a unit outside the player's group: it fires only while a `BuffContainerWindow` shows
+    /// this unit (`FUN_1405bbc70`'s map at `+0x30`, filled by `SetUnit`, `FUN_1405bac80`).
+    pub buff_window_unit: Option<u32>,
+}
+
+impl UiEvent {
+    pub fn new(name: &'static str, args: Vec<EventArg>) -> UiEvent {
+        UiEvent { name, args, buff_window_unit: None }
+    }
+
+    /// The arguments as Lua values.
+    pub(crate) fn lua_args(self, lua: &Lua) -> mlua::Result<MultiValue> {
+        self.args.into_iter().map(|a| a.into_value(lua)).collect::<mlua::Result<Vec<_>>>().map(MultiValue::from_vec)
+    }
+}
+
+/// One `Spell4CastResult` row as `SpellCastFailed` reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CastResultRow {
+    /// `combatMessageTypeEnum` (the row's `+0x10`): `eMessageType`.
+    pub message_type: u32,
+    /// `localizedTextIdDisplayText` as text: `strMessage`. **PROVISIONAL**: unformatted, without the `target`
+    /// substitution `FUN_1405648a0` makes.
+    pub text: String,
+}
+
+/// The effect types whose handler shows damage (`FUN_1405d79f0`: 8, 12, 33, 138) and healing (`FUN_1405d8350`: 10,
+/// 118) numbers (`spec/protocol/0x0247-CombatLog.md`).
+const DAMAGE_EFFECTS: [u32; 4] = [8, 12, 33, 138];
+const HEAL_EFFECTS: [u32; 2] = [10, 118];
+/// `DamageDescription.combat_result` 1: `bCritical`.
+const CRITICAL: u8 = 1;
+
+impl Units {
+    /// The events queued since the last call, oldest first.
+    pub fn drain_ui_events(&self) -> Vec<UiEvent> {
+        std::mem::take(&mut *self.ui_events.borrow_mut())
+    }
+
+    /// The `cmbtlog.disable*` words (`world + 0x7ba8`): a set bit drops that combat-log kind (see
+    /// `spec/protocol/0x0247-CombatLog.md`). All clear by default.
+    pub fn set_combat_log_filter(&self, bits: u32) {
+        self.combat_log_filter.set(bits);
+    }
+
+    pub(crate) fn queue(&self, event: UiEvent) {
+        self.ui_events.borrow_mut().push(event);
+    }
+
+    pub(crate) fn fire(&self, name: &'static str, args: Vec<EventArg>) {
+        self.queue(UiEvent::new(name, args));
+    }
+
+    /// A `Unit` argument, or nil for a unit the client does not know.
+    pub(crate) fn unit_arg(&self, id: u32) -> EventArg {
+        if self.get(id).is_some() {
+            EventArg::Unit(id)
+        } else {
+            EventArg::Nil
+        }
+    }
+
+    /// A `Game.Spell` argument, or nil (`FUN_1403d3470` finds no spell for id 0 or an unknown id).
+    pub(crate) fn spell_arg(&self, spell4_id: u32) -> EventArg {
+        if spell4_id != 0 && self.spells.get(spell4_id).is_some() {
+            EventArg::Spell(spell4_id)
+        } else {
+            EventArg::Nil
+        }
+    }
+
+    /// The name of a spell (`Spell4Base.localizedTextIdName`), "" when unknown.
+    pub(crate) fn spell_name(&self, spell4_id: u32) -> String {
+        self.spells.get(spell4_id).map_or("", |s| self.spell_text(s.name_text_id)).to_owned()
+    }
+
+    /// Queues what the client fires for the combat events a message pushed (`events`, oldest first).
+    pub(crate) fn queue_for(&self, events: &[CombatEvent]) {
+        for e in events {
+            match e {
+                CombatEvent::CastRefused { spell4_id, reason, .. } => self.cast_failed(*spell4_id, *reason),
+                CombatEvent::Damage { spell4_id, effect_id, caster, target, reflected, damage, .. } => {
+                    // 0x07F6 goes through FUN_14053f3f0, which gives the clone effect type 8.
+                    let kind = if *reflected { 8 } else { self.effect_timings.get(*effect_id).effect_type };
+                    self.damage_or_healing(*spell4_id, kind, *caster, *target, damage);
+                }
+                CombatEvent::Missed { spell4_id, caster, target, .. } => {
+                    // FUN_1404296f0: needs the local player and the cast; the miss type is always 0. PROVISIONAL:
+                    // the first unit is taken to be the caster, as FloatText's `OnMiss(unitCaster, unitTarget)`.
+                    if self.player().is_some() {
+                        let name = self.spell_name(*spell4_id);
+                        let args =
+                            vec![self.unit_arg(*caster), self.unit_arg(*target), EventArg::Int(0), EventArg::Str(name)];
+                        self.fire("AttackMissed", args);
+                    }
+                }
+                // "iU" (0x14045d5ab / 0x14045dcbb).
+                CombatEvent::CcApplied { unit, state } => {
+                    self.fire("ApplyCCState", vec![EventArg::Int((*state).into()), self.unit_arg(*unit)]);
+                }
+                CombatEvent::CcRemoved { unit, state } => {
+                    self.fire("RemoveCCState", vec![EventArg::Int((*state).into()), self.unit_arg(*unit)]);
+                }
+                CombatEvent::ThreatList { .. } => self.fire("TargetThreatListUpdated", Vec::new()),
+                // The combat-log records 0x16 / 0x17 the client makes itself (FUN_14045ec90).
+                CombatEvent::Died { unit } => self.log_unit_record(22, *unit),
+                CombatEvent::Resurrected { unit, .. } => self.log_unit_record(23, *unit),
+                // "S": the caster's name (`unit + 0x10`), "" for a unit the client does not know. PROVISIONAL: unit
+                // names are not kept yet, so it is always "".
+                CombatEvent::ResurrectOffered { .. } => {
+                    self.fire("CasterResurrectedPlayer", vec![EventArg::Str(String::new())]);
+                }
+                // Buff events are queued where the entry changes, while it is still there (crate::buff).
+                CombatEvent::BuffAdded { .. } | CombatEvent::BuffUpdated { .. } | CombatEvent::BuffRemoved { .. } => {}
+                CombatEvent::CastStarted { .. } | CombatEvent::CastStopped { .. } => {}
+            }
+        }
+    }
+
+    /// `FUN_1403a12a0` for 0x07FC: nothing for reasons 0, 2, 3 and 317, without a local player or for a spell the
+    /// tables lack; else `SpellCastFailed("iiUUSS")` = message type, reason, the player twice, the row's text and
+    /// the spell's name, when the text is not empty. **PROVISIONAL**: the `SpellCastWithServiceToken` branch
+    /// (reasons 15 / 16 on a service-token spell) and the extra test of reasons 0x43 / 0x45 on the player's state
+    /// (`FUN_14047bfd0`) are not modelled.
+    fn cast_failed(&self, spell4_id: u32, reason: u16) {
+        if matches!(reason, 0 | 2 | 3 | 0x13d) {
+            return;
+        }
+        let (Some(player), Some(_)) = (self.player(), self.spells.get(spell4_id)) else { return };
+        let Some(row) = self.cast_results.get(&u32::from(reason)) else { return };
+        if row.text.is_empty() {
+            return;
+        }
+        let args = vec![
+            EventArg::Int(row.message_type.into()),
+            EventArg::Int(reason.into()),
+            self.unit_arg(player),
+            self.unit_arg(player),
+            EventArg::Str(row.text.clone()),
+            EventArg::Str(self.spell_name(spell4_id)),
+        ];
+        self.fire("SpellCastFailed", args);
+    }
+
+    /// `FUN_1405d79f0` / `FUN_1405d8350` -> `FUN_140563930` -> `FUN_140563ad0` -> `FUN_140429630`:
+    /// `DamageOrHealingDone("UUiiiibS")` = caster, target, damage type (4 for effect 10, 5 for 118), amount
+    /// (`adjusted_damage`, 0 for effect 138), shield, absorption, critical, spell name. Only for a damage or heal
+    /// effect between units that involve the local player, and never for result 0 (`Avoid`).
+    ///
+    /// **PROVISIONAL**: the client also counts the unit it controls and the player's pets as involved; it delays the
+    /// event by the effect's delay; it scales the amounts for a target with flag 8 at `unit + 0x24`; and effect 118
+    /// on a unit with Shield Overload fires `SpellCastFailed` instead. None of those states is kept here. The heal
+    /// handler's own involvement test is taken to be the damage handler's.
+    fn damage_or_healing(
+        &self,
+        spell4_id: u32,
+        effect_type: u32,
+        caster: u32,
+        target: u32,
+        d: &openstar_wire::DamageDescription,
+    ) {
+        let heal = HEAL_EFFECTS.contains(&effect_type);
+        if !heal && !DAMAGE_EFFECTS.contains(&effect_type) {
+            return;
+        }
+        let Some(player) = self.player() else { return };
+        if caster != player && target != player {
+            return;
+        }
+        if d.combat_result == 0 {
+            return;
+        }
+        let damage_type = match effect_type {
+            10 => 4,
+            118 => 5,
+            _ => i64::from(d.damage_type),
+        };
+        let amount = if effect_type == 138 { 0 } else { d.adjusted_damage };
+        let args = vec![
+            self.unit_arg(caster),
+            self.unit_arg(target),
+            EventArg::Int(damage_type),
+            EventArg::Int(amount.into()),
+            EventArg::Int(d.shield_absorbed_amount.into()),
+            EventArg::Int(d.absorbed_amount.into()),
+            EventArg::Bool(d.combat_result == CRITICAL),
+            EventArg::Str(self.spell_name(spell4_id)),
+        ];
+        self.fire("DamageOrHealingDone", args);
+    }
+
+    /// `BuffAdded` / `BuffUpdated` / `BuffRemoved` ("UT": the unit and the buff's table, `FUN_1405bc680`). They fire
+    /// for a unit in the local player's group (`unit + 0x18a0`, not 0), else only while a `BuffContainerWindow`
+    /// shows the unit.
+    pub(crate) fn queue_buff_event(&self, name: &'static str, unit: u32, b: &Buff) {
+        let grouped = match (self.player().and_then(|p| self.get(p).map(|u| u.group_id)), self.get(unit)) {
+            (Some(g), Some(u)) => g != 0 && u.group_id == g,
+            (_, None) => return,
+            _ => false,
+        };
+        let args = vec![EventArg::Unit(unit), EventArg::Table(self.buff_fields(b))];
+        self.queue(UiEvent { name, args, buff_window_unit: (!grouped).then_some(unit) });
+    }
+}
+
+/// `CCStates.tbl` names by state id, for `strState`.
+pub type CcStateNames = HashMap<u32, String>;

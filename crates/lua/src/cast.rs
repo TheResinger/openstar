@@ -5,8 +5,8 @@
 //! and 0x07FE SpellFinish (removed). Each handler cites the client function it mirrors. Visuals, animation and
 //! cooldowns belong to their own systems; what is kept here is what the `Unit` methods and the combat log read.
 //!
-//! Damage, misses and cast results also go to [`Units::drain_events`] as [`CombatEvent`]s, the data the client turns
-//! into `DamageOrHealingDone`, `CombatLog*` and `SpellCastFailed`.
+//! Damage, misses and cast results also go to [`Units::drain_events`] as [`CombatEvent`]s, from which
+//! [`crate::ui_event`] queues `DamageOrHealingDone`, `AttackMissed` and `SpellCastFailed`.
 
 use openstar_rules::buff::effect_end_ms;
 use openstar_rules::cast::BarOnGo;
@@ -137,8 +137,7 @@ pub enum CombatEvent {
     Resurrected { unit: u32, health: Option<u32> },
     /// Someone offered to resurrect the local player (0x015B, the `CasterResurrectedPlayer` event).
     ResurrectOffered { caster: u32 },
-    /// A unit got a buff entry (`FUN_140717990` -> `FUN_1405bbc70`). **PROVISIONAL**: the Lua event the client
-    /// fires for it (`BuffAdded` by its `spell-effects.md` name) is not traced.
+    /// A unit got a buff entry (`FUN_140717990` -> `FUN_1405bbc70`, which fires `BuffAdded`).
     BuffAdded { unit: u32, buff_id: u32, spell4_id: u32 },
     /// A buff's stack count changed (`FUN_1405bc0d0`).
     BuffUpdated { unit: u32, buff_id: u32, count: i32 },
