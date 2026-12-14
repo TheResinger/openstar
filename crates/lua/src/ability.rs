@@ -77,6 +77,8 @@ impl Units {
             AnyMessage::CharacterInitialize(m) => {
                 self.set_currency_totals(&m.currency_totals);
                 self.set_pvp_server(m.unknown_4f4);
+                // `+0xd4`: the bind point (`0x1403b61fa`).
+                self.bind_point.set(u32::from(m.unknown_d4));
                 for item in &m.items {
                     let r = &item.record;
                     a.add(r.location.location, r.location.slot, r.item_id);

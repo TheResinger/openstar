@@ -40,6 +40,7 @@ const EPISODE: &str = "ClientData://DB/Episode.tbl";
 const EPISODE_QUEST: &str = "ClientData://DB/EpisodeQuest.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
+const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
 const WORLD: &str = "ClientData://DB/World.tbl";
 const MAP_ZONE: &str = "ClientData://DB/MapZone.tbl";
@@ -114,6 +115,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut creature_names = HashMap::new();
     let mut level_up_unlocks = HashMap::new();
     let mut world_zones = HashMap::new();
+    let mut bind_points = HashMap::new();
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let mut path_data = openstar_lua::path_episode::PathData::default();
@@ -133,13 +135,14 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 vitals = vital_names(fs, &text);
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
+                bind_points = bind_point_names(fs, &text);
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
                 path_data = path_tables(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
-                for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT] {
+                for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT, openstar_lua::recall::BIND_POINT_TEXT] {
                     ui_texts.insert(id, text(id));
                 }
             }
@@ -172,6 +175,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_creature_names(creature_names)
         .with_level_up_unlocks(level_up_unlocks)
         .with_world_zones(world_zones)
+        .with_bind_points(bind_points)
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
@@ -295,6 +299,13 @@ fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32
             (t.u32(r, id), row)
         })
         .collect()
+}
+
+/// `BindPoint.tbl`: each row's name (`localizedTextId`) by `ID`, for `GameLib.HasBindPoint` / `GetBindPoint`.
+fn bind_point_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
+    let Some(t) = table(fs, BIND_POINT) else { return HashMap::new() };
+    let Some([id, name]) = columns(&t, BIND_POINT, ["ID", "localizedTextId"]) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
 }
 
 /// `LevelUpUnlock.tbl` by `ID`, with the type's header (`LevelUpUnlockType.localizedTextId`) and the description as
