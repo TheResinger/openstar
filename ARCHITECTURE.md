@@ -1099,9 +1099,28 @@ at scale 0.21, position (0.3, -12.0, -38.6). The same tiles also place an editor
 **Correction:** an earlier note read slot 0x328 as soft-body physics presets
 (camera id as "bone count", near/0.01 as "stiffness/damping"). The id lookup at
 0x338 and the PreGame camera ids show it is the camera table. `m3::Model` no
-longer has `has_physics`. The interim dangle-bone hold in `scene.rs` now gates on
-"has cameras", which selects the same character bodies. Where the client's real
-physics data lives is still unknown.
+longer has `has_physics`.
+
+**Tails and dangle bones.** Tail, ear, hair and cloth chains are ordinary
+keyframed bones, and `scene.rs` plays their tracks like any other bone. An
+earlier interim held these chains at their bind pose, on the belief that the
+client ran a soft-body simulation over them. Removed after checking:
+
+- The real client's Aurin female on character select
+  (reference screenshot) shows the tail curled out to the side, as the raw
+  idle keyframes put it, not hanging at bind. Held at bind, it was a rigid stick
+  glued behind the legs, also while running. The Chua tail was hidden behind
+  the body.
+- The bone records of the Aurin female tail (`Aurin_F.m3` bones 17–22) carry
+  nothing beyond the usual fields: `u16 @0x06` is 1 like the spine, and
+  `u32 @0x08` looks like a name hash (consecutive values down the tail).
+- No M3 header table populated on `Aurin_F.m3` has a physics shape. The loader
+  `FUN_14030cac0` gives the record sizes: 0x2B8 (40-B records with two nested
+  arrays) holds 2 empty records, 0x2C8 is 49 8-byte id records, and 0x588 is
+  32-byte records with a track. 0x2F8 (160 B), 0x318 (400 B) and 0x598 (76 B)
+  are empty on this body. The binary has no physics, cloth, spring or jiggle strings.
+  **PROVISIONAL:** this does not rule out a procedural sway somewhere else in
+  the client. The render matches the reference without one.
 
 **Renderer gaps these scenes expose:**
 
