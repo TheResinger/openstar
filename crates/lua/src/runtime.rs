@@ -369,6 +369,11 @@ impl LuaRuntime {
         self.lua.set_app_data(units);
     }
 
+    /// Attach the currency tables and strings the `Game.Money` methods read (denominations, names).
+    pub fn attach_currencies(&mut self, data: Rc<crate::money::CurrencyData>) {
+        self.lua.set_app_data(data);
+    }
+
     /// The attached units, if any.
     pub fn units(&self) -> Option<Rc<crate::unit::Units>> {
         crate::unit::units(&self.lua)

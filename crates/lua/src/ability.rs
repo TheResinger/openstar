@@ -75,6 +75,7 @@ impl Units {
         let mut a = self.abilities.borrow_mut();
         match msg {
             AnyMessage::CharacterInitialize(m) => {
+                self.set_currency_totals(&m.currency_totals);
                 for item in &m.items {
                     let r = &item.record;
                     a.add(r.location.location, r.location.slot, r.item_id);
