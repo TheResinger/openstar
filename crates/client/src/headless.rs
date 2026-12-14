@@ -545,6 +545,9 @@ impl Session {
             match ui {
                 Some(ui) => {
                     ui.runtime.fire_unit_events();
+                    for r in ui.sound.drain() {
+                        log::debug!("sound {r:?}");
+                    }
                 }
                 None => drop(self.units.drain_ui_events()),
             }
@@ -1289,6 +1292,8 @@ fn parse_where(text: &str) -> Option<[f32; 3]> {
 /// The in-game UI: a Lua state with the in-game addons and their window tree.
 struct IngameUi {
     runtime: LuaRuntime,
+    /// `Sound`'s requests, logged as they come (there is no audio).
+    sound: openstar_lua::SoundLib,
     tree: Rc<RefCell<WindowTree>>,
     load_time: Duration,
 }
@@ -1386,6 +1391,10 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     if let Err(e) = runtime.register(CsisLib) {
         println!("CSIsLib unavailable: {e}");
     }
+    let sound = openstar_lua::SoundLib::default();
+    if let Err(e) = runtime.register(sound.clone()) {
+        println!("Sound unavailable: {e}");
+    }
     if let Err(e) = runtime.register(PathMissionLib) {
         println!("PathMission unavailable: {e}");
     }
@@ -1432,7 +1441,7 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
         }
     }
     runtime.load_addons();
-    Some(IngameUi { runtime, tree, load_time: t.elapsed() })
+    Some(IngameUi { runtime, sound, tree, load_time: t.elapsed() })
 }
 
 impl IngameUi {
