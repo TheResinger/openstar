@@ -1391,6 +1391,9 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     if let Err(e) = runtime.register(CsisLib) {
         println!("CSIsLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(openstar_lua::AlienFxLib) {
+        println!("AlienFxLib unavailable: {e}");
+    }
     let sound = openstar_lua::SoundLib::default();
     if let Err(e) = runtime.register(sound.clone()) {
         println!("Sound unavailable: {e}");
