@@ -392,8 +392,11 @@ impl LuaRuntime {
     /// Deliver queued window events (clicks, edit-box returns, ...) and
     /// `XmlDoc` load callbacks to their Lua handlers. Call once per frame
     /// after feeding input to the tree. Handler errors are caught and
-    /// recorded on their addon.
+    /// recorded on their addon. Does nothing until [`Self::attach_ui`].
     pub fn dispatch_ui_events(&self) {
+        if self.ui().is_none() {
+            return;
+        }
         if let Err(e) = crate::window::dispatch(&self.lua) {
             log::warn!(target: "lua", "window event dispatch: {e}");
         }

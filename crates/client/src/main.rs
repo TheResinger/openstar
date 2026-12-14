@@ -172,9 +172,9 @@ struct App {
 }
 
 impl App {
-    fn new(cfg: ServerConfig, data: &DataConfig) -> Self {
+    fn new(cfg: ServerConfig, fs: FileSystem) -> Self {
         let mut login = LoginState::new();
-        let vfs = mount_data(data, &mut login).map(Arc::new);
+        let vfs = Some(Arc::new(fs));
         let costumes = vfs.clone().map(loader::CostumeLoader::new);
         let mut lua = LuaHost::new(vfs.clone(), |line| login.push_log(line));
         if login.characters.is_empty() {
@@ -626,41 +626,36 @@ impl ApplicationHandler for App {
     }
 }
 
-/// Mount the configured game-data folder, logging the outcome into the UI.
-fn mount_data(data: &DataConfig, login: &mut LoginState) -> Option<FileSystem> {
-    let dir = data.resolve_data_dir();
-    match FileSystem::mount(&dir) {
-        Ok(fs) => {
-            for w in fs.warnings() {
-                login.push_log(format!("data: {w}"));
-            }
-            if fs.archives().is_empty() {
-                login.push_log(format!(
-                    "no client data under {} — drop the WildStar 'Patch' folder next to the exe",
-                    dir.display()
-                ));
-                return None;
-            }
-            let summary: Vec<String> = fs
-                .archives()
-                .iter()
-                .map(|a| format!("{} ({} files)", a.name(), a.file_count()))
-                .collect();
-            login.push_log(format!("mounted {}: {}", dir.display(), summary.join(", ")));
-            Some(fs)
-        }
-        Err(e) => {
-            login.push_log(format!("data mount failed ({}): {e}", dir.display()));
-            None
-        }
+/// Mount the configured game-data folder. Fails, naming the folder and
+/// where that choice came from, when it cannot be mounted or holds no
+/// archives.
+fn mount_data(data: &DataConfig) -> anyhow::Result<FileSystem> {
+    let (dir, source) = data.resolve_data_dir_with_source();
+    let help = "set data_path in config/client.toml (or OPENSTAR_DATA_PATH) to the \
+                WildStar 'Patch' folder, the one holding ClientData.index";
+    let fs = FileSystem::mount(&dir).map_err(|e| {
+        anyhow::anyhow!("cannot mount game data from {} ({source}): {e}\n{help}", dir.display())
+    })?;
+    for w in fs.warnings() {
+        log::warn!("data: {w}");
     }
+    if fs.archives().is_empty() {
+        anyhow::bail!("no game data archives in {} ({source})\n{help}", dir.display());
+    }
+    let summary: Vec<String> = fs
+        .archives()
+        .iter()
+        .map(|a| format!("{} ({} files)", a.name(), a.file_count()))
+        .collect();
+    log::info!("mounted {}: {}", dir.display(), summary.join(", "));
+    Ok(fs)
 }
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let cfg = ServerConfig::load_or_default(CONFIG_PATH);
-    let data_cfg = DataConfig::load(CONFIG_PATH);
+    let data_cfg = DataConfig::load(CONFIG_PATH)?;
 
     // Dev tool: `--dump-costume <race> <sex>` assembles a character's costume
     // from the mounted data and prints it (no window). Verifies the costume chain
@@ -726,10 +721,14 @@ fn main() -> anyhow::Result<()> {
 
     log::info!("server target {}:{}", cfg.host, cfg.port);
 
+    // The screens are the game's own UI addons, read from the archives:
+    // without them there is nothing to show, so stop here with the path.
+    let fs = mount_data(&data_cfg)?;
+
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = App::new(cfg, &data_cfg);
+    let mut app = App::new(cfg, fs);
     event_loop.run_app(&mut app)?;
     Ok(())
 }
