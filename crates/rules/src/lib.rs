@@ -11,11 +11,14 @@
 //! - [`creature`]: `spec/rules/creature-stats.md` §1: a creature's base properties from its level, archetype,
 //!   difficulty and tier.
 //! - [`cast`]: a cast's duration and whether it shows a cast bar (`spec/protocol/0x07FF-SpellStart.md`).
+//! - [`buff`]: `spec/rules/spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which
+//!   buff bar lists it.
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
+pub mod buff;
 pub mod cast;
 pub mod combat;
 pub mod creature;
@@ -23,6 +26,7 @@ pub mod formula;
 pub mod spell;
 pub mod unit;
 
+pub use buff::{EffectTiming, EffectTimings};
 pub use cast::{SpellCast, SpellCasts};
 pub use creature::{CreatureStats, CreatureTables};
 pub use formula::{FormulaRow, Formulas};

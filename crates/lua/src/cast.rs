@@ -8,8 +8,9 @@
 //! Damage, misses and cast results also go to [`Units::drain_events`] as [`CombatEvent`]s, the data the client turns
 //! into `DamageOrHealingDone`, `CombatLog*` and `SpellCastFailed`.
 
+use openstar_rules::buff::effect_end_ms;
 use openstar_rules::cast::BarOnGo;
-use openstar_rules::SpellCast;
+use openstar_rules::{EffectTimings, SpellCast};
 use openstar_wire::{AnyMessage, DamageDescription, SpellEffectBody, SpellTargetInfo};
 
 use crate::unit::Units;
@@ -69,6 +70,13 @@ pub struct CastTarget {
     /// `node + 0x58` (`Spell4HitResults`).
     pub hit_kind: u8,
     pub effects: Vec<CastEffect>,
+    /// `node + 0x48`: how long its longest effect lasts from its arrival ([`openstar_rules::buff::FOREVER`] for
+    /// one that never runs out; `FUN_140718120`).
+    pub effect_end_ms: u32,
+    /// `node + 0x30`: the client clock when its buff's timer last started.
+    pub started_ms: u32,
+    /// `node + 0x60`: the id of the unit's buff it holds ([`crate::buff::Buff`]).
+    pub buff: Option<u32>,
 }
 
 /// One effect of a cast on one unit.
@@ -83,6 +91,8 @@ pub struct CastEffect {
     pub duration_ms: u32,
     /// The client clock when it arrived.
     pub started_ms: u32,
+    /// How long it lasts from its arrival (`effect + 0xbc`, [`effect_end_ms`]).
+    pub end_ms: u32,
 }
 
 /// A cast the local player asked for, until the server starts or refuses it.
@@ -127,6 +137,13 @@ pub enum CombatEvent {
     Resurrected { unit: u32, health: Option<u32> },
     /// Someone offered to resurrect the local player (0x015B, the `CasterResurrectedPlayer` event).
     ResurrectOffered { caster: u32 },
+    /// A unit got a buff entry (`FUN_140717990` -> `FUN_1405bbc70`). **PROVISIONAL**: the Lua event the client
+    /// fires for it (`BuffAdded` by its `spell-effects.md` name) is not traced.
+    BuffAdded { unit: u32, buff_id: u32, spell4_id: u32 },
+    /// A buff's stack count changed (`FUN_1405bc0d0`).
+    BuffUpdated { unit: u32, buff_id: u32, count: i32 },
+    /// A buff entry went (`FUN_1405bbef0`).
+    BuffRemoved { unit: u32, buff_id: u32, spell4_id: u32 },
 }
 
 impl Units {
@@ -176,41 +193,61 @@ impl Units {
             AnyMessage::SpellFailed(m) => self.stop_cast(m.casting_id, m.reason),
             // FUN_14053e1b0(cast, 8) then FUN_140561ad0: erased.
             AnyMessage::SpellFinish(m) => {
-                if let Some(cast) = self.casts.borrow_mut().remove(&m.casting_id) {
+                let removed = self.casts.borrow_mut().remove(&m.casting_id);
+                if let Some(cast) = removed {
                     self.clear_bar(cast.caster, m.casting_id);
+                    self.detach_nodes(m.casting_id, cast.targets);
                 }
             }
             // FUN_14053d680 for one more target.
             AnyMessage::SpellTargetAdded(m) => {
                 let landed = self.casts.borrow_mut().get_mut(&m.casting_id).map(|cast| {
                     let clock = self.clock();
-                    let events = add_target(cast, &m.target, clock);
+                    let spell = self.spell(cast.spell4_id);
+                    let (events, old_stacks) = add_target(cast, &m.target, clock, &spell, &self.effect_timings);
                     self.events.borrow_mut().extend(events);
-                    instance_ids(&m.target)
+                    (instance_ids(&m.target), old_stacks)
                 });
-                if let Some(ids) = landed {
+                if let Some((ids, old_stacks)) = landed {
+                    self.attach_buff(m.casting_id, m.target.unit_id, old_stacks);
                     self.effects_landed(m.target.unit_id, m.casting_id, &ids);
                 }
             }
             // FUN_1405a5aa0: when the last target goes, casts that are not channelled, 3, multiphase or 10 end.
             AnyMessage::SpellTargetsRemoved(m) => {
                 let mut casts = self.casts.borrow_mut();
+                let mut gone = Vec::new();
                 if let Some(cast) = casts.get_mut(&m.casting_id) {
-                    cast.targets.retain(|t| !m.unit_ids.contains(&t.unit));
+                    let (removed, kept) = std::mem::take(&mut cast.targets)
+                        .into_iter()
+                        .partition(|t| m.unit_ids.contains(&t.unit));
+                    cast.targets = kept;
+                    gone = removed;
                     let method = self.spell(cast.spell4_id).cast_method;
                     if cast.targets.is_empty() && !matches!(method, 1 | 3 | 8 | 10) {
                         casts.remove(&m.casting_id);
                     }
                 }
+                drop(casts);
+                self.detach_nodes(m.casting_id, gone);
             }
-            // FUN_140717df0: the node's stack count.
+            // FUN_140717df0: the node's stack count, and its buff's.
             AnyMessage::SpellTargetStacks(m) => {
                 for e in &m.entries {
-                    self.with_target(e.casting_id, e.target_unit_id, |t| t.stacks = e.value as u16);
+                    self.set_stacks(e.casting_id, e.target_unit_id, e.value as u16);
                 }
             }
+            // FUN_140717df0(node, node + 0x50 - 1).
             AnyMessage::SpellTargetStackRemoved(m) => {
-                self.with_target(m.casting_id, m.target_unit_id, |t| t.stacks = t.stacks.saturating_sub(1));
+                let stacks = self.cast(m.casting_id).and_then(|c| {
+                    c.targets.iter().find(|t| t.unit == m.target_unit_id).map(|t| t.stacks.wrapping_sub(1))
+                });
+                if let Some(stacks) = stacks {
+                    self.set_stacks(m.casting_id, m.target_unit_id, stacks);
+                }
+            }
+            AnyMessage::SpellEffectDuration(m) => {
+                self.set_effect_duration(m.casting_id, m.target_unit_id, m.effect_instance_id, m.duration_ms);
             }
             AnyMessage::SpellEffectRemoved(m) => {
                 self.with_target(m.casting_id, m.target_unit_id, |t| {
@@ -288,7 +325,7 @@ impl Units {
     }
 
     /// The cast rules of `spell4_id`; a spell the tables do not have reads as all zero.
-    fn spell(&self, spell4_id: u32) -> SpellCast {
+    pub(crate) fn spell(&self, spell4_id: u32) -> SpellCast {
         self.spells.get(spell4_id).copied().unwrap_or_default()
     }
 
@@ -330,18 +367,21 @@ impl Units {
             BarOnGo::ClearIfThis => self.clear_bar(cast.caster, casting_id),
             BarOnGo::Keep => {}
         }
+        let spell = self.spell(cast.spell4_id);
         let mut events = Vec::new();
         let mut landed = Vec::new();
         for t in targets {
             // FUN_14053d680 only for units the client knows.
             if self.get(t.unit_id).is_some() {
-                events.extend(add_target(cast, t, clock));
-                landed.push((t.unit_id, instance_ids(t)));
+                let (e, old_stacks) = add_target(cast, t, clock, &spell, &self.effect_timings);
+                events.extend(e);
+                landed.push((t.unit_id, instance_ids(t), old_stacks));
             }
         }
         drop(casts);
         self.events.borrow_mut().extend(events);
-        for (unit, ids) in landed {
+        for (unit, ids, old_stacks) in landed {
+            self.attach_buff(casting_id, unit, old_stacks);
             self.effects_landed(unit, casting_id, &ids);
         }
     }
@@ -352,9 +392,12 @@ impl Units {
         let Some(cast) = casts.get_mut(&casting_id) else { return };
         cast.state = CastState::Finished;
         cast.result = reason;
-        cast.targets.clear();
-        self.clear_bar(cast.caster, casting_id);
-        self.push(CombatEvent::CastStopped { casting_id, spell4_id: cast.spell4_id, caster: cast.caster, reason });
+        let gone = std::mem::take(&mut cast.targets);
+        let (spell4_id, caster) = (cast.spell4_id, cast.caster);
+        drop(casts);
+        self.clear_bar(caster, casting_id);
+        self.push(CombatEvent::CastStopped { casting_id, spell4_id, caster, reason });
+        self.detach_nodes(casting_id, gone);
     }
 
     /// Clears `caster`'s cast bar if it shows `casting_id` (`FUN_1404698a0`).
@@ -381,8 +424,15 @@ fn instance_ids(t: &SpellTargetInfo) -> Vec<u32> {
 }
 
 /// `FUN_14053d680`: finds or creates the cast's node for the target, sets its stack count, flags and hit kind, and
-/// adds its effects. Returns the damage the effects carry.
-fn add_target(cast: &mut Cast, t: &SpellTargetInfo, clock: u32) -> Vec<CombatEvent> {
+/// adds its effects, each lengthening the node's effect time (`FUN_140718120`). Returns the damage the effects
+/// carry and the node's stack count before.
+fn add_target(
+    cast: &mut Cast,
+    t: &SpellTargetInfo,
+    clock: u32,
+    spell: &SpellCast,
+    timings: &EffectTimings,
+) -> (Vec<CombatEvent>, u16) {
     let at = match cast.targets.iter().position(|n| n.unit == t.unit_id) {
         Some(i) => i,
         None => {
@@ -392,23 +442,30 @@ fn add_target(cast: &mut Cast, t: &SpellTargetInfo, clock: u32) -> Vec<CombatEve
                 stacks: 0,
                 hit_kind: 0,
                 effects: Vec::new(),
+                effect_end_ms: 0,
+                started_ms: clock,
+                buff: None,
             });
             cast.targets.len() - 1
         }
     };
     let node = &mut cast.targets[at];
+    let old_stacks = node.stacks;
     node.flags = t.flags;
     node.stacks = t.stack_count;
     node.hit_kind = t.hit_kind;
     let mut events = Vec::new();
     for e in &t.effects {
         node.effects.retain(|x| x.instance_id != e.effect_instance_id);
+        let end_ms = effect_end_ms(spell, timings.get(e.spell4_effect_id), e.delay_ms, e.duration_ms);
+        node.effect_end_ms = node.effect_end_ms.max(end_ms);
         node.effects.push(CastEffect {
             effect_id: e.spell4_effect_id,
             instance_id: e.effect_instance_id,
             delay_ms: e.delay_ms,
             duration_ms: e.duration_ms,
             started_ms: clock,
+            end_ms,
         });
         if let SpellEffectBody::Damage(d) = &e.body {
             events.push(CombatEvent::Damage {
@@ -423,5 +480,5 @@ fn add_target(cast: &mut Cast, t: &SpellTargetInfo, clock: u32) -> Vec<CombatEve
             });
         }
     }
-    events
+    (events, old_stacks)
 }

@@ -13,6 +13,7 @@
 //! modules that need game state receive it from the client.
 
 pub mod ability;
+pub mod buff;
 pub mod addon;
 mod apollo;
 pub mod cast;
@@ -51,6 +52,7 @@ pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
 pub use ability::Ability;
+pub use buff::{Buff, LuaSpell};
 pub use combat_state::Cooldown;
 pub use death::{rez_type, DeathState};
 pub use gamelib::{GameInfo, GameLib};
