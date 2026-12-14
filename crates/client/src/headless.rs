@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{AddonStatus, LuaRuntime, Units};
+use openstar_lua::{AddonStatus, CombatEvent, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::ClientUnitCommands;
@@ -172,7 +172,8 @@ commands:
   wait <seconds>        pause the command queue
   waitmove              pause until we stop walking
   verify [<m>]          walk <m> metres (default 5) and check the server followed
-  units [<id>]          units the server registered; with an id (or `me`), its vitals and level
+  units [<id>]          units the server registered; with an id (or `me`), its vitals, level and cast
+  combat [me|all|off]   which combat events to print (default: ours)
   addons                in-game addon report
   lua <code>            run Lua in the in-game UI state
   help                  this text
@@ -259,6 +260,8 @@ struct Session {
     unit: Option<u32>,
     /// The units the server has registered, kept from its unit messages.
     units: Rc<Units>,
+    /// Which combat events to print.
+    combat_log: CombatLog,
     /// Whether we control our unit (ServerMovementControl names it).
     control: bool,
     world_id: u32,
@@ -278,6 +281,15 @@ struct Session {
     /// The walk a `verify` is checking: where we should end up, and how far.
     verify: Option<([f32; 3], f32)>,
     failures: Vec<String>,
+}
+
+/// Which combat events the session prints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CombatLog {
+    Off,
+    /// Those our unit casts or is hit by.
+    Mine,
+    All,
 }
 
 /// What a queued command is waiting for before the next one may run.
@@ -303,6 +315,7 @@ impl Session {
             net,
             unit: None,
             units,
+            combat_log: CombatLog::Mine,
             control: false,
             world_id: 0,
             position: [0.0; 3],
@@ -431,6 +444,7 @@ impl Session {
         let mut stdin_open = stdin.is_some();
         let mut last_frame = Instant::now();
         loop {
+            self.units.set_clock(self.started.elapsed().as_millis() as u32);
             loop {
                 match self.net.events.try_recv() {
                     Ok(ev) => self.on_event(ev)?,
@@ -468,6 +482,7 @@ impl Session {
                     None => {}
                 }
             }
+            self.print_combat();
             let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
             if idle && !stdin_open {
                 return self.finish();
@@ -647,6 +662,12 @@ impl Session {
             "_verify_walk" => return Ok(self.verify_walk(nums.first().copied().unwrap_or(5.0))),
             "_verify_check" => self.check_verify(),
             "units" => self.print_units(rest),
+            "combat" => match rest {
+                "" | "me" => self.combat_log = CombatLog::Mine,
+                "all" => self.combat_log = CombatLog::All,
+                "off" => self.combat_log = CombatLog::Off,
+                _ => println!("usage: combat [me|all|off]"),
+            },
             "addons" => match ui {
                 Some(ui) => ui.print_report(true),
                 None => println!("the in-game UI is not loaded"),
@@ -666,6 +687,60 @@ impl Session {
             _ => println!("unknown command `{cmd}`; type `help`"),
         }
         Ok(None)
+    }
+
+    /// Prints the combat events since the last call that [`CombatLog`] selects.
+    fn print_combat(&self) {
+        let events = self.units.drain_events();
+        if self.combat_log == CombatLog::Off {
+            return;
+        }
+        let me = self.unit.unwrap_or(u32::MAX);
+        let fmt = |u: u32| if u == me { "us".to_owned() } else { format!("{u:#x}") };
+        for e in events {
+            let (caster, target) = match &e {
+                CombatEvent::CastStarted { caster, target, .. } => (*caster, *target),
+                CombatEvent::CastStopped { caster, .. } => (*caster, 0),
+                CombatEvent::CastRefused { .. } => (me, 0),
+                CombatEvent::Damage { caster, target, .. } | CombatEvent::Missed { caster, target, .. } => {
+                    (*caster, *target)
+                }
+            };
+            if self.combat_log == CombatLog::Mine && caster != me && target != me {
+                continue;
+            }
+            match e {
+                CombatEvent::CastStarted { casting_id, spell4_id, shows_bar, .. } => println!(
+                    "[combat] {} casts spell {spell4_id} at {} (cast {casting_id}{})",
+                    fmt(caster),
+                    fmt(target),
+                    if shows_bar { ", cast bar" } else { "" }
+                ),
+                CombatEvent::CastStopped { casting_id, spell4_id, reason, .. } => {
+                    println!("[combat] {} stopped spell {spell4_id} (cast {casting_id}): reason {reason}", fmt(caster))
+                }
+                CombatEvent::CastRefused { spell4_id, reason, .. } => {
+                    println!("[combat] our spell {spell4_id} was refused: reason {reason}")
+                }
+                CombatEvent::Damage { spell4_id, tick, reflected, damage: d, .. } => println!(
+                    "[combat] {} -> {}: spell {spell4_id} {} {} (type {}, result {}, absorbed {}, shield {}, overkill {}){}{}",
+                    fmt(caster),
+                    fmt(target),
+                    if d.damage_type == 4 || d.damage_type == 5 { "heals" } else { "hits for" },
+                    d.adjusted_damage,
+                    d.damage_type,
+                    d.combat_result,
+                    d.absorbed_amount,
+                    d.shield_absorbed_amount,
+                    d.overkill_amount,
+                    if tick { " [tick]" } else if reflected { " [reflected]" } else { "" },
+                    if d.killed_target { " KILL" } else { "" },
+                ),
+                CombatEvent::Missed { spell4_id, .. } => {
+                    println!("[combat] {} -> {}: spell {spell4_id} missed", fmt(caster), fmt(target))
+                }
+            }
+        }
     }
 
     /// `units`: how many units are known by kind, or one unit's state.
@@ -699,6 +774,10 @@ impl Session {
             if u.in_combat { " in-combat" } else { "" },
             if u.dead { " dead" } else { "" },
         );
+        if let Some(c) = self.units.cast(u.casting_id) {
+            let elapsed = self.units.clock().wrapping_sub(c.started_ms);
+            println!("  casting spell {} ({} / {} ms)", c.spell4_id, elapsed, c.duration_ms);
+        }
     }
 
     /// `verify`'s walk: from the position the server just gave (so a stale

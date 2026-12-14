@@ -14,6 +14,7 @@
 
 pub mod addon;
 mod apollo;
+pub mod cast;
 mod ccolor;
 mod color;
 mod error;
@@ -43,6 +44,7 @@ pub use ccolor::CColorLib;
 pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
+pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
 pub use unit::{stat, LuaUnit, UnitState, Units};
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 

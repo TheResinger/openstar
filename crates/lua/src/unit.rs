@@ -13,7 +13,9 @@ use std::rc::Rc;
 
 use mlua::{Lua, MetaMethod, UserData, UserDataMethods, Value};
 use openstar_rules::unit::prop;
-use openstar_rules::{CombatUnit, Formulas, UnitProperties};
+use openstar_rules::{CombatUnit, Formulas, SpellCasts, UnitProperties};
+
+use crate::cast::{Cast, CombatEvent, PendingCast};
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
 ///
@@ -50,6 +52,8 @@ pub struct UnitState {
     pub in_combat: bool,
     /// Dead (`unit + 0x250`).
     pub dead: bool,
+    /// The cast the unit's cast bar shows (`unit + 0x1600`), 0 for none.
+    pub casting_id: u32,
 }
 
 /// `stat` ids of the unit stat messages (0x0938 / 0x0935 / 0x093D, `FUN_1403d9a60`).
@@ -137,6 +141,16 @@ impl CombatUnit for UnitState {
 /// The units addons can reach, by id, and the `GameFormula.tbl` rows the stat methods read.
 pub struct Units {
     formulas: Formulas,
+    /// What the cast rules read of each spell.
+    pub(crate) spells: SpellCasts,
+    /// Casts in flight by `casting_id` (`DAT_140c65b70 + 0x7a0`).
+    pub(crate) casts: RefCell<HashMap<u32, Cast>>,
+    /// Casts the local player asked for, by client cast id, until the server answers (0x07FD / 0x07FC).
+    pub(crate) pending: RefCell<HashMap<u32, PendingCast>>,
+    /// The client's millisecond clock (`DAT_140c636a8`), which the host advances.
+    clock: Cell<u32>,
+    /// Combat events since the host last drained them.
+    pub(crate) events: RefCell<Vec<CombatEvent>>,
     /// The properties a newly registered unit starts from (`UnitProperty2.defaultValue`).
     defaults: UnitProperties,
     units: RefCell<HashMap<u32, UnitState>>,
@@ -152,7 +166,48 @@ impl Units {
 
     /// A store whose new units start from `defaults`.
     pub fn with_defaults(formulas: Formulas, defaults: UnitProperties) -> Units {
-        Units { formulas, defaults, units: RefCell::new(HashMap::new()), player: Cell::new(None) }
+        Units {
+            formulas,
+            spells: SpellCasts::default(),
+            casts: RefCell::new(HashMap::new()),
+            pending: RefCell::new(HashMap::new()),
+            clock: Cell::new(0),
+            events: RefCell::new(Vec::new()),
+            defaults,
+            units: RefCell::new(HashMap::new()),
+            player: Cell::new(None),
+        }
+    }
+
+    /// The same store with these spells' cast rules (`Spell4.tbl` / `Spell4Base.tbl`).
+    pub fn with_spells(mut self, spells: SpellCasts) -> Units {
+        self.spells = spells;
+        self
+    }
+
+    /// The client clock in ms (`DAT_140c636a8`).
+    pub fn clock(&self) -> u32 {
+        self.clock.get()
+    }
+
+    /// Advances the client clock; casts measure their elapsed time against it.
+    pub fn set_clock(&self, ms: u32) {
+        self.clock.set(ms);
+    }
+
+    /// The combat events since the last call.
+    pub fn drain_events(&self) -> Vec<CombatEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    /// Cast `casting_id`, if it is in flight.
+    pub fn cast(&self, casting_id: u32) -> Option<Ref<'_, Cast>> {
+        Ref::filter_map(self.casts.borrow(), |m| m.get(&casting_id)).ok()
+    }
+
+    /// Records a cast the local player asked for (the client's pending cast), so the server's 0x07FD can start it.
+    pub fn begin_own_cast(&self, client_cast_id: u32, spell4_id: u32, target_unit_id: u32) {
+        self.pending.borrow_mut().insert(client_cast_id, PendingCast { spell4_id, target_unit_id });
     }
 
     pub fn formulas(&self) -> &Formulas {
@@ -182,9 +237,11 @@ impl Units {
         self.units.borrow().is_empty()
     }
 
-    /// Forgets every unit (a world change).
+    /// Forgets every unit and cast (a world change).
     pub fn clear(&self) {
         self.units.borrow_mut().clear();
+        self.casts.borrow_mut().clear();
+        self.pending.borrow_mut().clear();
     }
 
     /// Adds or replaces unit `id`.
@@ -303,6 +360,39 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     add_or(m, "IsDead", false, |u| u.dead);
 }
 
+/// Runs `f` on the cast unit `id`'s cast bar shows (`FUN_140561c30(mgr, unit + 0x1600)`). `None` when the unit is
+/// missing (the binding returns nothing), `Some(None)` when it shows no cast. PROVISIONAL: for the local player the
+/// bindings also fall back to the cast it is still asking the server for (`FUN_14039df50`), which is not modelled.
+fn bar_cast<R>(lua: &Lua, id: u32, f: impl FnOnce(&Units, Option<&Cast>) -> R) -> Option<R> {
+    let units = units(lua)?;
+    let casting_id = units.get(id)?.casting_id;
+    let cast = units.cast(casting_id);
+    Some(f(&units, cast.as_deref()))
+}
+
+/// The cast-bar getters (`0x140653530`, `0x140654570..0x140654740`).
+fn add_cast_bar<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    m.add_method("IsCasting", |lua, this, ()| Ok(bar_cast(lua, this.0, |_, c| c.is_some())));
+    // `cast + 0x50`.
+    m.add_method("GetCastDuration", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |_, c| c.map_or(0.0, |c| c.duration_ms as i32 as f64)))
+    });
+    // Clock minus `cast + 0x194`.
+    m.add_method("GetCastElapsed", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| c.map_or(0.0, |c| u.clock().wrapping_sub(c.started_ms) as i32 as f64)))
+    });
+    // FUN_14053da10, truncated: elapsed over the duration in percent, 100 for a cast without one.
+    m.add_method("GetCastTotalPercent", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| {
+            c.map_or(0.0, |c| {
+                let elapsed = u.clock().wrapping_sub(c.started_ms) as f32;
+                let pct = if c.duration_ms == 0 { 100.0 } else { elapsed / c.duration_ms as f32 * 100.0 };
+                pct as i32 as f64
+            })
+        }))
+    });
+}
+
 impl UserData for LuaUnit {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // `__eq` (0x140662550): the same unit.
@@ -311,6 +401,7 @@ impl UserData for LuaUnit {
         });
         m.add_method("IsValid", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.get(this.0).is_some())));
         add_vitals(m);
+        add_cast_bar(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);
         }
