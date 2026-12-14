@@ -1,7 +1,9 @@
 //! WildStar's SRP6 variant — the **client** side of the STS login exchange.
 //!
-//! Ported from the `bezgelor` emulator's `BezgelorCrypto.SRP6` and its test
-//! `Srp6Client`. The quirks that matter for byte-compatibility:
+//! Formulas from `spec/protocol/_STS.md` ("SRP computation checkpoint",
+//! "Credential hash, shared secret and proofs"; `StsConnLib64.MT.dll`
+//! `0x18002d4e0` and its callees). The quirks that matter for
+//! byte-compatibility:
 //!
 //! - 1024-bit safe prime `N` (below), generator `g = 2`, SHA-256 throughout.
 //! - All big integers are hashed as their **little-endian** byte string, each
@@ -13,8 +15,9 @@
 use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
 
-/// WildStar's 1024-bit safe prime, as the emulator stores it. NOTE: these bytes
-/// are decoded **little-endian** to form `N` (matching `:binary.decode_unsigned(_, :little)`).
+/// The 1024-bit safe prime `L(N)` in stream order (`_STS.md`: the initializer
+/// at `0x18002d104` loads it from `0x18012cdac`). These bytes are decoded
+/// **little-endian** to form `N`.
 #[rustfmt::skip]
 const N_BYTES_LE: [u8; 128] = [
     0xE3, 0x06, 0xEB, 0xC0, 0x2F, 0x1D, 0xC6, 0x9F, 0x5B, 0x43, 0x76, 0x83, 0xFE, 0x38, 0x51, 0xFD,
@@ -81,11 +84,11 @@ pub fn respond_with(
     let key = sha_interleave(&s);
 
     // M1 = H( H(N) xor H(g), H(I), salt, A, B, K ). The identity I is the
-    // lowercased email: the server derives both the verifier (x) and H(I) from
-    // the account's stored (lowercased) email, so a client that hashed the
-    // address as typed would fail the proof on any mixed-case login.
-    let h_n = to_le_padded(&hash_ints(false, &[n.clone()]), 32);
-    let h_g = to_le_padded(&hash_ints(false, &[g.clone()]), 32);
+    // lowercased email: the executable lowercases the login name before the
+    // LoginStart path hands it to the DLL (`_STS.md`, `FUN_1400b4500`), and
+    // the password keeps its case.
+    let h_n = to_le_padded(&hash_ints(false, std::slice::from_ref(&n)), 32);
+    let h_g = to_le_padded(&hash_ints(false, std::slice::from_ref(&g)), 32);
     let xor_ng: Vec<u8> = h_n.iter().zip(&h_g).map(|(a, b)| a ^ b).collect();
     let h_i = sha256(email.to_lowercase().as_bytes());
 
@@ -156,7 +159,7 @@ fn hash_ints(reverse: bool, ints: &[BigUint]) -> BigUint {
     for int in ints {
         let mut bytes = if int.bits() == 0 { vec![0u8] } else { int.to_bytes_le() };
         let pad = (4 - bytes.len() % 4) % 4;
-        bytes.extend(std::iter::repeat(0u8).take(pad));
+        bytes.extend(std::iter::repeat_n(0u8, pad));
         data.extend_from_slice(&bytes);
     }
     let mut digest = sha256(&data);
@@ -172,7 +175,8 @@ fn sha_interleave(s: &BigUint) -> Vec<u8> {
     // t = big-endian order of the secret.
     let t: Vec<u8> = s_bytes.iter().rev().copied().collect();
 
-    // Trim leading zero bytes (in little-endian order), per the emulator.
+    // Skip the leading **nonzero** bytes of L(S) while more than four remain
+    // (`_STS.md` "Session key": `0x18002ce20` advances on a nonzero byte).
     let first_zero = s_bytes.iter().position(|&b| b == 0).unwrap_or(s_bytes.len());
     let len = if first_zero < t.len().saturating_sub(4) {
         t.len() - first_zero

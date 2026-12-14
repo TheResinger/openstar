@@ -544,6 +544,8 @@ impl App {
             | NetEvent::MovementControl(_)
             | NetEvent::EntityCommand(_)
             | NetEvent::Chat(_) => {}
+            // Typed messages the client does not use yet.
+            NetEvent::Message(m) => log::trace!("net: {} (0x{:04X})", m.name(), m.opcode()),
         }
     }
 }
