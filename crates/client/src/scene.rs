@@ -850,9 +850,6 @@ struct Character {
     body_bones: Vec<Bone>,
     /// Costume pieces riding the body skeleton (face, eyes, hair, …).
     attachments: Vec<Attachment>,
-    /// Per body bone: whether it's a soft-body "dangle" bone (tail/hair/cloth) held
-    /// at bind. Empty when the model has no physics. See [`dangle_bones`].
-    dangle: Vec<bool>,
     /// The composited skin atlas texture, bound by the body and every piece. Owned
     /// here (not by any one mesh) and freed when the character leaves the stage.
     skin_atlas: Option<GpuImage>,
@@ -1556,32 +1553,14 @@ impl Scene {
 
         let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, fs, pool)?;
 
-        // Soft-body dangle chains (tail/hair/cloth) are simulated by the client,
-        // which we don't do yet; their raw idle keyframes fling out. Hold them at
-        // bind so they hang naturally. The gate is "carries cameras": every player
-        // body ships portrait cameras, so it selects exactly the bodies the hold
-        // was verified on (it was once thought to be a physics table, see
-        // `m3::Camera`). The real physics data has not been found yet.
-        let dangle = if !model.cameras.is_empty() {
-            let d = dangle_bones(&model.bones);
-            let count = d.iter().filter(|&&x| x).count();
-            if count > 0 {
-                log::info!("scene: holding {} dangle bone(s) at bind", count);
-            }
-            d
-        } else {
-            Vec::new()
-        };
+        // Tail, ear, hair and cloth chains play their keyframes like every other
+        // bone: the idle and run sequences animate them (checked against the
+        // real client's Aurin tail on character select). There is no physics
+        // table in the M3 (see ARCHITECTURE.md "Tails and dangle bones").
 
-        // The body's skinning matrices at t=0, SETTLED (dangle bones held at bind),
-        // to seed each attachment's initial pose so pieces sit correctly on the very
-        // first frame, and to frame the figure exactly as it is actually drawn.
-        let mut body_skin0 = pose.clone().unwrap_or_else(|| vec![Mat4::IDENTITY; model.bones.len()]);
-        for (i, &is_dangle) in dangle.iter().enumerate() {
-            if is_dangle && i < body_skin0.len() {
-                body_skin0[i] = Mat4::IDENTITY;
-            }
-        }
+        // The body's skinning matrices at t=0, to seed each attachment's initial
+        // pose so pieces sit correctly on the very first frame.
+        let body_skin0 = pose.clone().unwrap_or_else(|| vec![Mat4::IDENTITY; model.bones.len()]);
 
         // Diagnostic: OPENSTAR_ONLY_SLOT=<n> renders only that costume slot.
         let only_slot: Option<u16> =
@@ -1631,7 +1610,6 @@ impl Scene {
             animator,
             body_bones: model.bones.clone(),
             attachments,
-            dangle,
             skin_atlas,
             descriptor_pool: pool,
         })
@@ -1794,14 +1772,7 @@ impl Scene {
                 }
                 None => None,
             };
-            if let Some(mut body_skin) = body_skin {
-                // Hold soft-body dangle bones at bind (identity skin = authored
-                // bind position) instead of their flung idle keyframes.
-                for (i, &is_dangle) in c.dangle.iter().enumerate() {
-                    if is_dangle && i < body_skin.len() {
-                        body_skin[i] = Mat4::IDENTITY;
-                    }
-                }
+            if let Some(body_skin) = body_skin {
                 if let Some(buf) = &mut c.mesh.skin_buffer {
                     write_skin_buffer(buf, &body_skin);
                 }
@@ -2821,7 +2792,7 @@ impl Animator {
         // first looping sequence. NOTE: these character models carry hundreds of
         // sequences on one global timeline, and the right character-select idle is
         // a specific named sequence (Sequence2.tbl → "Idle"); picking it faithfully
-        // is a follow-up (see the tail-physics / idle note). Heuristics like
+        // is a follow-up. Heuristics like
         // "longest loop" land on emotes/leans, so the simple first-loop pick stands
         // until the name lookup is in.
         let forced: Option<u16> = std::env::var("OPENSTAR_IDLE_SEQ").ok().and_then(|s| s.parse().ok());
@@ -3093,26 +3064,18 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
         bc.x, bc.y, bc.z, be.x, be.y, be.z, bc.y - be.y, bc.y + be.y,
     );
 
-    // The SETTLED body skin (dangle bones held at bind), matching what the scene
-    // actually draws and frames, and the union frame over body + all pieces.
-    let dangle = if !body.cameras.is_empty() { dangle_bones(&body.bones) } else { Vec::new() };
-    let mut settled = body_skin.clone();
-    for (i, &d) in dangle.iter().enumerate() {
-        if d && i < settled.len() {
-            settled[i] = Mat4::IDENTITY;
-        }
-    }
-    let (mut fmin, mut fmax) = posed_aabb(body, Some(&settled));
+    // The union frame over body + all pieces, as the scene draws them.
+    let (mut fmin, mut fmax) = posed_aabb(body, Some(&body_skin));
     for piece in &costume.pieces {
         let driver = piece_driver(&piece.model, &body.bones);
-        let (pmin, pmax) = posed_aabb(&piece.model, Some(&attachment_skin(&driver, &settled)));
+        let (pmin, pmax) = posed_aabb(&piece.model, Some(&attachment_skin(&driver, &body_skin)));
         fmin = fmin.min(pmin);
         fmax = fmax.max(pmax);
     }
     let fc = (fmin + fmax) * 0.5;
     let fe = (fmax - fmin) * 0.5;
     println!(
-        "FRAME (settled body+pieces) center [{:.2} {:.2} {:.2}]  half-extents [{:.2} {:.2} {:.2}]  (y {:.2}..{:.2}, z {:.2}..{:.2})",
+        "FRAME (body+pieces) center [{:.2} {:.2} {:.2}]  half-extents [{:.2} {:.2} {:.2}]  (y {:.2}..{:.2}, z {:.2}..{:.2})",
         fc.x, fc.y, fc.z, fe.x, fe.y, fe.z, fmin.y, fmax.y, fmin.z, fmax.z,
     );
     // Ground truth: where the body's own key bones sit when posed. The head
@@ -3134,50 +3097,6 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
             piece.slot, pc.x, pc.y, pc.z, pe.x, pe.y, pe.z, pc.y - pe.y, pc.y + pe.y,
         );
     }
-}
-
-/// Identify soft-body "dangle" bones (tail, hair, cloth) to hold at their bind
-/// pose. WildStar drives these from a physics table at runtime (see
-/// `tail-physics` notes); we don't simulate it, so the raw idle keyframes fling
-/// them (e.g. the Aurin tail swings out horizontally). As an interim, this holds
-/// them still at bind, which reads as a natural hang.
-///
-/// A dangle bone is one in a long *leaf chain of key-less bones*: the model's
-/// structural skeleton carries global KeyBoneIds (spine, limbs, fingers), while
-/// the secondary physics chains are built from bones with no id (`0xFFFF`). So a
-/// dangle chain is a bone whose entire subtree is key-less and runs at least
-/// [`DANGLE_MIN_DEPTH`] bones deep; the top such bone (its parent is *not* a pure
-/// key-less subtree) roots the chain, and every bone below it dangles. Finger
-/// tips (one key-less bone under a keyed finger) are too shallow to qualify.
-fn dangle_bones(bones: &[Bone]) -> Vec<bool> {
-    const DANGLE_MIN_DEPTH: usize = 3;
-    let n = bones.len();
-    // children[i]: indices of bones whose parent is i (parents precede children).
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, b) in bones.iter().enumerate() {
-        if let Some(p) = b.parent.filter(|&p| p < n) {
-            children[p].push(i);
-        }
-    }
-    // Pass 1 (leaf-ward → root, i.e. reverse index): is this bone's whole subtree
-    // key-less, and how deep does it run?
-    let mut pure = vec![false; n];
-    let mut depth = vec![0usize; n];
-    for i in (0..n).rev() {
-        let keyless = bones[i].id == u16::MAX;
-        let kids_pure = children[i].iter().all(|&c| pure[c]);
-        pure[i] = keyless && kids_pure;
-        depth[i] = 1 + children[i].iter().map(|&c| depth[c]).max().unwrap_or(0);
-    }
-    // Pass 2 (root → leaf): a dangle root is a pure, deep bone whose parent is not
-    // pure; everything under a dangle bone dangles too.
-    let mut dangle = vec![false; n];
-    for i in 0..n {
-        let parent_pure = bones[i].parent.is_some_and(|p| p < n && pure[p]);
-        let is_root = pure[i] && depth[i] >= DANGLE_MIN_DEPTH && !parent_pure;
-        dangle[i] = is_root || bones[i].parent.is_some_and(|p| p < i && dangle[p]);
-    }
-    dangle
 }
 
 /// The body bone driving each bone of a costume piece. A piece with per-vertex
