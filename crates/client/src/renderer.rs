@@ -5,12 +5,15 @@
 //! each frame using `egui-ash-renderer` with Vulkan 1.3 dynamic rendering
 //! (no explicit render-pass / framebuffer objects).
 //!
-//! It is deliberately a single-frame-in-flight design: correct and easy to read,
-//! which is what the MVP needs. Pipelining can come later alongside the real
-//! scene renderer.
+//! It records up to [`FRAMES_IN_FLIGHT`] frames ahead of the GPU, so the CPU
+//! builds the next frame while the GPU draws the last. Each frame slot has
+//! its own command buffer, fence and acquire semaphore; what the CPU rewrites
+//! every frame (skin matrices, animated materials, scene lighting, UI
+//! vertices) keeps a copy per slot (`scene.rs`, `ui_render.rs`), and the
+//! shared render targets are ordered after the previous frame by barriers.
 
 use crate::post::{self, PostChain};
-use crate::scene::Scene;
+use crate::scene::{Scene, FRAMES_IN_FLIGHT};
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::DrawList;
@@ -44,11 +47,20 @@ pub struct GfxContext {
     image_views: Vec<vk::ImageView>,
 
     command_pool: vk::CommandPool,
-    command_buffer: vk::CommandBuffer,
-
-    image_available: vk::Semaphore,
-    render_finished: vk::Semaphore,
-    in_flight: vk::Fence,
+    /// Per frame slot: its command buffer, the semaphore its swapchain image
+    /// is acquired with, and the fence its submission signals.
+    command_buffers: [vk::CommandBuffer; FRAMES_IN_FLIGHT],
+    image_available: [vk::Semaphore; FRAMES_IN_FLIGHT],
+    in_flight: [vk::Fence; FRAMES_IN_FLIGHT],
+    /// Per swapchain image: signalled when its frame is drawn, waited on by
+    /// its present (a slot's semaphore could still be held by the
+    /// presentation engine when the slot comes round again).
+    render_finished: Vec<vk::Semaphore>,
+    /// The frame slot the next `render` records into.
+    slot: usize,
+    /// egui textures freed in each slot's frame, released once that slot's
+    /// fence has been waited on again.
+    egui_free: [Vec<egui::TextureId>; FRAMES_IN_FLIGHT],
 
     // Depth buffer for the 3D pass (recreated with the swapchain).
     depth_format: vk::Format,
@@ -154,24 +166,31 @@ impl GfxContext {
                 None,
             )?
         };
-        let command_buffer = unsafe {
-            device.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(command_pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )?[0]
+        let command_buffers: [vk::CommandBuffer; FRAMES_IN_FLIGHT] = unsafe {
+            device
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(command_pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(FRAMES_IN_FLIGHT as u32),
+                )?
+                .try_into()
+                .map_err(|_| anyhow!("command buffer count"))?
         };
 
         let sem_info = vk::SemaphoreCreateInfo::default();
-        let image_available = unsafe { device.create_semaphore(&sem_info, None)? };
-        let render_finished = unsafe { device.create_semaphore(&sem_info, None)? };
-        let in_flight = unsafe {
-            device.create_fence(
-                &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
-                None,
-            )?
-        };
+        let mut image_available = [vk::Semaphore::null(); FRAMES_IN_FLIGHT];
+        let mut in_flight = [vk::Fence::null(); FRAMES_IN_FLIGHT];
+        for i in 0..FRAMES_IN_FLIGHT {
+            image_available[i] = unsafe { device.create_semaphore(&sem_info, None)? };
+            in_flight[i] = unsafe {
+                device.create_fence(
+                    &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
+                    None,
+                )?
+            };
+        }
+        let render_finished = create_semaphores(&device, images.len())?;
 
         // ---- Allocator + egui renderer -------------------------------
         let allocator = Allocator::new(&AllocatorCreateDesc {
@@ -194,7 +213,7 @@ impl GfxContext {
             allocator.clone(),
             device.clone(),
             DynamicRendering { color_attachment_format: surface_format.format, depth_attachment_format: None },
-            Options { in_flight_frames: 1, ..Default::default() },
+            Options { in_flight_frames: FRAMES_IN_FLIGHT, ..Default::default() },
         )
         .map_err(|e| anyhow!("create egui renderer: {e}"))?;
 
@@ -213,10 +232,12 @@ impl GfxContext {
             images,
             image_views,
             command_pool,
-            command_buffer,
+            command_buffers,
             image_available,
-            render_finished,
             in_flight,
+            render_finished,
+            slot: 0,
+            egui_free: Default::default(),
             depth_format,
             depth_image,
             depth_view,
@@ -317,12 +338,12 @@ impl GfxContext {
         self.scene.as_mut()
     }
 
-    /// Block until the last submitted frame has finished on the GPU, so its
-    /// resources can be freed. Cheap: just the in-flight fence `render` waits on
-    /// anyway (waiting does not reset it, so `render`'s own wait still passes).
+    /// Block until every submitted frame has finished on the GPU, so their
+    /// resources can be freed. Just the in-flight fences `render` waits on
+    /// anyway (waiting does not reset them, so `render`'s own waits still pass).
     fn wait_frame_idle(&self) {
         unsafe {
-            let _ = self.device.wait_for_fences(&[self.in_flight], true, u64::MAX);
+            let _ = self.device.wait_for_fences(&self.in_flight, true, u64::MAX);
         }
     }
 
@@ -363,6 +384,12 @@ impl GfxContext {
             window,
             vk::SwapchainKHR::null(),
         )?;
+        if images.len() != self.render_finished.len() {
+            for &s in &self.render_finished {
+                unsafe { self.device.destroy_semaphore(s, None) };
+            }
+            self.render_finished = create_semaphores(&self.device, images.len())?;
+        }
         self.swapchain = swapchain;
         self.surface_format = surface_format;
         self.extent = extent;
@@ -422,19 +449,35 @@ impl GfxContext {
         textures_delta: &egui::TexturesDelta,
         ui_frame: Option<(&DrawList, &mut GlyphAtlas)>,
     ) -> Result<()> {
+        let slot = self.slot;
+        let fence = self.in_flight[slot];
         unsafe {
-            self.device.wait_for_fences(&[self.in_flight], true, u64::MAX)?;
-
-            // The last frame is done: UI uploads may replace what it used.
-            // Without a draw list this frame there is no UI (the last one's
-            // vertices are not drawn again).
-            let draw_ui = ui_frame.is_some();
-            if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
-                ui.prepare(self.queue, self.command_pool, list, atlas)?;
+            {
+                let _t = crate::frame_profile::span("  fence wait");
+                self.device.wait_for_fences(&[fence], true, u64::MAX)?;
             }
 
-            // Upload/free egui textures (does its own internal submit).
+            let prep_span = crate::frame_profile::span("  ui/egui upload");
+            // This slot's last frame is done: its egui textures freed since
+            // can go (the other slot's frame was waited on before this one's
+            // was recorded, so nothing in flight still uses them).
+            let freed = std::mem::take(&mut self.egui_free[slot]);
+            if !freed.is_empty() {
+                self.egui().free_textures(&freed).map_err(|e| anyhow!("egui free_textures: {e}"))?;
+            }
+            // UI uploads may replace what this slot used. Without a draw list
+            // this frame there is no UI (the last one's vertices are not
+            // drawn again).
+            let draw_ui = ui_frame.is_some();
+            if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
+                ui.prepare(slot, self.queue, self.command_pool, list, atlas)?;
+            }
+
+            // Upload egui textures (does its own internal submit). A replaced
+            // texture is destroyed at once, so wait for the other frame too:
+            // rare, the overlays' font atlas.
             if !textures_delta.set.is_empty() {
+                self.wait_frame_idle();
                 let queue = self.queue;
                 let pool = self.command_pool;
                 self.egui
@@ -444,10 +487,12 @@ impl GfxContext {
                     .map_err(|e| anyhow!("egui set_textures: {e}"))?;
             }
 
+            drop(prep_span);
+            let acquire_span = crate::frame_profile::span("  acquire");
             let acquire = self.swapchain_loader.acquire_next_image(
                 self.swapchain,
                 u64::MAX,
-                self.image_available,
+                self.image_available[slot],
                 vk::Fence::null(),
             );
             let image_index = match acquire {
@@ -459,9 +504,11 @@ impl GfxContext {
                 Err(e) => return Err(e.into()),
             };
 
-            self.device.reset_fences(&[self.in_flight])?;
+            drop(acquire_span);
+            self.device.reset_fences(&[fence])?;
+            let record_span = crate::frame_profile::span("  record");
 
-            let cb = self.command_buffer;
+            let cb = self.command_buffers[slot];
             self.device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty())?;
             self.device.begin_command_buffer(
                 cb,
@@ -472,7 +519,8 @@ impl GfxContext {
             let image = self.images[image_index as usize];
             let view = self.image_views[image_index as usize];
 
-            // UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL
+            // UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL, after the acquire
+            // semaphore (waited on at COLOR_ATTACHMENT_OUTPUT).
             image_barrier(
                 &self.device,
                 cb,
@@ -481,7 +529,7 @@ impl GfxContext {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                 vk::AccessFlags::empty(),
                 vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                 vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
             );
 
@@ -491,16 +539,19 @@ impl GfxContext {
             };
 
             // Advance animation before recording the scene pass. Safe here: we
-            // waited on the in-flight fence above, so the GPU is done reading the
-            // host-mapped skin buffer this writes.
+            // waited on this slot's fence above, so the GPU is done reading
+            // this slot's copy of the host-mapped buffers it writes.
             if let Some(scene) = self.scene.as_mut() {
-                scene.update();
+                let _t = crate::frame_profile::span("  scene update");
+                scene.update(slot);
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
             if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_ref()) {
+                // This frame's items and lighting, shared by both passes.
+                let frame = scene.frame(extent);
                 // The sky environment cube the scene's lighting reflects.
-                scene.draw_env(cb);
+                scene.draw_env(cb, &frame);
                 post.begin_scene(cb);
 
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
@@ -528,7 +579,7 @@ impl GfxContext {
                     .depth_attachment(&depth_attachment);
 
                 self.device.cmd_begin_rendering(cb, &rendering_info);
-                scene.draw(cb, extent);
+                scene.draw(cb, extent, &frame);
                 self.device.cmd_end_rendering(cb);
 
                 // Bloom and the colour grade write the frame.
@@ -624,17 +675,20 @@ impl GfxContext {
             };
 
             self.device.end_command_buffer(cb)?;
+            drop(record_span);
+            let submit_span = crate::frame_profile::span("  submit+present");
 
-            let wait_sems = [self.image_available];
+            let wait_sems = [self.image_available[slot]];
             let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
-            let signal_sems = [self.render_finished];
+            let signal_sems = [self.render_finished[image_index as usize]];
             let cbs = [cb];
             let submit = vk::SubmitInfo::default()
                 .wait_semaphores(&wait_sems)
                 .wait_dst_stage_mask(&wait_stages)
                 .command_buffers(&cbs)
                 .signal_semaphores(&signal_sems);
-            self.device.queue_submit(self.queue, &[submit], self.in_flight)?;
+            self.device.queue_submit(self.queue, &[submit], fence)?;
+            self.slot = (slot + 1) % FRAMES_IN_FLIGHT;
 
             let swapchains = [self.swapchain];
             let indices = [image_index];
@@ -650,9 +704,9 @@ impl GfxContext {
                 Err(e) => return Err(e.into()),
             }
 
-            if !textures_delta.free.is_empty() {
-                self.egui().free_textures(textures_delta.free.as_slice()).map_err(|e| anyhow!("egui free_textures: {e}"))?;
-            }
+            drop(submit_span);
+            // Freed once this slot's fence has been waited on again.
+            self.egui_free[slot].extend_from_slice(&textures_delta.free);
 
             // Finish a pending capture: wait for the copy, write the PPM, and
             // release the readback buffer.
@@ -705,9 +759,13 @@ impl Drop for GfxContext {
             self.destroy_depth();
             drop(self.allocator.take());
             self.destroy_swapchain();
-            self.device.destroy_semaphore(self.image_available, None);
-            self.device.destroy_semaphore(self.render_finished, None);
-            self.device.destroy_fence(self.in_flight, None);
+            for i in 0..FRAMES_IN_FLIGHT {
+                self.device.destroy_semaphore(self.image_available[i], None);
+                self.device.destroy_fence(self.in_flight[i], None);
+            }
+            for &s in &self.render_finished {
+                self.device.destroy_semaphore(s, None);
+            }
             self.device.destroy_command_pool(self.command_pool, None);
             self.device.destroy_device(None);
             self.surface_loader.destroy_surface(self.surface, None);
@@ -805,6 +863,14 @@ fn write_ppm_bgra(path: &str, bgra: &[u8], extent: vk::Extent2D) {
 
 /// Transition the depth image UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL at the start
 /// of a frame (its contents are cleared each pass, so the discard is fine).
+/// `count` binary semaphores.
+fn create_semaphores(device: &ash::Device, count: usize) -> Result<Vec<vk::Semaphore>> {
+    (0..count)
+        .map(|_| unsafe { device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) })
+        .collect::<std::result::Result<_, _>>()
+        .map_err(Into::into)
+}
+
 fn depth_barrier(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image) {
     let barrier = vk::ImageMemoryBarrier::default()
         .old_layout(vk::ImageLayout::UNDEFINED)
@@ -812,7 +878,8 @@ fn depth_barrier(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image) 
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .image(image)
-        .src_access_mask(vk::AccessFlags::empty())
+        // After the previous frame's depth writes (it may still be in flight).
+        .src_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
         .dst_access_mask(
             vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
                 | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
@@ -827,7 +894,7 @@ fn depth_barrier(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image) 
     unsafe {
         device.cmd_pipeline_barrier(
             cb,
-            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             vk::DependencyFlags::empty(),
             &[],

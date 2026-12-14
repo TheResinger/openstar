@@ -32,6 +32,8 @@ pub(super) struct WorldView {
     pools: Vec<vk::DescriptorPool>,
     sets_left: u32,
     terrain: HashMap<TileId, Mesh>,
+    /// Each terrain tile's world-space bounding sphere, for culling.
+    terrain_bounds: HashMap<TileId, (Vec3, f32)>,
     /// Ground layer textures by `WorldLayer` id, kept for the world's life.
     ground: HashMap<u32, GroundTexture>,
     /// Uploaded prop models by `.area` path (`None`: missing or failed).
@@ -39,6 +41,9 @@ pub(super) struct WorldView {
     meshes: Vec<PropMesh>,
     /// Placed props by their map-wide unique id.
     props: HashMap<u32, WorldProp>,
+    /// The placement each skinned mesh's billboard bones face from (see
+    /// [`WorldView::update`]); `None` after props or models change.
+    placements: Option<HashMap<usize, Mat4>>,
     sky_id: Option<u32>,
     sky: Vec<Mesh>,
     sky_animators: Vec<Option<PropAnimator>>,
@@ -98,10 +103,12 @@ impl Scene {
             pools: vec![pool],
             sets_left: WORLD_POOL_SETS - 1,
             terrain: HashMap::new(),
+            terrain_bounds: HashMap::new(),
             ground: HashMap::new(),
             models: HashMap::new(),
             meshes: Vec::new(),
             props: HashMap::new(),
+            placements: None,
             sky_id: None,
             sky: Vec::new(),
             sky_animators: Vec::new(),
@@ -200,9 +207,13 @@ impl Scene {
             }
             return;
         };
-        if let Some(mut old) = terrain.and_then(|m| w.terrain.insert(tile.id, m)) {
-            old.destroy(&self.device, &self.allocator);
+        if let Some(mesh) = terrain {
+            w.terrain_bounds.insert(tile.id, terrain_bounds(tile));
+            if let Some(mut old) = w.terrain.insert(tile.id, mesh) {
+                old.destroy(&self.device, &self.allocator);
+            }
         }
+        w.placements = None;
         for prop in tile.area.props.iter().filter(|p| world::is_drawn_prop(p)) {
             let placed = w.props.entry(prop.unique_id).or_insert_with(|| WorldProp {
                 path: prop.path.clone(),
@@ -223,6 +234,8 @@ impl Scene {
         if let Some(mut mesh) = w.terrain.remove(&id) {
             mesh.destroy(&self.device, &self.allocator);
         }
+        w.terrain_bounds.remove(&id);
+        w.placements = None;
         w.props.retain(|_, p| {
             p.tiles.retain(|&t| t != id);
             !p.tiles.is_empty()
@@ -261,6 +274,7 @@ impl Scene {
             }
         };
         w.models.insert(loaded.path.clone(), index);
+        w.placements = None;
     }
 
     /// Show `WorldSky` `sky_id` (a no-op if it is already shown). The GPU
@@ -365,8 +379,10 @@ fn sets_needed(model: &Model) -> u32 {
 impl WorldView {
     /// This frame's camera, the items in range and the sky, with set 3
     /// written for them (see [`Scene::frame`]).
-    pub(super) fn frame<'a>(&'a self, character: Option<&'a Character>) -> Frame<'a> {
+    pub(super) fn frame<'a>(&'a self, character: Option<&'a Character>, aspect: f32, slot: usize) -> Frame<'a> {
         let camera = self.camera;
+        // Terrain and props wholly outside the view are not drawn.
+        let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, WORLD_FAR));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags)> = Vec::new();
         // The player's character, culled as on the stage (`Scene::frame`).
         if let (Some(c), Some(at)) = (character, self.player) {
@@ -376,7 +392,12 @@ impl WorldView {
                 items.push((&att.mesh, at, cull));
             }
         }
-        for mesh in self.terrain.values() {
+        for (id, mesh) in &self.terrain {
+            if let Some(&(center, radius)) = self.terrain_bounds.get(id) {
+                if !frustum.intersects_sphere(center, radius) {
+                    continue;
+                }
+            }
             items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE));
         }
         for prop in self.props.values() {
@@ -384,7 +405,8 @@ impl WorldView {
             let pm = &self.meshes[i];
             let scale = prop.world.x_axis.truncate().length();
             let center = prop.world.transform_point3(pm.center);
-            if (center - camera.eye).length() - pm.radius * scale > WORLD_FAR {
+            let radius = pm.radius * scale;
+            if (center - camera.eye).length() - radius > WORLD_FAR || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
             items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE));
@@ -396,35 +418,41 @@ impl WorldView {
                 .map(|&(_, world, _)| world)
                 .chain(self.sky.iter().map(|m| m.rotation))
                 .collect();
-            lighting.write(&self.light, &worlds);
-            lighting.set
+            let offset = lighting.write(&self.light, &worlds, slot);
+            (lighting.set, offset)
         };
         Frame { camera, items, skies: &self.sky, lighting_set, near: WORLD_NEAR, far: WORLD_FAR }
     }
 
     /// Advance animated props and sky models (see [`Scene::update`]).
-    pub(super) fn update(&mut self, elapsed_ms: f32) {
+    pub(super) fn update(&mut self, elapsed_ms: f32, slot: usize) {
         let (eye, view) = (self.camera.eye, self.camera.view());
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         // A skinned model's skin buffer is shared by its placements: its
         // billboard bones face the camera from the first one found.
-        let mut placement: HashMap<usize, Mat4> = HashMap::new();
-        for prop in self.props.values() {
-            if let Some(&Some(i)) = self.models.get(&prop.path) {
-                placement.entry(i).or_insert(prop.world);
+        let (props, models) = (&self.props, &self.models);
+        let placement = self.placements.get_or_insert_with(|| {
+            let mut placement = HashMap::new();
+            for prop in props.values() {
+                if let Some(&Some(i)) = models.get(&prop.path) {
+                    placement.entry(i).or_insert(prop.world);
+                }
             }
-        }
+            placement
+        });
         for (i, pm) in self.meshes.iter_mut().enumerate() {
-            pm.mesh.animate_textures(elapsed_ms);
+            pm.mesh.animate_textures(elapsed_ms, slot);
+            let stride = pm.mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
                 let world = placement.get(&i).copied().unwrap_or(Mat4::IDENTITY);
-                write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, world, eye, up));
+                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
         }
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
-            mesh.animate_textures(elapsed_ms);
+            mesh.animate_textures(elapsed_ms, slot);
+            let stride = mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
-                write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
+                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
             }
         }
     }
@@ -432,6 +460,21 @@ impl WorldView {
     pub(super) fn post_process(&self) -> PostProcess {
         self.light.post
     }
+}
+
+/// A tile's terrain bounding sphere (its vertices are in world space).
+fn terrain_bounds(tile: &LoadedTile) -> (Vec3, f32) {
+    let mut min = Vec3::splat(f32::MAX);
+    let mut max = Vec3::splat(f32::MIN);
+    for v in &tile.terrain.vertices {
+        let p = Vec3::from_array(v.position);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    if min.x > max.x {
+        return (Vec3::ZERO, f32::MAX);
+    }
+    ((min + max) * 0.5, (max - min).length() * 0.5)
 }
 
 impl Scene {
@@ -566,7 +609,9 @@ impl Scene {
             tint: Vec4::ONE,
             skin_set: shared.identity_skin_set,
             skin_buffer: None,
+            skin_stride: 0,
             material_buffer: Some(material_buffer),
+            material_stride: 0,
             texture_animators: Vec::new(),
             dome: false,
             terrain: true,
