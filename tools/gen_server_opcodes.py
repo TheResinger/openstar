@@ -33,6 +33,11 @@ DONE = {
     0x0637,  # ClientUnitCommands (SetPosition / SetRotation)
     0x009A,  # CastAbilitySlot (headless `cast`)
     0x04DB,  # AbilityButton (headless `press`)
+    0x0001,  # Pong: net answers every server Ping
+    0x015A,  # ResurrectRequest (Unit:Resurrect / headless `rez`)
+    0x0185,  # TargetUnitChanged (GameLib.SetTargetUnit / headless `target`)
+    0x057C,  # LeavePendingRemovalInstance (GameLib.LeavePendingRemovalInstance)
+    0x07CC,  # RequestRewardRotationUpdate (GameLib.RequestRewardUpdate)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
