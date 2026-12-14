@@ -22,6 +22,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
+use glam::Vec3;
 use openstar_vfs::area::{self, Area, Prop, TerrainCell};
 use openstar_vfs::m3::Model;
 use openstar_vfs::tbl::Tbl;
@@ -186,37 +187,59 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
         let (ox, oz) = cell_origin(tile, cell);
         // The maps put a texel every half unit: vertex v on texel 4·v, read
         // at its centre.
-        let map_uv = |cell_index: u8, v: i32| {
-            let texel = cell_index as usize * area::CELL_MAP_SIDE + 4 * v as usize;
-            (texel as f32 + 0.5) / TILE_MAP_SIDE as f32
+        let map_uv = |cell_index: u8, v: f32| {
+            let texel = cell_index as usize as f32 * area::CELL_MAP_SIDE as f32 + 4.0 * v;
+            (texel + 0.5) / TILE_MAP_SIDE as f32
+        };
+        let h = |x: i32, z: i32| cell.vertex_height(x, z).unwrap_or(0.0);
+        // n ∝ (h(x−1) − h(x+1), 2·spacing, h(z−1) − h(z+1)).
+        let corner_normal = |vx: i32, vz: i32| {
+            Vec3::new(h(vx - 1, vz) - h(vx + 1, vz), 2.0 * area::VERTEX_SPACING, h(vx, vz - 1) - h(vx, vz + 1))
+                .normalize()
         };
         for vz in 0..side as i32 {
             for vx in 0..side as i32 {
-                let h = |x: i32, z: i32| cell.vertex_height(x, z).unwrap_or(0.0);
-                let y = h(vx, vz);
-                // n ∝ (h(x−1) − h(x+1), 2·spacing, h(z−1) − h(z+1)).
-                let n = [
-                    h(vx - 1, vz) - h(vx + 1, vz),
-                    2.0 * area::VERTEX_SPACING,
-                    h(vx, vz - 1) - h(vx, vz + 1),
-                ];
-                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
                 mesh.vertices.push(TerrainVertex {
                     position: [
                         ox + vx as f32 * area::VERTEX_SPACING,
-                        y,
+                        h(vx, vz),
                         oz + vz as f32 * area::VERTEX_SPACING,
                     ],
-                    normal: [n[0] / len, n[1] / len, n[2] / len],
-                    uv: [map_uv(cell.x, vx), map_uv(cell.z, vz)],
+                    normal: corner_normal(vx, vz).to_array(),
+                    uv: [map_uv(cell.x, vx as f32), map_uv(cell.z, vz as f32)],
+                });
+            }
+        }
+        // The quad centres the client fans each quad around
+        // (`TerrainCell::quad_triangles`); their normals blend the diagonals'
+        // with the same weights as their heights (`FUN_14037d790`).
+        let quads = side - 1;
+        let centres = mesh.vertices.len() as u32;
+        for qz in 0..quads as i32 {
+            for qx in 0..quads as i32 {
+                let (h00, h10, h01, h11) = (h(qx, qz), h(qx + 1, qz), h(qx, qz + 1), h(qx + 1, qz + 1));
+                let wa = 1.0 / ((h00 - h11) * (h00 - h11) + 1.0);
+                let wb = 1.0 / ((h10 - h01) * (h10 - h01) + 1.0);
+                let n = (corner_normal(qx, qz) + corner_normal(qx + 1, qz + 1)) * wa
+                    + (corner_normal(qx + 1, qz) + corner_normal(qx, qz + 1)) * wb;
+                mesh.vertices.push(TerrainVertex {
+                    position: [
+                        ox + (qx as f32 + 0.5) * area::VERTEX_SPACING,
+                        cell.quad_centre_height(qx, qz).unwrap_or(0.0),
+                        oz + (qz as f32 + 0.5) * area::VERTEX_SPACING,
+                    ],
+                    normal: n.normalize().to_array(),
+                    uv: [map_uv(cell.x, qx as f32 + 0.5), map_uv(cell.z, qz as f32 + 0.5)],
                 });
             }
         }
         let at = |x: usize, z: usize| base + (z * side + x) as u32;
-        for z in 0..side - 1 {
-            for x in 0..side - 1 {
-                let (i0, i1, i2, i3) = (at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1));
-                mesh.indices.extend_from_slice(&[i0, i2, i1, i1, i2, i3]);
+        for z in 0..quads {
+            for x in 0..quads {
+                let c = centres + (z * quads + x) as u32;
+                let (i00, i10, i01, i11) = (at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1));
+                // Counter-clockwise seen from above (+y), as before.
+                mesh.indices.extend_from_slice(&[c, i10, i00, c, i11, i10, c, i01, i11, c, i00, i01]);
             }
         }
         mesh.cells.push(CellDraw {
@@ -685,8 +708,10 @@ mod tests {
     fn flat_cell_meshes_in_world_space() {
         let area = Area { props: Vec::new(), cells: vec![cell(1, 2, |_, _| 10.0)] };
         let mesh = terrain_mesh(&area, (64, 65));
-        assert_eq!(mesh.vertices.len(), 17 * 17);
-        assert_eq!(mesh.indices.len(), 16 * 16 * 6);
+        // 17 × 17 corners, then 16 × 16 quad centres; four triangles a quad.
+        assert_eq!(mesh.vertices.len(), 17 * 17 + 16 * 16);
+        assert_eq!(mesh.indices.len(), 16 * 16 * 12);
+        assert_eq!(mesh.vertices[17 * 17].position, [33.0, 10.0, 512.0 + 65.0]);
         // Tile (64, 65) starts at x 0, z 512; cell (1, 2) 32 and 64 in.
         assert_eq!(mesh.vertices[0].position, [32.0, 10.0, 512.0 + 64.0]);
         assert_eq!(mesh.vertices[17 * 17 - 1].position, [64.0, 10.0, 512.0 + 96.0]);
@@ -695,7 +720,9 @@ mod tests {
         let texel = |t: f32| (t + 0.5) / TILE_MAP_SIDE as f32;
         assert_eq!(mesh.vertices[0].uv, [texel(68.0), texel(136.0)]);
         assert_eq!(mesh.vertices[17 * 17 - 1].uv, [texel(68.0 + 64.0), texel(136.0 + 64.0)]);
-        assert_eq!(mesh.cells, vec![CellDraw { first_index: 0, index_count: 16 * 16 * 6, layers: [0; 4] }]);
+        // The first centre sits on texel 2 of them.
+        assert_eq!(mesh.vertices[17 * 17].uv, [texel(70.0), texel(138.0)]);
+        assert_eq!(mesh.cells, vec![CellDraw { first_index: 0, index_count: 16 * 16 * 12, layers: [0; 4] }]);
         assert!(mesh.vertices.iter().all(|v| v.normal == [0.0, 1.0, 0.0]));
         // Counter-clockwise seen from above: each triangle's normal is up.
         for tri in mesh.indices.chunks(3) {
@@ -731,8 +758,8 @@ mod tests {
         empty.heights = None;
         let area = Area { props: Vec::new(), cells: vec![empty, cell(1, 0, |_, _| 0.0)] };
         let mesh = terrain_mesh(&area, (64, 64));
-        assert_eq!(mesh.vertices.len(), 17 * 17);
-        assert_eq!(*mesh.indices.iter().max().unwrap(), 17 * 17 - 1);
+        assert_eq!(mesh.vertices.len(), 17 * 17 + 16 * 16);
+        assert_eq!(*mesh.indices.iter().max().unwrap(), 17 * 17 + 16 * 16 - 1);
     }
 
     #[test]
