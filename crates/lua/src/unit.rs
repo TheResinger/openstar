@@ -263,6 +263,8 @@ pub struct Units {
     pub(crate) paths: RefCell<Option<crate::path::PlayerPaths>>,
     /// `PathLevel.tbl` per path.
     pub(crate) path_levels: crate::path::PathLevels,
+    /// The joined public events (`DAT_140c65980`).
+    pub(crate) public_events: RefCell<std::collections::BTreeMap<u32, crate::public_event::PublicEventState>>,
     /// The match state (`DAT_140c65b98`).
     pub(crate) matching: RefCell<crate::matching::Matching>,
     /// The groups (`world + 0x6c10`).
@@ -324,6 +326,7 @@ impl Units {
             path_levels: HashMap::new(),
             groups: RefCell::new(crate::group::Groups::default()),
             matching: RefCell::new(crate::matching::Matching::default()),
+            public_events: RefCell::new(std::collections::BTreeMap::new()),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
         }
     }
