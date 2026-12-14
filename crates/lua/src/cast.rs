@@ -115,6 +115,12 @@ pub enum CombatEvent {
     },
     /// The cast missed a unit (0x07FB with result 0: the miss floater).
     Missed { casting_id: u32, spell4_id: u32, caster: u32, target: u32 },
+    /// A crowd-control state became active on a unit (`ApplyCCState`, 0x087F with its effect).
+    CcApplied { unit: u32, state: u8 },
+    /// A crowd-control state lost a cause (`RemoveCCState`, 0x0880).
+    CcRemoved { unit: u32, state: u8 },
+    /// The threat list of the local player's target (`TargetThreatListUpdated`, 0x0909), empty when cleared.
+    ThreatList { unit: u32, entries: Vec<(u32, i32)> },
 }
 
 impl Units {
@@ -170,10 +176,14 @@ impl Units {
             }
             // FUN_14053d680 for one more target.
             AnyMessage::SpellTargetAdded(m) => {
-                if let Some(cast) = self.casts.borrow_mut().get_mut(&m.casting_id) {
+                let landed = self.casts.borrow_mut().get_mut(&m.casting_id).map(|cast| {
                     let clock = self.clock();
                     let events = add_target(cast, &m.target, clock);
                     self.events.borrow_mut().extend(events);
+                    instance_ids(&m.target)
+                });
+                if let Some(ids) = landed {
+                    self.effects_landed(m.target.unit_id, m.casting_id, &ids);
                 }
             }
             // FUN_1405a5aa0: when the last target goes, casts that are not channelled, 3, multiphase or 10 end.
@@ -315,13 +325,19 @@ impl Units {
             BarOnGo::Keep => {}
         }
         let mut events = Vec::new();
+        let mut landed = Vec::new();
         for t in targets {
             // FUN_14053d680 only for units the client knows.
             if self.get(t.unit_id).is_some() {
                 events.extend(add_target(cast, t, clock));
+                landed.push((t.unit_id, instance_ids(t)));
             }
         }
+        drop(casts);
         self.events.borrow_mut().extend(events);
+        for (unit, ids) in landed {
+            self.effects_landed(unit, casting_id, &ids);
+        }
     }
 
     /// FUN_14053e1b0 / FUN_14053df40 with a reason.
@@ -351,6 +367,11 @@ impl Units {
             f(t);
         }
     }
+}
+
+/// The effect instances a target info carries.
+fn instance_ids(t: &SpellTargetInfo) -> Vec<u32> {
+    t.effects.iter().map(|e| e.effect_instance_id).collect()
 }
 
 /// `FUN_14053d680`: finds or creates the cast's node for the target, sets its stack count, flags and hit kind, and

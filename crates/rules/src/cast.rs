@@ -43,6 +43,9 @@ pub struct SpellCast {
     pub channel_pulse_time_ms: u32,
     /// `Spell4Base.localizedTextIdName`, the cast bar's name.
     pub name_text_id: u32,
+    /// `Spell4.spellCoolDownId00..02`: the cooldown groups (`SpellCoolDown.tbl`) the spell shares, 0 for none.
+    /// `Spell:GetCooldownRemaining` (`FUN_1405ea720`) reads them in order and stops at the first 0.
+    pub cooldown_ids: [u32; 3],
 }
 
 impl SpellCast {
@@ -152,6 +155,11 @@ impl SpellCasts {
         let max = column(spell4, "channelMaxTime")?;
         let pulse = column(spell4, "channelPulseTime")?;
         let tier = column(spell4, "tierIndex")?;
+        let cooldown = [
+            column(spell4, "spellCoolDownId00")?,
+            column(spell4, "spellCoolDownId01")?,
+            column(spell4, "spellCoolDownId02")?,
+        ];
         let mut spells = HashMap::with_capacity(spell4.row_count);
         let mut tiers = HashMap::with_capacity(spell4.row_count);
         for r in 0..spell4.row_count {
@@ -170,6 +178,7 @@ impl SpellCasts {
                     channel_max_time_ms: spell4.u32(r, max),
                     channel_pulse_time_ms: spell4.u32(r, pulse),
                     name_text_id,
+                    cooldown_ids: cooldown.map(|c| spell4.u32(r, c)),
                 },
             );
         }

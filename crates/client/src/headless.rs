@@ -35,7 +35,7 @@ use openstar_lua::openstar_rules::CombatUnit;
 use openstar_lua::{AddonStatus, CombatEvent, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
-use openstar_protocol::wire::{AnyMessage, ClientUnitCommands};
+use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
 use openstar_vfs::FileSystem;
 
 use crate::config::DataConfig;
@@ -695,16 +695,16 @@ impl Session {
             "abilities" => self.print_abilities(),
             "target" => match rest {
                 "" => println!("target: {}", self.fmt_target(self.cast_target)),
-                "none" => self.cast_target = 0,
+                "none" => self.set_target(0),
                 "nearest" => match self.nearest().first() {
                     Some(&(id, _)) => {
-                        self.cast_target = id;
+                        self.set_target(id);
                         println!("target: {}", self.fmt_target(id));
                     }
                     None => println!("no unit with health nearby"),
                 },
                 s => match parse_unit_id(s) {
-                    Some(id) => self.cast_target = id,
+                    Some(id) => self.set_target(id),
                     None => println!("usage: target [<id>|nearest|none]"),
                 },
             },
@@ -776,6 +776,8 @@ impl Session {
                 CombatEvent::Damage { caster, target, .. } | CombatEvent::Missed { caster, target, .. } => {
                     (*caster, *target)
                 }
+                CombatEvent::CcApplied { unit, .. } | CombatEvent::CcRemoved { unit, .. } => (0, *unit),
+                CombatEvent::ThreatList { .. } => (me, 0),
             };
             if self.combat_log == CombatLog::Mine && caster != me && target != me {
                 continue;
@@ -810,6 +812,12 @@ impl Session {
                 CombatEvent::Missed { spell4_id, .. } => {
                     println!("[combat] {} -> {}: spell {spell4_id} missed", fmt(caster), fmt(target))
                 }
+                CombatEvent::CcApplied { state, .. } => println!("[combat] {} gains CC state {state}", fmt(target)),
+                CombatEvent::CcRemoved { state, .. } => println!("[combat] {} loses CC state {state}", fmt(target)),
+                CombatEvent::ThreatList { unit, entries } => {
+                    let list: Vec<String> = entries.iter().map(|&(u, v)| format!("{} {v}", fmt(u))).collect();
+                    println!("[combat] threat on {}: {}", fmt(unit), if list.is_empty() { "-".into() } else { list.join(", ") })
+                }
             }
         }
     }
@@ -837,6 +845,14 @@ impl Session {
                 self.fmt_target(target)
             );
         }
+    }
+
+    /// Targets `id` (0: none) as the client does (`FUN_14055b0e0`): locally, and with 0x0185 TargetUnitChanged so
+    /// the server streams the target's threat list.
+    fn set_target(&mut self, id: u32) {
+        self.cast_target = id;
+        self.units.set_player_target(id);
+        self.net.send(&TargetUnitChanged { target_unit_id: id });
     }
 
     fn fmt_target(&self, id: u32) -> String {
@@ -880,12 +896,14 @@ impl Session {
         let list = self.units.abilities();
         println!("{} abilit{} (spec {}):", list.len(), if list.len() == 1 { "y" } else { "ies" }, self.units.spec() + 1);
         for a in list {
+            let cooldown = a.spell4_id.map_or(0, |s| self.units.cooldown_remaining_ms(s));
             println!(
-                "  [{}] Spell4Base {} tier {} -> Spell4 {}",
+                "  [{}] Spell4Base {} tier {} -> Spell4 {}{}",
                 a.index,
                 a.spell4_base_id,
                 a.tier,
-                a.spell4_id.map_or("?".into(), |s| s.to_string())
+                a.spell4_id.map_or("?".into(), |s| s.to_string()),
+                if cooldown > 0 { format!(" (cooldown {:.1} s)", cooldown as f32 / 1000.0) } else { String::new() }
             );
         }
     }
@@ -921,6 +939,27 @@ impl Session {
             if u.in_combat { " in-combat" } else { "" },
             if u.dead { " dead" } else { "" },
         );
+        let id = id.unwrap_or_default();
+        let mut extra = Vec::new();
+        if u.target != 0 {
+            extra.push(format!("target {:#x}", u.target));
+        }
+        if self.units.is_tagged(id) {
+            extra.push(format!("tagged{}", if self.units.is_tagged_by_me(id) { " by us" } else { "" }));
+        }
+        if !u.aggro.is_empty() {
+            let a: Vec<String> = u.aggro.keys().map(|k| format!("{k:#x}")).collect();
+            extra.push(format!("hostile to {}", a.join(" ")));
+        }
+        for e in &u.cc {
+            extra.push(format!("CC {} ({} ms)", e.state, self.units.cc_time_remaining_ms(id, e.state)));
+        }
+        if u.health_ceiling != 0 || u.health_floor != 0 {
+            extra.push(format!("health limits {}..{}", u.health_floor, u.health_ceiling));
+        }
+        if !extra.is_empty() {
+            println!("  {}", extra.join(", "));
+        }
         if let Some(c) = self.units.cast(u.casting_id) {
             let elapsed = self.units.clock().wrapping_sub(c.started_ms);
             println!("  casting spell {} ({} / {} ms)", c.spell4_id, elapsed, c.duration_ms);
@@ -1181,6 +1220,11 @@ fn missing_global(error: &str) -> Option<String> {
     rest.contains("(a nil value)").then(|| name.to_owned())
 }
 
+/// A unit id in decimal or `0x` hex.
+fn parse_unit_id(s: &str) -> Option<u32> {
+    s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1226,9 +1270,4 @@ mod tests {
         assert_eq!(o.commands, ["verify 8"]);
         assert!(!o.ui && !o.interactive);
     }
-}
-
-/// A unit id in decimal or `0x` hex.
-fn parse_unit_id(s: &str) -> Option<u32> {
-    s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
 }
