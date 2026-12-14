@@ -5,8 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-thiserror.workspace = true
-byteorder.workspace = true
+openstar-wire.workspace = true
 sha2.workspace = true
 num-bigint.workspace = true
 getrandom.workspace = true

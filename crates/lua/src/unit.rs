@@ -1,0 +1,676 @@
+//! The `Unit` class: what addons see of a unit in the world (`Unit` methods table `0x140c5a770`).
+//!
+//! A Lua `Unit` is a handle on a unit id. The client resolves the handle on every call (`FUN_1406499e0`) and a
+//! method on a unit that no longer exists returns nil; [`LuaUnit`] does the same against the [`Units`] the client
+//! attaches with [`LuaRuntime::attach_units`](crate::LuaRuntime::attach_units).
+//!
+//! The stat methods compute with the client's combat formulas (`openstar-rules`, `spec/rules/combat-formulas.md`);
+//! each cites its Lua binding.
+
+use std::cell::{Cell, Ref, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+use mlua::{Lua, MetaMethod, UserData, UserDataMethods, Value};
+use openstar_rules::unit::prop;
+use openstar_rules::{CombatUnit, CreatureStats, EffectTimings, Formulas, SpellCasts, UnitProperties};
+
+use crate::ability::Abilities;
+use crate::buff::Buff;
+use crate::cast::{Cast, CombatEvent, PendingCast};
+use crate::combat_state::Cooldown;
+use crate::death::DeathTracker;
+use crate::item::ItemInstance;
+use crate::money::Wallet;
+use crate::ui_event::{CastResultRow, CcStateNames, UiEvent};
+use openstar_wire::{ResurrectRequest, TargetUnitChanged};
+
+/// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
+///
+/// Field comments name the `CUnit` offset each mirrors (`spec/protocol/0x0262-RegisterWorldUnit.md`,
+/// `0x0938-UnitStatInteger.md`).
+#[derive(Debug, Clone, Default)]
+pub struct UnitState {
+    pub props: UnitProperties,
+    /// `unit + 0x38`.
+    pub level: u32,
+    /// `unit + 0x3c`, 0 when unscaled.
+    pub scaled_level: u32,
+    /// `unit_kind` (`unit + 0x80`, `openstar_rules::unit::kind`).
+    pub kind: u32,
+    /// Current health (`unit + 0x40`). The maximum is property `BaseHealth`.
+    pub health: u32,
+    /// Current shield (`unit + 0x48`). The maximum is property `ShieldCapacityMax`.
+    pub shield: u32,
+    /// Damage absorption (`unit + 0x4c`).
+    pub absorption: u32,
+    /// Healing absorption (`unit + 0x50`).
+    pub healing_absorption: u32,
+    /// Interrupt armor (`unit + 0x4b0`).
+    pub interrupt_armor: i32,
+    /// Focus (`unit + 0x218`).
+    pub focus: f32,
+    /// Class resources 0..10 (`unit + 0x21c..0x244`, `GetResource(0..10)`).
+    pub resources: [f32; 11],
+    /// The stat-maximum table `{ base, value }` per stat 0..26 (`unit + 0xbe8 + stat * 8`, 0x093D UnitStatMax).
+    pub stat_max: [(f32, f32); 27],
+    /// Posture (`unit + 0x1b8`): a `DestructibleDoor` shows vitals only in posture 3.
+    pub posture: u32,
+    /// In combat (`unit + 0x2ac`, 0x089A UnitCombatState).
+    pub in_combat: bool,
+    /// Dead (`unit + 0x250`).
+    pub dead: bool,
+    /// The cast the unit's cast bar shows (`unit + 0x1600`), 0 for none.
+    pub casting_id: u32,
+    /// The `Creature2` row the unit was registered with (0x0262 kind body; the creature def at `unit + 0x18`), 0
+    /// for a kind without one.
+    pub creature_id: u32,
+    /// Primary tagger unit (`unit + 0x124`, 0x0262 `+0xdc` / 0x093E).
+    pub tagger_unit_id: u32,
+    /// Primary tagger group (`unit + 0x128`, 0x0262 `+0xe0` / 0x093E).
+    pub tagger_group_id: u64,
+    /// Tagged for this client (`unit + 0x130`, 0x0183).
+    pub tagged_by_me: bool,
+    /// The group the unit is in (`unit + 0x18a0`, 0x0936), 0 for none.
+    pub group_id: u64,
+    /// Health ceiling (`unit + 0x248`, 0x093F), 0 for none.
+    pub health_ceiling: u32,
+    /// Health floor (`unit + 0x24c`, 0x0940), 0 for none.
+    pub health_floor: u32,
+    /// The unit's current target (`unit + 0x108`, 0x0908; for the local player, set by the client).
+    pub target: u32,
+    /// The units it is hostile toward with their aggro value (`unit + 0x148`, 0x0908 / 0x090A).
+    pub aggro: BTreeMap<u32, u32>,
+    /// Active crowd-control states (`unit + 0x2d0 + state * 0x10`).
+    pub cc: Vec<CcEntry>,
+    /// CC states the server set before the effect that causes them arrived (`unit + 0x498`): (state, effect
+    /// instance).
+    pub cc_pending: Vec<(u8, u32)>,
+}
+
+/// One cause of a crowd-control state on a unit (the entry `FUN_14045d440` builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CcEntry {
+    /// `CCStates.tbl` id (`entry + 0x08`).
+    pub state: u8,
+    /// The causing effect instance (`entry + 0x1c`).
+    pub instance_id: u32,
+    /// The cast the effect belongs to.
+    pub casting_id: u32,
+}
+
+/// `stat` ids of the unit stat messages (0x0938 / 0x0935 / 0x093D, `FUN_1403d9a60`).
+pub mod stat {
+    pub const HEALTH: u8 = 0;
+    pub const FOCUS: u8 = 1;
+    pub const LEVEL: u8 = 10;
+    pub const SCALED_LEVEL: u8 = 11;
+    pub const POSTURE: u8 = 12;
+    pub const SHIELD: u8 = 20;
+    pub const INTERRUPT_ARMOR: u8 = 21;
+    pub const ABSORPTION: u8 = 22;
+    pub const HEALING_ABSORPTION: u8 = 26;
+}
+
+impl UnitState {
+    /// A unit with these properties and nothing else known yet.
+    pub fn with_props(props: UnitProperties) -> UnitState {
+        UnitState { props, ..Default::default() }
+    }
+
+    /// The `{ base, value }` pair of stat-maximum slot `stat`.
+    fn stat_max_value(&self, stat: u8) -> f32 {
+        self.stat_max.get(stat as usize).map_or(0.0, |&(_, v)| v)
+    }
+
+    /// Whether the vitals getters answer for this unit (`0x14064a4e0` and its siblings): not a `Ghost` (23), and a
+    /// `DestructibleDoor` (30) only in posture 3. **PROVISIONAL**: the bindings also answer nil for a unit with flag
+    /// 0x1 at `unit + 0x28`, which this state does not model.
+    pub fn shows_vitals(&self) -> bool {
+        match self.kind {
+            30 => self.posture == 3,
+            23 => false,
+            _ => true,
+        }
+    }
+
+    /// `GetAbsorptionMax` (`CUnit` vtable + 0x90 = `FUN_140466510`): `(i64)` the stat-maximum slot 22.
+    pub fn absorption_max(&self) -> u32 {
+        self.stat_max_value(stat::ABSORPTION) as i64 as u32
+    }
+
+    /// `GetHealingAbsorptionMax`: the stat-maximum slot 26 (`unit + 0xcbc`).
+    pub fn healing_absorption_max(&self) -> u32 {
+        self.stat_max_value(stat::HEALING_ABSORPTION) as i64 as u32
+    }
+
+    /// `GetInterruptArmorMax` (`FUN_140653fc0`): -1 when `InterruptArmor_Threshold` is -1 (unbreakable), else that
+    /// threshold plus the stat-maximum slot 21, each truncated to an integer.
+    pub fn interrupt_armor_max(&self) -> i32 {
+        let innate = self.props.get(prop::INTERRUPT_ARMOR_THRESHOLD) as i32;
+        if innate == -1 { -1 } else { (self.stat_max_value(stat::INTERRUPT_ARMOR) as i32).wrapping_add(innate) }
+    }
+}
+
+impl CombatUnit for UnitState {
+    fn prop(&self, id: u32) -> f32 {
+        self.props.get(id)
+    }
+    fn level(&self) -> u32 {
+        self.level
+    }
+    fn scaled_level(&self) -> u32 {
+        self.scaled_level
+    }
+    fn unit_kind(&self) -> u32 {
+        self.kind
+    }
+    fn health(&self) -> u32 {
+        self.health
+    }
+    /// `CUnit` vtable + 0x48 (`FUN_1404602d0`): `(i64)` the `BaseHealth` property.
+    fn max_health(&self) -> u32 {
+        self.props.get(prop::BASE_HEALTH) as i64 as u32
+    }
+    fn shield(&self) -> u32 {
+        self.shield
+    }
+    /// `CUnit` vtable + 0x78 (`FUN_140482420`): `(i64)` the `ShieldCapacityMax` property.
+    fn max_shield(&self) -> u32 {
+        self.props.get(prop::SHIELD_CAPACITY_MAX) as i64 as u32
+    }
+}
+
+/// The units addons can reach, by id, and the `GameFormula.tbl` rows the stat methods read.
+pub struct Units {
+    formulas: Formulas,
+    /// What the cast rules read of each spell.
+    pub(crate) spells: SpellCasts,
+    /// The duration and flags of each `Spell4Effects` row, which time buffs.
+    pub(crate) effect_timings: EffectTimings,
+    /// The spells' names and buff tooltips (`en-US.bin`), by text id.
+    pub(crate) spell_texts: HashMap<u32, String>,
+    /// Each unit's buffs, newest first (`unit + 0x15f0`).
+    pub(crate) buffs: RefCell<HashMap<u32, Vec<Buff>>>,
+    /// The next buff id (`DAT_140c1e664`).
+    pub(crate) next_buff_id: Cell<u32>,
+    /// Casts in flight by `casting_id` (`DAT_140c65b70 + 0x7a0`).
+    pub(crate) casts: RefCell<HashMap<u32, Cast>>,
+    /// Casts the local player asked for, by client cast id, until the server answers (0x07FD / 0x07FC).
+    pub(crate) pending: RefCell<HashMap<u32, PendingCast>>,
+    /// The client's millisecond clock (`DAT_140c636a8`), which the host advances.
+    clock: Cell<u32>,
+    /// Combat events since the host last drained them.
+    pub(crate) events: RefCell<Vec<CombatEvent>>,
+    /// The properties a newly registered unit starts from (`UnitProperty2.defaultValue`).
+    defaults: UnitProperties,
+    units: RefCell<HashMap<u32, UnitState>>,
+    /// The local player's unit (`world + 0x78`), which some messages treat apart.
+    player: Cell<Option<u32>>,
+    /// The local player's ability list and Ability Book.
+    pub(crate) abilities: RefCell<Abilities>,
+    /// The last client cast id handed out (`DAT_140c1e71c`).
+    pub(crate) next_cast_id: Cell<u32>,
+    /// The local player's cooldowns (`player + 0x1608`).
+    pub(crate) cooldowns: RefCell<Vec<Cooldown>>,
+    /// The threat list of the local player's target (`world + 0x66e8`, 0x0909).
+    pub(crate) threat: RefCell<Vec<(u32, i32)>>,
+    /// `Creature2` rows with flag 0x40000000 (open tagging): `IsTagged` is false for their units.
+    pub(crate) open_tag: HashSet<u32>,
+    /// The tables a creature's base properties are synthesized from; without them every unit starts from
+    /// `defaults`.
+    pub(crate) creatures: Option<CreatureStats>,
+    /// The local player's death state (`world + 0x1b48..0x1b88`).
+    pub(crate) death: RefCell<DeathTracker>,
+    /// The local player's currencies (`world + 0x15f0`, account `mgr + 0xd0`).
+    pub(crate) wallet: RefCell<Wallet>,
+    /// The local player's items by guid (`world + 0xa0`).
+    pub(crate) inventory: RefCell<HashMap<u64, ItemInstance>>,
+    /// Messages Lua asked the client to send, until the host sends them.
+    requests: RefCell<Vec<ClientRequest>>,
+    /// Apollo events to fire, until the host fires them (`crate::ui_event`).
+    pub(crate) ui_events: RefCell<Vec<UiEvent>>,
+    /// The `cmbtlog.disable*` bits (`world + 0x7ba8`).
+    pub(crate) combat_log_filter: Cell<u32>,
+    /// `CCStates.tbl` names (`localizedTextIdName`) by state, for the combat log's `strState`.
+    pub(crate) cc_state_names: CcStateNames,
+    /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
+    pub(crate) cast_results: HashMap<u32, CastResultRow>,
+    /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
+    vital_names: BTreeMap<u32, String>,
+}
+
+/// A message a Lua call asks the client to send to the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientRequest {
+    /// 0x015A, from `Unit:Resurrect`.
+    Resurrect(ResurrectRequest),
+    /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
+    Target(TargetUnitChanged),
+}
+
+impl Units {
+    /// A store whose new units start with every property zero.
+    pub fn new(formulas: Formulas) -> Units {
+        Units::with_defaults(formulas, UnitProperties::zeroed())
+    }
+
+    /// A store whose new units start from `defaults`.
+    pub fn with_defaults(formulas: Formulas, defaults: UnitProperties) -> Units {
+        Units {
+            formulas,
+            spells: SpellCasts::default(),
+            effect_timings: EffectTimings::default(),
+            spell_texts: HashMap::new(),
+            buffs: RefCell::new(HashMap::new()),
+            next_buff_id: Cell::new(1),
+            casts: RefCell::new(HashMap::new()),
+            pending: RefCell::new(HashMap::new()),
+            clock: Cell::new(0),
+            events: RefCell::new(Vec::new()),
+            defaults,
+            units: RefCell::new(HashMap::new()),
+            player: Cell::new(None),
+            abilities: RefCell::new(Abilities::default()),
+            next_cast_id: Cell::new(0),
+            cooldowns: RefCell::new(Vec::new()),
+            threat: RefCell::new(Vec::new()),
+            open_tag: HashSet::new(),
+            creatures: None,
+            death: RefCell::new(DeathTracker::default()),
+            wallet: RefCell::new(Wallet::default()),
+            inventory: RefCell::new(HashMap::new()),
+            requests: RefCell::new(Vec::new()),
+            ui_events: RefCell::new(Vec::new()),
+            combat_log_filter: Cell::new(0),
+            cc_state_names: HashMap::new(),
+            cast_results: HashMap::new(),
+            vital_names: BTreeMap::new(),
+        }
+    }
+
+    /// The same store with these crowd-control state names (`CCStates.tbl` `localizedTextIdName`, as text).
+    pub fn with_cc_state_names(mut self, names: CcStateNames) -> Units {
+        self.cc_state_names = names;
+        self
+    }
+
+    /// The same store with these vital names (`Vital.tbl` `localizedTextIdDisplayText`, as text).
+    pub fn with_vital_names(mut self, names: BTreeMap<u32, String>) -> Units {
+        self.vital_names = names;
+        self
+    }
+
+    /// The vital names by `Vital.tbl` id.
+    pub fn vital_names(&self) -> &BTreeMap<u32, String> {
+        &self.vital_names
+    }
+
+    /// The same store with these `Spell4CastResult.tbl` rows.
+    pub fn with_cast_results(mut self, rows: HashMap<u32, CastResultRow>) -> Units {
+        self.cast_results = rows;
+        self
+    }
+
+    /// The same store with these spells' cast rules (`Spell4.tbl` / `Spell4Base.tbl`).
+    pub fn with_spells(mut self, spells: SpellCasts) -> Units {
+        self.spells = spells;
+        self
+    }
+
+    /// The same store timing buffs with these effects (`Spell4Effects.tbl`).
+    pub fn with_effect_timings(mut self, timings: EffectTimings) -> Units {
+        self.effect_timings = timings;
+        self
+    }
+
+    /// The same store with these spell texts (the ids [`SpellCasts::text_ids`] names).
+    pub fn with_spell_texts(mut self, texts: HashMap<u32, String>) -> Units {
+        self.spell_texts = texts;
+        self
+    }
+
+    /// The spells' cast rules.
+    pub fn spells(&self) -> &SpellCasts {
+        &self.spells
+    }
+
+    /// The same store with these `Creature2` rows tagging openly (`Creature2.flags & 0x40000000`).
+    pub fn with_open_tag_creatures(mut self, creatures: impl IntoIterator<Item = u32>) -> Units {
+        self.open_tag = creatures.into_iter().collect();
+        self
+    }
+
+    /// The same store synthesizing creatures' base properties from these tables (`FUN_1404584b0`).
+    pub fn with_creature_stats(mut self, creatures: CreatureStats) -> Units {
+        self.creatures = Some(creatures);
+        self
+    }
+
+    /// The properties a unit registered with `creature_id`, `unit_kind` and effective `level` starts from
+    /// (`FUN_1404584b0`): synthesized for a known creature, else the defaults.
+    pub fn base_props(&self, creature_id: u32, unit_kind: u32, level: u32) -> UnitProperties {
+        match &self.creatures {
+            Some(c) => c.base_properties(creature_id, unit_kind, level),
+            None => self.defaults.clone(),
+        }
+    }
+
+    /// The client clock in ms (`DAT_140c636a8`).
+    pub fn clock(&self) -> u32 {
+        self.clock.get()
+    }
+
+    /// Advances the client clock; casts measure their elapsed time against it.
+    pub fn set_clock(&self, ms: u32) {
+        self.clock.set(ms);
+    }
+
+    /// The messages Lua calls asked to send since the last call, in order.
+    pub fn drain_requests(&self) -> Vec<ClientRequest> {
+        std::mem::take(&mut *self.requests.borrow_mut())
+    }
+
+    pub(crate) fn push_request(&self, request: ClientRequest) {
+        self.requests.borrow_mut().push(request);
+    }
+
+    /// The combat events since the last call.
+    pub fn drain_events(&self) -> Vec<CombatEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    /// Cast `casting_id`, if it is in flight.
+    pub fn cast(&self, casting_id: u32) -> Option<Ref<'_, Cast>> {
+        Ref::filter_map(self.casts.borrow(), |m| m.get(&casting_id)).ok()
+    }
+
+    /// Records a cast the local player asked for (the client's pending cast), so the server's 0x07FD can start it.
+    pub fn begin_own_cast(&self, client_cast_id: u32, spell4_id: u32, target_unit_id: u32) {
+        self.pending.borrow_mut().insert(client_cast_id, PendingCast { spell4_id, target_unit_id });
+    }
+
+    pub fn formulas(&self) -> &Formulas {
+        &self.formulas
+    }
+
+    /// The properties a newly registered unit starts from.
+    pub fn default_props(&self) -> &UnitProperties {
+        &self.defaults
+    }
+
+    /// The local player's unit id, once the server has named it.
+    pub fn player(&self) -> Option<u32> {
+        self.player.get()
+    }
+
+    pub fn set_player(&self, id: Option<u32>) {
+        self.player.set(id);
+    }
+
+    /// How many units are known.
+    pub fn len(&self) -> usize {
+        self.units.borrow().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.units.borrow().is_empty()
+    }
+
+    /// Forgets every unit and cast (a world change).
+    pub fn clear(&self) {
+        self.units.borrow_mut().clear();
+        self.casts.borrow_mut().clear();
+        self.buffs.borrow_mut().clear();
+        self.pending.borrow_mut().clear();
+        // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
+        *self.abilities.borrow_mut() = Abilities::default();
+        self.cooldowns.borrow_mut().clear();
+        self.threat.borrow_mut().clear();
+    }
+
+    /// Adds or replaces unit `id`.
+    pub fn insert(&self, id: u32, state: UnitState) {
+        self.units.borrow_mut().insert(id, state);
+    }
+
+    /// Changes unit `id` in place; false if there is no such unit.
+    pub fn update(&self, id: u32, f: impl FnOnce(&mut UnitState)) -> bool {
+        match self.units.borrow_mut().get_mut(&id) {
+            Some(u) => {
+                f(u);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Removes unit `id`; Lua handles on it then return nil.
+    pub fn remove(&self, id: u32) {
+        self.units.borrow_mut().remove(&id);
+        self.buffs.borrow_mut().remove(&id);
+    }
+
+    pub fn get(&self, id: u32) -> Option<Ref<'_, UnitState>> {
+        Ref::filter_map(self.units.borrow(), |m| m.get(&id)).ok()
+    }
+}
+
+/// The attached units, if any.
+pub(crate) fn units(lua: &Lua) -> Option<Rc<Units>> {
+    lua.app_data_ref::<Rc<Units>>().map(|u| Rc::clone(&u))
+}
+
+/// A Lua `Unit`: a handle on unit `id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaUnit(pub u32);
+
+/// Runs `f` on the unit a handle names, or returns nil when it is gone (`FUN_1406499e0` returning null).
+fn with_unit<R: mlua::IntoLua>(
+    lua: &Lua,
+    id: u32,
+    f: impl FnOnce(&Lua, &Formulas, &UnitState) -> mlua::Result<R>,
+) -> mlua::Result<Value> {
+    let Some(units) = units(lua) else { return Ok(Value::Nil) };
+    let Some(unit) = units.get(id) else { return Ok(Value::Nil) };
+    mlua::IntoLua::into_lua(f(lua, units.formulas(), &unit)?, lua)
+}
+
+use crate::unit_stats::{AmountFn, BoolFn, NumberFn};
+
+fn add_number<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: NumberFn) {
+    m.add_method(name, move |lua, this, ()| with_unit(lua, this.0, |_, fs, u| Ok(f(fs, u))));
+}
+
+fn add_bool<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: BoolFn) {
+    m.add_method(name, move |lua, this, ()| with_unit(lua, this.0, |_, fs, u| Ok(f(fs, u))));
+}
+
+fn add_amount<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: AmountFn) {
+    m.add_method(name, move |lua, this, ()| {
+        with_unit(lua, this.0, |lua, fs, u| {
+            let (amount, dr) = f(fs, u);
+            let t = lua.create_table_with_capacity(0, 2)?;
+            t.set("nAmount", amount)?;
+            t.set("eDRState", dr)?;
+            Ok(t)
+        })
+    });
+}
+
+/// A vitals getter: nil for a missing unit and for one that does not show vitals ([`UnitState::shows_vitals`]),
+/// else the integer it reads, as a number.
+fn add_vital<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: fn(&UnitState) -> i32) {
+    m.add_method(name, move |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| Ok(u.shows_vitals().then(|| f(u) as f64)))
+    });
+}
+
+/// A getter that answers `missing` for a unit that does not exist instead of nil.
+fn add_or<M: UserDataMethods<LuaUnit>, R>(m: &mut M, name: &'static str, missing: R, f: fn(&UnitState) -> R)
+where
+    R: mlua::IntoLua + Copy + 'static,
+{
+    m.add_method(name, move |lua, this, ()| {
+        let Some(units) = units(lua) else { return mlua::IntoLua::into_lua(missing, lua) };
+        let v = units.get(this.0).map_or(missing, |u| f(&u));
+        mlua::IntoLua::into_lua(v, lua)
+    });
+}
+
+/// The vitals: health, shield, absorption, focus, interrupt armor, combat and death.
+fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    // 0x14064a4e0: CUnit vtable + 0x40 (`unit + 0x40`).
+    add_vital(m, "GetHealth", |u| u.health as i32);
+    // 0x14064a6d0: vtable + 0x48, and 0 for a `Simple` (kind 10) unit.
+    add_vital(m, "GetMaxHealth", |u| if u.kind == 10 { 0 } else { u.max_health() as i32 });
+    // 0x14064fa00 / 0x14064faa0: vtable + 0x70 (`unit + 0x48`) / + 0x78.
+    add_vital(m, "GetShieldCapacity", |u| u.shield as i32);
+    add_vital(m, "GetShieldCapacityMax", |u| u.max_shield() as i32);
+    // 0x14064fb40 / 0x14064fbe0: vtable + 0x88 (`unit + 0x4c`) / + 0x90.
+    add_vital(m, "GetAbsorptionValue", |u| u.absorption as i32);
+    add_vital(m, "GetAbsorptionMax", |u| u.absorption_max() as i32);
+    // 0x14064fc80: `unit + 0x50`.
+    add_vital(m, "GetHealingAbsorptionValue", |u| u.healing_absorption as i32);
+    // 0x14064a770 / 0x14064a810: `unit + 0x218` and the `BaseFocusPool` property. PROVISIONAL: both answer nil
+    // for a unit with flag 0x2 at `unit + 0x28`, which this state does not model.
+    m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
+    m.add_method("GetMaxFocus", |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))
+    });
+    // Class resources. The index argument is floored and cast to an int (`FUN_140056c40`); a missing one reads as
+    // -1. 0x14064fdb0: `unit + 0x21c + i * 4` for 0..10, 0 otherwise.
+    m.add_method("GetResource", |lua, this, i: Option<f64>| {
+        with_unit(lua, this.0, |_, _, u| {
+            let i = resource_index(i);
+            Ok(usize::try_from(i).ok().and_then(|i| u.resources.get(i)).map_or(0, |&v| v as i32))
+        })
+    });
+    // 0x140650300: `ResourceMax_i` (`FUN_140466360`); for the local player the class resource manager's
+    // vtable + 0x38 (0x1405e75d0), which reads the same properties, in every class's manager.
+    m.add_method("GetMaxResource", |lua, this, i: Option<f64>| {
+        with_unit(lua, this.0, |_, _, u| {
+            let max = usize::try_from(resource_index(i)).ok().and_then(|i| prop::RESOURCE_MAX.get(i));
+            Ok(max.map_or(0, |&p| u.props.get(p) as i32))
+        })
+    });
+    // 0x140650480: the class resource manager's vtable + 0x30 for the local player, which returns 0 in every
+    // class's manager (0x1402e4200); 0 for any other unit.
+    m.add_method("GetMinResource", |lua, this, _i: Option<f64>| with_unit(lua, this.0, |_, _, _| Ok(0)));
+    // 0x140653f40 / 0x140653fc0: 0 for a missing unit, not nil.
+    add_or(m, "GetInterruptArmorValue", 0.0, |u| u.interrupt_armor as f64);
+    add_or(m, "GetInterruptArmorMax", 0.0, |u| u.interrupt_armor_max() as f64);
+    // 0x140653ed0 (`unit + 0x2ac`) / 0x1406535f0 (`unit + 0x250`): false for a missing unit.
+    add_or(m, "IsInCombat", false, |u| u.in_combat);
+    add_or(m, "IsDead", false, |u| u.dead);
+}
+
+/// A resource index as the client reads it: floored, -1 when absent.
+fn resource_index(i: Option<f64>) -> i32 {
+    i.map_or(-1, |i| i.floor() as i32)
+}
+
+/// A `Unit` handle for `id`, or nil when the client does not know it (`FUN_140649870`).
+fn push_unit(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
+    if units.get(id).is_some() {
+        mlua::IntoLua::into_lua(LuaUnit(id), lua)
+    } else {
+        Ok(Value::Nil)
+    }
+}
+
+/// Tagging, health limits, crowd control and targets.
+fn add_combat_state<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    // 0x14064a620: `unit + 0x248` when set (>= 1), else the maximum health; gated as the vitals.
+    add_vital(m, "GetHealthCeiling", |u| {
+        if (u.health_ceiling as i32) >= 1 { u.health_ceiling as i32 } else { u.max_health() as i32 }
+    });
+    // 0x14064a580: `unit + 0x24c`, 0 when not positive.
+    add_vital(m, "GetHealthFloor", |u| (u.health_floor as i32).max(0));
+    // 0x1406612c0 / 0x140661360: false for a missing unit.
+    m.add_method("IsTagged", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged(this.0))));
+    m.add_method("IsTaggedByMe", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged_by_me(this.0))));
+    // 0x140653e20: false for a missing unit or a state past 27.
+    m.add_method("IsInCCState", |lua, this, state: i64| {
+        Ok(units(lua).is_some_and(|u| (0..28).contains(&state) && u.in_cc_state(this.0, state as u8)))
+    });
+    // 0x140653cc0: seconds; nil for a missing unit, 0 for a state past 27.
+    m.add_method("GetCCStateTimeRemaining", |lua, this, state: i64| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        if u.get(this.0).is_none() {
+            return Ok(None);
+        }
+        let ms = if (0..28).contains(&state) { u.cc_time_remaining_ms(this.0, state as u8) } else { 0 };
+        Ok(Some(ms as f32 as f64 * 0.001))
+    });
+    // 0x140652bf0: `unit + 0x108`.
+    m.add_method("GetTarget", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(target) = u.get(this.0).map(|s| s.target) else { return Ok(Value::Nil) };
+        push_unit(lua, &u, target)
+    });
+    // 0x140652c50: the target's `unit + 0x108`; nil when the target is unknown.
+    m.add_method("GetTargetOfTarget", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(target) = u.get(this.0).map(|s| s.target) else { return Ok(Value::Nil) };
+        let Some(tot) = u.get(target).map(|s| s.target) else { return Ok(Value::Nil) };
+        push_unit(lua, &u, tot)
+    });
+}
+
+/// Runs `f` on the cast unit `id`'s cast bar shows (`FUN_140561c30(mgr, unit + 0x1600)`). `None` when the unit is
+/// missing (the binding returns nothing), `Some(None)` when it shows no cast. PROVISIONAL: for the local player the
+/// bindings also fall back to the cast it is still asking the server for (`FUN_14039df50`), which is not modelled.
+fn bar_cast<R>(lua: &Lua, id: u32, f: impl FnOnce(&Units, Option<&Cast>) -> R) -> Option<R> {
+    let units = units(lua)?;
+    let casting_id = units.get(id)?.casting_id;
+    let cast = units.cast(casting_id);
+    Some(f(&units, cast.as_deref()))
+}
+
+/// The cast-bar getters (`0x140653530`, `0x140654570..0x140654740`).
+fn add_cast_bar<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    m.add_method("IsCasting", |lua, this, ()| Ok(bar_cast(lua, this.0, |_, c| c.is_some())));
+    // `cast + 0x50`.
+    m.add_method("GetCastDuration", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |_, c| c.map_or(0.0, |c| c.duration_ms as i32 as f64)))
+    });
+    // Clock minus `cast + 0x194`.
+    m.add_method("GetCastElapsed", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| c.map_or(0.0, |c| u.clock().wrapping_sub(c.started_ms) as i32 as f64)))
+    });
+    // FUN_14053da10, truncated: elapsed over the duration in percent, 100 for a cast without one.
+    m.add_method("GetCastTotalPercent", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| {
+            c.map_or(0.0, |c| {
+                let elapsed = u.clock().wrapping_sub(c.started_ms) as f32;
+                let pct = if c.duration_ms == 0 { 100.0 } else { elapsed / c.duration_ms as f32 * 100.0 };
+                pct as i32 as f64
+            })
+        }))
+    });
+}
+
+impl UserData for LuaUnit {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // `__eq` (0x140662550): the same unit.
+        m.add_meta_method(MetaMethod::Eq, |_, this, other: mlua::AnyUserData| {
+            Ok(other.borrow::<LuaUnit>().map(|o| *o == *this).unwrap_or(false))
+        });
+        m.add_method("IsValid", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.get(this.0).is_some())));
+        add_vitals(m);
+        add_cast_bar(m);
+        add_combat_state(m);
+        crate::buff::add_buff_methods(m);
+        crate::death::add_death_methods(m);
+        for &(name, f) in crate::unit_stats::NUMBERS {
+            add_number(m, name, f);
+        }
+        for &(name, f) in crate::unit_stats::AMOUNTS {
+            add_amount(m, name, f);
+        }
+        for &(name, f) in crate::unit_stats::BOOLS {
+            add_bool(m, name, f);
+        }
+    }
+}

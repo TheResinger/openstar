@@ -62,6 +62,8 @@ pub struct UiHost {
     /// `XmlDoc:RegisterCallback` calls waiting for the next dispatch.
     doc_callbacks: RefCell<Vec<(Table, String, Option<AddonId>)>>,
     warned: RefCell<HashSet<String>>,
+    /// The unit each `BuffContainerWindow` shows (`window + 0x400`, `SetUnit` = `FUN_1405bac80`).
+    buff_units: RefCell<HashMap<WindowId, u32>>,
 }
 
 impl UiHost {
@@ -82,6 +84,7 @@ impl UiHost {
             cache: RefCell::default(),
             doc_callbacks: RefCell::default(),
             warned: RefCell::default(),
+            buff_units: RefCell::default(),
         }
     }
 
@@ -95,6 +98,14 @@ impl UiHost {
         self.data.borrow_mut().retain(|k, _| !gone.contains(k));
         self.props.borrow_mut().retain(|k, _| !gone.contains(&k.0));
         self.cells.borrow_mut().retain(|k, _| !gone.contains(&k.0));
+        // The destructor (FUN_1405bab80) leaves the buff manager.
+        self.buff_units.borrow_mut().retain(|k, _| !gone.contains(k));
+    }
+
+    /// Whether a `BuffContainerWindow` shows `unit`, which lets that unit's buff events through
+    /// (`FUN_1405bbc70`).
+    pub fn shows_buffs_of(&self, unit: u32) -> bool {
+        self.buff_units.borrow().values().any(|&u| u == unit)
     }
 
     fn handler_key(&self, table: Option<Table>, addon: Option<AddonId>) -> Option<u32> {
@@ -1228,6 +1239,26 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     m.add_method("GetId", |_, this, ()| Ok(this.0.to_bits() as i64));
     m.add_method("GetName", |lua, this, ()| read(lua, this.0, |w| w.name.clone()));
+    // `BuffContainerWindow:SetUnit` (FUN_1405bac80): the window shows that unit's buffs, and the unit's buff events
+    // fire while it does; nil clears it. Other classes' `SetUnit` (costume windows and the like) is not modelled.
+    m.add_method("SetUnit", |lua, this, unit: Value| {
+        let ui = ui(lua)?;
+        let class = read(lua, this.0, |w| w.class.clone())?;
+        if class.as_deref() != Some("BuffContainerWindow") {
+            ui.warn_once(&format!("{}:SetUnit", class.unwrap_or_default()));
+            return Ok(());
+        }
+        let id = match &unit {
+            Value::UserData(ud) => ud.borrow::<crate::unit::LuaUnit>().ok().map(|u| u.0),
+            _ => None,
+        };
+        let mut map = ui.buff_units.borrow_mut();
+        match id {
+            Some(id) => map.insert(this.0, id),
+            None => map.remove(&this.0),
+        };
+        Ok(())
+    });
     m.add_method("SetName", |lua, this, name: String| write(lua, this.0, |w| w.name = name));
     m.add_method("IsValid", |lua, this, ()| Ok(ui(lua)?.tree.borrow().contains(this.0)));
 

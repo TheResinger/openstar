@@ -7,12 +7,16 @@ members = [
     "crates/lua",
     "crates/ui",
     "crates/client",
+    "crates/wire",
+    "crates/tables",
+    "crates/nav",
+    "crates/rules",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [workspace.dependencies]
 openstar-protocol = { path = "crates/protocol" }
@@ -20,12 +24,15 @@ openstar-net = { path = "crates/net" }
 openstar-vfs = { path = "crates/vfs" }
 openstar-lua = { path = "crates/lua" }
 openstar-ui = { path = "crates/ui" }
+openstar-wire = { path = "crates/wire" }
+openstar-tables = { path = "crates/tables" }
+openstar-nav = { path = "crates/nav" }
+openstar-rules = { path = "crates/rules" }
 
 anyhow = "1"
 thiserror = "1"
 log = "0.4"
 env_logger = "0.11"
-byteorder = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 

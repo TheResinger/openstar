@@ -1793,6 +1793,7 @@ dependencies = [
  "openstar-lua",
  "openstar-net",
  "openstar-protocol",
+ "openstar-tables",
  "openstar-vfs",
  "raw-window-handle",
  "serde",
@@ -1808,10 +1809,16 @@ dependencies = [
  "env_logger",
  "log",
  "mlua",
+ "openstar-rules",
  "openstar-ui",
+ "openstar-wire",
  "roxmltree",
  "thiserror 1.0.69",
 ]
+
+[[package]]
+name = "openstar-nav"
+version = "0.1.0"
 
 [[package]]
 name = "openstar-net"
@@ -1823,7 +1830,6 @@ dependencies = [
  "log",
  "openstar-protocol",
  "serde",
- "thiserror 1.0.69",
  "toml",
 ]
 
@@ -1831,12 +1837,23 @@ dependencies = [
 name = "openstar-protocol"
 version = "0.1.0"
 dependencies = [
- "byteorder",
  "getrandom 0.2.17",
  "num-bigint",
+ "openstar-wire",
  "sha2",
+]
+
+[[package]]
+name = "openstar-rules"
+version = "0.1.0"
+dependencies = [
+ "openstar-tables",
  "thiserror 1.0.69",
 ]
+
+[[package]]
+name = "openstar-tables"
+version = "0.1.0"
 
 [[package]]
 name = "openstar-ui"
@@ -1857,6 +1874,10 @@ dependencies = [
  "lzma-rs",
  "thiserror 1.0.69",
 ]
+
+[[package]]
+name = "openstar-wire"
+version = "0.1.0"
 
 [[package]]
 name = "orbclient"

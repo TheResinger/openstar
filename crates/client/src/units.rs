@@ -1,0 +1,338 @@
+//! The client's unit store ([`Units`]) built from the game data: the `GameFormula.tbl` rows the combat formulas read
+//! and the `UnitProperty2.tbl` defaults new units start from. The world session feeds it the server's unit messages
+//! (`Units::apply`) and the Lua `Unit` class reads it. `Spell4.tbl`, `Spell4Base.tbl` and `Spell4TargetMechanics.tbl`
+//! give the cast and buff rules, `Spell4Effects.tbl` the effects' durations and `en-US.bin` the spells' texts,
+//! `Creature2.tbl` the creatures that tag openly, and with `CreatureLevel.tbl`, `Creature2ArcheType.tbl`,
+//! `Creature2Difficulty.tbl`, `Creature2Tier.tbl` and `Creature2OverrideProperties.tbl` the base properties of each
+//! creature (`spec/rules/creature-stats.md`). `CCStates.tbl` and `Spell4CastResult.tbl` name the crowd-control
+//! states and cast results the combat events show.
+
+use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, EffectTimings, Formulas, SpellCasts, UnitProperties};
+use openstar_lua::{CastResultRow, CcStateNames, CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
+use openstar_tables::format::{ColType, Tbl};
+use openstar_vfs::FileSystem;
+use std::collections::{BTreeMap, HashMap};
+
+const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
+const UNIT_PROPERTY: &str = "ClientData://DB/UnitProperty2.tbl";
+const SPELL4: &str = "ClientData://DB/Spell4.tbl";
+const SPELL4_BASE: &str = "ClientData://DB/Spell4Base.tbl";
+const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl";
+const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
+const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
+const CREATURE_LEVEL: &str = "ClientData://DB/CreatureLevel.tbl";
+const ARCHETYPE: &str = "ClientData://DB/Creature2ArcheType.tbl";
+const DIFFICULTY: &str = "ClientData://DB/Creature2Difficulty.tbl";
+const TIER: &str = "ClientData://DB/Creature2Tier.tbl";
+const OVERRIDES: &str = "ClientData://DB/Creature2OverrideProperties.tbl";
+const CURRENCY_TYPE: &str = "ClientData://DB/CurrencyType.tbl";
+const ACCOUNT_CURRENCY_TYPE: &str = "ClientData://DB/AccountCurrencyType.tbl";
+const LANGUAGE: &str = "ClientDataEN://en-US.bin";
+const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
+const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
+const VITAL: &str = "ClientData://DB/Vital.tbl";
+const ITEM2: &str = "ClientData://DB/Item2.tbl";
+const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
+const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
+const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
+const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
+
+/// The creature stat tables, or `None` (with a warning) if one does not load.
+fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
+    let unit_property = table(fs, UNIT_PROPERTY)?;
+    let creature_level = table(fs, CREATURE_LEVEL)?;
+    let archetype = table(fs, ARCHETYPE)?;
+    let difficulty = table(fs, DIFFICULTY)?;
+    let tier = table(fs, TIER)?;
+    let overrides = table(fs, OVERRIDES)?;
+    CreatureStats::from_tbls(CreatureTables {
+        unit_property: &unit_property,
+        creature,
+        creature_level: &creature_level,
+        archetype: &archetype,
+        difficulty: &difficulty,
+        tier: &tier,
+        overrides: &overrides,
+    })
+    .map_err(|e| log::warn!("creature stats: {e}"))
+    .ok()
+}
+
+/// `Creature2.flags` bit for open tagging (`Unit:IsTagged` reads `creature def + 0x90 & 0x40000000`).
+const OPEN_TAG: u32 = 0x4000_0000;
+
+/// The `Creature2` rows that tag openly.
+fn open_tag_creatures(t: &Tbl) -> Vec<u32> {
+    let (Some(id), Some(flags)) = (t.column_index("ID"), t.column_index("flags")) else {
+        log::warn!("{CREATURE2}: no ID / flags column");
+        return Vec::new();
+    };
+    (0..t.row_count).filter(|&r| t.u32(r, flags) & OPEN_TAG != 0).map(|r| t.u32(r, id)).collect()
+}
+
+fn table(fs: &FileSystem, path: &str) -> Option<Tbl> {
+    let bytes = fs.read(path).map_err(|e| log::warn!("{path}: {e}")).ok()?;
+    Tbl::parse(bytes).map_err(|e| log::warn!("{path}: {e}")).ok()
+}
+
+/// The unit store for this game data. Without data (or with a table that does not load) the formulas fall back to
+/// their built-in defaults and units start with every property zero.
+pub fn load(fs: Option<&FileSystem>) -> Units {
+    let formulas = fs
+        .and_then(|fs| table(fs, GAME_FORMULA))
+        .and_then(|t| Formulas::from_tbl(&t).map_err(|e| log::warn!("{GAME_FORMULA}: {e}")).ok())
+        .unwrap_or_else(|| Formulas::from_rows([]));
+    let defaults = fs
+        .and_then(|fs| table(fs, UNIT_PROPERTY))
+        .and_then(|t| UnitProperties::defaults(&t).map_err(|e| log::warn!("{UNIT_PROPERTY}: {e}")).ok())
+        .unwrap_or_else(UnitProperties::zeroed);
+    let spells = fs
+        .and_then(|fs| Some((table(fs, SPELL4)?, table(fs, SPELL4_BASE)?, table(fs, SPELL4_TARGET_MECHANICS)?)))
+        .and_then(|(s, b, m)| SpellCasts::from_tbls(&s, &b, &m).map_err(|e| log::warn!("{SPELL4}: {e}")).ok())
+        .unwrap_or_default();
+    let effect_timings = fs
+        .and_then(|fs| table(fs, SPELL4_EFFECTS))
+        .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
+        .unwrap_or_default();
+    let mut spell_texts = HashMap::new();
+    let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
+    if let Some(fs) = fs {
+        match language(fs) {
+            Ok(lang) => {
+                for id in spells.text_ids() {
+                    if let Some(s) = lang.get(id) {
+                        spell_texts.insert(id, s);
+                    }
+                }
+                let text = |id: u32| if id == 0 { String::new() } else { lang.get(id).unwrap_or_default() };
+                cc_states = cc_state_names(fs, &text);
+                cast_results = cast_result_rows(fs, &text);
+                vitals = vital_names(fs, &text);
+            }
+            Err(e) => log::warn!("{LANGUAGE}: {e}"),
+        }
+    }
+    let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
+    let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
+    let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
+    log::info!(
+        "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} vitals, {} open-tag \
+         creatures, creature stats {}",
+        spells.len(),
+        effect_timings.len(),
+        spell_texts.len(),
+        cc_states.len(),
+        cast_results.len(),
+        vitals.len(),
+        open_tag.len(),
+        if creatures.is_some() { "loaded" } else { "missing" }
+    );
+    let units = Units::with_defaults(formulas, defaults)
+        .with_spells(spells)
+        .with_effect_timings(effect_timings)
+        .with_spell_texts(spell_texts)
+        .with_cc_state_names(cc_states)
+        .with_cast_results(cast_results)
+        .with_vital_names(vitals)
+        .with_open_tag_creatures(open_tag);
+    match creatures {
+        Some(c) => units.with_creature_stats(c),
+        None => units,
+    }
+}
+
+/// `CCStates.tbl` `localizedTextIdName` by `ID`, as text.
+fn cc_state_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> CcStateNames {
+    let Some(t) = table(fs, CC_STATES) else { return CcStateNames::new() };
+    let (Some(id), Some(name)) = (t.column_index("ID"), t.column_index("localizedTextIdName")) else {
+        log::warn!("{CC_STATES}: no ID / localizedTextIdName column");
+        return CcStateNames::new();
+    };
+    (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text (`Unit.GetVitalTable`, `FUN_140660680`).
+fn vital_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32, String> {
+    let Some(t) = table(fs, VITAL) else { return BTreeMap::new() };
+    let (Some(id), Some(name)) = (t.column_index("ID"), t.column_index("localizedTextIdDisplayText")) else {
+        log::warn!("{VITAL}: no ID / localizedTextIdDisplayText column");
+        return BTreeMap::new();
+    };
+    (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `Spell4CastResult.tbl` by `ID`: `combatMessageTypeEnum` and `localizedTextIdDisplayText` as text.
+fn cast_result_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, CastResultRow> {
+    let Some(t) = table(fs, SPELL4_CAST_RESULT) else { return HashMap::new() };
+    let col = |name: &str| t.column_index(name);
+    let (Some(id), Some(kind), Some(display)) = (col("ID"), col("combatMessageTypeEnum"), col("localizedTextIdDisplayText"))
+    else {
+        log::warn!("{SPELL4_CAST_RESULT}: no ID / combatMessageTypeEnum / localizedTextIdDisplayText column");
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| (t.u32(r, id), CastResultRow { message_type: t.u32(r, kind), text: text(t.u32(r, display)) }))
+        .collect()
+}
+
+/// A currency table's rows by `ID`: `localizedTextId`, `iconName` and, where the table has it, `capAmount`.
+fn currency_rows(t: &Tbl, path: &str) -> HashMap<u32, CurrencyRow> {
+    let col = |name: &str| t.column_index(name);
+    let (Some(id), Some(text), Some(icon)) = (col("ID"), col("localizedTextId"), col("iconName")) else {
+        log::warn!("{path}: no ID / localizedTextId / iconName column");
+        return Default::default();
+    };
+    let cap = col("capAmount");
+    (0..t.row_count)
+        .map(|r| {
+            let cap = cap.map_or(0, |c| match t.columns[c].ty {
+                ColType::U64 => t.u64(r, c),
+                _ => u64::from(t.u32(r, c)),
+            });
+            (t.u32(r, id), CurrencyRow { text_id: t.u32(r, text), icon: t.str(r, icon), cap })
+        })
+        .collect()
+}
+
+/// What the `Money` class reads of the game data: `CurrencyType.tbl`, `AccountCurrencyType.tbl` and the strings
+/// they and the denominations name (`en-US.bin`). Empty without data.
+pub fn currencies(fs: Option<&FileSystem>) -> CurrencyData {
+    let Some(fs) = fs else { return CurrencyData::default() };
+    let mut data = CurrencyData::default();
+    if let Some(t) = table(fs, CURRENCY_TYPE) {
+        data.currencies = currency_rows(&t, CURRENCY_TYPE);
+    }
+    if let Some(t) = table(fs, ACCOUNT_CURRENCY_TYPE) {
+        data.account_currencies = currency_rows(&t, ACCOUNT_CURRENCY_TYPE);
+    }
+    match language(fs) {
+        Ok(lang) => {
+            for id in data.text_ids() {
+                if let Some(s) = lang.get(id) {
+                    data.texts.insert(id, s);
+                }
+            }
+        }
+        Err(e) => log::warn!("{LANGUAGE}: {e}"),
+    }
+    data
+}
+
+/// The columns of `t` by name, or `None` (with a warning) if one is missing.
+fn columns<const N: usize>(t: &Tbl, path: &str, names: [&str; N]) -> Option<[usize; N]> {
+    let mut out = [0; N];
+    for (o, name) in out.iter_mut().zip(names) {
+        match t.column_index(name) {
+            Some(c) => *o = c,
+            None => {
+                log::warn!("{path}: no {name} column");
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// An `Item2Type`, `Item2Category` or `Item2Family` table's rows by `ID`.
+fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
+    let Some(t) = table(fs, path) else { return HashMap::new() };
+    let Some([id, text, flags]) = columns(&t, path, ["ID", "localizedTextId", "flags"]) else {
+        return HashMap::new();
+    };
+    let slot = t.column_index("itemSlotId");
+    (0..t.row_count)
+        .map(|r| {
+            let row = ItemKindRow {
+                text_id: t.u32(r, text),
+                flags: t.u32(r, flags),
+                item_slot: slot.map_or(0, |c| t.u32(r, c)),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
+/// `Item2.tbl`'s rows.
+fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
+    let Some(t) = table(fs, ITEM2) else { return Vec::new() };
+    let names = [
+        "ID",
+        "itemQualityId",
+        "item2FamilyId",
+        "item2CategoryId",
+        "item2TypeId",
+        "powerLevel",
+        "requiredLevel",
+        "equippedSlotFlags",
+        "maxStackCount",
+        "maxCharges",
+        "flags",
+        "bindFlags",
+        "localizedTextIdName",
+        "buttonIcon",
+    ];
+    let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| Item2Row {
+            id: t.u32(r, c[0]),
+            quality: t.u32(r, c[1]),
+            family: t.u32(r, c[2]),
+            category: t.u32(r, c[3]),
+            item_type: t.u32(r, c[4]),
+            power_level: t.u32(r, c[5]),
+            required_level: t.u32(r, c[6]),
+            equipped_slot_flags: t.u32(r, c[7]),
+            max_stack: t.u32(r, c[8]),
+            max_charges: t.u32(r, c[9]),
+            flags: t.u32(r, c[10]),
+            bind_flags: t.u32(r, c[11]),
+            name_text: t.u32(r, c[12]),
+            icon: t.str(r, c[13]),
+        })
+        .collect()
+}
+
+/// What the `Item` class reads of the game data: `Item2.tbl` with its type, category, family and slot tables,
+/// `UnitProperty2.tbl`'s names, the durability bonus from `GameFormula.tbl` and the strings they name
+/// (`en-US.bin`). Empty without data.
+pub fn items(fs: Option<&FileSystem>) -> ItemData {
+    let Some(fs) = fs else { return ItemData::default() };
+    let slots = table(fs, ITEM_SLOT)
+        .and_then(|t| {
+            let [id, flags] = columns(&t, ITEM_SLOT, ["ID", "equippedSlotFlags"])?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect())
+        })
+        .unwrap_or_default();
+    let mut data = ItemData::from_rows(
+        &item2_rows(fs),
+        kind_rows(fs, ITEM2_TYPE),
+        kind_rows(fs, ITEM2_CATEGORY),
+        kind_rows(fs, ITEM2_FAMILY),
+        slots,
+    );
+    if let Some(t) = table(fs, UNIT_PROPERTY) {
+        if let Some([id, text]) = columns(&t, UNIT_PROPERTY, ["ID", "localizedTextId"]) {
+            data.properties = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, text))).collect();
+        }
+    }
+    data.durability_bonus = table(fs, GAME_FORMULA)
+        .and_then(|t| Formulas::from_tbl(&t).ok())
+        .map_or(0, |f| f.int(openstar_lua::item::DURABILITY_FORMULA, 1, 0) as i32);
+    match language(fs) {
+        Ok(lang) => {
+            for id in data.text_ids() {
+                if let Some(s) = lang.get(id) {
+                    data.texts.insert(id, s);
+                }
+            }
+        }
+        Err(e) => log::warn!("{LANGUAGE}: {e}"),
+    }
+    log::info!("item data: {} items, {} strings", data.items.len(), data.texts.len());
+    data
+}
+
+fn language(fs: &FileSystem) -> Result<openstar_vfs::ltex::LanguageFile, String> {
+    let bytes = fs.read(LANGUAGE).map_err(|e| e.to_string())?;
+    openstar_vfs::ltex::LanguageFile::parse(&bytes).map_err(|e| e.to_string())
+}

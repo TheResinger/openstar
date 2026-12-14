@@ -1,14 +1,14 @@
 # Openstar
 
 A from-scratch reimplementation of the **WildStar** game client in **Rust**
-with a **Vulkan** renderer. The design is reconstructed from the shipped
-client (`WildStar64.exe`) and cross-checked against the open-source server
-emulators (bezgelor, NexusForever) and asset viewers. The aim is to behave
-like the real client. Where something is a best guess rather than confirmed,
+with a **Vulkan** renderer. The design is reconstructed only from the shipped
+client (`WildStar64.exe`), its data files and UI, and captures of the real
+client; the protocol and game rules are written up in [`spec/`](spec/README.md).
+The aim is to behave like the real client. Where something is a best guess rather than confirmed,
 the code and docs mark it **PROVISIONAL**.
 
 Openstar ships no game data. It reads the `Patch` folder of an existing
-WildStar install, and it needs a server emulator to log in to.
+WildStar install, and it needs a WildStar-compatible server to log in to.
 
 ## What works today
 
@@ -25,7 +25,7 @@ WildStar install, and it needs a server emulator to log in to.
 - The UI is the game's own `Character` and `CharacterSelection` addons.
 
 **In the world**
-- Entering the world from character select (`ServerChangeWorld`).
+- Entering the world from character select (0x00AD WorldEntryPrepare).
 - The world's loading screen, while the map's terrain tiles and props stream
   in around the player on background threads.
 - Textured terrain, placed props and the cell's sky, with the client's
@@ -35,13 +35,27 @@ WildStar install, and it needs a server emulator to log in to.
   - its animations blend the way the client blends them;
   - it collides with the terrain and the props' collision meshes, steps up
     low ledges and stops at walls and cliffs.
-- Position and facing are sent to the server; the emulator accepts them and
-  saves them.
+- Position and facing are sent to the server; the test server accepts them
+  and saves them.
 
 **Without a window**
 - `openstar --headless` logs in, enters the world, loads the in-game addons
-  and walks on command, then checks against the emulator that the server
-  followed.
+  and walks on command, then checks with the server's `!where` command that
+  the server followed.
+- It tracks the units the server registers around the player (vitals,
+  stats, faction, position) and their combat: cast bars, damage and heals,
+  interrupts, crowd control, tagging, threat and cooldowns.
+- It casts: it lists the character's abilities, picks and approaches a
+  target and sends the cast (`abilities`, `target`, `approach`, `cast`,
+  `press`, `units near`, `combat`). Against the test server, casts on a
+  hostile creature hit it, stun it and start their cooldowns.
+
+**Game rules**
+- The client's combat formulas from [`spec/rules`](spec/rules): unit
+  properties, rating curves, secondary stats, mitigation, Assault/Support
+  Power, cast times and the cast bar, and a spell effect's tooltip value
+  (`openstar-rules`). Outcomes the server decides arrive resolved and are
+  shown as sent.
 
 **Game data and scripting**
 - Readers for the game's file formats:
@@ -52,19 +66,25 @@ WildStar install, and it needs a server emulator to log in to.
   - `.tbl` tables, `.area` map tiles, `.sky` files and the string tables.
 - A Lua 5.1 host matching the client's sandbox. It has the addon lifecycle,
   events, timers and a profiler. It also has the window system that the
-  game's form XML and addon Lua drive.
+  game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
+  cast bar, tagging, crowd control, targets) kept in step with the server.
+- A codec for every specified message: 662 from the imported wire crate and
+  71 more generated from newer specs by `tools/gen_wire.py`.
 
 ## Not done yet
 
-- **Other players and creatures.** The server's entity packets are not
-  decoded or drawn, so the world is empty apart from you.
-- **In-game UI.** The in-game addons load in the headless client, but most
-  of the native libraries they need (`GameLib`, `Unit`, chat, ...) are
-  missing. The windowed client shows no UI in the world.
+- **Drawing other players and creatures.** The units are tracked (see the
+  headless client), but the windowed client does not draw them yet, so its
+  world is empty apart from you.
+- **In-game UI.** The in-game addons load in the headless client, but many
+  of the native libraries they need (`GameLib`, chat, inventory, ...) are
+  missing or partial. The windowed client shows no UI in the world, and has
+  no targeting or casting yet.
 - **Character create, delete and rename**, and realm selection.
-- **Gameplay:** combat, abilities, items, chat, quests and so on. Only 8 of
-  the 278 client→server messages are implemented, and 2 in part
-  ([`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md)).
+- **Gameplay** beyond casting: items, chat, quests, paths, housing and so on.
+  10 of the 386 client→server messages are implemented, and 2 in part
+  ([`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md)). Some server messages
+  the client handles are not decoded yet (`gen_wire.py --list-skipped`).
 - **World detail:**
   - water;
   - terrain normal maps;
@@ -74,9 +94,9 @@ WildStar install, and it needs a server emulator to log in to.
   - camera collision;
   - the client's own camera and controls (ours are stand-ins).
 - **Login extras:** two-step verification. Character rendering also has open
-  issues per race ([`CHARACTER_RENDER_TODO.md`](CHARACTER_RENDER_TODO.md)).
+  issues per race ([`CHARACTERS.md`](CHARACTERS.md#render-issues)).
 - The windowed in-world client has been tested offline and against a local
-  emulator, but not against the live server yet.
+  test server, but not against the LAN test server yet.
 
 ## Build and run
 
@@ -96,7 +116,7 @@ cargo run -p openstar-client          # the client; reads config/client.toml
 `config/client.toml`:
 
 ```toml
-host = "127.0.0.1"   # the server emulator
+host = "127.0.0.1"   # the server
 port = 23115         # realm server
 sts_port = 6600      # STS (login) server
 connect_timeout_ms = 5000
@@ -135,25 +155,40 @@ and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 
 | Crate | What it does |
 |---|---|
-| `openstar-protocol` | The wire format, with no I/O: framing, opcodes, bit-packed messages, SRP6, RC4 and packet encryption. |
+| `openstar-wire` | The wire codec, generated from `spec/protocol`: bit stream, frames, envelopes, the frame cipher, routing by connection state and a typed struct for every message. |
+| `openstar-protocol` | The client's view of the protocol, with no I/O: pre-game types, movement and chat commands, GUIDs, SRP6 and RC4. |
 | `openstar-net` | Connections to the STS, realm and world servers. |
 | `openstar-vfs` | Game data: archives, textures, models, tables and map tiles. |
+| `openstar-tables` | A self-describing `.tbl` reader and writer, with typed readers generated from the tables' headers. |
+| `openstar-nav` | World geometry parsers and a walkable navigation grid with A*. |
+| `openstar-rules` | The client's game rules from `spec/rules`: combat formulas, stats, casts. |
 | `openstar-ui` | The game's window system: form XML, layout, sprites, fonts and text markup, as a list of quads to draw. |
-| `openstar-lua` | The addon scripting host and the Lua API it exposes. |
+| `openstar-lua` | The addon scripting host and the Lua API it exposes, including the `Unit` class and the unit, spell and combat state behind it. |
 | `openstar-client` | The `openstar` program: window, Vulkan renderer, scenes, world streaming, collision, and the headless client. |
 
 ## Documentation
 
 | File | Covers |
 |---|---|
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Reverse-engineering notes: transport, crypto, login, and the renderer's materials and lighting. |
+| [`spec/`](spec/README.md) | The protocol (one file per message) and the client's game rules: the source of truth. |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | The binary's subsystems, where the protocol lives in the code, and the renderer's materials and lighting. |
 | [`WORLD_LOADING.md`](WORLD_LOADING.md) | Entering a world: World.tbl, map tiles, terrain, streaming, player animation, collision. |
 | [`LUA_API.md`](LUA_API.md) | The client's Lua sandbox, addon lifecycle, events and the window bindings. |
 | [`ARCHIVE_FORMAT.md`](ARCHIVE_FORMAT.md) | The `.index`/`.archive` format. |
-| [`CHARACTER_CUSTOMIZATION.md`](CHARACTER_CUSTOMIZATION.md) | How appearance data becomes models and textures. |
-| [`CHARACTER_RENDER_TODO.md`](CHARACTER_RENDER_TODO.md) | Open character rendering issues. |
+| [`CHARACTERS.md`](CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
 | [`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
 | [`AGENTS.md`](AGENTS.md) | Conventions, build commands and debug switches for contributors. |
+
+## License and credits
+
+Openstar is released under the [MIT License](LICENSE).
+
+It builds on `wildstar-rs-client-sdk` by the Nexus Ascension Contributors,
+also MIT licensed: the client spec in `spec/` and the `openstar-wire`,
+`openstar-tables` and `openstar-nav` crates come from it, and
+`openstar-rules` is written from its rules spec. [`NOTICE.md`](NOTICE.md)
+lists what was imported and how it has changed; the imported crates keep
+their own `LICENSE` files.
 
 ## Legal
 

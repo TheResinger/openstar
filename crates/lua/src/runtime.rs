@@ -362,6 +362,58 @@ impl LuaRuntime {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
     }
 
+    // --- units ---
+
+    /// Attach the units addons can reach. `Unit` handles resolve against them from now on.
+    pub fn attach_units(&mut self, units: Rc<crate::unit::Units>) {
+        self.lua.set_app_data(units);
+    }
+
+    /// Attach the currency tables and strings the `Game.Money` methods read (denominations, names).
+    pub fn attach_currencies(&mut self, data: Rc<crate::money::CurrencyData>) {
+        self.lua.set_app_data(data);
+    }
+
+    /// Attach the item tables and strings the `Game.ItemData` methods read.
+    pub fn attach_items(&mut self, data: Rc<crate::item::ItemData>) {
+        self.lua.set_app_data(data);
+    }
+
+    /// The attached units, if any.
+    pub fn units(&self) -> Option<Rc<crate::unit::Units>> {
+        crate::unit::units(&self.lua)
+    }
+
+    /// Fires the events the attached units queued as they applied the server's messages
+    /// ([`Units::drain_ui_events`](crate::Units::drain_ui_events)), oldest first; returns how many fired. A buff
+    /// event of a unit outside the player's group fires only while a `BuffContainerWindow` shows that unit.
+    pub fn fire_unit_events(&self) -> usize {
+        let Some(units) = self.units() else { return 0 };
+        let windows = crate::window::ui(&self.lua).ok();
+        let mut fired = 0;
+        for e in units.drain_ui_events() {
+            if let Some(unit) = e.buff_window_unit {
+                if !windows.as_ref().is_some_and(|w| w.shows_buffs_of(unit)) {
+                    continue;
+                }
+            }
+            let name = e.name;
+            match e.lua_args(&self.lua) {
+                Ok(args) => {
+                    self.host.fire(&self.lua, name, &args);
+                    fired += 1;
+                }
+                Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
+            }
+        }
+        fired
+    }
+
+    /// A Lua `Unit` handle on unit `id` (for `GameLib.GetPlayerUnit` and the unit events).
+    pub fn unit(&self, id: u32) -> Result<mlua::AnyUserData> {
+        Ok(self.lua.create_userdata(crate::unit::LuaUnit(id))?)
+    }
+
     // --- windows ---
 
     /// Attach the window system: `Apollo.LoadForm`, `XmlDoc` and the window

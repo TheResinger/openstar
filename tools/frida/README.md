@@ -34,7 +34,7 @@ python capture.py --spawn "D:\WildStar\Client64\WildStar64.exe"
 ```
 
 The host doesn't matter for the framing — connect to whichever server is up
-(`127.0.0.1`, `ws-test.kirmm.in`, or your `192.168.1.11`). Lines whose peer is
+(`127.0.0.1` or the LAN test server `192.168.1.11`). Lines whose peer is
 `192.168.1.11:*` are flagged `<<< TARGET SERVER`; all peers are shown regardless.
 
 ## 3. Send back `openstar_capture.txt`

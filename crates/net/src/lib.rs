@@ -1,35 +1,49 @@
-//! Openstar networking: the realm/game-server connection and login handshake.
+//! Openstar networking: the login and realm connections and the handshake.
 //!
 //! Faithful to the reverse-engineered `CNetworkDriverIOCompletion`:
 //! - raw TCP (`AF_INET`, `SOCK_STREAM`, `IPPROTO_TCP`),
 //! - **`TCP_NODELAY` enabled** (app-level framing, no Nagle),
-//! - application messages framed by [`openstar_protocol::Frame`].
+//! - messages framed, enveloped, encrypted and decoded by `openstar_wire`
+//!   (through [`openstar_protocol::wire`]; see [`conn`]).
 //!
-//! The original client uses overlapped I/O with an IOCP completion port. For the
-//! Rust MVP we use a dedicated blocking I/O thread per connection and surface its
-//! state to the UI over channels — same observable behaviour, far simpler, and
-//! it keeps the Vulkan render loop non-blocking.
+//! The flow (`spec/protocol/_MACHINERY.md` sections 4-5):
+//!
+//! 1. **Login connection** (`ConnState::Login`, the configured `port`): bare
+//!    0x0003 ServerHello, STS sign-in (port `sts_port`), 0x0592 LoginRequest,
+//!    then 0x0591 LoginFlag and 0x03DB RealmRedirect.
+//! 2. **Realm connection** (the redirect's port): `0x03DC{0x0003}`, 0x058F
+//!    SessionAuth under the startup cipher, rekey to the session cipher,
+//!    0x07E0 CharacterListRequest -> 0x0117 CharacterList, 0x07DD
+//!    CharacterSelect -> 0x00AD WorldEntryPrepare, and the world on the same
+//!    connection.
+//!
+//! The original client uses overlapped I/O with an IOCP completion port. Here a
+//! dedicated blocking I/O thread runs the connections and surfaces their state
+//! to the UI over channels — same observable behaviour, far simpler, and it
+//! keeps the Vulkan render loop non-blocking.
 
+mod conn;
 pub mod sts;
 
-use openstar_protocol::{
-    key_from_auth_build, key_from_ticket, parse_character_list, unwrap_encrypted, wrap_encrypted,
-    ClientHelloAuth, ClientHelloRealm, Frame, OpCode, PacketCrypt, ServerHelloMsg, ServerRealmInfo,
+use conn::{Conn, Incoming};
+use openstar_protocol::pregame::decode_character_list;
+use openstar_protocol::wire::{
+    bits::BitReader, route::ConnState, AnyMessage, CharacterListRequest, CharacterSelect, ChatMessage, ControlAck,
+    EncodeError, FixedWString, FrameCipher, InnerFrame, LoginRequest, Message,
+    RealmRedirect, SessionAuth, SessionKey, SetControlledUnit, UnitCommands, WString,
+    WireError, WorldLoaded, WorldSettings, CLIENT_BUILD, MESSAGE_TABLE_HASH,
 };
-use openstar_protocol::world::movement_control_ack;
+use openstar_protocol::guid16_from_bytes;
 use serde::{Deserialize, Serialize};
 
 pub use openstar_protocol::CharacterSummary as Character;
+pub use openstar_protocol::ChangeWorld;
 pub use openstar_protocol::ItemVisual;
-pub use openstar_protocol::ServerChangeWorld as ChangeWorld;
-pub use openstar_protocol::{
-    ServerChat, ServerEntityCommand, ServerInstanceSettings, ServerMovementControl,
-};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Where to connect. Defaults point at the LAN private server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,8 +75,8 @@ impl Default for ServerConfig {
         ServerConfig {
             // Target server for now, per project MVP.
             host: "192.168.1.11".to_string(),
-            // Realm server (realm select + character list). Auth/STS = 6600,
-            // World = 24000. The MVP handshake targets the realm server.
+            // Login server (sign-in, realm redirect). Auth/STS = 6600; the
+            // realm server's port comes from the redirect.
             port: 23115,
             sts_port: default_sts_port(),
             protocol_version: default_protocol_version(),
@@ -89,15 +103,15 @@ impl ServerConfig {
 pub enum Status {
     Idle,
     Connecting,
-    /// TCP is up; performing the protocol handshake (ClientHello/ServerHello).
+    /// TCP is up; waiting for the server's hello.
     Handshaking,
-    /// Handshake complete — ready for credentials. **This is the MVP goal.**
+    /// Hello received — ready for credentials.
     Connected,
-    /// Credentials submitted, authenticating (STS + realm hello).
+    /// Credentials submitted, authenticating (STS + login request).
     Authenticating,
-    /// Realm accepted us; connecting to the world server for the character list.
+    /// Login accepted; connecting to the realm server for the character list.
     ConnectingWorld,
-    /// World server returned the character list — the selection screen.
+    /// The realm server returned the character list — the selection screen.
     CharacterList,
     /// A character was selected; world entry has begun.
     EnteringWorld,
@@ -112,35 +126,81 @@ pub enum Status {
 pub enum NetEvent {
     Status(Status),
     Log(String),
-    /// The account's characters, for the selection screen.
+    /// 0x0117 CharacterList: the account's characters, for the selection screen.
     Characters(Vec<Character>),
-    /// `ServerChangeWorld`: load this `World.tbl` world, the player at this
-    /// position. Sent at login and on every teleport.
+    /// 0x00AD WorldEntryPrepare: load this `World.tbl` world, the player at
+    /// this position. Sent at login and on every world change. The net thread
+    /// has already answered with 0x00F2 WorldLoaded.
     ChangeWorld(ChangeWorld),
-    /// `ServerPlayerChanged`: the player's own unit (entity guid).
+    /// 0x019B AssignLocalPlayer: the player's own unit id.
     PlayerUnit(u32),
-    /// `ServerInstanceSettings` (carries the movement send interval).
-    InstanceSettings(ServerInstanceSettings),
-    /// `ServerMovementControl`: the unit the player now controls (0 = none).
-    /// The net thread has already acknowledged it.
-    MovementControl(ServerMovementControl),
-    /// `ServerEntityCommand`: commands for a unit (others' movement, or a
+    /// 0x00F1 WorldSettings (carries the movement send interval).
+    InstanceSettings(WorldSettings),
+    /// 0x0636 SetControlledUnit: the unit the player now controls (0 = none).
+    /// The net thread has already acknowledged it with 0x0635.
+    MovementControl(SetControlledUnit),
+    /// 0x0638 UnitCommands: commands for a unit (others' movement, or a
     /// correction of our own).
-    EntityCommand(ServerEntityCommand),
-    /// `ServerChat`: a chat line (command replies arrive on the System channel).
-    Chat(ServerChat),
+    EntityCommand(UnitCommands),
+    /// 0x01C8 ChatMessage (command replies arrive on the System channel).
+    Chat(ChatMessage),
+    /// Every other S2C message the codec decodes (combat, units, inventory,
+    /// …), for the client to take as it learns to.
+    Message(Box<AnyMessage>),
 }
 
 /// Commands pushed from the UI to the I/O thread.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum NetCommand {
     SubmitCredentials { username: String, password: String },
     /// Enter the world with the character of this id.
     SelectCharacter { id: u64 },
-    /// Send one in-world message, wrapped in `ClientEncrypted` with the
-    /// session key. Ignored before the world connection is up.
-    SendWorld { opcode: u16, payload: Vec<u8> },
+    /// Send one application message (a plaintext inner frame) on the realm
+    /// connection, sealed for its current state. Ignored before the realm
+    /// connection is up; refused (and logged) where the router does not allow
+    /// the message.
+    Send(InnerFrame),
     Disconnect,
+}
+
+// By hand, so the password never reaches a log.
+impl std::fmt::Debug for NetCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NetCommand::SubmitCredentials { username, .. } => {
+                f.debug_struct("SubmitCredentials").field("username", username).finish_non_exhaustive()
+            }
+            NetCommand::SelectCharacter { id } => f.debug_struct("SelectCharacter").field("id", id).finish(),
+            NetCommand::Send(frame) => f.debug_tuple("Send").field(frame).finish(),
+            NetCommand::Disconnect => f.write_str("Disconnect"),
+        }
+    }
+}
+
+/// The I/O thread's commands from the UI. Commands that arrive while a
+/// connection waits for its hello are held and handed out first once it
+/// is up: the UI may send credentials before the hello arrives.
+struct Commands {
+    rx: Receiver<NetCommand>,
+    held: std::cell::RefCell<std::collections::VecDeque<NetCommand>>,
+}
+
+impl Commands {
+    fn new(rx: Receiver<NetCommand>) -> Commands {
+        Commands { rx, held: Default::default() }
+    }
+
+    /// The next held command, else the next from the UI.
+    fn try_recv(&self) -> Result<NetCommand, TryRecvError> {
+        match self.held.borrow_mut().pop_front() {
+            Some(c) => Ok(c),
+            None => self.rx.try_recv(),
+        }
+    }
+
+    fn hold(&self, cmd: NetCommand) {
+        self.held.borrow_mut().push_back(cmd);
+    }
 }
 
 /// UI-side handle to a live connection.
@@ -157,9 +217,14 @@ impl NetHandle {
     pub fn select_character(&self, id: u64) {
         let _ = self.cmds.send(NetCommand::SelectCharacter { id });
     }
-    /// Send an in-world message (see [`NetCommand::SendWorld`]).
-    pub fn send_world(&self, opcode: OpCode, payload: Vec<u8>) {
-        let _ = self.cmds.send(NetCommand::SendWorld { opcode: opcode as u16, payload });
+    /// Send a message on the realm connection (see [`NetCommand::Send`]).
+    pub fn send<M: Message>(&self, msg: &M) {
+        match InnerFrame::from_message(msg) {
+            Ok(f) => {
+                let _ = self.cmds.send(NetCommand::Send(f));
+            }
+            Err(e) => log::warn!("not sending {}: {e}", M::NAME),
+        }
     }
     pub fn disconnect(&self) {
         let _ = self.cmds.send(NetCommand::Disconnect);
@@ -193,10 +258,11 @@ fn emit(tx: &Sender<NetEvent>, ev: NetEvent) {
 }
 
 fn io_thread(cfg: ServerConfig, tx: Sender<NetEvent>, cmds: Receiver<NetCommand>) {
+    let cmds = Commands::new(cmds);
     emit(&tx, NetEvent::Status(Status::Connecting));
     emit(&tx, NetEvent::Log(format!("connecting to {}:{}", cfg.host, cfg.port)));
 
-    let stream = match tcp_connect(&cfg) {
+    let stream = match tcp_connect(&cfg.host, cfg.port, &cfg) {
         Ok(s) => s,
         Err(e) => {
             emit(&tx, NetEvent::Log(format!("connect failed: {e}")));
@@ -205,7 +271,7 @@ fn io_thread(cfg: ServerConfig, tx: Sender<NetEvent>, cmds: Receiver<NetCommand>
         }
     };
 
-    if let Err(e) = run_session(stream, &cfg, &tx, &cmds) {
+    if let Err(e) = run_login(Conn::new(stream, ConnState::Login), &cfg, &tx, &cmds) {
         emit(&tx, NetEvent::Log(format!("session ended: {e}")));
         emit(&tx, NetEvent::Status(Status::Failed(e.to_string())));
     }
@@ -232,10 +298,8 @@ pub(crate) fn connect_host(host: &str, port: u16, timeout: Duration) -> anyhow::
     })
 }
 
-fn tcp_connect(cfg: &ServerConfig) -> anyhow::Result<TcpStream> {
-    let stream =
-        connect_host(&cfg.host, cfg.port, Duration::from_millis(cfg.connect_timeout_ms))?;
-
+fn tcp_connect(host: &str, port: u16, cfg: &ServerConfig) -> anyhow::Result<TcpStream> {
+    let stream = connect_host(host, port, Duration::from_millis(cfg.connect_timeout_ms))?;
     // Match CNetworkDriverIOCompletion::CreateSocket: TCP_NODELAY on.
     stream.set_nodelay(true)?;
     // Give reads a cadence so we can also poll UI commands.
@@ -243,93 +307,175 @@ fn tcp_connect(cfg: &ServerConfig) -> anyhow::Result<TcpStream> {
     Ok(stream)
 }
 
-fn run_session(
-    stream: TcpStream,
+/// The UI asked to stop (or went away).
+fn disconnect_requested(cmds: &Commands, tx: &Sender<NetEvent>) -> bool {
+    match cmds.rx.try_recv() {
+        Ok(NetCommand::Disconnect) | Err(TryRecvError::Disconnected) => {
+            emit(tx, NetEvent::Log("disconnecting".into()));
+            true
+        }
+        // Nothing else can be acted on before the hello: hold it for after.
+        Ok(other) => {
+            log::debug!("holding {other:?} until the hello");
+            cmds.hold(other);
+            false
+        }
+        Err(TryRecvError::Empty) => false,
+    }
+}
+
+/// Wait for the server's 0x0003 ServerHello and check it as the client's
+/// handlers do (`FUN_140037b70`, `FUN_140038120`: build 0x3EAA and the
+/// message-table hash, else "versions do not match"). `Ok(None)`: the UI
+/// disconnected first.
+fn await_hello<S: Read + Write>(
+    conn: &mut Conn<S>,
+    what: &str,
+    tx: &Sender<NetEvent>,
+    cmds: &Commands,
+) -> anyhow::Result<Option<()>> {
+    loop {
+        if disconnect_requested(cmds, tx) {
+            return Ok(None);
+        }
+        match conn.poll()? {
+            None => {}
+            Some(Incoming::Message(m)) => {
+                let AnyMessage::ServerHello(h) = *m else {
+                    anyhow::bail!("expected ServerHello (0x0003), got {} (0x{:04X})", m.name(), m.opcode());
+                };
+                check_hello(h.build, h.message_table_hash)?;
+                emit(
+                    tx,
+                    NetEvent::Log(format!(
+                        "<- {what} ServerHello (0x0003): build {} realm {} table 0x{:08X}",
+                        h.build, h.realm_id, h.message_table_hash
+                    )),
+                );
+                return Ok(Some(()));
+            }
+            // Not the spec's 389 bits: the handlers read only build, realm id
+            // and hash, which sit in the first 261, so check those and go on.
+            Some(Incoming::Undecoded { opcode: 0x0003, payload, error }) => {
+                log::warn!("{what} ServerHello of {} bytes does not match the spec: {error}", payload.len());
+                let (build, hash) = hello_prefix(&payload)
+                    .ok_or_else(|| anyhow::anyhow!("{what} ServerHello too short ({} bytes)", payload.len()))?;
+                check_hello(build, hash)?;
+                emit(tx, NetEvent::Log(format!("<- {what} ServerHello (0x0003), {} bytes", payload.len())));
+                return Ok(Some(()));
+            }
+            Some(other) => anyhow::bail!("expected ServerHello (0x0003), got {}", describe(&other)),
+        }
+    }
+}
+
+fn check_hello(build: u32, message_table_hash: u32) -> anyhow::Result<()> {
+    if build != CLIENT_BUILD || message_table_hash != MESSAGE_TABLE_HASH {
+        anyhow::bail!(
+            "server hello build {build} table 0x{message_table_hash:08X} does not match the client's build {} table 0x{:08X}",
+            CLIENT_BUILD,
+            MESSAGE_TABLE_HASH
+        );
+    }
+    Ok(())
+}
+
+/// `build` and `message_table_hash` of a hello whose whole layout did not
+/// decode: fields 0 and 7 of `spec/protocol/0x0003-ServerHello.md`.
+fn hello_prefix(payload: &[u8]) -> Option<(u32, u32)> {
+    let mut r = BitReader::new(payload);
+    let build = r.read_u32().ok()?;
+    for bits in [32, 32, 32, 64, 16, 5] {
+        r.read_bits(bits).ok()?;
+    }
+    Some((build, r.read_u32().ok()?))
+}
+
+fn describe(i: &Incoming) -> String {
+    match i {
+        Incoming::Message(m) => format!("{} (0x{:04X})", m.name(), m.opcode()),
+        Incoming::Undecoded { opcode, payload, error } => {
+            format!("0x{opcode:04X} ({} bytes, not decoded: {error})", payload.len())
+        }
+    }
+}
+
+/// The value this client has always sent in 0x0592's `unknown_8`, which the
+/// spec describes as the client's file-digest accumulator (`DAT_140c635f0 +
+/// 0x1628`, `[unproven]`). **PROVISIONAL** until the digest is traced.
+const LOGIN_DIGEST: u64 = 0x1588;
+
+/// 0x0592 LoginRequest (`spec/protocol/0x0592-LoginRequest.md`). The machine
+/// description blocks and telemetry words are sent empty.
+fn login_request(account: &str, sts: &sts::StsLogin) -> LoginRequest {
+    LoginRequest {
+        build: CLIENT_BUILD as i32,
+        unknown_8: LOGIN_DIGEST,
+        account: FixedWString::from_str_terminated(account),
+        guid_a: sts.user_id.as_ref().map(guid16_from_bytes).unwrap_or_default(),
+        guid_b: guid16_from_bytes(&sts.game_token),
+        ..Default::default()
+    }
+}
+
+/// 0x058F SessionAuth (`spec/protocol/0x058F-SessionAuth.md`): the redirect's
+/// token and session GUID, and the login account name. The generated struct
+/// still calls that string `realm_name`; the spec's second reading
+/// corrected it to the account name (`DAT_140c635f0 + 0x1670`).
+fn session_auth(redirect: &RealmRedirect, account: &str) -> SessionAuth {
+    let s = &redirect.session;
+    SessionAuth {
+        realm_token: redirect.realm_token,
+        session_d0: s.data1,
+        session_d1_lo: s.data2,
+        session_d1_hi: s.data3,
+        session_tail: s.data4,
+        zero: 0,
+        realm_name: WString::from(account),
+        constant_3: 3,
+    }
+}
+
+/// The redirect's IPv4 address as dotted text (the u32 read as a big-endian
+/// address, most significant byte first).
+fn redirect_ipv4(r: &RealmRedirect) -> String {
+    std::net::Ipv4Addr::from(r.ip).to_string()
+}
+
+/// Login connection: hello, STS + 0x0592, then 0x0591 and 0x03DB, and hand
+/// over to the realm connection.
+fn run_login(
+    mut conn: Conn,
     cfg: &ServerConfig,
     tx: &Sender<NetEvent>,
-    cmds: &Receiver<NetCommand>,
+    cmds: &Commands,
 ) -> anyhow::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = BufWriter::new(stream);
-
-    // The auth/realm connection encrypts with a key derived from the client
-    // build number (the world connection would instead derive it from the
-    // session key the realm server hands back). The cipher is stateless per
-    // packet, so one instance serves the whole connection.
-    let crypt = PacketCrypt::new(key_from_auth_build());
-
-    // ---- Handshake: the SERVER greets first with ServerHello ------------
-    // On the WildStar realm/world TCP connection the server sends ServerHello
-    // (0x0003) immediately on connect; the client only replies afterwards.
-    // Receiving it is the MVP's "successful handshake".
     emit(tx, NetEvent::Status(Status::Handshaking));
-    match read_frame_blocking(&mut reader)? {
-        Some(f) if f.opcode() == Some(OpCode::ServerHello) => {
-            match ServerHelloMsg::decode(&f.payload) {
-                Ok(h) => emit(
-                    tx,
-                    NetEvent::Log(format!(
-                        "<- ServerHello (0x0003): build={} realm={} conn_type={} auth_msg=0x{:07X}",
-                        h.auth_version, h.realm_id, h.connection_type, h.auth_message
-                    )),
-                ),
-                Err(e) => emit(
-                    tx,
-                    NetEvent::Log(format!(
-                        "<- ServerHello (0x0003), {} bytes (decode: {e})",
-                        f.payload.len()
-                    )),
-                ),
-            }
-            emit(tx, NetEvent::Status(Status::Connected));
-        }
-        Some(f) => {
-            anyhow::bail!(
-                "expected ServerHello (0x0003), got opcode 0x{:04x} ({} bytes)",
-                f.opcode,
-                f.payload.len()
-            );
-        }
-        None => anyhow::bail!("server closed before ServerHello"),
+    if await_hello(&mut conn, "login", tx, cmds)?.is_none() {
+        return Ok(());
     }
+    emit(tx, NetEvent::Status(Status::Connected));
 
-    // ---- Realm phase: credentials → STS → ClientHelloAuth, collect the
-    // ServerAuthAccepted + ServerRealmInfo, then hand off to the world server.
-    let mut email: Option<String> = None;
+    let mut account: Option<String> = None;
     let mut accepted = false;
-    let mut realm_info: Option<ServerRealmInfo> = None;
+    let mut redirect: Option<RealmRedirect> = None;
 
     loop {
+        conn.ping_if_due()?;
         match cmds.try_recv() {
             Ok(NetCommand::SubmitCredentials { username, password }) => {
                 emit(tx, NetEvent::Status(Status::Authenticating));
-                // Full login: authenticate with the STS auth server (port 6600)
-                // to obtain the 16-byte game token, then send the real realm
-                // ClientHelloAuth (0x0592) carrying the account email + token.
                 let log_tx = tx.clone();
                 let logger = move |m: String| emit(&log_tx, NetEvent::Log(m));
                 let timeout = Duration::from_millis(cfg.connect_timeout_ms.max(1) + 5000);
-                match sts::obtain_game_token(
-                    &cfg.host,
-                    cfg.sts_port,
-                    &username,
-                    &password,
-                    timeout,
-                    &logger,
-                ) {
-                    Ok(token) => {
-                        let hello = ClientHelloAuth::new(username.clone(), token);
-                        let body = hello.encode();
-                        Frame::new(OpCode::ClientHelloAuth, body.clone()).write(&mut writer)?;
-                        writer.flush()?;
-                        email = Some(username.clone());
-                        emit(
-                            tx,
-                            NetEvent::Log(format!(
-                                "-> ClientHelloAuth (0x0592) for '{username}' ({} byte body, real game token)",
-                                body.len()
-                            )),
-                        );
+                match sts::obtain_game_token(&cfg.host, cfg.sts_port, &username, &password, timeout, &logger) {
+                    Ok(login) => {
+                        if login.user_id.is_none() {
+                            log::warn!("STS LoginFinish had no UserId; sending a zero guid_a");
+                        }
+                        conn.send(&login_request(&username, &login))?;
+                        account = Some(username.clone());
+                        emit(tx, NetEvent::Log(format!("-> LoginRequest (0x0592) for '{username}'")));
                     }
                     Err(e) => {
                         emit(tx, NetEvent::Log(format!("STS auth failed: {e}")));
@@ -337,8 +483,8 @@ fn run_session(
                     }
                 }
             }
-            Ok(NetCommand::SelectCharacter { .. }) => {} // not in character-select yet
-            Ok(NetCommand::SendWorld { .. }) => {}      // no world connection yet
+            Ok(NetCommand::SelectCharacter { .. }) => {} // not in character select yet
+            Ok(NetCommand::Send(_)) => {}               // no realm connection yet
             Ok(NetCommand::Disconnect) => {
                 emit(tx, NetEvent::Log("disconnecting".into()));
                 return Ok(());
@@ -347,377 +493,229 @@ fn run_session(
             Err(TryRecvError::Disconnected) => return Ok(()),
         }
 
-        if let Some(f) = read_frame_nonblocking(&mut reader)? {
-            match f.opcode() {
-                Some(OpCode::ServerAuthEncrypted) | Some(OpCode::ServerRealmEncrypted) => {
-                    match unwrap_encrypted(&crypt, &f.payload) {
-                        Ok((inner_op, inner_payload)) => {
-                            emit(
-                                tx,
-                                NetEvent::Log(format!(
-                                    "<- encrypted {:?} (0x{:04x}, {} bytes)",
-                                    OpCode::from_u16(inner_op),
-                                    inner_op,
-                                    inner_payload.len()
-                                )),
-                            );
-                            match OpCode::from_u16(inner_op) {
-                                Some(OpCode::ServerAuthAccepted) => {
-                                    accepted = true;
-                                    emit(tx, NetEvent::Log("<- realm auth accepted".into()));
-                                }
-                                Some(OpCode::ServerAuthDenied) => {
-                                    emit(tx, NetEvent::Status(Status::Failed("realm auth denied".into())));
-                                }
-                                Some(OpCode::ServerRealmInfo) => match ServerRealmInfo::decode(&inner_payload) {
-                                    Ok(info) => {
-                                        emit(
-                                            tx,
-                                            NetEvent::Log(format!(
-                                                "<- ServerRealmInfo: realm '{}', world {}:{}",
-                                                info.realm_name,
-                                                info.address_ipv4(),
-                                                info.port
-                                            )),
-                                        );
-                                        realm_info = Some(info);
-                                    }
-                                    Err(e) => emit(tx, NetEvent::Log(format!("ServerRealmInfo decode failed: {e}"))),
-                                },
-                                _ => {}
-                            }
-                        }
-                        Err(e) => emit(tx, NetEvent::Log(format!("<- encrypted frame (decrypt failed: {e})"))),
-                    }
+        match conn.poll()? {
+            None => {}
+            Some(Incoming::Message(m)) => match *m {
+                AnyMessage::LoginFlag(f) => {
+                    accepted = true;
+                    emit(tx, NetEvent::Log(format!("<- LoginFlag (0x0591): flags {:#x}", f.flags)));
                 }
-                Some(OpCode::ServerAuthDenied) => {
-                    emit(tx, NetEvent::Status(Status::Failed("auth denied".into())));
+                AnyMessage::LoginFailure(f) => {
+                    emit(
+                        tx,
+                        NetEvent::Status(Status::Failed(format!(
+                            "login refused (0x063D code {:#x} detail {})",
+                            f.code, f.detail
+                        ))),
+                    );
                 }
-                Some(OpCode::Ping) => answer_ping(&f, &mut writer),
-                other => emit(
-                    tx,
-                    NetEvent::Log(format!("<- frame {:?} (0x{:04x}, {} bytes)", other, f.opcode, f.payload.len())),
-                ),
-            }
+                AnyMessage::RealmRedirect(r) => {
+                    emit(
+                        tx,
+                        NetEvent::Log(format!(
+                            "<- RealmRedirect (0x03DB): realm '{}', {}:{}",
+                            r.realm_name.to_string_lossy(),
+                            redirect_ipv4(&r),
+                            r.port
+                        )),
+                    );
+                    redirect = Some(r);
+                }
+                m => {
+                    emit(tx, NetEvent::Log(format!("<- {} (0x{:04X})", m.name(), m.opcode())));
+                    emit(tx, NetEvent::Message(Box::new(m)));
+                }
+            },
+            Some(other) => emit(tx, NetEvent::Log(format!("<- {}", describe(&other)))),
         }
 
-        // Realm accepted us and told us where the world server is: hand off.
         if accepted {
-            if let Some(info) = realm_info.take() {
-                let email = email.clone().unwrap_or_default();
-                drop(reader);
-                drop(writer); // close the realm connection; the world one takes over
-                return run_world(info, email, cfg, tx, cmds);
+            if let Some(r) = redirect.take() {
+                let account = account.clone().unwrap_or_default();
+                drop(conn); // close the login connection; the realm one takes over
+                return run_realm(r, account, cfg, tx, cmds);
             }
         }
     }
 }
 
-/// World-server phase: connect, hello with the session key, fetch the character
-/// list, then drive character selection / world entry.
-fn run_world(
-    info: ServerRealmInfo,
-    email: String,
+/// Realm connection: hello, 0x058F, rekey, the character list, character
+/// selection and the world.
+fn run_realm(
+    redirect: RealmRedirect,
+    account: String,
     cfg: &ServerConfig,
     tx: &Sender<NetEvent>,
-    cmds: &Receiver<NetCommand>,
+    cmds: &Commands,
 ) -> anyhow::Result<()> {
     emit(tx, NetEvent::Status(Status::ConnectingWorld));
 
-    // The realm advertises a world address, but on a LAN it is often a loopback
-    // or internal address the realm sees itself as; connect to the host we know
-    // reaches the server and reuse the advertised port.
-    let advertised = info.address_ipv4();
+    // The redirect names an address, but on a LAN it is often one the server
+    // sees itself as; connect to the host we know reaches it, on the
+    // redirect's port.
     let host = cfg.host.clone();
     emit(
         tx,
         NetEvent::Log(format!(
-            "world server advertised {advertised}:{}; connecting to {host}:{}",
-            info.port, info.port
+            "realm server advertised {}:{}; connecting to {host}:{}",
+            redirect_ipv4(&redirect),
+            redirect.port,
+            redirect.port
         )),
     );
-
-    let stream = connect_host(&host, info.port, Duration::from_millis(cfg.connect_timeout_ms))?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = BufWriter::new(stream);
-
-    // Until ClientHelloRealm is accepted, the world connection also uses the
-    // build-derived key (the ServerHello is wrapped in ServerRealmEncrypted).
-    let auth_crypt = PacketCrypt::new(key_from_auth_build());
-    match read_frame_blocking(&mut reader)? {
-        Some(f) => match f.opcode() {
-            Some(OpCode::ServerRealmEncrypted) | Some(OpCode::ServerAuthEncrypted) => {
-                match unwrap_encrypted(&auth_crypt, &f.payload) {
-                    Ok((inner, _)) if OpCode::from_u16(inner) == Some(OpCode::ServerHello) => {
-                        emit(tx, NetEvent::Log("<- world ServerHello (encrypted)".into()));
-                    }
-                    Ok((inner, _)) => emit(
-                        tx,
-                        NetEvent::Log(format!("world: unexpected inner opcode 0x{inner:04x}")),
-                    ),
-                    Err(e) => emit(tx, NetEvent::Log(format!("world ServerHello decrypt failed: {e}"))),
-                }
-            }
-            Some(OpCode::ServerHello) => emit(tx, NetEvent::Log("<- world ServerHello (plain)".into())),
-            other => emit(tx, NetEvent::Log(format!("world: unexpected first frame {:?}", other))),
-        },
-        None => anyhow::bail!("world server closed before ServerHello"),
+    let mut conn = Conn::new(tcp_connect(&host, redirect.port, cfg)?, ConnState::RealmAuth);
+    if await_hello(&mut conn, "realm", tx, cmds)?.is_none() {
+        return Ok(());
     }
 
-    // Plaintext ClientHelloRealm carrying the session key.
-    let hello = ClientHelloRealm::new(info.account_id, info.session_key, &email);
-    Frame::new(OpCode::ClientHelloRealm, hello.encode()).write(&mut writer)?;
-    writer.flush()?;
-    emit(tx, NetEvent::Log("-> ClientHelloRealm (0x058F)".into()));
+    // 0x058F under the startup cipher, then the session cipher at once
+    // (`_CIPHER.md`, `FUN_140038120`).
+    conn.send(&session_auth(&redirect, &account))?;
+    emit(tx, NetEvent::Log("-> SessionAuth (0x058F)".into()));
+    let session = SessionKey::from_guid(&redirect.session);
+    conn.rekey(FrameCipher::session(&session).map_err(|e| anyhow::anyhow!("{e}"))?);
+    conn.state = ConnState::CharacterSelect;
 
-    // From here the server re-keys to the session key; so do we.
-    let session = PacketCrypt::new(key_from_ticket(&info.session_key));
-
-    // Request the character list (encrypted, empty body).
-    let req = wrap_encrypted(&session, OpCode::ClientCharacterList as u16, &[]);
-    Frame::new(OpCode::ClientEncrypted, req).write(&mut writer)?;
-    writer.flush()?;
-    emit(tx, NetEvent::Log("-> ClientCharacterList (0x07E0)".into()));
-
-    // The client sends a small keepalive ping roughly twice a second once in
-    // world; without it the server treats the session as idle.
-    let mut last_ping = Instant::now();
-    let mut ping_seq: u8 = 1;
+    conn.send(&CharacterListRequest {})?;
+    emit(tx, NetEvent::Log("-> CharacterListRequest (0x07E0)".into()));
 
     loop {
-        if last_ping.elapsed() >= Duration::from_millis(500) {
-            let _ = Frame::new(OpCode::Ping, vec![ping_seq])
-                .write(&mut writer)
-                .and_then(|_| Ok(writer.flush()?));
-            ping_seq = if ping_seq >= 19 { 1 } else { ping_seq + 1 };
-            last_ping = Instant::now();
-        }
-
+        conn.ping_if_due()?;
         match cmds.try_recv() {
             Ok(NetCommand::SelectCharacter { id }) => {
-                let body = id.to_le_bytes().to_vec();
-                let w = wrap_encrypted(&session, OpCode::ClientCharacterSelect as u16, &body);
-                Frame::new(OpCode::ClientEncrypted, w).write(&mut writer)?;
-                writer.flush()?;
+                conn.send(&CharacterSelect { character_id: id })?;
                 emit(tx, NetEvent::Status(Status::EnteringWorld));
-                emit(tx, NetEvent::Log(format!("-> ClientCharacterSelect (character {id})")));
+                emit(tx, NetEvent::Log(format!("-> CharacterSelect (character {id})")));
             }
+            Ok(NetCommand::Send(frame)) => send_or_log(&mut conn, frame)?,
             Ok(NetCommand::Disconnect) => {
                 emit(tx, NetEvent::Log("disconnecting".into()));
                 return Ok(());
             }
-            Ok(NetCommand::SendWorld { opcode, payload }) => {
-                let w = wrap_encrypted(&session, opcode, &payload);
-                Frame::new(OpCode::ClientEncrypted, w).write(&mut writer)?;
-                writer.flush()?;
-                log::trace!("-> world 0x{opcode:04x} ({} bytes)", payload.len());
-            }
-            Ok(NetCommand::SubmitCredentials { .. }) => {} // already logged in
+            Ok(NetCommand::SubmitCredentials { .. }) => {} // already signed in
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return Ok(()),
         }
 
-        if let Some(f) = read_frame_nonblocking(&mut reader)? {
-            match f.opcode() {
-                Some(OpCode::ServerRealmEncrypted) | Some(OpCode::ServerAuthEncrypted) => {
-                    match unwrap_encrypted(&session, &f.payload) {
-                        Ok((inner_op, inner_payload)) => match world_inner(inner_op, &inner_payload, tx) {
-                            WorldReaction::None => {}
-                            WorldReaction::AckEnteredWorld => {
-                                // The client has "loaded" the world it was sent;
-                                // acknowledge so the server spawns the player.
-                                let w = wrap_encrypted(&session, OpCode::ClientEnteredWorld as u16, &[]);
-                                Frame::new(OpCode::ClientEncrypted, w).write(&mut writer)?;
-                                writer.flush()?;
-                                emit(tx, NetEvent::Log("-> ClientEnteredWorld (0x00F2)".into()));
-                            }
-                            WorldReaction::AckMovementControl(ticket) => {
-                                // The client acks before taking control (bezgelor
-                                // movement_control_ack_handler.ex, WildStar64.exe
-                                // 0x14057a630); the emulator drops our movement
-                                // after a correction until it does.
-                                let w = wrap_encrypted(
-                                    &session,
-                                    OpCode::ClientMovementControlAck as u16,
-                                    &movement_control_ack(ticket),
-                                );
-                                Frame::new(OpCode::ClientEncrypted, w).write(&mut writer)?;
-                                writer.flush()?;
-                                log::debug!("-> movement control ack (ticket {ticket})");
-                            }
-                        },
-                        Err(e) => emit(tx, NetEvent::Log(format!("<- world frame decrypt failed: {e}"))),
-                    }
-                }
-                Some(OpCode::Ping) => answer_ping(&f, &mut writer),
-                other => emit(
-                    tx,
-                    NetEvent::Log(format!("<- world frame {:?} (0x{:04x}, {} bytes)", other, f.opcode, f.payload.len())),
-                ),
+        if let Some(incoming) = conn.poll()? {
+            for reply in realm_incoming(incoming, tx) {
+                send_or_log(&mut conn, reply)?;
             }
         }
     }
 }
 
-/// What the world read loop should do after an inner packet.
-#[derive(Debug, PartialEq, Eq)]
-enum WorldReaction {
-    None,
-    /// Reply with `ClientEnteredWorld` to finish loading.
-    AckEnteredWorld,
-    /// Acknowledge a `ServerMovementControl` with its ticket (0x0635).
-    AckMovementControl(u32),
+/// Send a client-built message; a message the router does not allow in this
+/// state is dropped with a warning instead of ending the session.
+fn send_or_log<S: Read + Write>(conn: &mut Conn<S>, frame: InnerFrame) -> anyhow::Result<()> {
+    let opcode = frame.opcode().unwrap_or(0xFFFF);
+    match conn.send_frame(frame) {
+        Err(e) if e.is::<WireError>() || e.is::<EncodeError>() => {
+            log::warn!("not sending 0x{opcode:04X} in {:?}: {e}", conn.state);
+            Ok(())
+        }
+        other => other,
+    }
 }
 
-/// Act on the inner opcode of a decrypted world-server wrapper.
-fn world_inner(inner_op: u16, payload: &[u8], tx: &Sender<NetEvent>) -> WorldReaction {
-    match OpCode::from_u16(inner_op) {
-        Some(OpCode::ServerCharacterList) => {
-            match parse_character_list(payload) {
-                Ok(chars) => {
-                    emit(tx, NetEvent::Log(format!("<- ServerCharacterList: {} character(s)", chars.len())));
-                    emit(tx, NetEvent::Characters(chars));
-                    emit(tx, NetEvent::Status(Status::CharacterList));
+/// Turn one realm-connection message into events, and return the replies
+/// the client sends on its own.
+fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> {
+    let mut replies = Vec::new();
+    let mut reply = |m: InnerFrame| replies.push(m);
+    let msg = match incoming {
+        Incoming::Message(m) => *m,
+        // A character list whose tail does not match the spec: the entries
+        // are still usable.
+        Incoming::Undecoded { opcode: 0x0117, payload, error } => {
+            match decode_character_list(&payload) {
+                Ok((entries, _)) => {
+                    log::warn!("CharacterList tail does not match the spec ({error}); using the entries");
+                    emit_characters(tx, entries.iter().map(Character::from).collect());
                 }
-                Err(e) => emit(tx, NetEvent::Log(format!("ServerCharacterList parse failed: {e}"))),
+                Err(e) => emit(tx, NetEvent::Log(format!("CharacterList did not decode: {e}"))),
             }
-            WorldReaction::None
-        }
-        Some(OpCode::ServerChangeWorld) => {
-            match ChangeWorld::decode(payload) {
-                Ok(cw) => {
-                    let [x, y, z] = cw.position;
-                    emit(
-                        tx,
-                        NetEvent::Log(format!(
-                            "<- ServerChangeWorld: world {} at ({x:.1}, {y:.1}, {z:.1}) yaw {:.3} pitch {:.3}",
-                            cw.world_id, cw.yaw, cw.pitch
-                        )),
-                    );
-                    emit(tx, NetEvent::ChangeWorld(cw));
-                }
-                // Still ack: the server only spawns the player once we do.
-                Err(e) => emit(
-                    tx,
-                    NetEvent::Log(format!("ServerChangeWorld parse failed ({} bytes): {e}", payload.len())),
-                ),
-            }
-            emit(tx, NetEvent::Status(Status::EnteringWorld));
-            WorldReaction::AckEnteredWorld
-        }
-        Some(OpCode::ServerPlayerEnteredWorld) => {
-            emit(tx, NetEvent::Log("<- ServerPlayerEnteredWorld — in world".into()));
-            emit(tx, NetEvent::Status(Status::InWorld));
-            WorldReaction::None
-        }
-        Some(OpCode::ServerPlayerChanged) => {
-            match openstar_protocol::ServerPlayerChanged::decode(payload) {
-                Ok(p) => {
-                    emit(tx, NetEvent::Log(format!("<- ServerPlayerChanged: unit {:#x}", p.guid)));
-                    emit(tx, NetEvent::PlayerUnit(p.guid));
-                }
-                Err(e) => emit(tx, NetEvent::Log(format!("ServerPlayerChanged parse failed: {e}"))),
-            }
-            WorldReaction::None
-        }
-        Some(OpCode::ServerInstanceSettings) => {
-            match ServerInstanceSettings::decode(payload) {
-                Ok(s) => emit(tx, NetEvent::InstanceSettings(s)),
-                Err(e) => emit(tx, NetEvent::Log(format!("ServerInstanceSettings parse failed: {e}"))),
-            }
-            WorldReaction::None
-        }
-        Some(OpCode::ServerMovementControl) => match ServerMovementControl::decode(payload) {
-            Ok(m) => {
-                emit(
-                    tx,
-                    NetEvent::Log(format!(
-                        "<- ServerMovementControl: ticket {} unit {:#x} immediate {}",
-                        m.ticket, m.unit_id, m.immediate
-                    )),
-                );
-                emit(tx, NetEvent::MovementControl(m));
-                WorldReaction::AckMovementControl(m.ticket)
-            }
-            Err(e) => {
-                emit(tx, NetEvent::Log(format!("ServerMovementControl parse failed: {e}")));
-                WorldReaction::None
-            }
-        },
-        Some(OpCode::ServerEntityCommand) => {
-            match ServerEntityCommand::decode(payload) {
-                Ok(c) => emit(tx, NetEvent::EntityCommand(c)),
-                Err(e) => log::debug!("ServerEntityCommand parse failed: {e}"),
-            }
-            WorldReaction::None
-        }
-        Some(OpCode::ServerChat) => {
-            match ServerChat::decode(payload) {
-                Ok(c) => emit(tx, NetEvent::Chat(c)),
-                Err(e) => emit(tx, NetEvent::Log(format!("ServerChat parse failed: {e}"))),
-            }
-            WorldReaction::None
-        }
-        Some(OpCode::ServerChatAccept) => WorldReaction::None,
-        Some(OpCode::ServerCharacterSelectFail) => {
-            emit(tx, NetEvent::Status(Status::Failed("character select refused by server".into())));
-            WorldReaction::None
+            return replies;
         }
         other => {
+            log::debug!("<- {}", describe(&other));
+            emit(tx, NetEvent::Log(format!("<- {}", describe(&other))));
+            return replies;
+        }
+    };
+    match msg {
+        AnyMessage::CharacterList(list) => {
+            emit_characters(tx, list.characters.iter().map(Character::from).collect());
+        }
+        AnyMessage::WorldEntryPrepare(m) => {
+            let cw = ChangeWorld::from(&m);
+            let [x, y, z] = cw.position;
             emit(
                 tx,
-                NetEvent::Log(format!("<- (world) {:?} (0x{:04x}, {} bytes)", other, inner_op, payload.len())),
+                NetEvent::Log(format!(
+                    "<- WorldEntryPrepare (0x00AD): world {} at ({x:.1}, {y:.1}, {z:.1}) yaw {:.3}",
+                    cw.world_id, cw.yaw
+                )),
             );
-            WorldReaction::None
+            emit(tx, NetEvent::ChangeWorld(cw));
+            emit(tx, NetEvent::Status(Status::EnteringWorld));
+            // The server spawns the player once the client reports the world
+            // loaded. The client sends 0x00F2 after its assets and 0x00F1
+            // (spec 0x00AD "Behaviour"); we report at once, and the zone id
+            // of the controlled unit is not known yet: **PROVISIONAL** 0.
+            reply(frame_of(&WorldLoaded { zone_id: 0 }));
+            emit(tx, NetEvent::Log("-> WorldLoaded (0x00F2)".into()));
+        }
+        AnyMessage::WorldEntered(_) => {
+            emit(tx, NetEvent::Log("<- WorldEntered (0x0061) — in world".into()));
+            emit(tx, NetEvent::Status(Status::InWorld));
+        }
+        AnyMessage::AssignLocalPlayer(p) => {
+            emit(tx, NetEvent::Log(format!("<- AssignLocalPlayer (0x019B): unit {:#x}", p.unit_id)));
+            emit(tx, NetEvent::PlayerUnit(p.unit_id));
+        }
+        AnyMessage::WorldSettings(s) => emit(tx, NetEvent::InstanceSettings(s)),
+        AnyMessage::SetControlledUnit(m) => {
+            emit(
+                tx,
+                NetEvent::Log(format!(
+                    "<- SetControlledUnit (0x0636): token {} unit {:#x} reset {}",
+                    m.token, m.unit_id, m.reset_commands
+                )),
+            );
+            // The client acknowledges with the token before it takes control
+            // (spec 0x0635 ControlAck).
+            reply(frame_of(&ControlAck { token: m.token }));
+            emit(tx, NetEvent::MovementControl(m));
+        }
+        AnyMessage::UnitCommands(c) => emit(tx, NetEvent::EntityCommand(c)),
+        AnyMessage::ChatMessage(c) => emit(tx, NetEvent::Chat(c)),
+        AnyMessage::CharacterSelectFail(f) => {
+            emit(
+                tx,
+                NetEvent::Status(Status::Failed(format!(
+                    "character select refused by server (0x0162 result {})",
+                    f.result
+                ))),
+            );
+        }
+        other => {
+            log::trace!("<- {} (0x{:04X})", other.name(), other.opcode());
+            emit(tx, NetEvent::Message(Box::new(other)));
         }
     }
+    replies
 }
 
-/// Echo a bare Ping's sequence byte back as a Pong.
-fn answer_ping(f: &Frame, writer: &mut BufWriter<TcpStream>) {
-    let _ = Frame::new(OpCode::Pong, f.payload.clone())
-        .write(writer)
-        .and_then(|_| Ok(writer.flush()?));
+fn emit_characters(tx: &Sender<NetEvent>, chars: Vec<Character>) {
+    emit(tx, NetEvent::Log(format!("<- CharacterList (0x0117): {} character(s)", chars.len())));
+    emit(tx, NetEvent::Characters(chars));
+    emit(tx, NetEvent::Status(Status::CharacterList));
 }
 
-/// Blocking read that tolerates the read timeout we set for the socket.
-fn read_frame_blocking(reader: &mut BufReader<TcpStream>) -> anyhow::Result<Option<Frame>> {
-    loop {
-        match Frame::read(reader) {
-            Ok(f) => return Ok(Some(f)),
-            Err(openstar_protocol::ProtocolError::Closed) => return Ok(None),
-            Err(openstar_protocol::ProtocolError::Io(e)) if is_timeout(&e) => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-}
-
-/// Non-blocking read: returns `Ok(None)` if nothing is ready yet.
-fn read_frame_nonblocking(reader: &mut BufReader<TcpStream>) -> anyhow::Result<Option<Frame>> {
-    match Frame::read(reader) {
-        Ok(f) => Ok(Some(f)),
-        Err(openstar_protocol::ProtocolError::Closed) => anyhow::bail!("connection closed"),
-        Err(openstar_protocol::ProtocolError::Io(e)) if is_timeout(&e) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn is_timeout(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-    )
+fn frame_of<M: Message>(m: &M) -> InnerFrame {
+    InnerFrame::from_message(m).expect("fixed-size client message encodes")
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_targets_lan_server() {
-        let cfg = ServerConfig::default();
-        assert_eq!(cfg.host, "192.168.1.11");
-    }
-}
+mod tests;

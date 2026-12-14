@@ -1,6 +1,6 @@
 //! Skin dyes: how WildStar colours hair, facial hair and other dyeable skin
 //! layers. Reverse-engineered from `WildStar64.exe` (the component compositor and
-//! its `Shaders/ComponentPS` pixel shader); see `CHARACTER_CUSTOMIZATION.md`.
+//! its `Shaders/ComponentPS` pixel shader); see `CHARACTERS.md`.
 //!
 //! A dyeable `ItemDisplay` carries a `skinDyeMap` next to its colour map, plus an
 //! `itemColorSetId`. The colour set (`ItemColorSet.tbl`) names three

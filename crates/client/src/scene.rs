@@ -826,9 +826,9 @@ fn billboard_mvp(proj: Mat4, view_rot: Mat4, placed: Vec3, pivot: Vec3) -> Mat4 
 }
 
 /// The placement rotation a `.sky` model gets from its sampled direction
-/// (`elevation`/`azimuth` in degrees). Mirrors the reference's
-/// `SkyLighting.ModelRotation` fed into a Godot `Basis` whose columns are that
-/// matrix's rows, reproduced here directly as a glam column-major rotation.
+/// (`elevation`/`azimuth` in degrees), as a glam column-major rotation.
+/// **PROVISIONAL**: not traced in the client; checked only by the PreGame
+/// skies matching the real client's screenshots.
 fn sky_model_rotation(elevation: f32, azimuth: f32) -> Mat4 {
     let (sa, ca) = elevation.to_radians().sin_cos();
     let (sb, cb) = azimuth.to_radians().sin_cos();
@@ -885,7 +885,7 @@ struct Character {
 
 /// A costume piece attached to the body skeleton. The piece is a skinned model
 /// with its OWN skeleton that shares some bone ids with the body (see
-/// `CHARACTER_CUSTOMIZATION.md`): those shared bones are driven by the body's
+/// `CHARACTERS.md`): those shared bones are driven by the body's
 /// animated pose, so the piece rides the body; the piece's own bones (e.g. a
 /// head's facial bones) hang off them at their bind offset.
 struct Attachment {
@@ -2503,7 +2503,7 @@ fn build_mesh(
             }
         };
 
-        // Opacity: alpha-tested materials cut out at the reference 0.5; blended ones
+        // Opacity: alpha-tested materials cut out at 0.5 (PROVISIONAL); blended ones
         // take alpha from the texture only when the layer says so (otherwise the
         // texture alpha is some other channel and the surface is fully opaque).
         let layer = material.and_then(|m| m.layers.first());
@@ -2697,7 +2697,7 @@ fn load_sky_meshes(
         // Per-model placement: each sky model carries a time-of-day track of a
         // direction (where it sits on the sky dome) and a tint, sampled at the
         // scripts' SetMapTimeOfDay (06:00). The direction is a rotation-only
-        // transform (no translation, as in the reference's SkyRoot). An
+        // transform (no translation). An
         // untracked model stays at identity with a white tint.
         let (rotation, tint) = match sm.sample(backdrop::SCENE_TIME_OF_DAY) {
             Some(v) => (
@@ -3235,8 +3235,7 @@ const NO_INHERIT_TRANSLATION: u16 = 0x0040;
 /// bind pose, so every matrix is identity (it renders undeformed as authored).
 ///
 /// When posing, the skinning matrix is `world(t) * inverse(world(rest))`, where
-/// `world(rest)` uses each track's first key — exactly the reference's
-/// `EvaluateRest`. Deriving the inverse-bind from the same accumulation (rather
+/// `world(rest)` uses each track's first key. Deriving the inverse-bind from the same accumulation (rather
 /// than the file's stored matrix) guarantees the rest pose is the identity and
 /// avoids any convention mismatch, so deformation is relative to the rest.
 fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
@@ -3250,8 +3249,7 @@ fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
         .collect()
 }
 
-/// Accumulate each bone's world transform down the hierarchy, mirroring the
-/// reference `M3PoseRuntime`: world scale, rotation and translation are carried
+/// Accumulate each bone's world transform down the hierarchy: world scale, rotation and translation are carried
 /// *separately* (not by multiplying full matrices) so non-uniform scale doesn't
 /// shear children, honouring the per-bone no-inherit flags. `time = Some(t)`
 /// samples the tracks at `t`; `None` uses each track's first key (the rest pose).
