@@ -13,6 +13,23 @@ impl Arb for MovementSendIntervalUpdate {
     }
 }
 
+impl Arb for CancelCommodityOrder {
+    fn arb(g: &mut Gen) -> Self {
+        let f_order_id = g.uint(64);
+        let f_item_id = g.uint(18) as u32;
+        let f_is_buy = g.bool();
+        Self { order_id: f_order_id, item_id: f_item_id, is_buy: f_is_buy }
+    }
+}
+
+impl Arb for CancelItemAuction {
+    fn arb(g: &mut Gen) -> Self {
+        let f_item_id = g.uint(18) as u32;
+        let f_auction_id = g.uint(64);
+        Self { item_id: f_item_id, auction_id: f_auction_id }
+    }
+}
+
 impl Arb for ChallengeSharedPrompt {
     fn arb(g: &mut Gen) -> Self {
         let f_challenge_id = g.uint(14) as u16;
@@ -51,12 +68,44 @@ impl Arb for CountdownTimer {
     }
 }
 
+impl Arb for GalacticArchiveUnlockRequest {
+    fn arb(g: &mut Gen) -> Self {
+        let f_article_id = g.uint(14) as u16;
+        Self { article_id: f_article_id }
+    }
+}
+
 impl Arb for GalacticArchiveArticleUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_article_id = g.uint(14) as u16;
         let f_unlock_mask = g.uint(32) as u32;
         let f_viewed_mask = g.uint(32) as u32;
         Self { article_id: f_article_id, unlock_mask: f_unlock_mask, viewed_mask: f_viewed_mask }
+    }
+}
+
+impl Arb for GalacticArchiveSetViewed {
+    fn arb(g: &mut Gen) -> Self {
+        let f_article_id = g.uint(14) as u16;
+        Self { article_id: f_article_id }
+    }
+}
+
+impl Arb for ShowGuildHolomark {
+    fn arb(g: &mut Gen) -> Self {
+        let f_visible_left = g.bool();
+        let f_visible_right = g.bool();
+        let f_visible_back = g.bool();
+        let f_display_near = g.bool();
+        Self { visible_left: f_visible_left, visible_right: f_visible_right, visible_back: f_visible_back, display_near: f_display_near }
+    }
+}
+
+impl Arb for SetPlayerPreferenceOption {
+    fn arb(g: &mut Gen) -> Self {
+        let f_option_type = g.uint(32) as u32;
+        let f_value = g.uint(32) as u32;
+        Self { option_type: f_option_type, value: f_value }
     }
 }
 
@@ -112,10 +161,32 @@ impl Arb for PvpFlagCooldownSet {
     }
 }
 
+impl Arb for RapidTransportRequest {
+    fn arb(g: &mut Gen) -> Self {
+        let f_taxi_node_id = g.uint(14) as u16;
+        let f_client_cast_id = g.uint(32) as u32;
+        Self { taxi_node_id: f_taxi_node_id, client_cast_id: f_client_cast_id }
+    }
+}
+
+impl Arb for ResetSingleInstance {
+    fn arb(g: &mut Gen) -> Self {
+        let f_portal_unit_id = g.uint(32) as u32;
+        Self { portal_unit_id: f_portal_unit_id }
+    }
+}
+
 impl Arb for ShowInstanceRestrictedDialog {
     fn arb(g: &mut Gen) -> Self {
         let f_portal_unit_id = g.uint(32) as u32;
         Self { portal_unit_id: f_portal_unit_id }
+    }
+}
+
+impl Arb for SetClassInnateAbilityIndex {
+    fn arb(g: &mut Gen) -> Self {
+        let f_innate_index = g.uint(8) as u8;
+        Self { innate_index: f_innate_index }
     }
 }
 
@@ -132,6 +203,21 @@ impl Arb for QuestWorldStateUpdate {
         let f_occupied_plane_mask = g.uint(8) as u8;
         let f_visible_plane_mask = g.uint(8) as u8;
         Self { occupied_plane_mask: f_occupied_plane_mask, visible_plane_mask: f_visible_plane_mask }
+    }
+}
+
+impl Arb for TogglePvpFlags {
+    fn arb(g: &mut Gen) -> Self {
+        let f_enable_pvp = g.bool();
+        Self { enable_pvp: f_enable_pvp }
+    }
+}
+
+impl Arb for ActivateToggledSpell {
+    fn arb(g: &mut Gen) -> Self {
+        let f_spell_or_slot_id = g.uint(18) as u32;
+        let f_activate = g.bool();
+        Self { spell_or_slot_id: f_spell_or_slot_id, activate: f_activate }
     }
 }
 
@@ -158,6 +244,56 @@ impl Arb for VanityPetUnlocked {
     fn arb(g: &mut Gen) -> Self {
         let f_spell4_id = g.uint(18) as u32;
         Self { spell4_id: f_spell4_id }
+    }
+}
+
+impl Arb for ClientEventTelemetry {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unknown_00 = g.uint(64);
+        let f_unknown_08 = g.uint(64);
+        let f_unknown_10 = g.int(32) as i32;
+        let f_pos_x = g.f32();
+        let f_pos_y = g.f32();
+        let f_pos_z = g.f32();
+        let f_unknown_20 = g.uint(32) as u32;
+        Self { unknown_00: f_unknown_00, unknown_08: f_unknown_08, unknown_10: f_unknown_10, pos_x: f_pos_x, pos_y: f_pos_y, pos_z: f_pos_z, unknown_20: f_unknown_20 }
+    }
+}
+
+impl Arb for NetworkBandwidthStats {
+    fn arb(g: &mut Gen) -> Self {
+        let f_latency_ms = g.uint(32) as u32;
+        let f_bytes_sent_per_min = g.uint(32) as u32;
+        let f_bytes_recv_per_min = g.uint(32) as u32;
+        let f_flags = g.uint(32) as u32;
+        Self { latency_ms: f_latency_ms, bytes_sent_per_min: f_bytes_sent_per_min, bytes_recv_per_min: f_bytes_recv_per_min, flags: f_flags }
+    }
+}
+
+impl Arb for ClientFramePerformanceStats {
+    fn arb(g: &mut Gen) -> Self {
+        let f_window_avg_metric = g.uint(32) as u32;
+        let f_window_peak_metric = g.uint(32) as u32;
+        let f_pos_x = g.f32();
+        let f_pos_y = g.f32();
+        let f_pos_z = g.f32();
+        let f_facing_yaw = g.f32();
+        let f_session_avg_metric = g.uint(32) as u32;
+        Self { window_avg_metric: f_window_avg_metric, window_peak_metric: f_window_peak_metric, pos_x: f_pos_x, pos_y: f_pos_y, pos_z: f_pos_z, facing_yaw: f_facing_yaw, session_avg_metric: f_session_avg_metric }
+    }
+}
+
+impl Arb for SetClientOptionFlags {
+    fn arb(g: &mut Gen) -> Self {
+        let f_option_flags = g.uint(32) as u32;
+        Self { option_flags: f_option_flags }
+    }
+}
+
+impl Arb for SetCombatLogDisableFlags {
+    fn arb(g: &mut Gen) -> Self {
+        let f_combat_log_disable_flags = g.uint(32) as u32;
+        Self { combat_log_disable_flags: f_combat_log_disable_flags }
     }
 }
 
@@ -233,6 +369,20 @@ impl Arb for FriendshipTypeUpdated {
     }
 }
 
+impl Arb for RequestCommodityInfo {
+    fn arb(g: &mut Gen) -> Self {
+        let f_item_id = g.uint(18) as u32;
+        Self { item_id: f_item_id }
+    }
+}
+
+impl Arb for GroupGotoInstance {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        Self { group_id: f_group_id }
+    }
+}
+
 impl Arb for GroupInstanceDifficultyChanged {
     fn arb(g: &mut Gen) -> Self {
         let f_group_id = g.uint(64);
@@ -260,6 +410,20 @@ impl Arb for GroupMaxSizeChanged {
     }
 }
 
+impl Arb for GuildInviteRespond {
+    fn arb(g: &mut Gen) -> Self {
+        let f_accepted = g.bool();
+        Self { accepted: f_accepted }
+    }
+}
+
+impl Arb for ICCommLeaveChannel {
+    fn arb(g: &mut Gen) -> Self {
+        let f_channel_id = g.uint(64);
+        Self { channel_id: f_channel_id }
+    }
+}
+
 impl Arb for ICCommChannelLeft {
     fn arb(g: &mut Gen) -> Self {
         let f_channel_id = g.uint(64);
@@ -283,11 +447,27 @@ impl Arb for InstanceSetBusy {
     }
 }
 
+impl Arb for PlaceItemAuctionBid {
+    fn arb(g: &mut Gen) -> Self {
+        let f_item_id = g.uint(18) as u32;
+        let f_auction_id = g.uint(64);
+        let f_bid_amount = g.uint(64);
+        Self { item_id: f_item_id, auction_id: f_auction_id, bid_amount: f_bid_amount }
+    }
+}
+
 impl Arb for MailItemDeprecationAlert {
     fn arb(g: &mut Gen) -> Self {
         let n_count = g.len(32);
         let f_mail_ids = (0..n_count).map(|_| g.uint(64)).collect();
         Self { mail_ids: f_mail_ids }
+    }
+}
+
+impl Arb for SetCurrentInputKeySet {
+    fn arb(g: &mut Gen) -> Self {
+        let f_key_set = g.uint(32) as u32;
+        Self { key_set: f_key_set }
     }
 }
 
@@ -367,6 +547,13 @@ impl Arb for MatchVoteSurrenderResult {
     }
 }
 
+impl Arb for MatchCastVoteSurrender {
+    fn arb(g: &mut Gen) -> Self {
+        let f_vote_yes = g.bool();
+        Self { vote_yes: f_vote_yes }
+    }
+}
+
 impl Arb for MatchingAverageWaitTimeUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_match_type = g.uint(5) as u8;
@@ -383,6 +570,15 @@ impl Arb for PetCustomizationFailed {
         let f_flair_slot_index = g.uint(16) as u16;
         let f_flair_id = g.uint(14) as u16;
         Self { result: f_result, pet_type: f_pet_type, pet_id: f_pet_id, flair_slot_index: f_flair_slot_index, flair_id: f_flair_id }
+    }
+}
+
+impl Arb for PostItemAuction {
+    fn arb(g: &mut Gen) -> Self {
+        let f_item_guid = g.uint(64);
+        let f_min_bid = g.uint(64);
+        let f_buyout_price = g.uint(64);
+        Self { item_guid: f_item_guid, min_bid: f_min_bid, buyout_price: f_buyout_price }
     }
 }
 
@@ -410,6 +606,14 @@ impl Arb for PublicEventObjectiveStartNotify {
     }
 }
 
+impl Arb for PublicEventRequestScoreboard {
+    fn arb(g: &mut Gen) -> Self {
+        let f_public_event_id = g.uint(14) as u16;
+        let f_enable = g.bool();
+        Self { public_event_id: f_public_event_id, enable: f_enable }
+    }
+}
+
 impl Arb for ActivePublicEventState {
     fn arb(g: &mut Gen) -> Self {
         let f_public_event_id = g.uint(32) as u32;
@@ -423,6 +627,27 @@ impl Arb for GenericMapNodeState {
         let f_node_id = g.uint(14) as u16;
         let f_enabled = g.bool();
         Self { node_id: f_node_id, enabled: f_enabled }
+    }
+}
+
+impl Arb for GenericMapNodeSelect {
+    fn arb(g: &mut Gen) -> Self {
+        let f_node_id = g.uint(14) as u16;
+        Self { node_id: f_node_id }
+    }
+}
+
+impl Arb for PlayerLevelUpBroadcastRequest {
+    fn arb(g: &mut Gen) -> Self {
+        let f_level = g.uint(32) as u32;
+        Self { level: f_level }
+    }
+}
+
+impl Arb for RequestRewardRotationUpdate {
+    fn arb(g: &mut Gen) -> Self {
+        let f_content_type = g.uint(32) as u32;
+        Self { content_type: f_content_type }
     }
 }
 
@@ -440,6 +665,20 @@ impl Arb for SplineDestroy {
     fn arb(g: &mut Gen) -> Self {
         let f_spline_id = g.uint(32) as u32;
         Self { spline_id: f_spline_id }
+    }
+}
+
+impl Arb for SplineKeepAliveQuery {
+    fn arb(g: &mut Gen) -> Self {
+        let f_spline_id = g.uint(32) as u32;
+        Self { spline_id: f_spline_id }
+    }
+}
+
+impl Arb for SummonVanityPet {
+    fn arb(g: &mut Gen) -> Self {
+        let f_pet_spell4_base_id = g.uint(18) as u32;
+        Self { pet_spell4_base_id: f_pet_spell4_base_id }
     }
 }
 

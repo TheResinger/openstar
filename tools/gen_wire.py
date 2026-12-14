@@ -24,11 +24,11 @@ writes).
 
 Layouts handled (v1): scalar fields (`bits`/`u8`/`u16`/`u32`/`u64` unsigned,
 `s32`/`i32` signed, `bool`, `f32`), and a `u32`-style count followed by
-`count x ...` rows of a scalar or of a struct `structs.rs` defines. Messages are
-taken only when the direction is S2C and `spec/INDEX-opcodes.tsv` lists an
-in-world handler (route: state `World`, carrier `0x03DC`); C2S messages need
-their `0x038C` selector, which the index does not record. Everything else is
-reported as skipped, with the reason.
+`count x ...` rows of a scalar or of a struct `structs.rs` defines. S2C messages
+are taken when `spec/INDEX-opcodes.tsv` lists an in-world handler (route: state
+`World`, carrier `0x03DC`); C2S messages when the index lists an in-world sender
+and the spec names the message's `0x038C` selector (route: state `World`, carrier
+`0x038C`, that selector). Everything else is reported as skipped, with the reason.
 
 Usage: python tools/gen_wire.py [--check] [--list-skipped]
 """
@@ -237,9 +237,11 @@ def parse_fields(rows, structs):
 
 
 class Msg:
-    def __init__(self, opcode, name, status, spec_file, read_fn, handler, fields):
+    def __init__(self, opcode, name, status, spec_file, read_fn, handler, fields, selector=None):
         self.opcode, self.name, self.status, self.spec_file = opcode, name, status, spec_file
         self.read_fn, self.handler, self.fields = read_fn, handler, fields
+        # `None` for S2C; the `0x038C` selector for C2S.
+        self.selector = selector
 
 
 def load_ext(imported, structs, index):
@@ -257,15 +259,29 @@ def load_ext(imported, structs, index):
             text = read(os.path.join(SPEC, fn))
             fm = front_matter(text)
             name = fm.get("name", m.group(2))
-            if fm.get("direction") != "S2C":
-                raise Skip(f"direction {fm.get('direction')}")
+            direction = fm.get("direction")
             row = index.get(op)
-            if not row or not row.get("world_handlers"):
-                raise Skip("no in-world handler in INDEX-opcodes.tsv")
+            selector = None
+            if direction == "S2C":
+                if not row or not row.get("world_handlers"):
+                    raise Skip("no in-world handler in INDEX-opcodes.tsv")
+                read_fn = fm.get("client_functions.read", row.get("read_fn", ""))
+                handler = fm.get("client_functions.handler", "")
+            elif direction == "C2S":
+                if not row or not row.get("world_senders"):
+                    raise Skip("no in-world sender in INDEX-opcodes.tsv")
+                found = set(re.findall(r"`0x038C`[^\n]{0,40}?selector `?(\d+)`?", text))
+                if len(found) != 1:
+                    raise Skip("no single 0x038C selector in the spec")
+                selector = int(found.pop())
+                read_fn = fm.get("client_functions.write", row.get("write_fn", ""))
+                handler = fm.get("client_functions.sender", "")
+            else:
+                raise Skip(f"direction {direction}")
             if name in names:
                 raise Skip(f"name {name} already defined")
             fields = parse_fields(field_rows(text), structs)
-            msgs.append(Msg(op, name, fm.get("status", "?"), fn, fm.get("client_functions.read", row.get("read_fn", "")), fm.get("client_functions.handler", ""), fields))
+            msgs.append(Msg(op, name, fm.get("status", "?"), fn, read_fn, handler, fields, selector))
         except Skip as e:
             skipped.append((fn, str(e)))
     return msgs, skipped
@@ -286,14 +302,15 @@ def min_bits(msg):
 
 def emit_message(msg):
     L = []
-    L.append(f"/// 0x{msg.opcode:04X} {msg.name} (S2C).")
+    c2s = msg.selector is not None
+    L.append(f"/// 0x{msg.opcode:04X} {msg.name} ({'C2S' if c2s else 'S2C'}).")
     L.append("///")
     L.append(f"/// Spec: `spec/protocol/{msg.spec_file}` (status {msg.status}).")
     fns = []
     if msg.read_fn:
-        fns.append(f"read `{msg.read_fn}`")
+        fns.append(f"{'write' if c2s else 'read'} `{msg.read_fn}`")
     if msg.handler:
-        fns.append(f"handler `{msg.handler}`")
+        fns.append(f"{'sender' if c2s else 'handler'} `{msg.handler}`")
     if fns:
         L.append("///")
         L.append(f"/// Client functions: {'; '.join(fns)}.")
@@ -384,7 +401,7 @@ def emit_message(msg):
     L.append(f"impl Message for {msg.name} {{")
     L.append(f"    const OPCODE: u16 = 0x{msg.opcode:04X};")
     L.append(f'    const NAME: &\'static str = "{msg.name}";')
-    L.append("    const DIRECTION: Direction = Direction::S2c;")
+    L.append(f"    const DIRECTION: Direction = Direction::{'C2s' if msg.selector is not None else 'S2c'};")
     L.append("}")
     L.append("")
     return "\n".join(L)
@@ -532,10 +549,14 @@ def emit_router(text, msgs):
         if op not in ext_ops and not line.endswith("// ext"):
             routes[op] = line
     for m in msgs:
+        if m.selector is None:
+            route = ("S2c", "None", "0x03DC", "true", "false")
+        else:
+            route = ("C2s", f"Some({m.selector})", "0x038C", "false", "true")
         routes[m.opcode] = (
-            f'    Route {{ opcode: 0x{m.opcode:04X}, name: "{m.name}", direction: Direction::S2c, scope: Scope::Session, '
-            "selector: None, states: &[ConnState::World], carriers: &[0x03DC], next_state: None, "
-            "client_reads: true, client_writes: false },"
+            f'    Route {{ opcode: 0x{m.opcode:04X}, name: "{m.name}", direction: Direction::{route[0]}, scope: Scope::Session, '
+            f"selector: {route[1]}, states: &[ConnState::World], carriers: &[{route[2]}], next_state: None, "
+            f"client_reads: {route[3]}, client_writes: {route[4]} }},"
         )
     lines = [routes[op] for op in sorted(routes)]
     return head + sep + "\n".join(lines) + "\n" + sep2 + tail

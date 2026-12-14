@@ -10,6 +10,16 @@ fn roundtrip_0070_movement_send_interval_update() {
 }
 
 #[test]
+fn roundtrip_0093_cancel_commodity_order() {
+    roundtrip::<CancelCommodityOrder>();
+}
+
+#[test]
+fn roundtrip_0094_cancel_item_auction() {
+    roundtrip::<CancelItemAuction>();
+}
+
+#[test]
 fn roundtrip_00a9_challenge_shared_prompt() {
     roundtrip::<ChallengeSharedPrompt>();
 }
@@ -35,8 +45,28 @@ fn roundtrip_0100_countdown_timer() {
 }
 
 #[test]
+fn roundtrip_0103_galactic_archive_unlock_request() {
+    roundtrip::<GalacticArchiveUnlockRequest>();
+}
+
+#[test]
 fn roundtrip_0104_galactic_archive_article_update() {
     roundtrip::<GalacticArchiveArticleUpdate>();
+}
+
+#[test]
+fn roundtrip_0105_galactic_archive_set_viewed() {
+    roundtrip::<GalacticArchiveSetViewed>();
+}
+
+#[test]
+fn roundtrip_010c_show_guild_holomark() {
+    roundtrip::<ShowGuildHolomark>();
+}
+
+#[test]
+fn roundtrip_012b_set_player_preference_option() {
+    roundtrip::<SetPlayerPreferenceOption>();
 }
 
 #[test]
@@ -70,8 +100,23 @@ fn roundtrip_013e_pvp_flag_cooldown_set() {
 }
 
 #[test]
+fn roundtrip_0141_rapid_transport_request() {
+    roundtrip::<RapidTransportRequest>();
+}
+
+#[test]
+fn roundtrip_0153_reset_single_instance() {
+    roundtrip::<ResetSingleInstance>();
+}
+
+#[test]
 fn roundtrip_0158_show_instance_restricted_dialog() {
     roundtrip::<ShowInstanceRestrictedDialog>();
+}
+
+#[test]
+fn roundtrip_016f_set_class_innate_ability_index() {
+    roundtrip::<SetClassInnateAbilityIndex>();
 }
 
 #[test]
@@ -82,6 +127,16 @@ fn roundtrip_0171_player_phase_masks() {
 #[test]
 fn roundtrip_0172_quest_world_state_update() {
     roundtrip::<QuestWorldStateUpdate>();
+}
+
+#[test]
+fn roundtrip_0173_toggle_pvp_flags() {
+    roundtrip::<TogglePvpFlags>();
+}
+
+#[test]
+fn roundtrip_017a_activate_toggled_spell() {
+    roundtrip::<ActivateToggledSpell>();
 }
 
 #[test]
@@ -97,6 +152,31 @@ fn roundtrip_01a4_elder_points_gained() {
 #[test]
 fn roundtrip_01ae_vanity_pet_unlocked() {
     roundtrip::<VanityPetUnlocked>();
+}
+
+#[test]
+fn roundtrip_023c_client_event_telemetry() {
+    roundtrip::<ClientEventTelemetry>();
+}
+
+#[test]
+fn roundtrip_023f_network_bandwidth_stats() {
+    roundtrip::<NetworkBandwidthStats>();
+}
+
+#[test]
+fn roundtrip_0240_client_frame_performance_stats() {
+    roundtrip::<ClientFramePerformanceStats>();
+}
+
+#[test]
+fn roundtrip_0248_set_client_option_flags() {
+    roundtrip::<SetClientOptionFlags>();
+}
+
+#[test]
+fn roundtrip_0249_set_combat_log_disable_flags() {
+    roundtrip::<SetCombatLogDisableFlags>();
 }
 
 #[test]
@@ -145,6 +225,16 @@ fn roundtrip_03cb_friendship_type_updated() {
 }
 
 #[test]
+fn roundtrip_03e6_request_commodity_info() {
+    roundtrip::<RequestCommodityInfo>();
+}
+
+#[test]
+fn roundtrip_0411_group_goto_instance() {
+    roundtrip::<GroupGotoInstance>();
+}
+
+#[test]
 fn roundtrip_0414_group_instance_difficulty_changed() {
     roundtrip::<GroupInstanceDifficultyChanged>();
 }
@@ -157,6 +247,16 @@ fn roundtrip_042a_group_leader_phase_changed() {
 #[test]
 fn roundtrip_0462_group_max_size_changed() {
     roundtrip::<GroupMaxSizeChanged>();
+}
+
+#[test]
+fn roundtrip_0490_guild_invite_respond() {
+    roundtrip::<GuildInviteRespond>();
+}
+
+#[test]
+fn roundtrip_0549_i_c_comm_leave_channel() {
+    roundtrip::<ICCommLeaveChannel>();
 }
 
 #[test]
@@ -175,8 +275,18 @@ fn roundtrip_0555_instance_set_busy() {
 }
 
 #[test]
+fn roundtrip_055e_place_item_auction_bid() {
+    roundtrip::<PlaceItemAuctionBid>();
+}
+
+#[test]
 fn roundtrip_0566_mail_item_deprecation_alert() {
     roundtrip::<MailItemDeprecationAlert>();
+}
+
+#[test]
+fn roundtrip_0571_set_current_input_key_set() {
+    roundtrip::<SetCurrentInputKeySet>();
 }
 
 #[test]
@@ -225,6 +335,11 @@ fn roundtrip_0623_match_vote_surrender_result() {
 }
 
 #[test]
+fn roundtrip_0624_match_cast_vote_surrender() {
+    roundtrip::<MatchCastVoteSurrender>();
+}
+
+#[test]
 fn roundtrip_0628_matching_average_wait_time_update() {
     roundtrip::<MatchingAverageWaitTimeUpdate>();
 }
@@ -232,6 +347,11 @@ fn roundtrip_0628_matching_average_wait_time_update() {
 #[test]
 fn roundtrip_068b_pet_customization_failed() {
     roundtrip::<PetCustomizationFailed>();
+}
+
+#[test]
+fn roundtrip_06dc_post_item_auction() {
+    roundtrip::<PostItemAuction>();
 }
 
 #[test]
@@ -250,6 +370,11 @@ fn roundtrip_06f9_public_event_objective_start_notify() {
 }
 
 #[test]
+fn roundtrip_06fa_public_event_request_scoreboard() {
+    roundtrip::<PublicEventRequestScoreboard>();
+}
+
+#[test]
 fn roundtrip_0700_active_public_event_state() {
     roundtrip::<ActivePublicEventState>();
 }
@@ -260,6 +385,21 @@ fn roundtrip_0737_generic_map_node_state() {
 }
 
 #[test]
+fn roundtrip_0754_generic_map_node_select() {
+    roundtrip::<GenericMapNodeSelect>();
+}
+
+#[test]
+fn roundtrip_07a5_player_level_up_broadcast_request() {
+    roundtrip::<PlayerLevelUpBroadcastRequest>();
+}
+
+#[test]
+fn roundtrip_07cc_request_reward_rotation_update() {
+    roundtrip::<RequestRewardRotationUpdate>();
+}
+
+#[test]
 fn roundtrip_07e5_destination_arrow_update() {
     roundtrip::<DestinationArrowUpdate>();
 }
@@ -267,6 +407,16 @@ fn roundtrip_07e5_destination_arrow_update() {
 #[test]
 fn roundtrip_081c_spline_destroy() {
     roundtrip::<SplineDestroy>();
+}
+
+#[test]
+fn roundtrip_081d_spline_keep_alive_query() {
+    roundtrip::<SplineKeepAliveQuery>();
+}
+
+#[test]
+fn roundtrip_082f_summon_vanity_pet() {
+    roundtrip::<SummonVanityPet>();
 }
 
 #[test]
