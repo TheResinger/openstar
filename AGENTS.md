@@ -118,6 +118,10 @@ The renderer can be checked without anyone looking at the screen:
   that character and prints the decoded `ServerChangeWorld`, its World.tbl row
   and the terrain under the spawn. `--dump-spawn <world> <x> <y> <z>` prints
   that spawn report offline for any position.
+- Frame profiling (`crates/client/src/frame_profile.rs`, log target `perf`):
+  `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
+  average and worst time (world tick, Lua, egui, and the renderer's fence
+  wait, scene update, recording, submit) every N frames.
 - Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
   `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
   `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning

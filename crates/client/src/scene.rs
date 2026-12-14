@@ -1814,15 +1814,13 @@ impl Scene {
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
     /// with a bound colour+depth attachment of the pipeline's formats).
-    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D) {
+    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame) {
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
-        let frame = self.frame();
         let camera = &frame.camera;
         // Both PreGame screens look through a model-attached camera.
         let fov_y = camera.fov_for_aspect(aspect);
-        let proj = Mat4::perspective_rh(fov_y, aspect, frame.near, frame.far);
-        let view_proj = proj * camera.view();
+        let view_proj = view_projection(camera, aspect, frame.near, frame.far);
 
         // The sky is a direction-only dome: the camera sits at the sky's origin
         // and only rotates, so sky models show at their authored angular size
@@ -1842,17 +1840,24 @@ impl Scene {
             set_viewport(device, cb, extent);
 
             // Sky first (unlit, no depth).
-            self.draw_sky(cb, &frame, sky_proj, view_rot, camera.forward);
+            self.draw_sky(cb, frame, sky_proj, view_rot, camera.forward);
+            // Each item's matrices, once for all four blend passes: the MVP
+            // and the camera in the mesh's model space, for the layered
+            // path's fades (the eye, and the view direction mapped so that
+            // dot(model offset, it) is the world view depth).
+            let placed: Vec<(Mat4, Vec3, Vec3)> = frame
+                .items
+                .iter()
+                .map(|&(_, world, _)| {
+                    let eye = world.inverse().transform_point3(camera.eye);
+                    let forward = Mat3::from_mat4(world).transpose() * camera.forward;
+                    (view_proj * world, eye, forward)
+                })
+                .collect();
             // Then the scene, one blend pass at a time across every mesh, so
             // translucent surfaces land over all the opaque ones.
             for blend in Blend::DRAW_ORDER {
-                for (item, &(mesh, world, cull)) in frame.items.iter().enumerate() {
-                    // The camera in the mesh's model space, for the layered
-                    // path's fades: the eye, and the view direction mapped so
-                    // that dot(model offset, it) is the world view depth.
-                    let eye = world.inverse().transform_point3(camera.eye);
-                    let forward = Mat3::from_mat4(world).transpose() * camera.forward;
-                    let mvp = view_proj * world;
+                for (item, (&(mesh, _, cull), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
                     self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item as u32);
                 }
             }
@@ -1863,9 +1868,8 @@ impl Scene {
     /// any rendering pass and before [`Scene::draw`] in the same command
     /// buffer: the client redraws its env map every frame (`FUN_1407cd580`),
     /// one 90° camera per face at the sky's origin.
-    pub fn draw_env(&self, cb: vk::CommandBuffer) {
+    pub fn draw_env(&self, cb: vk::CommandBuffer, frame: &Frame) {
         let device = &self.device;
-        let frame = self.frame();
         let extent = vk::Extent2D { width: ENV_SIZE, height: ENV_SIZE };
         let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 5000.0);
         self.env_map.begin(device, cb);
@@ -1901,7 +1905,7 @@ impl Scene {
                     &[],
                 );
                 set_viewport(device, cb, extent);
-                self.draw_sky(cb, &frame, proj, env_map::face_view(face), forward);
+                self.draw_sky(cb, frame, proj, env_map::face_view(face), forward);
                 device.cmd_end_rendering(cb);
             }
         }
@@ -1909,11 +1913,13 @@ impl Scene {
     }
 
     /// This frame's camera and depth-tested items, with set 3 written for
-    /// them. Safe to write: the renderer waited on the in-flight fence first,
-    /// and every call in one frame writes the same contents.
-    fn frame(&self) -> Frame<'_> {
+    /// them. Build it once per frame, after [`Scene::update`], and pass it to
+    /// [`Scene::draw_env`] and [`Scene::draw`]. Safe to write: the renderer
+    /// waited on the in-flight fence first.
+    pub fn frame(&self, extent: vk::Extent2D) -> Frame<'_> {
         if let Some(w) = &self.world {
-            return w.frame(self.character.as_ref());
+            let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
+            return w.frame(self.character.as_ref(), aspect);
         }
         let elapsed = self.start.elapsed().as_secs_f32();
         let (camera, stage) = self.camera(elapsed);
@@ -2109,7 +2115,7 @@ impl Scene {
 }
 
 /// What [`Scene::frame`] sets up for one frame's draws.
-struct Frame<'a> {
+pub struct Frame<'a> {
     camera: CameraPose,
     /// Depth-tested items: (mesh, model-to-world, cull). Their set-3 matrices
     /// come first, then the sky meshes'.
@@ -2125,6 +2131,33 @@ struct Frame<'a> {
 /// The legacy path's stand-in light (skies ignore it; characters still use it
 /// until the CC_LIT rigs' M3 lights are decoded).
 const LEGACY_LIGHT: Vec3 = Vec3::new(0.398_014_88, 0.597_022_3, 0.696_526_03); // (0.4, 0.6, 0.7) normalized
+
+/// The scene camera's projection times its view, as [`Scene::draw`] uses it.
+fn view_projection(camera: &CameraPose, aspect: f32, near: f32, far: f32) -> Mat4 {
+    Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, near, far) * camera.view()
+}
+
+/// A view frustum's six planes (`xyz · p + w >= 0` inside), from a
+/// `view_proj` with glam's 0..1 clip depth (Gribb and Hartmann).
+pub(crate) struct Frustum {
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    pub(crate) fn new(view_proj: Mat4) -> Frustum {
+        let (r0, r1, r2, r3) = (view_proj.row(0), view_proj.row(1), view_proj.row(2), view_proj.row(3));
+        let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| {
+            let len = p.truncate().length();
+            if len > 0.0 { p / len } else { p }
+        });
+        Frustum { planes }
+    }
+
+    /// False only when the sphere is wholly outside one plane.
+    pub(crate) fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
+        self.planes.iter().all(|p| p.truncate().dot(center) + p.w >= -radius)
+    }
+}
 
 fn set_viewport(device: &ash::Device, cb: vk::CommandBuffer, extent: vk::Extent2D) {
     let viewport = vk::Viewport {

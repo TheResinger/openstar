@@ -423,8 +423,12 @@ impl GfxContext {
         ui_frame: Option<(&DrawList, &mut GlyphAtlas)>,
     ) -> Result<()> {
         unsafe {
-            self.device.wait_for_fences(&[self.in_flight], true, u64::MAX)?;
+            {
+                let _t = crate::frame_profile::span("  fence wait");
+                self.device.wait_for_fences(&[self.in_flight], true, u64::MAX)?;
+            }
 
+            let prep_span = crate::frame_profile::span("  ui/egui upload");
             // The last frame is done: UI uploads may replace what it used.
             // Without a draw list this frame there is no UI (the last one's
             // vertices are not drawn again).
@@ -444,6 +448,8 @@ impl GfxContext {
                     .map_err(|e| anyhow!("egui set_textures: {e}"))?;
             }
 
+            drop(prep_span);
+            let acquire_span = crate::frame_profile::span("  acquire");
             let acquire = self.swapchain_loader.acquire_next_image(
                 self.swapchain,
                 u64::MAX,
@@ -459,7 +465,9 @@ impl GfxContext {
                 Err(e) => return Err(e.into()),
             };
 
+            drop(acquire_span);
             self.device.reset_fences(&[self.in_flight])?;
+            let record_span = crate::frame_profile::span("  record");
 
             let cb = self.command_buffer;
             self.device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty())?;
@@ -494,13 +502,16 @@ impl GfxContext {
             // waited on the in-flight fence above, so the GPU is done reading the
             // host-mapped skin buffer this writes.
             if let Some(scene) = self.scene.as_mut() {
+                let _t = crate::frame_profile::span("  scene update");
                 scene.update();
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
             if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_ref()) {
+                // This frame's items and lighting, shared by both passes.
+                let frame = scene.frame(extent);
                 // The sky environment cube the scene's lighting reflects.
-                scene.draw_env(cb);
+                scene.draw_env(cb, &frame);
                 post.begin_scene(cb);
 
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
@@ -528,7 +539,7 @@ impl GfxContext {
                     .depth_attachment(&depth_attachment);
 
                 self.device.cmd_begin_rendering(cb, &rendering_info);
-                scene.draw(cb, extent);
+                scene.draw(cb, extent, &frame);
                 self.device.cmd_end_rendering(cb);
 
                 // Bloom and the colour grade write the frame.
@@ -624,6 +635,8 @@ impl GfxContext {
             };
 
             self.device.end_command_buffer(cb)?;
+            drop(record_span);
+            let submit_span = crate::frame_profile::span("  submit+present");
 
             let wait_sems = [self.image_available];
             let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
@@ -650,6 +663,7 @@ impl GfxContext {
                 Err(e) => return Err(e.into()),
             }
 
+            drop(submit_span);
             if !textures_delta.free.is_empty() {
                 self.egui().free_textures(textures_delta.free.as_slice()).map_err(|e| anyhow!("egui free_textures: {e}"))?;
             }
