@@ -20,13 +20,20 @@ pub struct DataConfig {
 }
 
 impl DataConfig {
-    pub fn load(path: &str) -> Self {
+    /// Read `path`. A missing file gives the defaults; a file that does not
+    /// parse is an error, since falling back would silently ignore the
+    /// configured `data_path` (a Windows path in a basic string, e.g.
+    /// `"D:\WildStar"`, is the usual cause: `\W` is not a TOML escape).
+    pub fn load(path: &str) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(s) => toml::from_str(&s).unwrap_or_else(|e| {
-                log::warn!("client config parse error ({e}); using data defaults");
-                DataConfig::default()
+            Ok(s) => toml::from_str(&s).map_err(|e| {
+                anyhow::anyhow!(
+                    "cannot parse {path}: {e}\n\
+                     hint: write Windows paths with forward slashes (\"D:/WildStar/Patch\") \
+                     or in single quotes ('D:\\WildStar\\Patch')"
+                )
             }),
-            Err(_) => DataConfig::default(),
+            Err(_) => Ok(DataConfig::default()),
         }
     }
 
@@ -36,16 +43,23 @@ impl DataConfig {
     /// (e.g. Linux next to the Windows install) point elsewhere without editing
     /// the checked-in config.
     pub fn resolve_data_dir(&self) -> PathBuf {
+        self.resolve_data_dir_with_source().0
+    }
+
+    /// [`Self::resolve_data_dir`] plus where the choice came from, for error
+    /// messages.
+    pub fn resolve_data_dir_with_source(&self) -> (PathBuf, &'static str) {
         if let Some(path) = std::env::var_os("OPENSTAR_DATA_PATH") {
-            return PathBuf::from(path);
+            return (PathBuf::from(path), "OPENSTAR_DATA_PATH");
         }
         if let Some(path) = &self.data_path {
-            return PathBuf::from(path);
+            return (PathBuf::from(path), "data_path in config/client.toml");
         }
-        match std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
+        let dir = match std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
             Some(dir) => dir.join(DEFAULT_DATA_DIR),
             None => PathBuf::from(".").join(DEFAULT_DATA_DIR),
-        }
+        };
+        (dir, "default: 'Patch' next to the executable (data_path unset)")
     }
 }
 
@@ -62,6 +76,17 @@ mod tests {
         "#;
         let cfg: DataConfig = toml::from_str(toml).unwrap();
         assert_eq!(cfg.resolve_data_dir(), PathBuf::from("D:/WildStar/Patch"));
+    }
+
+    #[test]
+    fn backslash_path_in_basic_string_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("openstar-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("client.toml");
+        std::fs::write(&file, "data_path = \"D:\\WildStar\\Patch\"\n").unwrap();
+        let err = DataConfig::load(file.to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("forward slashes"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
