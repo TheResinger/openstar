@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, CancelPendingWorldRemoval0687, CancelPendingWorldRemoval0688, PendingWorldRemovalWarning,
+    AnyMessage, CancelPendingWorldRemoval0687, CharacterInitialize, CancelPendingWorldRemoval0688, PendingWorldRemovalWarning,
     WorldSettings,
 };
 use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
@@ -98,4 +98,15 @@ fn clearing_the_nav_point() {
     eval(&rt, "GameLib.ClearNavPoint()");
     assert_eq!(log(&rt), r#"String("NavPointCleared")"#);
     assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+}
+
+#[test]
+fn the_realm_pvp_flag_comes_from_character_initialize() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GameLib.IsPvpServer()"), "Boolean(false)");
+    units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize { unknown_4f4: true, ..Default::default() }));
+    assert_eq!(eval(&rt, "return GameLib.IsPvpServer()"), "Boolean(true)");
+    // A world change keeps it (only 0x025E writes it).
+    units.clear();
+    assert_eq!(eval(&rt, "return GameLib.IsPvpServer()"), "Boolean(true)");
 }

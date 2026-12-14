@@ -10,6 +10,9 @@
 //!   and 0x0687 / 0x0688 (`FUN_1403c8690`) clear it and fire `PendingWorldRemovalCancel`.
 //!   `GetPendingRemovalWarningRemaining` (`0x1406f5690`) is the whole seconds left (0 with no timer), and
 //!   `LeavePendingRemovalInstance` (`FUN_1406f56f0`) sends 0x057C only while the timer runs.
+//! - 0x025E CharacterInitialize (`FUN_1403b5f80`) copies its bit at `+0x4f4` (`unknown_4f4`) to world `+0x751c`
+//!   (`0x1403b6234`), the realm's PvP flag; `IsPvpServer` (`0x140701310`) returns whether it is non-zero. It is
+//!   not the player's own PvP flag (`unit + 0x15a8`). Only 0x025E writes it, once per session.
 //! - The nav point (world `+0x7ee0..+0x7ef4`): `IsNavPointSet` (`0x140704df0`) reads the flag at `+0x7ef4`,
 //!   `ClearNavPoint` (`FUN_140705210`) zeroes the point and flag and fires `NavPointCleared`.
 //!
@@ -43,11 +46,13 @@ pub struct WorldState {
     pub removal: Option<(u32, u32)>,
     /// `+0x7ef4`.
     pub nav_point_set: bool,
+    /// `+0x751c`, from 0x025E.
+    pub pvp_server: bool,
 }
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, pvp_server: false }
     }
 }
 
@@ -66,6 +71,11 @@ impl Units {
     }
 
     /// A world change (0x00AD): the difficulty is `None` until the next 0x00F1.
+    /// 0x025E's realm PvP flag (`world + 0x751c`).
+    pub(crate) fn set_pvp_server(&self, pvp: bool) {
+        self.world.borrow_mut().pvp_server = pvp;
+    }
+
     pub(crate) fn world_changed(&self) {
         self.world.borrow_mut().difficulty = DIFFICULTY_NONE;
     }
@@ -129,6 +139,7 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
             Ok(())
         })?,
     )?;
+    t.set("IsPvpServer", lua.create_function(move |lua, ()| Ok(state(lua).pvp_server))?)?;
     t.set("IsNavPointSet", lua.create_function(move |lua, ()| Ok(state(lua).nav_point_set))?)?;
     t.set(
         "ClearNavPoint",
