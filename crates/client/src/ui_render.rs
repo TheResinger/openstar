@@ -7,8 +7,10 @@
 //! texture re-uploaded whenever new glyphs were rasterised.
 //!
 //! All uploads and buffer replacements happen in [`UiRenderer::prepare`],
-//! which the frame calls after waiting on its in-flight fence, so nothing the
-//! GPU is still reading is freed (single frame in flight, see renderer.rs).
+//! which the frame calls after waiting on its slot's in-flight fence. Each
+//! frame slot has its own vertex buffer, and a replaced glyph atlas is freed
+//! only once that slot comes round again, when no frame in flight can still
+//! read it (two frames in flight, see renderer.rs).
 
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -22,7 +24,7 @@ use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{DrawList, TexRef};
 use openstar_vfs::FileSystem;
 
-use crate::scene::{texture_barrier, upload_buffer, GpuBuffer};
+use crate::scene::{texture_barrier, upload_buffer, GpuBuffer, FRAMES_IN_FLIGHT};
 
 const SHADER_WGSL: &str = include_str!("ui.wgsl");
 /// Descriptor sets the pool can hold (one per loaded texture + the atlas).
@@ -83,7 +85,12 @@ pub struct UiRenderer {
     textures: HashMap<Arc<str>, TexState>,
     requests: Option<Sender<Arc<str>>>,
     decoded: Option<Receiver<Decoded>>,
-    vertices: Option<(GpuBuffer, usize)>,
+    /// Each frame slot's vertex buffer and its capacity in bytes.
+    vertices: [Option<(GpuBuffer, usize)>; FRAMES_IN_FLIGHT],
+    /// The slot [`UiRenderer::prepare`] last built.
+    slot: usize,
+    /// Textures replaced in each slot, freed when that slot is prepared again.
+    retired: [Vec<Tex>; FRAMES_IN_FLIGHT],
     draws: Vec<Draw>,
 }
 
@@ -194,7 +201,9 @@ impl UiRenderer {
             textures: HashMap::new(),
             requests,
             decoded,
-            vertices: None,
+            vertices: Default::default(),
+            slot: 0,
+            retired: Default::default(),
             draws: Vec::new(),
         })
     }
@@ -207,15 +216,21 @@ impl UiRenderer {
             .count()
     }
 
-    /// Upload what changed and build this frame's vertices. Call after the
-    /// frame's fence wait and before recording [`draw`](Self::draw).
+    /// Upload what changed and build frame slot `slot`'s vertices. Call
+    /// after that slot's fence wait and before recording [`draw`](Self::draw).
     pub fn prepare(
         &mut self,
+        slot: usize,
         queue: vk::Queue,
         command_pool: vk::CommandPool,
         list: &DrawList,
         atlas: &mut GlyphAtlas,
     ) -> Result<()> {
+        self.slot = slot;
+        // Both frames that could have read these have finished.
+        for t in std::mem::take(&mut self.retired[slot]) {
+            self.free_tex(t);
+        }
         self.receive_textures(queue, command_pool)?;
 
         let dirty = atlas.take_dirty();
@@ -280,9 +295,9 @@ impl UiRenderer {
         let bytes = unsafe {
             std::slice::from_raw_parts(verts.as_ptr() as *const u8, std::mem::size_of_val(&verts[..]))
         };
-        let fits = self.vertices.as_ref().is_some_and(|(_, cap)| *cap >= bytes.len());
+        let fits = self.vertices[slot].as_ref().is_some_and(|(_, cap)| *cap >= bytes.len());
         if !fits {
-            if let Some((buf, _)) = self.vertices.take() {
+            if let Some((buf, _)) = self.vertices[slot].take() {
                 self.free_buffer(buf);
             }
             let cap = bytes.len().next_power_of_two().max(64 * 1024);
@@ -293,9 +308,9 @@ impl UiRenderer {
                 vk::BufferUsageFlags::VERTEX_BUFFER,
                 "ui.vertices",
             )?;
-            self.vertices = Some((buf, cap));
+            self.vertices[slot] = Some((buf, cap));
         }
-        let (buf, _) = self.vertices.as_mut().unwrap();
+        let (buf, _) = self.vertices[slot].as_mut().unwrap();
         let slice = buf
             .allocation
             .as_mut()
@@ -307,7 +322,7 @@ impl UiRenderer {
 
     /// Record the draws inside an active colour-only rendering pass.
     pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D) {
-        let Some((buf, _)) = &self.vertices else { return };
+        let Some((buf, _)) = &self.vertices[self.slot] else { return };
         if self.draws.is_empty() {
             return;
         }
@@ -402,8 +417,9 @@ impl UiRenderer {
                 self.copy_to_image(queue, pool, image, atlas.width, atlas.height, atlas.pixels(), false)
             }
             _ => {
+                // The other frame in flight may still sample the old one.
                 if let Some(old) = self.atlas.take() {
-                    self.free_tex(old);
+                    self.retired[self.slot].push(old);
                 }
                 let t = self.create_texture(
                     queue,
@@ -641,7 +657,10 @@ impl Drop for UiRenderer {
         if let Some(a) = self.atlas.take() {
             self.free_tex(a);
         }
-        if let Some((buf, _)) = self.vertices.take() {
+        for t in self.retired.iter_mut().flat_map(std::mem::take).collect::<Vec<_>>() {
+            self.free_tex(t);
+        }
+        for (buf, _) in self.vertices.iter_mut().filter_map(Option::take).collect::<Vec<_>>() {
             self.free_buffer(buf);
         }
         unsafe {
