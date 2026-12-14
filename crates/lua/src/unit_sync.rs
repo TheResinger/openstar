@@ -101,6 +101,7 @@ impl Units {
             AnyMessage::UnitPostureStateUpdate(m) => {
                 self.update(m.unit_id, |u| u.posture = m.state_enum.into());
             }
+            AnyMessage::DialogEnd(_) => self.dialog_ended(),
             other => return self.apply_spell(other),
         }
         true

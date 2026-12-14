@@ -20,6 +20,7 @@ use crate::buff::Buff;
 use crate::cast::{Cast, CombatEvent, PendingCast};
 use crate::combat_state::Cooldown;
 use crate::death::DeathTracker;
+use crate::dialog::DialogTracker;
 use crate::item::ItemInstance;
 use crate::money::Wallet;
 use crate::ui_event::{CastResultRow, CcStateNames, UiEvent};
@@ -222,6 +223,8 @@ pub struct Units {
     pub(crate) creatures: Option<CreatureStats>,
     /// The local player's death state (`world + 0x1b48..0x1b88`).
     pub(crate) death: RefCell<DeathTracker>,
+    /// The NPC dialog (`DAT_140c7dc60`).
+    pub(crate) dialog: RefCell<DialogTracker>,
     /// The local player's currencies (`world + 0x15f0`, account `mgr + 0xd0`).
     pub(crate) wallet: RefCell<Wallet>,
     /// The local player's items by guid (`world + 0xa0`).
@@ -278,6 +281,7 @@ impl Units {
             open_tag: HashSet::new(),
             creatures: None,
             death: RefCell::new(DeathTracker::default()),
+            dialog: RefCell::new(DialogTracker::default()),
             wallet: RefCell::new(Wallet::default()),
             inventory: RefCell::new(HashMap::new()),
             requests: RefCell::new(Vec::new()),
