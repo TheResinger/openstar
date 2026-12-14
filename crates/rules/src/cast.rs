@@ -46,9 +46,32 @@ pub struct SpellCast {
     /// `Spell4.spellCoolDownId00..02`: the cooldown groups (`SpellCoolDown.tbl`) the spell shares, 0 for none.
     /// `Spell:GetCooldownRemaining` (`FUN_1405ea720`) reads them in order and stops at the first 0.
     pub cooldown_ids: [u32; 3],
+    /// `Spell4.spellCoolDown`, the spell's own cooldown in ms (the first word of the spell's cooldown record,
+    /// `spell + 0x38`, whose next three are [`Self::cooldown_ids`]). **PROVISIONAL**: where that record is built
+    /// was not traced; the layout is read from how `FUN_1405ea630` and `FUN_1405ea720` use it.
+    pub cooldown_ms: u32,
+    /// `Spell4.spell4TagId00..04` (descriptor `+0x198`). The client keeps a tag only when `Spell4Tag.tbl` has its
+    /// row; build 16042 has rows 1, 2 and 7, the only tags read here, so they are taken as they are.
+    pub tags: [u32; 5],
 }
 
+/// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
+pub const COOLDOWN_REDUCTION_TAGS: [u32; 3] = [1, 2, 7];
+
 impl SpellCast {
+    /// `FUN_1404823c0`: whether `CooldownReductionModifier` applies, i.e. one of the spell's tags is 1, 2 or 7.
+    pub fn cooldown_reducible(&self) -> bool {
+        self.tags.iter().any(|t| COOLDOWN_REDUCTION_TAGS.contains(t))
+    }
+
+    /// `Spell:GetCooldownTime` (`FUN_1405ea630`) in ms, for a caster whose `CooldownReductionModifier` (property
+    /// 136, `unit + 0xa04`) is `cdr`: the spell's cooldown, times `cdr` when [`Self::cooldown_reducible`] and
+    /// truncated. The client then applies the caster's cooldown modifiers (`unit + 0x1610`, `FUN_14046a890`),
+    /// which Openstar does not track: what fills that list is not known.
+    pub fn cooldown_time_ms(&self, cdr: f32) -> u32 {
+        if self.cooldown_reducible() { (self.cooldown_ms as f32 * cdr) as u32 } else { self.cooldown_ms }
+    }
+
     /// The channel record (spell info `+ 0x50`). **PROVISIONAL**: when the client builds it was not traced; this
     /// takes a spell with a channel pulse and maximum time as having one.
     fn channel(&self) -> Option<(u32, u32, u32)> {
@@ -155,6 +178,14 @@ impl SpellCasts {
         let max = column(spell4, "channelMaxTime")?;
         let pulse = column(spell4, "channelPulseTime")?;
         let tier = column(spell4, "tierIndex")?;
+        let cooldown_ms = column(spell4, "spellCoolDown")?;
+        let tag_cols = [
+            column(spell4, "spell4TagId00")?,
+            column(spell4, "spell4TagId01")?,
+            column(spell4, "spell4TagId02")?,
+            column(spell4, "spell4TagId03")?,
+            column(spell4, "spell4TagId04")?,
+        ];
         let cooldown = [
             column(spell4, "spellCoolDownId00")?,
             column(spell4, "spellCoolDownId01")?,
@@ -179,6 +210,8 @@ impl SpellCasts {
                     channel_pulse_time_ms: spell4.u32(r, pulse),
                     name_text_id,
                     cooldown_ids: cooldown.map(|c| spell4.u32(r, c)),
+                    cooldown_ms: spell4.u32(r, cooldown_ms),
+                    tags: tag_cols.map(|c| spell4.u32(r, c)),
                 },
             );
         }
@@ -210,5 +243,22 @@ impl SpellCasts {
 
     pub fn is_empty(&self) -> bool {
         self.spells.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod cooldown_tests {
+    use super::*;
+
+    #[test]
+    fn cooldown_reduction_applies_to_tagged_spells_only() {
+        let mut s = SpellCast { cooldown_ms: 24_000, tags: [2, 0, 0, 0, 0], ..Default::default() };
+        assert!(s.cooldown_reducible());
+        assert_eq!(s.cooldown_time_ms(0.85), 20_400);
+        s.tags = [3, 5, 0, 0, 0];
+        assert!(!s.cooldown_reducible());
+        assert_eq!(s.cooldown_time_ms(0.85), 24_000);
+        s.tags = [0, 0, 0, 0, 7];
+        assert_eq!(s.cooldown_time_ms(1.0), 24_000);
     }
 }

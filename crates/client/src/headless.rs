@@ -897,13 +897,15 @@ impl Session {
         println!("{} abilit{} (spec {}):", list.len(), if list.len() == 1 { "y" } else { "ies" }, self.units.spec() + 1);
         for a in list {
             let cooldown = a.spell4_id.map_or(0, |s| self.units.cooldown_remaining_ms(s));
+            let total = a.spell4_id.map_or(0, |s| self.units.cooldown_time_ms(s));
             println!(
-                "  [{}] Spell4Base {} tier {} -> Spell4 {}{}",
+                "  [{}] Spell4Base {} tier {} -> Spell4 {}{}{}",
                 a.index,
                 a.spell4_base_id,
                 a.tier,
                 a.spell4_id.map_or("?".into(), |s| s.to_string()),
-                if cooldown > 0 { format!(" (cooldown {:.1} s)", cooldown as f32 / 1000.0) } else { String::new() }
+                if total > 0 { format!(", cooldown {:.1} s", total as f32 / 1000.0) } else { String::new() },
+                if cooldown > 0 { format!(" ({:.1} s left)", cooldown as f32 / 1000.0) } else { String::new() }
             );
         }
     }
@@ -939,6 +941,15 @@ impl Session {
             if u.in_combat { " in-combat" } else { "" },
             if u.dead { " dead" } else { "" },
         );
+        let resources: Vec<String> = (0..11)
+            .filter_map(|i| {
+                let max = u.props.get(openstar_lua::openstar_rules::unit::prop::RESOURCE_MAX[i]);
+                (u.resources[i] != 0.0 || max != 0.0).then(|| format!("{i}: {}/{}", u.resources[i], max))
+            })
+            .collect();
+        if !resources.is_empty() {
+            println!("  resources {}", resources.join(", "));
+        }
         if u.creature_id != 0 {
             // The unit's properties next to what the creature tables alone give, to tell the server's overrides
             // from the client's synthesis.

@@ -186,3 +186,39 @@ fn lua_vitals() {
     assert_eq!(num("gone:GetInterruptArmorValue()"), 0.0);
     assert!(matches!(eval("gone:IsDead()"), mlua::Value::Boolean(false)));
 }
+
+#[test]
+fn lua_class_resources() {
+    let units = store();
+    let m = RegisterWorldUnit {
+        unit_id: 0x10,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        entries_88: vec![float(2, 480.0), float(9, 150.5)],
+        // ResourceMax_0 (property 9) and ResourceMax_7 (property 38).
+        entries_a8: vec![property(9, 500.0), property(38, 200.0)],
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::RegisterWorldUnit(m));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.lua().globals().set("u", rt.unit(0x10).unwrap()).unwrap();
+    rt.lua().globals().set("gone", rt.unit(0x99).unwrap()).unwrap();
+    let eval = |expr: &str| rt.eval("test", &format!("return {expr}")).unwrap().into_iter().next().unwrap();
+    let int = |expr: &str| match eval(expr) {
+        mlua::Value::Integer(i) => i,
+        v => panic!("{expr} gave {v:?}"),
+    };
+    // Stats 2..9 are resources 0..7; values are truncated to integers.
+    assert_eq!(int("u:GetResource(0)"), 480);
+    assert_eq!(int("u:GetResource(7)"), 150);
+    assert_eq!(int("u:GetResource(0.9)"), 480);
+    assert_eq!(int("u:GetMaxResource(0)"), 500);
+    assert_eq!(int("u:GetMaxResource(7)"), 200);
+    assert_eq!(int("u:GetMinResource(0)"), 0);
+    // Out of range, negative or missing indices read 0.
+    assert_eq!(int("u:GetResource(11)"), 0);
+    assert_eq!(int("u:GetResource(-1)"), 0);
+    assert_eq!(int("u:GetResource()"), 0);
+    assert_eq!(int("u:GetMaxResource(11)"), 0);
+    assert!(matches!(eval("gone:GetResource(0)"), mlua::Value::Nil));
+}

@@ -263,6 +263,14 @@ impl Units {
             .unwrap_or(0)
     }
 
+    /// `Spell:GetCooldownTime` (`FUN_1405ea630`) in ms: the spell's cooldown with the local player's cooldown
+    /// reduction (property 136), 0 without a player or for an unknown spell.
+    pub fn cooldown_time_ms(&self, spell4_id: u32) -> u32 {
+        let Some(player) = self.player().and_then(|p| self.get(p)) else { return 0 };
+        let cdr = player.props.get(openstar_rules::unit::prop::COOLDOWN_REDUCTION_MODIFIER);
+        self.spells.get(spell4_id).map_or(0, |s| s.cooldown_time_ms(cdr))
+    }
+
     /// `Unit:IsTagged` (`FUN_1406612c0`): a tagger unit or group, unless the creature tags openly.
     pub fn is_tagged(&self, unit: u32) -> bool {
         self.get(unit).is_some_and(|u| {

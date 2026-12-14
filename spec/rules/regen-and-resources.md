@@ -3,6 +3,7 @@ title: Regeneration, Shields, Focus, Cooldowns, Innate Class Resources, and Spri
 status: derived
 date: 2026-11-19
 client_functions:
+  - FUN_1402e4200
   - FUN_1403b5030
   - FUN_140462a90
   - FUN_140462af0
@@ -12,8 +13,13 @@ client_functions:
   - FUN_14046a810
   - FUN_14046a890
   - FUN_1404823c0
+  - FUN_1405e75d0
   - FUN_1405ea630
+  - FUN_1405ea720
   - FUN_1405ea980
+  - FUN_14064fdb0
+  - FUN_140650300
+  - FUN_140650480
   - FUN_140650ca0
 tables:
   - UnitProperty2.tbl
@@ -115,13 +121,14 @@ where `GF[1267].datafloat01 = 1.0`.
 
 - `UnitProperty2[136]` (`CooldownReductionModifier`, `unit + 0xa04`) defaults to **`1.0`** (so `15%` Cooldown Reduction corresponds to `prop[136] = 0.85`).
 - **Eligibility Check (`FUN_1404823c0`) `[code]`**:
-  A spell is scaled by `prop[136]` if and only if at least one of its 5 spell classification/group tags at `*(int32 (*)[5])(spellBase + 0x198)` equals **`1`**, **`2`**, or **`7`** (Assault, Support, and Utility LAS ability categories; gadgets, potions, and internal proc cooldowns without `1/2/7` ignore `prop[136]`).
+  A spell is scaled by `prop[136]` if and only if at least one of its 5 spell classification/group tags at `*(int32 (*)[5])(spell descriptor + 0x198)` equals **`1`**, **`2`**, or **`7`**. `FUN_140568540` fills those five from `Spell4.spell4TagId00..04` (`Spell4 + 0xe4..0xf8`), each only when `Spell4Tag.tbl` has the row (`FUN_14023b640`); rows 1, 2 and 7 exist in build 16042 `[code][table]` (Assault, Support, and Utility LAS ability categories; gadgets, potions, and internal proc cooldowns without `1/2/7` ignore `prop[136]`).
 - **Cooldown Calculation Pipeline (`FUN_1405ea630`, `FUN_14046a810`, `FUN_14046a890`) `[code]`**:
-  1. Read base cooldown in milliseconds `cdMs = **(uint32 **)(spell + 0x38)` (from `SpellCoolDown.tbl` `cooldownTime` at `+0x04`, or spell-specific cooldown).
+  1. Read base cooldown in milliseconds `cdMs = **(uint32 **)(spell + 0x38)`; a null pointer gives 0 before step 3. The record at `spell + 0x38` is `{ cooldown ms, cooldown id 0, 1, 2 }`: `FUN_14046a890` (target type 3) and `Spell:GetCooldownRemaining` (`FUN_1405ea720`) read words 1..3 as the spell's cooldown groups (`Spell4.spellCoolDownId00..02`), so word 0 is taken as `Spell4.spellCoolDown` `[code][table]`. Where the record is built was not traced, so that last step is **PROVISIONAL**; for the abilities checked (e.g. `Spell4` 35870: `spellCoolDown = 24000`, `spellCoolDownId00 = 175`, `SpellCoolDown[175].cooldownTime = 24000`) the two sources agree anyway.
   2. If `FUN_1404823c0(spell) != 0`:
      $$\text{cdMs} = \text{uint32}\!\left(\text{float}(\text{cdMs}) \times \text{unit->prop}[136]\right)$$
   3. Apply active per-spell / per-group / per-cooldown-ID dynamic modifiers in `unit + 0x1610` (`FUN_14046a890`, matching target type `0=spellBaseId, 1=spell4Id, 2=spellGroup, 3=cooldownGroupId` and applying op `0 = min(orig, orig * val)`, `1 = cur * val`, `2 = clamp(cur + int(val), 0, INT_MAX)`, `3 = uint(val)`).
   4. Convert to seconds for UI display: `cdSec = float(cdMs) * 0.001`.
+  5. The CDR in step 2 is always the **local player's** (`world + 0x78`, `+0xa04`), and the binding returns 0 when there is no local player `[code]`. What fills the modifier list at `unit + 0x1610` (step 3) is not known.
 
 ---
 
@@ -141,6 +148,16 @@ Each class maps up to 8 resource slots (`Class.vitalEnumResource00..07` at `+0x6
 For the active and passive class innate abilities (`Class.spell4IdInnateAbilityActive00..02`, `Class.spell4IdInnateAbilityPassive00..02`, `world + 0x6D90` stance manager), the mandatory `ItemLocation.location == 4` (`world + 0xA90`) `Spell4Base.tbl` entries required to display and cast the `R` (`ActionBarInnate`, `GCBar 2`) button ([0x019F StanceChanged](../protocol/0x019F-StanceChanged.md), [0x016F SetClassInnateAbilityIndex](../protocol/0x016F-SetClassInnateAbilityIndex.md)), and the `ClassResources.lua` `"CharacterCreated"` lifecycle contract, see [ui-lifecycle.md](ui-lifecycle.md) `[code][table][lua]`.
 
 ---
+
+### 5.1 The `Unit` resource getters `[code]`
+
+The Lua index argument is floored and cast to an integer (`FUN_140056c40`); without one it is `-1`. A unit the client does not know gives `nil`.
+
+- `Unit:GetResource(i)` (`FUN_14064fdb0`): `(int) *(float *)(unit + 0x21c + i * 4)` for `0 <= i < 11`, else `0`. The 11 slots are the 0x0262 / 0x0935 / 0x0938 stats `2..9` (resources 0..7) and `23..25` (8..10).
+- `Unit:GetMaxResource(i)` (`FUN_140650300`): for `0 <= i < 11`, `(int)` of `ResourceMax_i`, i.e. `prop[9..15, 38, 50, 52, 54]` (`FUN_140466360`); else `0`. For the local player it asks the class resource manager (`world + 0x6D90`, vtable `+0x38`) instead, `0` when there is none; every manager vtable (`0x140b6e4a0` base, `0x140b6e570`, `0x140b6e3d0`, `0x140b66550`, `0x140b66630`, `0x140b66700`) has `0x1405e75d0` there, which reads the same properties from the local player.
+- `Unit:GetMinResource(i)` (`FUN_140650480`): `0` for any unit but the local player; for the local player the manager's vtable `+0x30`, which is `0x1402e4200` (`return 0`) in every manager. So it is always `0`.
+
+On the test server (2026-12-14, a level 3 character) the player's resources read `0: 500/500` (Sprint), `3: 100/100` and `7: 200/200` (Dash), all other slots 0 `[rig]`.
 
 ## 6. Sprint & Directional Dash (Evade) Meters `[table][lua][unproven]`
 
