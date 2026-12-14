@@ -10,6 +10,7 @@ members = [
     "crates/wire",
     "crates/tables",
     "crates/nav",
+    "crates/rules",
 ]
 
 [workspace.package]
@@ -26,6 +27,7 @@ openstar-ui = { path = "crates/ui" }
 openstar-wire = { path = "crates/wire" }
 openstar-tables = { path = "crates/tables" }
 openstar-nav = { path = "crates/nav" }
+openstar-rules = { path = "crates/rules" }
 
 anyhow = "1"
 thiserror = "1"
