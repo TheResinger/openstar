@@ -81,8 +81,9 @@ Dependencies and `openstar-vfs` are built at `opt-level = 3` even in dev builds
 
 - `config/client.toml`: server `host`, `port` (realm), `sts_port`, and
   `data_path` (the WildStar `Patch` folder). If `data_path` is unset, the client
-  mounts `Patch` next to the exe. The client still starts without game data,
-  using fallback visuals.
+  mounts `Patch` next to the exe. The GUI client exits with an error naming
+  the folder (and whether it came from the env var, the config or the default)
+  if no archives mount there, and on a config file that does not parse.
 - `Client64/` holds the original proprietary client binaries. It is git-ignored
   and **must never be committed**. The same applies to any extracted game assets,
   captures, or dumps: write those outside the repo or to a git-ignored location.

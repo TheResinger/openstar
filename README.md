@@ -106,7 +106,10 @@ connect_timeout_ms = 5000
 data_path = "C:/Games/WildStar/Patch"
 ```
 
-Without game data the client still starts, with fallback visuals.
+The client needs the game data: if it can't mount any archives from that
+folder, it exits with an error that names the folder it looked in. Write
+Windows paths with forward slashes or in single quotes (`'D:\WildStar\Patch'`).
+In double quotes, TOML reads a backslash as the start of an escape sequence.
 
 ### Trying it without a server
 
