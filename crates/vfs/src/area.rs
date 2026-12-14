@@ -44,7 +44,7 @@
 //!
 //! | Bit | Size | Field |
 //! |---|---|---|
-//! | 0 | 722 | heightmap, 19 × 19 `u16`, z rows outer. The 17 × 17 vertices 2 units apart plus a border that repeats the neighbours' (seams match exactly across all 240 cell pairs of Eastern `3c46`). Height = `raw / 8 − 2048`. |
+//! | 0 | 722 | heightmap, 19 × 19 `u16`, z rows outer. The 17 × 17 vertices 2 units apart plus a border that repeats the neighbours' (seams match exactly across all 240 cell pairs of Eastern `3c46`). Height = `(raw & 0x7FFF) / 8 − 2048`; bit 15 marks a hole. |
 //! | 1 | 16 | four `WorldLayer.tbl` ids, the cell's texture layers (Eastern `3c46`: 138 `Celestion_MossCoveredStone`, …) |
 //! | 2, 3, 4 | 8450 each | (not seen in the shipped maps) |
 //! | 5 | 4 | (not seen) |
@@ -172,9 +172,18 @@ impl Prop {
     }
 }
 
-/// Raw height value to world Y.
+/// Raw height value to world Y: the low 15 bits / 8 − 2048
+/// (`FUN_14037d790` masks with `0x7FFF` before scaling).
 pub fn decode_height(raw: u16) -> f32 {
-    raw as f32 / 8.0 - 2048.0
+    (raw & 0x7FFF) as f32 / 8.0 - 2048.0
+}
+
+/// Bit 15 of a raw height: the quad whose first corner it is has no ground
+/// (a hole). The collision gatherer `FUN_140388e70` skips such quads unless
+/// asked for them. **PROVISIONAL**: which corner flags the quad (read as the
+/// one at its lowest row and column).
+pub fn is_hole(raw: u16) -> bool {
+    raw & 0x8000 != 0
 }
 
 /// One 32 × 32-unit terrain cell of a tile (`CHNK`).
@@ -214,27 +223,71 @@ impl TerrainCell {
         Some(decode_height(heights[i]))
     }
 
-    /// Height at cell-local `(lx, lz)` in units (`0..=32`), interpolated on the
-    /// quad's two triangles split along the (x+1, z)–(x, z+1) diagonal.
-    /// **PROVISIONAL**: that split is how NexusForever's
-    /// `MapFileCell.GetTerrainHeight` does it; the client's own triangulation
-    /// is not confirmed.
+    /// Height of the centre of quad `(qx, qz)` (its corner vertices
+    /// `(qx..=qx+1, qz..=qz+1)`), as the land renderer builds it
+    /// (`FUN_14037d790`): the mean of the two diagonals' midpoints, each
+    /// weighted by `1 / (Δh² + 1)` of its own ends, so the flatter diagonal
+    /// counts more.
+    pub fn quad_centre_height(&self, qx: i32, qz: i32) -> Option<f32> {
+        let h00 = self.vertex_height(qx, qz)?;
+        let h10 = self.vertex_height(qx + 1, qz)?;
+        let h01 = self.vertex_height(qx, qz + 1)?;
+        let h11 = self.vertex_height(qx + 1, qz + 1)?;
+        let wa = 1.0 / ((h00 - h11) * (h00 - h11) + 1.0);
+        let wb = 1.0 / ((h10 - h01) * (h10 - h01) + 1.0);
+        Some((wa * (h00 + h11) + wb * (h10 + h01)) * 0.5 / (wa + wb))
+    }
+
+    /// Whether quad `(qx, qz)` is a hole ([`is_hole`] on its first corner).
+    pub fn quad_is_hole(&self, qx: i32, qz: i32) -> bool {
+        let Some(heights) = self.heights.as_ref() else { return false };
+        let range = -1..=CELL_VERTICES as i32;
+        if !range.contains(&qx) || !range.contains(&qz) {
+            return false;
+        }
+        is_hole(heights[(qz + 1) as usize * HEIGHTMAP_SIDE + (qx + 1) as usize])
+    }
+
+    /// Quad `(qx, qz)` (`0..16`) as the client triangulates it, in
+    /// cell-local units: four triangles fanned around the centre
+    /// ([`quad_centre_height`](Self::quad_centre_height)), as the collision
+    /// gatherer `FUN_140388e70` emits them from the land renderer's
+    /// 17 × 17 corner + 16 × 16 centre vertices. Each is `[centre, a, b]`
+    /// with `a`, `b` going round the quad: −z side, +x, +z, −x.
+    pub fn quad_triangles(&self, qx: i32, qz: i32) -> Option<[[[f32; 3]; 3]; 4]> {
+        let s = VERTEX_SPACING;
+        let corner = |x: i32, z: i32| -> Option<[f32; 3]> {
+            Some([x as f32 * s, self.vertex_height(x, z)?, z as f32 * s])
+        };
+        let (c00, c10) = (corner(qx, qz)?, corner(qx + 1, qz)?);
+        let (c01, c11) = (corner(qx, qz + 1)?, corner(qx + 1, qz + 1)?);
+        let centre = [(qx as f32 + 0.5) * s, self.quad_centre_height(qx, qz)?, (qz as f32 + 0.5) * s];
+        Some([[centre, c00, c10], [centre, c10, c11], [centre, c11, c01], [centre, c01, c00]])
+    }
+
+    /// Height at cell-local `(lx, lz)` in units (`0..=32`), on the quad's
+    /// four fanned triangles ([`quad_triangles`](Self::quad_triangles)).
     pub fn height_at(&self, lx: f32, lz: f32) -> Option<f32> {
         let max = (CELL_VERTICES - 1) as f32;
         let fx = (lx / VERTEX_SPACING).clamp(0.0, max);
         let fz = (lz / VERTEX_SPACING).clamp(0.0, max);
-        let vx = (fx.floor() as i32).min(CELL_VERTICES as i32 - 2);
-        let vz = (fz.floor() as i32).min(CELL_VERTICES as i32 - 2);
-        let (sx, sz) = (fx - vx as f32, fz - vz as f32);
-        let p1 = self.vertex_height(vx + 1, vz)?;
-        let p2 = self.vertex_height(vx, vz + 1)?;
-        if sx + sz < 1.0 {
-            let p0 = self.vertex_height(vx, vz)?;
-            Some(p0 + (p1 - p0) * sx + (p2 - p0) * sz)
+        let qx = (fx.floor() as i32).min(CELL_VERTICES as i32 - 2);
+        let qz = (fz.floor() as i32).min(CELL_VERTICES as i32 - 2);
+        let (dx, dz) = (fx - qx as f32 - 0.5, fz - qz as f32 - 0.5);
+        // The triangle on the side of the quad the point is nearest.
+        let side = if dz.abs() >= dx.abs() {
+            if dz < 0.0 { 0 } else { 2 }
+        } else if dx > 0.0 {
+            1
         } else {
-            let p3 = self.vertex_height(vx + 1, vz + 1)?;
-            Some(p3 + (p1 - p3) * (1.0 - sz) + (p2 - p3) * (1.0 - sx))
-        }
+            3
+        };
+        let [p0, p1, p2] = self.quad_triangles(qx, qz)?[side];
+        let (x, z) = (fx * VERTEX_SPACING, fz * VERTEX_SPACING);
+        let det = (p1[0] - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (p1[2] - p0[2]);
+        let l1 = ((x - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (z - p0[2])) / det;
+        let l2 = ((p1[0] - p0[0]) * (z - p0[2]) - (x - p0[0]) * (p1[2] - p0[2])) / det;
+        Some(p0[1] + l1 * (p1[1] - p0[1]) + l2 * (p2[1] - p0[1]))
     }
 }
 
@@ -852,13 +905,28 @@ mod tests {
             blend_map: None,
             colour_map: None,
         };
-        // The near triangle (sx + sz < 1) does not use vertex (1, 1).
-        assert_eq!(cell.height_at(0.9, 0.9), Some(0.0));
-        // On the far triangle it rises to the raised corner.
-        assert_eq!(cell.height_at(2.0, 2.0), Some(4.0));
-        assert_eq!(cell.height_at(1.5, 1.5), Some(2.0));
+        // The centre weighs the flat diagonal (0 → 0) at 1 and the steep one
+        // (0 → 4) at 1/17: (4/17 · 1/2) / (18/17) = 1/9.
+        let close = |a: Option<f32>, b: f32| (a.unwrap() - b).abs() < 1e-5;
+        assert!(close(cell.quad_centre_height(0, 0), 1.0 / 9.0));
+        assert!(close(cell.height_at(1.0, 1.0), 1.0 / 9.0));
+        // Corners are the vertices; the middle of the −z edge stays on the
+        // flat corners (0, 0) and (1, 0).
+        assert!(close(cell.height_at(2.0, 2.0), 4.0));
+        assert!(close(cell.height_at(0.0, 0.0), 0.0));
+        assert!(close(cell.height_at(1.0, 0.0), 0.0));
+        // Halfway from the centre to the raised corner, on a fan edge.
+        assert!(close(cell.height_at(1.5, 1.5), (1.0 / 9.0 + 4.0) / 2.0));
         // The far edge of the cell is its own last vertex row, not the border.
         assert_eq!(cell.height_at(32.0, 32.0), Some(0.0));
+        assert!(!cell.quad_is_hole(0, 0));
+    }
+
+    #[test]
+    fn masks_the_hole_bit() {
+        assert_eq!(decode_height(0x8000 | 16_384), decode_height(16_384));
+        assert_eq!(decode_height(16_384), 0.0);
+        assert!(is_hole(0x8000) && !is_hole(0x7FFF));
     }
 
     #[test]
