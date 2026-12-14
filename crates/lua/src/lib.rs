@@ -21,6 +21,7 @@ pub mod combat_floater;
 pub mod combat_log;
 pub mod combat_state;
 pub mod death;
+pub mod dialog;
 mod gamelib;
 pub mod item;
 pub mod money;
@@ -70,6 +71,7 @@ pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
 pub use trading::{P2PTradingLib, PathMissionLib};
 pub use spell_lib::SpellLib;
 pub use combat_floater::CombatFloaterLib;
+pub use dialog::DialogSysLib;
 pub use unit_lib::UnitLib;
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
