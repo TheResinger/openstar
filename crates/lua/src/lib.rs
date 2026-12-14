@@ -30,6 +30,7 @@ mod error;
 mod host;
 mod module;
 mod pregame;
+pub mod quest;
 pub mod profiler;
 mod runtime;
 mod stdlib;
@@ -70,6 +71,7 @@ pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
 pub use trading::{P2PTradingLib, PathMissionLib};
 pub use spell_lib::SpellLib;
 pub use combat_floater::CombatFloaterLib;
+pub use quest::{LuaQuest, QuestLib};
 pub use unit_lib::UnitLib;
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
