@@ -55,8 +55,9 @@ class Skip(Exception):
 
 
 def read(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+    """The file's text with `\n` line ends (a Windows checkout may have `\r\n`)."""
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read().replace("\r\n", "\n")
 
 
 def write(path, text, check, changed):
