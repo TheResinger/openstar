@@ -116,13 +116,13 @@ fn with_unit<R: mlua::IntoLua>(
     mlua::IntoLua::into_lua(f(lua, units.formulas(), &unit)?, lua)
 }
 
-/// A stat method returning a number.
-type NumberFn = fn(&Formulas, &UnitState) -> f64;
-
-/// A stat method returning `{ nAmount = ..., eDRState = ... }`.
-type AmountFn = fn(&Formulas, &UnitState) -> (f64, u32);
+use crate::unit_stats::{AmountFn, BoolFn, NumberFn};
 
 fn add_number<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: NumberFn) {
+    m.add_method(name, move |lua, this, ()| with_unit(lua, this.0, |_, fs, u| Ok(f(fs, u))));
+}
+
+fn add_bool<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: BoolFn) {
     m.add_method(name, move |lua, this, ()| with_unit(lua, this.0, |_, fs, u| Ok(f(fs, u))));
 }
 
@@ -150,6 +150,9 @@ impl UserData for LuaUnit {
         }
         for &(name, f) in crate::unit_stats::AMOUNTS {
             add_amount(m, name, f);
+        }
+        for &(name, f) in crate::unit_stats::BOOLS {
+            add_bool(m, name, f);
         }
     }
 }

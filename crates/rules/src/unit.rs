@@ -18,6 +18,8 @@ pub mod prop {
     pub const TECHNOLOGY: u32 = 2;
     pub const MAGIC: u32 = 3;
     pub const WISDOM: u32 = 4;
+    /// `BaseFocusPool`.
+    pub const MAX_FOCUS: u32 = 5;
     pub const FOCUS_RECOVERY_RATING: u32 = 6;
     pub const LIFESTEAL_RATING: u32 = 25;
     pub const RESIST_PHYSICAL: u32 = 26;
@@ -50,10 +52,16 @@ pub mod prop {
     pub const BASE_MITIGATION: u32 = 103;
     pub const BASE_STRIKETHROUGH: u32 = 104;
     pub const BASE_DEFLECT_CRIT: u32 = 105;
+    /// `BaseFocusRecoveryInCombat`.
     pub const BASE_FOCUS_RECOVERY: u32 = 107;
+    /// `BaseFocusRecoveryOutofCombat`.
+    pub const BASE_FOCUS_RECOVERY_OUT_OF_COMBAT: u32 = 108;
     pub const BASE_MULTI_HIT_SEVERITY: u32 = 112;
     pub const BASE_ARMOR_PIERCE: u32 = 122;
+    pub const IGNORE_SHIELD_BASE: u32 = 123;
     pub const CRIT_SEVERITY_MULTIPLIER: u32 = 127;
+    pub const FOCUS_COST_MODIFIER: u32 = 135;
+    pub const COOLDOWN_REDUCTION_MODIFIER: u32 = 136;
     pub const BASE_LIFESTEAL: u32 = 137;
     /// `DamageDealtMultiplier` for damage type 0 (Spell); types 1–3 follow (`FUN_140565600`: `damageType + 0x8c`).
     pub const DAMAGE_DEALT_MULTIPLIER_SPELL: u32 = 140;
@@ -63,6 +71,7 @@ pub mod prop {
     pub const BASE_TENACITY: u32 = 147;
     pub const BASE_HOPE: u32 = 148;
     pub const BASE_TOUGHNESS: u32 = 149;
+    pub const HEROISM: u32 = 153;
     pub const BASE_MULTI_HIT: u32 = 154;
     pub const BASE_REFLECT_AMOUNT: u32 = 155;
     pub const BASE_REFLECT_CHANCE: u32 = 156;
@@ -70,13 +79,21 @@ pub mod prop {
     pub const BASE_INTENSITY: u32 = 158;
     pub const BASE_GLANCE: u32 = 164;
     pub const CC_DURATION_MODIFIER: u32 = 165;
-    /// Added to both PvP outgoing multipliers (`FUN_140464600`, `FUN_140464750`: `unit + 0xaf4`).
+    /// `PvPOffensePctOffset`: added to both PvP outgoing multipliers (`FUN_140464600`, `FUN_140464750`).
     pub const PVP_OFFENSE_BONUS: u32 = 166;
-    /// Subtracted from the PvP damage-taken multiplier (`FUN_140464930`: `unit + 0xafc`).
+    /// `PvPDefensePctOffset`: subtracted from the PvP damage-taken multiplier (`FUN_140464930`).
     pub const PVP_DEFENSE_BONUS: u32 = 167;
     pub const TENACITY_RATING: u32 = 168;
     pub const HOPE_RATING: u32 = 169;
     pub const TOUGHNESS_RATING: u32 = 170;
+    pub const MENACE: u32 = 173;
+    /// `ShieldMitigationMax`.
+    pub const SHIELD_MITIGATION_MAX: u32 = 175;
+    pub const SHIELD_REGEN_PCT: u32 = 176;
+    /// `ShieldTickTime`, in ms.
+    pub const SHIELD_TICK_TIME: u32 = 177;
+    /// `ShieldRebootTime`, in ms.
+    pub const SHIELD_REBOOT_TIME: u32 = 178;
     pub const BASE_GLANCE_MITIGATION: u32 = 195;
     pub const BASE_VIGOR: u32 = 196;
 }

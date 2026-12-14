@@ -126,7 +126,17 @@ and given unit effective level $L = \text{effLevel}$, effective rating $R = \tex
 
 3. **Combine Base Fraction & Clamp to Hardcap**:
    $$\text{totalFraction} = \min\!\left(B + 0.01 \times \text{pctFromRating},\; 0.01 \times \text{hardCap}\right)$$
-   (`FUN_140453c50` returns the percentage `100.0 * totalFraction`; `FUN_140453b60` returns `totalFraction`.)
+   (`FUN_140453b60` returns `totalFraction`; the Lua getters multiply by `100`.)
+
+### 1.2 Diminishing-Returns State (`FUN_140453c50`) `[code]`
+
+The `eDRState` the Lua `Unit` getters return (`Unit.CodeEnumDiminishingReturnState`: `Linear=0`, `SoftCap=1`, `HardCap=2`) comes from `FUN_140453c50`, which takes the same arguments as `FUN_140453b60` but uses its own threshold:
+
+- $T = (\text{softCap} - \text{minPct} - 100B) / \text{pctPerRating}(L)$ (the base counts, unlike $R_{\text{soft}}$).
+- $R < T$: `Linear`.
+- $R \ge T$: $x = \text{softCap} + (R - T) \cdot \text{pctPerRating}(L) \cdot \cos(\frac{R - T}{R - T + \text{drScale}} \frac{\pi}{2})$; `HardCap` if $\text{hardCap} < x$ (the rating's percentage alone, without $B$), else `SoftCap`.
+
+Near the caps the state can therefore disagree with the value. Each stat has its own DR helper reading the same `GF` row and slots as its value helper (checked for `FUN_140460850`, `FUN_1404613d0`, `FUN_140463120`, `FUN_1404638e0`, `FUN_140465330`, `FUN_140462cf0`), except: mitigation's (`FUN_140464430`) passes base `0`; the PvP ratings' (`FUN_140464de0`) pass `prop[166]` / `prop[167]` as base while their values use `0`.
 
 ---
 
@@ -145,7 +155,7 @@ Every row below is verified directly against `WildStar64.exe` (`FUN_140460670`..
 | **Magic Mitigation** | `FUN_140464240` | `42 + 28` | `103 + 146` (`0.0`) | `1234` | `0` / `75` | `50` / `0.0080` | **`0`** / `7250` | `0.00800%` | **`0`** | `7.86%` / `32.06%` |
 | **Deflect Chance** | `FUN_140463340` | `33` (`+0x6cc`) | `101` (`+0x8ec`, `0.0`*) | `1235` | `0` / `100` | `50` / `0.0015` | `30` / `7000` | `0.00150%` | `20,000` | `1.50%` / `7.50%`* |
 | **Deflect Crit Chance** | `FUN_140463ac0` | `43` (`+0x71c`) | `105` (`+0x90c`, `0.0`) | `1236` | `0` / `100` | `50` / `0.0025` | `100` / `778` | `0.00250%` | `40,000` | `2.50%` / `12.50%` |
-| **Focus Recovery** | `FUN_140650ca0` | `6` (`+0x5f4`) | `107` (`+0x91c`, `0.011`) | `1237` | `0` / `100` | `50` / `0.0002` | `1.5` / `2000` | `0.00020%` | `7,500` | `1.30%` / `2.10%` |
+| **Focus Recovery** (see notes) | `FUN_1404602f0` | `6` (`+0x5f4`) | `107` (`+0x91c`, `0.011`) | `1237` | `f04` / `100` | `50` / `0.0002` | `1.5` / `2000` | `0.00020%` | `7,500` | `1.30%` / `2.10%` |
 | **PvP Offense Rating** | `FUN_140464a80` | `48` (`+0x744`) | *(see §5: `166`)* | `1238` | `0` / `100` | `1` / `0.8000` | `100` / `500` | `0.01600%` | `6,250` | `16.00%` / `80.00%` |
 | **PvP Defense Rating** | `FUN_140464a80` | `49` (`+0x74c`) | *(see §5: `167`)* | `1239` | `0` / `100` | `1` / `0.8000` | `100` / `500` | `0.01600%` | `6,250` | `16.00%` / `80.00%` |
 | **Multi-Hit Chance** | `FUN_140460670` | `29` (`+0x6ac`) | `154` (`+0xa94`, `0.0`*) | `1240` | `0` / `100` | `50` / `0.0060` | `60` / `5000` | `0.00600%` | `10,000` | `6.00%` / `30.00%`* |
@@ -158,7 +168,7 @@ Every row below is verified directly against `WildStar64.exe` (`FUN_140460670`..
 | **Multi-Hit Severity** | `FUN_140460a30` | `60` (`+0x7a4`) | `112` (`+0x944`, `0.0`*) | `1270` | `0` / `100` | `50` / `0.0040` | `100` / `3000` | `0.00400%` | `25,000` | `4.00%` / `20.00%`* |
 | **Glance Mitigation** | `FUN_1404615f0` | `61` (`+0x7ac`) | `195` (`+0xbdc`, `0.0`*) | `1271` | `0` / `100` | `50` / `0.0055` | `75` / `4000` | `0.00550%` | `13,636.4` | `5.50%` / `27.50%`* |
 | **Reflect Amount** | `FUN_1404621b0` | `62` (`+0x7b4`) | `155` (`+0xa9c`, `0.0`) | `1272` | `0` / `500` | `50` / `0.0025` | `100` / `3000` | `0.00250%` | `40,000` | `2.50%` / `12.50%` |
-| **CC Resilience** | `FUN_140466000` | `64` (`+0x7c4`) | `1 - prop[165]` (`+0xaec`) | `1274` | `0` / `40` | `50` / `0.0050` | `25` / `3500` | `0.00500%` | `5,000` | `5.00%` / `25.00%` |
+| **CC Resilience** (see notes) | `FUN_140466000` | `64` (`+0x7c4`) | none; subtracted from `prop[165]` | `1274` | `0` / `40` | `50` / `0.0050` | `25` / `3500` | `0.00500%` | `5,000` | `5.00%` / `25.00%` |
 | **Tenacity (Prime)** | `FUN_140465160` | `168` (`+0xb04`) | `147` (`+0xa5c`, `0.0`) | `2378` | `0` / `600` | `50` / `0.0028` | `30` / `5000` | `0.00280%` | `10,714.3` | `2.80%` / `14.00%` |
 | **Hope (Prime)** | `FUN_140465500` | `169` (`+0xb0c`) | `148` (`+0xa64`, `0.0`) | `2379` | `0` / `500` | `50` / `0.0050` | `100` / `4000` | `0.00500%` | `20,000` | `5.00%` / `25.00%` |
 | **Toughness (Prime)** | `FUN_1404658a0` | `170` (`+0xb14`) | `149` (`+0xa6c`, `0.0`) | `2380` | `0` / `75` | `50` / `0.0100` | **`0`** / `5000` | `0.01000%` | **`0`** | `9.66%` / `35.36%` |
@@ -168,7 +178,19 @@ Every row below is verified directly against `WildStar64.exe` (`FUN_140460670`..
 **Special Notes `[code][lua]`**:
 - **Armor + Resist Mitigation (`GF 1234`) & Toughness (`GF 2380`)**: Because `softCap = 0.0`, $R_{\text{soft}} = 0$, so **cosine diminishing returns apply starting at the very first point of Armor/Toughness**.
 - **Vigor (`GF 1244`)**: `minPct = 100` (`1.00x` outgoing damage multiplier at full health), displayed in `Character.lua` as bonus `%` (`VigorPct - 100`, e.g., `+2.80%` at `1000` rating). Note `GF[1244].datafloat04 = 0.05` (`[table][candidate]`: health-floor Curve parameter on the server).
-- **CC Resilience (`FUN_140466000`)**: `prop[165]` (`CCDurationModifier`) defaults to `1.0`; `FUN_140466000` combines `1.0 - prop[165]` with the rating reduction from `prop[64]` (`GF 1274`, capped at `40%`) so effective `CCDurationModifier` is reduced accordingly.
+- **CC Resilience (`FUN_140466000`, read from its assembly)**: the helper returns the effective CC duration modifier $\text{clamp}(\text{prop}[165] - 0.01 \cdot \min(\text{pct}, \text{hardCap}), 0, 2)$, where pct is the §1.1 percentage of `prop[64]` over `GF 1274` with no base (so at most `40%` off). `prop[165]` (`CCDurationModifier`) defaults to `1.0`. Its state (`FUN_140466260`) is `HardCap` when the result is $\le 1 - 0.01 \cdot \text{hardCap}$, `SoftCap` when $\le 1 - 0.01 \cdot \text{softCap}$, else `Linear` (against a literal `1.0`). Lua `Unit:GetCCResilience` (`0x14064c900`) returns raw `prop[165]`; the curve is only reached through `Unit:GetCCDurationModifier`.
+- **Focus Recovery (`FUN_1404602f0`, read from its assembly)**: returns focus per tick $\text{GF}[88].\text{dataint0} \times 0.001 \times (\text{prop}[5] \times F)$, where $F$ is the §1.1 fraction over `GF 1237` (`FUN_1404539a0`) of rating `prop[6]` and base `prop[107]` with **minPct taken from `datafloat04`** (fallback `0.5`), not `dataint0`. `prop[5]` is `BaseFocusPool`.
+- **Clamps and special cases `[code]`**: Strikethrough (`FUN_140462ef0`) and mitigation (`FUN_140464240`) are clamped at `>= 0`. Intensity (`FUN_140462af0`, `FUN_140462cf0`) returns `0` / `Linear` outright when both `prop[56]` and `prop[158]` are `0`. The Prime helpers (`FUN_140465160`, `FUN_140465500`, `FUN_1404658a0`) fall back to `f0 0.5, f1 1.0, softCap 100, drScale 0, minPct 0, hardCap 1` when their `GF` row is missing; the other helpers to `0.5` for every float and `1` for both ints.
+
+### 2.1 Lua `Unit` Stat Getters `[code]`
+
+Each stat has three getters (`0x14064a8b0..0x14064f980`), all returning `nil` for a unit that no longer exists:
+
+- `GetX` → `{ nAmount = value × 100, eDRState = §1.2 state }`. `GetVigor`'s `nAmount` is `value × 100 − 100`.
+- `GetXRating` → one property, which for most stats is the curve's **base** slot, not the rating slot: Multi-Hit `154`, Multi-Hit Severity `112`, Vigor `196`, Glance Mitigation `195`, Glance `164`, Armor Pierce `122`, Reflect Amount `155`, Reflect Chance `156`, Strikethrough `104`, Crit `102`, Crit Severity `127`, Deflect Crit `105`, Lifesteal `137`. Deflect (`33`), Crit Mitigation (`37`), Intensity (`56`), the mitigations (Resist `26`/`27`/`28`) and PvP (`48`/`49`) return the rating slot.
+- `GetXRatingPercent` → `(value − base) × 100`; the mitigations subtract the type's base and `prop[103]`.
+
+Others: `GetFocusRegenInCombat` → `{ (focus/tick × ⌊1000 / GF[88].dataint0⌋ / prop[5]) × 100 }` (`0` when `prop[5] <= 0`); `GetFocusRegenNonCombat` → `prop[108] × prop[5]`; `GetCooldownReductionModifier` → `(1 − prop[136]) × 100`; `GetFocusCostModifier` → `(Intensity × GF[1267].datafloat01 + prop[135]) × 100 − 100`; `GetShieldRegenPct` / `GetShieldMitigationPct` → `prop[176]` / `prop[175]` × 100; `GetShieldTickTime` / `GetShieldRebootTime` → `prop[177]` / `prop[178]` × 0.001; `GetHeroism` / `GetMenace` → `prop[153]` / `prop[173]`; `GetCCDurationModifier` → `{ CC modifier × 100, state }`, `GetCCDurationRatingPercent` → `(modifier − prop[165]) × 100`. `GetPvPOffenseRatingPercent` (`0x14064e410`) subtracts `prop[166]` from the **defense** fraction, an apparent client bug.
 
 ---
 
@@ -294,11 +316,12 @@ Three independent sources prove that retail servers summed `Stat * c_stat + AP *
 
 ## 5. PvP Offense & Defense Equations `[code][table][lua]`
 
-- **Character Sheet Visibility (`Unit:ShouldDisplayPvPStats`, `FUN_14064eb20`) `[code]`**:
-  Displayed when `*(uint32 *)(unit + 0x38) > 49` (base level `>= 50`).
+- **Heroism unlocked (`Unit:IsHeroismUnlocked`, `0x14064eb20`) `[code]`**:
+  `*(uint32 *)(unit + 0x38) > 49`: the base level, not the scaled level, `>= 50`. (Earlier revisions of this spec named this binding `ShouldDisplayPvPStats`; the Lua catalogue names it `IsHeroismUnlocked`.)
 - **Rating Fractions (`FUN_140464a80`, `GF[1238]` & `GF[1239]`) `[code][table]`**:
   Let $r_{\text{off}} \in [0, 1]$ be the converted fraction from `prop[48]` (`PvPOffensiveRating`, `GF 1238`: `0.016%/pt` at L50, `R_soft = 6,250`, `drScale = 500`) and $r_{\text{def}} \in [0, 1]$ from `prop[49]` (`PvPDefensiveRating`, `GF 1239`: identical curve).
 - **World PvP vs. Instanced PvP Multipliers (`FUN_140464600`, `FUN_140464750`, `FUN_140464930`, `GF[1146..1148]`) `[code][table]`**:
+  The helpers take a flag that selects `GF[1146]` (`0`) or `GF[1147]` (`1`). The labels below call `0` open-world and `1` instanced, but the Lua getters pass `1` from `GetPvPDamageO` / `GetPvPHealingO` / `GetPvPDefenseO` and `0` from the `...I` getters, so which flag is instanced is **`[unproven]`**. The `GetPvPDefense*` getters return `(1 − damage taken) × 100`.
   Using Build 16042 constants (`GF[1146] = {0.35, 0.25, 0.10}`, `GF[1147] = {0.50, 0.15, 0.00}`, `GF[1148] = {1.10, 1.45, 0.75, 1.00}`):
 
 | Multiplier | Open-World PvP (`isInstanced == 0`) | Instanced PvP (`Battleground / Arena / Warplot`) |

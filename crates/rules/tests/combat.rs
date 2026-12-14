@@ -3,7 +3,7 @@
 //! The `GameFormula.tbl` rows below are copied from the build's table (checked with `tbldump`). The test at the end
 //! reads the real tables when `WS_TBL_DIR` points at extracted `.tbl` files, and is skipped otherwise.
 
-use openstar_rules::combat::{self, DamageType, PvpMode, RatingCurve, Stat};
+use openstar_rules::combat::{self, DamageType, DrState, PvpCurve, RatingCurve, Stat};
 use openstar_rules::spell::{self, EffectDef};
 use openstar_rules::unit::{kind, prop};
 use openstar_rules::{CombatUnit, FormulaRow, Formulas, UnitProperties};
@@ -25,6 +25,7 @@ fn formulas() -> Formulas {
         (1239, row([0, 100], [1.0, 0.8, 100.0, 500.0, 0.0])),
         (1244, row([100, 600], [50.0, 0.0028, 130.0, 5000.0, 0.05])),
         (1266, row([0, 0], [0.25, 0.25, 0.0, 0.0, 0.0])),
+        (1274, row([0, 40], [50.0, 0.005, 25.0, 3500.0, 0.0])),
         (2380, row([0, 75], [50.0, 0.01, 0.0, 5000.0, 0.0])),
     ])
 }
@@ -117,25 +118,82 @@ fn power_and_softcap() {
 fn pvp_multipliers_span_the_spec_ranges() {
     let f = formulas();
     let none = Unit::new(50, kind::PLAYER);
-    close(combat::pvp_damage_dealt(&f, &none, PvpMode::World), 0.75, 1e-6);
-    close(combat::pvp_damage_dealt(&f, &none, PvpMode::Instanced), 0.95, 1e-6);
-    close(combat::pvp_healing_dealt(&f, &none, PvpMode::World), 0.475, 1e-6);
-    close(combat::pvp_healing_dealt(&f, &none, PvpMode::Instanced), 0.85, 1e-6);
-    close(combat::pvp_damage_taken(&f, &none, PvpMode::World), 0.75, 1e-6);
-    close(combat::pvp_damage_taken(&f, &none, PvpMode::Instanced), 0.95, 1e-6);
+    close(combat::pvp_damage_dealt(&f, &none, PvpCurve::Zero), 0.75, 1e-6);
+    close(combat::pvp_damage_dealt(&f, &none, PvpCurve::One), 0.95, 1e-6);
+    close(combat::pvp_healing_dealt(&f, &none, PvpCurve::Zero), 0.475, 1e-6);
+    close(combat::pvp_healing_dealt(&f, &none, PvpCurve::One), 0.85, 1e-6);
+    close(combat::pvp_damage_taken(&f, &none, PvpCurve::Zero), 0.75, 1e-6);
+    close(combat::pvp_damage_taken(&f, &none, PvpCurve::One), 0.95, 1e-6);
 
     // 1000 rating at level 50: 16% (§2).
     let rated = Unit::new(50, kind::PLAYER).with(prop::PVP_OFFENSE_RATING, 1000.0).with(prop::PVP_DEFENSE_RATING, 1000.0);
     close(combat::pvp_rating(&f, &rated, false), 0.16, 1e-6);
-    close(combat::pvp_damage_dealt(&f, &rated, PvpMode::World), 0.75 + 0.35 * 0.16, 1e-6);
-    close(combat::pvp_healing_dealt(&f, &rated, PvpMode::Instanced), 0.85 + 0.15 * 0.16, 1e-6);
-    close(combat::pvp_damage_taken(&f, &rated, PvpMode::Instanced), 0.95 - 0.5 * 0.16, 1e-6);
+    close(combat::pvp_damage_dealt(&f, &rated, PvpCurve::Zero), 0.75 + 0.35 * 0.16, 1e-6);
+    close(combat::pvp_healing_dealt(&f, &rated, PvpCurve::One), 0.85 + 0.15 * 0.16, 1e-6);
+    close(combat::pvp_damage_taken(&f, &rated, PvpCurve::One), 0.95 - 0.5 * 0.16, 1e-6);
 
     // Full rating reaches the maxima.
     let maxed = Unit::new(50, kind::PLAYER).with(prop::PVP_OFFENSE_RATING, 1.0e9).with(prop::PVP_DEFENSE_RATING, 1.0e9);
-    close(combat::pvp_damage_dealt(&f, &maxed, PvpMode::Instanced), 1.45, 1e-6);
-    close(combat::pvp_healing_dealt(&f, &maxed, PvpMode::World), 0.725, 1e-6);
-    close(combat::pvp_damage_taken(&f, &maxed, PvpMode::World), 0.40, 1e-6);
+    close(combat::pvp_damage_dealt(&f, &maxed, PvpCurve::One), 1.45, 1e-6);
+    close(combat::pvp_healing_dealt(&f, &maxed, PvpCurve::Zero), 0.725, 1e-6);
+    close(combat::pvp_damage_taken(&f, &maxed, PvpCurve::Zero), 0.40, 1e-6);
+}
+
+#[test]
+fn dr_state_counts_the_base_in_its_threshold() {
+    let f = formulas();
+    let st = RatingCurve::from_formulas(&f, 1230);
+    // Soft cap at 30%: 10,000 rating with no base.
+    assert_eq!(st.dr_state(50, 9999.0, 0.0), DrState::Linear);
+    assert_eq!(st.dr_state(50, 10000.0, 0.0), DrState::SoftCap);
+    // A 5% base moves the threshold down by 5% worth of rating (to 8,333.3), though the value's does not move.
+    assert_eq!(st.dr_state(50, 8400.0, 0.05), DrState::SoftCap);
+    // Mitigation's soft cap is 0: any rating is past it, and the falloff passes the 75% cap eventually.
+    let mit = RatingCurve::from_formulas(&f, 1234);
+    assert_eq!(mit.dr_state(50, 1.0, 0.0), DrState::SoftCap);
+    assert_eq!(mit.dr_state(50, 1.0e7, 0.0), DrState::HardCap);
+    // A curve whose cap sits under its soft cap reports HardCap from the soft cap on.
+    let low = RatingCurve { hard_cap: 20, ..st };
+    assert_eq!(low.dr_state(50, 10000.0, 0.0), DrState::HardCap);
+}
+
+#[test]
+fn intensity_and_strikethrough_special_cases() {
+    let f = formulas();
+    let nothing = Unit::new(50, kind::PLAYER);
+    // No rating and no base: Intensity is 0 (not the curve's 0 + base).
+    assert_eq!(Stat::Intensity.fraction(&f, &nothing), 0.0);
+    assert_eq!(Stat::Intensity.dr_state(&f, &nothing), DrState::Linear);
+    // Strikethrough never goes negative.
+    let neg = Unit::new(50, kind::PLAYER).with(prop::BASE_STRIKETHROUGH, -0.5);
+    assert_eq!(Stat::Strikethrough.fraction(&f, &neg), 0.0);
+}
+
+#[test]
+fn cc_duration_modifier() {
+    let f = formulas();
+    // prop[165] 1.0 and 1000 rating at level 50: 0.005% per point → 5% off.
+    let u = Unit::new(50, kind::PLAYER).with(prop::CC_DURATION_MODIFIER, 1.0).with(prop::CC_RESILIENCE_RATING, 1000.0);
+    close(combat::cc_duration_modifier(&f, &u), 0.95, 1e-6);
+    assert_eq!(combat::cc_duration_dr_state(&f, &u), DrState::Linear);
+    // The rating's percentage caps at 40: never below 0.60 from rating alone.
+    let max = Unit::new(50, kind::PLAYER).with(prop::CC_DURATION_MODIFIER, 1.0).with(prop::CC_RESILIENCE_RATING, 1.0e9);
+    close(combat::cc_duration_modifier(&f, &max), 0.60, 1e-6);
+    assert_eq!(combat::cc_duration_dr_state(&f, &max), DrState::HardCap);
+    // Clamped to 0..=2.
+    let big = Unit::new(50, kind::PLAYER).with(prop::CC_DURATION_MODIFIER, 5.0);
+    close(combat::cc_duration_modifier(&f, &big), 2.0, 0.0);
+}
+
+#[test]
+fn focus_regen_scales_by_pool_and_tick() {
+    let f = Formulas::from_rows([
+        (88, row([500, 0], [0.0; 5])),
+        (1237, row([0, 100], [50.0, 0.0002, 1.5, 2000.0, 0.0])),
+    ]);
+    // No rating, base 1% of the pool per second: 1000 focus → 0.5 s × 10 = 5 per tick.
+    let u = Unit::new(50, kind::PLAYER).with(prop::MAX_FOCUS, 1000.0).with(prop::BASE_FOCUS_RECOVERY, 0.01);
+    close(combat::focus_regen(&f, &u), 5.0, 1e-5);
 }
 
 /// Thunder Call's damage row (`Spell4Effects` 87203, spell 39633): Damage, magic, scalar 1.0, `4.0 × Assault Power`.
