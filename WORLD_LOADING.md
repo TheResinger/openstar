@@ -1,12 +1,14 @@
 # World loading: how the server tells the client what to load
 
 What the client is told after `ClientCharacterSelect`, and how it turns that
-into files to load. Status: **first world rendering**. `ServerChangeWorld` is
-decoded (`protocol::ServerChangeWorld`), reaches the client as
+into files to load. Status: **walkable world**. `ServerChangeWorld` is decoded
+(`protocol::ServerChangeWorld`), reaches the client as
 `NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. The
-windowed client then loads and draws the world (below, "Windowed client in the
-world"); the headless client (`openstar --headless`) enters the world and moves
-the player, verified against the emulator.
+windowed client then streams and draws the world, and the player's
+character walks in it with animation and collision (below, "Windowed client
+in the world"). The headless client (`openstar --headless`) enters the world
+and moves the player; that was verified against the emulator. Other entities
+are not decoded or drawn yet.
 
 ## The short answer
 
@@ -171,7 +173,8 @@ probably stands on a structure.
   height and `chunkBounds`; `--dump-change-world` prints the same for the
   server's spawn.
 - `protocol::ServerChangeWorld` decodes the packet (unit-tested against the
-  emulator's bit layout, **not yet checked against a live capture**); `net`
+  emulator's bit layout, and decoded from the emulator on the wire, see
+  "Headless client"; not checked against a capture of the original servers); `net`
   emits `NetEvent::ChangeWorld` and acks with `ClientEnteredWorld`; the client
   keeps the last one in `LoginState::world`.
 
@@ -207,8 +210,10 @@ Verified against the emulator (bezgelor on localhost, 2026-12-13):
   correction (a `ServerEntityCommand` for our unit with `SetPosition` between two
   `ServerMovementControl`s), which is covered by unit tests only.
 
-Not done: the player is a point with no physics. It keeps the height the server
-gave it, with no terrain following or collision. The `time` field is ms since
+Not done in the headless client: the player is a point with no physics. It
+keeps the height the server gave it, with no terrain following or collision.
+The windowed client collides (`crates/client/src/collision.rs`, "Collision"
+below). The `time` field is ms since
 world entry (**PROVISIONAL**: the real client's time base is not traced).
 
 ## Windowed client in the world
@@ -512,21 +517,22 @@ props' "has collision" answer.
 
 ## Next steps
 
-1. Confirm the decode on the live server: the logged world id should be a
-   World.tbl row and the position should match the character list's.
-   `--dump-change-world` now also prints the terrain under the spawn, which
-   should be within a unit or two of its y.
-2. Trace tile streaming: who reads +0x7260 (the spawn position) and which tiles
-   it requests around it (the 0x1860 world object, `FUN_140353720`, and the four
-   callbacks). That gives the load radius and the `_Low` tile switch.
-3. The loading screen's 3D model (`screenModelPath`) and the client's progress
-   and tip textures.
+1. Run the windowed client in the world against the server. So far the
+   world was checked offline (`OPENSTAR_WORLD`), and the movement messages
+   through the headless client.
+2. Draw the other entities the server creates (`ServerEntityCreate` and
+   their movement), and trace the client's own camera, movement controls
+   and speeds.
+3. Streaming detail: load cell by cell as the client does, rather than whole
+   tiles ("Tile streaming"), and draw the `_Low` tiles past the view
+   distance.
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
-   bit 18's map, the water layers (bits 19, 20, 22, 31) and the `_Low` tiles
-   past the view distance.
-5. Draw the other entities the server creates; trace the client's movement
-   controls and speeds.
+   bit 18's map and the water layers (bits 19, 20, 22, 31). Also the time of
+   day from `ServerTimeOfDay`.
+5. The loading screen's 3D model (`screenModelPath`) and the client's
+   progress and tip textures.
 6. Collision: trace the unit side (the player's box, gravity, the
    +0x110 / +0x114 slope limits, what the mover is told each frame), hide
    collision trees with their geosets, and collide with other units. The
-   camera does not collide yet.
+   camera does not collide yet, and the figure keeps its run sequence while
+   held against a wall.

@@ -195,9 +195,9 @@ lines.append("- **Keepalive.** Openstar sends opcode `0x0000` as an in-world kee
 lines.append("  that slot is `client_state` (StateHandler). The *pre-game* keepalive the server also")
 lines.append("  accepts is `ClientPregameKeepAlive` (0x0241). Confirm which the real client uses in")
 lines.append("  each phase.")
-lines.append("- **Scope for MVP.** The login → realm → world → character-select → enter-world path is")
-lines.append("  already complete (see the handshake notes). The next gameplay milestone needs, in")
-lines.append("  rough order: Packed/PackedWorld unwrapping, EntityCommand/movement, EntitySelect,")
+lines.append("- **Next milestone.** The login → realm → world → character-select → enter-world path")
+lines.append("  and the player's movement (`ClientEntityCommand`) are done. The next gameplay")
+lines.append("  milestone needs, in rough order: Packed/PackedWorld unwrapping, EntitySelect,")
 lines.append("  ClientEntityInteract, and the Options/combat-options packets the client sends right")
 lines.append("  after entering the world.")
 
