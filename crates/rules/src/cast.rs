@@ -1,0 +1,189 @@
+//! A cast's duration and whether it shows a cast bar, as the client decides them when a cast starts
+//! (`spec/protocol/0x07FF-SpellStart.md`, `_COMBAT.md` step 3).
+//!
+//! The client builds a spell descriptor from `Spell4` and its `Spell4Base` row (`FUN_140568540`) and reads it in
+//! `FUN_14053d1f0` (cast creation: the duration at `cast + 0x50`) and `FUN_1407a1820` (whether the caster's cast bar,
+//! `unit + 0x1600`, names the cast). The descriptor fields used here, with the columns `FUN_140568540` copies them
+//! from:
+//!
+//! | descriptor | column |
+//! |---|---|
+//! | `+0x18` | `Spell4Base.castMethod` (`Spell4Base + 0x50`) |
+//! | `+0x1c` | `Spell4.castTime` (`Spell4 + 0x1c`) |
+//! | `+0x2c` | `Spell4Base.castBarType` (`Spell4Base + 0x60`) |
+//! | `+0x184` | `Spell4.thresholdTime` (`Spell4 + 0xc8`) |
+//!
+//! The spell's channel record (spell info `+ 0x50`: initial delay, max time, pulse time) comes from
+//! `Spell4.channelInitialDelay` / `channelMaxTime` / `channelPulseTime`.
+
+use std::collections::HashMap;
+
+use openstar_tables::format::Tbl;
+
+use crate::{column, Error};
+
+/// `Spell4Base.castMethod` values `FUN_1407a1820` tells apart.
+pub mod method {
+    pub const NORMAL: u32 = 0;
+    pub const CHANNELED: u32 = 1;
+    pub const PRESS_HOLD: u32 = 2;
+    pub const CHARGE_RELEASE: u32 = 7;
+    pub const MULTIPHASE: u32 = 8;
+}
+
+/// What the cast rules read of one `Spell4` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SpellCast {
+    pub cast_method: u32,
+    pub cast_bar_type: u32,
+    pub cast_time_ms: u32,
+    pub threshold_time_ms: u32,
+    pub channel_initial_delay_ms: u32,
+    pub channel_max_time_ms: u32,
+    pub channel_pulse_time_ms: u32,
+    /// `Spell4Base.localizedTextIdName`, the cast bar's name.
+    pub name_text_id: u32,
+}
+
+impl SpellCast {
+    /// The channel record (spell info `+ 0x50`). **PROVISIONAL**: when the client builds it was not traced; this
+    /// takes a spell with a channel pulse and maximum time as having one.
+    fn channel(&self) -> Option<(u32, u32, u32)> {
+        (self.channel_max_time_ms != 0 && self.channel_pulse_time_ms != 0).then_some((
+            self.channel_initial_delay_ms,
+            self.channel_max_time_ms,
+            self.channel_pulse_time_ms,
+        ))
+    }
+
+    /// The cast's duration in ms (`cast + 0x50`, `FUN_14053d1f0`): the channel's maximum time for a channelled
+    /// spell, else `castTime`. **PROVISIONAL**: a `Multiphase` spell with no `castTime` sums its stage durations
+    /// (spell info `+ 0x58`), which are not read here.
+    pub fn duration_ms(&self) -> u32 {
+        match self.channel() {
+            Some((_, max, _)) => max,
+            None => self.cast_time_ms,
+        }
+    }
+
+    /// How many pulses a channelled cast executes (`cast + 0x1a0`, `FUN_14053d1f0`): `(max - delay + pulse) /
+    /// pulse`, else 1.
+    pub fn pulses(&self) -> u32 {
+        match self.channel() {
+            Some((delay, max, pulse)) => max.wrapping_sub(delay).wrapping_add(pulse) / pulse,
+            None => 1,
+        }
+    }
+
+    /// Whether the caster's cast bar shows the cast (`FUN_1407a1820`). For a channelled spell the client first
+    /// compares cast `+ 0x68` with `+ 0x6c`; `+ 0x6c` is 0x07FF's `root_spell4_id`, and `+ 0x68` is taken here to be
+    /// its `spell4_id` (**PROVISIONAL**: the params block's layout is inferred from the neighbouring fields).
+    pub fn shows_cast_bar(&self, spell4_id: u32, root_spell4_id: u32) -> bool {
+        match self.cast_method {
+            method::NORMAL | 10 => self.cast_time_ms != 0 && self.cast_bar_type != 0,
+            method::CHANNELED => {
+                spell4_id == root_spell4_id || (self.channel().is_some() && self.cast_bar_type != 0)
+            }
+            method::PRESS_HOLD => true,
+            3 | 9 => false,
+            method::CHARGE_RELEASE => self.threshold_time_ms != 0 || self.cast_time_ms != 0,
+            method::MULTIPHASE => self.cast_time_ms != 0 || self.cast_bar_type != 0,
+            _ => self.cast_time_ms != 0,
+        }
+    }
+}
+
+/// What a 0x07F4 SpellGo does to the caster's cast bar (`FUN_14053e5a0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarOnGo {
+    /// The caster's bar is cleared, whatever cast it shows.
+    Clear,
+    /// The bar is cleared if it shows this cast.
+    ClearIfThis,
+    /// The bar stays (it spans the cast's executions).
+    Keep,
+}
+
+impl SpellCast {
+    /// [`BarOnGo`] for a cast of this spell with this `parent_spell4_id` (cast `+ 0x70`): a spell with a cast time
+    /// and a bar type, cast method not 1..=3 or 7..=8 and no parent clears the bar outright; otherwise the bar is
+    /// cleared when it shows this cast, unless the spell has a channel record or is cast method 2, 7 or 8.
+    pub fn bar_on_go(&self, parent_spell4_id: u32) -> BarOnGo {
+        let m = self.cast_method;
+        if self.cast_bar_type != 0
+            && self.cast_time_ms != 0
+            && !(1..=3).contains(&m)
+            && !(7..=8).contains(&m)
+            && parent_spell4_id == 0
+        {
+            BarOnGo::Clear
+        } else if self.channel().is_none() && !matches!(m, 2 | 7 | 8) {
+            BarOnGo::ClearIfThis
+        } else {
+            BarOnGo::Keep
+        }
+    }
+}
+
+/// Every spell's [`SpellCast`], by `Spell4` id.
+#[derive(Debug, Clone, Default)]
+pub struct SpellCasts {
+    spells: HashMap<u32, SpellCast>,
+}
+
+impl SpellCasts {
+    /// From parsed `Spell4.tbl` and `Spell4Base.tbl`. A spell whose base row is missing is left out, as
+    /// `FUN_140568540` leaves its descriptor empty.
+    pub fn from_tbls(spell4: &Tbl, base: &Tbl) -> Result<SpellCasts, Error> {
+        let b_id = column(base, "ID")?;
+        let b_method = column(base, "castMethod")?;
+        let b_bar = column(base, "castBarType")?;
+        let b_name = column(base, "localizedTextIdName")?;
+        let bases: HashMap<u32, (u32, u32, u32)> = (0..base.row_count)
+            .map(|r| (base.u32(r, b_id), (base.u32(r, b_method), base.u32(r, b_bar), base.u32(r, b_name))))
+            .collect();
+        let id = column(spell4, "ID")?;
+        let base_id = column(spell4, "spell4BaseIdBaseSpell")?;
+        let cast_time = column(spell4, "castTime")?;
+        let threshold = column(spell4, "thresholdTime")?;
+        let delay = column(spell4, "channelInitialDelay")?;
+        let max = column(spell4, "channelMaxTime")?;
+        let pulse = column(spell4, "channelPulseTime")?;
+        let mut spells = HashMap::with_capacity(spell4.row_count);
+        for r in 0..spell4.row_count {
+            let Some(&(cast_method, cast_bar_type, name_text_id)) = bases.get(&spell4.u32(r, base_id)) else {
+                continue;
+            };
+            spells.insert(
+                spell4.u32(r, id),
+                SpellCast {
+                    cast_method,
+                    cast_bar_type,
+                    cast_time_ms: spell4.u32(r, cast_time),
+                    threshold_time_ms: spell4.u32(r, threshold),
+                    channel_initial_delay_ms: spell4.u32(r, delay),
+                    channel_max_time_ms: spell4.u32(r, max),
+                    channel_pulse_time_ms: spell4.u32(r, pulse),
+                    name_text_id,
+                },
+            );
+        }
+        Ok(SpellCasts { spells })
+    }
+
+    pub fn from_spells(spells: impl IntoIterator<Item = (u32, SpellCast)>) -> SpellCasts {
+        SpellCasts { spells: spells.into_iter().collect() }
+    }
+
+    pub fn get(&self, spell4_id: u32) -> Option<&SpellCast> {
+        self.spells.get(&spell4_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.spells.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spells.is_empty()
+    }
+}

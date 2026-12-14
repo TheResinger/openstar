@@ -40,7 +40,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 ## Behaviour
 
 - `cast+0x190` (execution counter) is incremented and `cast+0x150 = 3` (executing) `[code]`.
-- **Cast bar ends:** the caster's `unit+0x1600` is cleared here (unless the spell's bar spans executions), so `unit:IsCasting()` turns `false` without a separate message `[code]`.
+- **Cast bar ends:** the caster's `unit+0x1600` is cleared here (unless the spell's bar spans executions), so `unit:IsCasting()` turns `false` without a separate message `[code]`. The rule (`FUN_14053e5a0`, descriptor fields as in [0x07FF](0x07FF-SpellStart.md)): when `castBarType != 0`, `castTime != 0`, `castMethod` is not `1..3` or `7..8` and `parent_spell4_id == 0`, the caster's bar is cleared whatever cast it shows; otherwise it is cleared only when it shows this cast, the spell has no channel record and `castMethod` is not `2`, `7` or `8` `[code]`.
 - **Cooldown, predicted by the client:** on the first execution (or the last pulse of cast method `1`) with `unknown_4 == 0`, `FUN_14046b1e0` adds for the caster a cooldown entry of type `1` (`Spell4.spellCoolDown`, scaled by `unit+0xa04` for flagged spells) and one of type `2` per `spellCoolDownId00..02` group (see [0x0804](0x0804-SpellCooldown.md)) `[code][table]`.
 - **Per target (`FUN_14053d680`):** finds or creates the cast's target node for `unit_id` (`cast+0x48` list), sets its stack count, applies each effect (`FUN_140718120` dispatches by `Spell4Effects` effect type), and creates/updates the unit's buff entry when visible (see [_COMBAT.md](_COMBAT.md)) `[code]`.
 - If the local player is hit by another unit while having no target, `FUN_14055b0e0` selects the attacker unless `DAT_140c45ed0` is set `[code]`.
