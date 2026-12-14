@@ -6,6 +6,7 @@ date: 2026-11-19
 client_functions:
   - FUN_140200220
   - FUN_1406eda40
+  - FUN_1406edaa0
   - FUN_140679a10
   - FUN_14056b410
   - FUN_140398540
@@ -407,12 +408,16 @@ Two layers hold episodes `[code]`:
 | `PathMission:GetName` / `GetType` / `GetDisplayType` | `FUN_14067b840` / `FUN_14067bcb0` / `FUN_14067be10` | Name / `pathMissionTypeEnum` / `pathMissionDisplayTypeEnum` when the state is `2` or more; otherwise `""` / `28` / `-1` |
 | `PathMission:GetMapIcon` | `FUN_14067c950` | When the state is `2` or more: `sprMM_SmallIcon` + `Soldier` / `Settler` / `Scientist` / `Explorer` for the active path (`WhiteCircle` otherwise); else `""` |
 | `PathMission:GetEpisode` | `FUN_14067c300` | Its static episode; nil |
+| `PathMission:IsComplete` | `FUN_14067c220` | The record's complete flag (vtable `+0x38`); false without a record |
+| `PathMission:IsStarted` | `FUN_14067c4e0` | Whether the state is `3`; false without a record |
 
 `FUN_1403d7c30(mission, player, 1)` keeps a mission when all three hold:
 
 - **Path.** The mission's path (`FUN_140491ef0(pathMissionTypeEnum)`, where 4 means none) is unlocked (manager `+0x0c`).
 - **Faction.** `pathMissionFactionEnum` (`+0x38`) is `0`. Otherwise it must be `2` with the player's `unit + 0x110` faction `166` (Dominion), or `1` with faction `167` (Exile).
 - **Prerequisite.** `prerequisiteId` (`+0x3c`) is 0 or passes the prerequisite checker (`DAT_140c659a0` vtable `+0x18`).
+
+`PlayerPathLib.GetEpisodes([ePath])` (`FUN_1406edaa0`) returns an empty table when there is no world player or manager, or when the path is 4 or more. The path is argument 1 when given (`FUN_140056d60`), else the active one. It walks that path's static episodes in ID order and lists each one the player holds (`+0x38`) if it is the current one or has a mission in state `2` or more. Missions are checked in ID order and the check stops at the first one. `[code]`
 
 `FUN_140491ef0` maps mission types to paths: `0, 4..8` → Soldier (`0`); `9, 0x13, 0x15, 0x19..0x1b` → Settler (`1`); `2, 10, 0xe, 0x14, 0x16..0x18` → Scientist (`2`); `3, 0xb..0xd, 0xf..0x12` → Explorer (`3`).
 

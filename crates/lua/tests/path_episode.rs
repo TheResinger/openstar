@@ -203,3 +203,44 @@ fn path_refresh_clears_the_episodes() {
     assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode()"), ["Nil"]);
     assert!(units.path_episodes().episodes.is_empty());
 }
+
+fn episode_ids(rt: &LuaRuntime, call: &str) -> String {
+    let code = format!("local ids = {{}} for _, e in ipairs({call}) do ids[#ids + 1] = e:GetName() end return table.concat(ids, ', ')");
+    rt.lua().load(code.as_str()).eval::<String>().unwrap()
+}
+
+#[test]
+fn get_episodes_lists_the_current_one_and_those_under_way() {
+    let (rt, units) = runtime();
+    assert_eq!(episode_ids(&rt, "PlayerPathLib.GetEpisodes()"), "");
+    player(&rt, &units);
+    // Episode 8 holds only a hidden scan checklist (state 1): not listed.
+    snapshot(&units, 8, vec![record(36, false, 0)]);
+    assert_eq!(episode_ids(&rt, "PlayerPathLib.GetEpisodes()"), "");
+    // Current, it is.
+    current(&units, 8);
+    assert_eq!(episode_ids(&rt, "PlayerPathLib.GetEpisodes()"), "Settling In");
+    // Episode 9's mission is shown (3): listed after 8, in ID order.
+    snapshot(&units, 9, vec![record(37, false, 0)]);
+    assert_eq!(episode_ids(&rt, "PlayerPathLib.GetEpisodes()"), "Settling In, Later");
+    assert_eq!(episode_ids(&rt, "PlayerPathLib.GetEpisodes(1)"), "Settling In, Later");
+    // Another path, or none.
+    assert_eq!(episode_ids(&rt, "PlayerPathLib.GetEpisodes(2)"), "");
+    assert_eq!(episode_ids(&rt, "PlayerPathLib.GetEpisodes(4)"), "");
+}
+
+#[test]
+fn is_complete_and_is_started_read_the_record() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    snapshot(&units, 8, vec![record(33, false, 0), record(35, true, 0), record(36, false, 0)]);
+    current(&units, 8);
+    assert_eq!(
+        eval(
+            &rt,
+            "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end \
+             return m[33]:IsComplete(), m[33]:IsStarted(), m[35]:IsComplete(), m[35]:IsStarted(), m[36]:IsStarted()"
+        ),
+        ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+}

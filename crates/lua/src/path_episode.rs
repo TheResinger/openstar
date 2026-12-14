@@ -347,11 +347,9 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("GetRewardXp", 0x14067c010),
     ("GetDistance", 0x14067c090),
     ("IsInArea", 0x14067c190),
-    ("IsComplete", 0x14067c220),
     ("IsOptional", 0x14067c290),
     ("GetNumCompleted", 0x14067c370),
     ("GetNumNeeded", 0x14067c3f0),
-    ("IsStarted", 0x14067c4e0),
     ("GetMapLocations", 0x14067cb20),
     ("GetMapRegions", 0x14067cfd0),
     ("GetUnlockString", 0x14067c550),
@@ -409,6 +407,13 @@ impl UserData for LuaPathMission {
         m.add_function("GetMissionState", |lua, this: Value| {
             Ok(mission_state(lua, &this)?.map_or(0, |(_, _, s)| if s == STATE_HIDDEN { 0 } else { s }))
         });
+        // FUN_14067c220: the record's complete flag (vtable `+0x38`), false without a record.
+        m.add_function("IsComplete", |lua, this: Value| {
+            let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(false) };
+            Ok(mission_of(&this).and_then(|id| u.mission_record(id)).is_some_and(|r| r.complete))
+        });
+        // FUN_14067c4e0: whether the state is 3, false without a record.
+        m.add_function("IsStarted", |lua, this: Value| Ok(mission_state(lua, &this)?.is_some_and(|(_, _, s)| s == 3)));
         // FUN_14067c950: the active path's minimap icon once the mission shows, else "".
         m.add_function("GetMapIcon", |lua, this: Value| {
             let Some((u, _, s)) = mission_state(lua, &this)? else { return Ok("") };
@@ -435,6 +440,48 @@ pub(crate) fn current_episode(lua: &Lua) -> Option<LuaPathEpisode> {
     let u = units(lua).filter(|u| u.path_ready())?;
     let current = u.path_episodes.borrow().current?;
     Some(LuaPathEpisode(current))
+}
+
+/// `PlayerPathLib.GetEpisodes([ePath])` (`FUN_1406edaa0`): for the path (the active one when argument 1 is not
+/// given or nil), the static episodes in ID order that the player has (`mgr + 0x38`) and that are either the
+/// current one or have a mission in state 2 or more (`FUN_14056b410`, checked in mission ID order until one is).
+/// An empty table without a world player or a manager, or for a path of 4 or more. PROVISIONAL: a negative path
+/// (which the client indexes the static data with unchecked) gives an empty table.
+pub(crate) fn episodes(lua: &Lua, args: MultiValue) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(t) };
+    let active = u.paths().map_or(0, |p| i64::from(p.active));
+    let path = match args.front() {
+        None | Some(Value::Nil) => active,
+        Some(v) => lua.unpack::<Option<i64>>(v.clone())?.unwrap_or(0),
+    };
+    let Ok(path) = u32::try_from(path) else { return Ok(t) };
+    if path >= 4 {
+        return Ok(t);
+    }
+    let mut ids: Vec<u32> =
+        u.path_data().episodes.iter().filter(|(_, e)| e.path_type == path).map(|(&id, _)| id).collect();
+    ids.sort_unstable();
+    let (held, current) = {
+        let e = u.path_episodes.borrow();
+        (e.episodes.clone(), e.current)
+    };
+    for id in ids {
+        let Some(records) = held.get(&id) else { continue };
+        let mut listed = current == Some(id);
+        if !listed {
+            for &mission in records.keys() {
+                if u.mission_state(mission)?.is_some_and(|s| s > 1) {
+                    listed = true;
+                    break;
+                }
+            }
+        }
+        if listed {
+            t.raw_push(LuaPathEpisode(id))?;
+        }
+    }
+    Ok(t)
 }
 
 /// `PathEpisode.is` (`FUN_1406783d0`) / `PathMission.is` (`FUN_140678650`): whether the value is that object.
