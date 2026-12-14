@@ -362,6 +362,23 @@ impl LuaRuntime {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
     }
 
+    // --- units ---
+
+    /// Attach the units addons can reach. `Unit` handles resolve against them from now on.
+    pub fn attach_units(&mut self, units: Rc<crate::unit::Units>) {
+        self.lua.set_app_data(units);
+    }
+
+    /// The attached units, if any.
+    pub fn units(&self) -> Option<Rc<crate::unit::Units>> {
+        crate::unit::units(&self.lua)
+    }
+
+    /// A Lua `Unit` handle on unit `id` (for `GameLib.GetPlayerUnit` and the unit events).
+    pub fn unit(&self, id: u32) -> Result<mlua::AnyUserData> {
+        Ok(self.lua.create_userdata(crate::unit::LuaUnit(id))?)
+    }
+
     // --- windows ---
 
     /// Attach the window system: `Apollo.LoadForm`, `XmlDoc` and the window
