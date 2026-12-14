@@ -21,7 +21,6 @@ use std::rc::Rc;
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, ItemRecord};
 
-use crate::apollo::set_enum;
 use crate::module::ApiModule;
 use crate::unit::{units, Units};
 
@@ -48,18 +47,6 @@ pub const SLOT_NAMES: [(u32, u32); 11] = [
     (11, 0x2c4d3),
     (15, 0x2c4d1),
     (16, 0x3bb3),
-];
-
-/// The enums `FUN_140413a20` registers.
-const ENUMS: &[(&str, &[(&str, i64)])] = &[
-    ("CodeEnumItem2Category", &[("Weapon_Sword2H", 8), ("Weapon_Paddles", 12), ("Weapon_Pistols1H", 16), ("Weapon_Psyblade", 22), ("Weapon_Claws", 24), ("OtherConsumable", 54), ("Junk", 94), ("Weapon_HeavyGun", 108), ("FireRune", 131), ("WaterRune", 132), ("EarthRune", 133), ("AirRune", 134), ("LifeRune", 135), ("LogicRune", 136), ("FusionRune", 137), ("LootBag", 138), ("PowerCore", 143)]),
-    ("CodeEnumItem2Family", &[("Armor", 1), ("Weapon", 2), ("Container", 5), ("Key", 7), ("Furniture", 8), ("Body", 10), ("General", 12), ("BrokenItem", 13), ("Ornamental", 15), ("Consumable", 16), ("ChargedItem", 17), ("Reagent", 18), ("Schematic", 19), ("HousingInterior", 20), ("HousingExterior", 21), ("HousingPlug", 22), ("Special", 23), ("Quest", 24), ("Item", 25), ("Costume", 26), ("Crafting", 27), ("Tool", 28), ("Rune", 33), ("Mount", 37)]),
-    ("CodeEnumItemDetailedTooltip", &[("Basic", 0), ("Spells", 1), ("Economics", 2), ("Runes", 3), ("Imbuements", 4), ("Stats", 5), ("Restrictions", 6), ("Specifics", 7), ("Unlocks", 8)]),
-    ("CodeEnumItemQuality", &[("Inferior", 1), ("Average", 2), ("Good", 3), ("Excellent", 4), ("Superb", 5), ("Legendary", 6), ("Artifact", 7)]),
-    ("CodeEnumItemType", &[("ArmorArcaneChest", 1), ("ArmorArcaneLegs", 2), ("ArmorArcaneHead", 3), ("ArmorArcaneShoulder", 4), ("ArmorArcaneFeet", 5), ("ArmorArcaneHands", 6), ("ArmorArcaneBuckle", 7), ("ArmorReflexChest", 8), ("ArmorReflexLegs", 9), ("ArmorReflexHead", 10), ("ArmorReflexShoulder", 11), ("ArmorReflexFeet", 12), ("ArmorReflexHands", 13), ("ArmorReflexBuckle", 14), ("ArmorFocalChest", 15), ("ArmorFocalLegs", 16), ("ArmorFocalHead", 17), ("ArmorFocalShoulder", 18), ("ArmorFocalFeet", 19), ("ArmorFocalHands", 20), ("ArmorFocalBuckle", 21), ("ArmorBattleChest", 22), ("ArmorBattleLegs", 23), ("ArmorBattleHead", 24), ("ArmorBattleShoulder", 25), ("ArmorBattleFeet", 26), ("ArmorBattleHands", 27), ("ArmorBattleBuckle", 28), ("ArmorJewelryRing", 29), ("ArmorJewelryFace", 30), ("ArmorJewelryNeck", 31), ("ArmorJewelryTrinket", 32), ("ArmorMiscChest", 33), ("ArmorMiscLegs", 34), ("ArmorMiscHead", 35), ("ArmorMiscShoulder", 36), ("ArmorMiscFeet", 37), ("ArmorMiscHands", 38), ("ArmorMiscBuckle", 39), ("ArmorMiscRing", 40), ("ArmorMiscFace", 41), ("ArmorMiscNeck", 42), ("ArmorMiscTrinket", 43), ("WeaponMHAxe", 44), ("WeaponMHPistols", 45), ("WeaponMHEnergy", 46), ("WeaponMHCrook", 47), ("WeaponMHFist", 48), ("WeaponMHPlasmaGun", 49), ("WeaponMHShockPaddles", 79), ("WeaponMHStave", 50), ("WeaponMHSword", 51), ("WeaponMHMace", 52), ("WeaponMHClawsAttached", 348), ("WeaponOHShadowCrystal", 53), ("WeaponOHBatteryPack", 54), ("WeaponOHInstrument", 55), ("WeaponOHBook", 56), ("WeaponOHMindGem", 57), ("WeaponOHWrench", 58), ("WeaponOHSword", 59), ("WeaponOHShotgun", 60), ("WeaponOHRelic", 61), ("BodySkin", 62), ("BodyFace", 63), ("BodyEye", 64), ("BodyEar", 65), ("BodyHair", 66), ("BodyTatoo", 67), ("BodyTail", 68), ("BodyHand", 69), ("BodyUnderwear", 70), ("BodyFacialHair", 71), ("Bag", 72), ("Spellbook", 73), ("ItemFood", 74), ("ItemPotion", 75), ("Spell", 76), ("QuestItem", 77), ("WeaponMHScythe", 78), ("Spell_Temporary", 86), ("WeaponOHMagicthingy", 88), ("ItemBandage", 90), ("BrokenWeapon", 92), ("BrokenRanged", 93), ("BrokenMagic", 94), ("Seeds", 95), ("CookingStaple", 96), ("CookingMeat", 97), ("CookingHerb", 98), ("CookingVeggie", 99), ("CookingSeasoning", 100), ("MiningMineral", 101), ("WildGrowth", 102), ("HarvestingPlant", 103), ("RelicAndLore", 104), ("Power", 105), ("MineralComponent", 106), ("WildComponent", 107), ("PowerComponent", 108), ("RelicComponent", 109), ("ArmsmasterSchematic", 110), ("TechsmithSchematic", 111), ("WeaponchanterSchematic", 112), ("ArcaneWeaverSchematic", 113), ("ApothecarySchematic", 114), ("TinkererSchematic", 115), ("CookingSchematic", 116), ("ArtisanSchematic", 117), ("AssayConsumable", 118), ("RefiningConsumable", 119), ("ClubSoldiers", 120), ("DiamondMerchants", 121), ("SpadeCraftspeople", 122), ("HeartArtists", 123), ("StarPoliticans", 124), ("OmniWild", 125), ("OmniMining", 126), ("OmniRelics", 127), ("OmniPower", 128), ("AssayMinigame", 129), ("RefiningMinigame", 130), ("HousingAddon", 131), ("ArmorEnchantment", 132), ("WeaponEnchantment", 133), ("TempBag", 134), ("TaxiRoute", 135), ("TempMount", 137), ("RepItem", 138), ("HoverboardFront", 368), ("HoverboardBack", 369), ("HoverboardSides", 370), ("HoverboardBottom", 371), ("MountFront", 372), ("MountBack", 373), ("MountLeft", 374), ("MountRight", 375), ("Decor", 155), ("Dye", 332), ("DyeCollection", 349), ("DyeBag", 450), ("HousingSky", 553), ("HousingMusic", 556), ("GenericLootBag", 449), ("OtherConsumable", 143), ("HousingPlug", 164), ("HousingChest", 451), ("Toy", 496)]),
-    ("CodeEnumItemUpdateReason", &[("StackSplit", 0), ("ConsumeCharge", 1), ("SpellReagent", 2), ("Transform", 3), ("Cheat", 4), ("Salvage", 5), ("Extract", 6), ("Vendor", 7), ("Quest", 8), ("SpellEffect", 9), ("Script", 10), ("PathReward", 11), ("ResourceConversion", 12), ("Auction", 13), ("MaterialBagConversion", 14), ("Loot", 15), ("Buyback", 16), ("Crafting", 17), ("NewCharacter", 18), ("PublicEvent", 19), ("Mail", 20), ("PlayerRequested", 21), ("GuildBank", 22), ("Trade", 23), ("HousingCrate", 24), ("GM", 25), ("Expired", 26), ("Gadget", 27), ("AltSpell", 28), ("Challenge", 29), ("SettlerImprovementConsumeResource", 30), ("HousingContribution", 31), ("HousingUpkeep", 32), ("TradeskillAdditiveCost", 33), ("TradeskillGlyph", 34), ("UniqueCleanup", 35), ("PathExplorerReward", 36), ("CharacterRecustomization", 37), ("LootForge", 38), ("RewardTrack", 39), ("MatchingReward", 40), ("DyeCostume", 41), ("ItemDeprecation", 42), ("PublicEventObjective", 43), ("MTXChest", 44), ("GenericUnlock", 47), ("RewardRotation", 48)]),
-    ("CodeEnumLootItemType", &[("StaticItem", 0), ("AltTable", 1), ("Cash", 2), ("Spell", 4), ("CurrencyExchange", 5), ("VirtualItem", 6), ("AdventureSpell", 7), ("AccountItem", 8), ("AccountCurrency", 9)]),
-    ("CodeEnumRuneType", &[("Air", 7), ("Fire", 10), ("Water", 8), ("Earth", 9), ("Logic", 11), ("Life", 12), ("Fusion", 13)]),
 ];
 
 /// What `FUN_1404445d0` reads of an `Item2.tbl` row.
@@ -602,9 +589,7 @@ impl ApiModule for ItemLib {
                 Ok(text.map(|t| d.text(t).to_owned()))
             })?,
         )?;
-        for (name, values) in ENUMS {
-            set_enum(lua, &t, name, values)?;
-        }
+        crate::catalog::set_library_constants(lua, &t, "Item")?;
         Ok(t)
     }
 }

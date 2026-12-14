@@ -2,7 +2,7 @@
 //! shows over units, its digit and backer sprite registries, and the floater enums.
 //!
 //! Nothing draws floaters yet. The natives read their arguments as the client does and record the requests in a
-//! [`Floaters`] queue for a renderer to drain. The enums are all set one by one in `FUN_140752690`.
+//! [`Floaters`] queue for a renderer to drain. The enums are all set one by one in `FUN_140752690`; they come from the generated catalogue ([`crate::catalog`]).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -10,92 +10,9 @@ use std::rc::Rc;
 
 use mlua::{LightUserData, Lua, MultiValue, Table, Value};
 
-use crate::apollo::set_enum;
 use crate::module::ApiModule;
 use crate::unit::{units, LuaUnit};
 
-type Enum = (&'static str, &'static [(&'static str, i64)]);
-
-/// The enums `FUN_140752690` sets on `CombatFloater`.
-const ENUMS: &[Enum] = &[
-    (
-        "CodeEnumFloaterLocation",
-        &[("Top", 1), ("Head", 15), ("Chest", 14), ("Back", 4), ("Bottom", 9)],
-    ),
-    (
-        "CodeEnumFloaterCollisionMode",
-        &[("IgnoreCollision", 2), ("Horizontal", 0), ("Vertical", 1)],
-    ),
-    (
-        "CodeEnumFloaterEffect",
-        &[
-            ("Flames", 0),
-            ("BluishWhite", 1),
-            ("Sparks", 2),
-            ("Spiral", 3),
-            ("Cloud", 4),
-            ("Splotches", 5),
-            ("SlashBlood", 6),
-            ("Impact", 7),
-            ("SplatBlood", 8),
-            ("Helix", 9),
-            ("ShadowFire", 10),
-            ("Cold", 11),
-            ("Stars", 12),
-        ],
-    ),
-    (
-        "CodeEnumExpReason",
-        &[
-            ("Invalid", -1),
-            ("Load", 0),
-            ("Cheat", 1),
-            ("KillCreature", 2),
-            ("Quest", 3),
-            ("ClusterBonus", 4),
-            ("Spell", 5),
-            ("Exploration", 6),
-            ("QuestEpisodeCompletion", 7),
-            ("PathMission", 8),
-            ("PathEpisode", 9),
-            ("KillPerformance", 10),
-            ("MultiKill", 11),
-            ("KillingSpree", 12),
-            ("TelegraphInterrupt", 13),
-            ("TelegraphEvade", 14),
-            ("Momentum", 15),
-            ("Rested", 16),
-            ("PublicEvent", 17),
-            ("PeriodicQuest", 18),
-        ],
-    ),
-    (
-        "CodeEnumCombatMomentum",
-        &[
-            ("Impulse", 23),
-            ("KillingPerformance", 24),
-            ("KillChain", 25),
-            ("Evade", 26),
-            ("Interrupt", 27),
-            ("CCBreak", 28),
-        ],
-    ),
-    (
-        "CodeEnumCCStateApplyRulesResult",
-        &[
-            ("Ok", 0),
-            ("InvalidCCState", 1),
-            ("NoTargetSpecified", 2),
-            ("Target_Immune", 3),
-            ("Target_InfiniteInterruptArmor", 4),
-            ("Target_InterruptArmorReduced", 5),
-            ("Target_InterruptArmorBlocked", 6),
-            ("Stacking_DoesNotStack", 7),
-            ("Stacking_ShorterDuration", 8),
-            ("DiminishingReturns_TriggerCap", 9),
-        ],
-    ),
-];
 
 /// The models `ShowParticleEffect` plays, indexed by `CodeEnumFloaterEffect` (the pointer table at `0x140b4bc10`).
 pub const PARTICLE_MODELS: [&str; 13] = [
@@ -430,9 +347,7 @@ impl ApiModule for CombatFloaterLib {
         // `TestTextFloater` (FUN_140752500) is left out: it fires `DamageOrHealingDone` from the player at every
         // unit that passes two checks of its object (vfunc 0x350 with 1 and 0xE) not yet identified.
 
-        for (name, values) in ENUMS {
-            set_enum(lua, &t, name, values)?;
-        }
+        crate::catalog::set_library_constants(lua, &t, "CombatFloater")?;
         Ok(t)
     }
 }

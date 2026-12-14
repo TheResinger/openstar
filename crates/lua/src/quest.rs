@@ -8,38 +8,7 @@
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
-use crate::apollo::set_enum;
 use crate::module::ApiModule;
-
-/// The constants `FUN_1406625d0` sets on `Quest` itself, in its order.
-const CONSTANTS: &[(&str, i64)] = &[
-    ("Quest2RewardType_Item", 1),
-    ("Quest2RewardType_Reputation", 2),
-    ("Quest2RewardType_Money", 3),
-    ("Quest2RewardType_TradeSkillXp", 4),
-    ("Quest2RewardType_GrantTradeskill", 5),
-    ("Quest2RewardType_AccountItem", 6),
-    ("Quest2RewardType_AccountCurrency", 7),
-    ("Quest2RewardType_GenericUnlockAccount", 8),
-    ("Quest2RewardType_GenericUnlockCharacter", 9),
-    ("Quest2RewardType_RotationEssence", 10),
-    ("QuestState_Unknown", 0),
-    ("QuestState_Accepted", 1),
-    ("QuestState_Achieved", 2),
-    ("QuestState_Completed", 3),
-    ("QuestState_Botched", 4),
-    ("QuestState_Mentioned", 5),
-    ("QuestState_Abandoned", 6),
-    ("QuestState_Ignored", 7),
-    ("kQuestInvalidChecklistIndex", -1),
-    ("kQuestMaxObjective", 6),
-    ("kQuestInvalidObjectiveIdx", -1),
-    ("kQuestInvalidQuestId", 0),
-    ("kQuestShareAcceptTimeoutMs", 10_000),
-];
-
-/// `Quest.QuestRepeatPeriod`: the 5 entries of the array at `0x140c2e630`.
-const REPEAT_PERIOD: &[(&str, i64)] = &[("None", 0), ("Daily", 1), ("Weekly", 2), ("Monthly", 3), ("Yearly", 4)];
 
 /// A `Game.Quest`: the client pushes a pointer to the quest's record (`FUN_140663030`); here, its `Quest2` id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,10 +53,7 @@ impl ApiModule for QuestLib {
         // (`*DAT_140c65b80 + 0x48`); without `bShowAll` only those at most 10 levels below the player. The map is
         // empty here, so the list is too.
         t.set("GetCallbackList", lua.create_function(|lua, _: MultiValue| lua.create_table())?)?;
-        for &(name, value) in CONSTANTS {
-            t.set(name, value)?;
-        }
-        set_enum(lua, &t, "QuestRepeatPeriod", REPEAT_PERIOD)?;
+        crate::catalog::set_library_constants(lua, &t, "Quest")?;
         Ok(t)
     }
 }
