@@ -246,7 +246,7 @@ impl Units {
                     self.push(CombatEvent::Missed { casting_id: m.casting_id, spell4_id, caster, target: e.unit_id });
                 }
             }
-            _ => return false,
+            other => return self.apply_ability(other),
         }
         true
     }

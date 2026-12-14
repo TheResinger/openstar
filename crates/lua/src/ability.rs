@@ -1,0 +1,172 @@
+//! The local player's abilities and the cast requests built from them.
+//!
+//! The client keeps two containers: the active ability list `world + 0xA90` (`Spell4Base` ids by index,
+//! filled by the `location == 4` item records of 0x025E CharacterInitialize and 0x0111 ItemAdd, emptied
+//! by 0x014A AbilityItemRemove) and the Ability Book `world + 0xAA8` (each ability's tier per spec, from
+//! 0x01A0 AbilityBook and 0x017B AbilityUpdate). A cast names the ability by its index in the list
+//! (0x009A CastAbilitySlot, 0x04DB AbilityButton); the `Spell4` row it runs is the ability at its tier
+//! in the current spec (`FUN_1405a4b80` -> `FUN_1403bad30`).
+
+use std::collections::{BTreeMap, HashMap};
+
+use openstar_wire::{AbilityButton, AnyMessage, CastAbilitySlot};
+
+use crate::unit::Units;
+
+/// `ItemLocation.location` of an ability record.
+const ABILITY_LOCATION: u16 = 4;
+/// Specs in the Ability Book; 0x017B's `spec_index` 4 means all of them.
+const SPECS: usize = 4;
+
+/// One entry of the active ability list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ability {
+    /// Index in `world + 0xA90`: the record's `location.slot`, the number 0x009A / 0x04DB send.
+    pub index: u16,
+    pub spell4_base_id: u32,
+    /// Its Ability Book tier in the current spec: 0 = known but not on the action set.
+    pub tier: u8,
+    /// The `Spell4` row a cast of it runs, if the spell tables have it.
+    pub spell4_id: Option<u32>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Abilities {
+    /// `world + 0xA90`: `Spell4Base` id by index.
+    list: BTreeMap<u16, u32>,
+    /// `world + 0xAA8`: tier per spec, by `Spell4Base` id.
+    book: HashMap<u32, [u8; SPECS]>,
+    /// The current spec (`world + 0x6DEC`, set by 0x0175 SpecChanged).
+    spec: u8,
+}
+
+impl Abilities {
+    fn add(&mut self, location: u16, slot: u32, spell4_base_id: u32) {
+        if location == ABILITY_LOCATION {
+            if let Ok(index) = u16::try_from(slot) {
+                self.list.insert(index, spell4_base_id);
+            }
+        }
+    }
+
+    fn tier(&self, spell4_base_id: u32) -> u8 {
+        self.tier_in(spell4_base_id, self.spec)
+    }
+
+    /// The tier in `spec`; a spec past the last means the current one.
+    fn tier_in(&self, spell4_base_id: u32, spec: u8) -> u8 {
+        let s = if usize::from(spec) < SPECS { spec } else { self.spec };
+        self.book.get(&spell4_base_id).map_or(0, |t| t[usize::from(s) % SPECS])
+    }
+
+    fn set_tier(&mut self, spell4_base_id: u32, spec: u8, tier: u8) {
+        let tiers = self.book.entry(spell4_base_id).or_default();
+        match usize::from(spec) {
+            s if s < SPECS => tiers[s] = tier,
+            // 4: every spec (FUN_1403badb0 / FUN_1403baea0).
+            _ => *tiers = [tier; SPECS],
+        }
+    }
+}
+
+impl Units {
+    /// Takes the ability messages; false for any other.
+    pub(crate) fn apply_ability(&self, msg: &AnyMessage) -> bool {
+        let mut a = self.abilities.borrow_mut();
+        match msg {
+            AnyMessage::CharacterInitialize(m) => {
+                for item in &m.items {
+                    let r = &item.record;
+                    a.add(r.location.location, r.location.slot, r.item_id);
+                }
+            }
+            AnyMessage::ItemAdd(m) => a.add(m.item.location.location, m.item.location.slot, m.item.item_id),
+            // FUN_1403b7e80: the location is not checked.
+            AnyMessage::AbilityItemRemove(m) => {
+                if let Ok(index) = u16::try_from(m.slot) {
+                    a.list.remove(&index);
+                }
+            }
+            // FUN_1403b92a0: updates in place, never clears.
+            AnyMessage::AbilityBook(m) => {
+                for e in &m.entries {
+                    a.set_tier(e.spell4_base_id, e.spec_index, e.tier);
+                }
+            }
+            AnyMessage::AbilityUpdate(m) => {
+                if m.known {
+                    // FUN_1403badb0 activates at tier 1; a tier of 0 leaves an active ability's tier alone
+                    // (FUN_1403bb200 clamps to the ability's tiers, which this store does not know).
+                    let tier = match (m.tier, a.tier_in(m.spell4_base_id, m.spec_index)) {
+                        (0, t) => t.max(1),
+                        (t, _) => t,
+                    };
+                    a.set_tier(m.spell4_base_id, m.spec_index, tier);
+                } else {
+                    a.set_tier(m.spell4_base_id, m.spec_index, 0);
+                }
+            }
+            // FUN_1403cd930, on result 0 (Ok).
+            AnyMessage::SpecChanged(m) if m.result == 0 => a.spec = m.spec_index,
+            AnyMessage::SpecChanged(_) => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// The active ability list in index order.
+    pub fn abilities(&self) -> Vec<Ability> {
+        let a = self.abilities.borrow();
+        a.list
+            .iter()
+            .map(|(&index, &spell4_base_id)| {
+                let tier = a.tier(spell4_base_id);
+                Ability { index, spell4_base_id, tier, spell4_id: self.spells.spell4_for(spell4_base_id, tier) }
+            })
+            .collect()
+    }
+
+    /// The ability at `index` of the list.
+    pub fn ability(&self, index: u16) -> Option<Ability> {
+        self.abilities().into_iter().find(|a| a.index == index)
+    }
+
+    /// The list index of ability `spell4_base_id` (`FUN_1403c1780`: the first entry that holds it).
+    pub fn ability_index(&self, spell4_base_id: u32) -> Option<u16> {
+        self.abilities.borrow().list.iter().find(|&(_, &b)| b == spell4_base_id).map(|(&i, _)| i)
+    }
+
+    /// The current spec (0..=3).
+    pub fn spec(&self) -> u8 {
+        self.abilities.borrow().spec
+    }
+
+    /// A 0x009A CastAbilitySlot request for the ability at `index` on `target_unit_id` (0 for none), with
+    /// the next client cast id (`DAT_140c1e71c`, counted up in `FUN_14053c500`). The cast is remembered
+    /// as pending so the server's 0x07FD SpellStartOwn binds to it. None if there is no such ability.
+    pub fn request_cast(&self, index: u16, target_unit_id: u32) -> Option<CastAbilitySlot> {
+        let ability = self.ability(index)?;
+        let client_cast_id = self.next_cast_id.get().wrapping_add(1);
+        self.next_cast_id.set(client_cast_id);
+        // PROVISIONAL: an ability whose Spell4 row is unknown is remembered with its base id, so its
+        // cast still shows; the cast bar rules then find no spell and show none.
+        self.begin_own_cast(client_cast_id, ability.spell4_id.unwrap_or(ability.spell4_base_id), target_unit_id);
+        Some(CastAbilitySlot {
+            client_cast_id,
+            slot: index,
+            target_unit_id,
+            // FUN_14039a040 writes 1 when the client option DAT_140c45e90[..] is off; its meaning is unproven.
+            unknown_c: true,
+        })
+    }
+
+    /// A 0x04DB AbilityButton press (`pressed`) or release of the ability at `index`, as the action bar
+    /// sends by default. None if there is no such ability.
+    pub fn ability_button(&self, index: u16, target_unit_id: u32, pressed: bool) -> Option<AbilityButton> {
+        self.abilities.borrow().list.contains_key(&index).then_some(AbilityButton {
+            ability_index: index,
+            target_unit_id,
+            pressed,
+        })
+    }
+}

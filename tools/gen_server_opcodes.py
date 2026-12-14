@@ -31,6 +31,8 @@ DONE = {
     0x00F2,  # WorldLoaded
     0x0635,  # ControlAck: net acks every SetControlledUnit
     0x0637,  # ClientUnitCommands (SetPosition / SetRotation)
+    0x009A,  # CastAbilitySlot (headless `cast`)
+    0x04DB,  # AbilityButton (headless `press`)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive

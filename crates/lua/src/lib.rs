@@ -12,6 +12,7 @@
 //! Like `protocol` and `vfs`, this crate has no networking or GPU dependencies:
 //! modules that need game state receive it from the client.
 
+pub mod ability;
 pub mod addon;
 mod apollo;
 pub mod cast;
@@ -44,6 +45,7 @@ pub use ccolor::CColorLib;
 pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
+pub use ability::Ability;
 pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
 pub use unit::{stat, LuaUnit, UnitState, Units};
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
