@@ -1,0 +1,636 @@
+//! `Item` (preloaded, `FUN_140413a20`) and the `Game.ItemData` userdata, and the local player's items they read.
+//!
+//! A `Game.ItemData` is a pointer to a 0x4c0 reference (`FUN_140415d60`): the item instance (`+0x00`, when it is
+//! one of the player's items) and the item's data (`+0x08`, the 0x1f0 record `FUN_1404445d0` builds from
+//! `Item2.tbl` and its type, category and family rows). Every getter also takes an item id in place of the
+//! userdata (`FUN_140417bf0`, `FUN_140417c90`). Here a [`LuaItem`] names either an instance by its guid or an
+//! `Item2` row by id; what the data getters read is [`ItemDef`], built by [`ItemDef::build`] as `FUN_1404445d0`
+//! builds the record.
+//!
+//! The instances are kept in [`Units`] from 0x025E CharacterInitialize and 0x0111 ItemAdd (location 4, the
+//! ability list, is not an item), 0x0148 ItemRemove, 0x017F ItemStackCount, 0x00CA ItemCharges, 0x01A7
+//! ItemDurability and 0x0569 ItemMove.
+//!
+//! Not here: prices (`GetBuyPrice`, `GetSellPrice`), item power (`GetItemPower`, curve `FUN_14040f660`), runes,
+//! imbuements, stats, tooltips and the other ~50 methods, and template items (`Item2.flags & 0x4000`, whose data
+//! comes from a per-character row picked through `GameFormula` 0x4be): those use their own row (PROVISIONAL).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
+use openstar_wire::{AnyMessage, ItemRecord};
+
+use crate::apollo::set_enum;
+use crate::module::ApiModule;
+use crate::unit::{units, Units};
+
+/// The location of the ability list in an item record (not an item).
+pub const ABILITY_LOCATION: u16 = 4;
+
+/// The containers `GetItemFromInventoryLoc` looks in (`FUN_140416080`).
+const LOOKUP_LOCATIONS: [u16; 7] = [0, 1, 2, 10, 5, 8, 9];
+
+/// `GameFormula` row whose `dataint01` is added to an item's level for its maximum durability (`FUN_1403b5400`).
+pub const DURABILITY_FORMULA: u32 = 559;
+
+/// `GetSlotName` (`FUN_140418b40`): the `LocalizedText` id of each slot `GetSlot` returns (table `0x140af8b80`);
+/// 0 for the others.
+pub const SLOT_NAMES: [(u32, u32); 11] = [
+    (0, 0x3ba5),
+    (1, 0x3ba6),
+    (2, 0x3ba7),
+    (3, 0x3ba8),
+    (4, 0x3ba9),
+    (5, 0x3baa),
+    (6, 0x3055f),
+    (10, 0x2c4d2),
+    (11, 0x2c4d3),
+    (15, 0x2c4d1),
+    (16, 0x3bb3),
+];
+
+/// The enums `FUN_140413a20` registers.
+const ENUMS: &[(&str, &[(&str, i64)])] = &[
+    ("CodeEnumItem2Category", &[("Weapon_Sword2H", 8), ("Weapon_Paddles", 12), ("Weapon_Pistols1H", 16), ("Weapon_Psyblade", 22), ("Weapon_Claws", 24), ("OtherConsumable", 54), ("Junk", 94), ("Weapon_HeavyGun", 108), ("FireRune", 131), ("WaterRune", 132), ("EarthRune", 133), ("AirRune", 134), ("LifeRune", 135), ("LogicRune", 136), ("FusionRune", 137), ("LootBag", 138), ("PowerCore", 143)]),
+    ("CodeEnumItem2Family", &[("Armor", 1), ("Weapon", 2), ("Container", 5), ("Key", 7), ("Furniture", 8), ("Body", 10), ("General", 12), ("BrokenItem", 13), ("Ornamental", 15), ("Consumable", 16), ("ChargedItem", 17), ("Reagent", 18), ("Schematic", 19), ("HousingInterior", 20), ("HousingExterior", 21), ("HousingPlug", 22), ("Special", 23), ("Quest", 24), ("Item", 25), ("Costume", 26), ("Crafting", 27), ("Tool", 28), ("Rune", 33), ("Mount", 37)]),
+    ("CodeEnumItemDetailedTooltip", &[("Basic", 0), ("Spells", 1), ("Economics", 2), ("Runes", 3), ("Imbuements", 4), ("Stats", 5), ("Restrictions", 6), ("Specifics", 7), ("Unlocks", 8)]),
+    ("CodeEnumItemQuality", &[("Inferior", 1), ("Average", 2), ("Good", 3), ("Excellent", 4), ("Superb", 5), ("Legendary", 6), ("Artifact", 7)]),
+    ("CodeEnumItemType", &[("ArmorArcaneChest", 1), ("ArmorArcaneLegs", 2), ("ArmorArcaneHead", 3), ("ArmorArcaneShoulder", 4), ("ArmorArcaneFeet", 5), ("ArmorArcaneHands", 6), ("ArmorArcaneBuckle", 7), ("ArmorReflexChest", 8), ("ArmorReflexLegs", 9), ("ArmorReflexHead", 10), ("ArmorReflexShoulder", 11), ("ArmorReflexFeet", 12), ("ArmorReflexHands", 13), ("ArmorReflexBuckle", 14), ("ArmorFocalChest", 15), ("ArmorFocalLegs", 16), ("ArmorFocalHead", 17), ("ArmorFocalShoulder", 18), ("ArmorFocalFeet", 19), ("ArmorFocalHands", 20), ("ArmorFocalBuckle", 21), ("ArmorBattleChest", 22), ("ArmorBattleLegs", 23), ("ArmorBattleHead", 24), ("ArmorBattleShoulder", 25), ("ArmorBattleFeet", 26), ("ArmorBattleHands", 27), ("ArmorBattleBuckle", 28), ("ArmorJewelryRing", 29), ("ArmorJewelryFace", 30), ("ArmorJewelryNeck", 31), ("ArmorJewelryTrinket", 32), ("ArmorMiscChest", 33), ("ArmorMiscLegs", 34), ("ArmorMiscHead", 35), ("ArmorMiscShoulder", 36), ("ArmorMiscFeet", 37), ("ArmorMiscHands", 38), ("ArmorMiscBuckle", 39), ("ArmorMiscRing", 40), ("ArmorMiscFace", 41), ("ArmorMiscNeck", 42), ("ArmorMiscTrinket", 43), ("WeaponMHAxe", 44), ("WeaponMHPistols", 45), ("WeaponMHEnergy", 46), ("WeaponMHCrook", 47), ("WeaponMHFist", 48), ("WeaponMHPlasmaGun", 49), ("WeaponMHShockPaddles", 79), ("WeaponMHStave", 50), ("WeaponMHSword", 51), ("WeaponMHMace", 52), ("WeaponMHClawsAttached", 348), ("WeaponOHShadowCrystal", 53), ("WeaponOHBatteryPack", 54), ("WeaponOHInstrument", 55), ("WeaponOHBook", 56), ("WeaponOHMindGem", 57), ("WeaponOHWrench", 58), ("WeaponOHSword", 59), ("WeaponOHShotgun", 60), ("WeaponOHRelic", 61), ("BodySkin", 62), ("BodyFace", 63), ("BodyEye", 64), ("BodyEar", 65), ("BodyHair", 66), ("BodyTatoo", 67), ("BodyTail", 68), ("BodyHand", 69), ("BodyUnderwear", 70), ("BodyFacialHair", 71), ("Bag", 72), ("Spellbook", 73), ("ItemFood", 74), ("ItemPotion", 75), ("Spell", 76), ("QuestItem", 77), ("WeaponMHScythe", 78), ("Spell_Temporary", 86), ("WeaponOHMagicthingy", 88), ("ItemBandage", 90), ("BrokenWeapon", 92), ("BrokenRanged", 93), ("BrokenMagic", 94), ("Seeds", 95), ("CookingStaple", 96), ("CookingMeat", 97), ("CookingHerb", 98), ("CookingVeggie", 99), ("CookingSeasoning", 100), ("MiningMineral", 101), ("WildGrowth", 102), ("HarvestingPlant", 103), ("RelicAndLore", 104), ("Power", 105), ("MineralComponent", 106), ("WildComponent", 107), ("PowerComponent", 108), ("RelicComponent", 109), ("ArmsmasterSchematic", 110), ("TechsmithSchematic", 111), ("WeaponchanterSchematic", 112), ("ArcaneWeaverSchematic", 113), ("ApothecarySchematic", 114), ("TinkererSchematic", 115), ("CookingSchematic", 116), ("ArtisanSchematic", 117), ("AssayConsumable", 118), ("RefiningConsumable", 119), ("ClubSoldiers", 120), ("DiamondMerchants", 121), ("SpadeCraftspeople", 122), ("HeartArtists", 123), ("StarPoliticans", 124), ("OmniWild", 125), ("OmniMining", 126), ("OmniRelics", 127), ("OmniPower", 128), ("AssayMinigame", 129), ("RefiningMinigame", 130), ("HousingAddon", 131), ("ArmorEnchantment", 132), ("WeaponEnchantment", 133), ("TempBag", 134), ("TaxiRoute", 135), ("TempMount", 137), ("RepItem", 138), ("HoverboardFront", 368), ("HoverboardBack", 369), ("HoverboardSides", 370), ("HoverboardBottom", 371), ("MountFront", 372), ("MountBack", 373), ("MountLeft", 374), ("MountRight", 375), ("Decor", 155), ("Dye", 332), ("DyeCollection", 349), ("DyeBag", 450), ("HousingSky", 553), ("HousingMusic", 556), ("GenericLootBag", 449), ("OtherConsumable", 143), ("HousingPlug", 164), ("HousingChest", 451), ("Toy", 496)]),
+    ("CodeEnumItemUpdateReason", &[("StackSplit", 0), ("ConsumeCharge", 1), ("SpellReagent", 2), ("Transform", 3), ("Cheat", 4), ("Salvage", 5), ("Extract", 6), ("Vendor", 7), ("Quest", 8), ("SpellEffect", 9), ("Script", 10), ("PathReward", 11), ("ResourceConversion", 12), ("Auction", 13), ("MaterialBagConversion", 14), ("Loot", 15), ("Buyback", 16), ("Crafting", 17), ("NewCharacter", 18), ("PublicEvent", 19), ("Mail", 20), ("PlayerRequested", 21), ("GuildBank", 22), ("Trade", 23), ("HousingCrate", 24), ("GM", 25), ("Expired", 26), ("Gadget", 27), ("AltSpell", 28), ("Challenge", 29), ("SettlerImprovementConsumeResource", 30), ("HousingContribution", 31), ("HousingUpkeep", 32), ("TradeskillAdditiveCost", 33), ("TradeskillGlyph", 34), ("UniqueCleanup", 35), ("PathExplorerReward", 36), ("CharacterRecustomization", 37), ("LootForge", 38), ("RewardTrack", 39), ("MatchingReward", 40), ("DyeCostume", 41), ("ItemDeprecation", 42), ("PublicEventObjective", 43), ("MTXChest", 44), ("GenericUnlock", 47), ("RewardRotation", 48)]),
+    ("CodeEnumLootItemType", &[("StaticItem", 0), ("AltTable", 1), ("Cash", 2), ("Spell", 4), ("CurrencyExchange", 5), ("VirtualItem", 6), ("AdventureSpell", 7), ("AccountItem", 8), ("AccountCurrency", 9)]),
+    ("CodeEnumRuneType", &[("Air", 7), ("Fire", 10), ("Water", 8), ("Earth", 9), ("Logic", 11), ("Life", 12), ("Fusion", 13)]),
+];
+
+/// What `FUN_1404445d0` reads of an `Item2.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Item2Row {
+    pub id: u32,
+    /// `itemQualityId`.
+    pub quality: u32,
+    /// `item2FamilyId`.
+    pub family: u32,
+    /// `item2CategoryId`.
+    pub category: u32,
+    /// `item2TypeId`.
+    pub item_type: u32,
+    /// `powerLevel`.
+    pub power_level: u32,
+    /// `requiredLevel`.
+    pub required_level: u32,
+    /// `equippedSlotFlags`.
+    pub equipped_slot_flags: u32,
+    /// `maxStackCount`.
+    pub max_stack: u32,
+    /// `maxCharges`.
+    pub max_charges: u32,
+    /// `flags`.
+    pub flags: u32,
+    /// `bindFlags`.
+    pub bind_flags: u32,
+    /// `localizedTextIdName`.
+    pub name_text: u32,
+    /// `buttonIcon`.
+    pub icon: String,
+}
+
+/// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, and for a type its
+/// `itemSlotId`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ItemKindRow {
+    /// `localizedTextId`.
+    pub text_id: u32,
+    /// `flags`.
+    pub flags: u32,
+    /// `Item2Type.itemSlotId` (0 for the others).
+    pub item_slot: u32,
+}
+
+/// An item's data, as the record `FUN_1404445d0` builds (offsets in it).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ItemDef {
+    /// `+0x00`.
+    pub id: u32,
+    /// `+0x140`.
+    pub family: u32,
+    /// `+0x144`.
+    pub item_type: u32,
+    /// `+0x148`.
+    pub category: u32,
+    /// `+0x14c`: `Item2.flags`.
+    pub flags: u32,
+    /// `+0x150`: `Item2.bindFlags`.
+    pub bind_flags: u32,
+    /// `+0x154`: the type's, category's and family's flags together.
+    pub kind_flags: u32,
+    /// `+0x158`.
+    pub quality: u32,
+    /// `+0x15c`: 1 when the row has none or `flags & 1`.
+    pub required_level: u32,
+    /// `+0x160`.
+    pub power_level: u32,
+    /// `+0x17c`: the type's `ItemSlot` when `kind_flags & 0x400`, else 0.
+    pub item_slot: u32,
+    /// `+0x180`: the `ItemSlot`'s `equippedSlotFlags` and the item's own.
+    pub slot_flags: u32,
+    /// `+0x1a0`.
+    pub max_stack: u32,
+    /// `+0x1a4`.
+    pub max_charges: u32,
+    /// `+0x1dc`.
+    pub name_text: u32,
+    /// `+0x1e8`.
+    pub icon: String,
+}
+
+impl ItemDef {
+    /// The record for `row` (`FUN_1404445d0`). `slots` gives an `ItemSlot.tbl` row's `equippedSlotFlags`.
+    pub fn build(
+        row: &Item2Row,
+        item_type: Option<&ItemKindRow>,
+        category: Option<&ItemKindRow>,
+        family: Option<&ItemKindRow>,
+        slots: &HashMap<u32, u32>,
+    ) -> ItemDef {
+        let flags_of = |r: Option<&ItemKindRow>| r.map_or(0, |r| r.flags);
+        let kind_flags = flags_of(item_type) | flags_of(category) | flags_of(family);
+        let slot_id = item_type.map_or(0, |t| t.item_slot);
+        let (item_slot, mut slot_flags) = match slots.get(&slot_id) {
+            Some(&f) => (if kind_flags & 0x400 != 0 { slot_id } else { 0 }, f),
+            None => (0, 0),
+        };
+        slot_flags |= row.equipped_slot_flags;
+        let required_level = if row.flags & 1 == 0 && row.required_level != 0 { row.required_level } else { 1 };
+        let mut max_stack = row.max_stack;
+        if max_stack > 1 && row.max_charges > 1 {
+            max_stack = 1;
+        }
+        if kind_flags & 4 == 0 && kind_flags & 0x100 == 0 && max_stack > 1 && row.flags & 0x4000 == 0 {
+            max_stack = 1;
+        }
+        ItemDef {
+            id: row.id,
+            family: row.family,
+            item_type: row.item_type,
+            category: row.category,
+            flags: row.flags,
+            bind_flags: row.bind_flags,
+            kind_flags,
+            quality: row.quality,
+            required_level,
+            power_level: row.power_level,
+            item_slot,
+            slot_flags,
+            max_stack,
+            max_charges: row.max_charges,
+            name_text: row.name_text,
+            icon: row.icon.clone(),
+        }
+    }
+
+    /// `IsEquippable` (`FUN_140417f60`).
+    pub fn is_equippable(&self) -> bool {
+        self.kind_flags & 0x400 != 0 && self.slot_flags != 0
+    }
+
+    /// `GetMaxStackCount` (`FUN_14041bab0`): 1 unless the kinds allow stacking (`kind_flags & 4`).
+    pub fn max_stack_count(&self) -> u32 {
+        if self.kind_flags & 4 != 0 { self.max_stack } else { 1 }
+    }
+
+    /// `IsUnique` (`FUN_1404199c0`).
+    pub fn is_unique(&self) -> bool {
+        self.bind_flags & 1 != 0 && (self.kind_flags & 0x100 != 0 || self.max_stack != 0)
+    }
+
+    /// `GetSlot` (`FUN_140418a50`): the lowest of the item's slot flags when it is equippable gear, else the
+    /// lowest of its `ItemSlot`'s; `None` when there is none.
+    pub fn slot(&self, slots: &HashMap<u32, u32>) -> Option<u32> {
+        let lowest = |f: u32| (0..31).find(|b| f >> b & 1 != 0);
+        if self.kind_flags & 0x400 != 0 {
+            if let Some(b) = lowest(self.slot_flags) {
+                return Some(b);
+            }
+        }
+        slots.get(&self.item_slot).and_then(|&f| lowest(f))
+    }
+
+    /// `GetMaxDurability` (`FUN_14041afd0` -> `FUN_1403b5400`): armour and weapons (families 1 and 2) last their
+    /// item level plus `bonus` (`GameFormula` 559 `dataint01`); everything else has none.
+    pub fn max_durability(&self, bonus: i32) -> i32 {
+        match self.family {
+            1 | 2 => self.power_level as i32 + bonus,
+            _ => 0,
+        }
+    }
+}
+
+/// `FUN_1403b5360`: the durability left, `durability` being the fraction the server sends. A fraction within 0x54
+/// float steps of zero, or an item with no maximum, is 0; otherwise it rounds and is never below 1.
+pub fn durability(max: i32, fraction: f32) -> i32 {
+    if fraction.to_bits() & 0x7fff_ffff <= 0x54 || max == 0 {
+        return 0;
+    }
+    match (max as f32 * fraction + 0.5) as i64 as i32 {
+        0 => 1,
+        n => n,
+    }
+}
+
+/// What the item getters read of the game data.
+#[derive(Debug, Clone, Default)]
+pub struct ItemData {
+    /// Every `Item2.tbl` row's record.
+    pub items: HashMap<u32, ItemDef>,
+    /// `Item2Type.tbl`, `Item2Category.tbl`, `Item2Family.tbl` by id.
+    pub types: HashMap<u32, ItemKindRow>,
+    pub categories: HashMap<u32, ItemKindRow>,
+    pub families: HashMap<u32, ItemKindRow>,
+    /// `ItemSlot.tbl` `equippedSlotFlags` by id.
+    pub slots: HashMap<u32, u32>,
+    /// `UnitProperty2.tbl` `localizedTextId` by id (`GetPropertyName`).
+    pub properties: HashMap<u32, u32>,
+    /// `GameFormula` 559 `dataint01`.
+    pub durability_bonus: i32,
+    /// The `LocalizedText` strings the rows name.
+    pub texts: HashMap<u32, String>,
+}
+
+impl ItemData {
+    /// The records for these rows, each from its type, category and family.
+    pub fn from_rows(
+        rows: &[Item2Row],
+        types: HashMap<u32, ItemKindRow>,
+        categories: HashMap<u32, ItemKindRow>,
+        families: HashMap<u32, ItemKindRow>,
+        slots: HashMap<u32, u32>,
+    ) -> ItemData {
+        let items = rows
+            .iter()
+            .map(|r| {
+                let def = ItemDef::build(
+                    r,
+                    types.get(&r.item_type),
+                    categories.get(&r.category),
+                    families.get(&r.family),
+                    &slots,
+                );
+                (r.id, def)
+            })
+            .collect();
+        ItemData { items, types, categories, families, slots, ..ItemData::default() }
+    }
+
+    /// The text ids the host should fill [`ItemData::texts`] with.
+    pub fn text_ids(&self) -> Vec<u32> {
+        let kinds = self.types.values().chain(self.categories.values()).chain(self.families.values());
+        self.items
+            .values()
+            .map(|d| d.name_text)
+            .chain(kinds.map(|k| k.text_id))
+            .chain(self.properties.values().copied())
+            .chain(SLOT_NAMES.iter().map(|&(_, t)| t))
+            .filter(|&t| t != 0)
+            .collect()
+    }
+
+    /// A string, "" when unknown.
+    pub fn text(&self, id: u32) -> &str {
+        self.texts.get(&id).map_or("", String::as_str)
+    }
+}
+
+/// One of the local player's items (`ItemRecord`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemInstance {
+    pub guid: u64,
+    pub item_id: u32,
+    pub location: u16,
+    pub slot: u32,
+    pub stack_count: u32,
+    pub charges: u32,
+    /// A fraction of the maximum.
+    pub durability: f32,
+    /// Bit 0: soulbound.
+    pub flags: u8,
+}
+
+impl ItemInstance {
+    fn from_record(r: &ItemRecord) -> ItemInstance {
+        ItemInstance {
+            guid: r.item_guid,
+            item_id: r.item_id,
+            location: r.location.location,
+            slot: r.location.slot,
+            stack_count: r.stack_count,
+            charges: r.charges,
+            durability: r.durability,
+            flags: r.flags,
+        }
+    }
+
+    /// `GetInventoryId` (`FUN_14041a1d0`): location and slot packed in 16 bits, or -1 when nowhere.
+    pub fn inventory_id(&self) -> i32 {
+        if self.location < 300 {
+            i32::from(self.location << 8 | (self.slot & 0xff) as u16)
+        } else {
+            -1
+        }
+    }
+}
+
+impl Units {
+    /// The local player's items, by guid order.
+    pub fn items(&self) -> Vec<ItemInstance> {
+        let mut v: Vec<ItemInstance> = self.inventory.borrow().values().copied().collect();
+        v.sort_by_key(|i| (i.location, i.slot, i.guid));
+        v
+    }
+
+    /// The item `guid`.
+    pub fn item(&self, guid: u64) -> Option<ItemInstance> {
+        self.inventory.borrow().get(&guid).copied()
+    }
+
+    /// The item at `location` / `slot`.
+    pub fn item_at(&self, location: u16, slot: u32) -> Option<ItemInstance> {
+        self.inventory.borrow().values().find(|i| i.location == location && i.slot == slot).copied()
+    }
+
+    /// An item record of 0x025E or 0x0111: a new item, in place of whatever held its location before. Location 4
+    /// is the ability list, not an item.
+    pub(crate) fn add_item_record(&self, r: &ItemRecord) {
+        if r.location.location == ABILITY_LOCATION {
+            return;
+        }
+        let mut inv = self.inventory.borrow_mut();
+        inv.retain(|_, i| !(i.location == r.location.location && i.slot == r.location.slot));
+        inv.insert(r.item_guid, ItemInstance::from_record(r));
+    }
+
+    /// Applies `msg` if it is an item message; returns whether it was one. Unknown guids are ignored.
+    pub(crate) fn apply_items(&self, msg: &AnyMessage) -> bool {
+        let mut inv = self.inventory.borrow_mut();
+        match msg {
+            AnyMessage::ItemRemove(m) => {
+                inv.remove(&m.item_guid);
+            }
+            AnyMessage::ItemStackCount(m) => {
+                if let Some(i) = inv.get_mut(&m.item_guid) {
+                    i.stack_count = m.stack_count;
+                }
+            }
+            AnyMessage::ItemCharges(m) => {
+                if let Some(i) = inv.get_mut(&m.item_guid) {
+                    i.charges = m.charges;
+                }
+            }
+            AnyMessage::ItemDurability(m) => {
+                if let Some(i) = inv.get_mut(&m.item_guid) {
+                    i.durability = m.durability;
+                }
+            }
+            // The handler splits the inventory id with >> 8 and & 0xff.
+            AnyMessage::ItemMove(m) => {
+                if let Some(i) = inv.get_mut(&m.item_guid) {
+                    i.location = (m.inventory_id >> 8 & 0xff) as u16;
+                    i.slot = (m.inventory_id & 0xff) as u32;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// A `Game.ItemData`: one of the player's items, or an `Item2` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LuaItem {
+    Instance(u64),
+    Data(u32),
+}
+
+/// The attached item data; empty when none is.
+fn data(lua: &Lua) -> Rc<ItemData> {
+    lua.app_data_ref::<Rc<ItemData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
+}
+
+fn item_of(v: &Value) -> Option<LuaItem> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaItem>().ok().map(|i| *i)
+}
+
+/// The instance a value names, if it still exists.
+fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
+    match item_of(v)? {
+        LuaItem::Instance(guid) => units(lua)?.item(guid),
+        LuaItem::Data(_) => None,
+    }
+}
+
+/// The item id a value names: a `Game.ItemData`, or a number (`FUN_140417bf0`).
+fn item_id_of(lua: &Lua, v: &Value) -> Option<u32> {
+    match v {
+        Value::Integer(i) => u32::try_from(*i).ok(),
+        Value::Number(n) => Some(*n as i64 as u32),
+        _ => match item_of(v)? {
+            LuaItem::Instance(_) => instance_of(lua, v).map(|i| i.item_id),
+            LuaItem::Data(id) => Some(id),
+        },
+    }
+}
+
+/// The item id of a `Game.ItemData` (not a number), if it names one.
+pub(crate) fn data_id(lua: &Lua, v: &Value) -> Option<u32> {
+    item_of(v)?;
+    item_id_of(lua, v)
+}
+
+/// The data a value names.
+fn def_of(lua: &Lua, v: &Value) -> Option<(Rc<ItemData>, u32)> {
+    let id = item_id_of(lua, v)?;
+    let d = data(lua);
+    d.items.contains_key(&id).then_some((d, id))
+}
+
+/// Runs `f` on the data a value names, or answers `none`.
+fn with_def<R>(lua: &Lua, v: &Value, none: R, f: impl FnOnce(&ItemData, &ItemDef) -> R) -> R {
+    match def_of(lua, v) {
+        Some((d, id)) => f(&d, &d.items[&id]),
+        None => none,
+    }
+}
+
+/// A kind's name ("" when the kind or its string is unknown).
+fn kind_name(d: &ItemData, rows: &HashMap<u32, ItemKindRow>, id: u32) -> String {
+    rows.get(&id).map_or("", |r| d.text(r.text_id)).to_owned()
+}
+
+impl UserData for LuaItem {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_1404177b0: instances by instance, data by id; an instance never equals a data reference.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(match (item_of(&a), item_of(&b)) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => true,
+                _ => false,
+            })
+        });
+
+        // FUN_14041a190.
+        m.add_function("GetItemId", |lua, this: Value| Ok(item_id_of(lua, &this)));
+        m.add_function("GetName", |lua, this: Value| {
+            Ok(with_def(lua, &this, String::new(), |d, i| d.text(i.name_text).to_owned()))
+        });
+        m.add_function("GetIcon", |lua, this: Value| Ok(with_def(lua, &this, String::new(), |_, i| i.icon.clone())));
+        m.add_function("GetItemType", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.item_type))));
+        m.add_function("GetItemTypeName", |lua, this: Value| {
+            Ok(with_def(lua, &this, String::new(), |d, i| kind_name(d, &d.types, i.item_type)))
+        });
+        m.add_function("GetItemCategory", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.category))));
+        m.add_function("GetItemCategoryName", |lua, this: Value| {
+            Ok(with_def(lua, &this, String::new(), |d, i| kind_name(d, &d.categories, i.category)))
+        });
+        m.add_function("GetItemFamily", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.family))));
+        m.add_function("GetItemFamilyName", |lua, this: Value| {
+            Ok(with_def(lua, &this, String::new(), |d, i| kind_name(d, &d.families, i.family)))
+        });
+        // The levels block (`FUN_140417c90`, built by `FUN_14040c610`). PROVISIONAL: the effective level is the
+        // item level; with `Item2.flags & 8` the client uses a level from context, not modelled.
+        m.add_function("GetItemQuality", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.quality))));
+        m.add_function("GetRequiredLevel", |lua, this: Value| {
+            Ok(with_def(lua, &this, 0, |_, i| i.required_level))
+        });
+        m.add_function("GetPowerLevel", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.power_level))));
+        m.add_function("GetEffectiveLevel", |lua, this: Value| {
+            Ok(with_def(lua, &this, None, |_, i| Some(i.power_level)))
+        });
+        m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
+        m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
+        m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
+        m.add_function("IsUnique", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.is_unique()))));
+        m.add_function("GetSlot", |lua, this: Value| Ok(with_def(lua, &this, None, |d, i| i.slot(&d.slots))));
+        m.add_function("GetSlotName", |lua, this: Value| {
+            Ok(with_def(lua, &this, String::new(), |d, i| {
+                let text = i.slot(&d.slots).and_then(|s| SLOT_NAMES.iter().find(|&&(n, _)| n == s)).map_or(0, |e| e.1);
+                d.text(text).to_owned()
+            }))
+        });
+        m.add_function("GetMaxDurability", |lua, this: Value| {
+            Ok(with_def(lua, &this, 0, |d, i| i.max_durability(d.durability_bonus)))
+        });
+
+        // Instance getters (`FUN_140417660`).
+        m.add_function("GetDurability", |lua, this: Value| {
+            let Some(inst) = instance_of(lua, &this) else { return Ok(0) };
+            Ok(with_def(lua, &this, 0, |d, i| durability(i.max_durability(d.durability_bonus), inst.durability)))
+        });
+        // FUN_14041bbb0: a count of 0 is shown as 1.
+        m.add_function("GetStackCount", |lua, this: Value| {
+            Ok(instance_of(lua, &this).map_or(0, |i| i.stack_count.max(1)))
+        });
+        m.add_function("GetCharges", |lua, this: Value| Ok(instance_of(lua, &this).map_or(0, |i| i.charges)));
+        m.add_function("GetInventoryId", |lua, this: Value| {
+            Ok(instance_of(lua, &this).map_or(0, |i| i.inventory_id()))
+        });
+    }
+}
+
+/// `Item`. The getters read the item data attached with `LuaRuntime::attach_items`, and the items of the attached
+/// [`Units`].
+#[derive(Default)]
+pub struct ItemLib;
+
+impl ApiModule for ItemLib {
+    fn name(&self) -> &'static str {
+        "Item"
+    }
+
+    /// `Item` is among the libraries `FUN_14050b520` puts in `package.preload`.
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        // The methods are also the library's fields (the methods table `0x140c58c00` is its `__index`).
+        let t = lua.create_table()?;
+        let probe = lua.create_userdata(LuaItem::Data(0))?;
+        if let Value::Table(methods) = probe.metatable()?.get::<Value>("__index")? {
+            for pair in methods.pairs::<String, Value>() {
+                let (k, v) = pair?;
+                t.set(k, v)?;
+            }
+        }
+        // FUN_1404175f0.
+        t.set(
+            "isInstance",
+            lua.create_function(|_, v: Value| Ok(matches!(item_of(&v), Some(LuaItem::Instance(_)))))?,
+        )?;
+        // FUN_140417470 / FUN_1404174f0. PROVISIONAL: an instance always has data.
+        t.set("isData", lua.create_function(|_, v: Value| Ok(item_of(&v).is_some()))?)?;
+        t.set("isModdableData", lua.create_function(|_, v: Value| Ok(item_of(&v).is_some()))?)?;
+        // FUN_140417570: rune data is not modelled.
+        t.set("isRuneData", lua.create_function(|_, _: Value| Ok(false))?)?;
+        // FUN_140416000: nil for an unknown id.
+        t.set(
+            "GetDataFromId",
+            lua.create_function(|lua, id: Value| {
+                let Some(id) = item_id_of(lua, &id).filter(|_| matches!(id, Value::Integer(_) | Value::Number(_)))
+                else {
+                    return Ok(None);
+                };
+                Ok(data(lua).items.contains_key(&id).then_some(LuaItem::Data(id)))
+            })?,
+        )?;
+        // FUN_140416080: the location is `id >> 8 & 0xff`, the slot `id & 0xff`.
+        t.set(
+            "GetItemFromInventoryLoc",
+            lua.create_function(|lua, id: i64| {
+                let (location, slot) = ((id >> 8 & 0xff) as u16, (id & 0xff) as u32);
+                if !LOOKUP_LOCATIONS.contains(&location) {
+                    return Ok(None);
+                }
+                Ok(units(lua).and_then(|u| u.item_at(location, slot)).map(|i| LuaItem::Instance(i.guid)))
+            })?,
+        )?;
+        // FUN_1404190f0: a `UnitProperty2` row's name.
+        t.set(
+            "GetPropertyName",
+            lua.create_function(|lua, id: i64| {
+                let d = data(lua);
+                let text = u32::try_from(id).ok().and_then(|id| d.properties.get(&id).copied());
+                Ok(text.map(|t| d.text(t).to_owned()))
+            })?,
+        )?;
+        for (name, values) in ENUMS {
+            set_enum(lua, &t, name, values)?;
+        }
+        Ok(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durability_rounds_and_floors_at_one() {
+        assert_eq!(durability(100, 1.0), 100);
+        assert_eq!(durability(100, 0.333), 33);
+        assert_eq!(durability(100, 0.001), 1);
+        assert_eq!(durability(100, 0.0), 0);
+        assert_eq!(durability(0, 1.0), 0);
+    }
+
+    #[test]
+    fn builds_stack_and_level_rules() {
+        let row = Item2Row { id: 7, max_stack: 20, required_level: 0, ..Item2Row::default() };
+        let stackable = ItemKindRow { flags: 4, ..ItemKindRow::default() };
+        let d = ItemDef::build(&row, Some(&stackable), None, None, &HashMap::new());
+        assert_eq!((d.max_stack_count(), d.required_level), (20, 1));
+        let d = ItemDef::build(&row, None, None, None, &HashMap::new());
+        assert_eq!(d.max_stack_count(), 1);
+        let charged = Item2Row { max_charges: 5, ..row };
+        assert_eq!(ItemDef::build(&charged, Some(&stackable), None, None, &HashMap::new()).max_stack, 1);
+    }
+}

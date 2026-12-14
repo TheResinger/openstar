@@ -6,9 +6,10 @@
 //! creature (`spec/rules/creature-stats.md`).
 
 use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, Formulas, SpellCasts, UnitProperties};
-use openstar_lua::{CurrencyData, CurrencyRow, Units};
+use openstar_lua::{CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
 use openstar_tables::format::{ColType, Tbl};
 use openstar_vfs::FileSystem;
+use std::collections::HashMap;
 
 const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
 const UNIT_PROPERTY: &str = "ClientData://DB/UnitProperty2.tbl";
@@ -23,6 +24,11 @@ const OVERRIDES: &str = "ClientData://DB/Creature2OverrideProperties.tbl";
 const CURRENCY_TYPE: &str = "ClientData://DB/CurrencyType.tbl";
 const ACCOUNT_CURRENCY_TYPE: &str = "ClientData://DB/AccountCurrencyType.tbl";
 const LANGUAGE: &str = "ClientDataEN://en-US.bin";
+const ITEM2: &str = "ClientData://DB/Item2.tbl";
+const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
+const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
+const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
+const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -94,7 +100,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
 }
 
 /// A currency table's rows by `ID`: `localizedTextId`, `iconName` and, where the table has it, `capAmount`.
-fn currency_rows(t: &Tbl, path: &str) -> std::collections::HashMap<u32, CurrencyRow> {
+fn currency_rows(t: &Tbl, path: &str) -> HashMap<u32, CurrencyRow> {
     let col = |name: &str| t.column_index(name);
     let (Some(id), Some(text), Some(icon)) = (col("ID"), col("localizedTextId"), col("iconName")) else {
         log::warn!("{path}: no ID / localizedTextId / iconName column");
@@ -123,9 +129,7 @@ pub fn currencies(fs: Option<&FileSystem>) -> CurrencyData {
     if let Some(t) = table(fs, ACCOUNT_CURRENCY_TYPE) {
         data.account_currencies = currency_rows(&t, ACCOUNT_CURRENCY_TYPE);
     }
-    match fs.read(LANGUAGE).map_err(|e| e.to_string()).and_then(|b| {
-        openstar_vfs::ltex::LanguageFile::parse(&b).map_err(|e| e.to_string())
-    }) {
+    match language(fs) {
         Ok(lang) => {
             for id in data.text_ids() {
                 if let Some(s) = lang.get(id) {
@@ -136,4 +140,123 @@ pub fn currencies(fs: Option<&FileSystem>) -> CurrencyData {
         Err(e) => log::warn!("{LANGUAGE}: {e}"),
     }
     data
+}
+
+/// The columns of `t` by name, or `None` (with a warning) if one is missing.
+fn columns<const N: usize>(t: &Tbl, path: &str, names: [&str; N]) -> Option<[usize; N]> {
+    let mut out = [0; N];
+    for (o, name) in out.iter_mut().zip(names) {
+        match t.column_index(name) {
+            Some(c) => *o = c,
+            None => {
+                log::warn!("{path}: no {name} column");
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// An `Item2Type`, `Item2Category` or `Item2Family` table's rows by `ID`.
+fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
+    let Some(t) = table(fs, path) else { return HashMap::new() };
+    let Some([id, text, flags]) = columns(&t, path, ["ID", "localizedTextId", "flags"]) else {
+        return HashMap::new();
+    };
+    let slot = t.column_index("itemSlotId");
+    (0..t.row_count)
+        .map(|r| {
+            let row = ItemKindRow {
+                text_id: t.u32(r, text),
+                flags: t.u32(r, flags),
+                item_slot: slot.map_or(0, |c| t.u32(r, c)),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
+/// `Item2.tbl`'s rows.
+fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
+    let Some(t) = table(fs, ITEM2) else { return Vec::new() };
+    let names = [
+        "ID",
+        "itemQualityId",
+        "item2FamilyId",
+        "item2CategoryId",
+        "item2TypeId",
+        "powerLevel",
+        "requiredLevel",
+        "equippedSlotFlags",
+        "maxStackCount",
+        "maxCharges",
+        "flags",
+        "bindFlags",
+        "localizedTextIdName",
+        "buttonIcon",
+    ];
+    let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| Item2Row {
+            id: t.u32(r, c[0]),
+            quality: t.u32(r, c[1]),
+            family: t.u32(r, c[2]),
+            category: t.u32(r, c[3]),
+            item_type: t.u32(r, c[4]),
+            power_level: t.u32(r, c[5]),
+            required_level: t.u32(r, c[6]),
+            equipped_slot_flags: t.u32(r, c[7]),
+            max_stack: t.u32(r, c[8]),
+            max_charges: t.u32(r, c[9]),
+            flags: t.u32(r, c[10]),
+            bind_flags: t.u32(r, c[11]),
+            name_text: t.u32(r, c[12]),
+            icon: t.str(r, c[13]),
+        })
+        .collect()
+}
+
+/// What the `Item` class reads of the game data: `Item2.tbl` with its type, category, family and slot tables,
+/// `UnitProperty2.tbl`'s names, the durability bonus from `GameFormula.tbl` and the strings they name
+/// (`en-US.bin`). Empty without data.
+pub fn items(fs: Option<&FileSystem>) -> ItemData {
+    let Some(fs) = fs else { return ItemData::default() };
+    let slots = table(fs, ITEM_SLOT)
+        .and_then(|t| {
+            let [id, flags] = columns(&t, ITEM_SLOT, ["ID", "equippedSlotFlags"])?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect())
+        })
+        .unwrap_or_default();
+    let mut data = ItemData::from_rows(
+        &item2_rows(fs),
+        kind_rows(fs, ITEM2_TYPE),
+        kind_rows(fs, ITEM2_CATEGORY),
+        kind_rows(fs, ITEM2_FAMILY),
+        slots,
+    );
+    if let Some(t) = table(fs, UNIT_PROPERTY) {
+        if let Some([id, text]) = columns(&t, UNIT_PROPERTY, ["ID", "localizedTextId"]) {
+            data.properties = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, text))).collect();
+        }
+    }
+    data.durability_bonus = table(fs, GAME_FORMULA)
+        .and_then(|t| Formulas::from_tbl(&t).ok())
+        .map_or(0, |f| f.int(openstar_lua::item::DURABILITY_FORMULA, 1, 0) as i32);
+    match language(fs) {
+        Ok(lang) => {
+            for id in data.text_ids() {
+                if let Some(s) = lang.get(id) {
+                    data.texts.insert(id, s);
+                }
+            }
+        }
+        Err(e) => log::warn!("{LANGUAGE}: {e}"),
+    }
+    log::info!("item data: {} items, {} strings", data.items.len(), data.texts.len());
+    data
+}
+
+fn language(fs: &FileSystem) -> Result<openstar_vfs::ltex::LanguageFile, String> {
+    let bytes = fs.read(LANGUAGE).map_err(|e| e.to_string())?;
+    openstar_vfs::ltex::LanguageFile::parse(&bytes).map_err(|e| e.to_string())
 }
