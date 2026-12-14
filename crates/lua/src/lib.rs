@@ -17,6 +17,7 @@ pub mod buff;
 pub mod addon;
 mod apollo;
 pub mod cast;
+pub mod combat_floater;
 pub mod combat_log;
 pub mod combat_state;
 pub mod death;
@@ -68,6 +69,7 @@ pub use ui_event::{CastResultRow, CcStateNames, EventArg, UiEvent};
 pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
 pub use trading::{P2PTradingLib, PathMissionLib};
 pub use spell_lib::SpellLib;
+pub use combat_floater::CombatFloaterLib;
 pub use unit_lib::UnitLib;
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
