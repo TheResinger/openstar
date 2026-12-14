@@ -1,0 +1,349 @@
+//! A creature's base unit properties, synthesized from the game data when the unit registers
+//! (`spec/rules/creature-stats.md` §1).
+//!
+//! The client fills all 197 property slots of a new unit in `FUN_1404584b0`, called once from the 0x0262 handler
+//! (`FUN_140456960`, after the unit's stats, so its level is known); a later level change does not run it again.
+//! Units without a `Creature2` row, and pets (`unit_kind` 24), start from `UnitProperty2.defaultValue`; every other
+//! unit takes each property from `FUN_1404585c0`, in order:
+//!
+//! 1. a `Creature2OverrideProperties` row for `(creature2Id, unitPropertyIndex)` (`FUN_1404825a0`), unscaled;
+//! 2. `UnitProperty2.defaultValue` when the property has `flags & 1`, or when `CreatureLevel` has no row for the level;
+//! 3. else `CreatureLevel[level].unitPropertyValue{id}` (ids 0..99) or `CreatureLevel[last row]
+//!    .unitPropertyValue{id - 100}` (ids 100..196), times the `unitPropertyMultiplier{id:03}` of the creature's
+//!    `Creature2ArcheType`, `Creature2Difficulty` and `Creature2Tier` rows, each 1.0 when the creature has none.
+//!
+//! The level is the scaled level when set, else the level (`unit + 0x3c`, `+ 0x38`). It is not clamped: a level
+//! with no `CreatureLevel` row (0, or past the table) gives the defaults of step 2. What the server sends with the
+//! unit (0x0262 property list, 0x093A) is applied on top by the caller.
+
+use std::collections::HashMap;
+
+use openstar_tables::format::Tbl;
+
+use crate::unit::{UnitProperties, PROPERTY_COUNT};
+use crate::{column, Error};
+
+/// `unit_kind` 24 (`Pet`): registered with a `Creature2` row but given the defaults (`FUN_1404584b0`).
+const PET: u32 = 24;
+
+/// `CreatureLevel.tbl` holds 100 value columns per row.
+const LEVEL_COLUMNS: u32 = 100;
+
+/// One `UnitProperty2` row as `FUN_1404585c0` reads it (`+0x18` `defaultValue`, `+0x24` `flags`).
+#[derive(Debug, Clone, Copy, Default)]
+struct PropertyRow {
+    default: f32,
+    /// `flags & 1`: the property does not scale with the creature.
+    fixed: bool,
+}
+
+/// What `FUN_1404585c0` reads of a `Creature2` row (`+0x10` archetype, `+0x14` difficulty, `+0x18` tier).
+#[derive(Debug, Clone, Copy, Default)]
+struct CreatureRow {
+    archetype: u32,
+    difficulty: u32,
+    tier: u32,
+}
+
+type Multipliers = Box<[f32]>;
+
+/// The tables a creature's properties come from.
+#[derive(Debug, Default)]
+pub struct CreatureStats {
+    properties: HashMap<u32, PropertyRow>,
+    creatures: HashMap<u32, CreatureRow>,
+    /// `CreatureLevel` rows by `ID`, `LEVEL_COLUMNS` values each.
+    levels: HashMap<u32, Multipliers>,
+    /// The row ids 100..196 read: the table's last row (`FUN_1401f9bd0`, row 101 in build 16042).
+    invariant_level: u32,
+    archetypes: HashMap<u32, Multipliers>,
+    difficulties: HashMap<u32, Multipliers>,
+    tiers: HashMap<u32, Multipliers>,
+    /// `Creature2OverrideProperties` by `(creature2Id, unitPropertyIndex)`; the client keys its hash by
+    /// `creature2Id * 1024 + unitPropertyIndex` (`FUN_140482ea0`).
+    overrides: HashMap<(u32, u32), f32>,
+}
+
+/// The tables [`CreatureStats::from_tbls`] reads, all from `DB/`.
+pub struct CreatureTables<'a> {
+    pub unit_property: &'a Tbl,
+    pub creature: &'a Tbl,
+    pub creature_level: &'a Tbl,
+    pub archetype: &'a Tbl,
+    pub difficulty: &'a Tbl,
+    pub tier: &'a Tbl,
+    pub overrides: &'a Tbl,
+}
+
+/// `unitPropertyMultiplier000..196` of every row, by `ID`. A missing column reads as 1.0.
+fn multipliers(tbl: &Tbl) -> Result<HashMap<u32, Multipliers>, Error> {
+    let id = column(tbl, "ID")?;
+    let cols: Vec<Option<usize>> =
+        (0..PROPERTY_COUNT).map(|p| tbl.column_index(&format!("unitPropertyMultiplier{p:03}"))).collect();
+    Ok((0..tbl.row_count)
+        .map(|r| (tbl.u32(r, id), cols.iter().map(|c| c.map_or(1.0, |c| tbl.f32(r, c))).collect()))
+        .collect())
+}
+
+impl CreatureStats {
+    pub fn from_tbls(t: CreatureTables<'_>) -> Result<CreatureStats, Error> {
+        let p = t.unit_property;
+        let (id, default, flags) = (column(p, "ID")?, column(p, "defaultValue")?, column(p, "flags")?);
+        let properties = (0..p.row_count)
+            .map(|r| (p.u32(r, id), PropertyRow { default: p.f32(r, default), fixed: p.u32(r, flags) & 1 != 0 }))
+            .collect();
+
+        let c = t.creature;
+        let (id, arch, diff, tier) = (
+            column(c, "ID")?,
+            column(c, "creature2ArcheTypeId")?,
+            column(c, "creature2DifficultyId")?,
+            column(c, "creature2TierId")?,
+        );
+        let creatures = (0..c.row_count)
+            .map(|r| (c.u32(r, id), CreatureRow { archetype: c.u32(r, arch), difficulty: c.u32(r, diff), tier: c.u32(r, tier) }))
+            .collect();
+
+        let l = t.creature_level;
+        let id = column(l, "ID")?;
+        let cols: Vec<Option<usize>> =
+            (0..LEVEL_COLUMNS).map(|i| l.column_index(&format!("unitPropertyValue{i:02}"))).collect();
+        let levels: HashMap<u32, Multipliers> = (0..l.row_count)
+            .map(|r| (l.u32(r, id), cols.iter().map(|c| c.map_or(0.0, |c| l.f32(r, c))).collect()))
+            .collect();
+        let invariant_level = levels.keys().copied().max().unwrap_or(0);
+
+        let o = t.overrides;
+        let (cid, prop, value) =
+            (column(o, "creature2Id")?, column(o, "unitPropertyIndex")?, column(o, "unitPropertyValue")?);
+        let overrides = (0..o.row_count).map(|r| ((o.u32(r, cid), o.u32(r, prop)), o.f32(r, value))).collect();
+
+        Ok(CreatureStats {
+            properties,
+            creatures,
+            levels,
+            invariant_level,
+            archetypes: multipliers(t.archetype)?,
+            difficulties: multipliers(t.difficulty)?,
+            tiers: multipliers(t.tier)?,
+            overrides,
+        })
+    }
+
+    /// Whether the tables hold `Creature2` row `creature_id`.
+    pub fn has_creature(&self, creature_id: u32) -> bool {
+        self.creatures.contains_key(&creature_id)
+    }
+
+    fn default_value(&self, prop: u32) -> f32 {
+        self.properties.get(&prop).map_or(0.0, |p| p.default)
+    }
+
+    /// `FUN_1404585c0`: property `prop` of creature `creature_id` at `level` (the effective level). `None` when the
+    /// tables have no such creature.
+    pub fn property(&self, creature_id: u32, level: u32, prop: u32) -> Option<f32> {
+        let c = self.creatures.get(&creature_id)?;
+        if let Some(&v) = self.overrides.get(&(creature_id, prop)) {
+            return Some(v);
+        }
+        // No UnitProperty2 row: 0.
+        let Some(row) = self.properties.get(&prop) else { return Some(0.0) };
+        if row.fixed {
+            return Some(row.default);
+        }
+        let (level_row, col) =
+            if prop < LEVEL_COLUMNS { (level, prop) } else { (self.invariant_level, prop - LEVEL_COLUMNS) };
+        let Some(values) = self.levels.get(&level_row) else { return Some(row.default) };
+        let mult = |table: &HashMap<u32, Multipliers>, id: u32| {
+            table.get(&id).and_then(|m| m.get(prop as usize).copied()).unwrap_or(1.0)
+        };
+        let base = values.get(col as usize).copied().unwrap_or(0.0);
+        Some(base * mult(&self.archetypes, c.archetype) * mult(&self.difficulties, c.difficulty) * mult(&self.tiers, c.tier))
+    }
+
+    /// `FUN_1404584b0`: the properties a unit of `unit_kind` registered with `creature_id` starts from, at the
+    /// effective `level`. Units with no known creature, and pets, get the defaults.
+    pub fn base_properties(&self, creature_id: u32, unit_kind: u32, level: u32) -> UnitProperties {
+        let mut p = UnitProperties::zeroed();
+        let synthesize = unit_kind != PET && self.has_creature(creature_id);
+        for id in 0..PROPERTY_COUNT {
+            let v = if synthesize { self.property(creature_id, level, id) } else { None };
+            p.set(id, v.unwrap_or_else(|| self.default_value(id)));
+        }
+        p
+    }
+}
+
+/// The effective level `FUN_1404585c0` reads: the scaled level when set, else the level.
+pub fn effective_level(level: u32, scaled_level: u32) -> u32 {
+    if scaled_level != 0 { scaled_level } else { level }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats() -> CreatureStats {
+        let mut s = CreatureStats::default();
+        for id in 0..PROPERTY_COUNT {
+            s.properties.insert(id, PropertyRow { default: 1.0, fixed: id == 181 });
+        }
+        s.creatures.insert(52367, CreatureRow { archetype: 25, difficulty: 3, tier: 1 });
+        s.creatures.insert(9, CreatureRow::default());
+        let mut l20 = vec![0.0; 100];
+        l20[0] = 240.468_6;
+        l20[7] = 10_341.635;
+        l20[40] = 133.786;
+        s.levels.insert(20, l20.into());
+        let mut inv = vec![0.0; 100];
+        inv[1] = 0.05;
+        inv[27] = 1.5;
+        s.levels.insert(101, inv.into());
+        s.invariant_level = 101;
+        let mut arch = vec![1.0; 197];
+        arch[7] = 0.96;
+        arch[40] = 0.96;
+        arch[0] = 1.06;
+        s.archetypes.insert(25, arch.into());
+        let mut diff = vec![1.0; 197];
+        diff[7] = 0.7717;
+        diff[40] = 0.7717;
+        diff[0] = 1.66;
+        diff[101] = 0.75;
+        s.difficulties.insert(3, diff.into());
+        let mut tier = vec![1.0; 197];
+        tier[127] = 0.85;
+        s.tiers.insert(1, tier.into());
+        s.overrides.insert((52367, 3), 2000.0);
+        s
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= b.abs() * 1e-4
+    }
+
+    // The worked example of spec/rules/creature-stats.md §5.1 (level 20, archetype 10's multipliers).
+    #[test]
+    fn level_times_archetype_difficulty_tier() {
+        let s = stats();
+        assert!(close(s.property(52367, 20, 7).unwrap(), 7661.4));
+        assert!(close(s.property(52367, 20, 40).unwrap(), 99.12));
+        assert!(close(s.property(52367, 20, 0).unwrap(), 423.13));
+        // Ids 100..196 come from the last CreatureLevel row whatever the level.
+        assert!(close(s.property(52367, 20, 101).unwrap(), 0.0375));
+        assert!(close(s.property(52367, 1, 127).unwrap(), 1.275));
+    }
+
+    #[test]
+    fn overrides_fixed_flags_and_missing_levels() {
+        let s = stats();
+        assert_eq!(s.property(52367, 20, 3), Some(2000.0));
+        assert_eq!(s.property(52367, 20, 181), Some(1.0));
+        // No CreatureLevel row for level 0: the default.
+        assert_eq!(s.property(52367, 0, 7), Some(1.0));
+        // A creature with no archetype, difficulty or tier rows: the level value alone.
+        assert!(close(s.property(9, 20, 7).unwrap(), 10_341.635));
+        assert_eq!(s.property(404, 20, 7), None);
+    }
+
+    #[test]
+    fn pets_and_unknown_creatures_get_defaults() {
+        let s = stats();
+        assert_eq!(s.base_properties(52367, PET, 20).get(7), 1.0);
+        assert_eq!(s.base_properties(404, 0, 20).get(7), 1.0);
+        assert!(close(s.base_properties(52367, 0, 20).get(7), 7661.4));
+    }
+}
+
+#[cfg(test)]
+mod tbl_tests {
+    use openstar_tables::format::{Cell, ColType, Model, Tbl};
+
+    use super::*;
+
+    /// A table of `columns` (`ID` first) with `rows` of raw values: u32 for `U32` columns, f32 bits for `F32`.
+    fn tbl(name: &str, columns: &[(&str, ColType)], rows: &[Vec<f32>]) -> Tbl {
+        let cells = rows
+            .iter()
+            .flat_map(|r| {
+                r.iter().zip(columns).map(|(&v, (_, ty))| match ty {
+                    ColType::F32 => Cell::W(v.to_bits()),
+                    _ => Cell::W(v as u32),
+                })
+            })
+            .collect();
+        let model = Model {
+            name: name.into(),
+            columns: columns.iter().map(|(n, t)| (n.to_string(), *t, 0)).collect(),
+            record_size: columns.len() * 4,
+            cells,
+        };
+        Tbl::parse(model.to_bytes()).unwrap()
+    }
+
+    fn multiplier_table(name: &str, rows: &[(u32, u32, f32)]) -> Tbl {
+        let names: Vec<String> = (0..PROPERTY_COUNT).map(|p| format!("unitPropertyMultiplier{p:03}")).collect();
+        let mut cols = vec![("ID", ColType::U32)];
+        cols.extend(names.iter().map(|n| (n.as_str(), ColType::F32)));
+        let rows: Vec<Vec<f32>> = rows
+            .iter()
+            .map(|&(id, prop, m)| {
+                let mut r = vec![1.0; PROPERTY_COUNT as usize + 1];
+                r[0] = id as f32;
+                r[prop as usize + 1] = m;
+                r
+            })
+            .collect();
+        tbl(name, &cols, &rows)
+    }
+
+    #[test]
+    fn reads_the_tables() {
+        use ColType::{F32, U32};
+        let unit_property = tbl(
+            "UnitProperty2",
+            &[("ID", U32), ("defaultValue", F32), ("flags", U32)],
+            &[vec![7.0, 1.0, 52.0], vec![101.0, 0.0, 0.0], vec![181.0, 1.0, 5.0]],
+        );
+        let creature = tbl(
+            "Creature2",
+            &[("ID", U32), ("creature2ArcheTypeId", U32), ("creature2DifficultyId", U32), ("creature2TierId", U32)],
+            &[vec![500.0, 2.0, 4.0, 0.0]],
+        );
+        let names: Vec<String> = (0..LEVEL_COLUMNS).map(|i| format!("unitPropertyValue{i:02}")).collect();
+        let mut cols = vec![("ID", U32)];
+        cols.extend(names.iter().map(|n| (n.as_str(), F32)));
+        let mut l3 = vec![0.0; 101];
+        l3[0] = 3.0;
+        l3[8] = 342.0;
+        let mut inv = vec![0.0; 101];
+        inv[0] = 101.0;
+        inv[2] = 0.05;
+        let creature_level = tbl("CreatureLevel", &cols, &[l3, inv]);
+        let archetype = multiplier_table("Creature2ArcheType", &[(2, 7, 0.75)]);
+        let difficulty = multiplier_table("Creature2Difficulty", &[(4, 101, 0.75)]);
+        let tier = multiplier_table("Creature2Tier", &[(1, 7, 2.0)]);
+        let overrides = tbl(
+            "Creature2OverrideProperties",
+            &[("ID", U32), ("creature2Id", U32), ("unitPropertyIndex", U32), ("unitPropertyValue", F32)],
+            &[vec![1.0, 500.0, 181.0, 3.0]],
+        );
+        let s = CreatureStats::from_tbls(CreatureTables {
+            unit_property: &unit_property,
+            creature: &creature,
+            creature_level: &creature_level,
+            archetype: &archetype,
+            difficulty: &difficulty,
+            tier: &tier,
+            overrides: &overrides,
+        })
+        .unwrap();
+        // Level 3, archetype 2 (0.75 health); tier 0 is no row.
+        assert_eq!(s.property(500, 3, 7), Some(342.0 * 0.75));
+        // From the last row (101), times difficulty 4.
+        assert_eq!(s.property(500, 3, 101), Some(0.05 * 0.75));
+        // The override beats the fixed flag.
+        assert_eq!(s.property(500, 3, 181), Some(3.0));
+        assert_eq!(s.base_properties(500, 0, 3).get(7), 342.0 * 0.75);
+    }
+}

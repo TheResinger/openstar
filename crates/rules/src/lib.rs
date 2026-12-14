@@ -1,0 +1,45 @@
+//! The client's game rules, as `spec/rules/*.md` specifies them and `WildStar64.exe` executes them.
+//!
+//! Each module follows one rule spec and cites the client functions it mirrors. Only what the client itself computes
+//! lives here (character-sheet stats, tooltip values, PvP multipliers); outcomes the server decides (hit rolls,
+//! mitigation order, threat) reach the client resolved in messages and are not guessed at.
+//!
+//! - [`formula`]: `GameFormula.tbl`, the constants every formula reads.
+//! - [`unit`]: the unit properties (`UnitProperty2.tbl`) a formula reads from a unit.
+//! - [`combat`]: `spec/rules/combat-formulas.md` §1–3 and §5: rating curves, secondary stats, Assault/Support Power,
+//!   the power softcap and the PvP multipliers.
+//! - [`creature`]: `spec/rules/creature-stats.md` §1: a creature's base properties from its level, archetype,
+//!   difficulty and tier.
+//! - [`cast`]: a cast's duration and whether it shows a cast bar (`spec/protocol/0x07FF-SpellStart.md`).
+//! - [`buff`]: `spec/rules/spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which
+//!   buff bar lists it.
+//! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
+//!   evaluator computes it.
+//!
+//! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
+
+pub mod buff;
+pub mod cast;
+pub mod combat;
+pub mod creature;
+pub mod formula;
+pub mod spell;
+pub mod unit;
+
+pub use buff::{EffectTiming, EffectTimings};
+pub use cast::{SpellCast, SpellCasts};
+pub use creature::{CreatureStats, CreatureTables};
+pub use formula::{FormulaRow, Formulas};
+pub use unit::{CombatUnit, UnitProperties};
+
+/// A table the rules read is missing a column they need.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("table {table} has no column {column}")]
+    MissingColumn { table: String, column: &'static str },
+}
+
+/// The index of `column` in `tbl`, or [`Error::MissingColumn`].
+pub(crate) fn column(tbl: &openstar_tables::format::Tbl, column: &'static str) -> Result<usize, Error> {
+    tbl.column_index(column).ok_or_else(|| Error::MissingColumn { table: tbl.name.clone(), column })
+}

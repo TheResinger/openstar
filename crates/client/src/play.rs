@@ -8,7 +8,7 @@
 //! What is real and what is not:
 //! - World.tbl, the tiles, the props and the cell's sky are the client's data.
 //! - The movement messages are the headless client's, verified against the
-//!   emulator (WORLD_LOADING.md).
+//!   test server (WORLD_LOADING.md).
 //! - The player is drawn as its costume, the one character select showed,
 //!   playing the `ModelSequence.tbl` sequence for how it moves (stand, run,
 //!   walk backwards, strafe; see [`Motion`]).
@@ -28,7 +28,8 @@ use glam::Vec3;
 use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
-use openstar_protocol::{ClientEntityCommand, EntityCommand, OpCode};
+use openstar_protocol::commands::{last_position, set_position, set_rotation};
+use openstar_protocol::wire::ClientUnitCommands;
 use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles};
@@ -41,7 +42,7 @@ use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
-/// Walking speed, the headless client's (under the emulator's speed check).
+/// Walking speed, the headless client's (one the test server accepts).
 const WALK_SPEED: f32 = 7.0;
 /// Movement send interval until `ServerInstanceSettings` gives one.
 /// The player's collision box: half its width and its height.
@@ -311,16 +312,16 @@ impl WorldSession {
         match ev {
             NetEvent::Status(Status::InWorld) => self.server_ready = true,
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
-            NetEvent::InstanceSettings(s) if s.client_entity_send_update_interval > 0 => {
-                self.interval = Duration::from_millis(s.client_entity_send_update_interval.into());
+            NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
+                self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
             }
             NetEvent::MovementControl(m) => {
                 self.control = m.unit_id != 0 && Some(m.unit_id) == self.unit;
                 log::info!("world: movement control {}", if self.control { "ours" } else { "not ours" });
             }
-            NetEvent::EntityCommand(c) if Some(c.guid) == self.unit => {
+            NetEvent::EntityCommand(c) if Some(c.unit_id) == self.unit => {
                 // The server moving our own unit: a correction or a forced move.
-                if let Some(p) = c.position() {
+                if let Some(p) = last_position(&c.commands) {
                     log::info!("world: the server moved us to {p:?}");
                     self.position = Vec3::from_array(p);
                     self.body = Body { position: self.position, fall_speed: 0.0, grounded: true };
@@ -533,16 +534,16 @@ impl WorldSession {
         let mut commands = Vec::new();
         let (sent_pos, sent_yaw) = self.sent.unwrap_or((Vec3::NAN, f32::NAN));
         if sent_pos != self.position {
-            commands.push(EntityCommand::SetPosition { position: self.position.to_array(), blend: false });
+            commands.push(set_position(self.position.to_array(), false));
         }
         if sent_yaw != self.yaw {
-            commands.push(EntityCommand::SetRotation { rotation: [self.yaw, 0.0, 0.0], blend: false });
+            commands.push(set_rotation([self.yaw, 0.0, 0.0], false));
         }
         if commands.is_empty() {
             return;
         }
         let time = self.started.elapsed().as_millis() as u32;
-        net.send_world(OpCode::ClientEntityCommand, ClientEntityCommand { time, commands }.encode());
+        net.send(&ClientUnitCommands { time, commands });
         self.sent = Some((self.position, self.yaw));
         self.last_send = Instant::now();
     }

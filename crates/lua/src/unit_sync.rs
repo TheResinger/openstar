@@ -1,0 +1,245 @@
+//! Keeping [`Units`] in step with the server: the world messages that create, change and remove units, applied as
+//! the client's handlers apply them to its `CUnit`s.
+//!
+//! Each handler cites the client function it mirrors. Only the state the `Unit` methods read is kept, and the Apollo
+//! events the handlers fire are queued ([`crate::ui_event`]); animation and the rest belong to their own systems.
+
+use openstar_rules::creature::effective_level;
+use openstar_rules::unit::PROPERTY_COUNT;
+use openstar_rules::UnitProperties;
+use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterWorldUnit};
+
+use crate::cast::CombatEvent;
+use crate::ui_event::EventArg;
+use crate::unit::{stat, UnitState, Units};
+
+/// Unit kinds that never become dead (`FUN_14045ec90`, the mask `0x1042ce5d12` it tests at `0x14045ecaf`).
+const IMMORTAL_KINDS: u64 = 0x10_42ce_5d12;
+
+impl Units {
+    /// Applies `msg` if it is a unit, spell or combat message; returns whether it was one. The Apollo events the
+    /// client fires for it are queued for [`Units::drain_ui_events`].
+    pub fn apply(&self, msg: &AnyMessage) -> bool {
+        let first = self.events.borrow().len();
+        let handled = self.apply_message(msg);
+        let new: Vec<CombatEvent> = self.events.borrow().get(first..).map(<[_]>::to_vec).unwrap_or_default();
+        self.queue_for(&new);
+        handled
+    }
+
+    fn apply_message(&self, msg: &AnyMessage) -> bool {
+        match msg {
+            AnyMessage::CombatLog(m) => self.apply_combat_log(m),
+            AnyMessage::RegisterWorldUnit(m) => self.register(m),
+            // FUN_1403d98f0: an unknown id is ignored.
+            AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
+            // FUN_1403da360 -> FUN_140466a90 per entry; an id past the table stops the rest of the list.
+            AnyMessage::UnitProperties(m) => {
+                self.update(m.unit_id, |u| {
+                    for p in &m.properties {
+                        if u32::from(p.property) >= PROPERTY_COUNT {
+                            log::warn!("UnitProperties: property {} out of range", p.property);
+                            break;
+                        }
+                        u.props.set(p.property.into(), p.value);
+                    }
+                });
+            }
+            // FUN_1403da270: not for the local player, whose health comes in 0x092F.
+            AnyMessage::UnitHealth(m) => {
+                if Some(m.unit_id) != self.player() {
+                    self.update(m.unit_id, |u| {
+                        u.health = m.health;
+                        if m.dead_at_zero && m.health == 0 {
+                            set_dead(u, true);
+                        }
+                    });
+                }
+            }
+            // FUN_1403da0b0: only for the local player.
+            AnyMessage::PlayerHealth(m) => {
+                if Some(m.unit_id) == self.player() {
+                    self.update(m.unit_id, |u| u.health = m.health);
+                }
+            }
+            // Both go to FUN_1403d9a60, the integer one with 0.0 as the float and the float one with 0 as the
+            // integer, so a stat sent in the wrong message sets its slot to zero there too.
+            AnyMessage::UnitStatInteger(m) => {
+                self.update(m.unit_id, |u| set_stat(u, m.stat, m.value, 0.0));
+            }
+            AnyMessage::UnitStatFloat(m) => {
+                self.update(m.unit_id, |u| set_stat(u, m.stat, 0, m.value));
+            }
+            // World dispatcher case 0x1403ed56a: stats past 26 are ignored.
+            AnyMessage::UnitStatMax(m) => {
+                self.update(m.unit_id, |u| {
+                    if let Some(slot) = u.stat_max.get_mut(m.stat as usize) {
+                        *slot = (m.base_value, m.value);
+                    }
+                });
+            }
+            // FUN_14045c500: `unit + 0x2ac`.
+            AnyMessage::UnitCombatState(m) => {
+                let known = self.update(m.unit_id, |u| {
+                    u.in_combat = m.in_combat;
+                    // Leaving combat wipes the aggro map (FUN_140008410(unit + 0x148), spec 0x0908).
+                    if !m.in_combat {
+                        u.aggro.clear();
+                    }
+                });
+                // FUN_14042e120: `UnitEnteredCombat("Ub")`, and `EnteredCombat` when the local player enters.
+                // PROVISIONAL: fired for every message, not only on a change.
+                if known {
+                    self.fire("UnitEnteredCombat", vec![EventArg::Unit(m.unit_id), EventArg::Bool(m.in_combat)]);
+                    if m.in_combat && Some(m.unit_id) == self.player() {
+                        self.fire("EnteredCombat", Vec::new());
+                    }
+                }
+            }
+            AnyMessage::UnitDeathState(m) => self.death_state_changed(m),
+            // `unit + 0x1b8` (0x093C).
+            AnyMessage::UnitPostureStateUpdate(m) => {
+                self.update(m.unit_id, |u| u.posture = m.state_enum.into());
+            }
+            other => return self.apply_spell(other),
+        }
+        true
+    }
+
+    /// 0x0262 (`FUN_1403d9760` -> `FUN_140456960`): the server's stats first (`FUN_140458140`), then the unit's
+    /// base properties (`FUN_1404584b0`: synthesized from its `Creature2` row at its effective level, or the
+    /// defaults), then the server's property overrides. A unit already known under the id is replaced.
+    fn register(&self, m: &RegisterWorldUnit) {
+        let mut u = UnitState::with_props(UnitProperties::zeroed());
+        u.kind = m.kind_body_08.tag();
+        u.creature_id = creature_id(&m.kind_body_08);
+        // FUN_14045bcd0 at 0x1404578f0.
+        u.tagger_unit_id = m.field_dc;
+        u.tagger_group_id = m.field_e0;
+        register_stats(&mut u, m);
+        u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
+        // FUN_1400961d0 entries, applied by FUN_140466a90 after the base values.
+        for p in &m.entries_a8 {
+            if u32::from(p.property) < PROPERTY_COUNT {
+                u.props.set(p.property.into(), p.value);
+            }
+        }
+        self.insert(m.unit_id, u);
+    }
+}
+
+impl Units {
+    /// 0x088C (`FUN_1403db870` -> `FUN_14045e740` -> `FUN_14045ec90`): the unit's dead flag. For the local player
+    /// dying is the combat-log record 0x16 and coming back 0x17 with the camera given back to the player, and a
+    /// non-zero `revive_health` (`unknown_c`) becomes its health (the controlled unit's vtable + 0x50,
+    /// `0x1404602e0`: `unit + 0x40`). PROVISIONAL: the handler tests `unit + 0xd50` there, taken to be the
+    /// local-player mark; the setter's own guard (`unit + 0x28 & 0x100`) is not tracked. The records are pushed
+    /// when the flag changes, as a repeated message has nothing to log.
+    fn death_state_changed(&self, m: &openstar_wire::UnitDeathState) {
+        let ours = Some(m.unit_id) == self.player();
+        let mut changed = false;
+        let known = self.update(m.unit_id, |u| {
+            let was = u.dead;
+            set_dead(u, m.dead);
+            changed = was != u.dead;
+            if ours && !m.dead && m.unknown_c != 0 {
+                u.health = m.unknown_c;
+            }
+        });
+        if !known || !ours {
+            return;
+        }
+        if !m.dead {
+            self.death.borrow_mut().camera_unit = None;
+        }
+        if changed {
+            let event = if m.dead {
+                CombatEvent::Died { unit: m.unit_id }
+            } else {
+                CombatEvent::Resurrected { unit: m.unit_id, health: (m.unknown_c != 0).then_some(m.unknown_c) }
+            };
+            self.events.borrow_mut().push(event);
+        }
+    }
+}
+
+/// The `Creature2` id of a 0x0262 kind body (`FUN_140456960`'s `param_2[2]`): every kind that carries one; players,
+/// plugs and the kinds without a body have none.
+fn creature_id(body: &RegisterUnitKindBody) -> u32 {
+    use RegisterUnitKindBody as K;
+    match body {
+        K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c)
+        | K::SimpleCollidable(c) => c.creature_record_id,
+        K::Chest(r) | K::Destructible(r) | K::Door(r) | K::Harvest(r) | K::Corpse(r) | K::Mailbox(r)
+        | K::BindPoint(r) | K::DestructibleDoor(r) => r.creature_record_id,
+        K::Vehicle(v) | K::Taxi(v) => v.creature_record_id,
+        K::Mount(m) => m.creature_record_id,
+        K::InstancePortal(p) => p.creature_record_id,
+        K::PinataLoot(p) => p.creature_record_id,
+        K::ScanBot(b) => b.creature_record_id,
+        _ => 0,
+    }
+}
+
+/// The 0x0262 stat list (`FUN_140458140`). Tags 0 and 2 carry an integer, tag 1 a raw 32-bit value the float slots
+/// take as it is; a stat reads the other tag's value as 0.
+fn register_stats(u: &mut UnitState, m: &RegisterWorldUnit) {
+    for e in &m.entries_88 {
+        let (int, raw) = match &e.body {
+            RegisterUnitEntries88Body::Tag0(b) => (b.value_0, 0),
+            RegisterUnitEntries88Body::Tag1(b) => (0, b.value_0),
+            RegisterUnitEntries88Body::Tag2(b) => (b.value_0, 0),
+        };
+        let float = f32::from_bits(raw);
+        match e.stat {
+            stat::HEALTH => u.health = int,
+            stat::FOCUS => u.focus = float,
+            s @ 2..=9 => u.resources[usize::from(s - 2)] = float,
+            stat::LEVEL => u.level = int,
+            stat::SCALED_LEVEL => u.scaled_level = int,
+            stat::POSTURE => u.posture = int,
+            stat::SHIELD => u.shield = int,
+            stat::INTERRUPT_ARMOR => u.interrupt_armor = int as i32,
+            stat::ABSORPTION => u.absorption = int,
+            s @ 23..=25 => u.resources[usize::from(s - 15)] = float,
+            // 13 (current posture only), 14 (a timer), 15 (sheathed), 19 (`unit + 0x44`): not kept.
+            13 | 14 | 15 | 19 => {}
+            s => log::debug!("RegisterWorldUnit {}: stat {s} not handled by the client", m.unit_id),
+        }
+    }
+}
+
+/// `FUN_1403d9a60`: one stat of 0x0938 / 0x0935.
+fn set_stat(u: &mut UnitState, s: u8, int: u32, float: f32) {
+    match s {
+        stat::FOCUS => u.focus = float,
+        2..=9 => u.resources[usize::from(s - 2)] = float,
+        23..=25 => u.resources[usize::from(s - 15)] = float,
+        stat::LEVEL => u.level = int,
+        stat::SCALED_LEVEL => u.scaled_level = int,
+        // vtable + 0x80 (FUN_140482210): `unit + 0x48`.
+        stat::SHIELD => u.shield = int,
+        // Clamped to the unit's maximum; a negative value stores 0, and an unbreakable unit (maximum -1) keeps
+        // its value.
+        stat::INTERRUPT_ARMOR => {
+            let max = u.interrupt_armor_max();
+            if max != -1 {
+                let v = int as i32;
+                u.interrupt_armor = if v < 0 { 0 } else { v.min(max) };
+            }
+        }
+        // vtable + 0x98 (`unit + 0x4c`).
+        stat::ABSORPTION => u.absorption = int,
+        stat::HEALING_ABSORPTION => u.healing_absorption = int,
+        // 15 (sheathed), 17 (`unit + 0x138`), 19 (breath, vtable + 0x68) and the rest: not kept.
+        _ => {}
+    }
+}
+
+/// `FUN_14045ec90`: `unit + 0x250`; kinds in [`IMMORTAL_KINDS`] are never marked dead.
+fn set_dead(u: &mut UnitState, dead: bool) {
+    if dead && u.kind < 64 && IMMORTAL_KINDS >> u.kind & 1 != 0 {
+        return;
+    }
+    u.dead = dead;
+}

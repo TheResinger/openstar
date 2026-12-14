@@ -6,8 +6,9 @@ Guidance for AI coding agents working in this repository.
 
 Openstar is a from-scratch reimplementation of the **WildStar** game client in
 **Rust** with a **Vulkan** renderer. The design is reconstructed from the shipped
-binary (`Client64/WildStar64.exe`) and cross-checked against open-source server
-emulators (bezgelor / NexusForever) and asset viewers (The-Ham-Sandwich).
+binary (`Client64/WildStar64.exe`), its game data and its own UI scripts. The
+client's protocol and game rules are written up in `spec/` (see "Provenance"
+below), which is the source of truth for anything the binary decides.
 
 Current scope: login screen (3D planet + skybox), full STS/SRP6 login,
 realm handshake, world connection, and a character-select screen with 3D
@@ -17,23 +18,35 @@ through `openstar-ui` and our Vulkan renderer. After character select the
 client enters the world. It streams and draws the terrain, props and sky,
 and the player's character walks with blended animation and collision,
 sending its movement to the server. A headless mode does the same without a
-window. Not built yet: other entities, in-game UI, character create/delete
-and gameplay. `README.md` has the user-facing summary.
+window, and also tracks the units around the player and their combat and
+casts abilities. Not built yet: drawing other entities, in-game UI,
+character create/delete and most other gameplay. `README.md` has the user-facing summary.
 
 ## Workspace layout
 
 | Crate | Path | Role |
 |-------|------|------|
-| `openstar-protocol` | `crates/protocol` | Wire format: 6-byte frame header `[u32 size][u16 opcode]`, opcodes, bit-packed reader/writer (`bits`), `PacketCrypt` (`crypt`), SRP6 (`srp6`), RC4 (`rc4`), message bodies (`messages`). No I/O. |
-| `openstar-net` | `crates/net` | TCP connections: STS auth (`sts`, port 6600), realm (23115) and world connections, emits `NetEvent`s to the client. |
+| `openstar-protocol` | `crates/protocol` | The client's view of the protocol over `openstar-wire` (re-exported as `wire`): pre-game types built from wire messages (`pregame`: `CharacterSummary`, `ChangeWorld`, `decode_character_list`), movement and chat command helpers (`commands`), GUID helpers (`guid`), SRP6 (`srp6`) and RC4 (`rc4`) for STS. No I/O. |
+| `openstar-net` | `crates/net` | TCP connections: STS auth (`sts`, port 6600), and the realm (23115) and world connections (`conn`: frames opened and sealed with `openstar-wire` per connection state, ping/pong, rekey). Emits `NetEvent`s to the client, with every message it does not handle itself as `NetEvent::Message(AnyMessage)`. |
 | `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables, `.area` map tiles (placed props, terrain heights and layers). |
 | `openstar-ui` | `crates/ui` | Retained window tree for the game's UI: form XML (`form`, `template`), anchors and layout, sprites (`sprite`), colours, fonts and glyph atlas (fontdue), AML markup (`aml`), input and window events (`input`), and a `DrawList` of textured quads (`render`, `draw`). No GPU or I/O: files come through `UiFiles`. |
-| `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, matching the client's 5.1.4), `stdlib` (the client's library set: no io/coroutine, trimmed os, bit32), `ApiModule` trait for native libraries registered eagerly or via `package.preload`, addon loading (`addon`: toc.xml, `OnLoad` order) through an `AddonSource`, event/timer dispatch (`host`), the `Apollo`, `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib` libraries, the window bindings (`window`: `Apollo.LoadForm`, `XmlDoc`, the `Window` classes over `openstar-ui`), per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. Status table in `LUA_API.md`. |
-| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `backdrop.rs` (the PreGame scenes as the scripts build them: map props, skies, actor rigs, cameras), `scene.rs` + `scene.wgsl` (draws them), `env_map.rs` (the sky environment cube the lighting reflects), `post.rs` + `post.wgsl` (the client's bloom and colour grade between the scene and the UI), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `world.rs` (World.tbl row, terrain meshes, tile and model streaming around the player), `play.rs` (the world session: loading screen, walking, movement to the server), `collision.rs` (terrain and prop collision triangles, the swept-ellipsoid mover), `scene/world_view.rs` (draws the streamed world), `config.rs`, `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
+| `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, matching the client's 5.1.4), `stdlib` (the client's library set: no io/coroutine, trimmed os, bit32), `ApiModule` trait for native libraries registered eagerly or via `package.preload`, addon loading (`addon`: toc.xml, `OnLoad` order) through an `AddonSource`, event/timer dispatch (`host`), the `Apollo`, `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib` libraries, the window bindings (`window`: `Apollo.LoadForm`, `XmlDoc`, the `Window` classes over `openstar-ui`), the `Unit` class over a `Units` store (`unit`, `unit_stats`) that `unit_sync`, `cast`, `ability` and `combat_state` keep in step with the server's unit, spell and ability messages (casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns), `buff` the units' buffs from the casts' target nodes (and `Unit:GetBuffs`, the `Game.Spell` class), `ui_event` and `combat_log` the Apollo events those messages raise (`CombatLog*`, `DamageOrHealingDone`, `SpellCastFailed`, buff and CC events), queued by `Units::apply` and fired by `LuaRuntime::fire_unit_events`, with `death` keeping the local player's death state and its resurrect requests, `money` its wallet and `item` its items, `GameLib` (`gamelib`) over that store, the `Money` library and `Game.Money` class (`money`), the `Item` library and `Game.ItemData` class (`item`), the `Unit` library and its enums (`unit_lib`), `PathMission` and `P2PTrading` (`trading`), per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. Status table in `LUA_API.md`. |
+| `openstar-wire` | `crates/wire` | The full wire codec generated from `spec/protocol`: LSB-first bitstream (`bits`), outer/inner framing and envelopes (`frame`, `envelope`), the startup and session `FrameCipher` (`cipher`), connection-state routing (`route`, `ConnState`), and a typed struct for every specified message (`generated`). `std` only, edition 2024. Imported from a clean-room client SDK; MIT, see `crates/wire/LICENSE`. |
+| `openstar-tables` | `crates/tables` | Self-describing `.tbl` reader and byte-exact writer, character creation/appearance helpers, and a `build.rs` that generates typed readers from the tables' own headers when `WS_TBL_DIR` points at extracted `.tbl` files (a synthetic fixture otherwise). `std` only. MIT, see `crates/tables/LICENSE`. |
+| `openstar-nav` | `crates/nav` | World geometry parsers (`.area` terrain, props, water, zones; `.m3` geometry; `.i3`/`.dgn`) and a layered walkable navigation grid with A* (`bake`, `grid`, `path`, `clear`). `std` only. MIT, see `crates/nav/LICENSE`. |
+| `openstar-rules` | `crates/rules` | The client's game rules from `spec/rules`, one module per spec, each function citing the client function it mirrors. So far `combat-formulas.md`: `GameFormula.tbl` rows (`formula`), unit properties (`unit`, `CombatUnit`), rating curves, secondary stats, mitigation, Assault/Support Power, power softcap and PvP multipliers (`combat`), a `Spell4Effects` row's tooltip magnitude (`spell`), and a cast's duration and cast bar from `Spell4` / `Spell4Base`, and an ability's `Spell4` row at a tier (`cast`); `spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which buff bar lists it (`buff`); `creature-stats.md`: a creature's base properties from `CreatureLevel` and its archetype, difficulty and tier (`creature`), which `openstar-lua` gives each creature it registers. Only what the client computes; outcomes the server decides arrive resolved. No I/O. |
+| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `backdrop.rs` (the PreGame scenes as the scripts build them: map props, skies, actor rigs, cameras), `scene.rs` + `scene.wgsl` (draws them), `env_map.rs` (the sky environment cube the lighting reflects), `post.rs` + `post.wgsl` (the client's bloom and colour grade between the scene and the UI), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `world.rs` (World.tbl row, terrain meshes, tile and model streaming around the player), `play.rs` (the world session: loading screen, walking, movement to the server), `collision.rs` (terrain and prop collision triangles, the swept-ellipsoid mover), `scene/world_view.rs` (draws the streamed world), `config.rs`, `units.rs` (the unit store from `GameFormula.tbl` / `UnitProperty2.tbl`), `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
 
 Dependency direction: `client → net → protocol`, `client → vfs`,
-`client → lua → ui`. Keep `protocol`
-and `vfs` free of networking/GPU dependencies. Shared dependency versions live in
+`client → lua → ui`; `wire`, `tables` and `nav` depend on nothing (std only)
+and may be used by any crate; `rules` depends only on `tables`. Keep `protocol`, `wire`, `tables`, `nav` and
+`vfs` free of networking/GPU dependencies. New message codecs belong in
+`openstar-wire` (generated from `spec/protocol`), not as hand-written bodies in
+`openstar-protocol`. The imported codec's generator is not in this repository;
+messages specced since then are generated by `python tools/gen_wire.py`
+(`generated/ext_*.rs`, and the message lists `any.rs` / `router.rs`; `--check`
+verifies, `--list-skipped` names the specs whose layout it cannot express yet).
+After adding or changing a spec, rerun it. Shared dependency versions live in
 the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = true`.
 
 ## Reference docs (read before changing the related area)
@@ -43,11 +56,18 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
 - `ARCHIVE_FORMAT.md`: `.index`/`.archive` format.
 - `WORLD_LOADING.md`: what `ServerChangeWorld` carries and how the client turns
   a world id into files (World.tbl, `.map`, `.area` tiles, loading screen).
-- `CHARACTER_CUSTOMIZATION.md`: how appearance data resolves to models and textures.
-- `CHARACTER_RENDER_TODO.md`: open character rendering issues, plus debugging tips.
-- `SERVER_OPCODES_TODO.md`: the 278 client→server opcodes as a roadmap. It is
-  **generated**: regenerate with `python tools/gen_server_opcodes.py <bezgelor-repo> SERVER_OPCODES_TODO.md`
-  instead of hand-editing the table, and tick boxes when you implement an opcode.
+- `CHARACTERS.md`: how appearance data resolves to models and textures, then
+  the open character rendering issues, plus debugging tips.
+- `spec/`: the client's protocol and game rules, reverse-engineered from the
+  binary. `spec/protocol/<opcode>-<Name>.md` has one spec per message,
+  `spec/rules/*.md` the client-side game rules (combat formulas, spell effects,
+  telegraphs, threat, locomotion, death, quests, ...), and `spec/INDEX.md`,
+  `spec/INDEX-opcodes.tsv` / `.json` index every opcode. Read the matching
+  spec before implementing a message or a rule.
+- `SERVER_OPCODES_TODO.md`: the client→server opcodes as a roadmap. It is
+  **generated** from `spec/INDEX-opcodes.tsv`: regenerate with
+  `python tools/gen_server_opcodes.py SERVER_OPCODES_TODO.md` instead of
+  hand-editing the table, and tick boxes when you implement an opcode.
 - `LUA_API.md`: the client's embedded Lua (5.1.4 + sandbox), how natives are
   registered, addon lifecycle, event dispatch and the PreGame minimum API. The
   full generated catalogue is `docs/lua_api_catalogue.md`; regenerate it with
@@ -56,7 +76,49 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
 
 Update these docs when your change confirms, corrects or extends what they say.
 Mark guesses as **PROVISIONAL** and confirmed facts with their source (decompiled
-address, emulator file, or verified against real data).
+address, `spec/` file, or verified against real data).
+
+## Provenance (clean room)
+
+Everything in this repository is derived only from these sources:
+
+1. **The client binary** (`WildStar64.exe`, build 16042), read with a
+   disassembler/decompiler. Cite functions by address (`FUN_1404b2c10`).
+2. **The client's data**: `.tbl` tables (self-describing headers; cite
+   `Table.tbl` and the column name verbatim), `.area`, `.m3`, `.i3`, `.dgn`,
+   `.tex`, `.sky` and the archive format.
+3. **The client's UI**: its stock Lua addons and form XML.
+4. **Captures from an unmodified client** (Frida, `tools/frida/`), and
+   screenshots of it for visual comparison.
+
+Do not read, port or cite third-party server emulators, asset viewers or other
+reimplementations, and do not describe what "a server" or "another project"
+does as evidence. Server behaviour is inferred from what the client expects
+(the handlers that consume a message, the UI that shows it). The test server on
+the LAN is a black box to talk to, not a source.
+
+The spec in `spec/` is the source of truth. Its front matter records:
+
+- `opcode` and `direction` (`C2S`, `S2C`, `BOTH`) for protocol specs;
+- `client_functions`: the serializer, deserializer and handler addresses;
+- `status`: `derived` (read from the decompilation), `verified` (checked against
+  a real-client capture or real data), `rig-verified` (exercised end to end),
+  `partial` / `complete` for multi-part specs;
+- fields in wire order, with bit width, type, name and meaning taken from how
+  the client uses the field. Fields not yet understood are marked `[unproven]`
+  or named `unknown_*`; keep that marking until there is evidence.
+
+When code and spec disagree, find out which is wrong from the binary or data,
+fix it, and update the spec (raise `status` only with the evidence named). When
+you reverse something new, write it into `spec/` in the same format. Generated
+code (`crates/wire/src/generated`, `docs/lua_api_catalogue.md`) is regenerated,
+never hand-edited: extend `tools/gen_wire.py` when it cannot express a layout.
+
+Openstar is MIT licensed (`LICENSE`). The spec and the crates `openstar-wire`,
+`openstar-tables` and `openstar-nav` were imported from `wildstar-rs-client-sdk`
+by the Nexus Ascension Contributors (MIT); `NOTICE.md` records the attribution.
+Keep each imported crate's `LICENSE` file with its code, and update
+`NOTICE.md` if more of that work is imported.
 
 ## Build, test, run
 
@@ -134,7 +196,7 @@ The renderer can be checked without anyone looking at the screen:
   [--cmd "a; b"] [--script <file>] [--verify [<m>]] [--no-ui] [--interactive]`
   enters the world with no window, loads the in-game addons and takes movement
   commands (`help`); `--verify` walks and checks the server followed via the
-  emulator's `!where` (exit code 1 on failure). Credentials can come from
+  server's `!where` command (exit code 1 on failure). Credentials can come from
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `WORLD_LOADING.md`.
 - `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
@@ -147,19 +209,20 @@ The renderer can be checked without anyone looking at the screen:
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;
   grep for them before adding a new one, and document any you add for others to use.
 
-Live-server testing needs the emulator on the LAN (`192.168.1.11` by default);
+Live-server testing needs the test server on the LAN (`192.168.1.11` by default);
 the user provides test credentials. Don't hard-code credentials in source or tests.
 
 ## Conventions
 
 - **Fidelity first.** The goal is to match the real client. Base behaviour on
-  evidence (decompilation, emulator source, the real data files), not on
+  evidence (decompilation, `spec/`, the real data files), not on
   guesses that happen to look right. When you can't confirm something, say so in a
   comment and in the relevant doc.
-- **Port knowledge, not code.** Reference projects are read to learn formats and
-  protocols. Don't copy their source (check licences; bezgelor is GPL).
+- **One implementation per thing.** Before writing a parser or codec, check
+  whether `openstar-wire`, `openstar-tables` or `openstar-nav` already has it,
+  and build on or replace the older one rather than keeping two.
 - Cite the source in comments where it helps: e.g. the decompiled function
-  (`FUN_14033bb50`), the table/field name verbatim from `.tbl`, the emulator file.
+  (`FUN_14033bb50`), the table/field name verbatim from `.tbl`, the `spec/` file.
 - Errors: `thiserror` in library crates, `anyhow` in the client binary. Use
   `log` macros, not `println!`, outside examples and dev dump tools.
 - Unit-test format parsers and crypto with known vectors or real-data round trips

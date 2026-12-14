@@ -12,8 +12,17 @@
 //! Like `protocol` and `vfs`, this crate has no networking or GPU dependencies:
 //! modules that need game state receive it from the client.
 
+pub mod ability;
+pub mod buff;
 pub mod addon;
 mod apollo;
+pub mod cast;
+pub mod combat_log;
+pub mod combat_state;
+pub mod death;
+mod gamelib;
+pub mod item;
+pub mod money;
 mod ccolor;
 mod color;
 mod error;
@@ -24,6 +33,12 @@ pub mod profiler;
 mod runtime;
 mod stdlib;
 mod stub;
+mod trading;
+pub mod unit;
+mod unit_lib;
+mod unit_stats;
+mod unit_sync;
+pub mod ui_event;
 mod vector;
 pub mod window;
 mod window_methods;
@@ -40,10 +55,26 @@ pub use ccolor::CColorLib;
 pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
+pub use ability::Ability;
+pub use buff::{Buff, LuaSpell};
+pub use combat_state::Cooldown;
+pub use death::{rez_type, DeathState};
+pub use gamelib::{GameInfo, GameLib};
+pub use item::{Item2Row, ItemData, ItemDef, ItemInstance, ItemKindRow, ItemLib, LuaItem};
+pub use money::{CurrencyData, CurrencyRow, Money, MoneyLib, Wallet};
+pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
+pub use ui_event::{CastResultRow, CcStateNames, EventArg, UiEvent};
+pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
+pub use trading::{P2PTradingLib, PathMissionLib};
+pub use unit_lib::UnitLib;
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
 /// Re-exported: the window system the `Window` API drives.
 pub use openstar_ui;
+
+/// Re-exported: the combat formulas the `Unit` stat methods compute with.
+pub use openstar_rules;
+pub use openstar_wire;
 
 /// Re-exported so API modules can be written without a direct `mlua` dependency.
 pub use mlua;

@@ -1,0 +1,11 @@
+[package]
+name = "openstar-tables"
+description = "Typed readers for the client's game tables, generated from their own headers."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[dependencies]
+# none: std only (std::fs::read instead of an mmap crate; files are at most a few tens of MB)

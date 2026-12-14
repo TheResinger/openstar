@@ -1,0 +1,11 @@
+[package]
+name = "openstar-rules"
+description = "The client's game rules (combat formulas, ...) as specified in spec/rules."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+openstar-tables.workspace = true
+thiserror.workspace = true
