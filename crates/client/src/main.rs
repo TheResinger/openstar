@@ -26,6 +26,7 @@ mod renderer;
 mod scene;
 mod ui_render;
 mod units;
+mod wall_clock;
 mod world;
 
 use config::DataConfig;
@@ -523,6 +524,8 @@ impl App {
                 self.login.status = s;
             }
             NetEvent::Log(l) => self.login.push_log(l),
+            // The window client has no in-game UI yet, so nothing reads the server time.
+            NetEvent::ServerTime(_) => {}
             NetEvent::Characters(chars) => {
                 self.login.selected = chars.first().map(|c| c.id);
                 self.login.characters = chars;
@@ -909,16 +912,23 @@ fn login_for_characters(
     email: &str,
     password: &str,
 ) -> anyhow::Result<(NetHandle, Vec<Character>)> {
-    login_keeping_messages(cfg, email, password).map(|(handle, characters, _)| (handle, characters))
+    login_keeping_messages(cfg, email, password).map(|login| (login.handle, login.characters))
 }
 
-/// [`login_for_characters`], also returning the messages that arrived before the character list (the account's
-/// state the client keeps for the whole session, such as 0x097F AccountTier).
-fn login_keeping_messages(
-    cfg: &ServerConfig,
-    email: &str,
-    password: &str,
-) -> anyhow::Result<(NetHandle, Vec<Character>, Vec<openstar_protocol::wire::AnyMessage>)> {
+/// What [`login_keeping_messages`] returns.
+pub(crate) struct Login {
+    pub handle: NetHandle,
+    pub characters: Vec<Character>,
+    /// The messages that arrived before the character list (the account's state the client keeps for the whole
+    /// session, such as 0x097F AccountTier).
+    pub messages: Vec<openstar_protocol::wire::AnyMessage>,
+    /// 0x0117 CharacterList's server `FILETIME` and the client's when it arrived, if it did.
+    pub server_time: Option<(u64, u64)>,
+}
+
+/// [`login_for_characters`], also returning the messages that arrived before the character list and the server
+/// time the character list carries.
+fn login_keeping_messages(cfg: &ServerConfig, email: &str, password: &str) -> anyhow::Result<Login> {
     println!("connecting to {}:{} as {email}", cfg.host, cfg.port);
     let handle = openstar_net::connect(cfg.clone());
     handle.submit_credentials(email.to_string(), password.to_string());
@@ -926,6 +936,7 @@ fn login_keeping_messages(
     // Pump events until characters arrive, the session fails, or we time out.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut messages = Vec::new();
+    let mut server_time = None;
     let characters = loop {
         if std::time::Instant::now() >= deadline {
             anyhow::bail!("timed out waiting for character list");
@@ -933,6 +944,7 @@ fn login_keeping_messages(
         match handle.events.recv_timeout(std::time::Duration::from_millis(500)) {
             Ok(NetEvent::Characters(chars)) => break chars,
             Ok(NetEvent::Message(m)) => messages.push(*m),
+            Ok(NetEvent::ServerTime(t)) => server_time = Some(wall_clock::server_time_sample(t)),
             Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
             Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("login failed: {e}"),
             Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
@@ -943,7 +955,7 @@ fn login_keeping_messages(
             }
         }
     };
-    Ok((handle, characters, messages))
+    Ok(Login { handle, characters, messages, server_time })
 }
 
 /// Enter the world with character `index` and print the decoded

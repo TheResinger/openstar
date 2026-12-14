@@ -29,6 +29,18 @@ pub struct GameInfo {
     /// `world + 0x7b48 == 0x7f` (`IsCharacterLoaded`). PROVISIONAL: the host sets it once it is in the world; the
     /// client's load states before 0x7f are not modelled.
     pub loaded: Cell<bool>,
+    /// The host's wall clock, for `GetLocalTime` / `GetServerTime` (`wall_clock`).
+    pub wall_clock: RefCell<Option<Rc<dyn crate::wall_clock::WallClock>>>,
+    /// `DAT_140c658b8`: the server's `FILETIME` less the client's when 0x0117 CharacterList arrived
+    /// (`FUN_140021540`), in 100 ns ticks; see [`GameInfo::set_server_filetime`].
+    pub server_time_offset: Cell<i64>,
+}
+
+impl GameInfo {
+    /// `FUN_140021540`: 0x0117's server `FILETIME` against the client's UTC clock now.
+    pub fn set_server_filetime(&self, server: u64, client_now: u64) {
+        self.server_time_offset.set(server.wrapping_sub(client_now) as i64);
+    }
 }
 
 /// `GameLib`.
@@ -217,6 +229,7 @@ impl ApiModule for GameLib {
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
         crate::level_up::add_level_up_natives(lua, &t)?;
         crate::reward_rotation::add_reward_rotation_natives(lua, &t)?;
+        crate::wall_clock::add_time_natives(lua, &t, Rc::clone(&self.info))?;
         crate::zone::add_zone_natives(lua, &t)?;
         crate::world_state::add_world_state_natives(lua, &t)?;
         crate::keybinding::add_keybinding_natives(lua, &t)?;

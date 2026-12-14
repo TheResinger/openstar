@@ -205,7 +205,8 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if let Some(host) = &opts.host {
         cfg.host = host.clone();
     }
-    let (handle, characters, pregame) = crate::login_keeping_messages(&cfg, &opts.email, &opts.password)?;
+    let crate::Login { handle, characters, messages: pregame, server_time } =
+        crate::login_keeping_messages(&cfg, &opts.email, &opts.password)?;
     println!("{} character(s):", characters.len());
     for (i, ch) in characters.iter().enumerate() {
         println!(
@@ -230,6 +231,10 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     }
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
+    *info.wall_clock.borrow_mut() = Some(Rc::new(crate::wall_clock::SystemClock));
+    if let Some((server, client)) = server_time {
+        info.set_server_filetime(server, client);
+    }
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
     session.zones = fs.clone().map(crate::world::ZoneProbe::new);
     session.wait_in_world()?;
@@ -392,6 +397,10 @@ impl Session {
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
             NetEvent::Characters(_) => {}
+            NetEvent::ServerTime(t) => {
+                let (server, client) = crate::wall_clock::server_time_sample(t);
+                self.info.set_server_filetime(server, client);
+            }
             NetEvent::ChangeWorld(cw) => {
                 println!(
                     "ServerChangeWorld: world {} at {} yaw {:.3}",

@@ -41,6 +41,7 @@ pub mod ingame;
 mod module;
 pub mod level_up;
 pub mod reward_rotation;
+pub mod wall_clock;
 pub mod zone;
 pub mod world_state;
 pub mod keybinding;
