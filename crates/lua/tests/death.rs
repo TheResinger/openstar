@@ -8,7 +8,7 @@ use openstar_lua::openstar_wire::{
     AnyMessage, CasterResurrectedPlayer, InstanceSetBusy, PlayerControlState, RegisterUnitCreature,
     RegisterUnitKindBody, RegisterWorldUnit, ResurrectOptions, ResurrectRequest, UnitDeathState,
 };
-use openstar_lua::{rez_type, CombatEvent, LuaRuntime, Units};
+use openstar_lua::{rez_type, ClientRequest, CombatEvent, LuaRuntime, Units};
 
 const PLAYER: u32 = 1;
 const ALLY: u32 = 2;
@@ -132,10 +132,10 @@ fn lua_resurrect() {
     rt.lua().globals().set("gone", rt.unit(999).unwrap()).unwrap();
     rt.eval("t", "me:Resurrect(4, 0); me:Resurrect(64, 0); me:Resurrect(2, 5)").unwrap();
     assert_eq!(
-        units.drain_resurrect_requests(),
+        units.drain_requests(),
         [
-            ResurrectRequest { unit_id: PLAYER, rez_type: 4, value: 0 },
-            ResurrectRequest { unit_id: PLAYER, rez_type: 2, value: 5 },
+            ClientRequest::Resurrect(ResurrectRequest { unit_id: PLAYER, rez_type: 4, value: 0 }),
+            ClientRequest::Resurrect(ResurrectRequest { unit_id: PLAYER, rez_type: 2, value: 5 }),
         ]
     );
     assert!(rt.eval("t", "gone:Resurrect(2, 0)").is_err());

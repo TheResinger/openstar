@@ -18,6 +18,7 @@ mod apollo;
 pub mod cast;
 pub mod combat_state;
 pub mod death;
+mod gamelib;
 mod ccolor;
 mod color;
 mod error;
@@ -50,8 +51,9 @@ pub use runtime::LuaRuntime;
 pub use ability::Ability;
 pub use combat_state::Cooldown;
 pub use death::{rez_type, DeathState};
+pub use gamelib::{GameInfo, GameLib};
 pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
-pub use unit::{stat, LuaUnit, UnitState, Units};
+pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
 /// Re-exported: the window system the `Window` API drives.

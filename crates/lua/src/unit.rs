@@ -19,6 +19,7 @@ use crate::ability::Abilities;
 use crate::cast::{Cast, CombatEvent, PendingCast};
 use crate::combat_state::Cooldown;
 use crate::death::DeathTracker;
+use openstar_wire::{ResurrectRequest, TargetUnitChanged};
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
 ///
@@ -209,6 +210,17 @@ pub struct Units {
     pub(crate) creatures: Option<CreatureStats>,
     /// The local player's death state (`world + 0x1b48..0x1b88`).
     pub(crate) death: RefCell<DeathTracker>,
+    /// Messages Lua asked the client to send, until the host sends them.
+    requests: RefCell<Vec<ClientRequest>>,
+}
+
+/// A message a Lua call asks the client to send to the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientRequest {
+    /// 0x015A, from `Unit:Resurrect`.
+    Resurrect(ResurrectRequest),
+    /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
+    Target(TargetUnitChanged),
 }
 
 impl Units {
@@ -236,6 +248,7 @@ impl Units {
             open_tag: HashSet::new(),
             creatures: None,
             death: RefCell::new(DeathTracker::default()),
+            requests: RefCell::new(Vec::new()),
         }
     }
 
@@ -274,6 +287,15 @@ impl Units {
     /// Advances the client clock; casts measure their elapsed time against it.
     pub fn set_clock(&self, ms: u32) {
         self.clock.set(ms);
+    }
+
+    /// The messages Lua calls asked to send since the last call, in order.
+    pub fn drain_requests(&self) -> Vec<ClientRequest> {
+        std::mem::take(&mut *self.requests.borrow_mut())
+    }
+
+    pub(crate) fn push_request(&self, request: ClientRequest) {
+        self.requests.borrow_mut().push(request);
     }
 
     /// The combat events since the last call.

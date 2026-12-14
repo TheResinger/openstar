@@ -12,6 +12,7 @@ use openstar_wire::{AnyMessage, PlayerControlState, ResurrectRequest};
 use mlua::UserDataMethods;
 
 use crate::cast::CombatEvent;
+use crate::unit::ClientRequest;
 use crate::unit::{units, LuaUnit, Units};
 
 /// `GameLib.RezType`: the bits of `rez_options_mask` / `option_flags` and the type a 0x015A asks for.
@@ -60,8 +61,6 @@ pub(crate) struct DeathTracker {
     pub(crate) camera_unit: Option<u32>,
     /// The caster of the last 0x015B.
     caster: Option<u32>,
-    /// 0x015A requests `Unit:Resurrect` made, until the host sends them.
-    requests: Vec<ResurrectRequest>,
 }
 
 /// `tDeathState` (`FUN_14050e830`): the local player's death state, times in ms left.
@@ -154,6 +153,11 @@ impl Units {
         d.force_rez = Countdown { started_ms: clock, duration_ms: m.delay_1c_ms };
     }
 
+    /// `world + 0x6490`: the unit the player controls, the corpse or ghost while dead, else the player.
+    pub fn controlled_unit(&self) -> Option<u32> {
+        self.death.borrow().camera_unit.or(self.player())
+    }
+
     /// `GameLib.GetPlayerDeathState` (`FUN_14050e830`).
     pub fn death_state(&self) -> DeathState {
         let clock = self.clock();
@@ -196,11 +200,6 @@ impl Units {
         self.get(unit_id)?;
         Some(request(unit_id, rez, value))
     }
-
-    /// The 0x015A requests Lua's `Unit:Resurrect` made since the last call, for the host to send.
-    pub fn drain_resurrect_requests(&self) -> Vec<ResurrectRequest> {
-        std::mem::take(&mut self.death.borrow_mut().requests)
-    }
 }
 
 /// A 0x015A: the type travels in 7 bits.
@@ -210,7 +209,7 @@ fn request(unit_id: u32, rez: u8, value: u32) -> ResurrectRequest {
 
 /// `Unit:Resurrect(eType, nValue)` (`FUN_140659070`): for any unit the client knows, sends 0x015A with that unit's
 /// id, unless the type is `WakeHereServiceToken`. The arguments are read as integers (`FUN_1400f26a0`); the
-/// request is queued for the host ([`Units::drain_resurrect_requests`]).
+/// request is queued for the host ([`Units::drain_requests`]).
 pub(crate) fn add_death_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("Resurrect", |lua, this, (rez, value): (Option<f64>, Option<f64>)| {
         let Some(units) = units(lua) else { return Err(mlua::Error::runtime("invalid unit")) };
@@ -220,7 +219,7 @@ pub(crate) fn add_death_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         let rez = rez.unwrap_or(0.0) as i64;
         if rez != i64::from(rez_type::WAKE_HERE_SERVICE_TOKEN) {
             let value = value.unwrap_or(0.0) as i64 as u32;
-            units.death.borrow_mut().requests.push(request(this.0, rez as u8, value));
+            units.push_request(ClientRequest::Resurrect(request(this.0, rez as u8, value)));
         }
         Ok(())
     });
