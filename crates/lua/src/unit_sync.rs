@@ -115,6 +115,8 @@ impl Units {
             AnyMessage::PathRefresh(_) => self.path_refresh(),
             AnyMessage::PathEpisodeSnapshot(m) => self.path_episode_snapshot(m),
             AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
+            AnyMessage::QuestInit(m) => self.quest_init(m),
+            AnyMessage::QuestState(m) => self.quest_state_message(m),
             AnyMessage::UnitPath(m) => self.unit_path(m),
             AnyMessage::AccountTier(m) => self.account_tier(m),
             AnyMessage::GroupJoined(m) => self.group_joined(m),

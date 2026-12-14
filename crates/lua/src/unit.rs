@@ -285,6 +285,10 @@ pub struct Units {
     pub(crate) path_data: crate::path_episode::PathData,
     /// The player's path episodes and the current one (`path_episode`).
     pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
+    /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl` (`quest_log`).
+    pub(crate) quest_data: crate::quest_log::QuestData,
+    /// The quest log and its episodes (`quest_log`).
+    pub(crate) quest_log: RefCell<crate::quest_log::QuestLog>,
     /// The joined public events (`DAT_140c65980`).
     pub(crate) public_events: RefCell<std::collections::BTreeMap<u32, crate::public_event::PublicEventState>>,
     /// The match state (`DAT_140c65b98`).
@@ -357,6 +361,8 @@ impl Units {
             path_levels: HashMap::new(),
             path_data: Default::default(),
             path_episodes: RefCell::default(),
+            quest_data: Default::default(),
+            quest_log: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
             matching: RefCell::new(crate::matching::Matching::default()),
             public_events: RefCell::new(std::collections::BTreeMap::new()),

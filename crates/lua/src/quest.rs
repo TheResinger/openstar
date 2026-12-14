@@ -2,9 +2,9 @@
 //! `Quest.GetActiveQuest`, `Quest.GetCallbackList` and the quest constants the addons index (`Quest.QuestState_Accepted`,
 //! `Quest.QuestRepeatPeriod.Daily`, ...).
 //!
-//! The client keeps no quests here yet: there is no quest log (`spec/rules/quests.md`), so no `Game.Quest` is ever
-//! handed to Lua. The natives behave as the client does with none: `GetActiveQuest` returns nil and
-//! `GetCallbackList` an empty table. [`LuaQuest`] is the class's handle, with `__eq` and `GetId`.
+//! The quest log is kept (`quest_log`), but no `Game.Quest` is handed to Lua yet, and neither the active quest nor
+//! the communicator's callback map is kept. These natives behave as the client does with none: `GetActiveQuest`
+//! returns nil and `GetCallbackList` an empty table. [`LuaQuest`] is the class's handle, with `__eq` and `GetId`.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 

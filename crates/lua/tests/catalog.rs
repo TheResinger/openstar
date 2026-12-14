@@ -7,7 +7,7 @@ use openstar_lua::catalog::{self, Const, LibRows};
 use openstar_lua::mlua::{Lua, Table, Value};
 use openstar_lua::{
     AccountItemLib, GroupLib, MatchingGameLib, PublicEventLib, StorefrontLib, PlayerPathLib, ApiModule, CatalogLib, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, ItemLib, LuaRuntime, MoneyLib,
-    P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLib, SpellLib, UnitLib,
+    P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, QuestLib, SpellLib, UnitLib,
 };
 
 /// Compare every constant the catalogue lists for a library with the table a module builds.
@@ -52,6 +52,8 @@ fn hand_written_libraries_match_the_catalogue() {
         Box::new(QuestLib),
         Box::new(PathMissionLib),
         Box::new(PathEpisodeLib),
+        Box::new(QuestLogLib),
+        Box::new(EpisodeLib),
         Box::new(P2PTradingLib),
         Box::new(ItemLib),
         Box::new(MoneyLib),

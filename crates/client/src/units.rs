@@ -34,6 +34,10 @@ const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
 const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
 const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
+const QUEST2: &str = "ClientData://DB/Quest2.tbl";
+const QUEST_OBJECTIVE: &str = "ClientData://DB/QuestObjective.tbl";
+const EPISODE: &str = "ClientData://DB/Episode.tbl";
+const EPISODE_QUEST: &str = "ClientData://DB/EpisodeQuest.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
@@ -171,7 +175,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
-        .with_path_data(path_data);
+        .with_path_data(path_data)
+        .with_quest_data(fs.map(quest_tables).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
@@ -389,6 +394,65 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
                 };
                 data.missions.insert(t.u32(r, id), row);
             }
+        }
+    }
+    data
+}
+
+/// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl`, the quest log's static data
+/// (`openstar_lua::quest_log`).
+fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
+    use openstar_lua::quest_log::{EpisodeQuestRow, QuestData, QuestObjectiveRow, QuestRow};
+    let mut data = QuestData::default();
+    if let Some(t) = table(fs, QUEST2) {
+        let cols = [
+            "ID",
+            "flags",
+            "objective0",
+            "objective01",
+            "objective02",
+            "objective03",
+            "objective04",
+            "objective05",
+            "questCategoryId",
+            "questRepeatPeriodEnum",
+        ];
+        if let Some([id, flags, o0, o1, o2, o3, o4, o5, category, repeat]) = columns(&t, QUEST2, cols) {
+            for r in 0..t.row_count {
+                let row = QuestRow {
+                    flags: t.u32(r, flags),
+                    objectives: [o0, o1, o2, o3, o4, o5].map(|c| t.u32(r, c)),
+                    category: t.u32(r, category),
+                    repeat_period: t.u32(r, repeat),
+                };
+                data.quests.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, QUEST_OBJECTIVE) {
+        if let Some([id, kind, flags]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags"]) {
+            for r in 0..t.row_count {
+                data.objectives.insert(t.u32(r, id), QuestObjectiveRow { kind: t.u32(r, kind), flags: t.u32(r, flags) });
+            }
+        }
+    }
+    if let Some(t) = table(fs, EPISODE) {
+        if let Some([id]) = columns(&t, EPISODE, ["ID"]) {
+            data.episodes = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        }
+    }
+    if let Some(t) = table(fs, EPISODE_QUEST) {
+        if let Some([episode, quest, order, flags]) =
+            columns(&t, EPISODE_QUEST, ["episodeId", "questId", "orderIdx", "flags"])
+        {
+            data.episode_quests = (0..t.row_count)
+                .map(|r| EpisodeQuestRow {
+                    episode: t.u32(r, episode),
+                    quest: t.u32(r, quest),
+                    order: t.u32(r, order),
+                    flags: t.u32(r, flags),
+                })
+                .collect();
         }
     }
     data
