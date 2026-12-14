@@ -8,7 +8,7 @@ use openstar_lua::openstar_wire::{
     AccountCurrencyEntry, AccountCurrencyList, AccountCurrencyUpdate, AnyMessage, CharacterInitialize,
     PlayerCounterUpdate,
 };
-use openstar_lua::{CurrencyData, CurrencyRow, GameInfo, GameLib, LuaRuntime, MoneyLib, Units};
+use openstar_lua::{AccountItemLib, CurrencyData, CurrencyRow, GameInfo, GameLib, LuaRuntime, MoneyLib, Units};
 
 fn data() -> CurrencyData {
     let mut d = CurrencyData::default();
@@ -189,4 +189,21 @@ fn wallet_and_can_afford() {
         ),
         ["Boolean(false)", "Boolean(false)"]
     );
+}
+
+#[test]
+fn account_currency_is_the_wallets() {
+    let (mut rt, units) = runtime();
+    rt.register(AccountItemLib).unwrap();
+    units.apply(&AnyMessage::AccountCurrencyUpdate(AccountCurrencyUpdate { currency_type: 9, total: 7, ..Default::default() }));
+    assert_eq!(
+        eval(
+            &rt,
+            "local m = require('AccountItemLib').GetAccountCurrency(9) \
+             return m:GetAmount(), m:GetMoneyType(), m:GetAccountCurrencyType()"
+        ),
+        ["Integer(7)", "Integer(15)", "Integer(9)"]
+    );
+    // Past the 0x13 slots: nothing held.
+    assert_eq!(eval(&rt, "return require('AccountItemLib').GetAccountCurrency(40):GetAmount()"), ["Integer(0)"]);
 }
