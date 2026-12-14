@@ -16,6 +16,7 @@ mod config;
 mod costume;
 mod dye;
 mod env_map;
+mod frame_profile;
 mod headless;
 mod loader;
 mod lua_host;
@@ -366,7 +367,9 @@ impl App {
     }
 
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
+        frame_profile::frame_start();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
+            let _t = frame_profile::span("world tick");
             session.tick(gfx, self.net.as_ref());
             // Headless captures wait for the loading screen to go.
             let loading = session.is_loading();
@@ -401,10 +404,14 @@ impl App {
         // The WildStar UI: Lua timers and window events, layout, draw list.
         let scene_only = std::env::var("OPENSTAR_SCENE_ONLY").is_ok();
         let size = window.inner_size();
-        self.lua.frame(size.width as f32, size.height as f32);
+        {
+            let _t = frame_profile::span("lua frame");
+            self.lua.frame(size.width as f32, size.height as f32);
+        }
         gfx.hold_capture_ui(!scene_only && gfx.ui_pending() > 0);
 
         // egui: debug overlays only.
+        let egui_span = frame_profile::span("egui");
         let raw_input = egui_state.take_egui_input(window);
         let login = &self.login;
         let lua = &mut self.lua;
@@ -423,6 +430,7 @@ impl App {
         egui_state.handle_platform_output(window, full_output.platform_output);
         let ppp = full_output.pixels_per_point;
         let primitives = self.egui_ctx.tessellate(full_output.shapes, ppp);
+        drop(egui_span);
 
         // In the world the PreGame screens are gone: the loading screen, then
         // no UI yet (the in-game addons are not run in the window).
@@ -432,6 +440,7 @@ impl App {
             .filter(|w| w.is_loading())
             .map(|w| w.loading_draw_list(size.width as f32, size.height as f32));
         let in_world = self.world.is_some();
+        let render_span = frame_profile::span("render");
         let result = self.lua.with_draw_data(|list, atlas| {
             let ui = match &loading {
                 Some(loading) => Some((loading, atlas)),
@@ -440,6 +449,7 @@ impl App {
             };
             gfx.render(window, ppp, &primitives, &full_output.textures_delta, ui)
         });
+        drop(render_span);
         if let Err(e) = result {
             log::error!("render error: {e}");
             event_loop.exit();
