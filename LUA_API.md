@@ -444,7 +444,147 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   names and addresses are. Decompile on demand, starting with the PreGame
   minimum set.
 - Not cross-checked yet against the community API docs
-  (Hammster/wildstar-api-docs).
+  (Hammster/wildstar-api-docs). Carbine's own documentation database ships
+  in the game data and is the better source (section 7).
+- Whether the trailing `b...` parameters in section 7's event lists
+  (`bStopPropagation`, `bConsumeMouseWheel`, `bAllowed`, `bOkToChange`)
+  are flags the client passes in, or values a handler can change. In Lua a
+  handler cannot write back to a boolean argument, so we would need to see
+  how the client reads them after the call.
+
+## 7. Carbine's API documentation (`UI/LuaDocData/data.xml`)
+
+The Addon Studio (`Client64/Houston64.exe`, "Houston - the WildStar Addon
+Studio", the same engine build as WildStar64.exe) generates the API pages
+of `Houston.chm` from a documentation database in the game archives:
+`ClientData://UI/LuaDocData/data.xml` (1.3 MB). Extract it with
+`vfs_ls -- <Patch> ClientData://UI/LuaDocData/data.xml <out>`, outside the
+repo. Nothing in the repo reads it yet.
+
+What it holds. These are the counts of each element:
+
+| Element | Count | Notes |
+|---|---|---|
+| `Library` | 47 | `Apollo`, `GameLib` (247 functions, 61 enum sets), `HousingLib`, ..., and the PreGame ones |
+| `Object` | 65 | Game objects (`Unit`, `Item`, ...) with `Method`s |
+| `WindowControl` | 37 | `Window` (152 methods, 36 events), `Button`, `EditBox`, `GridWindow`, `TreeControl`, `ComboBox`, `ModelWindow`, `CostumeWindow`, `BinkWindow`, ... |
+| `Function` / `Method` | 1,430 / 2,138 | `Param Name Type`, `ReturnValue` (548) |
+| `Event` | 915 | Global events under `<Global>`; window events under each control; 461 have typed `Param`s |
+| `EnumSet` / `Enum` | 234 / 3,575 | Names only, **no numeric values** |
+| `ApolloConstant` | 655 | Names only |
+
+Entries carry `Desc` (4,554 of them), `InternalNotes`, and the flags
+`Deprecated`, `DevOnly` and `Incomplete`. `Types` gives the Hungarian
+prefixes the addons use (`b` Boolean, `n` Integer, `f` Float, `str` String,
+`fn` Function, `t` Table). Treat the database as Carbine's description and
+not as the binary's truth: many entries are `Incomplete`, and the
+PreGame libraries list names only.
+
+### Window event arguments it documents
+
+The arguments come after `wndHandler, wndControl`. The left column is what
+the documentation says. The right column is what `openstar-ui`
+(`crates/ui/src/input.rs`) passes today.
+
+| Event | data.xml | Ours |
+|---|---|---|
+| `MouseButtonDown` | `eMouseButton, nLastRelativeMouseX, nLastRelativeMouseY, bDoubleClick, bStopPropagation` | no `bStopPropagation` |
+| `MouseButtonUp` | `eMouseButton, nLastRelativeMouseX, nLastRelativeMouseY` | same |
+| `MouseMove` | `nLastRelativeMouseX, nLastRelativeMouseY` | same |
+| `MouseEnter`, `MouseExit` | `x, y` | same |
+| `MouseWheel` | `nLastRelativeMouseX, nLastRelativeMouseY, fScrollAmount, bConsumeMouseWheel` | no `bConsumeMouseWheel` |
+| `ButtonSignal`, `ButtonCheck`, `ButtonUncheck`, `ButtonDown`, `ButtonUp`, `ButtonUpCancel`, `ButtonHoldBegin` | `eMouseButton` | only Signal, Check, Uncheck, Down and Up are sent |
+| `EditBoxReturn`, `EditBoxChanged` | `strText` | same |
+| `EditBoxTab` | `strText` | **sent with no argument** |
+| `EditBoxEscape`, `EditBoxTextTooLarge` | none | Escape only |
+| `EditBoxChanging` | `strNewText, strOldText, bAllowed` | not sent |
+| `SliderBarChanged` / `SliderBarChanging` | `fNewValue, fOldValue` / `+ bOkToChange` | not sent |
+| `WindowKeyDown` | `strKeyName, nScanCode, nMetakeys` | not sent |
+| `WindowKeyReturn`, `WindowKeyTab`, `WindowKeyEscape` | none | Return and Escape |
+| `WindowMove` | `nOldLeft, nOldTop, nOldRight, nOldBottom` | not sent |
+| `WindowToFront` | `bOkToBringToFront` | not sent |
+| `GenerateTooltip` | `eToolTipType, x, y` | not sent |
+| `AnimStarted`, `AnimStopped`, `AnimEnded` | `strAnimDataId` | not sent |
+| `GridSelChange`, `GridDoubleClick` / `GridSelChanging` / `GridSort` | `iRow, iCol` / `iRow, iCol, iCurrRow, iCurrCol, bAllowChange` / `iCol` | not sent (no grids) |
+| `TreeSelectionChanged` / `TreeNodeExpand`, `TreeNodeCollapse`, `TreeDoubleClick` | `hSelected, hPrevSelected` / `hNode` | not sent |
+| Drag and drop: `QueryBeginDragDrop`, `QueryDragDrop`, `DragDrop`, `DragDropEnd`, `DragDropCancel` | e.g. `x, y, wndSource, strType, iData, eResult` | not sent |
+| `WindowLoad`, `WindowShow`, `WindowHide`, `WindowClosed`, `WindowSizeChanged`, `WindowGainedFocus`, `WindowLostFocus`, `WindowTransitionComplete` | none | `WindowLoad` only |
+
+The mismatches to fix first are `EditBoxTab` (its `strText` is missing)
+and the extra trailing booleans on `MouseButtonDown` and `MouseWheel`.
+
+### The PreGame libraries in it
+
+All three are marked `DevOnly`, and their functions have no parameter
+lists. They still give the complete name sets to implement:
+
+- `PreGameLib`: 17 functions. Ours (`pregame.rs`) lacks `GetCredits`,
+  `GetRandomName`, `OnEULAAccept` and `OnEULADecline`. Events:
+  `NetworkStatus`, `ShowCredits`, `HideCredits`.
+- `CharacterScreenLib`: 26 functions. The stand-in (`charscreen.rs`) lacks
+  - `ExitToRealmSelect`;
+  - `CreateCharacter`, `DeleteCharacter`, `RenameCharacter`;
+  - `GetCharacterCreation`, `GetCharacterCreationIdsByValues`;
+  - `GetRaceName`, `GetClassName`;
+  - `IsCharacterNameValid`, `IsCharacterNamePartValid`;
+  - `GetRealmTransferDestinations`, `RealmTransfer`;
+  - `GetGameTimeHoursRemaining`, `GetDeletedCharacterInfo`,
+    `InitiatePTRCharacterCopy`.
+
+  It has 17 events: `CharacterList`, `CharacterCreateFailed`,
+  `CharacterDelete`, `CharacterRename`, `CharacterSelectFail`,
+  `CharacterDisabled`, `CharacterBack`, `QueueStatus`, `QueueFinished`,
+  `RealmTransferFlags`, `TransferDestinationRealmList`,
+  `RealmTransferResult` (and the misspelt `RealmTrasnferResult`),
+  `SubscriptionExpired`, `GameTimeHoursRemaining`, `RealmBroadcast` and
+  `PTRCharacterCopyQueued`.
+- `RealmSelectScreenLib`: `GetRealmList`, `GetRealmMessages`,
+  `SetCurrentRealm`, `SelectRealm`, `ExitToLogin` and `ExitToCharacter`.
+  Its events are `RealmListChanged`, `RealmBroadcast` and `RealmBack`. This
+  library is "Not started" in the status table.
+
+### How to use it
+
+- Fill `docs/lua_api_catalogue.md` from it. The catalogue comes from the
+  binary's registrations and has addresses but no parameter names, types
+  or descriptions; `data.xml` has the names, types and descriptions but no
+  addresses. Join the two on library and function name in
+  `tools/lua_api/build_catalogue.py`, and list the names found in only one
+  of them.
+- Its enum sets list the member names of each `CodeEnum*` table without
+  values. Use them to check that our enum tables have every name, and take
+  the values from the binary (`parse_enums.py`).
+- It also names the in-game libraries the headless client stops on
+  (`GameLib`, `Unit`, `ChatSystemLib`, ...), so stubs can be generated
+  with the right shape.
+
+### Other Houston files for the window bindings
+
+- `ClientData://UI/Houston/NewControlDefaults.xml` holds the attributes
+  Houston writes into a newly created control of each class. Some examples
+  are `RelativeToClient="1"`, `Font="Default"`,
+  `BGColor="UI_WindowBGDefault"`, `TooltipType="OnCursor"`, Button
+  `Font="DefaultButton"` and ProgressBar `UseValues="1"` /
+  `SetTextToProgress="1"`. These are **editor** defaults, which are not
+  necessarily what the engine assumes when a form leaves an attribute out
+  (**PROVISIONAL** as runtime defaults).
+- Houston's Window Properties dialog names form features that `openstar-ui`
+  does not handle yet:
+  - template Adornments (`bDrawAdornments`);
+  - a `Mod2X` toggle next to every colour, probably a 2× colour modulate
+    (**PROVISIONAL**);
+  - for ProgressBar: Radial Min/Max, Shear with an angle, polygonal clip
+    points, edge glow and tick marks;
+  - sprite frame start and end colours;
+  - per-control StylesEx flags such as `DrawAsCheckbox`,
+    `RadioAlwaysSignal`, `IfHoldNoSignal` and `UseBaseButtonArt`.
+
+  These are UTF-16 strings around file offset 0x6D7CB0 in Houston64.exe.
+  Houston also **saves** forms, so its XML writer would list every
+  attribute and its type, if someone decompiles it.
+- `UI/HoustonSprEd/` is Houston's sprite editor. It is itself an addon
+  (`toc.xml` with `ExternalTool="1"`). That is the kind of addon the
+  headless client already leaves out.
 
 ## Regenerating
 
