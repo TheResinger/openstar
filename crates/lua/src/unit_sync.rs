@@ -126,6 +126,7 @@ impl Units {
             AnyMessage::MatchFinished(_) => self.match_finished(),
             AnyMessage::MatchLeft(_) => self.match_left(),
             AnyMessage::QueueState(m) => self.queue_state(m),
+            AnyMessage::QueueJoined(m) => self.queue_joined(m),
             AnyMessage::PublicEventJoin(m) => self.public_event_join(m),
             AnyMessage::PublicEventLeave(m) => self.public_event_leave(m),
             AnyMessage::PublicEventEnd(m) => self.public_event_end(m),

@@ -96,7 +96,7 @@ pub use dialog::DialogSysLib;
 pub use account_item::AccountItemLib;
 pub use path::PlayerPathLib;
 pub use group::GroupLib;
-pub use matching::MatchingGameLib;
+pub use matching::{MatchMakingLib, MatchingGameLib};
 pub use public_event::PublicEventLib;
 pub use storefront::StorefrontLib;
 pub use csi::CsisLib;

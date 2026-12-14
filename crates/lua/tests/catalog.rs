@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::catalog::{self, Const, LibRows};
 use openstar_lua::mlua::{Lua, Table, Value};
 use openstar_lua::{
-    AccountItemLib, GroupLib, MatchingGameLib, PublicEventLib, StorefrontLib, PlayerPathLib, ApiModule, CatalogLib, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, ItemLib, LuaRuntime, MoneyLib,
+    AccountItemLib, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, StorefrontLib, PlayerPathLib, ApiModule, CatalogLib, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, ItemLib, LuaRuntime, MoneyLib,
     P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, QuestLib, SpellLib, UnitLib,
 };
 
@@ -61,6 +61,7 @@ fn hand_written_libraries_match_the_catalogue() {
         Box::new(AccountItemLib),
         Box::new(GroupLib),
         Box::new(MatchingGameLib),
+        Box::new(MatchMakingLib),
         Box::new(PublicEventLib),
         Box::new(StorefrontLib),
     ];
