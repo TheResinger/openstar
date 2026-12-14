@@ -9,44 +9,8 @@
 
 use mlua::{Lua, Table, Value};
 
-use crate::apollo::set_enum;
 use crate::module::ApiModule;
 use crate::money::Money;
-
-/// `PathMission.PathMissionDisplayType` (`FUN_140679e50`).
-const PATH_MISSION_DISPLAY_TYPE: &[(&str, i64)] = &[
-    ("Soldier_Assassination", 1),
-    ("Soldier_Defend", 2),
-    ("Soldier_Demolition", 3),
-    ("Soldier_FirstStrike", 4),
-    ("Soldier_Holdout", 5),
-    ("Soldier_RescueOp", 6),
-    ("Soldier_Security", 7),
-    ("Soldier_Swat", 8),
-    ("Settler_Cache", 9),
-    ("Settler_CivilService", 10),
-    ("Settler_Expansion", 11),
-    ("Settler_Project", 12),
-    ("Settler_PublicSafety", 13),
-    ("Scientist_Analysis", 14),
-    ("Scientist_Archaeology", 15),
-    ("Scientist_Biology", 16),
-    ("Scientist_Botany", 17),
-    ("Scientist_Chemistry", 18),
-    ("Scientist_DatacubeDecryption", 19),
-    ("Scientist_Diagnostics", 20),
-    ("Scientist_Experimentation", 21),
-    ("Scientist_FieldStudy", 22),
-    ("Scientist_SpecimenSurvey", 23),
-    ("Explorer_Cartography", 24),
-    ("Explorer_Exploration", 25),
-    ("Explorer_Operations", 26),
-    ("Explorer_ScavengerHunt", 27),
-    ("Explorer_StakingClaim", 28),
-    ("Explorer_Surveillance", 29),
-    ("Explorer_Tracking", 30),
-    ("Explorer_Vista", 31),
-];
 
 /// `PathMission`.
 #[derive(Default)]
@@ -66,7 +30,7 @@ impl ApiModule for PathMissionLib {
         let t = lua.create_table()?;
         // FUN_140678650: true for a `Game.PathMission` userdata. There are none yet, so nothing is one.
         t.set("is", lua.create_function(|_, _: Value| Ok(false))?)?;
-        set_enum(lua, &t, "PathMissionDisplayType", PATH_MISSION_DISPLAY_TYPE)?;
+        crate::catalog::set_library_constants(lua, &t, "PathMission")?;
         Ok(t)
     }
 }
@@ -100,6 +64,7 @@ impl ApiModule for P2PTradingLib {
         // FUN_14074be30: 1, or `GameFormula` row 0x532's first value when `*DAT_140c658c8 == 2`.
         // PROVISIONAL: what that state is is not known; the default branch is taken.
         t.set("GetMinimumTradeLevel", lua.create_function(|_, ()| Ok(1))?)?;
+        crate::catalog::set_library_constants(lua, &t, "P2PTrading")?;
         Ok(t)
     }
 }

@@ -26,18 +26,6 @@ pub mod dialog_state {
     pub const CRAFTING_STATION: u32 = 8;
 }
 
-const STATES: &[(&str, i64)] = &[
-    ("DialogState_Inactive", 0),
-    ("DialogState_TopicChoice", 1),
-    ("DialogState_QuestAccept", 2),
-    ("DialogState_QuestComplete", 3),
-    ("DialogState_QuestIncomplete", 4),
-    ("DialogState_Vending", 5),
-    ("DialogState_Training", 6),
-    ("DialogState_TradeskillTraining", 7),
-    ("DialogState_CraftingStation", 8),
-];
-
 /// The open dialog (`DAT_140c7dc60`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct DialogTracker {
@@ -164,15 +152,7 @@ impl ApiModule for DialogSysLib {
         )?;
         // `GetNPCText` (FUN_14050f8f0) is left out: it builds a text object from the NPC's text ids
         // (`DAT_140c7dc98`, `FUN_1407421d0`) that is not modelled yet, and only an open dialog reads it.
-        set_states(&t)?;
+        crate::catalog::set_library_constants(lua, &t, "DialogSys")?;
         Ok(t)
     }
-}
-
-/// The constants sit on the library itself, not in an enum sub-table.
-fn set_states(t: &Table) -> mlua::Result<()> {
-    for &(name, value) in STATES {
-        t.set(name, value)?;
-    }
-    Ok(())
 }

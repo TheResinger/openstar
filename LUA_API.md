@@ -365,7 +365,7 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | `Apollo`: addon/event/timer/console-variable/string/key-state functions, `GetAddonInfo`, `RegisterWindowSubclass` (recorded only), enums | Done (`apollo.rs`) |
 | `ApolloColor` | Done (`color.rs`); named colours resolve through the UI colour table (`ApolloColors.xml` + the built-in names) |
 | `PreGameLib`: `Event_FireGenericEvent`, `IsDemo`, `GetGameMode`, all enums, `GetVersionString`, `GetTimeBasedSeed`, `String_GetWeaselString`, `GetLastRealmMessages`, `SetMusic`/`InvokeOptions`/`OnEULA`/`OnCredits` (queued as requests for the client) | Done (`pregame.rs`); `uScene` is a logging stub (no 3D bindings yet) |
-| `GameLib` (preloaded, `FUN_140709460`): `GetPlayerUnit`, `GetControlledUnit`, `IsControlledUnit`, `GetTargetUnit`, `SetTargetUnit` (queues 0x0185 for the host), `GetUnitById`, `GetPlayerLevel`, `GetPlayerCurrency` (`0x1406f7b60`), `GetPlayerDeathState`, `IsCharacterLoaded`, `GetPlayerCharacterName`, `GetRealmName`, `GetCurrentWorldId`, `GetGameTime`, `GetTickCount`, `GetGameMode`, and 61 enums (`RezType`, `CodeEnumAddonSaveLevel`, `CodeEnumInputMouse`, ...) | Done (`gamelib.rs`), each from its binding (`0x1406f6560` ...); session facts come from the host through `GameInfo`. PROVISIONAL: `GetTickCount` counts from when the library was built; `GetPlayerCurrency` of war coins is 0 (the group entry it reads is not modelled). Not yet: key bindings, zones and maps, tutorials and the other ~225 functions; the `CodeEnumPetStance` and `MapZone` enums |
+| `GameLib` (preloaded, `FUN_140709460`): `GetPlayerUnit`, `GetControlledUnit`, `IsControlledUnit`, `GetTargetUnit`, `SetTargetUnit` (queues 0x0185 for the host), `GetUnitById`, `GetPlayerLevel`, `GetPlayerCurrency` (`0x1406f7b60`), `GetPlayerDeathState`, `IsCharacterLoaded`, `GetPlayerCharacterName`, `GetRealmName`, `GetCurrentWorldId`, `GetGameTime`, `GetTickCount`, `GetGameMode`, and every constant `FUN_140709460` sets (from the catalogue, `catalog.rs`) | Done (`gamelib.rs`), each from its binding (`0x1406f6560` ...); session facts come from the host through `GameInfo`. PROVISIONAL: `GetTickCount` counts from when the library was built; `GetPlayerCurrency` of war coins is 0 (the group entry it reads is not modelled). Not yet: key bindings, zones and maps, tutorials and the other ~225 functions (they raise "not implemented" errors). `MapZone` is filled from the map zones' rows at runtime and stays empty; `CodeEnumPetStance`, also set in a loop, is read by luaregs |
 | `Apollo.LoadForm`, `XmlDoc`, `WindowLocation`, `Window` (all 151 base methods), Button, EditBox, MLWindow, Grid, ProgressBar and SliderBar methods; the `Apollo` window functions (`GetScreenSize`, `FindWindowByName`, `GetStrata`, `GetTextWidth`, ...) | Done (`window.rs`, over the `openstar-ui` window tree); other catalogue methods are logged no-ops; see "Window system" below |
 | `Vector3`, `CColor` | Done in Lua over tables (`vector.rs`, `ccolor.rs`); **PROVISIONAL** semantics |
 | `CharacterScreenLib`, `AccountItemLib`, `StorefrontLib`, `AlienFxLib`, `Sound` | Stand-ins in the client (`crates/client/src/charscreen.rs`): enough for Character/CharacterSelection to list, select and enter; store/entitlement data are defaults |
@@ -375,6 +375,8 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | `CombatFloater` library (preloaded, `FUN_140752690`): `ShowTextFloater` (`FUN_140750ce0`), `HideTextFloater` (`FUN_140751f40`), `ShowParticleEffect` (`FUN_140751fa0`), `AddDigitSpriteSet` (`FUN_1407523f0`), `AddTextBGSprite` (`FUN_140752460`), `SetMaxFloaterCount` / `SetMaxFloaterPerUnitCount` (`FUN_140752650` / `FUN_140752670`) and the 6 enums | Partial (`combat_floater.rs`). The option tables are read key by key as the client reads them (frames: `FUN_140750220`), and the requests are queued in `Floaters`; nothing draws them yet. `ShowTextFloater` returns nil for an unknown unit, otherwise a light userdata handle; a number text is formatted `%d` / `(%d)` / `%d (%d)` with argument 3. `ShowParticleEffect` picks a model from the table at `0x140b4bc10` and falls back to the player. Limits start at 500 and 5. **PROVISIONAL**: `AddTextBGSprite` does not check the sprite is loaded (the client returns -1 then), and the keyframes the client builds from the fade durations are not built. Not yet: `TestTextFloater` (`FUN_140752500`: fires `DamageOrHealingDone` at units passing two unidentified checks) |
 | `DialogSys` library (preloaded, `FUN_14050f270`): `GetState`, `GetResponses` (`FUN_14050f630`), `End` (`FUN_14050f770`), `GetViewableQuest` (`FUN_14050f800`), `GetCommCreatureId`, `GetNPC`, `GetResponseText` (`FUN_14050fa10`), `IsItemQuestGiver` (`FUN_14050fa60`) and the nine `DialogState_*` constants, set on the library itself | Partial (`dialog.rs`), over the dialog state in `Units` (`DAT_140c7dc60`). `End` and 0x0358 DialogEnd reset it and fire `Dialog_Close`. No dialog opens yet: the client builds the responses itself on 0x0357 DialogStart (`FUN_1405546b0`, from quests and services), which is not built, so the state stays `Inactive` and the getters return what the client returns then (mostly no values). **PROVISIONAL**: `IsItemQuestGiver` reads false (the unit flag at `+0x28` is not kept); no interaction is tracked, so `End` never sends 0x07EA `{0, 0x65}`. Not yet: `GetNPCText` (`FUN_14050f8f0`) |
 | `Quest` library (preloaded, `FUN_1406625d0`, which also registers the `Game.Quest` metatable): `is` (`FUN_14066a2a0`), `GetActiveQuest` (`FUN_140664840`), `GetCallbackList` (`FUN_140664880`), the `Quest2RewardType_*`, `QuestState_*` and `kQuest*` constants on the library itself and the `QuestRepeatPeriod` enum (array at `0x140c2e630`) | Partial (`quest.rs`). There is no quest log yet, so `GetActiveQuest` returns nil and `GetCallbackList` an empty table, as the client does with none. `LuaQuest` is the `Game.Quest` handle (a `Quest2` id) with only `__eq` and `GetId`; nothing hands one to Lua yet. Not yet: the other ~80 `Game.Quest` methods, `QuestLib` |
+| Every other library the client registers (`catalog.rs`, generated `generated/lua_libs.rs`, see "The library catalogue"): `LuaRuntime::register_catalog` registers each library no module builds, with its constants. Its natives raise `"<Lib>.<Fn> is not implemented (client FUN_...)"`. `register` also gives any catalogued library the natives its module leaves out, unless its table has a metatable (the PreGame stand-ins) | Done for constants. Natives are only the hand-written modules'. The headless client registers all of them in-game, so 143 of 148 in-game addons load (from 26). The first natives the others stop on are listed by `openstar --headless ... --cmd "addons"`. Most read state the server sets (the path, group, premium system, friends, mail, public events), so each waits for its messages to be applied |
+| In-game globals (`ingame.rs`, GameMgr `FUN_1404218a0`): the 68 functions at `0x140c59af0` and the 38 `Event_*` at `0x140c59100` | Partial. Done: `Event_FireGenericEvent` (`FUN_14042e320` -> the dispatcher `FUN_1400e9d50`, as PreGame's), `String_GetWeaselString` (`FUN_14050da00`, PreGame's formatter; PROVISIONAL: units and items are inserted with `tostring`, not by name), `Print` (`FUN_140512010`: to the log, as no chat log is kept), `IsInGame`, `IsGameValid`, `IsDemo`, `GetDemoType`, `GetUnit` (`FUN_14050c130`) and `GetMouseOverUnit` (nothing under a mouse). The rest raise "not implemented" errors |
 | Combat events (`ui_event.rs`, `combat_log.rs`): `Units::apply` queues the Apollo events the client fires for the messages it applies, with the client's gates evaluated then, and `LuaRuntime::fire_unit_events` fires them (the headless client after each batch). 0x0247: all `CombatLog*` kinds but 30 (`FUN_1403c3190`: the `cmbtlog.disable*` gate `FUN_1403c2ee0`, `Units::set_combat_log_filter`, on the header's caster; "player involved" `FUN_14060b170`; kind 3's header quirk; result 0 silent; the per-kind keys of `_STRUCTS.md`), with `FloaterMultiHit` / `FloaterMultiHeal` / `FloaterTransference` when the player is caster or target; the client's own death / resurrect records (`CombatLogDeath` / `CombatLogResurrect`). `DamageOrHealingDone` (`FUN_140429630`: damage effects 8 / 12 / 33 / 138 and heals 10 / 118 involving the player), `AttackMissed`, `SpellCastFailed` for 0x07FC (`FUN_1403a12a0`, texts from `Spell4CastResult.tbl`), `ApplyCCState` / `RemoveCCState`, `TargetThreatListUpdated`, `UnitEnteredCombat` / `EnteredCombat`, `CasterResurrectedPlayer`, and `BuffAdded` / `BuffUpdated` / `BuffRemoved` (for group members, or while a `BuffContainerWindow` shows the unit: `Window:SetUnit`, `FUN_1405bac80`) | Partial. PROVISIONAL: unit owners and pets, the controlled unit, `cmbtlog.disableOtherPlayers`, the effect delay and amount scaling of `DamageOrHealingDone`, Shield Overload, `strTriggerCapCategory`, kind 30's `ChannelUpdate_Loot`, unit names (`CasterResurrectedPlayer` passes "") and the formatting of cast-result texts are not modelled; `UnitEnteredCombat` fires for every 0x089A. Not yet: cast events (`StartSpellThreshold`, cast bars), `UnitGibbed`, the death dialog events, the GUI client (it does not feed `Units` yet) |
 | `Game.Spell` class (methods table `0x140c5a480`, pushed by `FUN_1403d3470` as a handle on a `Spell4` id): `__eq`, `GetId`, `GetBaseSpellId`, `GetTier`, `GetCastMethod`, `GetSchool`, `GetClass`, `IsBeneficial`, `GetName`, `GetIcon`, `GetCooldownTime`, `GetCooldownRemaining` | Partial (`buff.rs` `LuaSpell`), each from its binding (`0x1405e7fd0` ...) over the spell descriptor (`SpellCasts`, from `Spell4`, `Spell4Base` and `Spell4TargetMechanics`); names come from `en-US.bin` (`Units::with_spell_texts`). Not yet: the `Spell` library and its enums, cast time (`FUN_14054e340` applies modifiers), threshold time, ranges, costs, tooltips and the other ~30 methods |
 | `Money` (preloaded, `FUN_140500a10`): `new`, `is`, `CodeEnumCurrencyType`, `CodeEnumGroupCurrencyType`; the `Game.Money` userdata (amount, type, alt type, exchange item, account currency) with `__eq`, the getters and setters, `IsZero`, `IsAltType`, `IsExchangeType`, `IsAccountCurrencyType`, `SetAmount` (one count per denomination, smallest first), `Multiply`, `GetDenomInfo`, `GetDenomAmounts`, `GetMoneyString`, `GetTypeString`, `CanAfford` | Done (`money.rs`), each from its binding (`0x1405012a0` ...). Denominations follow `FUN_140503600`: credits split into copper, silver, gold and platinum (1 / 100 / 10 000 / 1 000 000); any other currency has one, from its `CurrencyType.tbl` / `AccountCurrencyType.tbl` row; names come from `en-US.bin` (`LuaRuntime::attach_currencies`, loaded by `crates/client/src/units.rs`). The wallet in `Units` (`Units::wallet`) is kept from 0x025E `currency_totals`, 0x0919 types 0..13 (type 29 restarts the Wake Here cooldown), 0x0966 and 0x0967; `CanAfford` and `GameLib.GetPlayerCurrency` read it, and the headless `money` command prints it. PROVISIONAL: `GetMoneyString` writes counts as plain digits (`$c(...)` formatting not read). `GetExchangeItem` / `SetExchangeItem` use `Game.ItemData`. Not yet: `AddToTooltip` / `AppendToTooltip`, an exchange item's denomination and count, war coins (never affordable), the `PlayerCurrencyChanged` / `AccountCurrencyChanged` events |
@@ -615,9 +617,64 @@ python -I tools/lua_api/build_catalogue.py $T/regs.json $T/envs.json $T/enums.js
 **Known gap:** `parse_enums.py` misses enum tables a registration function builds inline with
 `luaS_newlstr` keys (`FUN_140062650`) rather than through a helper: `GameLib`'s first seven (`RezType`,
 `CodeEnumMapOverlayType`, `CodeEnumEquipItemResult`, `CodeEnumAddonSaveLevel`, `CodeEnumInputDevice`,
-`CodeEnumInputEventType`, `CodeEnumInputMouse`) are absent from the catalogue and were read from
-`FUN_140709460` by hand (`crates/lua/src/gamelib.rs`). Two nested tables built with `FUN_1400f0490`
-come out with doubled names (`GameLib.DuelStateDuelState`, ...).
+`CodeEnumInputEventType`, `CodeEnumInputMouse`) are absent from `docs/lua_api_catalogue.md`. The generated
+library catalogue below has them. `GameLib.DuelStateDuelState` and
+`GameLib.CharacterRecustomizationResultCharacterRecustomizationResult` are not misreads: the client's own
+string literals are doubled (`0x140b449b8`, `0x140b449d0`), and the addons use `CodeEnumDuelState`.
+
+### The library catalogue (`crates/lua/src/generated/lua_libs.rs`)
+
+`openstar-lua` takes every library's constants and native names from a file generated from the binary:
+
+```sh
+python -I tools/lua_api/gen_lua_libs.py Client64/WildStar64.exe
+```
+
+It runs `tools/lua_api/luaregs` (a standalone Rust crate, built by the script) on each registration function
+listed in `tools/lua_api/lua_lib_openers.txt`: the 92 `package.preload` openers and the base environment's
+`Sound`, `Tooltip` and `ApolloCursor`. luaregs emulates the function's machine code over an abstract Lua stack and
+models the Lua helpers it calls:
+- `luaL_register` `FUN_140057020`;
+- `lua_pushlstring` `FUN_140058710`;
+- `luaS_newlstr` `FUN_140062650`;
+- `luaH_new` `FUN_14005c1b0`;
+- `index2adr` `FUN_1400580e0`;
+- `settable` `FUN_14005ea50`;
+- `gettable` `FUN_14005e8e0`;
+- `lua_setfield` `FUN_140058a40`;
+- the enum helpers `FUN_1400f06f0`, `FUN_1400eff50` and `FUN_1400f0490`;
+- the `GuildResult_*` loop `FUN_1400f0340`, over the 128 UTF-16 names at `0x140c30dd0`.
+
+It steps into any sub-function that calls one of these helpers. It runs twice:
+- In the first run, every `GameFormula.tbl` lookup (`FUN_140200220`) finds its row, which names the row and field a
+  constant reads (for example `MarketplaceLib.kMaxCommodityOrder` = row 1081 `dataint02`).
+- In the second run, every lookup misses, which gives the client's own fallback (200).
+
+Indirect calls return 0, so loops over a table's rows run zero times. The script also copies GameMgr's in-game
+global arrays (`0x140c59af0`, 68 entries; `0x140c59100`, 38 `Event_*`) from the PE.
+
+The hand-written modules (`GameLib`, `Unit`, `Spell`, `CombatFloater`, `DialogSys`, `Quest`, `PathMission`,
+`P2PTrading`, `Item`, `Money`) take their constants from it (`catalog::set_library_constants`). Before that
+switch, their hand-transcribed tables matched it everywhere they overlapped. `tests/catalog.rs` checks that every
+catalogued constant reads the same through each module.
+
+Constants the registration builds from a table's rows are set from rows the host attaches
+(`catalog::ROW_CONSTANTS`, `LuaRuntime::attach_lib_rows`):
+
+| Constants | Source |
+|---|---|
+| `ChatSystemLib.ChatChannel_<enumName>` | `ChatChannel.tbl` |
+| `GuildLib.Perk[luaName]` | `GuildPerk.tbl` |
+| `StorefrontLib.CodeEnumStoreLink[enumName]` | `StoreLink.tbl` |
+| `Sound[luaVariableName]` | `SoundUIContext.tbl`, rows with a `soundEventId` |
+
+**Not yet read** (built from rows at runtime; absent until someone needs them):
+- `GuildTypeLib`'s permission flags (`GuildPermission.tbl` `luaVariable`, `FUN_140695c20`);
+- `Costume`'s dye ramps (`DyeColorRamp.tbl`, `FUN_14073ffc0`);
+- `CraftingLib.kfCoordinateBonusLoyaltyRadius` and `CREDDExchangeLib.kfCREDDExchangeBuyTaxMultiplier`, which read
+  other tuning data.
+
+`CustomerSurveyTypeLib`'s opener (`FUN_14073c7d0`) registers no library luaregs can see.
 
 `parse_enums.py` needs Ghidra pseudocode of the enum-building functions (the
 callers of FUN_1400eff50, FUN_1400f0490 and FUN_1400f06f0). Every other script

@@ -1355,6 +1355,16 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     if let Err(e) = runtime.register(ItemLib) {
         println!("Item unavailable: {e}");
     }
+    // Every other library the client registers in-game, from the catalogue: its constants, and its natives as
+    // errors naming them until they are built.
+    runtime.attach_lib_rows(Rc::new(crate::units::lib_rows(Some(fs))));
+    if let Err(e) = openstar_lua::ingame::install_ingame_globals(runtime.lua()) {
+        println!("in-game globals unavailable: {e}");
+    }
+    match runtime.register_catalog() {
+        Ok(added) => log::info!("{} more Lua libraries from the catalogue", added.len()),
+        Err(e) => println!("catalogue libraries unavailable: {e}"),
+    }
 
     let folders = ingame_addon_folders(fs);
     println!("loading {} in-game addon(s)", folders.len());

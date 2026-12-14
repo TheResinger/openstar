@@ -22,7 +22,6 @@ use std::rc::Rc;
 use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::AnyMessage;
 
-use crate::apollo::set_enum;
 use crate::item::{self, LuaItem};
 use crate::module::ApiModule;
 use crate::unit::{units, Units};
@@ -64,30 +63,6 @@ pub mod text {
 /// The sprites of the credit denominations and of war coins (`FUN_140503600`).
 const CREDIT_SPRITES: [&str; 4] = ["sprCashCopper", "sprCashSilver", "sprCashGold", "sprCashPlatinum"];
 const WAR_COIN_SPRITE: &str = "Icon_Windows_UI_CRB_Coin_War";
-
-/// The enums `FUN_140500a10` registers.
-const ENUMS: &[(&str, &[(&str, i64)])] = &[
-    (
-        "CodeEnumCurrencyType",
-        &[
-            ("Credits", 1),
-            ("Renown", 2),
-            ("ElderGems", 3),
-            ("CraftingVouchers", 4),
-            ("Prestige", 5),
-            ("ShadeSilver", 6),
-            ("Glory", 7),
-            ("ProtoCoins", 9),
-            ("Triploons", 10),
-            ("RedEssence", 11),
-            ("BlueEssence", 12),
-            ("GreenEssence", 13),
-            ("PurpleEssence", 14),
-            ("GroupCurrency", 15),
-        ],
-    ),
-    ("CodeEnumGroupCurrencyType", &[("None", 0), ("WarCoins", 1)]),
-];
 
 /// A `CurrencyType.tbl` or `AccountCurrencyType.tbl` row, as the denominations read it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -575,9 +550,7 @@ impl ApiModule for MoneyLib {
         )?;
         // 0x140503260.
         t.set("is", lua.create_function(|_, v: Value| Ok(money_of(&v).is_some()))?)?;
-        for (name, values) in ENUMS {
-            set_enum(lua, &t, name, values)?;
-        }
+        crate::catalog::set_library_constants(lua, &t, "Money")?;
         Ok(t)
     }
 }
