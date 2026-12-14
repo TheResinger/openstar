@@ -7,25 +7,102 @@
 //! The stat methods compute with the client's combat formulas (`openstar-rules`, `spec/rules/combat-formulas.md`);
 //! each cites its Lua binding.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use mlua::{Lua, MetaMethod, UserData, UserDataMethods, Value};
+use openstar_rules::unit::prop;
 use openstar_rules::{CombatUnit, Formulas, UnitProperties};
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
+///
+/// Field comments name the `CUnit` offset each mirrors (`spec/protocol/0x0262-RegisterWorldUnit.md`,
+/// `0x0938-UnitStatInteger.md`).
 #[derive(Debug, Clone, Default)]
 pub struct UnitState {
     pub props: UnitProperties,
+    /// `unit + 0x38`.
     pub level: u32,
+    /// `unit + 0x3c`, 0 when unscaled.
     pub scaled_level: u32,
-    /// `unit_kind` (`openstar_rules::unit::kind`).
+    /// `unit_kind` (`unit + 0x80`, `openstar_rules::unit::kind`).
     pub kind: u32,
+    /// Current health (`unit + 0x40`). The maximum is property `BaseHealth`.
     pub health: u32,
-    pub max_health: u32,
+    /// Current shield (`unit + 0x48`). The maximum is property `ShieldCapacityMax`.
     pub shield: u32,
-    pub max_shield: u32,
+    /// Damage absorption (`unit + 0x4c`).
+    pub absorption: u32,
+    /// Healing absorption (`unit + 0x50`).
+    pub healing_absorption: u32,
+    /// Interrupt armor (`unit + 0x4b0`).
+    pub interrupt_armor: i32,
+    /// Focus (`unit + 0x218`).
+    pub focus: f32,
+    /// Class resources 0..10 (`unit + 0x21c..0x244`, `GetResource(0..10)`).
+    pub resources: [f32; 11],
+    /// The stat-maximum table `{ base, value }` per stat 0..26 (`unit + 0xbe8 + stat * 8`, 0x093D UnitStatMax).
+    pub stat_max: [(f32, f32); 27],
+    /// Posture (`unit + 0x1b8`): a `DestructibleDoor` shows vitals only in posture 3.
+    pub posture: u32,
+    /// In combat (`unit + 0x2ac`, 0x089A UnitCombatState).
+    pub in_combat: bool,
+    /// Dead (`unit + 0x250`).
+    pub dead: bool,
+}
+
+/// `stat` ids of the unit stat messages (0x0938 / 0x0935 / 0x093D, `FUN_1403d9a60`).
+pub mod stat {
+    pub const HEALTH: u8 = 0;
+    pub const FOCUS: u8 = 1;
+    pub const LEVEL: u8 = 10;
+    pub const SCALED_LEVEL: u8 = 11;
+    pub const POSTURE: u8 = 12;
+    pub const SHIELD: u8 = 20;
+    pub const INTERRUPT_ARMOR: u8 = 21;
+    pub const ABSORPTION: u8 = 22;
+    pub const HEALING_ABSORPTION: u8 = 26;
+}
+
+impl UnitState {
+    /// A unit with these properties and nothing else known yet.
+    pub fn with_props(props: UnitProperties) -> UnitState {
+        UnitState { props, ..Default::default() }
+    }
+
+    /// The `{ base, value }` pair of stat-maximum slot `stat`.
+    fn stat_max_value(&self, stat: u8) -> f32 {
+        self.stat_max.get(stat as usize).map_or(0.0, |&(_, v)| v)
+    }
+
+    /// Whether the vitals getters answer for this unit (`0x14064a4e0` and its siblings): not a `Ghost` (23), and a
+    /// `DestructibleDoor` (30) only in posture 3. **PROVISIONAL**: the bindings also answer nil for a unit with flag
+    /// 0x1 at `unit + 0x28`, which this state does not model.
+    pub fn shows_vitals(&self) -> bool {
+        match self.kind {
+            30 => self.posture == 3,
+            23 => false,
+            _ => true,
+        }
+    }
+
+    /// `GetAbsorptionMax` (`CUnit` vtable + 0x90 = `FUN_140466510`): `(i64)` the stat-maximum slot 22.
+    pub fn absorption_max(&self) -> u32 {
+        self.stat_max_value(stat::ABSORPTION) as i64 as u32
+    }
+
+    /// `GetHealingAbsorptionMax`: the stat-maximum slot 26 (`unit + 0xcbc`).
+    pub fn healing_absorption_max(&self) -> u32 {
+        self.stat_max_value(stat::HEALING_ABSORPTION) as i64 as u32
+    }
+
+    /// `GetInterruptArmorMax` (`FUN_140653fc0`): -1 when `InterruptArmor_Threshold` is -1 (unbreakable), else that
+    /// threshold plus the stat-maximum slot 21, each truncated to an integer.
+    pub fn interrupt_armor_max(&self) -> i32 {
+        let innate = self.props.get(prop::INTERRUPT_ARMOR_THRESHOLD) as i32;
+        if innate == -1 { -1 } else { (self.stat_max_value(stat::INTERRUPT_ARMOR) as i32).wrapping_add(innate) }
+    }
 }
 
 impl CombatUnit for UnitState {
@@ -44,30 +121,70 @@ impl CombatUnit for UnitState {
     fn health(&self) -> u32 {
         self.health
     }
+    /// `CUnit` vtable + 0x48 (`FUN_1404602d0`): `(i64)` the `BaseHealth` property.
     fn max_health(&self) -> u32 {
-        self.max_health
+        self.props.get(prop::BASE_HEALTH) as i64 as u32
     }
     fn shield(&self) -> u32 {
         self.shield
     }
+    /// `CUnit` vtable + 0x78 (`FUN_140482420`): `(i64)` the `ShieldCapacityMax` property.
     fn max_shield(&self) -> u32 {
-        self.max_shield
+        self.props.get(prop::SHIELD_CAPACITY_MAX) as i64 as u32
     }
 }
 
 /// The units addons can reach, by id, and the `GameFormula.tbl` rows the stat methods read.
 pub struct Units {
     formulas: Formulas,
+    /// The properties a newly registered unit starts from (`UnitProperty2.defaultValue`).
+    defaults: UnitProperties,
     units: RefCell<HashMap<u32, UnitState>>,
+    /// The local player's unit (`world + 0x78`), which some messages treat apart.
+    player: Cell<Option<u32>>,
 }
 
 impl Units {
+    /// A store whose new units start with every property zero.
     pub fn new(formulas: Formulas) -> Units {
-        Units { formulas, units: RefCell::new(HashMap::new()) }
+        Units::with_defaults(formulas, UnitProperties::zeroed())
+    }
+
+    /// A store whose new units start from `defaults`.
+    pub fn with_defaults(formulas: Formulas, defaults: UnitProperties) -> Units {
+        Units { formulas, defaults, units: RefCell::new(HashMap::new()), player: Cell::new(None) }
     }
 
     pub fn formulas(&self) -> &Formulas {
         &self.formulas
+    }
+
+    /// The properties a newly registered unit starts from.
+    pub fn default_props(&self) -> &UnitProperties {
+        &self.defaults
+    }
+
+    /// The local player's unit id, once the server has named it.
+    pub fn player(&self) -> Option<u32> {
+        self.player.get()
+    }
+
+    pub fn set_player(&self, id: Option<u32>) {
+        self.player.set(id);
+    }
+
+    /// How many units are known.
+    pub fn len(&self) -> usize {
+        self.units.borrow().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.units.borrow().is_empty()
+    }
+
+    /// Forgets every unit (a world change).
+    pub fn clear(&self) {
+        self.units.borrow_mut().clear();
     }
 
     /// Adds or replaces unit `id`.
@@ -138,6 +255,54 @@ fn add_amount<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: Amo
     });
 }
 
+/// A vitals getter: nil for a missing unit and for one that does not show vitals ([`UnitState::shows_vitals`]),
+/// else the integer it reads, as a number.
+fn add_vital<M: UserDataMethods<LuaUnit>>(m: &mut M, name: &'static str, f: fn(&UnitState) -> i32) {
+    m.add_method(name, move |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| Ok(u.shows_vitals().then(|| f(u) as f64)))
+    });
+}
+
+/// A getter that answers `missing` for a unit that does not exist instead of nil.
+fn add_or<M: UserDataMethods<LuaUnit>, R>(m: &mut M, name: &'static str, missing: R, f: fn(&UnitState) -> R)
+where
+    R: mlua::IntoLua + Copy + 'static,
+{
+    m.add_method(name, move |lua, this, ()| {
+        let Some(units) = units(lua) else { return mlua::IntoLua::into_lua(missing, lua) };
+        let v = units.get(this.0).map_or(missing, |u| f(&u));
+        mlua::IntoLua::into_lua(v, lua)
+    });
+}
+
+/// The vitals: health, shield, absorption, focus, interrupt armor, combat and death.
+fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    // 0x14064a4e0: CUnit vtable + 0x40 (`unit + 0x40`).
+    add_vital(m, "GetHealth", |u| u.health as i32);
+    // 0x14064a6d0: vtable + 0x48, and 0 for a `Simple` (kind 10) unit.
+    add_vital(m, "GetMaxHealth", |u| if u.kind == 10 { 0 } else { u.max_health() as i32 });
+    // 0x14064fa00 / 0x14064faa0: vtable + 0x70 (`unit + 0x48`) / + 0x78.
+    add_vital(m, "GetShieldCapacity", |u| u.shield as i32);
+    add_vital(m, "GetShieldCapacityMax", |u| u.max_shield() as i32);
+    // 0x14064fb40 / 0x14064fbe0: vtable + 0x88 (`unit + 0x4c`) / + 0x90.
+    add_vital(m, "GetAbsorptionValue", |u| u.absorption as i32);
+    add_vital(m, "GetAbsorptionMax", |u| u.absorption_max() as i32);
+    // 0x14064fc80: `unit + 0x50`.
+    add_vital(m, "GetHealingAbsorptionValue", |u| u.healing_absorption as i32);
+    // 0x14064a770 / 0x14064a810: `unit + 0x218` and the `BaseFocusPool` property. PROVISIONAL: both answer nil
+    // for a unit with flag 0x2 at `unit + 0x28`, which this state does not model.
+    m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
+    m.add_method("GetMaxFocus", |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))
+    });
+    // 0x140653f40 / 0x140653fc0: 0 for a missing unit, not nil.
+    add_or(m, "GetInterruptArmorValue", 0.0, |u| u.interrupt_armor as f64);
+    add_or(m, "GetInterruptArmorMax", 0.0, |u| u.interrupt_armor_max() as f64);
+    // 0x140653ed0 (`unit + 0x2ac`) / 0x1406535f0 (`unit + 0x250`): false for a missing unit.
+    add_or(m, "IsInCombat", false, |u| u.in_combat);
+    add_or(m, "IsDead", false, |u| u.dead);
+}
+
 impl UserData for LuaUnit {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // `__eq` (0x140662550): the same unit.
@@ -145,6 +310,7 @@ impl UserData for LuaUnit {
             Ok(other.borrow::<LuaUnit>().map(|o| *o == *this).unwrap_or(false))
         });
         m.add_method("IsValid", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.get(this.0).is_some())));
+        add_vitals(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);
         }

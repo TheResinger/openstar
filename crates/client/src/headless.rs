@@ -31,7 +31,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
-use openstar_lua::{AddonStatus, LuaRuntime};
+use openstar_lua::openstar_rules::CombatUnit;
+use openstar_lua::{AddonStatus, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::ClientUnitCommands;
@@ -171,6 +172,7 @@ commands:
   wait <seconds>        pause the command queue
   waitmove              pause until we stop walking
   verify [<m>]          walk <m> metres (default 5) and check the server followed
+  units [<id>]          units the server registered; with an id (or `me`), its vitals and level
   addons                in-game addon report
   lua <code>            run Lua in the in-game UI state
   help                  this text
@@ -211,13 +213,17 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     println!("entering the world as {}", ch.name);
     handle.select_character(ch.id);
 
-    let mut session = Session::new(handle);
+    let units = Rc::new(crate::units::load(fs.as_deref()));
+    let mut session = Session::new(handle, Rc::clone(&units));
     session.wait_in_world()?;
 
-    let ui = match (&fs, opts.ui) {
+    let mut ui = match (&fs, opts.ui) {
         (Some(fs), true) => load_ingame_ui(fs),
         _ => None,
     };
+    if let Some(ui) = &mut ui {
+        ui.runtime.attach_units(units);
+    }
     if let Some(ui) = &ui {
         ui.print_report(false);
     }
@@ -251,6 +257,8 @@ struct Session {
     net: NetHandle,
     /// Our unit (ServerPlayerChanged).
     unit: Option<u32>,
+    /// The units the server has registered, kept from its unit messages.
+    units: Rc<Units>,
     /// Whether we control our unit (ServerMovementControl names it).
     control: bool,
     world_id: u32,
@@ -289,11 +297,12 @@ enum Flow {
 }
 
 impl Session {
-    fn new(net: NetHandle) -> Self {
+    fn new(net: NetHandle, units: Rc<Units>) -> Self {
         let now = Instant::now();
         Session {
             net,
             unit: None,
+            units,
             control: false,
             world_id: 0,
             position: [0.0; 3],
@@ -356,8 +365,13 @@ impl Session {
                 self.yaw = cw.yaw;
                 self.sent_yaw = Some(cw.yaw);
                 self.target = None;
+                // A new world registers its units afresh.
+                self.units.clear();
             }
-            NetEvent::PlayerUnit(u) => self.unit = Some(u),
+            NetEvent::PlayerUnit(u) => {
+                self.unit = Some(u);
+                self.units.set_player(Some(u));
+            }
             NetEvent::InstanceSettings(s) => {
                 if s.movement_send_interval_ms > 0 {
                     self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
@@ -396,7 +410,11 @@ impl Session {
                     println!("[chat {}] {}: {}", c.channel.r#type, from, text);
                 }
             }
-            NetEvent::Message(m) => log::trace!("net: {} (0x{:04X})", m.name(), m.opcode()),
+            NetEvent::Message(m) => {
+                if !self.units.apply(&m) {
+                    log::trace!("net: {} (0x{:04X})", m.name(), m.opcode());
+                }
+            }
         }
         Ok(())
     }
@@ -628,6 +646,7 @@ impl Session {
             }
             "_verify_walk" => return Ok(self.verify_walk(nums.first().copied().unwrap_or(5.0))),
             "_verify_check" => self.check_verify(),
+            "units" => self.print_units(rest),
             "addons" => match ui {
                 Some(ui) => ui.print_report(true),
                 None => println!("the in-game UI is not loaded"),
@@ -647,6 +666,39 @@ impl Session {
             _ => println!("unknown command `{cmd}`; type `help`"),
         }
         Ok(None)
+    }
+
+    /// `units`: how many units are known by kind, or one unit's state.
+    fn print_units(&self, arg: &str) {
+        let id = match arg {
+            "" => None,
+            "me" => self.unit,
+            s => s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u32::from_str_radix(h, 16).ok()),
+        };
+        if arg.is_empty() {
+            println!("{} unit(s) known; ours {}", self.units.len(), self.unit.map_or("?".into(), |u| format!("{u:#x}")));
+            return;
+        }
+        let Some(u) = id.and_then(|id| self.units.get(id)) else {
+            println!("no such unit: {arg}");
+            return;
+        };
+        println!(
+            "unit {arg}: kind {} level {} (scaled {}) health {}/{} shield {}/{} focus {} absorb {} IA {}/{}{}{}",
+            u.kind,
+            u.level,
+            u.scaled_level,
+            u.health,
+            u.max_health(),
+            u.shield,
+            u.max_shield(),
+            u.focus,
+            u.absorption,
+            u.interrupt_armor,
+            u.interrupt_armor_max(),
+            if u.in_combat { " in-combat" } else { "" },
+            if u.dead { " dead" } else { "" },
+        );
     }
 
     /// `verify`'s walk: from the position the server just gave (so a stale
