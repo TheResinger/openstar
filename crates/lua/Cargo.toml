@@ -10,6 +10,7 @@ log.workspace = true
 mlua.workspace = true
 roxmltree.workspace = true
 openstar-ui.workspace = true
+openstar-rules.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true
