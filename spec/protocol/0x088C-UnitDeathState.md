@@ -23,7 +23,7 @@ Updates a unit's dead flag (`unit+0x250`, read by `unit:IsDead()`) and optional 
 | 0 | 32 | u32 | `unit_id` | target unit ID (`+0x00`, resolved via `FUN_1403d90d0`); unknown IDs are ignored `[code]` |
 | 1 | 1 | bool | `dead` | `1` = dead, `0` = alive (`+0x04`) `[code]` |
 | 2 | 5 | bits | `unknown_8` | 5-bit value (`+0x08`, `FUN_14006c090(..., 5)`); unread by `FUN_1403db870` (`[inferred]` death reason) `[code][unproven]` |
-| 3 | 32 | u32 | `unknown_c` | revive health override (`+0x0c`): when `dead == 0`, `unit+0xd50 != 0`, and `unknown_c != 0`, passed in `EDX` (`0x1403db8cc..0x1403db8e4`) to `controlled_unit` `vtable+0x50` (set health) `[code]` |
+| 3 | 32 | u32 | `unknown_c` | revive health override (`+0x0c`): when `dead == 0`, `unit+0xd50 != 0`, and `unknown_c != 0`, passed in `EDX` (`0x1403db8cc..0x1403db8e4`) to `controlled_unit` `vtable+0x50` (set health: `0x1404602e0`, CUnit vtable `0x140b67000`, writes `unit+0x40` unless `unit+0x28 & 0x100`) `[code]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; nested `struct`s are in `_STRUCTS.md`. Offsets in the `unknown_<hex>` names are the field's offset in the client's in-memory struct.
 

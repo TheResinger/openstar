@@ -81,7 +81,7 @@ impl Units {
             AnyMessage::SpellCooldown(m) => self.set_cooldown(m.r#type, m.spell4_id, m.cooldown_id, m.duration_ms),
             // FUN_14046b440.
             AnyMessage::SpellCooldownsCleared(_) => self.cooldowns.borrow_mut().clear(),
-            _ => return false,
+            other => return self.apply_death(other),
         }
         true
     }

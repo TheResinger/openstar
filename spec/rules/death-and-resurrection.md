@@ -323,6 +323,16 @@ Therefore, in Dungeons, Adventures, Expeditions, and Raids, the server **must** 
 | **PvP Arenas (`DeathmatchPool`)** | *(Not offered)* | *(Disabled; `0` lives -> `"No lives remaining!"` via `0x05E5`)* | *(If rules allow)* | `0x015A(0x20)` / Leave Match -> `0x00AD` to pre-entry world |
 | **PvP Battlegrounds (`WaveRespawn`)** | `death.lua` hidden immediately; server wave timer revives dead players at team base holocrypt | *(Wave-driven)* | *(Not offered)* | Leave Match (`0x05BE`) |
 
+### 6.4 Checked on the test server (2026-12-14) `[capture]`
+
+With the headless client (`openstar-lua` `death.rs`, the `death` / `resurrect` commands) on the LAN test server:
+
+- Killing the character (a GM command) arrives as `0x088C(dead = 1)` then `0x01B3(is_dead = 1, rez_options_mask = 0x03, rez_cost = 30, death_penalty_ms ~= 3,100, wake_here_cooldown_ms = 0, force_rez_timer_ms ~= 598,000)`, with `dead_camera_unit_id` = the player's own unit.
+- `0x015A(unit_id = player, 0x02, 0)` is answered with `0x088C(dead = 0, revive_health = 1200 = MaxHP)`, `0x01B3(is_dead = 0, rez_options_mask = 0)` and a `ServerChangeWorld` to the holocrypt in the same world.
+- `0x015A(0x01, 0)` (with 1,000 credits held) and `0x015A(0x40, 0)` (not on offer) got no answer: the player stayed dead. Whether that is this server's rule for `WakeHere` or a missing condition is **`[unproven]`**; the `0x02` request with the same encoding works.
+- This server sends no `0x01AB` on world entry: `world + 0x1b6c` stays `0` while alive (so the `0x4d` callout gate of `§4.2` stays shut).
+- As the client keeps them, the timers are not reset by `0x01B3(is_dead = 0)` (`FUN_1403c1080` writes them only when `is_dead != 0`): `fForceRezTimer` keeps counting down after the revive.
+
 ---
 
 ## 7. Equipment Durability, Broken Gear, & Repair Costs `[code][table][lua]`

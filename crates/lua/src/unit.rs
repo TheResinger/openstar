@@ -18,6 +18,7 @@ use openstar_rules::{CombatUnit, CreatureStats, Formulas, SpellCasts, UnitProper
 use crate::ability::Abilities;
 use crate::cast::{Cast, CombatEvent, PendingCast};
 use crate::combat_state::Cooldown;
+use crate::death::DeathTracker;
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
 ///
@@ -206,6 +207,8 @@ pub struct Units {
     /// The tables a creature's base properties are synthesized from; without them every unit starts from
     /// `defaults`.
     pub(crate) creatures: Option<CreatureStats>,
+    /// The local player's death state (`world + 0x1b48..0x1b88`).
+    pub(crate) death: RefCell<DeathTracker>,
 }
 
 impl Units {
@@ -232,6 +235,7 @@ impl Units {
             threat: RefCell::new(Vec::new()),
             open_tag: HashSet::new(),
             creatures: None,
+            death: RefCell::new(DeathTracker::default()),
         }
     }
 
@@ -556,6 +560,7 @@ impl UserData for LuaUnit {
         add_vitals(m);
         add_cast_bar(m);
         add_combat_state(m);
+        crate::death::add_death_methods(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);
         }
