@@ -121,6 +121,12 @@ pub enum CombatEvent {
     CcRemoved { unit: u32, state: u8 },
     /// The threat list of the local player's target (`TargetThreatListUpdated`, 0x0909), empty when cleared.
     ThreatList { unit: u32, entries: Vec<(u32, i32)> },
+    /// The local player died (0x088C; the client's combat-log record 0x16).
+    Died { unit: u32 },
+    /// The local player came back to life (0x088C; combat-log record 0x17), with the health the server gave, if any.
+    Resurrected { unit: u32, health: Option<u32> },
+    /// Someone offered to resurrect the local player (0x015B, the `CasterResurrectedPlayer` event).
+    ResurrectOffered { caster: u32 },
 }
 
 impl Units {

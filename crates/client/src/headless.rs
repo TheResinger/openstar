@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{AddonStatus, CombatEvent, LuaRuntime, Units};
+use openstar_lua::{rez_type, AddonStatus, CombatEvent, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -180,6 +180,8 @@ commands:
   approach [<m>]        walk to within <m> metres (default 3) of our target
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
+  death                 our death state: timers, the ways back on offer, their cost
+  resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
   addons                in-game addon report
   lua <code>            run Lua in the in-game UI state
   help                  this text
@@ -510,6 +512,9 @@ impl Session {
                 }
             }
             self.print_combat();
+            for m in self.units.drain_resurrect_requests() {
+                self.net.send(&m);
+            }
             let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
             if idle && !stdin_open {
                 return self.finish();
@@ -739,6 +744,21 @@ impl Session {
                 "off" => self.combat_log = CombatLog::Off,
                 _ => println!("usage: combat [me|all|off]"),
             },
+            "death" => self.print_death(),
+            "resurrect" => {
+                let rez = match rest {
+                    "here" => Some(rez_type::WAKE_HERE),
+                    "holocrypt" => Some(rez_type::HOLOCRYPT),
+                    "caster" => Some(rez_type::SPELL_CASTER_LOCATION),
+                    "exit" => Some(rez_type::EXIT_INSTANCE),
+                    "token" => Some(rez_type::WAKE_HERE_SERVICE_TOKEN),
+                    _ => None,
+                };
+                match rez {
+                    Some(rez) => self.resurrect(rez),
+                    None => println!("usage: resurrect here|holocrypt|caster|exit|token"),
+                }
+            }
             "addons" => match ui {
                 Some(ui) => ui.print_report(true),
                 None => println!("the in-game UI is not loaded"),
@@ -778,6 +798,8 @@ impl Session {
                 }
                 CombatEvent::CcApplied { unit, .. } | CombatEvent::CcRemoved { unit, .. } => (0, *unit),
                 CombatEvent::ThreatList { .. } => (me, 0),
+                CombatEvent::Died { unit } | CombatEvent::Resurrected { unit, .. } => (0, *unit),
+                CombatEvent::ResurrectOffered { caster } => (*caster, me),
             };
             if self.combat_log == CombatLog::Mine && caster != me && target != me {
                 continue;
@@ -814,6 +836,14 @@ impl Session {
                 }
                 CombatEvent::CcApplied { state, .. } => println!("[combat] {} gains CC state {state}", fmt(target)),
                 CombatEvent::CcRemoved { state, .. } => println!("[combat] {} loses CC state {state}", fmt(target)),
+                CombatEvent::Died { .. } => println!("[combat] {} died", fmt(target)),
+                CombatEvent::Resurrected { health, .. } => match health {
+                    Some(h) => println!("[combat] {} came back with {h} health", fmt(target)),
+                    None => println!("[combat] {} came back", fmt(target)),
+                },
+                CombatEvent::ResurrectOffered { .. } => {
+                    println!("[combat] {} offers to resurrect us (`resurrect caster` accepts)", fmt(caster))
+                }
                 CombatEvent::ThreatList { unit, entries } => {
                     let list: Vec<String> = entries.iter().map(|&(u, v)| format!("{} {v}", fmt(u))).collect();
                     println!("[combat] threat on {}: {}", fmt(unit), if list.is_empty() { "-".into() } else { list.join(", ") })
@@ -844,6 +874,65 @@ impl Session {
                 ability.spell4_base_id,
                 self.fmt_target(target)
             );
+        }
+    }
+
+    /// `death`: what `GameLib.GetPlayerDeathState` would answer.
+    fn print_death(&self) {
+        let d = self.units.death_state();
+        let alive = self.unit.and_then(|id| self.units.get(id)).map(|u| !u.dead);
+        println!(
+            "death state: {}{}",
+            if d.is_dead { "dead" } else { "alive" },
+            match alive {
+                Some(a) if a == d.is_dead => format!(" (but our unit is {})", if a { "alive" } else { "dead" }),
+                _ => String::new(),
+            }
+        );
+        let names = [
+            (rez_type::WAKE_HERE, "here"),
+            (rez_type::HOLOCRYPT, "holocrypt"),
+            (rez_type::SPELL_CASTER_LOCATION, "caster"),
+            (rez_type::EXIT_INSTANCE, "exit"),
+            (rez_type::WAKE_HERE_SERVICE_TOKEN, "token"),
+        ];
+        let offered: Vec<&str> = names.iter().filter(|(b, _)| d.offers(*b)).map(|&(_, n)| n).collect();
+        println!(
+            "  offered ({:#04x}): {}",
+            d.options,
+            if offered.is_empty() { "-".to_owned() } else { offered.join(", ") }
+        );
+        println!(
+            "  penalty {:.1} s, wake-here cooldown {:.1} s, auto-release in {:.1} s",
+            d.death_penalty_ms as f32 / 1000.0,
+            d.wake_here_cooldown_ms as f32 / 1000.0,
+            d.force_rez_ms as f32 / 1000.0
+        );
+        println!("  wake here costs {} copper or {} service tokens", d.rez_cost, d.service_token_cost);
+        if d.has_caster_rez_request {
+            println!("  pending resurrection from {}", d.caster.map_or("someone".to_owned(), |c| format!("{c:#x}")));
+        }
+        if d.instance_busy {
+            println!("  boss encounter under way");
+        }
+        if let Some(c) = d.camera_unit {
+            println!("  camera on {c:#x}");
+        }
+    }
+
+    /// `resurrect`: 0x015A as `Unit:Resurrect`, or for `token` the confirm button, would send it.
+    fn resurrect(&mut self, rez: u8) {
+        let m = if rez == rez_type::WAKE_HERE_SERVICE_TOKEN {
+            self.units.resurrect_with_service_tokens()
+        } else {
+            self.units.resurrect(rez, 0)
+        };
+        match m {
+            Some(m) => {
+                self.net.send(&m);
+                println!("asked to resurrect (type {rez:#04x})");
+            }
+            None => println!("we have no unit yet"),
         }
     }
 

@@ -9,6 +9,7 @@ use openstar_rules::unit::PROPERTY_COUNT;
 use openstar_rules::UnitProperties;
 use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterWorldUnit};
 
+use crate::cast::CombatEvent;
 use crate::unit::{stat, UnitState, Units};
 
 /// Unit kinds that never become dead (`FUN_14045ec90`, the mask `0x1042ce5d12` it tests at `0x14045ecaf`).
@@ -76,10 +77,7 @@ impl Units {
                     }
                 });
             }
-            // FUN_14045e740 -> FUN_14045ec90.
-            AnyMessage::UnitDeathState(m) => {
-                self.update(m.unit_id, |u| set_dead(u, m.dead));
-            }
+            AnyMessage::UnitDeathState(m) => self.death_state_changed(m),
             // `unit + 0x1b8` (0x093C).
             AnyMessage::UnitPostureStateUpdate(m) => {
                 self.update(m.unit_id, |u| u.posture = m.state_enum.into());
@@ -108,6 +106,41 @@ impl Units {
             }
         }
         self.insert(m.unit_id, u);
+    }
+}
+
+impl Units {
+    /// 0x088C (`FUN_1403db870` -> `FUN_14045e740` -> `FUN_14045ec90`): the unit's dead flag. For the local player
+    /// dying is the combat-log record 0x16 and coming back 0x17 with the camera given back to the player, and a
+    /// non-zero `revive_health` (`unknown_c`) becomes its health (the controlled unit's vtable + 0x50,
+    /// `0x1404602e0`: `unit + 0x40`). PROVISIONAL: the handler tests `unit + 0xd50` there, taken to be the
+    /// local-player mark; the setter's own guard (`unit + 0x28 & 0x100`) is not tracked. The records are pushed
+    /// when the flag changes, as a repeated message has nothing to log.
+    fn death_state_changed(&self, m: &openstar_wire::UnitDeathState) {
+        let ours = Some(m.unit_id) == self.player();
+        let mut changed = false;
+        let known = self.update(m.unit_id, |u| {
+            let was = u.dead;
+            set_dead(u, m.dead);
+            changed = was != u.dead;
+            if ours && !m.dead && m.unknown_c != 0 {
+                u.health = m.unknown_c;
+            }
+        });
+        if !known || !ours {
+            return;
+        }
+        if !m.dead {
+            self.death.borrow_mut().camera_unit = None;
+        }
+        if changed {
+            let event = if m.dead {
+                CombatEvent::Died { unit: m.unit_id }
+            } else {
+                CombatEvent::Resurrected { unit: m.unit_id, health: (m.unknown_c != 0).then_some(m.unknown_c) }
+            };
+            self.events.borrow_mut().push(event);
+        }
     }
 }
 
