@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AddonStatus, CombatEvent, LuaRuntime, Units};
+use openstar_lua::{rez_type, AddonStatus, ClientRequest, GameInfo, GameLib, CombatEvent, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -223,16 +223,16 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     handle.select_character(ch.id);
 
     let units = Rc::new(crate::units::load(fs.as_deref()));
-    let mut session = Session::new(handle, Rc::clone(&units));
+    let info = Rc::new(GameInfo::default());
+    *info.character_name.borrow_mut() = ch.name.clone();
+    let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
     session.wait_in_world()?;
+    info.loaded.set(true);
 
-    let mut ui = match (&fs, opts.ui) {
-        (Some(fs), true) => load_ingame_ui(fs),
+    let ui = match (&fs, opts.ui) {
+        (Some(fs), true) => load_ingame_ui(fs, units, info),
         _ => None,
     };
-    if let Some(ui) = &mut ui {
-        ui.runtime.attach_units(units);
-    }
     if let Some(ui) = &ui {
         ui.print_report(false);
     }
@@ -277,6 +277,8 @@ struct Session {
     /// Whether we control our unit (ServerMovementControl names it).
     control: bool,
     world_id: u32,
+    /// What `GameLib` reports of the session.
+    info: Rc<GameInfo>,
     position: [f32; 3],
     yaw: f32,
     /// The facing last sent to the server.
@@ -321,7 +323,7 @@ enum Flow {
 }
 
 impl Session {
-    fn new(net: NetHandle, units: Rc<Units>) -> Self {
+    fn new(net: NetHandle, units: Rc<Units>, info: Rc<GameInfo>) -> Self {
         let now = Instant::now();
         Session {
             net,
@@ -332,6 +334,7 @@ impl Session {
             combat_log: CombatLog::Mine,
             control: false,
             world_id: 0,
+            info,
             position: [0.0; 3],
             yaw: 0.0,
             sent_yaw: None,
@@ -388,6 +391,7 @@ impl Session {
                     cw.yaw
                 );
                 self.world_id = cw.world_id;
+                self.info.world_id.set(cw.world_id);
                 self.position = cw.position;
                 self.yaw = cw.yaw;
                 self.sent_yaw = Some(cw.yaw);
@@ -512,8 +516,14 @@ impl Session {
                 }
             }
             self.print_combat();
-            for m in self.units.drain_resurrect_requests() {
-                self.net.send(&m);
+            for r in self.units.drain_requests() {
+                match r {
+                    ClientRequest::Resurrect(m) => self.net.send(&m),
+                    ClientRequest::Target(m) => {
+                        self.cast_target = m.target_unit_id;
+                        self.net.send(&m);
+                    }
+                }
             }
             let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
             if idle && !stdin_open {
@@ -1250,7 +1260,8 @@ fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
     found
 }
 
-fn load_ingame_ui(fs: &Arc<FileSystem>) -> Option<IngameUi> {
+/// Loads the in-game addons with `units` and `GameLib` attached, so their `OnLoad` already sees the player.
+fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) -> Option<IngameUi> {
     let t = Instant::now();
     let res = load_ui_resources(fs, &mut |line| log::info!("{line}"));
     let mut runtime = match LuaRuntime::new() {
@@ -1263,6 +1274,10 @@ fn load_ingame_ui(fs: &Arc<FileSystem>) -> Option<IngameUi> {
     let tree = Rc::new(RefCell::new(WindowTree::new(INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
+    runtime.attach_units(units);
+    if let Err(e) = runtime.register(GameLib::new(info)) {
+        println!("GameLib unavailable: {e}");
+    }
 
     let folders = ingame_addon_folders(fs);
     println!("loading {} in-game addon(s)", folders.len());
