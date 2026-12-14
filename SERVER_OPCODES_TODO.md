@@ -482,8 +482,8 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started.
   that slot is `client_state` (StateHandler). The *pre-game* keepalive the server also
   accepts is `ClientPregameKeepAlive` (0x0241). Confirm which the real client uses in
   each phase.
-- **Scope for MVP.** The login → realm → world → character-select → enter-world path is
-  already complete (see the handshake notes). The next gameplay milestone needs, in
-  rough order: Packed/PackedWorld unwrapping, EntityCommand/movement, EntitySelect,
+- **Next milestone.** The login → realm → world → character-select → enter-world path
+  and the player's movement (`ClientEntityCommand`) are done. The next gameplay
+  milestone needs, in rough order: Packed/PackedWorld unwrapping, EntitySelect,
   ClientEntityInteract, and the Options/combat-options packets the client sends right
   after entering the world.
