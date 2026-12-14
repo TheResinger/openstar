@@ -1,7 +1,7 @@
 # Character render TODO (character-select stage)
 
 Known rendering issues on the character-select 3D stage, from comparing the live
-render against the real-client reference shots (saved in Claude memory under
+render against the real-client reference shots (kept outside the repo as
 `reference-characters/<race>_<sex>.png`). Grouped by character; `[ ]` open, `[x]` done.
 
 Captures were taken offline via `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` (one combo

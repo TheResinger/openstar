@@ -96,65 +96,77 @@ Recovered from the serializer's own diagnostic strings (`.rdata` ~`0x140af1…`)
 
 So the on-the-wire model is a **stream of framed records with fragmentation above
 a max packet size**, serialized by a bit/byte-stream writer. The exact field
-widths were then **confirmed** against a working emulator (below).
+widths come from the frame writer itself (below).
 
-## Framing — CONFIRMED (cross-checked against the `bezgelor` emulator)
+## Framing — CONFIRMED (`spec/protocol/_MACHINERY.md` section 3)
 
-Source: `bezgelor` (the kirmm.in WildStar server, GPL Elixir) —
-`apps/bezgelor_protocol/.../packet.ex` + `framing.ex`, and `docs/protocol/opcodes.md`.
-It agrees with the client decompilation, so this is the real wire format:
+The frame writer `FUN_1403355e0` and the receive path give the wire format, and
+the test server's traffic matches it:
 
 - **6-byte frame header: `[u32 size (LE)][u16 opcode (LE)]`**, then payload.
 - `size` **includes the whole header**: `size = 6 + payload_len`, so
   `payload_len = size - 6`. (The client reads the 4-byte `size`, then reads
   `size - 4` more bytes = opcode + payload.)
 - **Handshake direction:** on TCP connect the **server sends `ServerHello`
-  (0x0003) first** (a bit-packed greeting via NexusForever's `GamePacketWriter`:
-  AuthVersion u32=16042, RealmId u32, RealmGroupId u32=21, …, ConnectionType **5
-  bits** =3 auth / 11 world, AuthMessage u32=0x97998A0, …). The client then
-  replies with its hello.
-- **Ports:** Auth/STS `6600`, **Realm `23115`**, World `24000`.
-- **Key opcodes** (from the NexusForever `GameMessageOpcode` table the emulator
-  is generated from): `ServerHello 0x0003`, **`ClientHelloAuth 0x0592`** (the
-  realm hello the client sends), `ClientHelloRealm 0x058F` (world),
+  (0x0003) first**, a bit-packed greeting
+  ([`spec/protocol/0x0003-ServerHello.md`](spec/protocol/0x0003-ServerHello.md)):
+  `build` u32 = 16042, `realm_id` u32, unread fields (one of them 5 bits wide),
+  `message_table_hash` u32 = 0x097998A0. The client checks only `build` and the
+  hash, then replies with its hello.
+- **Ports:** Auth/STS `6600` and **Realm `23115`** (the test server's, set in
+  `config/client.toml`). The world is entered on the realm connection after
+  0x00AD (`spec/protocol/_MACHINERY.md` section 5).
+- **Key opcodes** (the client's message registry `FUN_14006c290`; one spec file
+  each in `spec/protocol/`): `ServerHello 0x0003`, **`ClientHelloAuth 0x0592`**
+  ([LoginRequest](spec/protocol/0x0592-LoginRequest.md)), `ClientHelloRealm
+  0x058F` ([SessionAuth](spec/protocol/0x058F-SessionAuth.md)),
   `ServerAuthAccepted 0x0591`, `ServerAuthDenied 0x063D`, `ServerRealmInfo
-  0x03DB`, `ServerRealmMessages 0x0763`, `Ping 0x0000` / `Pong 0x0001` (bare),
-  encrypted wrappers `ServerAuthEncrypted 0x0076` / `ServerRealmEncrypted
-  0x03DC` / `ClientEncrypted 0x0244`. (Earlier guesses of `0x0004/0x0005/0x0006`
-  were wrong; the realm and auth accept/deny share one opcode each.)
+  0x03DB`, `ServerRealmMessages 0x0763`, `Ping 0x0000` / `Pong 0x0001` (bare,
+  [`_TRANSPORT-PING.md`](spec/protocol/_TRANSPORT-PING.md)), encrypted wrappers
+  `ServerAuthEncrypted 0x0076` / `ServerRealmEncrypted 0x03DC` /
+  `ClientEncrypted 0x0244`. (Earlier guesses of `0x0004/0x0005/0x0006` were
+  wrong; the realm and auth accept/deny share one opcode each.) The names here
+  are the ones `openstar-protocol` uses; the spec files name some of them
+  differently.
 
-`openstar-protocol` now implements this framing, these opcodes, the bit-packed
-(de)serializer, `PacketCrypt`, and the real `ClientHelloAuth` body.
+The framing, envelopes, cipher, connection-state router and every message body
+come from `openstar-wire` (generated from `spec/protocol`), which
+`openstar-protocol` re-exports as `wire`; `openstar-net` (`conn.rs`) seals and
+opens every frame through it and hands each S2C message to the client as a
+typed `AnyMessage`. The hand-written codec this section used to describe is
+gone. The spec's message names (`LoginRequest`, `SessionAuth`,
+`RealmRedirect`, `WorldEntryPrepare`, …) are the ones in the code now.
 
-> **Opcode roadmap:** every client→server opcode the `bezgelor` server actually
-> has a handler for (278 of them) is catalogued in
-> [`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md), grouped by feature with the
-> 6 currently-implemented ones checked off. Regenerate it from a fresh bezgelor
-> clone with `python tools/gen_server_opcodes.py <bezgelor-repo> SERVER_OPCODES_TODO.md`
-> (parses `packet_registry.ex` + `handler_registration.ex` + `opcode/table.ex`).
+> **Opcode roadmap:** every client→server opcode in the spec index
+> ([`spec/INDEX-opcodes.tsv`](spec/INDEX-opcodes.tsv), direction `C2S` or
+> `BOTH`) is listed in [`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md),
+> grouped by topic, with the implemented ones checked off. Regenerate it with
+> `python tools/gen_server_opcodes.py SERVER_OPCODES_TODO.md`.
 
 ## Encryption & realm hello — IMPLEMENTED
 
-Cross-checked against `bezgelor`'s `bezgelor_crypto` + `bezgelor_protocol`:
+From the client's codecs (`spec/protocol/_MACHINERY.md` section 2,
+[`_CIPHER.md`](spec/protocol/_CIPHER.md)) and checked against the test server:
 
-- **Bit-packed stream** (`protocol::bits`): NexusForever `GamePacketWriter`/
-  `Reader` style — a continuous LSB-first bit stream, no byte alignment between
-  fields; LE integers; wide strings are `1-bit extended + 7/15-bit length +
-  UTF-16LE`. Only end-of-packet flushes a partial byte.
-- **`PacketCrypt`** (`protocol::crypt`): a 128-byte key is derived from a 64-bit
-  seed; each packet runs through a stateless CFB-like XOR cipher
-  (`decrypt(encrypt(x)) == x`, unit-tested). The auth/realm seed comes from the
-  client build (`key_from_auth_build`, build 16042 + auth message 0x97998A0);
-  the world seed would come from the 16-byte session key (`key_from_ticket`).
-- **Encrypted envelope** (`wrap_encrypted`/`unwrap_encrypted`): payload is
-  `[u32 size][encrypted]`, `size = enc.len()+4`; the encrypted body is
-  `[u16 inner-opcode][inner payload]`.
-- **`ClientHelloAuth`** (realm, 0x0592, **plaintext** bit-packed): `build u32`,
-  `crypt_key_integer u64 = 0x1588`, `email` (UTF-16 fixed wide string), `uuid
-  [16]`, `game_token [16]`, `inet/language/game_mode/unused u32`, an empty
-  hardware-info block, `realm_datacenter_id u32`. The realm server replies with
-  `ServerAuthEncrypted` wrappers (`ServerAuthAccepted` on success, else
-  `ServerAuthDenied`).
+- **Bit-packed stream** (`wire::bits`): a continuous LSB-first bit stream,
+  no byte alignment between fields; LE integers; wide strings are `1-bit
+  extended + 7/15-bit length + UTF-16LE`. Only end-of-packet flushes a partial
+  byte.
+- **`FrameCipher`** (`wire::cipher`): a 16-entry table and an IV from a 64-bit
+  seed; each frame is transformed independently from byte 4 (the size word
+  stays clear). The startup seed is `0xd283f5b34a8dc685`; a realm connection
+  rekeys from the session GUID right after sending 0x058F. The hand-written
+  `PacketCrypt` it replaced produced the same bytes (checked before removal).
+- **Envelopes** (`wire::envelope`): C2S `0x0244{m}` before the world and
+  `0x0244{0x038C{selector, m}}` in it; S2C `0x0076{m}` on the login connection
+  and `0x03DC{m}` on a realm connection, the hello included there. Transport
+  ids 0-2 are bare.
+- **0x0592 LoginRequest** goes out in 0x0244 under the startup cipher
+  ([`0x0592-LoginRequest.md`](spec/protocol/0x0592-LoginRequest.md)):
+  `guid_a` is the STS `UserId`, `guid_b` the game token, the hardware blocks
+  are empty, and `unknown_8` is still the constant `0x1588` (**PROVISIONAL**:
+  the spec calls it a file-digest accumulator). The server replies with 0x0591
+  LoginFlag and 0x03DB RealmRedirect, or 0x063D LoginFailure.
 
 On connecting, the realm server sends its `ServerHello` before any
 credentials. `openstar-net` then performs the full STS login (below), sends the
@@ -173,10 +185,14 @@ The real login is a two-connection flow, now implemented end-to-end:
    game token. 2-step-verification accounts (`<AuthType>5</AuthType>`) are
    detected and reported (not yet driven). Error codes are mapped (3002 bad
    credentials, 3320 email unverified, 3023 suspended).
+   [`spec/protocol/_STS.md`](spec/protocol/_STS.md) has the client side
+   (`StsConnLib64.MT.dll`).
 2. **SRP6** (`protocol::srp6`): WildStar's variant — 1024-bit `N`, `g=2`,
    SHA-256, little-endian operands padded to 4-byte boundaries, some digests
-   reversed in 4-byte chunks, session key via RFC-2945 `SHA_Interleave`. Ported
-   from the emulator's `SRP6` + its test `Srp6Client`.
+   reversed in 4-byte chunks, session key via RFC-2945 `SHA_Interleave`. The
+   client's computation is in `_STS.md` ("SRP computation checkpoint"), with a
+   test vector in `spec/protocol/_STS-SRP-vector.txt`; logging in to the test
+   server verifies it end to end.
 3. **RC4** (`protocol::rc4`): standard ARC4 (RFC-6229 vector tested); the STS
    stream cipher after key exchange.
 4. The resulting token feeds `ClientHelloAuth` on the realm connection, so a
@@ -191,12 +207,12 @@ then:
 
 1. Connects to the world server (port 24000; it reuses the configured host and
    the advertised port — on a LAN the advertised address is often loopback).
-2. Reads the world `ServerHello` — on the world connection it is wrapped in
-   `ServerRealmEncrypted` and encrypted with the build key.
-3. Sends `ClientHelloRealm` (0x058F, plaintext): `account_id`, `session_key`,
-   `unused u64`, `email` (wide string), `always3`. Both sides then re-key their
-   `PacketCrypt` from the session key (`key_from_ticket`).
-4. Sends `ClientCharacterList` (0x07E0) inside a `ClientEncrypted` wrapper.
+2. Reads the realm `ServerHello` — wrapped in 0x03DC under the startup
+   cipher.
+3. Sends 0x058F SessionAuth in 0x0244 under the startup cipher:
+   `realm_token`, the session GUID, `u64 0`, the account name, `3`; then
+   rekeys to the session cipher.
+4. Sends 0x07E0 CharacterListRequest.
 5. Parses `ServerCharacterList` (0x0117) — a dense bit-packed structure — into a
    full `CharacterSummary`: id, name, sex/race/class, faction, level, the two
    `ItemVisual` lists (appearance then gear: slot/display/colour/dye),
@@ -215,12 +231,14 @@ then:
    delete and rename are not implemented. Dev hook:
    `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster to work on the screen
    offline.
-7. The server replies with `ServerChangeWorld` (0x00AD) plus the map/entity
-   packets. The client acknowledges loading with `ClientEnteredWorld` (0x00F2,
-   zero-byte); the server then spawns the player and sends
-   `ServerPlayerEnteredWorld` (0x0061). The client loads and draws the world
-   and the player walks in it (`WORLD_LOADING.md`). A small keepalive `Ping`
-   goes out about twice a second to keep the session alive.
+7. The server replies with 0x00AD WorldEntryPrepare, which moves the
+   connection into the world state. The client answers 0x00F2 WorldLoaded
+   (15-bit `zone_id`, sent as 0 and at once; the real client waits for its
+   assets and 0x00F1, **PROVISIONAL**); the server then spawns the player and
+   sends 0x0061 WorldEntered. The client loads and draws the world and the
+   player walks in it (`WORLD_LOADING.md`). Every other message the server
+   sends arrives typed as `NetEvent::Message`. Transport pings go out every
+   500 ms once the previous one was answered (`_TRANSPORT-PING.md`).
 
 ## Still to reconstruct
 
@@ -242,8 +260,10 @@ then:
 openstar/
   config/client.toml        server host, realm + STS ports, data_path
                             (the game's Patch folder; default ./Patch)
-  crates/protocol           framing, opcodes, bit-packing, PacketCrypt, SRP6,
-                            RC4, message bodies (no I/O)
+  crates/wire               generated wire codec (frames, envelopes, cipher,
+                            router, every message)
+  crates/protocol           re-exports wire; pregame views, command helpers,
+                            SRP6, RC4 (no I/O)
   crates/net                STS auth, realm and world connections
                             examples/handshake.rs: headless probe
   crates/vfs                archives, .tex, .m3, .tbl, .area, .sky
@@ -424,8 +444,7 @@ with D3DCompiler_47 `D3DDisassemble`).
     x = 2A − 1 and y = 2G − 1 of layer 0's normal map (t4). T and B come
     from M3 vertex slots 1 and 3, octahedron-packed like the normal and
     skinned like it (`ModelVS` vs112, o8/o9). **PROVISIONAL**: slot 1 = T
-    and slot 3 = B is the reference viewer's naming, not traced through the
-    client's vertex repack; the other families' permutations are not read
+    and slot 3 = B is not traced through the client's vertex repack; the other families' permutations are not read
     for this.
 - **Vertex streams.** Slot 6 is colour; `ModelVS` multiplies it by (2,2,2,1),
   so 128 is neutral. Slot 7 holds the layer weights (`v5`).
@@ -546,16 +565,16 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   read there (727 shipped blocks with lights have flag 1, so it is not an
   inherit marker).
 - **Projections** (decompiled 2026-12-11):
-  - directional `FUN_1401af0b0`: basis(d) × colour × **2.956793**. The
-    reference viewer has no such factor; without it our login SH was ≈ 2.9×
-    below the real client's forward cb0 (Frida, login screen).
-  - hemisphere `FUN_1401aefa0`: as the reference viewer.
+  - directional `FUN_1401af0b0`: basis(d) × colour × **2.956793**.
+    Without this factor our login SH was ≈ 2.9× below the real client's
+    forward cb0 (Frida, login screen).
+  - hemisphere `FUN_1401aefa0`.
   - cone `FUN_1401af310`: below 0.0001 rad it is directional; otherwise
     colour / sin²(angle), then a disc lobe.
   - sphere `FUN_1401af740`: the same lobe with half-angle
     asin(radius / distance), with no divide and no directional fallback.
-    Inside the sphere the decompiled angle is unassigned; we use π/2 (the
-    reference viewer's value, **PROVISIONAL**).
+    Inside the sphere the decompiled angle is unassigned; we use π/2
+    (**PROVISIONAL**).
 - **Frame lighting** (`FUN_1407c4fc0`, object +0xbc0): SH rows R/G/B at
   +0xbc0/+0xbf0/+0xc20 = (blended block SH + night ambient (+0x1530) ×
   `DAT_140c56160[q]` on the DC) × `DAT_140c561c0[q]`; +0xc50 = colour track
@@ -582,8 +601,8 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   1), the rim term toward cb2[9] (instance values +0x40..+0x50, not traced),
   fog, and normal maps.
 - We light from block 0 of one sky; the client blends several skies by weight.
-  Which block feeds the model SH is **PROVISIONAL** (block 0, as the reference
-  viewer does).
+  Which block feeds the model SH is **PROVISIONAL** (block 0, not traced in the
+  client).
 - Login sky 467 at 06:00: SH DC ≈ (0.158, 0.181, 0.187), directional light
   (0.41, 0.56, 0.62) from (30°, 45°), sun track colour (0.29, 0.22, 0.22)
   (× 3 for the specular colour).

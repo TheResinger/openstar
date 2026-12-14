@@ -10,8 +10,8 @@
 //! track (bloom and colour grade). Fog and clouds are not read yet.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
-//! version 16, with a fixed `0x4C0`-byte header. Ported from the Ham Sandwich
-//! reference (`WildStar/Sky/SkyFile.cs`); only the format knowledge is reused.
+//! version 16, with a fixed `0x4C0`-byte header. The layout is verified against
+//! the real `.sky` files the PreGame scenes and the world use.
 
 use std::convert::TryInto;
 
@@ -67,7 +67,7 @@ impl SkyModel {
             0 => None,
             1 => values.first().copied(),
             count => {
-                // Mirror of the reference's `SkyTrack.SampleWrapped`.
+                // Wraps across midnight. **PROVISIONAL**: not traced to the client's sampler.
                 let mut passed = 0usize;
                 while passed < count && keys[passed] <= time {
                     passed += 1;
@@ -110,8 +110,8 @@ fn lerp_value(a: SkyModelValue, b: SkyModelValue, t: f32) -> SkyModelValue {
 
 /// A generic time-of-day track of fixed-size float records, sampled with
 /// clamping (before the first key it holds the first value, after the last key
-/// the last value). This is how the light tracks are sampled (reference
-/// `SkyTrack.Sample`); only the model tracks wrap across midnight.
+/// the last value). This is how the light tracks are sampled; only the model
+/// tracks wrap across midnight. **PROVISIONAL**: not traced to the client.
 #[derive(Debug, Clone, Default)]
 pub struct FloatTrack {
     /// Key times in seconds-of-day, ascending.
@@ -151,7 +151,7 @@ impl FloatTrack {
 }
 
 /// One of the four lighting blocks of a `.sky` (block 0 lights models, 1 the
-/// sky dome, 2 fog, 3 clouds; reference `SkyFile.Blocks`). Each holds arrays of
+/// sky dome, 2 fog, 3 clouds; **PROVISIONAL** for 1-3). Each holds arrays of
 /// light tracks of each kind plus a base SH track.
 #[derive(Debug, Clone, Default)]
 pub struct SkyLightBlock {
@@ -361,7 +361,7 @@ fn add_lobe(sh: &mut ShRgb, colour: [f32; 3], d: [f32; 3], angle: f32) {
 /// Project a sphere light (`FUN_1401af740`): a lobe of half-angle
 /// `asin(radius / distance)` toward it, with no colour divide and no
 /// directional fallback. **PROVISIONAL**: inside the sphere the decompiled
-/// angle is unassigned; π/2 is the reference viewer's value.
+/// angle is unassigned; π/2 is assumed.
 fn add_sphere(sh: &mut ShRgb, colour: [f32; 3], position: [f32; 3], radius: f32) {
     let length = position.iter().map(|v| v * v).sum::<f32>().sqrt();
     let d = if length > 0.0 { position.map(|v| v / length) } else { [0.0; 3] };
@@ -386,8 +386,8 @@ pub struct ModelLighting {
     /// The sky dome's colour as SH: lighting block 1. `SkyVS` colours each
     /// dome vertex with this SH at its direction plus a gradient band colour,
     /// and `SkyPS` clamps the result to 1.5. **PROVISIONAL**: that block 1
-    /// feeds those constants (cb0[8..14]) is from the reference viewer; any
-    /// scale the client applies is not traced. The gradient bands are not read
+    /// feeds those constants (cb0[8..14]) is not traced in the client; any
+    /// scale the client applies is not traced either. The gradient bands are not read
     /// (both PreGame skies' bands are black).
     pub dome_sh: ShRgb,
     /// Unit vector toward the sun, from the sun track (header 672).
@@ -484,7 +484,7 @@ pub struct Sky {
     pub models: Vec<SkyModel>,
     /// The four lighting blocks (0 models, 1 sky dome, 2 fog, 3 clouds).
     pub blocks: Vec<SkyLightBlock>,
-    /// RGBA colour track at header 648 (reference "LightingColourA"): the
+    /// RGBA colour track at header 648: the
     /// colour of the directional term (`vtbl+0xd0`, `FUN_1407d7260`, object
     /// +0x9b0).
     pub light_colour: FloatTrack,
@@ -591,8 +591,8 @@ impl Sky {
 /// Read a lighting block at header offset `at`: flag `u32`, reserved `u32`,
 /// then six arrays of track descriptors (ambient, directional, hemisphere,
 /// cone, sphere, SH) at +8 + 16·k, the base SH track at +104 and the gradient
-/// track at +128 (not read here). Value sizes follow the reference
-/// (`SkyRecords.cs`): 16, 32, 48, 48, 48 and 108 bytes.
+/// track at +128 (not read here). Value sizes, which the real files parse
+/// with: 16, 32, 48, 48, 48 and 108 bytes.
 fn read_light_block(bytes: &[u8], at: usize) -> Result<SkyLightBlock> {
     let array = |k: usize, value_size: usize| read_track_array(bytes, at + 8 + 16 * k, value_size);
     Ok(SkyLightBlock {

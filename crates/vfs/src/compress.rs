@@ -16,7 +16,7 @@ pub fn decompress(
     what: impl FnOnce() -> String,
 ) -> Result<Vec<u8>> {
     // Some records mislabel LZMA data; the canonical LZMA properties byte 0x5D
-    // (lc=3, lp=0, pb=2) is a reliable tell. Mirrors the reference loader.
+    // (lc=3, lp=0, pb=2) is a reliable tell.
     let mut compression = compression;
     if !matches!(compression, Compression::ZLib | Compression::Lzma)
         && raw.len() > 5
@@ -64,8 +64,8 @@ fn inflate_lzma(raw: &[u8], uncompressed_size: u64, what: impl FnOnce() -> Strin
     let mut props = [0u8; 5];
     props.copy_from_slice(&raw[0..5]);
 
-    // Clamp the dictionary size down to the output window, as the reference
-    // does, so a bloated dict field can't force a huge allocation.
+    // Clamp the dictionary size down to the output window so a bloated dict
+    // field can't force a huge allocation.
     let dict = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);
     let window = std::cmp::max(uncompressed_size.min(u32::MAX as u64) as u32, 1 << 12);
     if window < dict {

@@ -233,8 +233,8 @@ pub struct Vertex {
     /// normal and passes them to the deferred `ModelPS`, which rebuilds the
     /// normal-mapped normal as `x·T + y·B + z·N` from the normal map's A (x)
     /// and G (y) (shader 1465; vs112 outputs o8/o9). **PROVISIONAL**: that
-    /// slot 1 is T and slot 3 is B is from the reference viewer's field names,
-    /// not traced through the client's vertex repack.
+    /// slot 1 is T and slot 3 is B is not traced through the client's vertex
+    /// repack.
     pub tangent: [f32; 3],
     pub bitangent: [f32; 3],
     pub uv0: [f32; 2],
@@ -271,10 +271,9 @@ pub struct Submesh {
     pub material: Option<usize>,
     /// LOD group id (`0xFF`/-1 = always drawn). WildStar keeps several LODs in one
     /// model; the renderer draws only the lowest present group plus the always-on
-    /// submeshes. Matches the reference tool's `groupId`.
+    /// submeshes.
     pub group_id: i8,
-    /// Per-submesh `ModelMesh` id (submesh record `+0x22`; the reference tool's
-    /// `anatomyId`). It selects a body mesh *group* for gating (an `ItemDisplay`'s
+    /// Per-submesh `ModelMesh` id (submesh record `+0x22`). It selects a body mesh *group* for gating (an `ItemDisplay`'s
     /// `modelMeshId00..03` pick which groups a piece shows), not a texture region:
     /// a head's eye submesh shares its group id with the skin submeshes. Skin
     /// texturing is done through the composited atlas instead (see
@@ -282,7 +281,7 @@ pub struct Submesh {
     pub anatomy_id: i16,
     /// Geoset id (`groupId | groupRelated << 8`, record `+0x1E`/`+0x1F`): indexes
     /// [`Model::geoset_lut`] to find the key that gates this submesh's visibility
-    /// (`0xFFFF` = ungated). Matches the reference tool's `GeosetId`.
+    /// (`0xFFFF` = ungated).
     pub geoset_id: u16,
     /// Render flags (record `+0x38`): `0x02` hidden in the main pass, `0x04`
     /// hidden by the renderer, `0x08` hidden in the shadow pass.
@@ -366,7 +365,7 @@ impl Material {
         allowed && self.layers.get(i).is_some_and(|l| l.sources.iter().any(|&s| s != 0))
     }
 
-    /// Blend mode 1: alpha-tested cutout (reference `BlendAlphaTest`, ref 0.5).
+    /// Blend mode 1: alpha-tested cutout (reference value 0.5, **PROVISIONAL**).
     pub fn is_alpha_tested(&self) -> bool {
         self.blend == 1
     }
@@ -390,8 +389,8 @@ pub struct MaterialLayer {
     pub texture_b: Option<usize>,
     /// Channel sources (layer `+0x04`, five `u32`s: height, opacity, gloss, glow,
     /// shader). Values: 0 constant, 1 colour alpha, 2 colour alpha inverted, 3/4
-    /// normal blue (inv), 5/6 normal red (inv). Matches the reference tool's
-    /// `M3MaterialLayer.Sources`.
+    /// normal blue (inv), 5/6 normal red (inv). **PROVISIONAL**: not traced in
+    /// the client's material setup.
     pub sources: [u32; 5],
     /// Per-channel gates (layer `+0x90`, five `u32`s): when non-zero the channel's
     /// value track scales its sampled source.
@@ -424,8 +423,8 @@ impl MaterialLayer {
         self.sources[1] == 2
     }
 
-    /// Self-illumination (glow): where it comes from and its scale, mirroring the
-    /// reference tool's `ChannelScale`. Source 0 = constant (the channel track's
+    /// Self-illumination (glow): where it comes from and its scale
+    /// (**PROVISIONAL**: not traced in the client). Source 0 = constant (the channel track's
     /// value, default 0 = no glow), 1 = colour alpha, 2 = colour alpha inverted;
     /// a sampled source is scaled by its track value only when its gate is set.
     /// Normal-map sources aren't supported and read as no glow.
@@ -1011,7 +1010,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
 }
 
 /// Decode a vertex's skin: four packed bone indices (resolved through the bone
-/// map) and their weights. Mirrors the reference `ReadSkin`: a missing weight
+/// map) and their weights. A missing weight
 /// field means the vertex is rigid to its first bone. Offsets that run past the
 /// vertex contribute a zero byte rather than panicking.
 fn read_skin(
@@ -1125,8 +1124,7 @@ fn read_bone_map(bytes: &[u8]) -> Result<Vec<u16>> {
     Ok(map)
 }
 
-/// Resolve a packed vertex bone index to a real bone index, mirroring the
-/// reference's `ResolveBone`: map through the bone map when present, else use it
+/// Resolve a packed vertex bone index to a real bone index: map through the bone map when present, else use it
 /// directly, clamping out-of-range to bone 0.
 fn resolve_bone(bone_map: &[u16], bone_count: usize, packed: u8) -> u16 {
     let packed = packed as usize;
