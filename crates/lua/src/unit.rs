@@ -87,10 +87,19 @@ pub struct UnitState {
     /// CC states the server set before the effect that causes them arrived (`unit + 0x498`): (state, effect
     /// instance).
     pub cc_pending: Vec<(u8, u32)>,
+    /// The name the client shows (`unit + 0x10`), "" for none (`FUN_14045b030`, [`crate::unit_identity`]).
+    pub name: String,
+    /// `Race.tbl` id (`unit + 0xd8`): 1 until the kind's setup sets it.
+    pub race: u32,
+    /// `Class.tbl` id (`unit + 0xdc`).
+    pub class_id: u32,
+    /// Sex (`unit + 0x34`): 0 male, 1 female, 2 neutral.
+    pub sex: u32,
+    /// The active title (`unit + 0x168`, `CharacterTitle.tbl`), 0 for none.
+    pub title: u32,
     /// The unit's path (`unit + 0x3700`, 0x08B8), [`crate::path::NO_PATH`] until it arrives.
     pub path: u32,
-    /// The premium tier (`unit + 0x1b2`), which 0x097F sets on the local player. **PROVISIONAL**: a unit starts at
-    /// 0; whether the kind-20 setup (`FUN_140456960`) copies the account's tier to the player is not read yet.
+    /// The premium tier (`unit + 0x1b2`): a player's from its 0x0262 body, and 0x097F's for the local player.
     pub premium_tier: u8,
 }
 
@@ -121,7 +130,7 @@ pub mod stat {
 impl UnitState {
     /// A unit with these properties and nothing else known yet.
     pub fn with_props(props: UnitProperties) -> UnitState {
-        UnitState { props, path: crate::path::NO_PATH, ..Default::default() }
+        UnitState { props, path: crate::path::NO_PATH, race: 1, ..Default::default() }
     }
 
     /// The `{ base, value }` pair of stat-maximum slot `stat`.
@@ -246,6 +255,8 @@ pub struct Units {
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
     vital_names: BTreeMap<u32, String>,
+    /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
+    pub(crate) creature_names: HashMap<u32, String>,
     /// Other `en-US.bin` texts the store's events pass, by text id.
     pub(crate) ui_texts: HashMap<u32, String>,
     /// The local player's paths (`DAT_140c65970`), `None` before 0x06BC.
@@ -304,6 +315,7 @@ impl Units {
             cast_results: HashMap::new(),
             vital_names: BTreeMap::new(),
             ui_texts: HashMap::new(),
+            creature_names: HashMap::new(),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
@@ -567,6 +579,7 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     });
     // FUN_140662110: `unit + 0x1b2`, 0 for a missing unit.
     add_or(m, "GetPremiumTier", 0u32, |u| u.premium_tier.into());
+    crate::unit_identity::add_identity_methods(m);
     m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
     m.add_method("GetMaxFocus", |lua, this, ()| {
         with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))

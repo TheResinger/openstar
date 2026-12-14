@@ -17,7 +17,7 @@ const PLAYER: u32 = 0x10;
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     // Settler (1) levels: 1 at 0, 2 at 30, 3 at 120.
     let levels = HashMap::from([(1, vec![(0, 1), (30, 2), (120, 3)]), (3, vec![(0, 1), (30, 2)])]);
-    let texts = HashMap::from([(PATH_XP_TEXT, "xp line".to_string()), (PATH_LEVEL_TEXT, "level line".to_string())]);
+    let texts = HashMap::from([(PATH_XP_TEXT, "+$c(XP) Path XP".to_string()), (PATH_LEVEL_TEXT, "Path Level $c(level)".to_string())]);
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_path_levels(levels).with_ui_texts(texts));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
@@ -102,9 +102,9 @@ fn path_xp_fires_the_gain_and_a_level_up() {
     rt.eval("t", LOG_EVENTS).unwrap();
     log(&rt);
     units.apply(&AnyMessage::PathXp(PathXp { xp: 25 }));
-    assert_eq!(log(&rt), "String(\"UpdatePathXp:5:xp line\")");
+    assert_eq!(log(&rt), "String(\"UpdatePathXp:5:+5 Path XP\")");
     units.apply(&AnyMessage::PathXp(PathXp { xp: 130 }));
-    assert_eq!(log(&rt), "String(\"UpdatePathXp:105:xp line PathLevelUp:3:level line\")");
+    assert_eq!(log(&rt), "String(\"UpdatePathXp:105:+105 Path XP PathLevelUp:3:Path Level 3\")");
     assert_eq!(eval(&rt, "return PlayerPathLib.GetPathLevel(), PlayerPathLib.GetPathXP()"), ["Integer(3)", "Integer(130)"]);
 }
 

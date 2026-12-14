@@ -125,6 +125,7 @@ impl Units {
         u.tagger_unit_id = m.field_dc;
         u.tagger_group_id = m.field_e0;
         register_stats(&mut u, m);
+        self.set_identity(&mut u, &m.kind_body_08);
         u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
         // FUN_1400961d0 entries, applied by FUN_140466a90 after the base values.
         for p in &m.entries_a8 {

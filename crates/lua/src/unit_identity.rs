@@ -1,0 +1,132 @@
+//! Who a unit is: its name, race, class, sex and kind name, as the unit setup fills them (`FUN_140456960`) and the
+//! `Unit` methods read them.
+//!
+//! A player (kind 20, `0x140456be5`) takes its name, race (rejected above 17), class (`FUN_14045a8b0`), sex
+//! (rejected above 3), premium tier and title from its 0x0262 body. A creature with a `Creature2` row
+//! (`FUN_140458a40`) takes race and sex from its `Creature2DisplayInfo` row, 0 and 2 without one, and its name from
+//! `Creature2.localizedTextIdName`. The name itself goes through `FUN_14045b030`: the given name, else the
+//! creature's, else text 0x6c "Unknown", shown through text 0x9160f `$n(unit)`.
+//!
+//! **PROVISIONAL**: the display-info row is not resolved here (`unit + 0xd08`, chosen from the creature's display
+//! group and outfit), so creatures get race 0 and sex 2; the client's own setup rejects a player body with a zero
+//! identity or out-of-range race or sex, which is not modelled; a creature's class (`unit + 0xdc`) is taken to stay
+//! 0; kinds 27 (Scanbot) and 31 name themselves after their owner (`$p(owner) Scanbot`, `$p(owner) Weapon`), not
+//! done; the names other kinds carry in their bodies (22, 23, 24, 27) are not decoded.
+
+use mlua::{MultiValue, UserDataMethods, Value};
+use openstar_wire::RegisterUnitKindBody;
+
+use crate::unit::{units, LuaUnit, UnitState, Units};
+
+/// Text 0x6c, the name of a unit with none.
+pub const UNKNOWN_NAME_TEXT: u32 = 0x6c;
+
+/// `GetType`'s names by unit kind (`FUN_140649e20`); "Unknown" from kind 37 on.
+const KIND_NAMES: [&str; 37] = [
+    "NonPlayer",
+    "Chest",
+    "Destructible",
+    "Vehicle",
+    "Door",
+    "Harvest",
+    "Corpse",
+    "Mount",
+    "Collectible",
+    "Taxi",
+    "Simple",
+    "Platform",
+    "Mailbox",
+    "Turret",
+    "InstancePortal",
+    "Plug",
+    "Residence",
+    "StructuredPlug",
+    "PinataLoot",
+    "BindPoint",
+    "Player",
+    "HiddenSpell",
+    "Trigger",
+    "Ghost",
+    "Pet",
+    "Esper Pet",
+    "World object",
+    "Scanner",
+    "Camera",
+    "Trap",
+    "DestructibleDoor",
+    "Pickup",
+    "SimpleCollidable",
+    "HousingMannequin",
+    "HousingHarvestPlug",
+    "HousingPlant",
+    "Lockbox",
+];
+
+/// Kinds `FUN_140458a40` does not name from the creature (they name themselves).
+const SELF_NAMED: [u32; 6] = [0x12, 0x14, 0x16, 0x17, 0x18, 0x1b];
+
+impl Units {
+    /// The same store with these creature names (`Creature2.localizedTextIdName`, as text).
+    pub fn with_creature_names(mut self, names: std::collections::HashMap<u32, String>) -> Units {
+        self.creature_names = names;
+        self
+    }
+
+    /// `FUN_14045b030`'s raw name: `given`, else the creature's, else "Unknown".
+    fn unit_name(&self, given: &str, creature: Option<&str>) -> String {
+        let name = if given.is_empty() { creature.unwrap_or("") } else { given };
+        if name.is_empty() {
+            self.ui_texts.get(&UNKNOWN_NAME_TEXT).cloned().unwrap_or_default()
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// The kind setup's identity fields (module docs).
+    pub(crate) fn set_identity(&self, u: &mut UnitState, body: &RegisterUnitKindBody) {
+        if let RegisterUnitKindBody::PlayerCandidate(b) = body {
+            u.name = self.unit_name(&b.name_18.to_string_lossy(), None);
+            u.race = b.race.into();
+            u.class_id = b.class.into();
+            u.sex = b.sex.into();
+            // `0x140456be5`: 0xff is stored as 0.
+            u.premium_tier = if b.unknown_74 == 0xff { 0 } else { b.unknown_74 };
+            u.title = b.unknown_78.into();
+            return;
+        }
+        let Some(creature) = self.creature_names.get(&u.creature_id).filter(|_| u.creature_id != 0) else { return };
+        u.race = 0;
+        u.sex = 2;
+        if !SELF_NAMED.contains(&u.kind) {
+            u.name = self.unit_name("", Some(creature));
+        }
+    }
+}
+
+/// `GetName`, `GetRaceId`, `GetClassId`, `GetGender`, `GetType`.
+pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    // FUN_140651bd0: `unit + 0x10`; nil when it is empty or the unit is gone. PROVISIONAL: an empty name converts to
+    // no string, so nil.
+    m.add_method("GetName", |lua, this, ()| {
+        let name = units(lua).and_then(|u| u.get(this.0).map(|s| s.name.clone())).filter(|n| !n.is_empty());
+        Ok(name)
+    });
+    // FUN_14064a080: `unit + 0xd8`, nil for a missing unit.
+    m.add_method("GetRaceId", |lua, this, ()| Ok(units(lua).and_then(|u| u.get(this.0).map(|s| s.race))));
+    // FUN_14064a1a0 / FUN_14064a200: `unit + 0xdc` / `unit + 0x34`; nothing for a missing unit.
+    m.add_method("GetClassId", |lua, this, ()| one(units(lua).and_then(|u| u.get(this.0).map(|s| s.class_id))));
+    m.add_method("GetGender", |lua, this, ()| one(units(lua).and_then(|u| u.get(this.0).map(|s| s.sex))));
+    // FUN_140649e20: the kind's name; "" for a missing unit.
+    m.add_method("GetType", |lua, this, ()| {
+        let kind = units(lua).and_then(|u| u.get(this.0).map(|s| s.kind));
+        Ok(match kind {
+            None => "",
+            Some(k) => KIND_NAMES.get(k as usize).copied().unwrap_or("Unknown"),
+        })
+    });
+}
+
+/// One number, or no values.
+fn one(v: Option<u32>) -> mlua::Result<MultiValue> {
+    Ok(v.map_or_else(MultiValue::new, |n| MultiValue::from_vec(vec![Value::Integer(n.into())])))
+}

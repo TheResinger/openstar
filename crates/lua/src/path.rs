@@ -108,9 +108,9 @@ impl Units {
     }
 
     /// 0x01AA (`FUN_14056e610`): the active path's new total XP. Fires `UpdatePathXp(nGained, strText)` and, when
-    /// the level rose, `PathLevelUp(nLevel, strText)`. **PROVISIONAL**: the texts are 0x26a7a / 0x26a7c with their
-    /// `xp` / `level` variable left unformatted, and `PathLevelUp` is not gated on `world + 0x6490` nor followed
-    /// by the reward tutorial (0x181).
+    /// the level rose, `PathLevelUp(nLevel, strText)`, with texts 0x26a7a / 0x26a7c and their `xp` / `level`
+    /// variable. **PROVISIONAL**: `PathLevelUp` is not gated on `world + 0x6490` nor followed by the reward
+    /// tutorial (0x181).
     pub(crate) fn path_xp(&self, m: &PathXp) {
         let (gained, before, after) = {
             let mut paths = self.paths.borrow_mut();
@@ -121,10 +121,13 @@ impl Units {
             p.level[i] = self.path_level(p.active, m.xp, old_level);
             (m.xp.wrapping_sub(old_xp) as i32, old_level, p.level[i])
         };
-        let text = |id| EventArg::Str(self.ui_texts.get(&id).cloned().unwrap_or_default());
-        self.fire("UpdatePathXp", vec![EventArg::Int(gained.into()), text(PATH_XP_TEXT)]);
+        let text = |id, var, value: String| {
+            let format = self.ui_texts.get(&id).map_or("", String::as_str);
+            EventArg::Str(crate::pregame::weasel_named(format, &[(var, value)]))
+        };
+        self.fire("UpdatePathXp", vec![EventArg::Int(gained.into()), text(PATH_XP_TEXT, "xp", gained.to_string())]);
         if before < after {
-            self.fire("PathLevelUp", vec![EventArg::Int(after.into()), text(PATH_LEVEL_TEXT)]);
+            self.fire("PathLevelUp", vec![EventArg::Int(after.into()), text(PATH_LEVEL_TEXT, "level", after.to_string())]);
         }
     }
 
