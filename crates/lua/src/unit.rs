@@ -322,6 +322,8 @@ pub enum ClientRequest {
     LeavePendingRemoval(openstar_wire::LeavePendingRemovalInstance),
     /// 0x07CC, from `GameLib.RequestRewardUpdate` (`FUN_140636ba0`).
     RequestRewardUpdate(openstar_wire::RequestRewardRotationUpdate),
+    /// 0x012B, from `GameLib.SetSharedChallengePreference` (`FUN_1407055b0`).
+    PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
 }
 
 impl Units {

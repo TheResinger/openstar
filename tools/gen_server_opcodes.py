@@ -42,6 +42,7 @@ DONE = {
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
     0x01C3,  # ChatSend: Say lines without item/quest link formats
+    0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
 }
 
 # Topic groups, first match wins: (title, regex on the spec name).

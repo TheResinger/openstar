@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 15 implemented, 2 partial, 369 to do (of 386 client → server opcodes; 331 have a spec file).
+**Coverage:** 15 implemented, 3 partial, 368 to do (of 386 client → server opcodes; 331 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -397,7 +397,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [ ] | `0x00D5` | ClientOptionFlags | `C2S` | `derived` | [`0x00D5-ClientOptionFlags.md`](spec/protocol/0x00D5-ClientOptionFlags.md) |
-| [ ] | `0x012B` | SetPlayerPreferenceOption | `C2S` | `derived` | [`0x012B-SetPlayerPreferenceOption.md`](spec/protocol/0x012B-SetPlayerPreferenceOption.md) |
+| [~] | `0x012B` | SetPlayerPreferenceOption | `C2S` | `derived` | [`0x012B-SetPlayerPreferenceOption.md`](spec/protocol/0x012B-SetPlayerPreferenceOption.md) |
 | [ ] | `0x023C` | ClientEventTelemetry | `C2S` | `derived` | [`0x023C-ClientEventTelemetry.md`](spec/protocol/0x023C-ClientEventTelemetry.md) |
 | [ ] | `0x023E` | ClientRenderProfilerStats | `C2S` | `derived` | [`0x023E-ClientRenderProfilerStats.md`](spec/protocol/0x023E-ClientRenderProfilerStats.md) |
 | [ ] | `0x023F` | NetworkBandwidthStats | `C2S` | `derived` | [`0x023F-NetworkBandwidthStats.md`](spec/protocol/0x023F-NetworkBandwidthStats.md) |

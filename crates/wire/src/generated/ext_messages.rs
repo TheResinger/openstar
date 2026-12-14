@@ -446,7 +446,7 @@ impl Message for ShowGuildHolomark {
 ///
 /// Spec: `spec/protocol/0x012B-SetPlayerPreferenceOption.md` (status derived).
 ///
-/// Client functions: write `FUN_14007ec70`; sender `FUN_1403f7510, FUN_1403f7570, FUN_1403f75d0, FUN_140702010`.
+/// Client functions: write `FUN_14007ec70`; sender `FUN_1403f7510, FUN_1403f7570, FUN_1403f75d0, FUN_1407055b0`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SetPlayerPreferenceOption {
     /// `0` = `world+0x7ba0` preference bitmask; `1` = shared challenge preference (`world+0x7bac`)

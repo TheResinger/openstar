@@ -5,7 +5,7 @@ direction: C2S
 client_functions:
   write: FUN_14007ec70
   size: FUN_14007ec60
-  sender: FUN_1403f7510, FUN_1403f7570, FUN_1403f75d0, FUN_140702010
+  sender: FUN_1403f7510, FUN_1403f7570, FUN_1403f75d0, FUN_1407055b0
 status: derived
 date: 2026-11-18
 ---
@@ -14,7 +14,7 @@ date: 2026-11-18
 
 Updates a server-persisted player preference value by `(option_type, value)`. Sent through `FUN_1403f4900`: `0x0244{0x038C{frame}}` with `0x038C` selector `3`.
 
-**Where in the flow:** world entry / Options UI: sent when toggling `world+0x7ba0` bitmask flags (`option_type = 0`, bits `0x2`, `0x4`, `0x8` in `FUN_1403f7510..1403f75d0`) or challenge sharing preference (`option_type = 1` in `FUN_140702010` `GameLib.SetSharedChallengePreference`).
+**Where in the flow:** world entry / Options UI: sent when toggling `world+0x7ba0` bitmask flags (`option_type = 0`, bits `0x2`, `0x4`, `0x8` in `FUN_1403f7510..1403f75d0`) or challenge sharing preference (`option_type = 1` in `FUN_1407055b0` `GameLib.SetSharedChallengePreference`).
 
 ## Fields in wire order
 
@@ -28,3 +28,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`2 x u32` = 64 bits) and all 4 sender functions (`option_type` `0` and `1`) are `[code]`-proven.
+- `GameLib.SetSharedChallengePreference` is registered at `FUN_1407055b0` (it reads its argument with `FUN_140056d60` and calls `FUN_1403f4900(world, 299, {1, value})`); the earlier `FUN_140702010` is an address inside `GameLib.GetGameExitInfo` (`FUN_140701bd0`) `[code]`.

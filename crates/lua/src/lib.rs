@@ -31,6 +31,7 @@ pub mod storefront;
 pub mod alienfx;
 pub mod sound;
 pub mod callouts;
+pub mod preference;
 pub mod recall;
 pub mod user_text;
 pub mod vehicle;
