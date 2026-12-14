@@ -134,6 +134,8 @@ pub struct Host {
     /// Named colours for `ApolloColor.new("Name")`, RGBA in 0..1.
     pub colors: RefCell<HashMap<String, [f32; 4]>>,
     pub keys: Cell<KeyMods>,
+    /// The environment's global anchors (`+0xa58`, `FUN_14014e400`): name -> (x, y).
+    pub global_anchors: RefCell<BTreeMap<String, (f32, i32)>>,
     pub start: Instant,
 }
 
@@ -151,6 +153,7 @@ impl Host {
             strings: RefCell::default(),
             colors: RefCell::default(),
             keys: Cell::default(),
+            global_anchors: RefCell::default(),
             start: Instant::now(),
         }
     }

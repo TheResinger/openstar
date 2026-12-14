@@ -151,6 +151,31 @@ impl ApiModule for Apollo {
             })?,
         )?;
 
+        // FUN_14011f020 -> FUN_14014e400: `SetGlobalAnchor(name, x, y, bUpdate)` adds the named anchor, or moves an
+        // existing one when the flag is true (a non-boolean is true). An empty name does nothing. Native code reads
+        // the anchors (e.g. CastBar's "CenterTextBottom"); `LuaRuntime::global_anchor` exposes them to the host.
+        t.set(
+            "SetGlobalAnchor",
+            lua.create_function(|lua, (name, x, y, update): (Option<String>, Option<f64>, Option<f64>, Value)| {
+                let name = name.unwrap_or_default();
+                if name.is_empty() {
+                    return Ok(());
+                }
+                let anchor = (x.unwrap_or(0.0) as f32, y.unwrap_or(0.0) as i64 as i32);
+                let update = timer_flag(&update);
+                let h = host(lua);
+                let mut anchors = h.global_anchors.borrow_mut();
+                match anchors.get_mut(&name) {
+                    Some(a) if update => *a = anchor,
+                    Some(_) => {}
+                    None => {
+                        anchors.insert(name, anchor);
+                    }
+                }
+                Ok(())
+            })?,
+        )?;
+
         // --- console variables (FUN_14011eb60 / FUN_14011e290) ---
         t.set(
             "GetConsoleVariable",
@@ -312,8 +337,8 @@ pub(crate) fn set_enum(
     parent.set(name, t)
 }
 
-/// An `ApolloTimer` boolean argument: its value if it is a boolean, otherwise true (`FUN_1401335b0`,
-/// `FUN_140133810`).
+/// A boolean argument the client defaults to true: its value if it is a boolean, otherwise true (`FUN_1401335b0`,
+/// `FUN_140133810`, `FUN_14011f020`).
 fn timer_flag(v: &Value) -> bool {
     match v {
         Value::Boolean(b) => *b,

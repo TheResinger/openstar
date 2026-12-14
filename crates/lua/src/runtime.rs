@@ -379,6 +379,11 @@ impl LuaRuntime {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
     }
 
+    /// A global anchor `Apollo.SetGlobalAnchor` set: (x, y).
+    pub fn global_anchor(&self, name: &str) -> Option<(f32, i32)> {
+        self.host.global_anchors.borrow().get(name).copied()
+    }
+
     // --- units ---
 
     /// Attach the units addons can reach. `Unit` handles resolve against them from now on.

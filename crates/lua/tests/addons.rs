@@ -349,6 +349,25 @@ fn apollo_timer_set_and_catch_up() {
 }
 
 #[test]
+fn global_anchors() {
+    let rt = runtime();
+    rt.lua()
+        .load(
+            r#"Apollo.SetGlobalAnchor("CastingBarBottom", 0.0, -120.7, true)
+               Apollo.SetGlobalAnchor("CastingBarBottom", 1.0, -90, false)
+               Apollo.SetGlobalAnchor("CenterTextBottom", 0.5, -40)
+               Apollo.SetGlobalAnchor("CenterTextBottom", 0.0, -60)
+               Apollo.SetGlobalAnchor("", 0, 0, true)"#,
+        )
+        .exec()
+        .unwrap();
+    // A false flag leaves an existing anchor alone; a missing one counts as true.
+    assert_eq!(rt.global_anchor("CastingBarBottom"), Some((0.0, -120)));
+    assert_eq!(rt.global_anchor("CenterTextBottom"), Some((0.0, -60)));
+    assert_eq!(rt.global_anchor(""), None);
+}
+
+#[test]
 fn strings_cvars_and_keys() {
     let rt = runtime();
     rt.set_strings([("CRB_Yes".to_string(), "Yes".to_string())]);
