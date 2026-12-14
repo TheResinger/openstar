@@ -263,6 +263,8 @@ pub struct Units {
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
     pub(crate) zone: RefCell<crate::zone::ZoneState>,
+    /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
+    pub(crate) world: RefCell<crate::world_state::WorldState>,
     /// Other `en-US.bin` texts the store's events pass, by text id.
     pub(crate) ui_texts: HashMap<u32, String>,
     /// The local player's paths (`DAT_140c65970`), `None` before 0x06BC.
@@ -286,6 +288,8 @@ pub enum ClientRequest {
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
     Target(TargetUnitChanged),
+    /// 0x057C, from `GameLib.LeavePendingRemovalInstance` (`FUN_1406f56f0`).
+    LeavePendingRemoval(openstar_wire::LeavePendingRemovalInstance),
 }
 
 impl Units {
@@ -331,6 +335,7 @@ impl Units {
             level_up_unlocks: HashMap::new(),
             world_zones: HashMap::new(),
             zone: RefCell::default(),
+            world: RefCell::default(),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             groups: RefCell::new(crate::group::Groups::default()),
@@ -423,6 +428,7 @@ impl Units {
     pub fn set_clock(&self, ms: u32) {
         self.clock.set(ms);
         self.expire_ready_check();
+        self.expire_world_removal();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
@@ -486,6 +492,7 @@ impl Units {
         *self.abilities.borrow_mut() = Abilities::default();
         self.cooldowns.borrow_mut().clear();
         self.threat.borrow_mut().clear();
+        self.world_changed();
     }
 
     /// Adds or replaces unit `id`.

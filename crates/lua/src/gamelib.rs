@@ -217,6 +217,7 @@ impl ApiModule for GameLib {
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
         crate::level_up::add_level_up_natives(lua, &t)?;
         crate::zone::add_zone_natives(lua, &t)?;
+        crate::world_state::add_world_state_natives(lua, &t)?;
 
         crate::catalog::set_library_constants(lua, &t, "GameLib")?;
         Ok(t)

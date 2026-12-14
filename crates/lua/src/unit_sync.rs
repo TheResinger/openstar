@@ -128,6 +128,11 @@ impl Units {
             AnyMessage::GroupInstanceDifficultyChanged(m) => self.group_difficulty_changed(m),
             AnyMessage::GroupLootRulesChanged(m) => self.group_loot_rules_changed(m),
             AnyMessage::GroupReadyCheckStarted(m) => self.group_ready_check_started(m),
+            AnyMessage::WorldSettings(m) => self.world_settings(m),
+            AnyMessage::PendingWorldRemovalWarning(m) => self.pending_world_removal(m),
+            AnyMessage::CancelPendingWorldRemoval0687(_) | AnyMessage::CancelPendingWorldRemoval0688(_) => {
+                self.cancel_world_removal()
+            }
             other => return self.apply_spell(other),
         }
         true

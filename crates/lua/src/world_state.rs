@@ -1,0 +1,144 @@
+//! The world's session settings, the pending-removal warning and the nav point, and the `GameLib` natives over them.
+//!
+//! - 0x00F1 WorldSettings (`FUN_1403b67e0`, `spec/protocol/0x00F1-WorldSettings.md`) stores the difficulty at world
+//!   `+0x6424`, the prime level at `+0x6428` and flag bit 0 at `+0x642c`. A world change (0x00AD,
+//!   `FUN_1403b6de0`) puts the difficulty back to 2 (`None`) until the next 0x00F1. `GetWorldDifficulty`
+//!   (`0x1406f6350`), `GetWorldPrimeLevel` (`0x140708da0`) and `GetInstanceSettings` (`FUN_140701530`:
+//!   `bWorldForcesLevelScaling`, `eWorldDifficulty`) read them.
+//! - 0x0689 PendingWorldRemovalWarning (`FUN_1403c85c0`) arms the timer at world `+0x6768` for `GameFormula` row
+//!   1123 `dataint0` (30 000 ms without the row) and fires `PendingWorldRemovalWarning(reason)`; the timer's expiry
+//!   and 0x0687 / 0x0688 (`FUN_1403c8690`) clear it and fire `PendingWorldRemovalCancel`.
+//!   `GetPendingRemovalWarningRemaining` (`0x1406f5690`) is the whole seconds left (0 with no timer), and
+//!   `LeavePendingRemovalInstance` (`FUN_1406f56f0`) sends 0x057C only while the timer runs.
+//! - The nav point (world `+0x7ee0..+0x7ef4`): `IsNavPointSet` (`0x140704df0`) reads the flag at `+0x7ef4`,
+//!   `ClearNavPoint` (`FUN_140705210`) zeroes the point and flag and fires `NavPointCleared`.
+//!
+//! PROVISIONAL: whether a world change also stops the removal timer or clears the nav point is not traced; neither
+//! is done. Not yet: `SetNavPoint` (`FUN_140704e90`, which goes through the player's path object at `+0x16f0` or
+//! `FUN_14042fbc0`), `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers.
+
+use mlua::{Lua, Table};
+use openstar_wire::{LeavePendingRemovalInstance, PendingWorldRemovalWarning, WorldSettings};
+
+use crate::ui_event::EventArg;
+use crate::unit::{units, ClientRequest, Units};
+
+/// `world_difficulty` before 0x00F1 and after a world change (`None`).
+pub const DIFFICULTY_NONE: u32 = 2;
+/// `GameFormula` row whose `dataint0` is the pending-removal countdown (ms).
+const REMOVAL_FORMULA: u32 = 1123;
+/// The countdown when that row is missing (`0x1403c8607`).
+const REMOVAL_FALLBACK_MS: u32 = 30_000;
+
+/// What the world keeps of 0x00F1, the removal timer and the nav point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldState {
+    /// `+0x6424`.
+    pub difficulty: u32,
+    /// `+0x6428`.
+    pub prime_level: u32,
+    /// `+0x642c`, flag bit 0.
+    pub forces_level_scaling: bool,
+    /// The removal timer: when it started and how long it runs (ms).
+    pub removal: Option<(u32, u32)>,
+    /// `+0x7ef4`.
+    pub nav_point_set: bool,
+}
+
+impl Default for WorldState {
+    fn default() -> Self {
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false }
+    }
+}
+
+impl Units {
+    /// The world settings, removal timer and nav point as they stand.
+    pub fn world_state(&self) -> WorldState {
+        *self.world.borrow()
+    }
+
+    /// 0x00F1 WorldSettings.
+    pub fn world_settings(&self, m: &WorldSettings) {
+        let mut w = self.world.borrow_mut();
+        w.difficulty = m.difficulty.into();
+        w.prime_level = m.prime_level;
+        w.forces_level_scaling = m.flags & 1 != 0;
+    }
+
+    /// A world change (0x00AD): the difficulty is `None` until the next 0x00F1.
+    pub(crate) fn world_changed(&self) {
+        self.world.borrow_mut().difficulty = DIFFICULTY_NONE;
+    }
+
+    pub(crate) fn pending_world_removal(&self, m: &PendingWorldRemovalWarning) {
+        let ms = self.formulas().int(REMOVAL_FORMULA, 0, REMOVAL_FALLBACK_MS);
+        self.world.borrow_mut().removal = Some((self.clock(), ms));
+        self.fire("PendingWorldRemovalWarning", vec![EventArg::Int(m.reason.into())]);
+    }
+
+    /// 0x0687 / 0x0688 and the timer's expiry (`FUN_1403c8690`).
+    pub(crate) fn cancel_world_removal(&self) {
+        self.world.borrow_mut().removal = None;
+        self.fire("PendingWorldRemovalCancel", Vec::new());
+    }
+
+    /// Ends the removal timer once the clock passes it.
+    pub(crate) fn expire_world_removal(&self) {
+        let clock = self.clock();
+        let due = self.world.borrow().removal.is_some_and(|(start, ms)| clock.wrapping_sub(start) >= ms);
+        if due {
+            self.cancel_world_removal();
+        }
+    }
+
+    /// `GetPendingRemovalWarningRemaining`: whole seconds left, 0 with no timer.
+    pub fn removal_seconds_left(&self) -> u32 {
+        let clock = self.clock();
+        self.world.borrow().removal.map_or(0, |(start, ms)| {
+            let left = start.wrapping_add(ms).wrapping_sub(clock) as i32;
+            left.max(0) as u32 / 1000
+        })
+    }
+}
+
+/// Adds the world-state natives to `GameLib`.
+pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    let state = |lua: &Lua| units(lua).map(|u| u.world_state()).unwrap_or_default();
+    t.set("GetWorldDifficulty", lua.create_function(move |lua, ()| Ok(state(lua).difficulty))?)?;
+    t.set("GetWorldPrimeLevel", lua.create_function(move |lua, ()| Ok(state(lua).prime_level))?)?;
+    t.set(
+        "GetInstanceSettings",
+        lua.create_function(move |lua, ()| {
+            let w = state(lua);
+            let r = lua.create_table()?;
+            r.set("bWorldForcesLevelScaling", w.forces_level_scaling)?;
+            r.set("eWorldDifficulty", w.difficulty)?;
+            Ok(r)
+        })?,
+    )?;
+    t.set(
+        "GetPendingRemovalWarningRemaining",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.removal_seconds_left())))?,
+    )?;
+    t.set(
+        "LeavePendingRemovalInstance",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua).filter(|u| u.world_state().removal.is_some()) {
+                u.push_request(ClientRequest::LeavePendingRemoval(LeavePendingRemovalInstance {}));
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set("IsNavPointSet", lua.create_function(move |lua, ()| Ok(state(lua).nav_point_set))?)?;
+    t.set(
+        "ClearNavPoint",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                u.world.borrow_mut().nav_point_set = false;
+                u.fire("NavPointCleared", Vec::new());
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}

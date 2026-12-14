@@ -415,6 +415,7 @@ impl Session {
                 self.units.set_player(Some(u));
             }
             NetEvent::InstanceSettings(s) => {
+                self.units.world_settings(&s);
                 if s.movement_send_interval_ms > 0 {
                     self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
                 }
@@ -540,6 +541,7 @@ impl Session {
             for r in self.units.drain_requests() {
                 match r {
                     ClientRequest::Resurrect(m) => self.net.send(&m),
+                    ClientRequest::LeavePendingRemoval(m) => self.net.send(&m),
                     ClientRequest::Target(m) => {
                         self.cast_target = m.target_unit_id;
                         self.net.send(&m);

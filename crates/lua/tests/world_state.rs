@@ -1,0 +1,101 @@
+//! 0x00F1 WorldSettings, the pending-removal warning (0x0689, 0x0687, 0x0688), the nav point flag and the `GameLib`
+//! natives over them.
+
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{
+    AnyMessage, CancelPendingWorldRemoval0687, CancelPendingWorldRemoval0688, PendingWorldRemovalWarning,
+    WorldSettings,
+};
+use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval(
+        "t",
+        "require 'GameLib' Log = {} Obj = {} \
+         for _, e in ipairs({'PendingWorldRemovalWarning', 'PendingWorldRemovalCancel', 'NavPointCleared'}) do \
+           Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
+             Log[#Log + 1] = table.concat(a, ':') end \
+           Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> String {
+    rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+}
+
+fn log(rt: &LuaRuntime) -> String {
+    rt.fire_unit_events();
+    eval(rt, "local s = table.concat(Log, ' ') Log = {} return s")
+}
+
+#[test]
+fn world_settings_until_the_next_world() {
+    let (rt, units) = runtime();
+    let read = "local s = GameLib.GetInstanceSettings() \
+                return GameLib.GetWorldDifficulty(), GameLib.GetWorldPrimeLevel(), s.eWorldDifficulty, s.bWorldForcesLevelScaling";
+    // Before 0x00F1: `None` (2).
+    assert_eq!(eval(&rt, read), "Integer(2) Integer(0) Integer(2) Boolean(false)");
+    let settings = WorldSettings { difficulty: 1, prime_level: 3, flags: 0x01, movement_send_interval_ms: 250 };
+    assert!(units.apply(&AnyMessage::WorldSettings(settings)));
+    assert_eq!(eval(&rt, read), "Integer(1) Integer(3) Integer(1) Boolean(true)");
+    // A world change puts the difficulty back to `None`; the rest stays until the next 0x00F1.
+    units.clear();
+    assert_eq!(eval(&rt, read), "Integer(2) Integer(3) Integer(2) Boolean(true)");
+}
+
+#[test]
+fn the_removal_warning_counts_down_then_cancels() {
+    let (rt, units) = runtime();
+    let left = "return GameLib.GetPendingRemovalWarningRemaining()";
+    assert_eq!(eval(&rt, left), "Integer(0)");
+    // Leaving does nothing without a warning.
+    eval(&rt, "GameLib.LeavePendingRemovalInstance()");
+    assert!(units.drain_requests().is_empty());
+
+    units.set_clock(1000);
+    assert!(units.apply(&AnyMessage::PendingWorldRemovalWarning(PendingWorldRemovalWarning { reason: 2 })));
+    assert_eq!(log(&rt), r#"String("PendingWorldRemovalWarning:2")"#);
+    // No GameFormula row 1123: the 30 s fallback, in whole seconds.
+    assert_eq!(eval(&rt, left), "Integer(30)");
+    units.set_clock(1999);
+    assert_eq!(eval(&rt, left), "Integer(29)");
+    eval(&rt, "GameLib.LeavePendingRemovalInstance()");
+    assert!(matches!(units.drain_requests().as_slice(), [ClientRequest::LeavePendingRemoval(_)]));
+    units.set_clock(30_999);
+    assert_eq!(eval(&rt, left), "Integer(0)");
+    assert_eq!(log(&rt), "String(\"\")");
+    units.set_clock(31_000);
+    assert_eq!(log(&rt), r#"String("PendingWorldRemovalCancel")"#);
+    assert_eq!(eval(&rt, left), "Integer(0)");
+}
+
+#[test]
+fn the_server_cancels_the_warning() {
+    let (rt, units) = runtime();
+    for cancel in [
+        AnyMessage::CancelPendingWorldRemoval0687(CancelPendingWorldRemoval0687 {}),
+        AnyMessage::CancelPendingWorldRemoval0688(CancelPendingWorldRemoval0688 {}),
+    ] {
+        assert!(units.apply(&AnyMessage::PendingWorldRemovalWarning(PendingWorldRemovalWarning { reason: 0 })));
+        assert!(units.apply(&cancel));
+        assert_eq!(log(&rt), r#"String("PendingWorldRemovalWarning:0 PendingWorldRemovalCancel")"#);
+        assert_eq!(eval(&rt, "return GameLib.GetPendingRemovalWarningRemaining()"), "Integer(0)");
+    }
+}
+
+#[test]
+fn clearing_the_nav_point() {
+    let (rt, _) = runtime();
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+    eval(&rt, "GameLib.ClearNavPoint()");
+    assert_eq!(log(&rt), r#"String("NavPointCleared")"#);
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+}
