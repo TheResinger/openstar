@@ -11,6 +11,7 @@
 
 mod backdrop;
 mod charscreen;
+mod collision;
 mod config;
 mod costume;
 mod dye;

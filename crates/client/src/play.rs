@@ -11,9 +11,11 @@
 //!   emulator (WORLD_LOADING.md).
 //! - The player is drawn as its costume, the one character select showed,
 //!   playing the `ModelSequence.tbl` sequence for how it moves (stand, run,
-//!   walk backwards, strafe; see [`Motion`]). It follows the terrain with no
-//!   collision: on a structure (a bridge, a city floor) it walks on the
-//!   ground below it.
+//!   walk backwards, strafe; see [`Motion`]).
+//! - It collides as the client's mover does ([`crate::collision`]): the
+//!   terrain's triangles and the props' collision meshes, with a swept
+//!   ellipsoid that slides, steps and falls. Its box, gravity and the
+//!   walkable slope are **PROVISIONAL**.
 //! - Controls and camera are our own (**PROVISIONAL**, not the client's):
 //!   W/S/A/D or the arrows walk relative to the camera, a mouse drag turns the
 //!   camera and the wheel zooms.
@@ -28,6 +30,8 @@ use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_protocol::{ClientEntityCommand, EntityCommand, OpCode};
 use openstar_vfs::area::{self, Area};
+
+use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -40,6 +44,11 @@ use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 /// Walking speed, the headless client's (under the emulator's speed check).
 const WALK_SPEED: f32 = 7.0;
 /// Movement send interval until `ServerInstanceSettings` gives one.
+/// The player's collision box: half its width and its height.
+/// **PROVISIONAL**: the box the client gives the mover for the player
+/// (`FUN_1407b6330` reads it at +0x20 / +0x30) is not traced.
+const PLAYER_HALF_WIDTH: f32 = 0.4;
+const PLAYER_HEIGHT: f32 = 1.8;
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
 /// The camera's vertical field of view. **PROVISIONAL**: not traced.
 const FOV_Y_DEG: f32 = 60.0;
@@ -139,6 +148,11 @@ pub struct WorldSession {
     streamer: Streamer,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
+    /// The props' collision meshes placed around the player.
+    collision: CollisionWorld,
+    /// The player's shape and its state between moves.
+    mover: Mover,
+    body: Body,
     /// Models read and waiting for their upload, and how many were uploaded.
     models: VecDeque<LoadedModel>,
     models_uploaded: usize,
@@ -200,6 +214,9 @@ impl WorldSession {
             fs,
             streamer,
             areas: HashMap::new(),
+            collision: CollisionWorld::default(),
+            mover: Mover::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT),
+            body: Body { position, fall_speed: 0.0, grounded: true },
             models: VecDeque::new(),
             models_uploaded: 0,
             loading: true,
@@ -288,6 +305,7 @@ impl WorldSession {
                 if let Some(p) = c.position() {
                     log::info!("world: the server moved us to {p:?}");
                     self.position = Vec3::from_array(p);
+                    self.body = Body { position: self.position, fall_speed: 0.0, grounded: true };
                     self.sent = Some((self.position, self.yaw));
                 }
             }
@@ -361,11 +379,12 @@ impl WorldSession {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
                 log::info!(
-                    "world {} loaded in {:.1?}: {} tiles, {} props, {} models{}",
+                    "world {} loaded in {:.1?}: {} tiles, {} props ({} colliding), {} models{}",
                     self.def.id,
                     self.loading_since.elapsed(),
                     stats.tiles,
                     stats.props,
+                    self.collision.colliding_props(),
                     stats.models,
                     if props { String::new() } else { format!(" ({tiles} tiles still queued; gave up waiting for props)") },
                 );
@@ -383,6 +402,7 @@ impl WorldSession {
             }
             for t in &far {
                 self.areas.remove(t);
+                self.collision.remove_tile(*t);
             }
         }
         for loaded in self.streamer.poll() {
@@ -395,9 +415,13 @@ impl WorldSession {
                     if let Some(scene) = gfx.scene_mut() {
                         scene.world_add_tile(&tile);
                     }
+                    self.collision.add_tile(tile.id, &tile.area);
                     self.areas.insert(tile.id, tile.area);
                 }
-                Loaded::Model(m) => self.models.push_back(*m),
+                Loaded::Model(m) => {
+                    self.collision.add_model(&m.path, m.model.as_ref());
+                    self.models.push_back(*m);
+                }
             }
         }
         let budget = if self.loading { LOADING_UPLOAD_BUDGET } else { UPLOAD_BUDGET };
@@ -435,16 +459,19 @@ impl WorldSession {
         let held = |codes: &[KeyCode]| codes.iter().any(|c| self.keys.contains(c));
         let ahead = held(&[KeyCode::KeyW, KeyCode::ArrowUp]) as i32 - held(&[KeyCode::KeyS, KeyCode::ArrowDown]) as i32;
         let side = held(&[KeyCode::KeyD, KeyCode::ArrowRight]) as i32 - held(&[KeyCode::KeyA, KeyCode::ArrowLeft]) as i32;
-        if ahead == 0 && side == 0 {
-            return Motion::Stand;
-        }
         let (sy, cy) = self.cam_yaw.sin_cos();
         let forward = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
-        let dir = (forward * ahead as f32 + right * side as f32).normalize();
-        self.position += dir * WALK_SPEED * dt;
-        if let Some(ground) = self.height_at(self.position.x, self.position.z) {
-            self.position.y = ground;
+        let dir = (forward * ahead as f32 + right * side as f32).normalize_or_zero();
+        // Hold still while the ground under us is not loaded, or we would
+        // fall through it.
+        if self.height_at(self.body.position.x, self.body.position.z).is_some() {
+            let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
+            self.mover.advance(&mut self.body, dir * WALK_SPEED * dt, dt, &triangles);
+            self.position = self.body.position;
+        }
+        if ahead == 0 && side == 0 {
+            return Motion::Stand;
         }
         // yaw = atan2(−dx, −dz) faces along (dx, dz) (`headless::yaw_towards`).
         let facing = |d: Vec3| (-d.x).atan2(-d.z);
