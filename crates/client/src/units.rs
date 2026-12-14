@@ -32,6 +32,9 @@ const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
+const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
+const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
+const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
@@ -98,6 +101,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut spell_texts = HashMap::new();
     let mut ui_texts = HashMap::new();
     let mut creature_names = HashMap::new();
+    let mut level_up_unlocks = HashMap::new();
+    let mut world_zones = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -112,6 +117,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cc_states = cc_state_names(fs, &text);
                 cast_results = cast_result_rows(fs, &text);
                 vitals = vital_names(fs, &text);
+                level_up_unlocks = level_up_unlock_rows(fs, &text);
+                world_zones = world_zone_rows(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -146,11 +153,65 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_open_tag_creatures(open_tag)
         .with_ui_texts(ui_texts)
         .with_creature_names(creature_names)
+        .with_level_up_unlocks(level_up_unlocks)
+        .with_world_zones(world_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// `WorldZone.tbl` by `ID`: the name (`localizedTextIdName`) as text and `parentZoneId`, which `FUN_14053b190`
+/// walks for the zone's name.
+fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::zone::ZoneRow> {
+    let Some(t) = table(fs, WORLD_ZONE) else { return HashMap::new() };
+    let Some([id, name, parent]) = columns(&t, WORLD_ZONE, ["ID", "localizedTextIdName", "parentZoneId"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| (t.u32(r, id), openstar_lua::zone::ZoneRow { name: text(t.u32(r, name)), parent: t.u32(r, parent) }))
+        .collect()
+}
+
+/// `LevelUpUnlock.tbl` by `ID`, with the type's header (`LevelUpUnlockType.localizedTextId`) and the description as
+/// text.
+fn level_up_unlock_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::level_up::LevelUpUnlockRow> {
+    let (Some(t), Some(types)) = (table(fs, LEVEL_UP_UNLOCK), table(fs, LEVEL_UP_UNLOCK_TYPE)) else { return HashMap::new() };
+    let Some([tid, tname]) = columns(&types, LEVEL_UP_UNLOCK_TYPE, ["ID", "localizedTextId"]) else { return HashMap::new() };
+    let headers: HashMap<u32, String> = (0..types.row_count).map(|r| (types.u32(r, tid), text(types.u32(r, tname)))).collect();
+    let Some([id, system, level, kind, desc, icon, prereq, value]) = columns(
+        &t,
+        LEVEL_UP_UNLOCK,
+        [
+            "ID",
+            "levelUpUnlockSystemEnum",
+            "level",
+            "levelUpUnlockTypeId",
+            "localizedTextIdDescription",
+            "displayIcon",
+            "prerequisiteId",
+            "levelUpUnlockValue",
+        ],
+    ) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::level_up::LevelUpUnlockRow {
+                id: t.u32(r, id),
+                system: t.u32(r, system),
+                level: t.u32(r, level),
+                type_id: t.u32(r, kind),
+                header: headers.get(&t.u32(r, kind)).cloned().unwrap_or_default(),
+                description: text(t.u32(r, desc)),
+                icon: t.str(r, icon),
+                prerequisite: t.u32(r, prereq),
+                value: t.u32(r, value),
+            };
+            (row.id, row)
+        })
+        .collect()
 }
 
 /// `Creature2.localizedTextIdName` by `ID`, as text (what `FUN_14045b030` names a creature).

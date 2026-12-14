@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AccountItemLib, AddonStatus, GroupLib, MatchingGameLib, PublicEventLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathMissionLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
+use openstar_lua::{rez_type, AccountItemLib, CsisLib, AddonStatus, GroupLib, MatchingGameLib, PublicEventLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathMissionLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -231,6 +231,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
+    session.zones = fs.clone().map(crate::world::ZoneProbe::new);
     session.wait_in_world()?;
     info.loaded.set(true);
 
@@ -300,6 +301,8 @@ struct Session {
     /// The walk a `verify` is checking: where we should end up, and how far.
     verify: Option<([f32; 3], f32)>,
     failures: Vec<String>,
+    /// The terrain zone under our unit, read each loop (`None` without game data).
+    zones: Option<crate::world::ZoneProbe>,
 }
 
 /// Which combat events the session prints.
@@ -353,6 +356,7 @@ impl Session {
             last_where: None,
             verify: None,
             failures: Vec::new(),
+            zones: None,
         }
     }
 
@@ -483,6 +487,10 @@ impl Session {
         let mut last_frame = Instant::now();
         loop {
             self.units.set_clock(self.started.elapsed().as_millis() as u32);
+            // FUN_14053a990 compares the unit's zone with the world's every frame (`SubZoneChanged`).
+            if let Some(zones) = &mut self.zones {
+                self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
+            }
             loop {
                 match self.net.events.try_recv() {
                     Ok(ev) => self.on_event(ev)?,
@@ -1355,6 +1363,12 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     }
     if let Err(e) = runtime.register(PublicEventLib) {
         println!("PublicEvent unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(StorefrontLib) {
+        println!("StorefrontLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CsisLib) {
+        println!("CSIsLib unavailable: {e}");
     }
     if let Err(e) = runtime.register(PathMissionLib) {
         println!("PathMission unavailable: {e}");

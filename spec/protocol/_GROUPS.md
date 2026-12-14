@@ -307,7 +307,8 @@ Many messages carry a u32 right after `group_id` that **no handler reads** (`unk
 | 4 | 4 | bits | `threshold_quality` | |
 | 5 | 2 | bits | `harvest_rule` | |
 
-- Event `Group_LootRulesChanged()`; GroupDisplay diffs `GroupLib.GetLootRules()` against its copy and prints the change. Status: derived.
+- Sets group+0x28 / +0x2C / +0x30 / +0x34 on the primary or secondary group whose id matches; event `Group_LootRulesChanged()` for the primary only. GroupDisplay diffs `GroupLib.GetLootRules()` against its copy and prints the change. Status: derived.
+- `GroupLib.GetLootRules()` (`0x140744210`) returns {eNormalRule, eThresholdRule, eThresholdQuality, eHarvestRule} from the primary's +0x28..+0x34; without a primary group it returns {1, 2, 3, 0}. Status: derived.
 
 ### 0x0410 GroupFlagsChanged (S2C)
 - read FUN_140083850; handler FUN_140602ca0 (case 0x1403f05ee).
@@ -382,7 +383,7 @@ Many messages carry a u32 right after `group_id` that **no handler reads** (`unk
 ### 0x044C GroupReadyCheckStarted (S2C)
 - read FUN_140084450; handler FUN_140603970 (case 0x1403f0815). Primary group only.
 - Fields: `group_id` u64, `initiator` CharacterIdentity, `message` wstring.
-- Starts the client's ready-check timer (manager+0x60): `GameFormula` row 1128 `dataint0` = **15000 ms** (60000 when the row is missing). Fires `Group_ReadyCheck(nMemberIdx, strMessage)` (`iS`). When the timer ends: `Group_ReadyCheckCooldownExpired()`. While it runs `GroupLib.IsReadyCheckOnCooldown()` is true and 0x044A is not sent.
+- Starts the client's ready-check timer (manager+0x60): `GameFormula` row 1128 `dataint0` = **15000 ms** (60000 when the row is missing). Fires `Group_ReadyCheck(nMemberIdx, strMessage)` (`iS`). When the timer ends: `Group_ReadyCheckCooldownExpired()`. While it runs `GroupLib.IsReadyCheckOnCooldown()` (`0x140743d30`: a primary group and manager+0x70 nonzero) is true and 0x044A is not sent. `nMemberIdx` is the initiator's index in the primary's member list plus one (`FUN_140605420`, -1 when absent, so 0).
 - **There is no ready-check result message.** RaidFrameReady shows the popup for 14 s, polls `GetGroupMember(i).bHasSetReady / bReady` every second, and closes when all members have answered, on the cooldown event, or after 16 s, then prints the list of members not ready. The answers arrive as 0x0437.
 - Status: derived. Who clears bReady / bHasSetReady before a new check: not in the client (candidate: the server, with 0x0437 per member).
 

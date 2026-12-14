@@ -1,12 +1,12 @@
-//! The groups (0x0427, 0x042D, 0x0405, 0x0450, 0x0447, 0x0410, 0x0462, 0x0414) and the `GroupLib` getters.
+//! The groups (0x0427, 0x042D, 0x0405, 0x0450, 0x0447, 0x0410, 0x0462, 0x0414, 0x042F, 0x044C) and the `GroupLib` getters.
 
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, CharacterIdentity, GroupFlagsChanged, GroupInfo, GroupInstanceDifficultyChanged, GroupJoined,
-    GroupLeaderChanged, GroupLeft, GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberInfo,
-    GroupMemberRemoved, WString,
+    GroupLeaderChanged, GroupLeft, GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded,
+    GroupMemberInfo, GroupMemberRemoved, GroupReadyCheckStarted, WString,
 };
 use openstar_lua::{GroupLib, LuaRuntime, Units};
 
@@ -19,7 +19,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         "t",
         "require 'GroupLib' Log = {} Obj = {} \
          for _, e in ipairs({'Group_Join', 'Group_Left', 'Group_Add', 'Group_Remove', 'Group_MemberPromoted', \
-         'Group_FlagsChanged'}) do \
+         'Group_FlagsChanged', 'Group_LootRulesChanged', 'Group_ReadyCheck', 'Group_ReadyCheckCooldownExpired'}) do \
            Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
              Log[#Log + 1] = table.concat(a, ':') end \
            Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
@@ -172,4 +172,59 @@ fn leader_flags_and_difficulty() {
         ..Default::default()
     }));
     assert_eq!(eval(&rt, "return GroupLib.GetInstanceDifficulty()"), "Integer(1)");
+}
+
+const LOOT: &str = "local r = GroupLib.GetLootRules() \
+     return r.eNormalRule, r.eThresholdRule, r.eThresholdQuality, r.eHarvestRule";
+
+#[test]
+fn loot_rules_default_then_follow_the_primary() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, LOOT), "Integer(1) Integer(2) Integer(3) Integer(0)");
+    join(&units, 7, 0x1);
+    log(&rt);
+    let change = |id| {
+        AnyMessage::GroupLootRulesChanged(GroupLootRulesChanged {
+            group_id: id,
+            loot_rule: 4,
+            threshold_rule: 5,
+            threshold_quality: 6,
+            harvest_rule: 2,
+            ..Default::default()
+        })
+    };
+    assert!(units.apply(&change(7)));
+    assert_eq!(log(&rt), r#"String("Group_LootRulesChanged")"#);
+    assert_eq!(eval(&rt, LOOT), "Integer(4) Integer(5) Integer(6) Integer(2)");
+    // Another group's id changes nothing and fires nothing.
+    assert!(units.apply(&change(8)));
+    assert_eq!(log(&rt), r#"String("")"#);
+}
+
+#[test]
+fn ready_check_runs_its_cooldown() {
+    let (rt, units) = runtime();
+    let start = |id| {
+        AnyMessage::GroupReadyCheckStarted(GroupReadyCheckStarted {
+            group_id: id,
+            initiator: who(2),
+            message: WString::from("ready?"),
+        })
+    };
+    // Without a primary group nothing starts.
+    assert!(units.apply(&start(7)));
+    assert_eq!(eval(&rt, "return GroupLib.IsReadyCheckOnCooldown()"), "Boolean(false)");
+    join(&units, 7, 0x1);
+    log(&rt);
+    units.set_clock(1000);
+    assert!(units.apply(&start(7)));
+    // Bob (character 2) sorts after Me (1): index 2.
+    assert_eq!(log(&rt), r#"String("Group_ReadyCheck:2:ready?")"#);
+    assert_eq!(eval(&rt, "return GroupLib.IsReadyCheckOnCooldown()"), "Boolean(true)");
+    // No GameFormula row 1128: the 60 s fallback.
+    units.set_clock(60_999);
+    assert_eq!(eval(&rt, "return GroupLib.IsReadyCheckOnCooldown()"), "Boolean(true)");
+    units.set_clock(61_000);
+    assert_eq!(eval(&rt, "return GroupLib.IsReadyCheckOnCooldown()"), "Boolean(false)");
+    assert_eq!(log(&rt), r#"String("Group_ReadyCheckCooldownExpired")"#);
 }
