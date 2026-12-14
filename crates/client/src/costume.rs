@@ -1,7 +1,7 @@
 //! Character costume assembly: turn a character's stored appearance into the
 //! base body plus the per-slot pieces (face/eyes/ears/hair/tail) that make up
 //! the visible figure, and composite the character's **skin atlas**. See
-//! `CHARACTER_CUSTOMIZATION.md` for the data chain.
+//! `CHARACTERS.md` for the data chain.
 //!
 //! The server character summary's `appearance` list already carries the resolved
 //! `itemDisplayId` per body slot, so to DISPLAY a character we only need

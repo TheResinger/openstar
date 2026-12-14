@@ -18,8 +18,9 @@ through `openstar-ui` and our Vulkan renderer. After character select the
 client enters the world. It streams and draws the terrain, props and sky,
 and the player's character walks with blended animation and collision,
 sending its movement to the server. A headless mode does the same without a
-window. Not built yet: other entities, in-game UI, character create/delete
-and gameplay. `README.md` has the user-facing summary.
+window, and also tracks the units around the player and their combat and
+casts abilities. Not built yet: drawing other entities, in-game UI,
+character create/delete and most other gameplay. `README.md` has the user-facing summary.
 
 ## Workspace layout
 
@@ -55,8 +56,8 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
 - `ARCHIVE_FORMAT.md`: `.index`/`.archive` format.
 - `WORLD_LOADING.md`: what `ServerChangeWorld` carries and how the client turns
   a world id into files (World.tbl, `.map`, `.area` tiles, loading screen).
-- `CHARACTER_CUSTOMIZATION.md`: how appearance data resolves to models and textures.
-- `CHARACTER_RENDER_TODO.md`: open character rendering issues, plus debugging tips.
+- `CHARACTERS.md`: how appearance data resolves to models and textures, then
+  the open character rendering issues, plus debugging tips.
 - `spec/`: the client's protocol and game rules, reverse-engineered from the
   binary. `spec/protocol/<opcode>-<Name>.md` has one spec per message,
   `spec/rules/*.md` the client-side game rules (combat formulas, spell effects,
@@ -113,8 +114,11 @@ you reverse something new, write it into `spec/` in the same format. Generated
 code (`crates/wire/src/generated`, `docs/lua_api_catalogue.md`) is regenerated,
 never hand-edited: extend `tools/gen_wire.py` when it cannot express a layout.
 
-The imported crates `openstar-wire`, `openstar-tables` and `openstar-nav` are MIT
-licensed; keep each crate's `LICENSE` file with its code.
+Openstar is MIT licensed (`LICENSE`). The spec and the crates `openstar-wire`,
+`openstar-tables` and `openstar-nav` were imported from `wildstar-rs-client-sdk`
+by the Nexus Ascension Contributors (MIT); `NOTICE.md` records the attribution.
+Keep each imported crate's `LICENSE` file with its code, and update
+`NOTICE.md` if more of that work is imported.
 
 ## Build, test, run
 

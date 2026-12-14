@@ -2,7 +2,9 @@
 
 Reimplementation of the WildStar client (`Client64/WildStar64.exe`) as a Rust +
 Vulkan application. This file records what has been recovered from the shipped
-binary and how the Rust project maps onto it.
+binary and how the Rust project maps onto it. The protocol and game rules
+themselves are specified in `spec/`; the crates are listed in `AGENTS.md`
+("Workspace layout").
 
 ## Target binary
 
@@ -26,7 +28,7 @@ this repo is decompiler output, not original source.
 | Video | `bink2w64.dll` (Bink) | not implemented |
 | Game transport | **WS2_32** raw TCP, class `CNetworkDriverIOCompletion` (IOCP/overlapped) | `openstar-net` (blocking I/O thread per connection) |
 | Platform / auth | **STS** = NCSoft Platform (`CNpStsConnectionManager`, `IStsUniTxn`), over **WinHTTP**; `StsConnLib64.MT.dll` | `openstar-net::sts`, implemented (below) |
-| Crypto | statically linked (only `WINTRUST` imported — Authenticode) → custom packet crypto | `openstar-protocol`: `PacketCrypt`, SRP6, RC4, implemented (below) |
+| Crypto | statically linked (only `WINTRUST` imported — Authenticode) → custom packet crypto | `openstar-wire::cipher` (frames), `openstar-protocol` SRP6 + RC4 (STS), implemented (below) |
 | Platform integration | `steam_api64.dll` | out of scope |
 
 ### Game transport — confirmed facts
@@ -57,224 +59,54 @@ Decompiled from the `0x14033xxxx` region:
 - Config keys `authServer` / `ncClientAuthServer`; realm handling via
   `GetRealmList`, `RealmListChanged`, `TransferDestinationRealmList`.
 - **No IP addresses are hard-coded** in the string table — the server host comes
-  from configuration. Pointing Openstar at `192.168.1.11` is therefore a config
+  from configuration. Pointing Openstar at a server is therefore a config
   value (`config/client.toml`), not a binary patch.
 
-## Send/receive path decompiled — the header is NOT in the socket layer
+## Protocol and login
 
-Tracing `WSASend`/`WSARecv` out of `CNetworkDriverIOCompletion`:
+The wire protocol is specified message by message in `spec/protocol/`; the
+machinery shared by all messages has its own files there. This section only
+maps them to the code.
 
-- **Send** (`FUN_14033c7e0`, the `WSASend` wrapper): gathers up to **16** queued
-  buffers into a `WSABUF[]` and sends them. Each buffer's length is computed as
-  `*(buf+0x20) - *(buf+0x10)` (write-pos − read-pos). It writes **no length and
-  no opcode** — it ships whatever bytes are already in the buffers. The
-  connection's public `Send` (`FUN_14033cb10`) just appends a finished buffer to
-  the outgoing list at `conn+0x180` and flushes. `Send` lives in a **secondary
-  "sender" interface vtable at `0x140b64a50`** (separate from the IOCP vtable at
-  `0x140b64a88`).
-- **Receive** (`FUN_14033bf90` posts `WSARecv` into a ring buffer at `conn+0x140`);
-  the completion handler just advances the buffer — it does not parse framing.
+| Topic | Spec | Code |
+|-------|------|------|
+| Socket layer: plain TCP, Nagle off, an opaque byte stream (`FUN_14033c7e0` sends queued buffers, writes no header) | [`_MACHINERY.md`](spec/protocol/_MACHINERY.md) | `net::conn` |
+| Frames `[u32 size incl. header][u16 opcode]`, LSB-first bit stream, wide strings | `_MACHINERY.md` sections 2–3 | `wire::{frame, bits}` |
+| Startup and session `FrameCipher` (seed `0xd283f5b34a8dc685`, rekey from the session GUID after 0x058F) | [`_CIPHER.md`](spec/protocol/_CIPHER.md) | `wire::cipher` |
+| Envelopes: C2S `0x0244{m}`, in the world `0x0244{0x038C{selector, m}}`; S2C `0x0076{m}` (login) / `0x03DC{m}` (realm) | `_MACHINERY.md` | `wire::envelope`, `wire::route` |
+| STS login (port 6600): `STS/1.0` lines, SRP6 (1024-bit N, SHA-256, LE operands), RC4 after KeyData, game token | [`_STS.md`](spec/protocol/_STS.md), `_STS-SRP-vector.txt` | `net::sts`, `protocol::{srp6, rc4}` |
+| Hello and realm login: 0x0003 ServerHello (build 16042, table hash `0x097998A0`), 0x0592 LoginRequest, 0x0591 / 0x03DB / 0x063D, 0x058F SessionAuth | the per-opcode specs | `net::conn` |
+| Transport ping every 500 ms once answered | [`_TRANSPORT-PING.md`](spec/protocol/_TRANSPORT-PING.md) | `net::conn` |
+| Character list 0x0117, select 0x07DD, world entry 0x00AD → 0x00F2 → 0x0061 | [`_WORLD-ENTRY.md`](spec/protocol/_WORLD-ENTRY.md) | `protocol::pregame`, `WORLD_LOADING.md` |
 
-**Conclusion: the game TCP connection is an opaque byte stream. The packet
-header is a property of the message-serialization layer above the socket, not of
-the transport.** This corrects the earlier assumption that the framing could be
-read off the `WSASend` call.
+Every message body comes from `openstar-wire` (generated from `spec/protocol`,
+re-exported by `openstar-protocol` as `wire`); `openstar-net` seals and opens
+every frame through it and hands each S2C message it does not handle itself to
+the client as a typed `NetEvent::Message(AnyMessage)`. The spec's message names
+(`LoginRequest`, `SessionAuth`, `RealmRedirect`, `WorldEntryPrepare`, ...) are
+the ones in the code. Facts the spec does not settle and the code still
+guesses:
 
-### The real framing layer: `PackMessageIntoStream`
+- 0x0592 `unknown_8` is sent as the constant `0x1588` (**PROVISIONAL**: the
+  spec calls it a file-digest accumulator); the hardware blocks are empty.
+- 0x00F2 WorldLoaded is sent at once with zone 0; the real client waits for
+  its assets and 0x00F1 (**PROVISIONAL**).
+- The world server's advertised address is often loopback on a LAN, so the
+  client reuses the configured host with the advertised port.
+- 2-step-verification accounts (`<AuthType>5</AuthType>`) are detected and
+  reported, not driven.
 
-Recovered from the serializer's own diagnostic strings (`.rdata` ~`0x140af1…`):
+The character-select screen is the game's own `Character` and
+`CharacterSelection` addons (`crates/client/src/lua_host.rs`) with a stand-in
+`CharacterScreenLib` (`charscreen.rs`), over World 1559
+"CharacterSelectionLighting", the map the client uses for both PreGame
+screens. The selected character's figure is built from its costume
+(`CHARACTERS.md`).
 
-- `"PackMessageIntoStream -- Serialized Msg <%d, %S> EXCEEDS its maximum network
-  packet size(%u>%u), break it up"` — messages carry an **id/opcode** (`%d`) and
-  a **name** (`%S`); when a serialized message exceeds the max packet size it is
-  **fragmented** ("break it up") across packets.
-- `"Written message size does not match calculated message size, message '%s',
-  (end-start)=%d, msgSize=%d"` — the serializer computes a **message size** and
-  writes it into the stream, then asserts the written span matches.
-- Receive-side bound checks: `"(->%s)[%d] Malformed Packet: bad Message size:
-  [%u>%u]"` and `"Message size approaching failure size: [%u-->%u]"`.
-
-So the on-the-wire model is a **stream of framed records with fragmentation above
-a max packet size**, serialized by a bit/byte-stream writer. The exact field
-widths come from the frame writer itself (below).
-
-## Framing — CONFIRMED (`spec/protocol/_MACHINERY.md` section 3)
-
-The frame writer `FUN_1403355e0` and the receive path give the wire format, and
-the test server's traffic matches it:
-
-- **6-byte frame header: `[u32 size (LE)][u16 opcode (LE)]`**, then payload.
-- `size` **includes the whole header**: `size = 6 + payload_len`, so
-  `payload_len = size - 6`. (The client reads the 4-byte `size`, then reads
-  `size - 4` more bytes = opcode + payload.)
-- **Handshake direction:** on TCP connect the **server sends `ServerHello`
-  (0x0003) first**, a bit-packed greeting
-  ([`spec/protocol/0x0003-ServerHello.md`](spec/protocol/0x0003-ServerHello.md)):
-  `build` u32 = 16042, `realm_id` u32, unread fields (one of them 5 bits wide),
-  `message_table_hash` u32 = 0x097998A0. The client checks only `build` and the
-  hash, then replies with its hello.
-- **Ports:** Auth/STS `6600` and **Realm `23115`** (the test server's, set in
-  `config/client.toml`). The world is entered on the realm connection after
-  0x00AD (`spec/protocol/_MACHINERY.md` section 5).
-- **Key opcodes** (the client's message registry `FUN_14006c290`; one spec file
-  each in `spec/protocol/`): `ServerHello 0x0003`, **`ClientHelloAuth 0x0592`**
-  ([LoginRequest](spec/protocol/0x0592-LoginRequest.md)), `ClientHelloRealm
-  0x058F` ([SessionAuth](spec/protocol/0x058F-SessionAuth.md)),
-  `ServerAuthAccepted 0x0591`, `ServerAuthDenied 0x063D`, `ServerRealmInfo
-  0x03DB`, `ServerRealmMessages 0x0763`, `Ping 0x0000` / `Pong 0x0001` (bare,
-  [`_TRANSPORT-PING.md`](spec/protocol/_TRANSPORT-PING.md)), encrypted wrappers
-  `ServerAuthEncrypted 0x0076` / `ServerRealmEncrypted 0x03DC` /
-  `ClientEncrypted 0x0244`. (Earlier guesses of `0x0004/0x0005/0x0006` were
-  wrong; the realm and auth accept/deny share one opcode each.) The names here
-  are the ones `openstar-protocol` uses; the spec files name some of them
-  differently.
-
-The framing, envelopes, cipher, connection-state router and every message body
-come from `openstar-wire` (generated from `spec/protocol`), which
-`openstar-protocol` re-exports as `wire`; `openstar-net` (`conn.rs`) seals and
-opens every frame through it and hands each S2C message to the client as a
-typed `AnyMessage`. The hand-written codec this section used to describe is
-gone. The spec's message names (`LoginRequest`, `SessionAuth`,
-`RealmRedirect`, `WorldEntryPrepare`, …) are the ones in the code now.
-
-> **Opcode roadmap:** every client→server opcode in the spec index
-> ([`spec/INDEX-opcodes.tsv`](spec/INDEX-opcodes.tsv), direction `C2S` or
-> `BOTH`) is listed in [`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md),
-> grouped by topic, with the implemented ones checked off. Regenerate it with
-> `python tools/gen_server_opcodes.py SERVER_OPCODES_TODO.md`.
-
-## Encryption & realm hello — IMPLEMENTED
-
-From the client's codecs (`spec/protocol/_MACHINERY.md` section 2,
-[`_CIPHER.md`](spec/protocol/_CIPHER.md)) and checked against the test server:
-
-- **Bit-packed stream** (`wire::bits`): a continuous LSB-first bit stream,
-  no byte alignment between fields; LE integers; wide strings are `1-bit
-  extended + 7/15-bit length + UTF-16LE`. Only end-of-packet flushes a partial
-  byte.
-- **`FrameCipher`** (`wire::cipher`): a 16-entry table and an IV from a 64-bit
-  seed; each frame is transformed independently from byte 4 (the size word
-  stays clear). The startup seed is `0xd283f5b34a8dc685`; a realm connection
-  rekeys from the session GUID right after sending 0x058F. The hand-written
-  `PacketCrypt` it replaced produced the same bytes (checked before removal).
-- **Envelopes** (`wire::envelope`): C2S `0x0244{m}` before the world and
-  `0x0244{0x038C{selector, m}}` in it; S2C `0x0076{m}` on the login connection
-  and `0x03DC{m}` on a realm connection, the hello included there. Transport
-  ids 0-2 are bare.
-- **0x0592 LoginRequest** goes out in 0x0244 under the startup cipher
-  ([`0x0592-LoginRequest.md`](spec/protocol/0x0592-LoginRequest.md)):
-  `guid_a` is the STS `UserId`, `guid_b` the game token, the hardware blocks
-  are empty, and `unknown_8` is still the constant `0x1588` (**PROVISIONAL**:
-  the spec calls it a file-digest accumulator). The server replies with 0x0591
-  LoginFlag and 0x03DB RealmRedirect, or 0x063D LoginFailure.
-
-On connecting, the realm server sends its `ServerHello` before any
-credentials. `openstar-net` then performs the full STS login (below), sends the
-real `ClientHelloAuth`, and decrypts the server's replies.
-
-## STS auth — IMPLEMENTED (the full login path)
-
-The real login is a two-connection flow, now implemented end-to-end:
-
-1. **STS auth** (`net::sts`, TCP to port 6600): an HTTP-like `STS/1.0` line
-   protocol. `/Sts/Connect` (no reply) → `/Auth/LoginStart` (returns SRP6 `salt`
-   + `B`) → client computes SRP6 → `/Auth/KeyData` (sends `A` + `M1`; a 200 proves
-   the password). **Both sides switch to RC4** keyed by the SRP6 session key
-   right after the KeyData reply → `/Auth/LoginFinish` → `/Auth/RequestGameToken`
-   returns a GUID `<Token>`. Its 16 bytes (.NET `Guid.ToByteArray` order) are the
-   game token. 2-step-verification accounts (`<AuthType>5</AuthType>`) are
-   detected and reported (not yet driven). Error codes are mapped (3002 bad
-   credentials, 3320 email unverified, 3023 suspended).
-   [`spec/protocol/_STS.md`](spec/protocol/_STS.md) has the client side
-   (`StsConnLib64.MT.dll`).
-2. **SRP6** (`protocol::srp6`): WildStar's variant — 1024-bit `N`, `g=2`,
-   SHA-256, little-endian operands padded to 4-byte boundaries, some digests
-   reversed in 4-byte chunks, session key via RFC-2945 `SHA_Interleave`. The
-   client's computation is in `_STS.md` ("SRP computation checkpoint"), with a
-   test vector in `spec/protocol/_STS-SRP-vector.txt`; logging in to the test
-   server verifies it end to end.
-3. **RC4** (`protocol::rc4`): standard ARC4 (RFC-6229 vector tested); the STS
-   stream cipher after key exchange.
-4. The resulting token feeds `ClientHelloAuth` on the realm connection, so a
-   valid account authenticates all the way to `ServerAuthAccepted`.
-
-## World connection & character select — IMPLEMENTED
-
-After the realm server accepts `ClientHelloAuth`, it sends (encrypted)
-`ServerAuthAccepted` + `ServerRealmInfo` (0x03DB). `ServerRealmInfo` carries the
-world server address/port, the account id, and a **session key**. `openstar-net`
-then:
-
-1. Connects to the world server (port 24000; it reuses the configured host and
-   the advertised port — on a LAN the advertised address is often loopback).
-2. Reads the realm `ServerHello` — wrapped in 0x03DC under the startup
-   cipher.
-3. Sends 0x058F SessionAuth in 0x0244 under the startup cipher:
-   `realm_token`, the session GUID, `u64 0`, the account name, `3`; then
-   rekeys to the session cipher.
-4. Sends 0x07E0 CharacterListRequest.
-5. Parses `ServerCharacterList` (0x0117) — a dense bit-packed structure — into a
-   full `CharacterSummary`: id, name, sex/race/class, faction, level, the two
-   `ItemVisual` lists (appearance then gear: slot/display/colour/dye),
-   world/zone/realm, spawn position + yaw/pitch, path, locked/rename flags,
-   customization `(label, value)` pairs and body-bone sliders. The summary fields
-   drive the list; the visuals + customization are retained for the forthcoming
-   3D character preview.
-6. The client shows the **character-select screen** over the 3D backdrop.
-   World 1559 "CharacterSelectionLighting" is the map WildStar uses for both
-   login and character select. The UI is the game's own `Character` and
-   `CharacterSelection` addons (`crates/client/src/lua_host.rs`), with a
-   stand-in `CharacterScreenLib` (`charscreen.rs`). The selected character
-   stands on the stage in 3D, built from its costume
-   (`CHARACTER_CUSTOMIZATION.md`). Entering the world sends
-   `ClientCharacterSelect` (0x07DD, `character_id u64`, encrypted). Create,
-   delete and rename are not implemented. Dev hook:
-   `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster to work on the screen
-   offline.
-7. The server replies with 0x00AD WorldEntryPrepare, which moves the
-   connection into the world state. The client answers 0x00F2 WorldLoaded
-   (15-bit `zone_id`, sent as 0 and at once; the real client waits for its
-   assets and 0x00F1, **PROVISIONAL**); the server then spawns the player and
-   sends 0x0061 WorldEntered. The client loads and draws the world and the
-   player walks in it (`WORLD_LOADING.md`). Every other message the server
-   sends arrives typed as `NetEvent::Message`. Transport pings go out every
-   500 ms once the previous one was answered (`_TRANSPORT-PING.md`).
-
-## Still to reconstruct
-
-1. **Entities**: decode the entity packets around `ServerChangeWorld`
-   (`ServerEntityCreate`, stats, movement of other units, ...) and draw the
-   other players and creatures. The world itself, the player and its
-   movement are done (`WORLD_LOADING.md`).
-2. **Gameplay messages**: most of the 278 client→server opcodes
-   (`SERVER_OPCODES_TODO.md`), and the in-game native Lua libraries the
-   addons need (`LUA_API.md`).
-3. **Character create, delete and rename**, and realm selection
-   (`RealmSelectScreenLib`).
-4. **2-step verification** keypad (`<AuthType>5</AuthType>` →
-   `/Auth/VerifySecondaryAuth`), for accounts that have it enabled.
-
-## Rust workspace
-
-```
-openstar/
-  config/client.toml        server host, realm + STS ports, data_path
-                            (the game's Patch folder; default ./Patch)
-  crates/wire               generated wire codec (frames, envelopes, cipher,
-                            router, every message)
-  crates/protocol           re-exports wire; pregame views, command helpers,
-                            SRP6, RC4 (no I/O)
-  crates/net                STS auth, realm and world connections
-                            examples/handshake.rs: headless probe
-  crates/vfs                archives, .tex, .m3, .tbl, .area, .sky
-                            examples/vfs_ls.rs: list / extract / inspect
-  crates/ui                 the game's window system (forms, layout, sprites)
-  crates/lua                the addon scripting host and its Lua API
-  crates/client             the `openstar` binary: Vulkan renderer, PreGame
-                            scenes, world streaming, collision, headless client
-```
-
-The per-file breakdown is in `AGENTS.md` ("Workspace layout").
+The client→server opcodes are tracked in
+[`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md), generated from
+[`spec/INDEX-opcodes.tsv`](spec/INDEX-opcodes.tsv) by
+`python tools/gen_server_opcodes.py SERVER_OPCODES_TODO.md`.
 
 ## Client data & textures
 

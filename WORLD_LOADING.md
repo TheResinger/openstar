@@ -1,14 +1,20 @@
 # World loading: how the server tells the client what to load
 
-What the client is told after `ClientCharacterSelect`, and how it turns that
-into files to load. Status: **walkable world**. `ServerChangeWorld` is decoded
-(`protocol::ServerChangeWorld`), reaches the client as
-`NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. The
+What the client is told after 0x07DD CharacterSelect, and how it turns that
+into files to load. Status: **walkable world**. 0x00AD WorldEntryPrepare is
+decoded by `openstar-wire`, turned into `protocol::ChangeWorld` and reaches the
+client as `NetEvent::ChangeWorld`; `net` answers with 0x00F2 WorldLoaded. The
 windowed client then streams and draws the world, and the player's
 character walks in it with animation and collision (below, "Windowed client
-in the world"). The headless client (`openstar --headless`) enters the world
-and moves the player; that was verified against the test server. Other entities
-are not decoded or drawn yet.
+in the world"). The headless client (`openstar --headless`) enters the world,
+moves the player, tracks the units around it and casts; that was verified
+against the test server. The windowed client does not draw other entities
+yet.
+
+Older notes call the messages by the client's internal names
+(`ServerChangeWorld` = 0x00AD, `ServerEntityCreate` = 0x0262,
+`ClientEnteredWorld` = 0x00F2, ...); the code uses the spec's names, given
+next to them in the table below.
 
 ## The short answer
 
@@ -21,8 +27,9 @@ water settings, splines) the client derives from its own data, mainly
 
 Source: [`spec/protocol/_WORLD-ENTRY.md`](spec/protocol/_WORLD-ENTRY.md) (the
 client's load state machine `FUN_1403e8000`, the world dispatcher and the
-world send helper). All are wrapped in `ServerRealmEncrypted` with the session
-key. What the client needs, in order (Openstar's names, then the spec's):
+world send helper), which is the authority on the order; this is a summary.
+All are wrapped in 0x03DC with the session cipher. What the client needs, in
+order (the client's names, then the spec's, which the code uses):
 
 | Packet | What it carries |
 |---|---|
@@ -166,20 +173,25 @@ table):
 The heights, the tile naming and the world coordinates line up. Northern Wilds
 probably stands on a structure.
 
-## What Openstar already has
+## What Openstar has
 
-- `backdrop.rs` resolves World.tbl `assetPath` for the PreGame world (1559) and
-  `vfs::area` reads its `.area` tiles' props and terrain cells. The same path
-  serves any world id (`area::load_tile`, `area::terrain_height`).
+- `world.rs` resolves the World.tbl row (`world::WorldDef`) for any world id,
+  and `vfs::area` reads its `.area` tiles' props and terrain cells
+  (`area::load_tile`, `area::terrain_height`); `backdrop.rs` uses the same path
+  for the PreGame world (1559).
 - `openstar --dump-spawn <world> <x> <y> <z>` reports a position's tile, terrain
   height and `chunkBounds`; `--dump-change-world` prints the same for the
   server's spawn.
-- `protocol::ServerChangeWorld` decodes the packet (unit-tested against the
-  layout in [`0x00AD-WorldEntryPrepare.md`](spec/protocol/0x00AD-WorldEntryPrepare.md),
-  and decoded from the test server on the wire, see "Headless client"; not
-  checked against a capture of the original servers); `net`
-  emits `NetEvent::ChangeWorld` and acks with `ClientEnteredWorld`; the client
-  keeps the last one in `LoginState::world`.
+- 0x00AD is decoded by the generated codec (layout in
+  [`0x00AD-WorldEntryPrepare.md`](spec/protocol/0x00AD-WorldEntryPrepare.md),
+  decoded from the test server on the wire, see "Headless client"; not checked
+  against a capture of the original servers); `net` emits
+  `NetEvent::ChangeWorld` and answers with 0x00F2; the client keeps the last
+  one in `LoginState::world`.
+- Units: 0x0262 RegisterWorldUnit and the unit, spell and ability messages
+  after it feed the `Units` store in `openstar-lua` (`unit_sync`, `cast`,
+  `ability`, `combat_state`), which the Lua `Unit` class reads. The headless
+  client lists them (`units near`, `combat`).
 
 ## Headless client: world entry and movement, verified
 
@@ -546,9 +558,9 @@ props' "has collision" answer.
 1. Run the windowed client in the world against the server. So far the
    world was checked offline (`OPENSTAR_WORLD`), and the movement messages
    through the headless client.
-2. Draw the other entities the server creates (`ServerEntityCreate` and
-   their movement), and trace the client's own camera, movement controls
-   and speeds.
+2. Draw the other entities the server creates (0x0262 and their movement,
+   already tracked in the `Units` store), and trace the client's own camera,
+   movement controls and speeds.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming"), and draw the `_Low` tiles past the view
    distance.
