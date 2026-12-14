@@ -738,6 +738,17 @@ fn bar_cast<R>(lua: &Lua, id: u32, f: impl FnOnce(&Units, Option<&Cast>) -> R) -
 /// The cast-bar getters (`0x140653530`, `0x140654570..0x140654740`).
 fn add_cast_bar<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("IsCasting", |lua, this, ()| Ok(bar_cast(lua, this.0, |_, c| c.is_some())));
+    // 0x140654380 -> FUN_140469530: the cast's spell has a cast bar type (descriptor `+0x2c`,
+    // `Spell4Base.castBarType`) and time left (`cast + 0x194` + `cast + 0x50` past the clock). False for a missing unit.
+    m.add_method("ShouldShowCastBar", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| {
+            c.is_some_and(|c| {
+                u.spell(c.spell4_id).cast_bar_type != 0
+                    && c.started_ms.wrapping_add(c.duration_ms).wrapping_sub(u.clock()) as i32 > 0
+            })
+        })
+        .unwrap_or(false))
+    });
     // `cast + 0x50`.
     m.add_method("GetCastDuration", |lua, this, ()| {
         Ok(bar_cast(lua, this.0, |_, c| c.map_or(0.0, |c| c.duration_ms as i32 as f64)))

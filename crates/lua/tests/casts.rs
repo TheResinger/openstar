@@ -239,6 +239,7 @@ fn lua_cast_bar() {
         v => panic!("{expr} gave {v:?}"),
     };
     assert!(matches!(eval("u:IsCasting()"), mlua::Value::Boolean(false)));
+    assert!(matches!(eval("u:ShouldShowCastBar()"), mlua::Value::Boolean(false)));
     assert_eq!(num("u:GetCastDuration()"), 0.0);
     units.set_clock(10_000);
     units.apply(&start(7, BOLT));
@@ -247,4 +248,9 @@ fn lua_cast_bar() {
     assert_eq!(num("u:GetCastDuration()"), 2000.0);
     assert_eq!(num("u:GetCastElapsed()"), 500.0);
     assert_eq!(num("u:GetCastTotalPercent()"), 25.0);
+    assert!(matches!(eval("u:ShouldShowCastBar()"), mlua::Value::Boolean(true)));
+    // Past the cast's end the bar hides, even before the server ends the cast (FUN_140469530).
+    units.set_clock(12_000);
+    assert!(matches!(eval("u:IsCasting()"), mlua::Value::Boolean(true)));
+    assert!(matches!(eval("u:ShouldShowCastBar()"), mlua::Value::Boolean(false)));
 }
