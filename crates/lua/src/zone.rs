@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use mlua::Lua;
+use mlua::{Lua, Table};
 
 use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
@@ -113,4 +113,14 @@ impl Units {
 /// store attached.
 pub(crate) fn current_zone_name(lua: &Lua) -> String {
     units(lua).map(|u| u.zone_name(u.zone_state().current)).unwrap_or_default()
+}
+
+/// Adds the zone natives to `GameLib`.
+pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // `0x1406fb0c0`: world `+0x74ec`, the zone the frame update last took from the player (0 before any).
+    t.set(
+        "GetCurrentZoneId",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.zone_state().current)))?,
+    )?;
+    Ok(())
 }

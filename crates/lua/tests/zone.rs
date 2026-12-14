@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::ingame::install_ingame_globals;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::zone::ZoneRow;
-use openstar_lua::{LuaRuntime, Units};
+use openstar_lua::{CsisLib, GameInfo, GameLib, LuaRuntime, Units};
 
 fn row(name: &str, parent: u32) -> ZoneRow {
     ZoneRow { name: name.into(), parent }
@@ -24,6 +24,8 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_world_zones(zones));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.register(CsisLib).unwrap();
     install_ingame_globals(rt.lua()).unwrap();
     rt.eval(
         "t",
@@ -103,4 +105,20 @@ fn the_event_names_the_zone_it_settled_in() {
     units.set_clock(1800);
     units.set_player_zone(3);
     assert_eq!(log(&rt), r#"String("3:Celestion")"#);
+}
+
+#[test]
+fn the_zone_id_is_the_one_the_frame_took() {
+    let (rt, units) = runtime();
+    let id = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", "require 'GameLib' return GameLib.GetCurrentZoneId()").unwrap());
+    assert_eq!(id(&rt), "MultiValue([Integer(0)])");
+    units.set_player_zone(2);
+    assert_eq!(id(&rt), "MultiValue([Integer(2)])");
+}
+
+#[test]
+fn no_csi_is_running() {
+    let (rt, _) = runtime();
+    let v = rt.eval("t", "require 'CSIsLib' return CSIsLib.IsCSIRunning(), CSIsLib.ClientSideInteractionType_YesNo").unwrap();
+    assert_eq!(format!("{v:?}"), "MultiValue([Boolean(false), Integer(4)])");
 }
