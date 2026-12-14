@@ -13,8 +13,12 @@ Current scope: login screen (3D planet + skybox), full STS/SRP6 login,
 realm handshake, world connection, and a character-select screen with 3D
 characters (costumes, skin atlas, dyes, animation). Both screens' UI is the
 game's own PreGame Lua addons and form XML, run by `openstar-lua` and drawn
-through `openstar-ui` and our Vulkan renderer. Character create/delete and
-in-world gameplay are not built yet.
+through `openstar-ui` and our Vulkan renderer. After character select the
+client enters the world. It streams and draws the terrain, props and sky,
+and the player's character walks with blended animation and collision,
+sending its movement to the server. A headless mode does the same without a
+window. Not built yet: other entities, in-game UI, character create/delete
+and gameplay. `README.md` has the user-facing summary.
 
 ## Workspace layout
 

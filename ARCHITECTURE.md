@@ -23,10 +23,10 @@ this repo is decompiler output, not original source.
 | Subsystem | In the binary | Openstar plan |
 |-----------|---------------|---------------|
 | Rendering | **DirectX** (`d3dx11_43.dll`, `d3dx9_43.dll`) | **Port to Vulkan** (`ash`) |
-| Video | `bink2w64.dll` (Bink) | out of scope for MVP |
+| Video | `bink2w64.dll` (Bink) | not implemented |
 | Game transport | **WS2_32** raw TCP, class `CNetworkDriverIOCompletion` (IOCP/overlapped) | `openstar-net` (blocking I/O thread per connection) |
-| Platform / auth | **STS** = NCSoft Platform (`CNpStsConnectionManager`, `IStsUniTxn`), over **WinHTTP**; `StsConnLib64.MT.dll` | stubbed for MVP; real STS client later |
-| Crypto | statically linked (only `WINTRUST` imported — Authenticode) → custom packet crypto | TBD once the send path is decompiled |
+| Platform / auth | **STS** = NCSoft Platform (`CNpStsConnectionManager`, `IStsUniTxn`), over **WinHTTP**; `StsConnLib64.MT.dll` | `openstar-net::sts`, implemented (below) |
+| Crypto | statically linked (only `WINTRUST` imported — Authenticode) → custom packet crypto | `openstar-protocol`: `PacketCrypt`, SRP6, RC4, implemented (below) |
 | Platform integration | `steam_api64.dll` | out of scope |
 
 ### Game transport — confirmed facts
@@ -113,7 +113,7 @@ It agrees with the client decompilation, so this is the real wire format:
   AuthVersion u32=16042, RealmId u32, RealmGroupId u32=21, …, ConnectionType **5
   bits** =3 auth / 11 world, AuthMessage u32=0x97998A0, …). The client then
   replies with its hello.
-- **Ports:** Auth/STS `6600`, **Realm `23115`** (MVP target), World `24000`.
+- **Ports:** Auth/STS `6600`, **Realm `23115`**, World `24000`.
 - **Key opcodes** (from the NexusForever `GameMessageOpcode` table the emulator
   is generated from): `ServerHello 0x0003`, **`ClientHelloAuth 0x0592`** (the
   realm hello the client sends), `ClientHelloRealm 0x058F` (world),
@@ -156,10 +156,9 @@ Cross-checked against `bezgelor`'s `bezgelor_crypto` + `bezgelor_protocol`:
   `ServerAuthEncrypted` wrappers (`ServerAuthAccepted` on success, else
   `ServerAuthDenied`).
 
-The MVP "successful handshake" = connect to the realm server and **receive the
-`ServerHello`** frame (reached before any credentials). `openstar-net` now also
-performs the full STS login, sends the real `ClientHelloAuth`, and decrypts the
-server's replies.
+On connecting, the realm server sends its `ServerHello` before any
+credentials. `openstar-net` then performs the full STS login (below), sends the
+real `ClientHelloAuth`, and decrypts the server's replies.
 
 ## STS auth — IMPLEMENTED (the full login path)
 
@@ -205,51 +204,57 @@ then:
    customization `(label, value)` pairs and body-bone sliders. The summary fields
    drive the list; the visuals + customization are retained for the forthcoming
    3D character preview.
-6. The client shows the **character-select screen**, composed over the live 3D
-   backdrop (World 1559 "CharacterSelectionLighting" is the same map WildStar uses
-   for login *and* character select, so the login scene is the char-select stage).
-   A translucent holo roster floats on the left (selectable cards with
-   locked/rename badges, a stubbed "Create New Character"); a bottom bar has
-   **Enter World**, a stubbed Delete, Back, and status. Enter World sends
-   `ClientCharacterSelect` (0x07DD, `character_id u64`, encrypted). The selected
-   character's 3D model (right of the stage) is not rendered yet. Dev hook:
-   `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster to iterate the screen
+6. The client shows the **character-select screen** over the 3D backdrop.
+   World 1559 "CharacterSelectionLighting" is the map WildStar uses for both
+   login and character select. The UI is the game's own `Character` and
+   `CharacterSelection` addons (`crates/client/src/lua_host.rs`), with a
+   stand-in `CharacterScreenLib` (`charscreen.rs`). The selected character
+   stands on the stage in 3D, built from its costume
+   (`CHARACTER_CUSTOMIZATION.md`). Entering the world sends
+   `ClientCharacterSelect` (0x07DD, `character_id u64`, encrypted). Create,
+   delete and rename are not implemented. Dev hook:
+   `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster to work on the screen
    offline.
 7. The server replies with `ServerChangeWorld` (0x00AD) plus the map/entity
    packets. The client acknowledges loading with `ClientEnteredWorld` (0x00F2,
    zero-byte); the server then spawns the player and sends
-   `ServerPlayerEnteredWorld` (0x0061), which the UI shows as **In world**.
-   A small keepalive `Ping` goes out ~twice a second to keep the session alive.
+   `ServerPlayerEnteredWorld` (0x0061). The client loads and draws the world
+   and the player walks in it (`WORLD_LOADING.md`). A small keepalive `Ping`
+   goes out about twice a second to keep the session alive.
 
-## Still to reconstruct (post-MVP)
+## Still to reconstruct
 
-1. **Render the world**: parse the entity/map packets around `ServerChangeWorld`
-   (`ServerPlayerCreate`, entity creates, stats, …) and draw them. The client
-   now reaches *in-world* on the wire, but only shows status — the 3D renderer
-   beyond the egui UI is the remaining work. (Transport, framing and crypto are
-   all in place.)
-2. **2-step verification** keypad (`<AuthType>5</AuthType>` →
+1. **Entities**: decode the entity packets around `ServerChangeWorld`
+   (`ServerEntityCreate`, stats, movement of other units, ...) and draw the
+   other players and creatures. The world itself, the player and its
+   movement are done (`WORLD_LOADING.md`).
+2. **Gameplay messages**: most of the 278 client→server opcodes
+   (`SERVER_OPCODES_TODO.md`), and the in-game native Lua libraries the
+   addons need (`LUA_API.md`).
+3. **Character create, delete and rename**, and realm selection
+   (`RealmSelectScreenLib`).
+4. **2-step verification** keypad (`<AuthType>5</AuthType>` →
    `/Auth/VerifySecondaryAuth`), for accounts that have it enabled.
 
 ## Rust workspace
 
 ```
 openstar/
-  config/client.toml        server target (192.168.1.11), realm + STS ports,
-                            data_path (game data folder; default ./Patch)
-  crates/protocol           framing + opcodes + bit-packing + PacketCrypt +
-                            SRP6 + RC4 + hello/envelope (no I/O)   [unit-tested]
-  crates/net                realm + world TCP handshake, STS auth   [unit-tested]
-                            examples/handshake.rs  — headless probe
-  crates/vfs                KCAP .index/.archive reader + .tex decoder [unit-tested]
-                            examples/vfs_ls.rs — list / extract / decode (find:, tex:)
-  crates/client             winit + ash (Vulkan 1.3) + egui login &
-                            character-select screens; mounts ./Patch at startup
+  config/client.toml        server host, realm + STS ports, data_path
+                            (the game's Patch folder; default ./Patch)
+  crates/protocol           framing, opcodes, bit-packing, PacketCrypt, SRP6,
+                            RC4, message bodies (no I/O)
+  crates/net                STS auth, realm and world connections
+                            examples/handshake.rs: headless probe
+  crates/vfs                archives, .tex, .m3, .tbl, .area, .sky
+                            examples/vfs_ls.rs: list / extract / inspect
+  crates/ui                 the game's window system (forms, layout, sprites)
+  crates/lua                the addon scripting host and its Lua API
+  crates/client             the `openstar` binary: Vulkan renderer, PreGame
+                            scenes, world streaming, collision, headless client
 ```
 
-The MVP goal — *client at the login screen with a successful handshake* — maps to:
-`openstar-client` shows the login form → **Connect** → `openstar-net` performs
-TCP + ClientHello/ServerHello → status reaches `Connected`.
+The per-file breakdown is in `AGENTS.md` ("Workspace layout").
 
 ## Client data & textures
 
