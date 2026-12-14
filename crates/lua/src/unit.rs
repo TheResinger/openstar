@@ -22,6 +22,7 @@ use crate::combat_state::Cooldown;
 use crate::death::DeathTracker;
 use crate::item::ItemInstance;
 use crate::money::Wallet;
+use crate::ui_event::{CastResultRow, CcStateNames, UiEvent};
 use openstar_wire::{ResurrectRequest, TargetUnitChanged};
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
@@ -227,6 +228,14 @@ pub struct Units {
     pub(crate) inventory: RefCell<HashMap<u64, ItemInstance>>,
     /// Messages Lua asked the client to send, until the host sends them.
     requests: RefCell<Vec<ClientRequest>>,
+    /// Apollo events to fire, until the host fires them (`crate::ui_event`).
+    pub(crate) ui_events: RefCell<Vec<UiEvent>>,
+    /// The `cmbtlog.disable*` bits (`world + 0x7ba8`).
+    pub(crate) combat_log_filter: Cell<u32>,
+    /// `CCStates.tbl` names (`localizedTextIdName`) by state, for the combat log's `strState`.
+    pub(crate) cc_state_names: CcStateNames,
+    /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
+    pub(crate) cast_results: HashMap<u32, CastResultRow>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -270,7 +279,23 @@ impl Units {
             wallet: RefCell::new(Wallet::default()),
             inventory: RefCell::new(HashMap::new()),
             requests: RefCell::new(Vec::new()),
+            ui_events: RefCell::new(Vec::new()),
+            combat_log_filter: Cell::new(0),
+            cc_state_names: HashMap::new(),
+            cast_results: HashMap::new(),
         }
+    }
+
+    /// The same store with these crowd-control state names (`CCStates.tbl` `localizedTextIdName`, as text).
+    pub fn with_cc_state_names(mut self, names: CcStateNames) -> Units {
+        self.cc_state_names = names;
+        self
+    }
+
+    /// The same store with these `Spell4CastResult.tbl` rows.
+    pub fn with_cast_results(mut self, rows: HashMap<u32, CastResultRow>) -> Units {
+        self.cast_results = rows;
+        self
     }
 
     /// The same store with these spells' cast rules (`Spell4.tbl` / `Spell4Base.tbl`).

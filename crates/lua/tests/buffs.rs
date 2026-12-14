@@ -38,7 +38,7 @@ fn store() -> Rc<Units> {
         (STRIKE, SpellCast::default()),
     ]);
     let timings = EffectTimings::from_effects([
-        (SHIELD_EFFECT, EffectTiming { duration_ms: 10_000, flags: 0 }),
+        (SHIELD_EFFECT, EffectTiming { duration_ms: 10_000, ..Default::default() }),
         (POISON_EFFECT, EffectTiming::default()),
         (STRIKE_EFFECT, EffectTiming::default()),
     ]);
@@ -194,7 +194,7 @@ fn an_effect_duration_restarts_the_buff_timer() {
 #[test]
 fn an_effect_that_never_ends_gives_a_buff_without_time_remaining() {
     let spells = SpellCasts::from_spells([(SHIELD, SpellCast { beneficial: true, ..Default::default() })]);
-    let timings = EffectTimings::from_effects([(SHIELD_EFFECT, EffectTiming { duration_ms: 0, flags: 2 })]);
+    let timings = EffectTimings::from_effects([(SHIELD_EFFECT, EffectTiming { flags: 2, ..Default::default() })]);
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_spells(spells).with_effect_timings(timings));
     for id in [CASTER, TARGET] {
         units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: id, ..Default::default() }));

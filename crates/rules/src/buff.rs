@@ -115,8 +115,8 @@ impl SpellCast {
     }
 }
 
-/// What a buff reads of one `Spell4Effects` row: the effect record's `+0x38` / `+0x3c`, which `FUN_140567950`
-/// copies from `durationTime` and `flags`.
+/// What the client reads of one `Spell4Effects` row: the effect record's `+0x38` / `+0x3c`, which `FUN_140567950`
+/// copies from `durationTime` and `flags`, and its `effectType`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EffectTiming {
     /// `Spell4Effects.durationTime` in ms: the effect's own duration (the effect's `vtable + 0x48` reads it,
@@ -125,6 +125,9 @@ pub struct EffectTiming {
     /// `Spell4Effects.flags`: bit 1 (`& 2`) never runs out; bit 0 (`& 1`) is read by `FUN_140718120` for the
     /// node's start delay, which no rule here uses.
     pub flags: u32,
+    /// `Spell4Effects.effectType` (`Spell.CodeEnumSpellEffectType`): which effect class handles it, e.g. 8 / 12 /
+    /// 33 / 138 damage and 10 / 118 heals (`spell-effects.md`).
+    pub effect_type: u32,
 }
 
 impl EffectTiming {
@@ -144,9 +147,17 @@ impl EffectTimings {
     /// From a parsed `Spell4Effects.tbl`.
     pub fn from_tbl(tbl: &Tbl) -> Result<EffectTimings, Error> {
         let (id, duration, flags) = (column(tbl, "ID")?, column(tbl, "durationTime")?, column(tbl, "flags")?);
+        let kind = column(tbl, "effectType")?;
         Ok(EffectTimings {
             effects: (0..tbl.row_count)
-                .map(|r| (tbl.u32(r, id), EffectTiming { duration_ms: tbl.u32(r, duration), flags: tbl.u32(r, flags) }))
+                .map(|r| {
+                    let t = EffectTiming {
+                        duration_ms: tbl.u32(r, duration),
+                        flags: tbl.u32(r, flags),
+                        effect_type: tbl.u32(r, kind),
+                    };
+                    (tbl.u32(r, id), t)
+                })
                 .collect(),
         })
     }
@@ -228,12 +239,12 @@ mod tests {
     #[test]
     fn effect_end_prefers_the_server_then_the_table() {
         let s = SpellCast::default();
-        let t = EffectTiming { duration_ms: 5000, flags: 0 };
+        let t = EffectTiming { duration_ms: 5000, ..Default::default() };
         assert_eq!(effect_end_ms(&s, t, 500, 0), 5500);
         assert_eq!(effect_end_ms(&s, t, 500, 3000), 3000);
         let overlapping = SpellCast { property_flags: 1 << 13, ..Default::default() };
         assert_eq!(effect_end_ms(&overlapping, t, 500, 0), 5000);
-        assert_eq!(effect_end_ms(&s, EffectTiming { duration_ms: 0, flags: 2 }, 0, 3000), FOREVER);
+        assert_eq!(effect_end_ms(&s, EffectTiming { flags: 2, ..Default::default() }, 0, 3000), FOREVER);
     }
 
     #[test]

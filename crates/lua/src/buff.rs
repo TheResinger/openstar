@@ -16,6 +16,7 @@ use openstar_rules::buff::{self, class};
 use openstar_rules::SpellCast;
 
 use crate::cast::{CastTarget, CombatEvent};
+use crate::ui_event::EventArg;
 use crate::unit::{units, LuaUnit, Units};
 
 /// One buff entry on a unit (`CBuff`, 0x60 bytes).
@@ -127,6 +128,15 @@ impl Units {
             n.started_ms = now;
         });
         self.events.borrow_mut().push(CombatEvent::BuffAdded { unit, buff_id: id, spell4_id });
+        self.queue_buff("BuffAdded", unit, id);
+    }
+
+    /// Queues buff event `name` for buff `id` of `unit` as it is now.
+    fn queue_buff(&self, name: &'static str, unit: u32, id: u32) {
+        let b = self.buffs.borrow().get(&unit).and_then(|l| l.iter().find(|b| b.id == id).cloned());
+        if let Some(b) = b {
+            self.queue_buff_event(name, unit, &b);
+        }
     }
 
     /// `FUN_140717f00` / the tail of `FUN_140717df0`: adds `delta` stacks to buff `id`; one whose count drops
@@ -143,6 +153,7 @@ impl Units {
         };
         if count > 0 {
             self.events.borrow_mut().push(CombatEvent::BuffUpdated { unit, buff_id: id, count });
+            self.queue_buff("BuffUpdated", unit, id);
         } else {
             self.remove_buff(unit, id);
         }
@@ -164,6 +175,8 @@ impl Units {
             at.map(|i| list.remove(i))
         };
         if let Some(b) = removed {
+            // FUN_1405bbef0 builds the table before the entry is freed.
+            self.queue_buff_event("BuffRemoved", unit, &b);
             self.events.borrow_mut().push(CombatEvent::BuffRemoved { unit, buff_id: id, spell4_id: b.spell4_id });
         }
     }
@@ -339,22 +352,23 @@ impl UserData for LuaSpell {
 /// One buff as `FUN_1405bc680` builds its table: `idBuff`, `unitCaster` and `unitTarget` (when the client knows
 /// them), `splEffect`, `strTooltip`, `fTimeRemaining` (seconds) and `nCount`. **PROVISIONAL**: `strTooltip` is the
 /// text as it is, without the tooltip formatter's substitutions (`CasterItemLevel` and the rest).
-fn buff_table(lua: &Lua, u: &Units, b: &Buff) -> mlua::Result<mlua::Table> {
-    let t = lua.create_table()?;
-    t.set("idBuff", b.id)?;
-    if u.get(b.caster).is_some() {
-        t.set("unitCaster", LuaUnit(b.caster))?;
+fn buff_table(lua: &Lua, u: &Units, b: &Buff) -> mlua::Result<Value> {
+    EventArg::Table(u.buff_fields(b)).into_value(lua)
+}
+
+impl Units {
+    /// The keys of a buff's Lua table (`FUN_1405bc680`), shared by `GetBuffs` and the buff events.
+    pub(crate) fn buff_fields(&self, b: &Buff) -> Vec<(&'static str, EventArg)> {
+        vec![
+            ("idBuff", EventArg::Int(b.id.into())),
+            ("unitCaster", self.unit_arg(b.caster)),
+            ("unitTarget", self.unit_arg(b.target)),
+            ("splEffect", self.spell_arg(b.spell4_id)),
+            ("strTooltip", EventArg::Str(self.spell_text(b.text_id).to_owned())),
+            ("fTimeRemaining", EventArg::Float(self.buff_time_remaining_ms(b) as f32 as f64 * 0.001)),
+            ("nCount", EventArg::Int(b.count.into())),
+        ]
     }
-    if u.get(b.target).is_some() {
-        t.set("unitTarget", LuaUnit(b.target))?;
-    }
-    if b.spell4_id != 0 && u.spells.get(b.spell4_id).is_some() {
-        t.set("splEffect", LuaSpell(b.spell4_id))?;
-    }
-    t.set("strTooltip", u.spell_text(b.text_id))?;
-    t.set("fTimeRemaining", u.buff_time_remaining_ms(b) as f32 as f64 * 0.001)?;
-    t.set("nCount", b.count)?;
-    Ok(t)
 }
 
 /// `Unit:GetBuffs` (`FUN_1406538a0`): `{ arHarmful = {...}, arBeneficial = {...} }`, each newest first; nil for a

@@ -4,10 +4,11 @@
 //! give the cast and buff rules, `Spell4Effects.tbl` the effects' durations and `en-US.bin` the spells' texts,
 //! `Creature2.tbl` the creatures that tag openly, and with `CreatureLevel.tbl`, `Creature2ArcheType.tbl`,
 //! `Creature2Difficulty.tbl`, `Creature2Tier.tbl` and `Creature2OverrideProperties.tbl` the base properties of each
-//! creature (`spec/rules/creature-stats.md`).
+//! creature (`spec/rules/creature-stats.md`). `CCStates.tbl` and `Spell4CastResult.tbl` name the crowd-control
+//! states and cast results the combat events show.
 
 use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, EffectTimings, Formulas, SpellCasts, UnitProperties};
-use openstar_lua::{CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
+use openstar_lua::{CastResultRow, CcStateNames, CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
 use openstar_tables::format::{ColType, Tbl};
 use openstar_vfs::FileSystem;
 use std::collections::HashMap;
@@ -27,6 +28,8 @@ const OVERRIDES: &str = "ClientData://DB/Creature2OverrideProperties.tbl";
 const CURRENCY_TYPE: &str = "ClientData://DB/CurrencyType.tbl";
 const ACCOUNT_CURRENCY_TYPE: &str = "ClientData://DB/AccountCurrencyType.tbl";
 const LANGUAGE: &str = "ClientDataEN://en-US.bin";
+const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
+const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
@@ -91,7 +94,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
         .unwrap_or_default();
     let mut spell_texts = HashMap::new();
-    if let Some(fs) = fs.filter(|_| !spells.is_empty()) {
+    let (mut cc_states, mut cast_results) = (CcStateNames::new(), HashMap::new());
+    if let Some(fs) = fs {
         match language(fs) {
             Ok(lang) => {
                 for id in spells.text_ids() {
@@ -99,6 +103,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                         spell_texts.insert(id, s);
                     }
                 }
+                let text = |id: u32| if id == 0 { String::new() } else { lang.get(id).unwrap_or_default() };
+                cc_states = cc_state_names(fs, &text);
+                cast_results = cast_result_rows(fs, &text);
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
@@ -107,10 +114,13 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
     log::info!(
-        "unit store: {} spells' cast rules, {} effects, {} spell texts, {} open-tag creatures, creature stats {}",
+        "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} open-tag \
+         creatures, creature stats {}",
         spells.len(),
         effect_timings.len(),
         spell_texts.len(),
+        cc_states.len(),
+        cast_results.len(),
         open_tag.len(),
         if creatures.is_some() { "loaded" } else { "missing" }
     );
@@ -118,11 +128,37 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_spells(spells)
         .with_effect_timings(effect_timings)
         .with_spell_texts(spell_texts)
+        .with_cc_state_names(cc_states)
+        .with_cast_results(cast_results)
         .with_open_tag_creatures(open_tag);
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// `CCStates.tbl` `localizedTextIdName` by `ID`, as text.
+fn cc_state_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> CcStateNames {
+    let Some(t) = table(fs, CC_STATES) else { return CcStateNames::new() };
+    let (Some(id), Some(name)) = (t.column_index("ID"), t.column_index("localizedTextIdName")) else {
+        log::warn!("{CC_STATES}: no ID / localizedTextIdName column");
+        return CcStateNames::new();
+    };
+    (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `Spell4CastResult.tbl` by `ID`: `combatMessageTypeEnum` and `localizedTextIdDisplayText` as text.
+fn cast_result_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, CastResultRow> {
+    let Some(t) = table(fs, SPELL4_CAST_RESULT) else { return HashMap::new() };
+    let col = |name: &str| t.column_index(name);
+    let (Some(id), Some(kind), Some(display)) = (col("ID"), col("combatMessageTypeEnum"), col("localizedTextIdDisplayText"))
+    else {
+        log::warn!("{SPELL4_CAST_RESULT}: no ID / combatMessageTypeEnum / localizedTextIdDisplayText column");
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| (t.u32(r, id), CastResultRow { message_type: t.u32(r, kind), text: text(t.u32(r, display)) }))
+        .collect()
 }
 
 /// A currency table's rows by `ID`: `localizedTextId`, `iconName` and, where the table has it, `capAmount`.

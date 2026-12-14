@@ -518,6 +518,14 @@ impl Session {
                 }
             }
             self.print_combat();
+            // The Apollo events the messages raised (`CombatLog*`, `DamageOrHealingDone`, buffs, ...); without
+            // addons they are dropped.
+            match ui {
+                Some(ui) => {
+                    ui.runtime.fire_unit_events();
+                }
+                None => drop(self.units.drain_ui_events()),
+            }
             for r in self.units.drain_requests() {
                 match r {
                     ClientRequest::Resurrect(m) => self.net.send(&m),

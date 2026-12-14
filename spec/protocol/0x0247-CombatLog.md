@@ -114,6 +114,12 @@ caster) is the local player's own unit.
   The two words are the console variables `cmbtlog.disable*` (descriptors at 0x140c4e078 .. 0x140c4e3f8, loaded by
   FUN_1403c2ca0), and they are also what the client reports to the server in fields 1 and 2 of
   [0x00D5](0x00D5-ClientOptionFlags.md): a server may use them to skip entries the client would drop.
+- **Which unit the gate tests.** Headered kinds pass the header's `caster_unit_id` as the gate's unit (R8 at every
+  call site, e.g. `MOV R8D, [RBX + 0x34]` at `0x1403c33c6` for kind 3, `[RBX + 0xc]` at `0x1403c4182` for kind 25,
+  `[RBX + 0x10]` at `0x1403c420a` for kind 26); header-less kinds pass their `unit_id`. So kinds 21, 25, 26 and 35
+  pass only when the local player is the caster `[code]`.
+- **Event arguments.** Every emitter fires its event with one table (format `"T"` at `0x1409eb1ec`, through
+  `FUN_1400ea3e0`) `[code]`.
 - **"Player involved"** (`FUN_14060b170`): the caster or the target must be a unit whose kind (unit+0x80) is 0x14 or
   0x17, or a unit owned (unit+0x2B0) by one. "Unit is player kind" is the same test on the single unit of a
   header-less body. Entries between two creatures are dropped for every kind marked so.
