@@ -37,6 +37,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 - When the spell's `Spell4Base` row has `castMethod == 4` (`spell + 0x70 -> +0x7C == 4`), `FUN_14039a040` sends [0x009B CastAbilitySlotAtPosition](0x009B-CastAbilitySlotAtPosition.md) instead `[code]`.
 - If the controlled unit has an active emote / sit state (`controlled_unit + 0x1CC != 0`), the client first sends `0x037E` with emote `0`, waits for stand-up, then runs queued executor case `4` `[code]`.
 - Movement is flushed before sending (`FUN_1403988d0` calls `FUN_14057a2c0`) `[code]`.
+- **The spell the slot runs:** `FUN_14039a040` takes the entry at `world + 0xA90[slot]` and resolves it with `FUN_1405a4b80(entry, 1)` -> `FUN_1403bad30(world, entry + 0x40, world + 0x6DEC)`: the entry's `Spell4Base` id is looked up in the Ability Book tree `world + 0xAA8`, whose record holds one entry per spec; the current spec `world + 0x6DEC` (clamped to the entry count - 1) picks one, and its `+4` is the `Spell4` id `[code]`. In table terms, the `Spell4.tbl` row whose `spell4BaseIdBaseSpell` is the ability and whose `tierIndex` is its tier in the current spec (tier 0 resolves as tier 1, as `FUN_1407a1440(base, 1)` does for the book's preview) `[table]`. The message itself does not carry the `Spell4` id: the client keeps it on the cast object it binds to the server's [0x07FD SpellStartOwn](0x07FD-SpellStartOwn.md) by `client_cast_id`.
 
 ## Evidence
 

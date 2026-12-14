@@ -215,6 +215,16 @@ Verified against the test server (on localhost, 2026-12-13):
   correction (a `ServerEntityCommand` for our unit with `SetPosition` between two
   `ServerMovementControl`s), which is covered by unit tests only.
 
+Casting (on the test server, 2026-12-14): `abilities` lists the ability list
+the server gave (the location-4 records of 0x025E, tiers from 0x01A0),
+`target nearest` / `approach` pick and walk up to a unit, and `cast <index>`
+sends 0x009A CastAbilitySlot (`press <index>`: 0x04DB AbilityButton down and
+up). The server answers both with 0x07FD / 0x07FF, and the `Spell4` id the
+cast binds to matches the one resolved from `Spell4.tbl` (`spell4BaseIdBaseSpell`
++ `tierIndex`). The units near the test character's spawn took no damage: the
+server aimed every cast at us, so they look like units that cannot be attacked.
+Damage against a hostile creature is not yet seen live.
+
 Not done in the headless client: the player is a point with no physics. It
 keeps the height the server gave it, with no terrain following or collision.
 The windowed client collides (`crates/client/src/collision.rs`, "Collision"

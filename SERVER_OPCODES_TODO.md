@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 8 implemented, 2 partial, 376 to do (of 386 client → server opcodes; 331 have a spec file).
+**Coverage:** 10 implemented, 2 partial, 374 to do (of 386 client → server opcodes; 331 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -64,7 +64,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [ ] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (0/38 done)
+## Combat, spells and abilities  (2/38 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -73,7 +73,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0097` | ActivateTarget | `C2S` | `verified` | [`0x0097-ActivateTarget.md`](spec/protocol/0x0097-ActivateTarget.md) |
 | [ ] | `0x0098` | ActivateUnit | `C2S` | `verified` | [`0x0098-ActivateUnit.md`](spec/protocol/0x0098-ActivateUnit.md) |
 | [ ] | `0x0099` | CastTableSpell | `C2S` | `verified` | [`0x0099-CastTableSpell.md`](spec/protocol/0x0099-CastTableSpell.md) |
-| [ ] | `0x009A` | CastAbilitySlot | `C2S` | `derived` | [`0x009A-CastAbilitySlot.md`](spec/protocol/0x009A-CastAbilitySlot.md) |
+| [x] | `0x009A` | CastAbilitySlot | `C2S` | `derived` | [`0x009A-CastAbilitySlot.md`](spec/protocol/0x009A-CastAbilitySlot.md) |
 | [ ] | `0x009B` | CastAbilitySlotAtPosition | `C2S` | `verified` | [`0x009B-CastAbilitySlotAtPosition.md`](spec/protocol/0x009B-CastAbilitySlotAtPosition.md) |
 | [ ] | `0x009D` | CastSpell | `C2S` | `verified` | [`0x009D-CastSpell.md`](spec/protocol/0x009D-CastSpell.md) |
 | [ ] | `0x00B1` | RequestActionSetChanges | `C2S` | `verified` | [`0x00B1-RequestActionSetChanges.md`](spec/protocol/0x00B1-RequestActionSetChanges.md) |
@@ -96,7 +96,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x01A2` | CommitAmpSpec | `C2S` | `verified` | [`0x01A2-CommitAmpSpec.md`](spec/protocol/0x01A2-CommitAmpSpec.md) |
 | [ ] | `0x0249` | SetCombatLogDisableFlags | `C2S` | `derived` | [`0x0249-SetCombatLogDisableFlags.md`](spec/protocol/0x0249-SetCombatLogDisableFlags.md) |
 | [ ] | `0x0432` | GroupSetTargetMarker | `C2S` | `derived` | [`0x0432-GroupSetTargetMarker.md`](spec/protocol/0x0432-GroupSetTargetMarker.md) |
-| [ ] | `0x04DB` | AbilityButton | `C2S` | `derived` | [`0x04DB-AbilityButton.md`](spec/protocol/0x04DB-AbilityButton.md) |
+| [x] | `0x04DB` | AbilityButton | `C2S` | `derived` | [`0x04DB-AbilityButton.md`](spec/protocol/0x04DB-AbilityButton.md) |
 | [ ] | `0x0617` | MatchCastVoteKick | `C2S` | `derived` | [`0x0617-MatchCastVoteKick.md`](spec/protocol/0x0617-MatchCastVoteKick.md) |
 | [ ] | `0x0624` | MatchCastVoteSurrender | `C2S` | `derived` | [`0x0624-MatchCastVoteSurrender.md`](spec/protocol/0x0624-MatchCastVoteSurrender.md) |
 | [ ] | `0x068A` | ActionBarUnitPetCommand | `C2S` | `derived` | [`0x068A-ActionBarUnitPetCommand.md`](spec/protocol/0x068A-ActionBarUnitPetCommand.md) |

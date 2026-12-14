@@ -15,6 +15,7 @@ use mlua::{Lua, MetaMethod, UserData, UserDataMethods, Value};
 use openstar_rules::unit::prop;
 use openstar_rules::{CombatUnit, Formulas, SpellCasts, UnitProperties};
 
+use crate::ability::Abilities;
 use crate::cast::{Cast, CombatEvent, PendingCast};
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
@@ -156,6 +157,10 @@ pub struct Units {
     units: RefCell<HashMap<u32, UnitState>>,
     /// The local player's unit (`world + 0x78`), which some messages treat apart.
     player: Cell<Option<u32>>,
+    /// The local player's ability list and Ability Book.
+    pub(crate) abilities: RefCell<Abilities>,
+    /// The last client cast id handed out (`DAT_140c1e71c`).
+    pub(crate) next_cast_id: Cell<u32>,
 }
 
 impl Units {
@@ -176,6 +181,8 @@ impl Units {
             defaults,
             units: RefCell::new(HashMap::new()),
             player: Cell::new(None),
+            abilities: RefCell::new(Abilities::default()),
+            next_cast_id: Cell::new(0),
         }
     }
 
@@ -242,6 +249,8 @@ impl Units {
         self.units.borrow_mut().clear();
         self.casts.borrow_mut().clear();
         self.pending.borrow_mut().clear();
+        // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
+        *self.abilities.borrow_mut() = Abilities::default();
     }
 
     /// Adds or replaces unit `id`.

@@ -23,7 +23,7 @@
 //!   and the per-user `Addons.xml`; neither list is traced yet.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::BufRead;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -35,7 +35,7 @@ use openstar_lua::openstar_rules::CombatUnit;
 use openstar_lua::{AddonStatus, CombatEvent, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
-use openstar_protocol::wire::ClientUnitCommands;
+use openstar_protocol::wire::{AnyMessage, ClientUnitCommands};
 use openstar_vfs::FileSystem;
 
 use crate::config::DataConfig;
@@ -173,7 +173,13 @@ commands:
   waitmove              pause until we stop walking
   verify [<m>]          walk <m> metres (default 5) and check the server followed
   units [<id>]          units the server registered; with an id (or `me`), its vitals, level and cast
+  units near [<n>]      the <n> (default 10) nearest units with health, nearest first
   combat [me|all|off]   which combat events to print (default: ours)
+  abilities             our ability list: index, Spell4Base id, tier, Spell4 id
+  target [<id>|nearest|none]  the unit our casts aim at (no argument: show it)
+  approach [<m>]        walk to within <m> metres (default 3) of our target
+  cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
+  press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
   addons                in-game addon report
   lua <code>            run Lua in the in-game UI state
   help                  this text
@@ -260,6 +266,10 @@ struct Session {
     unit: Option<u32>,
     /// The units the server has registered, kept from its unit messages.
     units: Rc<Units>,
+    /// The last position the server gave each other unit (0x0262 / 0x0638 SetPosition).
+    positions: HashMap<u32, [f32; 3]>,
+    /// The unit our casts aim at (0: none).
+    cast_target: u32,
     /// Which combat events to print.
     combat_log: CombatLog,
     /// Whether we control our unit (ServerMovementControl names it).
@@ -315,6 +325,8 @@ impl Session {
             net,
             unit: None,
             units,
+            positions: HashMap::new(),
+            cast_target: 0,
             combat_log: CombatLog::Mine,
             control: false,
             world_id: 0,
@@ -380,6 +392,8 @@ impl Session {
                 self.target = None;
                 // A new world registers its units afresh.
                 self.units.clear();
+                self.positions.clear();
+                self.cast_target = 0;
             }
             NetEvent::PlayerUnit(u) => {
                 self.unit = Some(u);
@@ -408,6 +422,8 @@ impl Session {
                         self.position = p;
                         self.target = None;
                     }
+                } else if let Some(p) = last_position(&c.commands) {
+                    self.positions.insert(c.unit_id, p);
                 }
             }
             NetEvent::Chat(c) => {
@@ -424,6 +440,17 @@ impl Session {
                 }
             }
             NetEvent::Message(m) => {
+                match &*m {
+                    AnyMessage::RegisterWorldUnit(r) => {
+                        if let Some(p) = last_position(&r.entries_98) {
+                            self.positions.insert(r.unit_id, p);
+                        }
+                    }
+                    AnyMessage::UnitDestroy(d) => {
+                        self.positions.remove(&d.unit_id);
+                    }
+                    _ => {}
+                }
                 if !self.units.apply(&m) {
                     log::trace!("net: {} (0x{:04X})", m.name(), m.opcode());
                 }
@@ -661,7 +688,51 @@ impl Session {
             }
             "_verify_walk" => return Ok(self.verify_walk(nums.first().copied().unwrap_or(5.0))),
             "_verify_check" => self.check_verify(),
-            "units" => self.print_units(rest),
+            "units" => match args.as_slice() {
+                ["near", n @ ..] => self.print_near(n.first().and_then(|n| n.parse().ok()).unwrap_or(10)),
+                _ => self.print_units(rest),
+            },
+            "abilities" => self.print_abilities(),
+            "target" => match rest {
+                "" => println!("target: {}", self.fmt_target(self.cast_target)),
+                "none" => self.cast_target = 0,
+                "nearest" => match self.nearest().first() {
+                    Some(&(id, _)) => {
+                        self.cast_target = id;
+                        println!("target: {}", self.fmt_target(id));
+                    }
+                    None => println!("no unit with health nearby"),
+                },
+                s => match parse_unit_id(s) {
+                    Some(id) => self.cast_target = id,
+                    None => println!("usage: target [<id>|nearest|none]"),
+                },
+            },
+            "approach" => {
+                let reach = nums.first().copied().unwrap_or(3.0);
+                match self.positions.get(&self.cast_target).copied() {
+                    Some(p) => {
+                        let d = dist(p, self.position);
+                        if d > reach {
+                            let k = (d - reach) / d;
+                            let [x, y, z] = self.position;
+                            self.target = Some([x + (p[0] - x) * k, y + (p[1] - y) * k, z + (p[2] - z) * k]);
+                        }
+                    }
+                    None => println!("no target, or its position is unknown; see `target`"),
+                }
+            }
+            "cast" | "press" => {
+                let index = args.first().and_then(|a| a.parse::<u16>().ok());
+                let target = match args.get(1) {
+                    Some(a) => parse_unit_id(a),
+                    None => Some(self.cast_target),
+                };
+                match (index, target, args.len() <= 2) {
+                    (Some(index), Some(target), true) => self.cast(index, target, cmd == "press"),
+                    _ => println!("usage: {cmd} <index> [<unit id>]"),
+                }
+            }
             "combat" => match rest {
                 "" | "me" => self.combat_log = CombatLog::Mine,
                 "all" => self.combat_log = CombatLog::All,
@@ -743,12 +814,88 @@ impl Session {
         }
     }
 
+    /// Asks the server to cast the ability at `index` of our list on `target`: 0x009A, or with `button` the
+    /// action bar's 0x04DB press and release.
+    fn cast(&mut self, index: u16, target: u32, button: bool) {
+        let Some(ability) = self.units.ability(index) else {
+            println!("no ability at index {index}; see `abilities`");
+            return;
+        };
+        if button {
+            for pressed in [true, false] {
+                if let Some(m) = self.units.ability_button(index, target, pressed) {
+                    self.net.send(&m);
+                }
+            }
+            println!("pressed ability {} (index {index}) at {}", ability.spell4_base_id, self.fmt_target(target));
+        } else if let Some(m) = self.units.request_cast(index, target) {
+            self.net.send(&m);
+            println!(
+                "cast {} ability {} (index {index}) at {}",
+                m.client_cast_id,
+                ability.spell4_base_id,
+                self.fmt_target(target)
+            );
+        }
+    }
+
+    fn fmt_target(&self, id: u32) -> String {
+        match (id, self.positions.get(&id)) {
+            (0, _) => "nothing".into(),
+            (id, Some(&p)) => format!("{id:#x} ({:.1} m away)", dist(p, self.position)),
+            (id, None) => format!("{id:#x}"),
+        }
+    }
+
+    /// Units with health other than ours, by distance.
+    fn nearest(&self) -> Vec<(u32, f32)> {
+        let mut near: Vec<(u32, f32)> = self
+            .positions
+            .iter()
+            .filter(|&(&id, _)| Some(id) != self.unit)
+            .filter(|&(&id, _)| self.units.get(id).is_some_and(|u| !u.dead && u.max_health() > 0))
+            .map(|(&id, &p)| (id, dist(p, self.position)))
+            .collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        near
+    }
+
+    /// `units near`: the nearest units with health.
+    fn print_near(&self, n: usize) {
+        for (id, d) in self.nearest().into_iter().take(n) {
+            let Some(u) = self.units.get(id) else { continue };
+            println!(
+                "  {id:#x}: {d:.1} m, kind {} level {} health {}/{}{}",
+                u.kind,
+                u.level,
+                u.health,
+                u.max_health(),
+                if u.in_combat { " in-combat" } else { "" }
+            );
+        }
+    }
+
+    /// `abilities`: the ability list the server gave us.
+    fn print_abilities(&self) {
+        let list = self.units.abilities();
+        println!("{} abilit{} (spec {}):", list.len(), if list.len() == 1 { "y" } else { "ies" }, self.units.spec() + 1);
+        for a in list {
+            println!(
+                "  [{}] Spell4Base {} tier {} -> Spell4 {}",
+                a.index,
+                a.spell4_base_id,
+                a.tier,
+                a.spell4_id.map_or("?".into(), |s| s.to_string())
+            );
+        }
+    }
+
     /// `units`: how many units are known by kind, or one unit's state.
     fn print_units(&self, arg: &str) {
         let id = match arg {
             "" => None,
             "me" => self.unit,
-            s => s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u32::from_str_radix(h, 16).ok()),
+            s => parse_unit_id(s),
         };
         if arg.is_empty() {
             println!("{} unit(s) known; ours {}", self.units.len(), self.unit.map_or("?".into(), |u| format!("{u:#x}")));
@@ -1079,4 +1226,9 @@ mod tests {
         assert_eq!(o.commands, ["verify 8"]);
         assert!(!o.ui && !o.interactive);
     }
+}
+
+/// A unit id in decimal or `0x` hex.
+fn parse_unit_id(s: &str) -> Option<u32> {
+    s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
 }

@@ -129,6 +129,8 @@ impl SpellCast {
 #[derive(Debug, Clone, Default)]
 pub struct SpellCasts {
     spells: HashMap<u32, SpellCast>,
+    /// `Spell4` id by (`spell4BaseIdBaseSpell`, `tierIndex`).
+    tiers: HashMap<(u32, u32), u32>,
 }
 
 impl SpellCasts {
@@ -149,8 +151,11 @@ impl SpellCasts {
         let delay = column(spell4, "channelInitialDelay")?;
         let max = column(spell4, "channelMaxTime")?;
         let pulse = column(spell4, "channelPulseTime")?;
+        let tier = column(spell4, "tierIndex")?;
         let mut spells = HashMap::with_capacity(spell4.row_count);
+        let mut tiers = HashMap::with_capacity(spell4.row_count);
         for r in 0..spell4.row_count {
+            tiers.insert((spell4.u32(r, base_id), spell4.u32(r, tier)), spell4.u32(r, id));
             let Some(&(cast_method, cast_bar_type, name_text_id)) = bases.get(&spell4.u32(r, base_id)) else {
                 continue;
             };
@@ -168,11 +173,22 @@ impl SpellCasts {
                 },
             );
         }
-        Ok(SpellCasts { spells })
+        Ok(SpellCasts { spells, tiers })
     }
 
     pub fn from_spells(spells: impl IntoIterator<Item = (u32, SpellCast)>) -> SpellCasts {
-        SpellCasts { spells: spells.into_iter().collect() }
+        SpellCasts { spells: spells.into_iter().collect(), tiers: HashMap::new() }
+    }
+
+    /// Records that `spell4_id` is tier `tier` of ability `spell4_base_id`.
+    pub fn add_tier(&mut self, spell4_base_id: u32, tier: u32, spell4_id: u32) {
+        self.tiers.insert((spell4_base_id, tier), spell4_id);
+    }
+
+    /// The `Spell4` row of an ability at a tier: the row whose `spell4BaseIdBaseSpell` and `tierIndex` match.
+    /// An ability not active in a spec (tier 0) resolves to its tier 1, as `FUN_1407a1440(base, 1)` does.
+    pub fn spell4_for(&self, spell4_base_id: u32, tier: u8) -> Option<u32> {
+        self.tiers.get(&(spell4_base_id, u32::from(tier.max(1)))).copied()
     }
 
     pub fn get(&self, spell4_id: u32) -> Option<&SpellCast> {
