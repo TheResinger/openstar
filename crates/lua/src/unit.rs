@@ -265,6 +265,8 @@ pub struct Units {
     pub(crate) level_up_unlocks: HashMap<u32, crate::level_up::LevelUpUnlockRow>,
     /// The level-up unlocks' viewed set (`DAT_140c659d8 + 0x60`) and this character's pending set (`+0x88`).
     pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
+    /// The reward rotation manager's send limits per content type (`DAT_140c65c20 + 0x150`).
+    pub(crate) reward_send_limits: RefCell<[crate::reward_rotation::SendLimit; crate::reward_rotation::CONTENT_TYPES]>,
     /// `WorldZone.tbl` rows for zone names (`zone`).
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
@@ -310,6 +312,8 @@ pub enum ClientRequest {
     Target(TargetUnitChanged),
     /// 0x057C, from `GameLib.LeavePendingRemovalInstance` (`FUN_1406f56f0`).
     LeavePendingRemoval(openstar_wire::LeavePendingRemovalInstance),
+    /// 0x07CC, from `GameLib.RequestRewardUpdate` (`FUN_140636ba0`).
+    RequestRewardUpdate(openstar_wire::RequestRewardRotationUpdate),
 }
 
 impl Units {
@@ -354,6 +358,7 @@ impl Units {
             creature_names: HashMap::new(),
             level_up_unlocks: HashMap::new(),
             level_up_state: RefCell::default(),
+            reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
             world_zones: HashMap::new(),
             zone: RefCell::default(),
             world: RefCell::default(),

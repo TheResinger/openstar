@@ -202,7 +202,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0754` | GenericMapNodeSelect | `C2S` | `derived` | [`0x0754-GenericMapNodeSelect.md`](spec/protocol/0x0754-GenericMapNodeSelect.md) |
 | [ ] | `0x0793` | OpenFortunesWorldNotify | `C2S` | `derived` | [`0x0793-OpenFortunesWorldNotify.md`](spec/protocol/0x0793-OpenFortunesWorldNotify.md) |
 | [ ] | `0x07A5` | PlayerLevelUpBroadcastRequest | `C2S` | `derived` | [`0x07A5-PlayerLevelUpBroadcastRequest.md`](spec/protocol/0x07A5-PlayerLevelUpBroadcastRequest.md) |
-| [ ] | `0x07CC` | RequestRewardRotationUpdate | `C2S` | `derived` | [`0x07CC-RequestRewardRotationUpdate.md`](spec/protocol/0x07CC-RequestRewardRotationUpdate.md) |
+| [x] | `0x07CC` | RequestRewardRotationUpdate | `C2S` | `derived` | [`0x07CC-RequestRewardRotationUpdate.md`](spec/protocol/0x07CC-RequestRewardRotationUpdate.md) |
 | [ ] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 

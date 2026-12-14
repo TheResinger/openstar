@@ -216,6 +216,7 @@ impl ApiModule for GameLib {
         // 0x140027fc0: `DAT_140c635f0 + 0x1708`; Openstar is the West build (`CodeEnumGameMode.West`).
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
         crate::level_up::add_level_up_natives(lua, &t)?;
+        crate::reward_rotation::add_reward_rotation_natives(lua, &t)?;
         crate::zone::add_zone_natives(lua, &t)?;
         crate::world_state::add_world_state_natives(lua, &t)?;
         crate::keybinding::add_keybinding_natives(lua, &t)?;

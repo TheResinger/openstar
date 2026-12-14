@@ -543,6 +543,7 @@ impl Session {
                 match r {
                     ClientRequest::Resurrect(m) => self.net.send(&m),
                     ClientRequest::LeavePendingRemoval(m) => self.net.send(&m),
+                    ClientRequest::RequestRewardUpdate(m) => self.net.send(&m),
                     ClientRequest::Target(m) => {
                         self.cast_target = m.target_unit_id;
                         self.net.send(&m);

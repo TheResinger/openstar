@@ -40,6 +40,7 @@ mod host;
 pub mod ingame;
 mod module;
 pub mod level_up;
+pub mod reward_rotation;
 pub mod zone;
 pub mod world_state;
 pub mod keybinding;
