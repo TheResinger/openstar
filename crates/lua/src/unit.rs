@@ -433,12 +433,36 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("GetMaxFocus", |lua, this, ()| {
         with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))
     });
+    // Class resources. The index argument is floored and cast to an int (`FUN_140056c40`); a missing one reads as
+    // -1. 0x14064fdb0: `unit + 0x21c + i * 4` for 0..10, 0 otherwise.
+    m.add_method("GetResource", |lua, this, i: Option<f64>| {
+        with_unit(lua, this.0, |_, _, u| {
+            let i = resource_index(i);
+            Ok(usize::try_from(i).ok().and_then(|i| u.resources.get(i)).map_or(0, |&v| v as i32))
+        })
+    });
+    // 0x140650300: `ResourceMax_i` (`FUN_140466360`); for the local player the class resource manager's
+    // vtable + 0x38 (0x1405e75d0), which reads the same properties, in every class's manager.
+    m.add_method("GetMaxResource", |lua, this, i: Option<f64>| {
+        with_unit(lua, this.0, |_, _, u| {
+            let max = usize::try_from(resource_index(i)).ok().and_then(|i| prop::RESOURCE_MAX.get(i));
+            Ok(max.map_or(0, |&p| u.props.get(p) as i32))
+        })
+    });
+    // 0x140650480: the class resource manager's vtable + 0x30 for the local player, which returns 0 in every
+    // class's manager (0x1402e4200); 0 for any other unit.
+    m.add_method("GetMinResource", |lua, this, _i: Option<f64>| with_unit(lua, this.0, |_, _, _| Ok(0)));
     // 0x140653f40 / 0x140653fc0: 0 for a missing unit, not nil.
     add_or(m, "GetInterruptArmorValue", 0.0, |u| u.interrupt_armor as f64);
     add_or(m, "GetInterruptArmorMax", 0.0, |u| u.interrupt_armor_max() as f64);
     // 0x140653ed0 (`unit + 0x2ac`) / 0x1406535f0 (`unit + 0x250`): false for a missing unit.
     add_or(m, "IsInCombat", false, |u| u.in_combat);
     add_or(m, "IsDead", false, |u| u.dead);
+}
+
+/// A resource index as the client reads it: floored, -1 when absent.
+fn resource_index(i: Option<f64>) -> i32 {
+    i.map_or(-1, |i| i.floor() as i32)
 }
 
 /// A `Unit` handle for `id`, or nil when the client does not know it (`FUN_140649870`).

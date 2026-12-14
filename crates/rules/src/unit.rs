@@ -24,6 +24,9 @@ pub mod prop {
     /// `BaseHealth`: the unit's maximum health (`GetMaxHealth`, `CUnit` vtable + 0x48 = `FUN_1404602d0`, reads
     /// `unit + 0x5fc`).
     pub const BASE_HEALTH: u32 = 7;
+    /// `ResourceMax_0..10`: the maximum of class resource 0..10, as `FUN_140466360` reads them
+    /// (`unit + 0x60c, 0x614, ..., 0x63c, 0x6f4, 0x754, 0x764, 0x774`).
+    pub const RESOURCE_MAX: [u32; 11] = [9, 10, 11, 12, 13, 14, 15, 38, 50, 52, 54];
     pub const LIFESTEAL_RATING: u32 = 25;
     pub const RESIST_PHYSICAL: u32 = 26;
     pub const RESIST_TECH: u32 = 27;
