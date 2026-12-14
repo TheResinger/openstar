@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AddonStatus, ClientRequest, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, Units};
+use openstar_lua::{rez_type, AddonStatus, ClientRequest, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathMissionLib, UnitLib, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -1322,6 +1322,15 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
     runtime.attach_units(units);
+    if let Err(e) = runtime.register(UnitLib) {
+        println!("Unit unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PathMissionLib) {
+        println!("PathMission unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(P2PTradingLib) {
+        println!("P2PTrading unavailable: {e}");
+    }
     if let Err(e) = runtime.register(GameLib::new(info)) {
         println!("GameLib unavailable: {e}");
     }

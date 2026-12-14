@@ -11,7 +11,7 @@ use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, EffectTimings,
 use openstar_lua::{CastResultRow, CcStateNames, CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
 use openstar_tables::format::{ColType, Tbl};
 use openstar_vfs::FileSystem;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
 const UNIT_PROPERTY: &str = "ClientData://DB/UnitProperty2.tbl";
@@ -30,6 +30,7 @@ const ACCOUNT_CURRENCY_TYPE: &str = "ClientData://DB/AccountCurrencyType.tbl";
 const LANGUAGE: &str = "ClientDataEN://en-US.bin";
 const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
+const VITAL: &str = "ClientData://DB/Vital.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
@@ -94,7 +95,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
         .unwrap_or_default();
     let mut spell_texts = HashMap::new();
-    let (mut cc_states, mut cast_results) = (CcStateNames::new(), HashMap::new());
+    let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
         match language(fs) {
             Ok(lang) => {
@@ -106,6 +107,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 let text = |id: u32| if id == 0 { String::new() } else { lang.get(id).unwrap_or_default() };
                 cc_states = cc_state_names(fs, &text);
                 cast_results = cast_result_rows(fs, &text);
+                vitals = vital_names(fs, &text);
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
@@ -114,13 +116,14 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
     log::info!(
-        "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} open-tag \
+        "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} vitals, {} open-tag \
          creatures, creature stats {}",
         spells.len(),
         effect_timings.len(),
         spell_texts.len(),
         cc_states.len(),
         cast_results.len(),
+        vitals.len(),
         open_tag.len(),
         if creatures.is_some() { "loaded" } else { "missing" }
     );
@@ -130,6 +133,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_spell_texts(spell_texts)
         .with_cc_state_names(cc_states)
         .with_cast_results(cast_results)
+        .with_vital_names(vitals)
         .with_open_tag_creatures(open_tag);
     match creatures {
         Some(c) => units.with_creature_stats(c),
@@ -143,6 +147,16 @@ fn cc_state_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> CcStateNames
     let (Some(id), Some(name)) = (t.column_index("ID"), t.column_index("localizedTextIdName")) else {
         log::warn!("{CC_STATES}: no ID / localizedTextIdName column");
         return CcStateNames::new();
+    };
+    (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text (`Unit.GetVitalTable`, `FUN_140660680`).
+fn vital_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32, String> {
+    let Some(t) = table(fs, VITAL) else { return BTreeMap::new() };
+    let (Some(id), Some(name)) = (t.column_index("ID"), t.column_index("localizedTextIdDisplayText")) else {
+        log::warn!("{VITAL}: no ID / localizedTextIdDisplayText column");
+        return BTreeMap::new();
     };
     (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
 }

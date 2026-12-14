@@ -33,7 +33,9 @@ pub mod profiler;
 mod runtime;
 mod stdlib;
 mod stub;
+mod trading;
 pub mod unit;
+mod unit_lib;
 mod unit_stats;
 mod unit_sync;
 pub mod ui_event;
@@ -63,6 +65,8 @@ pub use money::{CurrencyData, CurrencyRow, Money, MoneyLib, Wallet};
 pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
 pub use ui_event::{CastResultRow, CcStateNames, EventArg, UiEvent};
 pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
+pub use trading::{P2PTradingLib, PathMissionLib};
+pub use unit_lib::UnitLib;
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
 /// Re-exported: the window system the `Window` API drives.
