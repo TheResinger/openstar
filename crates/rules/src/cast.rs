@@ -53,6 +53,28 @@ pub struct SpellCast {
     /// `Spell4.spell4TagId00..04` (descriptor `+0x198`). The client keeps a tag only when `Spell4Tag.tbl` has its
     /// row; build 16042 has rows 1, 2 and 7, the only tags read here, so they are taken as they are.
     pub tags: [u32; 5],
+    /// `Spell4.spell4BaseIdBaseSpell` (descriptor `+0x04`, `Spell:GetBaseSpellId`).
+    pub base_id: u32,
+    /// `Spell4.tierIndex` (descriptor `+0x08`, a byte, `Spell:GetTier`).
+    pub tier: u8,
+    /// `Spell4Base.school` (descriptor `+0xf4`, `Spell:GetSchool`).
+    pub school: u32,
+    /// `Spell4Base.spellClass` (descriptor `+0xf8`, `Spell:GetClass`): `Spell.CodeEnumSpellClass`, which also
+    /// sorts a buff for dispels ([`crate::buff`]).
+    pub spell_class: u32,
+    /// `Spell4.spellDuration` in ms (descriptor `+0x20`): how long a cast of method 10 keeps its buffs.
+    pub spell_duration_ms: u32,
+    /// `Spell4.uiFlags`, which `FUN_140568540` scatters into descriptor `+0x10c` / `+0x108` ([`crate::buff`]).
+    pub ui_flags: u32,
+    /// `Spell4.propertyFlags` (descriptor `+0x108`, bit by bit).
+    pub property_flags: u32,
+    /// `Spell4TargetMechanics.flags & 1` of the base spell's `spell4TargetMechanicId` (descriptor `+0x10c` bit
+    /// 0x4000000, `Spell:IsBeneficial`).
+    pub beneficial: bool,
+    /// `Spell4.localizedTextIdCasterIconSpellText`, `...PrimaryTargetIconSpellText` and
+    /// `...SecondaryTargetIconSpellText` (the spell record `+0x24 / +0x28 / +0x2c`, `FUN_14055e180`): a buff's
+    /// tooltip on the caster, the cast's target and anyone else.
+    pub icon_text_ids: [u32; 3],
 }
 
 /// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
@@ -151,24 +173,61 @@ impl SpellCast {
     }
 }
 
+/// What [`SpellCasts::from_tbls`] reads of a `Spell4Base` row.
+struct BaseRow {
+    cast_method: u32,
+    cast_bar_type: u32,
+    name_text_id: u32,
+    school: u32,
+    spell_class: u32,
+    beneficial: bool,
+}
+
 /// Every spell's [`SpellCast`], by `Spell4` id.
 #[derive(Debug, Clone, Default)]
 pub struct SpellCasts {
     spells: HashMap<u32, SpellCast>,
     /// `Spell4` id by (`spell4BaseIdBaseSpell`, `tierIndex`).
     tiers: HashMap<(u32, u32), u32>,
+    /// `Spell4Base.icon` by base spell id, where it is not empty.
+    icons: HashMap<u32, String>,
 }
 
 impl SpellCasts {
-    /// From parsed `Spell4.tbl` and `Spell4Base.tbl`. A spell whose base row is missing is left out, as
-    /// `FUN_140568540` leaves its descriptor empty.
-    pub fn from_tbls(spell4: &Tbl, base: &Tbl) -> Result<SpellCasts, Error> {
+    /// From parsed `Spell4.tbl`, `Spell4Base.tbl` and `Spell4TargetMechanics.tbl`. A spell whose base row is
+    /// missing is left out, as `FUN_140568540` leaves its descriptor empty. **PROVISIONAL**: `FUN_140568540` also
+    /// leaves it empty when the base's hit result, target angle, valid target or target mechanic row is missing;
+    /// only a missing target mechanic is checked here (it reads as not beneficial).
+    pub fn from_tbls(spell4: &Tbl, base: &Tbl, mechanics: &Tbl) -> Result<SpellCasts, Error> {
+        let m_id = column(mechanics, "ID")?;
+        let m_flags = column(mechanics, "flags")?;
+        let mechanic_flags: HashMap<u32, u32> =
+            (0..mechanics.row_count).map(|r| (mechanics.u32(r, m_id), mechanics.u32(r, m_flags))).collect();
         let b_id = column(base, "ID")?;
         let b_method = column(base, "castMethod")?;
         let b_bar = column(base, "castBarType")?;
         let b_name = column(base, "localizedTextIdName")?;
-        let bases: HashMap<u32, (u32, u32, u32)> = (0..base.row_count)
-            .map(|r| (base.u32(r, b_id), (base.u32(r, b_method), base.u32(r, b_bar), base.u32(r, b_name))))
+        let b_mechanic = column(base, "spell4TargetMechanicId")?;
+        let b_school = column(base, "school")?;
+        let b_class = column(base, "spellClass")?;
+        let b_icon = column(base, "icon")?;
+        let mut icons = HashMap::new();
+        let bases: HashMap<u32, BaseRow> = (0..base.row_count)
+            .map(|r| {
+                let icon = base.str(r, b_icon);
+                if !icon.is_empty() {
+                    icons.insert(base.u32(r, b_id), icon);
+                }
+                let row = BaseRow {
+                    cast_method: base.u32(r, b_method),
+                    cast_bar_type: base.u32(r, b_bar),
+                    name_text_id: base.u32(r, b_name),
+                    school: base.u32(r, b_school),
+                    spell_class: base.u32(r, b_class),
+                    beneficial: mechanic_flags.get(&base.u32(r, b_mechanic)).is_some_and(|f| f & 1 != 0),
+                };
+                (base.u32(r, b_id), row)
+            })
             .collect();
         let id = column(spell4, "ID")?;
         let base_id = column(spell4, "spell4BaseIdBaseSpell")?;
@@ -191,35 +250,72 @@ impl SpellCasts {
             column(spell4, "spellCoolDownId01")?,
             column(spell4, "spellCoolDownId02")?,
         ];
+        let duration = column(spell4, "spellDuration")?;
+        let ui_flags = column(spell4, "uiFlags")?;
+        let property_flags = column(spell4, "propertyFlags")?;
+        let icon_texts = [
+            column(spell4, "localizedTextIdCasterIconSpellText")?,
+            column(spell4, "localizedTextIdPrimaryTargetIconSpellText")?,
+            column(spell4, "localizedTextIdSecondaryTargetIconSpellText")?,
+        ];
         let mut spells = HashMap::with_capacity(spell4.row_count);
         let mut tiers = HashMap::with_capacity(spell4.row_count);
         for r in 0..spell4.row_count {
             tiers.insert((spell4.u32(r, base_id), spell4.u32(r, tier)), spell4.u32(r, id));
-            let Some(&(cast_method, cast_bar_type, name_text_id)) = bases.get(&spell4.u32(r, base_id)) else {
+            let Some(b) = bases.get(&spell4.u32(r, base_id)) else {
                 continue;
             };
             spells.insert(
                 spell4.u32(r, id),
                 SpellCast {
-                    cast_method,
-                    cast_bar_type,
+                    cast_method: b.cast_method,
+                    cast_bar_type: b.cast_bar_type,
                     cast_time_ms: spell4.u32(r, cast_time),
                     threshold_time_ms: spell4.u32(r, threshold),
                     channel_initial_delay_ms: spell4.u32(r, delay),
                     channel_max_time_ms: spell4.u32(r, max),
                     channel_pulse_time_ms: spell4.u32(r, pulse),
-                    name_text_id,
+                    name_text_id: b.name_text_id,
                     cooldown_ids: cooldown.map(|c| spell4.u32(r, c)),
                     cooldown_ms: spell4.u32(r, cooldown_ms),
                     tags: tag_cols.map(|c| spell4.u32(r, c)),
+                    base_id: spell4.u32(r, base_id),
+                    tier: spell4.u32(r, tier) as u8,
+                    school: b.school,
+                    spell_class: b.spell_class,
+                    spell_duration_ms: spell4.u32(r, duration),
+                    ui_flags: spell4.u32(r, ui_flags),
+                    property_flags: spell4.u32(r, property_flags),
+                    beneficial: b.beneficial,
+                    icon_text_ids: icon_texts.map(|c| spell4.u32(r, c)),
                 },
             );
         }
-        Ok(SpellCasts { spells, tiers })
+        Ok(SpellCasts { spells, tiers, icons })
     }
 
     pub fn from_spells(spells: impl IntoIterator<Item = (u32, SpellCast)>) -> SpellCasts {
-        SpellCasts { spells: spells.into_iter().collect(), tiers: HashMap::new() }
+        SpellCasts { spells: spells.into_iter().collect(), tiers: HashMap::new(), icons: HashMap::new() }
+    }
+
+    /// Sets the icon of base spell `base_id` (`Spell4Base.icon`).
+    pub fn set_icon(&mut self, base_id: u32, icon: impl Into<String>) {
+        self.icons.insert(base_id, icon.into());
+    }
+
+    /// `Spell4Base.icon` of `spell4_id`'s base spell (`FUN_1405645b0`), empty when it has none.
+    pub fn icon(&self, spell4_id: u32) -> &str {
+        self.get(spell4_id).and_then(|s| self.icons.get(&s.base_id)).map_or("", String::as_str)
+    }
+
+    /// Every text id the spells name (their names and buff tooltips), for the host to look up in `en-US.bin`.
+    pub fn text_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> =
+            self.spells.values().flat_map(|s| std::iter::once(s.name_text_id).chain(s.icon_text_ids)).collect();
+        ids.retain(|&id| id != 0);
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     /// Records that `spell4_id` is tier `tier` of ability `spell4_base_id`.

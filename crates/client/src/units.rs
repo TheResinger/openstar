@@ -1,11 +1,12 @@
 //! The client's unit store ([`Units`]) built from the game data: the `GameFormula.tbl` rows the combat formulas read
 //! and the `UnitProperty2.tbl` defaults new units start from. The world session feeds it the server's unit messages
-//! (`Units::apply`) and the Lua `Unit` class reads it. `Spell4.tbl` and `Spell4Base.tbl` give the cast rules,
+//! (`Units::apply`) and the Lua `Unit` class reads it. `Spell4.tbl`, `Spell4Base.tbl` and `Spell4TargetMechanics.tbl`
+//! give the cast and buff rules, `Spell4Effects.tbl` the effects' durations and `en-US.bin` the spells' texts,
 //! `Creature2.tbl` the creatures that tag openly, and with `CreatureLevel.tbl`, `Creature2ArcheType.tbl`,
 //! `Creature2Difficulty.tbl`, `Creature2Tier.tbl` and `Creature2OverrideProperties.tbl` the base properties of each
 //! creature (`spec/rules/creature-stats.md`).
 
-use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, Formulas, SpellCasts, UnitProperties};
+use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, EffectTimings, Formulas, SpellCasts, UnitProperties};
 use openstar_lua::{CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
 use openstar_tables::format::{ColType, Tbl};
 use openstar_vfs::FileSystem;
@@ -15,6 +16,8 @@ const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
 const UNIT_PROPERTY: &str = "ClientData://DB/UnitProperty2.tbl";
 const SPELL4: &str = "ClientData://DB/Spell4.tbl";
 const SPELL4_BASE: &str = "ClientData://DB/Spell4Base.tbl";
+const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl";
+const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
 const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
 const CREATURE_LEVEL: &str = "ClientData://DB/CreatureLevel.tbl";
 const ARCHETYPE: &str = "ClientData://DB/Creature2ArcheType.tbl";
@@ -80,19 +83,42 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|t| UnitProperties::defaults(&t).map_err(|e| log::warn!("{UNIT_PROPERTY}: {e}")).ok())
         .unwrap_or_else(UnitProperties::zeroed);
     let spells = fs
-        .and_then(|fs| Some((table(fs, SPELL4)?, table(fs, SPELL4_BASE)?)))
-        .and_then(|(s, b)| SpellCasts::from_tbls(&s, &b).map_err(|e| log::warn!("{SPELL4}: {e}")).ok())
+        .and_then(|fs| Some((table(fs, SPELL4)?, table(fs, SPELL4_BASE)?, table(fs, SPELL4_TARGET_MECHANICS)?)))
+        .and_then(|(s, b, m)| SpellCasts::from_tbls(&s, &b, &m).map_err(|e| log::warn!("{SPELL4}: {e}")).ok())
         .unwrap_or_default();
+    let effect_timings = fs
+        .and_then(|fs| table(fs, SPELL4_EFFECTS))
+        .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
+        .unwrap_or_default();
+    let mut spell_texts = HashMap::new();
+    if let Some(fs) = fs.filter(|_| !spells.is_empty()) {
+        match language(fs) {
+            Ok(lang) => {
+                for id in spells.text_ids() {
+                    if let Some(s) = lang.get(id) {
+                        spell_texts.insert(id, s);
+                    }
+                }
+            }
+            Err(e) => log::warn!("{LANGUAGE}: {e}"),
+        }
+    }
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
     log::info!(
-        "unit store: {} spells' cast rules, {} open-tag creatures, creature stats {}",
+        "unit store: {} spells' cast rules, {} effects, {} spell texts, {} open-tag creatures, creature stats {}",
         spells.len(),
+        effect_timings.len(),
+        spell_texts.len(),
         open_tag.len(),
         if creatures.is_some() { "loaded" } else { "missing" }
     );
-    let units = Units::with_defaults(formulas, defaults).with_spells(spells).with_open_tag_creatures(open_tag);
+    let units = Units::with_defaults(formulas, defaults)
+        .with_spells(spells)
+        .with_effect_timings(effect_timings)
+        .with_spell_texts(spell_texts)
+        .with_open_tag_creatures(open_tag);
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,

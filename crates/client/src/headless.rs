@@ -814,6 +814,9 @@ impl Session {
                 CombatEvent::ThreatList { .. } => (me, 0),
                 CombatEvent::Died { unit } | CombatEvent::Resurrected { unit, .. } => (0, *unit),
                 CombatEvent::ResurrectOffered { caster } => (*caster, me),
+                CombatEvent::BuffAdded { unit, .. }
+                | CombatEvent::BuffUpdated { unit, .. }
+                | CombatEvent::BuffRemoved { unit, .. } => (0, *unit),
             };
             if self.combat_log == CombatLog::Mine && caster != me && target != me {
                 continue;
@@ -857,6 +860,15 @@ impl Session {
                 },
                 CombatEvent::ResurrectOffered { .. } => {
                     println!("[combat] {} offers to resurrect us (`resurrect caster` accepts)", fmt(caster))
+                }
+                CombatEvent::BuffAdded { buff_id, spell4_id, .. } => {
+                    println!("[combat] {} gains buff {buff_id} (spell {spell4_id})", fmt(target))
+                }
+                CombatEvent::BuffUpdated { buff_id, count, .. } => {
+                    println!("[combat] {}'s buff {buff_id} now has {count} stacks", fmt(target))
+                }
+                CombatEvent::BuffRemoved { buff_id, spell4_id, .. } => {
+                    println!("[combat] {} loses buff {buff_id} (spell {spell4_id})", fmt(target))
                 }
                 CombatEvent::ThreatList { unit, entries } => {
                     let list: Vec<String> = entries.iter().map(|&(u, v)| format!("{} {v}", fmt(u))).collect();

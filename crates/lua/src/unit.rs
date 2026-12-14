@@ -13,9 +13,10 @@ use std::rc::Rc;
 
 use mlua::{Lua, MetaMethod, UserData, UserDataMethods, Value};
 use openstar_rules::unit::prop;
-use openstar_rules::{CombatUnit, CreatureStats, Formulas, SpellCasts, UnitProperties};
+use openstar_rules::{CombatUnit, CreatureStats, EffectTimings, Formulas, SpellCasts, UnitProperties};
 
 use crate::ability::Abilities;
+use crate::buff::Buff;
 use crate::cast::{Cast, CombatEvent, PendingCast};
 use crate::combat_state::Cooldown;
 use crate::death::DeathTracker;
@@ -184,6 +185,14 @@ pub struct Units {
     formulas: Formulas,
     /// What the cast rules read of each spell.
     pub(crate) spells: SpellCasts,
+    /// The duration and flags of each `Spell4Effects` row, which time buffs.
+    pub(crate) effect_timings: EffectTimings,
+    /// The spells' names and buff tooltips (`en-US.bin`), by text id.
+    pub(crate) spell_texts: HashMap<u32, String>,
+    /// Each unit's buffs, newest first (`unit + 0x15f0`).
+    pub(crate) buffs: RefCell<HashMap<u32, Vec<Buff>>>,
+    /// The next buff id (`DAT_140c1e664`).
+    pub(crate) next_buff_id: Cell<u32>,
     /// Casts in flight by `casting_id` (`DAT_140c65b70 + 0x7a0`).
     pub(crate) casts: RefCell<HashMap<u32, Cast>>,
     /// Casts the local player asked for, by client cast id, until the server answers (0x07FD / 0x07FC).
@@ -240,6 +249,10 @@ impl Units {
         Units {
             formulas,
             spells: SpellCasts::default(),
+            effect_timings: EffectTimings::default(),
+            spell_texts: HashMap::new(),
+            buffs: RefCell::new(HashMap::new()),
+            next_buff_id: Cell::new(1),
             casts: RefCell::new(HashMap::new()),
             pending: RefCell::new(HashMap::new()),
             clock: Cell::new(0),
@@ -264,6 +277,23 @@ impl Units {
     pub fn with_spells(mut self, spells: SpellCasts) -> Units {
         self.spells = spells;
         self
+    }
+
+    /// The same store timing buffs with these effects (`Spell4Effects.tbl`).
+    pub fn with_effect_timings(mut self, timings: EffectTimings) -> Units {
+        self.effect_timings = timings;
+        self
+    }
+
+    /// The same store with these spell texts (the ids [`SpellCasts::text_ids`] names).
+    pub fn with_spell_texts(mut self, texts: HashMap<u32, String>) -> Units {
+        self.spell_texts = texts;
+        self
+    }
+
+    /// The spells' cast rules.
+    pub fn spells(&self) -> &SpellCasts {
+        &self.spells
     }
 
     /// The same store with these `Creature2` rows tagging openly (`Creature2.flags & 0x40000000`).
@@ -352,6 +382,7 @@ impl Units {
     pub fn clear(&self) {
         self.units.borrow_mut().clear();
         self.casts.borrow_mut().clear();
+        self.buffs.borrow_mut().clear();
         self.pending.borrow_mut().clear();
         // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
         *self.abilities.borrow_mut() = Abilities::default();
@@ -378,6 +409,7 @@ impl Units {
     /// Removes unit `id`; Lua handles on it then return nil.
     pub fn remove(&self, id: u32) {
         self.units.borrow_mut().remove(&id);
+        self.buffs.borrow_mut().remove(&id);
     }
 
     pub fn get(&self, id: u32) -> Option<Ref<'_, UnitState>> {
@@ -590,6 +622,7 @@ impl UserData for LuaUnit {
         add_vitals(m);
         add_cast_bar(m);
         add_combat_state(m);
+        crate::buff::add_buff_methods(m);
         crate::death::add_death_methods(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);
