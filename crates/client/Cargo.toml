@@ -13,6 +13,7 @@ openstar-protocol.workspace = true
 openstar-net.workspace = true
 openstar-vfs.workspace = true
 openstar-lua.workspace = true
+openstar-tables.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true

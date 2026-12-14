@@ -26,6 +26,7 @@ mod stdlib;
 mod stub;
 pub mod unit;
 mod unit_stats;
+mod unit_sync;
 mod vector;
 pub mod window;
 mod window_methods;
@@ -42,7 +43,7 @@ pub use ccolor::CColorLib;
 pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::LuaRuntime;
-pub use unit::{LuaUnit, UnitState, Units};
+pub use unit::{stat, LuaUnit, UnitState, Units};
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
 /// Re-exported: the window system the `Window` API drives.
@@ -50,6 +51,7 @@ pub use openstar_ui;
 
 /// Re-exported: the combat formulas the `Unit` stat methods compute with.
 pub use openstar_rules;
+pub use openstar_wire;
 
 /// Re-exported so API modules can be written without a direct `mlua` dependency.
 pub use mlua;

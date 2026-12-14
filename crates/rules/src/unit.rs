@@ -21,6 +21,9 @@ pub mod prop {
     /// `BaseFocusPool`.
     pub const MAX_FOCUS: u32 = 5;
     pub const FOCUS_RECOVERY_RATING: u32 = 6;
+    /// `BaseHealth`: the unit's maximum health (`GetMaxHealth`, `CUnit` vtable + 0x48 = `FUN_1404602d0`, reads
+    /// `unit + 0x5fc`).
+    pub const BASE_HEALTH: u32 = 7;
     pub const LIFESTEAL_RATING: u32 = 25;
     pub const RESIST_PHYSICAL: u32 = 26;
     pub const RESIST_TECH: u32 = 27;
@@ -33,7 +36,11 @@ pub mod prop {
     pub const SUPPORT_RATING: u32 = 36;
     pub const CRIT_MITIGATION_RATING: u32 = 37;
     pub const STAMINA: u32 = 40;
+    /// `ShieldCapacityMax` (`GetShieldCapacityMax`, `CUnit` vtable + 0x78 = `FUN_140482420`, reads `unit + 0x70c`).
+    pub const SHIELD_CAPACITY_MAX: u32 = 41;
     pub const ARMOR: u32 = 42;
+    /// `InterruptArmor_Threshold`: the innate maximum interrupt armor, -1 for unbreakable (`unit + 0x724`).
+    pub const INTERRUPT_ARMOR_THRESHOLD: u32 = 44;
     pub const DEFLECT_CRIT_RATING: u32 = 43;
     pub const CRIT_SEVERITY_RATING: u32 = 47;
     pub const PVP_OFFENSE_RATING: u32 = 48;

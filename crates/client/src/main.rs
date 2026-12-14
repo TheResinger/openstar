@@ -25,6 +25,7 @@ mod post;
 mod renderer;
 mod scene;
 mod ui_render;
+mod units;
 mod world;
 
 use config::DataConfig;
