@@ -315,6 +315,40 @@ fn util_promise_delay_pattern_works() {
 }
 
 #[test]
+fn apollo_timer_set_and_catch_up() {
+    // CastBar's `timer:Set(0.033, true, false)`: the third argument is the catch-up flag (FUN_140133810).
+    let rt = runtime();
+    rt.lua()
+        .load(
+            r#"N, M, S = 0, 0, 0
+               local a = { Cb = function() N = N + 1 end }
+               local b = { Cb = function() M = M + 1 end }
+               local c = { Cb = function() S = S + 1 end }
+               A = ApolloTimer.Create(1.0, true, "Cb", a)
+               B = ApolloTimer.Create(1.0, true, "Cb", b)
+               B:Set(1.0, true, false)
+               -- A non-boolean flag is true; Set keeps the callback.
+               C = ApolloTimer.Create(5.0, false, "Cb", c)
+               C:Set(1.0, nil, "OnMaximumReached")"#,
+        )
+        .exec()
+        .unwrap();
+    // 3.5 periods in one frame: with catch-up 3 calls, without 1.
+    rt.update(3.5);
+    assert_eq!(global::<i64>(&rt, "N"), 3);
+    assert_eq!(global::<i64>(&rt, "M"), 1);
+    assert_eq!(global::<i64>(&rt, "S"), 3);
+    // A keeps the half period, B starts afresh.
+    rt.update(0.6);
+    assert_eq!(global::<i64>(&rt, "N"), 4);
+    assert_eq!(global::<i64>(&rt, "M"), 1);
+    // Start on a running timer does not reset it (FUN_140133080).
+    rt.lua().load("B:Start()").exec().unwrap();
+    rt.update(0.5);
+    assert_eq!(global::<i64>(&rt, "M"), 2);
+}
+
+#[test]
 fn strings_cvars_and_keys() {
     let rt = runtime();
     rt.set_strings([("CRB_Yes".to_string(), "Yes".to_string())]);

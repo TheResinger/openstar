@@ -312,6 +312,20 @@ pub(crate) fn set_enum(
     parent.set(name, t)
 }
 
+/// An `ApolloTimer` boolean argument: its value if it is a boolean, otherwise true (`FUN_1401335b0`,
+/// `FUN_140133810`).
+fn timer_flag(v: &Value) -> bool {
+    match v {
+        Value::Boolean(b) => *b,
+        _ => true,
+    }
+}
+
+/// A period in seconds as the timer keeps it: whole milliseconds of the `float` value.
+fn timer_period(seconds: f64) -> f64 {
+    ((seconds as f32 * 1000.0) as i64 as u32) as f64 / 1000.0
+}
+
 /// An `ApolloTimer` userdata. Dropping the last Lua reference stops the timer,
 /// like the class's `__gc` (0x140133540).
 #[derive(Clone)]
@@ -319,43 +333,32 @@ pub struct ApolloTimerHandle(pub Rc<RefCell<ObjectTimer>>);
 
 impl UserData for ApolloTimerHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        // FUN_1401337b0 -> FUN_140133080: schedules the timer from a full period, unless it is already running.
         methods.add_method("Start", |_, this, ()| {
             let mut t = this.0.borrow_mut();
-            t.running = true;
-            t.elapsed = 0.0;
+            if !t.running {
+                t.running = true;
+                t.elapsed = 0.0;
+            }
             Ok(())
         });
+        // FUN_1401337e0.
         methods.add_method("Stop", |_, this, ()| {
             this.0.borrow_mut().running = false;
             Ok(())
         });
-        // PROVISIONAL: Set takes Create's arguments, each optional.
-        methods.add_method(
-            "Set",
-            |_,
-             this,
-             (period, repeat, function, target): (
-                Option<f64>,
-                Option<bool>,
-                Option<String>,
-                Option<Table>,
-            )| {
-                let mut t = this.0.borrow_mut();
-                if let Some(p) = period {
-                    t.period = p;
-                }
-                if let Some(r) = repeat {
-                    t.repeat = r;
-                }
-                if let Some(f) = function {
-                    t.function = f;
-                }
-                if target.is_some() {
-                    t.target = target;
-                }
-                Ok(())
-            },
-        );
+        // FUN_140133810: `Set(period, repeat, catch_up)`. A missing period is 0; a flag that is not a boolean is
+        // true. The callback stays; the timer stops and starts again from a full period. PROVISIONAL: the client
+        // ignores a call from another addon's Lua state than the timer's, which one shared state cannot tell apart.
+        methods.add_method("Set", |_, this, (period, repeat, catch_up): (Option<f64>, Value, Value)| {
+            let mut t = this.0.borrow_mut();
+            t.period = timer_period(period.unwrap_or(0.0));
+            t.repeat = timer_flag(&repeat);
+            t.catch_up = timer_flag(&catch_up);
+            t.running = true;
+            t.elapsed = 0.0;
+            Ok(())
+        });
         methods.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other
                 .borrow::<ApolloTimerHandle>()
@@ -377,12 +380,14 @@ impl ApiModule for ApolloTimerLib {
         t.set(
             "Create",
             lua.create_function(
-                |lua, (period, repeat, function, target): (f64, Option<bool>, String, Option<Table>)| {
+                // FUN_1401335b0: a repeat flag that is not a boolean is true.
+                |lua, (period, repeat, function, target): (f64, Value, String, Option<Table>)| {
                     let h = host(lua);
-                    // Starts at once: Promise:Delay stops a fresh timer to keep it idle.
+                    // Starts at once (FUN_140132d40): Promise:Delay stops a fresh timer to keep it idle.
                     let timer = Rc::new(RefCell::new(ObjectTimer {
-                        period,
-                        repeat: repeat.unwrap_or(false),
+                        period: timer_period(period),
+                        repeat: timer_flag(&repeat),
+                        catch_up: true,
                         running: true,
                         elapsed: 0.0,
                         function,

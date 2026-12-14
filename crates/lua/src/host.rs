@@ -90,8 +90,13 @@ pub struct NamedTimer {
 /// An `ApolloTimer` object: it calls `target[function](target)` directly.
 #[derive(Debug)]
 pub struct ObjectTimer {
+    /// `+0x40`, whole milliseconds (`(float)seconds * 1000`, truncated), here in seconds.
     pub period: f64,
+    /// `+0x4c`.
     pub repeat: bool,
+    /// `+0x50`: a late repeating timer fires again for each whole period it fell behind (`FUN_1401330e0`); without
+    /// it the lateness is dropped. On by default (`FUN_140132d40`); `Set`'s third argument changes it.
+    pub catch_up: bool,
     pub running: bool,
     pub elapsed: f64,
     pub function: String,
@@ -307,15 +312,17 @@ impl Host {
         for timer in timers {
             let call = {
                 let mut t = timer.borrow_mut();
-                let (period, repeat) = (t.period, t.repeat);
-                let ObjectTimer {
-                    running, elapsed, ..
-                } = &mut *t;
-                tick(running, elapsed, period, repeat, dt)
-                    .then(|| (t.addon, t.target.clone(), t.function.clone()))
+                let fires = tick_object(&mut t, dt);
+                (fires > 0).then(|| (fires, t.addon, t.target.clone(), t.function.clone()))
             };
-            if let Some((addon, target, function)) = call {
-                self.invoke(lua, addon, &function, target.as_ref(), &function, &none);
+            if let Some((fires, addon, target, function)) = call {
+                for _ in 0..fires {
+                    self.invoke(lua, addon, &function, target.as_ref(), &function, &none);
+                    // A callback may stop or reset its timer (FUN_1401330e0 checks after each call).
+                    if !timer.borrow().running {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -338,6 +345,31 @@ fn tick(running: &mut bool, elapsed: &mut f64, period: f64, repeat: bool, dt: f6
         *running = repeat;
     }
     true
+}
+
+/// Advance an `ApolloTimer` (`FUN_1401330e0`); how many times it fires. A one-shot timer fires once and stops; a
+/// repeating one fires once, then with catch-up once more for each further whole period it is late, keeping the
+/// remainder, and without catch-up starts its next period afresh.
+fn tick_object(t: &mut ObjectTimer, dt: f64) -> u32 {
+    if !t.running {
+        return 0;
+    }
+    t.elapsed += dt;
+    if t.elapsed < t.period {
+        return 0;
+    }
+    if !t.repeat || t.period <= 0.0 {
+        t.elapsed = 0.0;
+        t.running = t.repeat;
+        return 1;
+    }
+    if !t.catch_up {
+        t.elapsed = 0.0;
+        return 1;
+    }
+    let fires = (t.elapsed / t.period).floor();
+    t.elapsed -= fires * t.period;
+    fires.min(f64::from(u32::MAX)) as u32
 }
 
 /// Call `f` as a method on `target` (self first) or as a plain function.
