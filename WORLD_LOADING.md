@@ -246,8 +246,8 @@ What is ours, not the client's (**PROVISIONAL**):
   ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
   parallax or the client's land shader, which is stripped).
 - The player's figure turns by yaw + π (the model faces +z; checked on
-  screen) and follows the terrain with no collision, so on a structure it
-  walks on the ground below it. Other players and creatures
+  screen) and collides with the terrain and the props' collision meshes
+  (below, "What we build"). Other players and creatures
   (`ServerEntityCreate`) are not drawn.
 - Movement sequences (below) crossfade over 200 ms with no start/stop
   sequences, play at their authored speed whatever the walking speed, and the
@@ -423,8 +423,14 @@ flags 1 and 2 select the render submeshes instead.
 
 Terrain collision triangles are built per 2-unit quad as **four** triangles
 fanned around a centre vertex (rows of 17 corner heights then 16 centre
-heights, stride 33). Our terrain mesh uses two triangles per quad; where the
-centre height comes from is not traced. Quads flagged 0x8000 are holes.
+heights, stride 33). The centre height is a blend of the two diagonals'
+mean heights, each weighted by how flat it is (`FUN_14037d790`):
+`wA = 1/((h00−h11)²+1)`, `wB = 1/((h10−h01)²+1)`,
+`centre = (wA·(h00+h11) + wB·(h10+h01)) / (2·(wA+wB))`. Bit 15 of a raw
+height (0x8000) marks a hole: the height is `(raw & 0x7FFF)·0.125 − 2048`, and
+collision skips the quad. Of Eastern's cells, 410 have hole bits set.
+Which corner's bit marks the quad is **PROVISIONAL** (we take its first
+corner). The terrain we draw uses the same four-triangle fan.
 
 ### The mover: a swept ellipsoid
 
@@ -450,9 +456,41 @@ meshes and units that collide.
 - `FUN_1407bc630` reports the shape wedged (two or more contacts);
   `FUN_1407bc770` is a debug draw of contacts and cached triangles.
 
+The step's threshold is the share of the wanted move that plain sliding got
+(`FUN_1407ba940` passes |slid| / |wanted| from `FUN_1407b8e80`), so a step is
+taken only when it gains at least as much as sliding would. Each step phase
+is a straight move to the first hit, not a slide.
+
 Not traced yet: the unit code that fills the mover's box and position and
 calls it each frame, gravity and falling, the slope limit values, and the
 props' "has collision" answer.
+
+### What we build (`crates/client/src/collision.rs`)
+
+- `m3::CollisionMesh` reads slot 0x490 (all records). The kd-tree walk
+  visits the sides of each split that the query box reaches. Props use their
+  first record, with every tree enabled. Geoset visibility is not
+  tracked yet.
+- `CollisionWorld` holds the drawn props of the loaded tiles, bucketed on a
+  32-unit grid once their model has arrived. Terrain triangles come from the
+  loaded cells' quad fans, with holes skipped. Units are not collided with.
+- `Mover` follows the traced shape, the 64-slide limit, the step height and
+  the step's threshold. The following are ours (**PROVISIONAL**):
+  - the player's box (0.8 wide, 1.8 high);
+  - gravity (20 u/s², at most 60 u/s);
+  - a 50° walkable slope. Steeper faces slide as if they were upright during
+    the walk, so walking into a cliff does not climb it;
+  - a step must land on a walkable face, judged by the face's slope and not
+    the rounded edge contact. Its threshold is at least 0.2;
+  - while grounded, the mover sticks to the ground within a step;
+  - it rests when it is wedged between steep faces;
+  - a 0.005 skin distance, and a push out of triangles it starts inside.
+- `play.rs` holds the player still while the tile under it has not loaded,
+  and resets the body when the server moves it.
+- Checked offline at Everstar Grove (`OPENSTAR_WORLD="990 -771.823
+  -904.2852 -2269.56 2.0" OPENSTAR_WORLD_HOLD=w`): the figure walks up the
+  slope and stops at the foot of the cliff, grounded. Before the slope
+  handling, it stepped up the cliff face.
 
 ## Next steps
 
@@ -470,5 +508,7 @@ props' "has collision" answer.
    past the view distance.
 5. Draw the other entities the server creates; trace the client's movement
    controls and speeds.
-6. Collision ("Collision (traced)"): read the M3 slot 0x490 meshes, build
-   terrain triangles the client's way, and port the swept-ellipsoid mover.
+6. Collision: trace the unit side (the player's box, gravity, the
+   +0x110 / +0x114 slope limits, what the mover is told each frame), hide
+   collision trees with their geosets, and collide with other units. The
+   camera does not collide yet.

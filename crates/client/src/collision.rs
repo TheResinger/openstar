@@ -1,0 +1,913 @@
+//! Collision for walking in the world: the triangles near the player and a
+//! swept ellipsoid that slides along them.
+//!
+//! What the client does (traced in `WildStar64.exe`, see WORLD_LOADING.md,
+//! "Collision (traced)"):
+//!
+//! - The land renderer answers "which triangles are in this box" (vtable
+//!   slot 0x1A0, `FUN_14036b8d0`); movement asks with flags `0x4041`:
+//!   terrain, the props' collision meshes (M3 header slot 0x490, walked by
+//!   their kd-trees) and units that collide.
+//! - Terrain triangles are each 2-unit quad fanned into four around a centre
+//!   vertex (`TerrainCell::quad_triangles`); quads flagged as holes are left
+//!   out (`FUN_140388e70`).
+//! - The mover (`FUN_1407b6140`, one per world) sweeps an upright ellipsoid
+//!   fitted in the unit's box: vertical radius half its height, horizontal
+//!   radius the mean of its half widths (`FUN_1407b6330`). It turns the
+//!   triangles around it into contact planes in the ellipsoid's unit space
+//!   (`FUN_1407b74e0`), refuses motion into them (`FUN_1407b80b0`), moves to
+//!   the first hit (`FUN_1407b93e0`) and slides, at most 64 times a move
+//!   (`FUN_1407ba850`). Steps: rise by a third of the height (⅔ of the
+//!   vertical radius), move, come back down (`FUN_1407ba0d0`).
+//!
+//! What is ours (**PROVISIONAL**, not traced): the unit's box ([`Mover::new`]),
+//! gravity and its terminal speed, the walkable slope, how the step's result
+//! is accepted beyond the traced threshold, the skin distance, and the push out of triangles the shape
+//! starts inside. Other units are not collided with.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use glam::{Mat4, Vec3};
+use openstar_vfs::area::{self, Area, Prop};
+use openstar_vfs::m3::{CollisionMesh, Model};
+
+use crate::backdrop;
+use crate::world::{self, TileId};
+
+/// A world-space triangle.
+pub type Triangle = [Vec3; 3];
+
+/// Anything that can list the triangles in an axis-aligned box.
+pub trait TriangleSource {
+    /// Append every triangle that may touch `[min, max]` (extra ones are
+    /// fine: the mover tests them).
+    fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>);
+}
+
+/// Side of the grid the placed props are bucketed on.
+const GRID: f32 = 32.0;
+
+/// A model's collision mesh (its first record) and bounds.
+struct PropMesh {
+    mesh: CollisionMesh,
+    min: Vec3,
+    max: Vec3,
+}
+
+/// One placed prop.
+struct PlacedProp {
+    path: String,
+    world: Mat4,
+    inverse: Mat4,
+    /// The loaded tiles that list it (a prop spanning tiles is in each).
+    tiles: HashSet<TileId>,
+    /// Grid buckets it is in, once its mesh is known.
+    buckets: Vec<(i32, i32)>,
+}
+
+/// The props' collision around the player: placements from the loaded
+/// tiles, meshes from the streamed models.
+#[derive(Default)]
+pub struct CollisionWorld {
+    /// By prop path as the `.area` stores it; `None` = no mesh.
+    meshes: HashMap<String, Option<Arc<PropMesh>>>,
+    props: HashMap<u32, PlacedProp>,
+    grid: HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl CollisionWorld {
+    /// Take a tile's prop placements.
+    pub fn add_tile(&mut self, tile: TileId, area: &Area) {
+        for prop in area.props.iter().filter(|p| world::is_drawn_prop(p)) {
+            let placed = self.props.entry(prop.unique_id).or_insert_with(|| placement(prop));
+            placed.tiles.insert(tile);
+            if placed.buckets.is_empty() {
+                if let Some(Some(mesh)) = self.meshes.get(&placed.path) {
+                    index(&mut self.grid, prop.unique_id, placed, mesh);
+                }
+            }
+        }
+    }
+
+    /// Drop a tile: the props no loaded tile lists any more go.
+    pub fn remove_tile(&mut self, tile: TileId) {
+        let grid = &mut self.grid;
+        self.props.retain(|id, p| {
+            p.tiles.remove(&tile);
+            if !p.tiles.is_empty() {
+                return true;
+            }
+            for b in &p.buckets {
+                if let Some(ids) = grid.get_mut(b) {
+                    ids.retain(|i| i != id);
+                }
+            }
+            false
+        });
+        grid.retain(|_, ids| !ids.is_empty());
+    }
+
+    /// Take a streamed model's collision mesh (`None`: missing model).
+    pub fn add_model(&mut self, path: &str, model: Option<&Model>) {
+        let mesh = model.and_then(|m| {
+            let mesh = m.collision.first().filter(|c| !c.is_empty())?.clone();
+            let (mut min, mut max) = (Vec3::from_array(m.collision_min), Vec3::from_array(m.collision_max));
+            if min.cmpge(max).any() {
+                // Bounds missing: take them from the vertices.
+                min = Vec3::splat(f32::MAX);
+                max = Vec3::splat(f32::MIN);
+                for v in &mesh.vertices {
+                    min = min.min(Vec3::from_array(*v));
+                    max = max.max(Vec3::from_array(*v));
+                }
+            }
+            Some(Arc::new(PropMesh { mesh, min, max }))
+        });
+        if let Some(mesh) = &mesh {
+            for (id, placed) in self.props.iter_mut().filter(|(_, p)| p.path == path && p.buckets.is_empty()) {
+                index(&mut self.grid, *id, placed, mesh);
+            }
+        }
+        self.meshes.insert(path.to_string(), mesh);
+    }
+
+    /// Props with a collision mesh in the world (a diagnostic).
+    pub fn colliding_props(&self) -> usize {
+        self.props.values().filter(|p| !p.buckets.is_empty()).count()
+    }
+
+    /// Append the props' triangles that may touch `[min, max]`.
+    fn prop_triangles(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+        let mut seen = HashSet::new();
+        for bucket in buckets(min, max) {
+            for id in self.grid.get(&bucket).into_iter().flatten() {
+                if !seen.insert(*id) {
+                    continue;
+                }
+                let Some(placed) = self.props.get(id) else { continue };
+                let Some(Some(mesh)) = self.meshes.get(&placed.path) else { continue };
+                // The query box in model space.
+                let (lmin, lmax) = transform_box(&placed.inverse, min, max);
+                if lmax.cmplt(mesh.min).any() || lmin.cmpgt(mesh.max).any() {
+                    continue;
+                }
+                // Every tree: props draw all their geosets.
+                mesh.mesh.for_each_triangle_near(lmin.to_array(), lmax.to_array(), |_| true, |t| {
+                    let tri = mesh.mesh.triangle(t).map(|v| placed.world.transform_point3(Vec3::from_array(v)));
+                    if overlaps(&tri, min, max) {
+                        out.push(tri);
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn placement(prop: &Prop) -> PlacedProp {
+    let world = backdrop::prop_transform(prop);
+    PlacedProp { path: prop.path.clone(), world, inverse: world.inverse(), tiles: HashSet::new(), buckets: Vec::new() }
+}
+
+/// Put a placed prop in the grid buckets its world bounds cover.
+fn index(grid: &mut HashMap<(i32, i32), Vec<u32>>, id: u32, placed: &mut PlacedProp, mesh: &PropMesh) {
+    let (min, max) = transform_box(&placed.world, mesh.min, mesh.max);
+    placed.buckets = buckets(min, max).collect();
+    for b in &placed.buckets {
+        grid.entry(*b).or_default().push(id);
+    }
+}
+
+/// The grid buckets `[min, max]` covers, in x and z.
+fn buckets(min: Vec3, max: Vec3) -> impl Iterator<Item = (i32, i32)> {
+    let (x0, x1) = ((min.x / GRID).floor() as i32, (max.x / GRID).floor() as i32);
+    let (z0, z1) = ((min.z / GRID).floor() as i32, (max.z / GRID).floor() as i32);
+    (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z)))
+}
+
+/// The axis-aligned bounds of a box after a transform.
+fn transform_box(m: &Mat4, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(f32::MIN);
+    for i in 0..8 {
+        let corner = Vec3::new(
+            if i & 1 == 0 { min.x } else { max.x },
+            if i & 2 == 0 { min.y } else { max.y },
+            if i & 4 == 0 { min.z } else { max.z },
+        );
+        let p = m.transform_point3(corner);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    (lo, hi)
+}
+
+/// Whether a triangle's bounds overlap the box (as `FUN_1401d7e20` tests).
+fn overlaps(tri: &Triangle, min: Vec3, max: Vec3) -> bool {
+    let lo = tri[0].min(tri[1]).min(tri[2]);
+    let hi = tri[0].max(tri[1]).max(tri[2]);
+    !(hi.cmplt(min).any() || lo.cmpgt(max).any())
+}
+
+/// The loaded world as a [`TriangleSource`]: terrain from the tiles' cells,
+/// props from the [`CollisionWorld`].
+pub struct WorldTriangles<'a> {
+    pub areas: &'a HashMap<TileId, Arc<Area>>,
+    pub props: &'a CollisionWorld,
+}
+
+impl TriangleSource for WorldTriangles<'_> {
+    fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+        terrain_triangles(self.areas, min, max, out);
+        self.props.prop_triangles(min, max, out);
+    }
+}
+
+/// A loaded cell and its world corner.
+type CellAt<'a> = (&'a area::TerrainCell, Vec3);
+
+/// Append the terrain triangles of the quads under `[min, max]`.
+fn terrain_triangles(areas: &HashMap<TileId, Arc<Area>>, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+    let s = area::VERTEX_SPACING;
+    let quads_per_cell = (area::CELL_VERTICES - 1) as i32;
+    let (qx0, qx1) = ((min.x / s).floor() as i32, (max.x / s).floor() as i32);
+    let (qz0, qz1) = ((min.z / s).floor() as i32, (max.z / s).floor() as i32);
+    let mut cell_cache: Option<((i32, i32), Option<CellAt>)> = None;
+    for qz in qz0..=qz1 {
+        for qx in qx0..=qx1 {
+            // World quad → cell (32 units) → tile.
+            let (cx, cz) = (qx.div_euclid(quads_per_cell), qz.div_euclid(quads_per_cell));
+            let cell = match &cell_cache {
+                Some((key, cell)) if *key == (cx, cz) => *cell,
+                _ => {
+                    let cell = cell_at(areas, cx, cz);
+                    cell_cache = Some(((cx, cz), cell));
+                    cell
+                }
+            };
+            let Some((cell, origin)) = cell else { continue };
+            let (lx, lz) = (qx.rem_euclid(quads_per_cell), qz.rem_euclid(quads_per_cell));
+            if cell.quad_is_hole(lx, lz) {
+                continue;
+            }
+            let Some(tris) = cell.quad_triangles(lx, lz) else { continue };
+            for tri in tris {
+                let tri = tri.map(|v| origin + Vec3::from_array(v));
+                if overlaps(&tri, min, max) {
+                    out.push(tri);
+                }
+            }
+        }
+    }
+}
+
+/// The loaded cell at world cell `(cx, cz)` (32-unit cells from the world
+/// origin) and its world corner.
+fn cell_at(areas: &HashMap<TileId, Arc<Area>>, cx: i32, cz: i32) -> Option<CellAt<'_>> {
+    let cells = area::CELLS_PER_SIDE as i32;
+    let tile = |c: i32| u8::try_from(c.div_euclid(cells) + area::TILE_ORIGIN).ok();
+    let (tx, tz) = (tile(cx)?, tile(cz)?);
+    let cell = areas.get(&(tx, tz))?.cell(cx.rem_euclid(cells) as usize, cz.rem_euclid(cells) as usize)?;
+    cell.heights.as_ref()?;
+    Some((cell, Vec3::new(cx as f32 * area::CELL_SIZE, 0.0, cz as f32 * area::CELL_SIZE)))
+}
+
+// --- the mover ---------------------------------------------------------------
+
+/// Slide iterations a move may take (`FUN_1407ba850` stops at 64).
+const MAX_SLIDES: usize = 64;
+/// How far (in ellipsoid units) the shape stops short of what it hits, so it
+/// does not start the next slide touching it. **PROVISIONAL**.
+const SKIN: f32 = 0.005;
+/// Gravity (units/s²) and the fastest fall. **PROVISIONAL**: not traced.
+const GRAVITY: f32 = 20.0;
+const TERMINAL_SPEED: f32 = 60.0;
+/// The steepest ground the shape stands on (cosine of 50°). **PROVISIONAL**:
+/// the client's limits (+0x110 / +0x114 of the mover) are not read.
+const WALKABLE_COS: f32 = 0.6428;
+
+/// A floor under the step's threshold, so that a fully blocked slide does
+/// not take a near-vertical climb. **PROVISIONAL**: the client bounds the
+/// result with the mover's +0x110 / +0x114, whose values are not read.
+const STEP_MIN_RATIO: f32 = 0.2;
+
+/// The player's shape and how it moves.
+#[derive(Debug, Clone, Copy)]
+pub struct Mover {
+    /// Ellipsoid radii (x and z equal).
+    pub radius: Vec3,
+    /// How high a ledge the shape steps onto.
+    pub step: f32,
+}
+
+/// A walker's state between moves.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Body {
+    /// Where its feet are (the bottom of the ellipsoid).
+    pub position: Vec3,
+    /// Vertical speed (units/s; negative falling).
+    pub fall_speed: f32,
+    pub grounded: bool,
+}
+
+impl Mover {
+    /// The mover for a unit whose box is `half_width` × `height` (both
+    /// **PROVISIONAL** for the player: which box the client passes is not
+    /// traced). The ellipsoid and step follow `FUN_1407b6330` /
+    /// `FUN_1407ba0d0`.
+    pub fn new(half_width: f32, height: f32) -> Mover {
+        let ry = height * 0.5;
+        Mover { radius: Vec3::new(half_width, ry, half_width), step: ry * 2.0 / 3.0 }
+    }
+
+    /// Move `body` by `wanted` (horizontal, this frame) and let it fall for
+    /// `dt` seconds. The caller holds it while the ground under it is not
+    /// loaded, or it falls through.
+    pub fn advance(&self, body: &mut Body, wanted: Vec3, dt: f32, world: &impl TriangleSource) {
+        let wanted = Vec3::new(wanted.x, 0.0, wanted.z);
+        let fall = (body.fall_speed - GRAVITY * dt).max(-TERMINAL_SPEED);
+        let drop = (-fall * dt).max(self.step);
+        // One gather for the whole move, as the client caches its triangles.
+        let reach = self.radius + Vec3::new(wanted.length(), self.step + drop, wanted.length()) + Vec3::splat(0.5);
+        let centre = body.position + Vec3::Y * self.radius.y;
+        let mut tris = Vec::new();
+        world.triangles_in_box(centre - reach, centre + reach, &mut tris);
+        let space = Space::new(self.radius, &tris);
+        let start = space.to(centre);
+        let start = space.push_out(start);
+
+        // Across, sliding; when that is held up, try a step instead and keep
+        // it if it gains as much (`FUN_1407ba940` passes the slide's share
+        // of the wanted move as the step's threshold).
+        let wanted_e = space.to_dir(wanted);
+        let (mut at, _) = space.slide(start, wanted_e, true);
+        let wanted_len = horizontal(wanted_e).length();
+        if body.grounded && wanted_len > 1e-6 {
+            let slid = horizontal(at - start).length() / wanted_len;
+            if slid < 0.99 {
+                if let Some(stepped) = self.try_step(&space, start, wanted_e, slid) {
+                    at = stepped;
+                }
+            }
+        }
+
+        // Down: stick to the ground within a step while grounded, else fall.
+        if body.grounded {
+            let (landed, hit) = space.sweep_move(at, space.to_dir(Vec3::Y * -self.step));
+            match hit {
+                Some(n) => {
+                    at = landed;
+                    body.grounded = n.y >= WALKABLE_COS;
+                }
+                // Walked off an edge: start falling from here.
+                None => body.grounded = false,
+            }
+            body.fall_speed = 0.0;
+        } else {
+            let wanted_fall = fall * dt;
+            let (landed, hit) = space.slide(at, space.to_dir(Vec3::Y * wanted_fall), false);
+            let fell = space.from(landed).y - space.from(at).y;
+            at = landed;
+            body.fall_speed = fall;
+            if let Some(n) = hit.map(|n| space.support(landed, space.to_dir(Vec3::NEG_Y)).unwrap_or(n)) {
+                if n.y >= WALKABLE_COS {
+                    body.grounded = true;
+                    body.fall_speed = 0.0;
+                } else if n.y < -0.5 {
+                    // A ceiling.
+                    body.fall_speed = body.fall_speed.min(0.0);
+                } else if fell > wanted_fall * 0.1 {
+                    // Wedged between steep faces: hardly sliding down, so
+                    // rest rather than gather speed against them.
+                    // **PROVISIONAL**: the client's wedge test
+                    // (`FUN_1407bc630`, two contacts or more) is not ported.
+                    body.fall_speed = 0.0;
+                }
+            }
+        }
+        body.position = space.from(at) - Vec3::Y * self.radius.y;
+    }
+
+    /// Rise a step, move across, come back down, each a straight sweep to
+    /// the first hit, as `FUN_1407ba0d0` does. Taken when the drop lands on
+    /// something and the horizontal share of the whole movement reaches
+    /// `threshold` (the share sliding got).
+    fn try_step(&self, space: &Space, start: Vec3, wanted_e: Vec3, threshold: f32) -> Option<Vec3> {
+        let (up, _) = space.sweep_move(start, space.to_dir(Vec3::Y * self.step));
+        let (across, _) = space.sweep_move(up, wanted_e);
+        let rise = space.from(up).y - space.from(start).y;
+        let (down, hit) = space.sweep_move(across, space.to_dir(Vec3::Y * -rise));
+        // Only onto ground it can stand on, or it climbs cliffs in steps.
+        // **PROVISIONAL**: the client's test of the landing is not traced.
+        hit.filter(|n| n.y >= WALKABLE_COS)?;
+        let moved = space.from(down) - space.from(start);
+        let gained = horizontal(moved).length();
+        (gained > 1e-5 && gained / moved.length() >= threshold.max(STEP_MIN_RATIO)).then_some(down)
+    }
+}
+
+fn horizontal(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// The triangles in the ellipsoid's unit space, where the shape is a sphere
+/// of radius 1.
+struct Space {
+    scale: Vec3,
+    radius: Vec3,
+    tris: Vec<Triangle>,
+}
+
+impl Space {
+    fn new(radius: Vec3, tris: &[Triangle]) -> Space {
+        let scale = radius.recip();
+        Space { scale, radius, tris: tris.iter().map(|t| t.map(|v| v * scale)).collect() }
+    }
+    fn to(&self, p: Vec3) -> Vec3 {
+        p * self.scale
+    }
+    fn to_dir(&self, v: Vec3) -> Vec3 {
+        v * self.scale
+    }
+    fn from(&self, p: Vec3) -> Vec3 {
+        p * self.radius
+    }
+    /// A unit-space normal as a world-space one.
+    fn normal_from(&self, n: Vec3) -> Vec3 {
+        (n * self.scale).normalize_or_zero()
+    }
+
+    /// Move a sphere that starts inside triangles out along their normals.
+    fn push_out(&self, mut p: Vec3) -> Vec3 {
+        for _ in 0..4 {
+            let mut moved = false;
+            for tri in &self.tris {
+                let q = closest_on_triangle(p, tri);
+                let d = (p - q).length();
+                if d < 1.0 - SKIN && d > 1e-6 {
+                    p += (p - q) / d * (1.0 - d);
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        p
+    }
+
+    /// What holds a sphere at `p` up against moving by `v`: of the faces it
+    /// touches that `v` pushes into, the world normal of the one facing
+    /// most upward. At an edge this is the face's slope, not the edge's
+    /// rounded contact, so a ledge's edge counts as its flat top.
+    /// **PROVISIONAL**: how the client judges what it lands on is not traced.
+    fn support(&self, p: Vec3, v: Vec3) -> Option<Vec3> {
+        let dir = v.normalize_or_zero();
+        let mut best: Option<Vec3> = None;
+        for tri in &self.tris {
+            let q = closest_on_triangle(p, tri);
+            let d = (p - q).length();
+            if d >= 1.0 + 3.0 * SKIN || d < 1e-6 || dir.dot((p - q) / d) > -1e-3 {
+                continue;
+            }
+            let [a, b, c] = tri.map(|v| self.from(v));
+            let mut face = (b - a).cross(c - a).normalize_or_zero();
+            if face.dot(self.from(p) - self.from(q)) < 0.0 {
+                face = -face;
+            }
+            if best.is_none_or(|n| face.y > n.y) {
+                best = Some(face);
+            }
+        }
+        best
+    }
+
+    /// Move from `p` by `v` in a straight line up to the first hit (none at
+    /// all when `v` goes into a contact it starts against, as
+    /// `FUN_1407b80b0` refuses). Returns where it stops and, if something
+    /// stopped it, the [`Space::support`] there.
+    fn sweep_move(&self, p: Vec3, v: Vec3) -> (Vec3, Option<Vec3>) {
+        let len = v.length();
+        if len < 1e-7 {
+            return (p, None);
+        }
+        let dir = v / len;
+        let mut blocking: Option<Vec3> = None;
+        for tri in &self.tris {
+            let q = closest_on_triangle(p, tri);
+            let d = (p - q).length();
+            if d < 1.0 + 2.0 * SKIN && d > 1e-6 {
+                let n = (p - q) / d;
+                if dir.dot(n) < -1e-3 && blocking.is_none_or(|b| dir.dot(n) < dir.dot(b)) {
+                    blocking = Some(n);
+                }
+            }
+        }
+        if let Some(n) = blocking {
+            return (p, self.support(p, v).or(Some(self.normal_from(n))));
+        }
+        match self.sweep(p, v) {
+            None => (p + v, None),
+            Some((t, point)) => {
+                let at = p + dir * (t * len - SKIN).max(0.0);
+                (at, self.support(at, v).or(Some(self.normal_from((at - point).normalize_or_zero()))))
+            }
+        }
+    }
+
+    /// The plane to slide along for a unit-space contact normal `n`. With
+    /// `walls`, ground too steep to stand on slides as if it were upright,
+    /// so walking into it does not climb it.
+    /// **PROVISIONAL**: how the client keeps a walk off steep faces (its
+    /// +0x110 / +0x114 limits) is not traced.
+    fn slide_plane(&self, n: Vec3, walls: bool) -> Vec3 {
+        let world = self.normal_from(n);
+        if !walls || world.y >= WALKABLE_COS {
+            return n;
+        }
+        let flat = horizontal(world);
+        if flat.length_squared() < 1e-8 {
+            return n;
+        }
+        // A world plane's normal in unit space scales by the radii.
+        (flat * self.radius).normalize()
+    }
+
+    /// Collide and slide: move from `p` by `v`, sliding along what it hits
+    /// (`walls`: see [`Space::slide_plane`]). Returns where it ends and the
+    /// world normal of the last hit.
+    fn slide(&self, mut p: Vec3, mut v: Vec3, walls: bool) -> (Vec3, Option<Vec3>) {
+        let mut planes: Vec<Vec3> = Vec::new();
+        // Contacts it starts against.
+        for tri in &self.tris {
+            let q = closest_on_triangle(p, tri);
+            let d = (p - q).length();
+            if d < 1.0 + 2.0 * SKIN && d > 1e-6 {
+                planes.push(self.slide_plane((p - q) / d, walls));
+            }
+        }
+        // A contact the move pushes into counts as hit (standing on the
+        // ground, the probe down is stopped by it before any sweep).
+        let dir = v.normalize_or_zero();
+        let mut last = planes
+            .iter()
+            .filter(|n| dir.dot(**n) < -1e-3)
+            .min_by(|a, b| dir.dot(**a).total_cmp(&dir.dot(**b)))
+            .map(|n| self.normal_from(*n));
+        for _ in 0..MAX_SLIDES {
+            v = clip(v, &planes);
+            let len = v.length();
+            if len < 1e-6 {
+                break;
+            }
+            match self.sweep(p, v) {
+                None => {
+                    p += v;
+                    break;
+                }
+                Some((t, point)) => {
+                    let travel = (t * len - SKIN).max(0.0);
+                    p += v / len * travel;
+                    let n = (p - point).normalize_or_zero();
+                    last = Some(self.normal_from(n));
+                    planes.push(self.slide_plane(n, walls));
+                    v *= 1.0 - travel / len;
+                }
+            }
+        }
+        (p, last)
+    }
+
+    /// The earliest hit of a unit sphere moving from `p` by `v`: the fraction
+    /// of `v` and the point touched.
+    fn sweep(&self, p: Vec3, v: Vec3) -> Option<(f32, Vec3)> {
+        let mut best: Option<(f32, Vec3)> = None;
+        for tri in &self.tris {
+            if let Some(hit) = sweep_sphere_triangle(p, v, tri) {
+                if best.is_none_or(|b| hit.0 < b.0) {
+                    best = Some(hit);
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Remove from `v` what moves into the contact planes (each `n` points away
+/// from what was touched). Two planes leave their crease; three or more stop it.
+fn clip(v: Vec3, planes: &[Vec3]) -> Vec3 {
+    let violates = |v: Vec3| planes.iter().any(|n| v.dot(*n) < -1e-6);
+    if !violates(v) {
+        return v;
+    }
+    for n in planes {
+        if v.dot(*n) < 0.0 {
+            let c = v - *n * v.dot(*n);
+            if !violates(c) {
+                return c;
+            }
+        }
+    }
+    for (i, a) in planes.iter().enumerate() {
+        for b in &planes[i + 1..] {
+            let crease = a.cross(*b).normalize_or_zero();
+            let c = crease * crease.dot(v);
+            if c.length_squared() > 0.0 && !violates(c) {
+                return c;
+            }
+        }
+    }
+    Vec3::ZERO
+}
+
+/// A unit sphere at `p` moving by `v` against a triangle (either side):
+/// the first fraction of `v` in `[0, 1]` it touches at, and where.
+fn sweep_sphere_triangle(p: Vec3, v: Vec3, [a, b, c]: &Triangle) -> Option<(f32, Vec3)> {
+    let mut n = (*b - *a).cross(*c - *a);
+    if n.length_squared() < 1e-12 {
+        return None;
+    }
+    n = n.normalize();
+    let mut d = n.dot(p - *a);
+    if d < 0.0 {
+        n = -n;
+        d = -d;
+    }
+    let nv = n.dot(v);
+    // When the sphere is within 1 of the plane: [t0, t1].
+    let (t0, t1) = if nv.abs() < 1e-8 {
+        if d >= 1.0 {
+            return None;
+        }
+        (0.0, 1.0)
+    } else {
+        let (x, y) = ((1.0 - d) / nv, (-1.0 - d) / nv);
+        (x.min(y), x.max(y))
+    };
+    if t0 > 1.0 || t1 < 0.0 {
+        return None;
+    }
+    // Against the face, when it does not start touching the plane.
+    if t0 >= 0.0 {
+        let q = p - n + v * t0;
+        if inside_triangle(q, *a, *b, *c) {
+            return Some((t0, q));
+        }
+    }
+    // Against the corners and edges.
+    let mut best: Option<(f32, Vec3)> = None;
+    let mut take = |t: f32, q: Vec3| {
+        if (0.0..=1.0).contains(&t) && best.is_none_or(|b| t < b.0) {
+            best = Some((t, q));
+        }
+    };
+    let vv = v.length_squared();
+    for corner in [*a, *b, *c] {
+        let qa = vv;
+        let qb = 2.0 * v.dot(p - corner);
+        let qc = (corner - p).length_squared() - 1.0;
+        if let Some(t) = lowest_root(qa, qb, qc) {
+            take(t, corner);
+        }
+    }
+    for (e0, e1) in [(*a, *b), (*b, *c), (*c, *a)] {
+        let edge = e1 - e0;
+        let base = e0 - p;
+        let ee = edge.length_squared();
+        let ev = edge.dot(v);
+        let eb = edge.dot(base);
+        let qa = ee * -vv + ev * ev;
+        let qb = ee * (2.0 * v.dot(base)) - 2.0 * ev * eb;
+        let qc = ee * (1.0 - base.length_squared()) + eb * eb;
+        if let Some(t) = lowest_root(qa, qb, qc) {
+            let f = (ev * t - eb) / ee;
+            if (0.0..=1.0).contains(&f) {
+                take(t, e0 + edge * f);
+            }
+        }
+    }
+    best
+}
+
+/// The first time `a t² + b t + c = 0` is entered, if not before 0 (a sphere
+/// already overlapping is left to the contact planes and the push out).
+fn lowest_root(a: f32, b: f32, c: f32) -> Option<f32> {
+    if a.abs() < 1e-12 {
+        return None;
+    }
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let s = disc.sqrt();
+    let lo = ((-b - s) / (2.0 * a)).min((-b + s) / (2.0 * a));
+    (lo >= 0.0).then_some(lo)
+}
+
+/// Whether `q`, on the triangle's plane, is inside it.
+fn inside_triangle(q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+    let n = (b - a).cross(c - a);
+    let s0 = (b - a).cross(q - a).dot(n);
+    let s1 = (c - b).cross(q - b).dot(n);
+    let s2 = (a - c).cross(q - c).dot(n);
+    s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0
+}
+
+/// The point of a triangle closest to `p`.
+fn closest_on_triangle(p: Vec3, [a, b, c]: &Triangle) -> Vec3 {
+    let (a, b, c) = (*a, *b, *c);
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    a + ab * (vb * denom) + ac * (vc * denom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Triangles listed directly.
+    struct Tris(Vec<Triangle>);
+    impl TriangleSource for Tris {
+        fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+            out.extend(self.0.iter().filter(|t| overlaps(t, min, max)));
+        }
+    }
+
+    /// A square of floor at height `y` (two triangles) spanning ±`r`.
+    fn floor(y: f32, r: f32) -> Vec<Triangle> {
+        let (a, b, c, d) = (Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r));
+        vec![[a, b, c], [a, c, d]]
+    }
+
+    /// A wall across x = `x`, from the floor up to `top`.
+    fn wall(x: f32, top: f32) -> Vec<Triangle> {
+        let (a, b, c, d) = (Vec3::new(x, -1.0, -50.0), Vec3::new(x, -1.0, 50.0), Vec3::new(x, top, 50.0), Vec3::new(x, top, -50.0));
+        vec![[a, b, c], [a, c, d]]
+    }
+
+    fn standing(at: Vec3) -> Body {
+        Body { position: at, fall_speed: 0.0, grounded: true }
+    }
+
+    #[test]
+    fn falls_to_the_floor_and_stays() {
+        let world = Tris(floor(0.0, 50.0));
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = Body { position: Vec3::new(0.0, 5.0, 0.0), ..Default::default() };
+        for _ in 0..120 {
+            mover.advance(&mut body, Vec3::ZERO, 1.0 / 30.0, &world);
+        }
+        assert!(body.grounded);
+        assert!(body.position.y.abs() < 0.02, "{}", body.position.y);
+    }
+
+    #[test]
+    fn a_wall_stops_it_and_it_slides_along() {
+        let mut tris = floor(0.0, 50.0);
+        tris.extend(wall(2.0, 10.0));
+        let world = Tris(tris);
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = standing(Vec3::ZERO);
+        // Straight at the wall: stops a radius short of it.
+        for _ in 0..60 {
+            mover.advance(&mut body, Vec3::new(0.2, 0.0, 0.0), 1.0 / 30.0, &world);
+        }
+        assert!((body.position.x - 1.6).abs() < 0.02, "{}", body.position.x);
+        // Diagonally into it: keeps the part along the wall.
+        let z = body.position.z;
+        mover.advance(&mut body, Vec3::new(0.2, 0.0, 0.2), 1.0 / 30.0, &world);
+        assert!((body.position.z - z - 0.2).abs() < 0.01, "{}", body.position.z - z);
+        assert!(body.position.x < 1.61);
+    }
+
+    #[test]
+    fn steps_onto_a_low_ledge_but_not_a_high_one() {
+        let mover = Mover::new(0.4, 1.8); // step 0.6
+        let ledge = |h: f32| {
+            let mut tris: Vec<Triangle> = floor(0.0, 50.0).into_iter().filter(|_| true).collect();
+            // A block from x = 1 on, `h` high.
+            let top = [Vec3::new(1.0, h, -50.0), Vec3::new(50.0, h, -50.0), Vec3::new(50.0, h, 50.0), Vec3::new(1.0, h, 50.0)];
+            tris.push([top[0], top[1], top[2]]);
+            tris.push([top[0], top[2], top[3]]);
+            tris.extend(wall(1.0, h));
+            Tris(tris)
+        };
+        for (h, climbs) in [(0.4, true), (1.0, false)] {
+            let world = ledge(h);
+            let mut body = standing(Vec3::ZERO);
+            for _ in 0..60 {
+                mover.advance(&mut body, Vec3::new(0.1, 0.0, 0.0), 1.0 / 30.0, &world);
+            }
+            assert_eq!(body.position.x > 1.5, climbs, "ledge {h}: x {}", body.position.x);
+            if climbs {
+                assert!((body.position.y - h).abs() < 0.05, "ledge {h}: y {}", body.position.y);
+            }
+        }
+    }
+
+    #[test]
+    fn does_not_climb_a_steep_slope() {
+        // Floor up to x = 1, then 60° up along +x.
+        let k = 60f32.to_radians().tan();
+        let mut tris = floor(0.0, 50.0);
+        let (a, b, c, d) = (Vec3::new(1.0, 0.0, -50.0), Vec3::new(30.0, 29.0 * k, -50.0), Vec3::new(30.0, 29.0 * k, 50.0), Vec3::new(1.0, 0.0, 50.0));
+        tris.extend([[a, b, c], [a, c, d]]);
+        let world = Tris(tris);
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = standing(Vec3::ZERO);
+        for _ in 0..90 {
+            mover.advance(&mut body, Vec3::new(0.25, 0.0, 0.0), 1.0 / 30.0, &world);
+        }
+        assert!(body.position.y < 0.6, "climbed to {:?}", body.position);
+        assert!(body.grounded);
+    }
+
+    #[test]
+    fn follows_a_walkable_slope_down() {
+        // 20° down along +x.
+        let k = 20f32.to_radians().tan();
+        let (a, b, c, d) = (Vec3::new(-50.0, 50.0 * k, -50.0), Vec3::new(50.0, -50.0 * k, -50.0), Vec3::new(50.0, -50.0 * k, 50.0), Vec3::new(-50.0, 50.0 * k, 50.0));
+        let world = Tris(vec![[a, b, c], [a, c, d]]);
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = standing(Vec3::ZERO);
+        mover.advance(&mut body, Vec3::ZERO, 1.0 / 30.0, &world);
+        for _ in 0..30 {
+            mover.advance(&mut body, Vec3::new(0.2, 0.0, 0.0), 1.0 / 30.0, &world);
+            assert!(body.grounded);
+        }
+        // The ellipsoid's lowest point touches the slope a little uphill of
+        // the feet, so the feet stand slightly above the surface.
+        let ground = -body.position.x * k;
+        assert!(body.position.y >= ground - 0.01 && body.position.y < ground + 0.2, "{} vs {ground}", body.position.y);
+    }
+
+    #[test]
+    fn sweeps_hit_faces_edges_and_corners() {
+        let tri = [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0)];
+        // Face: from 3 above straight down by 4 → touches at 2/4.
+        let (t, q) = sweep_sphere_triangle(Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, -4.0, 0.0), &tri).unwrap();
+        assert!((t - 0.5).abs() < 1e-5 && q.y.abs() < 1e-5);
+        // Missing to the side.
+        assert!(sweep_sphere_triangle(Vec3::new(5.0, 3.0, 0.0), Vec3::new(0.0, -4.0, 0.0), &tri).is_none());
+        // Corner (0, 0, 1) approached along +z at its height.
+        let (t, q) = sweep_sphere_triangle(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -4.0), &tri).unwrap();
+        assert!((t - 0.25).abs() < 1e-4, "{t}");
+        assert!((q - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn terrain_triangles_follow_the_cell_fan() {
+        // One flat cell at height 3 in tile (64, 64), the world origin.
+        let mut raw = vec![((3.0f32 + 2048.0) * 8.0) as u16; 19 * 19];
+        // Make quad (0, 0) a hole.
+        raw[20] |= 0x8000;
+        let cell = area::TerrainCell {
+            x: 0,
+            z: 0,
+            flags: 1,
+            heights: Some(raw.into_boxed_slice()),
+            layers: None,
+            sky_ids: None,
+            sky_weights: None,
+            blend_map: None,
+            colour_map: None,
+        };
+        let areas = HashMap::from([((64u8, 64u8), Arc::new(Area { props: Vec::new(), cells: vec![cell] }))]);
+        let mut out = Vec::new();
+        terrain_triangles(&areas, Vec3::new(0.5, 0.0, 0.5), Vec3::new(3.5, 5.0, 1.5), &mut out);
+        // Quads (0, 0) (a hole) and (1, 0): four triangles from the second.
+        assert_eq!(out.len(), 4);
+        assert!(out.iter().flatten().all(|v| (v.y - 3.0).abs() < 1e-4 && v.x >= 2.0 && v.x <= 4.0));
+    }
+}
