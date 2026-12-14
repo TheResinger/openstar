@@ -16,6 +16,9 @@
 
 use std::convert::TryInto;
 
+mod collision;
+pub use collision::{CollisionMesh, CollisionNode, CollisionTree};
+
 /// A decoded M3 model: one shared vertex/index buffer carved into submeshes,
 /// each pointing at a material, each material pointing at textures by path.
 #[derive(Debug, Clone)]
@@ -58,6 +61,12 @@ pub struct Model {
     /// Texture-coordinate animations (header slot `0x1E0`), indexed by
     /// [`Submesh::uv_animations`].
     pub texture_animations: Vec<TextureAnimation>,
+    /// Collision geometry (header slot `0x490`, see [`CollisionMesh`]). Every
+    /// model has at least one record; grass and effects have empty ones.
+    pub collision: Vec<CollisionMesh>,
+    /// The collision meshes' bounds (header `0x4B0` / `0x4C0`, model space).
+    pub collision_min: [f32; 3],
+    pub collision_max: [f32; 3],
 }
 
 /// One texture-coordinate animation (header slot `0x1E0`, 152-byte records).
@@ -132,6 +141,11 @@ pub struct Bone {
 pub struct Animation {
     pub sequence_id: u16,
     pub flags: u16,
+    /// How long (ms) the sequence fades in over the one before it (`u16` at
+    /// record offset 0x0A). The client's play function (`FUN_1402f80c0`)
+    /// uses it when the caller gives no blend of its own. Movement sequences
+    /// on the playable races carry 150, jump starts 0.
+    pub blend_ms: u16,
     pub start_ms: u32,
     pub end_ms: u32,
 }
@@ -659,6 +673,18 @@ impl Model {
             Vec::new()
         });
 
+        // Not needed to draw the model either: a bad record is dropped.
+        let collision = collision::read_collision(bytes).unwrap_or_else(|e| {
+            log::warn!("m3: collision unreadable: {e}");
+            Vec::new()
+        });
+        let mut collision_min = [0.0f32; 3];
+        let mut collision_max = [0.0f32; 3];
+        for c in 0..3 {
+            collision_min[c] = f32_at(bytes, collision::HEADER_COLLISION_MIN + c * 4)?;
+            collision_max[c] = f32_at(bytes, collision::HEADER_COLLISION_MAX + c * 4)?;
+        }
+
         let geometry_count = u32_at(bytes, SLOT_GEOMETRY)? as usize;
         let (vertices, indices, submeshes) = if geometry_count == 0 {
             (Vec::new(), Vec::new(), Vec::new())
@@ -683,6 +709,9 @@ impl Model {
                 log::warn!("m3: texture animation table unreadable: {e}");
                 Vec::new()
             }),
+            collision,
+            collision_min,
+            collision_max,
         })
     }
 
@@ -868,6 +897,7 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
         animations.push(Animation {
             sequence_id: u16_at(bytes, r)?,
             flags: u16_at(bytes, r + 2)?,
+            blend_ms: u16_at(bytes, r + 0x0A)?,
             start_ms: u32_at(bytes, r + 0x0C)?,
             end_ms: u32_at(bytes, r + 0x10)?,
         });
@@ -1676,6 +1706,67 @@ mod tests {
         assert!(model.animations.is_empty());
     }
 
+    #[test]
+    fn parses_a_collision_record() {
+        // One record: a tree, three vertices, one triangle, one leaf node,
+        // laid out as the client's FUN_14030aab0 reads it.
+        let (mut buf, rec) = model_with_bones(0, 0x40 + 16 + 36 + 12 + 20 + 16);
+        write_u32(&mut buf, 0x490, 1);
+        write_i64(&mut buf, 0x498, (rec - HEADER_SIZE) as i64);
+        let nested = rec + 0x40;
+        let arrays = [(1u32, 0i64), (3, 16), (3, 52), (1, 64)];
+        for (k, (n, off)) in arrays.iter().enumerate() {
+            write_u32(&mut buf, rec + k * 16, *n);
+            write_i64(&mut buf, rec + k * 16 + 8, *off);
+        }
+        write_u32(&mut buf, nested + 8, 3); // tree index count
+        write_u16(&mut buf, nested + 12, 0xFFFF);
+        write_u16(&mut buf, nested + 14, 2);
+        for (i, v) in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]].iter().enumerate() {
+            for c in 0..3 {
+                write_f32(&mut buf, nested + 16 + i * 12 + c * 4, v[c]);
+            }
+        }
+        for i in 0..3 {
+            write_u32(&mut buf, nested + 52 + i * 4, i as u32);
+        }
+        write_f32(&mut buf, nested + 64, 0.5);
+        write_u32(&mut buf, nested + 64 + 8, 3);
+        write_f32(&mut buf, 0x4C4, 2.0);
+
+        let model = Model::parse(&buf).expect("parses");
+        let mesh = &model.collision[0];
+        assert_eq!(model.collision.len(), 1);
+        assert_eq!(mesh.trees[0], CollisionTree { first_node: 0, first_index: 0, index_count: 3, geoset_id: 0xFFFF, kind: 2 });
+        assert_eq!(mesh.triangle(0), [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]]);
+        assert_eq!(mesh.nodes[0], CollisionNode { split: 0.5, first_index: 0, index_count: 3, left: 0, right: 0 });
+        assert_eq!(model.collision_max, [0.0, 2.0, 0.0]);
+    }
+
+    /// Real props (needs game data): every collision mesh parses, spans the
+    /// header's collision bounds and its node ranges cover the indices.
+    #[test]
+    #[ignore]
+    fn collision_meshes_match_their_bounds() {
+        let Ok(patch) = std::env::var("OPENSTAR_DATA_PATH") else { return };
+        let fs = crate::FileSystem::mount(&patch).expect("mount");
+        for path in [
+            "Art/Prop/Natural/Rock/RoundSmoothThinCracks/PRP_Rock_RoundRock_Large_008.m3",
+            "Art/Structure/Model/Building_Kits/Osun/Fort_Kit/PRP_Osun_FortKit_Bridge_A.m3",
+        ] {
+            let model = Model::parse(&fs.read(&format!("ClientData://{path}")).unwrap()).unwrap();
+            let mesh = &model.collision[0];
+            assert!(!mesh.is_empty(), "{path}");
+            for c in 0..3 {
+                let lo = mesh.vertices.iter().map(|v| v[c]).fold(f32::MAX, f32::min);
+                let hi = mesh.vertices.iter().map(|v| v[c]).fold(f32::MIN, f32::max);
+                assert!((lo - model.collision_min[c]).abs() < 0.5 && (hi - model.collision_max[c]).abs() < 0.5, "{path} axis {c}");
+            }
+            let covered: u32 = mesh.nodes.iter().map(|n| n.index_count).sum();
+            assert_eq!(covered as usize, mesh.indices.len(), "{path}");
+        }
+    }
+
     /// A model with `bone_count` bare root bones, plus room past them for the
     /// caller's tables. Returns the buffer and the first free offset.
     fn model_with_bones(bone_count: usize, extra: usize) -> (Vec<u8>, usize) {
@@ -1799,6 +1890,7 @@ mod tests {
         write_i64(&mut buf, SLOT_ANIMATIONS + 8, (anim_table - HEADER_SIZE) as i64);
         write_u16(&mut buf, anim_table, 150); // sequence id
         write_u16(&mut buf, anim_table + 2, 0x1); // loop flag
+        write_u16(&mut buf, anim_table + 0x0A, 150); // blend-in ms
         write_u32(&mut buf, anim_table + 0x10, 1000); // end ms
 
         // Bone table slot.
@@ -1864,5 +1956,6 @@ mod tests {
         assert_eq!(model.animations.len(), 1);
         assert!(model.animations[0].loops());
         assert_eq!(model.animations[0].duration_ms(), 1000);
+        assert_eq!(model.animations[0].blend_ms, 150);
     }
 }

@@ -58,9 +58,12 @@ pub struct GfxContext {
 
     // Optional headless capture: write frame `capture_at` to a PPM then signal
     // done, so the render path can be verified without eyeballing the window.
+    // Frames count only while the capture is not held, so `capture_at` is
+    // that many frames past the loading.
     frame: u64,
     capture_path: Option<String>,
     capture_at: u64,
+    capture_frames: u64,
     capture_done: bool,
     /// Defers the capture past `capture_at` while set (the selected character is
     /// still loading in the background), so captures always show the figure.
@@ -224,6 +227,7 @@ impl GfxContext {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(90),
+            capture_frames: 0,
             capture_done: false,
             capture_hold: false,
             capture_hold_ui: false,
@@ -289,6 +293,28 @@ impl GfxContext {
             scene.set_character(costume, fs, camera_sequence)?;
         }
         Ok(())
+    }
+
+    /// The scene, for changes that only add to what it draws (or none).
+    pub fn scene_mut(&mut self) -> Option<&mut Scene> {
+        self.scene.as_mut()
+    }
+
+    /// The scene once the last submitted frame has finished on the GPU, for
+    /// changes that free or replace what it may be drawing (world tiles leaving,
+    /// a new sky, entering or leaving a world).
+    pub fn scene_idle(&mut self) -> Option<&mut Scene> {
+        self.scene_idle_if(|_| true)
+    }
+
+    /// [`GfxContext::scene_idle`] when `want` says the scene needs the change,
+    /// so the wait is only paid when there is something to do.
+    pub fn scene_idle_if(&mut self, want: impl FnOnce(&Scene) -> bool) -> Option<&mut Scene> {
+        if !want(self.scene.as_ref()?) {
+            return None;
+        }
+        self.wait_frame_idle();
+        self.scene.as_mut()
     }
 
     /// Block until the last submitted frame has finished on the GPU, so its
@@ -400,6 +426,9 @@ impl GfxContext {
             self.device.wait_for_fences(&[self.in_flight], true, u64::MAX)?;
 
             // The last frame is done: UI uploads may replace what it used.
+            // Without a draw list this frame there is no UI (the last one's
+            // vertices are not drawn again).
+            let draw_ui = ui_frame.is_some();
             if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
                 ui.prepare(self.queue, self.command_pool, list, atlas)?;
             }
@@ -532,7 +561,7 @@ impl GfxContext {
                 .color_attachments(&color_attachment);
 
             self.device.cmd_begin_rendering(cb, &rendering_info);
-            if let Some(ui) = self.ui.as_ref() {
+            if let Some(ui) = self.ui.as_ref().filter(|_| draw_ui) {
                 ui.draw(cb, extent);
             }
             self.egui
@@ -542,11 +571,14 @@ impl GfxContext {
                 .map_err(|e| anyhow!("egui cmd_draw: {e}"))?;
             self.device.cmd_end_rendering(cb);
 
+            let held = self.capture_hold || self.capture_hold_ui;
+            if !held {
+                self.capture_frames += 1;
+            }
             let do_capture = self.capture_path.is_some()
                 && !self.capture_done
-                && !self.capture_hold
-                && !self.capture_hold_ui
-                && self.frame >= self.capture_at;
+                && !held
+                && self.capture_frames > self.capture_at;
 
             // Optionally copy the finished colour image into a readback buffer
             // before presenting it.

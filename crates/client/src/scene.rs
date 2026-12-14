@@ -31,6 +31,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+mod world_view;
+
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
 
 /// The `BodyFace` customization slot (`ItemSlot.tbl`), i.e. the head piece. It is
@@ -402,6 +404,7 @@ fn build_dome_mesh(
         material_buffer: None,
         texture_animators: Vec::new(),
         dome: true,
+        terrain: false,
     })
 }
 
@@ -644,6 +647,8 @@ struct Mesh {
     /// The sky dome: drawn with the dome colour (`scene.wgsl` `sky_dome`)
     /// instead of a texture.
     dome: bool,
+    /// World terrain: world-space geometry lit by the shader's terrain path.
+    terrain: bool,
 }
 
 /// Free a standalone [`GpuImage`] (one not owned by a [`Mesh`]'s texture list),
@@ -943,6 +948,9 @@ pub struct Scene {
     start: Instant,
     /// The selected character shown on the char-select stage, if any.
     character: Option<Character>,
+    /// The world the player is in; while set, it is drawn instead of the
+    /// PreGame backdrops.
+    world: Option<world_view::WorldView>,
 }
 
 /// A prop or actor model uploaded once and drawn at every placement.
@@ -1207,6 +1215,7 @@ impl Scene {
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
                     .min_filter(vk::Filter::LINEAR)
+                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
                     .address_mode_u(vk::SamplerAddressMode::REPEAT)
                     .address_mode_v(vk::SamplerAddressMode::REPEAT)
                     .address_mode_w(vk::SamplerAddressMode::REPEAT)
@@ -1248,8 +1257,8 @@ impl Scene {
         // Map props, actors and sky models shade their material layers.
         let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: LayeredMaterials| {
             build_mesh(
-                device, allocator, queue, command_pool, descriptor_pool, &shared, model, Some(fs),
-                billboard, rotation, tint, pose, None, layered,
+                device, allocator, queue, command_pool, descriptor_pool, &shared, model,
+                Some(fs as &dyn TextureSource), billboard, rotation, tint, pose, None, layered,
             )
         };
 
@@ -1450,12 +1459,16 @@ impl Scene {
                 .and_then(|secs| Instant::now().checked_sub(std::time::Duration::from_secs_f32(secs.max(0.0))))
                 .unwrap_or_else(Instant::now),
             character: None,
+            world: None,
         })
     }
 
     /// Show which PreGame screen's scene.
     /// The current backdrop's sky post-processing (bloom and colour grade).
     pub fn post_process(&self) -> PostProcess {
+        if let Some(w) = &self.world {
+            return w.post_process();
+        }
         let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
         self.sky_light[screen].post
     }
@@ -1654,7 +1667,7 @@ impl Scene {
             pool,
             &shared,
             model,
-            fs,
+            fs.map(|f| f as &dyn TextureSource),
             false,
             Mat4::IDENTITY,
             Vec4::ONE,
@@ -1677,6 +1690,28 @@ impl Scene {
         }
     }
 
+    /// Play the first of `ids` (`ModelSequence.tbl` ids, in preference order)
+    /// the shown character carries; a no-op when it already plays it.
+    /// Returns the sequence played, `None` without a character or a match.
+    /// `lead_in` and `blend_ms`: see `Animator::play`.
+    pub fn play_character_sequence(
+        &mut self,
+        ids: &[u16],
+        transitions: &HashMap<(u16, u16), u16>,
+        lead_in: Option<u16>,
+        blend_ms: Option<f32>,
+    ) -> Option<u16> {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms, transitions, lead_in, blend_ms)
+    }
+
+    /// Whether the shown character carries sequence `id`; `None` without a
+    /// character (or without an animator).
+    pub fn character_has_sequence(&self, id: u16) -> Option<bool> {
+        let animator = self.character.as_ref()?.animator.as_ref()?;
+        Some(animator.sequence(id).is_some())
+    }
+
     /// Turn the stage's turntable by `delta` revolutions (`Character.lua`
     /// drags it by `dx / 480` per pixel). A no-op when no character is shown.
     pub fn rotate_character(&mut self, delta: f32) {
@@ -1691,6 +1726,11 @@ impl Scene {
     /// host-mapped skin buffers the draw then reads.
     pub fn update(&mut self) {
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        if let Some(w) = &mut self.world {
+            w.update(elapsed_ms);
+            self.update_character(elapsed_ms);
+            return;
+        }
         // Billboard bones face this frame's camera. A prop mesh's skin buffer
         // is shared by its placements, so it faces from the first placement
         // on the shown screen.
@@ -1717,7 +1757,15 @@ impl Scene {
                 }
             }
         }
+        self.update_character(elapsed_ms);
+    }
+
+    /// Pose the shown character (on the stage or in the world) for this frame.
+    fn update_character(&mut self, elapsed_ms: f32) {
         if let Some(c) = &mut self.character {
+            if let Some(anim) = &mut c.animator {
+                anim.advance(elapsed_ms);
+            }
             // The body's skinning matrices this frame; reused to drive the pieces.
             let body_skin = match &c.animator {
                 Some(anim) => {
@@ -1802,7 +1850,7 @@ impl Scene {
         let camera = &frame.camera;
         // Both PreGame screens look through a model-attached camera.
         let fov_y = camera.fov_for_aspect(aspect);
-        let proj = Mat4::perspective_rh(fov_y, aspect, backdrop::CAMERA_NEAR, backdrop::CAMERA_FAR);
+        let proj = Mat4::perspective_rh(fov_y, aspect, frame.near, frame.far);
         let view_proj = proj * camera.view();
 
         // The sky is a direction-only dome: the camera sits at the sky's origin
@@ -1893,6 +1941,9 @@ impl Scene {
     /// them. Safe to write: the renderer waited on the in-flight fence first,
     /// and every call in one frame writes the same contents.
     fn frame(&self) -> Frame<'_> {
+        if let Some(w) = &self.world {
+            return w.frame(self.character.as_ref());
+        }
         let elapsed = self.start.elapsed().as_secs_f32();
         let (camera, stage) = self.camera(elapsed);
 
@@ -1949,14 +2000,21 @@ impl Scene {
             lighting.write(&self.sky_light[screen], &worlds);
             lighting.set
         };
-        Frame { camera, items, screen, lighting_set }
+        Frame {
+            camera,
+            items,
+            skies: &self.skies[screen],
+            lighting_set,
+            near: backdrop::CAMERA_NEAR,
+            far: backdrop::CAMERA_FAR,
+        }
     }
 
     /// Draw the shown sky through `proj · view_rot` (a camera at the sky's
     /// origin looking along `forward`). Billboard sprites get a per-frame
     /// camera-facing matrix.
     unsafe fn draw_sky(&self, cb: vk::CommandBuffer, frame: &Frame, proj: Mat4, view_rot: Mat4, forward: Vec3) {
-        for (i, mesh) in self.skies[frame.screen].iter().enumerate() {
+        for (i, mesh) in frame.skies.iter().enumerate() {
             let item = (frame.items.len() + i) as u32;
             // Sky meshes are camera-centred: the eye sits at the model
             // origin and the view axis is the camera's, unrotated.
@@ -2004,7 +2062,20 @@ impl Scene {
         let device = &self.device;
         let mut push = PushConstants {
             mvp: mvp.to_cols_array(),
-            light_dir: [light.x, light.y, light.z, if mesh.dome { 2.0 } else if sky { 1.0 } else { 0.0 }],
+            light_dir: [
+                light.x,
+                light.y,
+                light.z,
+                if mesh.terrain {
+                    3.0
+                } else if mesh.dome {
+                    2.0
+                } else if sky {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
             tint: mesh.tint.to_array(),
             params: [0.0; 4],
             glow: [0.0; 4],
@@ -2072,9 +2143,12 @@ struct Frame<'a> {
     /// Depth-tested items: (mesh, model-to-world, cull). Their set-3 matrices
     /// come first, then the sky meshes'.
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags)>,
-    /// Index of the shown screen in [`Backdrop::ALL`].
-    screen: usize,
+    /// The shown sky's meshes (their set-3 matrices follow the items').
+    skies: &'a [Mesh],
     lighting_set: vk::DescriptorSet,
+    /// Clip planes.
+    near: f32,
+    far: f32,
 }
 
 /// The legacy path's stand-in light (skies ignore it; characters still use it
@@ -2101,6 +2175,7 @@ impl Drop for Scene {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            self.leave_world();
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }
@@ -2177,7 +2252,8 @@ fn build_mesh(
     descriptor_pool: vk::DescriptorPool,
     shared: &SharedSets,
     model: &Model,
-    fs: Option<&FileSystem>,
+    // Where the model's textures come from (`None`: every texture is white).
+    fs: Option<&dyn TextureSource>,
     billboard: bool,
     rotation: Mat4,
     tint: Vec4,
@@ -2484,6 +2560,7 @@ fn build_mesh(
         material_buffer,
         texture_animators,
         dome: false,
+        terrain: false,
     })
 }
 
@@ -2660,8 +2737,77 @@ struct Animator {
     rest_inverse: Vec<Mat4>,
     /// The file's forward bind matrices per bone (a diagnostic).
     bind: Vec<Mat4>,
+    /// Every sequence the model carries (`sequence_id` = `ModelSequence.tbl`
+    /// ID), for [`Animator::play`].
+    sequences: Vec<openstar_vfs::m3::Animation>,
+    /// The sequences being blended, oldest first; the last is the one
+    /// playing. Never empty.
+    layers: Vec<Layer>,
+    /// The sequence to move on to when the playing one, a one-shot lead-in
+    /// (a `ModelSequenceTransition.tbl` transition or a start sequence),
+    /// ends, and the blend it was asked for.
+    queued: Option<(u16, Option<f32>)>,
+}
+
+/// How many sequences blend at once: the client's play function
+/// (`FUN_1402f80c0`) drops the weakest layer past four.
+const MAX_LAYERS: usize = 4;
+
+/// One sequence fading in over the layers before it: its weight rises
+/// linearly from 0 at `since` to 1 after `blend_ms` (`FUN_1402f1780`), and
+/// each layer is stacked over the older ones (`FUN_1402f1f50`), so a layer's
+/// share is its weight times what the newer ones leave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layer {
+    clip: Clip,
+    since: f32,
+    blend_ms: f32,
+}
+
+impl Layer {
+    fn weight(&self, now_ms: f32) -> f32 {
+        if self.blend_ms <= 0.0 {
+            1.0
+        } else {
+            ((now_ms - self.since) / self.blend_ms).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// One sequence's window on the model's shared timeline, and the scene time
+/// (ms) its play began.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Clip {
+    id: u16,
     start_ms: f32,
     duration_ms: f32,
+    offset_ms: f32,
+    /// Loops, or plays once and holds its last frame.
+    loops: bool,
+}
+
+impl Clip {
+    fn new(anim: &openstar_vfs::m3::Animation, now_ms: f32, loops: bool) -> Clip {
+        Clip {
+            id: anim.sequence_id,
+            start_ms: anim.start_ms as f32,
+            duration_ms: anim.end_ms.saturating_sub(anim.start_ms) as f32,
+            offset_ms: now_ms,
+            loops,
+        }
+    }
+
+    /// The track time at scene time `now_ms`.
+    fn track_time(&self, now_ms: f32) -> f32 {
+        let d = self.duration_ms.max(1.0);
+        let t = now_ms - self.offset_ms;
+        self.start_ms + if self.loops { t.rem_euclid(d) } else { t.clamp(0.0, d) }
+    }
+
+    /// Whether a one-shot clip has played through by `now_ms`.
+    fn finished(&self, now_ms: f32) -> bool {
+        !self.loops && now_ms - self.offset_ms >= self.duration_ms
+    }
 }
 
 impl Animator {
@@ -2712,17 +2858,153 @@ impl Animator {
             bones: model.bones.clone(),
             rest_inverse,
             bind,
-            start_ms: idle.start_ms as f32,
-            duration_ms: (idle.end_ms - idle.start_ms) as f32,
+            sequences: anims.clone(),
+            // The idle loops whatever its flags say, as it always has here.
+            layers: vec![Layer { clip: Clip::new(idle, 0.0, true), since: 0.0, blend_ms: 0.0 }],
+            queued: None,
         })
     }
 
-    /// The skinning matrices at `elapsed_ms` since the loop began (wrapped into
-    /// the idle window): `world(pose) * inverse(world(rest))` per bone.
-    fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        self.pose_absolute(self.start_ms + elapsed_ms.rem_euclid(self.duration_ms.max(1.0)))
+    /// The sequence playing (the newest layer).
+    fn current(&self) -> &Clip {
+        &self.layers.last().expect("an animator always has a layer").clip
     }
 
+    /// Move to the first of `ids` the model carries, at scene time `now_ms`.
+    /// Returns the sequence aimed at, or `None` (keeping the current one)
+    /// when the model has none of them.
+    ///
+    /// A one-shot lead-in plays first when the model carries one: the
+    /// `transitions` row for the move (`ModelSequenceTransition.tbl`: from,
+    /// to → transition; a from of 0 matches any sequence, **PROVISIONAL**),
+    /// else `lead_in` (a start sequence such as Default_Run_Start).
+    ///
+    /// Each sequence fades in over its own M3 blend time
+    /// ([`openstar_vfs::m3::Animation::blend_ms`]) unless `blend_ms` gives
+    /// one for the target, as the client's callers may (`params[7]` of
+    /// `FUN_1402f80c0`). The client also shortens a blend by the playback
+    /// speed (× min(1, 1/|speed|)); ours always play at speed 1.
+    fn play(
+        &mut self,
+        ids: &[u16],
+        now_ms: f32,
+        transitions: &HashMap<(u16, u16), u16>,
+        lead_in: Option<u16>,
+        blend_ms: Option<f32>,
+    ) -> Option<u16> {
+        let target = ids.iter().find_map(|&id| self.sequence(id))?.sequence_id;
+        if self.current().id == target || self.queued.is_some_and(|(q, _)| q == target) {
+            return Some(target);
+        }
+        let via = transitions
+            .get(&(self.current().id, target))
+            .or_else(|| transitions.get(&(0, target)))
+            .copied()
+            .and_then(|id| self.sequence(id))
+            .or_else(|| lead_in.and_then(|id| self.sequence(id)))
+            .filter(|a| a.sequence_id != target)
+            .map(|a| (Clip::new(a, now_ms, false), a.blend_ms as f32));
+        match via {
+            Some((clip, blend)) => {
+                self.queued = Some((target, blend_ms));
+                self.push(clip, blend, now_ms);
+            }
+            None => {
+                self.queued = None;
+                self.start_sequence(target, now_ms, blend_ms);
+            }
+        }
+        Some(target)
+    }
+
+    /// The model's sequence `id`, if it has one with a length.
+    fn sequence(&self, id: u16) -> Option<&openstar_vfs::m3::Animation> {
+        self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)
+    }
+
+    /// Start sequence `id` (which the model carries) with its own loop flag,
+    /// fading in over `blend_ms` or else its own blend time.
+    fn start_sequence(&mut self, id: u16, now_ms: f32, blend_ms: Option<f32>) {
+        if let Some(a) = self.sequence(id) {
+            let clip = Clip::new(a, now_ms, a.loops());
+            let blend = blend_ms.unwrap_or(a.blend_ms as f32);
+            self.push(clip, blend, now_ms);
+        }
+    }
+
+    /// Fade `clip` in over the layers playing. Past [`MAX_LAYERS`] the one
+    /// with the least share of the pose goes, as the client drops its
+    /// weakest.
+    fn push(&mut self, clip: Clip, blend_ms: f32, now_ms: f32) {
+        log::debug!(
+            "character plays sequence {} ({} ms{}, blend {} ms)",
+            clip.id,
+            clip.duration_ms,
+            if clip.loops { ", loops" } else { "" },
+            blend_ms
+        );
+        self.layers.push(Layer { clip, since: now_ms, blend_ms });
+        if self.layers.len() > MAX_LAYERS {
+            let shares = self.shares(now_ms);
+            let weakest = (0..self.layers.len() - 1)
+                .min_by(|&a, &b| shares[a].total_cmp(&shares[b]))
+                .unwrap_or(0);
+            self.layers.remove(weakest);
+        }
+    }
+
+    /// Each layer's share of the pose at `now_ms`: its weight times what
+    /// the newer layers leave; the oldest takes the rest.
+    fn shares(&self, now_ms: f32) -> Vec<f32> {
+        let mut left = 1.0;
+        let mut shares = vec![0.0; self.layers.len()];
+        for (i, layer) in self.layers.iter().enumerate().rev() {
+            let w = if i == 0 { 1.0 } else { layer.weight(now_ms) };
+            shares[i] = w * left;
+            left *= 1.0 - w;
+        }
+        shares
+    }
+
+    /// Advance to scene time `now_ms`: drop the layers under one that has
+    /// fully faded in, and move on from a lead-in that has played through.
+    fn advance(&mut self, now_ms: f32) {
+        if let Some(i) = self.layers.iter().rposition(|l| l.weight(now_ms) >= 1.0) {
+            self.layers.drain(..i);
+        }
+        if self.current().finished(now_ms) {
+            if let Some((next, blend)) = self.queued.take() {
+                // The lead-in ended at offset + duration: the next clip
+                // begins there, so its loop phase does not depend on frame time.
+                let end = self.current().offset_ms + self.current().duration_ms;
+                self.start_sequence(next, end.min(now_ms), blend);
+            }
+        }
+    }
+
+    /// The skinning matrices at scene time `elapsed_ms`:
+    /// `world(pose) * inverse(world(rest))` per bone. The layers' local
+    /// poses are stacked oldest first, each blended in by its weight, before
+    /// the hierarchy (as `FUN_140307280` folds rotations by slerp).
+    fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
+        let mut layers = self.layers.iter();
+        let first = layers.next().expect("an animator always has a layer");
+        let mut locals = local_pose(&self.bones, Some(first.clip.track_time(elapsed_ms)));
+        for layer in layers {
+            let w = layer.weight(elapsed_ms);
+            if w <= 0.0 {
+                continue;
+            }
+            let pose = local_pose(&self.bones, Some(layer.clip.track_time(elapsed_ms)));
+            locals = if w >= 1.0 { pose } else { blend_pose(&locals, &pose, w) };
+        }
+        self.skin(&compose_pose(&self.bones, &locals))
+    }
+
+    /// Model-space bone matrices to skinning matrices.
+    fn skin(&self, pose: &[Mat4]) -> Vec<Mat4> {
+        pose.iter().zip(&self.rest_inverse).map(|(p, r)| *p * *r).collect()
+    }
 
     /// Skinning matrices for an absolute track time (no wrapping) — a diagnostic.
     fn pose_absolute(&self, t: f32) -> Vec<Mat4> {
@@ -2741,9 +3023,7 @@ impl Animator {
                 &far[..far.len().min(12)]
             );
         }
-        (0..self.bones.len())
-            .map(|i| pose[i] * self.rest_inverse[i])
-            .collect()
+        self.skin(&pose)
     }
 }
 
@@ -2977,9 +3257,20 @@ fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
 /// shear children, honouring the per-bone no-inherit flags. `time = Some(t)`
 /// samples the tracks at `t`; `None` uses each track's first key (the rest pose).
 fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
-    let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
-    let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
-    let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
+    compose_pose(bones, &local_pose(bones, time))
+}
+
+/// One bone's local scale, rotation and translation (before its parent's).
+#[derive(Clone, Copy)]
+struct LocalTransform {
+    scale: Vec3,
+    rotation: Quat,
+    translation: Vec3,
+}
+
+/// Every bone's local transform at track time `time` (`None`: each track's
+/// first key, the rest pose), as [`world_transforms`] composes them.
+fn local_pose(bones: &[Bone], time: Option<f32>) -> Vec<LocalTransform> {
     // Diagnostic switch, read once rather than per bone per frame.
     static NO_SCALE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let no_scale = *NO_SCALE.get_or_init(|| std::env::var_os("OPENSTAR_NO_SCALE").is_some());
@@ -2999,7 +3290,7 @@ fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
         },
     };
 
-    for bone in bones {
+    bones.iter().map(|bone| {
         // Scale is divided by its divisor track per component (matching the
         // reference), guarding against a zero divisor. Applied to the local
         // scale before inheritance, for both the rest and posed evaluations.
@@ -3015,9 +3306,37 @@ fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
         if no_scale {
             local_scale = Vec3::ONE;
         }
-        let local_rot = local_q(&bone.rotation);
-        let local_trans = local_v(&bone.translation, Vec3::ZERO);
+        LocalTransform {
+            scale: local_scale,
+            rotation: local_q(&bone.rotation),
+            translation: local_v(&bone.translation, Vec3::ZERO),
+        }
+    })
+    .collect()
+}
 
+/// Blend two local poses: `t` = 0 is `a`, 1 is `b`. Rotations slerp (the
+/// short way), scales and translations lerp, bone by bone, before the
+/// hierarchy is composed.
+fn blend_pose(a: &[LocalTransform], b: &[LocalTransform], t: f32) -> Vec<LocalTransform> {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| LocalTransform {
+            scale: a.scale.lerp(b.scale, t),
+            rotation: a.rotation.normalize().slerp(b.rotation.normalize(), t),
+            translation: a.translation.lerp(b.translation, t),
+        })
+        .collect()
+}
+
+/// Compose local transforms down the hierarchy into model-space bone
+/// matrices, honouring the bones' no-inherit flags.
+fn compose_pose(bones: &[Bone], locals: &[LocalTransform]) -> Vec<Mat4> {
+    let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
+    let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
+    let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
+    for (bone, local) in bones.iter().zip(locals) {
+        let (local_scale, local_rot, local_trans) = (local.scale, local.rotation, local.translation);
         let (scale, rot, trans) = match bone.parent.filter(|&p| p < w_mat.len()) {
             Some(p) => (
                 if bone.flags & NO_INHERIT_SCALE != 0 {
@@ -3500,7 +3819,7 @@ fn load_texture_set(
     descriptor_pool: vk::DescriptorPool,
     set_layout: vk::DescriptorSetLayout,
     sampler: vk::Sampler,
-    fs: Option<&FileSystem>,
+    fs: Option<&dyn TextureSource>,
     model_path: &str,
 ) -> Result<(GpuImage, vk::DescriptorSet)> {
     let image = load_texture_image(device, allocator, queue, command_pool, fs, model_path)?;
@@ -3508,19 +3827,33 @@ fn load_texture_set(
     Ok((image, set))
 }
 
-/// Decode a `.tex` from the VFS and upload it.
+/// Where [`build_mesh`] gets its decoded textures: the archives themselves
+/// (decoding on the calling thread), or a cache a background thread filled
+/// ([`world::DecodedTextures`] for the world's streamed props).
+pub(crate) trait TextureSource {
+    /// The texture at a model's path (`Art\...\Foo.tex`, either slash, or
+    /// already qualified), decoded to RGBA8.
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>>;
+}
+
+impl TextureSource for FileSystem {
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>> {
+        let bytes = self.read(&qualify_path(path))?;
+        Ok(std::borrow::Cow::Owned(openstar_vfs::tex::decode(&bytes)?))
+    }
+}
+
+/// Decode a `.tex` (from `fs`) and upload it.
 fn load_texture_image(
     device: &ash::Device,
     allocator: &Arc<Mutex<Allocator>>,
     queue: vk::Queue,
     command_pool: vk::CommandPool,
-    fs: Option<&FileSystem>,
+    fs: Option<&dyn TextureSource>,
     model_path: &str,
 ) -> Result<GpuImage> {
     let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
-    let qualified = qualify_path(model_path);
-    let bytes = fs.read(&qualified)?;
-    let tex = openstar_vfs::tex::decode(&bytes)?;
+    let tex = fs.texture(model_path)?;
     GpuImage::upload_rgba(
         device, allocator, queue, command_pool, tex.width, tex.height, &tex.rgba, model_path,
     )
@@ -3564,7 +3897,24 @@ impl GpuImage {
         rgba: &[u8],
         name: &str,
     ) -> Result<GpuImage> {
+        GpuImage::upload_rgba_mips(device, allocator, queue, command_pool, width, height, &[rgba], name)
+    }
+
+    /// [`GpuImage::upload_rgba`] with a mip chain: `levels[i]` is mip `i`,
+    /// `max(1, width >> i)` × `max(1, height >> i)` texels.
+    #[allow(clippy::too_many_arguments)]
+    fn upload_rgba_mips(
+        device: &ash::Device,
+        allocator: &Arc<Mutex<Allocator>>,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        width: u32,
+        height: u32,
+        levels: &[&[u8]],
+        name: &str,
+    ) -> Result<GpuImage> {
         let format = vk::Format::R8G8B8A8_UNORM;
+        let level_count = levels.len().max(1) as u32;
         let extent = vk::Extent3D {
             width: width.max(1),
             height: height.max(1),
@@ -3577,7 +3927,7 @@ impl GpuImage {
                     .image_type(vk::ImageType::TYPE_2D)
                     .format(format)
                     .extent(extent)
-                    .mip_levels(1)
+                    .mip_levels(level_count)
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
@@ -3601,7 +3951,7 @@ impl GpuImage {
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
 
         let staging = upload_buffer(
-            device, allocator, rgba, vk::BufferUsageFlags::TRANSFER_SRC, "scene.staging",
+            device, allocator, &levels.concat(), vk::BufferUsageFlags::TRANSFER_SRC, "scene.staging",
         )?;
 
         let cb = unsafe {
@@ -3622,7 +3972,7 @@ impl GpuImage {
             let range = vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
-                level_count: 1,
+                level_count,
                 base_array_layer: 0,
                 layer_count: 1,
             };
@@ -3633,16 +3983,30 @@ impl GpuImage {
                 vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER,
             );
 
-            let region = vk::BufferImageCopy::default()
-                .image_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
+            let mut offset = 0u64;
+            let regions: Vec<vk::BufferImageCopy> = levels
+                .iter()
+                .enumerate()
+                .map(|(i, level)| {
+                    let region = vk::BufferImageCopy::default()
+                        .buffer_offset(offset)
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: i as u32,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: (extent.width >> i).max(1),
+                            height: (extent.height >> i).max(1),
+                            depth: 1,
+                        });
+                    offset += level.len() as u64;
+                    region
                 })
-                .image_extent(extent);
+                .collect();
             device.cmd_copy_buffer_to_image(
-                cb, staging.buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region],
+                cb, staging.buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions,
             );
 
             texture_barrier(
@@ -3674,7 +4038,7 @@ impl GpuImage {
                     .subresource_range(vk::ImageSubresourceRange {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
                         base_mip_level: 0,
-                        level_count: 1,
+                        level_count,
                         base_array_layer: 0,
                         layer_count: 1,
                     }),
@@ -3722,5 +4086,168 @@ pub(crate) fn texture_barrier(
             &[],
             &[barrier],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openstar_vfs::m3::Animation;
+
+    const IDLE: u16 = 150;
+    const RUN: u16 = 152;
+    const TRANSITION: u16 = 626;
+    const SIT: u16 = 625;
+    /// Every test sequence's own blend time.
+    const BLEND: f32 = 200.0;
+
+    /// One root bone whose x translation is 0 through the idle (0..1000 ms),
+    /// 10 through the run (1000..2000), 20 through the transition
+    /// (3000..3500) and 30 through the sit (4000..5000).
+    fn animator() -> Animator {
+        let bone = Bone {
+            id: 0,
+            parent: None,
+            flags: 0,
+            scale: Vec::new(),
+            scale_divisor: Vec::new(),
+            translation: [(0, 0.0), (999, 0.0), (1000, 10.0), (2000, 10.0), (3000, 20.0), (3500, 20.0), (4000, 30.0), (5000, 30.0)]
+                .map(|(t, x)| (t, [x, 0.0, 0.0]))
+                .to_vec(),
+            rotation: Vec::new(),
+            bind: Mat4::IDENTITY.to_cols_array(),
+            inverse_bind: Mat4::IDENTITY.to_cols_array(),
+            bind_position: [0.0; 3],
+        };
+        let seq = |sequence_id, flags, start_ms, end_ms| Animation { sequence_id, flags, blend_ms: BLEND as u16, start_ms, end_ms };
+        let sequences = vec![
+            seq(IDLE, 1, 0, 999),
+            seq(RUN, 1, 1000, 2000),
+            seq(TRANSITION, 0, 3000, 3500),
+            seq(SIT, 1, 4000, 5000),
+        ];
+        Animator {
+            bones: vec![bone],
+            rest_inverse: vec![Mat4::IDENTITY],
+            bind: vec![Mat4::IDENTITY],
+            layers: vec![Layer { clip: Clip::new(&sequences[0], 0.0, true), since: 0.0, blend_ms: 0.0 }],
+            sequences,
+            queued: None,
+        }
+    }
+
+    fn x_at(animator: &mut Animator, now_ms: f32) -> f32 {
+        animator.advance(now_ms);
+        animator.pose(now_ms)[0].w_axis.x
+    }
+
+    #[test]
+    fn blends_local_transforms() {
+        let a = LocalTransform { scale: Vec3::ONE, rotation: Quat::IDENTITY, translation: Vec3::ZERO };
+        let b = LocalTransform {
+            scale: Vec3::splat(3.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            translation: Vec3::new(4.0, 0.0, 0.0),
+        };
+        let mid = blend_pose(&[a], &[b], 0.5)[0];
+        assert!((mid.scale - Vec3::splat(2.0)).length() < 1e-5);
+        assert!((mid.translation - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-5);
+        assert!(mid.rotation.angle_between(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4)) < 1e-4);
+        let end = blend_pose(&[a], &[b], 1.0)[0];
+        assert!(end.rotation.angle_between(b.rotation) < 1e-4);
+    }
+
+    #[test]
+    fn crossfades_between_sequences() {
+        let mut anim = animator();
+        assert_eq!(x_at(&mut anim, 100.0), 0.0);
+        assert_eq!(anim.play(&[RUN], 100.0, &HashMap::new(), None, None), Some(RUN));
+        // Halfway through the run's blend the pose is halfway between the two.
+        assert!((x_at(&mut anim, 100.0 + BLEND / 2.0) - 5.0).abs() < 1e-3);
+        assert_eq!(x_at(&mut anim, 100.0 + BLEND), 10.0);
+        assert_eq!(anim.layers.len(), 1);
+        // Asking again for what already plays changes nothing.
+        anim.play(&[RUN], 500.0, &HashMap::new(), None, None);
+        assert_eq!(anim.layers.len(), 1);
+    }
+
+    #[test]
+    fn a_callers_blend_overrides_the_sequences() {
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), None, Some(400.0));
+        assert!((x_at(&mut anim, 100.0) - 2.5).abs() < 1e-3);
+        // No blend at all: straight to the run.
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), None, Some(0.0));
+        assert_eq!(x_at(&mut anim, 0.0), 10.0);
+    }
+
+    #[test]
+    fn stacks_a_change_made_mid_blend() {
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), None, None);
+        anim.play(&[SIT], 100.0, &HashMap::new(), None, None);
+        assert_eq!(anim.layers.len(), 3);
+        // Run at 0.75 over the idle (7.5), the sit at 0.25 over that.
+        assert!((x_at(&mut anim, 150.0) - 13.125).abs() < 1e-3);
+        // Once the run is fully in, the idle under it goes.
+        x_at(&mut anim, 200.0);
+        assert_eq!(anim.layers.iter().map(|l| l.clip.id).collect::<Vec<_>>(), [RUN, SIT]);
+        assert_eq!(x_at(&mut anim, 300.0), 30.0);
+        assert_eq!(anim.layers.len(), 1);
+    }
+
+    #[test]
+    fn keeps_at_most_four_layers() {
+        let mut anim = animator();
+        for (i, id) in [RUN, SIT, RUN, SIT, RUN].into_iter().enumerate() {
+            anim.play(&[id], i as f32 * 10.0, &HashMap::new(), None, None);
+        }
+        assert_eq!(anim.layers.len(), MAX_LAYERS);
+        assert_eq!(anim.current().id, RUN);
+    }
+
+    #[test]
+    fn plays_the_transition_once_then_the_target() {
+        let mut anim = animator();
+        let transitions = HashMap::from([((IDLE, SIT), TRANSITION)]);
+        assert_eq!(anim.play(&[SIT], 0.0, &transitions, None, None), Some(SIT));
+        assert_eq!(anim.current().id, TRANSITION);
+        assert_eq!(anim.queued, Some((SIT, None)));
+        // Asked again mid-transition: still on the way.
+        anim.play(&[SIT], 100.0, &transitions, None, None);
+        assert_eq!(anim.current().id, TRANSITION);
+        assert_eq!(x_at(&mut anim, 400.0), 20.0);
+        // The transition (500 ms) has played through: on to the target,
+        // fading from the transition's last frame.
+        assert!((x_at(&mut anim, 500.0 + BLEND / 2.0) - 25.0).abs() < 1e-3);
+        assert_eq!(anim.current().id, SIT);
+        assert_eq!(anim.queued, None);
+        assert_eq!(x_at(&mut anim, 900.0), 30.0);
+    }
+
+    #[test]
+    fn a_lead_in_plays_once_unless_the_model_lacks_it() {
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), Some(TRANSITION), None);
+        assert_eq!(anim.current().id, TRANSITION);
+        assert_eq!(anim.queued, Some((RUN, None)));
+        x_at(&mut anim, 600.0);
+        assert_eq!(anim.current().id, RUN);
+        // A lead-in the model does not carry: straight to the target.
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), Some(9999), None);
+        assert_eq!(anim.current().id, RUN);
+    }
+
+    #[test]
+    fn a_from_of_zero_matches_any_sequence() {
+        let mut anim = animator();
+        anim.play(&[SIT], 0.0, &HashMap::from([((0, SIT), TRANSITION)]), None, None);
+        assert_eq!(anim.current().id, TRANSITION);
+        // No row for the move, or a transition the model lacks: a plain fade.
+        let mut anim = animator();
+        anim.play(&[SIT], 0.0, &HashMap::from([((RUN, SIT), TRANSITION), ((0, SIT), 9999)]), None, None);
+        assert_eq!(anim.current().id, SIT);
     }
 }
