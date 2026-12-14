@@ -87,6 +87,11 @@ pub struct UnitState {
     /// CC states the server set before the effect that causes them arrived (`unit + 0x498`): (state, effect
     /// instance).
     pub cc_pending: Vec<(u8, u32)>,
+    /// The unit's path (`unit + 0x3700`, 0x08B8), [`crate::path::NO_PATH`] until it arrives.
+    pub path: u32,
+    /// The premium tier (`unit + 0x1b2`), which 0x097F sets on the local player. **PROVISIONAL**: a unit starts at
+    /// 0; whether the kind-20 setup (`FUN_140456960`) copies the account's tier to the player is not read yet.
+    pub premium_tier: u8,
 }
 
 /// One cause of a crowd-control state on a unit (the entry `FUN_14045d440` builds).
@@ -116,7 +121,7 @@ pub mod stat {
 impl UnitState {
     /// A unit with these properties and nothing else known yet.
     pub fn with_props(props: UnitProperties) -> UnitState {
-        UnitState { props, ..Default::default() }
+        UnitState { props, path: crate::path::NO_PATH, ..Default::default() }
     }
 
     /// The `{ base, value }` pair of stat-maximum slot `stat`.
@@ -241,6 +246,14 @@ pub struct Units {
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
     vital_names: BTreeMap<u32, String>,
+    /// Other `en-US.bin` texts the store's events pass, by text id.
+    pub(crate) ui_texts: HashMap<u32, String>,
+    /// The local player's paths (`DAT_140c65970`), `None` before 0x06BC.
+    pub(crate) paths: RefCell<Option<crate::path::PlayerPaths>>,
+    /// `PathLevel.tbl` per path.
+    pub(crate) path_levels: crate::path::PathLevels,
+    /// The account's premium tier (`DAT_140c658d0 + 0x08`).
+    pub(crate) premium_tier: Cell<u8>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -290,6 +303,10 @@ impl Units {
             cc_state_names: HashMap::new(),
             cast_results: HashMap::new(),
             vital_names: BTreeMap::new(),
+            ui_texts: HashMap::new(),
+            paths: RefCell::new(None),
+            path_levels: HashMap::new(),
+            premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
         }
     }
 
@@ -302,6 +319,12 @@ impl Units {
     /// The same store with these vital names (`Vital.tbl` `localizedTextIdDisplayText`, as text).
     pub fn with_vital_names(mut self, names: BTreeMap<u32, String>) -> Units {
         self.vital_names = names;
+        self
+    }
+
+    /// The same store with these other texts (`en-US.bin`, by id) for its events.
+    pub fn with_ui_texts(mut self, texts: HashMap<u32, String>) -> Units {
+        self.ui_texts = texts;
         self
     }
 
@@ -538,6 +561,12 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     add_vital(m, "GetHealingAbsorptionValue", |u| u.healing_absorption as i32);
     // 0x14064a770 / 0x14064a810: `unit + 0x218` and the `BaseFocusPool` property. PROVISIONAL: both answer nil
     // for a unit with flag 0x2 at `unit + 0x28`, which this state does not model.
+    // FUN_140658f70: a player's (kind 20) path, nil for any other unit or a missing one.
+    m.add_method("GetPlayerPathType", |lua, this, ()| {
+        with_unit(lua, this.0, |_, _, u| Ok((u.kind == 20).then_some(u.path)))
+    });
+    // FUN_140662110: `unit + 0x1b2`, 0 for a missing unit.
+    add_or(m, "GetPremiumTier", 0u32, |u| u.premium_tier.into());
     m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
     m.add_method("GetMaxFocus", |lua, this, ()| {
         with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))

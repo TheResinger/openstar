@@ -13,6 +13,7 @@
 //! modules that need game state receive it from the client.
 
 pub mod ability;
+pub mod account_item;
 pub mod buff;
 pub mod addon;
 mod apollo;
@@ -33,6 +34,7 @@ mod generated;
 mod host;
 pub mod ingame;
 mod module;
+pub mod path;
 mod pregame;
 pub mod quest;
 pub mod profiler;
@@ -76,6 +78,8 @@ pub use trading::{P2PTradingLib, PathMissionLib};
 pub use spell_lib::SpellLib;
 pub use combat_floater::CombatFloaterLib;
 pub use dialog::DialogSysLib;
+pub use account_item::AccountItemLib;
+pub use path::PlayerPathLib;
 pub use catalog::CatalogLib;
 pub use quest::{LuaQuest, QuestLib};
 pub use unit_lib::UnitLib;

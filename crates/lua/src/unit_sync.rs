@@ -102,6 +102,13 @@ impl Units {
                 self.update(m.unit_id, |u| u.posture = m.state_enum.into());
             }
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
+            AnyMessage::PathInitialization(m) => self.path_initialized(m),
+            AnyMessage::PathXp(m) => self.path_xp(m),
+            AnyMessage::PathUnlockResult(m) => self.path_unlock_result(m),
+            AnyMessage::PathChangeResult(m) => self.path_change_result(m),
+            AnyMessage::PathRefresh(_) => self.path_refresh(),
+            AnyMessage::UnitPath(m) => self.unit_path(m),
+            AnyMessage::AccountTier(m) => self.account_tier(m),
             other => return self.apply_spell(other),
         }
         true
