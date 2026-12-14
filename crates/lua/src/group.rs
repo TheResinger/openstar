@@ -8,13 +8,17 @@
 //! the secondary. 0x042D GroupLeft (`FUN_140602ae0`) destroys the primary and promotes the secondary, or silently
 //! drops a matching secondary. Members are kept sorted by (character id, realm) (`FUN_14079ee60`).
 //!
+//! 0x042F GroupLootRulesChanged (`FUN_140603560`) sets a group's loot rules; 0x044C GroupReadyCheckStarted
+//! (`FUN_140603970`) starts the primary's ready-check timer, which `GroupLib.IsReadyCheckOnCooldown` reports.
+//!
 //! Not yet: the member tables (`GetGroupMember`, `GetUnitForGroupMember`), member flags and stats (0x0437, 0x0466),
-//! loot rules (0x042F), invites, ready checks, target marks, mentoring, and the requests `GroupLib` sends.
+//! invites, target marks, mentoring, and the requests `GroupLib` sends.
 
 use mlua::{Lua, Table};
 use openstar_wire::{
     CharacterIdentity, GroupFlagsChanged, GroupInstanceDifficultyChanged, GroupJoined, GroupLeaderChanged, GroupLeft,
-    GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberRemoved,
+    GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberRemoved,
+    GroupReadyCheckStarted,
 };
 
 use crate::module::ApiModule;
@@ -39,6 +43,15 @@ pub const FLAG_OPEN_WORLD: u32 = 0x1;
 pub const FLAG_RAID: u32 = 0x2;
 /// Group flag 0x100, which the client sets itself when the members' factions differ.
 pub const FLAG_CROSS_FACTION: u32 = 0x100;
+
+/// `GameFormula.tbl` row whose `dataint0` is the ready-check cooldown in ms (`FUN_140603970`).
+const READY_CHECK_FORMULA: u32 = 1128;
+/// The cooldown when that row is missing.
+const READY_CHECK_FALLBACK_MS: u32 = 60_000;
+
+/// `GroupLib.GetLootRules` without a primary group (`0x140744210`): eNormalRule, eThresholdRule,
+/// eThresholdQuality, eHarvestRule.
+pub const DEFAULT_LOOT_RULES: [u32; 4] = [1, 2, 3, 0];
 
 /// One member (the 0xC8-byte record `FUN_140607120` fills).
 #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +135,8 @@ pub struct Groups {
     pub secondary: Option<Group>,
     /// `mgr + 0x50`: the receiving character, from the last 0x0427.
     pub me: Option<Identity>,
+    /// `mgr + 0x60`: the ready-check timer, as (client clock at its start, length in ms).
+    pub ready_check: Option<(u32, u32)>,
 }
 
 impl Groups {
@@ -262,6 +277,51 @@ impl Units {
         }
     }
 
+    /// 0x042F (`FUN_140603560`): the loot rules (`+0x28..+0x34`); for the primary, `Group_LootRulesChanged`.
+    pub(crate) fn group_loot_rules_changed(&self, m: &GroupLootRulesChanged) {
+        let primary = {
+            let mut groups = self.groups.borrow_mut();
+            let Some((g, primary)) = groups.by_id(m.group_id) else { return };
+            g.loot_rules = [m.loot_rule.into(), m.threshold_rule.into(), m.threshold_quality.into(), m.harvest_rule.into()];
+            primary
+        };
+        if primary {
+            self.fire("Group_LootRulesChanged", Vec::new());
+        }
+    }
+
+    /// 0x044C (`FUN_140603970`), primary group only: (re)starts the ready-check timer for `GameFormula` row 1128
+    /// `dataint0` ms (60000 without the row) and fires `Group_ReadyCheck(nMemberIdx, strMessage)`, the index being
+    /// the initiator's 1-based position in the member list (`FUN_140605420` + 1, so 0 for a non-member).
+    pub(crate) fn group_ready_check_started(&self, m: &GroupReadyCheckStarted) {
+        let index = {
+            let mut groups = self.groups.borrow_mut();
+            let Some(g) = groups.primary.as_ref().filter(|g| g.id == m.group_id) else { return };
+            let index = g.find(identity(&m.initiator)).map_or(0, |i| i as i64 + 1);
+            let ms = self.formulas().int(READY_CHECK_FORMULA, 0, READY_CHECK_FALLBACK_MS);
+            groups.ready_check = Some((self.clock(), ms));
+            index
+        };
+        self.fire("Group_ReadyCheck", vec![EventArg::Int(index), EventArg::Str(m.message.to_string_lossy())]);
+    }
+
+    /// Ends the ready-check timer once the clock passes it, with `Group_ReadyCheckCooldownExpired` (the timer's
+    /// callback, `LAB_140603a30`, per `spec/protocol/_GROUPS.md`).
+    pub(crate) fn expire_ready_check(&self) {
+        let clock = self.clock();
+        let expired = {
+            let mut groups = self.groups.borrow_mut();
+            let done = groups.ready_check.is_some_and(|(start, ms)| clock.wrapping_sub(start) >= ms);
+            if done {
+                groups.ready_check = None;
+            }
+            done
+        };
+        if expired {
+            self.fire("Group_ReadyCheckCooldownExpired", Vec::new());
+        }
+    }
+
     /// 0x0414 (inline at `0x1403f06a7`): the primary's difficulty (`+0x24`). PROVISIONAL: as 0x0462, no event.
     pub(crate) fn group_difficulty_changed(&self, m: &GroupInstanceDifficultyChanged) {
         let mut groups = self.groups.borrow_mut();
@@ -332,6 +392,29 @@ impl ApiModule for GroupLib {
         t.set(
             "GetInstanceDifficulty",
             lua.create_function(|lua, ()| Ok(with_primary(lua, |g, _| g.map_or(0, |g| g.difficulty))))?,
+        )?;
+        // 0x140743d30: a primary group and a running ready-check timer (`world + 0x6c80`, inside the `mgr + 0x60`
+        // timer).
+        t.set(
+            "IsReadyCheckOnCooldown",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).is_some_and(|u| {
+                    let groups = u.groups();
+                    groups.primary.is_some() && groups.ready_check.is_some()
+                }))
+            })?,
+        )?;
+        // 0x140744210: the primary's `+0x28..+0x34`, or fixed defaults without one.
+        t.set(
+            "GetLootRules",
+            lua.create_function(|lua, ()| {
+                let rules = with_primary(lua, |g, _| g.map_or(DEFAULT_LOOT_RULES, |g| g.loot_rules));
+                let r = lua.create_table()?;
+                for (key, value) in ["eNormalRule", "eThresholdRule", "eThresholdQuality", "eHarvestRule"].iter().zip(rules) {
+                    r.set(*key, value)?;
+                }
+                Ok(r)
+            })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "GroupLib")?;
         Ok(t)

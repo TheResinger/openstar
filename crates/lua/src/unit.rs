@@ -412,9 +412,11 @@ impl Units {
         self.clock.get()
     }
 
-    /// Advances the client clock; casts measure their elapsed time against it.
+    /// Advances the client clock; casts measure their elapsed time against it. Timers that end on the clock
+    /// queue their events here (the group ready check).
     pub fn set_clock(&self, ms: u32) {
         self.clock.set(ms);
+        self.expire_ready_check();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
