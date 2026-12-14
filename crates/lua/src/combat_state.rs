@@ -1,0 +1,294 @@
+//! Combat state around the casts: tagging, health limits, crowd control, threat and the local player's
+//! cooldowns. Each handler cites the client function or spec it mirrors (`spec/protocol/_COMBAT.md`).
+
+use openstar_wire::AnyMessage;
+
+use crate::cast::CombatEvent;
+use crate::unit::{CcEntry, Units};
+
+/// `CCStates.tbl` ids run 0..=27 (`0x140c38870`); the bindings refuse anything past them.
+pub const CC_STATES: u8 = 28;
+
+/// One entry of the local player's cooldown list (`player + 0x1608`, 0x0804 SpellCooldown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cooldown {
+    /// `entry + 0x04`: 0 = global cooldown, 1 = one spell, 2 = a cooldown group (`SpellCoolDown.tbl`).
+    pub kind: u8,
+    /// `entry + 0x08`.
+    pub spell4_id: u32,
+    /// `entry + 0x0c`: the spell for kind 1, the group for kind 2.
+    pub cooldown_id: u32,
+    /// The client clock when it (re)started, and its length.
+    pub started_ms: u32,
+    pub duration_ms: u32,
+}
+
+impl Cooldown {
+    pub fn remaining_ms(&self, clock: u32) -> u32 {
+        self.duration_ms.saturating_sub(clock.wrapping_sub(self.started_ms))
+    }
+}
+
+impl Units {
+    /// Takes the combat-state messages; false for any other.
+    pub(crate) fn apply_combat_state(&self, msg: &AnyMessage) -> bool {
+        match msg {
+            // FUN_14045bcd0: untagging also clears the per-viewer flag. The local player is skipped.
+            AnyMessage::UnitTaggerUpdate(m) if Some(m.unit_id) != self.player() => {
+                self.update(m.unit_id, |u| {
+                    u.tagger_unit_id = m.tagger_unit_id;
+                    u.tagger_group_id = m.tagger_group_id;
+                    if m.tagger_unit_id == 0 && m.tagger_group_id == 0 {
+                        u.tagged_by_me = false;
+                    }
+                });
+            }
+            AnyMessage::UnitTaggerUpdate(_) => {}
+            AnyMessage::UnitTaggedByMe(m) => {
+                self.update(m.unit_id, |u| u.tagged_by_me = m.tagged_by_me);
+            }
+            AnyMessage::UnitGroupChanged(m) => {
+                self.update(m.unit_id, |u| u.group_id = m.group_id);
+            }
+            AnyMessage::UnitHealthCeiling(m) => {
+                self.update(m.unit_id, |u| u.health_ceiling = m.health_ceiling);
+            }
+            AnyMessage::UnitHealthFloor(m) => {
+                self.update(m.unit_id, |u| u.health_floor = m.health_floor);
+            }
+            AnyMessage::UnitCCStateSet(m) if m.cc_state < CC_STATES => {
+                self.set_cc(m.unit_id, m.cc_state, m.effect_instance_id)
+            }
+            AnyMessage::UnitCCStateRemove(m) if m.cc_state < CC_STATES => {
+                self.remove_cc(m.unit_id, m.cc_state, m.casting_id, m.effect_instance_id)
+            }
+            AnyMessage::UnitCCStateSet(_) | AnyMessage::UnitCCStateRemove(_) => {}
+            // FUN_1403db7f0: the aggro map, then the target unless the unit is the one we control.
+            AnyMessage::UnitTargetThreat(m) => {
+                let ours = Some(m.unit_id) == self.player();
+                self.update(m.unit_id, |u| {
+                    set_aggro(&mut u.aggro, m.target_unit_id, m.aggro_value);
+                    if !ours {
+                        u.target = m.target_unit_id;
+                    }
+                });
+            }
+            // 0x1403ed698: the aggro map only.
+            AnyMessage::UnitThreatEntry(m) => {
+                self.update(m.unit_id, |u| set_aggro(&mut u.aggro, m.other_unit_id, m.aggro_value));
+            }
+            AnyMessage::TargetThreatList(m) => self.threat_list(m.unit_id, &m.threat_unit_ids, &m.threat_values),
+            AnyMessage::SpellCooldown(m) => self.set_cooldown(m.r#type, m.spell4_id, m.cooldown_id, m.duration_ms),
+            // FUN_14046b440.
+            AnyMessage::SpellCooldownsCleared(_) => self.cooldowns.borrow_mut().clear(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// 0x087F: the state is active once both its message and its effect have arrived, in either order
+    /// (`FUN_14045d310`). The effect is matched by instance id among the casts' targets on the unit.
+    fn set_cc(&self, unit: u32, state: u8, instance_id: u32) {
+        match self.effect_cast(unit, instance_id) {
+            Some(casting_id) => self.activate_cc(unit, CcEntry { state, instance_id, casting_id }),
+            // FUN_14045d890: remembered until the effect arrives.
+            None => {
+                self.update(unit, |u| {
+                    if !u.cc_pending.contains(&(state, instance_id)) {
+                        u.cc_pending.push((state, instance_id));
+                    }
+                });
+            }
+        }
+    }
+
+    /// FUN_14045d440: adds the entry and fires `ApplyCCState`.
+    fn activate_cc(&self, unit: u32, entry: CcEntry) {
+        let added = self.update(unit, |u| {
+            u.cc_pending.retain(|&p| p != (entry.state, entry.instance_id));
+            u.cc.push(entry);
+        });
+        if added {
+            self.events.borrow_mut().push(CombatEvent::CcApplied { unit, state: entry.state });
+        }
+    }
+
+    /// Called as a cast's effects land on `unit`: activates the states waiting for them.
+    pub(crate) fn effects_landed(&self, unit: u32, casting_id: u32, instance_ids: &[u32]) {
+        let Some(waiting) = self.get(unit).map(|u| u.cc_pending.clone()) else { return };
+        for (state, instance_id) in waiting {
+            if instance_ids.contains(&instance_id) {
+                self.activate_cc(unit, CcEntry { state, instance_id, casting_id });
+            }
+        }
+    }
+
+    /// 0x0880: an effect instance removes its own entry, a cast its entries, and neither every cause of the
+    /// state. **PROVISIONAL**: entries whose effect has `Spell4Effects.dataBits02 & 0x04` are kept when
+    /// `unknown_10` is set; the store does not read that table, so they are removed too.
+    fn remove_cc(&self, unit: u32, state: u8, casting_id: u32, instance_id: u32) {
+        let mut removed = false;
+        self.update(unit, |u| {
+            let before = u.cc.len();
+            u.cc.retain(|e| {
+                e.state != state
+                    || (instance_id != 0 && e.instance_id != instance_id)
+                    || (casting_id != 0 && e.casting_id != casting_id)
+            });
+            u.cc_pending.retain(|&(s, i)| s != state || (instance_id != 0 && i != instance_id));
+            removed = u.cc.len() != before;
+        });
+        if removed {
+            self.events.borrow_mut().push(CombatEvent::CcRemoved { unit, state });
+        }
+    }
+
+    /// The cast whose effect instance `instance_id` is on `unit`.
+    fn effect_cast(&self, unit: u32, instance_id: u32) -> Option<u32> {
+        self.casts.borrow().values().find_map(|c| {
+            c.targets
+                .iter()
+                .any(|t| t.unit == unit && t.effects.iter().any(|e| e.instance_id == instance_id))
+                .then_some(c.casting_id)
+        })
+    }
+
+    /// Whether `unit` is in crowd-control state `state` (`Unit:IsInCCState`, `0x140653e20`).
+    pub fn in_cc_state(&self, unit: u32, state: u8) -> bool {
+        state < CC_STATES && self.get(unit).is_some_and(|u| u.cc.iter().any(|e| e.state == state))
+    }
+
+    /// The ms left on state `state` (`FUN_14045e3d0`): the timer of the first entry whose effect is still on the
+    /// unit, 0 when none is. **PROVISIONAL**: the effect's timer is taken to run from its arrival for its
+    /// `duration_ms`; an effect whose duration is the table's (0 on the wire) reads 0.
+    pub fn cc_time_remaining_ms(&self, unit: u32, state: u8) -> u32 {
+        let Some(u) = self.get(unit) else { return 0 };
+        let clock = self.clock();
+        let casts = self.casts.borrow();
+        for entry in u.cc.iter().filter(|e| e.state == state) {
+            let effect = casts.values().flat_map(|c| &c.targets).filter(|t| t.unit == unit).find_map(|t| {
+                t.effects.iter().find(|e| e.instance_id == entry.instance_id)
+            });
+            if let Some(e) = effect {
+                return e.duration_ms.saturating_sub(clock.wrapping_sub(e.started_ms));
+            }
+        }
+        0
+    }
+
+    /// FUN_14055c0f0: only for the unit the local player targets. Its own target is pinned first; the wire's
+    /// entries follow up to the first empty one, at most five in all.
+    fn threat_list(&self, unit: u32, ids: &[u32; 5], values: &[u32; 5]) {
+        let Some(player) = self.player() else { return };
+        if self.get(player).map(|p| p.target) != Some(unit) {
+            return;
+        }
+        let Some(primary) = self.get(unit).map(|u| u.target) else { return };
+        let mut list = Vec::with_capacity(5);
+        if primary != 0 {
+            let v = ids.iter().position(|&i| i == primary).map_or(0, |k| values[k]);
+            list.push((primary, v as i32));
+        }
+        for (&id, &v) in ids.iter().zip(values) {
+            if id == 0 {
+                break;
+            }
+            if id != primary {
+                list.push((id, v as i32));
+            }
+        }
+        list.truncate(5);
+        self.events.borrow_mut().push(CombatEvent::ThreatList { unit, entries: list.clone() });
+        *self.threat.borrow_mut() = list;
+    }
+
+    /// The threat list of the local player's target, as `TargetThreatListUpdated` gives it.
+    pub fn threat(&self) -> Vec<(u32, i32)> {
+        self.threat.borrow().clone()
+    }
+
+    /// The local player picks a target (`FUN_14055b0e0`): it becomes the player's `unit + 0x108` and the threat
+    /// list is emptied until the server sends the new target's. The host also sends 0x0185 TargetUnitChanged.
+    pub fn set_player_target(&self, target: u32) {
+        if let Some(player) = self.player() {
+            self.update(player, |u| u.target = target);
+        }
+        self.threat.borrow_mut().clear();
+        self.events.borrow_mut().push(CombatEvent::ThreatList { unit: target, entries: Vec::new() });
+    }
+
+    /// 0x0804: matches on kind and (but for the global cooldown) the cooldown id; restarts it unless a shorter
+    /// global cooldown would cut the running one; 0 removes it; a new one is added.
+    fn set_cooldown(&self, kind: u8, spell4_id: u32, cooldown_id: u32, duration_ms: u32) {
+        let clock = self.clock();
+        let mut list = self.cooldowns.borrow_mut();
+        list.retain(|c| c.remaining_ms(clock) > 0);
+        let at = list.iter().position(|c| c.kind == kind && (kind == 0 || c.cooldown_id == cooldown_id));
+        match at {
+            Some(i) if duration_ms == 0 => {
+                list.remove(i);
+            }
+            Some(i) => {
+                let c = &mut list[i];
+                if !(kind == 0 && duration_ms < c.remaining_ms(clock)) {
+                    *c = Cooldown { kind, spell4_id, cooldown_id, started_ms: clock, duration_ms };
+                }
+            }
+            None if duration_ms != 0 => {
+                list.push(Cooldown { kind, spell4_id, cooldown_id, started_ms: clock, duration_ms });
+            }
+            None => {}
+        }
+    }
+
+    /// The local player's running cooldowns.
+    pub fn cooldowns(&self) -> Vec<Cooldown> {
+        let clock = self.clock();
+        self.cooldowns.borrow().iter().filter(|c| c.remaining_ms(clock) > 0).copied().collect()
+    }
+
+    /// `Spell:GetCooldownRemaining` (`FUN_1405ea720`) in ms: the longest running spell (kind 1) or group (kind 2)
+    /// cooldown on `spell4_id`, a group counting when it is one of the spell's `spellCoolDownId00..02`.
+    pub fn cooldown_remaining_ms(&self, spell4_id: u32) -> u32 {
+        let clock = self.clock();
+        let groups = self.spells.get(spell4_id).map(|s| s.cooldown_ids).unwrap_or_default();
+        let in_groups = |id: u32| groups.iter().take_while(|&&g| g != 0).any(|&g| g == id);
+        self.cooldowns
+            .borrow()
+            .iter()
+            .filter(|c| matches!(c.kind, 1 | 2))
+            .filter(|c| c.spell4_id == spell4_id || (c.kind == 2 && in_groups(c.cooldown_id)))
+            .map(|c| c.remaining_ms(clock))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `Unit:IsTagged` (`FUN_1406612c0`): a tagger unit or group, unless the creature tags openly.
+    pub fn is_tagged(&self, unit: u32) -> bool {
+        self.get(unit).is_some_and(|u| {
+            !self.open_tag.contains(&u.creature_id) && (u.tagger_unit_id != 0 || u.tagger_group_id != 0)
+        })
+    }
+
+    /// `Unit:IsTaggedByMe` (`FUN_140661360`): the per-viewer flag, the local player as tagger, or its group.
+    pub fn is_tagged_by_me(&self, unit: u32) -> bool {
+        let Some(u) = self.get(unit) else { return false };
+        if u.tagged_by_me {
+            return true;
+        }
+        let Some(player) = self.player() else { return false };
+        if u.tagger_unit_id == player {
+            return true;
+        }
+        u.tagger_group_id != 0 && self.get(player).is_some_and(|p| p.group_id == u.tagger_group_id)
+    }
+}
+
+/// FUN_14045bdc0: a non-zero value sets the entry, zero erases it.
+fn set_aggro(aggro: &mut std::collections::BTreeMap<u32, u32>, unit: u32, value: u32) {
+    if value != 0 {
+        aggro.insert(unit, value);
+    } else {
+        aggro.remove(&unit);
+    }
+}

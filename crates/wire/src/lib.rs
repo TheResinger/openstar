@@ -6,7 +6,8 @@
 //!   on-wire sequences per connection state (`seal_c2s` / `open_c2s` / `seal_s2c` / `open_s2c`).
 //! - [`cipher`]: the connection cipher, its startup seed and the session rekey (`protocol/_CIPHER.md`).
 //! - [`generated`]: one struct per message and nested structure, generated from the protocol
-//!   specs in `spec/protocol/` (the generator is not part of this repository); [`route`] holds the router types.
+//!   specs in `spec/protocol/` (the imported set by a generator not in this repository; the `ext_*` modules and
+//!   the message lists by `tools/gen_wire.py`); [`route`] holds the router types.
 //!
 //! Everything here is derived from the client binary through the specs in `spec/`.
 
@@ -31,6 +32,7 @@ pub use cipher::{FrameCipher, SessionKey};
 pub use envelope::{open_c2s, open_s2c, seal_c2s, seal_s2c, seal_s2c_bare, C2sPath, InnerFrame, Opened, S2cPath};
 pub use error::{DecodeError, EncodeError, WireError};
 pub use generated::any::AnyMessage;
+pub use generated::ext_messages::*;
 pub use generated::messages::*;
 pub use generated::structs::*;
 pub use half::F16;

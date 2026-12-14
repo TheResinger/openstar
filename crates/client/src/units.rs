@@ -1,6 +1,7 @@
 //! The client's unit store ([`Units`]) built from the game data: the `GameFormula.tbl` rows the combat formulas read
 //! and the `UnitProperty2.tbl` defaults new units start from. The world session feeds it the server's unit messages
-//! (`Units::apply`) and the Lua `Unit` class reads it. `Spell4.tbl` and `Spell4Base.tbl` give the cast rules.
+//! (`Units::apply`) and the Lua `Unit` class reads it. `Spell4.tbl` and `Spell4Base.tbl` give the cast rules,
+//! `Creature2.tbl` the creatures that tag openly.
 
 use openstar_lua::openstar_rules::{Formulas, SpellCasts, UnitProperties};
 use openstar_lua::Units;
@@ -11,6 +12,19 @@ const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
 const UNIT_PROPERTY: &str = "ClientData://DB/UnitProperty2.tbl";
 const SPELL4: &str = "ClientData://DB/Spell4.tbl";
 const SPELL4_BASE: &str = "ClientData://DB/Spell4Base.tbl";
+const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
+
+/// `Creature2.flags` bit for open tagging (`Unit:IsTagged` reads `creature def + 0x90 & 0x40000000`).
+const OPEN_TAG: u32 = 0x4000_0000;
+
+/// The `Creature2` rows that tag openly.
+fn open_tag_creatures(t: &Tbl) -> Vec<u32> {
+    let (Some(id), Some(flags)) = (t.column_index("ID"), t.column_index("flags")) else {
+        log::warn!("{CREATURE2}: no ID / flags column");
+        return Vec::new();
+    };
+    (0..t.row_count).filter(|&r| t.u32(r, flags) & OPEN_TAG != 0).map(|r| t.u32(r, id)).collect()
+}
 
 fn table(fs: &FileSystem, path: &str) -> Option<Tbl> {
     let bytes = fs.read(path).map_err(|e| log::warn!("{path}: {e}")).ok()?;
@@ -32,6 +46,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|fs| Some((table(fs, SPELL4)?, table(fs, SPELL4_BASE)?)))
         .and_then(|(s, b)| SpellCasts::from_tbls(&s, &b).map_err(|e| log::warn!("{SPELL4}: {e}")).ok())
         .unwrap_or_default();
-    log::info!("unit store: {} spells' cast rules", spells.len());
-    Units::with_defaults(formulas, defaults).with_spells(spells)
+    let open_tag = fs.and_then(|fs| table(fs, CREATURE2)).map(|t| open_tag_creatures(&t)).unwrap_or_default();
+    log::info!("unit store: {} spells' cast rules, {} open-tag creatures", spells.len(), open_tag.len());
+    Units::with_defaults(formulas, defaults).with_spells(spells).with_open_tag_creatures(open_tag)
 }

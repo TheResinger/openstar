@@ -8,7 +8,7 @@
 //! each cites its Lua binding.
 
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use mlua::{Lua, MetaMethod, UserData, UserDataMethods, Value};
@@ -17,6 +17,7 @@ use openstar_rules::{CombatUnit, Formulas, SpellCasts, UnitProperties};
 
 use crate::ability::Abilities;
 use crate::cast::{Cast, CombatEvent, PendingCast};
+use crate::combat_state::Cooldown;
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
 ///
@@ -54,6 +55,41 @@ pub struct UnitState {
     /// Dead (`unit + 0x250`).
     pub dead: bool,
     /// The cast the unit's cast bar shows (`unit + 0x1600`), 0 for none.
+    pub casting_id: u32,
+    /// The `Creature2` row the unit was registered with (0x0262 kind body; the creature def at `unit + 0x18`), 0
+    /// for a kind without one.
+    pub creature_id: u32,
+    /// Primary tagger unit (`unit + 0x124`, 0x0262 `+0xdc` / 0x093E).
+    pub tagger_unit_id: u32,
+    /// Primary tagger group (`unit + 0x128`, 0x0262 `+0xe0` / 0x093E).
+    pub tagger_group_id: u64,
+    /// Tagged for this client (`unit + 0x130`, 0x0183).
+    pub tagged_by_me: bool,
+    /// The group the unit is in (`unit + 0x18a0`, 0x0936), 0 for none.
+    pub group_id: u64,
+    /// Health ceiling (`unit + 0x248`, 0x093F), 0 for none.
+    pub health_ceiling: u32,
+    /// Health floor (`unit + 0x24c`, 0x0940), 0 for none.
+    pub health_floor: u32,
+    /// The unit's current target (`unit + 0x108`, 0x0908; for the local player, set by the client).
+    pub target: u32,
+    /// The units it is hostile toward with their aggro value (`unit + 0x148`, 0x0908 / 0x090A).
+    pub aggro: BTreeMap<u32, u32>,
+    /// Active crowd-control states (`unit + 0x2d0 + state * 0x10`).
+    pub cc: Vec<CcEntry>,
+    /// CC states the server set before the effect that causes them arrived (`unit + 0x498`): (state, effect
+    /// instance).
+    pub cc_pending: Vec<(u8, u32)>,
+}
+
+/// One cause of a crowd-control state on a unit (the entry `FUN_14045d440` builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CcEntry {
+    /// `CCStates.tbl` id (`entry + 0x08`).
+    pub state: u8,
+    /// The causing effect instance (`entry + 0x1c`).
+    pub instance_id: u32,
+    /// The cast the effect belongs to.
     pub casting_id: u32,
 }
 
@@ -161,6 +197,12 @@ pub struct Units {
     pub(crate) abilities: RefCell<Abilities>,
     /// The last client cast id handed out (`DAT_140c1e71c`).
     pub(crate) next_cast_id: Cell<u32>,
+    /// The local player's cooldowns (`player + 0x1608`).
+    pub(crate) cooldowns: RefCell<Vec<Cooldown>>,
+    /// The threat list of the local player's target (`world + 0x66e8`, 0x0909).
+    pub(crate) threat: RefCell<Vec<(u32, i32)>>,
+    /// `Creature2` rows with flag 0x40000000 (open tagging): `IsTagged` is false for their units.
+    pub(crate) open_tag: HashSet<u32>,
 }
 
 impl Units {
@@ -183,12 +225,21 @@ impl Units {
             player: Cell::new(None),
             abilities: RefCell::new(Abilities::default()),
             next_cast_id: Cell::new(0),
+            cooldowns: RefCell::new(Vec::new()),
+            threat: RefCell::new(Vec::new()),
+            open_tag: HashSet::new(),
         }
     }
 
     /// The same store with these spells' cast rules (`Spell4.tbl` / `Spell4Base.tbl`).
     pub fn with_spells(mut self, spells: SpellCasts) -> Units {
         self.spells = spells;
+        self
+    }
+
+    /// The same store with these `Creature2` rows tagging openly (`Creature2.flags & 0x40000000`).
+    pub fn with_open_tag_creatures(mut self, creatures: impl IntoIterator<Item = u32>) -> Units {
+        self.open_tag = creatures.into_iter().collect();
         self
     }
 
@@ -251,6 +302,8 @@ impl Units {
         self.pending.borrow_mut().clear();
         // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
         *self.abilities.borrow_mut() = Abilities::default();
+        self.cooldowns.borrow_mut().clear();
+        self.threat.borrow_mut().clear();
     }
 
     /// Adds or replaces unit `id`.
@@ -369,6 +422,54 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     add_or(m, "IsDead", false, |u| u.dead);
 }
 
+/// A `Unit` handle for `id`, or nil when the client does not know it (`FUN_140649870`).
+fn push_unit(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
+    if units.get(id).is_some() {
+        mlua::IntoLua::into_lua(LuaUnit(id), lua)
+    } else {
+        Ok(Value::Nil)
+    }
+}
+
+/// Tagging, health limits, crowd control and targets.
+fn add_combat_state<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    // 0x14064a620: `unit + 0x248` when set (>= 1), else the maximum health; gated as the vitals.
+    add_vital(m, "GetHealthCeiling", |u| {
+        if (u.health_ceiling as i32) >= 1 { u.health_ceiling as i32 } else { u.max_health() as i32 }
+    });
+    // 0x14064a580: `unit + 0x24c`, 0 when not positive.
+    add_vital(m, "GetHealthFloor", |u| (u.health_floor as i32).max(0));
+    // 0x1406612c0 / 0x140661360: false for a missing unit.
+    m.add_method("IsTagged", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged(this.0))));
+    m.add_method("IsTaggedByMe", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged_by_me(this.0))));
+    // 0x140653e20: false for a missing unit or a state past 27.
+    m.add_method("IsInCCState", |lua, this, state: i64| {
+        Ok(units(lua).is_some_and(|u| (0..28).contains(&state) && u.in_cc_state(this.0, state as u8)))
+    });
+    // 0x140653cc0: seconds; nil for a missing unit, 0 for a state past 27.
+    m.add_method("GetCCStateTimeRemaining", |lua, this, state: i64| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        if u.get(this.0).is_none() {
+            return Ok(None);
+        }
+        let ms = if (0..28).contains(&state) { u.cc_time_remaining_ms(this.0, state as u8) } else { 0 };
+        Ok(Some(ms as f32 as f64 * 0.001))
+    });
+    // 0x140652bf0: `unit + 0x108`.
+    m.add_method("GetTarget", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(target) = u.get(this.0).map(|s| s.target) else { return Ok(Value::Nil) };
+        push_unit(lua, &u, target)
+    });
+    // 0x140652c50: the target's `unit + 0x108`; nil when the target is unknown.
+    m.add_method("GetTargetOfTarget", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(target) = u.get(this.0).map(|s| s.target) else { return Ok(Value::Nil) };
+        let Some(tot) = u.get(target).map(|s| s.target) else { return Ok(Value::Nil) };
+        push_unit(lua, &u, tot)
+    });
+}
+
 /// Runs `f` on the cast unit `id`'s cast bar shows (`FUN_140561c30(mgr, unit + 0x1600)`). `None` when the unit is
 /// missing (the binding returns nothing), `Some(None)` when it shows no cast. PROVISIONAL: for the local player the
 /// bindings also fall back to the cast it is still asking the server for (`FUN_14039df50`), which is not modelled.
@@ -411,6 +512,7 @@ impl UserData for LuaUnit {
         m.add_method("IsValid", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.get(this.0).is_some())));
         add_vitals(m);
         add_cast_bar(m);
+        add_combat_state(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);
         }

@@ -109,7 +109,7 @@ impl Units {
             // FUN_1403cd930, on result 0 (Ok).
             AnyMessage::SpecChanged(m) if m.result == 0 => a.spec = m.spec_index,
             AnyMessage::SpecChanged(_) => {}
-            _ => return false,
+            other => return self.apply_combat_state(other),
         }
         true
     }

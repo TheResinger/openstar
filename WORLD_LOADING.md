@@ -229,7 +229,12 @@ and took no damage, while a faction-218 creature (Creature2 52367) did.
 Against it, ability 23148's chained spell 38767 hit six times for 11 and
 0x0937 took its health from 452 to 386; its own spell 54518 showed a cast bar
 and hit us through our shield, and a refusal (0x07FC reason 158) and a stopped
-cast (reason 257) came through as `CombatEvent`s.
+cast (reason 257) came through as `CombatEvent`s. With the 0x093E codec
+(`tools/gen_wire.py`) the creature reads as tagged by us; ability 23173 stunned
+it (0x087F state 0 with its effect, interrupting its cast with reason 34) and
+applied Vulnerability (state 9) with its timer, and its 24 s cooldown arrived as
+0x0804. The test server sent no 0x0908 / 0x0909 for the creature, so targets
+and the threat list are covered by unit tests only.
 
 Not done in the headless client: the player is a point with no physics. It
 keeps the height the server gave it, with no terrain following or collision.

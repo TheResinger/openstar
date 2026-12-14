@@ -5,7 +5,7 @@
 //! UI events and the rest of what those handlers also do belong to their own systems.
 
 use openstar_rules::unit::PROPERTY_COUNT;
-use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterWorldUnit};
+use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterWorldUnit};
 
 use crate::unit::{stat, UnitState, Units};
 
@@ -66,7 +66,13 @@ impl Units {
             }
             // FUN_14045c500: `unit + 0x2ac`.
             AnyMessage::UnitCombatState(m) => {
-                self.update(m.unit_id, |u| u.in_combat = m.in_combat);
+                self.update(m.unit_id, |u| {
+                    u.in_combat = m.in_combat;
+                    // Leaving combat wipes the aggro map (FUN_140008410(unit + 0x148), spec 0x0908).
+                    if !m.in_combat {
+                        u.aggro.clear();
+                    }
+                });
             }
             // FUN_14045e740 -> FUN_14045ec90.
             AnyMessage::UnitDeathState(m) => {
@@ -86,6 +92,10 @@ impl Units {
     fn register(&self, m: &RegisterWorldUnit) {
         let mut u = UnitState::with_props(self.default_props().clone());
         u.kind = m.kind_body_08.tag();
+        u.creature_id = creature_id(&m.kind_body_08);
+        // FUN_14045bcd0 at 0x1404578f0.
+        u.tagger_unit_id = m.field_dc;
+        u.tagger_group_id = m.field_e0;
         register_stats(&mut u, m);
         // FUN_1400961d0 entries, applied by FUN_140466a90 after the defaults.
         for p in &m.entries_a8 {
@@ -94,6 +104,17 @@ impl Units {
             }
         }
         self.insert(m.unit_id, u);
+    }
+}
+
+/// The `Creature2` id of a 0x0262 kind body, for the kinds that carry one.
+fn creature_id(body: &RegisterUnitKindBody) -> u32 {
+    use RegisterUnitKindBody as K;
+    match body {
+        K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c) => c.creature_record_id,
+        K::Chest(r) | K::Destructible(r) | K::Door(r) | K::Harvest(r) | K::Corpse(r) | K::Mailbox(r)
+        | K::BindPoint(r) => r.creature_record_id,
+        _ => 0,
     }
 }
 
