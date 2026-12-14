@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::catalog::{self, Const, LibRows};
 use openstar_lua::mlua::{Lua, Table, Value};
 use openstar_lua::{
-    ApiModule, CatalogLib, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, ItemLib, LuaRuntime, MoneyLib,
+    AccountItemLib, PlayerPathLib, ApiModule, CatalogLib, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, ItemLib, LuaRuntime, MoneyLib,
     P2PTradingLib, PathMissionLib, QuestLib, SpellLib, UnitLib,
 };
 
@@ -54,6 +54,8 @@ fn hand_written_libraries_match_the_catalogue() {
         Box::new(P2PTradingLib),
         Box::new(ItemLib),
         Box::new(MoneyLib),
+        Box::new(PlayerPathLib),
+        Box::new(AccountItemLib),
     ];
     let mut mismatches = Vec::new();
     for m in &modules {

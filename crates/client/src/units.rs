@@ -31,6 +31,7 @@ const LANGUAGE: &str = "ClientDataEN://en-US.bin";
 const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
+const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
@@ -95,6 +96,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
         .unwrap_or_default();
     let mut spell_texts = HashMap::new();
+    let mut ui_texts = HashMap::new();
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
         match language(fs) {
@@ -108,6 +110,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cc_states = cc_state_names(fs, &text);
                 cast_results = cast_result_rows(fs, &text);
                 vitals = vital_names(fs, &text);
+                for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT] {
+                    ui_texts.insert(id, text(id));
+                }
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
@@ -134,11 +139,24 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_cc_state_names(cc_states)
         .with_cast_results(cast_results)
         .with_vital_names(vitals)
-        .with_open_tag_creatures(open_tag);
+        .with_open_tag_creatures(open_tag)
+        .with_ui_texts(ui_texts)
+        .with_path_levels(fs.map(path_levels).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// `PathLevel.tbl` per `pathTypeEnum`: `(pathXP, pathLevel)` in table order (`FUN_140491d60` searches them).
+fn path_levels(fs: &FileSystem) -> openstar_lua::path::PathLevels {
+    let mut levels = openstar_lua::path::PathLevels::new();
+    let Some(t) = table(fs, PATH_LEVEL) else { return levels };
+    let Some([path, level, xp]) = columns(&t, PATH_LEVEL, ["pathTypeEnum", "pathLevel", "pathXP"]) else { return levels };
+    for r in 0..t.row_count {
+        levels.entry(t.u32(r, path)).or_default().push((t.u32(r, xp), t.u32(r, level)));
+    }
+    levels
 }
 
 /// `CCStates.tbl` `localizedTextIdName` by `ID`, as text.
