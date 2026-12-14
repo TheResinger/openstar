@@ -178,7 +178,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
 fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::map_zone::MapZones {
     use openstar_lua::map_zone::{MapZoneRow, MapZones};
     let Some(t) = table(fs, MAP_ZONE) else { return MapZones::default() };
-    let Some([id, name, continent, folder, min_x, min_y, lim_x, lim_y, parent, world_zone, reward]) = columns(
+    let Some([id, name, continent, folder, min_x, min_y, lim_x, lim_y, parent, world_zone, flags, reward]) = columns(
         &t,
         MAP_ZONE,
         [
@@ -192,6 +192,7 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
             "hexLimY",
             "mapZoneIdParent",
             "worldZoneId",
+            "flags",
             "rewardTrackId",
         ],
     ) else {
@@ -208,6 +209,7 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
                 hex_lim: (t.u32(r, lim_x) as i32, t.u32(r, lim_y) as i32),
                 parent: t.u32(r, parent),
                 world_zone: t.u32(r, world_zone),
+                flags: t.u32(r, flags),
                 reward_track: t.u32(r, reward),
                 ..MapZoneRow::default()
             };

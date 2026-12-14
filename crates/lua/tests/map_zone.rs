@@ -170,3 +170,18 @@ fn the_native_returns_the_zone_table() {
     place(&units, (106, 106), 101);
     assert_eq!(eval(&rt, "return select('#', GameLib.GetCurrentZoneMap())"), "Integer(0)");
 }
+
+#[test]
+fn tutorial_zones_by_flag() {
+    let mut tutorial = zone(5, 0, 500, (0, 0), (1, 1));
+    tutorial.flags = 6;
+    let mut other = zone(6, 0, 600, (0, 0), (1, 1));
+    other.flags = 2;
+    let u = Units::new(Formulas::from_rows([]))
+        .with_map_zones(MapZones::new(vec![tutorial, other], HashMap::new(), HashMap::new()));
+    let (rt, _) = runtime(u);
+    assert_eq!(eval(&rt, "return GameLib.IsTutorialZone(5), GameLib.IsTutorialZone(6), GameLib.IsTutorialZone(0)"),
+        "Boolean(true) Boolean(false) Boolean(false)");
+    // The argument must be a number.
+    assert!(rt.eval("t", "return GameLib.IsTutorialZone(nil)").is_err());
+}

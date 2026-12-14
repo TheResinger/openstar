@@ -32,6 +32,10 @@
 //! `FUN_140448850`), the bounds in world units (`FUN_14044a3b0`: `fWest`/`fNorth` at the minimum hex's corner,
 //! `fEast`/`fSouth` past the limit hex's), `continentId` and `parentZoneId`.
 //!
+//! **`IsTutorialZone(idZone)`** (`FUN_140703ce0`): the argument must be a number (`FUN_140056d60`); bit 2 of the
+//! map zone's `flags` (slot `0x40`, row `+0x34`), false for an unknown id. The zones with it are the Arkship and
+//! new-player tutorial zones (`ExileArkShipTutorial`, `NPEUMain`, ...).
+//!
 //! **PROVISIONAL / not modelled:** `rtZoneRewardTrack` (the zone's `rewardTrackId`, else its parents',
 //! `FUN_140449570`, as a `RewardTrack` object, `FUN_1406b9790`), since `RewardTrackLib` is not built; the order
 //! of a world's zones in the shared index (taken as `ID` order).
@@ -53,6 +57,8 @@ const CELL_W: f32 = 64.0;
 const CELL_H: f32 = 55.425_625;
 /// `DAT_140c7ce20` / `DAT_140c7ce28`: the world's minimum x and z (`-DAT_140c45098`).
 const WORLD_MIN: f32 = -32768.0;
+/// `MapZone.tbl` `flags` bit 2: a tutorial zone (`FUN_140703ce0`).
+pub const FLAG_TUTORIAL: u32 = 0x4;
 /// A bound on the `WorldZone` parent walk; the client's has none.
 const MAX_ZONE_DEPTH: usize = 64;
 
@@ -75,6 +81,8 @@ pub struct MapZoneRow {
     pub parent: u32,
     /// `worldZoneId`.
     pub world_zone: u32,
+    /// `flags` (row `+0x34`, slot `0x40`): bit 2 marks a tutorial zone (`IsTutorialZone`).
+    pub flags: u32,
     /// `rewardTrackId`.
     pub reward_track: u32,
     /// The `MapZoneWorldJoin.tbl` worlds, in the join table's order.
@@ -209,6 +217,11 @@ impl MapZones {
         zone.worlds.iter().copied().find(|w| self.world_types.get(w) == Some(&0)).unwrap_or(0)
     }
 
+    /// `IsTutorialZone` (`FUN_140703ce0`): bit 2 of the zone's `flags`, false for an unknown id.
+    pub fn is_tutorial(&self, id: u32) -> bool {
+        self.get(id).is_some_and(|z| z.flags & FLAG_TUTORIAL != 0)
+    }
+
     /// Whether `FUN_14052ed60` builds a table for the zone: its continent exists with `flags` bit 0 clear.
     pub fn shown(&self, zone: &MapZoneRow) -> bool {
         self.continents.get(&zone.continent).is_some_and(|f| f & 1 == 0)
@@ -320,6 +333,11 @@ pub(crate) fn add_map_zone_natives(lua: &Lua, t: &Table, world: impl Fn() -> u32
                 _ => Ok(MultiValue::new()),
             }
         })?,
+    )?;
+    // 0x140703ce0: a number argument (`FUN_140056d60` raises an error for anything else).
+    t.set(
+        "IsTutorialZone",
+        lua.create_function(|lua, id: f64| Ok(units(lua).is_some_and(|u| u.map_zones().is_tutorial(id as i64 as u32))))?,
     )?;
     Ok(())
 }

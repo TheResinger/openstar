@@ -17,6 +17,7 @@ client_functions:
   - FUN_14052ed60
   - FUN_14044a2d0
   - FUN_14044a3b0
+  - FUN_140703ce0
 tables:
   - MapZone.tbl
   - MapContinent.tbl
@@ -64,6 +65,7 @@ The zone vtable `[code]`:
 | 0x28 | `0x140712ea0` | `worldZoneId` (row `+0x30`) |
 | 0x30 | `0x140712eb0` | the displayed world (`FUN_140448850`, §4) |
 | 0x38 | `0x140712ec0` | joined to a world (`FUN_140448760`: a `MapZoneWorldJoin` row with that `worldId`) |
+| 0x40 | `0x140712ed0` | `flags` (row `+0x34`) |
 | 0x50 | `0x140712d80` | `rewardTrackId` (row `+0x3c`) |
 | 0x58 | `0x1402e0810` | the bounds (`+0x20`) |
 | 0x68 | `0x140712f50` | `MapZoneHex` `flags` at a hex (`+0x10` of the row whose `pos0`, `pos1` match), 0 for none |
@@ -149,7 +151,16 @@ has bit 0 set. Otherwise the native returns a table `[code]`:
 `FUN_14044a3b0` subtracts `DAT_140c77768` / `DAT_140c7776c` from the limit hex. Both are zero-initialised
 statics that nothing found here writes `[code]`.
 
-## 5. Openstar
+## 5. IsTutorialZone
+
+`GameLib.IsTutorialZone(idZone)` (`FUN_140703ce0`) reads its argument with `FUN_140056d60`, which errors on
+anything other than a number or a numeric string. It finds the zone with `FUN_140448420` and returns whether bit
+2 (`0x4`) of slot `0x40` (`flags`) is set. An unknown id gives false `[code]`. In build 16042 the zones with the
+bit are the Arkship and new-player tutorial zones: `ExileArkShipTutorial` (31), `DominionArkShipTutorial` (39),
+their sub-zones, `PreTutorialExile` / `PreTutorialDominion` (480, 481) and `NPEUMain` (542) and its sub-zones
+`[data]`.
+
+## 6. Openstar
 
 - The client loads the tables in `crates/client/src/units.rs` (`map_zone_tables`). The headless host passes
   the player's position each frame (`Units::set_player_position`).
