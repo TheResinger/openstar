@@ -221,9 +221,15 @@ the server gave (the location-4 records of 0x025E, tiers from 0x01A0),
 sends 0x009A CastAbilitySlot (`press <index>`: 0x04DB AbilityButton down and
 up). The server answers both with 0x07FD / 0x07FF, and the `Spell4` id the
 cast binds to matches the one resolved from `Spell4.tbl` (`spell4BaseIdBaseSpell`
-+ `tierIndex`). The units near the test character's spawn took no damage: the
-server aimed every cast at us, so they look like units that cannot be attacked.
-Damage against a hostile creature is not yet seen live.
++ `tierIndex`). Hostility follows `Faction2Relationship.tbl` (the unit's
+faction from 0x0262 `+0xd4` against the players' parent faction 165, level 0 =
+hostile, 10 = friendly; **PROVISIONAL**, read from this result rather than the
+binary): the faction-219 creatures near the spawn are friendly
+and took no damage, while a faction-218 creature (Creature2 52367) did.
+Against it, ability 23148's chained spell 38767 hit six times for 11 and
+0x0937 took its health from 452 to 386; its own spell 54518 showed a cast bar
+and hit us through our shield, and a refusal (0x07FC reason 158) and a stopped
+cast (reason 257) came through as `CombatEvent`s.
 
 Not done in the headless client: the player is a point with no physics. It
 keeps the height the server gave it, with no terrain following or collision.
