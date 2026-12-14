@@ -126,6 +126,8 @@ impl Units {
             AnyMessage::GroupFlagsChanged(m) => self.group_flags_changed(m),
             AnyMessage::GroupMaxSizeChanged(m) => self.group_max_size_changed(m),
             AnyMessage::GroupInstanceDifficultyChanged(m) => self.group_difficulty_changed(m),
+            AnyMessage::GroupLootRulesChanged(m) => self.group_loot_rules_changed(m),
+            AnyMessage::GroupReadyCheckStarted(m) => self.group_ready_check_started(m),
             other => return self.apply_spell(other),
         }
         true
