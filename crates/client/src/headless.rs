@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathMissionLib, QuestLib, SpellLib, UnitLib, Units};
+use openstar_lua::{rez_type, AccountItemLib, AddonStatus, GroupLib, MatchingGameLib, PublicEventLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathMissionLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -205,7 +205,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if let Some(host) = &opts.host {
         cfg.host = host.clone();
     }
-    let (handle, characters) = crate::login_for_characters(&cfg, &opts.email, &opts.password)?;
+    let (handle, characters, pregame) = crate::login_keeping_messages(&cfg, &opts.email, &opts.password)?;
     println!("{} character(s):", characters.len());
     for (i, ch) in characters.iter().enumerate() {
         println!(
@@ -225,6 +225,9 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     handle.select_character(ch.id);
 
     let units = Rc::new(crate::units::load(fs.as_deref()));
+    for m in &pregame {
+        units.apply_pregame(m);
+    }
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
@@ -1337,6 +1340,21 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     }
     if let Err(e) = runtime.register(QuestLib) {
         println!("Quest unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PlayerPathLib) {
+        println!("PlayerPathLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(AccountItemLib) {
+        println!("AccountItemLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(GroupLib) {
+        println!("GroupLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(MatchingGameLib) {
+        println!("MatchingGameLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PublicEventLib) {
+        println!("PublicEvent unavailable: {e}");
     }
     if let Err(e) = runtime.register(PathMissionLib) {
         println!("PathMission unavailable: {e}");

@@ -1,0 +1,339 @@
+//! The client's groups (`CGroupManager`, `world + 0x6c10`, `spec/protocol/_GROUPS.md`) and the `GroupLib` getters
+//! that read them.
+//!
+//! The manager holds two groups: the primary one (`mgr + 0x40`, `world + 0x6c50`), which every `GroupLib` call
+//! reads, and a secondary one (`mgr + 0x48`) stowed while a matchmade instance group is primary. 0x0427 GroupJoined
+//! (`FUN_140602320`) builds a group: one with flag 0x1 clear, or any group when there is no primary, becomes the
+//! primary and the old primary moves to the secondary slot; one with flag 0x1 set while a primary exists replaces
+//! the secondary. 0x042D GroupLeft (`FUN_140602ae0`) destroys the primary and promotes the secondary, or silently
+//! drops a matching secondary. Members are kept sorted by (character id, realm) (`FUN_14079ee60`).
+//!
+//! Not yet: the member tables (`GetGroupMember`, `GetUnitForGroupMember`), member flags and stats (0x0437, 0x0466),
+//! loot rules (0x042F), invites, ready checks, target marks, mentoring, and the requests `GroupLib` sends.
+
+use mlua::{Lua, Table};
+use openstar_wire::{
+    CharacterIdentity, GroupFlagsChanged, GroupInstanceDifficultyChanged, GroupJoined, GroupLeaderChanged, GroupLeft,
+    GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberRemoved,
+};
+
+use crate::module::ApiModule;
+use crate::ui_event::EventArg;
+use crate::unit::{units, Units};
+
+/// A member's key (`member + 0x10` realm, `+ 0x18` character id).
+pub type Identity = (u16, u64);
+
+fn identity(i: &CharacterIdentity) -> Identity {
+    (i.realm_id, i.character_id)
+}
+
+/// The sort key `FUN_14079ee60` searches by: character id, then realm.
+fn sort_key(i: Identity) -> (u64, u16) {
+    (i.1, i.0)
+}
+
+/// Group flag 0x1: an ordinary (open-world) group.
+pub const FLAG_OPEN_WORLD: u32 = 0x1;
+/// Group flag 0x2: a raid.
+pub const FLAG_RAID: u32 = 0x2;
+/// Group flag 0x100, which the client sets itself when the members' factions differ.
+pub const FLAG_CROSS_FACTION: u32 = 0x100;
+
+/// One member (the 0xC8-byte record `FUN_140607120` fills).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Member {
+    pub identity: Identity,
+    /// `member + 0x08`.
+    pub flags: u32,
+    /// `member + 0x0c`.
+    pub order: u32,
+    /// `member + 0x20`, at most 32 characters.
+    pub name: String,
+    pub faction: u32,
+    pub race: u32,
+    pub class_id: u32,
+    pub level: u32,
+    pub path: u32,
+}
+
+impl Member {
+    fn from_wire(m: &GroupMember) -> Member {
+        Member {
+            identity: identity(&m.identity),
+            flags: m.flags,
+            order: m.order,
+            name: m.info.name.to_string_lossy().chars().take(32).collect(),
+            faction: m.info.faction_id.into(),
+            race: m.info.race_id.into(),
+            class_id: m.info.class_id.into(),
+            level: m.info.level.into(),
+            path: m.info.path.into(),
+        }
+    }
+}
+
+/// A group object (`FUN_140602320` allocates 0x88 bytes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    /// `+0x48`: every later message is matched against it.
+    pub id: u64,
+    /// `+0x08`.
+    pub flags: u32,
+    /// `+0x10` / `+0x18`.
+    pub leader: Identity,
+    /// `+0x24`: `GroupLib.Difficulty`.
+    pub difficulty: u32,
+    /// `+0x28..+0x34`: normal rule, threshold rule, threshold quality, harvest rule.
+    pub loot_rules: [u32; 4],
+    /// `+0x50`.
+    pub max_size: u32,
+    /// `+0x58`, sorted by (character id, realm).
+    pub members: Vec<Member>,
+}
+
+impl Group {
+    fn find(&self, who: Identity) -> Result<usize, usize> {
+        self.members.binary_search_by_key(&sort_key(who), |m| sort_key(m.identity))
+    }
+
+    /// `FUN_14079ec20`: adds `m` unless the group is full or has it, then recomputes the cross-faction flag.
+    fn add(&mut self, m: Member) {
+        if self.members.len() as u64 >= u64::from(self.max_size) {
+            return;
+        }
+        let Err(at) = self.find(m.identity) else { return };
+        self.members.insert(at, m);
+        self.flags &= !FLAG_CROSS_FACTION;
+        if self.members.iter().any(|x| x.faction != self.members[0].faction) {
+            self.flags |= FLAG_CROSS_FACTION;
+        }
+    }
+
+    fn member(&self, who: Identity) -> Option<&Member> {
+        self.find(who).ok().map(|i| &self.members[i])
+    }
+}
+
+/// The group manager (`world + 0x6c10`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Groups {
+    pub primary: Option<Group>,
+    pub secondary: Option<Group>,
+    /// `mgr + 0x50`: the receiving character, from the last 0x0427.
+    pub me: Option<Identity>,
+}
+
+impl Groups {
+    /// The group a message's id names: the primary (true) or the secondary (false).
+    fn by_id(&mut self, id: u64) -> Option<(&mut Group, bool)> {
+        if let Some(g) = self.primary.as_mut().filter(|g| g.id == id) {
+            return Some((g, true));
+        }
+        self.secondary.as_mut().filter(|g| g.id == id).map(|g| (g, false))
+    }
+}
+
+impl Units {
+    /// The groups.
+    pub fn groups(&self) -> std::cell::Ref<'_, Groups> {
+        self.groups.borrow()
+    }
+
+    /// 0x0427 (`FUN_140602320`): the new group (module docs). `Group_Join` fires when it became the primary.
+    pub(crate) fn group_joined(&self, m: &GroupJoined) {
+        let info = &m.group;
+        let mut g = Group {
+            id: info.group_id,
+            flags: info.flags,
+            leader: identity(&info.leader),
+            difficulty: 0,
+            loot_rules: [info.loot_rule.into(), info.threshold_rule.into(), info.threshold_quality.into(), info.harvest_rule.into()],
+            max_size: info.max_size,
+            members: Vec::new(),
+        };
+        for member in &info.members {
+            g.add(Member::from_wire(member));
+        }
+        let primary = {
+            let mut groups = self.groups.borrow_mut();
+            groups.me = Some(identity(&m.self_identity));
+            if info.flags & FLAG_OPEN_WORLD == 0 || groups.primary.is_none() {
+                groups.secondary = groups.primary.take();
+                // A group id of 0 (or a member array the client cannot allocate) leaves no primary.
+                groups.primary = (info.group_id != 0).then_some(g);
+                groups.primary.is_some()
+            } else {
+                groups.secondary = Some(g);
+                false
+            }
+        };
+        if primary {
+            self.fire("Group_Join", Vec::new());
+        }
+    }
+
+    /// 0x042D (`FUN_140602ae0`): the primary goes and the secondary takes its place, with `Group_Left(eReason)`;
+    /// a matching secondary is dropped silently.
+    pub(crate) fn group_left(&self, m: &GroupLeft) {
+        let left = {
+            let mut groups = self.groups.borrow_mut();
+            if groups.primary.as_ref().is_some_and(|g| g.id == m.group_id) {
+                groups.primary = groups.secondary.take();
+                true
+            } else {
+                if groups.secondary.as_ref().is_some_and(|g| g.id == m.group_id) {
+                    groups.secondary = None;
+                }
+                false
+            }
+        };
+        if left {
+            self.fire("Group_Left", vec![EventArg::Int(m.reason.into())]);
+        }
+    }
+
+    /// 0x0405 (`FUN_1406026e0`): adds the member; for the primary, `Group_Add(strName)` even when it was not added.
+    pub(crate) fn group_member_added(&self, m: &GroupMemberAdded) {
+        let primary = {
+            let mut groups = self.groups.borrow_mut();
+            let Some((g, primary)) = groups.by_id(m.group_id) else { return };
+            g.add(Member::from_wire(&m.member));
+            primary
+        };
+        if primary {
+            self.fire("Group_Add", vec![EventArg::Str(m.member.info.name.to_string_lossy())]);
+        }
+    }
+
+    /// 0x0450 (`FUN_1406027e0`): removes the member; for the primary, `Group_Remove(strName, eReason)`.
+    pub(crate) fn group_member_removed(&self, m: &GroupMemberRemoved) {
+        let removed = {
+            let mut groups = self.groups.borrow_mut();
+            let Some((g, primary)) = groups.by_id(m.group_id) else { return };
+            match g.find(identity(&m.member)) {
+                Ok(i) => {
+                    let gone = g.members.remove(i);
+                    primary.then_some(gone.name)
+                }
+                Err(_) => None,
+            }
+        };
+        if let Some(name) = removed {
+            self.fire("Group_Remove", vec![EventArg::Str(name), EventArg::Int(m.reason.into())]);
+        }
+    }
+
+    /// 0x0447 (`FUN_1406031d0`): the new leader; for the primary, `Group_MemberPromoted(strName, bSelf)` when the
+    /// new leader is a member.
+    pub(crate) fn group_leader_changed(&self, m: &GroupLeaderChanged) {
+        let promoted = {
+            let mut groups = self.groups.borrow_mut();
+            let me = groups.me;
+            let Some((g, primary)) = groups.by_id(m.group_id) else { return };
+            g.leader = identity(&m.leader);
+            let name = g.member(g.leader).map(|x| x.name.clone());
+            name.filter(|_| primary).map(|n| (n, me == Some(identity(&m.leader))))
+        };
+        if let Some((name, me)) = promoted {
+            self.fire("Group_MemberPromoted", vec![EventArg::Str(name), EventArg::Bool(me)]);
+        }
+    }
+
+    /// 0x0410 (`FUN_140602ca0`): the flags; for the primary, `Group_FlagsChanged`.
+    pub(crate) fn group_flags_changed(&self, m: &GroupFlagsChanged) {
+        let primary = {
+            let mut groups = self.groups.borrow_mut();
+            let Some((g, primary)) = groups.by_id(m.group_id) else { return };
+            g.flags = m.flags;
+            primary
+        };
+        if primary {
+            self.fire("Group_FlagsChanged", Vec::new());
+        }
+    }
+
+    /// 0x0462 (`FUN_140602c30`): the maximum size (`FUN_14079eb90`). **PROVISIONAL**: for the primary the client
+    /// also marks the addons' `+0x11b8` queue (`FUN_1400a8020`), taken to be `Group_Updated` (`_GROUPS.md`); no
+    /// event is fired here.
+    pub(crate) fn group_max_size_changed(&self, m: &GroupMaxSizeChanged) {
+        if let Some((g, _)) = self.groups.borrow_mut().by_id(m.group_id) {
+            g.max_size = m.max_size;
+        }
+    }
+
+    /// 0x0414 (inline at `0x1403f06a7`): the primary's difficulty (`+0x24`). PROVISIONAL: as 0x0462, no event.
+    pub(crate) fn group_difficulty_changed(&self, m: &GroupInstanceDifficultyChanged) {
+        let mut groups = self.groups.borrow_mut();
+        if let Some(g) = groups.primary.as_mut().filter(|g| g.id == m.group_id) {
+            g.difficulty = m.difficulty.into();
+        }
+    }
+}
+
+/// `GroupLib` (preloaded, `FUN_140744d60`). Natives not built here raise the catalogue's errors.
+#[derive(Default)]
+pub struct GroupLib;
+
+/// Reads the primary group.
+fn with_primary<R>(lua: &Lua, f: impl FnOnce(Option<&Group>, Option<Identity>) -> R) -> R {
+    match units(lua) {
+        Some(u) => {
+            let groups = u.groups();
+            f(groups.primary.as_ref(), groups.me)
+        }
+        None => f(None, None),
+    }
+}
+
+impl ApiModule for GroupLib {
+    fn name(&self) -> &'static str {
+        "GroupLib"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        // 0x140742450: a primary group exists.
+        t.set("InGroup", lua.create_function(|lua, ()| Ok(with_primary(lua, |g, _| g.is_some())))?)?;
+        // 0x140742480: its flag 0x2.
+        t.set(
+            "InRaid",
+            lua.create_function(|lua, ()| Ok(with_primary(lua, |g, _| g.is_some_and(|g| g.flags & FLAG_RAID != 0))))?,
+        )?;
+        // 0x1407424d0: a group without flag 0x1.
+        t.set(
+            "InInstance",
+            lua.create_function(|lua, ()| {
+                Ok(with_primary(lua, |g, _| g.is_some_and(|g| g.flags & FLAG_OPEN_WORLD == 0)))
+            })?,
+        )?;
+        // 0x140742510: the player's own member row (`+0x68`, found by `mgr + 0x50`) is the leader.
+        t.set(
+            "AmILeader",
+            lua.create_function(|lua, ()| {
+                Ok(with_primary(lua, |g, me| {
+                    g.zip(me).and_then(|(g, me)| g.member(me)).is_some_and(|m| Some(m.identity) == g.map(|g| g.leader))
+                }))
+            })?,
+        )?;
+        // 0x140742580 / 0x1407425c0 / 0x140743ee0: member count, `+0x50`, `+0x24`; 0 without a group.
+        t.set(
+            "GetMemberCount",
+            lua.create_function(|lua, ()| Ok(with_primary(lua, |g, _| g.map_or(0, |g| g.members.len() as u32))))?,
+        )?;
+        t.set(
+            "GetGroupMaxSize",
+            lua.create_function(|lua, ()| Ok(with_primary(lua, |g, _| g.map_or(0, |g| g.max_size))))?,
+        )?;
+        t.set(
+            "GetInstanceDifficulty",
+            lua.create_function(|lua, ()| Ok(with_primary(lua, |g, _| g.map_or(0, |g| g.difficulty))))?,
+        )?;
+        crate::catalog::set_library_constants(lua, &t, "GroupLib")?;
+        Ok(t)
+    }
+}

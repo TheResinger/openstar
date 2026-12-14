@@ -909,18 +909,30 @@ fn login_for_characters(
     email: &str,
     password: &str,
 ) -> anyhow::Result<(NetHandle, Vec<Character>)> {
+    login_keeping_messages(cfg, email, password).map(|(handle, characters, _)| (handle, characters))
+}
+
+/// [`login_for_characters`], also returning the messages that arrived before the character list (the account's
+/// state the client keeps for the whole session, such as 0x097F AccountTier).
+fn login_keeping_messages(
+    cfg: &ServerConfig,
+    email: &str,
+    password: &str,
+) -> anyhow::Result<(NetHandle, Vec<Character>, Vec<openstar_protocol::wire::AnyMessage>)> {
     println!("connecting to {}:{} as {email}", cfg.host, cfg.port);
     let handle = openstar_net::connect(cfg.clone());
     handle.submit_credentials(email.to_string(), password.to_string());
 
     // Pump events until characters arrive, the session fails, or we time out.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut messages = Vec::new();
     let characters = loop {
         if std::time::Instant::now() >= deadline {
             anyhow::bail!("timed out waiting for character list");
         }
         match handle.events.recv_timeout(std::time::Duration::from_millis(500)) {
             Ok(NetEvent::Characters(chars)) => break chars,
+            Ok(NetEvent::Message(m)) => messages.push(*m),
             Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
             Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("login failed: {e}"),
             Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
@@ -931,7 +943,7 @@ fn login_for_characters(
             }
         }
     };
-    Ok((handle, characters))
+    Ok((handle, characters, messages))
 }
 
 /// Enter the world with character `index` and print the decoded

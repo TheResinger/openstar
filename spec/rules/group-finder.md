@@ -319,9 +319,10 @@ Four client singletons/sub-managers cooperate across Content Finder and dungeon 
   - **`primary_group`** at `mgr + 0x40` (`world + 0x6c50`) — the group currently exposed by all `GroupLib.*` APIs.
   - **`secondary_group`** at `mgr + 0x48` (`world + 0x6c58`) — stowed permanent open-world party while inside a matchmade instance group!
 - When [0x0427 GroupJoined](../protocol/0x0427-GroupJoined.md) (`FUN_140602320`) arrives:
-  - **Permanent open-world group (`group.flags & 0x0001 != 0`):** if `primary_group` is currently an instance group (`(primary_group.flags & 0x0001) == 0`), the new open-world group is placed in `secondary_group`; otherwise it becomes `primary_group`.
-  - **Temporary matchmade instance group (`(group.flags & 0x0001) == 0`):** if `primary_group` currently holds a permanent open-world group (`(primary_group.flags & 0x0001) != 0`), `FUN_140602320` **moves the open-world group to `secondary_group` and installs the instance group as `primary_group`**!
-  - When [0x042D GroupLeft](../protocol/0x042D-GroupLeft.md) later removes the instance group (`primary_group`), `secondary_group` is automatically promoted back to `primary_group`, seamlessly restoring the player's pre-queue party `[code]`!
+  - **Permanent open-world group (`group.flags & 0x0001 != 0`):** it becomes `primary_group` only when there is no primary. If any primary exists (of either kind; the primary's own flags are not tested), the old `secondary_group` is destroyed and the new group is placed in `secondary_group`, with no `Group_Join` `[code]`.
+  - **Temporary matchmade instance group (`(group.flags & 0x0001) == 0`):** the current `primary_group` (if any) moves to `secondary_group` (destroying any old secondary) and the new group becomes `primary_group`, firing `Group_Join`. A `group_id` of 0 leaves no primary `[code]`.
+  - When [0x042D GroupLeft](../protocol/0x042D-GroupLeft.md) later removes the instance group (`primary_group`), `secondary_group` is promoted back to `primary_group` (`Group_Left(eReason)`), restoring the player's pre-queue party. A 0x042D naming the secondary destroys it silently `[code]`.
+  - Corrected 2026-12-14 from `FUN_140602320` / `FUN_140602ae0` (agrees with `spec/protocol/_GROUPS.md`); the earlier text said an open-world group became primary unless the primary was an instance group.
 
 ### 1.3 What Survives [0x00AD WorldEntryPrepare](../protocol/0x00AD-WorldEntryPrepare.md) (`FUN_1403b6de0`) `[code]`
 

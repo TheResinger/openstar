@@ -1,0 +1,91 @@
+//! `AccountItemLib` (preloaded, `FUN_1404e9220`): so far the premium-system natives (`spec/protocol/0x097F-AccountTier.md`).
+//!
+//! The premium system is not sent by the server: startup fills `DAT_140c658c8` from the game mode
+//! (`FUN_14000b690` → `FUN_140436310`). Openstar is the West build (game mode 0, as `GameLib.GetGameMode`), so
+//! the system is `Hybrid` (1), its highest tier 1 and its premium currency 11. The tier is 0x097F's
+//! (`FUN_140436ec0`), 255 until it arrives.
+//!
+//! Not yet: account currencies, entitlements, account items, reward properties and the daily login rewards.
+
+use mlua::{Lua, Table};
+use openstar_wire::AccountTier;
+
+use crate::module::ApiModule;
+use crate::ui_event::EventArg;
+use crate::unit::{units, Units};
+
+/// `CodeEnumPremiumSystem.Hybrid`, the West build's system (`*DAT_140c658c8`).
+pub const PREMIUM_SYSTEM: u32 = 1;
+/// `DAT_140c658c8 + 0x04` for game mode 0.
+pub const PREMIUM_TIER_MAX: u32 = 1;
+/// `DAT_140c658c8 + 0x08` for game mode 0: the `AccountCurrencyType` premium purchases use.
+pub const PREMIUM_CURRENCY: u32 = 11;
+/// `GetAlternativeCurrency` (`FUN_1404e7c20`) for game mode 0.
+pub const ALTERNATIVE_CURRENCY: u32 = 6;
+/// The tier before 0x097F (`DAT_140c658d0 + 0x08`, set to 0xff by `FUN_1404367e0`).
+pub const NO_PREMIUM_TIER: u8 = 0xff;
+
+impl Units {
+    /// The account's premium tier (`AccountItemLib.GetPremiumTier`), [`NO_PREMIUM_TIER`] before 0x097F.
+    pub fn premium_tier(&self) -> u8 {
+        self.premium_tier.get()
+    }
+
+    /// 0x097F (`FUN_140003fb0`) in the world: the account's tier, copied to the local player (`player + 0x1b2`),
+    /// then `PremiumTierChanged(ePremiumSystem, nTier)`.
+    pub(crate) fn account_tier(&self, m: &AccountTier) {
+        self.premium_tier.set(m.tier);
+        if let Some(id) = self.player() {
+            self.update(id, |u| u.premium_tier = m.tier);
+        }
+        self.fire(
+            "PremiumTierChanged",
+            vec![EventArg::Int(PREMIUM_SYSTEM.into()), EventArg::Int(m.tier.into())],
+        );
+    }
+}
+
+impl Units {
+    /// Applies a message that arrived before the world, which the client keeps in its account managers for the
+    /// session: 0x097F sets the tier without the world's event (`FUN_140003fb0` fires it only in a world).
+    /// Returns whether it was one.
+    pub fn apply_pregame(&self, msg: &openstar_wire::AnyMessage) -> bool {
+        match msg {
+            openstar_wire::AnyMessage::AccountTier(m) => {
+                self.premium_tier.set(m.tier);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// `AccountItemLib`. Natives not built here raise the catalogue's errors.
+#[derive(Default)]
+pub struct AccountItemLib;
+
+impl ApiModule for AccountItemLib {
+    fn name(&self) -> &'static str {
+        "AccountItemLib"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        // 0x1404e7af0 / 0x1404e7b90 / 0x1404e7bd0 / 0x1404e7c20: the startup values (module docs).
+        t.set("GetPremiumSystem", lua.create_function(|_, ()| Ok(PREMIUM_SYSTEM))?)?;
+        t.set("GetPremiumTierMax", lua.create_function(|_, ()| Ok(PREMIUM_TIER_MAX))?)?;
+        t.set("GetPremiumCurrency", lua.create_function(|_, ()| Ok(PREMIUM_CURRENCY))?)?;
+        t.set("GetAlternativeCurrency", lua.create_function(|_, ()| Ok(ALTERNATIVE_CURRENCY))?)?;
+        // FUN_1404e7b30: the account manager's tier.
+        t.set(
+            "GetPremiumTier",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(NO_PREMIUM_TIER, |u| u.premium_tier())))?,
+        )?;
+        crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;
+        Ok(t)
+    }
+}
