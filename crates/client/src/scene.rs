@@ -1693,13 +1693,16 @@ impl Scene {
     /// Play the first of `ids` (`ModelSequence.tbl` ids, in preference order)
     /// the shown character carries; a no-op when it already plays it.
     /// Returns the sequence played, `None` without a character or a match.
+    /// `lead_in` and `blend_ms`: see `Animator::play`.
     pub fn play_character_sequence(
         &mut self,
         ids: &[u16],
         transitions: &HashMap<(u16, u16), u16>,
+        lead_in: Option<u16>,
+        blend_ms: Option<f32>,
     ) -> Option<u16> {
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms, transitions)
+        self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms, transitions, lead_in, blend_ms)
     }
 
     /// Whether the shown character carries sequence `id`; `None` without a
@@ -2737,22 +2740,39 @@ struct Animator {
     /// Every sequence the model carries (`sequence_id` = `ModelSequence.tbl`
     /// ID), for [`Animator::play`].
     sequences: Vec<openstar_vfs::m3::Animation>,
-    /// The sequence being played.
-    current: Clip,
-    /// The sequence fading out under `current`, and the scene time (ms) the
-    /// fade began; `None` once the fade is over.
-    fading: Option<(Clip, f32)>,
-    /// The sequence to move on to when `current`, a one-shot transition from
-    /// `ModelSequenceTransition.tbl`, ends.
-    queued: Option<u16>,
+    /// The sequences being blended, oldest first; the last is the one
+    /// playing. Never empty.
+    layers: Vec<Layer>,
+    /// The sequence to move on to when the playing one, a one-shot lead-in
+    /// (a `ModelSequenceTransition.tbl` transition or a start sequence),
+    /// ends, and the blend it was asked for.
+    queued: Option<(u16, Option<f32>)>,
 }
 
-/// How long (ms) the pose takes to move from one sequence to the next, the
-/// old one's weight falling linearly while it keeps playing.
-/// **PROVISIONAL**: the length and curve are not in the sequence tables
-/// (`ModelSequence.tbl`, `ModelSequenceTransition.tbl`); 200 ms is a guess
-/// until the client's blend is traced.
-const CROSSFADE_MS: f32 = 200.0;
+/// How many sequences blend at once: the client's play function
+/// (`FUN_1402f80c0`) drops the weakest layer past four.
+const MAX_LAYERS: usize = 4;
+
+/// One sequence fading in over the layers before it: its weight rises
+/// linearly from 0 at `since` to 1 after `blend_ms` (`FUN_1402f1780`), and
+/// each layer is stacked over the older ones (`FUN_1402f1f50`), so a layer's
+/// share is its weight times what the newer ones leave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layer {
+    clip: Clip,
+    since: f32,
+    blend_ms: f32,
+}
+
+impl Layer {
+    fn weight(&self, now_ms: f32) -> f32 {
+        if self.blend_ms <= 0.0 {
+            1.0
+        } else {
+            ((now_ms - self.since) / self.blend_ms).clamp(0.0, 1.0)
+        }
+    }
+}
 
 /// One sequence's window on the model's shared timeline, and the scene time
 /// (ms) its play began.
@@ -2840,38 +2860,58 @@ impl Animator {
             bind,
             sequences: anims.clone(),
             // The idle loops whatever its flags say, as it always has here.
-            current: Clip::new(idle, 0.0, true),
-            fading: None,
+            layers: vec![Layer { clip: Clip::new(idle, 0.0, true), since: 0.0, blend_ms: 0.0 }],
             queued: None,
         })
+    }
+
+    /// The sequence playing (the newest layer).
+    fn current(&self) -> &Clip {
+        &self.layers.last().expect("an animator always has a layer").clip
     }
 
     /// Move to the first of `ids` the model carries, at scene time `now_ms`.
     /// Returns the sequence aimed at, or `None` (keeping the current one)
     /// when the model has none of them.
     ///
-    /// When `transitions` (`ModelSequenceTransition.tbl`: from, to →
-    /// transition; a from of 0 matches any sequence, **PROVISIONAL**) has a
-    /// row for the move and the model carries its transition, that plays
-    /// once first. Each change crossfades over [`CROSSFADE_MS`].
-    fn play(&mut self, ids: &[u16], now_ms: f32, transitions: &HashMap<(u16, u16), u16>) -> Option<u16> {
+    /// A one-shot lead-in plays first when the model carries one: the
+    /// `transitions` row for the move (`ModelSequenceTransition.tbl`: from,
+    /// to → transition; a from of 0 matches any sequence, **PROVISIONAL**),
+    /// else `lead_in` (a start sequence such as Default_Run_Start).
+    ///
+    /// Each sequence fades in over its own M3 blend time
+    /// ([`openstar_vfs::m3::Animation::blend_ms`]) unless `blend_ms` gives
+    /// one for the target, as the client's callers may (`params[7]` of
+    /// `FUN_1402f80c0`). The client also shortens a blend by the playback
+    /// speed (× min(1, 1/|speed|)); ours always play at speed 1.
+    fn play(
+        &mut self,
+        ids: &[u16],
+        now_ms: f32,
+        transitions: &HashMap<(u16, u16), u16>,
+        lead_in: Option<u16>,
+        blend_ms: Option<f32>,
+    ) -> Option<u16> {
         let target = ids.iter().find_map(|&id| self.sequence(id))?.sequence_id;
-        if self.current.id == target || self.queued == Some(target) {
+        if self.current().id == target || self.queued.is_some_and(|(q, _)| q == target) {
             return Some(target);
         }
         let via = transitions
-            .get(&(self.current.id, target))
+            .get(&(self.current().id, target))
             .or_else(|| transitions.get(&(0, target)))
-            .and_then(|&id| self.sequence(id))
-            .map(|a| Clip::new(a, now_ms, false));
+            .copied()
+            .and_then(|id| self.sequence(id))
+            .or_else(|| lead_in.and_then(|id| self.sequence(id)))
+            .filter(|a| a.sequence_id != target)
+            .map(|a| (Clip::new(a, now_ms, false), a.blend_ms as f32));
         match via {
-            Some(clip) => {
-                self.queued = Some(target);
-                self.start(clip, now_ms);
+            Some((clip, blend)) => {
+                self.queued = Some((target, blend_ms));
+                self.push(clip, blend, now_ms);
             }
             None => {
                 self.queued = None;
-                self.start_sequence(target, now_ms);
+                self.start_sequence(target, now_ms, blend_ms);
             }
         }
         Some(target)
@@ -2882,55 +2922,82 @@ impl Animator {
         self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)
     }
 
-    /// Start sequence `id` (which the model carries) with its own loop flag.
-    fn start_sequence(&mut self, id: u16, now_ms: f32) {
-        if let Some(clip) = self.sequence(id).map(|a| Clip::new(a, now_ms, a.loops())) {
-            self.start(clip, now_ms);
+    /// Start sequence `id` (which the model carries) with its own loop flag,
+    /// fading in over `blend_ms` or else its own blend time.
+    fn start_sequence(&mut self, id: u16, now_ms: f32, blend_ms: Option<f32>) {
+        if let Some(a) = self.sequence(id) {
+            let clip = Clip::new(a, now_ms, a.loops());
+            let blend = blend_ms.unwrap_or(a.blend_ms as f32);
+            self.push(clip, blend, now_ms);
         }
     }
 
-    /// Crossfade from the current clip to `clip`. A fade still running is
-    /// dropped: the new one starts from the current clip alone.
-    fn start(&mut self, clip: Clip, now_ms: f32) {
+    /// Fade `clip` in over the layers playing. Past [`MAX_LAYERS`] the one
+    /// with the least share of the pose goes, as the client drops its
+    /// weakest.
+    fn push(&mut self, clip: Clip, blend_ms: f32, now_ms: f32) {
         log::debug!(
-            "character plays sequence {} ({} ms{})",
+            "character plays sequence {} ({} ms{}, blend {} ms)",
             clip.id,
             clip.duration_ms,
-            if clip.loops { ", loops" } else { "" }
+            if clip.loops { ", loops" } else { "" },
+            blend_ms
         );
-        self.fading = Some((self.current, now_ms));
-        self.current = clip;
+        self.layers.push(Layer { clip, since: now_ms, blend_ms });
+        if self.layers.len() > MAX_LAYERS {
+            let shares = self.shares(now_ms);
+            let weakest = (0..self.layers.len() - 1)
+                .min_by(|&a, &b| shares[a].total_cmp(&shares[b]))
+                .unwrap_or(0);
+            self.layers.remove(weakest);
+        }
     }
 
-    /// Advance to scene time `now_ms`: end a finished fade, and move on from
-    /// a transition that has played through.
-    fn advance(&mut self, now_ms: f32) {
-        if self.fading.is_some_and(|(_, since)| now_ms - since >= CROSSFADE_MS) {
-            self.fading = None;
+    /// Each layer's share of the pose at `now_ms`: its weight times what
+    /// the newer layers leave; the oldest takes the rest.
+    fn shares(&self, now_ms: f32) -> Vec<f32> {
+        let mut left = 1.0;
+        let mut shares = vec![0.0; self.layers.len()];
+        for (i, layer) in self.layers.iter().enumerate().rev() {
+            let w = if i == 0 { 1.0 } else { layer.weight(now_ms) };
+            shares[i] = w * left;
+            left *= 1.0 - w;
         }
-        if self.current.finished(now_ms) {
-            if let Some(next) = self.queued.take() {
-                // The transition ended at offset + duration: the next clip
+        shares
+    }
+
+    /// Advance to scene time `now_ms`: drop the layers under one that has
+    /// fully faded in, and move on from a lead-in that has played through.
+    fn advance(&mut self, now_ms: f32) {
+        if let Some(i) = self.layers.iter().rposition(|l| l.weight(now_ms) >= 1.0) {
+            self.layers.drain(..i);
+        }
+        if self.current().finished(now_ms) {
+            if let Some((next, blend)) = self.queued.take() {
+                // The lead-in ended at offset + duration: the next clip
                 // begins there, so its loop phase does not depend on frame time.
-                let end = self.current.offset_ms + self.current.duration_ms;
-                self.start_sequence(next, end.min(now_ms));
+                let end = self.current().offset_ms + self.current().duration_ms;
+                self.start_sequence(next, end.min(now_ms), blend);
             }
         }
     }
 
     /// The skinning matrices at scene time `elapsed_ms`:
-    /// `world(pose) * inverse(world(rest))` per bone, the pose blended from
-    /// the fading clip while a crossfade runs.
+    /// `world(pose) * inverse(world(rest))` per bone. The layers' local
+    /// poses are stacked oldest first, each blended in by its weight, before
+    /// the hierarchy (as `FUN_140307280` folds rotations by slerp).
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        let current = local_pose(&self.bones, Some(self.current.track_time(elapsed_ms)));
-        let locals = match self.fading {
-            Some((old, since)) if elapsed_ms - since < CROSSFADE_MS => {
-                let w = ((elapsed_ms - since) / CROSSFADE_MS).clamp(0.0, 1.0);
-                let old = local_pose(&self.bones, Some(old.track_time(elapsed_ms)));
-                blend_pose(&old, &current, w)
+        let mut layers = self.layers.iter();
+        let first = layers.next().expect("an animator always has a layer");
+        let mut locals = local_pose(&self.bones, Some(first.clip.track_time(elapsed_ms)));
+        for layer in layers {
+            let w = layer.weight(elapsed_ms);
+            if w <= 0.0 {
+                continue;
             }
-            _ => current,
-        };
+            let pose = local_pose(&self.bones, Some(layer.clip.track_time(elapsed_ms)));
+            locals = if w >= 1.0 { pose } else { blend_pose(&locals, &pose, w) };
+        }
         self.skin(&compose_pose(&self.bones, &locals))
     }
 
@@ -4031,6 +4098,8 @@ mod tests {
     const RUN: u16 = 152;
     const TRANSITION: u16 = 626;
     const SIT: u16 = 625;
+    /// Every test sequence's own blend time.
+    const BLEND: f32 = 200.0;
 
     /// One root bone whose x translation is 0 through the idle (0..1000 ms),
     /// 10 through the run (1000..2000), 20 through the transition
@@ -4050,7 +4119,7 @@ mod tests {
             inverse_bind: Mat4::IDENTITY.to_cols_array(),
             bind_position: [0.0; 3],
         };
-        let seq = |sequence_id, flags, start_ms, end_ms| Animation { sequence_id, flags, start_ms, end_ms };
+        let seq = |sequence_id, flags, start_ms, end_ms| Animation { sequence_id, flags, blend_ms: BLEND as u16, start_ms, end_ms };
         let sequences = vec![
             seq(IDLE, 1, 0, 999),
             seq(RUN, 1, 1000, 2000),
@@ -4061,9 +4130,8 @@ mod tests {
             bones: vec![bone],
             rest_inverse: vec![Mat4::IDENTITY],
             bind: vec![Mat4::IDENTITY],
-            current: Clip::new(&sequences[0], 0.0, true),
+            layers: vec![Layer { clip: Clip::new(&sequences[0], 0.0, true), since: 0.0, blend_ms: 0.0 }],
             sequences,
-            fading: None,
             queued: None,
         }
     }
@@ -4093,43 +4161,93 @@ mod tests {
     fn crossfades_between_sequences() {
         let mut anim = animator();
         assert_eq!(x_at(&mut anim, 100.0), 0.0);
-        assert_eq!(anim.play(&[RUN], 100.0, &HashMap::new()), Some(RUN));
-        // Halfway through the fade the pose is halfway between the two.
-        assert!((x_at(&mut anim, 100.0 + CROSSFADE_MS / 2.0) - 5.0).abs() < 1e-3);
-        assert_eq!(x_at(&mut anim, 100.0 + CROSSFADE_MS), 10.0);
-        assert!(anim.fading.is_none());
+        assert_eq!(anim.play(&[RUN], 100.0, &HashMap::new(), None, None), Some(RUN));
+        // Halfway through the run's blend the pose is halfway between the two.
+        assert!((x_at(&mut anim, 100.0 + BLEND / 2.0) - 5.0).abs() < 1e-3);
+        assert_eq!(x_at(&mut anim, 100.0 + BLEND), 10.0);
+        assert_eq!(anim.layers.len(), 1);
         // Asking again for what already plays changes nothing.
-        anim.play(&[RUN], 500.0, &HashMap::new());
-        assert!(anim.fading.is_none());
+        anim.play(&[RUN], 500.0, &HashMap::new(), None, None);
+        assert_eq!(anim.layers.len(), 1);
+    }
+
+    #[test]
+    fn a_callers_blend_overrides_the_sequences() {
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), None, Some(400.0));
+        assert!((x_at(&mut anim, 100.0) - 2.5).abs() < 1e-3);
+        // No blend at all: straight to the run.
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), None, Some(0.0));
+        assert_eq!(x_at(&mut anim, 0.0), 10.0);
+    }
+
+    #[test]
+    fn stacks_a_change_made_mid_blend() {
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), None, None);
+        anim.play(&[SIT], 100.0, &HashMap::new(), None, None);
+        assert_eq!(anim.layers.len(), 3);
+        // Run at 0.75 over the idle (7.5), the sit at 0.25 over that.
+        assert!((x_at(&mut anim, 150.0) - 13.125).abs() < 1e-3);
+        // Once the run is fully in, the idle under it goes.
+        x_at(&mut anim, 200.0);
+        assert_eq!(anim.layers.iter().map(|l| l.clip.id).collect::<Vec<_>>(), [RUN, SIT]);
+        assert_eq!(x_at(&mut anim, 300.0), 30.0);
+        assert_eq!(anim.layers.len(), 1);
+    }
+
+    #[test]
+    fn keeps_at_most_four_layers() {
+        let mut anim = animator();
+        for (i, id) in [RUN, SIT, RUN, SIT, RUN].into_iter().enumerate() {
+            anim.play(&[id], i as f32 * 10.0, &HashMap::new(), None, None);
+        }
+        assert_eq!(anim.layers.len(), MAX_LAYERS);
+        assert_eq!(anim.current().id, RUN);
     }
 
     #[test]
     fn plays_the_transition_once_then_the_target() {
         let mut anim = animator();
         let transitions = HashMap::from([((IDLE, SIT), TRANSITION)]);
-        assert_eq!(anim.play(&[SIT], 0.0, &transitions), Some(SIT));
-        assert_eq!(anim.current.id, TRANSITION);
-        assert_eq!(anim.queued, Some(SIT));
+        assert_eq!(anim.play(&[SIT], 0.0, &transitions, None, None), Some(SIT));
+        assert_eq!(anim.current().id, TRANSITION);
+        assert_eq!(anim.queued, Some((SIT, None)));
         // Asked again mid-transition: still on the way.
-        anim.play(&[SIT], 100.0, &transitions);
-        assert_eq!(anim.current.id, TRANSITION);
+        anim.play(&[SIT], 100.0, &transitions, None, None);
+        assert_eq!(anim.current().id, TRANSITION);
         assert_eq!(x_at(&mut anim, 400.0), 20.0);
         // The transition (500 ms) has played through: on to the target,
         // fading from the transition's last frame.
-        assert!((x_at(&mut anim, 500.0 + CROSSFADE_MS / 2.0) - 25.0).abs() < 1e-3);
-        assert_eq!(anim.current.id, SIT);
+        assert!((x_at(&mut anim, 500.0 + BLEND / 2.0) - 25.0).abs() < 1e-3);
+        assert_eq!(anim.current().id, SIT);
         assert_eq!(anim.queued, None);
         assert_eq!(x_at(&mut anim, 900.0), 30.0);
     }
 
     #[test]
+    fn a_lead_in_plays_once_unless_the_model_lacks_it() {
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), Some(TRANSITION), None);
+        assert_eq!(anim.current().id, TRANSITION);
+        assert_eq!(anim.queued, Some((RUN, None)));
+        x_at(&mut anim, 600.0);
+        assert_eq!(anim.current().id, RUN);
+        // A lead-in the model does not carry: straight to the target.
+        let mut anim = animator();
+        anim.play(&[RUN], 0.0, &HashMap::new(), Some(9999), None);
+        assert_eq!(anim.current().id, RUN);
+    }
+
+    #[test]
     fn a_from_of_zero_matches_any_sequence() {
         let mut anim = animator();
-        anim.play(&[SIT], 0.0, &HashMap::from([((0, SIT), TRANSITION)]));
-        assert_eq!(anim.current.id, TRANSITION);
+        anim.play(&[SIT], 0.0, &HashMap::from([((0, SIT), TRANSITION)]), None, None);
+        assert_eq!(anim.current().id, TRANSITION);
         // No row for the move, or a transition the model lacks: a plain fade.
         let mut anim = animator();
-        anim.play(&[SIT], 0.0, &HashMap::from([((RUN, SIT), TRANSITION), ((0, SIT), 9999)]));
-        assert_eq!(anim.current.id, SIT);
+        anim.play(&[SIT], 0.0, &HashMap::from([((RUN, SIT), TRANSITION), ((0, SIT), 9999)]), None, None);
+        assert_eq!(anim.current().id, SIT);
     }
 }

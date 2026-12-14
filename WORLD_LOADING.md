@@ -249,9 +249,9 @@ What is ours, not the client's (**PROVISIONAL**):
   screen) and collides with the terrain and the props' collision meshes
   (below, "What we build"). Other players and creatures
   (`ServerEntityCreate`) are not drawn.
-- Movement sequences (below) crossfade over 200 ms with no start/stop
-  sequences, play at their authored speed whatever the walking speed, and the
-  controls that pick them are ours.
+- Movement sequences (below) blend as the client's do, but play at their
+  authored speed whatever the walking speed, and the controls that pick
+  them are ours.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
 - Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
 - No in-game UI in the window (the headless client runs the addons).
@@ -274,19 +274,37 @@ with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 152 holding W,
 
 Blending (`scene.rs`, `Animator`):
 
-- A change of sequence crossfades: the old sequence keeps playing while its
-  weight falls linearly to 0 over `CROSSFADE_MS`. Bones are blended in local
-  space (rotations slerped, scales and translations lerped) before the
-  hierarchy is composed. A change during a fade drops the older fade.
-  **PROVISIONAL**: the 200 ms length and the linear curve are not in the
-  sequence tables; they are ours until the client's blend is traced.
+- Each change of sequence starts a new layer that fades in over the ones
+  before it. Its weight rises linearly from 0 to 1 over its blend time
+  (`FUN_1402f1780`). Layers stack newest over oldest (`FUN_1402f1f50`), so
+  a layer's share is its weight times what the newer layers leave. The
+  layers under one that is fully in are dropped. Past four layers, the one
+  with the least share goes (`FUN_1402f80c0`). Bones are blended in local
+  space before the hierarchy (rotations slerped, `FUN_140307280` /
+  `FUN_1401b1ee0`; scales and translations lerped, **PROVISIONAL**: those
+  two bodies were not read).
+- The blend time is the sequence's own: the `u16` at offset 0x0A of its
+  112-byte M3 animation record (`Animation::blend_ms`), unless the caller
+  gives one. Every playable race's 150, 152, 154 and 7544 carry 150 ms. Back
+  to 150 `Default_Stand` the client passes `GameFormula.tbl` row 270
+  `dataint0` (250 ms), and so do we. The client also shortens a blend by
+  playback speed (× min(1, 1/|speed|)); ours always play at speed 1.
+- Starting to run from standing plays 1589 `Default_Run_Start` once
+  (movement state 0x25, `FUN_14046cdc0` / `FUN_14046ecc0`); walk and
+  sprint have 7851 / 5614. No playable race's body carries any of them, or
+  556 `Default_Stand_Stop` (checked on Aurin_F, Chua_M, Draken_F, Granok_M,
+  Human_F/M, Mechari_M, Mordesh_M). The player therefore goes straight into
+  the run, as the client's fallback does. The run start is wired in for
+  models that have it. The stop is not, because its condition (+0x1300) is
+  not traced.
 - `ModelSequenceTransition.tbl` (25 rows: `modelSequenceIdFrom`,
   `modelSequenceIdTo`, `modelSequenceIdTransition`) names a sequence played
   once between two others, e.g. 150 → 625 via 626 and 1467 → 150 via 1468.
   When a move has a row and the model carries the transition, it plays once
-  (crossfaded in), then fades into the target. A from of 0 (row 24, any →
-  1213 via 165) is read as "from any sequence" (**PROVISIONAL**). No row
-  covers the movement sequences, so walking only ever crossfades.
+  (blended in with its own time), then fades into the target. A from of 0
+  (row 24, any → 1213 via 165) is read as "from any sequence"
+  (**PROVISIONAL**). The client looks the table up only for stand states
+  (`FUN_14046e720`), and no row covers the movement sequences.
 
 ## Tile streaming (traced)
 

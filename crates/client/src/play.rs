@@ -68,6 +68,13 @@ const SEQ_RUN: u16 = 152; // Default_Run
 const SEQ_WALK_BACKWARDS: u16 = 154; // Default_WalkBackwards
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
+/// Played once when the figure starts running from standing, before the
+/// run (movement state 0x25 in `FUN_14046cdc0`, sequence picked by
+/// `FUN_14046ecc0`). Models without it fall back to the run itself.
+const SEQ_RUN_START: u16 = 1589; // Default_Run_Start
+/// `GameFormula.tbl` row whose `dataint0` is the blend (ms) back to
+/// Default_Stand (`FUN_14046cdc0`, stand state 0x28; 250 in the data).
+const FORMULA_STAND_BLEND: u32 = 270;
 
 /// What the player's figure is doing, which picks its sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +136,14 @@ fn sequence_transitions(fs: &FileSystem) -> HashMap<(u16, u16), u16> {
         .collect()
 }
 
+/// `GameFormula.tbl` row [`FORMULA_STAND_BLEND`]'s `dataint0`: how long
+/// (ms) the figure takes to blend back to standing.
+fn stand_blend_ms(fs: &FileSystem) -> Option<f32> {
+    let tbl = fs.read("ClientData://DB/GameFormula.tbl").ok().and_then(|b| Tbl::parse(&b).ok())?;
+    let row = tbl.record_for_id(FORMULA_STAND_BLEND)?;
+    Some(tbl.get_uint(row, tbl.field_index("dataint0")?) as f32)
+}
+
 /// `id` followed by its `FallBackID` chain (stopping at a repeat).
 fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
     let mut chain = vec![id];
@@ -187,6 +202,8 @@ pub struct WorldSession {
     fallbacks: HashMap<u16, u16>,
     /// `ModelSequenceTransition.tbl`, see [`sequence_transitions`].
     transitions: HashMap<(u16, u16), u16>,
+    /// The blend (ms) back to standing, from `GameFormula.tbl`.
+    stand_blend_ms: Option<f32>,
     /// Whether the figure has strafe sequences (learned on the first
     /// strafe); without them it turns and runs sideways.
     can_strafe: Option<bool>,
@@ -253,6 +270,7 @@ impl WorldSession {
             motion: Motion::Stand,
             fallbacks: sequence_fallbacks(&fs_for_tables),
             transitions: sequence_transitions(&fs_for_tables),
+            stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
         }
     }
@@ -355,6 +373,7 @@ impl WorldSession {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
+        let was = self.motion;
         self.motion = if self.loading { Motion::Stand } else { self.walk(dt) };
         self.stream(gfx);
         self.send_movement(net);
@@ -368,7 +387,14 @@ impl WorldSession {
                 }
             }
             let chain = sequence_chain(&self.fallbacks, self.motion.sequence());
-            scene.play_character_sequence(&chain, &self.transitions);
+            // Starting to run from standing plays Default_Run_Start first; the
+            // stop back to standing blends over GameFormula's time. The
+            // client's walk and sprint starts (7851, 5614) and its
+            // Default_Stand_Stop (556, on a condition not traced) are not
+            // used: we have no walk or sprint and do not know when it stops.
+            let lead_in = (self.motion == Motion::Run && was == Motion::Stand).then_some(SEQ_RUN_START);
+            let blend = (self.motion == Motion::Stand).then_some(self.stand_blend_ms).flatten();
+            scene.play_character_sequence(&chain, &self.transitions, lead_in, blend);
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();

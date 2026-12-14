@@ -141,6 +141,11 @@ pub struct Bone {
 pub struct Animation {
     pub sequence_id: u16,
     pub flags: u16,
+    /// How long (ms) the sequence fades in over the one before it (`u16` at
+    /// record offset 0x0A). The client's play function (`FUN_1402f80c0`)
+    /// uses it when the caller gives no blend of its own. Movement sequences
+    /// on the playable races carry 150, jump starts 0.
+    pub blend_ms: u16,
     pub start_ms: u32,
     pub end_ms: u32,
 }
@@ -892,6 +897,7 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
         animations.push(Animation {
             sequence_id: u16_at(bytes, r)?,
             flags: u16_at(bytes, r + 2)?,
+            blend_ms: u16_at(bytes, r + 0x0A)?,
             start_ms: u32_at(bytes, r + 0x0C)?,
             end_ms: u32_at(bytes, r + 0x10)?,
         });
@@ -1884,6 +1890,7 @@ mod tests {
         write_i64(&mut buf, SLOT_ANIMATIONS + 8, (anim_table - HEADER_SIZE) as i64);
         write_u16(&mut buf, anim_table, 150); // sequence id
         write_u16(&mut buf, anim_table + 2, 0x1); // loop flag
+        write_u16(&mut buf, anim_table + 0x0A, 150); // blend-in ms
         write_u32(&mut buf, anim_table + 0x10, 1000); // end ms
 
         // Bone table slot.
@@ -1949,5 +1956,6 @@ mod tests {
         assert_eq!(model.animations.len(), 1);
         assert!(model.animations[0].loops());
         assert_eq!(model.animations[0].duration_ms(), 1000);
+        assert_eq!(model.animations[0].blend_ms, 150);
     }
 }
