@@ -1,11 +1,12 @@
-//! `AccountItemLib` (preloaded, `FUN_1404e9220`): so far the premium-system natives (`spec/protocol/0x097F-AccountTier.md`).
+//! `AccountItemLib` (preloaded, `FUN_1404e9220`): so far the premium-system natives (`spec/protocol/0x097F-AccountTier.md`)
+//! and `GetAccountCurrency` over the wallet (0x0966 / 0x0967, `money`).
 //!
 //! The premium system is not sent by the server: startup fills `DAT_140c658c8` from the game mode
 //! (`FUN_14000b690` → `FUN_140436310`). Openstar is the West build (game mode 0, as `GameLib.GetGameMode`), so
 //! the system is `Hybrid` (1), its highest tier 1 and its premium currency 11. The tier is 0x097F's
 //! (`FUN_140436ec0`), 255 until it arrives.
 //!
-//! Not yet: account currencies, entitlements, account items, reward properties and the daily login rewards.
+//! Not yet: entitlements, account items, reward properties and the daily login rewards.
 
 use mlua::{Lua, Table};
 use openstar_wire::AccountTier;
@@ -84,6 +85,15 @@ impl ApiModule for AccountItemLib {
         t.set(
             "GetPremiumTier",
             lua.create_function(|lua, ()| Ok(units(lua).map_or(NO_PREMIUM_TIER, |u| u.premium_tier())))?,
+        )?;
+        // FUN_1404e5640: a `Game.Money` of money type 15 for the account currency, holding the wallet's
+        // `mgr + 0xd0 + type * 8` for types below 0x13 and nothing otherwise.
+        t.set(
+            "GetAccountCurrency",
+            lua.create_function(|lua, currency: i32| {
+                let amount = units(lua).map_or(0, |u| u.wallet().account_currency(currency));
+                Ok(crate::money::Money::account(currency, amount as i64))
+            })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;
         Ok(t)
