@@ -678,7 +678,7 @@ fn resource_index(i: Option<f64>) -> i32 {
 }
 
 /// A `Unit` handle for `id`, or nil when the client does not know it (`FUN_140649870`).
-fn push_unit(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
+pub(crate) fn push_unit(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
     if units.get(id).is_some() {
         mlua::IntoLua::into_lua(LuaUnit(id), lua)
     } else {

@@ -110,3 +110,21 @@ fn the_realm_pvp_flag_comes_from_character_initialize() {
     units.clear();
     assert_eq!(eval(&rt, "return GameLib.IsPvpServer()"), "Boolean(true)");
 }
+
+#[test]
+fn the_interact_hint_arrow_starts_as_none() {
+    let (rt, units) = runtime();
+    let get = "local o = GameLib.GetInteractHintArrowObject() \
+               return o.eHintArrowType, o.nExtraData, type(o.objTarget), tostring(o.objTarget)";
+    // World creation's None (FUN_1403e1400): objTarget is the number 0.
+    assert_eq!(eval(&rt, get), r#"Integer(10) Integer(0) String("number") String("0")"#);
+    // A unit target: the unit while the client knows it, left out once it is gone.
+    units.insert(42, openstar_lua::UnitState::default());
+    units.set_hint_arrow(6, 42, 0);
+    assert_eq!(eval(&rt, "return GameLib.GetInteractHintArrowObject().objTarget == GameLib.GetUnitById(42)"), "Boolean(true)");
+    units.set_hint_arrow(6, 99, 0);
+    assert_eq!(eval(&rt, get), r#"Integer(6) Integer(0) String("nil") String("nil")"#);
+    // A quest with its objective index as the extra data: the quest is not looked up yet.
+    units.set_hint_arrow(1, 5, 2);
+    assert_eq!(eval(&rt, get), r#"Integer(1) Integer(2) String("nil") String("nil")"#);
+}

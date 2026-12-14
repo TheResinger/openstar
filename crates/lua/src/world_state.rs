@@ -15,10 +15,17 @@
 //!   not the player's own PvP flag (`unit + 0x15a8`). Only 0x025E writes it, once per session.
 //! - The nav point (world `+0x7ee0..+0x7ef4`): `IsNavPointSet` (`0x140704df0`) reads the flag at `+0x7ef4`,
 //!   `ClearNavPoint` (`FUN_140705210`) zeroes the point and flag and fires `NavPointCleared`.
+//! - The interact hint arrow (world `+0x7f20` type, `+0x7f24` id, `+0x7f28` extra data): world creation
+//!   (`FUN_1403e1400`, `0x1403e32dd`) sets type 10 (`CodeEnumHintType.None`) and zeroes the rest; only
+//!   `SetInteractHintArrowObject` (`FUN_140707eb0`) changes it. `GetInteractHintArrowObject` (`FUN_140708120`)
+//!   returns `{ eHintArrowType, nExtraData, objTarget }`: `objTarget` is the number 0 for types 2, 5 and 10 and the
+//!   object the id names otherwise, left out when it cannot be found.
 //!
 //! PROVISIONAL: whether a world change also stops the removal timer or clears the nav point is not traced; neither
 //! is done. Not yet: `SetNavPoint` (`FUN_140704e90`, which goes through the player's path object at `+0x16f0` or
-//! `FUN_14042fbc0`), `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers.
+//! `FUN_14042fbc0`), `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
+//! arrow's targets other than a unit (path missions, quests, public events and objectives, challenges, the nav and
+//! server points), which read as not found.
 
 use mlua::{Lua, Table};
 use openstar_wire::{LeavePendingRemovalInstance, PendingWorldRemovalWarning, WorldSettings};
@@ -48,11 +55,18 @@ pub struct WorldState {
     pub nav_point_set: bool,
     /// `+0x751c`, from 0x025E.
     pub pvp_server: bool,
+    /// `+0x7f20 / +0x7f24 / +0x7f28`: the interact hint arrow's type, target id and extra data.
+    pub hint_arrow: (u32, u32, i32),
 }
+
+/// `GameLib.CodeEnumHintType.Unit`.
+pub const HINT_UNIT: u32 = 6;
+/// `GameLib.CodeEnumHintType.None`.
+pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, pvp_server: false }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
     }
 }
 
@@ -71,6 +85,12 @@ impl Units {
     }
 
     /// A world change (0x00AD): the difficulty is `None` until the next 0x00F1.
+    /// The hint arrow's type, target id and extra data, as `SetInteractHintArrowObject` (`FUN_140707eb0`) writes
+    /// them; that native is not built yet.
+    pub fn set_hint_arrow(&self, kind: u32, id: u32, extra: i32) {
+        self.world.borrow_mut().hint_arrow = (kind, id, extra);
+    }
+
     /// 0x025E's realm PvP flag (`world + 0x751c`).
     pub(crate) fn set_pvp_server(&self, pvp: bool) {
         self.world.borrow_mut().pvp_server = pvp;
@@ -137,6 +157,27 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
                 u.push_request(ClientRequest::LeavePendingRemoval(LeavePendingRemovalInstance {}));
             }
             Ok(())
+        })?,
+    )?;
+    // FUN_140708120.
+    t.set(
+        "GetInteractHintArrowObject",
+        lua.create_function(move |lua, ()| {
+            let (kind, id, extra) = state(lua).hint_arrow;
+            let r = lua.create_table()?;
+            r.set("eHintArrowType", kind)?;
+            r.set("nExtraData", extra)?;
+            match kind {
+                // FUN_140649870: the unit, when the client knows it.
+                HINT_UNIT => {
+                    if let Some(u) = units(lua) {
+                        r.set("objTarget", crate::unit::push_unit(lua, &u, id)?)?;
+                    }
+                }
+                0 | 1 | 3 | 4 | 7 | 8 | 9 => {}
+                _ => r.set("objTarget", 0)?,
+            }
+            Ok(r)
         })?,
     )?;
     t.set("IsPvpServer", lua.create_function(move |lua, ()| Ok(state(lua).pvp_server))?)?;
