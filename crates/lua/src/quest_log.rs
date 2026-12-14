@@ -505,7 +505,7 @@ fn get_tracked_episodes(lua: &Lua, args: MultiValue) -> mlua::Result<mlua::Table
     Ok(t)
 }
 
-/// `QuestLib` (preloaded, `FUN_14074a9c0`): `GetTrackedEpisodes` so far.
+/// `QuestLib` (preloaded, `FUN_14074a9c0`): `GetTrackedEpisodes` and `IsInitialized` so far.
 #[derive(Default)]
 pub struct QuestLogLib;
 
@@ -521,6 +521,11 @@ impl ApiModule for QuestLogLib {
     fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
         let t = lua.create_table()?;
         t.set("GetTrackedEpisodes", lua.create_function(get_tracked_episodes)?)?;
+        // 0x140749de0: `mgr + 0x94`, set once 0x035F has been handled; false without a store.
+        t.set(
+            "IsInitialized",
+            lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.quest_log.borrow().initialized)))?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "QuestLib")?;
         Ok(t)
     }

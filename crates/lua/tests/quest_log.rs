@@ -108,8 +108,10 @@ fn a_tracked_quest_lists_its_episode() {
     let (rt, units) = runtime();
     assert_eq!(tracked(&rt), "");
     assert!(!units.quest_log().initialized);
+    assert_eq!(eval(&rt, "return QuestLib.IsInitialized()"), ["Boolean(false)"]);
     init(&units, &[], &[], vec![active(100, 1, 0x2), active(102, 2, 0x2)]);
     assert!(units.quest_log().initialized);
+    assert_eq!(eval(&rt, "return QuestLib.IsInitialized()"), ["Boolean(true)"]);
     // A fresh episode reads 3 (no category states yet), so its first change is from 3.
     assert_eq!(log(&rt), "5:3>2 6:3>2 init");
     assert_eq!(tracked(&rt), "5 6");
@@ -231,6 +233,7 @@ fn an_unknown_quest_ends_quest_init() {
     assert_eq!(units.quest_state(102), 5);
     assert_eq!(units.quest_state(100), 0);
     assert!(!units.quest_log().initialized);
+    assert_eq!(eval(&rt, "return QuestLib.IsInitialized()"), ["Boolean(false)"]);
     assert_eq!(log(&rt), "6:3>1");
     // 0x035C for an unknown quest changes nothing.
     state(&units, 4000, 1);

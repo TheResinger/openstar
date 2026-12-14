@@ -14,7 +14,7 @@ date: 2026-11-18
 
 The whole quest log in one message: the quests the character has completed, the quests in a remembered inactive state (botched, mentioned, abandoned, ignored) and the active quests with their objective counts, flags and timers. The client keeps no quest state of its own between sessions.
 
-**Where in the flow:** world entry: once after 0x00AD, before the quest log, tracker or any NPC dialog is useful. `QuestLib.IsInitialized()` is false until it arrives (manager+0x94).
+**Where in the flow:** world entry: once after 0x00AD, before the quest log, tracker or any NPC dialog is useful. `QuestLib.IsInitialized()` (`0x140749de0`, which returns `manager+0x94 != 0`) is false until it arrives.
 
 ## Fields in wire order
 
