@@ -169,6 +169,9 @@ struct App {
     world: Option<play::WorldSession>,
     /// The egui dev log (F8).
     log_open: bool,
+    // TEMP(fps-title): FPS in the title bar; delete later.
+    // Start of the current one-second window and frames drawn in it.
+    fps_window: (std::time::Instant, u32),
 }
 
 impl App {
@@ -197,6 +200,7 @@ impl App {
             lua,
             world: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
+            fps_window: (std::time::Instant::now(), 0), // TEMP(fps-title)
         };
         // `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` (spaces or commas)
         // enters that world with no server, to look at it or capture it.
@@ -380,6 +384,19 @@ impl App {
         else {
             return;
         };
+
+        // TEMP(fps-title): FPS in the title bar, refreshed once a second; delete later.
+        {
+            let (start, frames) = &mut self.fps_window;
+            *frames += 1;
+            let elapsed = start.elapsed().as_secs_f64();
+            if elapsed >= 1.0 {
+                let fps = *frames as f64 / elapsed;
+                window.set_title(&format!("Openstar — WildStar (Vulkan) — {fps:.0} FPS"));
+                *start = std::time::Instant::now();
+                *frames = 0;
+            }
+        }
 
         // The WildStar UI: Lua timers and window events, layout, draw list.
         let scene_only = std::env::var("OPENSTAR_SCENE_ONLY").is_ok();
