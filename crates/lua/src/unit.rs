@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, MetaMethod, UserData, UserDataMethods, Value};
 use openstar_rules::unit::prop;
-use openstar_rules::{CombatUnit, Formulas, SpellCasts, UnitProperties};
+use openstar_rules::{CombatUnit, CreatureStats, Formulas, SpellCasts, UnitProperties};
 
 use crate::ability::Abilities;
 use crate::cast::{Cast, CombatEvent, PendingCast};
@@ -203,6 +203,9 @@ pub struct Units {
     pub(crate) threat: RefCell<Vec<(u32, i32)>>,
     /// `Creature2` rows with flag 0x40000000 (open tagging): `IsTagged` is false for their units.
     pub(crate) open_tag: HashSet<u32>,
+    /// The tables a creature's base properties are synthesized from; without them every unit starts from
+    /// `defaults`.
+    pub(crate) creatures: Option<CreatureStats>,
 }
 
 impl Units {
@@ -228,6 +231,7 @@ impl Units {
             cooldowns: RefCell::new(Vec::new()),
             threat: RefCell::new(Vec::new()),
             open_tag: HashSet::new(),
+            creatures: None,
         }
     }
 
@@ -241,6 +245,21 @@ impl Units {
     pub fn with_open_tag_creatures(mut self, creatures: impl IntoIterator<Item = u32>) -> Units {
         self.open_tag = creatures.into_iter().collect();
         self
+    }
+
+    /// The same store synthesizing creatures' base properties from these tables (`FUN_1404584b0`).
+    pub fn with_creature_stats(mut self, creatures: CreatureStats) -> Units {
+        self.creatures = Some(creatures);
+        self
+    }
+
+    /// The properties a unit registered with `creature_id`, `unit_kind` and effective `level` starts from
+    /// (`FUN_1404584b0`): synthesized for a known creature, else the defaults.
+    pub fn base_props(&self, creature_id: u32, unit_kind: u32, level: u32) -> UnitProperties {
+        match &self.creatures {
+            Some(c) => c.base_properties(creature_id, unit_kind, level),
+            None => self.defaults.clone(),
+        }
     }
 
     /// The client clock in ms (`DAT_140c636a8`).

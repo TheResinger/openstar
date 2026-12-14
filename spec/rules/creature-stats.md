@@ -3,6 +3,9 @@ title: Creature Stat Synthesis by Level, Archetype, Difficulty, Tier, and Resist
 status: derived
 date: 2026-11-19
 client_functions:
+  - FUN_1401f9bd0
+  - FUN_1401f9c20
+  - FUN_140456960
   - FUN_1404584b0
   - FUN_1404585c0
   - FUN_140462930
@@ -27,7 +30,7 @@ tables:
 
 # Creature Stat Synthesis by Level, Archetype, Difficulty, Tier, and Resist
 
-Unlike many MMOs where non-player stats exist only on the server, the WildStar client **synthesizes all 197 `UnitProperty2` base values locally** whenever a creature `CUnit` spawns or changes level (`FUN_1404584b0` and `FUN_1404585c0`), and only applies wire `UnitPropertyValue` entries from [0x0262-RegisterWorldUnit.md](../protocol/0x0262-RegisterWorldUnit.md) and [0x093A-UnitProperties.md](../protocol/0x093A-UnitProperties.md) on top of that baseline.
+Unlike many MMOs where non-player stats exist only on the server, the WildStar client **synthesizes all 197 `UnitProperty2` base values locally** when a creature `CUnit` registers (`FUN_1404584b0` and `FUN_1404585c0`), and only applies wire `UnitPropertyValue` entries from [0x0262-RegisterWorldUnit.md](../protocol/0x0262-RegisterWorldUnit.md) and [0x093A-UnitProperties.md](../protocol/0x093A-UnitProperties.md) on top of that baseline.
 
 If the server's creature stat calculation diverges from `FUN_1404585c0` without sending explicit `0x0262` / `0x093A` overrides, client tooltips, target frames, shield/interrupt-armor displays, and client-predicted values will disagree with the server.
 
@@ -39,7 +42,9 @@ If the server's creature stat calculation diverges from `FUN_1404585c0` without 
 - If `CCreatureDef == NULL` (e.g., `Player` `unit_kind == 20`, `Ghost` `unit_kind == 23` passing `creature2Id = 0`) **or** `unit_kind == 24` (`0x18`, `"Pet"`), `FUN_1404584b0` initializes `fBase = fValue = UnitProperty2[propId].defaultValue` (`1.0` on `prop[0..4, 7, 40]`, `0.0` on `prop[35, 36]`) `[code][table]`.
 - For all other `Creature2`-backed units (`NonPlayer` `0`, `Vehicle` `3`, `Esper Pet` `25`, etc.), `FUN_1404584b0` calls `FUN_1404585c0(unit, creatureDef, propId)` (`0x1404585c0..0x1404586d6`) to compute baseline `fBase` (`unit + 0x5c0 + propId * 8`) and initial `fValue` (`unit + 0x5c4 + propId * 8`) `[code]`.
 
-For a creature referencing `Creature2.tbl` row `C` at effective level $L \in [1, 100]$, `FUN_1404585c0` resolves `propId` in strict precedence order:
+**When it runs `[code]`**: `FUN_1404584b0`'s only caller is the unit-creation routine `FUN_140456960` (called from the 0x0262 handler `FUN_1403d9760` and from `FUN_14047f770`), right after the 0x0262 stat list (`FUN_140458140`), so the unit's level is already set. Nothing calls it on a later level change. The creature id is the kind body's `creature_record_id` (`param_2[2]`) for every kind that carries one; kinds 15, 20, 22 and 23 pass 0 and get the defaults.
+
+For a creature referencing `Creature2.tbl` row `C` at effective level $L$ (`unit + 0x3c`, the scaled level, when non-zero, else `unit + 0x38`), `FUN_1404585c0` resolves `propId` in strict precedence order. **$L$ is not clamped `[code]`**: `FUN_1401f9c20(L)` is a plain row lookup, and when `CreatureLevel` has no row for $L$ (level 0, or past the table) the property keeps `UnitProperty2.defaultValue` with no multipliers. A `propId` with no `UnitProperty2` row is 0.
 
 ### Step 1: Per-Creature Property Override (`Creature2OverrideProperties.tbl`, `FUN_140482ea0` & `FUN_1404825a0`) `[code][table]`
 `Creature2OverrideProperties.tbl` has schema `{ ID (+0x00), creature2Id (+0x04), unitPropertyIndex (+0x08), unitPropertyValue (+0x0c) }`, where **`ID` is a sequential row key (`1..N`), NOT a composite key** `[table]`:
@@ -58,9 +63,9 @@ $$\text{baseValue}(\text{propId}) = B_{\text{level}}(L, \text{propId}) \times M_
 where:
 1. **`CreatureLevel.tbl` Two-Row Split (`B_level`) `[code][table]`**:
    `CreatureLevel.tbl` has only 100 float columns (`unitPropertyValue00`..`unitPropertyValue99`), so Carbine split properties `0..99` and `100..196` across rows `1..100` and special row **`101`**:
-   - If `0 <= propId <= 99`: read `CreatureLevel[L].unitPropertyValue{propId:02d}` (clamping $L$ into `1..100`).
-   - If `100 <= propId <= 196`: read **`CreatureLevel[101].unitPropertyValue{propId - 100:02d}`** (level-invariant baseline rates/offsets!).
-2. **`Creature2ArcheType.tbl` (`M_arch`)**: `Creature2ArcheType[C.creature2ArcheTypeId].unitPropertyMultiplier{propId:03d}` (or `1.0` if `archetypeId == 0`).
+   - If `0 <= propId <= 99`: read `CreatureLevel[L].unitPropertyValue{propId:02d}` (no clamping, see above).
+   - If `100 <= propId <= 196`: read **`CreatureLevel[101].unitPropertyValue{propId - 100:02d}`** (level-invariant baseline rates/offsets!). The row id comes from `FUN_1401f9bd0` (the table interface's `+0x28` method); in build 16042 the table's row count and its last `ID` are both 101, so which of the two it returns is not settled.
+2. **`Creature2ArcheType.tbl` (`M_arch`)**: `Creature2ArcheType[C.creature2ArcheTypeId].unitPropertyMultiplier{propId:03d}` (or `1.0` if `archetypeId == 0`). The archetype, difficulty and tier ids are read from the creature def at `+0x10`, `+0x14`, `+0x18` (`param_2[4..6]`); a missing row in any of the three tables counts as `1.0`.
 3. **`Creature2Difficulty.tbl` (`M_diff`)**: `Creature2Difficulty[C.creature2DifficultyId].unitPropertyMultiplier{propId:03d}` (or `1.0` if `difficultyId == 0`).
 4. **`Creature2Tier.tbl` (`M_tier`)**: `Creature2Tier[C.creature2TierId].unitPropertyMultiplier{propId:03d}` (or `1.0` if `tierId == 0`).
 
@@ -74,6 +79,10 @@ where:
     This also explains why `prop[40]` (`Stamina`) is the 3rd most overridden property in `Creature2OverrideProperties.tbl` (`1,244` rows, often `0.0` or `1.0` when designers wanted exact flat HP).
 
 ---
+
+### Checked on the test server (2026-12-14) `[rig]`
+
+Openstar's implementation (`openstar-rules::creature`) was compared with the properties of five creatures the test server registered near the Everstar Grove start (Creature2 52367, 27878, 28318, 45467 at levels 3-4, and 45639 at level 50). The server's 0x0262 property list carried only `BaseHealth` (`prop[7]`); every other property shown (`Stamina`, `Strength`, `AssaultRating`, `Armor`, `BaseAvoidChance`, `BaseCritChance`, `CriticalHitSeverityMultiplier`) was the client's synthesis, and the synthesized values were the ones the client then held. The `BaseHealth` the server sent was `floor(synthesized prop[7] + 14 * synthesized prop[40])` for all five (e.g. 52367: `floor(311.593 + 14 * 10.049) = 452`), the same relation as the `MaxHealth` note in Step 4. This shows only what this server sends; the client still never computes it.
 
 ## 2. `CreatureLevel.tbl` Baseline Curves (`ID 1..100` & Row `101`) `[table]`
 

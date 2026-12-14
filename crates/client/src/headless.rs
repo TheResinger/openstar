@@ -939,6 +939,27 @@ impl Session {
             if u.in_combat { " in-combat" } else { "" },
             if u.dead { " dead" } else { "" },
         );
+        if u.creature_id != 0 {
+            // The unit's properties next to what the creature tables alone give, to tell the server's overrides
+            // from the client's synthesis.
+            use openstar_lua::openstar_rules::creature::effective_level;
+            use openstar_lua::openstar_rules::unit::prop;
+            let base = self.units.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
+            let shown: Vec<String> = [
+                ("BaseHealth", prop::BASE_HEALTH),
+                ("Stamina", prop::STAMINA),
+                ("Strength", prop::STRENGTH),
+                ("AssaultRating", prop::ASSAULT_RATING),
+                ("Armor", prop::ARMOR),
+                ("BaseDeflect", prop::BASE_DEFLECT),
+                ("BaseCrit", prop::BASE_CRIT),
+                ("CritSeverity", prop::CRIT_SEVERITY_MULTIPLIER),
+            ]
+            .iter()
+            .map(|&(name, p)| format!("{name} {} (tables {})", u.props.get(p), base.get(p)))
+            .collect();
+            println!("  creature {}: {}", u.creature_id, shown.join(", "));
+        }
         let id = id.unwrap_or_default();
         let mut extra = Vec::new();
         if u.target != 0 {
