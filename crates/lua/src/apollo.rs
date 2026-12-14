@@ -70,6 +70,26 @@ impl ApiModule for Apollo {
             "GetAddonInfo",
             lua.create_function(|lua, name: String| addon_info(lua, &name))?,
         )?;
+        // FUN_14011a720 -> FUN_1400eadb0: the first table the named addon passed to `RegisterAddon`, found by an exact
+        // (case-sensitive) match of its toc.xml name (FUN_14013a630); nil for an empty or non-string name, an unknown
+        // addon or one that registered nothing. PROVISIONAL: the record's `+8` test is taken to mean its scripts ran,
+        // which is when our record has registrations.
+        t.set(
+            "GetAddon",
+            lua.create_function(|lua, name: Value| {
+                let Value::String(name) = name else {
+                    return Ok(Value::Nil);
+                };
+                let name = name.to_str()?;
+                let h = host(lua);
+                let addons = h.addons.borrow();
+                Ok(addons
+                    .iter()
+                    .find(|a| a.name == *name)
+                    .and_then(|a| a.registrations.first())
+                    .map_or(Value::Nil, |r| Value::Table(r.table.clone())))
+            })?,
+        )?;
 
         // --- events (FUN_140119b60 / FUN_140119ce0) ---
         let register = lua.create_function(

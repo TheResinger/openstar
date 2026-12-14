@@ -142,6 +142,30 @@ fn script_error_stops_addon_and_is_recorded() {
 }
 
 #[test]
+fn get_addon_returns_the_first_registered_table() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"First = { n = 1 } Second = { n = 2 }
+               Apollo.RegisterAddon(First)
+               Apollo.RegisterAddon(Second)"#,
+        ),
+        ("UI/B/toc.xml", &toc("B", &["b.lua"])),
+        ("UI/B/b.lua", "Loaded = true"),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.add_addon(&files.source(), "UI/B").unwrap();
+    rt.load_addons();
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('A') == First"));
+    // Case-sensitive, and nil for an addon that registered nothing or does not exist.
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('a') == nil"));
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('B') == nil"));
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('Nope') == nil and Apollo.GetAddon() == nil"));
+}
+
+#[test]
 fn handler_errors_are_contained_and_listed_by_get_addon_info() {
     let files = Files::new(&[
         ("UI/A/toc.xml", &toc("A", &["a.lua"])),
