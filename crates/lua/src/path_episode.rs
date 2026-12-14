@@ -20,7 +20,7 @@
 //! errors where the client would evaluate it, as prerequisites are not evaluated.
 //!
 //! Not yet: `GetSummary`, `IsComplete`, `GetNumCompleted` and `GetRewards` on an episode, and most mission
-//! methods. They raise errors naming the client function.
+//! methods (`PathMission:GetSummary` is done). They raise errors naming the client function.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -52,6 +52,8 @@ pub struct PathMissionRow {
     pub object_id: u32,
     /// `localizedTextIdName` (`+0x18`) as text.
     pub name: String,
+    /// `localizedTextIdSummary` (`+0x1c`) as text.
+    pub summary: String,
     /// `pathEpisodeId` (`+0x20`).
     pub episode: u32,
     /// `pathMissionFlags` (`+0x34`).
@@ -341,7 +343,6 @@ impl UserData for LuaPathEpisode {
 
 /// The `Game.PathMission` methods the client registers (`0x140c5c490`) that are not built here.
 const MISSION_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetSummary", 0x14067b9c0),
     ("GetSubType", 0x14067bd30),
     ("GetRewardData", 0x14067be90),
     ("GetRewardXp", 0x14067c010),
@@ -381,6 +382,19 @@ impl UserData for LuaPathMission {
                 .filter(|(_, _, s)| *s >= 2)
                 .and_then(|(u, id, _)| u.path_data().mission(id).map(|r| r.name.clone()))
                 .unwrap_or_default())
+        });
+        // FUN_14067b9c0: once the mission shows (state 2 or more), `localizedTextIdSummary` through the text builder
+        // with the variable `target` bound to the player; else "". PROVISIONAL: the builder's `target` is the player
+        // unit's text object (`FUN_1404db7e0`), taken here as its name; the summaries' creature and faction
+        // variables (`$(creature=N)`, `$?f/.../`) are not expanded ([`crate::pregame::weasel_named`]).
+        m.add_function("GetSummary", |lua, this: Value| {
+            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(String::new()) };
+            if s < 2 {
+                return Ok(String::new());
+            }
+            let Some(row) = u.path_data().mission(id) else { return Ok(String::new()) };
+            let player = u.player().and_then(|p| u.get(p)).map(|p| p.name.clone()).unwrap_or_default();
+            Ok(crate::pregame::weasel_named(&row.summary, &[("target", player)]))
         });
         // FUN_14067bcb0 / FUN_14067be10: `pathMissionTypeEnum` / `pathMissionDisplayTypeEnum` once the mission
         // shows, else 28 / -1.

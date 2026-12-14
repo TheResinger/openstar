@@ -29,9 +29,9 @@ fn data() -> PathData {
     d.episodes.insert(9, PathEpisodeRow { name: "Later".into(), world_zone: 5, path_type: 1 });
     d.episodes.insert(10, PathEpisodeRow { name: "None".into(), world_zone: 5, path_type: 5 });
     d.missions.insert(35, mission(8, 9, 0, "Either"));
-    d.missions.insert(33, mission(8, 9, 1, "Exile Depot"));
+    d.missions.insert(33, PathMissionRow { summary: "Build a depot, $n(target).".into(), ..mission(8, 9, 1, "Exile Depot") });
     d.missions.insert(34, mission(8, 9, 2, "Dominion Depot"));
-    d.missions.insert(36, mission(8, 14, 0, "Scan It"));
+    d.missions.insert(36, PathMissionRow { summary: "Scan the plants.".into(), ..mission(8, 14, 0, "Scan It") });
     d.missions.insert(38, mission(8, 3, 0, "Explore It"));
     d.missions.insert(37, PathMissionRow { prerequisite: 77, ..mission(9, 9, 0, "Gated") });
     d
@@ -69,7 +69,7 @@ fn log(rt: &LuaRuntime) -> String {
 fn player(rt: &LuaRuntime, units: &Units) {
     let m = RegisterWorldUnit {
         unit_id: PLAYER,
-        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20 { name_18: "Tessa".into(), ..Default::default() }),
         field_d8: EXILE,
         ..Default::default()
     };
@@ -167,8 +167,14 @@ fn a_missions_state_comes_from_the_snapshot() {
         eval(&rt, &format!("{ms} return m[36]:GetName(), m[36]:GetType(), m[36]:GetDisplayType(), m[36]:GetMapIcon()")),
         ["String(\"\")", "Integer(28)", "Integer(-1)", "String(\"\")"]
     );
+    // The summary (FUN_14067b9c0), with `target` the player; "" while hidden.
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[33]:GetSummary(), m[36]:GetSummary()")),
+        ["String(\"Build a depot, Tessa.\")", "String(\"\")"]
+    );
     // Revealed (state bit 0), the checklist is shown.
     snapshot(&units, 8, vec![record(36, false, 1)]);
+    assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetSummary()")), ["String(\"Scan the plants.\")"]);
     assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetMissionState(), m[33]:GetMissionState()")), ["Integer(3)", "Integer(0)"]);
 }
 

@@ -375,18 +375,20 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
             "pathMissionDisplayTypeEnum",
             "objectId",
             "localizedTextIdName",
+            "localizedTextIdSummary",
             "pathEpisodeId",
             "pathMissionFlags",
             "pathMissionFactionEnum",
             "prerequisiteId",
         ];
-        if let Some([id, kind, display, object, name, episode, flags, faction, prereq]) = columns(&t, PATH_MISSION, cols) {
+        if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq]) = columns(&t, PATH_MISSION, cols) {
             for r in 0..t.row_count {
                 let row = PathMissionRow {
                     mission_type: t.u32(r, kind),
                     display_type: t.u32(r, display),
                     object_id: t.u32(r, object),
                     name: text(t.u32(r, name)),
+                    summary: text(t.u32(r, summary)),
                     episode: t.u32(r, episode),
                     flags: t.u32(r, flags),
                     faction: t.u32(r, faction),
