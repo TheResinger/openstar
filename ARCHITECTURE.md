@@ -317,6 +317,18 @@ toolchain. Setting `OPENSTAR_CAPTURE=<file.ppm>` (optionally
 `OPENSTAR_CAPTURE_FRAME=<n>`) renders that frame to a PPM and exits — a headless
 way to verify the renderer; `OPENSTAR_SCENE_ONLY=1` hides the UI for debugging.
 
+**Frames in flight.** The renderer records up to two frames ahead of the GPU
+(`scene::FRAMES_IN_FLIGHT`): each frame slot has its own command buffer, fence
+and acquire semaphore, and each swapchain image its own present semaphore.
+Everything the CPU rewrites per frame keeps one copy per slot, bound with a
+dynamic offset: skin matrices (set 1), the constants of meshes with animated
+texture rows (set 2), and the scene lighting and item matrices (set 3); the
+UI renderer keeps a vertex buffer per slot. The shared targets (depth, the
+post-process chain, the environment cube) are ordered after the previous
+frame by their barriers. Changes that free or replace GPU resources wait for
+both fences first (`GfxContext::scene_idle`). Not from the client: its own
+frame pacing is not traced.
+
 ### Layered M3 materials
 
 Props, the pedestal and the alarm lights are drawn through a layered path

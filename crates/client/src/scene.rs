@@ -169,6 +169,11 @@ fn uv_mode_scale(mode: u32) -> f32 {
 /// Vulkan allows (256).
 const MATERIAL_UNIFORM_STRIDE: usize = 768;
 
+/// Frames the renderer records ahead of the GPU. Everything the CPU rewrites
+/// each frame (skin matrices, animated material rows, the lighting buffer)
+/// keeps this many copies, and frame slot `i` writes and binds copy `i`.
+pub const FRAMES_IN_FLIGHT: usize = 2;
+
 impl MaterialUniform {
     /// The legacy single-texture path (layer count 0).
     const LEGACY: MaterialUniform = MaterialUniform {
@@ -401,7 +406,9 @@ fn build_dome_mesh(
         tint: Vec4::ONE,
         skin_set: shared.identity_skin_set,
         skin_buffer: None,
+        skin_stride: 0,
         material_buffer: None,
+        material_stride: 0,
         texture_animators: Vec::new(),
         dome: true,
         terrain: false,
@@ -447,6 +454,8 @@ struct SceneLighting {
     set: vk::DescriptorSet,
     /// How many item matrices fit.
     capacity: usize,
+    /// Bytes between the buffer's per-frame copies.
+    stride: u32,
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -520,7 +529,8 @@ impl SceneLighting {
         tables: Option<&LightingTables>,
         env_map: &EnvMap,
     ) -> Result<SceneLighting> {
-        let bytes = vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * 16) * 4];
+        // One copy per frame in flight, bound at `slot * stride`.
+        let (bytes, stride) = per_frame_copies(&vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * 16) * 4]);
         let buffer = upload_buffer(
             device, allocator, &bytes, vk::BufferUsageFlags::STORAGE_BUFFER, "scene.lighting",
         )?;
@@ -543,7 +553,7 @@ impl SceneLighting {
         let buffer_info = [vk::DescriptorBufferInfo::default()
             .buffer(buffer.buffer)
             .offset(0)
-            .range(bytes.len() as vk::DeviceSize)];
+            .range(stride as vk::DeviceSize)];
         let tables_info = [vk::DescriptorBufferInfo::default()
             .buffer(tables.buffer)
             .offset(0)
@@ -556,7 +566,7 @@ impl SceneLighting {
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
                 .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC)
                 .buffer_info(&buffer_info),
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -575,12 +585,13 @@ impl SceneLighting {
                 .image_info(&env_sampler_info),
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
-        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity })
+        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride })
     }
 
-    /// Write the sky lighting and the item matrices (host-mapped; the GPU
-    /// must be idle).
-    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4]) {
+    /// Write the sky lighting and the item matrices into frame `slot`'s copy
+    /// (host-mapped; that frame's fence must have been waited on). Returns
+    /// the dynamic offset to bind set 3 at.
+    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], slot: usize) -> u32 {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
@@ -599,11 +610,14 @@ impl SceneLighting {
         for m in worlds.iter().take(self.capacity) {
             data.extend_from_slice(&m.to_cols_array());
         }
-        let Some(alloc) = self.buffer.allocation.as_mut() else { return };
-        let Some(dst) = alloc.mapped_slice_mut() else { return };
+        let offset = slot as u32 * self.stride;
+        let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
+        let Some(dst) = alloc.mapped_slice_mut() else { return offset };
+        let Some(dst) = dst.get_mut(offset as usize..(offset + self.stride) as usize) else { return offset };
         let bytes = bytemuck_cast(&data);
         let n = bytes.len().min(dst.len());
         dst[..n].copy_from_slice(&bytes[..n]);
+        offset
     }
 }
 
@@ -640,8 +654,15 @@ struct Mesh {
     skin_set: vk::DescriptorSet,
     /// The skin buffer, when this mesh owns one (skinned). `None` = shared.
     skin_buffer: Option<GpuBuffer>,
+    /// Bytes between the skin buffer's per-frame copies (0: one copy, never
+    /// rewritten). Set 1 is bound at `slot * skin_stride`.
+    skin_stride: u32,
     /// This mesh's layered-material constants, when it has any.
     material_buffer: Option<GpuBuffer>,
+    /// Bytes between the material buffer's per-frame copies: non-zero only
+    /// when texture animators rewrite it. Layered draws bind set 2 at
+    /// `slot * material_stride`.
+    material_stride: u32,
     /// Layers whose texture coordinates animate (rows in `material_buffer`).
     texture_animators: Vec<TextureAnimator>,
     /// The sky dome: drawn with the dome colour (`scene.wgsl` `sky_dome`)
@@ -679,16 +700,19 @@ fn destroy_character(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, c:
 impl Mesh {
     /// Write this frame's animated texture transforms (see
     /// [`TextureAnimator`]) into the host-mapped material constants.
-    fn animate_textures(&mut self, elapsed_ms: f32) {
+    /// Write the animated texture rows into frame `slot`'s copy.
+    fn animate_textures(&mut self, elapsed_ms: f32, slot: usize) {
         if self.texture_animators.is_empty() {
             return;
         }
+        let base = slot * self.material_stride as usize;
         let Some(alloc) = self.material_buffer.as_mut().and_then(|b| b.allocation.as_mut()) else { return };
         let Some(dst) = alloc.mapped_slice_mut() else { return };
         for a in &self.texture_animators {
             let rows = a.rows(elapsed_ms);
             let bytes = bytemuck_cast(&rows);
-            if let Some(d) = dst.get_mut(a.offset..a.offset + bytes.len()) {
+            let at = base + a.offset;
+            if let Some(d) = dst.get_mut(at..at + bytes.len()) {
                 d.copy_from_slice(bytes);
             }
         }
@@ -880,6 +904,9 @@ struct Attachment {
 }
 
 pub struct Scene {
+    /// The frame slot [`Scene::update`] was last called for: which copy of
+    /// the per-frame buffers this frame writes and binds.
+    slot: usize,
     device: ash::Device,
     allocator: Arc<Mutex<Allocator>>,
     /// Kept so a character mesh can be built after construction (`set_character`).
@@ -907,8 +934,8 @@ pub struct Scene {
     legacy_material: GpuBuffer,
     legacy_material_set: vk::DescriptorSet,
     /// Set 3: the shown sky's lighting SH and each drawn item's model-to-world
-    /// matrix ([`SceneLighting`]), rewritten every frame by [`Scene::draw`]
-    /// while the GPU is idle.
+    /// matrix ([`SceneLighting`]), rewritten every frame by [`Scene::frame`]
+    /// into that frame slot's copy.
     lighting_set_layout: vk::DescriptorSetLayout,
     lighting: Mutex<SceneLighting>,
     /// The sky rendered into a cube each frame ([`Scene::draw_env`]), which
@@ -1119,7 +1146,7 @@ impl Scene {
             .chain(std::iter::once(
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(8)
-                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::FRAGMENT),
             ))
@@ -1134,7 +1161,7 @@ impl Scene {
         // --- descriptor set 1: per-mesh skinning-matrix storage buffer -------
         let skin_bindings = [vk::DescriptorSetLayoutBinding::default()
             .binding(0)
-            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::VERTEX)];
         let skin_set_layout = unsafe {
@@ -1147,7 +1174,7 @@ impl Scene {
         // --- descriptor set 3: scene lighting (sky SH + per-item world
         // matrices, the lighting tables, the sky environment cube + sampler)
         let lighting_bindings = [
-            (0, vk::DescriptorType::STORAGE_BUFFER),
+            (0, vk::DescriptorType::STORAGE_BUFFER_DYNAMIC),
             (1, vk::DescriptorType::STORAGE_BUFFER),
             (2, vk::DescriptorType::SAMPLED_IMAGE),
             (3, vk::DescriptorType::SAMPLER),
@@ -1228,7 +1255,7 @@ impl Scene {
             allocate_texture_set(device, descriptor_pool, set_layout, sampler, white.view)?;
 
         // Shared identity skin (one matrix) that every static mesh binds at set 1.
-        let (identity_skin, identity_skin_set) = make_skin_set(
+        let (identity_skin, identity_skin_set, _) = make_skin_set(
             device, allocator, descriptor_pool, skin_set_layout, &[Mat4::IDENTITY],
         )?;
 
@@ -1437,6 +1464,7 @@ impl Scene {
             env_map,
             sky_light,
             backdrop: Backdrop::Login,
+            slot: 0,
             skies,
             sky_animators,
             prop_meshes,
@@ -1699,13 +1727,15 @@ impl Scene {
     }
 
     /// Advance the animated props and the character, uploading their poses.
-    /// Call once per frame before [`Scene::draw`], while the GPU is idle (the
-    /// renderer waits on its in-flight fence first), since it writes the
-    /// host-mapped skin buffers the draw then reads.
-    pub fn update(&mut self) {
+    /// Call once per frame before [`Scene::frame`] with the frame's slot
+    /// (`0..FRAMES_IN_FLIGHT`): it writes that slot's copy of the host-mapped
+    /// skin and material buffers the draw then reads, so the renderer must
+    /// have waited on the slot's fence.
+    pub fn update(&mut self, slot: usize) {
+        self.slot = slot;
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         if let Some(w) = &mut self.world {
-            w.update(elapsed_ms);
+            w.update(elapsed_ms, slot);
             self.update_character(elapsed_ms);
             return;
         }
@@ -1716,22 +1746,24 @@ impl Scene {
         let (eye, view) = (camera.eye, camera.view());
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         for (i, pm) in self.prop_meshes.iter_mut().enumerate() {
-            pm.mesh.animate_textures(elapsed_ms);
+            pm.mesh.animate_textures(elapsed_ms, slot);
+            let stride = pm.mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
                 let world = self
                     .props
                     .iter()
                     .find(|p| p.mesh == i && p.backdrops.contains(&self.backdrop))
                     .map_or(Mat4::IDENTITY, |p| p.world);
-                write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, world, eye, up));
+                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
         }
         // Skies are drawn around the camera: the eye is their origin.
         for (meshes, animators) in self.skies.iter_mut().zip(&self.sky_animators) {
             for (mesh, anim) in meshes.iter_mut().zip(animators) {
-                mesh.animate_textures(elapsed_ms);
+                mesh.animate_textures(elapsed_ms, slot);
+                let stride = mesh.skin_stride;
                 if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
-                    write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
+                    write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
                 }
             }
         }
@@ -1772,16 +1804,19 @@ impl Scene {
                 }
                 None => None,
             };
+            let slot = self.slot;
             if let Some(body_skin) = body_skin {
+                let stride = c.mesh.skin_stride;
                 if let Some(buf) = &mut c.mesh.skin_buffer {
-                    write_skin_buffer(buf, &body_skin);
+                    write_skin_buffer(buf, slot, stride, &body_skin);
                 }
                 // Each costume piece rides the body: its bones are skinned by the
                 // body bone (same id) that drives them.
                 for att in &mut c.attachments {
+                    let stride = att.mesh.skin_stride;
                     if let Some(buf) = &mut att.mesh.skin_buffer {
                         let mats = attachment_skin(&att.driver, &body_skin);
-                        write_skin_buffer(buf, &mats);
+                        write_skin_buffer(buf, slot, stride, &mats);
                     }
                 }
             }
@@ -1834,8 +1869,8 @@ impl Scene {
                 vk::PipelineBindPoint::GRAPHICS,
                 self.pipeline_layout,
                 3,
-                &[frame.lighting_set],
-                &[],
+                &[frame.lighting_set.0],
+                &[frame.lighting_set.1],
             );
             set_viewport(device, cb, extent);
 
@@ -1901,8 +1936,8 @@ impl Scene {
                     vk::PipelineBindPoint::GRAPHICS,
                     self.pipeline_layout,
                     3,
-                    &[frame.lighting_set],
-                    &[],
+                    &[frame.lighting_set.0],
+                    &[frame.lighting_set.1],
                 );
                 set_viewport(device, cb, extent);
                 self.draw_sky(cb, frame, proj, env_map::face_view(face), forward);
@@ -1914,12 +1949,12 @@ impl Scene {
 
     /// This frame's camera and depth-tested items, with set 3 written for
     /// them. Build it once per frame, after [`Scene::update`], and pass it to
-    /// [`Scene::draw_env`] and [`Scene::draw`]. Safe to write: the renderer
-    /// waited on the in-flight fence first.
+    /// [`Scene::draw_env`] and [`Scene::draw`]. Writes the frame slot's copy
+    /// of the lighting buffer (the renderer waited on that slot's fence).
     pub fn frame(&self, extent: vk::Extent2D) -> Frame<'_> {
         if let Some(w) = &self.world {
             let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
-            return w.frame(self.character.as_ref(), aspect);
+            return w.frame(self.character.as_ref(), aspect, self.slot);
         }
         let elapsed = self.start.elapsed().as_secs_f32();
         let (camera, stage) = self.camera(elapsed);
@@ -1974,8 +2009,8 @@ impl Scene {
                 .map(|&(_, world, _)| world)
                 .chain(self.skies[screen].iter().map(|m| m.rotation))
                 .collect();
-            lighting.write(&self.sky_light[screen], &worlds);
-            lighting.set
+            let offset = lighting.write(&self.sky_light[screen], &worlds, self.slot);
+            (lighting.set, offset)
         };
         Frame {
             camera,
@@ -2066,7 +2101,7 @@ impl Scene {
             self.pipeline_layout,
             1,
             &[mesh.skin_set],
-            &[],
+            &[self.slot as u32 * mesh.skin_stride],
         );
         device.cmd_bind_pipeline(
             cb,
@@ -2107,7 +2142,9 @@ impl Scene {
                 self.pipeline_layout,
                 2,
                 &[d.material_set],
-                &[],
+                // Only layered draws point into the mesh's own constants;
+                // the rest use the scene's single-copy legacy set.
+                &[if d.layered { self.slot as u32 * mesh.material_stride } else { 0 }],
             );
             device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
         }
@@ -2122,7 +2159,8 @@ pub struct Frame<'a> {
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags)>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
-    lighting_set: vk::DescriptorSet,
+    /// Set 3 and its dynamic offset (this frame's copy of the buffer).
+    lighting_set: (vk::DescriptorSet, u32),
     /// Clip planes.
     near: f32,
     far: f32,
@@ -2512,12 +2550,19 @@ fn build_mesh(
     }
 
     // Upload the layered constants and point each layered draw at its own set.
+    // Animated texture rows rewrite the constants every frame: those meshes
+    // keep one copy per frame in flight.
+    let mut material_stride = 0;
     let material_buffer = if layered_draws.is_empty() {
         None
     } else {
-        let buffer = upload_buffer(
-            device, allocator, &uniforms, vk::BufferUsageFlags::UNIFORM_BUFFER, "mesh.materials",
-        )?;
+        let buffer = if texture_animators.is_empty() {
+            upload_buffer(device, allocator, &uniforms, vk::BufferUsageFlags::UNIFORM_BUFFER, "mesh.materials")?
+        } else {
+            let (copies, stride) = per_frame_copies(&uniforms);
+            material_stride = stride;
+            upload_buffer(device, allocator, &copies, vk::BufferUsageFlags::UNIFORM_BUFFER, "mesh.materials")?
+        };
         for (blend, index, views, offset) in layered_draws {
             let set = allocate_material_set(
                 device, descriptor_pool, shared.material_set_layout, buffer.buffer,
@@ -2538,13 +2583,13 @@ fn build_mesh(
 
     // Skinned meshes own a skin buffer sized to their pose; static meshes share
     // the scene's one-matrix identity skin.
-    let (skin_set, skin_buffer) = match pose {
+    let (skin_set, skin_buffer, skin_stride) = match pose {
         Some(mats) => {
-            let (buf, set) =
+            let (buf, set, stride) =
                 make_skin_set(device, allocator, descriptor_pool, skin_set_layout, mats)?;
-            (set, Some(buf))
+            (set, Some(buf), stride)
         }
-        None => (identity_skin_set, None),
+        None => (identity_skin_set, None, 0),
     };
 
     Ok(Mesh {
@@ -2561,7 +2606,9 @@ fn build_mesh(
         tint,
         skin_set,
         skin_buffer,
+        skin_stride,
         material_buffer,
+        material_stride,
         texture_animators,
         dome: false,
         terrain: false,
@@ -3592,21 +3639,25 @@ pub(crate) fn upload_buffer(
 }
 
 /// A descriptor pool holding up to `count` sets of any of the scene's layouts
-/// (texture = sampled image + sampler, skin = storage buffer, material = eight
-/// sampled images + a uniform buffer).
+/// (texture = sampled image + sampler, skin = dynamic storage buffer,
+/// material = eight sampled images + a dynamic uniform buffer, lighting =
+/// a dynamic and a plain storage buffer, a sampled image and a sampler).
 fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::DescriptorPool> {
     let sizes = [
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLED_IMAGE)
             .descriptor_count(count * 9),
         vk::DescriptorPoolSize::default()
-            .ty(vk::DescriptorType::UNIFORM_BUFFER)
+            .ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
             .descriptor_count(count),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLER)
             .descriptor_count(count),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(count),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC)
             .descriptor_count(count),
     ];
     Ok(unsafe {
@@ -3700,31 +3751,32 @@ fn allocate_material_set(
         vk::WriteDescriptorSet::default()
             .dst_set(set)
             .dst_binding(8)
-            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
             .buffer_info(&buffer_info),
     );
     unsafe { device.update_descriptor_sets(&writes, &[]) };
     Ok(set)
 }
 
-/// Upload skinning matrices to a storage buffer and make a set-1 descriptor set
-/// pointing at it. An empty matrix list is treated as a single identity.
+/// Upload skinning matrices to a storage buffer, one copy per frame in
+/// flight, and make a set-1 descriptor set pointing at the first; returns
+/// the bytes between copies. An empty matrix list is treated as a single
+/// identity.
 fn make_skin_set(
     device: &ash::Device,
     allocator: &Arc<Mutex<Allocator>>,
     pool: vk::DescriptorPool,
     layout: vk::DescriptorSetLayout,
     matrices: &[Mat4],
-) -> Result<(GpuBuffer, vk::DescriptorSet)> {
+) -> Result<(GpuBuffer, vk::DescriptorSet, u32)> {
     let identity = [Mat4::IDENTITY];
     let matrices = if matrices.is_empty() { &identity[..] } else { matrices };
     let mut data: Vec<f32> = Vec::with_capacity(matrices.len() * 16);
     for m in matrices {
         data.extend_from_slice(&m.to_cols_array());
     }
-    let buffer = upload_buffer(
-        device, allocator, bytemuck_cast(&data), vk::BufferUsageFlags::STORAGE_BUFFER, "mesh.skin",
-    )?;
+    let (copies, stride) = per_frame_copies(bytemuck_cast(&data));
+    let buffer = upload_buffer(device, allocator, &copies, vk::BufferUsageFlags::STORAGE_BUFFER, "mesh.skin")?;
 
     let layouts = [layout];
     let set = unsafe {
@@ -3741,15 +3793,16 @@ fn make_skin_set(
     let writes = [vk::WriteDescriptorSet::default()
         .dst_set(set)
         .dst_binding(0)
-        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC)
         .buffer_info(&buffer_info)];
     unsafe { device.update_descriptor_sets(&writes, &[]) };
-    Ok((buffer, set))
+    Ok((buffer, set, stride))
 }
 
-/// Overwrite a skin buffer's matrices in place (the buffer is host-mapped
-/// `CpuToGpu`). Only writes as many matrices as the buffer was sized for.
-fn write_skin_buffer(buffer: &mut GpuBuffer, matrices: &[Mat4]) {
+/// Overwrite frame `slot`'s copy of a skin buffer's matrices (the buffer is
+/// host-mapped `CpuToGpu`, its copies `stride` bytes apart). Only writes as
+/// many matrices as a copy was sized for.
+fn write_skin_buffer(buffer: &mut GpuBuffer, slot: usize, stride: u32, matrices: &[Mat4]) {
     let Some(alloc) = buffer.allocation.as_mut() else { return };
     let Some(dst) = alloc.mapped_slice_mut() else { return };
     let mut data: Vec<f32> = Vec::with_capacity(matrices.len() * 16);
@@ -3757,8 +3810,27 @@ fn write_skin_buffer(buffer: &mut GpuBuffer, matrices: &[Mat4]) {
         data.extend_from_slice(&m.to_cols_array());
     }
     let bytes = bytemuck_cast(&data);
+    let start = slot * stride as usize;
+    let end = if stride == 0 { dst.len() } else { (start + stride as usize).min(dst.len()) };
+    let Some(dst) = dst.get_mut(start..end) else { return };
     let n = bytes.len().min(dst.len());
     dst[..n].copy_from_slice(&bytes[..n]);
+}
+
+/// Alignment of the per-frame copies in a buffer bound with a dynamic
+/// offset: the largest `minUniformBufferOffsetAlignment` /
+/// `minStorageBufferOffsetAlignment` Vulkan allows.
+const FRAME_COPY_ALIGN: usize = 256;
+
+/// `data` repeated once per frame in flight, each copy starting on a
+/// [`FRAME_COPY_ALIGN`] boundary; returns the bytes and the stride.
+fn per_frame_copies(data: &[u8]) -> (Vec<u8>, u32) {
+    let stride = data.len().next_multiple_of(FRAME_COPY_ALIGN);
+    let mut out = vec![0u8; stride * FRAMES_IN_FLIGHT];
+    for copy in out.chunks_exact_mut(stride) {
+        copy[..data.len()].copy_from_slice(data);
+    }
+    (out, stride as u32)
 }
 
 /// Read, decode, upload a `.tex` and make its descriptor set.

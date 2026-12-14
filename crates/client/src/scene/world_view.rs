@@ -379,7 +379,7 @@ fn sets_needed(model: &Model) -> u32 {
 impl WorldView {
     /// This frame's camera, the items in range and the sky, with set 3
     /// written for them (see [`Scene::frame`]).
-    pub(super) fn frame<'a>(&'a self, character: Option<&'a Character>, aspect: f32) -> Frame<'a> {
+    pub(super) fn frame<'a>(&'a self, character: Option<&'a Character>, aspect: f32, slot: usize) -> Frame<'a> {
         let camera = self.camera;
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, WORLD_FAR));
@@ -418,14 +418,14 @@ impl WorldView {
                 .map(|&(_, world, _)| world)
                 .chain(self.sky.iter().map(|m| m.rotation))
                 .collect();
-            lighting.write(&self.light, &worlds);
-            lighting.set
+            let offset = lighting.write(&self.light, &worlds, slot);
+            (lighting.set, offset)
         };
         Frame { camera, items, skies: &self.sky, lighting_set, near: WORLD_NEAR, far: WORLD_FAR }
     }
 
     /// Advance animated props and sky models (see [`Scene::update`]).
-    pub(super) fn update(&mut self, elapsed_ms: f32) {
+    pub(super) fn update(&mut self, elapsed_ms: f32, slot: usize) {
         let (eye, view) = (self.camera.eye, self.camera.view());
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         // A skinned model's skin buffer is shared by its placements: its
@@ -441,16 +441,18 @@ impl WorldView {
             placement
         });
         for (i, pm) in self.meshes.iter_mut().enumerate() {
-            pm.mesh.animate_textures(elapsed_ms);
+            pm.mesh.animate_textures(elapsed_ms, slot);
+            let stride = pm.mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
                 let world = placement.get(&i).copied().unwrap_or(Mat4::IDENTITY);
-                write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, world, eye, up));
+                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
         }
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
-            mesh.animate_textures(elapsed_ms);
+            mesh.animate_textures(elapsed_ms, slot);
+            let stride = mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
-                write_skin_buffer(buf, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
+                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
             }
         }
     }
@@ -607,7 +609,9 @@ impl Scene {
             tint: Vec4::ONE,
             skin_set: shared.identity_skin_set,
             skin_buffer: None,
+            skin_stride: 0,
             material_buffer: Some(material_buffer),
+            material_stride: 0,
             texture_animators: Vec::new(),
             dome: false,
             terrain: true,
