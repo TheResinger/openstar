@@ -265,6 +265,8 @@ pub struct Units {
     pub(crate) zone: RefCell<crate::zone::ZoneState>,
     /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
     pub(crate) world: RefCell<crate::world_state::WorldState>,
+    /// The input actions' key bindings (`keybinding`).
+    pub(crate) key_bindings: crate::keybinding::KeyBindings,
     /// Other `en-US.bin` texts the store's events pass, by text id.
     pub(crate) ui_texts: HashMap<u32, String>,
     /// The local player's paths (`DAT_140c65970`), `None` before 0x06BC.
@@ -336,6 +338,7 @@ impl Units {
             world_zones: HashMap::new(),
             zone: RefCell::default(),
             world: RefCell::default(),
+            key_bindings: Default::default(),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             groups: RefCell::new(crate::group::Groups::default()),

@@ -1,0 +1,255 @@
+//! The input actions' key bindings and `GameLib.GetKeyBinding`.
+//!
+//! The world's input manager (world `+0x7588`, built by `FUN_1404d6e30`: class `FUN_1407a7780`, vtable
+//! `0x140b78580`) loads `UI\InputMap_Base.xml` (`vtable+0x1b0`; a copy under the user's `NCSOFT\WildStar` folder
+//! wins over the archive's) and then the current keyset (`FUN_1404db630`, world `+0x7590`; the file table at
+//! `0x140b0a648`: `InputMap_Default1..3.xml`, `InputMap_Acc_%s.xml`, `InputMap_Char_%s.xml`). Each `<Input Name>`
+//! names an `InputAction.tbl` `enumName`; its `<Key Order Device Code MetaKeys>` are the action's binding slots
+//! (0x1C bytes each from the action's `+0x9c`: device, modifiers, code).
+//!
+//! `GetKeyBinding(strAction)` (`FUN_1406f4cd0`) finds the action by name (`vtable+0x158`, `FUN_1407a84c0`, a
+//! case-blind compare `FUN_14018e2c0`) and formats slot 0 short (`vtable+0xf0` → `+0xf8`, `FUN_1407a9760`):
+//! - keyboard (device 1): the 43 keys of the table at `0x140b52e30` by their short name text, any other key by
+//!   Windows' `GetKeyNameTextW((code | 0x200) << 16)`, "Unknown" (text `0x96a6c`) if that fails;
+//! - mouse (device 2): buttons 0..6 by their short name text;
+//! - anything else: "Unbound" (text `0x7657a`);
+//! - prefixed by the modifiers (`vtable+0x100`, `FUN_1407aa2b0`): Ctrl (2) "C-", Alt (4) "A-", Shift (1) "S-", in
+//!   that order.
+//!
+//! An unknown action (or no manager) gives text 63, "Error !".
+//!
+//! PROVISIONAL: keys the client names through `GetKeyNameTextW` follow the player's keyboard layout; Openstar gives
+//! the US layout's names. `Order` is taken as the slot index, and `MetaKeys` as `CTRL` / `ALT` / `SHIFT` words
+//! (only `CTRL` and `ALT` occur in the data). Only the base map is loaded: the keyset file (`FUN_1404db630`) and the
+//! server's 0x056F bindings are not (the generated 0x056F codec does not decode its entries yet), nor a copy in the
+//! user's folder.
+
+use std::collections::HashMap;
+
+use mlua::{Lua, Table};
+
+use crate::unit::{units, Units};
+
+/// The archive's base input map.
+pub const BASE_INPUT_MAP: &str = "ClientData://UI/InputMap_Base.xml";
+
+pub const DEVICE_KEYBOARD: u32 = 1;
+pub const DEVICE_MOUSE: u32 = 2;
+pub const MOD_SHIFT: u32 = 1;
+pub const MOD_CTRL: u32 = 2;
+pub const MOD_ALT: u32 = 4;
+
+/// Text 63, what `GetKeyBinding` gives for an action it cannot find.
+pub const ERROR_TEXT: u32 = 63;
+const UNBOUND_TEXT: u32 = 0x7657a;
+const UNKNOWN_TEXT: u32 = 0x96a6c;
+/// The short modifier names: Ctrl, Alt, Shift (`FUN_1407aa2b0`, `param_4 != 0`).
+const MODIFIER_TEXTS: [(u32, u32); 3] = [(MOD_CTRL, 0xb3d95), (MOD_ALT, 0xb3d97), (MOD_SHIFT, 0xb3d96)];
+/// Mouse buttons 0..6 by their short name (`FUN_1407a9760`, `param_5 != 0`): LMB, RMB, MMB, MB4, MB5, MWUp, MWDn.
+const MOUSE_TEXTS: [u32; 7] = [0x95956, 0x9596d, 0x9596e, 0x95970, 0x96a6a, 0x95971, 0x95975];
+/// The keyboard keys the client names itself (`0x140b52e30`, 0x20 bytes each: code, long text, short text, the
+/// fallbacks): code and short text.
+const SPECIAL_KEYS: [(u32, u32); 43] = [
+    (1, 736673),
+    (15, 736674),
+    (58, 736718),
+    (42, 736676),
+    (29, 736677),
+    (56, 736678),
+    (54, 736676),
+    (285, 736677),
+    (312, 736678),
+    (347, 736679),
+    (348, 736680),
+    (14, 736681),
+    (28, 736682),
+    (349, 736683),
+    (327, 736685),
+    (338, 736686),
+    (339, 736687),
+    (335, 736688),
+    (329, 736689),
+    (337, 736690),
+    (328, 736691),
+    (336, 736692),
+    (331, 736717),
+    (333, 736693),
+    (70, 736694),
+    (69, 736695),
+    (325, 736696),
+    (78, 736697),
+    (309, 736698),
+    (55, 736699),
+    (74, 736701),
+    (82, 736702),
+    (79, 736703),
+    (80, 736704),
+    (81, 736705),
+    (75, 736706),
+    (76, 736707),
+    (77, 736708),
+    (71, 736709),
+    (72, 736710),
+    (73, 736711),
+    (83, 736712),
+    (57, 736713),
+];
+
+/// One binding slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Key {
+    /// 1 keyboard, 2 mouse, 0 none.
+    pub device: u32,
+    /// The scan code (keyboard, `0x100` set for extended keys) or the button (mouse).
+    pub code: u32,
+    /// [`MOD_SHIFT`] | [`MOD_CTRL`] | [`MOD_ALT`].
+    pub modifiers: u32,
+}
+
+/// The texts the formatter uses, by id.
+#[derive(Debug, Clone, Default)]
+pub struct KeyTexts(HashMap<u32, String>);
+
+impl KeyTexts {
+    /// Every text id the formatter can use.
+    pub fn ids() -> Vec<u32> {
+        let mut ids = vec![ERROR_TEXT, UNBOUND_TEXT, UNKNOWN_TEXT];
+        ids.extend(MODIFIER_TEXTS.iter().map(|m| m.1));
+        ids.extend(MOUSE_TEXTS);
+        ids.extend(SPECIAL_KEYS.iter().map(|k| k.1));
+        ids
+    }
+
+    /// The texts from a lookup (the language file).
+    pub fn from_lookup(text: impl Fn(u32) -> String) -> KeyTexts {
+        KeyTexts(Self::ids().into_iter().map(|id| (id, text(id))).collect())
+    }
+
+    fn get(&self, id: u32) -> String {
+        self.0.get(&id).cloned().unwrap_or_default()
+    }
+}
+
+/// The actions' binding slots by name (lower case) and the texts to name them.
+#[derive(Debug, Clone, Default)]
+pub struct KeyBindings {
+    actions: HashMap<String, Vec<Key>>,
+    texts: KeyTexts,
+}
+
+impl KeyBindings {
+    /// The bindings of an `InputMap_*.xml`.
+    pub fn from_input_map(xml: &str, texts: KeyTexts) -> Result<KeyBindings, roxmltree::Error> {
+        let doc = roxmltree::Document::parse(xml)?;
+        let mut actions = HashMap::new();
+        for input in doc.root_element().children().filter(|n| n.has_tag_name("Input")) {
+            let Some(name) = input.attribute("Name") else { continue };
+            let mut slots: Vec<Key> = Vec::new();
+            for (i, key) in input.children().filter(|n| n.has_tag_name("Key")).enumerate() {
+                let slot = key.attribute("Order").and_then(|o| o.parse().ok()).unwrap_or(i);
+                let device = match key.attribute("Device") {
+                    Some(d) if d.eq_ignore_ascii_case("Keyboard") => DEVICE_KEYBOARD,
+                    Some(d) if d.eq_ignore_ascii_case("Mouse") => DEVICE_MOUSE,
+                    _ => 0,
+                };
+                let code = key.attribute("Code").and_then(|c| c.parse().ok()).unwrap_or(0);
+                let modifiers = key.attribute("MetaKeys").map_or(0, modifier_bits);
+                if slots.len() <= slot {
+                    slots.resize(slot + 1, Key::default());
+                }
+                slots[slot] = Key { device, code, modifiers };
+            }
+            actions.insert(name.to_lowercase(), slots);
+        }
+        Ok(KeyBindings { actions, texts })
+    }
+
+    /// Slot `slot` of the action named `name`, if the action exists (a missing slot is unbound).
+    pub fn key(&self, name: &str, slot: usize) -> Option<Key> {
+        self.actions.get(&name.to_lowercase()).map(|s| s.get(slot).copied().unwrap_or_default())
+    }
+
+    /// `GetKeyBinding(name)`: slot 0 named short, or "Error !" for an unknown action.
+    pub fn short_text(&self, name: &str) -> String {
+        match self.key(name, 0) {
+            Some(k) => self.key_text(k),
+            None => self.texts.get(ERROR_TEXT),
+        }
+    }
+
+    /// A key named short with its modifiers (`FUN_1407a9760` with `param_5 = 1`).
+    pub fn key_text(&self, k: Key) -> String {
+        let name = match k.device {
+            DEVICE_KEYBOARD => match SPECIAL_KEYS.iter().find(|s| s.0 == k.code) {
+                Some(s) => self.texts.get(s.1),
+                None => us_key_name(k.code).map_or_else(|| self.texts.get(UNKNOWN_TEXT), str::to_string),
+            },
+            DEVICE_MOUSE => match MOUSE_TEXTS.get(k.code as usize) {
+                Some(&id) => self.texts.get(id),
+                None => self.texts.get(UNKNOWN_TEXT),
+            },
+            // Not keyboard or mouse: "Unbound", without modifiers.
+            _ => return self.texts.get(UNBOUND_TEXT),
+        };
+        let mut out = String::new();
+        for (bit, id) in MODIFIER_TEXTS {
+            if k.modifiers & bit != 0 {
+                out.push_str(&self.texts.get(id));
+                out.push('-');
+            }
+        }
+        out.push_str(&name);
+        out
+    }
+}
+
+impl Units {
+    /// Adds the input actions' key bindings.
+    pub fn with_key_bindings(mut self, bindings: KeyBindings) -> Units {
+        self.key_bindings = bindings;
+        self
+    }
+}
+
+/// `MetaKeys` as modifier bits.
+fn modifier_bits(s: &str) -> u32 {
+    s.split(|c: char| !c.is_ascii_alphabetic())
+        .map(|w| match w.to_ascii_uppercase().as_str() {
+            "SHIFT" => MOD_SHIFT,
+            "CTRL" | "CONTROL" => MOD_CTRL,
+            "ALT" => MOD_ALT,
+            _ => 0,
+        })
+        .fold(0, |a, b| a | b)
+}
+
+/// What `GetKeyNameTextW` gives for a scan code on the US layout (PROVISIONAL: the client asks Windows, so its
+/// names follow the player's layout).
+fn us_key_name(code: u32) -> Option<&'static str> {
+    const ROW1: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
+    const ROW2: [&str; 12] = ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]"];
+    const ROW3: [&str; 12] = ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "`"];
+    const ROW4: [&str; 10] = ["Z", "X", "C", "V", "B", "N", "M", ",", ".", "/"];
+    const FKEYS: [&str; 10] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"];
+    let c = code as usize;
+    Some(match c {
+        2..=13 => ROW1[c - 2],
+        16..=27 => ROW2[c - 16],
+        30..=41 => ROW3[c - 30],
+        43 | 86 => "\\",
+        44..=53 => ROW4[c - 44],
+        59..=68 => FKEYS[c - 59],
+        87 => "F11",
+        88 => "F12",
+        _ => return None,
+    })
+}
+
+/// Adds `GetKeyBinding` to `GameLib`.
+pub(crate) fn add_keybinding_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "GetKeyBinding",
+        lua.create_function(|lua, name: String| Ok(units(lua).map(|u| u.key_bindings.short_text(&name))))?,
+    )?;
+    Ok(())
+}
