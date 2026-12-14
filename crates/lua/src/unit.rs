@@ -236,6 +236,8 @@ pub struct Units {
     pub(crate) cc_state_names: CcStateNames,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
+    /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
+    vital_names: BTreeMap<u32, String>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -283,6 +285,7 @@ impl Units {
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
             cast_results: HashMap::new(),
+            vital_names: BTreeMap::new(),
         }
     }
 
@@ -290,6 +293,17 @@ impl Units {
     pub fn with_cc_state_names(mut self, names: CcStateNames) -> Units {
         self.cc_state_names = names;
         self
+    }
+
+    /// The same store with these vital names (`Vital.tbl` `localizedTextIdDisplayText`, as text).
+    pub fn with_vital_names(mut self, names: BTreeMap<u32, String>) -> Units {
+        self.vital_names = names;
+        self
+    }
+
+    /// The vital names by `Vital.tbl` id.
+    pub fn vital_names(&self) -> &BTreeMap<u32, String> {
+        &self.vital_names
     }
 
     /// The same store with these `Spell4CastResult.tbl` rows.

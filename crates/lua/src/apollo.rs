@@ -90,6 +90,20 @@ impl ApiModule for Apollo {
         t.set("RegisterEventHandler", &register)?;
         // Timers use the same multimap: a named timer fires the event of its name.
         t.set("RegisterTimerHandler", register)?;
+        // FUN_14011abd0: a slash command is a handler of the event `SlashCmd_<command>`, registered through the same
+        // FUN_1400eb7d0; nothing is registered unless both the command and the function name are non-empty.
+        t.set(
+            "RegisterSlashCommand",
+            lua.create_function(|lua, (command, function, target): (String, String, Option<Table>)| {
+                if command.is_empty() || function.is_empty() {
+                    return Ok(());
+                }
+                let h = host(lua);
+                let addon = h.current_addon();
+                h.register_handler(&format!("SlashCmd_{command}"), Handler { function, target, addon });
+                Ok(())
+            })?,
+        )?;
         t.set(
             "RemoveEventHandler",
             lua.create_function(|lua, (event, target): (String, Option<Table>)| {
