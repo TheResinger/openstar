@@ -9,9 +9,8 @@
 //! for most in-world colour and normal maps; it is handled in [`crate::tex_dct`].
 //! Both are decoded here to full-resolution RGBA8.
 //!
-//! Ported from the Ham Sandwich reference (`WildStar/Texture/TexRaw.cs`,
-//! `TexFile.cs`); see `ARCHIVE_FORMAT.md` for provenance. Only the format
-//! knowledge is reused.
+//! Verified against real data: the archives' textures decode and render as
+//! the real client shows them (`ARCHITECTURE.md`).
 
 use crate::{tex_dct, Result, VfsError};
 

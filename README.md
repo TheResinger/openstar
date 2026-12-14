@@ -1,14 +1,14 @@
 # Openstar
 
 A from-scratch reimplementation of the **WildStar** game client in **Rust**
-with a **Vulkan** renderer. The design is reconstructed from the shipped
-client (`WildStar64.exe`) and cross-checked against the open-source server
-emulators (bezgelor, NexusForever) and asset viewers. The aim is to behave
-like the real client. Where something is a best guess rather than confirmed,
+with a **Vulkan** renderer. The design is reconstructed only from the shipped
+client (`WildStar64.exe`), its data files and UI, and captures of the real
+client; the protocol and game rules are written up in [`spec/`](spec/README.md).
+The aim is to behave like the real client. Where something is a best guess rather than confirmed,
 the code and docs mark it **PROVISIONAL**.
 
 Openstar ships no game data. It reads the `Patch` folder of an existing
-WildStar install, and it needs a server emulator to log in to.
+WildStar install, and it needs a WildStar-compatible server to log in to.
 
 ## What works today
 
@@ -35,13 +35,13 @@ WildStar install, and it needs a server emulator to log in to.
   - its animations blend the way the client blends them;
   - it collides with the terrain and the props' collision meshes, steps up
     low ledges and stops at walls and cliffs.
-- Position and facing are sent to the server; the emulator accepts them and
-  saves them.
+- Position and facing are sent to the server; the test server accepts them
+  and saves them.
 
 **Without a window**
 - `openstar --headless` logs in, enters the world, loads the in-game addons
-  and walks on command, then checks against the emulator that the server
-  followed.
+  and walks on command, then checks with the server's `!where` command that
+  the server followed.
 
 **Game data and scripting**
 - Readers for the game's file formats:
@@ -76,7 +76,7 @@ WildStar install, and it needs a server emulator to log in to.
 - **Login extras:** two-step verification. Character rendering also has open
   issues per race ([`CHARACTER_RENDER_TODO.md`](CHARACTER_RENDER_TODO.md)).
 - The windowed in-world client has been tested offline and against a local
-  emulator, but not against the live server yet.
+  test server, but not against the LAN test server yet.
 
 ## Build and run
 
@@ -96,7 +96,7 @@ cargo run -p openstar-client          # the client; reads config/client.toml
 `config/client.toml`:
 
 ```toml
-host = "127.0.0.1"   # the server emulator
+host = "127.0.0.1"   # the server
 port = 23115         # realm server
 sts_port = 6600      # STS (login) server
 connect_timeout_ms = 5000

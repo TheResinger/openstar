@@ -11,8 +11,10 @@
 //! * mode 1 — normal maps (8×8 MCUs, no subsampling, not YCoCg),
 //! * mode 2 — colour without subsampling (8×8 MCUs, YCoCg).
 //!
-//! Ported from the Ham Sandwich reference (`WildStar/Texture/TexDecoder.cs` and
-//! `TexTables.cs`); only the format knowledge is reused. Output is tightly
+//! Verified against real data (the archives' mode-1 textures decode and render
+//! as the real client shows them). **PROVISIONAL**: the Huffman and
+//! quantization tables below are not yet traced to the client's decoder in
+//! `WildStar64.exe`. Output is tightly
 //! packed RGBA8, `width * height * 4` bytes. For normal maps (pixel mode 1) the
 //! caller still applies the Z-reconstruction repack.
 

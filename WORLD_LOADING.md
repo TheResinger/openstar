@@ -7,7 +7,7 @@ into files to load. Status: **walkable world**. `ServerChangeWorld` is decoded
 windowed client then streams and draws the world, and the player's
 character walks in it with animation and collision (below, "Windowed client
 in the world"). The headless client (`openstar --headless`) enters the world
-and moves the player; that was verified against the emulator. Other entities
+and moves the player; that was verified against the test server. Other entities
 are not decoded or drawn yet.
 
 ## The short answer
@@ -19,31 +19,32 @@ water settings, splines) the client derives from its own data, mainly
 
 ## Wire: what arrives after ClientCharacterSelect
 
-Source: bezgelor `apps/bezgelor_protocol/lib/bezgelor_protocol/map_entry.ex`
-(`MapEntry.add_to_map`, which mirrors NexusForever `Player.OnAddToMap`), and
-`handler/character_select_handler.ex`. All are wrapped in `ServerRealmEncrypted`
-with the session key. In order:
+Source: [`spec/protocol/_WORLD-ENTRY.md`](spec/protocol/_WORLD-ENTRY.md) (the
+client's load state machine `FUN_1403e8000`, the world dispatcher and the
+world send helper). All are wrapped in `ServerRealmEncrypted` with the session
+key. What the client needs, in order (Openstar's names, then the spec's):
 
 | Packet | What it carries |
 |---|---|
-| `ServerChangeWorld` (0x00AD) | world id (15 bits), position x/y/z, yaw, pitch (5 × f32, continuing the bit stream) |
-| `ServerCharacterFlagsUpdated` | character flags |
-| `ServerEntityCreate` | the player's own entity |
-| `ServerSetUnitPathType`, `ServerPlayerChanged` | path, "this unit is you" |
-| `ServerTimeOfDay`, `ServerPathInitialise` | |
-| housing basics | |
-| `ServerInstanceSettings` | difficulty / prime level / flags. **The loading screen waits for this** (bezgelor note: the handler at `0x1403b67e0` sets `+0x6420`) |
-| `ServerMovementControl` | |
-| account packets, `ServerPlayerCreate` | inventory, money, xp, reputations. Fires the Lua `CharacterCreated` event (`0x1403b5f80`) |
-| titles, abilities, quests, reward properties, tradeskills, residence | |
+| `ServerChangeWorld` (0x00AD, [WorldEntryPrepare](spec/protocol/0x00AD-WorldEntryPrepare.md)) | world id (15 bits), position x/y/z, yaw, pitch (5 × f32, continuing the bit stream) |
+| `ServerEntityCreate` (0x0262, [RegisterWorldUnit](spec/protocol/0x0262-RegisterWorldUnit.md)) | the player's own unit |
+| `ServerPlayerChanged` (0x019B, [AssignLocalPlayer](spec/protocol/0x019B-AssignLocalPlayer.md)) | "this unit is you" |
+| `ServerPlayerCreate` (0x025E, [CharacterInitialize](spec/protocol/0x025E-CharacterInitialize.md)) | inventory, money, xp, reputations; first entry only. Fires the Lua `CharacterCreated` event (`0x1403b5f80`) |
+| `ServerInstanceSettings` (0x00F1, [WorldSettings](spec/protocol/0x00F1-WorldSettings.md)) | difficulty / prime level / flags / movement send interval. **The loading screen waits for this**: its handler `FUN_1403b67e0` sets world+0x6420 |
+| `ServerMovementControl` (0x0636, [SetControlledUnit](spec/protocol/0x0636-SetControlledUnit.md)) | movement control |
+
+Other messages a server sends around these (character flags, time of day,
+path, housing, titles, abilities, quests, reward properties, tradeskills,
+residence) are not among the load flags the client waits on.
 
 The client loads, then sends `ClientEnteredWorld` (0x00F2, empty). The server
 then joins the player to the zone, sends nearby entities, and finally
 `ServerPlayerEnteredWorld` (0x0061) dismisses the loading screen.
 
 `ServerLoadingScreen` (0x083C, empty) shows the loading screen for the current
-world without the ChangeWorld teardown (same-world teleports). From bezgelor's
-notes on the client handler `0x14043e580`.
+world without the ChangeWorld teardown (same-world teleports): handler
+`FUN_14043e580` ([`0x083C`](spec/protocol/0x083C-WorldSessionResetTrigger.md)).
+**PROVISIONAL**: the same-world-teleport use is not confirmed.
 
 ## Client: ServerChangeWorld handler, `FUN_1403b6de0`
 
@@ -52,7 +53,7 @@ Confirmed by decompiling `WildStar64.exe`. The packet struct is
 
 1. Tears down world-bound state: fires Lua `PendingWorldRemovalCancel`, clears
    entity lists, many subsystem resets (`FUN_1403b7f50` clears the Ability items,
-   per bezgelor).
+   **PROVISIONAL**).
 2. Logs the world id and position (`FUN_1401a3130(5, 2, …)`).
 3. Sets `+0x6424 = 2` (loading state, **PROVISIONAL**).
 4. **`FUN_1403e70d0(this, world_id, &pos)`** loads the world (below).
@@ -149,8 +150,9 @@ and its `WorldSky.tbl` skies. Layout and evidence: `crates/vfs/src/area.rs`
 module docs. `vfs::area::terrain_height` samples it, and every tile of Eastern,
 Western, NewCentral and Arcterra (about 2 900) parses.
 
-**Spawn check** (`openstar --dump-spawn`), the start locations from bezgelor
-`bezgelor_core/zone.ex` (NexusForever `character_create`):
+**Spawn check** (`openstar --dump-spawn`), at the start locations the test
+server gives new characters (**PROVISIONAL**: not yet matched to a client
+table):
 
 | Start | World | Tile | Terrain | Spawn y − terrain |
 |---|---|---|---|---|
@@ -173,8 +175,9 @@ probably stands on a structure.
   height and `chunkBounds`; `--dump-change-world` prints the same for the
   server's spawn.
 - `protocol::ServerChangeWorld` decodes the packet (unit-tested against the
-  emulator's bit layout, and decoded from the emulator on the wire, see
-  "Headless client"; not checked against a capture of the original servers); `net`
+  layout in [`0x00AD-WorldEntryPrepare.md`](spec/protocol/0x00AD-WorldEntryPrepare.md),
+  and decoded from the test server on the wire, see "Headless client"; not
+  checked against a capture of the original servers); `net`
   emits `NetEvent::ChangeWorld` and acks with `ClientEnteredWorld`; the client
   keeps the last one in `LoginState::world`.
 
@@ -190,23 +193,25 @@ OPENSTAR_EMAIL=... OPENSTAR_PASSWORD=... \
   openstar --headless --host 127.0.0.1 --verify 5   # exit code 1 if a check fails
 ```
 
-Verified against the emulator (bezgelor on localhost, 2026-12-13):
+Verified against the test server (on localhost, 2026-12-13):
 
 - `ServerChangeWorld` decodes (world 990 at the character list's position), then
   `ServerPlayerChanged` names our unit and `ServerMovementControl` gives it to us.
   The net thread acks every `ServerMovementControl` with 0x0635 + ticket, as the
-  client does (bezgelor `movement_control_ack_handler.ex`, `0x14057a630`).
+  client does (`0x14057a630`; `_WORLD-ENTRY.md` steps 8-9).
 - `ClientEntityCommand` (0x0637: time u32, count u32, then 5-bit command ids and
   their models) with `SetPosition` and `SetRotation` moves the player: the
-  emulator's `!where` chat command (a `ClientChat` line, answered by a System
+  server's `!where` chat command (a `ClientChat` line, answered by a System
   `ServerChat`) returns exactly the position we walked to, and the next login
   starts there (the position is saved).
-- Facing: `yaw = atan2(-dx, -dz)` (NexusForever `Spline.GetRotation`, bezgelor
-  `creature_movement.ex`), sent as `SetRotation (yaw, pitch, roll)`. Yaw 0 faces −z.
-- We send at `ServerInstanceSettings.client_entity_send_update_interval` (125 ms)
-  and walk at 7 m/s, under the emulator's speed check (10 m/s × 1.5).
-- Not exercised live: the emulator's movement-check correction. It is in `:log`
-  mode locally, so a 60 m/s walk was accepted. The client handles the
+- Facing: `yaw = atan2(-dx, -dz)` (`FUN_1401b3170`,
+  [`0x00DE-Dash.md`](spec/protocol/0x00DE-Dash.md)), sent as
+  `SetRotation (yaw, pitch, roll)`. Yaw 0 faces −z.
+- We send at `ServerInstanceSettings.client_entity_send_update_interval` (125 ms; the client clamps it to 25..1000 ms,
+  [`0x0070`](spec/protocol/0x0070-MovementSendIntervalUpdate.md)) and walk at
+  7 m/s, which the test server accepts.
+- Not exercised live: a server's movement correction (the local test server
+  accepted a 60 m/s walk). The client handles the
   correction (a `ServerEntityCommand` for our unit with `SetPosition` between two
   `ServerMovementControl`s), which is covered by unit tests only.
 

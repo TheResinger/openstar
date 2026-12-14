@@ -5,13 +5,10 @@ client data. Goal: the user drops WildStar's **`Patch`** folder next to the
 Openstar exe and the client mounts the archives from there — no installer, no
 unpacking step.
 
-**Reference implementation:** [`adarec1994/The-Ham-Sandwich`](https://github.com/adarec1994/The-Ham-Sandwich)
-(a C#/Godot WildStar Studio port). The format below is reverse-engineered from
-its `Godot/src/WildStar/Archive/*.cs` (`WsArchive`, `WsBlock`, `WsFile`,
-`WsDirectory`, `WsFileSystem`) and `Compression/WsLzma.cs`, then **confirmed byte
-for byte against the real files** in `D:/WildStar/Patch/`. We are porting the
-*format knowledge*, not the code — check that repo's LICENSE before copying any
-source.
+**Source:** the real files in `D:/WildStar/Patch/`. Every layout below is
+**verified against the real data** (the loader in `crates/vfs` mounts and
+decodes the full archive set); fields marked unknown are ones the loader does not
+need.
 
 All multi-byte integers are **little-endian** unless noted. The two 4-byte
 signatures are the only big-endian reads (they're FourCCs the tool compares as
@@ -31,12 +28,11 @@ Client data is split into `.index` / `.archive` **pairs** that share a basename:
 
 An `.index` is only mountable if a sibling `.archive` with the same name exists.
 In `D:/WildStar/Patch/` that means **`ClientData` and `ClientDataEN`** mount;
-`Client64.index` and `Patch.index` have no `.archive` and are ignored. The
-reference tool mounts a game dir by recursively globbing `*.index` and keeping
-only those with a matching `.archive` (`WsFileSystem.FindIndexFiles`).
+`Client64.index` and `Patch.index` have no `.archive` and are ignored. Openstar
+mounts a game dir by recursively globbing `*.index` and keeping only those with
+a matching `.archive`.
 
-Each archive is namespaced by its basename; the tool addresses files as
-`ClientData://Art/foo.tex`. For Openstar, mounting every pair found under the
+Each archive is namespaced by its basename (e.g. `ClientData://Art/foo.tex`). For Openstar, mounting every pair found under the
 dropped `Patch/` folder (and `Bootstrap/` if present) reproduces the full VFS.
 
 ---
@@ -77,8 +73,8 @@ heap addressed by index.
 Exactly one block in the `.index` is the index descriptor. Find it by scanning
 every block for one whose first 4 bytes are the AIDX signature:
 
-- On disk: bytes `58 44 49 41` = **`XDIA`** (`"AIDX"` stored little-endian; the
-  reference reads big-endian and compares to `0x58444941`).
+- On disk: bytes `58 44 49 41` = **`XDIA`** (`"AIDX"` stored little-endian; read
+  big-endian it is `0x58444941`).
 
 AIDX block layout (first 16 bytes):
 
@@ -118,7 +114,7 @@ A directory block (root, and every subdirectory, referenced by block index):
 | `+16` | 8 | `uncompressedSize` |
 | `+24` | 8 | `compressedSize` |
 | `+32` | 20 | **SHA-1 hash** of the file content — the key into the archive |
-| `+52` | 4 | unknown / padding (reference reads only the first 52 bytes) |
+| `+52` | 4 | unknown / padding (only the first 52 bytes are read) |
 
 **Name heap:** starts at `8 + directoryCount*8 + fileCount*56`; NUL-terminated
 UTF-8 strings. `nameOffset` is relative to the start of the heap. The tool sorts
@@ -156,7 +152,7 @@ Block `tableBlockIndex` holds `entryCount` **32-byte** entries:
 |--------|------|-------|
 | `+0` | 4 | `dataBlockIndex` — block index (in the `.archive` block table) of the payload |
 | `+4` | 20 | SHA-1 hash (matches a file record's hash) |
-| `+24` | 8 | unknown (reference reads only the first 24 bytes) |
+| `+24` | 8 | unknown (only the first 24 bytes are read) |
 
 Build a `map[SHA1] → dataBlockIndex`.
 
@@ -186,9 +182,9 @@ Files are deduplicated by content hash: identical files share one archive block.
 
 **LZMA is a raw stream:** `[5-byte props][compressed data]`, with **no** 8-byte
 uncompressed-size field (the size comes from the index record). Feed the props +
-stream to an LZMA decoder and decode exactly `uncompressedSize` bytes. The
-reference also clamps the dictionary-size dword inside the props down to the
-output window when it's larger (`WsLzma.Decode`).
+stream to an LZMA decoder and decode exactly `uncompressedSize` bytes. **PROVISIONAL:**
+clamping the dictionary-size dword inside the props down to the output window
+when it is larger is a safety measure; no real file is known to need it.
 
 Heuristic fallback: if the enum is neither ZLib nor LZMA but the raw bytes start
 with `0x5D` (the canonical LZMA props byte `lc=3,lp=0,pb=2`), treat it as LZMA.

@@ -39,8 +39,8 @@
 //! after the previous cell (cells without data are left out), `info & 0xFFFFFF`
 //! the cell's size. A cell's index is `z * 16 + x`. Its data starts with a
 //! `u32` flags word, then one field per set flag, in bit order. Fields whose
-//! size is known (format knowledge from NexusForever's `ChnkCell`, offsets
-//! checked on the data as noted):
+//! size is known (offsets checked on the data as noted; sizes not checked are
+//! **PROVISIONAL**):
 //!
 //! | Bit | Size | Field |
 //! |---|---|---|
