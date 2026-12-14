@@ -1,0 +1,38 @@
+//! The joined public events (0x0112, 0x0113, 0x00D6) and `PublicEvent.GetActiveEvents`.
+
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{AnyMessage, PublicEventEnd, PublicEventJoin, PublicEventLeave};
+use openstar_lua::{LuaRuntime, PublicEventLib, Units};
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PublicEventLib).unwrap();
+    (rt, units)
+}
+
+const COUNT: &str = "require 'PublicEvent' return #PublicEvent.GetActiveEvents()";
+
+#[test]
+fn no_events_gives_an_empty_list() {
+    let (rt, _units) = runtime();
+    assert_eq!(format!("{:?}", rt.eval("t", COUNT).unwrap()), "MultiValue([Integer(0)])");
+}
+
+#[test]
+fn joined_events_are_kept_until_left() {
+    let (rt, units) = runtime();
+    let join = PublicEventJoin { public_event_id: 667, joined_team_id: 1, ..Default::default() };
+    units.apply(&AnyMessage::PublicEventJoin(join));
+    assert_eq!(units.public_events()[&667].team, 1);
+    // The PublicEvent object is not built, so a joined event raises rather than being left out.
+    assert!(rt.eval("t", COUNT).is_err());
+    units.apply(&AnyMessage::PublicEventEnd(PublicEventEnd { public_event_id: 667, result: 1, ..Default::default() }));
+    assert_eq!(units.public_events()[&667].result, Some(1));
+    units.apply(&AnyMessage::PublicEventLeave(PublicEventLeave { public_event_id: 667, reason: 0 }));
+    assert!(units.public_events().is_empty());
+    assert_eq!(format!("{:?}", rt.eval("t", COUNT).unwrap()), "MultiValue([Integer(0)])");
+}
