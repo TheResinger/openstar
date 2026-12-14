@@ -452,11 +452,12 @@ impl Units {
     }
 
     /// Advances the client clock; casts measure their elapsed time against it. Timers that end on the clock
-    /// queue their events here (the group ready check).
+    /// queue their events here (the group ready check, the pending game's ready timer).
     pub fn set_clock(&self, ms: u32) {
         self.clock.set(ms);
         self.expire_ready_check();
         self.expire_world_removal();
+        self.expire_pending_game();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
