@@ -336,3 +336,34 @@ fn language(fs: &FileSystem) -> Result<openstar_vfs::ltex::LanguageFile, String>
     let bytes = fs.read(LANGUAGE).map_err(|e| e.to_string())?;
     openstar_vfs::ltex::LanguageFile::parse(&bytes).map_err(|e| e.to_string())
 }
+
+/// The rows some Lua libraries name constants after (`openstar_lua::catalog::ROW_CONSTANTS`), kept as each
+/// registration function keeps them. Empty without data.
+pub fn lib_rows(fs: Option<&FileSystem>) -> openstar_lua::catalog::LibRows {
+    let mut rows = openstar_lua::catalog::LibRows::default();
+    let Some(fs) = fs else { return rows };
+    // (table, name column, the column a row needs non-zero to be kept, whether an empty name is kept).
+    let specs: [(&'static str, &str, Option<&str>, bool); 4] = [
+        // FUN_14072fae0: every row.
+        ("ChatChannel", "enumName", None, true),
+        // FUN_14075b350: rows with a `luaName`.
+        ("GuildPerk", "luaName", None, false),
+        // FUN_1404f25a0: every row.
+        ("StoreLink", "enumName", None, true),
+        // FUN_140121730: rows with a name and a `soundEventId`.
+        ("SoundUIContext", "luaVariableName", Some("soundEventId"), false),
+    ];
+    for (name, name_col, need, keep_empty) in specs {
+        let path = format!("ClientData://DB/{name}.tbl");
+        let Some(t) = table(fs, &path) else { continue };
+        let Some([id, text]) = columns(&t, &path, ["ID", name_col]) else { continue };
+        let need = need.and_then(|c| columns(&t, &path, [c])).map(|[c]| c);
+        let kept = (0..t.row_count)
+            .filter(|&r| need.is_none_or(|c| t.u32(r, c) != 0))
+            .map(|r| (t.u32(r, id), t.str(r, text)))
+            .filter(|(_, s)| keep_empty || !s.is_empty())
+            .collect();
+        rows.tables.insert(name, kept);
+    }
+    rows
+}
