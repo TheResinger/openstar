@@ -1,7 +1,8 @@
 //! `PathMission` (preloaded, `FUN_140679e50`) and `P2PTrading` (preloaded, `FUN_14074be90`): the two libraries
 //! `TargetFrame` requires beside `Unit`, as far as they answer without the state behind them.
 //!
-//! The client has no path missions here, and no player-to-player trade: `P2PTrading` reads the open trade at
+//! `PathMission.is` recognises the `Game.PathMission` objects of [`crate::path_episode`]. There is no
+//! player-to-player trade: `P2PTrading` reads the open trade at
 //! `world + 0x6718`, which stays null until a trade starts. Its read functions answer as the client does then;
 //! the ones that act on a trade (`InitiateTrade`, `AcceptInvite`, `DeclineInvite`, `AddItem`, `RemoveItem`,
 //! `SetMoney`, `UnCommit`, `CancelTrade`, `PrepareInfractionReport`) and `CanInitiateTrade` are not provided yet,
@@ -28,8 +29,8 @@ impl ApiModule for PathMissionLib {
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
-        // FUN_140678650: true for a `Game.PathMission` userdata. There are none yet, so nothing is one.
-        t.set("is", lua.create_function(|_, _: Value| Ok(false))?)?;
+        // FUN_140678650: true for a `Game.PathMission` userdata (`path_episode`).
+        t.set("is", lua.create_function(|_, v: Value| Ok(crate::path_episode::is_mission(&v)))?)?;
         crate::catalog::set_library_constants(lua, &t, "PathMission")?;
         Ok(t)
     }

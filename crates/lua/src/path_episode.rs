@@ -1,0 +1,468 @@
+//! The local player's path episodes and missions, `PlayerPathLib.GetCurrentEpisode`, and the `Game.PathEpisode` and
+//! `Game.PathMission` objects (`spec/rules/paths.md` §1.1, §8).
+//!
+//! The client keeps two layers. The static path data (`DAT_140c65968`) holds, per path, every `PathEpisode.tbl`
+//! row with its `PathMission.tbl` rows by ID (`FUN_140491bd0` finds an episode: its row, with a `pathTypeEnum`
+//! below 4; `FUN_140491c60` a mission, through its `pathEpisodeId`). The path manager (`DAT_140c65970`) holds the
+//! player's episodes (`mgr + 0x38`, by ID), each with the mission records 0x06B5 PathEpisodeSnapshot sent
+//! (`FUN_14056da50`), and the current one (`mgr + 0x58`), which 0x06BF PathSetCurrentEpisode picks
+//! (`FUN_14056ea80`).
+//!
+//! A `Game.PathEpisode` is a static episode and a `Game.PathMission` a static mission (`FUN_140432ba0` /
+//! `FUN_140432ac0` push the data object). What the player has done comes from the manager's records: a
+//! mission's state (`FUN_14056b410`) and every method that needs one.
+//!
+//! **PROVISIONAL**: which missions the static data lists under an episode is taken to be every `PathMission.tbl`
+//! row whose `pathEpisodeId` names it (what `FUN_140491c60`'s lookup implies; the builder was not read). 0x06BF's
+//! activation of the episode's missions (`FUN_140572f10`, `FUN_140570340`, `PlayerPathMissionActivate`) is not
+//! done, nor 0x06BB's mission updates. A snapshot's duplicate check keys missions by type and `objectId`, without
+//! the client's remapping of types 0x15 and 0x1b through their own tables. Missions with a prerequisite raise
+//! errors where the client would evaluate it, as prerequisites are not evaluated.
+//!
+//! Not yet: `GetSummary`, `IsComplete`, `GetNumCompleted` and `GetRewards` on an episode, and most mission
+//! methods. They raise errors naming the client function.
+
+use std::collections::{BTreeMap, HashMap};
+
+use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
+use openstar_wire::{PathEpisodeSnapshot, PathSetCurrentEpisode};
+
+use crate::module::ApiModule;
+use crate::unit::{units, Units};
+
+/// A `PathEpisode.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PathEpisodeRow {
+    /// `localizedTextIdName` as text.
+    pub name: String,
+    /// `worldZoneId` (`+0x10`).
+    pub world_zone: u32,
+    /// `pathTypeEnum` (`+0x14`).
+    pub path_type: u32,
+}
+
+/// A `PathMission.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PathMissionRow {
+    /// `pathMissionTypeEnum` (`+0x0c`).
+    pub mission_type: u32,
+    /// `pathMissionDisplayTypeEnum` (`+0x10`).
+    pub display_type: u32,
+    /// `objectId` (`+0x14`).
+    pub object_id: u32,
+    /// `localizedTextIdName` (`+0x18`) as text.
+    pub name: String,
+    /// `pathEpisodeId` (`+0x20`).
+    pub episode: u32,
+    /// `pathMissionFlags` (`+0x34`).
+    pub flags: u32,
+    /// `pathMissionFactionEnum` (`+0x38`): 0 any, 1 Exile only, 2 Dominion only.
+    pub faction: u32,
+    /// `prerequisiteId` (`+0x3c`).
+    pub prerequisite: u32,
+}
+
+/// The static path data (`DAT_140c65968`): the episodes and missions by ID.
+#[derive(Debug, Clone, Default)]
+pub struct PathData {
+    pub episodes: HashMap<u32, PathEpisodeRow>,
+    pub missions: BTreeMap<u32, PathMissionRow>,
+}
+
+impl PathData {
+    /// `FUN_140491bd0`: the episode, if its row exists with a path below 4.
+    pub fn episode(&self, id: u32) -> Option<&PathEpisodeRow> {
+        self.episodes.get(&id).filter(|e| e.path_type < 4)
+    }
+
+    /// `FUN_140491c60`: the mission, if its row exists and its episode does.
+    pub fn mission(&self, id: u32) -> Option<&PathMissionRow> {
+        self.missions.get(&id).filter(|m| self.episode(m.episode).is_some())
+    }
+
+    /// The episode's missions in ID order (the static episode's map at `+0x10`).
+    pub fn episode_missions(&self, episode: u32) -> impl Iterator<Item = (u32, &PathMissionRow)> {
+        self.missions.iter().filter(move |(_, m)| m.episode == episode).map(|(&id, m)| (id, m))
+    }
+}
+
+/// `FUN_140491ef0`: the path a mission type belongs to, 4 for none.
+pub fn mission_path(mission_type: u32) -> u32 {
+    match mission_type {
+        0 | 4..=8 => 0,
+        9 | 0x13 | 0x15 | 0x19..=0x1b => 1,
+        2 | 10 | 0xe | 0x14 | 0x16..=0x18 => 2,
+        3 | 0xb..=0xd | 0xf..=0x12 => 3,
+        _ => 4,
+    }
+}
+
+/// A mission record of 0x06B5 (`FUN_14056b0f0`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MissionRecord {
+    /// `+0x24`, which the mission's vtable `+0x38` returns.
+    pub complete: bool,
+    /// `+0x1c`.
+    pub progress: u32,
+    /// `+0x20`, which the mission's vtable `+0x58` returns.
+    pub state: u32,
+}
+
+/// The manager's episodes (`mgr + 0x38`) and the current one (`mgr + 0x58`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Episodes {
+    /// The player's episodes by ID, each with its mission records by mission ID.
+    pub episodes: BTreeMap<u32, BTreeMap<u32, MissionRecord>>,
+    /// The current episode's ID.
+    pub current: Option<u32>,
+}
+
+/// `Faction2.tbl` ids `FUN_1403d7c30` compares a mission's faction with.
+const FACTION_DOMINION: u32 = 166;
+const FACTION_EXILE: u32 = 167;
+
+/// `PathMission.PathMissionState` values `FUN_14056b410` returns.
+const STATE_HIDDEN: u32 = 1;
+const STATE_COMPLETE: u32 = 4;
+
+impl Units {
+    /// The same store with this path data.
+    pub fn with_path_data(mut self, data: PathData) -> Units {
+        self.path_data = data;
+        self
+    }
+
+    /// The static path data.
+    pub fn path_data(&self) -> &PathData {
+        &self.path_data
+    }
+
+    /// The player's episodes and the current one.
+    pub fn path_episodes(&self) -> Episodes {
+        self.path_episodes.borrow().clone()
+    }
+
+    /// 0x06B5 (`FUN_14056e520` -> `FUN_14056da50`): an episode the static data has is rebuilt from the records.
+    /// Records whose mission does not resolve are skipped; a repeated mission, or a second one of the same type
+    /// and `objectId`, ends the build there, with no `PlayerPathRefresh`.
+    pub(crate) fn path_episode_snapshot(&self, m: &PathEpisodeSnapshot) {
+        let id = u32::from(m.episode_id);
+        if self.path_data.episode(id).is_none() {
+            return;
+        }
+        let mut records = BTreeMap::new();
+        let mut keys = std::collections::HashSet::new();
+        let mut whole = true;
+        for r in &m.missions {
+            let mission = u32::from(r.mission_id);
+            let Some(row) = self.path_data.mission(mission) else { continue };
+            if records.contains_key(&mission) || !keys.insert((row.mission_type, row.object_id)) {
+                whole = false;
+                break;
+            }
+            records.insert(mission, MissionRecord { complete: r.complete, progress: r.progress, state: r.state });
+        }
+        self.path_episodes.borrow_mut().episodes.insert(id, records);
+        if whole {
+            self.fire("PlayerPathRefresh", Vec::new());
+        }
+    }
+
+    /// 0x06BF (`FUN_14056ea80`): clears the current episode, then with an ID the static data has makes that one
+    /// current, creating it empty (and firing `PlayerPathRefresh`) when 0x06B5 sent none; `PlayerPathRefresh`.
+    /// An ID of 0 only fires `PlayerPathRefresh`; an unknown one fires nothing.
+    pub(crate) fn path_set_current_episode(&self, m: &PathSetCurrentEpisode) {
+        let id = u32::from(m.episode_id);
+        self.path_episodes.borrow_mut().current = None;
+        if id == 0 {
+            self.fire("PlayerPathRefresh", Vec::new());
+            return;
+        }
+        if self.path_data.episode(id).is_none() {
+            return;
+        }
+        let created = {
+            let mut e = self.path_episodes.borrow_mut();
+            let created = !e.episodes.contains_key(&id);
+            e.episodes.entry(id).or_default();
+            e.current = Some(id);
+            created
+        };
+        if created {
+            self.fire("PlayerPathRefresh", Vec::new());
+        }
+        self.fire("PlayerPathRefresh", Vec::new());
+    }
+
+    /// 0x06B4's clearing (`FUN_14056e380`): every episode goes. PROVISIONAL: the current one is taken to go with
+    /// them (`FUN_14056e480`, not read).
+    pub(crate) fn clear_path_episodes(&self) {
+        *self.path_episodes.borrow_mut() = Episodes::default();
+    }
+
+    /// The mission's record in the player's episode (`FUN_1403d7bc0`).
+    fn mission_record(&self, mission: u32) -> Option<MissionRecord> {
+        let row = self.path_data.mission(mission)?;
+        self.path_episodes.borrow().episodes.get(&row.episode)?.get(&mission).copied()
+    }
+
+    /// `FUN_14056b410` (the mission's vtable `+0xd0`): `None` without a record. Errors for the types whose state
+    /// needs what is not kept (type 0: the manager's set at `+0x68`; 0x12: the mission's `PEMP` component).
+    fn mission_state(&self, mission: u32) -> mlua::Result<Option<u32>> {
+        let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
+            return Ok(None);
+        };
+        if r.complete {
+            return Ok(Some(STATE_COMPLETE));
+        }
+        Ok(Some(match row.mission_type {
+            0 | 0x12 => {
+                return Err(mlua::Error::runtime(format!(
+                    "the state of path mission {mission} (type {}) is not implemented (client FUN_14056b410)",
+                    row.mission_type
+                )))
+            }
+            2 | 0xe => ((r.state & 1) * 2) | 1,
+            4..=7 => (r.state & 1) | 2,
+            0xd => (r.state | 0xbfff_ffff) >> 30,
+            _ => 3,
+        }))
+    }
+
+    /// `FUN_1403d7c30(mission, player, 1)`: whether the local player sees the mission. Its path must be unlocked
+    /// (`mgr + 0x0c`), its faction the player's (`unit + 0x110`), and its prerequisite met, which raises an error
+    /// as prerequisites are not evaluated.
+    fn mission_listed(&self, mission: u32, row: &PathMissionRow) -> mlua::Result<bool> {
+        let Some(paths) = self.paths() else { return Ok(false) };
+        if (paths.unlocked >> (mission_path(row.mission_type) & 0x1f)) & 1 == 0 {
+            return Ok(false);
+        }
+        let faction = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.initial_faction);
+        match row.faction {
+            2 if faction != FACTION_DOMINION => return Ok(false),
+            1 if faction != FACTION_EXILE => return Ok(false),
+            _ => {}
+        }
+        if row.prerequisite != 0 {
+            return Err(mlua::Error::runtime(format!(
+                "PathEpisode:GetMissions is not implemented for a mission with a prerequisite ({mission} needs {})",
+                row.prerequisite
+            )));
+        }
+        Ok(true)
+    }
+
+    /// Whether the methods have what they read: a path manager and a local player.
+    fn path_ready(&self) -> bool {
+        self.paths().is_some() && self.player().is_some()
+    }
+}
+
+/// A `Game.PathEpisode`: the `PathEpisode.tbl` ID of a static episode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaPathEpisode(pub u32);
+
+/// A `Game.PathMission`: the `PathMission.tbl` ID of a static mission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaPathMission(pub u32);
+
+fn episode_of(v: &Value) -> Option<u32> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaPathEpisode>().ok().map(|e| e.0)
+}
+
+fn mission_of(v: &Value) -> Option<u32> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaPathMission>().ok().map(|m| m.0)
+}
+
+/// The method's episode with the store, when the store has a path manager and a local player.
+fn ready_episode(lua: &Lua, this: &Value) -> Option<(std::rc::Rc<Units>, u32)> {
+    let u = units(lua).filter(|u| u.path_ready())?;
+    episode_of(this).map(|id| (u, id))
+}
+
+/// `FUN_14067b760`: the mission's record exists (a path manager, a local player and the record), with its state.
+fn mission_state(lua: &Lua, this: &Value) -> mlua::Result<Option<(std::rc::Rc<Units>, u32, u32)>> {
+    let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(None) };
+    let Some(id) = mission_of(this) else { return Ok(None) };
+    let state = u.mission_state(id)?;
+    Ok(state.map(|s| (u, id, s)))
+}
+
+/// A method the client registers that is not built here.
+fn not_built(class: &'static str, name: &'static str, addr: u64) -> impl Fn(&Lua, MultiValue) -> mlua::Result<()> {
+    move |_, _| Err(mlua::Error::runtime(format!("{class}:{name} is not implemented (client FUN_{addr:x})")))
+}
+
+impl UserData for LuaPathEpisode {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_140678310: both episodes with the same ID.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(matches!((episode_of(&a), episode_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_1406793a0: the name, "" without a manager, player or episode.
+        m.add_function("GetName", |lua, this: Value| {
+            Ok(ready_episode(lua, &this)
+                .and_then(|(u, id)| u.path_data().episode(id).map(|e| e.name.clone()))
+                .unwrap_or_default())
+        });
+        // FUN_140679790: the name of the episode's `worldZoneId` (`FUN_14024db80`), "" without one.
+        m.add_function("GetWorldZone", |lua, this: Value| {
+            Ok(ready_episode(lua, &this)
+                .and_then(|(u, id)| {
+                    let zone = u.path_data().episode(id)?.world_zone;
+                    u.world_zones.get(&zone).map(|z| z.name.clone())
+                })
+                .unwrap_or_default())
+        });
+        // FUN_140679dc0: `pathTypeEnum`, nil without a manager, player or episode.
+        m.add_function("GetPathType", |lua, this: Value| {
+            Ok(ready_episode(lua, &this).and_then(|(u, id)| u.path_data().episode(id).map(|e| e.path_type)))
+        });
+        // FUN_140679a10: the static episode's missions the player sees (`FUN_1403d7c30`), in ID order; an empty
+        // table without a manager, player or episode.
+        m.add_function("GetMissions", |lua, this: Value| {
+            let t = lua.create_table()?;
+            let Some((u, id)) = ready_episode(lua, &this) else { return Ok(t) };
+            for (mission, row) in u.path_data().episode_missions(id) {
+                if u.mission_listed(mission, row)? {
+                    t.raw_push(LuaPathMission(mission))?;
+                }
+            }
+            Ok(t)
+        });
+        m.add_function("GetSummary", not_built("PathEpisode", "GetSummary", 0x140679480));
+        m.add_function("IsComplete", not_built("PathEpisode", "IsComplete", 0x1406798b0));
+        m.add_function("GetNumCompleted", not_built("PathEpisode", "GetNumCompleted", 0x140679960));
+        m.add_function("GetRewards", not_built("PathEpisode", "GetRewards", 0x140679c10));
+    }
+}
+
+/// The `Game.PathMission` methods the client registers (`0x140c5c490`) that are not built here.
+const MISSION_NOT_BUILT: &[(&str, u64)] = &[
+    ("GetSummary", 0x14067b9c0),
+    ("GetSubType", 0x14067bd30),
+    ("GetRewardData", 0x14067be90),
+    ("GetRewardXp", 0x14067c010),
+    ("GetDistance", 0x14067c090),
+    ("IsInArea", 0x14067c190),
+    ("IsComplete", 0x14067c220),
+    ("IsOptional", 0x14067c290),
+    ("GetNumCompleted", 0x14067c370),
+    ("GetNumNeeded", 0x14067c3f0),
+    ("IsStarted", 0x14067c4e0),
+    ("GetMapLocations", 0x14067cb20),
+    ("GetMapRegions", 0x14067cfd0),
+    ("GetUnlockString", 0x14067c550),
+    ("GetCompletedString", 0x14067c750),
+    ("GetScientistIcon", 0x14067d4e0),
+    ("GetScientistFieldStudy", 0x14067d660),
+    ("GetScientistSpecimenSurvey", 0x14067d9a0),
+    ("GetScientistDatacubeDiscoveryZone", 0x14067dd40),
+    ("GetScientistExperimentationInfo", 0x14067de30),
+    ("GetScientistExperimentationCurrentPatterns", 0x14067e2d0),
+    ("AttemptScientistExperimentation", 0x14067e670),
+    ("RefreshScientistExperimentation", 0x14067e830),
+    ("GetExplorerNodeInfo", 0x14067e870),
+    ("GetExplorerNodeCount", 0x14067ed30),
+    ("GetExplorerHuntStartCreature", 0x14067edd0),
+];
+
+impl UserData for LuaPathMission {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_140678590: both missions with the same ID.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(matches!((mission_of(&a), mission_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_14067b7c0: the ID, 0 for anything else.
+        m.add_function("GetId", |_, this: Value| Ok(mission_of(&this).unwrap_or(0)));
+        // FUN_14067b840: the name once the mission shows (state 2 or more), else "".
+        m.add_function("GetName", |lua, this: Value| {
+            Ok(mission_state(lua, &this)?
+                .filter(|(_, _, s)| *s >= 2)
+                .and_then(|(u, id, _)| u.path_data().mission(id).map(|r| r.name.clone()))
+                .unwrap_or_default())
+        });
+        // FUN_14067bcb0 / FUN_14067be10: `pathMissionTypeEnum` / `pathMissionDisplayTypeEnum` once the mission
+        // shows, else 28 / -1.
+        m.add_function("GetType", |lua, this: Value| {
+            Ok(mission_state(lua, &this)?
+                .filter(|(_, _, s)| *s >= 2)
+                .and_then(|(u, id, _)| u.path_data().mission(id).map(|r| f64::from(r.mission_type)))
+                .unwrap_or(28.0))
+        });
+        m.add_function("GetDisplayType", |lua, this: Value| {
+            Ok(mission_state(lua, &this)?
+                .filter(|(_, _, s)| *s >= 2)
+                .and_then(|(u, id, _)| u.path_data().mission(id).map(|r| f64::from(r.display_type)))
+                .unwrap_or(-1.0))
+        });
+        // FUN_14067c300: the mission's episode, nil when it has none.
+        m.add_function("GetEpisode", |lua, this: Value| {
+            let Some(id) = mission_of(&this) else { return Ok(None) };
+            let Some(u) = units(lua) else { return Ok(None) };
+            let episode = u.path_data().missions.get(&id).map(|r| r.episode);
+            Ok(episode.filter(|&e| u.path_data().episode(e).is_some()).map(LuaPathEpisode))
+        });
+        // FUN_14067c470: the state, hidden (1) read as 0, and 0 without a record.
+        m.add_function("GetMissionState", |lua, this: Value| {
+            Ok(mission_state(lua, &this)?.map_or(0, |(_, _, s)| if s == STATE_HIDDEN { 0 } else { s }))
+        });
+        // FUN_14067c950: the active path's minimap icon once the mission shows, else "".
+        m.add_function("GetMapIcon", |lua, this: Value| {
+            let Some((u, _, s)) = mission_state(lua, &this)? else { return Ok("") };
+            if s < 2 {
+                return Ok("");
+            }
+            Ok(match u.paths().map_or(u32::MAX, |p| p.active) {
+                0 => "sprMM_SmallIconSoldier",
+                1 => "sprMM_SmallIconSettler",
+                2 => "sprMM_SmallIconScientist",
+                3 => "sprMM_SmallIconExplorer",
+                _ => "WhiteCircle",
+            })
+        });
+        for &(name, addr) in MISSION_NOT_BUILT {
+            m.add_function(name, not_built("PathMission", name, addr));
+        }
+    }
+}
+
+/// `PlayerPathLib.GetCurrentEpisode` (`FUN_1406eda40`): the current episode, nil without a local player, a path
+/// manager or a current episode.
+pub(crate) fn current_episode(lua: &Lua) -> Option<LuaPathEpisode> {
+    let u = units(lua).filter(|u| u.path_ready())?;
+    let current = u.path_episodes.borrow().current?;
+    Some(LuaPathEpisode(current))
+}
+
+/// `PathEpisode.is` (`FUN_1406783d0`) / `PathMission.is` (`FUN_140678650`): whether the value is that object.
+pub(crate) fn is_episode(v: &Value) -> bool {
+    episode_of(v).is_some()
+}
+
+pub(crate) fn is_mission(v: &Value) -> bool {
+    mission_of(v).is_some()
+}
+
+/// `PathEpisode` (preloaded, `FUN_140679210`): `is` alone.
+#[derive(Default)]
+pub struct PathEpisodeLib;
+
+impl ApiModule for PathEpisodeLib {
+    fn name(&self) -> &'static str {
+        "PathEpisode"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
+        let t = lua.create_table()?;
+        t.set("is", lua.create_function(|_, v: Value| Ok(is_episode(&v)))?)?;
+        crate::catalog::set_library_constants(lua, &t, "PathEpisode")?;
+        Ok(t)
+    }
+}

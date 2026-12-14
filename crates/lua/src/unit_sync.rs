@@ -113,6 +113,8 @@ impl Units {
             AnyMessage::PathUnlockResult(m) => self.path_unlock_result(m),
             AnyMessage::PathChangeResult(m) => self.path_change_result(m),
             AnyMessage::PathRefresh(_) => self.path_refresh(),
+            AnyMessage::PathEpisodeSnapshot(m) => self.path_episode_snapshot(m),
+            AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
             AnyMessage::UnitPath(m) => self.unit_path(m),
             AnyMessage::AccountTier(m) => self.account_tier(m),
             AnyMessage::GroupJoined(m) => self.group_joined(m),
@@ -154,6 +156,8 @@ impl Units {
         // FUN_14045bcd0 at 0x1404578f0.
         u.tagger_unit_id = m.field_dc;
         u.tagger_group_id = m.field_e0;
+        // `0x1404578c7`: packet `+0xd8` seeds the faction at `unit + 0x110` (spec/protocol/0x0262).
+        u.initial_faction = m.field_d8.into();
         register_stats(&mut u, m);
         self.set_identity(&mut u, &m.kind_body_08);
         u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));

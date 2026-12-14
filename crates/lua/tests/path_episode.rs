@@ -1,0 +1,205 @@
+//! The player's path episodes (0x06B5, 0x06BF), `PlayerPathLib.GetCurrentEpisode` and the `Game.PathEpisode` /
+//! `Game.PathMission` objects.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{
+    AnyMessage, PathEpisodeSnapshot, PathInitialization, PathMissionRecord, PathRefresh, PathSetCurrentEpisode,
+    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
+};
+use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
+use openstar_lua::zone::ZoneRow;
+use openstar_lua::{LuaRuntime, PathEpisodeLib, PathMissionLib, PlayerPathLib, Units};
+
+const PLAYER: u32 = 0x10;
+const EXILE: u16 = 167;
+
+fn mission(episode: u32, mission_type: u32, faction: u32, name: &str) -> PathMissionRow {
+    PathMissionRow { mission_type, display_type: 5, object_id: mission_type * 10 + faction, name: name.into(), episode, faction, ..Default::default() }
+}
+
+/// Episode 8 (Settler, zone 5) with missions 33 (Exile), 34 (Dominion), 35 (either), 36 (a Scientist scan
+/// checklist, type 14) and 38 (an Explorer mission, type 3); episode 9 with mission 37, which has a prerequisite;
+/// episode 10 of no path (5).
+fn data() -> PathData {
+    let mut d = PathData::default();
+    d.episodes.insert(8, PathEpisodeRow { name: "Settling In".into(), world_zone: 5, path_type: 1 });
+    d.episodes.insert(9, PathEpisodeRow { name: "Later".into(), world_zone: 5, path_type: 1 });
+    d.episodes.insert(10, PathEpisodeRow { name: "None".into(), world_zone: 5, path_type: 5 });
+    d.missions.insert(35, mission(8, 9, 0, "Either"));
+    d.missions.insert(33, mission(8, 9, 1, "Exile Depot"));
+    d.missions.insert(34, mission(8, 9, 2, "Dominion Depot"));
+    d.missions.insert(36, mission(8, 14, 0, "Scan It"));
+    d.missions.insert(38, mission(8, 3, 0, "Explore It"));
+    d.missions.insert(37, PathMissionRow { prerequisite: 77, ..mission(9, 9, 0, "Gated") });
+    d
+}
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    let zones = HashMap::from([(5, ZoneRow { name: "Algoroc".into(), ..ZoneRow::default() })]);
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_path_data(data()).with_world_zones(zones));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    rt.register(PathEpisodeLib).unwrap();
+    rt.register(PathMissionLib).unwrap();
+    rt.eval(
+        "t",
+        "require 'PlayerPathLib' require 'PathEpisode' require 'PathMission' Log = {} Obj = {} \
+         function Obj:OnPlayerPathRefresh() Log[#Log + 1] = 'refresh' end \
+         Apollo.RegisterEventHandler('PlayerPathRefresh', 'OnPlayerPathRefresh', Obj)",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
+    rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect()
+}
+
+fn log(rt: &LuaRuntime) -> String {
+    rt.fire_unit_events();
+    let v: String = rt.lua().load("local s = table.concat(Log, ' ') Log = {} return s").eval().unwrap();
+    v
+}
+
+/// An Exile player who is a Settler with Settler and Scientist unlocked.
+fn player(rt: &LuaRuntime, units: &Units) {
+    let m = RegisterWorldUnit {
+        unit_id: PLAYER,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        field_d8: EXILE,
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::RegisterWorldUnit(m));
+    units.set_player(Some(PLAYER));
+    let m = PathInitialization { active_path: 1, path_xp: [0; 4], unlocked_paths: 0b0110, last_change_days: 0.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    log(rt);
+}
+
+fn current(units: &Units, episode: u16) {
+    units.apply(&AnyMessage::PathSetCurrentEpisode(PathSetCurrentEpisode { zone_id: 0, episode_id: episode }));
+}
+
+fn record(mission_id: u16, complete: bool, state: u32) -> PathMissionRecord {
+    PathMissionRecord { mission_id, complete, progress: 0, state }
+}
+
+fn snapshot(units: &Units, episode: u16, missions: Vec<PathMissionRecord>) {
+    units.apply(&AnyMessage::PathEpisodeSnapshot(PathEpisodeSnapshot { episode_id: episode, missions }));
+}
+
+#[test]
+fn the_current_episode_is_nil_until_0x06bf_names_a_known_one() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode()"), ["Nil"]);
+    player(&rt, &units);
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode()"), ["Nil"]);
+    // No such episode, and one of no path: nothing changes and nothing fires.
+    current(&units, 99);
+    current(&units, 10);
+    assert_eq!(log(&rt), "");
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode()"), ["Nil"]);
+    // Without a snapshot the episode is created empty: two refreshes.
+    current(&units, 8);
+    assert_eq!(log(&rt), "refresh refresh");
+    assert_eq!(
+        eval(
+            &rt,
+            "local e = PlayerPathLib.GetCurrentEpisode() \
+             return e:GetName(), e:GetWorldZone(), e:GetPathType(), PathEpisode.is(e), PathEpisode.is({}), \
+               e == PlayerPathLib.GetCurrentEpisode()"
+        ),
+        ["String(\"Settling In\")", "String(\"Algoroc\")", "Integer(1)", "Boolean(true)", "Boolean(false)", "Boolean(true)"]
+    );
+    // Selecting it again finds it stored: one refresh.
+    current(&units, 8);
+    assert_eq!(log(&rt), "refresh");
+    // 0 clears it.
+    current(&units, 0);
+    assert_eq!(log(&rt), "refresh");
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode()"), ["Nil"]);
+}
+
+#[test]
+fn get_missions_lists_the_ones_the_player_sees_in_id_order() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    current(&units, 8);
+    // 34 is Dominion's, 38 an Explorer mission (not unlocked).
+    assert_eq!(
+        eval(
+            &rt,
+            "local ids = {} for _, m in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do \
+               ids[#ids + 1] = m:GetId() .. (PathMission.is(m) and '' or '?') end return table.concat(ids, ' ')"
+        ),
+        ["String(\"33 35 36\")"]
+    );
+    assert_eq!(
+        eval(&rt, "local m = PlayerPathLib.GetCurrentEpisode():GetMissions()[1] return m:GetEpisode():GetName()"),
+        ["String(\"Settling In\")"]
+    );
+}
+
+#[test]
+fn a_missions_state_comes_from_the_snapshot() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    snapshot(&units, 8, vec![record(33, false, 0), record(35, true, 0), record(36, false, 0)]);
+    assert_eq!(log(&rt), "refresh");
+    current(&units, 8);
+    log(&rt);
+    let ms = "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end ";
+    // 33: shown (3), 35: complete (4), 36: a scan checklist not yet revealed (1, read as 0).
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[33]:GetMissionState(), m[35]:GetMissionState(), m[36]:GetMissionState()")),
+        ["Integer(3)", "Integer(4)", "Integer(0)"]
+    );
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[33]:GetName(), m[33]:GetType(), m[33]:GetDisplayType(), m[33]:GetMapIcon()")),
+        ["String(\"Exile Depot\")", "Integer(9)", "Integer(5)", "String(\"sprMM_SmallIconSettler\")"]
+    );
+    // A hidden mission shows nothing.
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[36]:GetName(), m[36]:GetType(), m[36]:GetDisplayType(), m[36]:GetMapIcon()")),
+        ["String(\"\")", "Integer(28)", "Integer(-1)", "String(\"\")"]
+    );
+    // Revealed (state bit 0), the checklist is shown.
+    snapshot(&units, 8, vec![record(36, false, 1)]);
+    assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetMissionState(), m[33]:GetMissionState()")), ["Integer(3)", "Integer(0)"]);
+}
+
+#[test]
+fn a_repeated_mission_ends_the_snapshot_without_a_refresh() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    snapshot(&units, 8, vec![record(33, false, 0), record(33, true, 0), record(35, true, 0)]);
+    assert_eq!(log(&rt), "");
+    let episodes = units.path_episodes();
+    assert_eq!(episodes.episodes[&8].keys().copied().collect::<Vec<_>>(), [33]);
+    // An unknown episode installs nothing.
+    snapshot(&units, 99, vec![record(33, false, 0)]);
+    assert!(!units.path_episodes().episodes.contains_key(&99));
+}
+
+#[test]
+fn a_prerequisite_is_not_evaluated() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    current(&units, 9);
+    let err = rt.eval("t", "return PlayerPathLib.GetCurrentEpisode():GetMissions()").unwrap_err().to_string();
+    assert!(err.contains("prerequisite"), "{err}");
+}
+
+#[test]
+fn path_refresh_clears_the_episodes() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    current(&units, 8);
+    units.apply(&AnyMessage::PathRefresh(PathRefresh::default()));
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode()"), ["Nil"]);
+    assert!(units.path_episodes().episodes.is_empty());
+}

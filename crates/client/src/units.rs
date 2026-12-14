@@ -32,6 +32,8 @@ const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
+const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
+const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
@@ -110,6 +112,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut world_zones = HashMap::new();
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
+    let mut path_data = openstar_lua::path_episode::PathData::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -128,6 +131,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 world_zones = world_zone_rows(fs, &text);
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
+                path_data = path_tables(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -166,7 +170,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_world_zones(world_zones)
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
-        .with_path_levels(fs.map(path_levels).unwrap_or_default());
+        .with_path_levels(fs.map(path_levels).unwrap_or_default())
+        .with_path_data(path_data);
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
@@ -342,6 +347,51 @@ fn path_levels(fs: &FileSystem) -> openstar_lua::path::PathLevels {
         levels.entry(t.u32(r, path)).or_default().push((t.u32(r, xp), t.u32(r, level)));
     }
     levels
+}
+
+/// `PathEpisode.tbl` and `PathMission.tbl`, the static path data (`openstar_lua::path_episode`).
+fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::path_episode::PathData {
+    use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
+    let mut data = PathData::default();
+    if let Some(t) = table(fs, PATH_EPISODE) {
+        if let Some([id, name, zone, path]) =
+            columns(&t, PATH_EPISODE, ["ID", "localizedTextIdName", "worldZoneId", "pathTypeEnum"])
+        {
+            for r in 0..t.row_count {
+                let row = PathEpisodeRow { name: text(t.u32(r, name)), world_zone: t.u32(r, zone), path_type: t.u32(r, path) };
+                data.episodes.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, PATH_MISSION) {
+        let cols = [
+            "ID",
+            "pathMissionTypeEnum",
+            "pathMissionDisplayTypeEnum",
+            "objectId",
+            "localizedTextIdName",
+            "pathEpisodeId",
+            "pathMissionFlags",
+            "pathMissionFactionEnum",
+            "prerequisiteId",
+        ];
+        if let Some([id, kind, display, object, name, episode, flags, faction, prereq]) = columns(&t, PATH_MISSION, cols) {
+            for r in 0..t.row_count {
+                let row = PathMissionRow {
+                    mission_type: t.u32(r, kind),
+                    display_type: t.u32(r, display),
+                    object_id: t.u32(r, object),
+                    name: text(t.u32(r, name)),
+                    episode: t.u32(r, episode),
+                    flags: t.u32(r, flags),
+                    faction: t.u32(r, faction),
+                    prerequisite: t.u32(r, prereq),
+                };
+                data.missions.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    data
 }
 
 /// `CCStates.tbl` `localizedTextIdName` by `ID`, as text.

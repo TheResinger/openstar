@@ -7,8 +7,9 @@
 //! (`FUN_14056e380`). A unit's own path is 0x08B8 UnitPath's (`unit + 0x3700`), which `Unit:GetPlayerPathType`
 //! reads.
 //!
-//! Not yet: episodes (0x06B5, 0x06BF: `GetEpisodes`, `GetCurrentEpisode`), the Explorer, Scientist, Settler and
-//! Soldier state, and the level caps and costs.
+//! The episodes (0x06B5, 0x06BF, `GetCurrentEpisode`) are in [`crate::path_episode`].
+//!
+//! Not yet: `GetEpisodes`, the Explorer, Scientist, Settler and Soldier state, and the level caps and costs.
 
 use mlua::{Lua, MultiValue, Table, Value};
 use openstar_wire::{PathChangeResult, PathInitialization, PathUnlockResult, PathXp, UnitPath};
@@ -153,9 +154,10 @@ impl Units {
     }
 
     /// 0x06B4 (`0x1403ecc74` → `FUN_14056e380`): with a local player and a manager, clears the episodes and
-    /// clues (none are kept yet) and fires `PlayerPathRefresh`.
+    /// clues (no clues are kept yet) and fires `PlayerPathRefresh`.
     pub(crate) fn path_refresh(&self) {
         if self.player().is_some() && self.paths.borrow().is_some() {
+            self.clear_path_episodes();
             self.fire("PlayerPathRefresh", Vec::new());
         }
     }
@@ -226,6 +228,8 @@ impl ApiModule for PlayerPathLib {
                 Ok(MultiValue::from_vec(vec![Value::Boolean(bit)]))
             })?,
         )?;
+        // FUN_1406eda40: the current episode (`mgr + 0x58`), nil without a world player, manager or episode.
+        t.set("GetCurrentEpisode", lua.create_function(|lua, ()| Ok(crate::path_episode::current_episode(lua)))?)?;
         crate::catalog::set_library_constants(lua, &t, "PlayerPathLib")?;
         Ok(t)
     }

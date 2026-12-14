@@ -103,6 +103,8 @@ pub struct UnitState {
     pub path: u32,
     /// The premium tier (`unit + 0x1b2`): a player's from its 0x0262 body, and 0x097F's for the local player.
     pub premium_tier: u8,
+    /// The faction the unit was registered with (`unit + 0x110`, 0x0262 `initial_faction_id`, `Faction2.tbl`).
+    pub initial_faction: u32,
 }
 
 /// One cause of a crowd-control state on a unit (the entry `FUN_14045d440` builds).
@@ -279,6 +281,10 @@ pub struct Units {
     pub(crate) paths: RefCell<Option<crate::path::PlayerPaths>>,
     /// `PathLevel.tbl` per path.
     pub(crate) path_levels: crate::path::PathLevels,
+    /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
+    pub(crate) path_data: crate::path_episode::PathData,
+    /// The player's path episodes and the current one (`path_episode`).
+    pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
     /// The joined public events (`DAT_140c65980`).
     pub(crate) public_events: RefCell<std::collections::BTreeMap<u32, crate::public_event::PublicEventState>>,
     /// The match state (`DAT_140c65b98`).
@@ -349,6 +355,8 @@ impl Units {
             player_position: Cell::new([0.0; 3]),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
+            path_data: Default::default(),
+            path_episodes: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
             matching: RefCell::new(crate::matching::Matching::default()),
             public_events: RefCell::new(std::collections::BTreeMap::new()),
