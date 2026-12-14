@@ -4,7 +4,9 @@
 //! Each handler cites the client function it mirrors. Only the state the `Unit` methods read is kept; animation,
 //! UI events and the rest of what those handlers also do belong to their own systems.
 
+use openstar_rules::creature::effective_level;
 use openstar_rules::unit::PROPERTY_COUNT;
+use openstar_rules::UnitProperties;
 use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterWorldUnit};
 
 use crate::unit::{stat, UnitState, Units};
@@ -87,17 +89,19 @@ impl Units {
         true
     }
 
-    /// 0x0262 (`FUN_1403d9760`): a new unit from the default properties, then the server's stats and property
-    /// overrides. A unit already known under the id is replaced.
+    /// 0x0262 (`FUN_1403d9760` -> `FUN_140456960`): the server's stats first (`FUN_140458140`), then the unit's
+    /// base properties (`FUN_1404584b0`: synthesized from its `Creature2` row at its effective level, or the
+    /// defaults), then the server's property overrides. A unit already known under the id is replaced.
     fn register(&self, m: &RegisterWorldUnit) {
-        let mut u = UnitState::with_props(self.default_props().clone());
+        let mut u = UnitState::with_props(UnitProperties::zeroed());
         u.kind = m.kind_body_08.tag();
         u.creature_id = creature_id(&m.kind_body_08);
         // FUN_14045bcd0 at 0x1404578f0.
         u.tagger_unit_id = m.field_dc;
         u.tagger_group_id = m.field_e0;
         register_stats(&mut u, m);
-        // FUN_1400961d0 entries, applied by FUN_140466a90 after the defaults.
+        u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
+        // FUN_1400961d0 entries, applied by FUN_140466a90 after the base values.
         for p in &m.entries_a8 {
             if u32::from(p.property) < PROPERTY_COUNT {
                 u.props.set(p.property.into(), p.value);
@@ -107,13 +111,20 @@ impl Units {
     }
 }
 
-/// The `Creature2` id of a 0x0262 kind body, for the kinds that carry one.
+/// The `Creature2` id of a 0x0262 kind body (`FUN_140456960`'s `param_2[2]`): every kind that carries one; players,
+/// plugs and the kinds without a body have none.
 fn creature_id(body: &RegisterUnitKindBody) -> u32 {
     use RegisterUnitKindBody as K;
     match body {
-        K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c) => c.creature_record_id,
+        K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c)
+        | K::SimpleCollidable(c) => c.creature_record_id,
         K::Chest(r) | K::Destructible(r) | K::Door(r) | K::Harvest(r) | K::Corpse(r) | K::Mailbox(r)
-        | K::BindPoint(r) => r.creature_record_id,
+        | K::BindPoint(r) | K::DestructibleDoor(r) => r.creature_record_id,
+        K::Vehicle(v) | K::Taxi(v) => v.creature_record_id,
+        K::Mount(m) => m.creature_record_id,
+        K::InstancePortal(p) => p.creature_record_id,
+        K::PinataLoot(p) => p.creature_record_id,
+        K::ScanBot(b) => b.creature_record_id,
         _ => 0,
     }
 }
