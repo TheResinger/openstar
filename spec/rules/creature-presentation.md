@@ -1,0 +1,651 @@
+---
+title: Creature and NPC Presentation, Models, Scale, Nameplates, Modes, Emotes, Idle Animations, Corpses, and Loot Sparkle (Phase 1)
+status: derived
+date: 2026-11-22
+client_functions:
+  - FUN_14007c340
+  - FUN_140096fa0
+  - FUN_140097f70
+  - FUN_1401dab50
+  - FUN_1401db470
+  - FUN_1401dc0d0
+  - FUN_140200220
+  - FUN_14037a1d0
+  - FUN_14039d230
+  - FUN_1403a2060
+  - FUN_1403a6440
+  - FUN_1403a64f0
+  - FUN_1403a71f0
+  - FUN_1403da5c0
+  - FUN_1403da850
+  - FUN_1403dab40
+  - FUN_1403daf90
+  - FUN_1403db050
+  - FUN_1403dbb70
+  - FUN_1403dede0
+  - FUN_1403deec0
+  - FUN_1403df570
+  - FUN_1403dffa0
+  - FUN_140456960
+  - FUN_140458a40
+  - FUN_140459330
+  - FUN_14045a950
+  - FUN_14045b550
+  - FUN_14045ba60
+  - FUN_14045bac0
+  - FUN_14045bcd0
+  - FUN_14045bd30
+  - FUN_14045bf30
+  - FUN_14045c500
+  - FUN_14045e740
+  - FUN_14045ec90
+  - FUN_14045f080
+  - FUN_140466d20
+  - FUN_140466ec0
+  - FUN_1404670b0
+  - FUN_1404674c0
+  - FUN_140467f50
+  - FUN_14046c300
+  - FUN_14046c580
+  - FUN_14046c6a0
+  - FUN_14046c700
+  - FUN_14046cdc0
+  - FUN_14046e5f0
+  - FUN_14046e720
+  - FUN_140472590
+  - FUN_140472700
+  - FUN_140472d80
+  - FUN_140472e10
+  - FUN_140472f70
+  - FUN_1404739b0
+  - FUN_140474400
+  - FUN_140475ef0
+  - FUN_1404762c0
+  - FUN_140478fd0
+  - FUN_1404792b0
+  - FUN_140479560
+  - FUN_14047a060
+  - FUN_14047a940
+  - FUN_14047c210
+  - FUN_14047c320
+  - FUN_14047c750
+  - FUN_14047cab0
+  - FUN_14047ce20
+  - FUN_14047cf40
+  - FUN_14047f0c0
+  - FUN_14047f210
+  - FUN_14047f770
+  - FUN_14047fc40
+  - FUN_140482450
+  - FUN_140482720
+  - FUN_140482b70
+  - FUN_140482ea0
+  - FUN_1404836c0
+  - FUN_140483d20
+  - FUN_1404852b0
+  - FUN_140485490
+  - FUN_140485790
+  - FUN_1404cc0d0
+  - FUN_1404ccce0
+  - FUN_1404cd230
+  - FUN_1405b4ab0
+  - FUN_1405b5070
+  - FUN_1405d79f0
+  - FUN_1405d8110
+  - FUN_1405d8bd0
+  - FUN_1405fdfd0
+  - FUN_1405fe2f0
+  - FUN_140608850
+  - FUN_140609470
+  - FUN_140609d70
+  - FUN_14062d3f0
+  - FUN_1406481d0
+  - FUN_140649c40
+  - FUN_140649e20
+  - FUN_14064a260
+  - FUN_140652910
+  - FUN_140652b00
+  - FUN_140654c00
+  - FUN_140654ff0
+  - FUN_140656630
+  - FUN_1406567d0
+  - FUN_1406568b0
+  - FUN_140656960
+  - FUN_1406569f0
+  - FUN_140656a80
+  - FUN_1406612c0
+  - FUN_140661360
+  - FUN_140661420
+  - FUN_140715f60
+  - FUN_140716080
+  - FUN_1407162f0
+  - FUN_1407163d0
+  - FUN_1407166b0
+  - FUN_140716ac0
+  - FUN_1407171f0
+  - FUN_140722d30
+tables:
+  - Creature2.tbl
+  - Creature2Action.tbl
+  - Creature2ActionSet.tbl
+  - Creature2ActionText.tbl
+  - Creature2Affiliation.tbl
+  - Creature2ArcheType.tbl
+  - Creature2Difficulty.tbl
+  - Creature2DisplayGroupEntry.tbl
+  - Creature2DisplayInfo.tbl
+  - Creature2ModelInfo.tbl
+  - Creature2OutfitGroupEntry.tbl
+  - Creature2OutfitInfo.tbl
+  - Creature2Tier.tbl
+  - DyeColorRamp.tbl
+  - Emotes.tbl
+  - EmoteSequenceTransition.tbl
+  - Faction2.tbl
+  - Faction2Relationship.tbl
+  - FinishingMoveDeathVisual.tbl
+  - GameFormula.tbl
+  - ItemColorSet.tbl
+  - ItemDisplay.tbl
+  - ItemQuality.tbl
+  - LevelDifferentialAttribute.tbl
+  - LootPinataInfo.tbl
+  - LootSpell.tbl
+  - MaterialData.tbl
+  - ModelAttachment.tbl
+  - ModelSequence.tbl
+  - ModelSequenceByMode.tbl
+  - ModelSequenceBySeatPosture.tbl
+  - ModelSequenceByWeapon.tbl
+  - ModelSequenceTransition.tbl
+  - ModelSkinFX.tbl
+  - NPCGreeting.tbl
+  - Prerequisite.tbl
+  - Race.tbl
+  - SoundCombatLoop.tbl
+  - Spell4VisualGroup.tbl
+  - TargetMarker.tbl
+  - VisualEffect.tbl
+related_opcodes:
+  - 0x014E
+  - 0x014F
+  - 0x0183
+  - 0x01AD
+  - 0x0262
+  - 0x0355
+  - 0x037E
+  - 0x037F
+  - 0x0637
+  - 0x0638
+  - 0x0753
+  - 0x07EA
+  - 0x07F2
+  - 0x0876
+  - 0x0889
+  - 0x088C
+  - 0x089A
+  - 0x089F
+  - 0x08A1
+  - 0x08A5
+  - 0x08F4
+  - 0x0905
+  - 0x0931
+  - 0x0933
+  - 0x0934
+  - 0x0935
+  - 0x0936
+  - 0x0937
+  - 0x0938
+  - 0x093C
+  - 0x093E
+---
+
+# Creature and NPC Presentation, Models, Scale, Nameplates, Modes, Emotes, Idle Animations, Corpses, and Loot Sparkle
+
+While [creature-stats.md](creature-stats.md) specifies how the client synthesizes a creature's 197 combat properties, this document specifies **everything the WildStar client (`WildStar64.exe` Build 16042) reads to render, label, animate, interact with, kill, and loot creatures and NPCs in the world**:
+
+1. **`CCreatureDataManager` & `unit_kind` (`0..36`)** — `Creature2.tbl` validation, display/outfit weighted group caches, and the 37 wire unit kinds (`0x0262`) including the non-mortal bitmask (`0x1042ce5d12`).
+2. **Model, Display, Outfit, Equipment, Audio, AOI Fade & Scale** — `ActorDesc` assembly (`Creature2DisplayInfo`, `Creature2OutfitInfo`, `itemIdDisplayItemRight`, `Visual16` dye inheritance, portrait overrides), material audio, `creature2AoiSizeEnum` distance fade, and multiplicative scale + hit-radius + hover/fly offset math.
+3. **Nameplates, Level/Con, Difficulty/Elite/Risk, Disposition, Tagging & Activations** — `ShouldShowNamePlate`, `0x0889` `displayFlags` & `uiFlags`, the 24-row `Creature2Difficulty` matrix, `IsCertainDeath` (`GF 1317`), dynamic `Faction2` prerequisites and disposition colors, `IsTagged` / `IsHardKill` (`FUN_14045bd30`) vs. Lua `IsSoftKill` (`FUN_140661420 = !FUN_14045bd30`, `GF 957`), affiliations/titles, and the 102-entry Activation Table driving overhead `.m3` icons, rim highlights, and `CCalloutManager` prompts.
+4. **Unit Modes, States, Postures, Emotes, Idle Overrides, Speech Bubbles & `Creature2Action*`** — `EntityCommand` channels `5..7` (`Scale`, `State`, `Mode 0..3`), the 4-stage `ModelSequence` resolver, `0x093C` postures `0..13`, quest/event/`AnimationPriority` idle overrides, fidgets, `Emotes.tbl` + chair sit heights, `Creature2ActionSet`, and `Creature2ActionText` / `NPCGreeting` barks.
+5. **Death, Critical-Kill Gibs, Corpses, Loot Sparkle & Pinata / Vacuum Loot** — mortal vs. fake-dead (`uiFlags & 0x100`) vs. non-mortal deaths, `FinishingMoveDeathVisual.tbl` critical-kill gibs (`GF 487`), `Activation 0x40` (`"Loot"`) callouts, `0x07F2` radial pinata fountains, `LootPinataInfo.tbl` & cash-tier `Creature2` models, walkover auto-pickup (`GF 428`), and vacuum loot (`GF 326`, `GF 1107`, `0x08A5`).
+
+---
+
+## 1. Runtime Managers, `Creature2` Loading, and the 37 `unit_kind` Routes `[code][table][lua]`
+
+### 1.1 Client Presentation Managers `[code]`
+
+| Manager / Table | Global / Offset | Key Functions | Role |
+|---|---|---|---|
+| **`CCreatureDataManager`** | `DAT_140c65918` (`0xb8`B) | `FUN_140482b70`, `FUN_140482ea0`, `FUN_1404836c0`, `FUN_140483d20`, `FUN_140485790` | Validates `Creature2.tbl`, builds `0x1e0`-byte cached `CCreatureDef` records (`mgr + 0x20`), `Creature2DisplayGroupEntry` (`mgr + 0x50`) & `Creature2OutfitGroupEntry` (`mgr + 0x70`) cumulative-weight trees, `Creature2OverrideProperties` hash (`mgr + 0x90`), and sorted `Creature2Action` array (`mgr + 0x40`). |
+| **`CFactionManager`** | `DAT_140c65a50` | `FUN_140716ac0`, `FUN_1407171f0` | Caches `Faction2.tbl` parent chains and symmetric `(factionA, factionB) -> disposition` pairs from `Faction2Relationship.tbl`. |
+| **`CLootManager`** | `world + 0x7d90` | `FUN_1405fe2f0`, `FUN_1405fefc0`, `FUN_1405fdfd0` | Stores `0x58`-byte world `LootItem` records keyed by `loot_id` (`mgr + 0x28`), drives `Unit:GetLoot()`, `Activation 0x40`, and `GameLib.CanVacuum()`. |
+| **`CCalloutManager`** | `world + 0x73f8` | `FUN_140608850`, `FUN_140609470` | Renders world-space interaction callout brackets, sparkles, and prompt icons within `GF 429` (`40.0m`). |
+| **`CTargetMarkerManager`** | `world + 0x7df8` (`8` slots) | `FUN_140607310`, `FUN_140652cf0` | Maps `TargetMarker.tbl` IDs `1..8` (`unit + 0x170`) from group state (`0x0427`) and `Unit:SetTargetMarker` (`0x08F4`). |
+| **Activation Table** | `0x140c48150` (`102 x 0x48`B) | `FUN_14046c300`, `FUN_140479560`, `FUN_1404792b0`, `FUN_14047a060` | Static 102-slot table (`0x00..0x65`) evaluated into per-unit slots at `unit + 0x1914` (`stride 0x48`). |
+
+### 1.2 `Creature2.tbl` Startup Validation & Server Display-Group Contract `[code][table]`
+
+`FUN_140485790` validates every `Creature2.tbl` row on client startup:
+- `modelScale > 0.0` (`+0x38`; logs `"Creature Scale is zero"` otherwise) `[code]`.
+- `CreationTypeEnum < 26` (`+0x04`; logs `"CreationTypeEnum Out Of Range"` otherwise) `[code]`.
+- Non-zero `creature2DisplayGroupId` (`+0x2c`) resolving in `mgr + 0x50` (`"Missing DisplayGroup"`), valid `creature2ArcheTypeId` (`+0x20`), and valid optional `creature2DifficultyId` (`+0x1c`), `creature2OutfitGroupId` (`+0x30`), `tradeskillHarvestingInfoId` (`+0x2a4`), `creature2ResistId` (`+0x2ac`), and `unitVehicleId` (`+0x2b0`) `[code][table]`.
+
+**Critical Server Spawn Rule (`DisplayGroup` & `OutfitGroup` Resolution) `[code][table]`:**
+Although `CCreatureDataManager` builds cumulative-weight trees for `Creature2DisplayGroupEntry.tbl` (`mgr + 0x50`, sampled by `FUN_1404846c0`) and `Creature2OutfitGroupEntry.tbl` (`mgr + 0x70`), **normal world spawns via [0x0262 RegisterWorldUnit](../protocol/0x0262-RegisterWorldUnit.md) (`FUN_140456960`) do NOT roll `creature2DisplayGroupId` or `creature2OutfitGroupId` on the client** `[code]`:
+- For world units (`0x0262` and [0x0905 UnitModelUpdate](../protocol/0x0905-UnitModelUpdate.md)), the **server** must weighted-sample `Creature2DisplayGroupEntry.tbl` (by `creature2DisplayGroupId` and `weight`) and `Creature2OutfitGroupEntry.tbl` (by `creature2OutfitGroupId` and `weight`) at spawn time and send the chosen **`Creature2DisplayInfo.tbl` ID** (`display_info_id`, 17 bits -> `unit + 0xd08`) and **`Creature2OutfitInfo.tbl` ID** (`outfit_info_id`, 15 bits -> `unit + 0xd10`) on the wire `[code][table]`.
+- The client only samples `mgr + 0x50` locally in three internal cases: (1) caching a default `raceId` (`def + 0x15a`) in `FUN_140483d20`, (2) spawning client-side `PinataLoot` units (`unit_kind == 18`, `FUN_14047f770`), and (3) spawning vacuum fly-to-looter proxy models (`FUN_1403dab40`) `[code]`.
+
+### 1.3 Complete `unit_kind` (`0..36`) Dispatch, Lua `Unit:GetType()`, and Non-Mortal Bitmask `[code][lua]`
+
+`0x0262` carries a 6-bit `unit_kind` (`0..36`, stored at `unit + 0x80`). `FUN_140456960` (setup) and `FUN_140649e20` (`Unit:GetType()`) map all 37 values, while `FUN_140456960`, `FUN_14045ec90`, and `FUN_1405d79f0` test the **64-bit non-mortal bitmask `0x1042ce5d12`** (`kinds 1, 4, 6, 8, 10, 11, 12, 14, 15, 18, 19, 22, 23, 27, 30, 36`):
+
+| `unit_kind` | Lua `Unit:GetType()` | `0x0262` Body Codec | Non-Mortal (`0x1042ce5d12`) | Presentation & Setup Notes (`FUN_140456960`, `FUN_140458a40`) |
+|---:|---|---|:---:|---|
+| `0` | `"NonPlayer"` | `18b creature_id, i8 quest_obj_bit` | No | Standard creature / NPC (`CreationTypeEnum == 0`). Auto-dies when `health == 0`. |
+| `1` | `"Chest"` | `18b creature_id` | **Yes** | Lootable chest/container; activates slot `0x40` (`"Loot"`). |
+| `2` | `"Destructible"` | `18b creature_id` | No | Destructible prop; mortal (dies at `health == 0`). |
+| `3` | `"Vehicle"` | `18b creature_id, 14b vehicle_id, passengers` | No | Multi-seat vehicle (`UnitVehicle.tbl` at `unit + 0xb8`). |
+| `4` | `"Door"` | `18b creature_id` | **Yes** | Door / boss barrier prop (normally bound via `0x0262.variant_f0` tag `1` to a static `.area`/`.dgn` `CWorldProp`); posture `3` (`AP_State0`) enables collision and `4` (`AP_State1`) opens/disables collision (`FUN_14045bf30`, `FUN_14046cdc0` -> `FUN_14037a1d0`; see [doors-and-barriers.md](doors-and-barriers.md)). |
+| `5` | `"Harvest"` | `18b creature_id` | No | Tradeskill harvest node (`tradeskillHarvestingInfoId`); live `0x07F2` erupts pinata immediately; `FUN_14045bd30` (`IsHardKill`) = `1`, so Lua `Unit:IsSoftKill()` (`FUN_140661420`) is always `false`. |
+| `6` | `"Corpse"` | `18b creature_id` | **Yes** | Static decorative corpse prop. |
+| `7` | `"Mount"` | `18b creature_id, 14b vehicle_id, u32 owner_id, passengers` | No | Player mount; nameplate hidden while occupied in seat `(0, 0)`. |
+| `8` | `"Collectible"` | `18b creature_id, i8 quest_obj_bit` | **Yes** | Collectible object; activates slot `0x18` (`24`). |
+| `9` | `"Taxi"` | `18b creature_id, 14b vehicle_id, passengers` | No | Flight-path taxi (`vehicleTypeEnum == 5`, postures `3`/`4`/`13`). |
+| `10` | `"Simple"` | `18b creature_id, i8 quest_obj_bit` | **Yes** | Lightweight non-combat prop/NPC; sets `unit + 0x38 = clamp_u16(Creature2.minLevel)`. |
+| `11` | `"Platform"` | `18b creature_id, i8 quest_obj_bit` | **Yes** | Moving platform (`EntityCommand` type `1` `SetPlatform`). |
+| `12` | `"Mailbox"` | `18b creature_id` | **Yes** | Mailbox prop (`Activation 0x44` when `CreationTypeEnum == 12`). |
+| `13` | `"Turret"` | `18b creature_id, i8 quest_obj_bit` | No | Combat turret; mortal. |
+| `14` | `"InstancePortal"` | `18b creature_id, u32 lifetime_ms` | **Yes** | Instance portal (`instancePortalId`, `Activation 0x24`). |
+| `15` | `"Plug"` | `14b socket, 15b plug, 6b flags` | **Yes** | World/housing plug. |
+| `16` | `"Residence"` | `18b creature_id` | No | Housing residence unit. |
+| `17` | `"StructuredPlug"` | `18b creature_id, 2b, 14b` | No | Warplot / structured plug. |
+| `18` | `"PinataLoot"` | `18b creature_id, u32 static_id, u32 count, 4b type` | **Yes** | Ground loot drop (normally spawned client-side by `0x07F2` `FUN_14047f770`). |
+| `19` | `"BindPoint"` | `18b creature_id` | **Yes** | Transmat / bind point (`bindPointId`, `Activation 0x26`). |
+| `20` | `"Player"` | Player body (`FUN_1400962d0`) | No | Player character (`unit_id` has high bits `0x40000000` in retail `[candidate]`). |
+| `21` | `"HiddenSpell"` | `18b creature_id` | No | Invisible spell caster/proxy unit. |
+| `22` | `"Trigger"` | Trigger volume array (`FUN_1400965c0`) | **Yes** | Client volume trigger. |
+| `23` | `"Ghost"` | Character-like body (`FUN_140096970`) | **Yes** | Ghost / spectator humanoid unit (grouped with `Player` `20` in Con checks). |
+| `24` | `"Pet"` | `18b creature_id, u32 owner_id, 15b, wstring` | No | Combat/vanity pet (`owner_id` at `unit + 0xc0`). |
+| `25` | `"Esper Pet"` | `18b creature_id, u32 owner_id, 15b` | No | Esper summoned pet (`owner_id` at `unit + 0xc0`). |
+| `26` | `"World object"` | `1b flag` | No | Minimal world object. |
+| `27` | `"Scanner"` | Scanner body (`FUN_140096d30`) | **Yes** | Scientist scan bot. |
+| `28` | `"Camera"` | `1b flag` | No | Cinematic/cutscene camera unit. |
+| `29` | `"Trap"` | `18b creature_id, u32 aux` | No | Ground trap unit. |
+| `30` | `"DestructibleDoor"` | `18b creature_id` | **Yes** | Door whose collision toggles with posture `3` (`FUN_14045bf30`). |
+| `31` | `"Pickup"` | Pickup body (`FUN_140096db0`) | No | Buff/orb pickup. |
+| `32` | `"SimpleCollidable"` | `18b creature_id, i8 quest_obj_bit` | No | Collidable prop. |
+| `33` | `"HousingMannequin"` | `18b creature_id` | No | Costume mannequin (`Activation 0x41`/`0x50`). |
+| `34` | `"HousingHarvestPlug"` | `FUN_140096e20` | No | Housing harvest node plug. |
+| `35` | `"HousingPlant"` | `FUN_140096e20` | No | Housing garden plant (note: `FUN_140649e20` shares `"Lockbox"` fallback on `35`/`36` in switch `[code]`). |
+| `36` | `"Lockbox"` | `FUN_140096e80` | **Yes** | Lockbox container (`Creature2.flags & 0x400` sets `FUN_14045bd30 = 1`, gating `Interact` to owner in `FUN_140479560`). |
+
+Units whose `unit_kind` bit is `1` in `0x1042ce5d12` **never** auto-set `is_dead` (`unit + 0x250 = 1`) when `health == 0` on spawn (`FUN_140456960`), ignore `FUN_14045ec90(unit, 1)` death transitions, and never gib (`FUN_1405d79f0`) `[code]`.
+
+---
+
+## 2. Model, DisplayInfo, Outfit, Weapons, Audio, AOI Fade, and Scale `[code][table]`
+
+### 2.1 Four-Route `ActorDesc` Construction (`FUN_140466ec0` & `FUN_1401dab50`) `[code][table]`
+
+`FUN_140466ec0` builds the `0xf0`-byte `ActorDesc` passed to the model/costume engine (`unit + 0xcc0`) using four mutually exclusive priority branches:
+
+1. **`PinataLoot` (`unit_kind == 18`)**:
+   - Base `.m3`: `Art\Icon\Animation\Default\Icon_Animation_Default_000.m3` at scale `1.0` (`FUN_140466ec0`) `[code]`.
+   - `FUN_140467f50` attaches the resolved item/coin `.m3` (`Creature2DisplayInfo.assetPath` or `ItemDisplay`) to **`ModelAttachment` `168` (`ICON`)**, and attaches either `ItemQuality.AssetPathDieModel` (when `needs_roll != 0`) or `Art\Icon\Attachment\QuestBang\Icon_Attachment_QuestBang_000.m3` (quest item) to **`ModelAttachment` `22` (`FX_MISC02`)** `[code][table]`.
+2. **Explicit Model Path Override (`unit + 0xd20 != NULL`)**:
+   - Uses the custom UTF-16 `.m3` path at `unit + 0xd20` with base scale `1.0` `[code]`.
+3. **`Creature2DisplayInfo` Route (`unit + 0xd08 != NULL`, standard for all creatures & NPCs)**:
+   - Calls `FUN_1401dab50(actorDesc, displayInfo, creatureDef ? creatureDef->modelScale : 1.0f)`, copying from `Creature2DisplayInfo.tbl` (`row` at `unit + 0xd08`) `[code][table]`:
+     - **Composite model scale**: `actorDesc.scale = Creature2.modelScale (+0x38) * Creature2DisplayInfo.scale (+0x88)` `[code][table]`.
+     - **Base rig & identity**: `assetPath` (`+0x08`), `raceId` (`+0xb8`, `Race.tbl` humanoid rig when `assetPath` is empty, e.g., dressed NPCs), `sex` (`+0xbc`: `0` Male, `1` Female, `2` Neutral) `[code][table]`.
+     - **Textures & meshes**: up to 6 texture overrides (`assetTexture00..05` `+0x10..0x38` paired with `modelTextureId00..05` `+0x98..0xac`) and up to 16 mesh group toggles (`modelMeshId00..15` `+0x110..0x14c`) `[code][table]`.
+     - **Color / bone customization**: 6 scalar values (`+0x40..0x54`, skin/eye/hair color shifts) `[code][table]`.
+     - **Shader Skin FX & Materials**: `modelSkinFXId` / `skinFXName` (`+0x58`, `+0x60`; `ModelSkinFX.tbl` defines suffixes `1 = "_Death"`, `2 = "_GradVertical"`, `3 = "_GradHorizontal"`) and 4 `(slot, MaterialData.tbl)` override pairs (`+0x64..0x80` targeting material slots `1`, `3`, `5`, and `0x7fffffff` all-slots) `[code][table]`.
+4. **Humanoid / Player Race Fallback (`unit + 0xd08 == NULL`)**:
+   - Builds a `Race.tbl` (`unit + 0xd8`) + `gender` (`unit + 0x34`) humanoid rig at scale `1.0` and, **iff `unit + 0xf0 == 0`** (`!is_morphed` from `0x0905`), applies the float array at `unit + 0xd28` (`ModelBone` face/body sliders from `0x0262` or [0x0931 UnitIdListUpdate](../protocol/0x0931-UnitIdListUpdate.md)) into `actorDesc + 0xb0..0xb8` `[code]`.
+
+### 2.2 Visual Layering Order, Weapons, Dyes, and Portrait Overrides `[code][table]`
+
+Whenever a unit spawns or receives `0x0905`, `FUN_1404674c0` layers `ItemDisplay.tbl` visuals onto the costume (`FUN_140466d20`) in strict bottom-to-top order (later steps overwrite earlier ones on the same visual slot) `[code][table]`:
+
+1. **`Creature2DisplayInfo` Innate Item Displays**: `itemDisplayId00..19` (`+0xc0..0x10c`, 20 slots) applied with `dye_data = 0` (used for NPC hair, ears, facial hair, horns, or baked creature armor pieces) `[code][table]`.
+2. **`Creature2OutfitInfo` Dressed NPC Gear (`unit + 0xd10`)**: `itemDisplayId00..05` (`+0x04..0x18`, 6 slots) paired with `itemColorSetId00..05` (`+0x1c..0x30`, `ItemColorSet.tbl` -> `DyeColorRamp.tbl` 3-channel packed 10-bit RGB via `FUN_1401dc0d0`) `[code][table]`.
+3. **`Creature2.itemIdDisplayItemRight` (`+0x1a8` in `Creature2.tbl` / `def + 0x154`)**: if non-zero, resolves `Item2.tbl -> ItemDisplay.tbl` and equips it into **visual slot `0x14` (`20`, right-hand weapon)** with `dye_data = 0` `[code][table]`. *(Note: `Creature2.tbl` has no left-hand weapon column; dual-wield or off-hand NPC visuals must be supplied in `Creature2DisplayInfo`, `Creature2OutfitInfo`, or wire `Visual16` entries `[code][table]`.)*
+4. **Wire `Visual16` Overrides (`0x0262` `entries_b8`, `0x0905` `visuals`, [0x0933 UnitVisualSlotsUpdate](../protocol/0x0933-UnitVisualSlotsUpdate.md))**:
+   - Each `Visual16` carries `{ 7b slot, 15b item_display_id, 14b item_color_set_id, u32 dye_data }` (`_STRUCTS.md`) `[code]`.
+   - **Dye Inheritance Rule (`FUN_1403dbb70` / `FUN_1401dc0d0`)**: a dye word packs three 10-bit `DyeColorRamp.tbl` IDs (`bits 0..9`, `10..19`, `20..29`) plus sign bit `31` (`0x80000000`). When `(int32)dye_data >= 0`, `0x0905` uses the `ItemColorSet.tbl` (`item_color_set_id`) colors directly; when `(int32)dye_data < 0` (bit `31` set), custom dye channels apply and **any zero 10-bit channel (`0x3ff`, `0xffc00`, `0x3ff00000`) inherits its default ramp ID from `item_color_set_id`** `[code][table]`.
+
+**Portrait Costume Override (`FUN_1404670b0`) `[code][table]`:**
+If `Creature2.creature2DisplayInfoIdPortraitOverride` (`+0x2b4`, stored at `def + 0x164`) is non-zero, `FUN_1404670b0` constructs a separate portrait-only costume at `unit + 0xcc8` (read by `CostumeWindow` / `TargetFrame` 3D portraits) so giant or non-humanoid bosses frame cleanly in UI portraits without altering their world model `[code][table]`.
+
+### 2.3 Audio Materials & AOI View-Distance Fade `[code][table]`
+
+- **Footsteps (`FUN_140472700`)**: defaults to `Creature2DisplayInfo.itemVisualTypeIdFeet` (`+0xb0`), overridden if visual slot `5` (boots) equips an `ItemDisplay` with a non-zero `itemVisualTypeId` `[code][table]`.
+- **Weapon Impact / Swing Audio (`FUN_140472d80`, `unit + 0x1590`)**: reads `Creature2.soundImpactDescriptionIdOrigin` (`+0x1b4`) -> fallback `Creature2ArcheType + 0x04` -> overridden by visual slot `0x14` (`20`, weapon) `[code][table]`.
+- **Armor Hit Audio (`FUN_140472e10`, `unit + 0x1594`)**: reads `Creature2.soundImpactDescriptionIdTarget` (`+0x1b8`) -> fallback `Creature2ArcheType + 0x08` -> overridden by visual slot `1` (chest) `[code][table]`.
+- **Combat Loop & Aware/Aggro Audio (`FUN_140472f70`)**: reads `Creature2.soundCombatLoopId` (`+0x1c0`, fallback `Creature2ModelInfo + 0x18` via `SoundCombatLoop.tbl`), `soundEventIdAggro` (`+0x1ac`), `soundEventIdAware` (`+0x1b0`), and `unitVoiceTypeId` (`+0x250`) `[code][table]`.
+- **AOI Distance Opacity Fade (`FUN_140459330`)**: for normal `unit + 0x16f0 != NULL` actors without the player ID prefix (`(unit_id & 0xc0000000) != 0x40000000`), maximum draw distance in XZ meters is governed by `Creature2.creature2AoiSizeEnum` (`+0x14`, cached at `def + 0x0c`; default `2` when `def == NULL`, base `_DAT_140c45798 = 32.0f`) `[code][table]`:
+  $$D_{\max} = 32.0 \times 2^{(\text{creature2AoiSizeEnum} \,\&\, 0x1f)} \quad (\text{enum } 0 \to 32\text{m},\; 1 \to 64\text{m},\; 2 \to 128\text{m},\; 3 \to 256\text{m},\; 4 \to 512\text{m},\; 5 \to 1024\text{m})$$
+  Opacity fades linearly from `1.0` at $0.9 \times D_{\max}$ to `0.0` at $1.0 \times D_{\max}$ (`FUN_140459330`). Server AOI cull radii per `creature2AoiSizeEnum` should be $\ge D_{\max}$ so creatures fade smoothly rather than popping in/out inside $0.9 \, D_{\max}$ `[code][table]`. **Exception (`0x0262.variant_f0` tag `1` static `CWorldProp` doors/barriers):** `FUN_140459330` returns early (`0x140459985`) when `unit + 0x16f0 == NULL`, so `variant_f0`-bound `.area`/`.dgn` props (`unit + 0x16f8`) **never** fade at $D_{\max}$ and instead render out to `CScene`'s `640.0 m+` view distance (`0x140c42a10`) — keep `Door` (`4`) / `DestructibleDoor` (`30`) units registered instance-wide in dungeons/raids/instances (never send `0x0355` at `176 m`; see [doors-and-barriers.md](doors-and-barriers.md#44-far-door-visibility-creature2creature2aoisizeenum-and-aoi-retention-rules-176-m-fix-codetable)) `[code][table]`.
+
+### 2.4 Scale, Hit-Radius, and Ground-Offset Composition `[code][table]`
+
+Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
+
+1. **Innate & Mount Scale (`FUN_14047a940`) `[code][table]`**:
+   $$S_{\text{base}}(u) = \underbrace{\text{Creature2.modelScale}}_{\text{default } 1.0} \times \underbrace{\text{Creature2DisplayInfo.scale}}_{\text{default } 1.0} \times S_{\text{mount}}(u)$$
+   where $S_{\text{mount}}(u) = \text{Race.mountScaleMale}$ (`+0x70`) or `mountScaleFemale` (`+0x74`) if $u$ is a `Mount` (`unit_kind == 7`) with a rider in seat `0` whose `UnitVehicle` flags (`+0x10`) lack bit `0x8000`, else `1.0` `[code][table]`.
+2. **Runtime World Transform Scale (`FUN_1405b5070` -> `unit + 0x110c` / `+0x12c4`) `[code][table]`**:
+   $$S_{\text{world}}(u) = \max\!\Big(0.001,\; S_{\text{base}}(u) \times \underbrace{S_{\text{cmd}}(u)}_{\text{unit+0x10e0}} \times \underbrace{S_{\text{spell}}(u)}_{\text{unit+0xe8c}}\Big)$$
+   - **`S_cmd` (`unit + 0x10e0`, default `1.0`)**: driven by `EntityCommand` `22` (`SetScale`, IEEE-754 binary16 `u16` unpacked via `FUN_1401c9770`, `FUN_140715f60`) and `23` (`SetScaleKeys`, `FUN_140716080`); when no scale track is active, `FUN_1407162f0` smoothly blends `unit + 0x10e0` back to `1.0` at `2.0 / s` `[code]`.
+   - **`S_spell` (`unit + 0xe8c`, default `1.0`)**: driven by `Spell4Effects` `Scale` (`effectType = 19`, `FUN_1405d8bd0`), blending over `GF 189` (`0.1` of duration) or `GF 191` (`1000 ms` when permanent) `[code][table]`.
+3. **Hit Radius (`FUN_14047aa4c` / `FUN_140459330`) `[code][table]`**:
+   $$R_{\text{hit}}(u) = S_{\text{base}}(u) \times \begin{cases} \text{Creature2DisplayInfo.hitRadius (+0x8c)} & \text{if DisplayInfo} \neq \text{NULL} \\ \text{Race.unitRadius (+0x28)} & \text{otherwise} \end{cases}$$
+   $R_{\text{hit}}(u)$ governs melee/spell range edge-to-edge checks, walkover auto-pickup radius, `FinishingMoveDeathVisual` size matching, and callout bounds `[code][table]`.
+4. **Locomotion Vertical Ground Offset (`FUN_1405b5070`) `[code][table]`**:
+   Added to world `Y` based on locomotion `mode` (`unit + 0x1088`):
+   - `mode == 0` (`Land`): `+0.0m`
+   - `mode == 1` (`Swim`): `+1.0m` (or `Creature2DisplayInfo.swimWaterDepth` `+0xb4` for submergence checks)
+   - `mode == 2` (`Hover`): `+Creature2DisplayInfo.groundOffsetHover` (`+0x150`; `-1.0` sentinel = no extra offset)
+   - `mode == 3` (`Fly`): `+Creature2DisplayInfo.groundOffsetFly` (`+0x154`; `-1.0` sentinel = no extra offset) `[code][table]`.
+
+---
+
+## 3. Nameplate Rules, Level/Con, Difficulty/Elite/Risk, Disposition, Tagging & Activations `[code][table][lua]`
+
+### 3.1 Nameplate Visibility, Attachment, and `0x0889` Display / UI Flags `[code][table][lua]`
+
+> See [nameplate-placement.md](nameplate-placement.md) for the complete C++ `Apollo.WorldFixedWindow` (`FUN_1406c2fc0`) projection pipeline, `ModelAttachment` (`1 = NAME` vs. ground-root `unit + 0x11e0` fallback) and scale rules, `TargetFrame` / `CostumeWindow` (`ModelCamera.tbl` + `ModelBounds`) framing, and the `0x0262.unknown_90` (`spawn_server_time_ms`) + world-entry / relog / AOI packet-ordering contract.
+
+- **`Unit:ShouldShowNamePlate()` (`FUN_140649c40`)**: returns `false` if `(unit->creatureDef != NULL && (unit->uiFlags & 0x20) != 0)` (`HideNameplate`), or if `unit_kind == 7` (`Mount`) is currently ridden in seat `(0, 0)` `[code]`.
+- **Carbine `Nameplates.lua` Anchor & Culling**: attaches each nameplate window to **`ModelAttachment` `1` (`NAME`)** (`nAttachmentId = 1`), hides nameplates beyond `70m` (`fMaxRange = 70.0`), when `tUnit:IsOccluded()`, when `tUnit:IsDead()`, or after `"UnitGibbed"` (`bGibbed = true`) `[lua]`.
+- **Display & UI Flag Words (`unit + 0x24` and `unit + 0x28`, updated live by [0x0889 UnitDisplayFlags](../protocol/0x0889-UnitDisplayFlags.md) `FUN_1403dede0`) `[code][table][lua]`**:
+  - `unit + 0x24` (`displayFlags`):
+    - `0x00000001`: Non-selectable by mouse click / hover (`FUN_14055b0e0`).
+    - `0x00000008`: **Static Con / Scaled Unit** (`FUN_1404cd230` overrides level differential with `GF 717`/`719`, and `FUN_140563ad0` scales damage floaters by `raw_damage / raw_scaled_damage`).
+  - `unit + 0x28` (`uiFlags`, seeded on spawn from `Creature2.uiFlags` at `+0x154`; note Pinata/Chest props commonly set `uiFlags = 47 = 0x2F` = `HideVitals | HideFocus | HideLevel | 0x08 | HideNameplate`):
+    - `0x00000001`: `HideVitals` (`GetHealth` / `GetShieldCapacity` / `GetAbsorptionValue` return `nil`).
+    - `0x00000002`: `HideFocus` (`GetFocus` returns `nil`).
+    - `0x00000004`: `HideLevel` (`GetLevel` returns `nil` -> `"??"`/blank level).
+    - `0x00000010`: **`IsRare`** (`Unit:IsRare()` `FUN_1406568b0` returns `true`).
+    - `0x00000020`: **`HideNameplate`** (`Unit:ShouldShowNamePlate()` returns `false` for creatures).
+    - `0x00000040`: **`IsElite`** (`Unit:IsElite()` `FUN_1406567d0` returns `true`).
+    - `0x00000080`: Conditional interactability gate (`FUN_14046c6a0`).
+    - `0x00000100`: **Fake-Dead / Corpse Presentation** (toggling on sets `unit + 0x1348 = 1`, `health = 0`, and zeroes vital/resource floats without killing a non-mortal prop; toggling off restores `unit + 0x1348 = 0`).
+    - `0x00001000`: **`NoGib`** (prevents `FinishingMoveDeathVisual` gibbing on critical kills in `FUN_1405d79f0`).
+    - `0x00004000`: **Untargetable** (blocks targeting and immediately clears local player's target if selected).
+    - `0x00008000`: Collectible world-transform flag (`FUN_140458a40`).
+    - `0x00020000`: Activates `Activation 0x41` (`Mannequin`, `FUN_140479560`).
+    - `0x00040000`: Enables `Creature2ActionSet` state evaluation (`FUN_14047c750`, `FUN_1403dbb70`).
+
+### 3.2 Difficulty Matrix (`Creature2Difficulty.tbl`), Rank, Eliteness, Archetype & "Prime" `[code][table][lua]`
+
+`Creature2Difficulty.tbl` contains **24 rows (`ID 1..24`)** organized as a $4 \times 6$ grid of **Eliteness (Group Tier)** $\times$ **Rank**:
+
+- **`Unit:GetRank()` (`FUN_1406569f0` / `FUN_14045ba60`)**: for `1 <= difficultyId <= 24`, returns `(difficultyId - 1) % 6` (or `5` if `> 24`):
+  - `0 = Fodder`, `1 = Minion`, `2 = Standard`, `3 = Champion`, `4 = Superior`, `5 = Elite` (`Unit.CodeEnumRank`) `[code][lua]`.
+- **`Unit:GetEliteness()` (`FUN_140656960`)**: returns `clamp(floor((difficultyId - 1) / 6), 0, 3)`:
+  - `0 = Solo` (`ID 1..6`, `groupValue = 0`), `1 = Group` (`ID 7..12`, `groupValue = 5`), `2 = SmallRaid` (`ID 13..18`, `groupValue = 20`), `3 = LargeRaid` (`ID 19..24`, `groupValue = 40`) `[code][table][lua]`.
+- **`Unit:GetGroupValue()` (`FUN_140656a80`)**: returns `Creature2Difficulty.groupValue` (`+0x14`: `0`, `5`, `20`, or `40`), displayed as the `"5+"` / `"20+"` / `"40+"` badge on `TargetFrame.lua` and `Nameplates.lua` `[code][table][lua]`.
+- **`Unit:GetCreatureRisk()` (`FUN_140654ff0`)**: maps `Rank` `0..1 -> 1` (Low), `2..3 -> 2` (Medium), `4..5 -> 3` (High) `[code]`.
+- **`Unit:IsElite()` (`FUN_1406567d0`)**: returns `true` iff `(unit.uiFlags & 0x40) != 0 || archetypeId == 12 (Elite) || archetypeId == 31 (MiniBoss)` `[code][table]`.
+- **`Unit:GetArchetype()` (`FUN_14064a260`)**: exposes `Creature2ArcheType.tbl` localized name and icon (`Nameplates.lua` suppresses `"icon_archetype_blank"` on row `20 = Minion`) `[code][table][lua]`.
+- **Phase-1 "Prime" Terminology Note `[code][lua]`**: Build 16042 (`1.5.1.16042`, Drop 6 / F2P) predates the Primal Matrix `PrimeLevel` creature-scaling table (only dungeon/raid leaderboard structs carry a `prime_level` field, which is `0` in Phase 1). In Phase-1 UI (`TargetFrame.lua` `ktRankDescriptions`), "Prime" / Champion-tier creatures are represented via `Rank 3..5` (`Champion`, `Superior`, `Elite`), `groupValue >= 5` (`5+` Group / `20+` Raid), `IsElite()`, and `IsRare()` `[code][lua]`.
+
+### 3.3 Level, Con Differential (`LevelDifferentialAttribute.tbl`), and `Unit:IsCertainDeath()` `[code][table][lua]`
+
+1. **Con Differential & Color (`FUN_1404ccce0`, `FUN_1404cd230`) `[code][table]`**:
+   - For dynamic units (`(unit.displayFlags & 0x08) == 0`), computes:
+     $$\Delta L = \text{clamp}\big((L_{\text{target,eff}} - L_{\text{viewer,eff}}) + (\text{includeRank} \;?\; \text{Rank}(u) : 0),\; \text{GF 780 } (-7),\; \text{GF 781 } (+7)\big)$$
+   - If `(target.displayFlags & 0x08) != 0` (Static Con), uses `GF 717` (`0` vs players) or `GF 719` (`0` vs NPCs) `[code][table]`.
+   - `LevelDifferentialAttribute.tbl` maps $\Delta L$ to 9 Con bands (`Unit:GetLevelDifferential()`):
+     - `<= -4`: `1` Grey (`ff9aaea3`, trivial / 0 XP)
+     - `-3`: `2` Green | `-2`: `3` Cyan | `-1`: `4` Blue | `0`: `5` White | `+1`: `6` Yellow | `+2`: `7` Orange | `+3`: `8` Red | `>= +4`: `9` Magenta (`Impossible`) `[code][table][lua]`.
+2. **`Unit:IsCertainDeath()` ("??" Skull Replacement, `FUN_140654c00` & `FUN_14045b550`) `[code][table][lua]`**:
+   - Returns `false` in PvP worlds (`World.type` `3`, `8`, `9`) or if the target is player-controlled/player-owned `[code]`.
+   - Otherwise reads **`GameFormula` `1317` (`0x525`)** (`dataint0 = 4`, `datafloat0 = 0.75`, `datafloat01 = 10.0`, `datafloat02 = 4.0`, `datafloat03 = 4.0`) and compares viewer power $P_{\text{player}}$ against creature danger $D_{\text{unit}}$ (`FUN_14045b550`):
+     $$P_{\text{player}} = 4 + \max\!\left(L_{p,\text{eff}},\; L_{p,\text{eff}} + \frac{\text{ilvl}_{\text{avg}} - \text{ilvl}_{\text{expected}}(L_{p,\text{eff}})}{10.0}\right) + 4.0 \times N_{\text{party}}$$
+     $$D_{\text{unit}} = (L_{u,\text{eff}} + \text{Difficulty.rankValue}) \times \text{Tier.conMultiplier} \times (\text{tierId} == 30 \;?\; 0.75 : 1.0) + 4.0 \times \text{Difficulty.groupValue}$$
+   - If $P_{\text{player}} \le D_{\text{unit}}$, `Unit:IsCertainDeath()` returns `true`, and `Nameplates.lua` / `TargetFrame.lua` replace the numeric level with `"??"` and the Certain Death skull icon `[code][table][lua]`.
+
+### 3.4 Faction Resolution, Disposition Colours, Affiliation/Titles, and Tagging `[code][table][lua]`
+
+- **Dynamic Creature Faction (`FUN_14046c580` & `0x0262` / [0x0935 UnitStatFloat](../protocol/0x0935-UnitStatFloat.md)) `[code][table]`**:
+  - Each `CUnit` holds base faction `unit + 0x110` (`0x0262.initial_faction_id`) and effective faction `unit + 0x118` (`0x0262.faction_id`).
+  - `Creature2` also supports up to 4 client-evaluated faction overrides (`def + 0xc0`: 4 pairs of `(prerequisiteId, faction2Id)` at `Creature2 + 0x3c..0x58`; fallback `Creature2.factionId` `+0x190`, ultimate fallback `GF 414` = `8` / code fallback `169`) `[code][table]`.
+- **Disposition (`Unit:GetDispositionTo(other)`, `FUN_14045a950`) `[code][table]`**:
+  Returns `Unit.CodeEnumDisposition`: **`0 = Hostile`**, **`1 = Neutral`**, **`2 = Friendly`**, **`3 = Unknown`**, evaluated in strict precedence:
+  1. Active duel opponent -> `0` (`Hostile`).
+  2. Per-unit explicit hostility tree (`unit + 0x150`) -> `0` (`Hostile`).
+  3. Same group/raid -> `2` (`Friendly`).
+  4. `CFactionManager` (`FUN_1407171f0`): walks `Faction2.tbl` parent chains and symmetric `Faction2Relationship.tbl` overrides (`166` Dominion vs `167` Exiles -> `0` `Hostile`; `219` Neutral -> `1` `Neutral`) `[code][table]`.
+- **UI Disposition Bar/Text Colours (`Nameplates.lua`, `TargetFrame.lua`), `Unit:GetNameplateColor()` (`FUN_140656630` -> `FUN_14045bac0`), & World Cursor Ring (`FUN_1403a2060`) `[code][table][lua]`**:
+  - **Hostile (`0`)**: `DispositionHostile` (red, `(1.0, 0.0, 0.0, 1.0)` at `0x140c46b90`) — or **tapped / unclaimed grey** (`kcrDefaultTaggedColor` in `Nameplates.lua:653`, `spr_TargetFrame_FrameTapped` in `TargetFrame.lua:613`, `(0.66, 0.66, 0.66, 1.0)` at `0x140c47010` in `FUN_14045bac0`) when `IsTagged() && !IsTaggedByMe() && !IsSoftKill()` (equivalently `FUN_14045bd30(unit) != 0 && FUN_140482450(unit) != 0`) `[code][lua]`.
+  - **Neutral (`1`)**: `DispositionNeutral` (yellow, `(1.0, 1.0, 0.0, 1.0)` at `0x140c46a10`) `[code][lua]`.
+  - **Friendly (`2`)**: `DispositionParty` (`(0.50, 0.80, 1.0, 1.0)` at `0x140c47190`), `DispositionGuildmate`, `DispositionFriendly` (PvP-flagged player), or `DispositionFriendlyUnflagged` (`(0.0, 1.0, 0.0, 1.0)` at `0x140c46ad0`); dead units use `(0.33, 0.33, 0.33, 1.0)` (`0x140c46c50`) `[code][lua]`.
+  - **3D Ground Selection / Mouseover Ring (`FUN_1403a2060`)**: plays `ModelSequence` **`1225`** (`UI_Select_Aggressive_Birth`), **`1227`** (`UI_Select_Neutral_Birth`), or **`1226`** (`UI_Select_Friendly_Birth`) scaled to $R_{\text{hit}}(u)$ `[code][table]`.
+- **Tagging, `CUnit::IsHardKill` (`FUN_14045bd30`), and Lua `Unit:IsSoftKill` (`FUN_140661420`) `[code][table][lua]`**:
+  - **`CUnit` Tag State Fields & All S2C Writers (`FUN_14045bcd0`, `FUN_1403df570`, `FUN_1403dffa0`) `[code]`**:
+    - `CUnit` (`FUN_140454380` at `0x1404544e8..0x1404544f5`) zero-initializes three tag fields: **`unit + 0x124`** (`u32` `tagger_unit_id`), **`unit + 0x128`** (`u64` `tagger_group_id`, compared against `local_player + 0x18a0` from [0x0936 UnitGroupChanged](../protocol/0x0936-UnitGroupChanged.md)), and **`unit + 0x130`** (`u32` `tagged_by_me`).
+    - Exhaustive instruction and world-dispatcher (`0x0061..0x0972`) analysis of `WildStar64.exe` establishes that **only three functions** write those offsets after construction, reached by **three S2C opcodes**:
+      1. **[0x093E UnitTaggerUpdate](../protocol/0x093E-UnitTaggerUpdate.md) (`FUN_140097f70` -> world case `0x1403ed98f` -> `FUN_14045bcd0`)**: reads `{ u32 unit_id, u32 tagger_unit_id, u64 tagger_group_id }` (`128` bits), ignores unknown units and `local_player` (`0x1403ed9a2..0x1403ed9a6`), and calls `FUN_14045bcd0(unit, tagger_unit_id, tagger_group_id)` (`0x14045bcd0..0x14045bd23`), which writes `unit + 0x124 = tagger_unit_id` (`0x14045bcd3`), `unit + 0x128 = tagger_group_id` (`0x14045bcd9`), **automatically clears `unit + 0x130 = 0` (`0x14045bce9`) whenever `tagger_unit_id == 0 && tagger_group_id == 0`**, and sets `unit + 0x18a8 = 1` (`0x14045bcf7`, triggering `FUN_14046c300` -> `FUN_140479560` activation recompute on the next `FUN_140459330` tick) `[code]`.
+      2. **[0x0183 UnitTaggedByMe](../protocol/0x0183-UnitTaggedByMe.md) (`FUN_14007c340` -> world case `0x1403f1005` -> `FUN_1403df570`)**: reads `{ u32 unit_id, 1b tagged_by_me }` (`33` bits) and writes `unit + 0x130 = tagged_by_me` (`0x1403df599`) and `unit + 0x18a8 = 1` (`0x1403df58f`, plus `world + 0x6f98 = 1` if `unit_id == local_player->unit_id`) without altering `unit + 0x124` or `unit + 0x128` `[code]`.
+      3. **[0x0262 RegisterWorldUnit](../protocol/0x0262-RegisterWorldUnit.md) (`FUN_140096fa0` -> `FUN_140456960`)**:
+         - **Common spawn tagger fields (`+0xdc`, `+0xe0`)**: `0x140097355..0x140097381` reads `u32 tagger_unit_id` (`+0xdc`) and `u64 tagger_group_id` (`+0xe0`), passed unconditionally to `FUN_14045bcd0` at `0x1404578e0..0x1404578f0` `[code]`. *(Note: `0x0262` `variant_f0` tag `1` at `+0xf8/+0x100` writes `unit + 0x1708` and `unit + 0x1710` for the `*(world + 0x7248)` static-prop override — it is **not** tag state `[code]`.)*
+         - **`Kind 36` (`Lockbox`) `unit_ids` (`FUN_1403dffa0`)**: `0x14045773b..0x140457815` searches `unit_ids[0 .. unit_count - 1]` for `local_player->unit_id` and calls `FUN_1403dffa0(unit, found ? 1 : 0)` (`unit + 0x130`) at `0x1404577e3` — **before** `FUN_14045bcd0` runs at `0x1404578f0`. Because `FUN_14045bcd0` wipes `unit + 0x130 = 0` when both `+0xdc` and `+0xe0` are `0`, multi-owner `Kind 36` spawns must either supply non-zero `+0xdc/+0xe0` or follow `0x0262` with `0x0183 { unit_id, 1 }` `[code]`.
+  - **All Six Client Readers of Tag State (`FUN_1406612c0`, `FUN_140661360`, `FUN_140482450`, `FUN_14045bac0`, `FUN_140479560`, `FUN_140609d70`, `FUN_14062d3f0`) `[code][table][lua]`**:
+    - **`Unit:IsTagged()` (`FUN_1406612c0` @ `0x1406612c0`, Lua table `0x140c5b740`)**: returns `true` iff `(def == NULL || (def->flags & 0x40000000) == 0)` AND `(unit->tagger_unit_id != 0 || unit->tagger_group_id != 0)` (ignores `unit + 0x130`). When **`Creature2.flags & 0x40000000`** is set (`1,214` rows in `Creature2.tbl`, including `485` Group/Raid rows), both `Unit:IsTagged()` (`0x1406612f6`) and `CUnit::IsTaggedByOther` (`FUN_140482450` @ `0x140482450`) unconditionally return `false` (`0`) (open-tag world boss / public event mob) `[code][table]`.
+    - **`Unit:IsTaggedByMe()` (`FUN_140661360` @ `0x140661360`, Lua table `0x140c5b750`)**: returns `true` iff `unit + 0x130 != 0`, `unit + 0x124 == player->unit_id` (`player + 0x08`), or `(unit + 0x128 != 0 && unit + 0x128 == player->group_id)` (`player + 0x18a0`) `[code]`.
+    - **`CUnit::IsTaggedByOther` (`FUN_140482450` @ `0x140482450`) -> World Activation Gate (`FUN_140479560` @ `0x1404796ec`) & `Unit:GetNameplateColor` (`FUN_14045bac0`)**: `FUN_140482450` returns `1` when `(def == NULL || !(def->flags & 0x40000000))` AND `(tagger_unit_id != 0 || tagger_group_id != 0)` AND `tagged_by_me == 0` AND neither `tagger_unit_id` nor `tagger_group_id` matches `local_player`. In `FUN_140479560` (`0x1404796ec..0x1404796f3`), `FUN_140482450(unit) != 0` returns early before evaluating creature/node/prop activations (`Interact`, `Harvest`, `Collect`, quests, paths, services), preventing non-taggers from clicking a tapped unit; in `FUN_14045bac0` (`0x14045bb1c..0x14045bb85`), being tagged by me/my group forces live `unit_kind == 0` creatures to hostile red `(1.0, 0.0, 0.0, 1.0)` (even if `Neutral`), while `FUN_14045bd30 != 0 && FUN_140482450 != 0` returns tapped grey `(0.66, 0.66, 0.66, 1.0)` `[code]`.
+    - **Combat Music Loop Eligibility (`FUN_14062d3f0` @ `0x14062d423..0x14062d45a`, called by `FUN_140472f70`)**: registers an in-combat live creature's `Creature2.soundCombatLoopId` (`SoundCombatLoop.tbl`) when the creature targets the local/controlled unit **or** is tagged by the local player / group (`+0x130`, `+0x124`, or `+0x128`), so non-tank party members still hear boss/combat loop music `[code][table]`.
+  - **Cached `CCreatureDef` Offsets (`unit + 0x18`, `FUN_140482720` & `FUN_1404852b0` -> `FUN_140458a40`) `[code][table]`**:
+    - `FUN_140482720` (`0x140482720`, `CCreatureDef` constructor) initializes each `0x1e0`-byte record with sentinels **`def + 0x04 = 26`** (`0x1a` @ `0x14048272c`), **`def + 0x14 = 25`** (`0x19` @ `0x14048273c`), and **`def + 0x90 = 0`** (`@ 0x1404827a3`).
+    - `FUN_1404852b0` (`0x1404852b0`, called via `FUN_140485490` -> `FUN_140483d20`) populates those fields from `Creature2.tbl` (`FUN_1401f6d60`):
+      - **`def + 0x04`** (`int32`): `Creature2.CreationTypeEnum` (`row + 0x04`, copied at `0x1404853ca..0x1404853cd`).
+      - **`def + 0x14`** (`int32`): `Creature2.creature2DifficultyId` (`row + 0x1c`, copied at `0x1404853dd..0x1404853e4` **only when `row + 0x1c != 0`**; when `creature2DifficultyId == 0` — `17,990` rows in `Creature2.tbl` — `JZ 0x140485428` leaves **`def + 0x14 == 25`**).
+      - **`def + 0x90`** (`uint32`): `Creature2.flags` (`row + 0x150`, copied at `0x14048530b..0x140485311`).
+    - `FUN_140458a40` (`0x140458a40` @ `0x140458a5e`) stores `CCreatureDef*` at **`unit + 0x18`** (`NULL` on `Player`, `Ghost`, and non-`Creature2` units).
+  - **Polarity Split Between C++ `CUnit::IsHardKill` (`FUN_14045bd30`) and Lua `Unit:IsSoftKill` (`FUN_140661420`) `[code][table][lua]`**:
+    - **Crucial Polarity Warning**: `FUN_14045bd30` is **not** `Unit:IsSoftKill` — `FUN_14045bd30` is the C++ **hard-kill / exclusive-tap** predicate (`CUnit::IsHardKill`), whereas Lua `"IsSoftKill"` (`0x140b2b4b0` in `CUnit` Lua method table `0x140c5b760 -> FUN_140661420`) calls `FUN_14045bd30(unit)` and **negates** its return value (`SETZ DL` at `0x140661466`)! Reading `FUN_14045bd30` alone without the `FUN_140661420` Lua wrapper inverts every branch:
+    - **`FUN_14045bd30(unit)` (`0x14045bd30..0x14045bdbd`, C++ `CUnit::IsHardKill` — returns `1` = exclusive tap, `0` = soft-kill)**:
+      1. Loads `def = *(CCreatureDef **)(unit + 0x18)` (`0x14045bd36`); if `def == NULL`, returns **`0` (`false`)** (`0x14045bd3d..0x14045bd47`).
+      2. Tests `(*(uint32 *)(def + 0x90) & 0x400)` (`TEST dword ptr [RAX + 0x90], 0x400` @ `0x14045bd48..0x14045bd52`); if non-zero (`Creature2.flags & 0x400`, set on all `23` MTX Instance Lockbox rows `71928..75716` in `Creature2.tbl`), jumps to `0x14045bd54` (`MOV EAX, 1; RET`) and returns **`1` (`true`)**.
+      3. Lazy-loads **`GameFormula` `957` (`0x3bd`)** via `FUN_140200220(0x3bd)` (`0x14045bd6c..0x14045bd99`) into `DAT_140dc290c` (`dataint0 = 6`, code fallback `6`).
+      4. Loads `diff = *(int32 *)(def + 0x14)` (`0x14045bda3`):
+         - `CMP EDX, 0x19; JGE 0x14045bdaf` (`0x14045bda6..0x14045bda9`) skips the difficulty check when `diff >= 25` (including the `25` sentinel left by `FUN_140482720` when `Creature2.creature2DifficultyId == 0`).
+         - `CMP EDX, EAX; JG 0x14045bd54` (`0x14045bdab..0x14045bdad`): when **`7 <= diff <= 24`** (`Creature2Difficulty` Group `7..12`, SmallRaid `13..18`, LargeRaid `19..24` — `4,567` rows), jumps to `0x14045bd54` and returns **`1` (`true`)**.
+         - Otherwise (`diff` in Solo rows `1..6` = `30,580` rows, or unset `creature2DifficultyId == 0` -> `diff == 25` = `17,990` rows), falls through to `0x14045bdaf`: `XOR EAX, EAX; CMP dword ptr [RCX + 0x04], 0x5; SETZ AL` (`0x14045bdaf..0x14045bdb5`), returning **`1` (`true`)** when `CreationTypeEnum == 5` (`Harvest`, `329` rows: `46` at `diff = 0`, `283` across `diff = 1..5`) and **`0` (`false`)** otherwise.
+    - **`FUN_140661420(L)` (`0x140661420..0x1406614a1`, Lua `Unit:IsSoftKill()`)**:
+      - Resolves `unit` (`FUN_1406622c0` + `FUN_1403d90d0`); if `unit == NULL`, jumps to `0x140661482` and pushes Lua **`false` (`0`)**.
+      - Otherwise calls `EAX = FUN_14045bd30(unit)` (`0x14066144e`) and **inverts** `EAX` via `TEST EAX, EAX` (`0x14066145a`) -> `SETZ DL` (`0x140661466`) -> `TEST EDX, EDX` (`0x14066146e`) -> `SETNZ R8B` (`0x140661470`) -> `MOV [RCX], R8D` (`0x140661474`, with `[RCX + 0x08] = 1` `LUA_TBOOLEAN`), pushing **`FUN_14045bd30(unit) == 0`**:
+        - **`Unit:IsSoftKill() == true`** (`FUN_14045bd30 == 0`): live units with `def == NULL` (`Player` / `Ghost`), and all `Creature2` units with `(Creature2.flags & 0x400) == 0`, `creature2DifficultyId` in `0..6` (Solo / unset), and `CreationTypeEnum != 5` (`Harvest`) — open-world solo mobs keep red nameplates when tapped by another solo player because kill/XP credit is shared.
+        - **`Unit:IsSoftKill() == false`** (`FUN_14045bd30 == 1`, or `unit == NULL`): `Creature2Difficulty` `7..24` (Group / Raid), `Creature2.flags & 0x400` (`23` MTX Lockboxes), and `CreationTypeEnum == 5` (`Harvest` nodes) — nameplates and target frames turn grey when tagged by another player/party (unless `Creature2.flags & 0x40000000` disables `IsTagged()` altogether, as on open-tag world bosses / public event elites).
+    - **All 4 Client Callsites of `FUN_14045bd30` Confirm `1 = HardKill`, `0 = SoftKill` `[code][lua]`**:
+      1. `FUN_140661420` (`0x14066144e`, Lua `Unit:IsSoftKill`) -> pushes `FUN_14045bd30(unit) == 0`; `Nameplates.lua:653` and `TargetFrame.lua:613` grey out the unit when `not unit:IsSoftKill()` (i.e. `FUN_14045bd30(unit) != 0`).
+      2. `FUN_14045bac0` (`0x14045bb58`, backing Lua `Unit:GetNameplateColor` `FUN_140656630`) -> returns tapped grey `(0.66, 0.66, 0.66, 1.0)` (`0x140c47010`) on a live `unit_kind == 0` unit iff `FUN_14045bd30(unit) != 0` AND `FUN_140482450(unit) != 0` (`IsTaggedByOther`).
+      3. `FUN_140479560` (`0x140479919`, activation recompute) -> on `Lockbox` (`unit_kind == 36`), enables `Activation 0x01` (`Interact` at `unit + 0x195c`) iff `tagged_by_me != 0`, `tagger_unit_id == player->unit_id`, or `FUN_14045bd30(unit) == 0` (`flags & 0x400` forces `FUN_14045bd30 = 1` on all `23` MTX Lockboxes so non-owners cannot click them).
+      4. `FUN_140609d70` (`0x140609e4d`, `CCalloutManager` dead-unit callout gate) -> allows corpse callouts (`0x59`/`0x5a`) for non-taggers only when `FUN_14045bd30(unit) == 0`.
+  - **When Retail Sends Tag Updates (`0x0262`, `0x093E`, `0x0183`) `[code][lua]` & Server-Only Tap Policy `[unproven]`**:
+    1. **Spawn / AOI Entry (`0x0262`) `[code]`**: populate `tagger_unit_id` (`+0xdc`) and `tagger_group_id` (`+0xe0`) with the unit's current primary tagger (`0, 0` when untagged). If the entering viewer also holds personal co-tag credit (or is in a `Kind 36` `Lockbox`'s `unit_ids` list while `+0xdc/+0xe0` are `0`), send unicast `0x0183 { unit_id, 1 }` immediately after `0x0262`.
+    2. **Tag on First Hit / Tap (`0x093E`, plus optional unicast `0x0183`) `[code][unproven]`**: when an untagged unit (`tagger_unit_id == 0 && tagger_group_id == 0`) takes its first tap-qualifying player action (resolving pet/proxy casts to the owning player's `unit_id`), broadcast **`0x093E { unit_id, owner_player_unit_id, owner_group_id }`** (`owner_group_id = 0` if ungrouped) to AOI `[code]`. Every witness immediately sees `IsTagged() == true` (unless `Creature2.flags & 0x40000000` suppresses tagging), the tagger and their party see `IsTaggedByMe() == true` without needing `0x0183`, and other parties see grey nameplates/target frames on hard-kill units (`FUN_14045bd30 == 1`) plus suppressed interactions (`FUN_140482450 == 1`) `[code][lua]`. When a player outside the primary tagger's group subsequently earns shared/co-tag credit (e.g. contributing damage on a shared-credit target), send unicast **`0x0183 { unit_id, 1 }`** to that player so `IsTaggedByMe()` becomes `true` while keeping the primary tagger in `0x093E` `[code]` *(exact server tap trigger — first landed damage/harmful effect vs. cast start — and `% HP` contribution threshold for `0x0183` co-tags are server-only `[unproven]`)*.
+    3. **Group Join / Leave Mid-Fight (`0x0936` + `0x093E`) `[code][unproven]`**: because `FUN_140661360` and `FUN_140482450` compare `unit + 0x128` against `local_player + 0x18a0` ([0x0936 UnitGroupChanged](../protocol/0x0936-UnitGroupChanged.md)), if a solo tagger joins/forms a group (`0x0936`) or a party disbands while the tapped creature is alive, re-broadcast `0x093E` with the updated `tagger_group_id` so party members' tag state updates immediately `[code]` *(exact retail group-transfer edge cases are `[unproven]`)*.
+    4. **Untag on Evade / Leash / Reset (`0x093E { unit_id, 0, 0 }`) `[code]`**: when a live creature evades/leashes (`0x0897` + `0x0908 {unit, 0, 0}` + `0x089A {unit, 0}`) or resets after all tapped combatants die/leave threat, broadcast **`0x093E { unit_id, 0, 0 }`** to AOI. `FUN_14045bcd0` clears `unit + 0x124 = 0`, `unit + 0x128 = 0`, **and** `unit + 0x130 = 0` (`0x14045bce9`) in one packet and sets `unit + 0x18a8 = 1`, restoring untagged nameplate colors and world activations without needing a separate `0x0183 { unit_id, 0 }` `[code]`.
+    5. **Corpse / Death (`0x0937` `dead_at_zero = 1` / `0x088C` `dead = 1` -> `0x0355`) `[code][lua][unproven]`**: **do NOT untag (`0x093E { unit_id, 0, 0 }`) on death** while the corpse remains in the world. `Nameplates.lua:657`, `TargetFrame.lua:613`, and `FUN_14045bac0` (`0x14045bad5`) already switch to dead grey via `unit + 0x250 != 0` (`IsDead()`), whereas `CCalloutManager` (`FUN_140609d70` at `0x140609e0b..0x140609e65`) explicitly checks `unit + 0x130`, `unit + 0x124`, and `unit + 0x128` on dead units (`unit + 0x250 != 0`) to gate corpse callouts (`0x59`/`0x5a`) to eligible taggers `[code][lua]`; tag state is discarded when [0x0355 UnitDestroy](../protocol/0x0355-UnitDestroy.md) despawns the corpse `[code]` *(whether retail ever sent `0x093E {unit, 0, 0}` on corpses without callouts after loot expiry is `[unproven]`)*.
+- **Affiliation & Title (`FUN_140652910`, `FUN_140652b00`) `[code][table]`**:
+  - `Unit:GetAffiliationName()`: returns wire string `unit + 0x90` ([0x0934 UnitAffiliationUpdate](../protocol/0x0934-UnitAffiliationUpdate.md)) if non-empty, else `Creature2Affiliation.localizedTextIdTitle` (`Creature2.creature2AffiliationId` at `+0x1a4`, plus optional holomark model `def + 0x100`) `[code][table]`.
+  - `Unit:GetTitleOrName()`: returns `unit + 0x178` (title) if non-empty, else `unit + 0x10` (`Creature2.localizedTextIdName`) `[code][table]`.
+
+### 3.5 The 102-Slot Activation Table (`0x140c48150`), Overhead `.M3` Icons, Rim Highlights & Callouts `[code][table][lua]`
+
+Every `CUnit` maintains a 102-entry activation array at `unit + 0x1914` (`stride 0x48`, mirroring static descriptors at `0x140c48150`, indices `0x00..0x65`). `FUN_14046c300` -> `FUN_140479560` recomputes active slots from **`unit + 0x2c`** (initialized from `Creature2.activationFlags` `+0x158`), `Creature2` service columns, Quest/Path/Challenge/PublicEvent managers, and `CLootManager` `[code][table]`:
+
+| Slot(s) | Activation Name(s) (`Unit:GetActivationState`) | Trigger Source (`FUN_140479560`) | Overhead `.M3` (`ModelAttachment 1 = NAME`) / Callout |
+|---|---|---|
+| `0x00` (`0`) | `Busy` | `unit + 0x1e4 != 0` or creature in combat (`unit + 0x2ac != 0`) when another slot would be active | Suppresses interaction while busy/in-combat `[code]`. |
+| `0x01..0x07` | `Interact` / `Spell` (`spell4IdActivate00..03`) | `Creature2.spell4IdActivate00..03` (`+0x3c..0x48`) passing `prerequisiteIdActivateSpell00..03` (`+0x4c..0x58`) & range (`activateSpellMaxRange` `+0x64`) | `Interact` prompt + `CCalloutManager` bracket (`bShowCallout = 1`) `[code][table]`. |
+| `0x0B..0x13`, `0x33..0x3F` | `QuestNew`, `QuestNewMain`, `QuestReward`, `QuestReceiving`, `QuestNewTradeskill`, `QuestNewRepeatable`, etc. | `Creature2.questIdGiven00..24` (`+0x7c..0xdc`) & `questIdReceive00..24` (`+0xe0..0x140`) vs local player's `CQuestManager` state | Attaches `Icon_Attachment_QuestBang_*.m3` / `QuestCheck_*.m3` to **`NAME` (`1`)** (`FUN_14047a060`) `[code][table]`. |
+| `0x18` (`24`) | `Collect` | `CreationTypeEnum == 8` (`Collectible`) or `FUN_140480580` quest collect | Callout + highlight `[code]`. |
+| `0x1B` (`27`) | `EnterVehicle` | `UnitVehicle` (`unit + 0xb8`) has free seat & `unit_kind != 7` | Vehicle boarding prompt `[code]`. |
+| `0x1C..0x21` | `ScientistRawScan`, `ScientistActivate`, `SettlerImprovement`, `SettlerMinfrastructure`, `ExplorerActivate`, `SoldierBuild` | Path mission / `pathScientistExperimentationId` / Settler hub / Soldier holdout | Path overhead icon + `0x07EA` window `[code][table]`. |
+| `0x24` (`36`) | `InstancePortal` | `Creature2.instancePortalId != 0` (`+0x270`) | Portal interaction (`0x07EA`) `[code][table]`. |
+| `0x25` (`37`) | `TalkTo` | `gossipSetId != 0` or `localizedTextIdDefaultGreeting != 0` (`!(activationFlags & 0x800)`) | Speech/gossip prompt (`0x07EA`) `[code][table]`. |
+| `0x04` (`4`) | `BindPoint` | `Creature2.bindPointId != 0` (`+0x178`, `unit + 0x1a34`) via `FUN_14045b830` | Transmat bind prompt (`FUN_14039d840` -> `0x0098`) `[code][table]`. |
+| `0x26` (`38`) | `Datacube` | `(Creature2.datacubeId != 0 || Creature2.datacubeVolumeId != 0)` & `FUN_1404a8180 == 0` (`unit + 0x23c4`, `@ 0x140c48c00`) | Lore prompt (`166606`) + callout + optional Scientist `+0x23cc` (`FUN_14039d4a0` -> `0x0097` / `0x00B3`; see [lore.md](lore.md)) `[code][table]`. |
+| `0x27` (`39`) | **`Interact`** (`prerequisiteIdAnimState` / `PEO`) | `Creature2.prerequisiteIdAnimState != 0` (`def + 0x9c`) passing `FUN_14046c4d0` (`unit + 0x1900 == 2`, `FUN_14046c6a0 == 0`) & `!(activationFlags & 0x800)` (`unit + 0x240c`, `@ 0x140c48c48`) | **Persistent orange rim outline (`unit + 0x35c0 = 1` in `FUN_1404792b0`)** + `CCalloutManager` bracket within `donutDrawDistance` (e.g. STL Launch Pad `Creature2 31587` under `Prerequisite 11436`; see [launch-pads-and-model-poses.md](launch-pads-and-model-poses.md)) `[code][table]`. |
+| `0x28..0x2C` | `ConvertItem`, `ConvertRep`, `Trainer`, `TradeskillTrainer`, `CraftingStation` | `resourceConversionGroupId`, `trainerClassIdMask`, `tradeSkillIdTrainer`, `tradeSkillIdStation` | Service icon + `0x07EA` `[code][table]`. |
+| `0x2D..0x30` | `Shuttle`, `FlightPathSettler`, `FlightPathNew`, `FlightPath` | `Creature2.taxiNodeId != 0` (`+0x180`) + `TaxiNodeList` unlock state | Taxi icon + `0x07EA` `[code][table]`. |
+| `0x31` (`49`) | `Vendor` | `(unit_flags_80 & 0x04) != 0` (`0x0262`) or `(activationFlags & 0x01)` vendor | Vendor icon + `0x07EA` (server opens UI with `0x090B`) `[code]`. |
+| `0x32` (`50`) | `Harvest` | `tradeskillHarvestingInfoId != 0` (`+0x2a4`) or `CreationTypeEnum == 5` | Harvest prompt / tool requirement `[code][table]`. |
+| `0x40` (`64`) | **`Loot`** | `unit_kind == 1` (`Chest`) OR `PinataLoot` (`unit_kind == 18`) in `CLootManager` with `can_loot && type != Cash && !needs_roll` | **Loot Sparkle / Callout** (`bShowCallout = 1`, prompt `166842`) + rim highlight (`FUN_1404792b0`, `FUN_140608850`) `[code]`. |
+| `0x41..0x58` | `Mannequin` (`uiFlags & 0x20000`), `Bank` (`activationFlags & 0x01`), `SharedRealmBank` (`& 0x10000000`), `Mail` (`CreationType == 12`), `Dye` (`& 0x1000`), `GuildRegistrar` (`& 0x100`), `WarPartyRegistrar`, `GuildBank` (`& 0x02`), `WarPartyBank` (`& 0x04`), `CommodityMarketplace` (`& 0x08`), `ItemAuctionhouse` (`& 0x2000`), `EngravingStation` (`& 0x4000`), `CityDirections`, `CREDDExchange`, `CommunityRegistrar`, `ContractBoard`, `Barber`, `MasterCraftsman`, `Fortune` | `unit + 0x2c` (`Creature2.activationFlags`) bits | Service window (`0x07EA SetInteraction` sends `{unit_id, slot}`, `{0, 0x65}` on close) `[code]`. |
+| `0x65` (`101`) | `None` | Sentinel when no activation is active | Clears overhead icon, highlight, and callout `[code]`. |
+
+- **Priority & Presentation (`FUN_140478fd0`, `FUN_1404792b0`, `FUN_14047a060`)**: the lowest-numbered active slot wins as the primary cursor/F-key action (`HUDInteract.lua`), attaches its `.m3` asset to `ModelAttachment` `1` (`NAME`), pulses sinusoidal rim-lighting on hover/proximity when `bIsHighlightable` is set, and registers with `CCalloutManager` (`world + 0x73f8`, `FUN_140608850`) up to **`GF 429` (`40.0m`)** (or `Creature2.donutDrawDistance` `+0x29c` when `> 0`) `[code][table][lua]`.
+
+---
+
+## 4. Unit Modes, States, Postures, Emotes, Idle Overrides, Speech Bubbles & `Creature2Action*` `[code][table][lua]`
+
+### 4.1 `EntityCommand` Channels `5..7` (`Scale`, `State`, `Mode`) & 4-Stage `ModelSequence` Resolution `[code][table]`
+
+In `0x0262` (`entries_98`), `0x0637` (C2S), and `0x0638` (S2C), `FUN_1405b4ab0` dispatches `EntityCommand` types `22..29` into three presentation channels (`_STRUCTS.md`):
+- **Channel `5` (`unit + 0x10e0`, `SetScale` `22` / `SetScaleKeys` `23`)**: dynamic scale multiplier $S_{\text{cmd}}(u)$ (see §2.4) `[code]`.
+- **Channel `6` (`unit + 0x1070`, `SetState` `24` / `SetStateKeys` `25` / `SetStateDefault` `26`)**: 32-bit movement/entity state flags (`0x100` / `0x200` tested by cast/sprint/jump anim selection) `[code]`.
+- **Channel `7` (`unit + 0x1088`, `SetMode` `27` / `SetModeKeys` `28` / `SetModeDefault` `29`)**: locomotion mode **`0 = Land`**, **`1 = Swim`**, **`2 = Hover`**, **`3 = Fly`** `[code]`.
+
+Whenever the client plays any generic animation (`seqId < 7864`), **`FUN_1401db470` resolves the concrete `ModelSequence.tbl` ID through 4 table-driven stages** `[code][table]`:
+1. **`ModelSequenceBySeatPosture.tbl`**: remaps `seqId` if mounted/seated by seat posture (`0..6`).
+2. **Sprint / Submerge Override**: remaps run -> sprint or stand/walk -> submerged swim when applicable.
+3. **`ModelSequenceByMode.tbl`**: remaps `seqId` by `unit + 0x1088` (`0` Land, `1` Swim, `2` Hover, `3` Fly).
+4. **`ModelSequenceByWeapon.tbl`**: remaps `seqId` by unsheathed weapon visual type (`0..10`; sheathed uses `0` unarmed) `[code][table]`.
+*(If the model lacks a sequence, the engine follows `ModelSequence.FallBackID` chains `[table]`.)*
+
+### 4.2 Base Postures (`0x093C` `0..13`), Dynamic Idle Overrides (`FUN_14046c700`), and Fidgets `[code][table]`
+
+`FUN_14046e720` selects a unit's idle/posture `ModelSequence.tbl` ID in strict priority order:
+
+1. **Taxi Flight (`posture == 13`)**: plays flight-path sequence (`FUN_14046e720`) `[code]`.
+2. **Dynamic Idle Override (`unit + 0x35d0`, computed by `FUN_14046c700` & smoothed via `ModelSequenceTransition.tbl`) `[code][table]`**:
+   Evaluated whenever quests, challenges, public events, holdouts, or prerequisites change:
+   - **Soldier Holdout / Public Event Objective state**: maps active stage to `1118` (`AP_State0_Idle`), `1120` (`AP_State1_Idle`), or `1122` (`AP_State2_Idle`) `[code][table]`.
+   - **5-Slot Prerequisite Animation Priority (`Creature2 + 0x274..0x298`, cached at `def + 0xd0`)**: tests `prerequisiteIdPriority00..04` (`0` = always true) in order `0..4`; the first passing slot returns `modelSequenceIdAnimationPriority00..04` `[code][table]`.
+   - *(**Important Distinction — `Creature2.questAnimStateId` `+0x144`, `prerequisiteIdAnimState` `+0x148`, `questAnimObjectiveIndex` `+0x14c` (`CCreatureDef + 0x9c..0xa4`)**: despite their column names, `FUN_14046c700` and `FUN_14046e720` **never** read `def + 0x9c..0xa4`! Instead, `FUN_14046c4d0` evaluates them into `unit + 0x1900` (`1` failed -> `FUN_14046c6a0 == 1` suppresses interaction & highlight; `2` passed -> enables `Activation 0x27` `"Interact"` and `unit + 0x35c0 = 1` orange rim outline in `FUN_140479560`/`FUN_1404792b0`). Units using `prerequisiteIdAnimState` without `animationPriority00..04` — such as STL Launch Pad `Creature2 31587` — rely on server wire posture `0x0262.entries_88` `stat_id = 12` and `0x093C` for `1118` vs `1120`; see [launch-pads-and-model-poses.md](launch-pads-and-model-poses.md) `[code][table]`.)*
+3. **Wire Posture State (`unit + 0x1b8`, previous `unit + 0x1bc`, set by [0x093C UnitPostureStateUpdate](../protocol/0x093C-UnitPostureStateUpdate.md) `FUN_14045bf30`) `[code][table]`**:
+
+| `state_enum` | Name | Transition Sequences (`prev -> cur`) | Loop / Idle `ModelSequence` | Special Client Behaviour (`FUN_14045bf30`, `FUN_14046e720`) |
+|---:|---|---|---|---|
+| `0` | **Stand** | `1468` (`SittoStand` from `1`), `627` (`SleeptoStand` from `2`), `473` (`Loot_End` from `6`), `821` (`Burrow_Up` from `10`), `623`/`624` (`Ground<->Hover`) | `5642` (`Default_Stealth_Stand` if stealth `unit+0x54 > 1`), `151` (`Default_Ready` in combat/unsheathed), else `150` (`Default_Stand`) | Sheathes/unsheathes via `6708`/`6709`/`6710` `[code][table]`. |
+| `1` | **Sit** | `1469` (`StandtoSit` from `0`), `1471` (`SleeptoSit` from `2`) | `1467` (`Default_Sit`) | Ground sit `[code][table]`. |
+| `2` | **Sleep** | `626` (`StandtoSleep` from `0`), `1470` (`SittoSleep` from `1`) | `625` (`Default_Sleep`) | Prone/sleeping creature or player `[code][table]`. |
+| `3` | **`AP_State0`** | `1112` (from `4`), `1115` (from `5`), `6672` (from `11`) | `1118` (`AP_State0_Idle`) | **Enables `CWorldProp` Door collision** (`FUN_14046cdc0` -> `FUN_14037a1d0`) on `Door` (`4`) & `DestructibleDoor` (`30`); also Taxi landing (see [doors-and-barriers.md](doors-and-barriers.md)) `[code][table]`. |
+| `4` | **`AP_State1`** | `1109` (from `3`), `1116` (from `5`), `6673` (from `11`) | `1120` (`AP_State1_Idle`) | **Disables `CWorldProp` Door collision & dissolves/hides boss hex barriers** (`FUN_14046cdc0` -> `FUN_14037a1d0`; keep `CUnit` registered — `0x0355` reverts to `3`!) / activated prop / corpse looted state / Taxi takeoff (see [doors-and-barriers.md](doors-and-barriers.md)) `[code][table]`. |
+| `5` | **`AP_State2`** | `1110` (from `3`), `1113` (from `4`), `6674` (from `11`) | `1122` (`AP_State2_Idle`) | Secondary prop/creature state `[code][table]`. |
+| `6` | **Loot / Kneel** | `471` (`Default_Loot_Start`) | `472` (`Default_Loot_Loop`) | Kneeling/looting loop `[code][table]`. |
+| `7` | **Emote State** | `EmoteSequenceTransition.tbl` (`FUN_1403deec0`) | `Emotes[visual_or_emote_id].modelSequenceIdStandState` (`+0x54`) | Persistent emote/chair pose (`Emotes.StandState == 7`) `[code][table]`. |
+| `8` | **Posed** | — | `1664` (`State_Posed`) | Static mannequin / posed NPC `[code][table]`. |
+| `9` | **Dead** | — | `1213` (`State_Dead`) | Persistent corpse loop `[code][table]`. |
+| `10` | **Burrow** | `819` (`Default_Cast_Burrow_Down`) | `822` (`Default_Cast_Burrow_Loop`) | Underground burrowed creature `[code][table]`. |
+| `11` | **`AP_State3`** | `6667` (`0->3`), `6668` (`1->3`), `6669` (`2->3`) | `6670` (`AP_State3_Idle`) | Tertiary prop/creature state `[code][table]`. |
+| `12` | **Chair / Sit Alt** | Chair sit handler | Chair sequence (`7703..7707`) | Seated on world prop `[code][table]`. |
+
+4. **Periodic Idle Fidgets & Mode Death Fallbacks (`FUN_14046e5f0`)**: selects context-appropriate sequences across mounted (`1614`), `AP_State0..3` (`1111`, `1114`, `1117`, `6675`), `Swim` (`692` `Default_Swim_Drown`), `Hover` (`621` / `1711`), `Fly` (`1876` / `1886`), and `Land` (`165` `Default_Death` / `1547` `Default_Death_Fast`) `[code][table]`.
+
+### 4.3 One-Shot & Persistent Emotes (`0x037E` / `0x037F`, `Emotes.tbl`) and Chair Sitting `[code][table]`
+
+- **Wire Emotes**: C2S `0x037E` requests an emote; S2C `0x037F` (`FUN_1404739b0` / `FUN_140474400`) plays an `Emotes.tbl` row on any unit (player or NPC):
+  - Sheathes weapons if `Emotes.SheathWeapons != 0` (`+0x2c`), transitions stand state if `ChangesStandState != 0` (`+0x38` -> `StandState` `+0x3c`), picks `NoArgAnim` (`+0x0c`), `NotFoundAnim` (`+0x4c`), `SelfAnim` (`+0x28`), or `ArgAnim` (`+0x1c`), spawns `visualEffectId` (`+0x58`), and prints localized chat text on channel `0x1b` (`27`, Emote) `[code][table]`.
+- **Automatic Chair Height Selection (`FUN_14047fc40`)**: when sitting on a world chair prop (attachment/bone `0xc1`), the client measures seat height $\Delta y$ and selects `Emotes.tbl` **`366..370`** (`ModelSequence` `7703` `Default_Chair_04`, `7704` `_06`, `7705` `_08`, `7707` `_10`, `7706` `_12` across `0.6m / 0.8m / 1.0m / 1.2m` thresholds) `[code][table]`.
+
+### 4.4 `Creature2ActionSet`, `Creature2ActionText` Barks, and `NPCGreeting` Speech Bubbles `[code][table][lua]`
+
+1. **`Creature2ActionSet.tbl` & `Creature2Action.tbl` (`FUN_14047c750`, `FUN_14047cab0`, `FUN_14047ce20`) `[code][table]`**:
+   - Enabled when `Creature2.creature2ActionSetId != 0` (`+0x264`, `def + 0x150`) and `(unit.uiFlags & 0x40000) != 0` (or prerequisite `actionSet + 0x10` passes).
+   - `CCreatureDataManager` sorts `Creature2Action.tbl` into `mgr + 0x40` and binary-searches (`FUN_140482a00`) by `(creature2ActionSetId, combatSubstate [0=Out, 1=In, 2=Any], eventType)`:
+     - `eventType 0`: Spawn / Idle | `1`: Death | `2`: Enter Combat | `3`: Leave Combat | `6`: State Fallback (`0x0905`), playing `ModelSequence` + `VisualEffect` (`row + 0x30`) `[code][table]`.
+2. **`Creature2ActionText.tbl` Combat Barks (`FUN_14047cf40` & `FUN_1405d79f0`) `[code][table]`**:
+   Referenced by `Creature2.creature2ActionTextId` (`+0x268`, `def + 0xdc`); rolls `rand(0, 100) <= chance` to display an NPC speech bubble + VO (`FUN_140472ed0`) on three client-detected triggers:
+   - **Aggro (`param_2 = 0`, `FUN_14047cf40`)**: 4 `LocalizedText` candidates (`+0x04..0x10`) + chance (`+0x14`) when entering combat (`0x0936` / `unit + 0x2ac`) `[code][table]`.
+   - **Death (`param_2 = 1`, `FUN_14047cf40` / `FUN_14045c500`)**: 4 `LocalizedText` candidates (`+0x18..0x24`) + chance (`+0x28`) when dying `[code][table]`.
+   - **Killing Blow (`param_2 = 2`, `FUN_1405d79f0`)**: 4 `LocalizedText` candidates (`+0x2c..0x38`) + chance (`+0x3c`) when `DamageDescription.killed_target != 0` and the attacker is still alive `[code][table]`.
+3. **Proximity Greetings (`NPCGreeting.tbl`, `FUN_140722d30` & `FUN_1404cc0d0`) & Speech Bubbles (`FUN_140475ef0`) `[code][table][lua]`**:
+   - `FUN_140722d30` checks local player distance against **`GF 499` (`10.0m`, trigger radius)**, **`GF 503` (`30.0m`, max audible radius)**, and **`GF 500` (`50.0m`, hysteresis reset radius)**, throttled by **`GF 502` (`5000 ms` global greeting cooldown)** in `FUN_1404cc0d0` `[code][table]`.
+   - `FUN_140475ef0` / `FUN_1404762c0` culls speech bubbles beyond `50.0m`, scales display hold duration linearly from **`5000 ms` ($\le 20$ chars) to `6000 ms` ($\ge 120$ chars)** plus `2 x 500 ms` fade, and fires Lua **`"UnitTextBubbleCreate"`** / **`"UnitTextBubblesDestroyed"`** (`DialogNPCBubble.lua`) `[code][lua]`. Server-driven NPC chat/say/yell uses S2C `0x014E` / `0x014F` / `0x01AD` `[code]`.
+
+---
+
+## 5. Death, Critical-Kill Gibs, Corpses, Loot Sparkle, and Pinata / Vacuum Loot `[code][table][lua]`
+
+### 5.1 Creature Death, Spawn-Dead Corpses, and Fake-Dead Props `[code][table]`
+
+The client enters death/corpse presentation in three distinct ways:
+1. **Live Mortal Death ([0x088C UnitDeathState](../protocol/0x088C-UnitDeathState.md), or [0x0937 UnitHealth](../protocol/0x0937-UnitHealth.md) `health == 0 && dead_at_zero == 1`)**:
+   - Calls `FUN_14045e740(unit, 1)` -> `FUN_14045ec90(unit, 1)` (ignored if `unit_kind` is in non-mortal mask `0x1042ce5d12`) `[code]`.
+   - Sets `unit + 0x250 = 1` (`is_dead`), `unit + 0x254 = 1`, `unit + 0x1348 = 1` (`State_Dead`), destroys any active threat/aggro alert arrow (`unit + 0x3798`), cancels active casts (`FUN_140540070`), recomputes activations (`FUN_14046c300(unit, 1)` — hiding combat/dialog icons and enabling corpse-only scans/quests), plays `Default_Death` (`165` -> mode-remapped via `FUN_1401db470`) + `ModelSkinFX` `1` (`"_Death"` where authored) + `Creature2Action` event `1` + `Creature2ActionText` Death bark `[code][table]`.
+   - If `unit + 0xd50 != 0` (tracked encounter/boss unit), schedules cleanup/banner timer `GF 322` (`3000 ms`) `[code][table]`.
+2. **Spawn-Already-Dead Corpse (`0x0262` with `health == 0` on mortal `unit_kind`)**:
+   - Skips the death transition animation and poses the model directly in **`ModelSequence` `1213` (`State_Dead`)** with `unit + 0x250 = 1` `[code][table]`.
+3. **Fake-Dead / Scripted Corpse Prop (`unit.uiFlags & 0x100` via `Creature2.uiFlags` or `0x0889`)**:
+   - Sets `unit + 0x1348 = 1` (`State_Dead`) and `health = 0` (`unit + 0x40 = 0`) while keeping a non-mortal or revivable unit alive in the world; clearing `0x100` via `0x0889` stands the unit back up (`unit + 0x1348 = 0`) `[code]`.
+
+### 5.2 Critical-Kill Gibs (`FinishingMoveDeathVisual.tbl` & `"UnitGibbed"`) `[code][table][lua]`
+
+When a `DamageDescription` (`0x07F4` / `0x07F6` / `0x07F8`) hits `FUN_1405d79f0`, the target explodes into gibs (`FUN_1405d8110`) iff **all** of the following hold `[code][table]`:
+1. `(target.uiFlags & 0x1000) == 0` (not `NoGib`).
+2. `target.unit_kind` is mortal (`bit == 0` in `0x1042ce5d12`).
+3. `DamageDescription.killed_target == 1` (`+0x1c`) AND `combat_result == 1` (`Critical`, `+0x20`).
+4. Not creature-vs-creature (`!(attacker.kind == 0 && target.kind == 0)`) and not player-vs-player (`!(attacker.kind == 20 && target.kind == 20)`).
+5. **Overkill / Hit Magnitude Threshold (`GF 487` = `0.05`)**:
+   $$\frac{\text{adjusted\_damage}}{\text{target.GetMaxHealth()}} > 0.05$$
+6. **`FinishingMoveDeathVisual.tbl` Match (`FUN_1405d8110`)**: filters rows where:
+   - `minSize <= trunc(S_base(target) * hitRadius) <= maxSize` (`+0x08..0x0c`),
+   - `(damageTypeFlags & (1 << damage_type)) != 0` (`+0x10`),
+   - `(movementModeFlags & (1 << target.mode)) != 0` (`+0x14`),
+   - `creatureMaterialEnum == Creature2DisplayInfo.creatureMaterialEnum` (`+0x18` vs `DisplayInfo + 0x84`, e.g. Flesh `3`, Robot/Metal, Rock, Plant) `[code][table]`.
+
+If a row matches, `FUN_1405d79f0` spawns the gib `.m3` (`row + 0x20`) playing `row + 0x28` (default `150`), attaches up to 3 `VisualEffect.tbl` gore/explosion VFX (`row + 0x2c..0x34`), sets `target + 0x258 = 1`, and fires Lua **`"UnitGibbed"(unit_id)`** (`Nameplates.lua` immediately hides the nameplate) `[code][table][lua]`.
+
+### 5.3 Loot Architecture: Pinata Fountain vs. Chest Sparkle, `LootPinataInfo.tbl`, Walkover & Vacuum `[code][table][lua]`
+
+WildStar does **not** use a corpse-click loot window on dead mobs (`Activation 0x40` `"Loot"` is never enabled on `unit_kind == 0` corpses in `FUN_140479560`). Instead, creature drops erupt as world **`PinataLoot` (`unit_kind == 18`)** units while static containers (`unit_kind == 1` `Chest`) use `Activation 0x40` `[code]`:
+
+1. **`0x07F2 LootList` Arrival & Corpse Fountain Sync (`FUN_1403daf90` -> `FUN_14047f0c0` -> `FUN_14047f210`) `[code]`**:
+   - `FUN_1405fe2f0` registers every `LootItem` (`loot_id != 0`) in `CLootManager` (`world + 0x7d90`).
+   - When `local_ids == 0` on a dying creature, `FUN_14047f0c0` queues the drops in `owner + 0x3628`. The radial pinata fountain (`FUN_14047f210`) fires as soon as **either** the dying model hits animation event `0x5b` (`FUN_140472590`) **or** the corpse death handler `FUN_14045f080` (`700..1000 ms` fallback timer) sets `owner + 0x364c = 1` and transitions corpse posture to `4` (`AP_State1`) `[code]`.
+   - On a live **`Harvest`** node (`unit_kind == 5 && !is_dead`) or when `local_ids == 1`, `FUN_1403daf90` launches `FUN_14047f210` immediately `[code]`.
+2. **Pinata Arc VFX, `Creature2` Model Resolution (`FUN_1403da850`), & Loot Sparkle `[code][table]`**:
+   - During the parabolic drop arc (`FUN_14047f210`) and on the spawned `PinataLoot` unit (`FUN_14047f770`, `unit_id = loot_id`), the client attaches **`ItemQuality.visualEffectIdLoot`** (`13824..13828, 36451` quality loot beam/sparkle) plus quest-item sparkle `VisualEffect` `15360` `[code][table]`.
+   - `FUN_1403da850` selects the `PinataLoot` `Creature2.tbl` row by `CodeEnumLootItemType`:
+     - **`0` (`StaticItem`)**: cascades `LootPinataInfo.tbl` by `Item2` -> `Item2Type` -> `Item2Family` -> `Item2Category`, defaulting to **`Creature2` `17512`** (`Loot Pinata White Item (Generic) Icon`, `uiFlags = 47`) `[code][table]`.
+     - **`2` (`Cash`, table `0x140c58bc8`)**: thresholds in copper Credits: `>= 1,000,000` (1 Platinum) -> **`19831`**; `>= 10,000` (1 Gold) -> **`19829`**; `>= 100` (1 Silver) -> **`19828`**; `>= 1` (1 Copper) -> **`19830`** `[code][table]`.
+     - **`3` (`VirtualItem`) / `4` (`AdventureSpell` -> `LootSpell.creature2Id`) / `5` (`AccountItem`) / `6` (`AccountCurrency`)**: table-configured `Creature2` ID (fallback `17512`) `[code][table]`.
+   - **Loot Sparkle & Callout (`Activation 0x40 = "Loot"`, `FUN_140479560`)**: activated on every **`Chest` (`unit_kind == 1`)** and on every **`PinataLoot` (`unit_kind == 18`)** in `CLootManager` with `can_loot == 1`, `type != Cash (2)`, and `needs_roll == 0`, enabling `CCalloutManager` world loot sparkle/callout brackets (`bShowCallout = 1`, range `GF 429 = 40.0m`) and sinusoidal rim-highlight `[code][table]`.
+3. **Walkover Auto-Pickup, Vacuum Loot (`0x0753`), and Pickup Fly-To-Looter (`0x08A5`) `[code][table][lua]`**:
+   - **Walkover (`FUN_1403a6440`)**: auto-requests pickup when the local player enters **`GF 428` (`2.0m`)** + $R_{\text{hit}}$ of an eligible drop (e.g. `Cash`) `[code][table]`.
+   - **Vacuum (`GameLib.CanVacuum()` `FUN_1403a64f0` / `FUN_1405fdfd0`, C2S [0x0753 VacuumLoot](../protocol/0x0753-UnitSay.md))**: `FUN_14039d230` checks `can_loot && !explicit_only` within **`GF 326` (`30.0m`)** (`Cash` `type == 2` bypasses the `30.0m` check once spawned!), while `FUN_1405fdfd0` checks group/raid loot rules when `ownerUnit->GetDifficultyId() >= GF 1107 (13)` (20+/40+ Raid difficulties `13..24`) `[code][table]`.
+   - **Pickup Missile & Removal (S2C [0x08A5 UnitDestroyedByEvent](../protocol/0x08A5-UnitDestroyedByEvent.md), `FUN_1403db050` -> `FUN_1403dab40`)**: fires Lua `"LootTakenBy"`, removes `loot_id` from `CLootManager`, launches the vacuum spline visual (`Spell4VisualGroup` **`3898`** or **`3956`** tinted by `ItemQuality` RGB from `(unknown_34 >> 16) & 0xff`), plays `LootSpell.tbl` VFX on `source_unit_id` when `cause_type == 7`, and destroys the `PinataLoot` unit (`"UnitDestroyed"`) `[code][table][lua]`.
+
+---
+
+## 6. Concrete Build 16042 `.tbl` Walkthrough Examples `[table][code]`
+
+| Archetype | `Creature2` ID & Description | Server `0x0262` Display / Outfit / Faction | Resulting Client Presentation |
+|---|---|---|---|
+| **Open-World Beast** | **`24696`** — *Feraltooth Pumera* (`CreationType = 0`, L8–9, `difficultyId = 4` Solo Champion, `archetypeId = 10`, `aoiSize = 2`, `flags = 0x4004`) | `DisplayGroup 24475 -> display_info_id = 21888` (`Pumera.m3`, `scale = 1.0`, `hitRadius = 1.75m`, `materialEnum = 3` Flesh); `outfit_info_id = 0`; `faction_id = 1404` | Draw fade `115.2..128m`; Rank `3` (`Champion`), `FUN_14045bd30` (`IsHardKill`) = `0` -> `Unit:IsSoftKill()` = `true` (`diff 4 <= 6`, `!(flags & 0x400)`, `CreationType != 5`); Flesh gibs eligible on crit kill `> 5%` max HP; erupts `PinataLoot` on death. |
+| **5-Man Dungeon Boss** | **`17160`** — *[STL] Invoker Boss* (`CreationType = 0`, L20, `difficultyId = 12` Group Elite, `archetypeId = 17`, `modelScale = 0.85`, `uiFlags = 0x40`, `aoiSize = 3`, `flags = 0x884`) | `DisplayGroup 26216 -> display_info_id = 23629` (`High_Priest.m3`, `scale = 1.0`, `hitRadius = 2.3m`, `modelMeshId00..05`); `itemIdDisplayItemRight = 144` (slot `20`); `faction_id = 586` | `S_base = 0.85`, $R_{\text{hit}} = 1.955\text{m}$, draw fade `230.4..256m`; `Rank = 5` (`Elite`), `Eliteness = 1` (`Group`, `5+`), `IsElite() = true`, `FUN_14045bd30` (`IsHardKill`) = `1` (`7 <= 12 <= 24`) -> `Unit:IsSoftKill()` = `false`; barks from `Creature2ActionText 708`. |
+| **Dressed Quest / Service NPC** | **`17620`** — *Mesmer Radu* (`CreationType = 0`, L15, `questIdReceive00 = 5182`, `affiliationId = 133`, `spell4IdActivate00 = 1817`) | `DisplayGroup 29779 -> display_info_id = 32799` (`raceId = 16` Cassian/Human rig + 5 facial/hair `itemDisplayId`s); `OutfitGroup 9688 -> outfit_info_id = 8991` (5 armor `itemDisplayId`s); `faction_id = 171` | Humanoid `Race 16` rig layered with `DisplayInfo` hair/face + `OutfitInfo` clothes; shows Affiliation subtitle `133`, overhead Quest icon on `NAME` (`1`), and greeting text `182281`. |
+| **Lootable Chest & Harvest Node** | **`1689`** (*Stolen Equipment*, `CreationType = 1`, `uiFlags = 47`) & **`4979`** (*Small Leafy Vegetable*, `CreationType = 5`, `modelScale = 0.25`, `uiFlags = 15`) | `1689`: `unit_kind = 1`, `display_info_id = 21373` (`PRP_Crate_FramedWood...M3`); `4979`: `unit_kind = 5`, `display_info_id = 24024` (`PRP_Plant_Cabbage...m3`, `hitRadius = 1.4m`) | `1689` (`Chest`) is non-mortal, hides nameplate/vitals (`uiFlags = 47`), and shows `Activation 0x40` (`"Loot"`) sparkle/callout; `4979` (`Harvest`) renders at `S_base = 0.25` ($R_{\text{hit}} = 0.35\text{m}$) with nameplate visible (`!(15 & 0x20)`) but vitals/level hidden, erupting pinata loot live on hit. |
+| **Invisible Spell-Visual Carrier (`InvisibleMan.m3`)** | **`36598`** / **`67379`** — *[STL] Invoker - Static Wisp* (`CreationType = 0`, L20 / L50, `difficultyId = 11`, `modelScale = 1.0`, `uiFlags = 47` [`0x2f`], `aoiSize = 2`, `flags = 0x1056011` / `0x1056091`) | `DisplayGroup 25483 -> display_info_id = 22896` (`Art\NPC\InvisibleMan\InvisibleMan.m3`, `scale = 1.0`, `hitRadius = 0.0`); `unit_flags_80` bits `0x10`/`0x20` clear; active self-cast *Jolt - Proxy* (`39916`/`39932`/`39933`/`39934` in `0x0262.entries_c8` or `0x07FF`+`0x07F4`) | `InvisibleMan.m3` draws zero mesh and `uiFlags = 47` hides nameplate/vitals, **but** `display_info_id = 22896` is mandatory so `unit + 0x16e8` (`IModel*`) loads `ModelAttachment 1` (`NAME`), onto which `SVG 7569..7572` attaches 3.0x `Shock_Ball_BLE.m3` + `Shock_Cloud_BLU.m3` orbs (`r = 35/25/15/5 m`, `y = +3.0 m`); see [spell-visuals-and-beams.md](spell-visuals-and-beams.md). |
+
+---
+
+## 7. Summary of Client-Proven vs. Server-Only (`[unproven]`) Rules
+
+| Subsystem | Proven on Client (`[code]` / `[table]` / `[lua]`) | Server-Only (`[unproven]`) |
+|---|---|---|
+| **Display & Outfit Groups** | Exact `Creature2DisplayInfo` + `Creature2OutfitInfo` + `itemIdDisplayItemRight` + `Visual16` dye-channel inheritance (`FUN_140466ec0`, `FUN_1404674c0`, `FUN_1403dbb70`). | Server RNG seed when rolling `Creature2DisplayGroupEntry.weight` and `Creature2OutfitGroupEntry.weight` at creature spawn; `0x0905` `unknown_18` (`+0x18`, unread by client). |
+| **Scale, Modes & AOI** | `S_world = S_base * S_cmd * S_spell`, $R_{\text{hit}}$, `groundOffsetHover`/`Fly`, `EntityCommand` `22..29` (`Scale`, `State`, `Mode 0..3`), and $D_{\max} = 32 \cdot 2^{\text{aoiSize}}$ fade (`FUN_140459330`, `FUN_1405b5070`). | Server AOI grid cell size / hysteresis margin beyond $D_{\max}$; server AI patrol speeds and hover/fly transition triggers. |
+| **Nameplates, Con, Disposition & Tagging** | `ShouldShowNamePlate`, `0x0889` flag bits, `Creature2Difficulty` 24-row Rank/Eliteness/GroupValue, `IsCertainDeath` (`GF 1317`), `Faction2` dynamic prerequisites, `0x093E` (`FUN_14045bcd0`) + `0x0183` (`FUN_1403df570`) + `0x0262` (`+0xdc/+0xe0` & `Kind 36` `FUN_1403dffa0`) tag writers, `IsTagged`/`IsTaggedByMe`/`IsTaggedByOther` (`FUN_1406612c0`/`140661360`/`140482450`), `CUnit::IsHardKill` (`FUN_14045bd30`) vs. Lua `Unit:IsSoftKill` (`FUN_140661420 = !FUN_14045bd30`, `GF 957`), `GetNameplateColor` (`FUN_14045bac0`), `SoundCombatLoop` tag gate (`FUN_14062d3f0`), corpse callout tag preservation on death (`FUN_140609d70`), 102-slot Activation Table (`0x140c48150`). | Exact server tap trigger (first landed hit vs. cast start), `% HP` contribution threshold for `0x0183` co-tags, mid-fight group-leave tag transfer policy, server aggro radius by level differential. |
+| **Postures, Emotes, Idles & Barks** | 4-stage `ModelSequence` resolver (`FUN_1401db470`), `0x093C` postures `0..13`, `FUN_14046c700` quest/event/`AnimationPriority` idle overrides, chair emotes `366..370`, `Creature2ActionSet`, `Creature2ActionText` Aggro/Death/Kill barks, `NPCGreeting` (`GF 499, 500, 502, 503`). | Server-scripted `0x093C` posture schedules, server AI wander/emote timers, and server-originated `0x014E` NPC chat scripts. |
+| **Death, Corpses & Loot** | Mortal vs. `0x1042ce5d12` non-mortal vs. `uiFlags & 0x100` fake-dead, critical-kill gibs (`GF 487`, `FinishingMoveDeathVisual.tbl`), `Activation 0x40` sparkle/callout, `0x07F2` corpse pinata fountain, `LootPinataInfo` & cash `Creature2` IDs `17512` / `19828..19831`, walkover (`GF 428 = 2.0m`), vacuum (`GF 326 = 30.0m`, `GF 1107 = 13`, `0x08A5`). | Server corpse despawn timers (empty vs. unlooted corpses) before sending [0x0355 UnitDestroy](../protocol/0x0355-UnitDestroy.md); server loot table rolls and `0x07F2` `unknown_4` (`owner + 0x36a8`). |
