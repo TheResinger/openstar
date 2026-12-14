@@ -259,6 +259,10 @@ pub struct Units {
     pub(crate) creature_names: HashMap<u32, String>,
     /// The level-up unlocks (`DAT_140c659d8 + 0x48`).
     pub(crate) level_up_unlocks: HashMap<u32, crate::level_up::LevelUpUnlockRow>,
+    /// `WorldZone.tbl` rows for zone names (`zone`).
+    pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
+    /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
+    pub(crate) zone: RefCell<crate::zone::ZoneState>,
     /// Other `en-US.bin` texts the store's events pass, by text id.
     pub(crate) ui_texts: HashMap<u32, String>,
     /// The local player's paths (`DAT_140c65970`), `None` before 0x06BC.
@@ -325,6 +329,8 @@ impl Units {
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
             level_up_unlocks: HashMap::new(),
+            world_zones: HashMap::new(),
+            zone: RefCell::default(),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             groups: RefCell::new(crate::group::Groups::default()),

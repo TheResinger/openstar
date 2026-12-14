@@ -231,6 +231,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
+    session.zones = fs.clone().map(crate::world::ZoneProbe::new);
     session.wait_in_world()?;
     info.loaded.set(true);
 
@@ -300,6 +301,8 @@ struct Session {
     /// The walk a `verify` is checking: where we should end up, and how far.
     verify: Option<([f32; 3], f32)>,
     failures: Vec<String>,
+    /// The terrain zone under our unit, read each loop (`None` without game data).
+    zones: Option<crate::world::ZoneProbe>,
 }
 
 /// Which combat events the session prints.
@@ -353,6 +356,7 @@ impl Session {
             last_where: None,
             verify: None,
             failures: Vec::new(),
+            zones: None,
         }
     }
 
@@ -483,6 +487,10 @@ impl Session {
         let mut last_frame = Instant::now();
         loop {
             self.units.set_clock(self.started.elapsed().as_millis() as u32);
+            // FUN_14053a990 compares the unit's zone with the world's every frame (`SubZoneChanged`).
+            if let Some(zones) = &mut self.zones {
+                self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
+            }
             loop {
                 match self.net.events.try_recv() {
                     Ok(ev) => self.on_event(ev)?,

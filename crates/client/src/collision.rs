@@ -902,6 +902,8 @@ mod tests {
             sky_weights: None,
             blend_map: None,
             colour_map: None,
+            zone_ids: None,
+            zone_map: None,
         };
         let areas = HashMap::from([((64u8, 64u8), Arc::new(Area { props: Vec::new(), cells: vec![cell] }))]);
         let mut out = Vec::new();

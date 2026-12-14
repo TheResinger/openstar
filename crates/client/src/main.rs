@@ -1034,6 +1034,7 @@ fn print_spawn(fs: &FileSystem, world_id: u32, position: [f32; 3]) {
             Some(h) => println!("  terrain   {h:.2} (spawn y {y:.2}, {:+.2} above)", y - h),
             None => println!("  terrain   none under the spawn"),
         }
+        println!("  zone      {} (WorldZone.tbl, terrain)", area::terrain_zone(fs, &asset, x, z));
     }
     let bounds = fs
         .read("ClientData://DB/World.tbl")

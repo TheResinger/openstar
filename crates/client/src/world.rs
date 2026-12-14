@@ -99,6 +99,40 @@ impl WorldDef {
     }
 }
 
+/// The terrain's `WorldZone.tbl` id under a moving point, for a session that streams no tiles (headless).
+/// It keeps the tile last read and loads the next one only when the point crosses into it. The client
+/// reads the zone the same way, from the cell under the unit (`openstar_lua::zone`, `Area::zone_at`).
+pub struct ZoneProbe {
+    fs: Arc<FileSystem>,
+    /// The world and its map folder, `None` when World.tbl has no row for it.
+    world: Option<(u32, Option<String>)>,
+    tile: Option<(TileId, Option<Area>)>,
+}
+
+impl ZoneProbe {
+    pub fn new(fs: Arc<FileSystem>) -> ZoneProbe {
+        ZoneProbe { fs, world: None, tile: None }
+    }
+
+    /// The zone at world `(x, z)` of world `world_id`; 0 where the map has no tile or the cell no zone.
+    pub fn zone(&mut self, world_id: u32, x: f32, z: f32) -> u32 {
+        if self.world.as_ref().map(|w| w.0) != Some(world_id) {
+            let asset = WorldDef::load(&self.fs, world_id).map(|d| d.asset_path);
+            self.world = Some((world_id, asset));
+            self.tile = None;
+        }
+        let Some((_, Some(asset))) = &self.world else { return 0 };
+        let Some(id) = area::tile_at(x, z) else { return 0 };
+        if self.tile.as_ref().map(|t| t.0) != Some(id) {
+            self.tile = Some((id, area::load_tile(&self.fs, asset, id.0, id.1)));
+        }
+        match &self.tile {
+            Some((_, Some(a))) => a.zone_at(x - area::tile_origin(id.0), z - area::tile_origin(id.1)),
+            _ => 0,
+        }
+    }
+}
+
 /// One vertex of a terrain mesh, in world space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TerrainVertex {
@@ -701,6 +735,8 @@ mod tests {
             sky_weights: None,
             blend_map: None,
             colour_map: None,
+            zone_ids: None,
+            zone_map: None,
         }
     }
 

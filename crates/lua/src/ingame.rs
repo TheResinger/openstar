@@ -47,6 +47,10 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         }
         // FUN_140512010: argument 1 (`tolstring`, else "") into the chat log's channel 3 (`FUN_140003890`). No
         // chat log is kept yet, so it goes to the log.
+        // FUN_14050bcd0, both names: the current zone's name (`crate::zone`).
+        "GetCurrentZoneName" | "GetCurrentSubZoneName" => {
+            lua.create_function(|lua, ()| Ok(crate::zone::current_zone_name(lua)))?
+        }
         "Print" => lua.create_function(|_, args: MultiValue| {
             let text = match args.front() {
                 Some(Value::String(s)) => s.to_string_lossy(),
