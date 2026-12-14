@@ -32,6 +32,7 @@ mod pregame;
 pub mod profiler;
 mod runtime;
 mod stdlib;
+mod spell_lib;
 mod stub;
 mod trading;
 pub mod unit;
@@ -66,6 +67,7 @@ pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
 pub use ui_event::{CastResultRow, CcStateNames, EventArg, UiEvent};
 pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
 pub use trading::{P2PTradingLib, PathMissionLib};
+pub use spell_lib::SpellLib;
 pub use unit_lib::UnitLib;
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
