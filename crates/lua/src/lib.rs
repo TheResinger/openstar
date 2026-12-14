@@ -37,6 +37,7 @@ mod generated;
 mod host;
 pub mod ingame;
 mod module;
+pub mod level_up;
 pub mod path;
 mod pregame;
 pub mod quest;

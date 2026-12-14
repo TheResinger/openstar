@@ -215,6 +215,7 @@ impl ApiModule for GameLib {
         t.set("GetTickCount", lua.create_function(move |_, ()| Ok(started.elapsed().as_millis() as i32))?)?;
         // 0x140027fc0: `DAT_140c635f0 + 0x1708`; Openstar is the West build (`CodeEnumGameMode.West`).
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
+        crate::level_up::add_level_up_natives(lua, &t)?;
 
         crate::catalog::set_library_constants(lua, &t, "GameLib")?;
         Ok(t)
