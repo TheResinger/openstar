@@ -52,7 +52,9 @@
 //! | 7 | 16 | 16 `u8` weights for those skies (Eastern `3c46` → 375 `Celestion_Main_LessFog_003.sky`) |
 //!
 //! Of the later fields, bits 13 (colour map) and 17 (blend map) are read
-//! (kept as their DXT blocks); the rest are not. The client parses a cell in
+//! (kept as their DXT blocks), and bits 28 (four `WorldZone` ids) and 16 (a
+//! 64 × 64 byte map choosing among them, `(byte >> 3) & 3`, for
+//! [`TerrainCell::zone_at`]); the rest are not. The client parses a cell in
 //! `FUN_1402e4ec0` from a per-bit size table (`DAT_140c4134c`); with it the
 //! fields of bits 0..31 plus a trailing list of tagged sub-chunks (`PROP`,
 //! `WAtG`, `curD`, `wbsP`) add up to each cell's size exactly (33 479 cells
@@ -100,6 +102,10 @@ const FLAG_SKY_IDS: u32 = 1 << 6;
 const FLAG_SKY_WEIGHTS: u32 = 1 << 7;
 const FLAG_COLOUR_MAP: u32 = 1 << 13;
 const FLAG_BLEND_MAP: u32 = 1 << 17;
+const FLAG_ZONE_MAP: u32 = 1 << 16;
+const FLAG_ZONES: u32 = 1 << 28;
+/// Samples along each side of a cell's zone map (bit 16): one every half unit.
+pub const ZONE_MAP_SIDE: usize = 64;
 /// Sizes of the fields of flags 0..31, from the client's per-bit table
 /// (`DAT_140c4134c`, read by `FUN_1402e4ec0`). A field's offset is the sum of
 /// the sizes of the set flags below it.
@@ -208,6 +214,11 @@ pub struct TerrainCell {
     /// Bit 13: a colour tint over the layers, DXT5 (format 15), ~0x80 grey
     /// neutral; land renderer slot 5.
     pub colour_map: Option<Box<[u8]>>,
+    /// Bit 28: four `WorldZone.tbl` ids (unused slots 0).
+    pub zone_ids: Option<[u32; 4]>,
+    /// Bit 16: [`ZONE_MAP_SIDE`]² bytes, rows along Z, one sample every half unit; `(byte >> 3) & 3` picks the
+    /// [`zone_ids`](Self::zone_ids) slot there.
+    pub zone_map: Option<Box<[u8]>>,
 }
 
 impl TerrainCell {
@@ -265,6 +276,20 @@ impl TerrainCell {
         Some([[centre, c00, c10], [centre, c10, c11], [centre, c11, c01], [centre, c01, c00]])
     }
 
+    /// The `WorldZone.tbl` id at cell-local `(lx, lz)` in units (`0..32`), 0 for none: the slot the zone map
+    /// names at the half-unit sample the point falls in, or slot 0 without a map. The tile query behind the
+    /// unit's zone (`FUN_140388a30` flag 0x2000, the tile's own query with flag 0x80) samples at
+    /// `floor(frac * 64)` of the 32-unit cell, clamped to 63. **PROVISIONAL**: the tile's sampling function
+    /// itself (a virtual call) is not traced; the flooring is taken from the same query's water-map path
+    /// (`FUN_140387910`).
+    pub fn zone_at(&self, lx: f32, lz: f32) -> u32 {
+        let Some(ids) = self.zone_ids else { return 0 };
+        let Some(map) = self.zone_map.as_ref() else { return ids[0] };
+        let sample = |c: f32| ((c / CELL_SIZE * ZONE_MAP_SIDE as f32).floor().max(0.0) as usize).min(ZONE_MAP_SIDE - 1);
+        let b = map[sample(lz) * ZONE_MAP_SIDE + sample(lx)];
+        ids[((b >> 3) & 3) as usize]
+    }
+
     /// Height at cell-local `(lx, lz)` in units (`0..=32`), on the quad's
     /// four fanned triangles ([`quad_triangles`](Self::quad_triangles)).
     pub fn height_at(&self, lx: f32, lz: f32) -> Option<f32> {
@@ -314,6 +339,17 @@ impl Area {
         let (cx, cz) = ((lx / CELL_SIZE) as usize, (lz / CELL_SIZE) as usize);
         self.cell(cx, cz)?
             .height_at(lx - cx as f32 * CELL_SIZE, lz - cz as f32 * CELL_SIZE)
+    }
+
+    /// The `WorldZone.tbl` id at tile-local `(lx, lz)` ([`TerrainCell::zone_at`]); 0 outside the tile or where no
+    /// cell names one.
+    pub fn zone_at(&self, lx: f32, lz: f32) -> u32 {
+        let tile = CELL_SIZE * CELLS_PER_SIDE as f32;
+        if !(0.0..tile).contains(&lx) || !(0.0..tile).contains(&lz) {
+            return 0;
+        }
+        let (cx, cz) = ((lx / CELL_SIZE) as usize, (lz / CELL_SIZE) as usize);
+        self.cell(cx, cz).map_or(0, |c| c.zone_at(lx - cx as f32 * CELL_SIZE, lz - cz as f32 * CELL_SIZE))
     }
 }
 
@@ -432,7 +468,7 @@ fn read_cells(block: &[u8], out: &mut Vec<TerrainCell>) -> Result<()> {
 
 fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
     let flags = u32_at(data, 0)?;
-    // Offset of `flag`'s field (one of bits 0..7), or None if it is clear.
+    // Offset of `flag`'s field, or None if it is clear.
     let field = |flag: u32| -> Option<usize> {
         let bit = flag.trailing_zeros() as usize;
         (flags & flag != 0).then(|| {
@@ -490,6 +526,15 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
     };
     let blend_map = raw(FLAG_BLEND_MAP)?;
     let colour_map = raw(FLAG_COLOUR_MAP)?;
+    let zone_map = raw(FLAG_ZONE_MAP)?;
+    let zone_ids = match field(FLAG_ZONES) {
+        Some(at) => {
+            let mut ids = [0; 4];
+            u32s(at, &mut ids)?;
+            Some(ids)
+        }
+        None => None,
+    };
     Ok(TerrainCell {
         x: (index % CELLS_PER_SIDE) as u8,
         z: (index / CELLS_PER_SIDE) as u8,
@@ -500,6 +545,8 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         sky_weights,
         blend_map,
         colour_map,
+        zone_ids,
+        zone_map,
     })
 }
 
@@ -612,6 +659,13 @@ pub fn load_tile(fs: &FileSystem, map_asset: &str, tile_x: u8, tile_z: u8) -> Op
 pub fn terrain_height(fs: &FileSystem, map_asset: &str, x: f32, z: f32) -> Option<f32> {
     let (tx, tz) = tile_at(x, z)?;
     load_tile(fs, map_asset, tx, tz)?.height_at(x - tile_origin(tx), z - tile_origin(tz))
+}
+
+/// The terrain's `WorldZone.tbl` id at world `(x, z)` ([`Area::zone_at`]), loading the tile; 0 where none.
+pub fn terrain_zone(fs: &FileSystem, map_asset: &str, x: f32, z: f32) -> u32 {
+    tile_at(x, z)
+        .and_then(|(tx, tz)| load_tile(fs, map_asset, tx, tz).map(|a| a.zone_at(x - tile_origin(tx), z - tile_origin(tz))))
+        .unwrap_or(0)
 }
 
 /// Read a NUL-terminated UTF-16LE string starting at `at`.
@@ -904,6 +958,8 @@ mod tests {
             sky_weights: None,
             blend_map: None,
             colour_map: None,
+            zone_ids: None,
+            zone_map: None,
         };
         // The centre weighs the flat diagonal (0 → 0) at 1 and the steep one
         // (0 → 4) at 1/17: (4/17 · 1/2) / (18/17) = 1/9.
@@ -972,5 +1028,35 @@ mod tests {
         assert_eq!(tile_at(32768.0, 0.0), None);
         assert_eq!(tile_origin(0x40), 0.0);
         assert_eq!(tile_origin(0x37), -4608.0);
+    }
+
+    #[test]
+    fn zone_map_picks_the_slot_under_the_point() {
+        let mut map = vec![0u8; ZONE_MAP_SIDE * ZONE_MAP_SIDE];
+        // Sample (x 40, z 3) names slot 2; bits other than 3..4 are ignored.
+        map[3 * ZONE_MAP_SIDE + 40] = (2 << 3) | 0x87;
+        let mut cell = TerrainCell {
+            x: 1,
+            z: 0,
+            flags: FLAG_ZONES | FLAG_ZONE_MAP,
+            heights: None,
+            layers: None,
+            sky_ids: None,
+            sky_weights: None,
+            blend_map: None,
+            colour_map: None,
+            zone_ids: Some([11, 22, 33, 0]),
+            zone_map: Some(map.into_boxed_slice()),
+        };
+        assert_eq!(cell.zone_at(20.2, 1.7), 33);
+        assert_eq!(cell.zone_at(19.9, 1.7), 11);
+        assert_eq!(cell.zone_at(32.0, 32.0), 11, "the far edge clamps to the last sample");
+        let area = Area { props: Vec::new(), cells: vec![cell.clone()] };
+        assert_eq!(area.zone_at(32.0 + 20.2, 1.7), 33);
+        assert_eq!(area.zone_at(1.0, 1.0), 0, "no cell there");
+        cell.zone_map = None;
+        assert_eq!(cell.zone_at(20.2, 1.7), 11, "without a map, slot 0");
+        cell.zone_ids = None;
+        assert_eq!(cell.zone_at(20.2, 1.7), 0);
     }
 }

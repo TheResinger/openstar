@@ -385,13 +385,34 @@ From `WildStar64.exe` (Ghidra):
 | 9 | 2178 | 33 × 33 u16 | `_Low` heightmap, 8-unit spacing, same encoding as bit 0 |
 | 10 | 4 | 2 u16 | `_Low`: min and max raw height |
 | 13 | 4624 | DXT5 68 × 68 (65 used) | colour map, slot 5: RGB tint, ~0x80 neutral |
-| 16 | 4096 | 64 × 64 u8 | zone bounds (slot 10 with flag 0x8000) |
+| 16 | 4096 | 64 × 64 u8 | zone map, one byte per half unit: `(b >> 3) & 3` picks one of bit 28's ids (also slot 10 with flag 0x8000) |
 | 17 | 2312 | DXT1 68 × 68 | blend map of layers 0–3, slot 3 (`FUN_14037eab0`) |
 | 18 | 2312 | DXT1 68 × 68 | slot 4, near-constant grey; meaning unknown |
 | 19, 20, 31 | 2312 | DXT1 | the water layers' maps (slots 3, 4, 7) |
 | 22 | 16 | 4 u32 | `WorldWaterLayer` ids |
 | 26 | 21316 | 69 × 69 × 4 | slot 9 when flags2 & 1 |
-| 28 | 16 | 4 u32 | zone ids |
+| 28 | 16 | 4 u32 | `WorldZone` ids; with no zone map, the first is the whole cell's |
+
+### The zone under the player
+
+The client reads the player's zone from the cell under the unit
+(`area::Area::zone_at`, `openstar_lua::zone`):
+
+- The unit's terrain query (`FUN_14036d040` → `FUN_140388a30`, flag 0x2000)
+  asks the tile (vtable `+0xc0`, flag 0x80) and stores the zone at unit
+  `+0x17e8`. **PROVISIONAL**: that the out buffer is unit `+0x1740` is
+  inferred from the offsets. An interior structure that contains the point
+  overrides the terrain (not built).
+- The sample is the 32-unit cell's 64 × 64 zone map at `floor(local * 2)`,
+  clamped to 63, the indexing `FUN_140387910` uses for water.
+- `FUN_14053a990` (world frame update) compares that zone with world
+  `+0x74ec` every frame and raises `SubZoneChanged(id, name)` 500 ms after
+  the name changes (at once with an empty name when the name stays the same).
+  The name walks `WorldZone.parentZoneId` to the first non-empty
+  `localizedTextIdName` (`FUN_14053b190`).
+- Checked on the live server: the terrain zone at the spawn matched the zone
+  the server reported for two characters (worlds 990 and 1387), and walking
+  in headless mode raised `SubZoneChanged` for each zone crossed.
 
 Other sizes, bits 8–31: 4225, 2178, 4, 578, 1, 4624, 2312, 8450, 4096, 2312
 (×5), 1, 16, 16900, 8, 8450, 21316, 4096, 16, 8450, 8450, 2312.

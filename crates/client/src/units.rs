@@ -34,6 +34,7 @@ const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
+const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
@@ -101,6 +102,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut ui_texts = HashMap::new();
     let mut creature_names = HashMap::new();
     let mut level_up_unlocks = HashMap::new();
+    let mut world_zones = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -116,6 +118,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cast_results = cast_result_rows(fs, &text);
                 vitals = vital_names(fs, &text);
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
+                world_zones = world_zone_rows(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -151,11 +154,24 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_ui_texts(ui_texts)
         .with_creature_names(creature_names)
         .with_level_up_unlocks(level_up_unlocks)
+        .with_world_zones(world_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// `WorldZone.tbl` by `ID`: the name (`localizedTextIdName`) as text and `parentZoneId`, which `FUN_14053b190`
+/// walks for the zone's name.
+fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::zone::ZoneRow> {
+    let Some(t) = table(fs, WORLD_ZONE) else { return HashMap::new() };
+    let Some([id, name, parent]) = columns(&t, WORLD_ZONE, ["ID", "localizedTextIdName", "parentZoneId"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| (t.u32(r, id), openstar_lua::zone::ZoneRow { name: text(t.u32(r, name)), parent: t.u32(r, parent) }))
+        .collect()
 }
 
 /// `LevelUpUnlock.tbl` by `ID`, with the type's header (`LevelUpUnlockType.localizedTextId`) and the description as
