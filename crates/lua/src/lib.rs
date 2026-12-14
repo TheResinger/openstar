@@ -43,6 +43,7 @@ pub mod level_up;
 pub mod zone;
 pub mod world_state;
 pub mod keybinding;
+pub mod map_zone;
 pub mod path;
 mod pregame;
 pub mod quest;

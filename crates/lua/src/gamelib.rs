@@ -219,6 +219,8 @@ impl ApiModule for GameLib {
         crate::zone::add_zone_natives(lua, &t)?;
         crate::world_state::add_world_state_natives(lua, &t)?;
         crate::keybinding::add_keybinding_natives(lua, &t)?;
+        let info = Rc::clone(&self.info);
+        crate::map_zone::add_map_zone_natives(lua, &t, move || info.world_id.get())?;
 
         crate::catalog::set_library_constants(lua, &t, "GameLib")?;
         Ok(t)

@@ -489,6 +489,7 @@ impl Session {
         loop {
             self.units.set_clock(self.started.elapsed().as_millis() as u32);
             // FUN_14053a990 compares the unit's zone with the world's every frame (`SubZoneChanged`).
+            self.units.set_player_position(self.position);
             if let Some(zones) = &mut self.zones {
                 self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
             }

@@ -15,7 +15,7 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Specs with remaining `[unproven]` / `unknown_` fields | **93** | listed below |
 | **Not yet specified** | **182** | **83** with a known world handler, sender or Lua binding; 99 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **34** | |
+| Game rule specs (`spec/rules/`) | **36** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -47,6 +47,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/locomotion.md`](rules/locomotion.md) | Non-Player & Remote-Player Locomotion, Gears, SetState / SetMode & Minimal Server Commands | `derived` | 369 | 47 | Creature2DisplayInfo.tbl, GameFormula.tbl, ModelSequence.tbl ... | `0x0100`, `0x015C`, `0x0262`, `0x037E`, `0x0636`, `0x0637` ... |
 | [`rules/lore.md`](rules/lore.md) | Lore Collection — Datacubes, Chronicles, Volume-Linked Journals, Checklist Bits, 0x00AD Persistence & Per-Player Exhaustion | `derived` | 346 | 78 | Creature2.tbl, Datacube.tbl, DatacubeVolume.tbl ... | `0x0097`, `0x00AD`, `0x00B3`, `0x00E0`, `0x00E1`, `0x00E2` ... |
 | [`rules/map-transfers.md`](rules/map-transfers.md) | Map Transfers, Load-Screen Gates, Underwater Teleport Grey-Void Diagnosis & Swim-Mode Reset | `derived` | 401 | 64 | GameFormula.tbl, Hazard.tbl, MatchingGameMap.tbl ... | `0x0061`, `0x00AD`, `0x00E0`, `0x00F1`, `0x00F2`, `0x00FC` ... |
+| [`rules/map-zones.md`](rules/map-zones.md) | Map Zones and GetCurrentZoneMap | `derived` | 160 | 14 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... | |
 | [`rules/money-and-loot.md`](rules/money-and-loot.md) | Itemization Curves, Currencies, Quest Cash, Vendor Pricing, Durability, Salvage, and Loot | `derived` | 237 | 20 | GameFormula.tbl, CurrencyType.tbl, AccountCurrencyType.tbl ... | `0x0151`, `0x092C` |
 | [`rules/mounts-and-taxis.md`](rules/mounts-and-taxis.md) | Mounts, Mount Bar, Riding Progression & Client-Side Taxis (Level 1–20) | `derived` | 491 | 77 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... | `0x0098`, `0x009A`, `0x00AD`, `0x00FF`, `0x0111`, `0x0129` ... |
 | [`rules/nameplate-placement.md`](rules/nameplate-placement.md) | Nameplate and Unit-Frame Placement for Remote Units, 3D Model Attachments, Scale, and Relog / AOI Ordering (Phase 1) | `derived` | 358 | 66 | CCStates.tbl, Creature2.tbl, Creature2DisplayGroupEntry.tbl ... | `0x0061`, `0x00AD`, `0x00F1`, `0x00F2`, `0x0171`, `0x0172` ... |

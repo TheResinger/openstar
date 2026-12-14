@@ -35,6 +35,11 @@ const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
+const WORLD: &str = "ClientData://DB/World.tbl";
+const MAP_ZONE: &str = "ClientData://DB/MapZone.tbl";
+const MAP_CONTINENT: &str = "ClientData://DB/MapContinent.tbl";
+const MAP_ZONE_HEX: &str = "ClientData://DB/MapZoneHex.tbl";
+const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
@@ -104,6 +109,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut level_up_unlocks = HashMap::new();
     let mut world_zones = HashMap::new();
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
+    let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -121,6 +127,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
                 key_bindings = input_map(fs, &text);
+                map_zones = map_zone_tables(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -158,11 +165,86 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_level_up_unlocks(level_up_unlocks)
         .with_world_zones(world_zones)
         .with_key_bindings(key_bindings)
+        .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// `MapZone.tbl` with its worlds (`MapZoneWorldJoin.tbl`) and hexes (`MapZoneHex.tbl`), the continents' `flags`
+/// and the worlds' `type`, for `GameLib.GetCurrentZoneMap` (`openstar_lua::map_zone`).
+fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::map_zone::MapZones {
+    use openstar_lua::map_zone::{MapZoneRow, MapZones};
+    let Some(t) = table(fs, MAP_ZONE) else { return MapZones::default() };
+    let Some([id, name, continent, folder, min_x, min_y, lim_x, lim_y, parent, world_zone, reward]) = columns(
+        &t,
+        MAP_ZONE,
+        [
+            "ID",
+            "localizedTextIdName",
+            "mapContinentId",
+            "folder",
+            "hexMinX",
+            "hexMinY",
+            "hexLimX",
+            "hexLimY",
+            "mapZoneIdParent",
+            "worldZoneId",
+            "rewardTrackId",
+        ],
+    ) else {
+        return MapZones::default();
+    };
+    let mut zones: HashMap<u32, MapZoneRow> = (0..t.row_count)
+        .map(|r| {
+            let row = MapZoneRow {
+                id: t.u32(r, id),
+                name: text(t.u32(r, name)),
+                continent: t.u32(r, continent),
+                folder: t.str(r, folder),
+                hex_min: (t.u32(r, min_x) as i32, t.u32(r, min_y) as i32),
+                hex_lim: (t.u32(r, lim_x) as i32, t.u32(r, lim_y) as i32),
+                parent: t.u32(r, parent),
+                world_zone: t.u32(r, world_zone),
+                reward_track: t.u32(r, reward),
+                ..MapZoneRow::default()
+            };
+            (row.id, row)
+        })
+        .collect();
+    if let Some(j) = table(fs, MAP_ZONE_WORLD_JOIN) {
+        if let Some([zone, world]) = columns(&j, MAP_ZONE_WORLD_JOIN, ["mapZoneId", "worldId"]) {
+            for r in 0..j.row_count {
+                if let Some(z) = zones.get_mut(&j.u32(r, zone)) {
+                    z.worlds.push(j.u32(r, world));
+                }
+            }
+        }
+    }
+    if let Some(h) = table(fs, MAP_ZONE_HEX) {
+        if let Some([zone, x, y, flags]) = columns(&h, MAP_ZONE_HEX, ["mapZoneId", "pos0", "pos1", "flags"]) {
+            for r in 0..h.row_count {
+                if let Some(z) = zones.get_mut(&h.u32(r, zone)) {
+                    z.hexes.insert((h.u32(r, x) as i32, h.u32(r, y) as i32), h.u32(r, flags));
+                }
+            }
+        }
+    }
+    let continents = table(fs, MAP_CONTINENT)
+        .and_then(|c| {
+            let [cid, cflags] = columns(&c, MAP_CONTINENT, ["ID", "flags"])?;
+            Some((0..c.row_count).map(|r| (c.u32(r, cid), c.u32(r, cflags))).collect())
+        })
+        .unwrap_or_default();
+    let world_types = table(fs, WORLD)
+        .and_then(|w| {
+            let [wid, wtype] = columns(&w, WORLD, ["ID", "type"])?;
+            Some((0..w.row_count).map(|r| (w.u32(r, wid), w.u32(r, wtype))).collect())
+        })
+        .unwrap_or_default();
+    MapZones::new(zones.into_values().collect(), continents, world_types)
 }
 
 /// The base input map's bindings, named with the client's key texts (`openstar_lua::keybinding`).
