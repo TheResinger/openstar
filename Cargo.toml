@@ -7,6 +7,9 @@ members = [
     "crates/lua",
     "crates/ui",
     "crates/client",
+    "crates/wire",
+    "crates/tables",
+    "crates/nav",
 ]
 
 [workspace.package]
@@ -20,6 +23,9 @@ openstar-net = { path = "crates/net" }
 openstar-vfs = { path = "crates/vfs" }
 openstar-lua = { path = "crates/lua" }
 openstar-ui = { path = "crates/ui" }
+openstar-wire = { path = "crates/wire" }
+openstar-tables = { path = "crates/tables" }
+openstar-nav = { path = "crates/nav" }
 
 anyhow = "1"
 thiserror = "1"

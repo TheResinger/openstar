@@ -1,0 +1,7 @@
+[package]
+name = "openstar-wire"
+description = "Wire codec generated from the client-derived protocol schema (spec/protocol)."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
