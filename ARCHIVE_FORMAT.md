@@ -210,23 +210,16 @@ LZMA1 decoder, cover both.
 
 ---
 
-## 7. Implementation plan for Openstar
+## 7. In Openstar (`crates/vfs`)
 
-Add a crate, e.g. `openstar-vfs` (or a module under an existing data crate):
+| Module | Does |
+|--------|------|
+| `kcap` | KCAP header and block table |
+| `archive` | one `.index` + `.archive` pair: the AIDX directory tree (`list_dir`), the AARC hash → block map, `read` / `read_prefix` of a file |
+| `compress` | the three storage modes (stored, zlib, raw LZMA; LZMA mislabelled as zlib is recognised by its `0x5D` properties byte) |
+| `lib` | `FileSystem::mount(dir)`: every `*.index` with a sibling `.archive` in the `Patch` folder, read by qualified path |
 
-1. **KCAP reader** — parse header, read the block table (`Vec<Block{offset,size}>`).
-2. **Index** — find the AIDX block, read `rootBlockIndex`, lazily parse directory
-   blocks into a tree (`Dir{ subdirs, files }`, `File{ name, compression,
-   sizes, sha1 }`).
-3. **Archive** — find the AARC block, build `HashMap<[u8;20], u32>`; keep the
-   `.archive` open as a seekable/`mmap` handle.
-4. **Read** — `read(path) -> Vec<u8>`: resolve path in the tree → hash → AARC →
-   data block → slice → decompress. Add a `read_prefix(path, n)` for cheap peeks.
-5. **VFS mount** — `mount(dir)`: glob `*.index` with sibling `.archive`, open
-   each, expose a namespaced lookup (`ClientData://...`) plus a merged view.
-   Point it at `./Patch` (relative to the exe) by default, with the existing
-   config able to override the path.
-6. **Milestone 1 target:** mount `Patch/`, list the tree, and extract one known
-   small file (e.g. a `.tbl`) correctly for each of the three compression modes.
-
-This is read-only; no writing/repacking is needed for the client.
+It is read-only; the client never writes or repacks archives. The file formats
+inside (`.tex`, `.m3`, `.tbl`, `.area`, `.sky`) have their own modules next to
+these. `cargo run -p openstar-vfs --example vfs_ls -- <Patch dir> [path]` lists
+and extracts files.
