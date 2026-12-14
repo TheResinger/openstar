@@ -4,18 +4,19 @@
 //! we check that the server and our client agree on world entry and
 //! movement before there is a 3D world to walk in.
 //!
-//! Verification uses the emulator's `!where` chat command (bezgelor
-//! `BezgelorWorld.Where`, public): it replies on the System channel with the
-//! position the zone holds for the player, and that position is the one our
+//! Verification uses the server's `!where` chat command (a test-server
+//! command, not part of the client): it replies on the System channel with the
+//! position the server holds for the player, and that position is the one our
 //! `ClientEntityCommand`s update. `verify` walks a few metres and checks that
 //! the server's position followed.
 //!
 //! What is real and what is not:
 //! - The login, world entry, movement-control ack and entity commands follow
-//!   the emulator's packet layouts (`crates/protocol/src/world.rs`).
+//!   the layouts in `spec/protocol/` (`crates/protocol/src/world.rs`; world
+//!   entry in `spec/protocol/_WORLD-ENTRY.md`, movement in
+//!   `0x0637-ClientUnitCommands.md`).
 //! - The player is a point: no collision, gravity or terrain following. Its
-//!   height stays where the server put it, which the emulator accepts (falls
-//!   are free, rises count against the speed budget).
+//!   height stays where the server put it, which the test server accepts.
 //! - The in-game addon set is every `UI/**/toc.xml` that is not a PreGame,
 //!   external-tool or options-screen addon. **PROVISIONAL**: the real client
 //!   adds its built-in addons from the engine (FUN_1401395d0, `LUA_API.md`)
@@ -32,20 +33,20 @@ use std::time::{Duration, Instant};
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::{AddonStatus, LuaRuntime};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
-use openstar_protocol::world::chat_channel;
-use openstar_protocol::{ClientChat, ClientEntityCommand, EntityCommand, OpCode};
+use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
+use openstar_protocol::wire::ClientUnitCommands;
 use openstar_vfs::FileSystem;
 
 use crate::config::DataConfig;
 use crate::lua_host::{load_ui_resources, read_ui_file, VfsFiles};
 
-/// Walking speed. The emulator allows `run_speed` 10 m/s times a 1.5
-/// tolerance (bezgelor `trust_checks.ex`); staying under it keeps every step
-/// legal. **PROVISIONAL**: the real client's run speed is a unit property.
+/// Walking speed, kept low so the test server accepts every step.
+/// **PROVISIONAL**: the real client's run speed is a unit property.
 const DEFAULT_SPEED: f32 = 7.0;
 
-/// Movement send interval until `ServerInstanceSettings` gives one (the
-/// emulator sends 125 ms).
+/// Movement send interval until the server gives one
+/// (`spec/protocol/0x0070-MovementSendIntervalUpdate.md`: the client clamps
+/// it to 25..1000 ms). **PROVISIONAL**: 125 ms is what the test server sends.
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
 
 /// How long to wait for a `!where` reply.
@@ -73,7 +74,7 @@ pub struct Options {
     pub interactive: bool,
     /// Load the in-game addons.
     pub ui: bool,
-    /// Server host override (`--host`), for an emulator elsewhere than the
+    /// Server host override (`--host`), for a server elsewhere than the
     /// config's `host` (e.g. localhost).
     pub host: Option<String>,
 }
@@ -358,9 +359,8 @@ impl Session {
             }
             NetEvent::PlayerUnit(u) => self.unit = Some(u),
             NetEvent::InstanceSettings(s) => {
-                if s.client_entity_send_update_interval > 0 {
-                    self.interval =
-                        Duration::from_millis(s.client_entity_send_update_interval.into());
+                if s.movement_send_interval_ms > 0 {
+                    self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
                 }
             }
             NetEvent::MovementControl(m) => {
@@ -375,8 +375,8 @@ impl Session {
             }
             NetEvent::EntityCommand(c) => {
                 // The server moving our own unit: a correction or a forced move.
-                if Some(c.guid) == self.unit {
-                    if let Some(p) = c.position() {
+                if Some(c.unit_id) == self.unit {
+                    if let Some(p) = last_position(&c.commands) {
                         println!("server moved us to {}", fmt_pos(p));
                         self.position = p;
                         self.target = None;
@@ -384,16 +384,19 @@ impl Session {
                 }
             }
             NetEvent::Chat(c) => {
-                if let Some(p) = parse_where(&c.text) {
+                let text = c.text.text.to_string_lossy();
+                let from = c.sender_name.to_string_lossy();
+                if let Some(p) = parse_where(&text) {
                     self.last_where = Some(p);
                     self.where_sent = None;
                 }
-                if c.from_name.is_empty() {
-                    println!("[chat {}] {}", c.channel_type, c.text);
+                if from.is_empty() {
+                    println!("[chat {}] {}", c.channel.r#type, text);
                 } else {
-                    println!("[chat {}] {}: {}", c.channel_type, c.from_name, c.text);
+                    println!("[chat {}] {}: {}", c.channel.r#type, from, text);
                 }
             }
+            NetEvent::Message(m) => log::trace!("net: {} (0x{:04X})", m.name(), m.opcode()),
         }
         Ok(())
     }
@@ -677,7 +680,7 @@ impl Session {
     fn step(&mut self, dt: f32) {
         let Some(target) = self.target else { return };
         if !self.control {
-            return; // the emulator ignores movement until we hold control
+            return; // the server ignores movement until we hold control
         }
         let d = [
             target[0] - self.position[0],
@@ -705,35 +708,28 @@ impl Session {
     fn send_movement(&mut self, with_position: bool) {
         let mut commands = Vec::new();
         if with_position {
-            commands.push(EntityCommand::SetPosition { position: self.position, blend: false });
+            commands.push(set_position(self.position, false));
         }
         if self.sent_yaw != Some(self.yaw) {
-            commands.push(EntityCommand::SetRotation { rotation: [self.yaw, 0.0, 0.0], blend: false });
+            commands.push(set_rotation([self.yaw, 0.0, 0.0], false));
             self.sent_yaw = Some(self.yaw);
         }
         if commands.is_empty() {
             return;
         }
         let time = self.started.elapsed().as_millis() as u32;
-        let packet = ClientEntityCommand { time, commands };
-        self.net.send_world(OpCode::ClientEntityCommand, packet.encode());
+        self.net.send(&ClientUnitCommands { time, commands });
     }
 
     fn send_chat(&mut self, text: &str) {
-        self.chat_seq = self.chat_seq.wrapping_add(1);
-        let chat = ClientChat {
-            channel_type: chat_channel::SAY,
-            chat_id: 0,
-            message: text.to_owned(),
-            chat_message_id: self.chat_seq,
-        };
-        self.net.send_world(OpCode::ClientChat, chat.encode());
+        self.chat_seq = self.chat_seq.wrapping_add(1).max(1); // message ids start at 1 (spec 0x01C3)
+        self.net.send(&chat_line(chat_channel::SAY, text, self.chat_seq));
     }
 }
 
 /// Unit vector `[dx, dz]` the player faces at `yaw`: the inverse of
-/// `yaw = atan2(-dx, -dz)` (NexusForever `Spline.GetRotation`, bezgelor
-/// `creature_movement.ex`), so yaw 0 faces -z.
+/// `yaw = atan2(-dx, -dz)` (`FUN_1401b3170`, `spec/protocol/0x00DE-Dash.md`),
+/// so yaw 0 faces -z.
 fn forward(yaw: f32) -> [f32; 2] {
     [-yaw.sin(), -yaw.cos()]
 }
@@ -756,8 +752,8 @@ fn fmt_pos(p: [f32; 3]) -> String {
     format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
 }
 
-/// The position in the emulator's `!where` reply:
-/// `Position: x 1.000 y 2.000 z 3.000 | world ...` (bezgelor `BezgelorWorld.Where.format`).
+/// The position in the server's `!where` reply:
+/// `Position: x 1.000 y 2.000 z 3.000 | world ...` (the test server's format).
 fn parse_where(text: &str) -> Option<[f32; 3]> {
     let rest = text.strip_prefix("Position: ")?;
     let mut words = rest.split_whitespace();

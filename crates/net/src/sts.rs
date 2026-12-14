@@ -1,9 +1,9 @@
 //! STS (NCSoft platform) auth client — the WildStar launcher's login to the
-//! auth server (port 6600) that yields the **game token** the realm server
-//! requires in `ClientHelloAuth`.
+//! auth server (port 6600) that yields the user id and **game token** the
+//! login server requires in 0x0592 LoginRequest.
 //!
-//! STS is an HTTP-like line protocol (`STS/1.0`) over TCP. The flow, recovered
-//! from the shipped client and the `bezgelor` emulator:
+//! STS is an HTTP-like line protocol (`STS/1.0`) over TCP. The flow
+//! (`spec/protocol/_STS.md`, from `StsConnLib64.MT.dll` and the executable):
 //!
 //! 1. `POST /Sts/Connect` — a `<Connect>` XML blob; the server sends **no reply**.
 //! 2. `POST /Auth/LoginStart` — `<LoginName>`; reply carries the SRP6 `salt` + `B`.
@@ -12,9 +12,10 @@
 //!    accepted. **Both sides switch to RC4** (keyed by the session key) *after*
 //!    this reply — it is the last plaintext message.
 //! 5. `POST /Auth/LoginFinish` — completes login (unless the account has 2-step
-//!    verification, which this client does not yet drive).
+//!    verification, which this client does not yet drive); the reply's
+//!    `<UserId>` GUID is 0x0592's `guid_a`.
 //! 6. `POST /Auth/RequestGameToken` — reply `<Token>` is a GUID; its 16 bytes
-//!    (.NET `Guid.ToByteArray` order) are the realm hello's game token.
+//!    (`UuidFromStringA` memory order) are 0x0592's `guid_b`.
 
 use base64::Engine as _;
 use openstar_protocol::{game_token_from_guid, srp6_respond, Rc4};
@@ -27,7 +28,17 @@ const B64: base64::engine::general_purpose::GeneralPurpose = base64::engine::gen
 /// A step-by-step log callback so the UI can show progress.
 pub type Logger<'a> = dyn Fn(String) + 'a;
 
-/// Run the full STS login and return the 16-byte game token on success.
+/// What a successful STS login yields for 0x0592 LoginRequest, each GUID as
+/// 16 bytes in memory order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StsLogin {
+    /// `LoginFinish` `UserId` (0x0592 `guid_a`); `None` when the reply has none.
+    pub user_id: Option<[u8; 16]>,
+    /// `RequestGameToken` `Token` (0x0592 `guid_b`).
+    pub game_token: [u8; 16],
+}
+
+/// Run the full STS login and return the user id and game token on success.
 pub fn obtain_game_token(
     host: &str,
     port: u16,
@@ -35,7 +46,7 @@ pub fn obtain_game_token(
     password: &str,
     timeout: Duration,
     log: &Logger,
-) -> anyhow::Result<[u8; 16]> {
+) -> anyhow::Result<StsLogin> {
     log(format!("STS: connecting to {host}:{port}"));
     let stream = crate::connect_host(host, port, timeout)?;
     stream.set_nodelay(true)?;
@@ -89,6 +100,7 @@ pub fn obtain_game_token(
     if status != 200 {
         anyhow::bail!("STS LoginFinish refused: {}", describe(status, &reply));
     }
+    let user_id = extract_tag(&reply, "UserId").and_then(game_token_from_guid);
 
     // 6. RequestGameToken.
     log("STS: RequestGameToken".into());
@@ -101,7 +113,7 @@ pub fn obtain_game_token(
     let token = game_token_from_guid(guid.trim())
         .ok_or_else(|| anyhow::anyhow!("malformed game token GUID: {guid:?}"))?;
     log("STS: game token obtained".into());
-    Ok(token)
+    Ok(StsLogin { user_id, game_token: token })
 }
 
 /// A minimal STS/1.0 client over one TCP connection.
