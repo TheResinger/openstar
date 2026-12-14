@@ -148,7 +148,7 @@ impl Host {
             events: RefCell::default(),
             named_timers: RefCell::default(),
             object_timers: RefCell::default(),
-            cvars: RefCell::default(),
+            cvars: RefCell::new(crate::cvars::builtin()),
             window_subclasses: RefCell::default(),
             strings: RefCell::default(),
             colors: RefCell::default(),

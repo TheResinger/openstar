@@ -1,0 +1,42 @@
+//! The client's own console variables, with the defaults their static initializers set.
+//!
+//! Each console variable is a static object (vtable, name, a slot per settings layer at `+0x20`) that a dynamic
+//! initializer registers under its name (`FUN_14019d520(DAT_140c63750 + 8, ..)`) and fills. `Apollo.GetConsoleVariable`
+//! (`FUN_14011eb60`) reads slot `min(layer, *DAT_140c63750)`; every initializer below fills all slots alike.
+//! Integer variables use vtable `PTR_FUN_140b55dd8`, booleans `PTR_FUN_140b55238`.
+//!
+//! Only the `hud.*` group (`FUN_140942280` .. `FUN_140942ba0`, the HUD display options `OptionsInterface` reads)
+//! is listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the
+//! client's settings file are not loaded.
+
+use std::collections::HashMap;
+
+use crate::host::CVar;
+
+/// `(name, default, initializer)`.
+const BUILTIN: &[(&str, CVar, u64)] = &[
+    ("hud.myUnitFrameDisplay", CVar::Number(1.0), 0x1409_42280),
+    ("hud.focusTargetFrameDisplay", CVar::Number(0.0), 0x1409_42320),
+    ("hud.targetOfTargetFrameDisplay", CVar::Number(0.0), 0x1409_423a0),
+    ("hud.skillsBarDisplay", CVar::Number(0.0), 0x1409_42420),
+    ("hud.resourceBarDisplay", CVar::Number(0.0), 0x1409_424a0),
+    ("hud.secondaryLeftBarDisplay", CVar::Number(0.0), 0x1409_42520),
+    ("hud.secondaryRightBarDisplay", CVar::Number(0.0), 0x1409_425a0),
+    ("hud.mountButtonDisplay", CVar::Number(0.0), 0x1409_42620),
+    ("hud.dataChronButtonDisplay", CVar::Number(0.0), 0x1409_426a0),
+    ("hud.xpBarDisplay", CVar::Number(0.0), 0x1409_42720),
+    ("hud.timeDisplay", CVar::Number(0.0), 0x1409_427a0),
+    ("hud.healthTextDisplay", CVar::Number(0.0), 0x1409_42820),
+    ("hud.chatWindowDisplay", CVar::Number(0.0), 0x1409_428a0),
+    ("hud.questTrackerDisplay", CVar::Number(0.0), 0x1409_42920),
+    ("hud.datachronDisplay", CVar::Number(0.0), 0x1409_429a0),
+    ("hud.challengeDisplay", CVar::Number(0.0), 0x1409_42a20),
+    ("hud.minimapDisplay", CVar::Number(0.0), 0x1409_42aa0),
+    ("hud.healthTextOnMouseOver", CVar::Bool(true), 0x1409_42b20),
+    ("hud.unitTooltipDisplay", CVar::Number(0.0), 0x1409_42ba0),
+];
+
+/// The built-in variables with their defaults.
+pub(crate) fn builtin() -> HashMap<String, CVar> {
+    BUILTIN.iter().map(|(name, value, _)| (name.to_string(), value.clone())).collect()
+}

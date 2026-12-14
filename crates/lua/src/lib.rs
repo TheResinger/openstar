@@ -32,6 +32,7 @@ pub mod alienfx;
 pub mod sound;
 pub mod callouts;
 pub mod character_flags;
+mod cvars;
 pub mod preference;
 pub mod recall;
 pub mod user_text;
