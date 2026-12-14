@@ -6,8 +6,8 @@
 //! creature (`spec/rules/creature-stats.md`).
 
 use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, Formulas, SpellCasts, UnitProperties};
-use openstar_lua::Units;
-use openstar_tables::format::Tbl;
+use openstar_lua::{CurrencyData, CurrencyRow, Units};
+use openstar_tables::format::{ColType, Tbl};
 use openstar_vfs::FileSystem;
 
 const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
@@ -20,6 +20,9 @@ const ARCHETYPE: &str = "ClientData://DB/Creature2ArcheType.tbl";
 const DIFFICULTY: &str = "ClientData://DB/Creature2Difficulty.tbl";
 const TIER: &str = "ClientData://DB/Creature2Tier.tbl";
 const OVERRIDES: &str = "ClientData://DB/Creature2OverrideProperties.tbl";
+const CURRENCY_TYPE: &str = "ClientData://DB/CurrencyType.tbl";
+const ACCOUNT_CURRENCY_TYPE: &str = "ClientData://DB/AccountCurrencyType.tbl";
+const LANGUAGE: &str = "ClientDataEN://en-US.bin";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -88,4 +91,49 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// A currency table's rows by `ID`: `localizedTextId`, `iconName` and, where the table has it, `capAmount`.
+fn currency_rows(t: &Tbl, path: &str) -> std::collections::HashMap<u32, CurrencyRow> {
+    let col = |name: &str| t.column_index(name);
+    let (Some(id), Some(text), Some(icon)) = (col("ID"), col("localizedTextId"), col("iconName")) else {
+        log::warn!("{path}: no ID / localizedTextId / iconName column");
+        return Default::default();
+    };
+    let cap = col("capAmount");
+    (0..t.row_count)
+        .map(|r| {
+            let cap = cap.map_or(0, |c| match t.columns[c].ty {
+                ColType::U64 => t.u64(r, c),
+                _ => u64::from(t.u32(r, c)),
+            });
+            (t.u32(r, id), CurrencyRow { text_id: t.u32(r, text), icon: t.str(r, icon), cap })
+        })
+        .collect()
+}
+
+/// What the `Money` class reads of the game data: `CurrencyType.tbl`, `AccountCurrencyType.tbl` and the strings
+/// they and the denominations name (`en-US.bin`). Empty without data.
+pub fn currencies(fs: Option<&FileSystem>) -> CurrencyData {
+    let Some(fs) = fs else { return CurrencyData::default() };
+    let mut data = CurrencyData::default();
+    if let Some(t) = table(fs, CURRENCY_TYPE) {
+        data.currencies = currency_rows(&t, CURRENCY_TYPE);
+    }
+    if let Some(t) = table(fs, ACCOUNT_CURRENCY_TYPE) {
+        data.account_currencies = currency_rows(&t, ACCOUNT_CURRENCY_TYPE);
+    }
+    match fs.read(LANGUAGE).map_err(|e| e.to_string()).and_then(|b| {
+        openstar_vfs::ltex::LanguageFile::parse(&b).map_err(|e| e.to_string())
+    }) {
+        Ok(lang) => {
+            for id in data.text_ids() {
+                if let Some(s) = lang.get(id) {
+                    data.texts.insert(id, s);
+                }
+            }
+        }
+        Err(e) => log::warn!("{LANGUAGE}: {e}"),
+    }
+    data
 }

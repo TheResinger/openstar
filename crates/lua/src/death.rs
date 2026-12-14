@@ -27,6 +27,9 @@ pub mod rez_type {
 /// The `GameFormula.tbl` row whose `dataint0` is the Service Token price of waking here (`FUN_14050e830`, 0x523).
 pub const SERVICE_TOKEN_REZ_COST_FORMULA: u32 = 1315;
 
+/// `AccountItemLib.CodeEnumAccountCurrency.ServiceToken`: what waking here with Service Tokens is paid in.
+pub const SERVICE_TOKENS: i32 = 9;
+
 /// A countdown on the client clock.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Countdown {
@@ -120,7 +123,7 @@ impl Units {
             }
             // 0x1403f1065.
             AnyMessage::InstanceSetBusy(m) => self.death.borrow_mut().instance_busy = m.is_busy,
-            _ => return false,
+            other => return self.apply_wallet(other),
         }
         true
     }
@@ -151,6 +154,12 @@ impl Units {
         d.penalty = Countdown { started_ms: clock, duration_ms: m.delay_8_ms };
         d.wake_here = Countdown { started_ms: clock, duration_ms: m.delay_18_ms };
         d.force_rez = Countdown { started_ms: clock, duration_ms: m.delay_1c_ms };
+    }
+
+    /// 0x0919 type 29 (`world + 0x1b58/0x1b60`): the Wake Here cooldown restarts at `ms`.
+    pub(crate) fn set_wake_here_cooldown(&self, ms: u32) {
+        let clock = self.clock();
+        self.death.borrow_mut().wake_here = Countdown { started_ms: clock, duration_ms: ms };
     }
 
     /// `world + 0x6490`: the unit the player controls, the corpse or ghost while dead, else the player.
@@ -188,10 +197,13 @@ impl Units {
         self.resurrect_request(rez, value)
     }
 
-    /// The Service Token wake-up the confirm button sends (`FUN_140520f80`, 0x015A with type 0x40 and value 0).
-    /// PROVISIONAL: the button also checks the player holds enough Service Tokens; account currencies are not
-    /// tracked yet, so that check is left to the server.
+    /// The Service Token wake-up the confirm button sends (`FUN_140520f80`, 0x015A with type 0x40 and value 0),
+    /// which it sends only when the account holds the price ([`DeathState::service_token_cost`]).
     pub fn resurrect_with_service_tokens(&self) -> Option<ResurrectRequest> {
+        let cost = self.death_state().service_token_cost;
+        if self.wallet().account_currency(SERVICE_TOKENS) < u64::from(cost) {
+            return None;
+        }
         self.resurrect_request(rez_type::WAKE_HERE_SERVICE_TOKEN, 0)
     }
 

@@ -19,6 +19,7 @@ use crate::ability::Abilities;
 use crate::cast::{Cast, CombatEvent, PendingCast};
 use crate::combat_state::Cooldown;
 use crate::death::DeathTracker;
+use crate::money::Wallet;
 use openstar_wire::{ResurrectRequest, TargetUnitChanged};
 
 /// What the client knows about one unit: its properties as the server sent them, level, kind and vitals.
@@ -210,6 +211,8 @@ pub struct Units {
     pub(crate) creatures: Option<CreatureStats>,
     /// The local player's death state (`world + 0x1b48..0x1b88`).
     pub(crate) death: RefCell<DeathTracker>,
+    /// The local player's currencies (`world + 0x15f0`, account `mgr + 0xd0`).
+    pub(crate) wallet: RefCell<Wallet>,
     /// Messages Lua asked the client to send, until the host sends them.
     requests: RefCell<Vec<ClientRequest>>,
 }
@@ -248,6 +251,7 @@ impl Units {
             open_tag: HashSet::new(),
             creatures: None,
             death: RefCell::new(DeathTracker::default()),
+            wallet: RefCell::new(Wallet::default()),
             requests: RefCell::new(Vec::new()),
         }
     }

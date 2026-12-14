@@ -5,7 +5,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::formula::FormulaRow;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, CasterResurrectedPlayer, InstanceSetBusy, PlayerControlState, RegisterUnitCreature,
+    AccountCurrencyUpdate, AnyMessage, CasterResurrectedPlayer, InstanceSetBusy, PlayerControlState, RegisterUnitCreature,
     RegisterUnitKindBody, RegisterWorldUnit, ResurrectOptions, ResurrectRequest, UnitDeathState,
 };
 use openstar_lua::{rez_type, ClientRequest, CombatEvent, LuaRuntime, Units};
@@ -70,6 +70,13 @@ fn dying_and_coming_back() {
     );
     // Only the confirm button sends the Service Token wake-up.
     assert_eq!(units.resurrect(rez_type::WAKE_HERE_SERVICE_TOKEN, 0), None);
+    // ... and only when the account holds the price.
+    assert_eq!(units.resurrect_with_service_tokens(), None);
+    units.apply(&AnyMessage::AccountCurrencyUpdate(AccountCurrencyUpdate {
+        currency_type: 9,
+        total: 10,
+        ..Default::default()
+    }));
     assert_eq!(units.resurrect_with_service_tokens().unwrap().rez_type, rez_type::WAKE_HERE_SERVICE_TOKEN);
 
     units.apply(&death(false, 1_234));

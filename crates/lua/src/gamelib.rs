@@ -13,7 +13,8 @@ use mlua::{Lua, MultiValue, Table, Value};
 use openstar_wire::TargetUnitChanged;
 
 use crate::apollo::set_enum;
-use crate::death::rez_type;
+use crate::death::{rez_type, SERVICE_TOKENS};
+use crate::money::{currency_type, Money, WAR_COINS};
 use crate::module::ApiModule;
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
@@ -133,16 +134,6 @@ fn player(units: &Units) -> Option<u32> {
     units.player().filter(|&id| units.get(id).is_some())
 }
 
-/// PROVISIONAL stand-in for a `Game.Money` (`FUN_140062650(L, "Game.Money")`): the class is not modelled yet, so
-/// this is a table answering `GetAmount`, `GetMoneyType` and `GetAccountCurrencyType`.
-fn money(lua: &Lua, amount: i64, money_type: i64, account_currency: i64) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    t.set("GetAmount", lua.create_function(move |_, _: MultiValue| Ok(amount))?)?;
-    t.set("GetMoneyType", lua.create_function(move |_, _: MultiValue| Ok(money_type))?)?;
-    t.set("GetAccountCurrencyType", lua.create_function(move |_, _: MultiValue| Ok(account_currency))?)?;
-    Ok(t)
-}
-
 /// `tDeathState` (`FUN_14050e830`).
 fn death_state(lua: &Lua, units: &Units) -> mlua::Result<Table> {
     let d = units.death_state();
@@ -154,9 +145,9 @@ fn death_state(lua: &Lua, units: &Units) -> mlua::Result<Table> {
     t.set("fDeathPenalty", secs(d.death_penalty_ms))?;
     t.set("fWakeHereCooldown", secs(d.wake_here_cooldown_ms))?;
     t.set("fForceRezTimer", secs(d.force_rez_ms))?;
-    // Credits (money type 1); Service Tokens: money type 15 (account currency), account currency 9.
-    t.set("monRezCost", money(lua, d.rez_cost.into(), 1, 0)?)?;
-    t.set("monRezServiceTokenCost", money(lua, d.service_token_cost.into(), 15, 9)?)?;
+    // Credits; Service Tokens are account currency 9.
+    t.set("monRezCost", Money::credits(d.rez_cost.into()))?;
+    t.set("monRezServiceTokenCost", Money::account(SERVICE_TOKENS, d.service_token_cost.into()))?;
     t.set("bWakeHere", d.offers(rez_type::WAKE_HERE))?;
     t.set("bHolocrypt", d.offers(rez_type::HOLOCRYPT))?;
     t.set("bExitInstance", d.offers(rez_type::EXIT_INSTANCE))?;
@@ -243,6 +234,22 @@ impl ApiModule for GameLib {
                 let Some(u) = player(&units).and_then(|id| units.get(id)) else { return Ok(None) };
                 let base = !matches!(base, Value::Nil | Value::Boolean(false));
                 Ok(Some(if base || u.scaled_level == 0 { u.level } else { u.scaled_level }))
+            })?,
+        )?;
+        // 0x1406f7b60: a new money of type `eType` (1 by default) and alt type `eAltType` (0) holding what the
+        // character has of it: types 1..14 from the wallet, war coins from the player's group entry (not
+        // modelled: 0), anything else 0.
+        t.set(
+            "GetPlayerCurrency",
+            lua.create_function(|lua, (t, alt): (Option<f64>, Option<f64>)| {
+                let money_type = t.map_or(currency_type::CREDITS, |t| t as i64 as i32);
+                let alt_type = alt.map_or(0, |a| a as i64 as i32);
+                let held = match units(lua) {
+                    Some(_) if money_type == currency_type::GROUP_CURRENCY && alt_type == WAR_COINS => 0,
+                    Some(u) => u.wallet().currency(money_type),
+                    None => 0,
+                };
+                Ok(Money { amount: held as i64, money_type, alt_type, ..Money::default() })
             })?,
         )?;
         // 0x1406f72b0 -> FUN_14050e830.

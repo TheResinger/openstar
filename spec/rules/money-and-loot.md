@@ -19,8 +19,18 @@ client_functions:
   - FUN_14041f1b0
   - FUN_1404422f0
   - FUN_1404de840
+  - FUN_140500a10
+  - FUN_140501a20
+  - FUN_140501c00
+  - FUN_1405022c0
+  - FUN_140502a20
+  - FUN_140502d90
+  - FUN_140503100
   - FUN_140503600
   - FUN_140503ca0
+  - FUN_140505290
+  - FUN_140505590
+  - FUN_1406f7b60
   - FUN_1405535d0
   - FUN_1405542b0
 tables:
@@ -80,6 +90,62 @@ Wire cross-references:
 | `9` | Winterfest Holiday Currency | **`5,000`** |
 | `10` | Triploons (Redmoon Terror Raid) | **`200`** |
 | `11`..`14` | Primal Matrix Essences (Red, Blue, Green, Purple) | `0` |
+
+### 1.3 The `Game.Money` value `[code][lua]`
+
+`Money` (preload `FUN_140500a10`; `new` `0x1405012a0`, `is` `0x140503260`) makes 0x18-byte `Game.Money` userdata:
+
+| Offset | Type | Field | Set by |
+|---|---|---|---|
+| `+0x00` | `i64` | amount | `SetAmount` |
+| `+0x08` | `i32` | money type (`CodeEnumCurrencyType`; `new(eType)`, default `1`) | `SetMoneyType(t = 1)` zeroes `+0x0c..+0x17` |
+| `+0x0c` | `i32` | alt type (`CodeEnumGroupCurrencyType`: `1` = War Coins) | `SetAltType(a = 1)`: type `15`, zeroes `+0x10`, `+0x14` |
+| `+0x10` | `u32` | exchange item id | `SetExchangeItem(item)`: type `15`, alt `0`, `+0x14 = 0` |
+| `+0x14` | `i32` | account currency (`AccountCurrencyType.tbl`) | `SetAccountCurrencyType(c = 0)`: type `15`, alt `0`, item `0` |
+
+Type `15` (`GroupCurrency`) means one of the last three: `IsExchangeType` = item `!= 0`; `IsAltType` = no item and alt `!= 0`; `IsAccountCurrencyType` = no item, alt `0`, account currency `!= 0`. On a value that is not `Game.Money` the getters answer `0` (`GetAmount`), `0x7fffffff` (`GetMoneyType`, `GetAltType`, `GetAccountCurrencyType`) or `true` (`IsZero`); `__eq` (`0x1405033a0`) compares every field. `Multiply(n = 1)` (`0x140502c70`) returns a new value with amount `n * amount`.
+
+**Denominations (`FUN_140503600(type, alt, item, account)`, 0x58 bytes each, smallest first; rate, text width, cap, sprite, name):**
+
+- Credits (§1.1): rates `1 / 100 / 10000 / 1000000`, widths `3 / 3 / 3 / 4`, caps `99 / 99 / 99 / 0x7fffffff`, names `LocalizedText` `0x9aca8..0x9acab` ("Copper" .. "Platinum").
+- Type `15`, alt `1`: one, `Icon_Windows_UI_CRB_Coin_War`, "War Coin" (`0x8054f`), cap `0x7fffffff`.
+- Type `15` with an item: one, the `Item2` row's icon (`+0xc0`) and name (`+0xb0`) (`FUN_1402096e0`); none if the item is unknown.
+- Type `15` with an account currency: one, `AccountCurrencyType.iconName` (`FUN_140505820`) and `localizedTextId` (`FUN_1405057d0`; currency `7` on a PTR realm uses `0xb3285`), cap `0x7fffffff`.
+- Otherwise the `CurrencyType.tbl` row of the type (`FUN_1401fa4a0`): `iconName` (`+0x18`), `localizedTextId` (`+0x10`), cap `capAmount` (`+0x20`); none if there is no row.
+- Every single denomination has rate `1` and text width `6`.
+
+`FUN_140503ca0` splits the amount (read as `u64`) from the largest denomination down (`count = rest / rate`, `rest %= rate`); it asserts unless the smallest has rate `1` and each rate is above the one before.
+
+**Lua methods over the denominations:**
+
+- `GetDenomInfo` (`0x1405022c0`) and `GetDenomAmounts` (`0x140502a20`) list them largest first: `{ nAmount, nCapAmount, strName, nRate, nTextWidth, strSprite }` and the counts (as `int`).
+- `SetAmount` (`0x140502d90`) sets the amount to `Σ arg[i+2] * rate[i]`, smallest denomination first (`SetAmount(nCopper, nSilver, nGold, nPlatinum)` for credits), stopping at the first nil or negative argument; each product is a 32-bit `int`.
+- `GetMoneyString(bSkipZero = true)` (`0x140501a20` -> `FUN_140505290`) formats each denomination largest first with `0xa6d4f` "`$c(denomination) $(denomination.name)`", joined by `0xa6d50` "`, `"; with `bSkipZero` (anything but an explicit `false`) a zero count is left out, so `0` credits give `""`.
+- `GetTypeString` (`0x140501c00`) is the currency's name (the denomination's), nil when there is none.
+
+**`CanAfford` (`0x140503100`)** is `held >= amount` (signed). Held is:
+
+| Case | Held |
+|---|---|
+| Types `1..14` | `world + 0x15f0 + type * 8` |
+| Type `15` with an item | the item count in the inventory (`FUN_1403ac840`) |
+| Type `15`, alt `1` | the war coins (`+0x1f8`) of the group entry of kind `3`; with no such entry the answer is `false` |
+| Type `15`, account currency `1..18` | `mgr + 0xd0 + c * 8` |
+| Anything else | `0` |
+
+`GameLib.GetPlayerCurrency(eType = 1, eAltType = 0)` (`0x1406f7b60`) returns a new value of that type and alt type holding the same amount `CanAfford` would read: types `1..14` from the wallet, war coins from the group entry, otherwise `0`.
+
+**The wallet:**
+
+- The character's currencies come from 0x025E `currency_totals` (types `1..15` -> `world + 0x15f8..`) and 0x0919 types `0..13` (currency `type + 1`).
+- The account's come from 0x0966 / 0x0967 (types `4..18`). Types `1..3` are counted from account items.
+
+**Checked on the test server (2026-12-14, Openstar headless):**
+
+- 0x025E gave 13395 copper and `GetMoneyString` "1 Gold, 33 Silver, 95 Copper".
+- `!currency character add credits 12345` sent a 0x0919 type 0 with 25740.
+- `CanAfford` held for 1 Gold and failed for 1000 Gold.
+- The server sent no 0x0966 on entry.
 
 ---
 
