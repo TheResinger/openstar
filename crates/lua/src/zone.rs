@@ -1,5 +1,6 @@
-//! The local player's zone (`world + 0x74ec`), its name (`FUN_14053b190`) and the `SubZoneChanged` event the
-//! world's frame update raises when it changes (`FUN_14053a990`).
+//! The local player's zone (`world + 0x74ec`), its name (`FUN_14053b190`), its PvP rules (`FUN_1403c9210`,
+//! `GameLib.GetCurrentZonePvpRules`) and the `SubZoneChanged` event the world's frame update raises when it changes
+//! (`FUN_14053a990`).
 //!
 //! The client works the zone out itself: the controlled unit's terrain query (`FUN_14036d040` with flag 0x2000,
 //! `FUN_140388a30`) reads the `WorldZone.tbl` id from the tile cell under it (`.area` `CHNK` bits 28 and 16), and
@@ -13,6 +14,11 @@
 //!
 //! **Names (`FUN_14053b190`).** From the current zone up its `parentZoneId` chain, the first row whose
 //! `localizedTextIdName` gives a non-empty text; `""` when none does.
+//!
+//! **PvP rules (`FUN_1403c9210`).** The first non-zero `WorldZone.tbl` `zonePvpRulesEnum` from the current zone
+//! up its parent chain. With none, `Pvp` (4) when the local player's PvP flags (`unit + 0x15a8`, from 0x0262 and
+//! 0x08BD) have bit 0 (`FUN_1403b48b0`) and bit 1 set, else `None` (0). `FUN_1403b48b0` also asks a unit of kind
+//! 3 or 7 about its owner (`FUN_14047b670`); the player is kind 20, so that is not modelled.
 //!
 //! **PROVISIONAL / not modelled:** the housing case (world type 2 or 5, names from the residence,
 //! `FUN_1405b16c0`), the per-zone name overrides at `world + 0x7560` (phasing, `spec/rules/phasing.md`), the
@@ -34,6 +40,8 @@ pub struct ZoneRow {
     pub name: String,
     /// `parentZoneId` (`+0x08`).
     pub parent: u32,
+    /// `zonePvpRulesEnum` (`+0x20`, `GameLib.CodeEnumZonePvpRules`).
+    pub pvp_rules: u32,
 }
 
 /// The world's zone fields.
@@ -49,6 +57,11 @@ pub struct ZoneState {
 
 /// The delay before the pending `SubZoneChanged` fires (`FUN_14053a990`: `0 < now - changed - 500`).
 const SUBZONE_DELAY_MS: i32 = 500;
+/// `unit + 0x15a8` bit 0 (`bIsFlagged`) and bit 1 (`bIsForced`), from 0x08BD UnitPvpFlagsUpdate.
+pub const PVP_FLAGGED: u32 = 1;
+pub const PVP_FORCED: u32 = 2;
+/// `GameLib.CodeEnumZonePvpRules.Pvp`.
+const ZONE_PVP_RULES_PVP: u32 = 4;
 /// A bound on the parent walk; the client's has none.
 const MAX_ZONE_DEPTH: usize = 64;
 
@@ -78,6 +91,26 @@ impl Units {
             }
         }
         String::new()
+    }
+
+    /// The current zone's PvP rules (`FUN_1403c9210`): the first non-zero `zonePvpRulesEnum` from the current zone
+    /// (`world + 0x74ec`) up its parent chain; failing that, `Pvp` (4) when the player is flagged (`unit + 0x15a8`
+    /// bit 0, `FUN_1403b48b0`) and forced (bit 1), else `None` (0).
+    pub fn zone_pvp_rules(&self) -> u32 {
+        let mut row = self.world_zones.get(&self.zone_state().current);
+        for _ in 0..MAX_ZONE_DEPTH {
+            let Some(r) = row else { break };
+            if r.pvp_rules != 0 {
+                return r.pvp_rules;
+            }
+            row = self.world_zones.get(&r.parent);
+        }
+        let flags = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.pvp_flags);
+        if flags & PVP_FLAGGED != 0 && flags & PVP_FORCED != 0 {
+            ZONE_PVP_RULES_PVP
+        } else {
+            0
+        }
     }
 
     /// The frame update's zone part (`FUN_14053a990`, module docs) with the controlled unit's zone `zone`.
@@ -121,6 +154,11 @@ pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "GetCurrentZoneId",
         lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.zone_state().current)))?,
+    )?;
+    // `0x1406fb0f0` -> `FUN_1403c9210` (`Units::zone_pvp_rules`), 0 with no store attached.
+    t.set(
+        "GetCurrentZonePvpRules",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.zone_pvp_rules())))?,
     )?;
     Ok(())
 }

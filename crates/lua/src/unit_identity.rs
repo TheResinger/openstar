@@ -92,6 +92,8 @@ impl Units {
             // `0x140456be5`: 0xff is stored as 0.
             u.premium_tier = if b.unknown_74 == 0xff { 0 } else { b.unknown_74 };
             u.title = b.unknown_78.into();
+            // `0x140456f3a`: the PvP flags (`unit + 0x15a8`), as 0x08BD UnitPvpFlagsUpdate later sets them.
+            u.pvp_flags = b.unknown_70.into();
             return;
         }
         let Some(creature) = self.creature_names.get(&u.creature_id).filter(|_| u.creature_id != 0) else { return };

@@ -60,10 +60,10 @@ fn units(hex_flags: u32) -> Units {
         HashMap::from([(WORLD, 0)]),
     );
     let world_zones = HashMap::from([
-        (100, ZoneRow { name: "Big".into(), parent: 0 }),
-        (101, ZoneRow { name: "Small".into(), parent: 100 }),
-        (300, ZoneRow { name: "Far".into(), parent: 0 }),
-        (400, ZoneRow { name: "Hidden".into(), parent: 0 }),
+        (100, ZoneRow { name: "Big".into(), parent: 0, ..ZoneRow::default() }),
+        (101, ZoneRow { name: "Small".into(), parent: 100, ..ZoneRow::default() }),
+        (300, ZoneRow { name: "Far".into(), parent: 0, ..ZoneRow::default() }),
+        (400, ZoneRow { name: "Hidden".into(), parent: 0, ..ZoneRow::default() }),
     ]);
     Units::new(Formulas::from_rows([])).with_world_zones(world_zones).with_map_zones(zones)
 }

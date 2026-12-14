@@ -57,6 +57,8 @@ pub struct UnitState {
     pub stat_max: [(f32, f32); 27],
     /// Posture (`unit + 0x1b8`): a `DestructibleDoor` shows vitals only in posture 3.
     pub posture: u32,
+    /// PvP flags (`unit + 0x15a8`, 0x08BD UnitPvpFlagsUpdate): bit 0 flagged, bit 1 forced.
+    pub pvp_flags: u32,
     /// In combat (`unit + 0x2ac`, 0x089A UnitCombatState).
     pub in_combat: bool,
     /// Dead (`unit + 0x250`).

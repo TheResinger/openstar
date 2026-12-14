@@ -101,6 +101,12 @@ impl Units {
             AnyMessage::UnitPostureStateUpdate(m) => {
                 self.update(m.unit_id, |u| u.posture = m.state_enum.into());
             }
+            // `FUN_1403ddc60`: `unit + 0x15a8`, then `UnitPvpFlagsChanged(unit)`.
+            AnyMessage::UnitPvpFlagsUpdate(m) => {
+                if self.update(m.unit_id, |u| u.pvp_flags = m.pvp_flags.into()) {
+                    self.fire("UnitPvpFlagsChanged", vec![EventArg::Unit(m.unit_id)]);
+                }
+            }
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::PathInitialization(m) => self.path_initialized(m),
             AnyMessage::PathXp(m) => self.path_xp(m),

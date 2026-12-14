@@ -9,7 +9,7 @@ use openstar_lua::zone::ZoneRow;
 use openstar_lua::{CsisLib, GameInfo, GameLib, LuaRuntime, Units};
 
 fn row(name: &str, parent: u32) -> ZoneRow {
-    ZoneRow { name: name.into(), parent }
+    ZoneRow { name: name.into(), parent, ..ZoneRow::default() }
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {

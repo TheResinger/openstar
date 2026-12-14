@@ -268,11 +268,20 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
 /// walks for the zone's name.
 fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::zone::ZoneRow> {
     let Some(t) = table(fs, WORLD_ZONE) else { return HashMap::new() };
-    let Some([id, name, parent]) = columns(&t, WORLD_ZONE, ["ID", "localizedTextIdName", "parentZoneId"]) else {
+    let Some([id, name, parent, pvp]) =
+        columns(&t, WORLD_ZONE, ["ID", "localizedTextIdName", "parentZoneId", "zonePvpRulesEnum"])
+    else {
         return HashMap::new();
     };
     (0..t.row_count)
-        .map(|r| (t.u32(r, id), openstar_lua::zone::ZoneRow { name: text(t.u32(r, name)), parent: t.u32(r, parent) }))
+        .map(|r| {
+            let row = openstar_lua::zone::ZoneRow {
+                name: text(t.u32(r, name)),
+                parent: t.u32(r, parent),
+                pvp_rules: t.u32(r, pvp),
+            };
+            (t.u32(r, id), row)
+        })
         .collect()
 }
 
