@@ -105,6 +105,11 @@ pub struct UnitState {
     pub premium_tier: u8,
     /// The faction the unit was registered with (`unit + 0x110`, 0x0262 `initial_faction_id`, `Faction2.tbl`).
     pub initial_faction: u32,
+    /// The vehicle, mount or taxi the unit rides (`unit + 0xc0`), 0 for none, with its seat type (`+0xc4`) and
+    /// index (`+0xc8`) (`vehicle`).
+    pub riding: (u32, u32, u32),
+    /// A vehicle's seats (`unit + 0x190`): (seat type, seat index, rider) (`vehicle`).
+    pub seats: Vec<(u32, u32, u32)>,
 }
 
 /// One cause of a crowd-control state on a unit (the entry `FUN_14045d440` builds).

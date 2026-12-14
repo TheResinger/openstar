@@ -59,7 +59,7 @@ impl ApiModule for SoundLib {
         let requests = Rc::clone(&self.requests);
         t.set(
             "PlayFile",
-            lua.create_function(move |_, path: mlua::String| {
+            lua.create_function(move |_, path: mlua::LuaString| {
                 requests.borrow_mut().push(SoundRequest::File(path.to_string_lossy()));
                 Ok(())
             })?,

@@ -33,6 +33,9 @@ impl Units {
             AnyMessage::RegisterWorldUnit(m) => self.register(m),
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
+            AnyMessage::VehiclePassengerAdded(m) => self.vehicle_passenger_added(m),
+            AnyMessage::VehiclePassengerRemoved(m) => self.vehicle_passenger_removed(m),
+            AnyMessage::UnitMountLink(m) => self.unit_mount_link(m),
             // FUN_1403da360 -> FUN_140466a90 per entry; an id past the table stops the rest of the list.
             AnyMessage::UnitProperties(m) => {
                 self.update(m.unit_id, |u| {

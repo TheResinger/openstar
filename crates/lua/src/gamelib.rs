@@ -230,6 +230,7 @@ impl ApiModule for GameLib {
         crate::level_up::add_level_up_natives(lua, &t)?;
         crate::reward_rotation::add_reward_rotation_natives(lua, &t)?;
         crate::wall_clock::add_time_natives(lua, &t, Rc::clone(&self.info))?;
+        crate::vehicle::add_vehicle_natives(lua, &t)?;
         crate::zone::add_zone_natives(lua, &t)?;
         crate::world_state::add_world_state_natives(lua, &t)?;
         crate::keybinding::add_keybinding_natives(lua, &t)?;

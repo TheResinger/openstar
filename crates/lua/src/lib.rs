@@ -29,6 +29,7 @@ pub mod matching;
 pub mod public_event;
 pub mod storefront;
 pub mod sound;
+pub mod vehicle;
 pub mod csi;
 mod gamelib;
 pub mod item;
