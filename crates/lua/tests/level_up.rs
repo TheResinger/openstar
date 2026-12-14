@@ -48,3 +48,89 @@ fn unknown_ids_give_nothing_and_prerequisites_raise() {
     assert_eq!(format!("{:?}", rt.eval("t", "require 'GameLib' return select('#', GameLib.GetLevelUpUnlock(9999))").unwrap()), "MultiValue([Integer(0)])");
     assert!(rt.eval("t", "require 'GameLib' return GameLib.GetLevelUpUnlock(11)").is_err());
 }
+
+mod pending {
+    use std::collections::{BTreeSet, HashMap};
+    use std::rc::Rc;
+
+    use openstar_lua::level_up::{LevelUpState, LevelUpUnlockRow};
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::openstar_wire::{
+        AnyMessage, RegisterUnitCreature, RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0,
+        RegisterUnitKindBody, RegisterWorldUnit,
+    };
+    use openstar_lua::{stat, GameInfo, GameLib, LuaRuntime, Units};
+
+    const PLAYER: u32 = 1;
+
+    fn row(id: u32, system: u32, level: u32) -> (u32, LevelUpUnlockRow) {
+        (id, LevelUpUnlockRow { id, system, level, ..Default::default() })
+    }
+
+    /// A level-12 player and unlocks at levels 0, 3, 10, 12, 20 (system 0) and 2 (system 1, no paths known).
+    fn runtime(extra: &[(u32, LevelUpUnlockRow)]) -> (LuaRuntime, Rc<Units>) {
+        let mut rows: HashMap<u32, LevelUpUnlockRow> =
+            HashMap::from([row(1, 0, 12), row(2, 0, 3), row(3, 0, 10), row(4, 0, 20), row(5, 0, 0), row(6, 1, 2)]);
+        rows.extend(extra.iter().cloned());
+        let units = Rc::new(Units::new(Formulas::from_rows([])).with_level_up_unlocks(rows));
+        units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+            unit_id: PLAYER,
+            kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature::default()),
+            entries_88: vec![RegisterUnitEntries88 {
+                stat: stat::LEVEL,
+                body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 12 }),
+            }],
+            ..Default::default()
+        }));
+        units.set_player(Some(PLAYER));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+        (rt, units)
+    }
+
+    const LIST: &str = "require 'GameLib' local t = GameLib.GetPendingLevelUpUnlocks() local s = '' \
+        for i, u in ipairs(t) do s = s .. u.nId .. ':' .. u.nLevel .. (u.bViewed and 'v' or '') .. ' ' end return s";
+
+    #[test]
+    fn no_pending_set_gives_nothing() {
+        let (rt, units) = runtime(&[]);
+        let n = "require 'GameLib' return select('#', GameLib.GetPendingLevelUpUnlocks())";
+        assert_eq!(format!("{:?}", rt.eval("t", n).unwrap()), "MultiValue([Integer(0)])");
+        units.set_level_up_state(LevelUpState { pending: Some(BTreeSet::new()), ..Default::default() });
+        units.set_player(None);
+        assert_eq!(format!("{:?}", rt.eval("t", n).unwrap()), "MultiValue([Integer(0)])");
+    }
+
+    #[test]
+    fn the_set_gains_the_unviewed_unlocks_up_to_the_level_sorted_by_level() {
+        let (rt, units) = runtime(&[]);
+        units.set_level_up_state(LevelUpState {
+            viewed: BTreeSet::from([3]),
+            // 4 was pending already and stays, though above the level.
+            pending: Some(BTreeSet::from([4])),
+        });
+        assert_eq!(format!("{:?}", rt.eval("t", LIST).unwrap()), r#"MultiValue([String("2:3 1:12 4:20 ")])"#);
+        assert_eq!(units.level_up_state().pending, Some(BTreeSet::from([1, 2, 4])));
+    }
+
+    #[test]
+    fn a_viewed_pending_unlock_reads_viewed() {
+        let (rt, units) = runtime(&[]);
+        units.set_level_up_state(LevelUpState { viewed: BTreeSet::from([3]), pending: Some(BTreeSet::from([3])) });
+        assert_eq!(format!("{:?}", rt.eval("t", LIST).unwrap()), r#"MultiValue([String("2:3 3:10v 1:12 ")])"#);
+    }
+
+    #[test]
+    fn an_unviewed_unlock_with_a_prerequisite_raises() {
+        let mut gated = row(7, 0, 5);
+        gated.1.prerequisite = 19;
+        let (rt, units) = runtime(&[gated]);
+        units.set_level_up_state(LevelUpState { pending: Some(BTreeSet::new()), ..Default::default() });
+        let err = rt.eval("t", LIST).unwrap_err().to_string();
+        assert!(err.contains("FUN_1404a1ca0"), "{err}");
+        // Viewed, it is not checked.
+        units.set_level_up_state(LevelUpState { viewed: BTreeSet::from([7]), pending: Some(BTreeSet::new()) });
+        assert_eq!(format!("{:?}", rt.eval("t", LIST).unwrap()), r#"MultiValue([String("2:3 3:10 1:12 ")])"#);
+    }
+}

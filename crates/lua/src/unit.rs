@@ -263,6 +263,8 @@ pub struct Units {
     pub(crate) creature_names: HashMap<u32, String>,
     /// The level-up unlocks (`DAT_140c659d8 + 0x48`).
     pub(crate) level_up_unlocks: HashMap<u32, crate::level_up::LevelUpUnlockRow>,
+    /// The level-up unlocks' viewed set (`DAT_140c659d8 + 0x60`) and this character's pending set (`+0x88`).
+    pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
     /// `WorldZone.tbl` rows for zone names (`zone`).
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
@@ -351,6 +353,7 @@ impl Units {
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
             level_up_unlocks: HashMap::new(),
+            level_up_state: RefCell::default(),
             world_zones: HashMap::new(),
             zone: RefCell::default(),
             world: RefCell::default(),

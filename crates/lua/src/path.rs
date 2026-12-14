@@ -22,7 +22,7 @@ use crate::unit::{units, Units};
 pub const NO_PATH: u32 = 0x7fff_ffff;
 
 /// `pendingSetPath` (`mgr + 0x120`) with no change pending.
-const NO_PENDING_PATH: u32 = 4;
+pub(crate) const NO_PENDING_PATH: u32 = 4;
 
 /// Text 0x26a7a, the `xp` line `UpdatePathXp` passes, and 0x26a7c, the `level` line of `PathLevelUp`.
 pub const PATH_XP_TEXT: u32 = 0x26a7a;
