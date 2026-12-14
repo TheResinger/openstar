@@ -38,6 +38,7 @@ DONE = {
     0x0185,  # TargetUnitChanged (GameLib.SetTargetUnit / headless `target`)
     0x057C,  # LeavePendingRemovalInstance (GameLib.LeavePendingRemovalInstance)
     0x07CC,  # RequestRewardRotationUpdate (GameLib.RequestRewardUpdate)
+    0x0170,  # SetIgnoreDuelRequests (GameLib.SetIgnoreDuelRequests)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive

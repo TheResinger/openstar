@@ -235,6 +235,7 @@ impl ApiModule for GameLib {
         crate::recall::add_recall_natives(lua, &t)?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
+        crate::character_flags::add_character_flag_natives(lua, &t)?;
         crate::zone::add_zone_natives(lua, &t)?;
         crate::world_state::add_world_state_natives(lua, &t)?;
         crate::keybinding::add_keybinding_natives(lua, &t)?;

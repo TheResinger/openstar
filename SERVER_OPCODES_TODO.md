@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 15 implemented, 3 partial, 368 to do (of 386 client → server opcodes; 331 have a spec file).
+**Coverage:** 16 implemented, 3 partial, 367 to do (of 386 client → server opcodes; 331 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -64,7 +64,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [ ] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (4/38 done)
+## Combat, spells and abilities  (5/38 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -88,7 +88,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x015A` | ResurrectRequest | `C2S` | `verified` | [`0x015A-ResurrectRequest.md`](spec/protocol/0x015A-ResurrectRequest.md) |
 | [ ] | `0x016A` | ActionBarShortcutSet | `C2S` | `verified` | [`0x016A-ActionBarShortcutSet.md`](spec/protocol/0x016A-ActionBarShortcutSet.md) |
 | [ ] | `0x016F` | SetClassInnateAbilityIndex | `C2S` | `derived` | [`0x016F-SetClassInnateAbilityIndex.md`](spec/protocol/0x016F-SetClassInnateAbilityIndex.md) |
-| [ ] | `0x0170` | SetIgnoreDuelRequests | `C2S` | `derived` | [`0x0170-SetIgnoreDuelRequests.md`](spec/protocol/0x0170-SetIgnoreDuelRequests.md) |
+| [x] | `0x0170` | SetIgnoreDuelRequests | `C2S` | `derived` | [`0x0170-SetIgnoreDuelRequests.md`](spec/protocol/0x0170-SetIgnoreDuelRequests.md) |
 | [ ] | `0x0173` | TogglePvpFlags | `C2S` | `derived` | [`0x0173-TogglePvpFlags.md`](spec/protocol/0x0173-TogglePvpFlags.md) |
 | [ ] | `0x0174` | SetSpec | `C2S` | `verified` | [`0x0174-SetSpec.md`](spec/protocol/0x0174-SetSpec.md) |
 | [ ] | `0x017A` | ActivateToggledSpell | `C2S` | `derived` | [`0x017A-ActivateToggledSpell.md`](spec/protocol/0x017A-ActivateToggledSpell.md) |

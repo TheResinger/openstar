@@ -275,6 +275,8 @@ pub struct Units {
     /// `BindPoint.tbl` rows' names by ID, and the player's bind point (`world + 0x1694`) (`recall`).
     pub(crate) bind_points: HashMap<u32, String>,
     pub(crate) bind_point: Cell<u32>,
+    /// The character flags (`world + 0x6328`) from 0x00FE (`character_flags`).
+    pub(crate) character_flags: Cell<u32>,
     /// `WorldZone.tbl` rows for zone names (`zone`).
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
@@ -324,6 +326,8 @@ pub enum ClientRequest {
     RequestRewardUpdate(openstar_wire::RequestRewardRotationUpdate),
     /// 0x012B, from `GameLib.SetSharedChallengePreference` (`FUN_1407055b0`).
     PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
+    /// 0x0170, from `GameLib.SetIgnoreDuelRequests` (`FUN_140701290`).
+    IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
 }
 
 impl Units {
@@ -371,6 +375,7 @@ impl Units {
             reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
             bind_points: HashMap::new(),
             bind_point: Cell::new(0),
+            character_flags: Cell::new(0),
             world_zones: HashMap::new(),
             zone: RefCell::default(),
             world: RefCell::default(),
