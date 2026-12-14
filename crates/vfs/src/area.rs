@@ -44,16 +44,24 @@
 //!
 //! | Bit | Size | Field |
 //! |---|---|---|
-//! | 0 | 722 | heightmap, 19 × 19 `u16`, z rows outer. The 17 × 17 vertices 2 units apart plus a border that repeats the neighbours' (seams match exactly across all 240 cell pairs of Eastern `3c46`). Height = `raw / 8 − 2048`. |
+//! | 0 | 722 | heightmap, 19 × 19 `u16`, z rows outer. The 17 × 17 vertices 2 units apart plus a border that repeats the neighbours' (seams match exactly across all 240 cell pairs of Eastern `3c46`). Height = `(raw & 0x7FFF) / 8 − 2048`; bit 15 marks a hole. |
 //! | 1 | 16 | four `WorldLayer.tbl` ids, the cell's texture layers (Eastern `3c46`: 138 `Celestion_MossCoveredStone`, …) |
 //! | 2, 3, 4 | 8450 each | (not seen in the shipped maps) |
 //! | 5 | 4 | (not seen) |
 //! | 6 | 64 | 16 `WorldSky.tbl` ids |
 //! | 7 | 16 | 16 `u8` weights for those skies (Eastern `3c46` → 375 `Celestion_Main_LessFog_003.sky`) |
 //!
-//! The later fields (DXT blend and colour maps, zone ids, …) are not read. A
-//! cell's size is often a few bytes larger than the sum of its fields' sizes,
-//! so the cell's own size is what steps to the next one.
+//! Of the later fields, bits 13 (colour map) and 17 (blend map) are read
+//! (kept as their DXT blocks); the rest are not. The client parses a cell in
+//! `FUN_1402e4ec0` from a per-bit size table (`DAT_140c4134c`); with it the
+//! fields of bits 0..31 plus a trailing list of tagged sub-chunks (`PROP`,
+//! `WAtG`, `curD`, `wbsP`) add up to each cell's size exactly (33 479 cells
+//! of 153 tiles checked). The ones the land renderer uses, from that trace
+//! (layouts in WORLD_LOADING.md): 9 the `_Low` tiles' 33 × 33 heightmap,
+//! 13 the colour map (DXT5), 17 the blend map of the four layers (DXT1),
+//! 18 a second DXT1 map, 19/20/31 the same for the water layers, 22 four
+//! `WorldWaterLayer` ids, 28 four zone ids. Until all bits are read, the
+//! cell's own size is what steps to the next one.
 //!
 //! Which axis is which was checked against the props: with column = X and
 //! row = Z, 248 of the 694 props of Eastern `3c46` sit within 1 unit of the
@@ -90,9 +98,24 @@ const FLAG_HEIGHTMAP: u32 = 1 << 0;
 const FLAG_LAYERS: u32 = 1 << 1;
 const FLAG_SKY_IDS: u32 = 1 << 6;
 const FLAG_SKY_WEIGHTS: u32 = 1 << 7;
-/// Sizes of the fields of flags 0..7. A field's offset is the sum of the sizes
-/// of the set flags below it, so only fields up to bit 7 can be located.
-const FIELD_SIZES: [usize; 8] = [HEIGHTMAP_SIDE * HEIGHTMAP_SIDE * 2, 16, 8450, 8450, 8450, 4, 64, 16];
+const FLAG_COLOUR_MAP: u32 = 1 << 13;
+const FLAG_BLEND_MAP: u32 = 1 << 17;
+/// Sizes of the fields of flags 0..31, from the client's per-bit table
+/// (`DAT_140c4134c`, read by `FUN_1402e4ec0`). A field's offset is the sum of
+/// the sizes of the set flags below it.
+const FIELD_SIZES: [usize; 32] = [
+    HEIGHTMAP_SIDE * HEIGHTMAP_SIDE * 2, 16, 8450, 8450, 8450, 4, 64, 16,
+    4225, 2178, 4, 578, 1, 4624, 2312, 8450,
+    4096, 2312, 2312, 2312, 2312, 1, 16, 16900,
+    8, 8450, 21316, 4096, 16, 8450, 8450, 2312,
+];
+
+/// Side of a cell's blend and colour maps in texels: 17 × 17 DXT blocks, of
+/// which the first 65 texels are used (one every half unit, on the vertices
+/// and between them).
+pub const CELL_MAP_SIDE: usize = 68;
+/// Texels of a cell map used along each side.
+pub const CELL_MAP_USED: usize = 65;
 
 /// What kind of model a prop places.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,9 +172,18 @@ impl Prop {
     }
 }
 
-/// Raw height value to world Y.
+/// Raw height value to world Y: the low 15 bits / 8 − 2048
+/// (`FUN_14037d790` masks with `0x7FFF` before scaling).
 pub fn decode_height(raw: u16) -> f32 {
-    raw as f32 / 8.0 - 2048.0
+    (raw & 0x7FFF) as f32 / 8.0 - 2048.0
+}
+
+/// Bit 15 of a raw height: the quad whose first corner it is has no ground
+/// (a hole). The collision gatherer `FUN_140388e70` skips such quads unless
+/// asked for them. **PROVISIONAL**: which corner flags the quad (read as the
+/// one at its lowest row and column).
+pub fn is_hole(raw: u16) -> bool {
+    raw & 0x8000 != 0
 }
 
 /// One 32 × 32-unit terrain cell of a tile (`CHNK`).
@@ -169,6 +201,13 @@ pub struct TerrainCell {
     /// `WorldSky.tbl` ids and their weights.
     pub sky_ids: Option<[u32; 16]>,
     pub sky_weights: Option<[u8; 16]>,
+    /// Bit 17: how the four layers blend, a DXT1 [`CELL_MAP_SIDE`]² image as
+    /// stored (decode with [`crate::tex::decode_blocks`] format 13). The
+    /// land renderer binds it as slot 3 (`FUN_14037eab0`).
+    pub blend_map: Option<Box<[u8]>>,
+    /// Bit 13: a colour tint over the layers, DXT5 (format 15), ~0x80 grey
+    /// neutral; land renderer slot 5.
+    pub colour_map: Option<Box<[u8]>>,
 }
 
 impl TerrainCell {
@@ -184,27 +223,71 @@ impl TerrainCell {
         Some(decode_height(heights[i]))
     }
 
-    /// Height at cell-local `(lx, lz)` in units (`0..=32`), interpolated on the
-    /// quad's two triangles split along the (x+1, z)–(x, z+1) diagonal.
-    /// **PROVISIONAL**: that split is how NexusForever's
-    /// `MapFileCell.GetTerrainHeight` does it; the client's own triangulation
-    /// is not confirmed.
+    /// Height of the centre of quad `(qx, qz)` (its corner vertices
+    /// `(qx..=qx+1, qz..=qz+1)`), as the land renderer builds it
+    /// (`FUN_14037d790`): the mean of the two diagonals' midpoints, each
+    /// weighted by `1 / (Δh² + 1)` of its own ends, so the flatter diagonal
+    /// counts more.
+    pub fn quad_centre_height(&self, qx: i32, qz: i32) -> Option<f32> {
+        let h00 = self.vertex_height(qx, qz)?;
+        let h10 = self.vertex_height(qx + 1, qz)?;
+        let h01 = self.vertex_height(qx, qz + 1)?;
+        let h11 = self.vertex_height(qx + 1, qz + 1)?;
+        let wa = 1.0 / ((h00 - h11) * (h00 - h11) + 1.0);
+        let wb = 1.0 / ((h10 - h01) * (h10 - h01) + 1.0);
+        Some((wa * (h00 + h11) + wb * (h10 + h01)) * 0.5 / (wa + wb))
+    }
+
+    /// Whether quad `(qx, qz)` is a hole ([`is_hole`] on its first corner).
+    pub fn quad_is_hole(&self, qx: i32, qz: i32) -> bool {
+        let Some(heights) = self.heights.as_ref() else { return false };
+        let range = -1..=CELL_VERTICES as i32;
+        if !range.contains(&qx) || !range.contains(&qz) {
+            return false;
+        }
+        is_hole(heights[(qz + 1) as usize * HEIGHTMAP_SIDE + (qx + 1) as usize])
+    }
+
+    /// Quad `(qx, qz)` (`0..16`) as the client triangulates it, in
+    /// cell-local units: four triangles fanned around the centre
+    /// ([`quad_centre_height`](Self::quad_centre_height)), as the collision
+    /// gatherer `FUN_140388e70` emits them from the land renderer's
+    /// 17 × 17 corner + 16 × 16 centre vertices. Each is `[centre, a, b]`
+    /// with `a`, `b` going round the quad: −z side, +x, +z, −x.
+    pub fn quad_triangles(&self, qx: i32, qz: i32) -> Option<[[[f32; 3]; 3]; 4]> {
+        let s = VERTEX_SPACING;
+        let corner = |x: i32, z: i32| -> Option<[f32; 3]> {
+            Some([x as f32 * s, self.vertex_height(x, z)?, z as f32 * s])
+        };
+        let (c00, c10) = (corner(qx, qz)?, corner(qx + 1, qz)?);
+        let (c01, c11) = (corner(qx, qz + 1)?, corner(qx + 1, qz + 1)?);
+        let centre = [(qx as f32 + 0.5) * s, self.quad_centre_height(qx, qz)?, (qz as f32 + 0.5) * s];
+        Some([[centre, c00, c10], [centre, c10, c11], [centre, c11, c01], [centre, c01, c00]])
+    }
+
+    /// Height at cell-local `(lx, lz)` in units (`0..=32`), on the quad's
+    /// four fanned triangles ([`quad_triangles`](Self::quad_triangles)).
     pub fn height_at(&self, lx: f32, lz: f32) -> Option<f32> {
         let max = (CELL_VERTICES - 1) as f32;
         let fx = (lx / VERTEX_SPACING).clamp(0.0, max);
         let fz = (lz / VERTEX_SPACING).clamp(0.0, max);
-        let vx = (fx.floor() as i32).min(CELL_VERTICES as i32 - 2);
-        let vz = (fz.floor() as i32).min(CELL_VERTICES as i32 - 2);
-        let (sx, sz) = (fx - vx as f32, fz - vz as f32);
-        let p1 = self.vertex_height(vx + 1, vz)?;
-        let p2 = self.vertex_height(vx, vz + 1)?;
-        if sx + sz < 1.0 {
-            let p0 = self.vertex_height(vx, vz)?;
-            Some(p0 + (p1 - p0) * sx + (p2 - p0) * sz)
+        let qx = (fx.floor() as i32).min(CELL_VERTICES as i32 - 2);
+        let qz = (fz.floor() as i32).min(CELL_VERTICES as i32 - 2);
+        let (dx, dz) = (fx - qx as f32 - 0.5, fz - qz as f32 - 0.5);
+        // The triangle on the side of the quad the point is nearest.
+        let side = if dz.abs() >= dx.abs() {
+            if dz < 0.0 { 0 } else { 2 }
+        } else if dx > 0.0 {
+            1
         } else {
-            let p3 = self.vertex_height(vx + 1, vz + 1)?;
-            Some(p3 + (p1 - p3) * (1.0 - sz) + (p2 - p3) * (1.0 - sx))
-        }
+            3
+        };
+        let [p0, p1, p2] = self.quad_triangles(qx, qz)?[side];
+        let (x, z) = (fx * VERTEX_SPACING, fz * VERTEX_SPACING);
+        let det = (p1[0] - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (p1[2] - p0[2]);
+        let l1 = ((x - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (z - p0[2])) / det;
+        let l2 = ((p1[0] - p0[0]) * (z - p0[2]) - (x - p0[0]) * (p1[2] - p0[2])) / det;
+        Some(p0[1] + l1 * (p1[1] - p0[1]) + l2 * (p2[1] - p0[1]))
     }
 }
 
@@ -399,6 +482,14 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         Some(at) => Some(slice(at, 16)?.try_into().unwrap()),
         None => None,
     };
+    let raw = |flag: u32| -> Result<Option<Box<[u8]>>> {
+        match field(flag) {
+            Some(at) => Ok(Some(slice(at, FIELD_SIZES[flag.trailing_zeros() as usize])?.into())),
+            None => Ok(None),
+        }
+    };
+    let blend_map = raw(FLAG_BLEND_MAP)?;
+    let colour_map = raw(FLAG_COLOUR_MAP)?;
     Ok(TerrainCell {
         x: (index % CELLS_PER_SIDE) as u8,
         z: (index / CELLS_PER_SIDE) as u8,
@@ -407,6 +498,8 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         layers,
         sky_ids,
         sky_weights,
+        blend_map,
+        colour_map,
     })
 }
 
@@ -809,14 +902,53 @@ mod tests {
             layers: None,
             sky_ids: None,
             sky_weights: None,
+            blend_map: None,
+            colour_map: None,
         };
-        // The near triangle (sx + sz < 1) does not use vertex (1, 1).
-        assert_eq!(cell.height_at(0.9, 0.9), Some(0.0));
-        // On the far triangle it rises to the raised corner.
-        assert_eq!(cell.height_at(2.0, 2.0), Some(4.0));
-        assert_eq!(cell.height_at(1.5, 1.5), Some(2.0));
+        // The centre weighs the flat diagonal (0 → 0) at 1 and the steep one
+        // (0 → 4) at 1/17: (4/17 · 1/2) / (18/17) = 1/9.
+        let close = |a: Option<f32>, b: f32| (a.unwrap() - b).abs() < 1e-5;
+        assert!(close(cell.quad_centre_height(0, 0), 1.0 / 9.0));
+        assert!(close(cell.height_at(1.0, 1.0), 1.0 / 9.0));
+        // Corners are the vertices; the middle of the −z edge stays on the
+        // flat corners (0, 0) and (1, 0).
+        assert!(close(cell.height_at(2.0, 2.0), 4.0));
+        assert!(close(cell.height_at(0.0, 0.0), 0.0));
+        assert!(close(cell.height_at(1.0, 0.0), 0.0));
+        // Halfway from the centre to the raised corner, on a fan edge.
+        assert!(close(cell.height_at(1.5, 1.5), (1.0 / 9.0 + 4.0) / 2.0));
         // The far edge of the cell is its own last vertex row, not the border.
         assert_eq!(cell.height_at(32.0, 32.0), Some(0.0));
+        assert!(!cell.quad_is_hole(0, 0));
+    }
+
+    #[test]
+    fn masks_the_hole_bit() {
+        assert_eq!(decode_height(0x8000 | 16_384), decode_height(16_384));
+        assert_eq!(decode_height(16_384), 0.0);
+        assert!(is_hole(0x8000) && !is_hole(0x7FFF));
+    }
+
+    #[test]
+    fn locates_the_colour_and_blend_maps_past_other_fields() {
+        // Bits 1 (layers), 9 (2178), 13 (colour), 16 (4096) and 17 (blend):
+        // each field filled with its bit number.
+        let flags: u32 = (1 << 1) | (1 << 9) | (1 << 13) | (1 << 16) | (1 << 17);
+        let mut c = flags.to_le_bytes().to_vec();
+        for bit in [1usize, 9, 13, 16, 17] {
+            c.extend(std::iter::repeat_n(bit as u8, FIELD_SIZES[bit]));
+        }
+        c.extend_from_slice(&[0xEE; 8]); // trailing sub-chunks, not read
+        let area = Area::parse(&area_file(&[(TAG_CHUNK, cell_entry(0, &c))])).expect("parses");
+        let cell = &area.cells[0];
+        let colour = cell.colour_map.as_deref().expect("colour map");
+        let blend = cell.blend_map.as_deref().expect("blend map");
+        assert_eq!((colour.len(), blend.len()), (4624, 2312));
+        assert!(colour.iter().all(|&b| b == 13));
+        assert!(blend.iter().all(|&b| b == 17));
+        // 17 × 17 blocks of 16 and 8 bytes: 68 texels a side.
+        assert_eq!(colour.len(), (CELL_MAP_SIDE / 4).pow(2) * 16);
+        assert_eq!(blend.len(), (CELL_MAP_SIDE / 4).pow(2) * 8);
     }
 
     #[test]

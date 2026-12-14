@@ -1,0 +1,942 @@
+//! Loading the world the server puts the player in (`ServerChangeWorld`).
+//!
+//! The server sends only a world id and a position; the client derives the
+//! rest from `DB\World.tbl` and the map's `.area` tiles (WORLD_LOADING.md).
+//! This module is the CPU side and touches no GPU:
+//!
+//! - [`WorldDef`]: the World.tbl row (map folder, loading screen, bounds).
+//! - [`terrain_mesh`]: a tile's terrain cells as one triangle mesh.
+//! - [`Streamer`]: background threads that read the tiles around a point and
+//!   the prop models they place, decoding the models' textures too, so the
+//!   render thread only uploads ([`crate::scene`]).
+//!
+//! The client keeps the terrain cells within `lod.viewDistance` of its focus
+//! (the camera) loaded, 640 units by default ([`LOAD_RADIUS`]); we stream
+//! whole tiles by the same distance. The `_Low` tiles out to
+//! `lod.farFogDistance` are not drawn yet (WORLD_LOADING.md).
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+
+use glam::Vec3;
+use openstar_vfs::area::{self, Area, Prop, TerrainCell};
+use openstar_vfs::m3::Model;
+use openstar_vfs::tbl::Tbl;
+use openstar_vfs::tex::Texture;
+use openstar_vfs::FileSystem;
+
+use crate::backdrop;
+use crate::scene::TextureSource;
+
+/// Tiles whose square comes within this many units (in X/Z) of the camera
+/// are loaded: the client's default `lod.viewDistance` (settings defaults at
+/// `0x140c42a08`, read by `FUN_14043ddb0`). The client tests each 32-unit
+/// cell's bounding box against it (`FUN_140368740`); we load whole tiles, so
+/// we hold a little more. The setting varies with the quality level.
+pub const LOAD_RADIUS: f32 = 640.0;
+/// Loaded tiles are dropped once their square is this far away, a margin
+/// past [`LOAD_RADIUS`] so a tile on the edge does not load and unload as
+/// the camera moves along it.
+pub const UNLOAD_RADIUS: f32 = LOAD_RADIUS + 256.0;
+
+/// Background threads reading tiles and models.
+const WORKERS: usize = 3;
+
+/// A tile's grid coordinates `(x, z)`, `0..128` each.
+pub type TileId = (u8, u8);
+
+/// A world's `DB\World.tbl` row: what the client loads for it.
+#[derive(Debug, Clone)]
+pub struct WorldDef {
+    pub id: u32,
+    /// The map folder, `assetPath` (`Map\Eastern`).
+    pub asset_path: String,
+    /// The loading screen's background texture (`screenPath`).
+    pub screen_path: Option<String>,
+    /// The loading screen's 3D model (`screenModelPath`). Not shown yet.
+    pub screen_model_path: Option<String>,
+    /// `chunkBounds` (minX, minZ, maxX, maxZ) in 32-unit chunks from the grid
+    /// corner (WORLD_LOADING.md).
+    pub chunk_bounds: [u32; 4],
+}
+
+/// The loading screen the client falls back to when a world names none
+/// (`FUN_1400360f0`, WORLD_LOADING.md).
+pub const DEFAULT_LOADING_SCREEN: &str = r"UI\Screens\UI_CRB_WorldID51_LoadScreen.tex";
+
+impl WorldDef {
+    /// The row for `id`, or `None` when World.tbl has no such world (the
+    /// client fails the load with `0x80004005` then) or no `assetPath`.
+    pub fn load(fs: &FileSystem, id: u32) -> Option<WorldDef> {
+        let tbl = fs.read("ClientData://DB/World.tbl").ok().and_then(|b| Tbl::parse(&b).ok())?;
+        let record = tbl.record_for_id(id)?;
+        let string = |name: &str| {
+            tbl.field_index(name).map(|f| tbl.get_string(record, f)).filter(|s| !s.is_empty())
+        };
+        let uint = |name: &str| tbl.field_index(name).map_or(0, |f| tbl.get_uint(record, f));
+        Some(WorldDef {
+            id,
+            asset_path: string("assetPath")?,
+            screen_path: string("screenPath"),
+            screen_model_path: string("screenModelPath"),
+            chunk_bounds: [
+                uint("chunkBounds00"),
+                uint("chunkBounds01"),
+                uint("chunkBounds02"),
+                uint("chunkBounds03"),
+            ],
+        })
+    }
+
+    /// The loading screen's texture, the client's default when the world
+    /// names none.
+    pub fn loading_screen(&self) -> &str {
+        self.screen_path.as_deref().unwrap_or(DEFAULT_LOADING_SCREEN)
+    }
+}
+
+/// One vertex of a terrain mesh, in world space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerrainVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// Where the vertex samples its cell's blend and colour maps in the
+    /// tile's atlases ([`TileMaps`]).
+    pub uv: [f32; 2],
+}
+
+/// One cell's triangles in a [`TerrainMesh`] and the layers it blends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellDraw {
+    pub first_index: u32,
+    pub index_count: u32,
+    /// `WorldLayer.tbl` ids (0 = none).
+    pub layers: [u32; 4],
+}
+
+/// A tile's terrain as one indexed triangle list.
+#[derive(Debug, Clone, Default)]
+pub struct TerrainMesh {
+    pub vertices: Vec<TerrainVertex>,
+    pub indices: Vec<u32>,
+    /// One range per meshed cell.
+    pub cells: Vec<CellDraw>,
+}
+
+/// Cell maps across a tile's atlases: 16 cells of [`area::CELL_MAP_SIDE`].
+pub const TILE_MAP_SIDE: usize = area::CELLS_PER_SIDE * area::CELL_MAP_SIDE;
+
+/// A tile's cell maps packed into two [`TILE_MAP_SIDE`]² RGBA8 images, cell
+/// `(x, z)` at texel `(68·x, 68·z)`: the blend maps (cells without one are
+/// black, all layer 0) and the colour maps (cells without one neutral grey).
+pub struct TileMaps {
+    pub blend: Vec<u8>,
+    pub colour: Vec<u8>,
+}
+
+/// The colour map's neutral value: the shader doubles it, so 0x80 leaves the
+/// layers as they are.
+const NEUTRAL_COLOUR: [u8; 4] = [0x80, 0x80, 0x80, 0xFF];
+
+/// Decode every cell's blend (DXT1) and colour (DXT5) maps into the tile's
+/// atlases. Rows run along Z and columns along X, as the heightmap's do:
+/// that way neighbouring cells' shared edge texels match (`cell_map_seams`).
+/// Blend R, G, B weigh layers 0..2 and layer 3 takes the rest
+/// (`blend_channel_mapping`).
+pub fn tile_maps(area: &Area) -> TileMaps {
+    let side = TILE_MAP_SIDE;
+    let mut blend = vec![0u8; side * side * 4];
+    let mut colour: Vec<u8> = NEUTRAL_COLOUR.repeat(side * side);
+    let cell_side = area::CELL_MAP_SIDE;
+    let place = |atlas: &mut [u8], cell: &TerrainCell, rgba: &[u8]| {
+        for row in 0..cell_side {
+            let dst = ((cell.z as usize * cell_side + row) * side + cell.x as usize * cell_side) * 4;
+            let src = row * cell_side * 4;
+            atlas[dst..dst + cell_side * 4].copy_from_slice(&rgba[src..src + cell_side * 4]);
+        }
+    };
+    for cell in &area.cells {
+        if let Some(raw) = &cell.blend_map {
+            place(&mut blend, cell, &openstar_vfs::tex::decode_blocks(raw, cell_side, cell_side, 13));
+        }
+        if let Some(raw) = &cell.colour_map {
+            place(&mut colour, cell, &openstar_vfs::tex::decode_blocks(raw, cell_side, cell_side, 15));
+        }
+    }
+    TileMaps { blend, colour }
+}
+
+/// Mesh every cell of `area` that has a heightmap: 17 × 17 vertices 2 units
+/// apart per cell, each quad split along its (x+1, z)–(x, z+1) diagonal like
+/// [`TerrainCell::height_at`], wound counter-clockwise seen from above.
+/// Normals are central differences, which reach into the heightmap's border
+/// (the neighbours' edge vertices), so they match across cell and tile seams.
+pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
+    let side = area::CELL_VERTICES;
+    let mut mesh = TerrainMesh::default();
+    for cell in &area.cells {
+        if cell.heights.is_none() {
+            continue;
+        }
+        let base = mesh.vertices.len() as u32;
+        let first_index = mesh.indices.len() as u32;
+        let (ox, oz) = cell_origin(tile, cell);
+        // The maps put a texel every half unit: vertex v on texel 4·v, read
+        // at its centre.
+        let map_uv = |cell_index: u8, v: f32| {
+            let texel = cell_index as usize as f32 * area::CELL_MAP_SIDE as f32 + 4.0 * v;
+            (texel + 0.5) / TILE_MAP_SIDE as f32
+        };
+        let h = |x: i32, z: i32| cell.vertex_height(x, z).unwrap_or(0.0);
+        // n ∝ (h(x−1) − h(x+1), 2·spacing, h(z−1) − h(z+1)).
+        let corner_normal = |vx: i32, vz: i32| {
+            Vec3::new(h(vx - 1, vz) - h(vx + 1, vz), 2.0 * area::VERTEX_SPACING, h(vx, vz - 1) - h(vx, vz + 1))
+                .normalize()
+        };
+        for vz in 0..side as i32 {
+            for vx in 0..side as i32 {
+                mesh.vertices.push(TerrainVertex {
+                    position: [
+                        ox + vx as f32 * area::VERTEX_SPACING,
+                        h(vx, vz),
+                        oz + vz as f32 * area::VERTEX_SPACING,
+                    ],
+                    normal: corner_normal(vx, vz).to_array(),
+                    uv: [map_uv(cell.x, vx as f32), map_uv(cell.z, vz as f32)],
+                });
+            }
+        }
+        // The quad centres the client fans each quad around
+        // (`TerrainCell::quad_triangles`); their normals blend the diagonals'
+        // with the same weights as their heights (`FUN_14037d790`).
+        let quads = side - 1;
+        let centres = mesh.vertices.len() as u32;
+        for qz in 0..quads as i32 {
+            for qx in 0..quads as i32 {
+                let (h00, h10, h01, h11) = (h(qx, qz), h(qx + 1, qz), h(qx, qz + 1), h(qx + 1, qz + 1));
+                let wa = 1.0 / ((h00 - h11) * (h00 - h11) + 1.0);
+                let wb = 1.0 / ((h10 - h01) * (h10 - h01) + 1.0);
+                let n = (corner_normal(qx, qz) + corner_normal(qx + 1, qz + 1)) * wa
+                    + (corner_normal(qx + 1, qz) + corner_normal(qx, qz + 1)) * wb;
+                mesh.vertices.push(TerrainVertex {
+                    position: [
+                        ox + (qx as f32 + 0.5) * area::VERTEX_SPACING,
+                        cell.quad_centre_height(qx, qz).unwrap_or(0.0),
+                        oz + (qz as f32 + 0.5) * area::VERTEX_SPACING,
+                    ],
+                    normal: n.normalize().to_array(),
+                    uv: [map_uv(cell.x, qx as f32 + 0.5), map_uv(cell.z, qz as f32 + 0.5)],
+                });
+            }
+        }
+        let at = |x: usize, z: usize| base + (z * side + x) as u32;
+        for z in 0..quads {
+            for x in 0..quads {
+                let c = centres + (z * quads + x) as u32;
+                let (i00, i10, i01, i11) = (at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1));
+                // Counter-clockwise seen from above (+y), as before.
+                mesh.indices.extend_from_slice(&[c, i10, i00, c, i11, i10, c, i01, i11, c, i00, i01]);
+            }
+        }
+        mesh.cells.push(CellDraw {
+            first_index,
+            index_count: mesh.indices.len() as u32 - first_index,
+            layers: cell.layers.unwrap_or([0; 4]),
+        });
+    }
+    mesh
+}
+
+/// World X/Z of a cell's corner (its smallest coordinates).
+fn cell_origin(tile: TileId, cell: &TerrainCell) -> (f32, f32) {
+    (
+        area::tile_origin(tile.0) + cell.x as f32 * area::CELL_SIZE,
+        area::tile_origin(tile.1) + cell.z as f32 * area::CELL_SIZE,
+    )
+}
+
+/// The `WorldSky.tbl` id with the largest weight in the cell under world
+/// `(x, z)` of `area` (tile `tile`). **PROVISIONAL**: how the client blends a
+/// cell's 16 sky ids by their weights is not traced; this takes the main one.
+pub fn sky_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<u32> {
+    let lx = x - area::tile_origin(tile.0);
+    let lz = z - area::tile_origin(tile.1);
+    let (cx, cz) = ((lx / area::CELL_SIZE).floor(), (lz / area::CELL_SIZE).floor());
+    if !(0.0..area::CELLS_PER_SIDE as f32).contains(&cx) || !(0.0..area::CELLS_PER_SIDE as f32).contains(&cz) {
+        return None;
+    }
+    let cell = area.cell(cx as usize, cz as usize)?;
+    let (ids, weights) = (cell.sky_ids?, cell.sky_weights?);
+    ids.iter()
+        .zip(weights)
+        .filter(|&(&id, w)| id != 0 && w > 0)
+        .max_by_key(|&(_, w)| w)
+        .map(|(&id, _)| id)
+}
+
+/// Distance in X/Z from `(x, z)` to the nearest point of a tile's square.
+pub fn tile_distance(tile: TileId, x: f32, z: f32) -> f32 {
+    let axis = |index: u8, c: f32| {
+        let lo = area::tile_origin(index);
+        let hi = lo + area::TILE_SIZE;
+        (lo - c).max(0.0).max(c - hi)
+    };
+    let (dx, dz) = (axis(tile.0, x), axis(tile.1, z));
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// The tiles within `radius` of `(x, z)`, nearest first.
+pub fn tiles_within(x: f32, z: f32, radius: f32) -> Vec<TileId> {
+    let lo = |c: f32| area::tile_index(c - radius).clamp(0, 2 * area::TILE_ORIGIN - 1);
+    let hi = |c: f32| area::tile_index(c + radius).clamp(0, 2 * area::TILE_ORIGIN - 1);
+    let mut tiles: Vec<(f32, TileId)> = (lo(z)..=hi(z))
+        .flat_map(|tz| (lo(x)..=hi(x)).map(move |tx| (tx as u8, tz as u8)))
+        .map(|t| (tile_distance(t, x, z), t))
+        .filter(|&(d, _)| d <= radius)
+        .collect();
+    tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
+    tiles.into_iter().map(|(_, t)| t).collect()
+}
+
+/// A tile read by the [`Streamer`].
+pub struct LoadedTile {
+    pub id: TileId,
+    /// The parsed file, kept for height and sky queries. Empty when the map
+    /// has no file for this tile (open sea, outside the map).
+    pub area: Arc<Area>,
+    pub terrain: TerrainMesh,
+    pub maps: TileMaps,
+    /// The ground layers its cells name, decoded (shared across tiles).
+    pub layers: Vec<Arc<GroundLayer>>,
+}
+
+/// A `WorldLayer.tbl` row's colour map with its mip chain, decoded on a
+/// streamer thread.
+pub struct GroundLayer {
+    pub id: u32,
+    /// World units one repeat of the texture covers (`MetersPerTextureTile`).
+    pub meters_per_tile: f32,
+    /// `(width, height, mips)`, mip 0 first; `None` when the texture is
+    /// missing (the layer draws white).
+    pub colour: Option<(u32, u32, Vec<Vec<u8>>)>,
+}
+
+/// The `WorldLayer.tbl` fields the ground uses, by id.
+struct LayerRow {
+    meters_per_tile: f32,
+    colour_map: String,
+}
+
+fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
+    let Some(tbl) = fs.read("ClientData://DB/WorldLayer.tbl").ok().and_then(|b| Tbl::parse(&b).ok()) else {
+        log::warn!("world: WorldLayer.tbl unavailable; the ground draws untextured");
+        return HashMap::new();
+    };
+    let (Some(id), Some(meters), Some(colour)) = (
+        tbl.field_index("ID"),
+        tbl.field_index("MetersPerTextureTile"),
+        tbl.field_index("ColorMapPath"),
+    ) else {
+        log::warn!("world: WorldLayer.tbl lacks its expected fields");
+        return HashMap::new();
+    };
+    (0..tbl.record_count())
+        .map(|r| {
+            let row = LayerRow { meters_per_tile: tbl.get_single(r, meters), colour_map: tbl.get_string(r, colour) };
+            (tbl.get_uint(r, id), row)
+        })
+        .collect()
+}
+
+/// Decode a ground layer's colour map and build its mips (2 × 2 box filter).
+fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer {
+    let meters_per_tile = row.map_or(0.0, |r| r.meters_per_tile);
+    let colour = row.filter(|r| !r.colour_map.is_empty()).and_then(|r| {
+        let path = backdrop::qualify(&r.colour_map);
+        match fs.read(&path).map_err(anyhow::Error::from).and_then(|b| {
+            openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
+        }) {
+            Ok(tex) => Some((tex.width, tex.height, mip_chain(tex.width, tex.height, tex.rgba))),
+            Err(e) => {
+                log::warn!("world: ground layer {id} {path}: {e}");
+                None
+            }
+        }
+    });
+    GroundLayer { id, meters_per_tile, colour }
+}
+
+/// `rgba` (`width` × `height`) and its halvings down to 1 × 1, each texel
+/// the mean of the 2 × 2 above it (edges clamp on odd sizes).
+fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> {
+    let (mut w, mut h) = (width.max(1) as usize, height.max(1) as usize);
+    let mut levels = vec![rgba];
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let src = levels.last().unwrap();
+        let mut dst = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let at = |sx: usize, sy: usize| src[(sy.min(h - 1) * w + sx.min(w - 1)) * 4 + c] as u32;
+                    let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1);
+                    dst[(y * nw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        levels.push(dst);
+        (w, h) = (nw, nh);
+    }
+    levels
+}
+
+/// A prop model read by the [`Streamer`], with its textures decoded.
+pub struct LoadedModel {
+    /// The prop path as the `.area` stores it.
+    pub path: String,
+    /// `None` when the model is missing or fails to parse (logged).
+    pub model: Option<Model>,
+    pub textures: DecodedTextures,
+}
+
+/// What the [`Streamer`] delivers.
+pub enum Loaded {
+    Tile(LoadedTile),
+    Model(Box<LoadedModel>),
+}
+
+/// Textures decoded off the render thread, by normalised path, with the
+/// archives as the fallback for any the model asks for that were not
+/// decoded ahead.
+pub struct DecodedTextures {
+    fs: Arc<FileSystem>,
+    by_path: HashMap<String, Texture>,
+}
+
+impl DecodedTextures {
+    /// Decode every texture `model` names, plus the flat normal map empty
+    /// layers use (`scene::BLANK_NORMAL`).
+    fn decode(fs: Arc<FileSystem>, model: &Model) -> DecodedTextures {
+        let mut by_path = HashMap::new();
+        let paths = model
+            .textures
+            .iter()
+            .map(|t| t.path.as_str())
+            .chain(std::iter::once(r"Art\Dev\BLANK_Normal.tex"));
+        for path in paths.filter(|p| !p.is_empty()) {
+            let key = texture_key(path);
+            if by_path.contains_key(&key) {
+                continue;
+            }
+            // Failures are left to the fallback, which logs them on use.
+            if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| {
+                openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
+            }) {
+                by_path.insert(key, tex);
+            }
+        }
+        DecodedTextures { fs, by_path }
+    }
+}
+
+impl TextureSource for DecodedTextures {
+    fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Texture>> {
+        match self.by_path.get(&texture_key(path)) {
+            Some(tex) => Ok(Cow::Borrowed(tex)),
+            None => self.fs.as_ref().texture(path),
+        }
+    }
+}
+
+/// `Art\Foo.tex`, `Art/foo.tex` and `ClientData://Art/Foo.tex` are one key.
+fn texture_key(path: &str) -> String {
+    let p = path.replace('\\', "/").to_ascii_lowercase();
+    p.strip_prefix("clientdata://").map(str::to_string).unwrap_or(p)
+}
+
+/// Whether a prop is drawn: `.m3` models only. **PROVISIONAL**: `.i3` and
+/// `.dgn` props (under 1 % of Eastern's) are not read yet.
+pub fn is_drawn_prop(prop: &Prop) -> bool {
+    !prop.path.is_empty() && prop.model_type == area::ModelType::M3
+}
+
+enum Job {
+    Tile(TileId),
+    Model(String),
+}
+
+/// The job queue the workers share. Tiles go ahead of models, so the ground
+/// arrives first.
+#[derive(Default)]
+struct Queue {
+    tiles: VecDeque<TileId>,
+    models: VecDeque<String>,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    stop: AtomicBool,
+    /// Model paths already queued in this world (each is read once).
+    seen_models: Mutex<HashSet<String>>,
+    /// `WorldLayer.tbl`, and the ground layers decoded so far.
+    layer_rows: HashMap<u32, LayerRow>,
+    layers: Mutex<HashMap<u32, Arc<GroundLayer>>>,
+}
+
+/// Reads tiles and prop models on background threads. Dropping it stops the
+/// threads (any read in progress finishes first).
+pub struct Streamer {
+    shared: Arc<Shared>,
+    rx: Receiver<Loaded>,
+    workers: Vec<thread::JoinHandle<()>>,
+    /// Tiles requested and not yet unloaded.
+    requested: HashSet<TileId>,
+    /// Models delivered by [`Streamer::poll`].
+    models_delivered: usize,
+}
+
+impl Streamer {
+    pub fn new(fs: Arc<FileSystem>, map_asset: String) -> Streamer {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue::default()),
+            wake: Condvar::new(),
+            stop: AtomicBool::new(false),
+            seen_models: Mutex::new(HashSet::new()),
+            layer_rows: load_layer_rows(&fs),
+            layers: Mutex::new(HashMap::new()),
+        });
+        let (tx, rx) = mpsc::channel();
+        let workers = (0..WORKERS)
+            .map(|i| {
+                let (fs, shared, tx, map) = (fs.clone(), shared.clone(), tx.clone(), map_asset.clone());
+                thread::Builder::new()
+                    .name(format!("world-loader-{i}"))
+                    .spawn(move || worker(fs, map, shared, tx))
+                    .expect("spawn world loader")
+            })
+            .collect();
+        Streamer { shared, rx, workers, requested: HashSet::new(), models_delivered: 0 }
+    }
+
+    /// Request the tiles around `(x, z)` that are not loaded yet, nearest
+    /// first, and return the loaded ones now too far away, which the caller
+    /// should drop. Their queued reads are cancelled.
+    pub fn update(&mut self, x: f32, z: f32) -> Vec<TileId> {
+        let wanted = tiles_within(x, z, LOAD_RADIUS);
+        let far: Vec<TileId> = self
+            .requested
+            .iter()
+            .copied()
+            .filter(|&t| tile_distance(t, x, z) > UNLOAD_RADIUS)
+            .collect();
+        let mut queue = self.shared.queue.lock().unwrap();
+        for t in &far {
+            self.requested.remove(t);
+            queue.tiles.retain(|q| q != t);
+        }
+        let mut added = false;
+        for t in wanted {
+            if self.requested.insert(t) {
+                queue.tiles.push_back(t);
+                added = true;
+            }
+        }
+        if added {
+            // Nearest first, across what was already waiting too.
+            queue.tiles.make_contiguous().sort_by(|a, b| tile_distance(*a, x, z).total_cmp(&tile_distance(*b, x, z)));
+            self.shared.wake.notify_all();
+        }
+        far
+    }
+
+    /// Whether `tile` is requested (loaded or on its way).
+    pub fn is_requested(&self, tile: TileId) -> bool {
+        self.requested.contains(&tile)
+    }
+
+    /// Reads still queued (tiles, models).
+    pub fn queued(&self) -> (usize, usize) {
+        let queue = self.shared.queue.lock().unwrap();
+        (queue.tiles.len(), queue.models.len())
+    }
+
+    /// Models found in the loaded tiles and not delivered yet (queued or
+    /// being read).
+    pub fn models_outstanding(&self) -> usize {
+        self.shared.seen_models.lock().unwrap().len().saturating_sub(self.models_delivered)
+    }
+
+    /// What finished since the last call.
+    pub fn poll(&mut self) -> Vec<Loaded> {
+        let loaded: Vec<Loaded> = self.rx.try_iter().collect();
+        self.models_delivered += loaded.iter().filter(|l| matches!(l, Loaded::Model(_))).count();
+        loaded
+    }
+}
+
+impl Drop for Streamer {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_all();
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
+
+fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Loaded>) {
+    loop {
+        let job = {
+            let mut queue = shared.queue.lock().unwrap();
+            loop {
+                if shared.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(t) = queue.tiles.pop_front() {
+                    break Job::Tile(t);
+                }
+                if let Some(m) = queue.models.pop_front() {
+                    break Job::Model(m);
+                }
+                queue = shared.wake.wait(queue).unwrap();
+            }
+        };
+        let loaded = match job {
+            Job::Tile(id) => {
+                let area = area::load_tile(&fs, &map, id.0, id.1).unwrap_or_default();
+                let terrain = terrain_mesh(&area, id);
+                let maps = tile_maps(&area);
+                let layers = tile_layers(&fs, &shared, &area);
+                // Queue the models this tile places that no tile has yet.
+                let fresh: Vec<String> = {
+                    let mut seen = shared.seen_models.lock().unwrap();
+                    area.props
+                        .iter()
+                        .filter(|p| is_drawn_prop(p))
+                        .filter(|p| seen.insert(p.path.clone()))
+                        .map(|p| p.path.clone())
+                        .collect()
+                };
+                if !fresh.is_empty() {
+                    shared.queue.lock().unwrap().models.extend(fresh);
+                    shared.wake.notify_all();
+                }
+                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, maps, layers })
+            }
+            Job::Model(path) => {
+                let start = std::time::Instant::now();
+                let model = read_model(&fs, &path);
+                let read = start.elapsed();
+                let textures = match &model {
+                    Some(m) => DecodedTextures::decode(fs.clone(), m),
+                    None => DecodedTextures { fs: fs.clone(), by_path: HashMap::new() },
+                };
+                log::debug!(
+                    "world: read {path} in {read:.1?}, {} textures in {:.1?}",
+                    textures.by_path.len(),
+                    start.elapsed() - read
+                );
+                Loaded::Model(Box::new(LoadedModel { path, model, textures }))
+            }
+        };
+        if tx.send(loaded).is_err() {
+            return; // the streamer is gone
+        }
+    }
+}
+
+/// The ground layers `area`'s cells name, decoding those no tile had yet.
+/// Two threads may decode the same new layer at once; one copy is kept.
+fn tile_layers(fs: &FileSystem, shared: &Shared, area: &Area) -> Vec<Arc<GroundLayer>> {
+    let ids: HashSet<u32> = area.cells.iter().filter_map(|c| c.layers).flatten().filter(|&id| id != 0).collect();
+    ids.into_iter()
+        .map(|id| {
+            if let Some(layer) = shared.layers.lock().unwrap().get(&id) {
+                return layer.clone();
+            }
+            let layer = Arc::new(decode_layer(fs, id, shared.layer_rows.get(&id)));
+            shared.layers.lock().unwrap().entry(id).or_insert(layer).clone()
+        })
+        .collect()
+}
+
+fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
+    let qualified = backdrop::qualify(path);
+    match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| Model::parse(&b).map_err(anyhow::Error::from)) {
+        Ok(m) if !m.indices.is_empty() => Some(m),
+        Ok(_) => None,
+        Err(e) => {
+            log::warn!("world: prop model {qualified}: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cell whose raw heights come from `f(vx, vz)` over the 19 × 19 grid
+    /// (border included, so `vx`, `vz` run −1..=17).
+    fn cell(x: u8, z: u8, f: impl Fn(i32, i32) -> f32) -> TerrainCell {
+        let side = area::CELL_VERTICES + 2;
+        let heights: Vec<u16> = (0..side * side)
+            .map(|i| {
+                let (vx, vz) = ((i % side) as i32 - 1, (i / side) as i32 - 1);
+                ((f(vx, vz) + 2048.0) * 8.0) as u16
+            })
+            .collect();
+        TerrainCell {
+            x,
+            z,
+            flags: 1,
+            heights: Some(heights.into_boxed_slice()),
+            layers: None,
+            sky_ids: None,
+            sky_weights: None,
+            blend_map: None,
+            colour_map: None,
+        }
+    }
+
+    #[test]
+    fn flat_cell_meshes_in_world_space() {
+        let area = Area { props: Vec::new(), cells: vec![cell(1, 2, |_, _| 10.0)] };
+        let mesh = terrain_mesh(&area, (64, 65));
+        // 17 × 17 corners, then 16 × 16 quad centres; four triangles a quad.
+        assert_eq!(mesh.vertices.len(), 17 * 17 + 16 * 16);
+        assert_eq!(mesh.indices.len(), 16 * 16 * 12);
+        assert_eq!(mesh.vertices[17 * 17].position, [33.0, 10.0, 512.0 + 65.0]);
+        // Tile (64, 65) starts at x 0, z 512; cell (1, 2) 32 and 64 in.
+        assert_eq!(mesh.vertices[0].position, [32.0, 10.0, 512.0 + 64.0]);
+        assert_eq!(mesh.vertices[17 * 17 - 1].position, [64.0, 10.0, 512.0 + 96.0]);
+        // Cell (1, 2)'s maps start at texel (68, 136); its last vertex is on
+        // texel 64 of them.
+        let texel = |t: f32| (t + 0.5) / TILE_MAP_SIDE as f32;
+        assert_eq!(mesh.vertices[0].uv, [texel(68.0), texel(136.0)]);
+        assert_eq!(mesh.vertices[17 * 17 - 1].uv, [texel(68.0 + 64.0), texel(136.0 + 64.0)]);
+        // The first centre sits on texel 2 of them.
+        assert_eq!(mesh.vertices[17 * 17].uv, [texel(70.0), texel(138.0)]);
+        assert_eq!(mesh.cells, vec![CellDraw { first_index: 0, index_count: 16 * 16 * 12, layers: [0; 4] }]);
+        assert!(mesh.vertices.iter().all(|v| v.normal == [0.0, 1.0, 0.0]));
+        // Counter-clockwise seen from above: each triangle's normal is up.
+        for tri in mesh.indices.chunks(3) {
+            let p = |i: u32| mesh.vertices[i as usize].position;
+            let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
+            let (u, v) = ([b[0] - a[0], b[2] - a[2]], [c[0] - a[0], c[2] - a[2]]);
+            // y of (b − a) × (c − a) for points in the y = const plane.
+            assert!(u[1] * v[0] - u[0] * v[1] > 0.0);
+        }
+    }
+
+    #[test]
+    fn slope_normals_lean_downhill_and_use_the_border() {
+        // Rising 1 unit per vertex along x: the normal leans toward −x.
+        let area = Area { props: Vec::new(), cells: vec![cell(0, 0, |vx, _| vx as f32)] };
+        let mesh = terrain_mesh(&area, (64, 64));
+        let expected = {
+            let n = [-2.0f32, 4.0, 0.0];
+            let len = (n[0] * n[0] + n[1] * n[1]).sqrt();
+            [n[0] / len, n[1] / len, 0.0]
+        };
+        // Vertex 0 reaches the border vertex at −1 for its left neighbour.
+        for v in [&mesh.vertices[0], &mesh.vertices[16]] {
+            for k in 0..3 {
+                assert!((v.normal[k] - expected[k]).abs() < 1e-5, "{:?}", v.normal);
+            }
+        }
+    }
+
+    #[test]
+    fn cells_without_heights_are_skipped() {
+        let mut empty = cell(0, 0, |_, _| 0.0);
+        empty.heights = None;
+        let area = Area { props: Vec::new(), cells: vec![empty, cell(1, 0, |_, _| 0.0)] };
+        let mesh = terrain_mesh(&area, (64, 64));
+        assert_eq!(mesh.vertices.len(), 17 * 17 + 16 * 16);
+        assert_eq!(*mesh.indices.iter().max().unwrap(), 17 * 17 + 16 * 16 - 1);
+    }
+
+    #[test]
+    fn tiles_within_is_nearest_first() {
+        // (100, 100) lies in tile (64, 64), 100 units from its low edges.
+        let tiles = tiles_within(100.0, 100.0, 150.0);
+        assert_eq!(tiles[0], (64, 64));
+        assert_eq!(tiles.len(), 4);
+        assert!(tiles.contains(&(63, 63)));
+        assert!(!tiles_within(100.0, 100.0, 50.0).contains(&(63, 64)));
+        assert_eq!(tile_distance((64, 64), 100.0, 100.0), 0.0);
+        assert_eq!(tile_distance((66, 64), 100.0, 100.0), 924.0);
+    }
+
+    #[test]
+    fn picks_the_heaviest_sky() {
+        let mut c = cell(0, 0, |_, _| 0.0);
+        let mut ids = [0u32; 16];
+        let mut weights = [0u8; 16];
+        (ids[0], weights[0]) = (375, 40);
+        (ids[1], weights[1]) = (380, 200);
+        (ids[2], weights[2]) = (0, 255);
+        (c.sky_ids, c.sky_weights) = (Some(ids), Some(weights));
+        let area = Area { props: Vec::new(), cells: vec![c] };
+        assert_eq!(sky_at(&area, (64, 64), 5.0, 5.0), Some(380));
+        assert_eq!(sky_at(&area, (64, 64), 40.0, 5.0), None);
+    }
+
+    #[test]
+    fn mip_chain_halves_to_one_texel() {
+        // 4 × 2: left half black, right half white.
+        let rgba: Vec<u8> = (0..8).flat_map(|i| if i % 4 < 2 { [0u8; 4] } else { [255u8; 4] }).collect();
+        let mips = mip_chain(4, 2, rgba);
+        assert_eq!(mips.iter().map(Vec::len).collect::<Vec<_>>(), vec![32, 8, 4]);
+        assert_eq!(mips[1], [0, 0, 0, 0, 255, 255, 255, 255]);
+        assert_eq!(mips[2], [128; 4]);
+    }
+
+    #[test]
+    fn cell_maps_land_in_the_atlas() {
+        let mut c = cell(2, 1, |_, _| 0.0);
+        // A DXT1 block whose colours are both pure red: every texel red.
+        let block = [0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0];
+        c.blend_map = Some(block.repeat(17 * 17).into());
+        let maps = tile_maps(&Area { props: Vec::new(), cells: vec![c] });
+        let texel = |atlas: &[u8], x: usize, z: usize| atlas[(z * TILE_MAP_SIDE + x) * 4..][..4].to_vec();
+        assert_eq!(texel(&maps.blend, 2 * 68, 68), [255, 0, 0, 255]);
+        assert_eq!(texel(&maps.blend, 2 * 68 + 67, 68 + 67), [255, 0, 0, 255]);
+        assert_eq!(texel(&maps.blend, 2 * 68 - 1, 68), [0, 0, 0, 0]);
+        assert_eq!(texel(&maps.colour, 0, 0), NEUTRAL_COLOUR);
+    }
+
+    /// Neighbouring cells share their edge texels, so with the maps the right
+    /// way round the last column of cell x matches the first of cell x + 1
+    /// (and likewise rows along z). Needs game data:
+    /// `OPENSTAR_DATA_PATH=<Patch> cargo test -p openstar-client -- --ignored cell_map_seams`.
+    #[test]
+    #[ignore]
+    fn cell_map_seams() {
+        let fs = FileSystem::mount(std::env::var("OPENSTAR_DATA_PATH").expect("OPENSTAR_DATA_PATH")).unwrap();
+        let used = area::CELL_MAP_USED;
+        for (field, tile) in [(17, (0x3e, 0x3b)), (17, (0x46, 0x3c)), (13, (0x3e, 0x3b)), (13, (0x46, 0x3c))] {
+            let a = area::load_tile(&fs, r"Map\Eastern", tile.0, tile.1).expect("tile");
+            let mut hist = std::collections::BTreeMap::new();
+            for c in &a.cells {
+                *hist.entry(c.flags).or_insert(0) += 1;
+            }
+            println!("tile {tile:02x?}: {} cells, {} blend maps, {} colour maps, flags {hist:x?}", a.cells.len(), a.cells.iter().filter(|c| c.blend_map.is_some()).count(), a.cells.iter().filter(|c| c.colour_map.is_some()).count());
+            let side = area::CELL_MAP_SIDE;
+            let decode = |c: &TerrainCell| {
+                let (raw, format) = if field == 17 { (c.blend_map.as_deref(), 13) } else { (c.colour_map.as_deref(), 15) };
+                raw.map(|r| openstar_vfs::tex::decode_blocks(r, side, side, format))
+            };
+            let texel = |m: &[u8], col: usize, row: usize| -> [i32; 3] {
+                let at = (row * side + col) * 4;
+                [m[at] as i32, m[at + 1] as i32, m[at + 2] as i32]
+            };
+            // Mean |difference| across shared edges: as stored, and transposed.
+            let (mut straight, mut transposed, mut n) = (0i64, 0i64, 0i64);
+            for c in &a.cells {
+                let Some(m) = decode(c) else { continue };
+                let right = a.cell(c.x as usize + 1, c.z as usize).and_then(decode);
+                let below = a.cell(c.x as usize, c.z as usize + 1).and_then(decode);
+                for k in 0..used {
+                    let diff = |p: [i32; 3], q: [i32; 3]| (0..3).map(|i| (p[i] - q[i]).abs() as i64).sum::<i64>();
+                    if let Some(r) = &right {
+                        straight += diff(texel(&m, used - 1, k), texel(r, 0, k));
+                        transposed += diff(texel(&m, k, used - 1), texel(r, k, 0));
+                        n += 1;
+                    }
+                    if let Some(b) = &below {
+                        straight += diff(texel(&m, k, used - 1), texel(b, k, 0));
+                        transposed += diff(texel(&m, used - 1, k), texel(b, 0, k));
+                        n += 1;
+                    }
+                }
+            }
+            let (straight, transposed) = (straight as f64 / n.max(1) as f64, transposed as f64 / n.max(1) as f64);
+            println!("field {field} tile {tile:02x?}: mean edge mismatch {straight:.2} as stored, {transposed:.2} transposed ({n} texels)");
+            // Colour maps match exactly; blend maps match per layer only
+            // (neighbours order their layers differently), but still better
+            // as stored.
+            assert!(n > 0 && straight < transposed);
+            if field == 13 {
+                assert!(straight < 1.0);
+            }
+        }
+    }
+
+    /// Which channel weighs which of a cell's four layers: with the right
+    /// mapping, the weight of each layer id agrees across a cell edge even when
+    /// the neighbours list their layers in different orders. Needs game data
+    /// (see [`cell_map_seams`]).
+    #[test]
+    #[ignore]
+    fn blend_channel_mapping() {
+        let fs = FileSystem::mount(std::env::var("OPENSTAR_DATA_PATH").expect("OPENSTAR_DATA_PATH")).unwrap();
+        let (side, used) = (area::CELL_MAP_SIDE, area::CELL_MAP_USED);
+        // Each mapping turns a texel's RGBA into the four layers' weights.
+        type Mapping = fn([f32; 4]) -> [f32; 4];
+        let mappings: [(&str, Mapping); 5] = [
+            ("layer0 = rest, 1..3 = RGB", |t| [1.0 - t[0] - t[1] - t[2], t[0], t[1], t[2]]),
+            ("0..2 = RGB, layer3 = rest", |t| [t[0], t[1], t[2], 1.0 - t[0] - t[1] - t[2]]),
+            ("layer0 = rest, 1..3 = BGR", |t| [1.0 - t[0] - t[1] - t[2], t[2], t[1], t[0]]),
+            ("0..3 = RGBA", |t| [t[0], t[1], t[2], t[3]]),
+            ("0..3 = ARGB", |t| [t[3], t[0], t[1], t[2]]),
+        ];
+        for tile in [(0x3e, 0x3b), (0x46, 0x3c), (0x40, 0x40)] {
+            let Some(a) = area::load_tile(&fs, r"Map\Eastern", tile.0, tile.1) else { continue };
+            let maps: HashMap<(u8, u8), Vec<u8>> = a
+                .cells
+                .iter()
+                .filter_map(|c| Some(((c.x, c.z), openstar_vfs::tex::decode_blocks(c.blend_map.as_deref()?, side, side, 13))))
+                .collect();
+            for (name, map) in &mappings {
+                let weights = |c: &TerrainCell, col: usize, row: usize| -> HashMap<u32, f32> {
+                    let m = &maps[&(c.x, c.z)];
+                    let at = (row * side + col) * 4;
+                    let t = [0, 1, 2, 3].map(|i| m[at + i] as f32 / 255.0);
+                    let mut out = HashMap::new();
+                    for (id, w) in c.layers.unwrap_or([0; 4]).into_iter().zip(map(t)) {
+                        *out.entry(id).or_insert(0.0) += w;
+                    }
+                    out
+                };
+                let (mut total, mut n) = (0.0f64, 0usize);
+                for c in a.cells.iter().filter(|c| maps.contains_key(&(c.x, c.z))) {
+                    let pairs = [
+                        (a.cell(c.x as usize + 1, c.z as usize), true),
+                        (a.cell(c.x as usize, c.z as usize + 1), false),
+                    ];
+                    for (other, along_x) in pairs {
+                        let Some(o) = other.filter(|o| maps.contains_key(&(o.x, o.z))) else { continue };
+                        for k in 0..used {
+                            let (p, q) = if along_x {
+                                (weights(c, used - 1, k), weights(o, 0, k))
+                            } else {
+                                (weights(c, k, used - 1), weights(o, k, 0))
+                            };
+                            let ids: HashSet<u32> = p.keys().chain(q.keys()).copied().collect();
+                            total += ids.iter().map(|id| (p.get(id).unwrap_or(&0.0) - q.get(id).unwrap_or(&0.0)).abs() as f64).sum::<f64>();
+                            n += 1;
+                        }
+                    }
+                }
+                let mismatch = total / n.max(1) as f64;
+                println!("tile {tile:02x?} {name}: mean per-layer weight mismatch {mismatch:.4}");
+                if name.starts_with("0..2 = RGB") {
+                    // The mapping the shader uses: agreement to DXT1 rounding.
+                    assert!(n > 0 && mismatch < 0.01, "{name}: {mismatch}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn texture_keys_normalise() {
+        assert_eq!(texture_key(r"Art\Foo\Bar.tex"), texture_key("ClientData://Art/foo/BAR.tex"));
+    }
+}

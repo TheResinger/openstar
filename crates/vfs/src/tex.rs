@@ -85,6 +85,16 @@ pub fn is_luminance8(bytes: &[u8]) -> bool {
         && u32_at(bytes, 0x1C) == 6
 }
 
+/// A `.tex`'s full-resolution width and height from its header, without
+/// decoding; `None` when the header is not a `.tex` one.
+pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < DATA_START || u32_at(bytes, 0) != MAGIC || u32_at(bytes, 4) != VERSION {
+        return None;
+    }
+    let (width, height) = (u32_at(bytes, 0x08), u32_at(bytes, 0x0C));
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// Decode a `.tex`'s full-resolution image to RGBA8.
 pub fn decode(bytes: &[u8]) -> Result<Texture> {
     let err = |detail: &str| VfsError::Decompress {
@@ -257,6 +267,18 @@ pub fn decode_half4(bytes: &[u8]) -> Result<HalfTexture> {
         .map(|t| std::array::from_fn(|c| u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))
         .collect();
     Ok(HalfTexture { width, height, texels })
+}
+
+/// Decode raw block-compressed data (`format` 13 DXT1, 14 DXT3, 15 DXT5,
+/// as in a `.tex` header) of a `width` × `height` image to RGBA8, as stored
+/// in terrain cells (`area::TerrainCell::blend_map`). Missing blocks decode
+/// as zero.
+pub fn decode_blocks(src: &[u8], width: usize, height: usize, format: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; width * height * 4];
+    if matches!(format, 13..=15) {
+        decode_level(src, width, height, format, &mut rgba);
+    }
+    rgba
 }
 
 fn decode_level(src: &[u8], width: usize, height: usize, format: u32, rgba: &mut [u8]) {
@@ -488,6 +510,13 @@ fn decode_bc3(blk: &[u8], block: &mut [u8; 64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dimensions_reads_the_header_only() {
+        assert_eq!(dimensions(&header(640, 360, 13)), Some((640, 360)));
+        assert_eq!(dimensions(&header(640, 360, 13)[..50]), None);
+        assert_eq!(dimensions(&header(0, 360, 13)), None);
+    }
 
     fn header(width: u32, height: u32, format: u32) -> Vec<u8> {
         let mut h = vec![0u8; DATA_START];

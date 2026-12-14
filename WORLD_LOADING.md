@@ -1,11 +1,12 @@
 # World loading: how the server tells the client what to load
 
 What the client is told after `ClientCharacterSelect`, and how it turns that
-into files to load. Status: **research**. Implemented so far: `ServerChangeWorld` is decoded
-(`protocol::ServerChangeWorld`) and reaches the client as
-`NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. Nothing is
-loaded from it yet. The headless client (`openstar --headless`, below) enters
-the world and moves the player, verified against the emulator.
+into files to load. Status: **first world rendering**. `ServerChangeWorld` is
+decoded (`protocol::ServerChangeWorld`), reaches the client as
+`NetEvent::ChangeWorld`, and `net` acks it with `ClientEnteredWorld`. The
+windowed client then loads and draws the world (below, "Windowed client in the
+world"); the headless client (`openstar --headless`) enters the world and moves
+the player, verified against the emulator.
 
 ## The short answer
 
@@ -210,6 +211,305 @@ Not done: the player is a point with no physics. It keeps the height the server
 gave it, with no terrain following or collision. The `time` field is ms since
 world entry (**PROVISIONAL**: the real client's time base is not traced).
 
+## Windowed client in the world
+
+On `ChangeWorld` the windowed client (`play.rs`) reads the World.tbl row
+(`world::WorldDef`), streams the map's tiles around the player on background
+threads (`world::Streamer`: the `.area` file, its terrain mesh, then each new
+prop model with its textures decoded), shows the world's `screenPath` picture
+with a progress bar until the tiles around the spawn and their props are
+uploaded and `ServerPlayerEnteredWorld` has arrived, then draws the world
+(`scene/world_view.rs`) instead of the PreGame scenes, with the player's
+character (the costume character select showed, from the same background
+loader, `App::sync_world_character`) standing at the player's position. W/S/A/D walk relative to
+the camera, a mouse drag turns it, the wheel zooms; position and facing go to
+the server as the headless client sends them.
+
+```sh
+# No server: enter a world at a position (Everstar Grove start) and capture it.
+OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_WORLD_CAMERA="40 0.5" \
+OPENSTAR_CAPTURE=world.ppm openstar
+```
+
+Checked offline on world 990 (2026-12-13): 11 tiles, 4 230 props, 355 models;
+the props stand on the terrain. Not yet run against the live server.
+
+What is ours, not the client's (**PROVISIONAL**):
+
+- Whole tiles are loaded by the client's default view distance (640, see
+  "Tile streaming"), not cell by cell; the far plane is the same distance, and
+  no `_Low` terrain is drawn past it. The 60° FOV, the orbit camera and the
+  controls are ours.
+- The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
+  server's `ServerTimeOfDay` is not read).
+- Terrain shading: the four layer colour maps blended and tinted as below
+  ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
+  parallax or the client's land shader, which is stripped).
+- The player's figure turns by yaw + π (the model faces +z; checked on
+  screen) and collides with the terrain and the props' collision meshes
+  (below, "What we build"). Other players and creatures
+  (`ServerEntityCreate`) are not drawn.
+- Movement sequences (below) blend as the client's do, but play at their
+  authored speed whatever the walking speed, and the controls that pick
+  them are ours.
+- `chunkBounds` are logged, not applied: every tile in range is loaded.
+- Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
+- No in-game UI in the window (the headless client runs the addons).
+- Prop models stay uploaded for the world's life (tiles and placements are
+  freed as they go out of range). Loading is slow (about a minute on a slow
+  laptop), mostly texture decoding, repeated for textures several models share.
+
+### Player animation
+
+M3 `sequence_id` is the `ModelSequence.tbl` ID: every playable body (all
+races, both sexes; `costume::tests::body_sequences`, ignored, needs game data)
+carries 150 `Default_Stand`, 152 `Default_Run`, 153 `Default_Walk` and 154
+`Default_WalkBackwards` as loops, 0.67–1.27 s long. `play.rs` plays 150
+standing, 152 moving forward, 154 moving backward (facing away from the
+camera) and 7544/7545 `Default_StrafeLeft`/`Right` moving sideways (the Aurin
+female body has them; a body without them turns and runs). A model lacking a
+sequence follows the row's `FallBackID` chain (153 → 152). Checked offline
+with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 152 holding W,
+150 → 154 holding S+D, 150 → 7545 holding D).
+
+Blending (`scene.rs`, `Animator`):
+
+- Each change of sequence starts a new layer that fades in over the ones
+  before it. Its weight rises linearly from 0 to 1 over its blend time
+  (`FUN_1402f1780`). Layers stack newest over oldest (`FUN_1402f1f50`), so
+  a layer's share is its weight times what the newer layers leave. The
+  layers under one that is fully in are dropped. Past four layers, the one
+  with the least share goes (`FUN_1402f80c0`). Bones are blended in local
+  space before the hierarchy (rotations slerped, `FUN_140307280` /
+  `FUN_1401b1ee0`; scales and translations lerped, **PROVISIONAL**: those
+  two bodies were not read).
+- The blend time is the sequence's own: the `u16` at offset 0x0A of its
+  112-byte M3 animation record (`Animation::blend_ms`), unless the caller
+  gives one. Every playable race's 150, 152, 154 and 7544 carry 150 ms. Back
+  to 150 `Default_Stand` the client passes `GameFormula.tbl` row 270
+  `dataint0` (250 ms), and so do we. The client also shortens a blend by
+  playback speed (× min(1, 1/|speed|)); ours always play at speed 1.
+- Starting to run from standing plays 1589 `Default_Run_Start` once
+  (movement state 0x25, `FUN_14046cdc0` / `FUN_14046ecc0`); walk and
+  sprint have 7851 / 5614. No playable race's body carries any of them, or
+  556 `Default_Stand_Stop` (checked on Aurin_F, Chua_M, Draken_F, Granok_M,
+  Human_F/M, Mechari_M, Mordesh_M). The player therefore goes straight into
+  the run, as the client's fallback does. The run start is wired in for
+  models that have it. The stop is not, because its condition (+0x1300) is
+  not traced.
+- `ModelSequenceTransition.tbl` (25 rows: `modelSequenceIdFrom`,
+  `modelSequenceIdTo`, `modelSequenceIdTransition`) names a sequence played
+  once between two others, e.g. 150 → 625 via 626 and 1467 → 150 via 1468.
+  When a move has a row and the model carries the transition, it plays once
+  (blended in with its own time), then fades into the target. A from of 0
+  (row 24, any → 1213 via 165) is read as "from any sequence"
+  (**PROVISIONAL**). The client looks the table up only for stand states
+  (`FUN_14046e720`), and no row covers the movement sequences.
+
+## Tile streaming (traced)
+
+From `WildStar64.exe` (Ghidra):
+
+- Each frame `FUN_1403e85d0` hands the land renderer (`world+0x7248`, ctor
+  `FUN_140351a20`) its settings (slot 0x50) and a focus point `world+0x7260`
+  (slot 0x38, `FUN_140367c70`). `FUN_140641520` overwrites that point with
+  the camera object's `+0x40` each frame, so the spawn is only the first
+  focus (**PROVISIONAL** that `+0x40` is the eye).
+- Detail cells (`FUN_140354f90` → `FUN_140355440`): focus cell
+  `p/32 + 1024`, radius `r = ceil(viewDistance / 32)`, window `c−r−1..c+r+1`
+  plus one cell of hysteresis toward the motion. A cell counts as loaded when
+  the XZ distance from the focus to its bounds is ≤ viewDistance
+  (`FUN_140368740`).
+- Low cells (`FUN_140355150` → `FUN_140355800`): 256-unit cells from the
+  `_Low` map, radius `ceil(farFogDistance / 256)`. A `_Low` tile covers
+  8 × 8 normal tiles and is named by tile / 8, z first (`Eastern_Low.0607`).
+  How the two layers meet is not traced.
+- Settings (renderer `+0x80`, filled by `FUN_14043ddb0`, defaults at
+  `0x140c42a08`): `lod.viewDistance` 640 (at least 256; lowered when virtual
+  memory runs low), `lod.farFogDistance` 1536, `lod.landLod` 1, clutter
+  distance 64, shadow map 2048. The lod values come per quality level.
+- `FUN_1403e8000` decides the load is done (renderer slots 0x98, 0xa0, and a
+  raycast for the spawn's height, slot 0x1a8).
+
+## Terrain cell fields (traced)
+
+`FUN_1402e4ec0` parses a cell from a 56-byte-per-bit table at
+`DAT_140c4134c`; the land renderer uploads fields as textures with
+`FUN_140350a20` (format 0xd DXT1, 0xe DXT5). Sizes and the ones used:
+
+| Bit | Size | Layout | Use |
+|---|---|---|---|
+| 9 | 2178 | 33 × 33 u16 | `_Low` heightmap, 8-unit spacing, same encoding as bit 0 |
+| 10 | 4 | 2 u16 | `_Low`: min and max raw height |
+| 13 | 4624 | DXT5 68 × 68 (65 used) | colour map, slot 5: RGB tint, ~0x80 neutral |
+| 16 | 4096 | 64 × 64 u8 | zone bounds (slot 10 with flag 0x8000) |
+| 17 | 2312 | DXT1 68 × 68 | blend map of layers 0–3, slot 3 (`FUN_14037eab0`) |
+| 18 | 2312 | DXT1 68 × 68 | slot 4, near-constant grey; meaning unknown |
+| 19, 20, 31 | 2312 | DXT1 | the water layers' maps (slots 3, 4, 7) |
+| 22 | 16 | 4 u32 | `WorldWaterLayer` ids |
+| 26 | 21316 | 69 × 69 × 4 | slot 9 when flags2 & 1 |
+| 28 | 16 | 4 u32 | zone ids |
+
+Other sizes, bits 8–31: 4225, 2178, 4, 578, 1, 4624, 2312, 8450, 4096, 2312
+(×5), 1, 16, 16900, 8, 8450, 21316, 4096, 16, 8450, 8450, 2312.
+WorldLayer rows give `colorMapPath` (+0x28) and `normalMapPath` (+0x30);
+how `metersPerTextureTile` reaches the shader is not traced.
+
+## Ground textures
+
+How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
+`scene.wgsl` terrain path):
+
+- Each cell's four `WorldLayer` ids (bit 1) name colour maps, tiled every
+  `MetersPerTextureTile` units of world X/Z (**PROVISIONAL**: tiling by world
+  position, not traced).
+- The blend map (bit 17) and colour map (bit 13) are 68 × 68 with 65 texels
+  used, one every half unit: vertex `v` of the cell sits on texel `4·v`. Rows
+  run along Z, columns along X. **Verified** on Eastern (`cell_map_seams`,
+  an ignored test needing game data): neighbouring cells' shared edge texels
+  of the colour map match exactly as stored (mean mismatch 0.00, 57–86
+  transposed).
+- **Blend: R, G, B weigh layers 0, 1, 2 and layer 3 takes 1 − R − G − B.**
+  Verified by the per-layer weight agreeing across cell edges whatever order
+  the neighbours list their layers in (`blend_channel_mapping`): mean
+  mismatch 0.0007–0.0017 on three Eastern tiles, against 0.08–0.54 for
+  "layer 0 takes the rest" and 0.14–0.75 for ARGB.
+- The colour map tints the blend by 2 × RGB, 0x80 neutral
+  (**PROVISIONAL**; its alpha is unused).
+- Layer colour maps get a CPU box-filtered mip chain (the `.tex` mips are not
+  read).
+
+## Collision (traced)
+
+From `WildStar64.exe` (Ghidra) and the shipped models. Not implemented yet.
+
+### The data: an M3 collision mesh
+
+Every `.m3` carries collision geometry in header slot **0x490** (`u64` count,
+`i64` offset, like the other slots), which `m3.rs` does not read yet. The
+client's M3 loader `FUN_14030cac0` fixes it up in `FUN_14030f5b0` (0x40-byte
+records) and `FUN_14030aab0` (each record's four arrays). A record:
+
+| Offset | Array | Element |
+|---|---|---|
+| 0x00 | trees | 16 B: `u32` first node, `u32` first index, `u32` index count, `u16` geoset id (0xFFFF = always), `u16` kind 0–4 (meaning unknown) |
+| 0x10 | vertices | 12 B: `f32` x, y, z in model space |
+| 0x20 | indices | `u32`, three per triangle |
+| 0x30 | nodes | 20 B: `f32` split, `u32` first index, `u32` index count, `u32` left, `u32` right |
+
+Offsets are from the end of the record array (record + 0x40 × count; checked
+on single-record files). Header **0x4B0 / 0x4C0** hold the collision mesh's
+bounds (min, max); all zero when there is no mesh.
+
+The nodes form a kd-tree per tree entry: the split axis cycles x, y, z with
+depth, a node keeps the triangles that straddle its plane, a child index of 0
+means none, and the left child is always the next node. The walk
+(`FUN_1401d7e20`) visits the left side when the query box's min is below the
+split and the right side when its max is above it; each node's triangles are
+moved to world space by the instance matrix, box-tested and collected
+(`FUN_1401d8af0`).
+
+Checked on real files: the vertices span exactly the model's bounds, every
+index is in range, the node ranges add up to the index count, and the
+recovered axes cycle with depth. The meshes are much simpler than the
+render geometry (a 15 m rock: 321 vertices, 638 triangles). Of 60 random
+`Art/Prop` and `Art/Structure` models, 49 have a mesh; grass, bones and
+effects have an empty record. A few models have two records with the same
+counts; which one is used comes from a per-instance index (`model + 0x138`;
+**PROVISIONAL**: a state or LOD).
+
+A tree is skipped when its geoset is hidden (`FUN_1402fd530` looks the id up
+in the geoset table at header 0x200), so a building's collision follows the
+parts shown.
+
+### The query: triangles in a box
+
+The land renderer (vtable `0x140b65830`) gathers world triangles in an AABB
+through slot 0x1A0, `FUN_14036b8d0(box, flags, out, exclude)`:
+
+| Flag bits | Source |
+|---|---|
+| 0x1, 0x2 | terrain (`FUN_140388e70`); 0x2 also takes quads flagged as holes |
+| 0x4 | a third per-area object list (`FUN_140389a30`, not traced) |
+| 0x7F8 | placed props (`FUN_140378ff0` → model slot 0x528 = `FUN_1402fd530`) |
+| 0xF800 | dynamic objects (units) with a model |
+
+A prop gives its collision mesh (model flag 4) when the query has a bit of
+0x7C0 set and the prop answers yes at vtable +0x120 (not traced: probably
+"has collision"); 0x80–0x600 also compare per-prop flags (+0x168). Model
+flags 1 and 2 select the render submeshes instead.
+
+Terrain collision triangles are built per 2-unit quad as **four** triangles
+fanned around a centre vertex (rows of 17 corner heights then 16 centre
+heights, stride 33). The centre height is a blend of the two diagonals'
+mean heights, each weighted by how flat it is (`FUN_14037d790`):
+`wA = 1/((h00−h11)²+1)`, `wB = 1/((h10−h01)²+1)`,
+`centre = (wA·(h00+h11) + wB·(h10+h01)) / (2·(wA+wB))`. Bit 15 of a raw
+height (0x8000) marks a hole: the height is `(raw & 0x7FFF)·0.125 − 2048`, and
+collision skips the quad. Of Eastern's cells, 410 have hole bits set.
+Which corner's bit marks the quad is **PROVISIONAL** (we take its first
+corner). The terrain we draw uses the same four-triangle fan.
+
+### The mover: a swept ellipsoid
+
+One mover per world: the world loader `FUN_1403e70d0` builds it
+(`FUN_1407b6140`, vtable `0x140b795f0`, 0x4D0 bytes) on top of the land
+renderer. Movement queries use flags **0x4041**: terrain, props' collision
+meshes and units that collide.
+
+- Shape (`FUN_1407b6330`): an upright ellipsoid fitted in the unit's box
+  (+0x20 min, +0x30 max): vertical radius = half the box height, both
+  horizontal radii = the mean of the X and Z half-widths, centred at the
+  box's mid-height. Which box the units pass in is not traced.
+- Move (slot +0x28, `FUN_1407ba850(dt)`): up to 64 collide-and-slide
+  iterations over the step. The triangles around the path are cached
+  (`FUN_1407b64c0`), turned into contact planes in the ellipsoid's unit
+  space (`FUN_1407b74e0`); a move into a contact plane is refused
+  (`FUN_1407b80b0`), otherwise the fraction of the move before the first
+  hit is found (`FUN_1407b93e0`, +0x480) and the rest slides.
+- Steps (`FUN_1407ba0d0`): rise by **⅔ of the vertical radius** (a third of
+  the height), move across, drop back down, and keep it if the progress
+  ratio passes a caller's threshold; +0x110 / +0x114 bound the result
+  (**PROVISIONAL**: slope limits).
+- `FUN_1407bc630` reports the shape wedged (two or more contacts);
+  `FUN_1407bc770` is a debug draw of contacts and cached triangles.
+
+The step's threshold is the share of the wanted move that plain sliding got
+(`FUN_1407ba940` passes |slid| / |wanted| from `FUN_1407b8e80`), so a step is
+taken only when it gains at least as much as sliding would. Each step phase
+is a straight move to the first hit, not a slide.
+
+Not traced yet: the unit code that fills the mover's box and position and
+calls it each frame, gravity and falling, the slope limit values, and the
+props' "has collision" answer.
+
+### What we build (`crates/client/src/collision.rs`)
+
+- `m3::CollisionMesh` reads slot 0x490 (all records). The kd-tree walk
+  visits the sides of each split that the query box reaches. Props use their
+  first record, with every tree enabled. Geoset visibility is not
+  tracked yet.
+- `CollisionWorld` holds the drawn props of the loaded tiles, bucketed on a
+  32-unit grid once their model has arrived. Terrain triangles come from the
+  loaded cells' quad fans, with holes skipped. Units are not collided with.
+- `Mover` follows the traced shape, the 64-slide limit, the step height and
+  the step's threshold. The following are ours (**PROVISIONAL**):
+  - the player's box (0.8 wide, 1.8 high);
+  - gravity (20 u/s², at most 60 u/s);
+  - a 50° walkable slope. Steeper faces slide as if they were upright during
+    the walk, so walking into a cliff does not climb it;
+  - a step must land on a walkable face, judged by the face's slope and not
+    the rounded edge contact. Its threshold is at least 0.2;
+  - while grounded, the mover sticks to the ground within a step;
+  - it rests when it is wedged between steep faces;
+  - a 0.005 skin distance, and a push out of triangles it starts inside.
+- `play.rs` holds the player still while the tile under it has not loaded,
+  and resets the body when the server moves it.
+- Checked offline at Everstar Grove (`OPENSTAR_WORLD="990 -771.823
+  -904.2852 -2269.56 2.0" OPENSTAR_WORLD_HOLD=w`): the figure walks up the
+  slope and stops at the foot of the cliff, grounded. Before the slope
+  handling, it stepped up the cliff face.
+
 ## Next steps
 
 1. Confirm the decode on the live server: the logged world id should be a
@@ -219,9 +519,14 @@ world entry (**PROVISIONAL**: the real client's time base is not traced).
 2. Trace tile streaming: who reads +0x7260 (the spawn position) and which tiles
    it requests around it (the 0x1860 world object, `FUN_140353720`, and the four
    callbacks). That gives the load radius and the `_Low` tile switch.
-3. Show the World.tbl loading screen (`screenPath` / `screenModelPath`) until
-   `ServerPlayerEnteredWorld`.
-4. Draw the world: terrain meshes from the parsed cells and the tiles' props
-   around the spawn. Terrain texturing needs `WorldLayer.tbl` (colour and
-   normal maps, `MetersPerTextureTile`) and the cells' blend maps (the DXT
-   fields after bit 7, not read yet).
+3. The loading screen's 3D model (`screenModelPath`) and the client's progress
+   and tip textures.
+4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
+   bit 18's map, the water layers (bits 19, 20, 22, 31) and the `_Low` tiles
+   past the view distance.
+5. Draw the other entities the server creates; trace the client's movement
+   controls and speeds.
+6. Collision: trace the unit side (the player's box, gravity, the
+   +0x110 / +0x114 slope limits, what the mover is told each frame), hide
+   collision trees with their geosets, and collide with other units. The
+   camera does not collide yet.

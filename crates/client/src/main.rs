@@ -4,12 +4,14 @@
 //! WildStar UI on top of it: the shipped PreGame addons (Login, Character,
 //! CharacterSelection) run in Lua and build a retained window tree
 //! (openstar-ui) drawn by our renderer. egui is kept only for debug overlays
-//! (F8 log, F9 Lua profiler).
+//! (F8 log, F9 Lua profiler). After `ServerChangeWorld` it loads and draws
+//! the world instead (`play.rs`).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backdrop;
 mod charscreen;
+mod collision;
 mod config;
 mod costume;
 mod dye;
@@ -17,10 +19,12 @@ mod env_map;
 mod headless;
 mod loader;
 mod lua_host;
+mod play;
 mod post;
 mod renderer;
 mod scene;
 mod ui_render;
+mod world;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
@@ -160,6 +164,9 @@ struct App {
     displayed_character: Option<u64>,
     /// The PreGame UI: the screens' Lua addons and their window tree.
     lua: LuaHost,
+    /// The world we are in, once the server sent `ServerChangeWorld`. While
+    /// set it is drawn and takes the input instead of the PreGame screens.
+    world: Option<play::WorldSession>,
     /// The egui dev log (F8).
     log_open: bool,
 }
@@ -176,7 +183,7 @@ impl App {
             let roster = login.characters.clone();
             lua.enter_character_select(&roster, |line| login.push_log(line));
         }
-        App {
+        let mut app = App {
             cfg,
             window: None,
             gfx: None,
@@ -188,7 +195,68 @@ impl App {
             costumes,
             displayed_character: None,
             lua,
+            world: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
+        };
+        // `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` (spaces or commas)
+        // enters that world with no server, to look at it or capture it.
+        if let Ok(spec) = std::env::var("OPENSTAR_WORLD") {
+            let v: Vec<f32> = spec
+                .split([' ', ','])
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            match v[..] {
+                [id, x, y, z, ref rest @ ..] => {
+                    let yaw = rest.first().copied().unwrap_or(0.0);
+                    app.start_world(id as u32, [x, y, z], yaw, true);
+                }
+                _ => log::warn!("OPENSTAR_WORLD={spec}: expected <world> <x> <y> <z> [<yaw>]"),
+            }
+        }
+        app
+    }
+
+    /// Start loading world `world_id` with the player at `position`, leaving
+    /// any world we were in. `offline`: there is no server to wait for.
+    fn start_world(&mut self, world_id: u32, position: [f32; 3], yaw: f32, offline: bool) {
+        let Some(fs) = self.vfs.clone() else {
+            self.login.push_log(format!("world {world_id}: no game data mounted"));
+            return;
+        };
+        let Some(def) = world::WorldDef::load(&fs, world_id) else {
+            self.login.push_log(format!("world {world_id}: not in World.tbl"));
+            return;
+        };
+        let [x0, z0, x1, z1] = def.chunk_bounds;
+        self.login.push_log(format!(
+            "loading world {world_id} ({}) at {position:?}, chunkBounds x {x0}..{x1} z {z0}..{z1}, loading screen {} / {}",
+            def.asset_path,
+            def.loading_screen(),
+            def.screen_model_path.as_deref().unwrap_or("-"),
+        ));
+        self.world = Some(play::WorldSession::new(fs, def, position, yaw, offline));
+        self.enter_scene_world();
+    }
+
+    /// Show the session's world in the 3D scene (once both exist).
+    fn enter_scene_world(&mut self) {
+        let (Some(session), Some(fs)) = (&self.world, &self.vfs) else { return };
+        let camera = session.camera();
+        let def = session.def.clone();
+        if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
+            if let Err(e) = scene.enter_world(def, camera, fs) {
+                self.login.push_log(format!("world unavailable: {e:#}"));
+            }
+        }
+    }
+
+    /// Leave the world for the PreGame screens.
+    fn leave_world(&mut self) {
+        if self.world.take().is_some() {
+            if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
+                scene.leave_world();
+            }
         }
     }
 
@@ -258,9 +326,54 @@ impl App {
         }
     }
 
+    /// Keep the world's player figure in step with the character we entered
+    /// with (the one selected on character select): its costume comes from
+    /// the same background loader. Returns whether it is still loading.
+    fn sync_world_character(&mut self) -> bool {
+        let (Some(gfx), Some(loader)) = (self.gfx.as_mut(), self.costumes.as_mut()) else {
+            return false;
+        };
+        loader.poll();
+        let Some(ch) = self.login.selected.and_then(|id| self.login.characters.iter().find(|c| c.id == id)).cloned()
+        else {
+            return false;
+        };
+        let ch = &ch;
+        // Only this character's costume stays cached while in the world.
+        loader.retain_roster(std::slice::from_ref(ch));
+        loader.request(ch, true);
+        if self.displayed_character == Some(ch.id) {
+            return false;
+        }
+        match loader.get(ch) {
+            loader::Lookup::Loading => return true,
+            loader::Lookup::Ready(costume) => {
+                let sequence = backdrop::camera_sequence(ch.race as u32, ch.sex as u32, ch.faction);
+                if let Err(e) = gfx.set_character(costume, self.vfs.as_deref(), sequence) {
+                    self.login.push_log(format!("player model unavailable: {e}"));
+                }
+            }
+            loader::Lookup::Failed => {
+                self.login.push_log(format!("no body model for race {} sex {}", ch.race, ch.sex));
+            }
+        }
+        self.displayed_character = Some(ch.id);
+        false
+    }
+
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
-        // Keep the 3D stage's character in step with the selection.
-        self.sync_character();
+        if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
+            session.tick(gfx, self.net.as_ref());
+            // Headless captures wait for the loading screen to go.
+            let loading = session.is_loading();
+            let waiting = self.sync_world_character();
+            if let Some(gfx) = self.gfx.as_mut() {
+                gfx.hold_capture(loading || waiting);
+            }
+        } else {
+            // Keep the 3D stage's character in step with the selection.
+            self.sync_character();
+        }
 
         let (Some(window), Some(gfx), Some(egui_state)) =
             (self.window.as_ref(), self.gfx.as_mut(), self.egui_state.as_mut())
@@ -294,8 +407,20 @@ impl App {
         let ppp = full_output.pixels_per_point;
         let primitives = self.egui_ctx.tessellate(full_output.shapes, ppp);
 
+        // In the world the PreGame screens are gone: the loading screen, then
+        // no UI yet (the in-game addons are not run in the window).
+        let loading = self
+            .world
+            .as_ref()
+            .filter(|w| w.is_loading())
+            .map(|w| w.loading_draw_list(size.width as f32, size.height as f32));
+        let in_world = self.world.is_some();
         let result = self.lua.with_draw_data(|list, atlas| {
-            let ui = (!scene_only).then_some((list, atlas));
+            let ui = match &loading {
+                Some(loading) => Some((loading, atlas)),
+                None if in_world || scene_only => None,
+                None => Some((list, atlas)),
+            };
             gfx.render(window, ppp, &primitives, &full_output.textures_delta, ui)
         });
         if let Err(e) = result {
@@ -350,6 +475,9 @@ impl App {
 
     /// Apply a network event to the client state and the UI.
     fn on_net_event(&mut self, ev: NetEvent) {
+        if let Some(session) = &mut self.world {
+            session.on_net_event(&ev);
+        }
         match ev {
             NetEvent::Status(s) => {
                 if self.lua.screen() == Screen::Login {
@@ -359,6 +487,11 @@ impl App {
                     self.lua.fire("NetworkStatus", network_status_text(&s));
                 }
                 self.login.push_log(format!("status: {s:?}"));
+                if matches!(s, Status::Failed(_)) && self.world.is_some() {
+                    self.leave_world();
+                    let login = &mut self.login;
+                    self.lua.enter_login(|line| login.push_log(line));
+                }
                 self.login.status = s;
             }
             NetEvent::Log(l) => self.login.push_log(l),
@@ -375,10 +508,10 @@ impl App {
                     "ChangeWorld: world {} at {:?} yaw {} pitch {}",
                     cw.world_id, cw.position, cw.yaw, cw.pitch
                 );
+                self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
             }
-            // In-world traffic: the windowed client does not play the world yet
-            // (see `--headless`).
+            // In-world traffic: taken by the world session above.
             NetEvent::PlayerUnit(_)
             | NetEvent::InstanceSettings(_)
             | NetEvent::MovementControl(_)
@@ -426,6 +559,10 @@ impl ApplicationHandler for App {
                 self.login.push_log(format!("3D scene unavailable: {e}"));
             }
         }
+        self.gfx = Some(gfx);
+        // A world started before the window (`OPENSTAR_WORLD`).
+        self.enter_scene_world();
+        let gfx = self.gfx.take().expect("just set");
 
         let egui_state = egui_winit::State::new(
             self.egui_ctx.clone(),
@@ -457,8 +594,17 @@ impl ApplicationHandler for App {
             self.on_net_event(ev);
         }
 
-        // The WildStar UI takes input first; egui only hosts debug overlays.
-        self.lua.window_event(&event);
+        // The world or the WildStar UI takes input first; egui only hosts
+        // debug overlays.
+        match &mut self.world {
+            Some(session) if !session.is_loading() => {
+                session.window_event(&event);
+            }
+            Some(_) => {}
+            None => {
+                self.lua.window_event(&event);
+            }
+        }
         if let (Some(window), Some(egui_state)) = (self.window.as_ref(), self.egui_state.as_mut()) {
             let resp = egui_state.on_window_event(window, &event);
             if resp.repaint {

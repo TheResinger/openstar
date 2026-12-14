@@ -25,7 +25,7 @@ in-world gameplay are not built yet.
 | `openstar-vfs` | `crates/vfs` | Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables, `.area` map tiles (placed props, terrain heights and layers). |
 | `openstar-ui` | `crates/ui` | Retained window tree for the game's UI: form XML (`form`, `template`), anchors and layout, sprites (`sprite`), colours, fonts and glyph atlas (fontdue), AML markup (`aml`), input and window events (`input`), and a `DrawList` of textured quads (`render`, `draw`). No GPU or I/O: files come through `UiFiles`. |
 | `openstar-lua` | `crates/lua` | UI addon scripting host: `LuaRuntime` (mlua, Lua 5.1 vendored, matching the client's 5.1.4), `stdlib` (the client's library set: no io/coroutine, trimmed os, bit32), `ApiModule` trait for native libraries registered eagerly or via `package.preload`, addon loading (`addon`: toc.xml, `OnLoad` order) through an `AddonSource`, event/timer dispatch (`host`), the `Apollo`, `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib` libraries, the window bindings (`window`: `Apollo.LoadForm`, `XmlDoc`, the `Window` classes over `openstar-ui`), per-addon `profiler` (time/memory/watchdog, mirrors `GetAddonInfo`). No I/O. Status table in `LUA_API.md`. |
-| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `backdrop.rs` (the PreGame scenes as the scripts build them: map props, skies, actor rigs, cameras), `scene.rs` + `scene.wgsl` (draws them), `env_map.rs` (the sky environment cube the lighting reflects), `post.rs` + `post.wgsl` (the client's bloom and colour grade between the scene and the UI), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `config.rs`, `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
+| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `backdrop.rs` (the PreGame scenes as the scripts build them: map props, skies, actor rigs, cameras), `scene.rs` + `scene.wgsl` (draws them), `env_map.rs` (the sky environment cube the lighting reflects), `post.rs` + `post.wgsl` (the client's bloom and colour grade between the scene and the UI), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `world.rs` (World.tbl row, terrain meshes, tile and model streaming around the player), `play.rs` (the world session: loading screen, walking, movement to the server), `collision.rs` (terrain and prop collision triangles, the swept-ellipsoid mover), `scene/world_view.rs` (draws the streamed world), `config.rs`, `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
 
 Dependency direction: `client → net → protocol`, `client → vfs`,
 `client → lua → ui`. Keep `protocol`
@@ -88,7 +88,9 @@ Dependencies and `openstar-vfs` are built at `opt-level = 3` even in dev builds
 The renderer can be checked without anyone looking at the screen:
 
 - `OPENSTAR_CAPTURE=<file.ppm>` (+ `OPENSTAR_CAPTURE_FRAME=<n>`) renders that
-  frame to a PPM and exits. `OPENSTAR_SCENE_ONLY=1` hides the UI. `OPENSTAR_NO_POST=1` skips the bloom and colour
+  frame to a PPM and exits. Frames are counted only while nothing holds the
+  capture (the character, UI textures or the world still loading), so `<n>`
+  is that many frames after the wait. `OPENSTAR_SCENE_ONLY=1` hides the UI. `OPENSTAR_NO_POST=1` skips the bloom and colour
   grade (`post.rs`), to compare the scene as drawn.
 - `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
@@ -125,6 +127,12 @@ The renderer can be checked without anyone looking at the screen:
   commands (`help`); `--verify` walks and checks the server followed via the
   emulator's `!where` (exit code 1 on failure). Credentials can come from
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `WORLD_LOADING.md`.
+- `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
+  server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
+  <pitch>` sets its starting camera orbit. Captures wait for the loading screen
+  and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
+  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasd`) holds
+  those movement keys from the start, to capture the figure moving.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;

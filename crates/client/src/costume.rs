@@ -1014,4 +1014,30 @@ mod tests {
         assert_eq!(&dst[0..12], &[0; 12]); // first three pixels untouched
         assert_eq!(&dst[12..16], &[9, 9, 9, 255]); // (1,1) written
     }
+
+    /// Which movement sequences each playable race's body carries (M3
+    /// `sequence_id` = `ModelSequence.tbl` ID: 150 idle, 152 `Default_Run`,
+    /// 153 `Default_Walk`, 154 `Default_WalkBackwards`). Needs game data:
+    /// `OPENSTAR_DATA_PATH=<Patch> cargo test -p openstar-client -- --ignored body_sequences --nocapture`.
+    #[test]
+    #[ignore]
+    fn body_sequences() {
+        let fs = FileSystem::mount(std::env::var("OPENSTAR_DATA_PATH").expect("OPENSTAR_DATA_PATH")).unwrap();
+        for race in [1u8, 3, 4, 5, 12, 13, 16] {
+            for sex in [0u8, 1] {
+                let Some(path) = resolve_body_path(&fs, race, sex) else { continue };
+                let Some(model) = load_model(&fs, &path) else { continue };
+                let has = |id: u16| model.animations.iter().find(|a| a.sequence_id == id);
+                let found: Vec<String> = [150u16, 152, 153, 154, 155, 156, 157]
+                    .into_iter()
+                    .map(|id| match has(id) {
+                        Some(a) => format!("{id}: {} ms{}", a.duration_ms(), if a.loops() { " loop" } else { "" }),
+                        None => format!("{id}: -"),
+                    })
+                    .collect();
+                println!("race {race} sex {sex} {path}: {} sequences; {}", model.animations.len(), found.join(", "));
+                assert!(has(150).is_some() && has(152).is_some(), "{path}");
+            }
+        }
+    }
 }
