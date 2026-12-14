@@ -109,6 +109,14 @@ impl Units {
             AnyMessage::PathRefresh(_) => self.path_refresh(),
             AnyMessage::UnitPath(m) => self.unit_path(m),
             AnyMessage::AccountTier(m) => self.account_tier(m),
+            AnyMessage::GroupJoined(m) => self.group_joined(m),
+            AnyMessage::GroupLeft(m) => self.group_left(m),
+            AnyMessage::GroupMemberAdded(m) => self.group_member_added(m),
+            AnyMessage::GroupMemberRemoved(m) => self.group_member_removed(m),
+            AnyMessage::GroupLeaderChanged(m) => self.group_leader_changed(m),
+            AnyMessage::GroupFlagsChanged(m) => self.group_flags_changed(m),
+            AnyMessage::GroupMaxSizeChanged(m) => self.group_max_size_changed(m),
+            AnyMessage::GroupInstanceDifficultyChanged(m) => self.group_difficulty_changed(m),
             other => return self.apply_spell(other),
         }
         true

@@ -263,6 +263,8 @@ pub struct Units {
     pub(crate) paths: RefCell<Option<crate::path::PlayerPaths>>,
     /// `PathLevel.tbl` per path.
     pub(crate) path_levels: crate::path::PathLevels,
+    /// The groups (`world + 0x6c10`).
+    pub(crate) groups: RefCell<crate::group::Groups>,
     /// The account's premium tier (`DAT_140c658d0 + 0x08`).
     pub(crate) premium_tier: Cell<u8>,
 }
@@ -318,6 +320,7 @@ impl Units {
             creature_names: HashMap::new(),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
+            groups: RefCell::new(crate::group::Groups::default()),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
         }
     }
