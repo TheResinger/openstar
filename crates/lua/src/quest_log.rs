@@ -80,6 +80,14 @@ pub struct QuestText {
     pub title: String,
     /// `localizedTextIdText` (`+0x08`).
     pub summary: String,
+    /// `localizedTextIdCompletedSummary` (`+0x110`).
+    pub completed_summary: String,
+    /// `localizedTextIdCompletionOverride` (`+0x3c`).
+    pub completion_override: String,
+    /// `localizedTextIdCompletedObjectiveShort` (`+0x130`).
+    pub completed_objective_short: String,
+    /// `localizedTextIdMoreInfoSay00..04` / `localizedTextIdMoreInfoText00..04` (`+0x138..` / `+0x14c..`), paired.
+    pub more_info: [(String, String); 5],
 }
 
 /// The `QuestObjective.tbl` columns the log reads.
@@ -396,6 +404,11 @@ impl Units {
             }
         }
         (total, completed)
+    }
+
+    /// `FUN_140552f50`: whether the quest has an active entry (`mgr + 0x08`).
+    pub fn quest_active(&self, quest: u32) -> bool {
+        self.quest_log.borrow().active.contains_key(&quest)
     }
 
     /// The quest's entry in the inactive map (`mgr + 0x28`, `node + 0x24`), which `FUN_140552fd0` (any),

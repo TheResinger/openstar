@@ -1359,12 +1359,30 @@ fn quest_category_rows(
 /// `Quest2.tbl`: `localizedTextIdTitle` and `localizedTextIdText` as text by `ID` (`openstar_lua::quest`).
 fn quest_text_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::quest_log::QuestText> {
     let Some(t) = table(fs, QUEST2) else { return HashMap::new() };
-    let Some([id, title, summary]) = columns(&t, QUEST2, ["ID", "localizedTextIdTitle", "localizedTextIdText"]) else {
+    let cols = [
+        "ID",
+        "localizedTextIdTitle",
+        "localizedTextIdText",
+        "localizedTextIdCompletedSummary",
+        "localizedTextIdCompletionOverride",
+        "localizedTextIdCompletedObjectiveShort",
+    ];
+    let Some([id, title, summary, completed_summary, override_, objective_short]) = columns(&t, QUEST2, cols) else {
         return HashMap::new();
     };
+    let says = ["00", "01", "02", "03", "04"].map(|n| t.column_index(&format!("localizedTextIdMoreInfoSay{n}")));
+    let infos = ["00", "01", "02", "03", "04"].map(|n| t.column_index(&format!("localizedTextIdMoreInfoText{n}")));
+    let opt = |r: usize, c: Option<usize>| c.map(|c| text(t.u32(r, c))).unwrap_or_default();
     (0..t.row_count)
         .map(|r| {
-            let row = openstar_lua::quest_log::QuestText { title: text(t.u32(r, title)), summary: text(t.u32(r, summary)) };
+            let row = openstar_lua::quest_log::QuestText {
+                title: text(t.u32(r, title)),
+                summary: text(t.u32(r, summary)),
+                completed_summary: text(t.u32(r, completed_summary)),
+                completion_override: text(t.u32(r, override_)),
+                completed_objective_short: text(t.u32(r, objective_short)),
+                more_info: std::array::from_fn(|i| (opt(r, says[i]), opt(r, infos[i]))),
+            };
             (t.u32(r, id), row)
         })
         .collect()

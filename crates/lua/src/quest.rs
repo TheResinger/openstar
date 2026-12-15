@@ -19,6 +19,10 @@ const QUEST_TYPE_PVP: u32 = 3;
 /// `Quest2.type` 6: a breadcrumb (`Quest:IsBreadcrumb`).
 const QUEST_TYPE_BREADCRUMB: u32 = 6;
 
+fn text(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::QuestText) -> String) -> String {
+    units(lua).and_then(|u| u.quest_data.texts.get(&quest).map(pick)).unwrap_or_default()
+}
+
 fn inactive(lua: &Lua, quest: u32) -> Option<u32> {
     units(lua).and_then(|u| u.quest_inactive_state(quest))
 }
@@ -105,6 +109,33 @@ impl UserData for LuaQuest {
         m.add_method("GetSummary", |lua, q, ()| {
             Ok(units(lua).and_then(|u| u.quest_data.texts.get(&q.0).map(|t| t.summary.clone())).unwrap_or_default())
         });
+        // FUN_140663840: the `localizedTextIdCompletedSummary` text (PROVISIONAL: unformatted, as `GetSummary`).
+        m.add_method("GetCompletedSummary", |lua, q, ()| Ok(text(lua, q.0, |t| t.completed_summary.clone())));
+        // FUN_1406639f0 -> FUN_140550680: with an active entry or Completed, the `MoreInfoSay` / `MoreInfoText`
+        // pairs in order as `{strSay, strResponse}`, up to the first pair with either text empty; else `{}`.
+        m.add_method("GetMoreInfoText", |lua, q, ()| {
+            let t = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(t) };
+            if !u.quest_active(q.0) && u.quest_state(q.0) != 3 {
+                return Ok(t);
+            }
+            let Some(texts) = u.quest_data.texts.get(&q.0) else { return Ok(t) };
+            for (say, response) in texts.more_info.iter().take_while(|(s, r)| !s.is_empty() && !r.is_empty()) {
+                let e = lua.create_table()?;
+                e.set("strSay", say.as_str())?;
+                e.set("strResponse", response.as_str())?;
+                t.raw_push(e)?;
+            }
+            Ok(t)
+        });
+        // FUN_140663db0 / FUN_140663cb0 -> FUN_140550860: the `localizedTextIdCompletionOverride` /
+        // `localizedTextIdCompletedObjectiveShort` text. PROVISIONAL: without one the client formats text 0x4c3 with
+        // the quest's first receiver contact (`quest + 0x88`) as the target; the contacts are not kept, so this is
+        // empty, the client's answer for a quest with none.
+        m.add_method("GetCompletionObjectiveText", |lua, q, ()| Ok(text(lua, q.0, |t| t.completion_override.clone())));
+        m.add_method("GetCompletionObjectiveShortText", |lua, q, ()| {
+            Ok(text(lua, q.0, |t| t.completed_objective_short.clone()))
+        });
         // FUN_140668e70: the first of its episodes, nothing without one.
         m.add_method("GetEpisode", |lua, q, ()| {
             Ok(units(lua).and_then(|u| u.quest_episode(q.0)).map(crate::quest_log::LuaEpisode))
@@ -129,12 +160,8 @@ impl UserData for LuaQuest {
 /// The `Game.Quest` methods the client registers (table `0x140c5b8c0`) that are not built here.
 const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetGroup", 0x1406633a0),
-    ("GetCompletedSummary", 0x140663840),
     ("GetIntroductionText", 0x140663930),
-    ("GetMoreInfoText", 0x1406639f0),
     ("IsMoreInfoNonSequential", 0x140663c50),
-    ("GetCompletionObjectiveShortText", 0x140663cb0),
-    ("GetCompletionObjectiveText", 0x140663db0),
     ("IsActiveQuest", 0x1406644b0),
     ("IsCommunicatorReceived", 0x1406645d0),
     ("IsCommunicatorReceivedFromRec", 0x140664620),

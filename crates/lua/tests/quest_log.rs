@@ -372,8 +372,25 @@ fn a_quests_getters_read_its_row_and_its_log_entry() {
     let mut d = data();
     d.quests.insert(102, QuestRow { con_level: 12, kind: 3, ..quest(&[], 0) });
     d.quests.insert(105, QuestRow { flags: 0x80_0000, ..quest(&[], 2) });
-    d.texts.insert(102, QuestText { title: "Spy".into(), summary: "Go spy.".into() });
-    d.texts.insert(103, QuestText { title: "Look".into(), summary: String::new() });
+    d.texts.insert(102, QuestText {
+        title: "Spy".into(),
+        summary: "Go spy.".into(),
+        completed_summary: "Spied.".into(),
+        completion_override: "Report back.".into(),
+        more_info: [
+            ("Why?".into(), "Because.".into()),
+            ("Who?".into(), "Them.".into()),
+            ("Where?".into(), String::new()),
+            ("When?".into(), "Now.".into()),
+            Default::default(),
+        ],
+        ..QuestText::default()
+    });
+    d.texts.insert(103, QuestText {
+        title: "Look".into(),
+        more_info: [("A".into(), "B".into()), Default::default(), Default::default(), Default::default(), Default::default()],
+        ..QuestText::default()
+    });
     d.pvp_prefix = "[PvP] ".into();
     d.categories.insert(1, QuestCategoryRow { title: "Zone".into(), kind: 0 });
     let (rt, units) = runtime_with(d);
@@ -399,6 +416,12 @@ fn a_quests_getters_read_its_row_and_its_log_entry() {
             "Boolean(false)",
             "String(\"Look\")"
         ]
+    );
+    // The more-info pairs stop at the first with an empty text; 105 has no active entry and is not completed.
+    assert_eq!(
+        eval(&rt, "local t = Q102:GetMoreInfoText() return #t, t[1].strSay, t[2].strResponse, Q102:GetCompletedSummary(), \
+                   Q102:GetCompletionObjectiveText(), Q102:GetCompletionObjectiveShortText(), #Q103:GetMoreInfoText()"),
+        ["Integer(2)", "String(\"Why?\")", "String(\"Them.\")", "String(\"Spied.\")", "String(\"Report back.\")", "String(\"\")", "Integer(1)"]
     );
     // Category 0 reads as 1; category 2 has no row.
     assert_eq!(eval(&rt, "return Q102:GetCategory():GetId(), Q102:ShouldHideFromQuestLog()"), ["Integer(1)", "Boolean(false)"]);
