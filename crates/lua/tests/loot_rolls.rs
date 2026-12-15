@@ -73,3 +73,10 @@ fn drops_needing_a_roll_are_listed_until_settled() {
     units.apply(&AnyMessage::LootOwnerCleared(LootOwnerCleared { owner_unit_id: 51 }));
     assert_eq!(rolls(&rt), r#"MultiValue([String("")])"#);
 }
+
+#[test]
+fn can_vacuum_is_false_without_loot_units() {
+    let (rt, _units) = runtime();
+    let v = rt.eval("t", "return GameLib.CanVacuum()").unwrap();
+    assert_eq!(format!("{v:?}"), "MultiValue([Boolean(false)])");
+}

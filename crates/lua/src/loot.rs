@@ -10,7 +10,7 @@
 //! local player (`FUN_1403db510`: the player unit's `+0x1a0` / `+0x1a8`, then `FUN_1405ff370`). 0x08A1
 //! LootOwnerCleared removes an owner's drops from both; 0x08A5 UnitDestroyedByEvent removes the drop.
 //!
-//! **Not modelled:** the master-loot map (`+0x60`), the loot units and their vacuum checks, the drops' item
+//! **Not modelled:** the master-loot map (`+0x60`), the loot units and their vacuum checks (so `CanVacuum` is false), the drops' item
 //! instance data (the `itemDrop` here is the `Item2` row), the `LootRollUpdate` / `MasterLootUpdate` events and
 //! the roll and result events of 0x08A2 / 0x08A3.
 
@@ -120,8 +120,16 @@ impl Units {
     }
 }
 
-/// Adds `GetLootRolls` to `GameLib`.
+/// Adds `GetLootRolls` and `CanVacuum` to `GameLib`.
 pub(crate) fn add_loot_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // FUN_1406f8850: whether `world + 0x66e0` is not 0. The world update (FUN_1403e85d0) recomputes that flag every
+    // frame: it starts as FUN_1405fdfd0 over the loot manager's drops (a drop whose owner unit passes the
+    // `GameFormula` 0x453 check, gated by `world + 0x7258`, and whose `entry + 0x30` lacks flag bit 0), then each
+    // unit's update (FUN_140459330) sets it when FUN_1403a64f0 finds a vacuumable loot unit (type 0x12) in range
+    // (FUN_14039d230); a change fires `CanVacuumChange`. 0x01AD LootVacuumRequest (FUN_140398400) is only sent
+    // while it is set. **PROVISIONAL:** the loot units, their range check and the `+0x7258` gate are not modelled,
+    // so the flag stays 0 and the event never fires.
+    t.set("CanVacuum", lua.create_function(|_, ()| Ok(false))?)?;
     // FUN_1406ff290: always a table, `{ { nLootId, nTimeLeft, itemDrop } }` (FUN_1406fed70 with its time flag set).
     t.set(
         "GetLootRolls",
