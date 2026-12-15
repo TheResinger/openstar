@@ -2831,6 +2831,20 @@ fn add_matrix_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("GetResourceConversions", |lua, _this, _args: Variadic<Value>| {
         crate::resource_conversion::resource_conversions(lua)
     });
+    // FUN_1406eb390: `{ nRed, nGreen, nBlue, nPurple }`, the window's pending costs (`+0xa90..+0xa9c`). Only
+    // allocating a node raises them (FUN_1406e4e90, from the window's input handling FUN_1406e73e0 /
+    // FUN_1406e6b70: the node's rank change times its costs at `+0x18`, `+0x20`, `+0x1c`, `+0x24`). **PROVISIONAL**:
+    // no node is allocated here, so they stay 0.
+    m.add_method("GetTotalPendingCosts", |lua, _this, _args: Variadic<Value>| {
+        let t = lua.create_table()?;
+        for key in ["nRed", "nGreen", "nBlue", "nPurple"] {
+            t.set(key, 0)?;
+        }
+        Ok(t)
+    });
+    // FUN_1406eb570: whether a pending cost is non-zero or a node's pending rank (`+0x44`) is above its allocated one
+    // (`+0x40` of its record); neither happens while no node is allocated (see `GetTotalPendingCosts`).
+    m.add_method("HasPendingChanges", |_, _this, _args: Variadic<Value>| Ok(false));
 }
 
 /// Whether `id` is a zone map window (`FUN_14052e9b0`).

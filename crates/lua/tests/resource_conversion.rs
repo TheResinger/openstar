@@ -1,4 +1,5 @@
-//! `MatrixWindow:GetResourceConversions` (`FUN_1406ecd40`) over the conversion store (`FUN_1404ab490`).
+//! `MatrixWindow:GetResourceConversions` (`FUN_1406ecd40`) over the conversion store (`FUN_1404ab490`), and the
+//! pending costs (`FUN_1406eb390`, `FUN_1406eb570`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -91,4 +92,22 @@ fn lists_the_matrix_groups_currency_conversions_with_a_surcharge() {
         "MultiValue([String(\"2 | 85 11:200>13:200 IconSurcharge Omnibits 5/1/9 200 400 4 200 | \
          87 11:200>14:10 IconSurcharge Omnibits 5/1/9 200 400 4 10\"), Nil, Integer(1)])"
     );
+}
+
+#[test]
+fn nothing_is_pending_while_no_node_is_allocated() {
+    let mut rt = LuaRuntime::new().unwrap();
+    let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
+    let res = Rc::new(RefCell::new(UiResources::empty()));
+    rt.attach_ui(tree, res, Rc::new(Files(HashMap::from([("UI/Test/Test.xml".to_owned(), FORMS.to_owned())]))));
+    rt.exec("Test", "t.lua", br#"W = Apollo.LoadForm(XmlDoc.CreateFromFile("UI/Test/Test.xml"), "Main", nil, {})"#)
+        .unwrap();
+    let r = rt
+        .eval(
+            "t",
+            "local m = W:FindChild('Matrix') local c = m:GetTotalPendingCosts() \
+             return c.nRed, c.nGreen, c.nBlue, c.nPurple, m:HasPendingChanges()",
+        )
+        .unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Integer(0), Integer(0), Integer(0), Integer(0), Boolean(false)])");
 }
