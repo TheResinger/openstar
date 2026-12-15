@@ -415,7 +415,7 @@ fn all_zone_completion_map_zones(lua: &Lua, _: MultiValue) -> mlua::Result<Multi
     };
     let zones = u.map_zones();
     let out = lua.create_table()?;
-    for &(zone, faction) in zones.completion.iter().filter(|&&(_, f)| keep(f)) {
+    for &(zone, _) in zones.completion.iter().filter(|&&(_, f)| keep(f)) {
         let Some(z) = zones.get(zone) else { continue };
         let t = lua.create_table()?;
         t.set("nMapZoneId", zone)?;

@@ -1620,3 +1620,32 @@ impl Wire for WhoResponseEntry {
         Ok(Self { name: f_name, guild_or_unused_08: f_guild_or_unused_08, level: f_level, race_id: f_race_id, class_id: f_class_id, gender: f_gender, faction_id: f_faction_id, path_id: f_path_id, world_zone_id: f_world_zone_id })
     }
 }
+
+/// Nested structure AccountEntitlement.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AccountEntitlement`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountEntitlement {
+    /// `Entitlement.tbl` ID (`+0x00`)
+    /// Wire: 32 bits.
+    pub entitlement_id: u32,
+    /// account entitlement count (`+0x04`); `0` = not held / cleared
+    /// Wire: 32 bits.
+    pub count: u32,
+}
+
+impl Wire for AccountEntitlement {
+    const MIN_BITS: usize = 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.entitlement_id as u64, 32);
+        w.put(self.count as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_entitlement_id = r.read_bits(32)? as u32;
+        let f_count = r.read_bits(32)? as u32;
+        Ok(Self { entitlement_id: f_entitlement_id, count: f_count })
+    }
+}

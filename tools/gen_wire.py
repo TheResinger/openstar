@@ -47,7 +47,11 @@ A struct is the one `structs.rs` defines under that name; or the `structs.rs`
 struct whose doc names first the section's `read FUN_...` (the same codec
 under an older name); or else generated from `_STRUCTS.md`. S2C messages
 are taken when `spec/INDEX-opcodes.tsv` lists an in-world handler (route: state
-`World`, carrier `0x03DC`); C2S messages when the index lists an in-world sender
+`World`, carrier `0x03DC`), or when they are account messages: opcodes
+`0x0966..=0x0980`, which `FUN_140014f10` (`0x1400155a0`) hands to the account
+item manager's handler `FUN_140003fb0` in every state once the manager exists,
+and whose spec names that handler (route: states `RealmSelect`,
+`CharacterSelect` and `World`, carrier `0x03DC`, as the imported 0x0973); C2S messages when the index lists an in-world sender
 and the spec names the message's `0x038C` selector (route: state `World`, carrier
 `0x038C`, that selector). Everything else is reported as skipped, with the reason.
 
@@ -375,11 +379,13 @@ def struct_fields(fields):
 
 
 class Msg:
-    def __init__(self, opcode, name, status, spec_file, read_fn, handler, fields, selector=None):
+    def __init__(self, opcode, name, status, spec_file, read_fn, handler, fields, selector=None, account=False):
         self.opcode, self.name, self.status, self.spec_file = opcode, name, status, spec_file
         self.read_fn, self.handler, self.fields = read_fn, handler, fields
         # `None` for S2C; the `0x038C` selector for C2S.
         self.selector = selector
+        # An account message (`0x0966..=0x0980`, handled by `FUN_140003fb0` in every state).
+        self.account = account
 
 
 class ExtStruct:
@@ -474,8 +480,10 @@ def load_ext(imported, structs, index):
             direction = fm.get("direction")
             row = index.get(op)
             selector = None
+            account = False
             if direction == "S2C":
-                if not row or not row.get("world_handlers"):
+                account = 0x0966 <= op <= 0x0980 and "FUN_140003fb0" in fm.get("client_functions.handler", "")
+                if not account and (not row or not row.get("world_handlers")):
                     raise Skip("no in-world handler in INDEX-opcodes.tsv")
                 read_fn = fm.get("client_functions.read", row.get("read_fn", ""))
                 handler = fm.get("client_functions.handler", "")
@@ -493,7 +501,7 @@ def load_ext(imported, structs, index):
             if name in names:
                 raise Skip(f"name {name} already defined")
             fields = parse_fields(field_rows(text), structs.resolve)
-            msgs.append(Msg(op, name, fm.get("status", "?"), fn, read_fn, handler, fields, selector))
+            msgs.append(Msg(op, name, fm.get("status", "?"), fn, read_fn, handler, fields, selector, account))
         except Skip as e:
             skipped.append((fn, str(e)))
     return msgs, skipped
@@ -953,9 +961,10 @@ def emit_router(text, msgs):
             route = ("S2c", "None", "0x03DC", "true", "false")
         else:
             route = ("C2s", f"Some({m.selector})", "0x038C", "false", "true")
+        states = "ConnState::RealmSelect, ConnState::CharacterSelect, ConnState::World" if m.account else "ConnState::World"
         routes[m.opcode] = (
             f'    Route {{ opcode: 0x{m.opcode:04X}, name: "{m.name}", direction: Direction::{route[0]}, scope: Scope::Session, '
-            f"selector: {route[1]}, states: &[ConnState::World], carriers: &[{route[2]}], next_state: None, "
+            f"selector: {route[1]}, states: &[{states}], carriers: &[{route[2]}], next_state: None, "
             f"client_reads: {route[3]}, client_writes: {route[4]} }},"
         )
     lines = [routes[op] for op in sorted(routes)]

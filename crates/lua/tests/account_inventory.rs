@@ -39,7 +39,13 @@ fn tables() -> AccountItemTables {
         items: HashMap::from([(100, currency), (101, entitlement), (102, event), (103, boost)]),
         entitlements: HashMap::from([(
             7,
-            EntitlementRow { max_count: 5, name: "Bank Slot".into(), description: "One more".into(), button_icon: "Icon_B".into() },
+            EntitlementRow {
+                max_count: 5,
+                name: "Bank Slot".into(),
+                description: "One more".into(),
+                button_icon: "Icon_B".into(),
+                ..Default::default()
+            },
         )]),
     }
 }

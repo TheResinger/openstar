@@ -21,10 +21,8 @@ Bulk-loads account-scoped entitlement counts into the client's persistent `Accou
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 32 | u32 | `count` | number of `(entitlement_id, count)` pairs following (`+0x00`); wire length is `4 + 8 * count` bytes |
-| 1 | `count * 64` | struct[count] | `entries` | array at `*(+0x08)`, 8 bytes per element: |
-| 1.0 | 32 | u32 | `entitlement_id` | `Entitlement.tbl` ID (`+0x00`; named subset exposed as `AccountItemLib.CodeEnumEntitlement`) |
-| 1.1 | 32 | u32 | `count` | account entitlement count (`+0x04`); `0` = not held / cleared |
+| 0 | 32 | u32 | `count` | number of `AccountEntitlement` entries (`+0x00`); wire length is `4 + 8 * count` bytes |
+| 1 | count x struct | AccountEntitlement[count] | `entries` | array at `*(+0x08)`, 8 bytes per element `{u32 entitlement_id, u32 count}` (`FUN_140080710`; see [_STRUCTS.md](_STRUCTS.md#accountentitlement)); the IDs' named subset is `AccountItemLib.CodeEnumEntitlement` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `u32` = 32-bit unsigned integer.
 

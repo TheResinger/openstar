@@ -669,13 +669,17 @@ fn account_item_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opensta
         }
     }
     if let Some(t) = table(fs, ENTITLEMENT) {
-        if let Some([id, max, name, desc, icon]) =
-            columns(&t, ENTITLEMENT, ["ID", "maxCount", "localizedTextIdName", "localizedTextIdDescription", "buttonIcon"])
+        if let Some([id, max, flags, name, desc, icon]) = columns(
+            &t,
+            ENTITLEMENT,
+            ["ID", "maxCount", "flags", "localizedTextIdName", "localizedTextIdDescription", "buttonIcon"],
+        )
         {
             out.entitlements = (0..t.row_count)
                 .map(|r| {
                     let row = EntitlementRow {
                         max_count: t.u32(r, max),
+                        flags: t.u32(r, flags),
                         name: text(t.u32(r, name)),
                         description: text(t.u32(r, desc)),
                         button_icon: t.str(r, icon),

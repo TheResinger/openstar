@@ -50,6 +50,8 @@ pub struct AccountItemRow {
 pub struct EntitlementRow {
     /// `maxCount`.
     pub max_count: u32,
+    /// `flags` (`+0x08`): bit 1 hides it from the UI (`crate::entitlement::ENTITLEMENT_HIDDEN`).
+    pub flags: u32,
     /// `localizedTextIdName` (`+0x14`).
     pub name: String,
     /// `localizedTextIdDescription` (`+0x18`).
@@ -213,8 +215,8 @@ impl Units {
 ///
 /// An item's `Item2` row comes as `item` (`Game.ItemData`) to a caller in the in-game UI's Lua state
 /// (`world + 0x7340`, as `GameLib.SetWorldTooltipContainer` also checks), which every caller here is once in the
-/// world, and as `staticItem = {name, icon}` before it. The bound items and held entitlements are not kept yet, so a multi-redeem
-/// item never counts as bound and every entitlement count is 0.
+/// world, and as `staticItem = {name, icon}` before it. The bound items are not kept yet, so a multi-redeem item never
+/// counts as bound.
 pub(crate) fn pending_groups(lua: &Lua, units: &Units, now: Option<u64>) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     let inv = units.account_inventory.borrow();
@@ -222,7 +224,7 @@ pub(crate) fn pending_groups(lua: &Lua, units: &Units, now: Option<u64>) -> mlua
     let items = crate::item::data(lua);
     let in_world = units.player().is_some();
     // `FUN_1403d2140(player, 0x31)`: the character's count of entitlement 0x31, which blocks gifting.
-    let held = |_entitlement: u32| 0u32;
+    let held = |entitlement: u32| units.entitlement_count(entitlement);
     for (gi, group) in inv.groups.iter().enumerate() {
         let g = lua.create_table()?;
         g.set("index", gi as i64 + 1)?;
@@ -275,8 +277,16 @@ pub(crate) fn pending_groups(lua: &Lua, units: &Units, now: Option<u64>) -> mlua
                     et.set("maxCount", e.max_count)?;
                     et.set("icon", e.button_icon.as_str())?;
                     t.set("entitlement", et)?;
-                    // Scope 2 counts the account's (`mgr + 0x98`), else the character's.
-                    if held(row.entitlement_id) < e.max_count {
+                    // Scope 2 counts the account's (`mgr + 0x98`), else the combined count in the world
+                    // (`FUN_1403d2140`) and none before it.
+                    let count = if row.entitlement_scope == 2 {
+                        units.account_entitlement(row.entitlement_id)
+                    } else if in_world {
+                        held(row.entitlement_id)
+                    } else {
+                        0
+                    };
+                    if count < e.max_count {
                         can_claim = true;
                     }
                 }
@@ -349,7 +359,7 @@ pub(crate) fn account_items(lua: &Lua, units: &Units) -> mlua::Result<Table> {
 
 /// `FUN_1404e34b0`: a bound item's fields from its `AccountItem.tbl` row.
 ///
-/// **PROVISIONAL**: held entitlements are counted 0, the prerequisite (`prereqId`, checked by the prerequisite
+/// **PROVISIONAL**: the prerequisite (`prereqId`, checked by the prerequisite
 /// system in the world) always passes, an item whose `Item2` row names an unlock (`+0x1d8`, `FUN_140452750`) is
 /// not checked, and the claim cooldown is 0.
 pub(crate) fn account_item_fields(lua: &Lua, units: &Units, t: &Table, row: &AccountItemRow) -> mlua::Result<()> {
@@ -368,7 +378,7 @@ pub(crate) fn account_item_fields(lua: &Lua, units: &Units, t: &Table, row: &Acc
             et.set("icon", e.button_icon.as_str())?;
             t.set("entitlement", et)?;
             // The account's count before the world (`mgr + 0x98`), the character's in it.
-            let held = 0u32;
+            let held = units.entitlement_count(row.entitlement_id);
             if e.max_count <= held {
                 can_claim = false;
             }

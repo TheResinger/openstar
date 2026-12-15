@@ -1771,6 +1771,15 @@ Inline reader in `FUN_1400a0430` (`0x1400a04b8..0x1400a04cf`), fixed 69 bits, in
 | 0 | 5 | bits | `currency_type` | `AccountCurrencyType.tbl` ID (`+0x00`, `4..18`; types `1..3` are ignored by `FUN_140005600` because their balances are counted from bound `AccountItem`s in `mgr+0x68`) |
 | 1 | 64 | u64 | `amount` | integer balance (`+0x08`; note `ProtoBucks = 11` and `Omnibits = 6` have `1:1` integer-to-display units) |
 
+## AccountEntitlement
+
+Read inline by `FUN_140080710` (two `FUN_14006c090(.., 0x20)` per element), fixed 64 bits, in-memory size `0x08`; the same layout as the body of [0x0973 AccountEntitlementUpdate](0x0973-AccountEntitlementUpdate.md) (`FUN_14007a040`). Element of [0x0968 AccountEntitlements](0x0968-AccountEntitlements.md); upserted into `mgr+0x98` by `FUN_1400062c0`. Added 2026-12-15.
+
+| # | bits | type | name | meaning |
+|---|---|---|---|---|
+| 0 | 32 | u32 | `entitlement_id` | `Entitlement.tbl` ID (`+0x00`) |
+| 1 | 32 | u32 | `count` | account entitlement count (`+0x04`); `0` = not held / cleared |
+
 ## AccountItemCooldown
 
 `read FUN_14007a040`, fixed 64 bits, in-memory size `0x08`. Element of [0x0969 AccountItemCooldowns](0x0969-AccountItemCooldowns.md) and body of [0x0974 AccountItemCooldownUpdate](0x0974-AccountItemCooldownUpdate.md); stored into `mgr+0x88` by `FUN_1400051c0` / `FUN_1400061e0`. Added 2026-11-18; see [_STORE.md](_STORE.md).

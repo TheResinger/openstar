@@ -171,6 +171,11 @@ fn roundtrip_struct_who_response_entry() {
 }
 
 #[test]
+fn roundtrip_struct_account_entitlement() {
+    roundtrip_value(|g| AccountEntitlement::arb(g), None, |_: &AccountEntitlement| 0, 0);
+}
+
+#[test]
 fn roundtrip_0070_movement_send_interval_update() {
     roundtrip::<MovementSendIntervalUpdate>();
 }
@@ -1431,6 +1436,16 @@ fn roundtrip_0965_zone_map_update_hex_group() {
 }
 
 #[test]
+fn roundtrip_0968_account_entitlements() {
+    roundtrip::<AccountEntitlements>();
+}
+
+#[test]
 fn roundtrip_0972_account_support_ticket_result() {
     roundtrip::<AccountSupportTicketResult>();
+}
+
+#[test]
+fn roundtrip_0980_account_wallet_update() {
+    roundtrip::<AccountWalletUpdate>();
 }

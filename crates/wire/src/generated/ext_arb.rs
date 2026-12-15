@@ -403,6 +403,14 @@ impl Arb for WhoResponseEntry {
     }
 }
 
+impl Arb for AccountEntitlement {
+    fn arb(g: &mut Gen) -> Self {
+        let f_entitlement_id = g.uint(32) as u32;
+        let f_count = g.uint(32) as u32;
+        Self { entitlement_id: f_entitlement_id, count: f_count }
+    }
+}
+
 impl Arb for MovementSendIntervalUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_interval_ms = g.uint(32) as u32;
@@ -2543,9 +2551,24 @@ impl Arb for ZoneMapUpdateHexGroup {
     }
 }
 
+impl Arb for AccountEntitlements {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_entries = (0..n_count).map(|_| AccountEntitlement::arb(g)).collect();
+        Self { entries: f_entries }
+    }
+}
+
 impl Arb for AccountSupportTicketResult {
     fn arb(g: &mut Gen) -> Self {
         let f_success = g.bool();
         Self { success: f_success }
+    }
+}
+
+impl Arb for AccountWalletUpdate {
+    fn arb(g: &mut Gen) -> Self {
+        let f_wallet_balance = g.uint(32) as u32;
+        Self { wallet_balance: f_wallet_balance }
     }
 }

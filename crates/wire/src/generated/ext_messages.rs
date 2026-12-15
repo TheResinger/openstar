@@ -9820,6 +9820,43 @@ impl Message for ZoneMapUpdateHexGroup {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0968 AccountEntitlements (S2C).
+///
+/// Spec: `spec/protocol/0x0968-AccountEntitlements.md` (status derived).
+///
+/// Client functions: read `FUN_140080710`; handler `FUN_140003fb0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountEntitlements {
+    /// array at `*(+0x08)`, 8 bytes per element `{u32 entitlement_id, u32 count}` (`FUN_140080710`; see [_STRUCTS.md](_STRUCTS.md#accountentitlement)); the IDs' named subset is `AccountItemLib.CodeEnumEntitlement`
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub entries: Vec<AccountEntitlement>,
+}
+
+impl Wire for AccountEntitlements {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.entries.len(), 32, "AccountEntitlements.count")?;
+        for e in self.entries.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <AccountEntitlement as Wire>::MIN_BITS, "AccountEntitlements.count")?;
+        let mut f_entries = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_entries.push(AccountEntitlement::decode(r)?); }
+        Ok(Self { entries: f_entries })
+    }
+}
+
+impl Message for AccountEntitlements {
+    const OPCODE: u16 = 0x0968;
+    const NAME: &'static str = "AccountEntitlements";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0972 AccountSupportTicketResult (S2C).
 ///
 /// Spec: `spec/protocol/0x0972-AccountSupportTicketResult.md` (status derived).
@@ -9848,5 +9885,37 @@ impl Wire for AccountSupportTicketResult {
 impl Message for AccountSupportTicketResult {
     const OPCODE: u16 = 0x0972;
     const NAME: &'static str = "AccountSupportTicketResult";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0980 AccountWalletUpdate (S2C).
+///
+/// Spec: `spec/protocol/0x0980-AccountWalletUpdate.md` (status derived).
+///
+/// Client functions: read `FUN_14007ab50`; handler `FUN_140003fb0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountWalletUpdate {
+    /// 32-bit wallet value (`+0x00` -> `*(u32*)mgr`, `FUN_14007ab50`)
+    /// Wire: 32 bits.
+    pub wallet_balance: u32,
+}
+
+impl Wire for AccountWalletUpdate {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.wallet_balance as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_wallet_balance = r.read_bits(32)? as u32;
+        Ok(Self { wallet_balance: f_wallet_balance })
+    }
+}
+
+impl Message for AccountWalletUpdate {
+    const OPCODE: u16 = 0x0980;
+    const NAME: &'static str = "AccountWalletUpdate";
     const DIRECTION: Direction = Direction::S2c;
 }

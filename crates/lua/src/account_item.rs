@@ -8,7 +8,10 @@
 //!
 //! `GetPendingAccountItemGroups` reads the pending items `account_inventory` keeps.
 //!
-//! Not yet: entitlements, bound account items, reward properties and the daily login rewards.
+//! `GetEntitlementCount` reads the entitlements `entitlement` keeps.
+//!
+//! Not yet: the other entitlement natives (`GetAccountEntitlement(s)`, `GetCharacterEntitlement(s)`,
+//! `GetEntitlementInfo`).
 
 use std::rc::Rc;
 
@@ -60,7 +63,7 @@ impl Units {
                 self.premium_tier.set(m.tier);
                 true
             }
-            other => self.apply_account_inventory(other, false),
+            other => self.apply_account_inventory(other, false) || self.apply_entitlement(other, false),
         }
     }
 }
@@ -135,6 +138,7 @@ impl ApiModule for AccountItemLib {
         crate::daily_login::add_daily_login_natives(lua, &t, move || {
             info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()))
         })?;
+        crate::entitlement::add_entitlement_natives(lua, &t)?;
         crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;
         Ok(t)
     }

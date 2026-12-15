@@ -925,7 +925,9 @@ pub enum AnyMessage {
     WarplotBattleStateUpdate(WarplotBattleStateUpdate),
     WhoResponse(WhoResponse),
     ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup),
+    AccountEntitlements(AccountEntitlements),
     AccountSupportTicketResult(AccountSupportTicketResult),
+    AccountWalletUpdate(AccountWalletUpdate),
 }
 
 impl AnyMessage {
@@ -1847,7 +1849,9 @@ impl AnyMessage {
             WarplotBattleStateUpdate::OPCODE => Self::WarplotBattleStateUpdate(WarplotBattleStateUpdate::decode(&mut r)?),
             WhoResponse::OPCODE => Self::WhoResponse(WhoResponse::decode(&mut r)?),
             ZoneMapUpdateHexGroup::OPCODE => Self::ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup::decode(&mut r)?),
+            AccountEntitlements::OPCODE => Self::AccountEntitlements(AccountEntitlements::decode(&mut r)?),
             AccountSupportTicketResult::OPCODE => Self::AccountSupportTicketResult(AccountSupportTicketResult::decode(&mut r)?),
+            AccountWalletUpdate::OPCODE => Self::AccountWalletUpdate(AccountWalletUpdate::decode(&mut r)?),
             _ => return Err(DecodeError::UnknownOpcode(opcode)),
         };
         r.finish()?;
@@ -2770,7 +2774,9 @@ impl AnyMessage {
             Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::OPCODE,
             Self::WhoResponse(_) => WhoResponse::OPCODE,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::OPCODE,
+            Self::AccountEntitlements(_) => AccountEntitlements::OPCODE,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::OPCODE,
+            Self::AccountWalletUpdate(_) => AccountWalletUpdate::OPCODE,
         }
     }
 
@@ -3690,7 +3696,9 @@ impl AnyMessage {
             Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::NAME,
             Self::WhoResponse(_) => WhoResponse::NAME,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::NAME,
+            Self::AccountEntitlements(_) => AccountEntitlements::NAME,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::NAME,
+            Self::AccountWalletUpdate(_) => AccountWalletUpdate::NAME,
         }
     }
 
@@ -4611,7 +4619,9 @@ impl AnyMessage {
             Self::WarplotBattleStateUpdate(m) => m.encode(&mut w)?,
             Self::WhoResponse(m) => m.encode(&mut w)?,
             Self::ZoneMapUpdateHexGroup(m) => m.encode(&mut w)?,
+            Self::AccountEntitlements(m) => m.encode(&mut w)?,
             Self::AccountSupportTicketResult(m) => m.encode(&mut w)?,
+            Self::AccountWalletUpdate(m) => m.encode(&mut w)?,
         }
         Ok(w.into_bytes())
     }
@@ -10105,8 +10115,20 @@ impl From<ZoneMapUpdateHexGroup> for AnyMessage {
     }
 }
 
+impl From<AccountEntitlements> for AnyMessage {
+    fn from(m: AccountEntitlements) -> Self {
+        Self::AccountEntitlements(m)
+    }
+}
+
 impl From<AccountSupportTicketResult> for AnyMessage {
     fn from(m: AccountSupportTicketResult) -> Self {
         Self::AccountSupportTicketResult(m)
+    }
+}
+
+impl From<AccountWalletUpdate> for AnyMessage {
+    fn from(m: AccountWalletUpdate) -> Self {
+        Self::AccountWalletUpdate(m)
     }
 }

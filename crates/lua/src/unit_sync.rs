@@ -170,6 +170,7 @@ impl Units {
                 self.cancel_world_removal()
             }
             other if self.apply_account_inventory(other, true) => {}
+            other if self.apply_entitlement(other, true) => {}
             other => return self.apply_spell(other),
         }
         true

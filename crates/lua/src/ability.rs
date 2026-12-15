@@ -110,6 +110,8 @@ impl Units {
                 a.amp_bonus = m.unknown_a6;
                 // `+0xa4`: the current spec (`world + 0x6DEC`, `0x1403b6092`).
                 a.spec = m.unknown_a4;
+                // `+0x500`: the character's entitlements (`crate::entitlement`).
+                self.load_character_entitlements(&m.records_500);
                 for item in &m.items {
                     let r = &item.record;
                     a.add(r.location.location, r.location.slot, r.item_id);

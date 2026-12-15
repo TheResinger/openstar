@@ -408,6 +408,8 @@ pub struct Units {
     pub(crate) challenges: RefCell<crate::challenge::Challenges>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
     pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
+    /// The account's and the character's entitlements (`mgr + 0x98`, `world + 0x7f58`, `crate::entitlement`).
+    pub(crate) entitlements: RefCell<crate::entitlement::Entitlements>,
     /// `Prerequisite.tbl` (`prerequisite`).
     pub(crate) prerequisites: crate::prerequisite::Prerequisites,
     /// Each class's innate tiers from `Class.tbl` (`innate`).
@@ -550,6 +552,7 @@ impl Units {
             archive: RefCell::default(),
             challenges: RefCell::default(),
             account_inventory: RefCell::default(),
+            entitlements: RefCell::default(),
             prerequisites: Default::default(),
             class_innates: HashMap::new(),
             innate_index: Cell::new(crate::innate::UNSELECTED),
