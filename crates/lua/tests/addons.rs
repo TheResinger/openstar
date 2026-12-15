@@ -217,8 +217,12 @@ fn handler_errors_are_contained_and_listed_by_get_addon_info() {
             r#"local A = {}
                function A:OnLoad()
                    Apollo.RegisterEventHandler("Ping", "OnPing", self)
+                   -- No such method and no such global: skipped without an error (FUN_1400f3040).
                    Apollo.RegisterEventHandler("Ping", "Missing", self)
+                   -- A field that is not a function is still called, which fails.
+                   Apollo.RegisterEventHandler("Ping", "NotAFunction", self)
                end
+               A.NotAFunction = 5
                function A:OnPing() error("handler failed") end
                Apollo.RegisterAddon(A)
                Calls = 0

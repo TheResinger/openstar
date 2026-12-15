@@ -215,6 +215,13 @@ All of it is listed in `docs/lua_api_catalogue.md`.
   calls it as a method (`self` first). With ref -2 it calls a global function
   instead. The call goes through `pcall` (FUN_1400f2730) with error handler
   FUN_1400f3ff0. It returns "handled".
+  - When `obj[handlerName]` is nil it looks up the global of that name
+    instead. If that is not a function either, it returns "not handled"
+    without an error (Housing's HousingList registers an
+    `OnClosePanelControl` it never defines). A field holding any other
+    non-function value is still called, and the call fails. **PROVISIONAL**:
+    a nil field with a global function of that name calls the global; Openstar
+    still reports that case as an error.
 - **Format string.** There is one character per argument; after a `>` come
   the expected return values. For example, `LoginError` is `"S>b"`: the
   handler returns a bool, matching `return false` in Login.lua.

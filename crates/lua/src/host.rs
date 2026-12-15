@@ -285,6 +285,9 @@ impl Host {
                     continue;
                 }
             }
+            if handler_missing(lua, h.target.as_ref(), &h.function) {
+                continue;
+            }
             if let Some(v) = self.invoke(lua, h.addon, event, h.target.as_ref(), &h.function, args)
             {
                 out.push(v);
@@ -389,6 +392,19 @@ fn tick_object(t: &mut ObjectTimer, dt: f64) -> u32 {
 }
 
 /// Call `f` as a method on `target` (self first) or as a plain function.
+/// Whether FUN_1400f3040 finds no handler and returns "not handled" without an error: the target's field (or, with
+/// no target, the global) is nil and the global of that name is not a function. A field holding any other
+/// non-function value is still called, which raises the error. **PROVISIONAL**: when the field is nil but a global
+/// function of that name exists the client calls that instead; Openstar still reports the missing field then.
+fn handler_missing(lua: &Lua, target: Option<&Table>, function: &str) -> bool {
+    if let Some(t) = target {
+        if !matches!(t.get::<Value>(function), Ok(Value::Nil)) {
+            return false;
+        }
+    }
+    !matches!(lua.globals().get::<Value>(function), Ok(Value::Function(_)))
+}
+
 pub fn call_method(
     f: &Function,
     target: Option<&Table>,
