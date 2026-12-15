@@ -1,6 +1,6 @@
 //! The `ZoneMapWindow` class: `CreateOverlayType` (`FUN_140531cb0`), the display mode (`FUN_140531000`,
 //! `FUN_140530dd0`, `FUN_140530ec0`, `FUN_140530f60`), `SetZone` (`FUN_14052ea60`), `GetWorldLocAtPoint`
-//! (`FUN_140531360`) and `GetHexAtPoint` (`FUN_140531050`).
+//! (`FUN_140531360`), `GetHexAtPoint` (`FUN_140531050`) and `GetContinentZoneInfo` (`FUN_14052feb0`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,7 +31,26 @@ const FORMS: &str = r#"<Forms>
 
 fn runtime() -> LuaRuntime {
     let mut rt = LuaRuntime::new().unwrap();
-    let zones = MapZones::new(vec![MapZoneRow { id: 12, hex_min: (0, 0), hex_lim: (9, 9), ..Default::default() }], HashMap::new(), HashMap::new());
+    let zone = |id: u32, continent: u32, parent: u32, name: &str| MapZoneRow {
+        id,
+        continent,
+        parent,
+        name: name.to_owned(),
+        hex_min: (0, 0),
+        hex_lim: (9, 9),
+        ..Default::default()
+    };
+    let zones = MapZones::new(
+        vec![
+            MapZoneRow { id: 12, hex_min: (0, 0), hex_lim: (9, 9), ..Default::default() },
+            zone(21, 1, 20, "Child"),
+            zone(20, 1, 0, "Top"),
+            zone(30, 2, 0, "Hidden"),
+            zone(40, 3, 0, "Unlisted"),
+        ],
+        HashMap::from([(1, 4), (2, 5), (3, 0)]),
+        HashMap::new(),
+    );
     rt.attach_units(Rc::new(Units::new(Formulas::from_rows([])).with_map_zones(zones)));
     let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
     let res = Rc::new(RefCell::new(UiResources::empty()));
@@ -116,4 +135,22 @@ fn world_loc_projects_through_a_loaded_zone_in_the_scaled_mode() {
     // Panning needs the pan, which is not modelled.
     let err = rt.eval("t", "local m = W:FindChild('Map') m:SetDisplayMode(2) m:GetWorldLocAtPoint(0, 0)").unwrap_err();
     assert!(err.to_string().contains("display mode 2 over a loaded zone is not implemented (client FUN_14052af60)"), "{err}");
+}
+
+#[test]
+fn continent_zone_info_lists_a_listed_continents_zones() {
+    let rt = runtime();
+    let r = eval(
+        &rt,
+        "local m = W:FindChild('Map') \
+         local t = m:GetContinentZoneInfo(1) \
+         local s = #t \
+         for _, z in ipairs(t) do s = s .. ' ' .. z.id .. ':' .. z.strName .. ':' .. z.parentZoneId .. ':' .. z.continentId end \
+         return s, #m:GetContinentZoneInfo(2), #m:GetContinentZoneInfo(3), #m:GetContinentZoneInfo(9), \
+           #m:GetContinentZoneInfo(), select('#', W:GetContinentZoneInfo(1))",
+    );
+    assert_eq!(
+        r,
+        "MultiValue([String(\"2 20:Top:0:1 21:Child:20:1\"), Integer(0), Integer(0), Integer(0), Integer(0), Integer(0)])"
+    );
 }

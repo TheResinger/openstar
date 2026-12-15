@@ -2545,6 +2545,18 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         }
         Ok(())
     });
+    // FUN_14052feb0: the continent's zones (the argument, -1 when absent), nothing for a window that is not a
+    // zone map.
+    m.add_method("GetContinentZoneInfo", |lua, this, args: Variadic<Value>| {
+        if !is_zone_map(lua, this.0)? {
+            return Ok(MultiValue::new());
+        }
+        let id = match args.first() {
+            None | Some(Value::Nil) => u32::MAX,
+            v => int_arg(v) as u32,
+        };
+        Ok(MultiValue::from_vec(vec![Value::Table(crate::map_zone::continent_zone_tables(lua, id)?)]))
+    });
     // FUN_14052ea60: the argument (-1 when absent), unless it is the loaded zone's id, becomes the loaded zone
     // through the map-zone manager (`FUN_140448420`, one record per `MapZone.tbl` row, `map_zone`): none for an
     // unknown id (`FUN_140529b60`). Loading one also sets the continent (`+0x4a8`) when known, and it is never

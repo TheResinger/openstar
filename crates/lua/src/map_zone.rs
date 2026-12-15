@@ -242,6 +242,16 @@ impl MapZones {
         self.get(id).is_some_and(|z| z.flags & FLAG_TUTORIAL != 0)
     }
 
+    /// The zones `ZoneMapWindow:GetContinentZoneInfo` (`FUN_14052feb0`) lists for a continent: every zone of it
+    /// (the zone map's `+0x490` map, filled by its constructor `FUN_140528bd0` through `FUN_140527f50` with the
+    /// manager's zones whose continent is that continent, in the manager's order) when the continent is known
+    /// with `flags` bit 2 set. A continent with `flags` bit 0 set lists none: `FUN_14052feb0` then asks the
+    /// continent whether it holds the current world (slot `0x40`), but `FUN_14052ed60` refuses each of its zones.
+    pub fn continent_zones(&self, continent: u32) -> impl Iterator<Item = &MapZoneRow> {
+        let listed = self.continents.get(&continent).is_some_and(|f| f & 1 == 0 && f & 4 != 0);
+        self.zones.iter().filter(move |z| listed && z.continent == continent)
+    }
+
     /// Whether `FUN_14052ed60` builds a table for the zone: its continent exists with `flags` bit 0 clear.
     pub fn shown(&self, zone: &MapZoneRow) -> bool {
         self.continents.get(&zone.continent).is_some_and(|f| f & 1 == 0)
@@ -367,6 +377,19 @@ fn zone_table(lua: &Lua, zones: &MapZones, z: &MapZoneRow) -> mlua::Result<Table
     t.set("continentId", z.continent)?;
     t.set("parentZoneId", z.parent)?;
     Ok(t)
+}
+
+/// `ZoneMapWindow:GetContinentZoneInfo` (`FUN_14052feb0`): a sequence of the continent's zone tables, empty for
+/// an unknown or unlisted continent.
+pub(crate) fn continent_zone_tables(lua: &Lua, continent: u32) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    if let Some(u) = units(lua) {
+        let zones = u.map_zones();
+        for (i, z) in zones.continent_zones(continent).enumerate() {
+            out.raw_set(i + 1, zone_table(lua, zones, z)?)?;
+        }
+    }
+    Ok(out)
 }
 
 /// Adds `GetCurrentZoneMap` to `GameLib`; `world` gives the current world id.
