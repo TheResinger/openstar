@@ -152,13 +152,14 @@ All of it is listed in `docs/lua_api_catalogue.md`.
    dependent's pending set `+0xc0`, the dependency's dependents `+0xa0`); a node
    loads once its pending set is empty (FUN_140185550). An addon failing
    removes itself from its dependents' sets and calls their
-   `OnDependencyError` (FUN_1401852b0). **Open question**: the stock
-   Nameplates asks for `Tooltips` while the addon is `ToolTips` (toc.xml and
-   folder), and TradeskillTree asks for `ToolTips`; by this reading Nameplates
-   waits on a placeholder that never loads, yet nameplates show in the real
-   client. The engine's built-in addon list (FUN_1401395d0) and the startup
-   order are not traced; a capture of the real client's addon list would
-   settle it. Openstar's loader reports Nameplates as a DependencyError.
+   `OnDependencyError(strDependency, strError)` (FUN_1401852b0 through
+   FUN_140137770). A placeholder with no package fails with "Package not
+   found" when FUN_140139ae0 walks the nodes. If `OnDependencyError` returns
+   true the dependency is dropped from the pending set and the dependent
+   loads once the set is empty; otherwise the dependent fails with "Error in
+   <dependency>: <error>". That is how the stock Nameplates loads: it asks
+   for `Tooltips` while the addon is `ToolTips`, and its `OnDependencyError`
+   returns true. Openstar's loader (`runtime.rs` `load_addons`) does the same.
 4. **Load all.** FUN_140139ae0 calls `OnLoad` once every script has run, in
    dependency order (**PROVISIONAL**: ordering details not traced).
    `GetAsyncLoadStatus` is polled when present. `Apollo.GetAddonInfo` exposes
@@ -373,7 +374,7 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 |---|---|
 | Lua state, library set, watchdog | Done (`stdlib.rs`, `profiler.rs`); deviations in section 1 |
 | Registration (`luaL_register` / `package.preload`) | Done (`ApiModule::preload`) |
-| toc.xml, script loading, `RegisterAddon`, `OnLoad` in dependency order, `OnDependencyError`, `GetAsyncLoadStatus` polling | Done (`addon.rs`, `runtime.rs`); ordering details **PROVISIONAL** |
+| toc.xml, script loading, `RegisterAddon`, `OnLoad` in dependency order, `OnDependencyError` (a true result loads the addon anyway), `GetAsyncLoadStatus` polling | Done (`addon.rs`, `runtime.rs`); ordering details **PROVISIONAL** |
 | Event multimap, dispatch to running addons under a caught error, global handlers, `RemoveEventHandler` | Done (`host.rs`) |
 | Named timers and `ApolloTimer` (start on creation) | Done; timer callbacks get no arguments (**PROVISIONAL**). `ApolloTimer` follows the client: `Create(period, repeat, fn, target)` (`FUN_1401335b0`, `FUN_140132d40`) and `Set(period, repeat, catch_up)` (`FUN_140133810`) take a non-boolean flag as true, keep the period in whole milliseconds and start the timer; `Set` keeps the callback; `Start` (`FUN_140133080`) leaves a running timer alone; a late repeating timer with catch-up (the default) fires once per period it missed, one without starts its next period afresh (`FUN_1401330e0`) |
 | `Apollo`: addon/event/timer/console-variable/string/key-state functions, `GetAddonInfo`, `GetAddon` (`FUN_14011a720`: the first table the named addon registered, else nil), `RegisterWindowSubclass` / `IsWindowSubclassRegistered` (see window subclasses below), `SetGlobalAnchor`, `FormatNumber`, enums | Done (`apollo.rs`). `FormatNumber(value, nDigits, bGroup)` (`FUN_14011f4f0` -> `FUN_14034c610` / `FUN_14034c240`): `%.*lf` through `GetNumberFormatW` with `nDigits` decimals and grouping only for a truthy `bGroup`; a non-number gives ""; **PROVISIONAL**: en-US separators stand in for the client's locale. `SetGlobalAnchor(name, x, y, bUpdate)` (`FUN_14011f020` -> `FUN_14014e400`) adds a named anchor or, when the flag is true (a non-boolean is true), moves an existing one; the host reads them with `LuaRuntime::global_anchor`; nothing draws from them yet |

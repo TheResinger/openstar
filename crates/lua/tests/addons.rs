@@ -122,6 +122,49 @@ fn dependencies_order_onload_and_report_missing() {
     let addons = rt.addons();
     assert_eq!(addons[b].status, AddonStatus::Running);
     assert_eq!(addons[c].status, AddonStatus::DependencyError);
+    assert!(
+        addons[c].errors.iter().any(|e| e == "Error in Nope: Package not found"),
+        "{:?}",
+        addons[c].errors
+    );
+}
+
+#[test]
+fn on_dependency_error_returning_true_loads_the_addon() {
+    // Nameplates names "Tooltips" but the addon is "ToolTips"; its
+    // OnDependencyError returns true and it loads anyway (FUN_1401852b0).
+    let files = Files::new(&[
+        ("UI/T/toc.xml", &toc("ToolTips", &["t.lua"])),
+        (
+            "UI/T/t.lua",
+            r#"Log = Log or {}
+               local T = {}
+               function T:OnLoad() Log[#Log + 1] = "T:OnLoad" end
+               Apollo.RegisterAddon(T)"#,
+        ),
+        ("UI/N/toc.xml", &toc("N", &["n.lua"])),
+        (
+            "UI/N/n.lua",
+            r#"Log = Log or {}
+               local N = {}
+               function N:OnLoad() Log[#Log + 1] = "N:OnLoad" end
+               function N:OnDependencyError(dep, err)
+                   Log[#Log + 1] = "N:" .. dep .. ":" .. err
+                   return true
+               end
+               Apollo.RegisterAddon(N, false, "", { "Tooltips", "ToolTips" })"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/T").unwrap();
+    let n = rt.add_addon(&files.source(), "UI/N").unwrap();
+    rt.load_addons();
+
+    assert_eq!(
+        global::<String>(&rt, "table.concat(Log, ',')"),
+        "T:OnLoad,N:Tooltips:Package not found,N:OnLoad"
+    );
+    assert_eq!(rt.addons()[n].status, AddonStatus::Running);
 }
 
 #[test]

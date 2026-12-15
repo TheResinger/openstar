@@ -221,11 +221,51 @@ impl LuaRuntime {
     }
 
     /// Call `OnLoad` on every registered addon whose dependencies are loaded,
-    /// repeating until no more can load (FUN_140139ae0). Addons left over have
-    /// a missing or circular dependency; their `OnDependencyError(strDep)` is
-    /// called if they define one. **PROVISIONAL**: the client's exact ordering
-    /// and its use of OnDependencyError's result are not traced yet.
+    /// repeating until no more can load (FUN_140139ae0). A dependency that
+    /// names no addon becomes a placeholder that fails with "Package not
+    /// found" (FUN_14013b140 makes it, FUN_140139ae0 fails it); a dependency
+    /// that fails calls the dependent's `OnDependencyError(strDependency,
+    /// strError)` (FUN_1401852b0 through FUN_140137770). If that returns true
+    /// the dependency is dropped and the addon loads once its other
+    /// dependencies have; otherwise the addon fails with "Error in
+    /// <dependency>: <error>". Names match case sensitively (FUN_1400454d0).
+    /// **PROVISIONAL**: the client walks its addons in name order, so the
+    /// order of `OnLoad` and `OnDependencyError` calls between unrelated
+    /// addons may differ; circular dependencies are not traced.
     pub fn load_addons(&self) {
+        loop {
+            self.load_ready_addons();
+            if !self.fail_dependencies() {
+                break;
+            }
+        }
+
+        // Left over: dependencies that never load (circular).
+        let stuck: Vec<(AddonId, String)> = {
+            let addons = self.host.addons.borrow();
+            addons
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.status == AddonStatus::Registered)
+                .filter_map(|(i, a)| {
+                    let dep = a
+                        .registrations
+                        .iter()
+                        .flat_map(|r| &r.dependencies)
+                        .find(|d| **d != a.name)?;
+                    Some((i, dep.clone()))
+                })
+                .collect()
+        };
+        for (id, dep) in stuck {
+            self.host.addons.borrow_mut()[id].status = AddonStatus::DependencyError;
+            self.host
+                .push_error(Some(id), format!("missing dependency: {dep}"));
+        }
+    }
+
+    /// Start every registered addon whose dependencies run, until none is left.
+    fn load_ready_addons(&self) {
         loop {
             let ready: Vec<AddonId> = {
                 let addons = self.host.addons.borrow();
@@ -246,43 +286,75 @@ impl LuaRuntime {
                     .collect()
             };
             if ready.is_empty() {
-                break;
+                return;
             }
             for id in ready {
                 self.start_addon(id);
             }
         }
+    }
 
-        let stuck: Vec<(AddonId, Table, String)> = {
+    /// Report each registered addon's failed dependencies (missing, or failed
+    /// to load) to its `OnDependencyError` (FUN_1401852b0). Returns whether
+    /// any were reported.
+    fn fail_dependencies(&self) -> bool {
+        let failed: Vec<(AddonId, usize, String, String)> = {
             let addons = self.host.addons.borrow();
-            addons
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| a.status == AddonStatus::Registered)
-                .flat_map(|(i, a)| {
-                    let addons = &addons;
-                    a.registrations.iter().flat_map(move |r| {
-                        r.dependencies
-                            .iter()
-                            .filter(|d| !addons.iter().any(|o| &o.name == *d && o.running()))
-                            .map(move |d| (i, r.table.clone(), d.clone()))
-                    })
-                })
-                .collect()
-        };
-        for (id, table, dep) in stuck {
-            self.host.addons.borrow_mut()[id].status = AddonStatus::DependencyError;
-            self.host
-                .push_error(Some(id), format!("missing dependency: {dep}"));
-            if has_function(&table, "OnDependencyError") {
-                let Ok(args) = dep.as_str().into_lua_multi(&self.lua) else {
+            let mut failed = Vec::new();
+            for (i, a) in addons.iter().enumerate() {
+                if a.status != AddonStatus::Registered {
                     continue;
-                };
-                let label = "OnDependencyError";
+                }
+                for (r, reg) in a.registrations.iter().enumerate() {
+                    for d in reg.dependencies.iter().filter(|d| **d != a.name) {
+                        let error = match addons.iter().find(|o| &o.name == d) {
+                            None => "Package not found".to_string(),
+                            Some(o)
+                                if matches!(
+                                    o.status,
+                                    AddonStatus::ScriptError | AddonStatus::DependencyError
+                                ) =>
+                            {
+                                o.errors.last().cloned().unwrap_or_default()
+                            }
+                            Some(_) => continue,
+                        };
+                        failed.push((i, r, d.clone(), error));
+                    }
+                }
+            }
+            failed
+        };
+        let reported = !failed.is_empty();
+        for (id, reg, dep, error) in failed {
+            let table = {
+                let addons = self.host.addons.borrow();
+                if addons[id].status != AddonStatus::Registered {
+                    continue;
+                }
+                addons[id].registrations[reg].table.clone()
+            };
+            let mut ignored = false;
+            if has_function(&table, "OnDependencyError") {
+                if let Ok(args) = (dep.as_str(), error.as_str()).into_lua_multi(&self.lua) {
+                    let label = "OnDependencyError";
+                    ignored = self
+                        .host
+                        .invoke(&self.lua, Some(id), label, Some(&table), label, &args)
+                        .and_then(|r| r.into_iter().next())
+                        .is_some_and(|v| !matches!(v, Value::Nil | Value::Boolean(false)));
+                }
+            }
+            if ignored {
+                let mut addons = self.host.addons.borrow_mut();
+                addons[id].registrations[reg].dependencies.retain(|d| *d != dep);
+            } else {
+                self.host.addons.borrow_mut()[id].status = AddonStatus::DependencyError;
                 self.host
-                    .invoke(&self.lua, Some(id), label, Some(&table), label, &args);
+                    .push_error(Some(id), format!("Error in {dep}: {error}"));
             }
         }
+        reported
     }
 
     fn start_addon(&self, id: AddonId) {
