@@ -63,6 +63,8 @@ const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
 const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
+const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
+const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -142,6 +144,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let mut path_data = openstar_lua::path_episode::PathData::default();
+    let mut bug_categories = Vec::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -163,6 +166,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
                 path_data = path_tables(fs, &text);
+                bug_categories = bug_category_tables(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -211,6 +215,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
         .with_path_data(path_data)
+        .with_bug_categories(bug_categories)
         .with_quest_data(fs.map(quest_tables).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
@@ -556,6 +561,30 @@ fn bind_point_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u3
     let Some(t) = table(fs, BIND_POINT) else { return HashMap::new() };
     let Some([id, name]) = columns(&t, BIND_POINT, ["ID", "localizedTextId"]) else { return HashMap::new() };
     (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `BugSubcategory.tbl` grouped by `bugCategoryId` (ascending), each category named from `BugCategory.tbl`, as
+/// `GameLib.GetErrorCategories` (`FUN_1406ffbf0`) lists them.
+fn bug_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lua::bug_report::BugCategory> {
+    let (Some(c), Some(s)) = (table(fs, BUG_CATEGORY), table(fs, BUG_SUBCATEGORY)) else { return Vec::new() };
+    let (Some([cid, cname]), Some([sid, scat, sname])) = (
+        columns(&c, BUG_CATEGORY, ["ID", "localizedTextId"]),
+        columns(&s, BUG_SUBCATEGORY, ["ID", "bugCategoryId", "localizedTextId"]),
+    ) else {
+        return Vec::new();
+    };
+    let names: HashMap<u32, u32> = (0..c.row_count).map(|r| (c.u32(r, cid), c.u32(r, cname))).collect();
+    let mut groups: BTreeMap<u32, Vec<(u32, String)>> = BTreeMap::new();
+    for r in 0..s.row_count {
+        groups.entry(s.u32(r, scat)).or_default().push((s.u32(r, sid), text(s.u32(r, sname))));
+    }
+    groups
+        .into_iter()
+        .filter_map(|(id, subcategories)| {
+            let name = text(*names.get(&id)?);
+            Some(openstar_lua::bug_report::BugCategory { id, name, subcategories })
+        })
+        .collect()
 }
 
 /// `LevelUpUnlock.tbl` by `ID`, with the type's header (`LevelUpUnlockType.localizedTextId`) and the description as
