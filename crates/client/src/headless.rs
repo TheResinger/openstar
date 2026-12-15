@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AccountItemLib, ChatSystemLib, CostumesLib, GuildLib, GuildTypeLib, MailSystemLib, ContentFinderLib, CsisLib, FriendshipLib, HazardsLib, LiveEventsLib, MatchMakingEntryLib, TooltipLib, HousingLib, AddonStatus, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
+use openstar_lua::{rez_type, AccountItemLib, ChatSystemLib, CostumesLib, GuildLib, GuildTypeLib, MailSystemLib, ContentFinderLib, CsisLib, MarketplaceLib, FriendshipLib, HazardsLib, LiveEventsLib, MatchMakingEntryLib, TooltipLib, HousingLib, AddonStatus, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -559,6 +559,8 @@ impl Session {
                     ClientRequest::PlayerPreference(m) => self.net.send(&m),
                     ClientRequest::IgnoreDuels(m) => self.net.send(&m),
                     ClientRequest::CancelTrade(m) => self.net.send(&m),
+                    ClientRequest::RequestOwnedItemAuctions(m) => self.net.send(&m),
+                    ClientRequest::RequestOwnedCommodityOrders(m) => self.net.send(&m),
                     ClientRequest::Target(m) => {
                         self.cast_target = m.target_unit_id;
                         self.net.send(&m);
@@ -1393,6 +1395,9 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     }
     if let Err(e) = runtime.register(CsisLib) {
         println!("CSIsLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(MarketplaceLib) {
+        println!("MarketplaceLib unavailable: {e}");
     }
     if let Err(e) = runtime.register(HazardsLib) {
         println!("HazardsLib unavailable: {e}");

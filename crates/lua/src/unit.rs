@@ -386,6 +386,10 @@ pub enum ClientRequest {
     IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
     /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
     CancelTrade(openstar_wire::P2PTradeCancel),
+    /// 0x03ED, from `MarketplaceLib.RequestOwnedItemAuctions` (`FUN_1407607f0`).
+    RequestOwnedItemAuctions(openstar_wire::RequestOwnedItemAuctions),
+    /// 0x03EC, from `MarketplaceLib.RequestOwnedCommodityOrders` (`FUN_14075f110`).
+    RequestOwnedCommodityOrders(openstar_wire::RequestOwnedCommodityOrders),
 }
 
 impl Units {
