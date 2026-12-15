@@ -269,3 +269,31 @@ fn player_inventory_items() {
         ["Integer(1)", "Integer(1001)", "Integer(0)"]
     );
 }
+
+#[test]
+fn detailed_info() {
+    let (rt, _) = runtime();
+    // FUN_14066de30: tPrimary for the item, tCompare for a second one.
+    assert_eq!(
+        eval(
+            &rt,
+            "local t = Item.GetDetailedInfo(Item.GetDataFromId(1001), Item.GetDataFromId(2002)) \
+             local p, c = t.tPrimary, t.tCompare \
+             return p.nId, p.strName, p.eFamily, p.eCategory, p.eType, p.eQuality, c.nId, c.eQuality"
+        ),
+        [
+            "Integer(1001)",
+            "String(\"Battered Chestplate\")",
+            "Integer(1)",
+            "Integer(10)",
+            "Integer(100)",
+            "Integer(3)",
+            "Integer(2002)",
+            "Integer(2)",
+        ]
+    );
+    assert_eq!(
+        eval(&rt, "local t = Item.GetDataFromId(1001):GetDetailedInfo() return t.tCompare, next(Item.GetDetailedInfo(7))"),
+        ["Nil", "Nil"]
+    );
+}

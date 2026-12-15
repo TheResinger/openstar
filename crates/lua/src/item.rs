@@ -462,6 +462,20 @@ fn with_def<R>(lua: &Lua, v: &Value, none: R, f: impl FnOnce(&ItemData, &ItemDef
     }
 }
 
+/// One side of `GetDetailedInfo` (FUN_14066e860's first fields), or `None` for a value that names no item.
+fn detailed_info(lua: &Lua, v: &Value) -> mlua::Result<Option<Table>> {
+    let Some((d, id)) = def_of(lua, v) else { return Ok(None) };
+    let i = &d.items[&id];
+    let t = lua.create_table()?;
+    t.set("nId", id)?;
+    t.set("strName", d.text(i.name_text))?;
+    t.set("eFamily", i.family)?;
+    t.set("eCategory", i.category)?;
+    t.set("eType", i.item_type)?;
+    t.set("eQuality", i.quality)?;
+    Ok(Some(t))
+}
+
 /// A kind's name ("" when the kind or its string is unknown).
 fn kind_name(d: &ItemData, rows: &HashMap<u32, ItemKindRow>, id: u32) -> String {
     rows.get(&id).map_or("", |r| d.text(r.text_id)).to_owned()
@@ -505,6 +519,21 @@ impl UserData for LuaItem {
         m.add_function("GetPowerLevel", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.power_level))));
         m.add_function("GetEffectiveLevel", |lua, this: Value| {
             Ok(with_def(lua, &this, None, |_, i| Some(i.power_level)))
+        });
+        // FUN_140417de0 -> FUN_14066de30: `{tPrimary, tCompare}`, each built by FUN_14066e6d0 in sections
+        // chosen by a flag word (all set here). Only the first part of the base section (FUN_14066e860) is
+        // built: `nId`, `strName`, `eFamily`, `eCategory`, `eType` from the Item2 row and `eQuality`.
+        // PROVISIONAL: `eQuality` comes from the client's per-item info block (+0xc0), taken here as the
+        // Item2 quality; the level, flavour, stat, rune, price and other sections are not built.
+        m.add_function("GetDetailedInfo", |lua, (this, compare): (Value, Value)| {
+            let t = lua.create_table()?;
+            if let Some(p) = detailed_info(lua, &this)? {
+                t.set("tPrimary", p)?;
+            }
+            if let Some(c) = detailed_info(lua, &compare)? {
+                t.set("tCompare", c)?;
+            }
+            Ok(t)
         });
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
