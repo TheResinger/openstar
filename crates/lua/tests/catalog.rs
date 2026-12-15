@@ -153,3 +153,14 @@ fn register_catalog_adds_only_the_missing_libraries() {
         .collect();
     assert_eq!(out, ["Boolean(true)", "Integer(4)", "Boolean(true)"]);
 }
+
+#[test]
+fn tooltip_forms_are_nil_until_replaced() {
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.register(openstar_lua::TooltipLib).unwrap();
+    let r = rt
+        .eval("t", "return Tooltip.GetSpellTooltipForm({}, nil, nil), Tooltip.GetItemTooltipForm(), Tooltip.TooltipGenerateType_Default")
+        .unwrap();
+    let r: Vec<String> = r.iter().map(|v| format!("{v:?}")).collect();
+    assert_eq!(r, ["Nil", "Nil", "Integer(0)"]);
+}
