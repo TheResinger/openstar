@@ -290,3 +290,32 @@ fn num_completed_follows_the_mission_type() {
     snapshot(&units, 8, vec![rec(36, false, 0b11, 0)]);
     assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetNumCompleted()")), ["Integer(0)"]);
 }
+
+#[test]
+fn num_needed_reads_the_objective_table() {
+    // Mission 39 (type 0x19) needs its PathSettlerMayor count, 40 (type 0x13) its hub's; 36 (type 14) is a
+    // percentage, so 100; 33 (type 9) has no objective table.
+    let mut d = data();
+    d.missions.insert(39, mission(8, 0x19, 0, "Mayor"));
+    d.missions.insert(40, mission(8, 0x13, 0, "Hub"));
+    d.needed.insert((0x19, 0x19 * 10), 5);
+    d.needed.insert((0x13, 0x13 * 10), 12);
+    let (rt, units) = runtime_with(d);
+    player(&rt, &units);
+    let rec = |id, state| PathMissionRecord { mission_id: id, complete: false, progress: 0, state };
+    snapshot(&units, 8, vec![rec(39, 0), rec(40, 0), rec(36, 1), rec(33, 0)]);
+    current(&units, 8);
+    let ms = "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end ";
+    assert_eq!(
+        eval(
+            &rt,
+            &format!(
+                "{ms} return m[39]:GetNumNeeded(), m[40]:GetNumNeeded(), m[36]:GetNumNeeded(), m[33]:GetNumNeeded()"
+            )
+        ),
+        ["Integer(5)", "Integer(12)", "Integer(100)", "Integer(0)"]
+    );
+    // A hidden scan (state below 2) needs 0.
+    snapshot(&units, 8, vec![rec(36, 0)]);
+    assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetNumNeeded()")), ["Integer(0)"]);
+}

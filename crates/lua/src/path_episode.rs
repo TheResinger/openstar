@@ -75,6 +75,10 @@ pub struct PathData {
     pub scientist_creature_checklist: HashMap<u32, u32>,
     /// `PathExplorerActivate.tbl`: the row IDs.
     pub explorer_activate: std::collections::HashSet<u32>,
+    /// What `FUN_14056d330` reads from each objective table, by mission type and `objectId`: the row's `count`
+    /// (types 4-7, 0x11), `collectQuantity` (0x12), `missionCount` (0x13, 0x15), the checklist, objective or
+    /// slot texts that are not empty (0x14, 0x17, 0x19) or the nonzero sheriff quests (0x1a).
+    pub needed: HashMap<(u32, u32), u32>,
 }
 
 impl PathData {
@@ -272,6 +276,22 @@ impl Units {
         })
     }
 
+    /// `FUN_14056d330`: how much the mission needs, by its type, from its `PathMission.tbl` row and objective
+    /// table ([`PathData::needed`]); 0 for a type without one.
+    fn mission_num_needed(&self, mission: u32) -> mlua::Result<u32> {
+        let Some(row) = self.path_data.mission(mission) else { return Ok(0) };
+        Ok(match row.mission_type {
+            2 | 0xe | 0x10 => 100,
+            3 | 0xd | 0xf | 0x18 | 0x1b => {
+                return Err(mlua::Error::runtime(format!(
+                    "the needed count of path mission {mission} (type {}) is not implemented (client FUN_14056d330)",
+                    row.mission_type
+                )))
+            }
+            t => self.path_data.needed.get(&(t, row.object_id)).copied().unwrap_or(0),
+        })
+    }
+
     /// `FUN_1403d7c30(mission, player, 1)`: whether the local player sees the mission. Its path must be unlocked
     /// (`mgr + 0x0c`), its faction the player's (`unit + 0x110`), and its prerequisite met, which raises an error
     /// as prerequisites are not evaluated.
@@ -390,7 +410,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("GetDistance", 0x14067c090),
     ("IsInArea", 0x14067c190),
     ("IsOptional", 0x14067c290),
-    ("GetNumNeeded", 0x14067c3f0),
     ("GetMapLocations", 0x14067cb20),
     ("GetMapRegions", 0x14067cfd0),
     ("GetUnlockString", 0x14067c550),
@@ -468,6 +487,14 @@ impl UserData for LuaPathMission {
                 return Ok(0);
             }
             u.mission_num_completed(id)
+        });
+        // FUN_14067c3f0: 0 until the mission shows (state 2 or more), then FUN_14056d330's count.
+        m.add_function("GetNumNeeded", |lua, this: Value| {
+            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(0) };
+            if s < 2 {
+                return Ok(0);
+            }
+            u.mission_num_needed(id)
         });
         // FUN_14067c220: the record's complete flag (vtable `+0x38`), false without a record.
         m.add_function("IsComplete", |lua, this: Value| {

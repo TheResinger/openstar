@@ -770,6 +770,48 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
             data.explorer_activate = (0..t.row_count).map(|r| t.u32(r, id)).collect();
         }
     }
+    // `FUN_14056d330`'s count from each objective table, by mission type.
+    enum Needed {
+        Column(&'static str),
+        Texts(&'static str, usize),
+        NonZero(&'static str, usize),
+    }
+    for (types, file, needed) in [
+        (&[4][..], "PathSoldierAssassinate", Needed::Column("count")),
+        (&[5, 6], "PathSoldierActivate", Needed::Column("count")),
+        (&[7], "PathSoldierSWAT", Needed::Column("count")),
+        (&[0x11], "PathExplorerActivate", Needed::Column("count")),
+        (&[0x12], "PathExplorerPowerMap", Needed::Column("collectQuantity")),
+        // PROVISIONAL: through the settler hub manager (`FUN_140432960`), taken to hold every row.
+        (&[0x13], "PathSettlerHub", Needed::Column("missionCount")),
+        (&[0x15], "PathSettlerInfrastructure", Needed::Column("missionCount")),
+        (&[0x14], "PathScientistFieldStudy", Needed::Texts("localizedTextIdChecklist", 8)),
+        (&[0x17], "PathScientistSpecimenSurvey", Needed::Texts("localizedTextIdObjective", 10)),
+        (&[0x19], "PathSettlerMayor", Needed::Texts("localizedTextId", 8)),
+        (&[0x1a], "PathSettlerSheriff", Needed::NonZero("quest2IdSheriff", 8)),
+    ] {
+        let path = format!("ClientData://DB/{file}.tbl");
+        let Some(t) = table(fs, &path) else { continue };
+        let Some([id]) = columns(&t, &path, ["ID"]) else { continue };
+        let numbered = |prefix: &str, n: usize| -> Option<Vec<usize>> {
+            (0..n).map(|i| columns(&t, &path, [format!("{prefix}{i:02}").as_str()]).map(|[c]| c)).collect()
+        };
+        let cols = match needed {
+            Needed::Column(name) => columns(&t, &path, [name]).map(|[c]| vec![c]),
+            Needed::Texts(prefix, n) | Needed::NonZero(prefix, n) => numbered(prefix, n),
+        };
+        let Some(cols) = cols else { continue };
+        for r in 0..t.row_count {
+            let n = match needed {
+                Needed::Column(_) => t.u32(r, cols[0]),
+                Needed::Texts(..) => cols.iter().filter(|&&c| t.u32(r, c) != 0 && !text(t.u32(r, c)).is_empty()).count() as u32,
+                Needed::NonZero(..) => cols.iter().filter(|&&c| t.u32(r, c) != 0).count() as u32,
+            };
+            for &ty in types {
+                data.needed.insert((ty, t.u32(r, id)), n);
+            }
+        }
+    }
     data
 }
 
