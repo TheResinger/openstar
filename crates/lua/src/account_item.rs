@@ -122,7 +122,10 @@ impl ApiModule for AccountItemLib {
                 None => lua.create_table(),
             })?,
         )?;
-        crate::daily_login::add_daily_login_natives(lua, &t)?;
+        let info = self.info.clone();
+        crate::daily_login::add_daily_login_natives(lua, &t, move || {
+            info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()))
+        })?;
         crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;
         Ok(t)
     }

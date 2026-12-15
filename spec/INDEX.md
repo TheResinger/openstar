@@ -189,7 +189,7 @@ Total: **94** specified opcodes still have unproven or unknown fields.
 | `0x0976` | [AccountPendingItemAdd](protocol/0x0976-AccountPendingItemAdd.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x097D` | [AccountPendingItemGroupRemove](protocol/0x097D-AccountPendingItemGroupRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x097E` | [AccountPendingItemRemove](protocol/0x097E-AccountPendingItemRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
-| `0x096E` | [DailyLoginRewardState](protocol/0x096E-DailyLoginRewardState.md) | `S2C` | `derived` | 4 | Resolve 4 unproven/unknown field(s) |
+| `0x096E` | [DailyLoginRewardState](protocol/0x096E-DailyLoginRewardState.md) | `S2C` | `derived` | 2 | Resolve 2 unproven/unknown field(s) |
 
 ## Unspecified Opcodes Roadmap
 

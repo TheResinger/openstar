@@ -15,15 +15,33 @@
 //! `GetDailyLoginRewards(nFrom = 1, nTo = -1)` (`FUN_1404e67e0`) gives the same rows for `nFrom..=nTo`, `nTo`
 //! read unsigned (so by default every row).
 //!
-//! **Not modelled:** the `DailyLoginUpdate` event (its argument table, `FUN_140003c90`, is not derived), the f32
-//! and 3-bit fields of 0x096E (`+0x1d8`, `+0x1e0`) and `RequestDailyLoginRewards`.
+//! 0x096E's f32 is the days until the next premium lockbox key: `FUN_1401e82f0` stores the system FILETIME plus that
+//! many days (whole days times 864 000 000 000, the fraction times 8.64e11 as a float) at `+0x1d8`; its 3-bit field
+//! is the key status (`+0x1e0`). `AccountItemLib.GetPremiumLockboxKeyInfo` (`FUN_1404e7d00` -> `FUN_140003d80`)
+//! gives `{ itemKey, ePremiumKeyStatus, fSecondsUntilNextKey }`: the `Item2` row of the `AccountItem.tbl` row that
+//! `GameFormula.tbl` row 0x932's `dataint0` names (its `+0x08`), the status, and `(key - now) / 10 000 000` taken
+//! unsigned and rounded to a float. 0x096E then fires `DailyLoginUpdate` (`FUN_140006fc0`) with
+//! `{ nLoginDaysTotal, nRewardsAvailable, ...those key fields }` (`FUN_140003c90`).
+//!
+//! **PROVISIONAL:** the key's time is measured on the client clock from 0x096E's arrival, not the system clock;
+//! before any 0x096E the key time is 0, so the seconds come from the host's wall clock when it has one (else 0).
+//! The event's `itemKey` is set when the AccountItem names an item, without checking `Item2.tbl`. The rollover
+//! timer's own `DailyLoginUpdate` is not fired (the rollovers are counted when read). `RequestDailyLoginRewards`
+//! is not built.
 
 use std::cell::Cell;
 
 use mlua::{Lua, Table};
 use openstar_wire::{AnyMessage, DailyLoginRewardState};
 
+use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
+
+/// `GameFormula.tbl` row whose `dataint0` is the premium lockbox key's `AccountItem.tbl` row (`0x140003db8`).
+const LOCKBOX_KEY_FORMULA: u32 = 0x932;
+/// FILETIME ticks (100 ns) per day and per millisecond.
+const TICKS_PER_DAY: i128 = 864_000_000_000;
+const TICKS_PER_MS: i128 = 10_000;
 
 /// `FUN_140006890`'s rearm: one day.
 const DAY_MS: u32 = 86_400_000;
@@ -50,6 +68,23 @@ pub struct DailyLoginState {
     pub claimed_day: u32,
     /// The client clock (ms) of the next rollover; `None` before 0x096E.
     pub next_rollover: Option<u32>,
+    /// The client clock (ms) 0x096E arrived at, and its key time in FILETIME ticks from then (`+0x1d8`).
+    pub key_from: u32,
+    pub key_ticks: i64,
+    /// `+0x1e0`.
+    pub key_status: u8,
+}
+
+/// `FUN_1401e82f0`'s offset for `days`: whole days in ticks, plus the fraction's ticks computed as a float.
+fn key_ticks(days: f32) -> i64 {
+    let whole = days as i32;
+    let frac = ((days - whole as f32) * 8.64e11_f32) as i64;
+    (whole as i64).wrapping_mul(TICKS_PER_DAY as i64).wrapping_add(frac)
+}
+
+/// `0x140003e91..0x140003f59`: `(key - now)` ticks as unsigned, over 10 000 000, as a float.
+fn seconds_until(ticks: i128) -> f64 {
+    ((ticks as i64 as u64) / 10_000_000) as f32 as f64
 }
 
 impl Units {
@@ -61,11 +96,41 @@ impl Units {
 
     /// 0x096E (`FUN_140005540`).
     fn daily_login_state(&self, m: &DailyLoginRewardState) {
+        let now = self.clock();
         self.daily_login.set(DailyLoginState {
             login_day: m.login_days,
             claimed_day: m.claimed_days,
-            next_rollover: Some(self.clock().wrapping_add(m.rollover_ms)),
+            next_rollover: Some(now.wrapping_add(m.rollover_ms)),
+            key_from: now,
+            key_ticks: key_ticks(m.days_until_key),
+            key_status: m.premium_key_status,
         });
+        // FUN_140006fc0 -> FUN_140003c90.
+        let mut fields = vec![
+            ("nLoginDaysTotal", EventArg::Int(self.daily_login_day().into())),
+            ("nRewardsAvailable", EventArg::Int(self.daily_login_rewards_available().len() as i64)),
+        ];
+        let key_item = self.lockbox_key_item();
+        fields.push(("itemKey", if key_item != 0 { EventArg::Item(key_item) } else { EventArg::Nil }));
+        fields.push(("ePremiumKeyStatus", EventArg::Int(m.premium_key_status.into())));
+        fields.push(("fSecondsUntilNextKey", EventArg::Float(self.seconds_until_next_key(None))));
+        self.fire("DailyLoginUpdate", vec![EventArg::Table(fields)]);
+    }
+
+    /// The `Item2` id of the premium lockbox key (`FUN_140003d80`), 0 with none.
+    pub fn lockbox_key_item(&self) -> u32 {
+        let row = self.formulas().int(LOCKBOX_KEY_FORMULA, 0, 0);
+        self.account_item_tables.items.get(&row).map_or(0, |r| r.item_id)
+    }
+
+    /// `fSecondsUntilNextKey`. Before 0x096E the key time is 0, measured against `wall_now` (FILETIME) if given.
+    pub fn seconds_until_next_key(&self, wall_now: Option<u64>) -> f64 {
+        let s = self.daily_login.get();
+        if s.next_rollover.is_none() {
+            return wall_now.map_or(0.0, |now| seconds_until(-(now as i128)));
+        }
+        let elapsed = i128::from(self.clock().wrapping_sub(s.key_from));
+        seconds_until(i128::from(s.key_ticks) - elapsed * TICKS_PER_MS)
     }
 
     /// The login day (`+0x180`) with the rollovers since 0x096E counted.
@@ -139,8 +204,28 @@ fn reward_rows(lua: &Lua, u: &Units, rows: Vec<DailyLoginRewardRow>) -> mlua::Re
     Ok(out)
 }
 
-/// Adds `GetDailyLoginRewardsAvailable` and `GetDailyLoginRewards` to `AccountItemLib`.
-pub(crate) fn add_daily_login_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+/// Adds `GetDailyLoginRewardsAvailable`, `GetDailyLoginRewards` and `GetPremiumLockboxKeyInfo` to `AccountItemLib`;
+/// `wall_now` gives the host's FILETIME, if it has a clock.
+pub(crate) fn add_daily_login_natives(
+    lua: &Lua,
+    t: &Table,
+    wall_now: impl Fn() -> Option<u64> + 'static,
+) -> mlua::Result<()> {
+    // FUN_1404e7d00 -> FUN_140003d80.
+    t.set(
+        "GetPremiumLockboxKeyInfo",
+        lua.create_function(move |lua, ()| {
+            let out = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(out) };
+            let item = u.lockbox_key_item();
+            if item != 0 && crate::item::data(lua).items.contains_key(&item) {
+                out.set("itemKey", crate::item::LuaItem::Data(item))?;
+            }
+            out.set("ePremiumKeyStatus", u.daily_login.get().key_status)?;
+            out.set("fSecondsUntilNextKey", u.seconds_until_next_key(wall_now()))?;
+            Ok(out)
+        })?,
+    )?;
     t.set(
         "GetDailyLoginRewardsAvailable",
         lua.create_function(|lua, ()| match units(lua) {
