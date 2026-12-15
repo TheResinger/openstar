@@ -135,6 +135,24 @@ impl CreatureStats {
         self.creatures.contains_key(&creature_id)
     }
 
+    /// `Unit:GetRank` of a creature (`FUN_14045ba60`), `None` without its `Creature2` row (the client then has no
+    /// creature record and ranks the unit 1). The record (`CCreatureDef`, `FUN_1404852b0`) keeps the row's
+    /// `creature2DifficultyId` at `+0x14`, or 25 when it is 0 (the `FUN_140482720` default). With a
+    /// `Creature2Difficulty` row for it the rank is `(id - 1) % 6`, 0 below 1 and 5 past 24; without one it is the
+    /// record's `+0x158` byte, 6 as `FUN_140482720` sets it (`FUN_140483d20` replaces it only when the row exists).
+    pub fn rank(&self, creature_id: u32) -> Option<u32> {
+        let d = match self.creatures.get(&creature_id)?.difficulty {
+            0 => 25,
+            d => d,
+        };
+        Some(match d {
+            _ if !self.difficulties.contains_key(&d) => 6,
+            0 => 0,
+            1..=24 => (d - 1) % 6,
+            _ => 5,
+        })
+    }
+
     fn default_value(&self, prop: u32) -> f32 {
         self.properties.get(&prop).map_or(0.0, |p| p.default)
     }
@@ -220,6 +238,20 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= b.abs() * 1e-4
+    }
+
+    #[test]
+    fn rank_from_the_difficulty_row() {
+        let mut s = stats();
+        s.difficulties.insert(25, vec![1.0; 197].into());
+        s.creatures.insert(7, CreatureRow { difficulty: 30, ..Default::default() });
+        s.difficulties.insert(30, vec![1.0; 197].into());
+        assert_eq!(s.rank(52367), Some(2)); // difficulty 3
+        assert_eq!(s.rank(9), Some(5)); // difficulty 0 reads row 25
+        assert_eq!(s.rank(7), Some(5));
+        assert_eq!(s.rank(1), None);
+        s.difficulties.remove(&25);
+        assert_eq!(s.rank(9), Some(6)); // no row: the record's default
     }
 
     // The worked example of spec/rules/creature-stats.md §5.1 (level 20, archetype 10's multipliers).

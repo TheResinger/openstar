@@ -97,3 +97,19 @@ fn a_missing_unit_answers_as_the_client_does() {
         ["Nil", "Nil", "Integer(0)", "Integer(0)", "String(\"\")"]
     );
 }
+
+// FUN_14045ba60: a unit without a creature record (a player, or a creature whose Creature2 row is not known) ranks 1;
+// a missing unit raises.
+#[test]
+fn a_unit_without_a_creature_record_ranks_1() {
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    for id in [0x10, 0x20] {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        assert_eq!(eval(&rt, "return U:GetRank()"), ["Integer(1)"]);
+    }
+    rt.lua().globals().set("U", LuaUnit(0x99)).unwrap();
+    let err = rt.eval("t", "return U:GetRank()").unwrap_err().to_string();
+    assert!(err.contains("invalid unit"), "{err}");
+}

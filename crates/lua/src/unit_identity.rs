@@ -106,7 +106,7 @@ impl Units {
     }
 }
 
-/// `GetName`, `GetRaceId`, `GetClassId`, `GetGender`, `GetType`.
+/// `GetName`, `GetRaceId`, `GetClassId`, `GetGender`, `GetType`, `GetRank`.
 pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_140651bd0: `unit + 0x10`; nil when it is empty or the unit is gone. PROVISIONAL: an empty name converts to
     // no string, so nil.
@@ -119,6 +119,17 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_14064a1a0 / FUN_14064a200: `unit + 0xdc` / `unit + 0x34`; nothing for a missing unit.
     m.add_method("GetClassId", |lua, this, ()| one(units(lua).and_then(|u| u.get(this.0).map(|s| s.class_id))));
     m.add_method("GetGender", |lua, this, ()| one(units(lua).and_then(|u| u.get(this.0).map(|s| s.sex))));
+    // FUN_1406569f0 -> FUN_14045ba60: `Unit.CodeEnumRank`, `CreatureStats::rank` for a creature with a record; a unit
+    // with none (`unit + 0x18`: players, creatures with no `Creature2` row) ranks 1. A missing unit raises
+    // "invalid unit".
+    m.add_method("GetRank", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Err(mlua::Error::runtime("invalid unit")) };
+        let Some(creature) = u.get(this.0).map(|s| s.creature_id) else {
+            return Err(mlua::Error::runtime("invalid unit"));
+        };
+        let rank = u.creatures.as_ref().filter(|_| creature != 0).and_then(|c| c.rank(creature));
+        Ok(rank.unwrap_or(1))
+    });
     // FUN_140649e20: the kind's name; "" for a missing unit.
     m.add_method("GetType", |lua, this, ()| {
         let kind = units(lua).and_then(|u| u.get(this.0).map(|s| s.kind));
