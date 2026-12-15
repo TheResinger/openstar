@@ -1266,8 +1266,11 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
         }
     }
     if let Some(t) = table(fs, EPISODE) {
-        if let Some([id, exile, dominion]) = columns(&t, EPISODE, ["ID", "questHubIdExile", "questHubIdDominion"]) {
+        if let Some([id, flags, exile, dominion]) =
+            columns(&t, EPISODE, ["ID", "flags", "questHubIdExile", "questHubIdDominion"])
+        {
             data.episodes = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+            data.episode_flags = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect();
             data.episode_hubs = (0..t.row_count).map(|r| (t.u32(r, id), (t.u32(r, exile), t.u32(r, dominion)))).collect();
         }
     }

@@ -106,6 +106,8 @@ pub struct QuestData {
     pub objectives: HashMap<u32, QuestObjectiveRow>,
     /// `Episode.tbl` IDs.
     pub episodes: BTreeSet<u32>,
+    /// `Episode.tbl` `flags` (`+0x10`) by ID.
+    pub episode_flags: HashMap<u32, u32>,
     /// `Episode.tbl` `questHubIdExile` / `questHubIdDominion` (`+0x1c` / `+0x20`) by ID.
     pub episode_hubs: HashMap<u32, (u32, u32)>,
     /// `EpisodeQuest.tbl` rows in table order.
@@ -640,9 +642,6 @@ const EPISODE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetProgress", 0x14072e500),
     ("GetCategories", 0x14072e930),
     ("GetAllQuests", 0x14072ea40),
-    ("IsWorldStory", 0x14072ec40),
-    ("IsZoneStory", 0x14072eca0),
-    ("IsRegionalStory", 0x14072ed00),
     ("GetHub", 0x14072ed60),
 ];
 
@@ -659,6 +658,14 @@ impl UserData for LuaEpisode {
             let Some(id) = episode_of(&this) else { return Ok(None) };
             Ok(Some(units(lua).map_or(3, |u| u.episode_state(id))))
         });
+        // FUN_14072ec40 / FUN_14072eca0 / FUN_14072ed00: the row's `flags` (`+0x10`) bit 0x20, 0x40 and 0x80 (vtable
+        // `+0x68` / `+0x70` / `+0x78`); false for anything but an episode.
+        for (name, bit) in [("IsWorldStory", 0x20u32), ("IsZoneStory", 0x40), ("IsRegionalStory", 0x80)] {
+            m.add_function(name, move |lua, this: Value| {
+                let Some(id) = episode_of(&this) else { return Ok(false) };
+                Ok(units(lua).is_some_and(|u| u.quest_data.episode_flags.get(&id).is_some_and(|f| f & bit != 0)))
+            });
+        }
         for &(name, addr) in EPISODE_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Episode:{name} is not implemented (client FUN_{addr:x})")))

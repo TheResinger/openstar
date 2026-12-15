@@ -205,6 +205,18 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         let known = |f: u32| u.factions.as_ref().is_some_and(|t| t.has(f));
         Ok(u.get(this.0).map(|s| if known(s.initial_faction) { s.initial_faction } else { 0 }))
     });
+    // FUN_14065c700: `unit + 0xd4c`, which `FUN_1403a7c50` recomputes first for the local player (its equipped items'
+    // average, `crate::item::average_item_level`); nil for a missing unit. PROVISIONAL: nothing else sets it, so any
+    // other unit reads 0.
+    m.add_method("GetEffectiveItemLevel", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let Some(unit) = u.get(this.0) else { return Ok(None) };
+        if u.player() != Some(this.0) {
+            return Ok(Some(0.0));
+        }
+        let level = effective_level(unit.level, unit.scaled_level);
+        Ok(Some(f64::from(crate::item::average_item_level(lua, &u, level))))
+    });
     // FUN_140654c00: whether the unit would surely kill the local player
     // (`openstar_rules::creature::is_certain_death`). Nil for a missing unit, with no local player, for a unit a
     // player controls (FUN_14047dca0), and in a world of type 3, 8 or 9 (`World.tbl`, FUN_14024acc0). The unit's

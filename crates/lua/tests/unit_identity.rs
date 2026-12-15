@@ -219,3 +219,25 @@ fn player_character_level_and_ride_queries() {
         ["Integer(0)", "Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)"]
     );
 }
+
+#[test]
+fn the_effective_item_level_is_the_players_average() {
+    use openstar_lua::openstar_rules::creature::average_item_level;
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    units.set_player(Some(0x10));
+    units.update(0x10, |u| u.level = 12);
+    let read = |id| {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        eval(&rt, "return U:GetEffectiveItemLevel()")
+    };
+    // Nothing equipped: the average FUN_1403a7c50 gives with no items.
+    let expected = average_item_level(Vec::new(), &HashMap::new(), 12);
+    rt.lua().globals().set("U", LuaUnit(0x10)).unwrap();
+    rt.lua().globals().set("X", f64::from(expected)).unwrap();
+    assert_eq!(eval(&rt, "return U:GetEffectiveItemLevel() == X"), ["Boolean(true)"]);
+    // Any other unit reads 0; a missing one nil.
+    assert_eq!(read(0x20), ["Integer(0)"]);
+    assert_eq!(read(0x99), ["Nil"]);
+}

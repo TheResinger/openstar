@@ -319,3 +319,25 @@ fn all_episodes_lists_by_state_then_the_unstarted_with_a_hub() {
     assert_eq!(all("true"), "5 6");
     assert_eq!(all("true, true"), "5 6 5");
 }
+
+#[test]
+fn story_kinds_are_the_episode_flags() {
+    let mut d = data();
+    d.episode_flags = [(5, 0x20), (6, 0xc0)].into_iter().collect();
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.eval("t", "require 'QuestLib' E = {} for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do E[e:GetId()] = e end").unwrap();
+    // No player: the unstarted list is filtered out, so start the episodes first.
+    init(&units, &[], &[], vec![]);
+    state(&units, 100, 1);
+    state(&units, 102, 1);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes()) do E[e:GetId()] = e end").unwrap();
+    let flags = "local s = {} for _, id in ipairs({5, 6}) do local e = E[id] \
+        s[#s + 1] = tostring(e:IsWorldStory()) .. tostring(e:IsZoneStory()) .. tostring(e:IsRegionalStory()) end \
+        return table.concat(s, ' ')";
+    assert_eq!(eval(&rt, flags), [r#"String("truefalsefalse falsetruetrue")"#]);
+    assert_eq!(eval(&rt, "return E[5].IsWorldStory(1)"), ["Boolean(false)"]);
+}
