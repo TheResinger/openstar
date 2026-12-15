@@ -19,7 +19,7 @@ fn edit_mode_fires_only_on_change() {
              H.SetEditMode(true)
              H.SetEditMode(1)
              H.SetEditMode(nil)
-             return H.GetControlMode() == H.DecorControlMode.Local",
+             return H.GetControlMode() == H.DecorControlMode.Local and next(H.GetDecorColorOptions()) == nil",
         )
         .unwrap();
     assert_eq!(format!("{:?}", r[0]), "Boolean(true)");
