@@ -106,8 +106,12 @@ fn nothing_is_pending_while_no_node_is_allocated() {
         .eval(
             "t",
             "local m = W:FindChild('Matrix') local c = m:GetTotalPendingCosts() \
-             return c.nRed, c.nGreen, c.nBlue, c.nPurple, m:HasPendingChanges()",
+             return c.nRed, c.nGreen, c.nBlue, c.nPurple, m:HasPendingChanges(), \
+             m:GetAllocationCount(), m:GetPendingAllocationCount(), m:GetTotalAllocationCount()",
         )
         .unwrap();
-    assert_eq!(format!("{r:?}"), "MultiValue([Integer(0), Integer(0), Integer(0), Integer(0), Boolean(false)])");
+    assert_eq!(
+        format!("{r:?}"),
+        "MultiValue([Integer(0), Integer(0), Integer(0), Integer(0), Boolean(false), Integer(0), Integer(0), Integer(0)])"
+    );
 }

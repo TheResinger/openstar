@@ -2845,6 +2845,13 @@ fn add_matrix_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // FUN_1406eb570: whether a pending cost is non-zero or a node's pending rank (`+0x44`) is above its allocated one
     // (`+0x40` of its record); neither happens while no node is allocated (see `GetTotalPendingCosts`).
     m.add_method("HasPendingChanges", |_, _this, _args: Variadic<Value>| Ok(false));
+    // FUN_1406eb160 / FUN_1406eb230 / FUN_1406eb2c0: sums over the window's node list (`+0x998`, count `+0x9a0`) of
+    // each node record's allocated rank (`+0x40`), its pending rank above that (node `+0x44`), and its
+    // `PrimalMatrixNode` row's maximum rank (row `+0x14`). **PROVISIONAL**: the node records are the player's matrix
+    // state, which nothing here receives yet, so the list is empty and all three are 0.
+    for name in ["GetAllocationCount", "GetPendingAllocationCount", "GetTotalAllocationCount"] {
+        m.add_method(name, |_, _this, _args: Variadic<Value>| Ok(0));
+    }
 }
 
 /// Whether `id` is a zone map window (`FUN_14052e9b0`).
