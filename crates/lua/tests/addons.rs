@@ -510,4 +510,7 @@ fn window_class_globals_carry_their_enums() {
     let rt = runtime();
     assert!(global::<bool>(&rt, "ZoneMapWindow.CodeEnumDisplayMode.SuperPanning == 1"));
     assert!(global::<bool>(&rt, "ZoneMapWindow.CodeEnumDisplayMode.SolarSystem == 6"));
+    assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixRewardType.AbilityUnlock == 4"));
+    assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixNodeVisualType.Mixed == 4"));
+    assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixNodeState.Completed == 3"));
 }

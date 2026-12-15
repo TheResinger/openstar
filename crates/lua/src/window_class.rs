@@ -30,3 +30,44 @@ impl ApiModule for ZoneMapWindowLib {
         Ok(t)
     }
 }
+
+/// `MatrixWindow` (`FUN_1406e7f70`, the Primal Matrix): `CodeEnumPrimalMatrixRewardType` (the name and value pairs
+/// at `0x140c33d50`, set by `FUN_1400f06f0`), `CodeEnumPrimalMatrixNodeVisualType` and
+/// `CodeEnumPrimalMatrixNodeState`.
+pub struct MatrixWindowLib;
+
+impl ApiModule for MatrixWindowLib {
+    fn name(&self) -> &'static str {
+        "MatrixWindow"
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        crate::apollo::set_enum(
+            lua,
+            &t,
+            "CodeEnumPrimalMatrixRewardType",
+            &[
+                ("None", 0),
+                ("RewardProperty", 1),
+                ("AbilityPoint", 2),
+                ("AMPPoint", 3),
+                ("AbilityUnlock", 4),
+                ("UnitProperty", 5),
+            ],
+        )?;
+        crate::apollo::set_enum(
+            lua,
+            &t,
+            "CodeEnumPrimalMatrixNodeVisualType",
+            &[("Red", 0), ("Green", 1), ("Blue", 2), ("Purple", 3), ("Mixed", 4)],
+        )?;
+        crate::apollo::set_enum(
+            lua,
+            &t,
+            "CodeEnumPrimalMatrixNodeState",
+            &[("Locked", 0), ("Unlocked", 1), ("Started", 2), ("Completed", 3)],
+        )?;
+        Ok(t)
+    }
+}
