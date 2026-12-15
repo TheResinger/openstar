@@ -353,6 +353,8 @@ pub struct Units {
     pub(crate) static_reward_tables: crate::reward_property::StaticRewardTables,
     /// The active costume slot, 0-based, -1 for none (`world + 0xa40`, `crate::costume`).
     pub(crate) costume_index: Cell<i32>,
+    /// The guild list (`DAT_140c7de18`, `crate::guild`).
+    pub(crate) guilds: RefCell<crate::guild::Guilds>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
     pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
     /// `Prerequisite.tbl` (`prerequisite`).
@@ -466,6 +468,7 @@ impl Units {
             account_item_tables: Default::default(),
             static_reward_tables: Default::default(),
             costume_index: Cell::new(-1),
+            guilds: RefCell::default(),
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
             class_innates: HashMap::new(),

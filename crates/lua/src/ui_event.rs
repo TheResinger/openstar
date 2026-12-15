@@ -38,6 +38,8 @@ pub enum EventArg {
     Spell(u32),
     /// A `Game.ItemData` (`Item2` id).
     Item(u32),
+    /// A `Game.Guild` (guild id).
+    Guild(u64),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -63,6 +65,7 @@ impl EventArg {
             EventArg::Unit(id) => Value::UserData(lua.create_userdata(LuaUnit(id))?),
             EventArg::Spell(id) => Value::UserData(lua.create_userdata(LuaSpell(id))?),
             EventArg::Item(id) => Value::UserData(lua.create_userdata(LuaItem::Data(id))?),
+            EventArg::Guild(id) => Value::UserData(lua.create_userdata(crate::guild::LuaGuild(id))?),
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;
                 for (k, v) in fields {

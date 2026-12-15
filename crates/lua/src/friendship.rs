@@ -315,7 +315,10 @@ impl Units {
                     self.fire("FriendshipInviteRemoved", vec![EventArg::Int(i.id.into())]);
                 }
             }
-            _ => return false,
+            other => {
+                drop(f);
+                return self.apply_guild(other);
+            }
         }
         true
     }
