@@ -409,8 +409,33 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
     let mut map_zones = MapZones::new(zones.into_values().collect(), continents, world_types);
     // `FUN_1404ce7d0`: the zone completion manager's entries.
     if let Some(c) = table(fs, ZONE_COMPLETION) {
-        if let Some([zone, faction]) = columns(&c, ZONE_COMPLETION, ["mapZoneId", "zoneCompletionFactionEnum"]) {
-            map_zones.completion = (0..c.row_count).map(|r| (c.u32(r, zone), c.u32(r, faction))).collect();
+        let cols = [
+            "mapZoneId",
+            "zoneCompletionFactionEnum",
+            "episodeQuestCount",
+            "taskQuestCount",
+            "challengeCount",
+            "datacubeCount",
+            "taleCount",
+            "journalCount",
+        ];
+        if let Some([zone, faction, episode, task, challenge, datacube, tale, journal]) = columns(&c, ZONE_COMPLETION, cols) {
+            map_zones.completion = (0..c.row_count)
+                .map(|r| openstar_lua::map_zone::ZoneCompletionRow {
+                    map_zone: c.u32(r, zone),
+                    faction: c.u32(r, faction),
+                    // Category 3 (taxi nodes) has no column; the manager leaves its goal 0.
+                    goals: [
+                        c.u32(r, episode),
+                        c.u32(r, task),
+                        c.u32(r, challenge),
+                        0,
+                        c.u32(r, datacube),
+                        c.u32(r, tale),
+                        c.u32(r, journal),
+                    ],
+                })
+                .collect();
         }
     }
     map_zones
@@ -1169,11 +1194,16 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
     use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
     let mut data = PathData::default();
     if let Some(t) = table(fs, PATH_EPISODE) {
-        if let Some([id, name, zone, path]) =
-            columns(&t, PATH_EPISODE, ["ID", "localizedTextIdName", "worldZoneId", "pathTypeEnum"])
+        if let Some([id, name, world, zone, path]) =
+            columns(&t, PATH_EPISODE, ["ID", "localizedTextIdName", "worldId", "worldZoneId", "pathTypeEnum"])
         {
             for r in 0..t.row_count {
-                let row = PathEpisodeRow { name: text(t.u32(r, name)), world_zone: t.u32(r, zone), path_type: t.u32(r, path) };
+                let row = PathEpisodeRow {
+                    name: text(t.u32(r, name)),
+                    world: t.u32(r, world),
+                    world_zone: t.u32(r, zone),
+                    path_type: t.u32(r, path),
+                };
                 data.episodes.insert(t.u32(r, id), row);
             }
         }

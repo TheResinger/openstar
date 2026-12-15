@@ -16,7 +16,11 @@
 //! (`CChallengeDef + 0x2c..`, as many as the definition has tiers) and records its `current_tier` as the display
 //! tier (`FUN_14048dde0(mgr, id, +0x20)`, `mgr + 0xd0`, for a challenge with a definition and a tier below 4).
 //!
-//! **PROVISIONAL / not built:** the zone completion counts (`FUN_1404cf010`), the display tier's later changes
+//! A first entry with a `completion_count` above 0, and the running entry stopping with a `completion_count` of 1,
+//! count a challenge in its zone (`FUN_1404cf010(2, def worldZoneId, fire)`, `zone_completion`; the event only for
+//! the second).
+//!
+//! **PROVISIONAL / not built:** the display tier's later changes
 //! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge messages, the other `ChallengesLib`
 //! natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
 
@@ -145,9 +149,15 @@ impl Units {
             e.cooldown_remaining_ms = e.cooldown_remaining_ms.wrapping_add(now);
             e.left_area_remaining_ms = e.left_area_remaining_ms.wrapping_add(now);
             let e = &e;
+            let zone = self.challenge_tables.defs.get(&id).map(|d| d.zone);
+            let mut counts = Vec::new();
             let updated = {
                 let mut c = self.challenges.borrow_mut();
                 let first = c.entries.insert(id, e.clone()).is_none();
+                // A first entry that has been completed counts once, without the event (`FUN_1404cf010(2, zone, 0)`).
+                if let (true, Some(zone)) = (first && e.completion_count > 0, zone) {
+                    counts.push((zone, false));
+                }
                 if let (true, Some(def)) = (first, self.challenge_tables.defs.get(&id)) {
                     if e.current_tier < 4 {
                         c.display_tiers.insert(id, e.current_tier);
@@ -158,6 +168,10 @@ impl Units {
                 if c.active[slot] == Some(id) {
                     if !e.is_activated {
                         c.active[slot] = None;
+                        // Finishing its first run counts it, with the event.
+                        if let (1, Some(zone)) = (e.completion_count, zone) {
+                            counts.push((zone, true));
+                        }
                     }
                     e.is_activated
                 } else if e.is_activated {
@@ -168,6 +182,9 @@ impl Units {
                 }
             };
             self.fire("ChallengeTimeUpdated", vec![EventArg::Int(i64::from(id))]);
+            for (zone, fire) in counts {
+                self.count_zone_completion(crate::zone_completion::CATEGORY_CHALLENGE, zone, fire);
+            }
             if updated {
                 self.fire("ChallengeUpdated", vec![EventArg::Int(i64::from(id))]);
             }

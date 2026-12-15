@@ -406,6 +406,8 @@ pub struct Units {
     pub(crate) archive: RefCell<crate::galactic_archive::Archive>,
     /// The challenges' live state (`DAT_140c65948`, `crate::challenge`).
     pub(crate) challenges: RefCell<crate::challenge::Challenges>,
+    /// The zone completion manager (`DAT_140c65a20`).
+    pub(crate) zone_completion: RefCell<crate::zone_completion::ZoneCompletion>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
     pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
     /// The account's and the character's entitlements (`mgr + 0x98`, `world + 0x7f58`, `crate::entitlement`).
@@ -551,6 +553,7 @@ impl Units {
             archive_tables: Default::default(),
             archive: RefCell::default(),
             challenges: RefCell::default(),
+            zone_completion: RefCell::default(),
             account_inventory: RefCell::default(),
             entitlements: RefCell::default(),
             prerequisites: Default::default(),
@@ -697,6 +700,10 @@ impl Units {
         self.player.set(id);
         // 0x019B rebuilds the innate record (`FUN_1403c9f30`), whose index starts unselected.
         self.innate_index.set(crate::innate::UNSELECTED);
+        // 0x019B builds the zone completion entries for the player's faction (`FUN_1404cedc0`).
+        if let Some(faction) = id.and_then(|p| self.get(p)).map(|u| u.initial_faction) {
+            self.build_zone_completion(faction);
+        }
     }
 
     /// How many units are known.

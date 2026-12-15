@@ -35,6 +35,8 @@ use crate::unit::{units, Units};
 pub struct PathEpisodeRow {
     /// `localizedTextIdName` as text.
     pub name: String,
+    /// `worldId` (`+0x0c`).
+    pub world: u32,
     /// `worldZoneId` (`+0x10`).
     pub world_zone: u32,
     /// `pathTypeEnum` (`+0x14`).

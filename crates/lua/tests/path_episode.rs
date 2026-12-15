@@ -25,9 +25,9 @@ fn mission(episode: u32, mission_type: u32, faction: u32, name: &str) -> PathMis
 /// episode 10 of no path (5).
 fn data() -> PathData {
     let mut d = PathData::default();
-    d.episodes.insert(8, PathEpisodeRow { name: "Settling In".into(), world_zone: 5, path_type: 1 });
-    d.episodes.insert(9, PathEpisodeRow { name: "Later".into(), world_zone: 5, path_type: 1 });
-    d.episodes.insert(10, PathEpisodeRow { name: "None".into(), world_zone: 5, path_type: 5 });
+    d.episodes.insert(8, PathEpisodeRow { name: "Settling In".into(), world_zone: 5, path_type: 1, ..Default::default() });
+    d.episodes.insert(9, PathEpisodeRow { name: "Later".into(), world_zone: 5, path_type: 1, ..Default::default() });
+    d.episodes.insert(10, PathEpisodeRow { name: "None".into(), world_zone: 5, path_type: 5, ..Default::default() });
     d.missions.insert(35, mission(8, 9, 0, "Either"));
     d.missions.insert(33, PathMissionRow { summary: "Build a depot, $n(target).".into(), ..mission(8, 9, 1, "Exile Depot") });
     d.missions.insert(34, mission(8, 9, 2, "Dominion Depot"));

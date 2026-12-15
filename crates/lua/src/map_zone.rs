@@ -124,9 +124,21 @@ pub struct MapZones {
     continents: HashMap<u32, u32>,
     /// `World.tbl` `type` by `ID`.
     world_types: HashMap<u32, u32>,
-    /// The zone completion manager's entries (`DAT_140c65a20`): `ZoneCompletion.tbl`'s `mapZoneId` and
-    /// `zoneCompletionFactionEnum`, in table order.
-    pub completion: Vec<(u32, u32)>,
+    /// The zone completion manager's entries (`DAT_140c65a20`, `FUN_1404ce7d0`): `ZoneCompletion.tbl` in table
+    /// order.
+    pub completion: Vec<ZoneCompletionRow>,
+}
+
+/// A `ZoneCompletion.tbl` row as `FUN_1404ce7d0` copies it (a 0x2c-byte entry).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ZoneCompletionRow {
+    /// `mapZoneId` (`+0x00`).
+    pub map_zone: u32,
+    /// `zoneCompletionFactionEnum` (`+0x08`): 0 both factions, 1 Exile, 2 Dominion.
+    pub faction: u32,
+    /// The goal per category (`+0x0c + category * 4`): `episodeQuestCount`, `taskQuestCount`, `challengeCount`,
+    /// 0 for the taxi nodes (the table has no column for them), `datacubeCount`, `taleCount`, `journalCount`.
+    pub goals: [u32; 7],
 }
 
 impl MapZones {
@@ -415,7 +427,7 @@ fn all_zone_completion_map_zones(lua: &Lua, _: MultiValue) -> mlua::Result<Multi
     };
     let zones = u.map_zones();
     let out = lua.create_table()?;
-    for &(zone, _) in zones.completion.iter().filter(|&&(_, f)| keep(f)) {
+    for zone in zones.completion.iter().filter(|r| keep(r.faction)).map(|r| r.map_zone) {
         let Some(z) = zones.get(zone) else { continue };
         let t = lua.create_table()?;
         t.set("nMapZoneId", zone)?;

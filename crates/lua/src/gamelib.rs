@@ -279,6 +279,7 @@ impl ApiModule for GameLib {
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;
         crate::zone::add_zone_natives(lua, &t)?;
+        crate::zone_completion::add_zone_completion_natives(lua, &t)?;
         crate::world_state::add_world_state_natives(lua, &t)?;
         crate::keybinding::add_keybinding_natives(lua, &t)?;
         let info = Rc::clone(&self.info);

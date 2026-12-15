@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use openstar_lua::map_zone::{hex_at, hex_corner, zone_edges, MapZoneRow, MapZones};
+use openstar_lua::map_zone::{hex_at, hex_corner, zone_edges, MapZoneRow, MapZones, ZoneCompletionRow};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::zone::ZoneRow;
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, UnitState, Units};
@@ -194,7 +194,10 @@ fn zone_completion_lists_the_players_faction_zones_in_table_order() {
         HashMap::new(),
     );
     // Faction enum 0 is both factions', 1 the Exiles', 2 the Dominion's; zone 9 has no MapZone row.
-    zones.completion = vec![(3, 1), (1, 0), (5, 2), (9, 1)];
+    zones.completion = [(3, 1), (1, 0), (5, 2), (9, 1)]
+        .into_iter()
+        .map(|(map_zone, faction)| ZoneCompletionRow { map_zone, faction, ..Default::default() })
+        .collect();
     let ids = |faction: u32| {
         let units = Units::new(Formulas::from_rows([])).with_map_zones(zones.clone());
         units.insert(PLAYER, UnitState { initial_faction: faction, ..UnitState::default() });
