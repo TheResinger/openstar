@@ -1206,6 +1206,7 @@ impl UserData for Wnd {
         add_grid_methods(m);
         add_progress_methods(m);
         add_cash_methods(m);
+        add_zone_map_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
@@ -2497,6 +2498,27 @@ fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_ze
         width += 2 + text.ceil() as i64 + 1 + ICON_WIDTH;
     }
     Ok(width)
+}
+
+/// The `ZoneMapWindow` class (catalogue table `0x140c59f40`, built by `FUN_1405379e0`); its methods find the zone
+/// map behind the window with `FUN_14052e9b0`. So far only the overlay types.
+fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // FUN_140531cb0: CreateOverlayType(..) bumps the map's overlay type count (`+0x580`, 5 from the constructor
+    // `FUN_140528bd0`) and returns the new count; 5 when the window is not a zone map. **PROVISIONAL**: the type's
+    // colours and sprites (arguments 2..5) are not kept, as no overlay is drawn.
+    m.add_method("CreateOverlayType", |lua, this, _args: Variadic<Value>| {
+        let ui = ui(lua)?;
+        let is_map = ui.tree.borrow().get(this.0).is_some_and(|w| w.class == "ZoneMapWindow");
+        if !is_map {
+            return Ok(5);
+        }
+        let n = match get_prop(lua, this.0, "zone_map_overlay_types")? {
+            Value::Integer(n) => n,
+            _ => 5,
+        } + 1;
+        set_prop(lua, this.0, "zone_map_overlay_types", Value::Integer(n))?;
+        Ok(n)
+    });
 }
 
 /// The `CashWindow` class (catalogue table `0x140c59930`); each method first checks the window is one
