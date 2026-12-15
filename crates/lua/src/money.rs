@@ -352,6 +352,10 @@ impl Units {
 }
 
 /// The attached currency data; empty when none is.
+pub(crate) fn currency_data(lua: &Lua) -> Rc<CurrencyData> {
+    data(lua)
+}
+
 fn data(lua: &Lua) -> Rc<CurrencyData> {
     lua.app_data_ref::<Rc<CurrencyData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
 }

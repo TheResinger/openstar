@@ -1207,6 +1207,7 @@ impl UserData for Wnd {
         add_progress_methods(m);
         add_cash_methods(m);
         add_zone_map_methods(m);
+        add_matrix_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
@@ -2821,6 +2822,15 @@ fn zone_map_pan(lua: &Lua, id: WindowId) -> mlua::Result<(f32, f32)> {
         _ => 0.0,
     };
     Ok((f(get_prop(lua, id, "zone_map_pan_x")?), f(get_prop(lua, id, "zone_map_pan_y")?)))
+}
+
+/// The `MatrixWindow` class (catalogue table `0x140c5e970`, the Primal Matrix).
+fn add_matrix_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // FUN_1406ecd40: the Primal Matrix's currency conversions; any window will do (FUN_1406e8880 only checks the
+    // argument is one).
+    m.add_method("GetResourceConversions", |lua, _this, _args: Variadic<Value>| {
+        crate::resource_conversion::resource_conversions(lua)
+    });
 }
 
 /// Whether `id` is a zone map window (`FUN_14052e9b0`).

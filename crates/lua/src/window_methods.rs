@@ -36,7 +36,7 @@ pub(crate) const WINDOW_CLASS_METHODS: &[&str] = &[
     "GetNodeConnectorSprite", "GetNodeData", "GetNodePathSprite", "GetNodeText",
     "GetObjectRadius", "GetObjectsAt", "GetObjectsAtPoint", "GetPan", "GetParentNode",
     "GetPendingAllocationCount", "GetPointToHexCoord", "GetPresetSliderCodes", "GetProgress",
-    "GetRaceSliderId", "GetRegionsAt", "GetResourceConversions", "GetRevealedHexCount",
+    "GetRaceSliderId", "GetRegionsAt", "GetRevealedHexCount",
     "GetRowCount", "GetSel", "GetSelectedData", "GetSelectedIndex", "GetSelectedNode",
     "GetSelectedText", "GetSliderCodes", "GetSortColumn", "GetSprWhenEmpty", "GetStarterNode",
     "GetText", "GetTotalAllocationCount", "GetTotalBagSlots", "GetTotalCustomizationCost",

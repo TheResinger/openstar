@@ -55,6 +55,8 @@ const HAZARD: &str = "ClientData://DB/Hazard.tbl";
 const CUSTOMER_SURVEY: &str = "ClientData://DB/CustomerSurvey.tbl";
 const ACHIEVEMENT: &str = "ClientData://DB/Achievement.tbl";
 const ZONE_COMPLETION: &str = "ClientData://DB/ZoneCompletion.tbl";
+const RESOURCE_CONVERSION: &str = "ClientData://DB/ResourceConversion.tbl";
+const RESOURCE_CONVERSION_GROUP: &str = "ClientData://DB/ResourceConversionGroup.tbl";
 const ACHIEVEMENT_CATEGORY: &str = "ClientData://DB/AchievementCategory.tbl";
 const CHARACTER_TITLE: &str = "ClientData://DB/CharacterTitle.tbl";
 const CHARACTER_TITLE_CATEGORY: &str = "ClientData://DB/CharacterTitleCategory.tbl";
@@ -288,6 +290,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
         .with_challenge_tables(challenges)
         .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
+        .with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
         .with_archive_tables(fs.map(archive_tables).unwrap_or_default())
         .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
@@ -958,6 +961,56 @@ fn archive_tables(fs: &FileSystem) -> openstar_lua::galactic_archive::ArchiveTab
 /// The one-use schematics `FUN_1405bcf90` keeps by `item2IdMaterial00` (`DAT_140c65b90 + 0xB0`), reduced to the
 /// materials with a `tier` 0 (universal) schematic, which is all `GetUniversalSchematicsOwned` asks of them. Rows
 /// whose output or crit output costs a currency other than Credits are left out, as the loader skips them.
+/// `ResourceConversion.tbl` and `ResourceConversionGroup.tbl`, for the store `FUN_1404ab490` builds.
+fn resource_conversions(fs: &FileSystem) -> openstar_lua::resource_conversion::ResourceConversions {
+    use openstar_lua::resource_conversion::{ResourceConversionRow, ResourceConversions};
+    let rows = table(fs, RESOURCE_CONVERSION)
+        .and_then(|t| {
+            let cols = [
+                "ID",
+                "resourceConversionTypeEnum",
+                "sourceId",
+                "sourceCount",
+                "targetId",
+                "targetCount",
+                "surchargeId",
+                "surchargeCount",
+            ];
+            let [id, kind, sid, scount, tid, tcount, xid, xcount] = columns(&t, RESOURCE_CONVERSION, cols)?;
+            Some(
+                (0..t.row_count)
+                    .map(|r| ResourceConversionRow {
+                        id: t.u32(r, id),
+                        kind: t.u32(r, kind),
+                        source_id: t.u32(r, sid),
+                        source_count: t.u32(r, scount),
+                        target_id: t.u32(r, tid),
+                        target_count: t.u32(r, tcount),
+                        surcharge_id: t.u32(r, xid),
+                        surcharge_count: t.u32(r, xcount),
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let groups = table(fs, RESOURCE_CONVERSION_GROUP)
+        .and_then(|t| {
+            let cols = [
+                "ID",
+                "resourceConversionId00",
+                "resourceConversionId01",
+                "resourceConversionId02",
+                "resourceConversionId03",
+                "resourceConversionId04",
+                "resourceConversionId05",
+            ];
+            let [id, c0, c1, c2, c3, c4, c5] = columns(&t, RESOURCE_CONVERSION_GROUP, cols)?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), [c0, c1, c2, c3, c4, c5].map(|c| t.u32(r, c)))).collect())
+        })
+        .unwrap_or_default();
+    ResourceConversions::new(rows, groups)
+}
+
 fn crafting_tables(fs: &FileSystem) -> openstar_lua::crafting::CraftingTables {
     let mut out = openstar_lua::crafting::CraftingTables::default();
     let off_credits: std::collections::HashSet<u32> = table(fs, ITEM2)

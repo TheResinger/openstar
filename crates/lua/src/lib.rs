@@ -63,6 +63,7 @@ pub mod hazard;
 pub mod chat;
 pub mod costume;
 pub mod guild;
+pub mod resource_conversion;
 pub mod reward_track;
 pub mod mail;
 mod stored;
