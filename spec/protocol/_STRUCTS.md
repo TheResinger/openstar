@@ -2283,22 +2283,22 @@ Inline in `read FUN_14007bfb0`, fixed 35 bits (`0x23`), in-memory size `0x08`. E
 
 ## CharacterFriendEntry
 
-`read FUN_14009bd70`, `wstring` + 146 bits, in-memory size 0x28. Element of [0x03BE FriendshipSnapshot](0x03BE-FriendshipSnapshot.md) and body of [0x03B5 FriendshipAdded](0x03B5-FriendshipAdded.md) (`read FUN_14009bf00`); stored in `world + 0x6aa0` and exposed by `FriendshipLib.GetList` / `GetById` (`FUN_1405da9f0` / `FUN_1405dab80`). Added 2026-11-18.
+`read FUN_14009bd70`, `wstring` + 146 bits, in-memory size 0x28. Element of [0x03BE FriendshipSnapshot](0x03BE-FriendshipSnapshot.md) and body of [0x03B5 FriendshipAdded](0x03B5-FriendshipAdded.md) (`read FUN_14009bf00`); copied by `FUN_1405da9f0` into a `0x118`-byte entry on the list at `world + 0x6a90` and exposed by `FriendshipLib.GetList` / `GetById` (`FUN_1405dab80`). Added 2026-11-18; corrected 2026-12-14 (list address; Lua `nId` is the client counter the entry gets at `+0x08`, not this uuid).
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 64 | u64 | `friendship_uuid` | 64-bit social entry ID (`+0x00`, Lua `nId`; values `< 0x0001000000000000` set Lua `bTemporary = true`, e.g. session-only ignore/rival) |
+| 0 | 64 | u64 | `friendship_uuid` | 64-bit social entry ID (`+0x00`, also entry `+0x00`; values `< 0x0001000000000000` set Lua `bTemporary = true`, e.g. session-only ignore/rival) |
 | 1 | struct | ItemCharacterIdentity | `character` | target `(realm_id, character_id)` (`+0x08..+0x17`, resolved via character name cache `0x0597`/`0x0599`) |
 | 2 | str | wstring | `note` | player's note for this friend/ignore/rival (`+0x18`, Lua `strNote`) |
 | 3 | 4 | bits | `friendship_type` | relationship bitmask/enum (`+0x20`: `0` = Friend (`bFriend`), `1` = Ignore (`bIgnore`), `3` = Rival (`bRival`), `4` = Friend + Rival (`bFriend` & `bRival`)) |
 
 ## CharacterFriendInvite
 
-`read FUN_14009bfd0`, two `wstring`s + 202 bits, in-memory size 0x40. Element of [0x03BA FriendshipInvitesSnapshot](0x03BA-FriendshipInvitesSnapshot.md); stored in `world + 0x6b08` by `FUN_1405e05d0` and exposed by `FriendshipLib.GetInviteList` (`FUN_1405db4d0` / `FUN_1405db6b0`). Added 2026-11-18.
+`read FUN_14009bfd0`, two `wstring`s + 202 bits, in-memory size 0x40. Element of [0x03BA FriendshipInvitesSnapshot](0x03BA-FriendshipInvitesSnapshot.md); copied by `FUN_1405db4d0` (from `FUN_1405e05d0`) into an `0x80`-byte invite on the list at `world + 0x6a98` and exposed by `FriendshipLib.GetInviteList` (`FUN_1405db6b0`). Added 2026-11-18; corrected 2026-12-14 (list address; Lua `nId` is the client counter at invite `+0x00`, the uuid sits at `+0x10`; `fDaysUntilExpired` is counted from a timestamp `FUN_1401e82f0` sets at `+0x08`).
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 64 | u64 | `invite_uuid` | 64-bit character friend invite ID (`+0x00`, Lua `nId`) |
+| 0 | 64 | u64 | `invite_uuid` | 64-bit character friend invite ID (`+0x00`; invite `+0x10`) |
 | 1 | struct | ItemCharacterIdentity | `inviter` | inviter `(realm_id, character_id)` (`+0x08..+0x17`, resolves `strRealmName`) |
 | 2 | 3 | bits | `seen_state` | `0` = unseen (`bIsNew = true`), non-zero (`2` set locally by `FUN_1405de890`) = seen (`+0x18`) |
 | 3 | 32 | f32 | `days_until_expired` | days remaining until invite expires (`+0x1c`, `FUN_14006c1c0`, Lua `fDaysUntilExpired`) |

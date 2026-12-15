@@ -11,7 +11,7 @@ date: 2026-11-18
 
 # 0x03BA FriendshipInvitesSnapshot (S2C)
 
-Delivers incoming character-level friend invitations (`CharacterFriendInvite[]`), storing them in `world + 0x6b08` and firing `FriendshipInvitesRecieved`.
+Delivers incoming character-level friend invitations (`CharacterFriendInvite[]`), adding each invite whose `invite_uuid` is new to the friendship manager (`world + 0x6838`) and firing `FriendshipInvitesRecieved(tNewInvites)` with a table of the new invites (`FUN_1405db6b0` each).
 
 **Where in the flow:** world entry and in world: sent at login and whenever a new character friend request arrives.
 
@@ -27,3 +27,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`u16 count`, `CharacterFriendInvite[count]` via `FUN_14009c100`) and handler `FUN_1405e05d0` (`FriendshipInvitesRecieved` — client spelling `'Recieved'`) are `[code][lua]`-proven.
+- Corrected 2026-12-14 from `FUN_1405e05d0` / `FUN_1405db4d0` / `FUN_14070d6e0`: each new invite (`0x80` bytes) gets `nId` = `++mgr[+0x288]` (the counter the character entries share) and is pushed at the head of the list at `mgr + 0x260` (`world + 0x6a98`, next at `+0x68`) that `FriendshipLib.GetInviteList` walks (newest first); it is hashed by `nId` (`+0xc8`) and uuid (`+0xf0`). The earlier `world + 0x6b08` was wrong.

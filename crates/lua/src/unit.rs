@@ -300,6 +300,8 @@ pub struct Units {
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
+    /// The friendship manager's character lists (`friendship`).
+    pub(crate) friendships: crate::friendship::FriendshipCell,
     /// The chat manager's emote commands, one per `Emotes.tbl` row (`chat`).
     pub(crate) emotes: Vec<String>,
     /// The chat manager's channels (`chat`).
@@ -433,6 +435,7 @@ impl Units {
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             hazards: RefCell::default(),
+            friendships: RefCell::default(),
             emotes: Vec::new(),
             chat: RefCell::default(),
             mail: RefCell::default(),

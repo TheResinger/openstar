@@ -33,7 +33,7 @@ pub struct StoreFlags {
 }
 
 impl Units {
-    /// Applies `msg` if it is 0x0987 or 0x0989; returns whether it was.
+    /// Applies `msg` if it is 0x0987 or 0x0989 (or a friendship message); returns whether it was.
     pub(crate) fn apply_storefront(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::StoreCatalogReady(_) => {
@@ -45,7 +45,7 @@ impl Units {
                 self.store.set(StoreFlags { dirty: true, ..self.store.get() });
                 self.fire("StoreCatalogUpdated", vec![]);
             }
-            _ => return false,
+            other => return self.apply_friendship(other),
         }
         true
     }
