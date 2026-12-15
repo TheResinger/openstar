@@ -107,3 +107,16 @@ fn group_members_are_friendly_unless_flagged() {
     units.apply(&AnyMessage::UnitPvpFlagsUpdate(UnitPvpFlagsUpdate { unit_id: 1, pvp_flags: 1 }));
     assert_eq!(disposition(&rt, 1, 2), 0);
 }
+
+#[test]
+fn the_base_faction_is_the_initial_one_with_a_faction2_row() {
+    let (rt, units) = runtime();
+    let m = RegisterWorldUnit { unit_id: 1, field_d4: DOMINION, field_d8: EXILES, kind_body_08: creature(), ..Default::default() };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+    register(&units, 2, 999, creature());
+    rt.lua().globals().set("A", LuaUnit(1)).unwrap();
+    rt.lua().globals().set("B", LuaUnit(2)).unwrap();
+    rt.lua().globals().set("C", LuaUnit(0x99)).unwrap();
+    let got = rt.eval("t", "return A:GetBaseFaction(), B:GetBaseFaction(), C:GetBaseFaction()").unwrap();
+    assert_eq!(got.iter().map(|v| v.as_i64()).collect::<Vec<_>>(), [Some(EXILES.into()), Some(0), None]);
+}

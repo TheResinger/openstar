@@ -120,9 +120,11 @@ fn rarity_and_archetype_without_a_record() {
     let (rt, units) = runtime();
     register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
     rt.lua().globals().set("U", LuaUnit(0x10)).unwrap();
-    assert_eq!(eval(&rt, "return U:IsRare(), U:GetArchetype()"), ["Boolean(false)", "Nil"]);
+    assert_eq!(eval(&rt, "return U:IsRare(), U:IsElite(), U:GetArchetype()"), ["Boolean(false)", "Boolean(false)", "Nil"]);
     rt.lua().globals().set("U", LuaUnit(0x99)).unwrap();
     assert_eq!(eval(&rt, "return U:GetArchetype()"), ["Nil"]);
-    let err = rt.eval("t", "return U:IsRare()").unwrap_err().to_string();
-    assert!(err.contains("invalid unit"), "{err}");
+    for call in ["return U:IsRare()", "return U:IsElite()"] {
+        let err = rt.eval("t", call).unwrap_err().to_string();
+        assert!(err.contains("invalid unit"), "{err}");
+    }
 }

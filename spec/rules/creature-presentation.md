@@ -371,7 +371,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
     - `0x00000004`: `HideLevel` (`GetLevel` returns `nil` -> `"??"`/blank level).
     - `0x00000010`: Rare. **`Unit:IsRare()` (`FUN_1406568b0`) does not read this word**: it tests bit `0x10` of the creature record's own copy of `Creature2.uiFlags` (`def + 0x94`, `FUN_1404852b0` @ `0x140485317`), so a `0x0889` update does not change it; `false` without a record, "invalid unit" for a missing unit `[code]`.
     - `0x00000020`: **`HideNameplate`** (`Unit:ShouldShowNamePlate()` returns `false` for creatures).
-    - `0x00000040`: **`IsElite`** (`Unit:IsElite()` `FUN_1406567d0` returns `true`).
+    - `0x00000040`: Elite. Like `IsRare`, **`Unit:IsElite()` (`FUN_1406567d0`) reads the creature record's copy** (`def + 0x94`), not this word `[code]`.
     - `0x00000080`: Conditional interactability gate (`FUN_14046c6a0`).
     - `0x00000100`: **Fake-Dead / Corpse Presentation** (toggling on sets `unit + 0x1348 = 1`, `health = 0`, and zeroes vital/resource floats without killing a non-mortal prop; toggling off restores `unit + 0x1348 = 0`).
     - `0x00001000`: **`NoGib`** (prevents `FinishingMoveDeathVisual` gibbing on critical kills in `FUN_1405d79f0`).
@@ -390,7 +390,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
   - `0 = Solo` (`ID 1..6`, `groupValue = 0`), `1 = Group` (`ID 7..12`, `groupValue = 5`), `2 = SmallRaid` (`ID 13..18`, `groupValue = 20`), `3 = LargeRaid` (`ID 19..24`, `groupValue = 40`) `[code][table][lua]`.
 - **`Unit:GetGroupValue()` (`FUN_140656a80`)**: returns `Creature2Difficulty.groupValue` (`+0x14`: `0`, `5`, `20`, or `40`), displayed as the `"5+"` / `"20+"` / `"40+"` badge on `TargetFrame.lua` and `Nameplates.lua` `[code][table][lua]`.
 - **`Unit:GetCreatureRisk()` (`FUN_140654ff0`)**: maps `Rank` `0..1 -> 1` (Low), `2..3 -> 2` (Medium), `4..5 -> 3` (High) `[code]`.
-- **`Unit:IsElite()` (`FUN_1406567d0`)**: returns `true` iff `(unit.uiFlags & 0x40) != 0 || archetypeId == 12 (Elite) || archetypeId == 31 (MiniBoss)` `[code][table]`.
+- **`Unit:IsElite()` (`FUN_1406567d0`)**: returns `true` iff the unit has a creature record and `(def.uiFlags & 0x40) != 0` (`def + 0x94`) or its `Creature2ArcheType` row (`FUN_1401f60a0` on `def + 0x10`; no row reads as `0x20`) is `12` (Elite) or `31` (MiniBoss); `false` without a record, "invalid unit" for a missing unit `[code][table]`.
 - **`Unit:GetArchetype()` (`FUN_14064a260`)**: `{ idArchetype = ID, strIcon = icon }` of the `Creature2ArcheType` row at `def + 0x10` (`FUN_1401f60a0`); `nil` for a missing unit, no creature record, or no row. Earlier note: exposes `Creature2ArcheType.tbl` localized name and icon (`Nameplates.lua` suppresses `"icon_archetype_blank"` on row `20 = Minion`) `[code][table][lua]`.
 - **Phase-1 "Prime" Terminology Note `[code][lua]`**: Build 16042 (`1.5.1.16042`, Drop 6 / F2P) predates the Primal Matrix `PrimeLevel` creature-scaling table (only dungeon/raid leaderboard structs carry a `prime_level` field, which is `0` in Phase 1). In Phase-1 UI (`TargetFrame.lua` `ktRankDescriptions`), "Prime" / Champion-tier creatures are represented via `Rank 3..5` (`Champion`, `Superior`, `Elite`), `groupValue >= 5` (`5+` Group / `20+` Raid), `IsElite()`, and `IsRare()` `[code][lua]`.
 
@@ -414,6 +414,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
 
 - **Dynamic Creature Faction (`FUN_14046c580` & `0x0262` / [0x0935 UnitStatFloat](../protocol/0x0935-UnitStatFloat.md)) `[code][table]`**:
   - Each `CUnit` holds base faction `unit + 0x110` (`0x0262.initial_faction_id`) and effective faction `unit + 0x118` (`0x0262.faction_id`).
+  - `Unit:GetBaseFaction()` (`FUN_140653480`): `nil` for a missing unit or while `unit + 0x28` (0x0889 `flags_28`) has bit `0x08`; else the base faction object's id (vtable `+0x18`), `0` without one `[code]`.
   - `Creature2` also supports up to 4 client-evaluated faction overrides (`def + 0xc0`: 4 pairs of `(prerequisiteId, faction2Id)` at `Creature2 + 0x3c..0x58`; fallback `Creature2.factionId` `+0x190`, ultimate fallback `GF 414` = `8` / code fallback `169`) `[code][table]`.
 - **Disposition (`Unit:GetDispositionTo(other)`, `FUN_14045a950`) `[code][table]`**:
   Returns `Unit.CodeEnumDisposition`: **`0 = Hostile`**, **`1 = Neutral`**, **`2 = Friendly`**, **`3 = Unknown`**. The Lua wrapper `FUN_140654830` returns `3` unless both arguments are known units, and when the argument is the local player it asks from the player's side (`FUN_14045a950(player, self.id)`). `FUN_14045a950(unit, other_id)` returns `1` for an unknown `other`, then takes each side's controller (`FUN_14047dca0`: the unit if `unit + 0x80` is `20` / `23`, else its owner `unit + 0x2b0` when that is one) and, in this order `[code]`:

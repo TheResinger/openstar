@@ -141,6 +141,27 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         let flags = u.creatures.as_ref().filter(|_| creature != 0).and_then(|c| c.ui_flags(creature));
         Ok(flags.is_some_and(|f| f & 0x10 != 0))
     });
+    // FUN_1406567d0: bit 0x40 of the creature record's `uiFlags` (`+0x94`), or its `Creature2ArcheType` row being 12
+    // (Elite) or 31 (MiniBoss); false without a record. A missing unit raises "invalid unit".
+    m.add_method("IsElite", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Err(mlua::Error::runtime("invalid unit")) };
+        let Some(creature) = u.get(this.0).map(|s| s.creature_id) else {
+            return Err(mlua::Error::runtime("invalid unit"));
+        };
+        let Some(c) = u.creatures.as_ref().filter(|c| creature != 0 && c.ui_flags(creature).is_some()) else {
+            return Ok(false);
+        };
+        let flagged = c.ui_flags(creature).is_some_and(|f| f & 0x40 != 0);
+        Ok(flagged || matches!(c.archetype(creature), Some((12 | 31, _))))
+    });
+    // FUN_140653480: the id of the unit's base faction object (`unit + 0x110`, vtable `+0x18`), made from 0x0262's
+    // `initial_faction_id` when `Faction2` has it, else 0; nil for a missing unit. **PROVISIONAL**: the client also
+    // answers nil while the unit has flag 0x8 at `unit + 0x28` (0x0889), which this state does not model.
+    m.add_method("GetBaseFaction", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let known = |f: u32| u.factions.as_ref().is_some_and(|t| t.has(f));
+        Ok(u.get(this.0).map(|s| if known(s.initial_faction) { s.initial_faction } else { 0 }))
+    });
     // FUN_14064a260: `{ idArchetype, strIcon }` of the creature record's `Creature2ArcheType` row (`+0x10`); nil for
     // a missing unit, one without a record, or an archetype with no row.
     m.add_method("GetArchetype", |lua, this, ()| {
