@@ -5,7 +5,10 @@ use std::rc::Rc;
 
 use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_rules::Formulas;
-use openstar_lua::openstar_wire::{AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit};
+use openstar_lua::openstar_wire::{
+    AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, SpellGo, SpellStart, SpellTargetInfo,
+    StanceChanged,
+};
 use openstar_lua::prerequisite::{compare, PrerequisiteEntry, PrerequisiteRow};
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
@@ -71,4 +74,54 @@ fn comparisons() {
     for (c, a, v, want) in table {
         assert_eq!(compare(c, a, v), want, "comparison {c}: {a} vs {v}");
     }
+}
+
+/// A cast of `spell` by the player with a target node on it.
+fn cast_on_player(units: &Units, casting_id: u32, spell: u32) {
+    units.apply(&AnyMessage::SpellStart(SpellStart {
+        casting_id,
+        spell4_id: spell,
+        caster_unit_id: PLAYER,
+        target_unit_id: PLAYER,
+        ..Default::default()
+    }));
+    units.apply(&AnyMessage::SpellGo(SpellGo {
+        casting_id,
+        targets: vec![SpellTargetInfo { unit_id: PLAYER, ..Default::default() }],
+        ..Default::default()
+    }));
+}
+
+#[test]
+fn current_innate_follows_the_stance() {
+    let (rt, units) = runtime();
+    const ACTIVE: &str = "require 'GameLib' return GameLib.IsCurrentInnateAbilityActive()";
+    assert_eq!(eval(&rt, ACTIVE), ["Boolean(false)"], "no player");
+    let m = RegisterWorldUnit {
+        unit_id: PLAYER,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::RegisterWorldUnit(m));
+    units.set_player(Some(PLAYER));
+    units.update(PLAYER, |u| {
+        u.class_id = STALKER;
+        u.level = 6;
+    });
+
+    // Unselected (index 4) reads the second passive.
+    cast_on_player(&units, 1, 45058);
+    assert_eq!(eval(&rt, ACTIVE), ["Boolean(true)"]);
+
+    drop(units.drain_ui_events());
+    let stance = |i| units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: i }));
+    stance(1);
+    assert_eq!(eval(&rt, ACTIVE), ["Boolean(false)"], "tier 1's active 46074 is not on the player");
+    cast_on_player(&units, 2, 46074);
+    assert_eq!(eval(&rt, ACTIVE), ["Boolean(true)"]);
+    // Tier 2 needs level 10: ignored, no event.
+    stance(2);
+    assert_eq!(eval(&rt, ACTIVE), ["Boolean(true)"]);
+    let names: Vec<_> = units.drain_ui_events().iter().map(|e| e.name).collect();
+    assert_eq!(names, ["StanceChanged"]);
 }

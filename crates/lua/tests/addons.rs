@@ -514,3 +514,30 @@ fn window_class_globals_carry_their_enums() {
     assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixNodeVisualType.Mixed == 4"));
     assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixNodeState.Completed == 3"));
 }
+
+#[test]
+fn update_fires_next_frame_and_every_fourth_frame_count() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"Frames, Counts = 0, {}
+               local A = {}
+               function A:OnLoad()
+                   Apollo.RegisterEventHandler("NextFrame", "OnNextFrame", self)
+                   Apollo.RegisterEventHandler("FrameCount", "OnFrameCount", self)
+               end
+               function A:OnNextFrame(...) Frames = Frames + 1 + select('#', ...) * 100 end
+               function A:OnFrameCount(n) Counts[#Counts + 1] = n end
+               Apollo.RegisterAddon(A)"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.load_addons();
+    for _ in 0..9 {
+        rt.update(0.016);
+    }
+    assert_eq!(global::<i64>(&rt, "Frames"), 9, "once a frame, with no arguments");
+    assert_eq!(global::<String>(&rt, "table.concat(Counts, ',')"), "4,8");
+}

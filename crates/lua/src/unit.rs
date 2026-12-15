@@ -300,6 +300,9 @@ pub struct Units {
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The customer survey manager (`customer_survey`).
     pub(crate) surveys: crate::customer_survey::SurveyCell,
+    /// The local player's alternate (focus) target, `world + 0x6400`: what `Unit:SetAlternateTarget` sets and
+    /// `Unit:GetAlternateTarget` reads (0: none).
+    pub(crate) alternate_target: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
     /// The friendship manager's character lists (`friendship`).
@@ -383,6 +386,8 @@ pub struct Units {
     pub(crate) prerequisites: crate::prerequisite::Prerequisites,
     /// Each class's innate tiers from `Class.tbl` (`innate`).
     pub(crate) class_innates: HashMap<u32, crate::innate::ClassInnate>,
+    /// The innate record's current index (`world + 0x6d90` `+0x30`), [`crate::innate::UNSELECTED`] until 0x019F.
+    pub(crate) innate_index: Cell<usize>,
     pub(crate) mounts: crate::collectibles::MountData,
     pub(crate) action_slot_prerequisites: Vec<u32>,
     /// The local player's XP and Elder Points (`crate::xp`).
@@ -469,6 +474,7 @@ impl Units {
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
+            alternate_target: std::cell::Cell::new(0),
             hazards: RefCell::default(),
             friendships: RefCell::default(),
             emotes: Vec::new(),
@@ -511,6 +517,7 @@ impl Units {
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
             class_innates: HashMap::new(),
+            innate_index: Cell::new(crate::innate::UNSELECTED),
             mounts: Default::default(),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),
@@ -644,6 +651,8 @@ impl Units {
 
     pub fn set_player(&self, id: Option<u32>) {
         self.player.set(id);
+        // 0x019B rebuilds the innate record (`FUN_1403c9f30`), whose index starts unselected.
+        self.innate_index.set(crate::innate::UNSELECTED);
     }
 
     /// How many units are known.
@@ -665,6 +674,8 @@ impl Units {
         *self.abilities.borrow_mut() = Abilities::default();
         self.cooldowns.borrow_mut().clear();
         self.threat.borrow_mut().clear();
+        // PROVISIONAL: the focus target is kept on the world, whose units are gone.
+        self.alternate_target.set(0);
         self.world_changed();
     }
 
@@ -920,6 +931,33 @@ fn add_combat_state<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         let Some(target) = u.get(this.0).map(|s| s.target) else { return Ok(Value::Nil) };
         let Some(tot) = u.get(target).map(|s| s.target) else { return Ok(Value::Nil) };
         push_unit(lua, &u, tot)
+    });
+    // 0x140652ce0: whatever unit it is called on, the local player's alternate target (`world + 0x6400`), nil
+    // when unknown.
+    m.add_method("GetAlternateTarget", |lua, _, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        push_unit(lua, &u, u.alternate_target.get())
+    });
+    // 0x140652d00: on a known unit, sets the alternate target to the argument's id (0 for anything that is not a
+    // known unit) when there is a local player (`world + 0x6490`, **PROVISIONAL** reading) and it changes, and fires
+    // `AlternateTargetUnitChanged` with that unit (format "U": nil for none). On an unknown unit it returns false;
+    // otherwise it pushes nothing, so Lua returns the top of the stack, its last argument.
+    m.add_function("SetAlternateTarget", |lua, args: mlua::Variadic<Value>| {
+        let Some(u) = units(lua) else { return Ok(Value::Boolean(false)) };
+        let unit_id = |v: Option<&Value>| match v {
+            Some(Value::UserData(ud)) => ud.borrow::<LuaUnit>().ok().map(|x| x.0).filter(|id| u.get(*id).is_some()),
+            _ => None,
+        };
+        if unit_id(args.first()).is_none() {
+            return Ok(Value::Boolean(false));
+        }
+        let id = unit_id(args.get(1)).unwrap_or(0);
+        if u.player().is_some() && u.alternate_target.get() != id {
+            u.alternate_target.set(id);
+            let arg = u.unit_arg(id);
+            u.fire("AlternateTargetUnitChanged", vec![arg]);
+        }
+        Ok(args.last().cloned().unwrap_or(Value::Nil))
     });
 }
 

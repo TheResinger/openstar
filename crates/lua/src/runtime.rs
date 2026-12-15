@@ -31,7 +31,13 @@ pub struct LuaRuntime {
     lua: Lua,
     modules: HashSet<&'static str>,
     profiler: Rc<RefCell<Profiler>>,
+    /// The UI's frame count (`ui + 0x30`, which FUN_1400e74a0 increments each frame).
+    frames: std::cell::Cell<u32>,
 }
+
+/// `FrameCount` fires every this many frames: FUN_1400e74a0 divides by `DAT_140c3c480[min(*DAT_140c63750,
+/// DAT_140c3c470)]`, whose two reachable entries (`DAT_140c3c470` is 1) are both 4.
+const FRAME_COUNT_PERIOD: u32 = 4;
 
 impl LuaRuntime {
     /// A runtime with the profiler configured from the environment
@@ -58,6 +64,7 @@ impl LuaRuntime {
             lua,
             modules: HashSet::new(),
             profiler,
+            frames: std::cell::Cell::new(0),
         };
         // The base environment's libraries (FUN_140119860), in every environment.
         rt.register(Apollo)?;
@@ -394,9 +401,26 @@ impl LuaRuntime {
         Ok(self.host.fire(&self.lua, event, &args))
     }
 
-    /// Advance timers by `dt` seconds and poll addons still loading
-    /// asynchronously. Call once per frame, before [`end_frame`](Self::end_frame).
+    /// Fire the frame's events, advance timers by `dt` seconds and poll
+    /// addons still loading asynchronously. Call once per frame, before
+    /// [`end_frame`](Self::end_frame).
+    ///
+    /// The UI's frame (FUN_1400e74a0) counts the frame, fires `NextFrame` (no
+    /// arguments) and, every [`FRAME_COUNT_PERIOD`] frames, `FrameCount` with
+    /// the count, before the rest of its work. Both fire only while
+    /// `DAT_140c3c440[min(*DAT_140c63750, DAT_140c3c430)]` is 0, which both of
+    /// its reachable entries are.
     pub fn update(&self, dt: f64) {
+        let frame = self.frames.get().wrapping_add(1);
+        self.frames.set(frame);
+        let none = MultiValue::new();
+        self.host.fire(&self.lua, "NextFrame", &none);
+        if frame % FRAME_COUNT_PERIOD == 0 {
+            match (frame as i64).into_lua_multi(&self.lua) {
+                Ok(args) => drop(self.host.fire(&self.lua, "FrameCount", &args)),
+                Err(e) => log::warn!(target: "lua", "FrameCount: {e}"),
+            }
+        }
         self.host.advance_timers(&self.lua, dt);
         self.poll_async_loads();
     }
