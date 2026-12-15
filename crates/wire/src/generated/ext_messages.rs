@@ -293,6 +293,35 @@ impl Message for CountdownTimer {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0102 GalacticArchiveReset (S2C).
+///
+/// Spec: `spec/protocol/0x0102-GalacticArchiveReset.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_14049a790 (world dispatcher case 0x1403ef631)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GalacticArchiveReset {
+}
+
+impl Wire for GalacticArchiveReset {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for GalacticArchiveReset {
+    const OPCODE: u16 = 0x0102;
+    const NAME: &'static str = "GalacticArchiveReset";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0103 GalacticArchiveUnlockRequest (C2S).
 ///
 /// Spec: `spec/protocol/0x0103-GalacticArchiveUnlockRequest.md` (status derived).
@@ -689,6 +718,35 @@ impl Message for PublicEventTeamChange {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x013D PvpFlagCooldownClear (S2C).
+///
+/// Spec: `spec/protocol/0x013D-PvpFlagCooldownClear.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `inline in FUN_1403ec6a0 (world dispatcher case 0x1403efcae)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PvpFlagCooldownClear {
+}
+
+impl Wire for PvpFlagCooldownClear {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for PvpFlagCooldownClear {
+    const OPCODE: u16 = 0x013D;
+    const NAME: &'static str = "PvpFlagCooldownClear";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x013E PvpFlagCooldownSet (S2C).
 ///
 /// Spec: `spec/protocol/0x013E-PvpFlagCooldownSet.md` (status derived).
@@ -756,6 +814,35 @@ impl Message for RapidTransportRequest {
     const OPCODE: u16 = 0x0141;
     const NAME: &'static str = "RapidTransportRequest";
     const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x014D RepairItemCompleted (S2C).
+///
+/// Spec: `spec/protocol/0x014D-RepairItemCompleted.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `inline in FUN_1403ec6a0 (world dispatcher case 0x1403ed28c)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RepairItemCompleted {
+}
+
+impl Wire for RepairItemCompleted {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RepairItemCompleted {
+    const OPCODE: u16 = 0x014D;
+    const NAME: &'static str = "RepairItemCompleted";
+    const DIRECTION: Direction = Direction::S2c;
 }
 
 /// 0x0153 ResetSingleInstance (C2S).
@@ -959,6 +1046,35 @@ impl Message for TogglePvpFlags {
     const DIRECTION: Direction = Direction::C2s;
 }
 
+/// 0x0178 PlayAlertSound (S2C).
+///
+/// Spec: `spec/protocol/0x0178-PlayAlertSound.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1403c9b30 (world dispatcher case 0x1403ed299)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlayAlertSound {
+}
+
+impl Wire for PlayAlertSound {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for PlayAlertSound {
+    const OPCODE: u16 = 0x0178;
+    const NAME: &'static str = "PlayAlertSound";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x017A ActivateToggledSpell (C2S).
 ///
 /// Spec: `spec/protocol/0x017A-ActivateToggledSpell.md` (status derived).
@@ -1112,6 +1228,35 @@ impl Wire for VanityPetUnlocked {
 impl Message for VanityPetUnlocked {
     const OPCODE: u16 = 0x01AE;
     const NAME: &'static str = "VanityPetUnlocked";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x023B PetFlairCleared (S2C).
+///
+/// Spec: `spec/protocol/0x023B-PetFlairCleared.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1403a96e0 (world dispatcher case 0x1403f0e88)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PetFlairCleared {
+}
+
+impl Wire for PetFlairCleared {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for PetFlairCleared {
+    const OPCODE: u16 = 0x023B;
+    const NAME: &'static str = "PetFlairCleared";
     const DIRECTION: Direction = Direction::S2c;
 }
 
@@ -1434,6 +1579,35 @@ impl Message for CostumeItemUnlockBatchResult {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0269 RequestCREDDExchangeInfo (C2S).
+///
+/// Spec: `spec/protocol/0x0269-RequestCREDDExchangeInfo.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_1407123c0 (CREDDExchangeLib.RequestExchangeInfo)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestCREDDExchangeInfo {
+}
+
+impl Wire for RequestCREDDExchangeInfo {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RequestCREDDExchangeInfo {
+    const OPCODE: u16 = 0x0269;
+    const NAME: &'static str = "RequestCREDDExchangeInfo";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x033E CustomerSurveyRequest (S2C).
 ///
 /// Spec: `spec/protocol/0x033E-CustomerSurveyRequest.md` (status derived).
@@ -1712,6 +1886,64 @@ impl Wire for RequestCommodityInfo {
 impl Message for RequestCommodityInfo {
     const OPCODE: u16 = 0x03E6;
     const NAME: &'static str = "RequestCommodityInfo";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x03EC RequestOwnedCommodityOrders (C2S).
+///
+/// Spec: `spec/protocol/0x03EC-RequestOwnedCommodityOrders.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_14075f110 (MarketplaceLib.RequestOwnedCommodityOrders)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestOwnedCommodityOrders {
+}
+
+impl Wire for RequestOwnedCommodityOrders {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RequestOwnedCommodityOrders {
+    const OPCODE: u16 = 0x03EC;
+    const NAME: &'static str = "RequestOwnedCommodityOrders";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x03ED RequestOwnedItemAuctions (C2S).
+///
+/// Spec: `spec/protocol/0x03ED-RequestOwnedItemAuctions.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_1407607f0 (MarketplaceLib.RequestOwnedItemAuctions)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestOwnedItemAuctions {
+}
+
+impl Wire for RequestOwnedItemAuctions {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RequestOwnedItemAuctions {
+    const OPCODE: u16 = 0x03ED;
+    const NAME: &'static str = "RequestOwnedItemAuctions";
     const DIRECTION: Direction = Direction::C2s;
 }
 
@@ -2183,6 +2415,35 @@ impl Message for MatchingEligibilityUpdate {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x05D3 MatchVoteSurrenderInitiate (C2S).
+///
+/// Spec: `spec/protocol/0x05D3-MatchVoteSurrenderInitiate.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_14076a7a0 (MatchingGameLib.InitiateVoteToSurrender) -> FUN_1405c1480`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchVoteSurrenderInitiate {
+}
+
+impl Wire for MatchVoteSurrenderInitiate {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for MatchVoteSurrenderInitiate {
+    const OPCODE: u16 = 0x05D3;
+    const NAME: &'static str = "MatchVoteSurrenderInitiate";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x05E5 PvpDeathmatchPoolUpdate (S2C).
 ///
 /// Spec: `spec/protocol/0x05E5-PvpDeathmatchPoolUpdate.md` (status derived).
@@ -2430,6 +2691,64 @@ impl Message for PvpRatingUpdate {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x060D MatchVoteKickCanceled (S2C).
+///
+/// Spec: `spec/protocol/0x060D-MatchVoteKickCanceled.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1405c1ea0 (world dispatcher case 0x1403efb81)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchVoteKickCanceled {
+}
+
+impl Wire for MatchVoteKickCanceled {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for MatchVoteKickCanceled {
+    const OPCODE: u16 = 0x060D;
+    const NAME: &'static str = "MatchVoteKickCanceled";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0612 MatchVoteKickFailed (S2C).
+///
+/// Spec: `spec/protocol/0x0612-MatchVoteKickFailed.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1405c1f00 (world dispatcher case 0x1403efb9b)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchVoteKickFailed {
+}
+
+impl Wire for MatchVoteKickFailed {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for MatchVoteKickFailed {
+    const OPCODE: u16 = 0x0612;
+    const NAME: &'static str = "MatchVoteKickFailed";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0616 MatchVoteKickResult (S2C).
 ///
 /// Spec: `spec/protocol/0x0616-MatchVoteKickResult.md` (status derived).
@@ -2464,6 +2783,93 @@ impl Wire for MatchVoteKickResult {
 impl Message for MatchVoteKickResult {
     const OPCODE: u16 = 0x0616;
     const NAME: &'static str = "MatchVoteKickResult";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x061A MatchVoteKickSucceeded (S2C).
+///
+/// Spec: `spec/protocol/0x061A-MatchVoteKickSucceeded.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1405c1f60 (world dispatcher case 0x1403efbb5)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchVoteKickSucceeded {
+}
+
+impl Wire for MatchVoteKickSucceeded {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for MatchVoteKickSucceeded {
+    const OPCODE: u16 = 0x061A;
+    const NAME: &'static str = "MatchVoteKickSucceeded";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x061F MatchVoteSurrenderEnd (S2C).
+///
+/// Spec: `spec/protocol/0x061F-MatchVoteSurrenderEnd.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1405c2310 (world dispatcher case 0x1403efc06)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchVoteSurrenderEnd {
+}
+
+impl Wire for MatchVoteSurrenderEnd {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for MatchVoteSurrenderEnd {
+    const OPCODE: u16 = 0x061F;
+    const NAME: &'static str = "MatchVoteSurrenderEnd";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0621 MatchVoteSurrenderBegin (S2C).
+///
+/// Spec: `spec/protocol/0x0621-MatchVoteSurrenderBegin.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1405c21d0 (world dispatcher case 0x1403efbec)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchVoteSurrenderBegin {
+}
+
+impl Wire for MatchVoteSurrenderBegin {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for MatchVoteSurrenderBegin {
+    const OPCODE: u16 = 0x0621;
+    const NAME: &'static str = "MatchVoteSurrenderBegin";
     const DIRECTION: Direction = Direction::S2c;
 }
 
@@ -2916,6 +3322,35 @@ impl Message for GenericMapNodeSelect {
     const DIRECTION: Direction = Direction::C2s;
 }
 
+/// 0x0759 StoryPanelDialogHide (S2C).
+///
+/// Spec: `spec/protocol/0x0759-StoryPanelDialogHide.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `0x1403ee72a (inline in FUN_1403ec6a0 -> FUN_1400ea3e0)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoryPanelDialogHide {
+}
+
+impl Wire for StoryPanelDialogHide {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for StoryPanelDialogHide {
+    const OPCODE: u16 = 0x0759;
+    const NAME: &'static str = "StoryPanelDialogHide";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x07A5 PlayerLevelUpBroadcastRequest (C2S).
 ///
 /// Spec: `spec/protocol/0x07A5-PlayerLevelUpBroadcastRequest.md` (status derived).
@@ -3121,6 +3556,35 @@ impl Message for SummonVanityPet {
     const OPCODE: u16 = 0x082F;
     const NAME: &'static str = "SummonVanityPet";
     const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x083C WorldSessionResetTrigger (S2C).
+///
+/// Spec: `spec/protocol/0x083C-WorldSessionResetTrigger.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_14043e580 (world dispatcher case 0x1403efdc0)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorldSessionResetTrigger {
+}
+
+impl Wire for WorldSessionResetTrigger {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for WorldSessionResetTrigger {
+    const OPCODE: u16 = 0x083C;
+    const NAME: &'static str = "WorldSessionResetTrigger";
+    const DIRECTION: Direction = Direction::S2c;
 }
 
 /// 0x0848 MapTrackedUnitDisable (S2C).

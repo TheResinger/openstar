@@ -68,6 +68,13 @@ impl Arb for CountdownTimer {
     }
 }
 
+impl Arb for GalacticArchiveReset {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
 impl Arb for GalacticArchiveUnlockRequest {
     fn arb(g: &mut Gen) -> Self {
         let f_article_id = g.uint(14) as u16;
@@ -154,6 +161,13 @@ impl Arb for PublicEventTeamChange {
     }
 }
 
+impl Arb for PvpFlagCooldownClear {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
 impl Arb for PvpFlagCooldownSet {
     fn arb(g: &mut Gen) -> Self {
         let f_cooldown_ms = g.uint(32) as u32;
@@ -166,6 +180,13 @@ impl Arb for RapidTransportRequest {
         let f_taxi_node_id = g.uint(14) as u16;
         let f_client_cast_id = g.uint(32) as u32;
         Self { taxi_node_id: f_taxi_node_id, client_cast_id: f_client_cast_id }
+    }
+}
+
+impl Arb for RepairItemCompleted {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
     }
 }
 
@@ -213,6 +234,13 @@ impl Arb for TogglePvpFlags {
     }
 }
 
+impl Arb for PlayAlertSound {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
 impl Arb for ActivateToggledSpell {
     fn arb(g: &mut Gen) -> Self {
         let f_spell_or_slot_id = g.uint(18) as u32;
@@ -244,6 +272,13 @@ impl Arb for VanityPetUnlocked {
     fn arb(g: &mut Gen) -> Self {
         let f_spell4_id = g.uint(18) as u32;
         Self { spell4_id: f_spell4_id }
+    }
+}
+
+impl Arb for PetFlairCleared {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
     }
 }
 
@@ -315,6 +350,13 @@ impl Arb for CostumeItemUnlockBatchResult {
     }
 }
 
+impl Arb for RequestCREDDExchangeInfo {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
 impl Arb for CustomerSurveyRequest {
     fn arb(g: &mut Gen) -> Self {
         let f_survey_type = g.uint(14) as u16;
@@ -373,6 +415,20 @@ impl Arb for RequestCommodityInfo {
     fn arb(g: &mut Gen) -> Self {
         let f_item_id = g.uint(18) as u32;
         Self { item_id: f_item_id }
+    }
+}
+
+impl Arb for RequestOwnedCommodityOrders {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
+impl Arb for RequestOwnedItemAuctions {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
     }
 }
 
@@ -478,6 +534,13 @@ impl Arb for MatchingEligibilityUpdate {
     }
 }
 
+impl Arb for MatchVoteSurrenderInitiate {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
 impl Arb for PvpDeathmatchPoolUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_team1_lives_remaining = g.uint(32) as u32;
@@ -531,11 +594,46 @@ impl Arb for PvpRatingUpdate {
     }
 }
 
+impl Arb for MatchVoteKickCanceled {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
+impl Arb for MatchVoteKickFailed {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
 impl Arb for MatchVoteKickResult {
     fn arb(g: &mut Gen) -> Self {
         let f_result_code = g.uint(6) as u8;
         let f_cooldown_ms = g.uint(32) as u32;
         Self { result_code: f_result_code, cooldown_ms: f_cooldown_ms }
+    }
+}
+
+impl Arb for MatchVoteKickSucceeded {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
+impl Arb for MatchVoteSurrenderEnd {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
+impl Arb for MatchVoteSurrenderBegin {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
     }
 }
 
@@ -637,6 +735,13 @@ impl Arb for GenericMapNodeSelect {
     }
 }
 
+impl Arb for StoryPanelDialogHide {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
+    }
+}
+
 impl Arb for PlayerLevelUpBroadcastRequest {
     fn arb(g: &mut Gen) -> Self {
         let f_level = g.uint(32) as u32;
@@ -679,6 +784,13 @@ impl Arb for SummonVanityPet {
     fn arb(g: &mut Gen) -> Self {
         let f_pet_spell4_base_id = g.uint(18) as u32;
         Self { pet_spell4_base_id: f_pet_spell4_base_id }
+    }
+}
+
+impl Arb for WorldSessionResetTrigger {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
     }
 }
 

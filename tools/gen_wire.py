@@ -139,6 +139,9 @@ def field_rows(text):
         out.append(cells)
     if not out:
         raise Skip("no fields")
+    # A message with no payload is written as one 0-bit `(empty)` row.
+    if len(out) == 1 and out[0][3].strip("`") == "(empty)" and out[0][1].strip("`") == "0":
+        return []
     return out
 
 
@@ -333,6 +336,8 @@ def emit_message(msg):
     L.append(f"    const MIN_BITS: usize = {min_bits(msg)};")
     L.append("")
     L.append("    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {")
+    if not msg.fields:
+        L.append("        let _ = w;")
     for f in msg.fields:
         n = rid(f.name)
         path = f"{msg.name}.{f.name}"
@@ -368,6 +373,8 @@ def emit_message(msg):
     L.append("    }")
     L.append("")
     L.append("    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {")
+    if not msg.fields:
+        L.append("        let _ = r;")
     for f in msg.fields:
         if f.kind == "uint":
             cast = "" if f.rust == "u64" else f" as {f.rust}"
@@ -431,6 +438,8 @@ def emit_ext_arb(msgs):
     for m in msgs:
         out.append(f"impl Arb for {m.name} {{")
         out.append("    fn arb(g: &mut Gen) -> Self {")
+        if not m.fields:
+            out.append("        let _ = g;")
         for f in m.fields:
             if f.kind == "uint":
                 cast = "" if f.rust == "u64" else f" as {f.rust}"

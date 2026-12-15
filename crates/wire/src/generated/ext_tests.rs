@@ -45,6 +45,11 @@ fn roundtrip_0100_countdown_timer() {
 }
 
 #[test]
+fn roundtrip_0102_galactic_archive_reset() {
+    roundtrip::<GalacticArchiveReset>();
+}
+
+#[test]
 fn roundtrip_0103_galactic_archive_unlock_request() {
     roundtrip::<GalacticArchiveUnlockRequest>();
 }
@@ -95,6 +100,11 @@ fn roundtrip_013a_public_event_team_change() {
 }
 
 #[test]
+fn roundtrip_013d_pvp_flag_cooldown_clear() {
+    roundtrip::<PvpFlagCooldownClear>();
+}
+
+#[test]
 fn roundtrip_013e_pvp_flag_cooldown_set() {
     roundtrip::<PvpFlagCooldownSet>();
 }
@@ -102,6 +112,11 @@ fn roundtrip_013e_pvp_flag_cooldown_set() {
 #[test]
 fn roundtrip_0141_rapid_transport_request() {
     roundtrip::<RapidTransportRequest>();
+}
+
+#[test]
+fn roundtrip_014d_repair_item_completed() {
+    roundtrip::<RepairItemCompleted>();
 }
 
 #[test]
@@ -135,6 +150,11 @@ fn roundtrip_0173_toggle_pvp_flags() {
 }
 
 #[test]
+fn roundtrip_0178_play_alert_sound() {
+    roundtrip::<PlayAlertSound>();
+}
+
+#[test]
 fn roundtrip_017a_activate_toggled_spell() {
     roundtrip::<ActivateToggledSpell>();
 }
@@ -152,6 +172,11 @@ fn roundtrip_01a4_elder_points_gained() {
 #[test]
 fn roundtrip_01ae_vanity_pet_unlocked() {
     roundtrip::<VanityPetUnlocked>();
+}
+
+#[test]
+fn roundtrip_023b_pet_flair_cleared() {
+    roundtrip::<PetFlairCleared>();
 }
 
 #[test]
@@ -187,6 +212,11 @@ fn roundtrip_0252_contract_good_quality_changed() {
 #[test]
 fn roundtrip_0258_costume_item_unlock_batch_result() {
     roundtrip::<CostumeItemUnlockBatchResult>();
+}
+
+#[test]
+fn roundtrip_0269_request_c_r_e_d_d_exchange_info() {
+    roundtrip::<RequestCREDDExchangeInfo>();
 }
 
 #[test]
@@ -227,6 +257,16 @@ fn roundtrip_03cb_friendship_type_updated() {
 #[test]
 fn roundtrip_03e6_request_commodity_info() {
     roundtrip::<RequestCommodityInfo>();
+}
+
+#[test]
+fn roundtrip_03ec_request_owned_commodity_orders() {
+    roundtrip::<RequestOwnedCommodityOrders>();
+}
+
+#[test]
+fn roundtrip_03ed_request_owned_item_auctions() {
+    roundtrip::<RequestOwnedItemAuctions>();
 }
 
 #[test]
@@ -295,6 +335,11 @@ fn roundtrip_05b8_matching_eligibility_update() {
 }
 
 #[test]
+fn roundtrip_05d3_match_vote_surrender_initiate() {
+    roundtrip::<MatchVoteSurrenderInitiate>();
+}
+
+#[test]
 fn roundtrip_05e5_pvp_deathmatch_pool_update() {
     roundtrip::<PvpDeathmatchPoolUpdate>();
 }
@@ -325,8 +370,33 @@ fn roundtrip_05ed_pvp_rating_update() {
 }
 
 #[test]
+fn roundtrip_060d_match_vote_kick_canceled() {
+    roundtrip::<MatchVoteKickCanceled>();
+}
+
+#[test]
+fn roundtrip_0612_match_vote_kick_failed() {
+    roundtrip::<MatchVoteKickFailed>();
+}
+
+#[test]
 fn roundtrip_0616_match_vote_kick_result() {
     roundtrip::<MatchVoteKickResult>();
+}
+
+#[test]
+fn roundtrip_061a_match_vote_kick_succeeded() {
+    roundtrip::<MatchVoteKickSucceeded>();
+}
+
+#[test]
+fn roundtrip_061f_match_vote_surrender_end() {
+    roundtrip::<MatchVoteSurrenderEnd>();
+}
+
+#[test]
+fn roundtrip_0621_match_vote_surrender_begin() {
+    roundtrip::<MatchVoteSurrenderBegin>();
 }
 
 #[test]
@@ -390,6 +460,11 @@ fn roundtrip_0754_generic_map_node_select() {
 }
 
 #[test]
+fn roundtrip_0759_story_panel_dialog_hide() {
+    roundtrip::<StoryPanelDialogHide>();
+}
+
+#[test]
 fn roundtrip_07a5_player_level_up_broadcast_request() {
     roundtrip::<PlayerLevelUpBroadcastRequest>();
 }
@@ -417,6 +492,11 @@ fn roundtrip_081d_spline_keep_alive_query() {
 #[test]
 fn roundtrip_082f_summon_vanity_pet() {
     roundtrip::<SummonVanityPet>();
+}
+
+#[test]
+fn roundtrip_083c_world_session_reset_trigger() {
+    roundtrip::<WorldSessionResetTrigger>();
 }
 
 #[test]
