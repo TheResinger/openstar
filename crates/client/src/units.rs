@@ -45,6 +45,7 @@ const EPISODE_QUEST: &str = "ClientData://DB/EpisodeQuest.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
+const HAZARD: &str = "ClientData://DB/Hazard.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
@@ -150,6 +151,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let mut path_data = openstar_lua::path_episode::PathData::default();
     let mut bug_categories = Vec::new();
+    let mut hazards = Vec::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -172,6 +174,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 map_zones = map_zone_tables(fs, &text);
                 path_data = path_tables(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
+                hazards = hazard_rows(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -223,6 +226,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_bug_categories(bug_categories)
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
+        .with_hazards(hazards)
         .with_quest_data(fs.map(quest_tables).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
@@ -590,6 +594,27 @@ fn bug_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<ope
         .filter_map(|(id, subcategories)| {
             let name = text(*names.get(&id)?);
             Some(openstar_lua::bug_report::BugCategory { id, name, subcategories })
+        })
+        .collect()
+}
+
+/// `Hazard.tbl`, the fields the hazard manager's records (`FUN_1404a5620`) and `HazardsLib.GetHazardActiveList` read.
+fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lua::hazard::HazardRow> {
+    let Some(t) = table(fs, HAZARD) else { return Vec::new() };
+    let Some([id, tooltip, flags, kind, t0, t1, t2]) = columns(
+        &t,
+        HAZARD,
+        ["ID", "localizedTextIdTooltip", "flags", "hazardTypeEnum", "meterThreshold00", "meterThreshold01", "meterThreshold02"],
+    ) else {
+        return Vec::new();
+    };
+    (0..t.row_count)
+        .map(|r| openstar_lua::hazard::HazardRow {
+            id: t.u32(r, id),
+            tooltip: text(t.u32(r, tooltip)),
+            flags: t.u32(r, flags),
+            hazard_type: t.u32(r, kind),
+            thresholds: [t.f32(r, t0), t.f32(r, t1), t.f32(r, t2)],
         })
         .collect()
 }

@@ -31,4 +31,5 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`u32`, `HazardMarkerPoint[]`, `u32`, `HazardMarkerPoint[]`) and `FUN_1404a67a0` copying into `mgr + 0x88` and `mgr + 0x80` are `[code]`-proven; C2S writer `FUN_1400ab4d0` has zero xrefs.
-- Unproven: exact UI distinction between `mgr + 0x88` and `mgr + 0x80` point sets; marked `[inferred]`.
+- `FUN_1404a60e0` (the `fMaxValue` of `HazardsLib.GetHazardActiveList`, `FUN_140754600`) reads both lists as (scale, offset) pairs, not points: `mgr+0x88` indexed by hazard id, `mgr+0x80` by the active entry's `hazard_type` (`+0x04`), giving `id.x * type.x * entry.meter_max + id.z + type.z`. `[code]` (2026-12-14).
+- Unproven: the lists' contents before the first 0x010B (the manager's constructor was not read).

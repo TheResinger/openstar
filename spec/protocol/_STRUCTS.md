@@ -1915,8 +1915,8 @@ Inline in `read FUN_14008eb30`, fixed 46 bits (`0x2e`), in-memory size `0x08`. E
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 32 | f32 | `x` | first map/world coordinate (`+0x00`, `FUN_14006c1c0`) |
-| 1 | 32 | f32 | `z` | second map/world coordinate (`+0x04`, `FUN_14006c1c0`) |
+| 0 | 32 | f32 | `x` | multiplicative scale on a hazard's meter max (`+0x00`, `FUN_14006c1c0`; read by `FUN_1404a60e0`) |
+| 1 | 32 | f32 | `z` | additive offset on a hazard's meter max (`+0x04`, `FUN_14006c1c0`; read by `FUN_1404a60e0`) |
 | 2 | 1 | bool | `flag` | 1-bit marker flag (`+0x08`) |
 
 ## CharacterTitleEntry
