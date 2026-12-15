@@ -318,6 +318,8 @@ pub struct Units {
     pub(crate) hazards: crate::hazard::HazardCell,
     /// The achievement manager (`achievement`).
     pub(crate) achievements: crate::achievement::AchievementCell,
+    /// The player's titles (`character_title`).
+    pub(crate) titles: crate::character_title::TitleCell,
     /// The friendship manager's character lists (`friendship`).
     pub(crate) friendships: crate::friendship::FriendshipCell,
     /// The chat manager's emote commands, one per `Emotes.tbl` row (`chat`).
@@ -414,6 +416,8 @@ pub enum ClientRequest {
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
     Target(TargetUnitChanged),
+    /// 0x078E, from `CharacterTitle.SetTitle` (`FUN_14072c8c0`).
+    SetCharacterTitle(openstar_wire::SetCharacterTitle),
     /// 0x057C, from `GameLib.LeavePendingRemovalInstance` (`FUN_1406f56f0`).
     LeavePendingRemoval(openstar_wire::LeavePendingRemovalInstance),
     /// 0x07CC, from `GameLib.RequestRewardUpdate` (`FUN_140636ba0`).
@@ -492,6 +496,7 @@ impl Units {
             alternate_target: std::cell::Cell::new(0),
             hazards: RefCell::default(),
             achievements: RefCell::default(),
+            titles: RefCell::default(),
             friendships: RefCell::default(),
             emotes: Vec::new(),
             chat: RefCell::default(),

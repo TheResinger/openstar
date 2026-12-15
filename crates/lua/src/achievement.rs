@@ -104,7 +104,7 @@ impl Units {
         let (records, revoke) = match msg {
             AnyMessage::AchievementList(m) => (&m.achievements, false),
             AnyMessage::AchievementUpdate(m) => (&m.achievements, m.flag),
-            other => return self.apply_hazard(other),
+            other => return self.apply_character_title(other),
         };
         let mut a = self.achievements.borrow_mut();
         for r in records {

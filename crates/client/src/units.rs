@@ -50,6 +50,8 @@ const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const HAZARD: &str = "ClientData://DB/Hazard.tbl";
 const CUSTOMER_SURVEY: &str = "ClientData://DB/CustomerSurvey.tbl";
 const ACHIEVEMENT: &str = "ClientData://DB/Achievement.tbl";
+const CHARACTER_TITLE: &str = "ClientData://DB/CharacterTitle.tbl";
+const CHARACTER_TITLE_CATEGORY: &str = "ClientData://DB/CharacterTitleCategory.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
@@ -180,6 +182,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut path_data = openstar_lua::path_episode::PathData::default();
     let mut bug_categories = Vec::new();
     let mut hazards = Vec::new();
+    let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
     let mut chat_channels = Vec::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
@@ -207,6 +210,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 path_data = path_tables(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
+                titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
                 chat_channels = chat_channel_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
@@ -271,6 +275,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_hazards(hazards)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
         .with_achievements(fs.map(achievement_rows).unwrap_or_default())
+        .with_titles(titles.0, titles.1)
         .with_emotes(emotes)
         .with_chat_channels(chat_channels)
         .with_quest_data(fs.map(quest_tables).unwrap_or_default())
@@ -668,6 +673,42 @@ fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lu
             thresholds: [t.f32(r, t0), t.f32(r, t1), t.f32(r, t2)],
         })
         .collect()
+}
+
+/// `CharacterTitle.tbl` and `CharacterTitleCategory.tbl`'s name texts, which the player's titles
+/// (`character_title`) read.
+fn title_tables(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> (HashMap<u32, openstar_lua::TitleRow>, HashMap<u32, String>) {
+    let mut rows = HashMap::new();
+    if let Some(t) = table(fs, CHARACTER_TITLE) {
+        if let Some([id, category, title, lifetime, flags, schedule]) = columns(
+            &t,
+            CHARACTER_TITLE,
+            ["ID", "characterTitleCategoryId", "localizedTextIdTitle", "lifeTimeSeconds", "playerTitleFlagsEnum", "scheduleId"],
+        ) {
+            for r in 0..t.row_count {
+                let row = openstar_lua::TitleRow {
+                    category: t.u32(r, category),
+                    title: text(t.u32(r, title)),
+                    lifetime_seconds: t.u32(r, lifetime),
+                    flags: t.u32(r, flags),
+                    schedule: t.u32(r, schedule),
+                };
+                rows.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    let mut categories = HashMap::new();
+    if let Some(t) = table(fs, CHARACTER_TITLE_CATEGORY) {
+        if let Some([id, name]) = columns(&t, CHARACTER_TITLE_CATEGORY, ["ID", "localizedTextId"]) {
+            for r in 0..t.row_count {
+                categories.insert(t.u32(r, id), text(t.u32(r, name)));
+            }
+        }
+    }
+    (rows, categories)
 }
 
 /// `Achievement.tbl`'s `flags` and `achievementPointEnum` by `ID`, which the achievement points

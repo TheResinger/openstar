@@ -1926,9 +1926,9 @@ Inline in `read FUN_14008eb30`, fixed 46 bits (`0x2e`), in-memory size `0x08`. E
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 14 | bits | `title_id` | `CharacterTitle.tbl` row ID (`+0x00`, `maxid = 1236`, stored at `entry + 0x08`) |
-| 1 | 1 | bool | `flag_04` | 1-bit state flag (`+0x04`, stored at `entry + 0x14`) |
-| 2 | 1 | bool | `revoked` | `1` = revoked/unusable (`+0x08`, stored at `entry + 0x18` / `tree_node + 0x3c`, matching `revoked = 1` in `0x018A`) |
-| 3 | 32 | u32 | `lifetime_remaining_ms` | remaining title lifetime in milliseconds (`+0x0c`, stored at `entry + 0x10`; `0` = permanent) |
+| 1 | 1 | bool | `flag_04` | `+0x04`, stored at `entry + 0x14` (`tree_node + 0x3c`): the bit 0x018A's revoke sets; while set the title is unusable (`FUN_1403d6d10`) |
+| 2 | 1 | bool | `revoked` | `+0x08`, stored at `entry + 0x18` (`tree_node + 0x40`). Despite the name, `FUN_1403d6d10` reads it as what lets a title with a `scheduleId` be used; 0x018A's revoke sets field 1, not this one (`FUN_140615f20`, `FUN_1403ca390`) |
+| 3 | 32 | u32 | `lifetime_remaining_ms` | remaining title lifetime in milliseconds (`+0x0c`, stored at `entry + 0x10`, with the client clock at arrival at `entry + 0x0c`; only read when the row's `lifeTimeSeconds` is non-zero) |
 
 ## ChallengeEntry
 

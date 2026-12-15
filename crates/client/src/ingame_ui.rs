@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use openstar_lua::{
     AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
-    AchievementsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
+    AchievementsLib, CharacterTitleLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
     FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
     GuildTypeLib, HazardsLib, HousingLib, ItemLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
@@ -142,6 +142,9 @@ pub(crate) fn register_ingame_libs(
     }
     if let Err(e) = runtime.register(GalacticArchiveEntryLib) {
         log::warn!("GalacticArchiveEntry unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CharacterTitleLib) {
+        log::warn!("CharacterTitle unavailable: {e}");
     }
     if let Err(e) = runtime.register(AchievementsLib) {
         log::warn!("AchievementsLib unavailable: {e}");
@@ -273,6 +276,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::Resurrect(m) => net.send(&m),
         ClientRequest::Target(m) => net.send(&m),
         ClientRequest::LeavePendingRemoval(m) => net.send(&m),
+        ClientRequest::SetCharacterTitle(m) => net.send(&m),
         ClientRequest::RequestRewardUpdate(m) => net.send(&m),
         ClientRequest::PlayerPreference(m) => net.send(&m),
         ClientRequest::IgnoreDuels(m) => net.send(&m),
