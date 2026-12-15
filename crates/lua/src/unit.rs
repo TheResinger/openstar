@@ -811,6 +811,7 @@ impl UserData for LuaUnit {
         add_cast_bar(m);
         add_combat_state(m);
         crate::buff::add_buff_methods(m);
+        crate::item::add_inventory_methods(m);
         crate::death::add_death_methods(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);

@@ -6,8 +6,9 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, ItemAdd, ItemDurability, ItemLocation, ItemMove, ItemRecord, ItemRemove, ItemStackCount,
+    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
-use openstar_lua::{Item2Row, ItemData, ItemKindRow, ItemLib, LuaRuntime, MoneyLib, Units};
+use openstar_lua::{Item2Row, ItemData, ItemKindRow, ItemLib, LuaRuntime, LuaUnit, MoneyLib, Units};
 
 const SWORD: u32 = 1001;
 const POTION: u32 = 2002;
@@ -232,5 +233,34 @@ fn equality_and_exchange_items() {
              return m:IsExchangeType(), m:GetExchangeItem():GetItemId(), Money.new():GetExchangeItem()"
         ),
         ["Boolean(true)", "Integer(2002)", "Nil"]
+    );
+}
+
+#[test]
+fn player_inventory_items() {
+    let (rt, units) = runtime();
+    let m = RegisterWorldUnit {
+        unit_id: 7,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+    add(&units, record(0x10, SWORD, 0, 0, 0));
+    add(&units, record(0x20, POTION, 1, 5, 2));
+    add(&units, record(0x30, SWORD, 1, 2, 0));
+    rt.lua().globals().set("me", LuaUnit(7)).unwrap();
+    rt.lua().globals().set("other", LuaUnit(8)).unwrap();
+    // Not the player yet: nothing.
+    assert_eq!(eval(&rt, "return #me:GetInventoryItems()"), ["Integer(0)"]);
+    units.set_player(Some(7));
+    // The inventory (location 1) in slot order, not the equipped item.
+    assert_eq!(
+        eval(
+            &rt,
+            "local l = me:GetInventoryItems() \
+             return #l, l[1].itemInBag:GetItemId(), l[2].itemInBag:GetItemId(), l[2].itemInBag:GetStackCount(), \
+                #other:GetInventoryItems()"
+        ),
+        ["Integer(2)", "Integer(1001)", "Integer(2002)", "Integer(2)", "Integer(0)"]
     );
 }

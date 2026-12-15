@@ -27,6 +27,9 @@ use crate::unit::{units, Units};
 /// The location of the ability list in an item record (not an item).
 pub const ABILITY_LOCATION: u16 = 4;
 
+/// Location 1, the inventory: the container at world `+0xb8` (`spec/protocol/_BANK.md`).
+pub const INVENTORY_LOCATION: u16 = 1;
+
 /// The containers `GetItemFromInventoryLoc` looks in (`FUN_140416080`).
 const LOOKUP_LOCATIONS: [u16; 7] = [0, 1, 2, 10, 5, 8, 9];
 
@@ -618,4 +621,23 @@ mod tests {
         let charged = Item2Row { max_charges: 5, ..row };
         assert_eq!(ItemDef::build(&charged, Some(&stackable), None, None, &HashMap::new()).max_stack, 1);
     }
+}
+
+/// `Unit:GetInventoryItems` (`FUN_14065ccd0`): for the local player, `{ { itemInBag = <Game.ItemData> }, ... }` with
+/// one entry per occupied slot of the inventory container (world `+0xb8`, `FUN_1403d6710`) in slot order; an empty
+/// table for any other unit or one the client does not know.
+pub(crate) fn add_inventory_methods<M: UserDataMethods<crate::unit::LuaUnit>>(m: &mut M) {
+    m.add_method("GetInventoryItems", |lua, this, ()| {
+        let list = lua.create_table()?;
+        let Some(u) = units(lua) else { return Ok(list) };
+        if u.player() != Some(this.0) || u.get(this.0).is_none() {
+            return Ok(list);
+        }
+        for i in u.items().into_iter().filter(|i| i.location == INVENTORY_LOCATION) {
+            let e = lua.create_table()?;
+            e.set("itemInBag", LuaItem::Instance(i.guid))?;
+            list.raw_push(e)?;
+        }
+        Ok(list)
+    });
 }
