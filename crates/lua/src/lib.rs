@@ -83,6 +83,7 @@ pub mod ui_event;
 mod vector;
 pub mod window;
 mod window_methods;
+pub mod xp;
 
 pub use addon::{AddonSource, Toc};
 pub use apollo::{Apollo, ApolloTimerLib};

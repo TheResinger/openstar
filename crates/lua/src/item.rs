@@ -390,7 +390,10 @@ impl Units {
                     i.slot = (m.inventory_id & 0xff) as u32;
                 }
             }
-            _ => return false,
+            other => {
+                drop(inv);
+                return self.apply_xp(other);
+            }
         }
         true
     }

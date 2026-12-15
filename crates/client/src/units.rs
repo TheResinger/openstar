@@ -21,6 +21,7 @@ const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl
 const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
 const SPELL4_THRESHOLDS: &str = "ClientData://DB/Spell4Thresholds.tbl";
 const SPELL_LEVEL: &str = "ClientData://DB/SpellLevel.tbl";
+const XP_PER_LEVEL: &str = "ClientData://DB/XpPerLevel.tbl";
 const SPELL4_SERVICE_TOKEN_COST: &str = "ClientData://DB/Spell4ServiceTokenCost.tbl";
 const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
 const CREATURE_LEVEL: &str = "ClientData://DB/CreatureLevel.tbl";
@@ -205,6 +206,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
         .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
+        .with_xp_levels(fs.map(xp_levels).unwrap_or_default())
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
@@ -407,6 +409,13 @@ fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInn
 
 /// `ActionSlotPrereq.tbl`'s `(slotIndex, prerequisiteIdUnlock)` rows, for `ActionSetLib.IsSlotUnlocked`. The client
 /// refuses a table of more than 12 rows (`FUN_1404aaba0`).
+/// `XpPerLevel.tbl` in row order: (`ID`, `minXpForLevel`), for the XP globals (`xp.rs`, `FUN_140029820`).
+fn xp_levels(fs: &FileSystem) -> Vec<(u32, u32)> {
+    let Some(t) = table(fs, XP_PER_LEVEL) else { return Vec::new() };
+    let Some([id, min]) = columns(&t, XP_PER_LEVEL, ["ID", "minXpForLevel"]) else { return Vec::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, min))).collect()
+}
+
 fn action_slot_prerequisites(fs: &FileSystem) -> Vec<(u32, u32)> {
     let Some(t) = table(fs, ACTION_SLOT_PREREQ) else { return Vec::new() };
     let Some([slot, prereq]) = columns(&t, ACTION_SLOT_PREREQ, ["slotIndex", "prerequisiteIdUnlock"]) else {

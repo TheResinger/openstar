@@ -92,7 +92,7 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         })?,
         // FUN_14050c1d0: the unit under the mouse (`world + 0x64c4`). Nothing is under a mouse here, so nothing.
         "GetMouseOverUnit" => lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
-        _ => return Ok(None),
+        other => return crate::xp::global(lua, other),
     };
     Ok(Some(f))
 }

@@ -64,7 +64,7 @@ fn the_simple_globals_answer_as_the_client_does() {
 #[test]
 fn an_unbuilt_global_names_its_native() {
     let rt = runtime();
-    let out = eval(&rt, "local ok, err = pcall(GetXp) return ok, err");
+    let out = eval(&rt, "local ok, err = pcall(GetConColor) return ok, err");
     assert_eq!(out[0], "Boolean(false)");
-    assert!(out[1].contains("_G.GetXp is not implemented (client FUN_14050cac0)"), "{}", out[1]);
+    assert!(out[1].contains("_G.GetConColor is not implemented (client FUN_14050be00)"), "{}", out[1]);
 }
