@@ -1,4 +1,5 @@
-//! Riders and vehicles from 0x086F / 0x08C7 / 0x089B, and `GameLib.GetPlayerTaxiUnit`.
+//! Riders and vehicles from 0x086F / 0x08C7 / 0x089B, `GameLib.GetPlayerTaxiUnit`, `Unit:IsMounted` and
+//! `Unit:IsInVehicle`.
 
 use std::rc::Rc;
 
@@ -10,10 +11,11 @@ const PLAYER: u32 = 1;
 const OTHER: u32 = 2;
 const TAXI: u32 = 50;
 const MOUNT: u32 = 51;
+const VEHICLE: u32 = 52;
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     let units = Rc::new(Units::new(Formulas::from_rows([])));
-    for (id, kind) in [(PLAYER, 20), (OTHER, 20), (TAXI, 9), (MOUNT, 7)] {
+    for (id, kind) in [(PLAYER, 20), (OTHER, 20), (TAXI, 9), (MOUNT, 7), (VEHICLE, 3)] {
         units.insert(id, UnitState { kind, ..Default::default() });
     }
     units.set_player(Some(PLAYER));
@@ -78,4 +80,21 @@ fn a_mount_is_not_a_taxi_and_an_unknown_vehicle_seats_no_one() {
     assert!(units.get(MOUNT).unwrap().seats.is_empty());
     add(&units, 99, 0, 0, OTHER);
     assert_eq!(units.get(OTHER).unwrap().riding, (0, 0, 0));
+}
+
+#[test]
+fn is_mounted_and_is_in_vehicle_read_the_ridden_units_kind() {
+    let (rt, units) = runtime();
+    let q = "local p, o = GameLib.GetUnitById(1), GameLib.GetUnitById(2) \
+             return p:IsMounted(), p:IsInVehicle(), o:IsMounted(), o:IsInVehicle()";
+    let get = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", q).unwrap());
+    let all_false = "MultiValue([Boolean(false), Boolean(false), Boolean(false), Boolean(false)])";
+    assert_eq!(get(&rt), all_false);
+    units.apply(&AnyMessage::UnitMountLink(UnitMountLink { unit_id: PLAYER, vehicle_unit_id: MOUNT, unknown_8: 0, unknown_c: 0 }));
+    add(&units, VEHICLE, 0, 0, OTHER);
+    assert_eq!(get(&rt), "MultiValue([Boolean(true), Boolean(false), Boolean(false), Boolean(true)])");
+    // A taxi is neither.
+    units.apply(&AnyMessage::UnitMountLink(UnitMountLink { unit_id: PLAYER, vehicle_unit_id: TAXI, unknown_8: 0, unknown_c: 0 }));
+    remove(&units, VEHICLE, OTHER);
+    assert_eq!(get(&rt), all_false);
 }

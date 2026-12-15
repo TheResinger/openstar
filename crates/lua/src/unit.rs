@@ -828,6 +828,13 @@ fn add_combat_state<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // 0x1406612c0 / 0x140661360: false for a missing unit.
     m.add_method("IsTagged", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged(this.0))));
     m.add_method("IsTaggedByMe", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged_by_me(this.0))));
+    // FUN_140661900 / FUN_140661880: whether the unit rides a mount (kind 7) / a vehicle (kind 3) (`vehicle`).
+    m.add_method("IsMounted", |lua, this, ()| {
+        Ok(units(lua).is_some_and(|u| u.rides_kind(this.0, crate::vehicle::KIND_MOUNT)))
+    });
+    m.add_method("IsInVehicle", |lua, this, ()| {
+        Ok(units(lua).is_some_and(|u| u.rides_kind(this.0, crate::vehicle::KIND_VEHICLE)))
+    });
     // 0x140653e20: false for a missing unit or a state past 27.
     m.add_method("IsInCCState", |lua, this, state: i64| {
         Ok(units(lua).is_some_and(|u| (0..28).contains(&state) && u.in_cc_state(this.0, state as u8)))

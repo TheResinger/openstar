@@ -9,6 +9,8 @@
 //! - 0x089B UnitMountLink (`FUN_14047b710`): only the rider's link, and `Mount(true)` for the local player when the
 //!   vehicle is non-zero.
 //! - `GetPlayerTaxiUnit` (`FUN_1406f7190` -> `FUN_14039def0`): the unit the player rides when it is a taxi (kind 9).
+//! - `Unit:IsMounted` (`FUN_140661900`) / `Unit:IsInVehicle` (`FUN_140661880`): whether the unit rides a known unit
+//!   of kind 7 (a mount) / 3 (a vehicle).
 //!
 //! PROVISIONAL / not done: 0x0262's inline passengers, the seat type's model posture, camera and takeoff sound, the
 //! vehicle's `vtable + 0x20` check (taken as true for every kind 9 unit), and whether a detaching 0x089B fires
@@ -22,6 +24,10 @@ use crate::unit::{push_unit, units, Units};
 
 /// `unit + 0x80` of a taxi.
 pub const KIND_TAXI: u32 = 9;
+/// `unit + 0x80` of a mount.
+pub const KIND_MOUNT: u32 = 7;
+/// `unit + 0x80` of a vehicle.
+pub const KIND_VEHICLE: u32 = 3;
 /// The seat type 0x08C7 leaves on a rider.
 const NO_SEAT: u32 = 3;
 
@@ -69,6 +75,11 @@ impl Units {
         if self.set_riding(m.unit_id, riding) && self.player() == Some(m.unit_id) && m.vehicle_unit_id != 0 {
             self.fire("Mount", vec![EventArg::Bool(true)]);
         }
+    }
+
+    /// Whether `unit` rides a known unit of `kind` (`unit + 0xc0`, then its `+0x80`).
+    pub fn rides_kind(&self, unit: u32, kind: u32) -> bool {
+        self.get(unit).and_then(|u| self.get(u.riding.0)).is_some_and(|v| v.kind == kind)
     }
 
     /// `FUN_14039def0`: the taxi the player rides.
