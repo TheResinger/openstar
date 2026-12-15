@@ -16,7 +16,7 @@ use crate::unit::Units;
 /// `ItemLocation.location` of an ability record.
 const ABILITY_LOCATION: u16 = 4;
 /// Specs in the Ability Book; 0x017B's `spec_index` 4 means all of them.
-const SPECS: usize = 4;
+pub(crate) const SPECS: usize = 4;
 
 /// One entry of the active ability list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,19 @@ impl Units {
                 Ability { index, spell4_base_id, tier, spell4_id: self.spells.spell4_for(spell4_base_id, tier) }
             })
             .collect()
+    }
+
+    /// The Ability Book (`world + 0xAA8`) in `Spell4Base` id order: each ability's tier per spec.
+    pub(crate) fn ability_book(&self) -> Vec<(u32, [u8; SPECS])> {
+        let a = self.abilities.borrow();
+        let mut book: Vec<(u32, [u8; SPECS])> = a.book.iter().map(|(&id, &t)| (id, t)).collect();
+        book.sort_unstable_by_key(|&(id, _)| id);
+        book
+    }
+
+    /// The current spec (`world + 0x6DEC`).
+    pub(crate) fn current_spec(&self) -> u8 {
+        self.abilities.borrow().spec
     }
 
     /// The ability at `index` of the list.

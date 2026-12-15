@@ -51,7 +51,8 @@ pub struct SpellCast {
     /// was not traced; the layout is read from how `FUN_1405ea630` and `FUN_1405ea720` use it.
     pub cooldown_ms: u32,
     /// `Spell4.spell4TagId00..04` (descriptor `+0x198`). The client keeps a tag only when `Spell4Tag.tbl` has its
-    /// row; build 16042 has rows 1, 2 and 7, the only tags read here, so they are taken as they are.
+    /// row; build 16042 has 11 rows, covering every tag `Spell4.tbl` uses (`CodeEnumSpellTag` 1..=11), so they are
+    /// taken as they are.
     pub tags: [u32; 5],
     /// `Spell4.spell4BaseIdBaseSpell` (descriptor `+0x04`, `Spell:GetBaseSpellId`).
     pub base_id: u32,
@@ -75,6 +76,20 @@ pub struct SpellCast {
     /// `...SecondaryTargetIconSpellText` (the spell record `+0x24 / +0x28 / +0x2c`, `FUN_14055e180`): a buff's
     /// tooltip on the caster, the cast's target and anyone else.
     pub icon_text_ids: [u32; 3],
+    /// `Spell4.abilityPointCost` (descriptor `+0x18c`): the tier points this tier costs, which `FUN_1403ba550`
+    /// copies into the Ability Book record's cost per tier (`AbilityBook.GetAbilitiesList`'s `nTierPointCost`).
+    pub ability_point_cost: u32,
+    /// `Spell4.trainingCost` (descriptor `+0x190`, `nTrainingCost`).
+    pub training_cost: u32,
+    /// Spell text record `+0x34`, taken to be `Spell4.localizedTextIdLASTier` (`strTierBonusDescription`).
+    /// **PROVISIONAL**: matched by meaning; the record's builder was not traced.
+    pub las_tier_text_id: u32,
+    /// Spell text record `+0x20` (`FUN_140564760`, `strAbilityDescription`), taken to be
+    /// `Spell4.localizedTextIdActionBarTooltip`. **PROVISIONAL**, as [`Self::las_tier_text_id`].
+    pub description_text_id: u32,
+    /// Spell text record `+0x38`, taken to be `Spell4Base.localizedTextIdLASTierPoint`
+    /// (`strAbilityPerTierPointDescription`). **PROVISIONAL**, as [`Self::las_tier_text_id`].
+    pub las_tier_point_text_id: u32,
 }
 
 /// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
@@ -181,6 +196,7 @@ struct BaseRow {
     school: u32,
     spell_class: u32,
     beneficial: bool,
+    las_tier_point_text_id: u32,
 }
 
 /// Every spell's [`SpellCast`], by `Spell4` id.
@@ -211,6 +227,7 @@ impl SpellCasts {
         let b_school = column(base, "school")?;
         let b_class = column(base, "spellClass")?;
         let b_icon = column(base, "icon")?;
+        let b_tier_point = column(base, "localizedTextIdLASTierPoint")?;
         let mut icons = HashMap::new();
         let bases: HashMap<u32, BaseRow> = (0..base.row_count)
             .map(|r| {
@@ -225,6 +242,7 @@ impl SpellCasts {
                     school: base.u32(r, b_school),
                     spell_class: base.u32(r, b_class),
                     beneficial: mechanic_flags.get(&base.u32(r, b_mechanic)).is_some_and(|f| f & 1 != 0),
+                    las_tier_point_text_id: base.u32(r, b_tier_point),
                 };
                 (base.u32(r, b_id), row)
             })
@@ -258,6 +276,10 @@ impl SpellCasts {
             column(spell4, "localizedTextIdPrimaryTargetIconSpellText")?,
             column(spell4, "localizedTextIdSecondaryTargetIconSpellText")?,
         ];
+        let point_cost = column(spell4, "abilityPointCost")?;
+        let training_cost = column(spell4, "trainingCost")?;
+        let las_tier = column(spell4, "localizedTextIdLASTier")?;
+        let tooltip = column(spell4, "localizedTextIdActionBarTooltip")?;
         let mut spells = HashMap::with_capacity(spell4.row_count);
         let mut tiers = HashMap::with_capacity(spell4.row_count);
         for r in 0..spell4.row_count {
@@ -288,6 +310,11 @@ impl SpellCasts {
                     property_flags: spell4.u32(r, property_flags),
                     beneficial: b.beneficial,
                     icon_text_ids: icon_texts.map(|c| spell4.u32(r, c)),
+                    ability_point_cost: spell4.u32(r, point_cost),
+                    training_cost: spell4.u32(r, training_cost),
+                    las_tier_text_id: spell4.u32(r, las_tier),
+                    description_text_id: spell4.u32(r, tooltip),
+                    las_tier_point_text_id: b.las_tier_point_text_id,
                 },
             );
         }
@@ -311,7 +338,14 @@ impl SpellCasts {
     /// Every text id the spells name (their names and buff tooltips), for the host to look up in `en-US.bin`.
     pub fn text_ids(&self) -> Vec<u32> {
         let mut ids: Vec<u32> =
-            self.spells.values().flat_map(|s| std::iter::once(s.name_text_id).chain(s.icon_text_ids)).collect();
+            self.spells
+                .values()
+                .flat_map(|s| {
+                    [s.name_text_id, s.las_tier_text_id, s.description_text_id, s.las_tier_point_text_id]
+                        .into_iter()
+                        .chain(s.icon_text_ids)
+                })
+                .collect();
         ids.retain(|&id| id != 0);
         ids.sort_unstable();
         ids.dedup();
@@ -327,6 +361,13 @@ impl SpellCasts {
     /// An ability not active in a spec (tier 0) resolves to its tier 1, as `FUN_1407a1440(base, 1)` does.
     pub fn spell4_for(&self, spell4_base_id: u32, tier: u8) -> Option<u32> {
         self.tiers.get(&(spell4_base_id, u32::from(tier.max(1)))).copied()
+    }
+
+    /// An ability's `Spell4` rows in tier order, from tier 1 up to the first missing tier (the per-ability list
+    /// `FUN_1407a1500` returns). **PROVISIONAL**: the client builds that list from `Spell4.tbl` at load; that it
+    /// has no gaps is assumed.
+    pub fn tiers_of(&self, spell4_base_id: u32) -> Vec<u32> {
+        (1..).map_while(|t| self.tiers.get(&(spell4_base_id, t)).copied()).collect()
     }
 
     pub fn get(&self, spell4_id: u32) -> Option<&SpellCast> {

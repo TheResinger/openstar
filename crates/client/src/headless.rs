@@ -1393,6 +1393,9 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     if let Err(e) = runtime.register(CsisLib) {
         println!("CSIsLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(openstar_lua::AbilityBookLib) {
+        println!("AbilityBook unavailable: {e}");
+    }
     if let Err(e) = runtime.register(openstar_lua::AlienFxLib) {
         println!("AlienFxLib unavailable: {e}");
     }
