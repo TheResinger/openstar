@@ -130,11 +130,31 @@ impl KeyTexts {
     }
 }
 
-/// The actions' binding slots by name (lower case) and the texts to name them.
+/// An `InputAction.tbl` row: one of the input manager's actions (the record `GetKeyBindings` reads).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputAction {
+    /// `ID` (record `+0x00`).
+    pub id: u32,
+    /// `enumName` (record `+0x44`).
+    pub name: String,
+    /// `localizedTextId`'s text (record `+0x04`).
+    pub localized: String,
+    /// `inputActionCategoryId` (record `+0x84`).
+    pub category: u32,
+    /// `displayIndex` (record `+0x94`).
+    pub display_index: u32,
+}
+
+/// The binding slots the manager keeps per action (`+0x9c`, 0x1C bytes each).
+pub const BINDING_SLOTS: usize = 8;
+
+/// The actions' binding slots by name (lower case), the actions themselves and the texts to name them.
 #[derive(Debug, Clone, Default)]
 pub struct KeyBindings {
     actions: HashMap<String, Vec<Key>>,
     texts: KeyTexts,
+    /// `InputAction.tbl` in table order.
+    pub list: Vec<InputAction>,
 }
 
 impl KeyBindings {
@@ -161,7 +181,7 @@ impl KeyBindings {
             }
             actions.insert(name.to_lowercase(), slots);
         }
-        Ok(KeyBindings { actions, texts })
+        Ok(KeyBindings { actions, texts, list: Vec::new() })
     }
 
     /// Slot `slot` of the action named `name`, if the action exists (a missing slot is unbound).
@@ -245,8 +265,43 @@ fn us_key_name(code: u32) -> Option<&'static str> {
     })
 }
 
-/// Adds `GetKeyBinding` to `GameLib`.
+/// `GameLib.GetKeyBindings` (`FUN_1406f5d80` -> `FUN_1406f5730` with list 0): for each of the manager's actions
+/// (count `+0x90`, list `+0x88`) whose category is neither 1 nor 9, `{strAction, strActionLocalized, idAction,
+/// idCategory, nDisplayIndex, iInputKeyLookupGroup, arInputs}`, `arInputs` holding the 8 slots as `{eDevice, nCode,
+/// eModifier}`.
+///
+/// PROVISIONAL: the list's order is not known (the manager keeps three, `+0x68` / `+0x78` / `+0x88`); the table's
+/// is used. `iInputKeyLookupGroup` (record `+0x98`) is not read from the data yet and is 0.
+fn get_key_bindings(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    let b = &u.key_bindings;
+    for a in b.list.iter().filter(|a| a.category.wrapping_sub(1) & !8 != 0) {
+        let t = lua.create_table()?;
+        t.set("strAction", a.name.as_str())?;
+        t.set("strActionLocalized", a.localized.as_str())?;
+        t.set("idAction", a.id)?;
+        t.set("idCategory", a.category)?;
+        t.set("nDisplayIndex", a.display_index)?;
+        t.set("iInputKeyLookupGroup", 0)?;
+        let inputs = lua.create_table()?;
+        for slot in 0..BINDING_SLOTS {
+            let k = b.key(&a.name, slot).unwrap_or_default();
+            let i = lua.create_table()?;
+            i.set("eDevice", k.device)?;
+            i.set("nCode", k.code)?;
+            i.set("eModifier", k.modifiers)?;
+            inputs.raw_push(i)?;
+        }
+        t.set("arInputs", inputs)?;
+        out.raw_push(t)?;
+    }
+    Ok(out)
+}
+
+/// Adds `GetKeyBinding` and `GetKeyBindings` to `GameLib`.
 pub(crate) fn add_keybinding_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set("GetKeyBindings", lua.create_function(get_key_bindings)?)?;
     t.set(
         "GetKeyBinding",
         lua.create_function(|lua, name: String| Ok(units(lua).map(|u| u.key_bindings.short_text(&name))))?,

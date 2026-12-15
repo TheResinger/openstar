@@ -77,6 +77,7 @@ const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
+const INPUT_ACTION: &str = "ClientData://DB/InputAction.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
@@ -405,10 +406,25 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
             return KeyBindings::default();
         }
     };
-    KeyBindings::from_input_map(&xml, texts).unwrap_or_else(|e| {
+    let mut bindings = KeyBindings::from_input_map(&xml, texts).unwrap_or_else(|e| {
         log::warn!("{BASE_INPUT_MAP}: {e}");
         KeyBindings::default()
-    })
+    });
+    if let Some(t) = table(fs, INPUT_ACTION) {
+        let cols = ["ID", "enumName", "localizedTextId", "inputActionCategoryId", "displayIndex"];
+        if let Some([id, name, localized, category, display]) = columns(&t, INPUT_ACTION, cols) {
+            bindings.list = (0..t.row_count)
+                .map(|r| openstar_lua::keybinding::InputAction {
+                    id: t.u32(r, id),
+                    name: t.str(r, name),
+                    localized: text(t.u32(r, localized)),
+                    category: t.u32(r, category),
+                    display_index: t.u32(r, display),
+                })
+                .collect();
+        }
+    }
+    bindings
 }
 
 /// `WorldZone.tbl` by `ID`: the name (`localizedTextIdName`) as text and `parentZoneId`, which `FUN_14053b190`

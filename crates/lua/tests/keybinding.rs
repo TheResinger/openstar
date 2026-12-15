@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use openstar_lua::keybinding::{Key, KeyBindings, KeyTexts, DEVICE_KEYBOARD, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+use openstar_lua::keybinding::{InputAction, Key, KeyBindings, KeyTexts, DEVICE_KEYBOARD, MOD_ALT, MOD_CTRL, MOD_SHIFT};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
@@ -83,4 +83,34 @@ fn get_key_binding_from_lua() {
         .eval("t", "require 'GameLib' return GameLib.GetKeyBinding('Interact'), GameLib.GetKeyBinding('Bogus')")
         .unwrap();
     assert_eq!(format!("{v:?}"), r#"MultiValue([String("F"), String("Error !")])"#);
+}
+
+#[test]
+fn get_key_bindings_lists_the_actions_outside_categories_1_and_9() {
+    let mut b = bindings();
+    let action = |id, name: &str, category| InputAction {
+        id,
+        name: name.into(),
+        localized: format!("{name}!"),
+        category,
+        display_index: id * 10,
+    };
+    b.list = vec![action(1, "Interact", 2), action(2, "Escape", 1), action(3, "ToggleMap", 9), action(4, "Select", 3)];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_key_bindings(b));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let v = rt
+        .eval(
+            "t",
+            "require 'GameLib' local t = GameLib.GetKeyBindings() local a, s = t[1], t[2] \
+             return #t, a.strAction, a.strActionLocalized, a.idAction, a.idCategory, a.nDisplayIndex, \
+             #a.arInputs, a.arInputs[1].eDevice, a.arInputs[1].nCode, a.arInputs[2].eDevice, \
+             s.strAction, s.arInputs[1].eDevice, s.arInputs[1].nCode, s.arInputs[1].eModifier",
+        )
+        .unwrap();
+    assert_eq!(
+        format!("{v:?}"),
+        r#"MultiValue([Integer(2), String("Interact"), String("Interact!"), Integer(1), Integer(2), Integer(10), Integer(8), Integer(1), Integer(33), Integer(0), String("Select"), Integer(2), Integer(1), Integer(4)])"#
+    );
 }
