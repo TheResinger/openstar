@@ -11,6 +11,9 @@
 //! invite the client creates (first id 1).
 //!
 //! Messages (`spec/protocol/`):
+//! - 0x03A6 FriendshipAccountPersonalStatusSnapshot (`FUN_1405e16c0`): the local player's public note (`+0x298`),
+//!   display name (`+0x2a0`), presence (`+0x2f0`) and ignore-strangers flag (`+0x2a8`), which `GetPersonalStatus`
+//!   reads; 0x03A5 (`0x1403f0ac5`) sets the flag from its bit 1. Both fire `FriendshipAccountPersonalStatusUpdate`.
 //! - 0x03BE FriendshipSnapshot (`FUN_1405dfab0`): adds each entry whose uuid is new, sets the loaded flag
 //!   (`+0x28c`, `FriendshipLib.IsLoaded`) and fires `FriendshipLoaded()`.
 //! - 0x03B5 FriendshipAdded (`FUN_1405dfe00`): adds the entry unless its uuid is known, fires `FriendshipAdd(nId)`.
@@ -230,6 +233,21 @@ pub struct Friendships {
     pub last_id: u32,
     /// `+0x28c`: 0x03BE has arrived.
     pub loaded: bool,
+    /// The local player's account status (`GetPersonalStatus`).
+    pub personal: PersonalStatus,
+}
+
+/// The local player's account-friendship status (`+0x290..+0x2f0`), from 0x03A6 and 0x03A5.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PersonalStatus {
+    /// `+0x298`: unset (nil) until 0x03A6.
+    pub public_note: Option<String>,
+    /// `+0x2a0`.
+    pub display_name: Option<String>,
+    /// `+0x2f0` (0x03A6 also copies it to `+0x290`).
+    pub presence: u32,
+    /// `+0x2a8`.
+    pub ignore_stranger_invites: bool,
 }
 
 impl Friendships {
@@ -315,6 +333,21 @@ impl Units {
                     self.fire("FriendshipInviteRemoved", vec![EventArg::Int(i.id.into())]);
                 }
             }
+            // FUN_1405e16c0.
+            AnyMessage::FriendshipAccountPersonalStatusSnapshot(m) => {
+                f.personal = PersonalStatus {
+                    public_note: Some(m.public_note.to_string_lossy()),
+                    display_name: Some(m.display_name.to_string_lossy()),
+                    presence: u32::from(m.presence_state),
+                    ignore_stranger_invites: m.ignore_stranger_invites,
+                };
+                self.fire("FriendshipAccountPersonalStatusUpdate", vec![]);
+            }
+            // 0x1403f0ac5: only bit 1 is kept.
+            AnyMessage::FriendshipAccountPersonalFlagsUpdate(m) => {
+                f.personal.ignore_stranger_invites = m.flags & 2 != 0;
+                self.fire("FriendshipAccountPersonalStatusUpdate", vec![]);
+            }
             other => {
                 drop(f);
                 return self.apply_guild(other);
@@ -399,6 +432,21 @@ impl ApiModule for FriendshipLib {
         t.set(
             "IsLoaded",
             lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.friendships.borrow().loaded)))?,
+        )?;
+        // FUN_14070e2a0 -> FUN_1405e2d90: `{ nPresenceState, strDisplayName, strPublicNote, bIgnoreStrangerInvites,
+        // strAwayMsg, strBusyMsg }`; an unset string (a null pointer) leaves its key out. Nothing traced writes the
+        // away and busy messages (`+0x2b8`, `+0x2d8`), so they are left out.
+        t.set(
+            "GetPersonalStatus",
+            lua.create_function(|lua, ()| {
+                let p = units(lua).map(|u| u.friendships.borrow().personal.clone()).unwrap_or_default();
+                let r = lua.create_table()?;
+                r.set("nPresenceState", p.presence)?;
+                r.set("strDisplayName", p.display_name)?;
+                r.set("strPublicNote", p.public_note)?;
+                r.set("bIgnoreStrangerInvites", p.ignore_stranger_invites)?;
+                Ok(r)
+            })?,
         )?;
         // 0x14070dfe0: bit 1 of the character flags (world + 0x6328).
         t.set(

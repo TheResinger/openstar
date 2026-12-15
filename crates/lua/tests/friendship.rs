@@ -116,3 +116,25 @@ fn unfilled_lists_are_empty() {
         "MultiValue([Integer(0), Integer(0), Integer(0), Boolean(false)])"
     );
 }
+
+#[test]
+fn the_personal_status_from_its_snapshot_and_flags() {
+    use openstar_lua::openstar_wire::{FriendshipAccountPersonalFlagsUpdate, FriendshipAccountPersonalStatusSnapshot};
+    let (rt, units) = runtime();
+    let read = "local p = FriendshipLib.GetPersonalStatus() \
+                return p.nPresenceState, p.strDisplayName, p.strPublicNote, p.bIgnoreStrangerInvites, p.strAwayMsg";
+    assert_eq!(eval(&rt, read), "MultiValue([Integer(0), Nil, Nil, Boolean(false), Nil])");
+    let snap = FriendshipAccountPersonalStatusSnapshot {
+        public_note: "hi".into(),
+        display_name: "Pal".into(),
+        presence_state: 2,
+        ignore_stranger_invites: false,
+    };
+    units.apply(&AnyMessage::FriendshipAccountPersonalStatusSnapshot(snap));
+    assert_eq!(eval(&rt, read), r#"MultiValue([Integer(2), String("Pal"), String("hi"), Boolean(false), Nil])"#);
+    // Only bit 1 of the flags is kept.
+    units.apply(&AnyMessage::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate { flags: 2 }));
+    assert_eq!(eval(&rt, "return FriendshipLib.GetPersonalStatus().bIgnoreStrangerInvites"), "MultiValue([Boolean(true)])");
+    units.apply(&AnyMessage::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate { flags: 1 }));
+    assert_eq!(eval(&rt, "return FriendshipLib.GetPersonalStatus().bIgnoreStrangerInvites"), "MultiValue([Boolean(false)])");
+}

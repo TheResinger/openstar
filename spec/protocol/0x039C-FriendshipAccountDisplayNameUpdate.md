@@ -13,7 +13,7 @@ date: 2026-11-18
 
 Updates the public account display name for either the local player (`account_key == 0` / self) or an account friend.
 
-**Where in the flow:** in world (Level 1+): fires `FriendshipAccountPersonalStatusUpdate` when updating the local player's display name (`world + 0x6ad0`) or `FriendshipAccountDataUpdate(nId)` when updating an account friend.
+**Where in the flow:** in world (Level 1+): fires `FriendshipAccountPersonalStatusUpdate` when updating the local player's display name (`world + 0x6ad8`, friendship manager `+0x2a0`, which `GetPersonalStatus` reads as `strDisplayName`; the self case is `account_key` equal to `DAT_140c635f0 + 0x1668`, `FUN_1405e13a0`) or `FriendshipAccountDataUpdate(nId)` when updating an account friend.
 
 ## Fields in wire order
 
