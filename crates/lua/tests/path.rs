@@ -7,7 +7,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AccountTier, AnyMessage, PathChangeResult, PathInitialization, PathRefresh, PathUnlockResult, PathXp,
-    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, UnitPath,
+    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, ScanBotState, UnitPath,
 };
 use openstar_lua::path::{PATH_LEVEL_TEXT, PATH_XP_TEXT};
 use openstar_lua::{AccountItemLib, LuaRuntime, LuaUnit, PlayerPathLib, UnitLib, Units};
@@ -180,4 +180,38 @@ fn path_xp_at_level_reads_the_paths_level_rows() {
         ),
         ["Integer(30)", "Integer(120)", "Integer(30)", "Integer(0)", "Integer(0)", "Integer(0)"]
     );
+}
+
+/// 0x0669 sets the Scientist's scanbot (`ScientistHasScanBot`, `FUN_1406ef240`) and fires its events; another
+/// active path ignores it and the native answers nothing.
+#[test]
+fn scan_bot_state_follows_0x0669() {
+    let (rt, units) = runtime();
+    player(&units);
+    rt.eval(
+        "t",
+        "require 'PlayerPathLib' Log = {} Obj = {} \
+         for _, e in ipairs({'PlayerPathScientistScanBotDeployed', 'PlayerPathScientistScanBotDespawned', \
+         'PlayerPathScientistScanBotCooldown'}) do \
+           Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
+             Log[#Log + 1] = table.concat(a, ':') end \
+           Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
+    )
+    .unwrap();
+    let has = |rt: &LuaRuntime| eval(rt, "return select('#', PlayerPathLib.ScientistHasScanBot()), PlayerPathLib.ScientistHasScanBot()");
+    // Settler: ignored, and nothing returned.
+    init(&units);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 1, cooldown_ms: 0 }));
+    assert_eq!(has(&rt), ["Integer(0)"]);
+    log(&rt);
+    let m = PathInitialization { active_path: 2, path_xp: [0; 4], unlocked_paths: 0b0100, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    log(&rt);
+    assert_eq!(has(&rt), ["Integer(1)", "Boolean(false)"]);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 1, cooldown_ms: 0 }));
+    assert_eq!(log(&rt), r#"String("PlayerPathScientistScanBotDeployed")"#);
+    assert_eq!(has(&rt), ["Integer(1)", "Boolean(true)"]);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 0, cooldown_ms: 1500 }));
+    assert_eq!(log(&rt), r#"String("PlayerPathScientistScanBotDespawned PlayerPathScientistScanBotCooldown:1.5")"#);
+    assert_eq!(has(&rt), ["Integer(1)", "Boolean(false)"]);
 }

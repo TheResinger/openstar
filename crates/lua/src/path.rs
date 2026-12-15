@@ -4,7 +4,7 @@
 //! 0x06BC PathInitialization builds the manager (`FUN_1404927d0` → `FUN_14056e070`), 0x01AA PathXp changes the
 //! active path's XP (`FUN_14056e610`), 0x06BE PathUnlockResult the unlocked mask (`0x1403f11df`), 0x06B3
 //! PathChangeResult clears the pending change (`FUN_14056f800`) and 0x06B4 PathRefresh fires `PlayerPathRefresh`
-//! (`FUN_14056e380`). A unit's own path is 0x08B8 UnitPath's (`unit + 0x3700`), which `Unit:GetPlayerPathType`
+//! (`FUN_14056e380`). 0x0669 ScanBotState keeps the Scientist's scanbot (`FUN_1406120b0`). A unit's own path is 0x08B8 UnitPath's (`unit + 0x3700`), which `Unit:GetPlayerPathType`
 //! reads.
 //!
 //! The episodes (0x06B5, 0x06BF, `GetCurrentEpisode`, `GetEpisodes`) are in [`crate::path_episode`].
@@ -12,7 +12,7 @@
 //! Not yet: the Explorer, Scientist, Settler and Soldier state, and the level caps and costs.
 
 use mlua::{Lua, MultiValue, Table, Value};
-use openstar_wire::{PathChangeResult, PathInitialization, PathUnlockResult, PathXp, UnitPath};
+use openstar_wire::{PathChangeResult, PathInitialization, PathUnlockResult, PathXp, ScanBotState, UnitPath};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -41,6 +41,10 @@ pub struct PlayerPaths {
     pub level: [u32; 4],
     /// `+0x30`, as 0x06BC sends it: the last change, in days from the client's clock when it arrived.
     pub last_change_days: f32,
+    /// `+0xc0`: the Scientist's scanbot, 0 when dismissed (0x0669 `deployed`).
+    pub scanbot: u32,
+    /// `+0xc4`: the client clock (ms) the scanbot's summon cooldown ends at, 0 for none.
+    pub scanbot_cooldown_end: u32,
     /// `+0x120`: the path a `SetPath` asked for, [`NO_PENDING_PATH`] for none.
     pub pending: u32,
 }
@@ -103,9 +107,34 @@ impl Units {
             xp: m.path_xp,
             level,
             last_change_days: m.last_change_days,
+            scanbot: 0,
+            scanbot_cooldown_end: 0,
             pending: NO_PENDING_PATH,
         });
         self.fire("PlayerPathRefresh", Vec::new());
+    }
+
+    /// 0x0669 (`FUN_1406120b0`), only with a local player whose active path is Scientist: the scanbot, the
+    /// cooldown's end when it has one, then `PlayerPathScientistScanBotDeployed`, or
+    /// `PlayerPathScientistScanBotDespawned` and `PlayerPathScientistScanBotCooldown(fSeconds)`.
+    pub(crate) fn scan_bot_state(&self, m: &ScanBotState) {
+        if self.player().is_none() {
+            return;
+        }
+        {
+            let mut paths = self.paths.borrow_mut();
+            let Some(p) = paths.as_mut().filter(|p| p.active == 2) else { return };
+            p.scanbot = m.deployed;
+            if m.cooldown_ms != 0 {
+                p.scanbot_cooldown_end = self.clock().wrapping_add(m.cooldown_ms);
+            }
+        }
+        if m.deployed != 0 {
+            self.fire("PlayerPathScientistScanBotDeployed", Vec::new());
+        } else {
+            self.fire("PlayerPathScientistScanBotDespawned", Vec::new());
+            self.fire("PlayerPathScientistScanBotCooldown", vec![EventArg::Float(f64::from(m.cooldown_ms) * 0.001)]);
+        }
     }
 
     /// 0x01AA (`FUN_14056e610`): the active path's new total XP. Fires `UpdatePathXp(nGained, strText)` and, when
@@ -249,6 +278,16 @@ impl ApiModule for PlayerPathLib {
                 }
                 let bit = (p.unlocked >> (i as u32 & 0x1f)) & 1 != 0;
                 Ok(MultiValue::from_vec(vec![Value::Boolean(bit)]))
+            })?,
+        )?;
+        // FUN_1406ef240: whether the scanbot is out (`mgr + 0xc0`), with a local player whose active path is
+        // Scientist; nothing otherwise.
+        t.set(
+            "ScientistHasScanBot",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(MultiValue::new()) };
+                let Some(p) = u.paths().filter(|p| p.active == 2) else { return Ok(MultiValue::new()) };
+                Ok(MultiValue::from_vec(vec![Value::Boolean(p.scanbot != 0)]))
             })?,
         )?;
         // FUN_1406eda40: the current episode (`mgr + 0x58`), nil without a world player, manager or episode.
