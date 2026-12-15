@@ -76,6 +76,7 @@ const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
+const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
@@ -1293,6 +1294,10 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     difficulty: t.u32(r, difficulty),
                     xp_override: t.u32(r, xp),
                     share: t.u32(r, share),
+                    virtual_items: std::array::from_fn(|i| {
+                        let col = |name: &str| t.column_index(&format!("{name}{i:02}")).map_or(0, |c| t.u32(r, c));
+                        (col("virtualItemIdPushed"), col("virtualItemPushedCount"), col("virtualItemPushedObjectiveFlagsEnum"))
+                    }),
                 };
                 data.quests.insert(t.u32(r, id), row);
             }
@@ -1334,9 +1339,10 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
         }
     }
     if let Some(t) = table(fs, QUEST_OBJECTIVE) {
-        if let Some([id, kind, flags]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags"]) {
+        if let Some([id, kind, flags, object]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data"]) {
             for r in 0..t.row_count {
-                data.objectives.insert(t.u32(r, id), QuestObjectiveRow { kind: t.u32(r, kind), flags: t.u32(r, flags) });
+                let row = QuestObjectiveRow { kind: t.u32(r, kind), flags: t.u32(r, flags), data: t.u32(r, object) };
+                data.objectives.insert(t.u32(r, id), row);
             }
         }
     }
@@ -1781,6 +1787,22 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
         }
     }
     data.slot_weights = slot_weights;
+    if let Some(t) = table(fs, VIRTUAL_ITEM) {
+        let cols = ["ID", "buttonIcon", "item2TypeId", "localizedTextIdName", "localizedTextIdFlavor"];
+        if let Some([id, icon, kind, name, flavor]) = columns(&t, VIRTUAL_ITEM, cols) {
+            data.virtual_items = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::item::VirtualItemRow {
+                        icon: t.str(r, icon),
+                        item_type: t.u32(r, kind),
+                        name_text: t.u32(r, name),
+                        flavor_text: t.u32(r, flavor),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
     data.durability_bonus = table(fs, GAME_FORMULA)
         .and_then(|t| Formulas::from_tbl(&t).ok())
         .map_or(0, |f| f.int(openstar_lua::item::DURABILITY_FORMULA, 1, 0) as i32);

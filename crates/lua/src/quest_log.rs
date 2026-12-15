@@ -71,6 +71,9 @@ pub struct QuestRow {
     pub min_level: u32,
     /// `quest2SubTypeId` (`+0x134`).
     pub sub_type: u32,
+    /// `virtualItemIdPushed00..03` (`+0x160`), `virtualItemPushedCount00..03` (`+0x170`) and
+    /// `virtualItemPushedObjectiveFlagsEnum00..03` (`+0x180`).
+    pub virtual_items: [(u32, u32, u32); 4],
     /// `reward_cashOverride` (`+0x44`).
     pub cash_override: u32,
     /// `quest2DifficultyId` (`+0x11c`).
@@ -150,6 +153,8 @@ pub struct QuestObjectiveRow {
     pub kind: u32,
     /// `flags` (`+0x08`).
     pub flags: u32,
+    /// `data` (`+0x0c`): for type 32, the `VirtualItem` it counts.
+    pub data: u32,
 }
 
 /// An `EpisodeQuest.tbl` row.
@@ -250,6 +255,8 @@ pub struct ActiveQuest {
     pub flags: u32,
     /// `entry + 0x48`: the clock until which a just-accepted quest counts as tracked, 0 for none.
     pub recent_until: u32,
+    /// Each objective's progress (the entry's objective objects, vtable `+0x40`), from 0x035F.
+    pub objective_counts: [u32; 6],
 }
 
 /// A quest on an episode's list (`episode + 0x28`): the quest and its `EpisodeQuest` row, none for a quest
@@ -393,6 +400,55 @@ fn objectives(data: &QuestData, log: &QuestLog, quest: u32, row: &QuestRow) -> V
     out
 }
 
+/// `FUN_1405510d0`: whether the quest's objective `idx` is complete: always for a Completed quest, else its bit
+/// (`1 << (idx + 2)`, only for the first 6) in the active entry's flags.
+fn objective_done(log: &QuestLog, state: u32, quest: u32, idx: usize, count: usize) -> bool {
+    if idx >= count {
+        return false;
+    }
+    if state == 3 {
+        return true;
+    }
+    idx < 6 && log.active.get(&quest).is_some_and(|e| e.flags & (1 << (idx + 2)) != 0)
+}
+
+/// `FUN_140553790`: whether objective `idx` is open. One of type 0 is; with flag 0x2 when every earlier
+/// non-optional (0x20) objective is complete; with flag 0x1 when each earlier one, back to the first, is complete
+/// or open itself; otherwise it is.
+fn objective_open(objs: &[Option<QuestObjectiveRow>], idx: usize, done: &dyn Fn(usize) -> bool) -> bool {
+    let Some(Some(o)) = objs.get(idx) else { return false };
+    if o.kind == 0 {
+        return true;
+    }
+    if o.flags & 2 != 0 {
+        return (0..idx).all(|j| objs[j].is_none_or(|p| p.flags & OBJECTIVE_OPTIONAL != 0) || done(j));
+    }
+    if o.flags & 1 != 0 {
+        return (0..idx).rev().all(|j| done(j) || objective_open(objs, j, done));
+    }
+    true
+}
+
+/// `FUN_140550f70` for an objective slot: whether it can be worked on. It needs a type, and when `strict` no flag
+/// 0x8; with flag 0x1 the earlier ones must be reachable (strictly, skipping typeless and 0x8 ones), or with 0x1 and
+/// 0x2 the earlier non-optional ones complete.
+fn objective_reachable(objs: &[Option<QuestObjectiveRow>], idx: usize, strict: bool, done: &dyn Fn(usize) -> bool) -> bool {
+    let Some(Some(o)) = objs.get(idx) else { return false };
+    if o.kind == 0 || (strict && o.flags & 8 != 0) {
+        return false;
+    }
+    if o.flags & 1 != 0 {
+        if o.flags & 2 == 0 {
+            return (0..idx).all(|j| match objs[j] {
+                Some(p) if p.kind != 0 && p.flags & 8 == 0 => objective_reachable(objs, j, true, done),
+                _ => true,
+            });
+        }
+        return (0..idx).all(|j| objs[j].is_none_or(|p| p.flags & OBJECTIVE_OPTIONAL != 0) || done(j));
+    }
+    true
+}
+
 /// [`objectives`] by `QuestObjective` ID.
 fn objective_ids(data: &QuestData, log: &QuestLog, quest: u32, row: &QuestRow) -> Vec<Option<u32>> {
     let mut out: Vec<Option<u32>> =
@@ -492,6 +548,50 @@ impl Units {
             }
         }
         (total, completed)
+    }
+
+    /// The quest manager's virtual items (`FUN_1405fcd70`), as `(VirtualItem ID, count, quest)` in quest order.
+    ///
+    /// For each active quest, first each `virtualItemIdPushed` with a count: while the quest is Achieved when its
+    /// flags have 0x40, else when a flagged objective (bit `idx`) is neither complete nor waiting on an earlier
+    /// one ([`objective_open`]). Then its type-32 objectives from the last back, with the objective's `data` and
+    /// progress, when [`objective_reachable`]; a completed objective with flag 0x800 ends that scan.
+    /// PROVISIONAL: the progress is 0x035F's, as 0x0361's updates are not handled.
+    pub fn quest_virtual_items(&self) -> Vec<(u32, u32, u32)> {
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let mut out = Vec::new();
+        for (&quest, entry) in &log.active {
+            let Some(row) = data.quests.get(&quest) else { continue };
+            let objs = objectives(data, &log, quest, row);
+            let ids = objective_ids(data, &log, quest, row);
+            let state = quest_state(data, &log, quest);
+            let done = |idx: usize| objective_done(&log, state, quest, idx, objs.len());
+            for &(item, count, flags) in &row.virtual_items {
+                if item == 0 || count == 0 {
+                    continue;
+                }
+                let pushed = if state == 2 {
+                    flags & 0x40 != 0
+                } else {
+                    (0..objs.len().min(32)).any(|u| flags >> u & 1 != 0 && !done(u) && objective_open(&objs, u, &done))
+                };
+                if pushed {
+                    out.push((item, count, quest));
+                }
+            }
+            for idx in (0..objs.len()).rev() {
+                let Some(o) = objs[idx] else { continue };
+                if done(idx) && o.flags & 0x800 != 0 {
+                    break;
+                }
+                if o.kind == 32 && objective_reachable(&objs, idx, o.flags & 0x100 == 0, &done) {
+                    let object = ids[idx].and_then(|id| data.objectives.get(&id)).map_or(0, |r| r.data);
+                    out.push((object, entry.objective_counts.get(idx).copied().unwrap_or(0), quest));
+                }
+            }
+        }
+        out
     }
 
     /// `Quest:CalcRewardXP` (`FUN_1405534b0`): the XP the quest gives the player.
@@ -599,7 +699,7 @@ impl Units {
                 1 | 2 => {
                     // A new entry starts tracked (`entry + 0x44` = 2, `FUN_1405fbdc0`); `FUN_1406111a0` /
                     // `FUN_140611310` set the state, and on a change to Accepted the 10 s deadline.
-                    let entry = log.active.entry(quest).or_insert(ActiveQuest { state: 0, flags: ENTRY_TRACKED, recent_until: 0 });
+                    let entry = log.active.entry(quest).or_insert(ActiveQuest { flags: ENTRY_TRACKED, ..ActiveQuest::default() });
                     if entry.state != state {
                         entry.state = state;
                         if state == 1 {
@@ -692,13 +792,15 @@ impl Units {
             if let Some(entry) = self.quest_log.borrow_mut().active.get_mut(&id) {
                 entry.flags = a.flags;
                 entry.recent_until = 0;
+                for (slot, &count) in entry.objective_counts.iter_mut().zip(&a.objective_counts) {
+                    *slot = count;
+                }
             }
         }
         self.fire("QuestInit", Vec::new());
         self.quest_log.borrow_mut().initialized = true;
     }
 
-    /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing.
     /// 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`): adds the shortcut unless the same one is there, or removes it.
     /// PROVISIONAL: the owner refresh events (`AddSpellShortcut`, `QuestStateChanged`, ...) are not fired, as this
     /// module fires none of the quest events.
@@ -746,6 +848,7 @@ impl Units {
         }
     }
 
+    /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing.
     pub(crate) fn quest_state_message(&self, m: &QuestState) {
         let id = u32::from(m.quest_id);
         if !self.quest_data.quests.contains_key(&id) {

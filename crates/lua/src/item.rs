@@ -264,6 +264,21 @@ pub struct ItemData {
     pub durability_bonus: i32,
     /// The `LocalizedText` strings the rows name.
     pub texts: HashMap<u32, String>,
+    /// `VirtualItem.tbl` rows by ID.
+    pub virtual_items: HashMap<u32, VirtualItemRow>,
+}
+
+/// A `VirtualItem.tbl` row: a quest token shown in the inventory's virtual list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VirtualItemRow {
+    /// `buttonIcon` (`+0x08`).
+    pub icon: String,
+    /// `item2TypeId` (`+0x10`).
+    pub item_type: u32,
+    /// `localizedTextIdName` (`+0x14`).
+    pub name_text: u32,
+    /// `localizedTextIdFlavor` (`+0x18`).
+    pub flavor_text: u32,
 }
 
 impl ItemData {
@@ -300,6 +315,7 @@ impl ItemData {
             .chain(kinds.map(|k| k.text_id))
             .chain(self.properties.values().copied())
             .chain(SLOT_NAMES.iter().map(|&(_, t)| t))
+            .chain(self.virtual_items.values().flat_map(|v| [v.name_text, v.flavor_text]))
             .filter(|&t| t != 0)
             .collect()
     }
@@ -624,6 +640,7 @@ impl ApiModule for ItemLib {
         )?;
         // FUN_140417470 / FUN_1404174f0. PROVISIONAL: an instance always has data.
         t.set("isData", lua.create_function(|_, v: Value| Ok(item_of(&v).is_some()))?)?;
+        t.set("GetVirtualItems", lua.create_function(get_virtual_items)?)?;
         t.set("isModdableData", lua.create_function(|_, v: Value| Ok(item_of(&v).is_some()))?)?;
         // FUN_140417570: rune data is not modelled.
         t.set("isRuneData", lua.create_function(|_, _: Value| Ok(false))?)?;
@@ -722,6 +739,38 @@ pub(crate) fn active_slots(lua: &Lua, location: u16) -> u32 {
         2 => bags(32, 21..=30),
         _ => 0,
     }
+}
+
+/// `Item.GetVirtualItems` (`FUN_1404165e0`): one table per virtual item the managers hold with a count, as
+/// `FUN_140416130` fills it from its `VirtualItem` row (an unknown row is left out): `strName`, `strFlavor`,
+/// `nCount`, `strIcon`, and `eType` (the name of its `Item2Type`, when that has a row), with its owner.
+///
+/// Only the quest manager's are built ([`Units::quest_virtual_items`], owner `queOwner`, the `Game.Quest`).
+/// PROVISIONAL: the path missions' (`FUN_140570660`, `pmOwner`), challenges' (`FUN_14048d3d0`, `clgOwner`) and
+/// public events' (`FUN_1405f6560`, `peoOwner`) are not kept, so none are listed.
+fn get_virtual_items(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(units) = units(lua) else { return Ok(out) };
+    let data = data(lua);
+    for (id, count, quest) in units.quest_virtual_items() {
+        if count == 0 {
+            continue;
+        }
+        let Some(row) = data.virtual_items.get(&id) else { continue };
+        let t = lua.create_table()?;
+        t.set("strName", data.text(row.name_text))?;
+        t.set("strFlavor", data.text(row.flavor_text))?;
+        t.set("nCount", count)?;
+        t.set("strIcon", row.icon.as_str())?;
+        if let Some(kind) = data.types.get(&row.item_type) {
+            t.set("eType", data.text(kind.text_id))?;
+        }
+        if units.quest_data.quests.contains_key(&quest) {
+            t.set("queOwner", crate::quest::LuaQuest(quest))?;
+        }
+        out.raw_push(t)?;
+    }
+    Ok(out)
 }
 
 /// `Unit:GetInventoryItems` (`FUN_14065ccd0`): for the local player, `{ { itemInBag = <Game.ItemData> }, ... }` with

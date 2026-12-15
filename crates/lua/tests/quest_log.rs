@@ -33,10 +33,10 @@ fn data() -> QuestData {
     d.quests.insert(105, quest(&[], 0));
     d.quests.insert(106, QuestRow { repeat_period: 1, ..quest(&[], 0) });
     d.quests.insert(107, quest(&[900, 903], 0));
-    d.objectives.insert(900, QuestObjectiveRow { kind: 2, flags: 0 });
-    d.objectives.insert(901, QuestObjectiveRow { kind: 2, flags: 0x20 });
-    d.objectives.insert(902, QuestObjectiveRow { kind: 38, flags: 0 });
-    d.objectives.insert(903, QuestObjectiveRow { kind: 31, flags: 0 });
+    d.objectives.insert(900, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
+    d.objectives.insert(901, QuestObjectiveRow { kind: 2, flags: 0x20, data: 0 });
+    d.objectives.insert(902, QuestObjectiveRow { kind: 38, flags: 0, data: 0 });
+    d.objectives.insert(903, QuestObjectiveRow { kind: 31, flags: 0, data: 0 });
     d.episodes = [1, 5, 6, 7].into_iter().collect();
     d.episode_quests = vec![
         link(5, 101, 2, 0),
@@ -635,4 +635,47 @@ fn context_spells_answer_get_spell_and_a_group_lets_a_quest_be_shared() {
     let group = GroupInfo { group_id: 7, max_size: 5, leader: me.clone(), ..Default::default() };
     units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: me, group }));
     assert_eq!(eval(&rt, "return Q100:CanShare(), Q101:CanShare()"), ["Boolean(true)", "Boolean(false)"]);
+}
+
+#[test]
+fn virtual_items_come_from_the_active_quests_pushes_and_token_objectives() {
+    use openstar_lua::item::VirtualItemRow;
+    use openstar_lua::{ItemData, ItemKindRow, ItemLib};
+    use std::collections::HashMap;
+
+    let mut d = QuestData::default();
+    let token = |item, count, flags| (item, count, flags);
+    let mut q400 = quest(&[910, 911], 0);
+    q400.virtual_items = [token(70, 3, 0b10), token(71, 2, 0b01), token(0, 1, 1), token(73, 0, 0b10)];
+    d.quests.insert(400, q400);
+    let mut q401 = quest(&[], 0);
+    q401.virtual_items = [token(72, 1, 0x40), (0, 0, 0), (0, 0, 0), (0, 0, 0)];
+    d.quests.insert(401, q401);
+    d.objectives.insert(910, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
+    d.objectives.insert(911, QuestObjectiveRow { kind: 32, flags: 0, data: 77 });
+    let (mut rt, units) = runtime_with(d);
+    let mut items = ItemData::from_rows(&[], HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    items.types.insert(5, ItemKindRow { text_id: 500, ..ItemKindRow::default() });
+    items.texts.insert(500, "Quest Item".into());
+    for (id, name) in [(70, 1), (71, 2), (72, 3), (77, 4)] {
+        let row = VirtualItemRow { icon: format!("icon{id}"), item_type: 5, name_text: name, flavor_text: 0 };
+        items.texts.insert(name, format!("Token{id}"));
+        items.virtual_items.insert(id, row);
+    }
+    rt.attach_items(Rc::new(items));
+    rt.register(ItemLib).unwrap();
+    rt.eval("t", "Item = require 'Item'").unwrap();
+    // 400 Accepted with objective 0 complete and 5 of objective 1's tokens; 401 Achieved.
+    let mut a400 = active(400, 1, 1 << 2);
+    a400.objective_counts = vec![0, 5];
+    init(&units, &[], &[], vec![a400, active(401, 2, 0)]);
+    assert_eq!(
+        eval(
+            &rt,
+            "local t = {} for _, v in ipairs(Item.GetVirtualItems()) do \
+             t[#t + 1] = v.strName .. ':' .. v.nCount .. ':' .. v.strIcon .. ':' .. v.eType .. ':' .. v.queOwner:GetId() end \
+             return table.concat(t, ' ')"
+        ),
+        ["String(\"Token70:3:icon70:Quest Item:400 Token77:5:icon77:Quest Item:400 Token72:1:icon72:Quest Item:401\")"]
+    );
 }
