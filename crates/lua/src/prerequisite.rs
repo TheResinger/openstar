@@ -1,5 +1,5 @@
 //! `Prerequisite.tbl` and the part of the client's prerequisite checker (`FUN_1404a1ca0`, one entry
-//! `FUN_1404a2100`) built so far: type 1 (the unit's level), type 11 (another prerequisite) and type 177 (the unit's own level). Any other type is
+//! `FUN_1404a2100`) built so far: type 1 (the unit's level), type 11 (another prerequisite), type 177 (the unit's own level) and type 250 (its base faction). Any other type is
 //! unknown, and so is a prerequisite that needs one.
 
 use std::collections::HashMap;
@@ -80,6 +80,14 @@ impl Units {
             // The unit's own level (`unit + 0x38`, not the mentored one); no unit fails. **PROVISIONAL**: no
             // mentoring is modelled, so this is the same level as type 1.
             177 => Some(self.get(unit).is_some_and(|u| compare(e.comparison, u.level, e.value))),
+            // FUN_14049c6a0 (checker vtable 0x140b67740 `+0x60`): the unit's base faction (`unit + 0x110`, 0x0262
+            // `initial_faction_id`; 0 without one), only by comparison 1 `==` or 2 `!=`; anything else, or no
+            // unit, fails. **PROVISIONAL**: the faction object's `vtable + 0x18` is taken as its `Faction2` id.
+            250 => Some(self.get(unit).is_some_and(|u| match e.comparison {
+                1 => u.initial_faction == e.value,
+                2 => u.initial_faction != e.value,
+                _ => false,
+            })),
             _ => None,
         }
     }

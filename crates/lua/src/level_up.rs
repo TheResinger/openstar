@@ -26,7 +26,7 @@
 //!
 //! **PROVISIONAL**: the sort (`FUN_1404b3f40` with `LAB_1404af890`) is taken as stable; `strDescription` is the
 //! description text as it stands (the client runs it through its markup builder, and for type 0x26 passes the
-//! player's sex). An unlock with a prerequisite raises, as prerequisites are not evaluated.
+//! player's sex). An unlock whose prerequisite needs a condition the checker (`prerequisite.rs`) does not build raises.
 //!
 //! Not yet: `GetUnlocksForLevel`, `GetLevelUpUnlockTypes`, `IsLevelUpUnlockViewed`, `MarkLevelUpUnlockViewed`.
 
@@ -110,8 +110,9 @@ impl Units {
             if row.level == 0 || row.level > cap || (row.id != 0 && state.viewed.contains(&row.id)) {
                 continue;
             }
-            applies(row)?;
-            add.push(row.id);
+            if self.unlock_applies(row)? {
+                add.push(row.id);
+            }
         }
         let pending = state.pending.as_mut().expect("checked above");
         pending.extend(add);
@@ -119,15 +120,22 @@ impl Units {
     }
 }
 
-/// `FUN_1404af7d0` for a `LevelUpUnlock.tbl` entry (any path, any class): its prerequisite, which is not evaluated.
-fn applies(row: &LevelUpUnlockRow) -> mlua::Result<()> {
-    if row.prerequisite != 0 {
-        return Err(mlua::Error::runtime(format!(
-            "the level-up unlock prerequisite check is not implemented ({} needs {}; client FUN_1404a1ca0)",
-            row.id, row.prerequisite
-        )));
+impl Units {
+    /// `FUN_1404af7d0` for a `LevelUpUnlock.tbl` entry (any path, any class): with a prerequisite, false without a
+    /// player, else the prerequisite checker (`FUN_1404a1ca0`, `DAT_140c659a0`) on the player. A prerequisite that
+    /// needs a condition not built here raises.
+    fn unlock_applies(&self, row: &LevelUpUnlockRow) -> mlua::Result<bool> {
+        if row.prerequisite == 0 {
+            return Ok(true);
+        }
+        let Some(player) = self.player() else { return Ok(false) };
+        self.check_prerequisite(player, row.prerequisite).ok_or_else(|| {
+            mlua::Error::runtime(format!(
+                "level-up unlock {} needs prerequisite {}, which uses a condition not implemented (client FUN_1404a2100)",
+                row.id, row.prerequisite
+            ))
+        })
     }
-    Ok(())
 }
 
 /// `FUN_1404b39c0`: the unlock's table; `bViewed` is whether its id is in the viewed set.
@@ -152,11 +160,8 @@ pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, id: u32| {
             let Some(u) = units(lua) else { return Ok(MultiValue::new()) };
             let Some(row) = u.level_up_unlocks.get(&id).cloned() else { return Ok(MultiValue::new()) };
-            if row.prerequisite != 0 {
-                return Err(mlua::Error::runtime(format!(
-                    "GameLib.GetLevelUpUnlock is not implemented for an unlock with a prerequisite ({id} needs {})",
-                    row.prerequisite
-                )));
+            if !u.unlock_applies(&row)? {
+                return Ok(MultiValue::new());
             }
             unlock_table(lua, &u, &row)?.into_lua_multi(lua)
         })?,

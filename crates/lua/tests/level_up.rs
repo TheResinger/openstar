@@ -5,9 +5,28 @@ use std::rc::Rc;
 
 use openstar_lua::level_up::LevelUpUnlockRow;
 use openstar_lua::openstar_rules::Formulas;
-use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
+use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow, Prerequisites};
+use openstar_lua::{GameInfo, GameLib, LuaRuntime, UnitState, Units};
+
+const EXILE: u32 = 167;
+const DOMINION: u32 = 166;
+
+fn prerequisite(kind: u32, comparison: u32, value: u32) -> PrerequisiteRow {
+    let e = PrerequisiteEntry { kind, comparison, object: 0, value };
+    PrerequisiteRow { flags: 0, entries: [e, PrerequisiteEntry::default(), PrerequisiteEntry::default()] }
+}
+
+/// Prerequisite 19 as `Prerequisite.tbl` has it (type 250, base faction == Exile) and 21 with a type not built.
+pub fn prerequisites() -> Prerequisites {
+    Prerequisites::from([(19, prerequisite(250, 1, EXILE)), (21, prerequisite(999, 1, 0))])
+}
 
 fn runtime() -> LuaRuntime {
+    runtime_with(Some(EXILE)).0
+}
+
+/// The unlocks 190 (no prerequisite), 11 (prerequisite 19) and 12 (prerequisite 21), and a player of `faction`.
+fn runtime_with(faction: Option<u32>) -> (LuaRuntime, Rc<Units>) {
     let contracts = LevelUpUnlockRow {
         id: 190,
         level: 50,
@@ -18,12 +37,19 @@ fn runtime() -> LuaRuntime {
         ..Default::default()
     };
     let zone = LevelUpUnlockRow { id: 11, level: 6, type_id: 3, prerequisite: 19, ..Default::default() };
-    let rows = HashMap::from([(190, contracts), (11, zone)]);
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_level_up_unlocks(rows));
+    let unbuilt = LevelUpUnlockRow { id: 12, level: 6, prerequisite: 21, ..Default::default() };
+    let rows = HashMap::from([(190, contracts), (11, zone), (12, unbuilt)]);
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([])).with_level_up_unlocks(rows).with_prerequisites(prerequisites()),
+    );
+    if let Some(faction) = faction {
+        units.insert(1, UnitState { initial_faction: faction, ..UnitState::default() });
+        units.set_player(Some(1));
+    }
     let mut rt = LuaRuntime::new().unwrap();
-    rt.attach_units(units);
+    rt.attach_units(Rc::clone(&units));
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
-    rt
+    (rt, units)
 }
 
 #[test]
@@ -43,10 +69,29 @@ fn an_unlock_is_its_row() {
 }
 
 #[test]
-fn unknown_ids_give_nothing_and_prerequisites_raise() {
+fn unknown_ids_give_nothing() {
     let rt = runtime();
     assert_eq!(format!("{:?}", rt.eval("t", "require 'GameLib' return select('#', GameLib.GetLevelUpUnlock(9999))").unwrap()), "MultiValue([Integer(0)])");
-    assert!(rt.eval("t", "require 'GameLib' return GameLib.GetLevelUpUnlock(11)").is_err());
+}
+
+#[test]
+fn a_prerequisite_gates_the_unlock() {
+    let get = "require 'GameLib' local u = GameLib.GetLevelUpUnlock(11) return u and u.nId";
+    // Prerequisite 19: the player's base faction is Exile.
+    let (rt, _) = runtime_with(Some(EXILE));
+    assert_eq!(format!("{:?}", rt.eval("t", get).unwrap()), "MultiValue([Integer(11)])");
+    let (rt, _) = runtime_with(Some(DOMINION));
+    assert_eq!(format!("{:?}", rt.eval("t", get).unwrap()), "MultiValue([Nil])");
+    // No player: the unlock does not apply.
+    let (rt, _) = runtime_with(None);
+    assert_eq!(format!("{:?}", rt.eval("t", get).unwrap()), "MultiValue([Nil])");
+}
+
+#[test]
+fn a_prerequisite_the_checker_cannot_evaluate_raises() {
+    let rt = runtime();
+    let err = rt.eval("t", "require 'GameLib' return GameLib.GetLevelUpUnlock(12)").unwrap_err().to_string();
+    assert!(err.contains("FUN_1404a2100"), "{err}");
 }
 
 mod pending {
@@ -72,7 +117,9 @@ mod pending {
         let mut rows: HashMap<u32, LevelUpUnlockRow> =
             HashMap::from([row(1, 0, 12), row(2, 0, 3), row(3, 0, 10), row(4, 0, 20), row(5, 0, 0), row(6, 1, 2)]);
         rows.extend(extra.iter().cloned());
-        let units = Rc::new(Units::new(Formulas::from_rows([])).with_level_up_unlocks(rows));
+        let units = Rc::new(
+            Units::new(Formulas::from_rows([])).with_level_up_unlocks(rows).with_prerequisites(super::prerequisites()),
+        );
         units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
             unit_id: PLAYER,
             kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature::default()),
@@ -122,13 +169,23 @@ mod pending {
     }
 
     #[test]
-    fn an_unviewed_unlock_with_a_prerequisite_raises() {
+    fn an_unviewed_unlock_is_added_only_when_its_prerequisite_passes() {
+        // Prerequisite 19 needs an Exile; this player has no faction, so unlock 7 stays out.
         let mut gated = row(7, 0, 5);
         gated.1.prerequisite = 19;
         let (rt, units) = runtime(&[gated]);
         units.set_level_up_state(LevelUpState { pending: Some(BTreeSet::new()), ..Default::default() });
+        assert_eq!(format!("{:?}", rt.eval("t", LIST).unwrap()), r#"MultiValue([String("2:3 3:10 1:12 ")])"#);
+    }
+
+    #[test]
+    fn an_unviewed_unlock_with_an_unbuilt_prerequisite_raises() {
+        let mut gated = row(7, 0, 5);
+        gated.1.prerequisite = 21;
+        let (rt, units) = runtime(&[gated]);
+        units.set_level_up_state(LevelUpState { pending: Some(BTreeSet::new()), ..Default::default() });
         let err = rt.eval("t", LIST).unwrap_err().to_string();
-        assert!(err.contains("FUN_1404a1ca0"), "{err}");
+        assert!(err.contains("FUN_1404a2100"), "{err}");
         // Viewed, it is not checked.
         units.set_level_up_state(LevelUpState { viewed: BTreeSet::from([7]), pending: Some(BTreeSet::new()) });
         assert_eq!(format!("{:?}", rt.eval("t", LIST).unwrap()), r#"MultiValue([String("2:3 3:10 1:12 ")])"#);
