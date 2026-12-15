@@ -68,6 +68,18 @@ impl ApiModule for AbilityBookLib {
     }
 }
 
+/// `GameLib.GetAbilityPoints` (`0x1406feb50`) and `GetTotalAbilityPoints` (`0x1406feb90`), from 0x0169.
+/// `GetAbilityPoints` answers the staged count (`world + 0x6DDC`) when an edit is staged, else the unspent points
+/// (`+0x6DD8`); no edit is ever staged here. Both read the world unconditionally; with no store they answer 0.
+pub(crate) fn add_ability_point_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set("GetAbilityPoints", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.ability_points().0)))?)?;
+    t.set(
+        "GetTotalAbilityPoints",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.ability_points().1)))?,
+    )?;
+    Ok(())
+}
+
 /// One ability's entry, or `None` when the filter drops it (`FUN_1403bbb90` / `FUN_1403bc9a0`).
 fn entry(lua: &Lua, u: &Units, base_id: u32, tiers: &[u8; SPECS], tag: i64) -> mlua::Result<Option<Table>> {
     let spells = &u.spells;

@@ -233,6 +233,7 @@ impl ApiModule for GameLib {
         crate::vehicle::add_vehicle_natives(lua, &t)?;
         crate::user_text::add_user_text_natives(lua, &t)?;
         crate::recall::add_recall_natives(lua, &t)?;
+        crate::ability_book::add_ability_point_natives(lua, &t)?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;

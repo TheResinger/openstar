@@ -45,6 +45,8 @@ pub(crate) struct Abilities {
     /// `world + 0xAC0`: the four action sets' shortcuts (`shortcut_type`, `object_id`) by (set, slot), from 0x019D
     /// ActionSet. An absent slot is empty.
     action_sets: HashMap<(u8, u8), (u8, u32)>,
+    /// `world + 0x6DD8` / `+ 0x6DE0`: unspent and total ability points, from 0x0169 AbilityPoints.
+    points: (u32, u32),
 }
 
 impl Abilities {
@@ -140,6 +142,8 @@ impl Units {
                 }
             }
             AnyMessage::ActionSet(_) => {}
+            // FUN_1403b95c0. The staged count (`+0x6DDC`) it also adjusts is not kept: nothing stages edits yet.
+            AnyMessage::AbilityPoints(m) => a.points = (m.available_points, m.total_points),
             other => return self.apply_combat_state(other),
         }
         true
@@ -168,6 +172,11 @@ impl Units {
     /// The shortcut (`shortcut_type`, `object_id`) in `slot` of action set `set`, if any.
     pub(crate) fn action_set_slot(&self, set: u8, slot: u8) -> Option<(u8, u32)> {
         self.abilities.borrow().action_sets.get(&(set, slot)).copied()
+    }
+
+    /// Unspent and total ability points (`world + 0x6DD8` / `+ 0x6DE0`).
+    pub(crate) fn ability_points(&self) -> (u32, u32) {
+        self.abilities.borrow().points
     }
 
     /// The current spec (`world + 0x6DEC`).

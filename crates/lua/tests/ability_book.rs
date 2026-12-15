@@ -79,3 +79,15 @@ fn nil_without_a_player() {
     let (rt, _units) = runtime(false);
     assert_eq!(ask(&rt, "A.GetAbilitiesList(1)"), "MultiValue([Nil])");
 }
+
+#[test]
+fn ability_points_from_the_server() {
+    use openstar_lua::openstar_wire::AbilityPoints;
+    use openstar_lua::{GameInfo, GameLib};
+    let (mut rt, units) = runtime(true);
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval("t", "G = require 'GameLib'").unwrap();
+    assert_eq!(ask(&rt, "G.GetAbilityPoints(), G.GetTotalAbilityPoints()"), "MultiValue([Integer(0), Integer(0)])");
+    units.apply(&AnyMessage::AbilityPoints(AbilityPoints { available_points: 3, total_points: 7 }));
+    assert_eq!(ask(&rt, "G.GetAbilityPoints(), G.GetTotalAbilityPoints()"), "MultiValue([Integer(3), Integer(7)])");
+}
