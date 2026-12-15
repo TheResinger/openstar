@@ -70,6 +70,9 @@ const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
+const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
+const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
+const PATH_EXPLORER_ACTIVATE: &str = "ClientData://DB/PathExplorerActivate.tbl";
     let unit_property = table(fs, UNIT_PROPERTY)?;
     let creature_level = table(fs, CREATURE_LEVEL)?;
     let archetype = table(fs, ARCHETYPE)?;
@@ -727,6 +730,21 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
 /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl`, the quest log's static data
 /// (`openstar_lua::quest_log`).
 fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
+    if let Some(t) = table(fs, PATH_SOLDIER_ACTIVATE) {
+        if let Some([id, mode]) = columns(&t, PATH_SOLDIER_ACTIVATE, ["ID", "soldierActivateModeEnum"]) {
+            data.soldier_activate = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, mode))).collect();
+        }
+    }
+    if let Some(t) = table(fs, PATH_SCIENTIST_CREATURE_INFO) {
+        if let Some([id, count]) = columns(&t, PATH_SCIENTIST_CREATURE_INFO, ["ID", "checklistCount"]) {
+            data.scientist_creature_checklist = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, count))).collect();
+        }
+    }
+    if let Some(t) = table(fs, PATH_EXPLORER_ACTIVATE) {
+        if let Some([id]) = columns(&t, PATH_EXPLORER_ACTIVATE, ["ID"]) {
+            data.explorer_activate = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        }
+    }
     use openstar_lua::quest_log::{EpisodeQuestRow, QuestData, QuestObjectiveRow, QuestRow};
     let mut data = QuestData::default();
     if let Some(t) = table(fs, QUEST2) {

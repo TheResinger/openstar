@@ -38,8 +38,12 @@ fn data() -> PathData {
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
+    runtime_with(data())
+}
+
+fn runtime_with(data: PathData) -> (LuaRuntime, Rc<Units>) {
     let zones = HashMap::from([(5, ZoneRow { name: "Algoroc".into(), ..ZoneRow::default() })]);
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_path_data(data()).with_world_zones(zones));
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_path_data(data).with_world_zones(zones));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(PlayerPathLib).unwrap();
@@ -249,4 +253,40 @@ fn is_complete_and_is_started_read_the_record() {
         ),
         ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
     );
+}
+
+#[test]
+fn num_completed_follows_the_mission_type() {
+    // Mission 36 (type 14) reads the checklist count of its PathScientistCreatureInfo row (object 140).
+    let mut d = data();
+    d.scientist_creature_checklist.insert(140, 4);
+    // Mission 39 (Settler, type 0x19) counts its progress bits; 40 (type 0x13) is the progress itself.
+    d.missions.insert(39, mission(8, 0x19, 0, "Count Bits"));
+    d.missions.insert(40, mission(8, 0x13, 0, "Raw Count"));
+    let (rt, units) = runtime_with(d);
+    player(&rt, &units);
+    let rec = |id, complete, progress, state| PathMissionRecord { mission_id: id, complete, progress, state };
+    // 39: the progress bits counted; 40: the progress; 36 (type 14): bits * 100 / 4; 33 (type 9): 0.
+    snapshot(
+        &units,
+        8,
+        vec![rec(39, false, 0b1011, 0), rec(40, false, 7, 0), rec(36, false, 0b11, 1), rec(33, false, 5, 0)],
+    );
+    current(&units, 8);
+    let ms = "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end ";
+    assert_eq!(
+        eval(
+            &rt,
+            &format!(
+                "{ms} return m[39]:GetNumCompleted(), m[40]:GetNumCompleted(), m[36]:GetNumCompleted(), \
+                 m[33]:GetNumCompleted()"
+            )
+        ),
+        ["Integer(3)", "Integer(7)", "Integer(50)", "Integer(0)"]
+    );
+    // A complete scan checklist is 100; a hidden one (state below 2) is 0.
+    snapshot(&units, 8, vec![rec(36, true, 0, 0)]);
+    assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetNumCompleted()")), ["Integer(100)"]);
+    snapshot(&units, 8, vec![rec(36, false, 0b11, 0)]);
+    assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetNumCompleted()")), ["Integer(0)"]);
 }

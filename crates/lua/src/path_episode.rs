@@ -69,6 +69,12 @@ pub struct PathMissionRow {
 pub struct PathData {
     pub episodes: HashMap<u32, PathEpisodeRow>,
     pub missions: BTreeMap<u32, PathMissionRow>,
+    /// `PathSoldierActivate.tbl`: `soldierActivateModeEnum` (`+0x10`) by `ID`.
+    pub soldier_activate: HashMap<u32, u32>,
+    /// `PathScientistCreatureInfo.tbl`: `checklistCount` (`+0x30`) by `ID`.
+    pub scientist_creature_checklist: HashMap<u32, u32>,
+    /// `PathExplorerActivate.tbl`: the row IDs.
+    pub explorer_activate: std::collections::HashSet<u32>,
 }
 
 impl PathData {
@@ -231,6 +237,41 @@ impl Units {
         }))
     }
 
+    /// `FUN_14056d0d0`: how much of the mission is done, by its type. The mission's vtable `+0x40` (`0x140575a80`)
+    /// is the record's progress (`+0x1c`) and `+0x48` (`0x140575a90`) the number of its set bits.
+    fn mission_num_completed(&self, mission: u32) -> mlua::Result<u32> {
+        let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
+            return Ok(0);
+        };
+        let bits = r.progress.count_ones();
+        let data = &self.path_data;
+        Ok(match row.mission_type {
+            2 | 4 | 7 | 0x13 | 0x15 | 0x18 => r.progress,
+            3 | 0xd | 0xf | 0x14 | 0x17 | 0x19..=0x1b => bits,
+            // `PathSoldierActivate.tbl` (`FUN_140223380`): bits with a nonzero `soldierActivateModeEnum`.
+            5 | 6 => match data.soldier_activate.get(&row.object_id) {
+                Some(0) => r.progress,
+                Some(_) => bits,
+                None => 0,
+            },
+            // `PathScientistCreatureInfo.tbl` (`FUN_14021fc40`): a percentage of `checklistCount`.
+            0xe => match data.scientist_creature_checklist.get(&row.object_id) {
+                Some(_) if r.complete => 100,
+                Some(&n) if n != 0 => bits * 100 / n,
+                _ => 0,
+            },
+            // `PathExplorerActivate.tbl` (`FUN_14021cd80`).
+            0x11 if data.explorer_activate.contains(&row.object_id) => bits,
+            0x10 | 0x12 => {
+                return Err(mlua::Error::runtime(format!(
+                    "the completed count of path mission {mission} (type {}) is not implemented (client FUN_14056d0d0)",
+                    row.mission_type
+                )))
+            }
+            _ => 0,
+        })
+    }
+
     /// `FUN_1403d7c30(mission, player, 1)`: whether the local player sees the mission. Its path must be unlocked
     /// (`mgr + 0x0c`), its faction the player's (`unit + 0x110`), and its prerequisite met, which raises an error
     /// as prerequisites are not evaluated.
@@ -349,7 +390,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("GetDistance", 0x14067c090),
     ("IsInArea", 0x14067c190),
     ("IsOptional", 0x14067c290),
-    ("GetNumCompleted", 0x14067c370),
     ("GetNumNeeded", 0x14067c3f0),
     ("GetMapLocations", 0x14067cb20),
     ("GetMapRegions", 0x14067cfd0),
@@ -420,6 +460,14 @@ impl UserData for LuaPathMission {
         // FUN_14067c470: the state, hidden (1) read as 0, and 0 without a record.
         m.add_function("GetMissionState", |lua, this: Value| {
             Ok(mission_state(lua, &this)?.map_or(0, |(_, _, s)| if s == STATE_HIDDEN { 0 } else { s }))
+        });
+        // FUN_14067c370: 0 until the mission shows (state 2 or more), then FUN_14056d0d0's count.
+        m.add_function("GetNumCompleted", |lua, this: Value| {
+            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(0) };
+            if s < 2 {
+                return Ok(0);
+            }
+            u.mission_num_completed(id)
         });
         // FUN_14067c220: the record's complete flag (vtable `+0x38`), false without a record.
         m.add_function("IsComplete", |lua, this: Value| {
