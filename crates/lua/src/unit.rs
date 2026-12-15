@@ -300,6 +300,8 @@ pub struct Units {
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
+    /// The chat manager's emote commands, one per `Emotes.tbl` row (`chat`).
+    pub(crate) emotes: Vec<String>,
     /// The store manager's flags (`storefront`).
     pub(crate) store: crate::storefront::StoreCell,
     /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
@@ -427,6 +429,7 @@ impl Units {
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             hazards: RefCell::default(),
+            emotes: Vec::new(),
             store: Default::default(),
             daily_login: Cell::default(),
             daily_login_rewards: Vec::new(),

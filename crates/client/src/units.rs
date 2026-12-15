@@ -71,6 +71,7 @@ const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
 const DAILY_LOGIN_REWARD: &str = "ClientData://DB/DailyLoginReward.tbl";
 const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
+const EMOTES: &str = "ClientData://DB/Emotes.tbl";
 const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
 const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
 const PATH_EXPLORER_ACTIVATE: &str = "ClientData://DB/PathExplorerActivate.tbl";
@@ -155,6 +156,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut path_data = openstar_lua::path_episode::PathData::default();
     let mut bug_categories = Vec::new();
     let mut hazards = Vec::new();
+    let mut emotes = Vec::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
@@ -179,6 +181,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 path_data = path_tables(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
+                emotes = emote_commands(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
@@ -232,6 +235,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_hazards(hazards)
+        .with_emotes(emotes)
         .with_quest_data(fs.map(quest_tables).unwrap_or_default())
         .with_content_finder(content_finder);
     match creatures {
@@ -623,6 +627,14 @@ fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lu
             thresholds: [t.f32(r, t0), t.f32(r, t1), t.f32(r, t2)],
         })
         .collect()
+}
+
+/// `Emotes.tbl`'s `localizedTextIdCommand` texts in row order, as the chat manager's setup (`FUN_1404050c0`) lists
+/// them for `ChatSystemLib.GetEmotes`.
+fn emote_commands(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<String> {
+    let Some(t) = table(fs, EMOTES) else { return Vec::new() };
+    let Some([command]) = columns(&t, EMOTES, ["localizedTextIdCommand"]) else { return Vec::new() };
+    (0..t.row_count).map(|r| text(t.u32(r, command))).collect()
 }
 
 /// `TutorialLayout.tbl` in row order, for `GameLib.GetTutorialLayouts` (`FUN_1406fd3b0`).
