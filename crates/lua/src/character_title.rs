@@ -172,7 +172,7 @@ impl Units {
                     }
                 }
             }
-            other => return self.apply_hazard(other),
+            other => return self.apply_unit_guild(other),
         }
         true
     }

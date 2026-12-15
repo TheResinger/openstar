@@ -103,6 +103,10 @@ pub struct UnitState {
     pub title: u32,
     /// The title's text (`unit + 0x170`), unset (nil) until a title is set on a named unit (`character_title`).
     pub title_text: Option<String>,
+    /// The guild tag (`unit + 0x90`, `FUN_14045b940`): unset when the name it got was empty.
+    pub guild_name: Option<String>,
+    /// The guild's `GuildLib.GuildType_*` (`unit + 0x98`), 0 for none.
+    pub guild_type: u32,
     /// The unit's path (`unit + 0x3700`, 0x08B8), [`crate::path::NO_PATH`] until it arrives.
     pub path: u32,
     /// The premium tier (`unit + 0x1b2`): a player's from its 0x0262 body, and 0x097F's for the local player.

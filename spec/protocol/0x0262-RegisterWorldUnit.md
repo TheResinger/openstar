@@ -283,8 +283,8 @@ Kind 20 selects reader `FUN_1400962d0` and setup branch `0x140456be5`. The setup
 | 6 | 64 | u64 | `unknown_30` |
 | 7 | 8 | u8 | `count_38` |
 | 8 | 32 × count_38 | u32[] | `words_40` |
-| 9 | variable | wstring | `string_48` |
-| 10 | 4 | bits | `unknown_50` |
+| 9 | variable | wstring | `string_48`: the guild tag, passed at `0x140456e72` to `FUN_14045b940` (`unit + 0x90`, `Unit:GetGuildName`; as [0x04AE](0x04AE-UnitGuildNameplateChanged.md) sets it) |
+| 10 | 4 | bits | `unknown_50`: the guild type (`unit + 0x98`, `Unit:GetGuildType`) |
 | 11 | 5 | bits | `count_54` |
 | 12 | 64 × count_54 | u64[] | `words_58` |
 | 13 | 6 | bits | `count_60` |

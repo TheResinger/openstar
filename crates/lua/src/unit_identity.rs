@@ -12,11 +12,18 @@
 //! identity or out-of-range race or sex, which is not modelled; a creature's class (`unit + 0xdc`) is taken to stay
 //! 0; kinds 27 (Scanbot) and 31 name themselves after their owner (`$p(owner) Scanbot`, `$p(owner) Weapon`), not
 //! done; the names other kinds carry in their bodies (22, 23, 24, 27) are not decoded.
+//!
+//! The guild tag: kinds 20 and 23 pass their body's guild name (kind 20 `string_48`, `+0x48`; kind 23 `+0x38`) to
+//! `FUN_14045b940` (`unit + 0x90`; an empty name leaves it unset) and store the guild type (`+0x50` / `+0x40`) at
+//! `unit + 0x98`; 0x04AE UnitGuildNameplateChanged sets both the same way and fires `UnitGuildNameplateChanged(unit)`.
+//! `Unit:GetGuildName` (`FUN_140660bd0`) is the tag, nil when unset; `Unit:GetGuildType` (`FUN_140660c80`) the type,
+//! nil while 0. Kind 23 is not decoded by `openstar-wire`, so only players get theirs from 0x0262.
 
 use mlua::{MultiValue, UserDataMethods, Value};
 use openstar_rules::creature::{effective_level, is_certain_death, player_power};
-use openstar_wire::RegisterUnitKindBody;
+use openstar_wire::{AnyMessage, RegisterUnitKindBody};
 
+use crate::ui_event::EventArg;
 use crate::unit::{units, LuaUnit, UnitState, Units};
 
 /// Text 0x6c, the name of a unit with none.
@@ -96,6 +103,7 @@ impl Units {
             // `0x140456f3a`: the PvP flags (`unit + 0x15a8`), as 0x08BD UnitPvpFlagsUpdate later sets them.
             u.pvp_flags = b.unknown_70.into();
             u.character = Some((b.unknown_10, b.character_key_08));
+            set_guild(u, &b.string_48.to_string_lossy(), b.unknown_50.into());
             return;
         }
         let Some(creature) = self.creature_names.get(&u.creature_id).filter(|_| u.creature_id != 0) else { return };
@@ -105,6 +113,24 @@ impl Units {
             u.name = self.unit_name("", Some(creature));
         }
     }
+}
+
+impl Units {
+    /// Applies 0x04AE UnitGuildNameplateChanged; passes anything else down the chain.
+    pub(crate) fn apply_unit_guild(&self, msg: &AnyMessage) -> bool {
+        let AnyMessage::UnitGuildNameplateChanged(m) = msg else { return self.apply_hazard(msg) };
+        let name = m.guild_name.to_string_lossy();
+        if self.update(m.unit_id, |u| set_guild(u, &name, m.guild_type.into())) {
+            self.fire("UnitGuildNameplateChanged", vec![EventArg::Unit(m.unit_id)]);
+        }
+        true
+    }
+}
+
+/// `FUN_14045b940` and the type beside it: an empty name leaves the tag unset.
+fn set_guild(u: &mut UnitState, name: &str, guild_type: u32) {
+    u.guild_name = Some(name.to_string()).filter(|n| !n.is_empty());
+    u.guild_type = guild_type;
 }
 
 /// `GetName`, `GetRaceId`, `GetClassId`, `GetGender`, `GetType`, `GetRank`, `IsRare`, `GetArchetype`,
@@ -121,6 +147,12 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         Ok(units(lua).map_or(Some(String::new()), |u| {
             u.get(this.0).map_or(Some(String::new()), |s| if s.title == 0 { Some(s.name.clone()) } else { s.title_text.clone() })
         }))
+    });
+    // FUN_140660bd0 / FUN_140660c80: `unit + 0x90` (nil when unset) and `unit + 0x98` (nil while 0); nil for a
+    // missing unit.
+    m.add_method("GetGuildName", |lua, this, ()| Ok(units(lua).and_then(|u| u.get(this.0).and_then(|s| s.guild_name.clone()))));
+    m.add_method("GetGuildType", |lua, this, ()| {
+        Ok(units(lua).and_then(|u| u.get(this.0).map(|s| s.guild_type)).filter(|&t| t != 0))
     });
     m.add_method("GetName", |lua, this, ()| {
         let name = units(lua).and_then(|u| u.get(this.0).map(|s| s.name.clone())).filter(|n| !n.is_empty());
