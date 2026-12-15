@@ -156,3 +156,22 @@ fn certain_death_against_the_players_level() {
     units.update(0x20, |u| u.level = 9);
     assert_eq!(check(0x20), ["Boolean(false)"]);
 }
+
+#[test]
+fn a_pet_names_its_owner() {
+    use openstar_lua::openstar_wire::RegisterUnitScanBot;
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    let bot = |owner| RegisterUnitKindBody::ScanBot(RegisterUnitScanBot { owner_unit_id: owner, ..Default::default() });
+    register(&units, 0x20, bot(0x10));
+    register(&units, 0x21, bot(0x99));
+    let owner = |id| {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        eval(&rt, "local o = U:GetUnitOwner() return o and o:GetName()")
+    };
+    assert_eq!(owner(0x20), ["String(\"Unknown\")"]);
+    // An unknown owner, a unit of another kind, a missing unit.
+    assert_eq!(owner(0x21), ["Nil"]);
+    assert_eq!(owner(0x10), ["Nil"]);
+    assert_eq!(owner(0x77), ["Nil"]);
+}

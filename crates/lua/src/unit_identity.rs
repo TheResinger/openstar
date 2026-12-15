@@ -207,6 +207,13 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         let Some(u) = units(lua) else { return Ok(None) };
         Ok(u.get(this.0).and_then(|_| u.target_marker(this.0)))
     });
+    // FUN_140661d20: for a pet (kind 24) the unit its body names as owner (`unit + 0x2b0`), pushed by FUN_140649930;
+    // nil for any other kind, a missing unit or an owner not known.
+    m.add_method("GetUnitOwner", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let owner = u.get(this.0).filter(|s| s.kind == 24).map(|s| s.owner);
+        owner.map_or(Ok(Value::Nil), |o| crate::unit::push_unit(lua, &u, o))
+    });
     // FUN_140649e20: the kind's name; "" for a missing unit.
     m.add_method("GetType", |lua, this, ()| {
         let kind = units(lua).and_then(|u| u.get(this.0).map(|s| s.kind));
