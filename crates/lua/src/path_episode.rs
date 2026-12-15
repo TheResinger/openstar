@@ -56,6 +56,8 @@ pub struct PathMissionRow {
     pub name: String,
     /// `localizedTextIdSummary` (`+0x1c`) as text.
     pub summary: String,
+    /// `localizedTextIdUnlock` (`+0x44`) as text.
+    pub unlock: String,
     /// `pathEpisodeId` (`+0x20`).
     pub episode: u32,
     /// `pathMissionFlags` (`+0x34`).
@@ -627,7 +629,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("IsInArea", 0x14067c190),
     ("IsOptional", 0x14067c290),
     ("GetMapLocations", 0x14067cb20),
-    ("GetUnlockString", 0x14067c550),
     ("GetCompletedString", 0x14067c750),
     ("GetScientistIcon", 0x14067d4e0),
     ("GetScientistFieldStudy", 0x14067d660),
@@ -723,6 +724,16 @@ impl UserData for LuaPathMission {
             let Some(row) = u.path_data().mission(id) else { return Ok(String::new()) };
             let player = u.player().and_then(|p| u.get(p)).map(|p| p.name.clone()).unwrap_or_default();
             Ok(crate::pregame::weasel_named(&row.summary, &[("target", player)]))
+        });
+        // FUN_14067c550: as `GetSummary`, with `localizedTextIdUnlock` and no variable bound by name (the builder
+        // has the player unit only as its argument); the same variables are left unexpanded.
+        m.add_function("GetUnlockString", |lua, this: Value| {
+            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(String::new()) };
+            if s < 2 {
+                return Ok(String::new());
+            }
+            let Some(row) = u.path_data().mission(id) else { return Ok(String::new()) };
+            Ok(crate::pregame::weasel_named(&row.unlock, &[]))
         });
         // FUN_14067bcb0 / FUN_14067be10: `pathMissionTypeEnum` / `pathMissionDisplayTypeEnum` once the mission
         // shows, else 28 / -1.

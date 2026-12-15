@@ -1461,10 +1461,13 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
             "pathMissionFlags",
             "pathMissionFactionEnum",
             "prerequisiteId",
+            "localizedTextIdUnlock",
         ];
         let places = ["worldLocation2Id00", "worldLocation2Id01", "worldLocation2Id02", "worldLocation2Id03", "questDirectionId"];
         let places = columns(&t, PATH_MISSION, places);
-        if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq]) = columns(&t, PATH_MISSION, cols) {
+        if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq, unlock]) =
+            columns(&t, PATH_MISSION, cols)
+        {
             for r in 0..t.row_count {
                 let [l0, l1, l2, l3, qd] = places.map_or([0; 5], |c| c.map(|c| t.u32(r, c)));
                 let row = PathMissionRow {
@@ -1473,6 +1476,7 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
                     object_id: t.u32(r, object),
                     name: text(t.u32(r, name)),
                     summary: text(t.u32(r, summary)),
+                    unlock: text(t.u32(r, unlock)),
                     episode: t.u32(r, episode),
                     flags: t.u32(r, flags),
                     faction: t.u32(r, faction),

@@ -29,7 +29,14 @@ fn data() -> PathData {
     d.episodes.insert(9, PathEpisodeRow { name: "Later".into(), world_zone: 5, path_type: 1, ..Default::default() });
     d.episodes.insert(10, PathEpisodeRow { name: "None".into(), world_zone: 5, path_type: 5, ..Default::default() });
     d.missions.insert(35, mission(8, 9, 0, "Either"));
-    d.missions.insert(33, PathMissionRow { summary: "Build a depot, $n(target).".into(), ..mission(8, 9, 1, "Exile Depot") });
+    d.missions.insert(
+        33,
+        PathMissionRow {
+            summary: "Build a depot, $n(target).".into(),
+            unlock: "The colony needs a depot.".into(),
+            ..mission(8, 9, 1, "Exile Depot")
+        },
+    );
     d.missions.insert(34, mission(8, 9, 2, "Dominion Depot"));
     d.missions.insert(36, PathMissionRow { summary: "Scan the plants.".into(), ..mission(8, 14, 0, "Scan It") });
     d.missions.insert(38, mission(8, 3, 0, "Explore It"));
@@ -175,6 +182,11 @@ fn a_missions_state_comes_from_the_snapshot() {
     assert_eq!(
         eval(&rt, &format!("{ms} return m[33]:GetSummary(), m[36]:GetSummary()")),
         ["String(\"Build a depot, Tessa.\")", "String(\"\")"]
+    );
+    // The unlock text (FUN_14067c550) likewise.
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[33]:GetUnlockString(), m[36]:GetUnlockString()")),
+        ["String(\"The colony needs a depot.\")", "String(\"\")"]
     );
     // Revealed (state bit 0), the checklist is shown.
     snapshot(&units, 8, vec![record(36, false, 1)]);
