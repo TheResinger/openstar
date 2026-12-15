@@ -114,6 +114,14 @@ impl ApiModule for AccountItemLib {
                 }
             })?,
         )?;
+        // FUN_1404e3e10: `{}` outside the world (`account_inventory`).
+        t.set(
+            "GetAccountItems",
+            lua.create_function(|lua, ()| match units(lua) {
+                Some(u) => crate::account_inventory::account_items(lua, &u),
+                None => lua.create_table(),
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;
         Ok(t)
     }

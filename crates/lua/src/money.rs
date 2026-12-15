@@ -278,7 +278,7 @@ impl Money {
 pub struct Wallet {
     /// `world + 0x15f0 + type * 8`, types 1..=15.
     currencies: [u64; 16],
-    /// `mgr + 0xd0 + type * 8`, `AccountCurrencyType` 1..=18; 1..3 come from account items (not tracked).
+    /// `mgr + 0xd0 + type * 8`, `AccountCurrencyType` 1..=18; each bound account item of one counts 1 (`account_inventory`).
     account: [u64; 19],
 }
 
@@ -288,6 +288,14 @@ impl Wallet {
         match money_type {
             1..=14 => self.currencies[money_type as usize],
             _ => 0,
+        }
+    }
+
+    /// `FUN_140006000` / `FUN_140004c40`: a bound account item of an account currency 1..=18 counts one more or
+    /// one less of it.
+    pub(crate) fn count_account_item(&mut self, currency: u32, add: bool) {
+        if let Some(slot) = self.account.get_mut(currency as usize).filter(|_| currency != 0) {
+            *slot = if add { slot.wrapping_add(1) } else { slot.wrapping_sub(1) };
         }
     }
 

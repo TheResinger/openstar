@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AccountPendingItemAdd, AccountPendingItemGroupRemove, AccountPendingItemRecord, AccountPendingItemsClear,
+    AccountItemAdd, AccountItemList, AccountItemRecord, AccountItemRemove, AccountPendingItemAdd,
+    AccountPendingItemGroupRemove, AccountPendingItemRecord, AccountPendingItemsClear,
     AccountPendingItemsList, AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
 use openstar_lua::wall_clock::{CivilTime, WallClock};
@@ -33,8 +34,9 @@ fn tables() -> AccountItemTables {
     let currency = AccountItemRow { account_currency: 9, account_currency_amount: 500, button_icon: "Icon_A".into(), ..Default::default() };
     let entitlement = AccountItemRow { entitlement_id: 7, entitlement_count: 2, flags: 1, ..Default::default() };
     let event = AccountItemRow { instant_event: 3, button_icon: "Icon_E".into(), ..Default::default() };
+    let boost = AccountItemRow { flags: 2, prerequisite_id: 4, button_icon: "Icon_X".into(), ..Default::default() };
     AccountItemTables {
-        items: HashMap::from([(100, currency), (101, entitlement), (102, event)]),
+        items: HashMap::from([(100, currency), (101, entitlement), (102, event), (103, boost)]),
         entitlements: HashMap::from([(
             7,
             EntitlementRow { max_count: 5, name: "Bank Slot".into(), description: "One more".into(), button_icon: "Icon_B".into() },
@@ -126,4 +128,49 @@ fn pending_groups() {
     assert!(units.apply(&AnyMessage::AccountPendingItemAdd(AccountPendingItemAdd { item: record(6, 100, "E") })));
     assert!(units.apply(&AnyMessage::AccountPendingItemsClear(AccountPendingItemsClear {})));
     assert_eq!(eval(&rt, &format!("{get} return #g")), ["Integer(0)"]);
+}
+
+fn bound(guid: u64, item: u32) -> AccountItemRecord {
+    AccountItemRecord { guid, account_item_id: item, ..Default::default() }
+}
+
+#[test]
+fn account_items() {
+    let (rt, units) = runtime();
+    let get = "require 'AccountItemLib' local a = AccountItemLib.GetAccountItems() ";
+    let list = AccountItemList { items: vec![bound(1, 100), bound(2, 103), bound(3, 102), bound(2, 103)] };
+    assert!(units.apply_pregame(&AnyMessage::AccountItemList(list)));
+    // Counted in the wallet: one item of account currency 9.
+    assert_eq!(units.wallet().account_currency(9), 1);
+    // Outside the world: nothing.
+    assert_eq!(eval(&rt, &format!("{get} return #a")), ["Integer(0)"]);
+
+    player(&units);
+    // The currency item is left out; `index` keeps each item's place, a duplicate guid was ignored.
+    assert_eq!(
+        eval(
+            &rt,
+            &format!(
+                "{get} return #a, a[1].index, a[1].multiRedeem, a[1].canClaim, a[1].prereqId, a[1].icon, a[1].cooldown, \
+                 a[1].bIsNew, a[2].index, a[2].instantEvent.eventEnum, a[2].canClaim"
+            )
+        ),
+        [
+            "Integer(2)", "Integer(2)", "Boolean(true)", "Boolean(true)", "Integer(4)", "String(\"Icon_X\")", "Integer(0)",
+            "Boolean(false)", "Integer(3)", "Integer(3)", "Boolean(false)"
+        ]
+    );
+
+    let _ = units.drain_ui_events();
+    assert!(units.apply(&AnyMessage::AccountItemAdd(AccountItemAdd { item: bound(4, 101) })));
+    let names: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["AccountInventoryUpdate", "AccountItemUpdate"]);
+    assert_eq!(
+        eval(&rt, &format!("{get} return #a, a[3].bIsNew, a[3].entitlement.maxCount, a[3].canClaim")),
+        ["Integer(3)", "Boolean(true)", "Integer(5)", "Boolean(true)"]
+    );
+
+    assert!(units.apply(&AnyMessage::AccountItemRemove(AccountItemRemove { guid: 1 })));
+    assert_eq!(units.wallet().account_currency(9), 0);
+    assert_eq!(eval(&rt, &format!("{get} return #a, a[1].index")), ["Integer(3)", "Integer(1)"]);
 }

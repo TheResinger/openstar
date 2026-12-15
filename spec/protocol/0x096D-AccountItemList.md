@@ -26,10 +26,9 @@ Bulk login / world-entry snapshot of **Bound Account Inventory** (`mgr+0x68`, re
 
 ## Behaviour
 
-- **`FUN_140004ae0(mgr, msg)`:**
-  - Clears `mgr+0x68` and zeroes item-backed counters (`CREDD` `mgr+0xd8`, `RealmTransfer` `mgr+0xe0`, `NameChange` `mgr+0xe8`, and `instantEventEnum` counts).
-  - Inserts each `AccountItemRecord` via `FUN_140006000(mgr, rec)`: looks up `AccountItem.tbl` by `account_item_id`, appends to `mgr+0x68`, and if `AccountItem.accountCurrencyEnum in {1, 2, 3}` adds `accountCurrencyAmount` (or `1` when `accountCurrencyAmount == 0`, as on C.R.E.D.D.) into `mgr + 0xd0 + currency * 8`.
-  - Fires `"AccountInventoryUpdate"` and `"AccountItemUpdate"`.
+- **`FUN_140004ae0(mgr, msg)`** (tail-called by the dispatcher `FUN_140003fb0` at `0x1400040c4`, so nothing clears `mgr+0x68` first; corrected 2026-12-14 from `FUN_140004ae0` / `FUN_140006000`):
+  - Inserts each `AccountItemRecord` via `FUN_140006000(mgr, rec, 1)`: a `guid` already in `mgr+0x68` is skipped; otherwise it looks up `AccountItem.tbl` by `account_item_id`, adds 1 to `mgr+0xcc` when `instantEventEnum == 1`, adds **1** (not `accountCurrencyAmount`) to `mgr + 0xd0 + currency * 8` when `accountCurrencyEnum` is `1..0x12`, and appends `{guid, account_item_id}` to `mgr+0x68` (0x40-byte entries). The `1` argument leaves the item out of the new set (`mgr+0x48`).
+  - Fires `"AccountInventoryUpdate"` (deferred through `FUN_1400a8020` in a world) and `"AccountItemUpdate"`.
 - **Multi-redeem items (`(AccountItem.flags & 0x2) != 0`):** omit from `0x096D` on characters that have already redeemed a one-per-character `multiRedeem` item so `AccountInventory.lua` only offers it on characters that have not yet taken it.
 
 ## Confidence and open questions

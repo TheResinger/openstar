@@ -3,14 +3,18 @@
 //! AccountPendingItemGroupRemove keep, and `AccountItemLib.GetPendingAccountItemGroups` (`FUN_1404e2120`) over
 //! them and the `AccountItem.tbl` / `Entitlement.tbl` rows.
 //!
-//! Not yet: the bound account items (`mgr + 0x68`, 0x096D / 0x0975 / 0x097C), the entitlements the account and
-//! the character hold (0x0973 / 0x0974), the ungrouped pending items' own list (`mgr + 0x28`, 0x097E) and the
-//! unlock flags `FUN_1404e1d10` adds to each item (`bIsPetUnlock`, `bIsMountUnlock`, `bIsDyeUnlock`, `tUnlockSet`).
+//! The bound items (`mgr + 0x68`) come from 0x096D AccountItemList, 0x0975 AccountItemAdd and 0x097C
+//! AccountItemRemove, for `AccountItemLib.GetAccountItems` (`FUN_1404e3e10`).
+//!
+//! Not yet: the entitlements the account and the character hold (0x0973 / 0x0974), the claim cooldowns
+//! (`mgr + 0x88`), the ungrouped pending items' own list (`mgr + 0x28`, 0x097E), the instant-event item count
+//! (`mgr + 0xcc`) and the unlock flags `FUN_1404e1d10` adds to each item (`bIsPetUnlock`, `bIsMountUnlock`,
+//! `bIsDyeUnlock`, `tUnlockSet`).
 
 use std::collections::{HashMap, HashSet};
 
 use mlua::{Lua, Table};
-use openstar_wire::{AccountPendingItemRecord, AnyMessage};
+use openstar_wire::{AccountItemRecord, AccountPendingItemRecord, AnyMessage};
 
 use crate::unit::Units;
 
@@ -35,6 +39,10 @@ pub struct AccountItemRow {
     pub account_currency_amount: u64,
     /// `buttonIcon` (`+0x28`).
     pub button_icon: String,
+    /// `prerequisiteId` (`+0x30`).
+    pub prerequisite_id: u32,
+    /// `accountItemCooldownGroupId` (`+0x34`).
+    pub cooldown_group: u32,
 }
 
 /// An `Entitlement.tbl` row, its texts resolved.
@@ -73,6 +81,10 @@ pub(crate) struct AccountInventory {
     pub singles: Vec<AccountPendingItemRecord>,
     /// `mgr + 0x10`: the guids 0x0976 added this session (`bIsNew`).
     pub new: HashSet<u64>,
+    /// `mgr + 0x68`: the bound items, in arrival order.
+    pub bound: Vec<AccountItemRecord>,
+    /// `mgr + 0x48`: the bound guids 0x0975 added this session (`bIsNew`).
+    pub bound_new: HashSet<u64>,
 }
 
 impl AccountInventory {
@@ -117,6 +129,52 @@ impl Units {
         self
     }
 
+    /// `FUN_140006000(mgr, record, from_list)`: a guid already bound is ignored; else the item counts toward its
+    /// account currency and, unless it came in 0x096D, is marked new.
+    fn bind(&self, inv: &mut AccountInventory, item: &AccountItemRecord, from_list: bool) {
+        if inv.bound.iter().any(|b| b.guid == item.guid) {
+            return;
+        }
+        if let Some(row) = self.account_item_tables.items.get(&item.account_item_id) {
+            self.wallet.borrow_mut().count_account_item(row.account_currency, true);
+        }
+        if !from_list {
+            inv.bound_new.insert(item.guid);
+        }
+        inv.bound.push(item.clone());
+    }
+
+    /// 0x096D / 0x0975 / 0x097C (`FUN_140004ae0`, `FUN_1400049b0`, `FUN_140004c40`): 0x096D adds to what is
+    /// there (the dispatcher `FUN_140003fb0` tail-calls it, nothing clears first). In the world each fires
+    /// `AccountInventoryUpdate` then `AccountItemUpdate`; **PROVISIONAL**: before it the events are not queued.
+    pub(crate) fn apply_bound_items(&self, msg: &AnyMessage, fire_events: bool) -> bool {
+        {
+            let mut inv = self.account_inventory.borrow_mut();
+            match msg {
+                AnyMessage::AccountItemList(m) => {
+                    for item in &m.items {
+                        self.bind(&mut inv, item, true);
+                    }
+                }
+                AnyMessage::AccountItemAdd(m) => self.bind(&mut inv, &m.item, false),
+                AnyMessage::AccountItemRemove(m) => {
+                    inv.bound_new.remove(&m.guid);
+                    let Some(i) = inv.bound.iter().position(|b| b.guid == m.guid) else { return true };
+                    let item = inv.bound.remove(i);
+                    if let Some(row) = self.account_item_tables.items.get(&item.account_item_id) {
+                        self.wallet.borrow_mut().count_account_item(row.account_currency, false);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        if fire_events {
+            self.fire("AccountInventoryUpdate", Vec::new());
+            self.fire("AccountItemUpdate", Vec::new());
+        }
+        true
+    }
+
     /// 0x0979 / 0x0976 / 0x0977 / 0x097D (`FUN_140003fb0`). Returns whether `msg` was one. In the world each fires
     /// `AccountPendingItemsUpdate` then `AccountItemUpdate`; **PROVISIONAL**: before it (`fire_events` false) the
     /// events are not queued, as for 0x097F, since no world addon is there to hear them.
@@ -135,7 +193,10 @@ impl Units {
                 AnyMessage::AccountPendingItemAdd(m) => inv.insert(&m.item, true),
                 AnyMessage::AccountPendingItemsClear(_) => inv.clear(),
                 AnyMessage::AccountPendingItemGroupRemove(m) => inv.remove_group(&m.group_id.to_string_lossy()),
-                _ => return false,
+                _ => {
+                    drop(inv);
+                    return self.apply_bound_items(msg, fire_events);
+                }
             }
         }
         if fire_events {
@@ -257,4 +318,75 @@ pub(crate) fn pending_groups(lua: &Lua, units: &Units, now: Option<u64>) -> mlua
         out.push(g)?;
     }
     Ok(out)
+}
+
+/// `GetAccountItems` (`FUN_1404e3e10`): `{}` outside the world, else the bound items whose row has no account
+/// currency, each `{index, ...FUN_1404e34b0's fields, bIsNew}`; `index` is the item's place among all the bound
+/// items, from 1.
+pub(crate) fn account_items(lua: &Lua, units: &Units) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    if units.player().is_none() {
+        return Ok(out);
+    }
+    let inv = units.account_inventory.borrow();
+    for (i, rec) in inv.bound.iter().enumerate() {
+        let Some(row) = units.account_item_tables.items.get(&rec.account_item_id) else { continue };
+        if row.account_currency != 0 {
+            continue;
+        }
+        let t = lua.create_table()?;
+        t.set("index", i as i64 + 1)?;
+        account_item_fields(lua, units, &t, row)?;
+        t.set("bIsNew", inv.bound_new.contains(&rec.guid))?;
+        out.push(t)?;
+    }
+    Ok(out)
+}
+
+/// `FUN_1404e34b0`: a bound item's fields from its `AccountItem.tbl` row.
+///
+/// **PROVISIONAL**: held entitlements are counted 0, the prerequisite (`prereqId`, checked by the prerequisite
+/// system in the world) always passes, an item whose `Item2` row names an unlock (`+0x1d8`, `FUN_140452750`) is
+/// not checked, and the claim cooldown is 0.
+fn account_item_fields(lua: &Lua, units: &Units, t: &Table, row: &AccountItemRow) -> mlua::Result<()> {
+    t.set("multiRedeem", row.flags & 2 != 0)?;
+    let mut can_claim = true;
+    if row.item_id != 0 && crate::item::data(lua).items.contains_key(&row.item_id) {
+        t.set("item", crate::item::LuaItem::Data(row.item_id))?;
+    }
+    if row.entitlement_id != 0 {
+        if let Some(e) = units.account_item_tables.entitlements.get(&row.entitlement_id) {
+            let et = lua.create_table()?;
+            et.set("name", e.name.as_str())?;
+            et.set("description", e.description.as_str())?;
+            et.set("count", row.entitlement_count)?;
+            et.set("maxCount", e.max_count)?;
+            et.set("icon", e.button_icon.as_str())?;
+            t.set("entitlement", et)?;
+            // The account's count before the world (`mgr + 0x98`), the character's in it.
+            let held = 0u32;
+            if e.max_count <= held {
+                can_claim = false;
+            }
+        }
+    }
+    if row.instant_event != 0 {
+        let ev = lua.create_table()?;
+        ev.set("eventEnum", row.instant_event)?;
+        t.set("instantEvent", ev)?;
+        can_claim = false;
+    }
+    if row.account_currency != 0 {
+        t.set(
+            "monCurrency",
+            crate::money::Money::account(row.account_currency as i32, row.account_currency_amount as i64),
+        )?;
+    }
+    // `mgr + 0x88`: the cooldown group's end less the current time, at least 0.
+    let cooldown = 0u32;
+    t.set("cooldown", cooldown)?;
+    t.set("canClaim", can_claim && cooldown == 0)?;
+    t.set("prereqId", row.prerequisite_id)?;
+    t.set("icon", row.button_icon.as_str())?;
+    Ok(())
 }

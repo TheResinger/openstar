@@ -25,7 +25,7 @@ Removes a bound `AccountItemRecord` matching `guid` from Bound Account Inventory
 
 ## Behaviour
 
-- **`FUN_140004c40(mgr, msg)`:** erases `guid` from `mgr+0x68` and `mgr+0x48`, decrements `mgr + 0xd0 + currency * 8` when `AccountItem.accountCurrencyEnum in {1, 2, 3}`, and fires `"AccountInventoryUpdate"` + `"AccountItemUpdate"`.
+- **`FUN_140004c40(mgr, msg)`:** erases `guid` from `mgr+0x68` and `mgr+0x48`, decrements `mgr + 0xd0 + currency * 8` by 1 when `AccountItem.accountCurrencyEnum` is `1..0x12` and `mgr+0xcc` when `instantEventEnum == 1`, and fires `"AccountInventoryUpdate"` + `"AccountItemUpdate"`.
 
 ## Confidence and open questions
 
