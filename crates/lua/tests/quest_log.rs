@@ -7,7 +7,7 @@ use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, QuestInit, QuestInitActive, QuestInitCompleted, QuestInitInactive, QuestState,
 };
-use openstar_lua::quest_log::{EpisodeQuestRow, QuestData, QuestObjectiveRow, QuestRow};
+use openstar_lua::quest_log::{EpisodeQuestRow, EpisodeText, QuestCategoryRow, QuestData, QuestObjectiveRow, QuestRow, QuestText};
 use openstar_lua::{EpisodeLib, LuaRuntime, QuestLogLib, Units};
 
 fn quest(objectives: &[u32], category: u32) -> QuestRow {
@@ -53,7 +53,11 @@ fn data() -> QuestData {
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(data()));
+    runtime_with(data())
+}
+
+fn runtime_with(data: QuestData) -> (LuaRuntime, Rc<Units>) {
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(data));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(QuestLogLib).unwrap();
@@ -361,4 +365,100 @@ fn an_episodes_quests_are_its_stated_ones_less_the_abandoned() {
     assert_eq!(quests("1"), "102 106");
     assert_eq!(quests("'1'"), "102 106");
     assert_eq!(quests("2"), "");
+}
+
+#[test]
+fn a_quests_getters_read_its_row_and_its_log_entry() {
+    let mut d = data();
+    d.quests.insert(102, QuestRow { con_level: 12, kind: 3, ..quest(&[], 0) });
+    d.quests.insert(105, QuestRow { flags: 0x80_0000, ..quest(&[], 2) });
+    d.texts.insert(102, QuestText { title: "Spy".into(), summary: "Go spy.".into() });
+    d.texts.insert(103, QuestText { title: "Look".into(), summary: String::new() });
+    d.pvp_prefix = "[PvP] ".into();
+    d.categories.insert(1, QuestCategoryRow { title: "Zone".into(), kind: 0 });
+    let (rt, units) = runtime_with(d);
+    init(&units, &[], &[(105, 7)], vec![active(102, 1, 2), active(103, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end \
+                  for _, q in ipairs(E6:GetAllQuests()) do if q:GetId() == 102 then Q102 = q else Q103 = q end end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "return Q102:GetState(), Q102:IsKnown(), Q102:IsInLog(), Q102:IsTracked(), Q103:IsTracked(), Q102:IsIgnored()"),
+        ["Integer(2)", "Boolean(true)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+    // 102 is PvP (type 3); its first episode is 6 (9 has no Episode row); 103 is optional for 6.
+    assert_eq!(
+        eval(&rt, "return Q102:GetTitle(), Q102:GetSummary(), Q102:GetConLevel(), Q102:GetEpisode():GetId(), \
+                   Q102:IsOptionalForEpisode(6), Q103:IsOptionalForEpisode('6'), Q103:IsOptionalForEpisode(5), Q103:GetTitle()"),
+        [
+            "String(\"[PvP] Spy\")",
+            "String(\"Go spy.\")",
+            "Integer(12)",
+            "Integer(6)",
+            "Boolean(false)",
+            "Boolean(true)",
+            "Boolean(false)",
+            "String(\"Look\")"
+        ]
+    );
+    // Category 0 reads as 1; category 2 has no row.
+    assert_eq!(eval(&rt, "return Q102:GetCategory():GetId(), Q102:ShouldHideFromQuestLog()"), ["Integer(1)", "Boolean(false)"]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 1 then E1 = e end end").unwrap();
+    // 105 sits on the task episode, ignored, and hidden from the log.
+    assert_eq!(
+        eval(&rt, "local q = E1:GetAllQuests()[1] return q:GetId(), q:GetState(), q:IsIgnored(), q:IsInLog(), \
+                   q:ShouldHideFromQuestLog(), q:GetCategory(), q:GetEpisode():GetId()"),
+        ["Integer(105)", "Integer(7)", "Boolean(true)", "Boolean(false)", "Boolean(true)", "Nil", "Integer(1)"]
+    );
+}
+
+#[test]
+fn progress_counts_the_required_quests_and_the_completed() {
+    let (rt, units) = runtime();
+    init(&units, &[(106, false)], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end").unwrap();
+    // Episode 6: 102, 999 (no Quest2 row, never linked), 106 (completed); 103 and 107 are optional.
+    assert_eq!(
+        eval(&rt, "local p, q = E6:GetProgress(), E6:GetProgress(2) return p.nTotal, p.nCompleted, q.nTotal, q.nCompleted"),
+        ["Integer(2)", "Integer(1)", "Integer(0)", "Integer(0)"]
+    );
+}
+
+#[test]
+fn an_episodes_texts_and_task_flag_read_its_row() {
+    let mut d = data();
+    d.episode_texts.insert(6, EpisodeText { name: "Six".into(), briefing: "Go.".into(), end_summary: "Done.".into() });
+    d.episode_flags.insert(6, 0x10);
+    let (rt, units) = runtime_with(d);
+    init(&units, &[], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 6 then E6 = e end end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "return E6:GetTitle(), E6:GetDesc(), E6:GetSummary(), E6:IsTaskOnly()"),
+        ["String(\"Six\")", "String(\"Go.\")", "String(\"Done.\")", "Boolean(true)"]
+    );
+}
+
+#[test]
+fn row_and_inactive_getters() {
+    let mut d = data();
+    d.quests.insert(102, QuestRow { kind: 6, min_level: 4, sub_type: 9, repeat_period: 2, flags: 0x8000, ..quest(&[], 0) });
+    d.quests.insert(103, QuestRow { flags: 0x4000, ..quest(&[], 0) });
+    let (rt, units) = runtime_with(d);
+    // 102 Achieved (no objectives), 103 Accepted, 106 Mentioned (5).
+    init(&units, &[], &[(106, 5)], vec![active(102, 2, 0), active(103, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end \
+                  for _, q in ipairs(E6:GetAllQuests()) do Q = Q or {} Q[q:GetId()] = q end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "local q = Q[102] return q:GetType(), q:GetMinLevel(), q:GetSubType(), q:GetRepeatPeriod(), q:IsBreadcrumb(), \
+                   q:IsPvPQuest(), q:IsContract(), q:CanAbandon(), q:GetContactInfo()"),
+        ["Integer(6)", "Integer(4)", "Integer(9)", "Integer(2)", "Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)", "Nil"]
+    );
+    // 103 has flag 0x4000; 106 is Mentioned.
+    assert_eq!(
+        eval(&rt, "return Q[103]:CanAbandon(), Q[106]:IsMentioned(), Q[106]:IsInactive(), Q[106]:IsIgnored(), Q[103]:IsInactive()"),
+        ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+    let err = rt.eval("t", "return Q[103]:GetRewardData()").unwrap_err().to_string();
+    assert!(err.contains("Quest:GetRewardData is not implemented (client FUN_140665c80)"), "{err}");
 }

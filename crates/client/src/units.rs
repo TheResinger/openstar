@@ -187,6 +187,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut emotes = Vec::new();
     let mut chat_channels = Vec::new();
     let mut quest_categories = BTreeMap::new();
+    let mut quest_texts = HashMap::new();
+    let mut episode_texts = HashMap::new();
+    let mut quest_pvp_prefix = String::new();
     let mut property_rows = HashMap::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
@@ -217,6 +220,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 emotes = emote_commands(fs, &text);
                 chat_channels = chat_channel_rows(fs, &text);
                 quest_categories = quest_category_rows(fs, &text);
+                quest_texts = quest_text_rows(fs, &text);
+                episode_texts = episode_text_rows(fs, &text);
+                quest_pvp_prefix = text(openstar_lua::quest_log::QUEST_PVP_PREFIX_TEXT);
                 property_rows = unit_property_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
@@ -284,7 +290,13 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_emotes(emotes)
         .with_chat_channels(chat_channels)
         .with_quest_data(
-            fs.map(|fs| openstar_lua::quest_log::QuestData { categories: quest_categories, ..quest_tables(fs) })
+            fs.map(|fs| openstar_lua::quest_log::QuestData {
+                categories: quest_categories,
+                texts: quest_texts,
+                episode_texts,
+                pvp_prefix: quest_pvp_prefix,
+                ..quest_tables(fs)
+            })
                 .unwrap_or_default(),
         )
         .with_content_finder(content_finder)
@@ -1245,14 +1257,24 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             "objective05",
             "questCategoryId",
             "questRepeatPeriodEnum",
+            "conLevel",
+            "type",
+            "preq_level",
+            "quest2SubTypeId",
         ];
-        if let Some([id, flags, o0, o1, o2, o3, o4, o5, category, repeat]) = columns(&t, QUEST2, cols) {
+        if let Some([id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type]) =
+            columns(&t, QUEST2, cols)
+        {
             for r in 0..t.row_count {
                 let row = QuestRow {
                     flags: t.u32(r, flags),
                     objectives: [o0, o1, o2, o3, o4, o5].map(|c| t.u32(r, c)),
                     category: t.u32(r, category),
                     repeat_period: t.u32(r, repeat),
+                    con_level: t.u32(r, con_level),
+                    kind: t.u32(r, kind),
+                    min_level: t.u32(r, min_level),
+                    sub_type: t.u32(r, sub_type),
                 };
                 data.quests.insert(t.u32(r, id), row);
             }
@@ -1329,6 +1351,37 @@ fn quest_category_rows(
     (0..t.row_count)
         .map(|r| {
             let row = openstar_lua::quest_log::QuestCategoryRow { title: text(t.u32(r, title)), kind: t.u32(r, kind) };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
+/// `Quest2.tbl`: `localizedTextIdTitle` and `localizedTextIdText` as text by `ID` (`openstar_lua::quest`).
+fn quest_text_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::quest_log::QuestText> {
+    let Some(t) = table(fs, QUEST2) else { return HashMap::new() };
+    let Some([id, title, summary]) = columns(&t, QUEST2, ["ID", "localizedTextIdTitle", "localizedTextIdText"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::quest_log::QuestText { title: text(t.u32(r, title)), summary: text(t.u32(r, summary)) };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
+/// `Episode.tbl`: `localizedTextIdName`, `localizedTextIdBriefing` and `localizedTextIdEndSummary` as text by `ID`.
+fn episode_text_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::quest_log::EpisodeText> {
+    let Some(t) = table(fs, EPISODE) else { return HashMap::new() };
+    let cols = ["ID", "localizedTextIdName", "localizedTextIdBriefing", "localizedTextIdEndSummary"];
+    let Some([id, name, briefing, end_summary]) = columns(&t, EPISODE, cols) else { return HashMap::new() };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::quest_log::EpisodeText {
+                name: text(t.u32(r, name)),
+                briefing: text(t.u32(r, briefing)),
+                end_summary: text(t.u32(r, end_summary)),
+            };
             (t.u32(r, id), row)
         })
         .collect()
