@@ -18,7 +18,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     rt.eval(
         "t",
         "require 'GameLib' Log = {} Obj = {} \
-         for _, e in ipairs({'PendingWorldRemovalWarning', 'PendingWorldRemovalCancel', 'NavPointCleared'}) do \
+         for _, e in ipairs({'PendingWorldRemovalWarning', 'PendingWorldRemovalCancel', 'NavPointSet', 'NavPointCleared'}) do \
            Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
              Log[#Log + 1] = table.concat(a, ':') end \
            Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
@@ -98,6 +98,23 @@ fn clearing_the_nav_point() {
     eval(&rt, "GameLib.ClearNavPoint()");
     assert_eq!(log(&rt), r#"String("NavPointCleared")"#);
     assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+}
+
+#[test]
+fn setting_the_nav_point_needs_a_player() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GameLib.CanSetNavPoint()"), "Boolean(false)");
+    eval(&rt, "GameLib.SetNavPoint({x = 1, y = 2, z = 3}, 7)");
+    assert_eq!(log(&rt), r#"String("")"#);
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+    units.set_player(Some(1));
+    assert_eq!(eval(&rt, "return GameLib.CanSetNavPoint()"), "Boolean(true)");
+    eval(&rt, "GameLib.SetNavPoint({x = 1, y = 2, z = 3}, 7)");
+    assert_eq!(log(&rt), r#"String("NavPointSet")"#);
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(true)");
+    assert_eq!(units.world_state().nav_point, ([1.0, 2.0, 3.0], 7));
+    eval(&rt, "GameLib.ClearNavPoint()");
+    assert_eq!(units.world_state().nav_point, ([0.0; 3], 0));
 }
 
 #[test]

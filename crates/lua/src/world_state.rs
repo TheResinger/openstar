@@ -21,14 +21,18 @@
 //!   returns `{ eHintArrowType, nExtraData, objTarget }`: `objTarget` is the number 0 for types 2, 5 and 10 and the
 //!   object the id names otherwise, left out when it cannot be found.
 //!
+//! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
+//!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
+//!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet`.
+//!
 //! PROVISIONAL: whether a world change also stops the removal timer or clears the nav point is not traced; neither
-//! is done. Not yet: `CanSetNavPoint` (`FUN_140704e20`) and `SetNavPoint` (`FUN_140704e90`). Both ask the player's
+//! is done. `CanSetNavPoint` and `SetNavPoint` both ask the player's
 //! scene actor (`unit + 0x16f0`, created by the 0x0262 handler `FUN_140456960` through `CScene` vtable `+0xb8`,
 //! `FUN_1403688a0`: a `FUN_14038aa40` object, vtable `0x140b65d10`) through its vtable `+0x78` (`FUN_14038d0b0`):
 //! the actor's `+0x398`, which `FUN_14038c060` recomputes as "no scene volume holds the actor" (`FUN_1403589f0`, a
-//! hash of 2048-unit cells of scene objects that each test containment, or `FUN_140358d20` over its bounds). With
-//! it, `SetNavPoint` stores the point at world `+0x7ee0` and fires `NavPointSet`; without it, it goes through
-//! `FUN_14042fbc0`. The scene volumes are not modelled. `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
+//! hash of 2048-unit cells of scene objects that each test containment, or `FUN_140358d20` over its bounds); without
+//! it, `SetNavPoint` goes through `FUN_14042fbc0` instead. The scene volumes are not modelled, so with a player both
+//! take the actor as outside every volume. Not yet: `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
 //! arrow's targets other than a unit (path missions, quests, public events and objectives, challenges, the nav and
 //! server points), which read as not found.
 
@@ -58,6 +62,8 @@ pub struct WorldState {
     pub removal: Option<(u32, u32)>,
     /// `+0x7ef4`.
     pub nav_point_set: bool,
+    /// `+0x7ee0..+0x7eec`: the nav point's x, y, z, and `+0x7ef0` the map zone id `SetNavPoint` was given.
+    pub nav_point: ([f32; 3], u32),
     /// `+0x751c`, from 0x025E.
     pub pvp_server: bool,
     /// `+0x7f20 / +0x7f24 / +0x7f28`: the interact hint arrow's type, target id and extra data.
@@ -71,7 +77,7 @@ pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
     }
 }
 
@@ -186,12 +192,33 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
         })?,
     )?;
     t.set("IsPvpServer", lua.create_function(move |lua, ()| Ok(state(lua).pvp_server))?)?;
+    // FUN_140704e20.
+    t.set("CanSetNavPoint", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.player().is_some())))?)?;
+    // FUN_140704e90.
+    t.set(
+        "SetNavPoint",
+        lua.create_function(|lua, (pos, zone): (Option<Table>, Option<f64>)| {
+            let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(()) };
+            let field = |k: &str| pos.as_ref().and_then(|t| t.get::<Option<f64>>(k).ok().flatten()).unwrap_or(0.0) as f32;
+            let point = [field("x"), field("y"), field("z")];
+            {
+                let mut w = u.world.borrow_mut();
+                w.nav_point = (point, zone.unwrap_or(0.0) as u32);
+                w.nav_point_set = true;
+            }
+            u.fire("NavPointSet", Vec::new());
+            Ok(())
+        })?,
+    )?;
     t.set("IsNavPointSet", lua.create_function(move |lua, ()| Ok(state(lua).nav_point_set))?)?;
     t.set(
         "ClearNavPoint",
         lua.create_function(|lua, ()| {
             if let Some(u) = units(lua) {
-                u.world.borrow_mut().nav_point_set = false;
+                let mut w = u.world.borrow_mut();
+                w.nav_point_set = false;
+                w.nav_point = ([0.0; 3], 0);
+                drop(w);
                 u.fire("NavPointCleared", Vec::new());
             }
             Ok(())
