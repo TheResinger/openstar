@@ -341,6 +341,10 @@ pub struct Units {
     pub(crate) quest_log: RefCell<crate::quest_log::QuestLog>,
     /// The joined public events (`DAT_140c65980`).
     pub(crate) public_events: RefCell<std::collections::BTreeMap<u32, crate::public_event::PublicEventState>>,
+    /// The zone's active public events (`DAT_140c65988 + 0xd0`, `crate::public_event`).
+    pub(crate) active_public_events: RefCell<std::collections::BTreeSet<u32>>,
+    /// `PublicEvent.tbl` ids and their live events' flag 0x8 (`crate::public_event`).
+    pub(crate) public_event_tables: crate::public_event::PublicEventTables,
     /// The match state (`DAT_140c65b98`).
     pub(crate) matching: RefCell<crate::matching::Matching>,
     /// The groups (`world + 0x6c10`).
@@ -486,6 +490,8 @@ impl Units {
             groups: RefCell::new(crate::group::Groups::default()),
             matching: RefCell::new(crate::matching::Matching::default()),
             public_events: RefCell::new(std::collections::BTreeMap::new()),
+            active_public_events: RefCell::default(),
+            public_event_tables: Default::default(),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
             account_item_tables: Default::default(),
             static_reward_tables: Default::default(),

@@ -140,7 +140,7 @@ pub use account_inventory::{AccountItemRow, AccountItemTables, EntitlementRow};
 pub use path::PlayerPathLib;
 pub use group::GroupLib;
 pub use matching::{MatchMakingLib, MatchingGameLib};
-pub use public_event::PublicEventLib;
+pub use public_event::{PublicEventLib, PublicEventsLib};
 pub use storefront::StorefrontLib;
 pub use ability_book::AbilityBookLib;
 pub use action_set::ActionSetLib;

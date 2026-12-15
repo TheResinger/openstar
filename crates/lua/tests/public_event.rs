@@ -36,3 +36,29 @@ fn joined_events_are_kept_until_left() {
     assert!(units.public_events().is_empty());
     assert_eq!(format!("{:?}", rt.eval("t", COUNT).unwrap()), "MultiValue([Integer(0)])");
 }
+
+#[test]
+fn active_public_event_list_from_0x0700() {
+    use openstar_lua::openstar_wire::ActivePublicEventState;
+    use openstar_lua::public_event::PublicEventTables;
+    // 10 and 11 have rows; 11's live event is flagged 0x8; 12 has none.
+    let tables = PublicEventTables { events: [(10, false), (11, true)].into() };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_public_event_tables(tables));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(openstar_lua::PublicEventsLib).unwrap();
+    for id in [10, 11, 12] {
+        units.apply(&AnyMessage::ActivePublicEventState(ActivePublicEventState { public_event_id: id, active: true }));
+    }
+    let names: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["PublicEventStart", "PublicEventStart"]);
+    let r = rt
+        .eval("t", "local l = require('PublicEventsLib').GetActivePublicEventList() return l[10] ~= nil, l[11], l[12]")
+        .unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Boolean(true), Nil, Nil])");
+    units.apply(&AnyMessage::ActivePublicEventState(ActivePublicEventState { public_event_id: 10, active: false }));
+    let names: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["PublicEventCleared"]);
+    let r = rt.eval("t", "return next(require('PublicEventsLib').GetActivePublicEventList())").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Nil])");
+}

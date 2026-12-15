@@ -46,6 +46,8 @@ pub enum EventArg {
     ArchiveArticle(u32),
     /// A `Game.GalacticArchiveEntry` (`ArchiveEntry.tbl` id).
     ArchiveEntry(u32),
+    /// A `Game.PublicEvent` (`PublicEvent.tbl` id).
+    PublicEvent(u32),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -76,6 +78,7 @@ impl EventArg {
             EventArg::ArchiveArticle(id) => {
                 Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveArticle(id))?)
             }
+            EventArg::PublicEvent(id) => Value::UserData(lua.create_userdata(crate::public_event::LuaPublicEvent(id))?),
             EventArg::ArchiveEntry(id) => Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveEntry(id))?),
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;

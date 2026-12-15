@@ -150,6 +150,7 @@ impl Units {
             AnyMessage::PublicEventJoin(m) => self.public_event_join(m),
             AnyMessage::PublicEventLeave(m) => self.public_event_leave(m),
             AnyMessage::PublicEventEnd(m) => self.public_event_end(m),
+            AnyMessage::ActivePublicEventState(m) => self.active_public_event_state(m),
             AnyMessage::GroupLeft(m) => self.group_left(m),
             AnyMessage::GroupMemberAdded(m) => self.group_member_added(m),
             AnyMessage::GroupMemberRemoved(m) => self.group_member_removed(m),

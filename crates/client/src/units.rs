@@ -63,6 +63,8 @@ const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
+const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
+const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
@@ -240,6 +242,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_challenge_tables(challenges)
         .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
         .with_archive_tables(fs.map(archive_tables).unwrap_or_default())
+        .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
@@ -695,6 +698,22 @@ fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::Stati
             flags: t.u32(r, flags),
         })
         .collect();
+    out
+}
+
+/// `PublicEvent.tbl`'s ids (`DAT_140c65988 + 0x10`), each with whether its `liveEventIdLifetime` is a
+/// `LiveEvent.tbl` row with flag 0x8, which `GetActivePublicEventList` (`FUN_140762360`) leaves out.
+fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEventTables {
+    let mut out = openstar_lua::public_event::PublicEventTables::default();
+    let flagged: std::collections::HashSet<u32> = table(fs, LIVE_EVENT)
+        .and_then(|t| {
+            let [id, flags] = columns(&t, LIVE_EVENT, ["ID", "flags"])?;
+            Some((0..t.row_count).filter(|&r| t.u32(r, flags) & 8 != 0).map(|r| t.u32(r, id)).collect())
+        })
+        .unwrap_or_default();
+    let Some(t) = table(fs, PUBLIC_EVENT) else { return out };
+    let Some([id, live]) = columns(&t, PUBLIC_EVENT, ["ID", "liveEventIdLifetime"]) else { return out };
+    out.events = (0..t.row_count).map(|r| (t.u32(r, id), flagged.contains(&t.u32(r, live)))).collect();
     out
 }
 
