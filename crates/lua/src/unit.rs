@@ -108,6 +108,11 @@ pub struct UnitState {
     pub character: Option<(u16, u64)>,
     /// The faction the unit was registered with (`unit + 0x110`, 0x0262 `initial_faction_id`, `Faction2.tbl`).
     pub initial_faction: u32,
+    /// The faction its faction object holds (`unit + 0x118`, vtable `+0x18`): 0x0262 `faction_id` (`+0xd4`,
+    /// `FUN_14045ab70`) when `Faction2` has it, else the initial faction when that exists, else 0 for no object.
+    pub faction: u32,
+    /// The unit that owns it (`unit + 0x2b0`): a mount's or scanbot's `owner_unit_id`, 0 for none.
+    pub owner: u32,
     /// The vehicle, mount or taxi the unit rides (`unit + 0xc0`), 0 for none, with its seat type (`+0xc4`) and
     /// index (`+0xc8`) (`vehicle`).
     pub riding: (u32, u32, u32),
@@ -247,6 +252,8 @@ pub struct Units {
     /// The tables a creature's base properties are synthesized from; without them every unit starts from
     /// `defaults`.
     pub(crate) creatures: Option<CreatureStats>,
+    /// The faction manager's tables (`DAT_140c665d0`), for dispositions.
+    pub(crate) factions: Option<openstar_rules::Factions>,
     /// The local player's death state (`world + 0x1b48..0x1b88`).
     pub(crate) death: RefCell<DeathTracker>,
     /// The NPC dialog (`DAT_140c7dc60`).
@@ -447,6 +454,7 @@ impl Units {
             threat: RefCell::new(Vec::new()),
             open_tag: HashSet::new(),
             creatures: None,
+            factions: None,
             death: RefCell::new(DeathTracker::default()),
             dialog: RefCell::new(DialogTracker::default()),
             wallet: RefCell::new(Wallet::default()),
@@ -579,6 +587,12 @@ impl Units {
     /// The same store with these `Creature2` rows tagging openly (`Creature2.flags & 0x40000000`).
     pub fn with_open_tag_creatures(mut self, creatures: impl IntoIterator<Item = u32>) -> Units {
         self.open_tag = creatures.into_iter().collect();
+        self
+    }
+
+    /// The same store with the faction manager's tables, which give units their faction objects and dispositions.
+    pub fn with_factions(mut self, factions: openstar_rules::Factions) -> Units {
+        self.factions = Some(factions);
         self
     }
 
@@ -791,6 +805,7 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_140662110: `unit + 0x1b2`, 0 for a missing unit.
     add_or(m, "GetPremiumTier", 0u32, |u| u.premium_tier.into());
     crate::unit_identity::add_identity_methods(m);
+    crate::disposition::add_disposition_methods(m);
     m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
     m.add_method("GetMaxFocus", |lua, this, ()| {
         with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))

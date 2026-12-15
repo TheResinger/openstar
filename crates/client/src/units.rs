@@ -7,7 +7,9 @@
 //! creature (`spec/rules/creature-stats.md`). `CCStates.tbl` and `Spell4CastResult.tbl` name the crowd-control
 //! states and cast results the combat events show.
 
-use openstar_lua::openstar_rules::{CreatureStats, CreatureTables, EffectTimings, Formulas, SpellCasts, UnitProperties};
+use openstar_lua::openstar_rules::{
+    CreatureStats, CreatureTables, EffectTimings, Factions, Formulas, SpellCasts, UnitProperties,
+};
 use openstar_lua::{CastResultRow, CcStateNames, CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
 use openstar_tables::format::{ColType, Tbl};
 use openstar_vfs::FileSystem;
@@ -87,6 +89,8 @@ const REWARD_TRACK_REWARDS: &str = "ClientData://DB/RewardTrackRewards.tbl";
 const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
 const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
 const PATH_EXPLORER_ACTIVATE: &str = "ClientData://DB/PathExplorerActivate.tbl";
+const FACTION2: &str = "ClientData://DB/Faction2.tbl";
+const FACTION2_RELATIONSHIP: &str = "ClientData://DB/Faction2Relationship.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -107,6 +111,13 @@ fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
     })
     .map_err(|e| log::warn!("creature stats: {e}"))
     .ok()
+}
+
+/// The faction manager's tables, or `None` (with a warning) if one does not load.
+fn factions(fs: &FileSystem) -> Option<Factions> {
+    let faction = table(fs, FACTION2)?;
+    let relationship = table(fs, FACTION2_RELATIONSHIP)?;
+    Factions::from_tbls(&faction, &relationship).map_err(|e| log::warn!("factions: {e}")).ok()
 }
 
 /// `Creature2.flags` bit for open tagging (`Unit:IsTagged` reads `creature def + 0x90 & 0x40000000`).
@@ -262,6 +273,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_chat_channels(chat_channels)
         .with_quest_data(fs.map(quest_tables).unwrap_or_default())
         .with_content_finder(content_finder);
+    let units = match fs.and_then(factions) {
+        Some(f) => units.with_factions(f),
+        None => units,
+    };
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,

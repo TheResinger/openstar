@@ -184,6 +184,10 @@ impl Units {
         u.tagger_group_id = m.field_e0;
         // `0x1404578c7`: packet `+0xd8` seeds the faction at `unit + 0x110` (spec/protocol/0x0262).
         u.initial_faction = m.field_d8.into();
+        // Then `+0xd4` to FUN_14045ab70: a faction object exists only for a `Faction2` row (FUN_140716fa0).
+        let known = |f: u32| self.factions.as_ref().is_some_and(|t| t.has(f));
+        u.faction = [m.field_d4.into(), u.initial_faction].into_iter().find(|&f| known(f)).unwrap_or(0);
+        u.owner = owner(&m.kind_body_08);
         register_stats(&mut u, m);
         self.set_identity(&mut u, &m.kind_body_08);
         u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
@@ -234,6 +238,15 @@ impl Units {
 
 /// The `Creature2` id of a 0x0262 kind body (`FUN_140456960`'s `param_2[2]`): every kind that carries one; players,
 /// plugs and the kinds without a body have none.
+/// `unit + 0x2b0` as FUN_140456960 sets it from the kind body: the owner of a mount (kind 7) or scanbot (kind 24).
+fn owner(body: &RegisterUnitKindBody) -> u32 {
+    match body {
+        RegisterUnitKindBody::Mount(m) => m.owner_unit_id,
+        RegisterUnitKindBody::ScanBot(b) => b.owner_unit_id,
+        _ => 0,
+    }
+}
+
 fn creature_id(body: &RegisterUnitKindBody) -> u32 {
     use RegisterUnitKindBody as K;
     match body {
