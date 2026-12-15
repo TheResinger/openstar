@@ -22,8 +22,13 @@
 //!   object the id names otherwise, left out when it cannot be found.
 //!
 //! PROVISIONAL: whether a world change also stops the removal timer or clears the nav point is not traced; neither
-//! is done. Not yet: `SetNavPoint` (`FUN_140704e90`, which goes through the player's path object at `+0x16f0` or
-//! `FUN_14042fbc0`), `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
+//! is done. Not yet: `CanSetNavPoint` (`FUN_140704e20`) and `SetNavPoint` (`FUN_140704e90`). Both ask the player's
+//! scene actor (`unit + 0x16f0`, created by the 0x0262 handler `FUN_140456960` through `CScene` vtable `+0xb8`,
+//! `FUN_1403688a0`: a `FUN_14038aa40` object, vtable `0x140b65d10`) through its vtable `+0x78` (`FUN_14038d0b0`):
+//! the actor's `+0x398`, which `FUN_14038c060` recomputes as "no scene volume holds the actor" (`FUN_1403589f0`, a
+//! hash of 2048-unit cells of scene objects that each test containment, or `FUN_140358d20` over its bounds). With
+//! it, `SetNavPoint` stores the point at world `+0x7ee0` and fires `NavPointSet`; without it, it goes through
+//! `FUN_14042fbc0`. The scene volumes are not modelled. `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
 //! arrow's targets other than a unit (path missions, quests, public events and objectives, challenges, the nav and
 //! server points), which read as not found.
 
