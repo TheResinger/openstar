@@ -341,3 +341,24 @@ fn story_kinds_are_the_episode_flags() {
     assert_eq!(eval(&rt, flags), [r#"String("truefalsefalse falsetruetrue")"#]);
     assert_eq!(eval(&rt, "return E[5].IsWorldStory(1)"), ["Boolean(false)"]);
 }
+
+#[test]
+fn an_episodes_quests_are_its_stated_ones_less_the_abandoned() {
+    let (rt, units) = runtime();
+    init(&units, &[], &[], vec![active(104, 1, 0)]);
+    state(&units, 102, 1);
+    state(&units, 103, 6);
+    state(&units, 106, 3);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end").unwrap();
+    let quests = |arg: &str| -> String {
+        rt.lua()
+            .load(format!("local t = {{}} for _, q in ipairs(E6:GetAllQuests({arg})) do t[#t + 1] = q:GetId() end return table.concat(t, ' ')"))
+            .eval()
+            .unwrap()
+    };
+    // 103 is abandoned and lacks Quest2 flag 0x4; 107 has no state.
+    assert_eq!(quests(""), "102 106");
+    assert_eq!(quests("1"), "102 106");
+    assert_eq!(quests("'1'"), "102 106");
+    assert_eq!(quests("2"), "");
+}

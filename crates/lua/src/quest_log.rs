@@ -217,6 +217,19 @@ impl QuestLog {
     }
 }
 
+/// Episode vtable `+0xa0` (`FUN_140788910`): the episode's quests, in list order, that have a state, are not
+/// contracts and are in `category` (any for 0).
+fn stated_quests(data: &QuestData, log: &QuestLog, episode: u32, category: u32) -> Vec<u32> {
+    let Some(quests) = log.episode_quests.get(&episode) else { return Vec::new() };
+    quests
+        .iter()
+        .map(|q| q.quest)
+        .filter(|&q| quest_state(data, log, q) != 0)
+        .filter(|q| data.quests.get(q).is_some_and(|r| r.flags & QUEST_CONTRACT == 0))
+        .filter(|&q| category == 0 || category_of(data, q) == category)
+        .collect()
+}
+
 /// A quest's category: `Quest2.questCategoryId`, 1 for none (or no row).
 fn category_of(data: &QuestData, quest: u32) -> u32 {
     match data.quests.get(&quest).map_or(0, |r| r.category) {
@@ -514,18 +527,21 @@ impl Units {
             .iter()
             .copied()
             .filter(|ep| log.categories.get(ep).and_then(|c| c.get(&category)).is_some_and(|&s| s != 0))
-            .filter(|ep| {
-                log.episode_quests.get(ep).is_some_and(|qs| {
-                    qs.iter().any(|q| {
-                        category_of(data, q.quest) == category
-                            && quest_state(data, &log, q.quest) != 0
-                            && data.quests.get(&q.quest).is_some_and(|r| r.flags & QUEST_CONTRACT == 0)
-                    })
-                })
-            })
+            .filter(|&ep| !stated_quests(data, &log, ep, category).is_empty())
             .collect();
         known.sort_unstable();
         known
+    }
+
+    /// `Episode:GetAllQuests(category)` (`FUN_14072ea40`): the stated quests (vtable `+0xa0`) less the abandoned
+    /// ones (state 6) whose `Quest2.flags` lack 0x4.
+    pub fn episode_all_quests(&self, episode: u32, category: u32) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let data = &self.quest_data;
+        stated_quests(data, &log, episode, category)
+            .into_iter()
+            .filter(|q| quest_state(data, &log, *q) != 6 || data.quests.get(q).is_some_and(|r| r.flags & 0x4 != 0))
+            .collect()
     }
 
     /// `QuestLib.GetAllEpisodes`' episodes (module docs).
@@ -641,7 +657,6 @@ const EPISODE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetQuest", 0x14072e480),
     ("GetProgress", 0x14072e500),
     ("GetCategories", 0x14072e930),
-    ("GetAllQuests", 0x14072ea40),
     ("GetHub", 0x14072ed60),
 ];
 
@@ -660,6 +675,21 @@ impl UserData for LuaEpisode {
         });
         // FUN_14072ec40 / FUN_14072eca0 / FUN_14072ed00: the row's `flags` (`+0x10`) bit 0x20, 0x40 and 0x80 (vtable
         // `+0x68` / `+0x70` / `+0x78`); false for anything but an episode.
+        // FUN_14072ea40: argument 2 as a number (a numeric string converts), else 0 for every category.
+        m.add_function("GetAllQuests", |lua, (this, category): (Value, Value)| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let category = match category {
+                Value::Integer(i) => i as u32,
+                Value::Number(n) => n as i64 as u32,
+                Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64 as u32),
+                _ => 0,
+            };
+            let t = lua.create_table()?;
+            for q in units(lua).map(|u| u.episode_all_quests(id, category)).unwrap_or_default() {
+                t.raw_push(crate::quest::LuaQuest(q))?;
+            }
+            Ok(Some(t))
+        });
         for (name, bit) in [("IsWorldStory", 0x20u32), ("IsZoneStory", 0x40), ("IsRegionalStory", 0x80)] {
             m.add_function(name, move |lua, this: Value| {
                 let Some(id) = episode_of(&this) else { return Ok(false) };
