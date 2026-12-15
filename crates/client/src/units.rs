@@ -53,6 +53,9 @@ const PREREQUISITE: &str = "ClientData://DB/Prerequisite.tbl";
 const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
 const WORLD: &str = "ClientData://DB/World.tbl";
+const MATCHING_GAME_MAP: &str = "ClientData://DB/MatchingGameMap.tbl";
+const MATCHING_GAME_TYPE: &str = "ClientData://DB/MatchingGameType.tbl";
+const VETERAN_TIER: &str = "ClientData://DB/VeteranTier.tbl";
 const MAP_ZONE: &str = "ClientData://DB/MapZone.tbl";
 const MAP_CONTINENT: &str = "ClientData://DB/MapContinent.tbl";
 const MAP_ZONE_HEX: &str = "ClientData://DB/MapZoneHex.tbl";
@@ -152,6 +155,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut path_data = openstar_lua::path_episode::PathData::default();
     let mut bug_categories = Vec::new();
     let mut hazards = Vec::new();
+    let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -175,6 +179,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 path_data = path_tables(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
+                content_finder = content_finder_tables(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -227,7 +232,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_hazards(hazards)
-        .with_quest_data(fs.map(quest_tables).unwrap_or_default());
+        .with_quest_data(fs.map(quest_tables).unwrap_or_default())
+        .with_content_finder(content_finder);
     match creatures {
         Some(c) => units.with_creature_stats(c),
         None => units,
@@ -900,6 +906,115 @@ pub fn currencies(fs: Option<&FileSystem>) -> CurrencyData {
         }
         Err(e) => log::warn!("{LANGUAGE}: {e}"),
     }
+    data
+}
+
+/// The content finder's tables (`openstar_lua::content_finder`): `MatchingGameMap.tbl` and `MatchingGameType.tbl`
+/// with their names and descriptions as text, the `World.tbl` rows the maps name, `VeteranTier.tbl`, and the random
+/// entries' fixed texts.
+fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::content_finder::ContentFinderData {
+    use openstar_lua::content_finder::*;
+    let mut data = ContentFinderData::default();
+    if let Some(t) = table(fs, MATCHING_GAME_MAP) {
+        if let Some([id, flags, name, desc, gt, world, ilvl, prereq]) = columns(
+            &t,
+            MATCHING_GAME_MAP,
+            [
+                "ID",
+                "matchingGameMapEnumFlags",
+                "localizedTextIdName",
+                "localizedTextIdDescription",
+                "matchingGameTypeId",
+                "worldId",
+                "recommendedItemLevel",
+                "prerequisiteId",
+            ],
+        ) {
+            data.maps = (0..t.row_count)
+                .map(|r| MatchingGameMapRow {
+                    id: t.u32(r, id),
+                    flags: t.u32(r, flags),
+                    name: text(t.u32(r, name)),
+                    description: text(t.u32(r, desc)),
+                    game_type_id: t.u32(r, gt),
+                    world_id: t.u32(r, world),
+                    recommended_item_level: t.u32(r, ilvl),
+                    prerequisite_id: t.u32(r, prereq),
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, MATCHING_GAME_TYPE) {
+        if let Some([id, name, desc, kind, flags, team, min, max]) = columns(
+            &t,
+            MATCHING_GAME_TYPE,
+            [
+                "ID",
+                "localizedTextIdName",
+                "localizedTextIdDescription",
+                "matchTypeEnum",
+                "matchingGameTypeEnumFlags",
+                "teamSize",
+                "minLevel",
+                "maxLevel",
+            ],
+        ) {
+            data.types = (0..t.row_count)
+                .map(|r| {
+                    let row = MatchingGameTypeRow {
+                        id: t.u32(r, id),
+                        name: text(t.u32(r, name)),
+                        description: text(t.u32(r, desc)),
+                        match_type: t.u32(r, kind),
+                        flags: t.u32(r, flags),
+                        team_size: t.u32(r, team),
+                        min_level: t.u32(r, min),
+                        max_level: t.u32(r, max),
+                    };
+                    (row.id, row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, WORLD) {
+        if let Some([id, scaling, rrc]) = columns(&t, WORLD, ["ID", "veteranTierScalingType", "rewardRotationContentId"]) {
+            let wanted: std::collections::HashSet<u32> = data.maps.iter().map(|m| m.world_id).collect();
+            data.worlds = (0..t.row_count)
+                .filter(|&r| wanted.contains(&t.u32(r, id)))
+                .map(|r| {
+                    let row = MatchWorldRow {
+                        veteran_tier_scaling_type: t.u32(r, scaling),
+                        reward_rotation_content_id: t.u32(r, rrc),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, VETERAN_TIER) {
+        if let Some([prime, scaling, menace]) =
+            columns(&t, VETERAN_TIER, ["primeLevel", "veteranTierScalingType", "unitPropertyOverrideMenace"])
+        {
+            data.veteran_tiers = (0..t.row_count)
+                .map(|r| VeteranTierRow {
+                    prime_level: t.u32(r, prime),
+                    scaling_type: t.u32(r, scaling),
+                    menace: t.u32(r, menace),
+                })
+                .collect();
+        }
+    }
+    for &(_, desc, name) in RANDOM_ENTRY_TEXTS.iter().chain(RANDOM_VETERAN_TEXTS) {
+        data.texts.insert(desc, text(desc));
+        data.texts.insert(name, text(name));
+    }
+    log::info!(
+        "content finder: {} matching maps, {} game types, {} worlds, {} veteran tiers",
+        data.maps.len(),
+        data.types.len(),
+        data.worlds.len(),
+        data.veteran_tiers.len()
+    );
     data
 }
 

@@ -303,6 +303,10 @@ pub struct Units {
     /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
     pub(crate) daily_login: crate::daily_login::DailyLoginCell,
     pub(crate) daily_login_rewards: Vec<crate::daily_login::DailyLoginRewardRow>,
+    /// `MatchingGameMap.tbl`, `MatchingGameType.tbl`, the worlds they name and `VeteranTier.tbl` (`content_finder`).
+    pub(crate) content_finder: crate::content_finder::ContentFinderData,
+    /// The C runtime's `rand()` state (`content_finder`'s shuffle).
+    pub(crate) rand_state: Cell<u32>,
     /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
     pub(crate) world: RefCell<crate::world_state::WorldState>,
     /// The input actions' key bindings (`keybinding`).
@@ -420,11 +424,13 @@ impl Units {
             tutorial_layouts: Vec::new(),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
+            hazards: RefCell::default(),
             daily_login: Cell::default(),
             daily_login_rewards: Vec::new(),
+            content_finder: Default::default(),
+            rand_state: Cell::new(crate::content_finder::RAND_SEED),
             pending_tutorials: RefCell::new(None),
             world: RefCell::default(),
-            hazards: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),
             player_position: Cell::new([0.0; 3]),

@@ -10,9 +10,9 @@
 //! and its ready timer `+0xc0`) from 0x05CA MatchReady, 0x05C4 MatchReadyInProgress, 0x05CC PendingMemberUpdate,
 //! 0x05BC MatchReadyCancel, 0x05C6 and 0x05E1 QueueResult, with `MatchingGameLib.IsPendingGame`.
 //!
-//! Not yet: the `Game.MatchMakingEntry` object (`FUN_14073a540`) and the `MatchingGameMap` / `MatchingGameType` rows
-//! it is built from, `GetPendingInfo` and the ready response, the PvP match state, vote kicks, surrenders, replacements and
-//! penalties, and the requests `MatchingGameLib` / `MatchMakingLib` send. The chat lines of 0x05DF (text 0x57e58),
+//! Not yet: entries for the queues and the current match (the `Game.MatchMakingEntry` object, `FUN_14073a540`, and
+//! its rows are in `content_finder`, built so far for `ContentFinderLib.GetSuggestedContent`), `GetPendingInfo` and
+//! the ready response, the PvP match state, vote kicks, surrenders, replacements and penalties, and the requests `MatchingGameLib` / `MatchMakingLib` send. The chat lines of 0x05DF (text 0x57e58),
 //! 0x05BC (0x57e59) and 0x05E1 (`FUN_1405c42c0`), posted through `FUN_140003890`, the flag at `world + 0x558` they
 //! set, and 0x05DF's unit check against `GameFormula` 0x346 (`FUN_14039cce0`) are not done.
 
