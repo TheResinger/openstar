@@ -124,13 +124,16 @@ pub struct MapZones {
     continents: HashMap<u32, u32>,
     /// `World.tbl` `type` by `ID`.
     world_types: HashMap<u32, u32>,
+    /// The zone completion manager's entries (`DAT_140c65a20`): `ZoneCompletion.tbl`'s `mapZoneId` and
+    /// `zoneCompletionFactionEnum`, in table order.
+    pub completion: Vec<(u32, u32)>,
 }
 
 impl MapZones {
     /// The tables: zones (any order), continents' `flags` and worlds' `type`.
     pub fn new(mut zones: Vec<MapZoneRow>, continents: HashMap<u32, u32>, world_types: HashMap<u32, u32>) -> MapZones {
         zones.sort_by_key(|z| z.id);
-        MapZones { zones, continents, world_types }
+        MapZones { zones, continents, world_types, completion: Vec::new() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -371,10 +374,39 @@ pub(crate) fn add_map_zone_natives(lua: &Lua, t: &Table, world: impl Fn() -> u32
             }
         })?,
     )?;
+    // FUN_1406fb750: the zone completion list of the player's faction, nothing without one.
+    t.set("GetAllZoneCompletionMapZones", lua.create_function(all_zone_completion_map_zones)?)?;
     // 0x140703ce0: a number argument (`FUN_140056d60` raises an error for anything else).
     t.set(
         "IsTutorialZone",
         lua.create_function(|lua, id: f64| Ok(units(lua).is_some_and(|u| u.map_zones().is_tutorial(id as i64 as u32))))?,
     )?;
     Ok(())
+}
+
+/// `GameLib.GetAllZoneCompletionMapZones` (`FUN_1406fb750`). The manager (`FUN_1404ce7d0`) keeps each
+/// `ZoneCompletion.tbl` row, in table order, on the Exile list (`+0x10`) when its `zoneCompletionFactionEnum` is 0
+/// or 1 and on the Dominion list (`+0x18`) when it is 0 or 2, with the `MapZone` row's `worldZoneId`. The faction
+/// (`world + 0x1bf0`, vtable `+0x18`) picks the list: 166 Dominion, 167 Exile, any other returns nothing. Each entry
+/// whose `MapZone` row exists gives `{nMapZoneId, strName, nWorldZoneId}`. **PROVISIONAL**: the faction is taken to
+/// be the player's initial faction, as `quest_log` does.
+fn all_zone_completion_map_zones(lua: &Lua, _: MultiValue) -> mlua::Result<MultiValue> {
+    let Some(u) = units(lua) else { return Ok(MultiValue::new()) };
+    let faction = u.player().and_then(|id| u.get(id)).map_or(0, |p| p.initial_faction);
+    let keep = match faction {
+        166 => |f: u32| f & !2 == 0,
+        167 => |f: u32| f < 2,
+        _ => return Ok(MultiValue::new()),
+    };
+    let zones = u.map_zones();
+    let out = lua.create_table()?;
+    for &(zone, faction) in zones.completion.iter().filter(|&&(_, f)| keep(f)) {
+        let Some(z) = zones.get(zone) else { continue };
+        let t = lua.create_table()?;
+        t.set("nMapZoneId", zone)?;
+        t.set("strName", z.name.as_str())?;
+        t.set("nWorldZoneId", z.world_zone)?;
+        out.raw_push(t)?;
+    }
+    Ok(MultiValue::from_vec(vec![Value::Table(out)]))
 }

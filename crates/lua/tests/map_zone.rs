@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::map_zone::{hex_at, hex_corner, zone_edges, MapZoneRow, MapZones};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::zone::ZoneRow;
-use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
+use openstar_lua::{GameInfo, GameLib, LuaRuntime, UnitState, Units};
 
 const WORLD: u32 = 10;
 const PLAYER: u32 = 7;
@@ -184,4 +184,29 @@ fn tutorial_zones_by_flag() {
         "Boolean(true) Boolean(false) Boolean(false)");
     // The argument must be a number.
     assert!(rt.eval("t", "return GameLib.IsTutorialZone(nil)").is_err());
+}
+
+#[test]
+fn zone_completion_lists_the_players_faction_zones_in_table_order() {
+    let mut zones = MapZones::new(
+        vec![zone(1, 0, 100, (100, 100), (120, 120)), zone(3, 0, 300, (200, 200), (210, 210)), zone(5, 0, 500, (0, 0), (1, 1))],
+        HashMap::new(),
+        HashMap::new(),
+    );
+    // Faction enum 0 is both factions', 1 the Exiles', 2 the Dominion's; zone 9 has no MapZone row.
+    zones.completion = vec![(3, 1), (1, 0), (5, 2), (9, 1)];
+    let ids = |faction: u32| {
+        let units = Units::new(Formulas::from_rows([])).with_map_zones(zones.clone());
+        units.insert(PLAYER, UnitState { initial_faction: faction, ..UnitState::default() });
+        let (rt, _units) = runtime(units);
+        eval(
+            &rt,
+            "local t = GameLib.GetAllZoneCompletionMapZones() if not t then return 'none' end \
+             local r = {} for _, z in ipairs(t) do r[#r+1] = z.nMapZoneId .. ':' .. z.strName .. ':' .. z.nWorldZoneId end \
+             return table.concat(r, ',')",
+        )
+    };
+    assert_eq!(ids(167), r#"String("3:Zone 3:300,1:Zone 1:100")"#);
+    assert_eq!(ids(166), r#"String("1:Zone 1:100,5:Zone 5:500")"#);
+    assert_eq!(ids(0), r#"String("none")"#);
 }

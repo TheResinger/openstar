@@ -54,6 +54,7 @@ const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const HAZARD: &str = "ClientData://DB/Hazard.tbl";
 const CUSTOMER_SURVEY: &str = "ClientData://DB/CustomerSurvey.tbl";
 const ACHIEVEMENT: &str = "ClientData://DB/Achievement.tbl";
+const ZONE_COMPLETION: &str = "ClientData://DB/ZoneCompletion.tbl";
 const ACHIEVEMENT_CATEGORY: &str = "ClientData://DB/AchievementCategory.tbl";
 const CHARACTER_TITLE: &str = "ClientData://DB/CharacterTitle.tbl";
 const CHARACTER_TITLE_CATEGORY: &str = "ClientData://DB/CharacterTitleCategory.tbl";
@@ -402,7 +403,14 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
             Some((0..w.row_count).map(|r| (w.u32(r, wid), w.u32(r, wtype))).collect())
         })
         .unwrap_or_default();
-    MapZones::new(zones.into_values().collect(), continents, world_types)
+    let mut map_zones = MapZones::new(zones.into_values().collect(), continents, world_types);
+    // `FUN_1404ce7d0`: the zone completion manager's entries.
+    if let Some(c) = table(fs, ZONE_COMPLETION) {
+        if let Some([zone, faction]) = columns(&c, ZONE_COMPLETION, ["mapZoneId", "zoneCompletionFactionEnum"]) {
+            map_zones.completion = (0..c.row_count).map(|r| (c.u32(r, zone), c.u32(r, faction))).collect();
+        }
+    }
+    map_zones
 }
 
 /// The base input map's bindings, named with the client's key texts (`openstar_lua::keybinding`).
