@@ -64,6 +64,8 @@ fn get_residence_returns_nothing_without_a_plot() {
     rt.register(HousingLib).unwrap();
     let r = rt.eval("t", "return select('#', require('HousingLib').GetResidence())").unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
+    let r = rt.eval("t", "return select('#', require('HousingLib').GetPlot(1))").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
     // RequestVendorList sends nothing with no residence.
     let r = rt.eval("t", "return select('#', require('HousingLib').RequestVendorList())").unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
