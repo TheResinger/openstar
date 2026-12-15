@@ -250,6 +250,13 @@ impl ApiModule for GameLib {
             "GetClassInnateAbilitySpells",
             lua.create_function(|lua, ()| crate::innate::class_innate_spells(lua, units(lua).as_deref()))?,
         )?;
+        // FUN_1406d69a0: the active slots of a BagWindow's location (`wnd + 0x44c`; 0, 2 and 10, any other the
+        // inventory), else of the inventory (location 1). PROVISIONAL: BagWindows are not modelled, so any argument
+        // reads as no window.
+        t.set(
+            "GetTotalInventorySlots",
+            lua.create_function(|lua, _wnd: Value| Ok(crate::item::active_slots(lua, crate::item::INVENTORY_LOCATION)))?,
+        )?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;

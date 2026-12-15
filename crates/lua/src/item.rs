@@ -629,6 +629,29 @@ mod tests {
     }
 }
 
+/// A bag's slots (`Item:GetBagSlots`, `FUN_14041af50`): `item2 + 0x1a0` when the kinds have flag 0x100, else 0.
+fn bag_slots(d: &ItemData, item_id: u32) -> u32 {
+    d.items.get(&item_id).filter(|i| i.kind_flags & 0x100 != 0).map_or(0, |i| i.max_stack)
+}
+
+/// The active slots of the container for `location` (its descriptor's `+0x0c`, `spec/protocol/_BANK.md` §3.1):
+/// 31 equipped; the inventory 16 and the bank 32, each plus the bag slots of the bags equipped in slots 17..20 /
+/// 21..30 (`FUN_1403d2e10`). **PROVISIONAL:** the shared realm bank (10) gives 0, as the entitlements it is
+/// sized by (74, 75) are not kept; other locations give 0.
+pub(crate) fn active_slots(lua: &Lua, location: u16) -> u32 {
+    let bags = |base: u32, slots: std::ops::RangeInclusive<u32>| {
+        let d = data(lua);
+        let Some(u) = units(lua) else { return base };
+        base + slots.filter_map(|s| u.item_at(EQUIPPED_LOCATION, s)).map(|i| bag_slots(&d, i.item_id)).sum::<u32>()
+    };
+    match location {
+        EQUIPPED_LOCATION => 31,
+        INVENTORY_LOCATION => bags(16, 17..=20),
+        2 => bags(32, 21..=30),
+        _ => 0,
+    }
+}
+
 /// `Unit:GetInventoryItems` (`FUN_14065ccd0`): for the local player, `{ { itemInBag = <Game.ItemData> }, ... }` with
 /// one entry per occupied slot of the inventory container (world `+0xb8`, `FUN_1403d6710`) in slot order; an empty
 /// table for any other unit or one the client does not know. `Unit:GetEquippedItems` (`FUN_14065c780`) is the same
