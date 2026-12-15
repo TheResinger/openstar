@@ -211,9 +211,9 @@ impl Units {
 /// icon, giftReturnTimeRemaining?}`. `now` is the UTC `FILETIME` (`GetSystemTimeAsFileTime`), when the host has a
 /// clock.
 ///
-/// **PROVISIONAL**: every caller is treated as unprivileged, so an item's `Item2` row comes as
-/// `staticItem = {name, icon}`; the client gives the addon at `world + 0x7340` (the protected AccountInventory) an
-/// `item` (`Game.ItemData`) instead. The bound items and held entitlements are not kept yet, so a multi-redeem
+/// An item's `Item2` row comes as `item` (`Game.ItemData`) to a caller in the in-game UI's Lua state
+/// (`world + 0x7340`, as `GameLib.SetWorldTooltipContainer` also checks), which every caller here is once in the
+/// world, and as `staticItem = {name, icon}` before it. The bound items and held entitlements are not kept yet, so a multi-redeem
 /// item never counts as bound and every entitlement count is 0.
 pub(crate) fn pending_groups(lua: &Lua, units: &Units, now: Option<u64>) -> mlua::Result<Table> {
     let out = lua.create_table()?;
@@ -252,10 +252,14 @@ pub(crate) fn pending_groups(lua: &Lua, units: &Units, now: Option<u64>) -> mlua
             let t = lua.create_table()?;
             if row.item_id != 0 {
                 if let Some(def) = items.items.get(&row.item_id) {
-                    let s = lua.create_table()?;
-                    s.set("name", items.text(def.name_text))?;
-                    s.set("icon", def.icon.as_str())?;
-                    t.set("staticItem", s)?;
+                    if in_world {
+                        t.set("item", crate::item::LuaItem::Data(row.item_id))?;
+                    } else {
+                        let s = lua.create_table()?;
+                        s.set("name", items.text(def.name_text))?;
+                        s.set("icon", def.icon.as_str())?;
+                        t.set("staticItem", s)?;
+                    }
                 }
                 let multi = row.flags & 2 != 0;
                 t.set("multiRedeem", multi)?;

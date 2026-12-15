@@ -64,6 +64,8 @@ pub struct UiHost {
     warned: RefCell<HashSet<String>>,
     /// The unit each `BuffContainerWindow` shows (`window + 0x400`, `SetUnit` = `FUN_1405bac80`).
     buff_units: RefCell<HashMap<WindowId, u32>>,
+    /// The world tooltip container (`*(world + 0x7340) + 0xe80`, `GameLib.SetWorldTooltipContainer`).
+    world_tooltip_container: std::cell::Cell<Option<WindowId>>,
 }
 
 impl UiHost {
@@ -85,6 +87,7 @@ impl UiHost {
             doc_callbacks: RefCell::default(),
             warned: RefCell::default(),
             buff_units: RefCell::default(),
+            world_tooltip_container: Default::default(),
         }
     }
 
@@ -170,6 +173,33 @@ pub fn wnd_value(lua: &Lua, id: WindowId) -> mlua::Result<Value> {
     let ud = lua.create_userdata(Wnd(id))?;
     ui.cache.borrow_mut().insert(id, ud.clone());
     Ok(Value::UserData(ud))
+}
+
+/// `GameLib.SetWorldTooltipContainer` (`FUN_140704c00`) and `GetWorldTooltipContainer` (`FUN_140704ce0`): the
+/// window the in-game UI (`world + 0x7340`) shows world tooltips in. Both act only for a caller in that UI's Lua
+/// state, which every in-game addon is; a value that is not a window clears it. **PROVISIONAL**: what
+/// `FUN_1400d42f0(window, 1, 1, 4.0)` does to the new container is not modelled.
+pub(crate) fn add_world_tooltip_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "SetWorldTooltipContainer",
+        lua.create_function(|lua, v: Value| {
+            if let Ok(ui) = ui(lua) {
+                ui.world_tooltip_container.set(wnd_arg(&v));
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "GetWorldTooltipContainer",
+        lua.create_function(|lua, ()| {
+            let Ok(ui) = ui(lua) else { return Ok(Value::Nil) };
+            match ui.world_tooltip_container.get() {
+                Some(id) => wnd_value(lua, id),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    Ok(())
 }
 
 fn wnd_arg(v: &Value) -> Option<WindowId> {
@@ -2348,6 +2378,27 @@ mod tests {
             local c = b:GetContent()
             assert(c.strType == "LASBar" and c.strIcon == "" and c.strText == "" and c.bReady == false)
             assert(c.spell == nil)
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn world_tooltip_container() {
+        let (rt, _tree) = runtime();
+        let t = rt.lua().create_table().unwrap();
+        super::add_world_tooltip_natives(rt.lua(), &t).unwrap();
+        rt.lua().globals().set("G", t).unwrap();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            assert(G.GetWorldTooltipContainer() == nil)
+            local w = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
+            G.SetWorldTooltipContainer(w)
+            assert(G.GetWorldTooltipContainer() == w)
+            G.SetWorldTooltipContainer(nil)
+            assert(G.GetWorldTooltipContainer() == nil)
             "#,
         )
         .unwrap();
