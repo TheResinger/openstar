@@ -58,6 +58,7 @@ const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
+const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -189,6 +190,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
+        .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
@@ -387,6 +389,20 @@ fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInn
             (t.u32(r, c[0]), openstar_lua::innate::ClassInnate::from_row(three(1), three(4), three(7)))
         })
         .collect()
+}
+
+/// `ActionSlotPrereq.tbl`'s `(slotIndex, prerequisiteIdUnlock)` rows, for `ActionSetLib.IsSlotUnlocked`. The client
+/// refuses a table of more than 12 rows (`FUN_1404aaba0`).
+fn action_slot_prerequisites(fs: &FileSystem) -> Vec<(u32, u32)> {
+    let Some(t) = table(fs, ACTION_SLOT_PREREQ) else { return Vec::new() };
+    let Some([slot, prereq]) = columns(&t, ACTION_SLOT_PREREQ, ["slotIndex", "prerequisiteIdUnlock"]) else {
+        return Vec::new();
+    };
+    if t.row_count > 12 {
+        log::warn!("{ACTION_SLOT_PREREQ}: {} rows, more than the client's 12", t.row_count);
+        return Vec::new();
+    }
+    (0..t.row_count).map(|r| (t.u32(r, slot), t.u32(r, prereq))).collect()
 }
 
 /// `CollectiblesLib.GetMountList`'s data (`collectibles.rs`): the base ids of the `Spell4.tbl` rows tagged 5 in

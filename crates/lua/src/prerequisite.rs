@@ -1,5 +1,5 @@
 //! `Prerequisite.tbl` and the part of the client's prerequisite checker (`FUN_1404a1ca0`, one entry
-//! `FUN_1404a2100`) built so far: type 1 (the unit's level) and type 11 (another prerequisite). Any other type is
+//! `FUN_1404a2100`) built so far: type 1 (the unit's level), type 11 (another prerequisite) and type 177 (the unit's own level). Any other type is
 //! unknown, and so is a prerequisite that needs one.
 
 use std::collections::HashMap;
@@ -77,6 +77,9 @@ impl Units {
                 let pass = self.check(unit, e.object, depth + 1)?;
                 Some(if e.comparison == 2 { !pass } else { pass })
             }
+            // The unit's own level (`unit + 0x38`, not the mentored one); no unit fails. **PROVISIONAL**: no
+            // mentoring is modelled, so this is the same level as type 1.
+            177 => Some(self.get(unit).is_some_and(|u| compare(e.comparison, u.level, e.value))),
             _ => None,
         }
     }

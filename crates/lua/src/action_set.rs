@@ -1,7 +1,13 @@
 //! `ActionSetLib` (preloaded, opener `0x140758630`): the local player's action sets.
 //!
 //! The four action sets (`world + 0xAC0`, 48 slots each, one per spec) come from 0x019D ActionSet
-//! ([`crate::ability`]). So far `GetCurrentActionSet`.
+//! ([`crate::ability`]). So far `GetCurrentActionSet` and `IsSlotUnlocked`.
+//!
+//! `IsSlotUnlocked(slot)` (`FUN_140758020`) answers a `CodeEnumLimitedActionSetResult`: `InvalidUnit` (23) with no
+//! player, `InvalidSlot` (24) for a slot past the slot-prerequisite list, `Ok` (1) for a slot with no
+//! prerequisite or one the player passes, else `SlotUnlockPrereqFalse` (2). The list (`DAT_140c659c0 + 8`, built
+//! by `FUN_1404aaba0`) has one entry per `ActionSlotPrereq.tbl` row (at most 12), each row setting entry
+//! `slotIndex` to its `prerequisiteIdUnlock`.
 //!
 //! **PROVISIONAL**:
 //! - A shortcut's spell (`+0x114`) is known only for the ability shortcuts: types 4 and 13 (`Spell4Base` id, its
@@ -18,6 +24,27 @@ use crate::unit::{units, Units};
 const CLASS_ABILITY: u32 = 5;
 /// The slots `GetCurrentActionSet` lists.
 const LISTED_SLOTS: u8 = 12;
+
+/// `CodeEnumLimitedActionSetResult` values `IsSlotUnlocked` answers.
+const OK: u32 = 1;
+const SLOT_PREREQ_FALSE: u32 = 2;
+const INVALID_UNIT: u32 = 23;
+const INVALID_SLOT: u32 = 24;
+
+impl Units {
+    /// Sets the slot-prerequisite list from `ActionSlotPrereq.tbl`'s `(slotIndex, prerequisiteIdUnlock)` rows
+    /// (`FUN_1404aaba0`): as many entries as rows, each row setting the entry at its slot when that is in range.
+    pub fn with_action_slot_prerequisites(mut self, rows: &[(u32, u32)]) -> Units {
+        let mut list = vec![0; rows.len()];
+        for &(slot, prerequisite) in rows {
+            if let Some(e) = list.get_mut(slot as usize) {
+                *e = prerequisite;
+            }
+        }
+        self.action_slot_prerequisites = list;
+        self
+    }
+}
 
 /// `ActionSetLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
@@ -48,6 +75,26 @@ impl ApiModule for ActionSetLib {
                     list.raw_push(slot_base_id(&u, spec, slot).unwrap_or(0))?;
                 }
                 Ok(Value::Table(list))
+            })?,
+        )?;
+        t.set(
+            "IsSlotUnlocked",
+            lua.create_function(|lua, slot: Option<f64>| {
+                let Some((u, player)) = units(lua).and_then(|u| u.player().map(|p| (u, p))) else {
+                    return Ok(INVALID_UNIT);
+                };
+                let slot = slot.unwrap_or(0.0) as i64;
+                let Some(&prerequisite) = usize::try_from(slot).ok().and_then(|s| u.action_slot_prerequisites.get(s))
+                else {
+                    return Ok(INVALID_SLOT);
+                };
+                // DAT_140c659a0 vtable `+0x18`. **PROVISIONAL**: a prerequisite the checker here cannot evaluate
+                // counts as failed.
+                if prerequisite == 0 || u.check_prerequisite(player, prerequisite) == Some(true) {
+                    Ok(OK)
+                } else {
+                    Ok(SLOT_PREREQ_FALSE)
+                }
             })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "ActionSetLib")?;
