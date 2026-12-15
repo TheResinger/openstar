@@ -113,3 +113,16 @@ fn a_unit_without_a_creature_record_ranks_1() {
     let err = rt.eval("t", "return U:GetRank()").unwrap_err().to_string();
     assert!(err.contains("invalid unit"), "{err}");
 }
+
+// FUN_1406568b0 / FUN_14064a260 without a creature record: not rare, no archetype; a missing unit raises / nil.
+#[test]
+fn rarity_and_archetype_without_a_record() {
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    rt.lua().globals().set("U", LuaUnit(0x10)).unwrap();
+    assert_eq!(eval(&rt, "return U:IsRare(), U:GetArchetype()"), ["Boolean(false)", "Nil"]);
+    rt.lua().globals().set("U", LuaUnit(0x99)).unwrap();
+    assert_eq!(eval(&rt, "return U:GetArchetype()"), ["Nil"]);
+    let err = rt.eval("t", "return U:IsRare()").unwrap_err().to_string();
+    assert!(err.contains("invalid unit"), "{err}");
+}

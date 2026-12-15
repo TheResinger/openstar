@@ -6,9 +6,10 @@ use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, CharacterIdentity, GroupFlagsChanged, GroupInfo, GroupInstanceDifficultyChanged, GroupJoined,
     GroupLeaderChanged, GroupLeft, GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded,
-    GroupMemberInfo, GroupMemberRemoved, GroupReadyCheckStarted, WString,
+    GroupMark, GroupMemberInfo, GroupMemberRemoved, GroupReadyCheckStarted, GroupTargetMarkerSet, RegisterWorldUnit,
+    WString,
 };
-use openstar_lua::{GroupLib, LuaRuntime, Units};
+use openstar_lua::{GroupLib, LuaRuntime, LuaUnit, Units};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     let units = Rc::new(Units::new(Formulas::from_rows([])));
@@ -19,7 +20,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         "t",
         "require 'GroupLib' Log = {} Obj = {} \
          for _, e in ipairs({'Group_Join', 'Group_Left', 'Group_Add', 'Group_Remove', 'Group_MemberPromoted', \
-         'Group_FlagsChanged', 'Group_LootRulesChanged', 'Group_ReadyCheck', 'Group_ReadyCheckCooldownExpired'}) do \
+         'Group_FlagsChanged', 'Group_LootRulesChanged', 'Group_ReadyCheck', 'Group_ReadyCheckCooldownExpired', 'Group_SetMark'}) do \
            Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
              Log[#Log + 1] = table.concat(a, ':') end \
            Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
@@ -239,4 +240,46 @@ fn group_member_puts_the_leader_first() {
     assert_eq!(eval(&rt, &row.replace("%d", "1")), r#"String("Bob") Integer(1) Boolean(true) Boolean(true) Boolean(false)"#);
     assert_eq!(eval(&rt, &row.replace("%d", "2")), r#"String("Me") Integer(2) Boolean(false) Boolean(true) Boolean(false)"#);
     assert_eq!(eval(&rt, "return GroupLib.GetGroupMember(3), GroupLib.GetGroupMember(0)"), "Nil Nil");
+}
+
+fn marker(rt: &LuaRuntime, unit: u32) -> String {
+    rt.lua().globals().set("U", LuaUnit(unit)).unwrap();
+    eval(rt, "return U:GetTargetMarker()")
+}
+
+// FUN_1406014b0 / FUN_140607310 and Unit:GetTargetMarker (FUN_1406616c0).
+#[test]
+fn target_marks() {
+    let (rt, units) = runtime();
+    for id in [0x10, 0x11] {
+        units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: id, ..Default::default() }));
+    }
+    assert_eq!(marker(&rt, 0x10), "Nil");
+    // 0x0427's marks go on the primary.
+    let group = GroupInfo {
+        group_id: 7,
+        max_size: 5,
+        members: vec![member(1, "Me", 166)],
+        leader: who(1),
+        marks: vec![GroupMark { marker_id: 3, unit_id: 0x10 }],
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: who(1), group }));
+    assert_eq!(log(&rt), r#"String("Group_SetMark:3:16 Group_Join")"#);
+    assert_eq!(marker(&rt, 0x10), "Integer(3)");
+    // Marker 3 moves to 0x11; marker 9 has no TargetMarker row; another group's mark is ignored.
+    let set = |group_id, marker_id, unit_id| {
+        units.apply(&AnyMessage::GroupTargetMarkerSet(GroupTargetMarkerSet { group_id, marker_id, unit_id }));
+    };
+    set(7, 3, 0x11);
+    set(7, 9, 0x10);
+    set(8, 1, 0x10);
+    assert_eq!(log(&rt), r#"String("Group_SetMark:3:17")"#);
+    assert_eq!(marker(&rt, 0x10), "Nil");
+    assert_eq!(marker(&rt, 0x11), "Integer(3)");
+    // Clearing fires with unit 0; an unknown unit is marked without the event.
+    set(7, 3, 0);
+    set(7, 1, 0x99);
+    assert_eq!(log(&rt), r#"String("Group_SetMark:3:0")"#);
+    assert_eq!(marker(&rt, 0x11), "Nil");
 }

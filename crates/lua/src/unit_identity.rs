@@ -106,7 +106,8 @@ impl Units {
     }
 }
 
-/// `GetName`, `GetRaceId`, `GetClassId`, `GetGender`, `GetType`, `GetRank`.
+/// `GetName`, `GetRaceId`, `GetClassId`, `GetGender`, `GetType`, `GetRank`, `IsRare`, `GetArchetype`,
+/// `GetTargetMarker`.
 pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_140651bd0: `unit + 0x10`; nil when it is empty or the unit is gone. PROVISIONAL: an empty name converts to
     // no string, so nil.
@@ -129,6 +130,33 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         };
         let rank = u.creatures.as_ref().filter(|_| creature != 0).and_then(|c| c.rank(creature));
         Ok(rank.unwrap_or(1))
+    });
+    // FUN_1406568b0: bit 0x10 of the creature record's `Creature2.uiFlags` (`+0x94`); false without a record. A
+    // missing unit raises "invalid unit".
+    m.add_method("IsRare", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Err(mlua::Error::runtime("invalid unit")) };
+        let Some(creature) = u.get(this.0).map(|s| s.creature_id) else {
+            return Err(mlua::Error::runtime("invalid unit"));
+        };
+        let flags = u.creatures.as_ref().filter(|_| creature != 0).and_then(|c| c.ui_flags(creature));
+        Ok(flags.is_some_and(|f| f & 0x10 != 0))
+    });
+    // FUN_14064a260: `{ idArchetype, strIcon }` of the creature record's `Creature2ArcheType` row (`+0x10`); nil for
+    // a missing unit, one without a record, or an archetype with no row.
+    m.add_method("GetArchetype", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(creature) = u.get(this.0).map(|s| s.creature_id).filter(|&c| c != 0) else { return Ok(Value::Nil) };
+        let Some((id, icon)) = u.creatures.as_ref().and_then(|c| c.archetype(creature)) else { return Ok(Value::Nil) };
+        let t = lua.create_table()?;
+        t.set("idArchetype", id)?;
+        t.set("strIcon", icon)?;
+        Ok(Value::Table(t))
+    });
+    // FUN_1406616c0: the marker the local player's primary group has on the unit (`world + 0x6c50`, group `+0x70`),
+    // nil for none or a missing unit.
+    m.add_method("GetTargetMarker", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        Ok(u.get(this.0).and_then(|_| u.target_marker(this.0)))
     });
     // FUN_140649e20: the kind's name; "" for a missing unit.
     m.add_method("GetType", |lua, this, ()| {

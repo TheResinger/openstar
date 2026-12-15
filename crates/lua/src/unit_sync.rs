@@ -160,6 +160,7 @@ impl Units {
             AnyMessage::GroupInstanceDifficultyChanged(m) => self.group_difficulty_changed(m),
             AnyMessage::GroupLootRulesChanged(m) => self.group_loot_rules_changed(m),
             AnyMessage::GroupReadyCheckStarted(m) => self.group_ready_check_started(m),
+            AnyMessage::GroupTargetMarkerSet(m) => self.group_target_marker_set(m),
             AnyMessage::WorldSettings(m) => self.world_settings(m),
             AnyMessage::StanceChanged(m) => self.stance_changed(m.stance_index),
             AnyMessage::PendingWorldRemovalWarning(m) => self.pending_world_removal(m),

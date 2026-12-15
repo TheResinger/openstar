@@ -369,7 +369,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
     - `0x00000001`: `HideVitals` (`GetHealth` / `GetShieldCapacity` / `GetAbsorptionValue` return `nil`).
     - `0x00000002`: `HideFocus` (`GetFocus` returns `nil`).
     - `0x00000004`: `HideLevel` (`GetLevel` returns `nil` -> `"??"`/blank level).
-    - `0x00000010`: **`IsRare`** (`Unit:IsRare()` `FUN_1406568b0` returns `true`).
+    - `0x00000010`: Rare. **`Unit:IsRare()` (`FUN_1406568b0`) does not read this word**: it tests bit `0x10` of the creature record's own copy of `Creature2.uiFlags` (`def + 0x94`, `FUN_1404852b0` @ `0x140485317`), so a `0x0889` update does not change it; `false` without a record, "invalid unit" for a missing unit `[code]`.
     - `0x00000020`: **`HideNameplate`** (`Unit:ShouldShowNamePlate()` returns `false` for creatures).
     - `0x00000040`: **`IsElite`** (`Unit:IsElite()` `FUN_1406567d0` returns `true`).
     - `0x00000080`: Conditional interactability gate (`FUN_14046c6a0`).
@@ -391,7 +391,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
 - **`Unit:GetGroupValue()` (`FUN_140656a80`)**: returns `Creature2Difficulty.groupValue` (`+0x14`: `0`, `5`, `20`, or `40`), displayed as the `"5+"` / `"20+"` / `"40+"` badge on `TargetFrame.lua` and `Nameplates.lua` `[code][table][lua]`.
 - **`Unit:GetCreatureRisk()` (`FUN_140654ff0`)**: maps `Rank` `0..1 -> 1` (Low), `2..3 -> 2` (Medium), `4..5 -> 3` (High) `[code]`.
 - **`Unit:IsElite()` (`FUN_1406567d0`)**: returns `true` iff `(unit.uiFlags & 0x40) != 0 || archetypeId == 12 (Elite) || archetypeId == 31 (MiniBoss)` `[code][table]`.
-- **`Unit:GetArchetype()` (`FUN_14064a260`)**: exposes `Creature2ArcheType.tbl` localized name and icon (`Nameplates.lua` suppresses `"icon_archetype_blank"` on row `20 = Minion`) `[code][table][lua]`.
+- **`Unit:GetArchetype()` (`FUN_14064a260`)**: `{ idArchetype = ID, strIcon = icon }` of the `Creature2ArcheType` row at `def + 0x10` (`FUN_1401f60a0`); `nil` for a missing unit, no creature record, or no row. Earlier note: exposes `Creature2ArcheType.tbl` localized name and icon (`Nameplates.lua` suppresses `"icon_archetype_blank"` on row `20 = Minion`) `[code][table][lua]`.
 - **Phase-1 "Prime" Terminology Note `[code][lua]`**: Build 16042 (`1.5.1.16042`, Drop 6 / F2P) predates the Primal Matrix `PrimeLevel` creature-scaling table (only dungeon/raid leaderboard structs carry a `prime_level` field, which is `0` in Phase 1). In Phase-1 UI (`TargetFrame.lua` `ktRankDescriptions`), "Prime" / Champion-tier creatures are represented via `Rank 3..5` (`Champion`, `Superior`, `Elite`), `groupValue >= 5` (`5+` Group / `20+` Raid), `IsElite()`, and `IsRare()` `[code][lua]`.
 
 ### 3.3 Level, Con Differential (`LevelDifferentialAttribute.tbl`), and `Unit:IsCertainDeath()` `[code][table][lua]`

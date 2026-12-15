@@ -43,6 +43,8 @@ struct CreatureRow {
     archetype: u32,
     difficulty: u32,
     tier: u32,
+    /// `Creature2.uiFlags` (the record's `+0x94`, `FUN_1404852b0`).
+    ui_flags: u32,
 }
 
 type Multipliers = Box<[f32]>;
@@ -59,6 +61,8 @@ pub struct CreatureStats {
     archetypes: HashMap<u32, Multipliers>,
     difficulties: HashMap<u32, Multipliers>,
     tiers: HashMap<u32, Multipliers>,
+    /// `Creature2ArcheType.icon` by `ID` (empty without the column).
+    archetype_icons: HashMap<u32, String>,
     /// `Creature2OverrideProperties` by `(creature2Id, unitPropertyIndex)`; the client keys its hash by
     /// `creature2Id * 1024 + unitPropertyIndex` (`FUN_140482ea0`).
     overrides: HashMap<(u32, u32), f32>,
@@ -100,8 +104,17 @@ impl CreatureStats {
             column(c, "creature2DifficultyId")?,
             column(c, "creature2TierId")?,
         );
+        let ui_flags = c.column_index("uiFlags");
         let creatures = (0..c.row_count)
-            .map(|r| (c.u32(r, id), CreatureRow { archetype: c.u32(r, arch), difficulty: c.u32(r, diff), tier: c.u32(r, tier) }))
+            .map(|r| {
+                let row = CreatureRow {
+                    archetype: c.u32(r, arch),
+                    difficulty: c.u32(r, diff),
+                    tier: c.u32(r, tier),
+                    ui_flags: ui_flags.map_or(0, |f| c.u32(r, f)),
+                };
+                (c.u32(r, id), row)
+            })
             .collect();
 
         let l = t.creature_level;
@@ -118,7 +131,15 @@ impl CreatureStats {
             (column(o, "creature2Id")?, column(o, "unitPropertyIndex")?, column(o, "unitPropertyValue")?);
         let overrides = (0..o.row_count).map(|r| ((o.u32(r, cid), o.u32(r, prop)), o.f32(r, value))).collect();
 
+        let a = t.archetype;
+        let aid = column(a, "ID")?;
+        let archetype_icons = match a.column_index("icon") {
+            Some(icon) => (0..a.row_count).map(|r| (a.u32(r, aid), a.str(r, icon))).collect(),
+            None => HashMap::new(),
+        };
+
         Ok(CreatureStats {
+            archetype_icons,
             properties,
             creatures,
             levels,
@@ -133,6 +154,18 @@ impl CreatureStats {
     /// Whether the tables hold `Creature2` row `creature_id`.
     pub fn has_creature(&self, creature_id: u32) -> bool {
         self.creatures.contains_key(&creature_id)
+    }
+
+    /// `Creature2.uiFlags` of row `creature_id` (`Unit:IsRare` reads bit 0x10 of the record's copy, `FUN_1406568b0`).
+    pub fn ui_flags(&self, creature_id: u32) -> Option<u32> {
+        self.creatures.get(&creature_id).map(|c| c.ui_flags)
+    }
+
+    /// The `Creature2ArcheType` row of creature `creature_id` (the record's `+0x10`): its `ID` and `icon`, `None`
+    /// without the creature or the archetype row (`Unit:GetArchetype`, `FUN_14064a260`).
+    pub fn archetype(&self, creature_id: u32) -> Option<(u32, &str)> {
+        let id = self.creatures.get(&creature_id)?.archetype;
+        self.archetypes.contains_key(&id).then(|| (id, self.archetype_icons.get(&id).map_or("", String::as_str)))
     }
 
     /// `Unit:GetRank` of a creature (`FUN_14045ba60`), `None` without its `Creature2` row (the client then has no
@@ -206,7 +239,7 @@ mod tests {
         for id in 0..PROPERTY_COUNT {
             s.properties.insert(id, PropertyRow { default: 1.0, fixed: id == 181 });
         }
-        s.creatures.insert(52367, CreatureRow { archetype: 25, difficulty: 3, tier: 1 });
+        s.creatures.insert(52367, CreatureRow { archetype: 25, difficulty: 3, tier: 1, ui_flags: 0x10 });
         s.creatures.insert(9, CreatureRow::default());
         let mut l20 = vec![0.0; 100];
         l20[0] = 240.468_6;
@@ -238,6 +271,17 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= b.abs() * 1e-4
+    }
+
+    #[test]
+    fn ui_flags_and_archetype() {
+        let mut s = stats();
+        s.archetype_icons.insert(25, "icon_archetype_tank".into());
+        assert_eq!(s.ui_flags(52367), Some(0x10));
+        assert_eq!(s.ui_flags(1), None);
+        assert_eq!(s.archetype(52367), Some((25, "icon_archetype_tank")));
+        // Archetype 0 has no row.
+        assert_eq!(s.archetype(9), None);
     }
 
     #[test]

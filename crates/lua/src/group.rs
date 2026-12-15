@@ -11,14 +11,16 @@
 //! 0x042F GroupLootRulesChanged (`FUN_140603560`) sets a group's loot rules; 0x044C GroupReadyCheckStarted
 //! (`FUN_140603970`) starts the primary's ready-check timer, which `GroupLib.IsReadyCheckOnCooldown` reports.
 //!
+//! 0x045B GroupTargetMarkerSet and 0x0427's marks set the target marks `Unit:GetTargetMarker` reads.
+//!
 //! Not yet: the member tables (`GetGroupMember`, `GetUnitForGroupMember`), member flags and stats (0x0437, 0x0466),
-//! invites, target marks, mentoring, and the requests `GroupLib` sends.
+//! invites, mentoring, and the requests `GroupLib` sends.
 
 use mlua::{Lua, Table};
 use openstar_wire::{
     CharacterIdentity, GroupFlagsChanged, GroupInstanceDifficultyChanged, GroupJoined, GroupLeaderChanged, GroupLeft,
     GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberRemoved,
-    GroupReadyCheckStarted,
+    GroupReadyCheckStarted, GroupTargetMarkerSet,
 };
 
 use crate::module::ApiModule;
@@ -103,6 +105,9 @@ pub struct Group {
     pub max_size: u32,
     /// `+0x58`, sorted by (character id, realm).
     pub members: Vec<Member>,
+    /// `+0x70` / `+0x78`: target marks as (`TargetMarker.tbl` id, unit id), in the order first set; a mark keeps
+    /// its slot when cleared (unit 0).
+    pub marks: Vec<(u32, u32)>,
 }
 
 impl Group {
@@ -121,6 +126,19 @@ impl Group {
         if self.members.iter().any(|x| x.faction != self.members[0].faction) {
             self.flags |= FLAG_CROSS_FACTION;
         }
+    }
+
+    /// `FUN_1406014b0` / `FUN_140607310`: puts `unit` under `marker` (`FUN_1406017b0` finds the marker's slot or
+    /// appends one). `TargetMarker.tbl` has rows 1..8 (spec/protocol/0x045B); other markers are ignored.
+    fn set_mark(&mut self, marker: u32, unit: u32) -> bool {
+        if !(1..=8).contains(&marker) {
+            return false;
+        }
+        match self.marks.iter_mut().find(|(m, _)| *m == marker) {
+            Some(slot) => slot.1 = unit,
+            None => self.marks.push((marker, unit)),
+        }
+        true
     }
 
     fn member(&self, who: Identity) -> Option<&Member> {
@@ -166,6 +184,7 @@ impl Units {
             loot_rules: [info.loot_rule.into(), info.threshold_rule.into(), info.threshold_quality.into(), info.harvest_rule.into()],
             max_size: info.max_size,
             members: Vec::new(),
+            marks: Vec::new(),
         };
         for member in &info.members {
             g.add(Member::from_wire(member));
@@ -183,9 +202,44 @@ impl Units {
                 false
             }
         };
+        // FUN_140607310 then applies the marks to the primary group (`mgr + 0x40`). **PROVISIONAL**: read as applied
+        // after the group is placed and before `Group_Join`.
+        for mark in &info.marks {
+            self.set_group_mark(None, mark.marker_id, mark.unit_id);
+        }
         if primary {
             self.fire("Group_Join", Vec::new());
         }
+    }
+
+    /// 0x045B (`FUN_1406014b0` on the group with that id): the mark, then `Group_SetMark(eMarker, unitId)` (format
+    /// `ii`) for the primary when the unit is 0 or known. **PROVISIONAL**: the client also wants the unit's model
+    /// loaded (`unit + 0x16e8`); units have no models here, so a known unit counts.
+    pub(crate) fn group_target_marker_set(&self, m: &GroupTargetMarkerSet) {
+        self.set_group_mark(Some(m.group_id), m.marker_id, m.unit_id);
+    }
+
+    /// Sets a mark on the group with `group_id`, or on the primary for `None`, and fires `Group_SetMark`.
+    fn set_group_mark(&self, group_id: Option<u64>, marker: u32, unit: u32) {
+        let primary = {
+            let mut groups = self.groups.borrow_mut();
+            let target = match group_id {
+                Some(id) => groups.by_id(id),
+                None => groups.primary.as_mut().map(|g| (g, true)),
+            };
+            let Some((g, primary)) = target else { return };
+            g.set_mark(marker, unit) && primary
+        };
+        if primary && (unit == 0 || self.get(unit).is_some()) {
+            self.fire("Group_SetMark", vec![EventArg::Int(marker.into()), EventArg::Int(unit.into())]);
+        }
+    }
+
+    /// `Unit:GetTargetMarker` (`FUN_1406616c0`): the marker the primary group's first mark holding `unit` has.
+    pub fn target_marker(&self, unit: u32) -> Option<u32> {
+        let groups = self.groups.borrow();
+        let (marker, _) = groups.primary.as_ref()?.marks.iter().find(|(_, u)| *u == unit)?;
+        (*marker != 0).then_some(*marker)
     }
 
     /// 0x042D (`FUN_140602ae0`): the primary goes and the secondary takes its place, with `Group_Left(eReason)`;
