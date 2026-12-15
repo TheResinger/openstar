@@ -107,6 +107,24 @@ x = (-32768 - 64 / 2) + 64 * 3/4 * hexX
 z = (-32768 - 55.425625 / 2) + 55.425625 * hexY  (+ 55.425625 / 2 for an odd hexX)
 ```
 
+### 2.1 The hexes within a radius (`FUN_140449b10`)
+
+`FUN_140449b10(pos, radius, set)` fills a set of hexes ordered by `(hexY, hexX)` (`FUN_14044a5f0` compares
+`+0x24` first, then `+0x20`) `[code]`:
+
+1. The scan runs over columns `[hex(x - r, z - r).x - 1, hex(x + r, z + r).x + 2)` and rows
+   `[hex(x - r, z - r).y - 1, hex(x + r, z + r).y + 2)`, each with the hex of §2, clamped to the world's own
+   range `DAT_140c7ce10..1c`, which `FUN_140940c00` computes the same way (`- 1`, `+ 2`) from the world's
+   corners `DAT_140c7ce20` / `ce28` and `ce30` / `ce38`. **PROVISIONAL:** the far corner is taken as `+32768`.
+2. Rows outer, columns inner, a hex is added when its centre is strictly within `radius` of `pos` on x/z:
+   `cx = 1.5 * w * hexX - 32768`, `cz = h * (hexX % 2 + 2 * hexY) - 32768`, with `w = DAT_140c7ac4c = 32` and
+   `h = DAT_140c7cdf8 = w * 0.8660254` (set at `0x1409410c0`), `32768 = DAT_140c45098`.
+3. If the scan range was not empty, the hex under `pos` is added too.
+
+`PathMission:GetMapRegions` (`FUN_14067cfd0`) calls it with a `WorldLocation2.tbl` row's position (`+0xc`) and
+`radius` (`+0x4`) and returns each non-empty set as `tHexes` (`Vector2(hexX, hexY)` in set order) with the
+position as `tIndicator`.
+
 ## 3. The search (`FUN_140448be0`)
 
 The inputs are the world id (`world + 0x48` vtable `+0x08`), the player's `WorldZone` (`unit + 0x17e8`), the

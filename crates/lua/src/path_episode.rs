@@ -395,11 +395,12 @@ impl Units {
         )))
     }
 
-    /// `FUN_14056c320(mission, list, 1)`: the mission's `WorldLocation2` IDs the map points at, by its type, for a
-    /// mission with a record. `FUN_14056c1a0` adds an ID that is nonzero and [`Units::location_in_world`]. The
-    /// client then sorts them nearest first (`FUN_1401c3280` with `FUN_14056c1e0`), which the callers here do.
+    /// `FUN_14056c320(mission, list, nearest)`: the mission's `WorldLocation2` IDs the map points at, by its type,
+    /// for a mission with a record. `FUN_14056c1a0` adds an ID that is nonzero and [`Units::location_in_world`].
+    /// With `nearest` the client then sorts them nearest first (`FUN_1401c3280` with `FUN_14056c1e0`), which the
+    /// callers here do, and a mayor mission gives only its nearest open slot; without it, every open slot.
     /// Errors for the types that need what is not kept (see the match), and for a quest direction.
-    fn mission_locations(&self, mission: u32, world: u32) -> mlua::Result<Vec<u32>> {
+    fn mission_locations(&self, mission: u32, world: u32, nearest: bool) -> mlua::Result<Vec<u32>> {
         let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
             return Ok(Vec::new());
         };
@@ -462,6 +463,15 @@ impl Units {
                     }
                 }
             }
+            // Mayor, for the map regions: each open slot with a row, then as above.
+            0x19 if !nearest => {
+                for (i, &(l, qd)) in slots.into_iter().flatten().enumerate() {
+                    if open(i) && l != 0 && self.path_data.world_locations.contains_key(&l) {
+                        Self::no_quest_direction(mission, qd)?;
+                        push(&mut out, l);
+                    }
+                }
+            }
             // Mayor: the nearest open slot (by any world's row), then as above.
             0x19 => {
                 let from = self.player_position.get();
@@ -501,7 +511,7 @@ impl Units {
         }
         let from = self.player_position.get();
         let nearest = self
-            .mission_locations(mission, world)?
+            .mission_locations(mission, world, true)?
             .iter()
             .filter_map(|l| self.path_data.world_locations.get(l))
             .map(|l| l.distance_from(from))
@@ -603,7 +613,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("IsInArea", 0x14067c190),
     ("IsOptional", 0x14067c290),
     ("GetMapLocations", 0x14067cb20),
-    ("GetMapRegions", 0x14067cfd0),
     ("GetUnlockString", 0x14067c550),
     ("GetCompletedString", 0x14067c750),
     ("GetScientistIcon", 0x14067d4e0),
@@ -642,6 +651,42 @@ impl UserData for LuaPathMission {
         // FUN_140678590: both missions with the same ID.
         m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
             Ok(matches!((mission_of(&a), mission_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_14067cfd0: `{ { tHexes = { Vector2, ... }, tIndicator = Vector3 }, ... }`, one per world location of
+        // the mission (`FUN_14056c320(mission, list, 0)`) that is in this world and has a row, in list order: the
+        // hexes within the location's `radius` of its position (`FUN_140449b10`) and the position. An empty table
+        // with no record, before the mission shows (state below 2), for `pathMissionTypeEnum` 3 or once it is
+        // complete (its vtable `+0x38`). PROVISIONAL: the client's `Vector2` (`FUN_1400fa180`) is userdata; here
+        // it is a table `{ x, y }`, as no `Vector2` library is built.
+        m.add_function("GetMapRegions", |lua, this: Value| {
+            let t = lua.create_table()?;
+            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(t) };
+            let Some(row) = u.path_data().mission(id) else { return Ok(t) };
+            if s < 2 || row.mission_type == 3 || u.mission_record(id).is_some_and(|r| r.complete) {
+                return Ok(t);
+            }
+            let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let new_vector3: mlua::Function = lua.globals().get::<mlua::Table>("Vector3")?.get("New")?;
+            for l in u.mission_locations(id, world, false)? {
+                let Some(loc) = u.path_data().world_locations.get(&l).copied() else { continue };
+                let hexes = crate::map_zone::hexes_within(loc.position, loc.radius);
+                if hexes.is_empty() {
+                    continue;
+                }
+                let list = lua.create_table()?;
+                for (x, y) in hexes {
+                    let v = lua.create_table()?;
+                    v.set("x", x as f32)?;
+                    v.set("y", y as f32)?;
+                    list.raw_push(v)?;
+                }
+                let region = lua.create_table()?;
+                region.set("tHexes", list)?;
+                let [px, py, pz] = loc.position;
+                region.set("tIndicator", new_vector3.call::<Value>((px, py, pz))?)?;
+                t.raw_push(region)?;
+            }
+            Ok(t)
         });
         // FUN_14067b7c0: the ID, 0 for anything else.
         m.add_function("GetId", |_, this: Value| Ok(mission_of(&this).unwrap_or(0)));

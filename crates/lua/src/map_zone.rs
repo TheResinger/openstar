@@ -246,6 +246,38 @@ pub fn hex_at(x: f32, z: f32) -> (i32, i32) {
     ((b * 2.0 + row + d) as i32, ((row - d) * 0.5).floor() as i32)
 }
 
+/// The hexes within `radius` of `pos` (`FUN_140449b10`), ordered by row then column as the client's set is
+/// (`FUN_14044a5f0`). The scan covers `hex_at(x - r, z - r) - (1, 1)` to `hex_at(x + r, z + r) + (2, 2)`
+/// (exclusive), clamped to the world's hexes (`DAT_140c7ce10..1c`, which `FUN_140940c00` sets the same way from
+/// the world's corners `DAT_140c7ce20..38`; PROVISIONAL: the corners taken as `-C` and `+C`), and keeps a hex
+/// whose centre `(1.5 * 32 * col - C, 32 * 0.8660254 * (col % 2 + 2 * row) - C)` (`DAT_140c7ac4c`,
+/// `DAT_140c7cdf8 = DAT_140c7ac4c * 0.8660254`, `DAT_140c45098`) is strictly within `radius`. The hex under
+/// `pos` is always added when the scan is not empty.
+pub fn hexes_within(pos: [f32; 3], radius: f32) -> Vec<(i32, i32)> {
+    let (lo_x, lo_y) = hex_at(pos[0] - radius, pos[2] - radius);
+    let (hi_x, hi_y) = hex_at(pos[0] + radius, pos[2] + radius);
+    let (world_lo, world_hi) = (hex_at(-ORIGIN, -ORIGIN), hex_at(ORIGIN, ORIGIN));
+    let (x0, y0) = ((lo_x - 1).max(world_lo.0 - 1), (lo_y - 1).max(world_lo.1 - 1));
+    let (x1, y1) = ((hi_x + 2).min(world_hi.0 + 2), (hi_y + 2).min(world_hi.1 + 2));
+    if x0 >= x1 || y0 >= y1 {
+        return Vec::new();
+    }
+    let row_step = HEX_W * SQRT3_2;
+    let mut set = std::collections::BTreeSet::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = (x as f32 * 1.5 * HEX_W - ORIGIN) - pos[0];
+            let dz = (((x & 1) + y * 2) as f32 * row_step - ORIGIN) - pos[2];
+            if dx * dx + dz * dz < radius * radius {
+                set.insert((y, x));
+            }
+        }
+    }
+    let (cx, cy) = hex_at(pos[0], pos[2]);
+    set.insert((cy, cx));
+    set.into_iter().map(|(y, x)| (x, y)).collect()
+}
+
 /// The north-west corner of hex (`x`, `y`) in world units (`FUN_14044a2d0`): odd columns sit half a hex south.
 pub fn hex_corner(x: i32, y: i32) -> (f32, f32) {
     let wx = (WORLD_MIN - CELL_W * 0.5) + CELL_W * 3.0 * 0.25 * x as f32;

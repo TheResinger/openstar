@@ -425,3 +425,39 @@ fn only_a_holdout_has_a_soldier_holdout() {
         ["Nil", "Nil"]
     );
 }
+
+#[test]
+fn map_regions_are_the_hexes_around_the_shown_locations() {
+    use openstar_lua::path_episode::WorldLocation;
+    use openstar_lua::{GameInfo, GameLib};
+    // The centre of hex (683, 591): column 683 * 1.5 * 32, half-row (683 % 2 + 2 * 591) * 32 * 0.8660254.
+    let (x, z) = (683.0 * 48.0 - 32768.0, 1183.0f32 * 32.0 * 0.866_025_4 - 32768.0);
+    let loc = |radius: f32, world: u32| WorldLocation { radius, position: [x, 5.0, z], world, phases: 1 };
+    let mut d = data();
+    d.world_locations.insert(501, loc(1.0, 7));
+    d.world_locations.insert(502, loc(60.0, 7));
+    d.world_locations.insert(503, loc(1.0, 8));
+    // 51 is a scan (type 2): its locations show once the record's state bit 0 is set.
+    d.missions.insert(51, PathMissionRow { world_locations: [501, 503, 0, 502], ..mission(8, 2, 0, "Scan") });
+    let (mut rt, units) = runtime_with(d);
+    let info = Rc::new(GameInfo::default());
+    info.world_id.set(7);
+    rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+    player(&rt, &units);
+    snapshot(&units, 8, vec![record(51, false, 0)]);
+    current(&units, 8);
+    let get = "local m for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do if x:GetId() == 51 then m = x end end \
+               local r = m:GetMapRegions() local out = { #r } \
+               for _, g in ipairs(r) do local h = {} for _, v in ipairs(g.tHexes) do h[#h + 1] = v.x .. ',' .. v.y end \
+               out[#out + 1] = table.concat(h, ' ') .. ' @' .. g.tIndicator.y .. ' ' .. tostring(Vector3.Is(g.tIndicator)) end \
+               return table.concat(out, ' | ')";
+    assert_eq!(eval(&rt, get), ["String(\"0\")"]);
+    snapshot(&units, 8, vec![record(51, false, 1)]);
+    // 503 is in another world. 502's 60 m reach takes the six neighbours (55.4 m off), by row then column.
+    assert_eq!(
+        eval(&rt, get),
+        ["String(\"2 | 683,591 @5 true | 683,590 682,591 683,591 684,591 682,592 683,592 684,592 @5 true\")"]
+    );
+    snapshot(&units, 8, vec![record(51, true, 1)]);
+    assert_eq!(eval(&rt, get), ["String(\"0\")"]);
+}
