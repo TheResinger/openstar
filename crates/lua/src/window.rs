@@ -2507,8 +2507,113 @@ fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_ze
 }
 
 /// The `ZoneMapWindow` class (catalogue table `0x140c59f40`, built by `FUN_1405379e0`); its methods find the zone
-/// map behind the window with `FUN_14052e9b0`. So far only the overlay types.
+/// map behind the window with `FUN_14052e9b0`. So far the overlay types, the display mode, the loaded zone and
+/// `GetWorldLocAtPoint` while no zone is loaded.
+///
+/// The constructor (`FUN_140528bd0`) sets the display mode (`+0x4f0`) to 3 (Scaled), its minimum (`+0x4f4`) to 1
+/// and its maximum (`+0x4f8`) to 5, with no map zone (`+0x480`) and no continent (`+0x4a8`).
 fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // FUN_140531000: the display mode; 3 when the window is not a zone map.
+    m.add_method("GetDisplayMode", |lua, this, ()| {
+        Ok(if is_zone_map(lua, this.0)? { zone_map_int(lua, this.0, "zone_map_mode", 3)? } else { 3 })
+    });
+    // FUN_140530dd0: the argument (0 when not a number) held to the maximum, then to the minimum. **PROVISIONAL**:
+    // `ZoneMapPlayerIndicatorUpdated`, fired when the player indicator (`FUN_140529ff0`, `+0x534`) changes, is not.
+    m.add_method("SetDisplayMode", |lua, this, args: Variadic<Value>| {
+        if is_zone_map(lua, this.0)? {
+            let n = int_arg(args.first()).min(zone_map_int(lua, this.0, "zone_map_max", 5)? as i32);
+            let n = n.max(zone_map_int(lua, this.0, "zone_map_min", 1)? as i32);
+            set_prop(lua, this.0, "zone_map_mode", Value::Integer(n.into()))?;
+        }
+        Ok(())
+    });
+    // FUN_140530ec0 / FUN_140530f60: the minimum, at least 1, and the maximum, at most 5. The mode is not clamped.
+    m.add_method("SetMinDisplayMode", |lua, this, args: Variadic<Value>| {
+        if is_zone_map(lua, this.0)? {
+            set_prop(lua, this.0, "zone_map_min", Value::Integer(int_arg(args.first()).max(1).into()))?;
+        }
+        Ok(())
+    });
+    m.add_method("SetMaxDisplayMode", |lua, this, args: Variadic<Value>| {
+        if is_zone_map(lua, this.0)? {
+            set_prop(lua, this.0, "zone_map_max", Value::Integer(int_arg(args.first()).min(5).into()))?;
+        }
+        Ok(())
+    });
+    // FUN_14052ea60: the argument (-1 when absent), unless it is the loaded zone's id, becomes the loaded zone
+    // through the map-zone manager (`FUN_140448420`, one record per `MapZone.tbl` row, `map_zone`): none for an
+    // unknown id (`FUN_140529b60`). Loading one also sets the continent (`+0x4a8`) when known, and it is never
+    // cleared; it is kept here as `zone_map_had_zone`.
+    m.add_method("SetZone", |lua, this, args: Variadic<Value>| {
+        if !is_zone_map(lua, this.0)? {
+            return Ok(());
+        }
+        let id = match args.first() {
+            None | Some(Value::Nil) => -1,
+            v => int_arg(v),
+        };
+        let loaded = get_prop(lua, this.0, "zone_map_zone")?;
+        if matches!(loaded, Value::Integer(z) if z == i64::from(id)) {
+            return Ok(());
+        }
+        let known = u32::try_from(id).ok().is_some_and(|id| {
+            crate::unit::units(lua).is_some_and(|u| u.map_zones().get(id).is_some())
+        });
+        if known {
+            set_prop(lua, this.0, "zone_map_zone", Value::Integer(id.into()))?;
+            set_prop(lua, this.0, "zone_map_had_zone", Value::Boolean(true))?;
+        } else {
+            set_prop(lua, this.0, "zone_map_zone", Value::Nil)?;
+        }
+        Ok(())
+    });
+    // FUN_140531360: `{ x, y = 0, z }` of the point (two integers, 0 when not numbers) through FUN_14052af60; nil
+    // for a window that is not a zone map. With no zone loaded (and, in the Continent mode, no continent) the point
+    // is the world's minimum corner `DAT_140c7d6c0`, which a static initializer (at 0x1409421a0) sets to
+    // `-(32768, 2048, 32768)` from `DAT_140c461c8` / `DAT_140c46228`. Over a loaded zone, only the Scaled mode (3)
+    // is built ([`scaled_world_loc`]): Panning and SuperPanning add the pan (`+0x4e0`), the Continent mode reads
+    // the continent (`+0x4a8`), and World / SolarSystem read a map size FUN_14052b440 never sets.
+    m.add_method("GetWorldLocAtPoint", |lua, this, args: Variadic<Value>| {
+        if !is_zone_map(lua, this.0)? {
+            return Ok(Value::Nil);
+        }
+        let mode = zone_map_int(lua, this.0, "zone_map_mode", 3)?;
+        let zone = match get_prop(lua, this.0, "zone_map_zone")? {
+            Value::Integer(z) => u32::try_from(z).ok(),
+            _ => None,
+        };
+        let had_zone = matches!(get_prop(lua, this.0, "zone_map_had_zone")?, Value::Boolean(true));
+        let (x, z) = match (mode, zone) {
+            (4, _) if had_zone => None,
+            (4, _) | (_, None) => Some((-32768.0, -32768.0)),
+            (3, Some(id)) => {
+                let row = crate::unit::units(lua).and_then(|u| u.map_zones().get(id).cloned());
+                let client = laid_out(lua, this.0, |_, w| {
+                    [w.client.left - w.rect.left, w.client.top - w.rect.top, w.client.right - w.rect.left,
+                        w.client.bottom - w.rect.top]
+                        .map(|v| v as i32)
+                })?;
+                match (row, client) {
+                    (Some(row), Some(client)) => {
+                        Some(scaled_world_loc(&row, client, int_arg(args.first()), int_arg(args.get(1))))
+                    }
+                    _ => Some((-32768.0, -32768.0)),
+                }
+            }
+            _ => None,
+        }
+        .ok_or_else(|| {
+            mlua::Error::runtime(format!(
+                "ZoneMapWindow:GetWorldLocAtPoint in display mode {mode} over a loaded zone is not implemented \
+                 (client FUN_14052af60)"
+            ))
+        })?;
+        let t = lua.create_table()?;
+        t.set("x", x)?;
+        t.set("y", 0)?;
+        t.set("z", z)?;
+        Ok(Value::Table(t))
+    });
     // FUN_140531cb0: CreateOverlayType(..) bumps the map's overlay type count (`+0x580`, 5 from the constructor
     // `FUN_140528bd0`) and returns the new count; 5 when the window is not a zone map. **PROVISIONAL**: the type's
     // colours and sprites (arguments 2..5) are not kept, as no overlay is drawn.
@@ -2525,6 +2630,65 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         set_prop(lua, this.0, "zone_map_overlay_types", Value::Integer(n))?;
         Ok(n)
     });
+}
+
+/// FUN_14052af60 in the Scaled mode (3) over the loaded zone `row`, for the point (`px`, `py`) and the window's client
+/// rect `client` (`+0x2cc..+0x2d8`, in window coordinates).
+///
+/// - The zone's edges (`FUN_14044a3b0`) are `W` wide and `D` deep; the map is 2048 pixels on its longer side, so a
+///   pixel is `max(W, D) / 2048` world units (`FUN_14052b130`, which takes `W` when `D <= W`), and the zone covers
+///   the centred rect `[m, 2048 - m)` with `m = (int)((2048 - size / scale) / 2)` per axis (`FUN_14052b810`).
+/// - `FUN_14052b440` centres that rect in the client rect when it fits; when it does not, it letterboxes the client
+///   rect to the map's aspect, keeping the margin (not the client's left / top plus the margin) as the new left or
+///   top, as the client does.
+/// - The scale is divided by the drawn rect's longer side over 2048, and the point's offset from the drawn rect's
+///   top-left corner, times the scale, is added to the zone's minimum hex corner (`FUN_14044a2d0`).
+pub(crate) fn scaled_world_loc(row: &crate::map_zone::MapZoneRow, client: [i32; 4], px: i32, py: i32) -> (f32, f32) {
+    let [west, north, east, south] = crate::map_zone::zone_edges(row);
+    let (w, d) = (east - west, south - north);
+    let mut scale = if d <= w { w * (1.0 / 2048.0) } else { d * (1.0 / 2048.0) };
+    let [mut l, mut t, mut r, mut b] = client;
+    if r > l && b > t && east > west && south > north {
+        let mx = ((2048.0 - w * (1.0 / scale)) * 0.5) as i32;
+        let my = ((2048.0 - d * (1.0 / scale)) * 0.5) as i32;
+        let (map_w, map_h) = (2048 - 2 * mx, 2048 - 2 * my);
+        if map_w <= r - l && map_h <= b - t {
+            l += ((r - l) - map_w) / 2;
+            r = l + map_w;
+            t += ((b - t) - map_h) / 2;
+            b = t + map_h;
+        } else {
+            let (cw, ch) = ((r - l) as f32, (b - t) as f32);
+            let aspect = (1.0 / map_h as f32) * map_w as f32;
+            if cw / ch > aspect {
+                l = ((cw - (1.0 / map_h as f32) * ch * map_w as f32) * 0.5) as i32;
+                r -= l;
+            } else if cw / ch < aspect {
+                t = ((ch - (cw / map_w as f32) * map_h as f32) * 0.5) as i32;
+                b -= t;
+            }
+        }
+    }
+    if r - l < b - t {
+        scale /= (b - t) as f32 / 2048.0;
+    } else {
+        scale /= (r - l) as f32 / 2048.0;
+    }
+    let (ox, oz) = crate::map_zone::hex_corner(row.hex_min.0, row.hex_min.1);
+    (ox + (px - l) as f32 * scale, oz + (py - t) as f32 * scale)
+}
+
+/// Whether `id` is a zone map window (`FUN_14052e9b0`).
+fn is_zone_map(lua: &Lua, id: WindowId) -> mlua::Result<bool> {
+    Ok(ui(lua)?.tree.borrow().get(id).is_some_and(|w| w.class == "ZoneMapWindow"))
+}
+
+/// A zone map's integer field, `default` until it is set.
+fn zone_map_int(lua: &Lua, id: WindowId, key: &'static str, default: i64) -> mlua::Result<i64> {
+    Ok(match get_prop(lua, id, key)? {
+        Value::Integer(n) => n,
+        _ => default,
+    })
 }
 
 /// The `CashWindow` class (catalogue table `0x140c59930`); each method first checks the window is one
