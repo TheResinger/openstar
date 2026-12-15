@@ -38,10 +38,16 @@ pub struct ChallengeDef {
     pub flags: u32,
     /// `+0x18`: `completionCount`, -1 for unlimited.
     pub completion_total: i32,
+    /// `+0x1c`: `worldZoneIdRestriction`.
+    pub restriction_zone: u32,
+    /// `+0x38`: `worldZoneId`.
+    pub zone: u32,
     /// `+0x2c..`: the `count` of each `challengeTierId00..02` row, up to the first that `ChallengeTier.tbl` lacks.
     pub tier_counts: Vec<u32>,
     /// `+0x44`: `localizedTextIdName`'s text.
     pub name: String,
+    /// `+0x50`: `localizedTextIdLocation`'s text, empty for none.
+    pub location_name: String,
 }
 
 /// `Challenge.tbl` / `ChallengeTier.tbl`, as far as the built natives read them.
@@ -145,6 +151,11 @@ fn with_entry<R>(lua: &Lua, this: &Value, f: impl FnOnce(&ChallengeDef, &Challen
     Some(f(&def, c.get(id)?, u.clock()))
 }
 
+/// A `WorldZone.tbl` row's name (`FUN_14024db80`, text at `+0x04`), "" for a zone it lacks.
+fn zone_name(lua: &Lua, zone: u32) -> String {
+    units(lua).and_then(|u| u.world_zones.get(&zone).map(|z| z.name.clone())).unwrap_or_default()
+}
+
 /// `FUN_14048dd20`: the seconds left to a deadline on the client clock, as the client's float.
 fn seconds_left(deadline: u32, now: u32) -> f32 {
     deadline.wrapping_sub(now) as f32 * 0.001
@@ -204,6 +215,25 @@ impl UserData for LuaChallenge {
         m.add_function("IsTimeTiered", |lua, this: Value| {
             Ok(definition(lua, &this).is_some_and(|(_, d)| d.flags & 0x8 != 0))
         });
+        // FUN_140685f70: `{ idZone, strZoneName }` for `worldZoneId`, the name empty for a zone `WorldZone.tbl`
+        // lacks; nil with no player.
+        m.add_function("GetZoneInfo", |lua, this: Value| {
+            let Some((_, d)) = definition(lua, &this) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("idZone", d.zone)?;
+            t.set("strZoneName", zone_name(lua, d.zone))?;
+            Ok(Some(t))
+        });
+        // FUN_1406860c0: `{ idSubZone, strLocationName, strSubZoneName }` for `worldZoneIdRestriction` and
+        // `localizedTextIdLocation`; nil with no player.
+        m.add_function("GetZoneRestrictionInfo", |lua, this: Value| {
+            let Some((_, d)) = definition(lua, &this) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("idSubZone", d.restriction_zone)?;
+            t.set("strLocationName", d.location_name)?;
+            t.set("strSubZoneName", zone_name(lua, d.restriction_zone))?;
+            Ok(Some(t))
+        });
         // FUN_140685cf0: the name's text, "" with no player.
         m.add_function("GetName", |lua, this: Value| Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.name)));
         for &(name, addr) in CHALLENGE_NOT_BUILT {
@@ -223,8 +253,6 @@ const CHALLENGE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetRewardTrack", 0x1406858d0),
     ("IsFullyComplete", 0x140685be0),
     ("GetDescription", 0x140685db0),
-    ("GetZoneInfo", 0x140685f70),
-    ("GetZoneRestrictionInfo", 0x1406860c0),
     ("GetStartLocationRestrictionId", 0x140686240),
     ("GetAllTierCounts", 0x1406864e0),
     ("NeedsHintArrow", 0x140686730),

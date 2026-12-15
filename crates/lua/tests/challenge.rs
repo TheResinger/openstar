@@ -13,8 +13,11 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         kind,
         flags,
         completion_total: -1,
+        restriction_zone: 7,
+        zone: 5,
         tier_counts: vec![1, 2, 3],
         name: name.into(),
+        location_name: "Hill".into(),
     };
     let tables = ChallengeTables {
         defs: [(100, def(0, 0x8, "Kill")), (101, def(5, 0x10, "Collect")), (102, def(2, 0, "Ride"))]
@@ -123,4 +126,38 @@ fn the_getters_read_the_entry_and_definition() {
     assert_eq!(get(100), "Number(60.000003814697266) Number(120.00000762939453) String(\"false\") Integer(2) Integer(4) Integer(-1) String(\"true\") String(\"Kill\")");
     assert_eq!(get(102), "Integer(5) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Ride\")");
     assert_eq!(get(101), "Integer(0) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Collect\")");
+}
+
+#[test]
+fn zone_info_names_the_zones() {
+    use openstar_lua::zone::ZoneRow;
+    let tables = ChallengeTables {
+        defs: [(
+            100,
+            ChallengeDef { zone: 5, restriction_zone: 7, location_name: "Hill".into(), tier_counts: vec![1], ..Default::default() },
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let zones = [(5, ZoneRow { name: "Algoroc".into(), ..Default::default() })].into_iter().collect();
+    let units =
+        Rc::new(Units::new(Formulas::from_rows([])).with_challenge_tables(tables).with_world_zones(zones));
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(ChallengesLib).unwrap();
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![entry(100, 0, true, false)] }));
+    let v = rt
+        .eval(
+            "t",
+            "local c = require('ChallengesLib').GetActiveChallengeList()[100] \
+             local z, r = c:GetZoneInfo(), c:GetZoneRestrictionInfo() \
+             return z.idZone, z.strZoneName, r.idSubZone, r.strLocationName, r.strSubZoneName",
+        )
+        .unwrap();
+    assert_eq!(
+        format!("{v:?}"),
+        "MultiValue([Integer(5), String(\"Algoroc\"), Integer(7), String(\"Hill\"), String(\"\")])"
+    );
 }

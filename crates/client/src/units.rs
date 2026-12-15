@@ -723,7 +723,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
         })
         .unwrap_or_default();
     let Some(t) = table(fs, CHALLENGE) else { return out };
-    let Some([id, kind, flags, completion, tier0, tier1, tier2, name]) = columns(
+    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location]) = columns(
         &t,
         CHALLENGE,
         [
@@ -735,6 +735,9 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             "challengeTierId01",
             "challengeTierId02",
             "localizedTextIdName",
+            "worldZoneIdRestriction",
+            "worldZoneId",
+            "localizedTextIdLocation",
         ],
     ) else {
         return out;
@@ -749,8 +752,11 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             kind: t.u32(r, kind),
             flags: t.u32(r, flags),
             completion_total: t.u32(r, completion) as i32,
+            restriction_zone: t.u32(r, restriction),
+            zone: t.u32(r, zone),
             tier_counts,
             name: text(t.u32(r, name)),
+            location_name: text(t.u32(r, location)),
         };
         out.defs.insert(t.u32(r, id), def);
     }
