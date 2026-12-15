@@ -394,6 +394,8 @@ pub enum ClientRequest {
     RequestOwnedItemAuctions(openstar_wire::RequestOwnedItemAuctions),
     /// 0x03EC, from `MarketplaceLib.RequestOwnedCommodityOrders` (`FUN_14075f110`).
     RequestOwnedCommodityOrders(openstar_wire::RequestOwnedCommodityOrders),
+    /// 0x0269, from `CREDDExchangeLib.RequestExchangeInfo` (`FUN_1407123c0`).
+    RequestCreddExchangeInfo(openstar_wire::RequestCREDDExchangeInfo),
 }
 
 impl Units {
