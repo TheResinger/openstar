@@ -17,10 +17,12 @@
 //!   `0x0637-ClientUnitCommands.md`).
 //! - The player is a point: no collision, gravity or terrain following. Its
 //!   height stays where the server put it, which the test server accepts.
-//! - The in-game addon set is every `UI/**/toc.xml` that is not a PreGame,
-//!   external-tool or options-screen addon. **PROVISIONAL**: the real client
-//!   adds its built-in addons from the engine (FUN_1401395d0, `LUA_API.md`)
-//!   and the per-user `Addons.xml`; neither list is traced yet.
+//! - The in-game addon set is every folder directly under `UI` or
+//!   `UI/Addons` with a `toc.xml` that is not a PreGame, external-tool or
+//!   options-screen addon: the folders the client's in-game setup
+//!   (FUN_140538fd0) lists with FUN_1401396e0. It also reads the per-user
+//!   `Addons.xml` (FUN_1401380c0) and the user's `Addons` folder, which
+//!   headless has none of. **PROVISIONAL**: the load order.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -1304,9 +1306,9 @@ struct IngameUi {
     load_time: Duration,
 }
 
-/// Every in-game addon folder: `UI/**/toc.xml` minus PreGame, external-tool
-/// and options-screen addons, `UI/Util` first, then by path. **PROVISIONAL**
-/// set and order (module docs).
+/// Every in-game addon folder: `UI/*` and `UI/Addons/*` with a `toc.xml`,
+/// minus PreGame, external-tool and options-screen addons, `UI/Util` first,
+/// then by path. **PROVISIONAL** order (module docs).
 fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
     let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
     let mut block = archive.root_block();
@@ -1315,16 +1317,22 @@ fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
         Some(d) => block = d.block,
         None => return Vec::new(),
     }
+    // FUN_140538fd0 lists `UI\Addons\*` and `UI\*` (FUN_1401396e0), one level each, so a nested folder such as
+    // `UI/PreGame/AccountServices` is never an in-game addon.
     let mut found = Vec::new();
-    let mut stack = vec![(block, "UI".to_owned(), 0)];
-    while let Some((block, path, depth)) = stack.pop() {
-        let (dirs, files) = archive.read_dir(block);
+    let (dirs, _) = archive.read_dir(block);
+    for d in dirs {
+        let path = format!("UI/{}", d.name);
+        let (subdirs, files) = archive.read_dir(d.block);
         if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
             found.push(path.clone());
         }
-        if depth < 3 {
-            for d in dirs {
-                stack.push((d.block, format!("{path}/{}", d.name), depth + 1));
+        if d.name.eq_ignore_ascii_case("Addons") {
+            for sub in subdirs {
+                let (_, files) = archive.read_dir(sub.block);
+                if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
+                    found.push(format!("{path}/{}", sub.name));
+                }
             }
         }
     }
