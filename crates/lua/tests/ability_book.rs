@@ -16,7 +16,7 @@ fn spell(base_id: u32, tier: u8, tag: u32, point_cost: u32) -> SpellCast {
 
 fn runtime(player: bool) -> (LuaRuntime, Rc<Units>) {
     let mut laser = spell(LASER, 1, 1, 0);
-    laser.property_flags = 0x4000_0000;
+    laser.ui_flags = 1;
     let mut spells = SpellCasts::from_spells([
         (5001, spell(STRIKE, 1, 1, 0)),
         (5002, spell(STRIKE, 2, 1, 3)),

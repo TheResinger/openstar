@@ -23,8 +23,11 @@ use crate::unit::{units, Units};
 
 /// `Spell.CodeEnumSpellTag.DoesNotUseSpecIndex`: such an ability has one spec record, not four (`FUN_1403ba550`).
 const TAG_NO_SPEC: u32 = 6;
-/// `Spell4.propertyFlags` bit that keeps an ability off the secondary bars and out of the combat lists.
-const NOT_ON_SECONDARY_BARS: u32 = 0x4000_0000;
+/// Whether a spell may sit on the secondary bars: the spell descriptor's bit `0x40000000` (`desc + 0x108`) clear,
+/// which `FUN_140568540` copies from bit 0 of `Spell4.uiFlags` (row `+0x164`).
+pub(crate) fn on_secondary_bars(s: &openstar_rules::cast::SpellCast) -> bool {
+    s.ui_flags & 1 == 0
+}
 
 /// Whether `FUN_1403bc9a0` builds the entry (`Path`, `Misc`, `Mount`, `VanityPet`).
 fn non_combat(tag: i64) -> bool {
@@ -106,7 +109,7 @@ fn entry(lua: &Lua, u: &Units, base_id: u32, tiers: &[u8; SPECS], tag: i64) -> m
         if tag != 0 && !has_tag(tag) {
             return Ok(None);
         }
-    } else if spl1.property_flags & NOT_ON_SECONDARY_BARS != 0 || (tag != 0 && !has_tag(tag)) {
+    } else if !on_secondary_bars(spl1) || (tag != 0 && !has_tag(tag)) {
         return Ok(None);
     }
     // The record of the current spec: `min(spec, records - 1)`.
@@ -121,7 +124,7 @@ fn entry(lua: &Lua, u: &Units, base_id: u32, tiers: &[u8; SPECS], tag: i64) -> m
     if other {
         e.set("nMaxTiers", max_tier)?;
         e.set("bIsActive", tier > 0)?;
-        e.set("bCanUseOnSecondaryBars", spl1.property_flags & NOT_ON_SECONDARY_BARS == 0)?;
+        e.set("bCanUseOnSecondaryBars", on_secondary_bars(spl1))?;
         e.set("nCurrentTier", tier.max(1))?;
     } else {
         e.set("nMaxTier", max_tier)?;
