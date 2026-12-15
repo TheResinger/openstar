@@ -180,7 +180,8 @@ fn distance_is_to_the_picked_location_in_the_start_area() {
         defs: [(100, def(501, 502, 0)), (101, def(0, 502, 0)), (102, def(501, 502, 9))].into_iter().collect(),
     };
     let mut path = PathData::default();
-    path.world_locations.insert(501, WorldLocation { radius: 2.0, position: [3.0, 0.0, 4.0], world: 7, phases: 1 });
+    path.world_locations
+        .insert(501, WorldLocation { radius: 2.0, position: [3.0, 0.0, 4.0], world: 7, phases: 1, ..Default::default() });
     path.world_locations.insert(502, WorldLocation { position: [0.0, 0.0, 10.0], world: 7, phases: 1, ..Default::default() });
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_challenge_tables(tables).with_path_data(path));
     units.insert(1, UnitState { kind: 20, ..Default::default() });

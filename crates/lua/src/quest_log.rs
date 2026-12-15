@@ -204,6 +204,8 @@ pub struct QuestData {
     pub episode_flags: HashMap<u32, u32>,
     /// `Episode.tbl` `questHubIdExile` / `questHubIdDominion` (`+0x1c` / `+0x20`) by ID.
     pub episode_hubs: HashMap<u32, (u32, u32)>,
+    /// `QuestHub.tbl` rows by ID (`FUN_14022bfc0`).
+    pub hubs: HashMap<u32, QuestHubRow>,
     /// `EpisodeQuest.tbl` rows in table order.
     pub episode_quests: Vec<EpisodeQuestRow>,
     /// `Quest2.tbl` texts by ID.
@@ -222,6 +224,15 @@ pub struct QuestData {
     pub quest_xp_per_level: HashMap<u32, u32>,
     /// `LevelDifferentialAttribute.tbl` in table order.
     pub level_differentials: Vec<LevelDifferentialRow>,
+}
+
+/// A `QuestHub.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QuestHubRow {
+    /// `worldLocation2Id` (`+0x04`).
+    pub location: u32,
+    /// `localizedTextIdName` (`+0x08`), as text.
+    pub name: String,
 }
 
 /// The text ID of [`QuestData::pvp_prefix`].
@@ -920,6 +931,37 @@ impl Units {
             .collect()
     }
 
+    /// Episode vtable `+0x80` (`0x140787ce0`) for the player's faction: `questHubIdDominion` for 166,
+    /// `questHubIdExile` for 167, 0 for any other.
+    fn episode_hub(&self, episode: u32) -> u32 {
+        let faction = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.initial_faction);
+        let (exile, dominion) = self.quest_data.episode_hubs.get(&episode).copied().unwrap_or_default();
+        match faction {
+            FACTION_DOMINION => dominion,
+            FACTION_EXILE => exile,
+            _ => 0,
+        }
+    }
+
+    /// The `WorldZone` row of a quest hub's location (`FUN_14022bfc0` -> `FUN_14024b980` `+0x2c` ->
+    /// `FUN_14024db80`), with its ID.
+    fn hub_zone(&self, hub: u32) -> Option<(u32, &crate::zone::ZoneRow)> {
+        let location = self.quest_data.hubs.get(&hub)?.location;
+        let zone = self.path_data.world_locations.get(&location)?.zone;
+        Some((zone, self.world_zones.get(&zone)?))
+    }
+
+    /// The root of a hub's zone chain (`FUN_140741940` / `FUN_140741800`): `parentZoneId` followed to a zone with
+    /// none; `None` when the hub, its location or a zone on the way is missing.
+    fn hub_root_zone(&self, hub: u32) -> Option<(u32, &crate::zone::ZoneRow)> {
+        let (mut id, mut row) = self.hub_zone(hub)?;
+        while row.parent != 0 {
+            id = row.parent;
+            row = self.world_zones.get(&id)?;
+        }
+        Some((id, row))
+    }
+
     /// `QuestLib.GetAllEpisodes`' episodes (module docs).
     pub fn all_episodes(&self, completed: bool, unstarted: bool) -> Vec<u32> {
         let log = self.quest_log.borrow();
@@ -1038,7 +1080,6 @@ const EPISODE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetTrackedQuests", 0x14072e210),
     ("GetQuest", 0x14072e480),
     ("GetCategories", 0x14072e930),
-    ("GetHub", 0x14072ed60),
 ];
 
 impl UserData for LuaEpisode {
@@ -1099,11 +1140,73 @@ impl UserData for LuaEpisode {
                 Ok(units(lua).is_some_and(|u| u.quest_data.episode_flags.get(&id).is_some_and(|f| f & bit != 0)))
             });
         }
+        // FUN_14072ed60: the hub for the player's faction (vtable `+0x80`) when `QuestHub.tbl` has it, else nil.
+        m.add_function("GetHub", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let Some(u) = units(lua) else { return Ok(None) };
+            let hub = u.episode_hub(id);
+            Ok(u.quest_data.hubs.contains_key(&hub).then_some(LuaQuestHub(hub)))
+        });
         for &(name, addr) in EPISODE_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Episode:{name} is not implemented (client FUN_{addr:x})")))
             });
         }
+    }
+}
+
+/// A `Game.QuestHub` (`FUN_14072ed60`): `+0x08` the `QuestHub.tbl` ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaQuestHub(pub u32);
+
+fn hub_of(v: &Value) -> Option<u32> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaQuestHub>().ok().map(|h| h.0)
+}
+
+impl UserData for LuaQuestHub {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_140741360: both hubs with the same ID.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(matches!((hub_of(&a), hub_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_140741750: the row's `localizedTextIdName` text; nil without the row.
+        m.add_function("GetName", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            Ok(hub_of(&this).and_then(|h| u.quest_data.hubs.get(&h)).map(|r| r.name.clone()))
+        });
+        // FUN_140741a40: the name of the location's `worldZoneId` zone; nil without one.
+        m.add_function("GetSubZoneName", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            Ok(hub_of(&this).and_then(|h| u.hub_zone(h)).map(|(_, z)| z.name.clone()))
+        });
+        // FUN_140741800: the name of the root of that zone's `parentZoneId` chain; nil when it breaks.
+        m.add_function("GetWorldZoneName", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            Ok(hub_of(&this).and_then(|h| u.hub_root_zone(h)).map(|(_, z)| z.name.clone()))
+        });
+        // FUN_140741940: that root's ID; 0 when the chain breaks, nil without the hub's row.
+        m.add_function("GetWorldZoneId", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(h) = hub_of(&this).filter(|h| u.quest_data.hubs.contains_key(h)) else { return Ok(None) };
+            Ok(Some(u.hub_root_zone(h).map_or(0, |(id, _)| id)))
+        });
+        // FUN_140741c40: `{ x, y, z }` from the location's `position0..2` (zeros without the location); nil without
+        // the hub's row.
+        m.add_function("GetLocation", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(row) = hub_of(&this).and_then(|h| u.quest_data.hubs.get(&h)) else { return Ok(None) };
+            let p = u.path_data.world_locations.get(&row.location).map_or([0.0; 3], |l| l.position);
+            let t = lua.create_table()?;
+            t.set("x", p[0])?;
+            t.set("y", p[1])?;
+            t.set("z", p[2])?;
+            Ok(Some(t))
+        });
+        // FUN_140741b30 reads a zone through `FUN_140448be0` (`DAT_140c658f8`), not the hub's location; not traced.
+        m.add_function("GetSubZoneId", |_, _: MultiValue| -> mlua::Result<()> {
+            Err(mlua::Error::runtime("QuestHub:GetSubZoneId is not implemented (client FUN_140741b30)"))
+        });
     }
 }
 

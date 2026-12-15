@@ -679,3 +679,49 @@ fn virtual_items_come_from_the_active_quests_pushes_and_token_objectives() {
         ["String(\"Token70:3:icon70:Quest Item:400 Token77:5:icon77:Quest Item:400 Token72:1:icon72:Quest Item:401\")"]
     );
 }
+
+#[test]
+fn an_episode_hub_reads_its_location_and_zones() {
+    use openstar_lua::path_episode::{PathData, WorldLocation};
+    use openstar_lua::quest_log::QuestHubRow;
+    use openstar_lua::zone::ZoneRow;
+    use openstar_lua::UnitState;
+    let mut d = data();
+    // Episode 5 has Dominion hub 3 and Exile hub 4 (no `QuestHub.tbl` row); 6 has none.
+    d.episode_hubs = [(5, (4, 3)), (6, (0, 0))].into_iter().collect();
+    d.hubs = [(3, QuestHubRow { location: 70, name: "Camp".into() })].into_iter().collect();
+    let mut path = PathData::default();
+    path.world_locations.insert(70, WorldLocation { position: [1.0, 2.0, 3.0], zone: 12, ..Default::default() });
+    let zone = |name: &str, parent: u32| ZoneRow { name: name.into(), parent, ..Default::default() };
+    let zones = [(12, zone("Hollow", 11)), (11, zone("Glade", 10)), (10, zone("Algoroc", 0))].into_iter().collect();
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([])).with_quest_data(d).with_path_data(path).with_world_zones(zones),
+    );
+    units.insert(1, UnitState { kind: 20, initial_faction: 166, ..Default::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    init(&units, &[], &[], vec![]);
+    rt.eval("t", "require 'QuestLib' E = {} for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do E[e:GetId()] = e end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "local h = E[5]:GetHub() local p = h:GetLocation() \
+                   return h:GetName(), h:GetSubZoneName(), h:GetWorldZoneName(), h:GetWorldZoneId(), p.x, p.y, p.z, \
+                   h == E[5]:GetHub()"),
+        [
+            "String(\"Camp\")",
+            "String(\"Hollow\")",
+            "String(\"Algoroc\")",
+            "Integer(10)",
+            "Integer(1)",
+            "Integer(2)",
+            "Integer(3)",
+            "Boolean(true)"
+        ]
+    );
+    // An Exile player gets hub 4, which has no row: nil.
+    units.update(1, |u| u.initial_faction = 167);
+    assert_eq!(eval(&rt, "return E[5]:GetHub()"), ["Nil"]);
+}

@@ -79,6 +79,8 @@ pub struct WorldLocation {
     pub position: [f32; 3],
     /// `worldId` (`+0x28`).
     pub world: u32,
+    /// `worldZoneId` (`+0x2c`).
+    pub zone: u32,
     /// `phases` (`+0x30`), against the world's phase mask (`world + 0x674c`).
     pub phases: u32,
 }

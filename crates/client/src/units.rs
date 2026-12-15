@@ -204,6 +204,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut chat_channels = Vec::new();
     let mut quest_categories = BTreeMap::new();
     let mut quest_texts = HashMap::new();
+    let mut quest_hubs = HashMap::new();
     let mut episode_texts = HashMap::new();
     let mut quest_pvp_prefix = String::new();
     let mut reward_factions = HashMap::new();
@@ -238,6 +239,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 ticket_tables = ticket_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
                 archive_categories = archive_category_names(fs, &text);
+                quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
                 chat_channels = chat_channel_rows(fs, &text);
@@ -335,6 +337,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 categories: quest_categories,
                 texts: quest_texts,
                 episode_texts,
+                hubs: quest_hubs,
                 pvp_prefix: quest_pvp_prefix,
                 factions: reward_factions,
                 ..quest_tables(fs)
@@ -993,6 +996,21 @@ fn archive_tables(fs: &FileSystem) -> openstar_lua::galactic_archive::ArchiveTab
     out
 }
 
+/// `QuestHub.tbl` by `ID`: the location and name `Episode:GetHub`'s `Game.QuestHub` reads.
+fn quest_hub_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::quest_log::QuestHubRow> {
+    let path = "ClientData://DB/QuestHub.tbl";
+    let Some(t) = table(fs, path) else { return HashMap::new() };
+    let Some([id, location, name]) = columns(&t, path, ["ID", "worldLocation2Id", "localizedTextIdName"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::quest_log::QuestHubRow { location: t.u32(r, location), name: text(t.u32(r, name)) };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
 /// `ArchiveCategory.tbl`'s `localizedTextId` texts, in row order, for `GalacticArchiveArticle.GetAllCategories`.
 fn archive_category_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<String> {
     let Some(t) = table(fs, ARCHIVE_CATEGORY) else { return Vec::new() };
@@ -1488,13 +1506,14 @@ fn path_locations(fs: &FileSystem, data: &mut openstar_lua::path_episode::PathDa
     use openstar_lua::path_episode::WorldLocation;
     let path = "ClientData://DB/WorldLocation2.tbl";
     if let Some(t) = table(fs, path) {
-        let cols = ["ID", "radius", "position0", "position1", "position2", "worldId", "phases"];
-        if let Some([id, radius, x, y, z, world, phases]) = columns(&t, path, cols) {
+        let cols = ["ID", "radius", "position0", "position1", "position2", "worldId", "worldZoneId", "phases"];
+        if let Some([id, radius, x, y, z, world, zone, phases]) = columns(&t, path, cols) {
             for r in 0..t.row_count {
                 let row = WorldLocation {
                     radius: t.f32(r, radius),
                     position: [t.f32(r, x), t.f32(r, y), t.f32(r, z)],
                     world: t.u32(r, world),
+                    zone: t.u32(r, zone),
                     phases: t.u32(r, phases),
                 };
                 data.world_locations.insert(t.u32(r, id), row);

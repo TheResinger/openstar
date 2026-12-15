@@ -341,7 +341,13 @@ fn sub_type_reads_the_objective_row() {
 fn distance_is_to_the_nearest_location_in_the_world() {
     use openstar_lua::path_episode::WorldLocation;
     use openstar_lua::{GameInfo, GameLib};
-    let loc = |x: f32, z: f32, radius: f32, world: u32, phases: u32| WorldLocation { radius, position: [x, 0.0, z], world, phases };
+    let loc = |x: f32, z: f32, radius: f32, world: u32, phases: u32| WorldLocation {
+        radius,
+        position: [x, 0.0, z],
+        world,
+        phases,
+        ..Default::default()
+    };
     let mut d = data();
     // 501 is 10 m east with a 2 m radius, 502 30 m north; 503 is in another world, 504 in another phase.
     d.world_locations.insert(501, loc(10.0, 0.0, 2.0, 7, 1));
@@ -432,7 +438,7 @@ fn map_regions_are_the_hexes_around_the_shown_locations() {
     use openstar_lua::{GameInfo, GameLib};
     // The centre of hex (683, 591): column 683 * 1.5 * 32, half-row (683 % 2 + 2 * 591) * 32 * 0.8660254.
     let (x, z) = (683.0 * 48.0 - 32768.0, 1183.0f32 * 32.0 * 0.866_025_4 - 32768.0);
-    let loc = |radius: f32, world: u32| WorldLocation { radius, position: [x, 5.0, z], world, phases: 1 };
+    let loc = |radius: f32, world: u32| WorldLocation { radius, position: [x, 5.0, z], world, phases: 1, zone: 0 };
     let mut d = data();
     d.world_locations.insert(501, loc(1.0, 7));
     d.world_locations.insert(502, loc(60.0, 7));
