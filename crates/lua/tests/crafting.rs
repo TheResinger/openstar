@@ -1,4 +1,5 @@
-//! `CraftingLib.GetUniversalSchematicsOwned`: the player's items that a universal schematic consumes.
+//! `CraftingLib.GetUniversalSchematicsOwned`: the player's items that a universal schematic consumes; the station
+//! checks.
 
 use std::rc::Rc;
 
@@ -49,4 +50,14 @@ fn lists_the_owned_universal_schematics_in_container_order() {
         .unwrap();
     // Inventory slot 5, bank slot 3, realm bank slot 0 (`location << 8 | slot`).
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(3), Integer(261), Integer(515), Integer(2560)])");
+}
+
+#[test]
+fn no_station_is_near_while_no_unit_carries_one() {
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.register(CraftingLib).unwrap();
+    let r = rt
+        .eval("t", "local C = require('CraftingLib') return C.IsAtCraftingStation(), C.IsAtEngravingStation()")
+        .unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Boolean(false), Boolean(false)])");
 }
