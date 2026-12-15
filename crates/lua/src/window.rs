@@ -1313,10 +1313,15 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         Ok(())
     });
     // `"A:B:C"` finds A, then B under it, ... (Character.lua uses paths).
+    // FUN_1400d6bc0: a name with a `:` is a path (`FUN_1400d3830`), else a search from the window itself
+    // (`FUN_1400d3940`; the client also logs a hint when the match is not a direct child).
     m.add_method("FindChild", |lua, this, name: String| {
         let found = with_tree(lua, |t, _| {
-            name.split(':')
-                .try_fold(this.0, |cur, part| t.find_child(cur, part))
+            if name.contains(':') {
+                t.find_path(this.0, &name)
+            } else {
+                t.find_window(this.0, &name)
+            }
         })?;
         match found {
             Some(id) => wnd_value(lua, id),

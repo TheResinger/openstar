@@ -560,7 +560,12 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   colon path for nested forms (`"CreditsHolder:CreditsForm:GroupHeader"`,
   Credits.lua) and a parent that is a window, a stratum name or nil (the
   `DefaultStratum`, or the last stratum when there is none). `FindChild`
-  also takes colon paths and searches recursively.
+  (`FUN_1400d6bc0`) with a plain name searches the window itself, then its
+  descendants pre-order (`FUN_1400d3940`); with a `:` each segment names a
+  direct child, a segment no child has is skipped and only the last must be
+  found (`FUN_1400d3830`; ChallengeLog.lua's
+  `"RightSide:Reward:Tracker:ChallengeControls:..."` names two windows the
+  form lacks).
 - **Event dispatch.** A window event goes to the first window from the target
   upwards that has an `<Event>` binding for it and a handler table; the call
   is `handler[Function](handler, wndHandler, wndControl, ...)`. Arguments as

@@ -762,6 +762,35 @@ impl WindowTree {
         w.children.iter().find_map(|&c| self.find_child(c, name))
     }
 
+    /// `Window:FindChild(name)` without a `:` (`FUN_1400d3940`): `id` itself when its name matches, else each child in
+    /// order searched the same way (pre-order, depth first).
+    pub fn find_window(&self, id: WindowId, name: &str) -> Option<WindowId> {
+        let w = self.get(id)?;
+        if w.name == name {
+            return Some(id);
+        }
+        w.children.iter().find_map(|&c| self.find_window(c, name))
+    }
+
+    /// `Window:FindChild(path)` with a `:` (`FUN_1400d3830`): each segment names a direct child of the window
+    /// reached so far; a segment no child has is skipped, staying at the same window. The window the last segment
+    /// names, or `None` when no child has that name.
+    pub fn find_path(&self, id: WindowId, path: &str) -> Option<WindowId> {
+        let mut cur = id;
+        let mut segments = path.split(':').peekable();
+        while let Some(seg) = segments.next() {
+            let last = segments.peek().is_none();
+            let found = self.get(cur)?.children.iter().copied().find(|&c| self.get(c).is_some_and(|w| w.name == seg));
+            match found {
+                Some(c) if last => return Some(c),
+                Some(c) => cur = c,
+                None if last => return None,
+                None => {}
+            }
+        }
+        None
+    }
+
     /// Shown, and every ancestor shown.
     pub fn is_visible(&self, id: WindowId) -> bool {
         let mut cur = Some(id);
@@ -1257,6 +1286,27 @@ mod tests {
         assert_eq!(tree.get(frame).unwrap().rect, Rect::new(12.0, 12.0, 408.0, 85.0));
         assert_eq!(tree.get(m).unwrap().rect, Rect::new(17.0, 12.0, 403.0, 12.0));
         assert!(tree.find_child(c, "Container").is_none());
+    }
+
+    #[test]
+    fn find_child_names_and_paths() {
+        let res = UiResources::empty();
+        let doc = FormDoc::parse(LOGIN).unwrap();
+        let mut tree = WindowTree::new(&["Top", "Login"]);
+        let c = tree.create_form(&doc.form("Container").unwrap(), Parent::Default, None, &res);
+        let frame = tree.find_child(c, "Frame").unwrap();
+        let m = tree.find_child(c, "RealmMessage").unwrap();
+        // A name: the window itself first, then its descendants.
+        assert_eq!(tree.find_window(c, "Container"), Some(c));
+        assert_eq!(tree.find_window(c, "RealmMessage"), Some(m));
+        assert_eq!(tree.find_window(c, "Nope"), None);
+        // A path: direct children only, a missing segment skipped, the last one required.
+        assert_eq!(tree.find_path(c, "Frame:RealmMessage"), Some(m));
+        assert_eq!(tree.find_path(c, "Frame:Gone:Missing:RealmMessage"), Some(m));
+        assert_eq!(tree.find_path(c, "Gone:Frame"), Some(frame));
+        assert_eq!(tree.find_path(c, "Frame:Missing"), None);
+        assert_eq!(tree.find_path(c, "RealmMessage:"), None);
+        assert_eq!(tree.find_path(c, ":RealmMessage"), None);
     }
 
     #[test]
