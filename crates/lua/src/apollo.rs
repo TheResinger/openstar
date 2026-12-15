@@ -196,6 +196,30 @@ impl ApiModule for Apollo {
             })?,
         )?;
 
+        // FUN_14011f4f0: `FormatNumber(value, nDigits, bGroup)`. A number (or a string Lua reads as one) is
+        // printed with `%.*lf` and passed through `GetNumberFormatW` (`FUN_14034c610` / `FUN_14034c240`) with
+        // `nDigits` decimals (0 when absent) and, only when `bGroup` is truthy, the locale's digit grouping;
+        // anything else gives "".
+        t.set(
+            "FormatNumber",
+            lua.create_function(|lua, (value, digits, group): (Value, Option<Value>, Value)| {
+                let n = match &value {
+                    Value::Integer(i) => Some(*i as f64),
+                    Value::Number(n) => Some(*n),
+                    Value::String(_) => lua.coerce_number(value.clone())?,
+                    _ => None,
+                };
+                let digits = match digits {
+                    Some(Value::Integer(i)) => i as u8,
+                    Some(Value::Number(n)) => n as i64 as u8,
+                    Some(v @ Value::String(_)) => lua.coerce_number(v)?.map_or(0, |n| n as i64 as u8),
+                    _ => 0,
+                };
+                let group = !matches!(group, Value::Nil | Value::Boolean(false));
+                Ok(n.map_or_else(String::new, |n| format_number(n, digits, group)))
+            })?,
+        )?;
+
         // --- console variables (FUN_14011eb60 / FUN_14011e290) ---
         t.set(
             "GetConsoleVariable",
@@ -452,4 +476,40 @@ impl ApiModule for ApolloTimerLib {
         )?;
         Ok(t)
     }
+}
+
+/// `FormatNumber`'s text: `%.*lf` with `digits` decimals, then `GetNumberFormatW` in the client's locale with
+/// that many decimals and grouping only when `group` is set. **PROVISIONAL**: the client asks Windows for its
+/// locale's separators (`DAT_140c7aac0 + 0xc`); these are en-US's: "." decimals, "," every three digits, a
+/// leading zero and a leading "-". A value `%lf` cannot print as digits (infinity, NaN) gives "", as
+/// `GetNumberFormatW` rejects it.
+pub(crate) fn format_number(n: f64, digits: u8, group: bool) -> String {
+    if !n.is_finite() {
+        return String::new();
+    }
+    let text = format!("{:.*}", usize::from(digits), n);
+    let (sign, body) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text.as_str()),
+    };
+    let (int, frac) = match body.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (body, None),
+    };
+    let mut out = String::from(sign);
+    if group {
+        for (i, c) in int.chars().enumerate() {
+            if i > 0 && (int.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(c);
+        }
+    } else {
+        out.push_str(int);
+    }
+    if let Some(f) = frac {
+        out.push('.');
+        out.push_str(f);
+    }
+    out
 }
