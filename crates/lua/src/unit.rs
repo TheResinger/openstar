@@ -300,6 +300,8 @@ pub struct Units {
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
+    /// The store manager's flags (`storefront`).
+    pub(crate) store: crate::storefront::StoreCell,
     /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
     pub(crate) daily_login: crate::daily_login::DailyLoginCell,
     pub(crate) daily_login_rewards: Vec<crate::daily_login::DailyLoginRewardRow>,
@@ -425,6 +427,7 @@ impl Units {
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             hazards: RefCell::default(),
+            store: Default::default(),
             daily_login: Cell::default(),
             daily_login_rewards: Vec::new(),
             content_finder: Default::default(),

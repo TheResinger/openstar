@@ -111,7 +111,7 @@ impl Units {
                 overwrite(&mut h.by_id, &m.primary_points);
                 overwrite(&mut h.by_type, &m.secondary_points);
             }
-            _ => return false,
+            other => return self.apply_storefront(other),
         }
         true
     }
