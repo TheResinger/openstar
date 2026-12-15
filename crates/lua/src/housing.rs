@@ -18,6 +18,9 @@
 //!   (`spec/protocol/0x010E-HousingIdentifiers.md`); `IsResidenceOwner()` (`0x140731aa0`) is whether that id is
 //!   not 0.
 //!
+//! - `GetResidence()` (`FUN_140736230`): the current residence (`FUN_1405b1510`) as a `Residence` object
+//!   (`FUN_1404339c0`, by its id at `+0xbc`); with none it returns no value at all, which is always the case here.
+//!
 //! Not yet: the plots, residences and the other natives; 0x04DF's removal of the own residence.
 
 use std::cell::Cell;
@@ -92,6 +95,9 @@ impl ApiModule for HousingLib {
         t.set("GetControlMode", lua.create_function(|_, ()| Ok(1))?)?;
         // The dye set is empty (see the module notes).
         t.set("GetDecorColorOptions", lua.create_function(|lua, ()| lua.create_table())?)?;
+        // FUN_140736230: the current residence (`FUN_1405b1510`, its id at `+0xbc`) as a `Residence` object, else no
+        // value at all. There is never a plot, so it returns nothing.
+        t.set("GetResidence", lua.create_function(|_, ()| Ok(mlua::MultiValue::new()))?)?;
         crate::catalog::set_library_constants(lua, &t, "HousingLib")?;
         Ok(t)
     }

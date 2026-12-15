@@ -55,3 +55,13 @@ fn housing_identifiers_set_the_owned_residence() {
         ["HousingBasicsUpdated", "HousingBasicsUpdated", "HousingPrivacyUpdated", "HousingBasicsUpdated"]
     );
 }
+
+#[test]
+fn get_residence_returns_nothing_without_a_plot() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    let r = rt.eval("t", "return select('#', require('HousingLib').GetResidence())").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
+}
