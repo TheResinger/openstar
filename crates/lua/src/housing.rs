@@ -25,6 +25,9 @@
 //! - `GetResidence()` (`FUN_140736230`): the current residence (`FUN_1405b1510`) as a `Residence` object
 //!   (`FUN_1404339c0`, by its id at `+0xbc`); with none it returns no value at all, which is always the case here.
 //!
+//! - `IsHousingWorld()` (`FUN_140731a20`): whether the current world's `World.tbl` type is 2, 5 or 7 (mask 0xa4);
+//!   false with no row.
+//!
 //! Not yet: the plots, residences and the other natives; 0x04DF's removal of the own residence.
 
 use std::cell::Cell;
@@ -126,6 +129,16 @@ impl ApiModule for HousingLib {
         // FUN_140736270: the current residence's plot `n` (1-based, `+0xe8`, `0xc0` bytes each, count `+0x110`) as
         // a plot object (`FUN_1406a5110`), else no value at all with no residence.
         t.set("GetPlot", lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+        // FUN_140731a20: the current world's `World.tbl` row (`FUN_14024acc0`); false without one, else whether its
+        // type is at most 7 and in the mask 0xa4 (types 2, 5 and 7).
+        t.set(
+            "IsHousingWorld",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(false) };
+                let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+                Ok(u.map_zones().world_type(world).is_some_and(|t| t <= 7 && (0xa4u32 >> t) & 1 != 0))
+            })?,
+        )?;
         t.set(
             "RefreshUI",
             lua.create_function(|lua, ()| {

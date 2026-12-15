@@ -88,3 +88,21 @@ fn refresh_ui_closes_the_housing_panels_without_a_plot() {
     let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
     assert_eq!(events, ["HousingPanelControlClose", "WarPartyBattleClose"]);
 }
+
+#[test]
+fn is_housing_world_by_world_type() {
+    use openstar_lua::map_zone::MapZones;
+    use openstar_lua::{GameInfo, GameLib};
+    let types = std::collections::HashMap::from([(10, 5), (11, 3), (12, 7), (13, 2), (14, 8)]);
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_map_zones(MapZones::new(vec![], Default::default(), types)));
+    let info = Rc::new(GameInfo::default());
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+    rt.register(HousingLib).unwrap();
+    for (world, expect) in [(10, true), (11, false), (12, true), (13, true), (14, false), (99, false)] {
+        info.world_id.set(world);
+        let r = rt.eval("t", "return require('HousingLib').IsHousingWorld()").unwrap();
+        assert_eq!(format!("{r:?}"), format!("MultiValue([Boolean({expect})])"), "world {world}");
+    }
+}
