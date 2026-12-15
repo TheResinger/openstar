@@ -287,3 +287,35 @@ fn categories_are_known_through_their_stated_episodes() {
         ["Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)"]
     );
 }
+
+#[test]
+fn all_episodes_lists_by_state_then_the_unstarted_with_a_hub() {
+    use openstar_lua::UnitState;
+    let mut d = data();
+    // Episode 5 has a Dominion hub, 6 none, 7 an Exile hub.
+    d.episode_hubs = [(5, (0, 3)), (6, (0, 0)), (7, (4, 0))].into_iter().collect();
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    units.insert(1, UnitState { kind: 20, initial_faction: 166, ..Default::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.eval(
+        "t",
+        "require 'QuestLib' function All(...) local t = {} for _, e in ipairs(QuestLib.GetAllEpisodes(...)) do \
+         t[#t + 1] = e:GetId() end return table.concat(t, ' ') end",
+    )
+    .unwrap();
+    let all = |args: &str| -> String { rt.lua().load(format!("return All({args})")).eval().unwrap() };
+    init(&units, &[], &[], vec![]);
+    assert_eq!(all(""), "");
+    assert_eq!(all("false, true"), "5");
+    state(&units, 100, 1);
+    state(&units, 102, 3);
+    state(&units, 106, 3);
+    // Episode 5 is active, 6 complete; both stay on the state-0 list they started on.
+    assert_eq!(all(""), "5");
+    assert_eq!(all("true"), "5 6");
+    assert_eq!(all("true, true"), "5 6 5");
+}

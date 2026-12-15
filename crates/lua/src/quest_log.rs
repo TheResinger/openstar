@@ -26,6 +26,14 @@
 //! whose `GetId` (`FUN_14069f410`), `GetTitle` (`FUN_14069f470`, `localizedTextIdTitle`), `GetCategoryType`
 //! (`FUN_14069f610`, `questCategoryTypeEnum`) and `GetEpisodes` (`FUN_14069f510`, the known episodes) read it.
 //!
+//! `QuestLib.GetAllEpisodes(bShowCompleted, bShowUnstarted)` (`FUN_140749e70`) lists the state-2 episodes, then the
+//! state-1 ones, then with the first argument the state-3 ones, then with the second the state-0 list's episodes
+//! with a quest hub for the player's faction (vtable `+0x80`, `0x140787ce0`: `questHubIdDominion` for 166,
+//! `questHubIdExile` for 167, 0 for any other). An episode leaves only its old state's list (`FUN_140724340`), and
+//! a new one starts on the state-0 list while its state reads 3, so the state-0 list keeps every episode that has
+//! not been through state 0 and an episode can be listed twice. **PROVISIONAL**: the faction (`world + 0x1bf0`,
+//! vtable `+0x18`) is taken to be the player's initial faction, as `path_episode` does.
+//!
 //! **PROVISIONAL**: the known episodes are derived when asked, not kept, so a quest whose state changes without its
 //! category state changing counts at once (the client waits for the next category change); the client lists the
 //! categories in its hash set's order and the episodes in the order they became known, here both by ID.
@@ -98,9 +106,15 @@ pub struct QuestData {
     pub objectives: HashMap<u32, QuestObjectiveRow>,
     /// `Episode.tbl` IDs.
     pub episodes: BTreeSet<u32>,
+    /// `Episode.tbl` `questHubIdExile` / `questHubIdDominion` (`+0x1c` / `+0x20`) by ID.
+    pub episode_hubs: HashMap<u32, (u32, u32)>,
     /// `EpisodeQuest.tbl` rows in table order.
     pub episode_quests: Vec<EpisodeQuestRow>,
 }
+
+/// The factions episode vtable `+0x80` (`0x140787ce0`) answers for: `questHubIdDominion` / `questHubIdExile`.
+const FACTION_DOMINION: u32 = 166;
+const FACTION_EXILE: u32 = 167;
 
 /// `Quest2.flags` 0x80000: a contract.
 const QUEST_CONTRACT: u32 = 0x8_0000;
@@ -162,8 +176,9 @@ pub struct QuestLog {
     quest_episodes: HashMap<u32, BTreeSet<u32>>,
     /// Each episode's state per quest category (`episode + 0x48`).
     categories: HashMap<u32, BTreeMap<u32, u32>>,
-    /// The episodes in state 2, in the order they reached it (`mgr + 0x38`).
-    pub active_episodes: Vec<u32>,
+    /// The episode list of each state (`FUN_140724340`): 0 `mgr + 0x68`, 1 `+0x58`, 2 `+0x38` (the active episodes, in
+    /// the order they became active), 3 `+0x48`.
+    state_lists: [Vec<u32>; 4],
     /// Each category's episodes (`category + 0x10`), in the order `FUN_140723ce0` linked them.
     category_episodes: BTreeMap<u32, Vec<u32>>,
 }
@@ -173,6 +188,8 @@ impl QuestLog {
     /// episode's list, before the first entry of the same or a higher order, and the episode in the quest's set.
     fn linked(data: &QuestData) -> QuestLog {
         let mut log = QuestLog::default();
+        // Every episode starts on the state-0 list, though its state reads 3 until a quest gives it a category.
+        log.state_lists[0] = data.episodes.iter().copied().collect();
         for row in &data.episode_quests {
             if !data.episodes.contains(&row.episode) || !data.quests.contains_key(&row.quest) {
                 continue;
@@ -381,11 +398,12 @@ impl Units {
                 if old == new {
                     continue;
                 }
-                if old == 2 {
-                    log.active_episodes.retain(|&e| e != episode);
+                // FUN_140724340: off the old state's list only, onto the end of the new one's.
+                if let Some(list) = log.state_lists.get_mut(old as usize) {
+                    list.retain(|&e| e != episode);
                 }
-                if new == 2 {
-                    log.active_episodes.push(episode);
+                if let Some(list) = log.state_lists.get_mut(new as usize) {
+                    list.push(episode);
                 }
                 changes.push((episode, old, new));
             }
@@ -456,7 +474,7 @@ impl Units {
         let log = self.quest_log.borrow();
         let clock = self.clock();
         let mut out = Vec::new();
-        for &episode in &log.active_episodes {
+        for &episode in &log.state_lists[2] {
             for q in log.episode_quests.get(&episode).into_iter().flatten() {
                 let state = quest_state(&self.quest_data, &log, q.quest);
                 if !matches!(state, 1 | 2 | 4) {
@@ -506,6 +524,28 @@ impl Units {
             .collect();
         known.sort_unstable();
         known
+    }
+
+    /// `QuestLib.GetAllEpisodes`' episodes (module docs).
+    pub fn all_episodes(&self, completed: bool, unstarted: bool) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let mut out: Vec<u32> = log.state_lists[2].iter().chain(&log.state_lists[1]).copied().collect();
+        if completed {
+            out.extend(&log.state_lists[3]);
+        }
+        if unstarted {
+            let faction = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.initial_faction);
+            let hubs = &self.quest_data.episode_hubs;
+            out.extend(log.state_lists[0].iter().copied().filter(|e| {
+                let (exile, dominion) = hubs.get(e).copied().unwrap_or_default();
+                match faction {
+                    FACTION_DOMINION => dominion != 0,
+                    FACTION_EXILE => exile != 0,
+                    _ => false,
+                }
+            }));
+        }
+        out
     }
 
     /// The categories with a known episode (`FUN_1405a94b0`), by ID.
@@ -661,6 +701,18 @@ impl ApiModule for QuestLogLib {
     fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
         let t = lua.create_table()?;
         t.set("GetTrackedEpisodes", lua.create_function(get_tracked_episodes)?)?;
+        // FUN_140749e70 (module docs).
+        t.set(
+            "GetAllEpisodes",
+            lua.create_function(|lua, (completed, unstarted): (Value, Value)| {
+                let truthy = |v: &Value| !matches!(v, Value::Nil | Value::Boolean(false));
+                let t = lua.create_table()?;
+                for e in units(lua).map(|u| u.all_episodes(truthy(&completed), truthy(&unstarted))).unwrap_or_default() {
+                    t.raw_push(LuaEpisode(e))?;
+                }
+                Ok(t)
+            })?,
+        )?;
         // FUN_14074a7e0: the known categories, 1-based (module docs).
         t.set(
             "GetKnownCategories",
