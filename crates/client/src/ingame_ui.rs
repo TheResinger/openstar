@@ -212,6 +212,9 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(openstar_lua::CollectiblesLib) {
         log::warn!("CollectiblesLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(openstar_lua::PetCustomizationLib) {
+        log::warn!("PetCustomizationLib unavailable: {e}");
+    }
     if let Err(e) = runtime.register(openstar_lua::ActionSetLib) {
         log::warn!("ActionSetLib unavailable: {e}");
     }

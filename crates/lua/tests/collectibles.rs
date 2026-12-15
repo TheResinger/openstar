@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{AbilityBook, AbilityBookEntry, AnyMessage};
-use openstar_lua::{CollectiblesLib, LuaRuntime, MountData, MountEffect, Units};
+use openstar_lua::{CollectiblesLib, LuaRuntime, MountData, MountEffect, PetCustomizationLib, Units};
 
 const HORSE: u32 = 100; // known, customizable
 const BOARD: u32 = 200; // unknown hoverboard, rental
@@ -41,6 +41,7 @@ fn mount_list() {
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(CollectiblesLib).unwrap();
+    rt.register(PetCustomizationLib).unwrap();
     rt.eval("t", "L = require('CollectiblesLib').GetMountList()").unwrap();
     let ask = |e: &str| format!("{:?}", rt.eval("t", &format!("return {e}")).unwrap());
     // The secret mount is unknown and tagged 11: left out, with no gap.
@@ -52,5 +53,13 @@ fn mount_list() {
     assert_eq!(
         ask("L[2].bIsKnown, L[2].nPreviewCreatureId, L[2].bIsHoverboard, L[2].bCanCustomize, L[2].bCanUseOnSecondaryBars, type(L[2].splObject), type(L[2].custPetCustomization)"),
         "MultiValue([Boolean(true), Integer(11), Boolean(false), Boolean(true), Boolean(true), String(\"userdata\"), String(\"userdata\")])"
+    );
+    // CanCustomize: type 0 always, 1 and 2 by the mount's vehicle, others false, type 3 and no type nothing.
+    assert_eq!(
+        ask("(function() local P = require 'PetCustomizationLib' \
+             return P.CanCustomize(P.PetType.GroundMount, 1001), P.CanCustomize(2, 2001), P.CanCustomize(0), \
+             P.CanCustomize(1, 9999), P.CanCustomize(4, 1001), select('#', P.CanCustomize(3, 1001)), \
+             select('#', P.CanCustomize()) end)()"),
+        "MultiValue([Boolean(true), Boolean(false), Boolean(true), Boolean(false), Boolean(false), Integer(0), Integer(0)])"
     );
 }

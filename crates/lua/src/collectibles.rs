@@ -1,4 +1,5 @@
 //! `CollectiblesLib` (preloaded, opener `0x140768dd0`): so far `GetMountList` (`FUN_140766e20`).
+//! `PetCustomizationLib` (preloaded, opener `0x1406f3de0`): so far `CanCustomize` (`FUN_1406f3d40`).
 //!
 //! The spell manager (`DAT_140c65b70`) keeps, from `Spell4.tbl` at load (`FUN_14055e180`), the list at `+0x7f0`:
 //! `Spell4Base.ID` of every kept `Spell4` row whose `spell4TagId00..04` holds tag 5 (`Mount`), in row order, with
@@ -24,6 +25,13 @@
 //! - An effect record counts only when its effect type's row has `flags & 1` (`FUN_140567950`); that check is
 //!   not applied.
 //! - `Game.PetCustomization` has no methods yet.
+//!
+//! `PetCustomizationLib.CanCustomize(ePetType, nSpellId)` gives nothing without a first argument or for type 3;
+//! otherwise the pet customization manager's (`DAT_140c65a18`, vtable `0x140b68f98`) `+0x28`, `FUN_1404ce430`:
+//! true for type 0; for types 1 and 2 (ground mount, hoverboard) and a spell id the spell manager knows, the
+//! first `effectType` 36 effect's `dataBits00` creature, its `unitVehicleId` row and that row's `flags & 0x4000`
+//! clear, false when any is missing; false for every other type. **PROVISIONAL**: only the tag-5 (`Mount`)
+//! spells' effects are loaded, so another spell reads as having no mount effect.
 
 use std::collections::HashMap;
 
@@ -75,6 +83,17 @@ impl Units {
     pub fn with_mounts(mut self, mounts: MountData) -> Units {
         self.mounts = mounts;
         self
+    }
+}
+
+impl Units {
+    /// `FUN_1404ce430`: whether the spell's mount vehicle can be customized.
+    fn mount_customizable(&self, spell_id: u32) -> bool {
+        if spell_id == 0 || self.spells.get(spell_id).is_none() {
+            return false;
+        }
+        let Some(effect) = self.mounts.effects.get(&spell_id) else { return false };
+        self.mounts.vehicles.get(&effect.data0).is_some_and(|(_, flags)| flags & VEHICLE_NO_CUSTOMIZE == 0)
     }
 }
 
@@ -138,6 +157,38 @@ impl ApiModule for CollectiblesLib {
             })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "CollectiblesLib")?;
+        Ok(t)
+    }
+}
+
+/// `PetCustomizationLib`. Natives not built here raise the catalogue's errors.
+#[derive(Default)]
+pub struct PetCustomizationLib;
+
+impl ApiModule for PetCustomizationLib {
+    fn name(&self) -> &'static str {
+        "PetCustomizationLib"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        crate::catalog::set_library_constants(lua, &t, "PetCustomizationLib")?;
+        t.set(
+            "CanCustomize",
+            lua.create_function(|lua, (kind, spell): (Option<i64>, Option<i64>)| {
+                let Some(kind) = kind.filter(|&k| k != 3) else { return Ok(mlua::MultiValue::new()) };
+                let can = match kind {
+                    0 => true,
+                    1 | 2 => units(lua).is_some_and(|u| u.mount_customizable(spell.unwrap_or(0) as u32)),
+                    _ => false,
+                };
+                mlua::IntoLuaMulti::into_lua_multi(can, lua)
+            })?,
+        )?;
         Ok(t)
     }
 }
