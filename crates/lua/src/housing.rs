@@ -13,7 +13,12 @@
 //!   state's constructor (`FUN_1404c89b0`) makes that set empty. **PROVISIONAL**: the message that fills it is not
 //!   traced; none of the housing messages are handled, so the list is empty.
 //!
-//! Not yet: the plots, residences and the other natives.
+//! - 0x010E HousingIdentifiers (`FUN_1403cd6d0`) stores the owned residence id (`world + 0x7508`), fires
+//!   `HousingBasicsUpdated`, and `HousingPrivacyUpdated` when the privacy flags' bit 0x1 changes
+//!   (`spec/protocol/0x010E-HousingIdentifiers.md`); `IsResidenceOwner()` (`0x140731aa0`) is whether that id is
+//!   not 0.
+//!
+//! Not yet: the plots, residences and the other natives; 0x04DF's removal of the own residence.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -22,7 +27,29 @@ use mlua::{Lua, Table, Value};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::units;
+use openstar_wire::AnyMessage;
+
+use crate::unit::{units, Units};
+
+/// What 0x010E sets: `world + 0x7508` and the flags at `+0x7518`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HousingBasics {
+    pub owned_residence_id: u64,
+    pub flags: u32,
+}
+
+impl Units {
+    /// Applies 0x010E; returns whether `msg` was it.
+    pub(crate) fn apply_housing(&self, msg: &AnyMessage) -> bool {
+        let AnyMessage::HousingIdentifiers(m) = msg else { return false };
+        let old = self.housing_basics.replace(HousingBasics { owned_residence_id: m.owned_residence_id, flags: m.flags });
+        self.fire("HousingBasicsUpdated", vec![]);
+        if (old.flags ^ m.flags) & 1 != 0 {
+            self.fire("HousingPrivacyUpdated", vec![]);
+        }
+        true
+    }
+}
 
 /// `HousingLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
@@ -56,6 +83,10 @@ impl ApiModule for HousingLib {
                 }
                 Ok(())
             })?,
+        )?;
+        t.set(
+            "IsResidenceOwner",
+            lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.housing_basics.get().owned_residence_id != 0)))?,
         )?;
         // No plot: 1 (`DecorControlMode.Local`).
         t.set("GetControlMode", lua.create_function(|_, ()| Ok(1))?)?;

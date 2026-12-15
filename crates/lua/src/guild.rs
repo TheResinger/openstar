@@ -156,7 +156,7 @@ impl Units {
                 self.guilds.borrow_mut().remove(m.guild.guild_id);
                 self.fire("GuildChange", vec![]);
             }
-            _ => return false,
+            other => return self.apply_housing(other),
         }
         true
     }

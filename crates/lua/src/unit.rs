@@ -355,6 +355,8 @@ pub struct Units {
     pub(crate) costume_index: Cell<i32>,
     /// The guild list (`DAT_140c7de18`, `crate::guild`).
     pub(crate) guilds: RefCell<crate::guild::Guilds>,
+    /// 0x010E's owned residence and privacy flags (`crate::housing`).
+    pub(crate) housing_basics: Cell<crate::housing::HousingBasics>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
     pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
     /// `Prerequisite.tbl` (`prerequisite`).
@@ -469,6 +471,7 @@ impl Units {
             static_reward_tables: Default::default(),
             costume_index: Cell::new(-1),
             guilds: RefCell::default(),
+            housing_basics: Cell::default(),
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
             class_innates: HashMap::new(),

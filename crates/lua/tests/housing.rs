@@ -32,3 +32,26 @@ fn edit_mode_fires_only_on_change() {
         ]
     );
 }
+
+#[test]
+fn housing_identifiers_set_the_owned_residence() {
+    use openstar_lua::openstar_wire::{AnyMessage, HousingIdentifiers};
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    let owner = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", "return require('HousingLib').IsResidenceOwner()").unwrap()[0]);
+    assert_eq!(owner(&rt), "Boolean(false)");
+    let ids = |id, flags| AnyMessage::HousingIdentifiers(HousingIdentifiers { owned_residence_id: id, unknown_8: 0, flags });
+    units.apply(&ids(42, 0));
+    assert_eq!(owner(&rt), "Boolean(true)");
+    // HousingPrivacyUpdated only when bit 0x1 changes.
+    units.apply(&ids(42, 0x1));
+    units.apply(&ids(0, 0x3));
+    assert_eq!(owner(&rt), "Boolean(false)");
+    let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+    assert_eq!(
+        events,
+        ["HousingBasicsUpdated", "HousingBasicsUpdated", "HousingPrivacyUpdated", "HousingBasicsUpdated"]
+    );
+}
