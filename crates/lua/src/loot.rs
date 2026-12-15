@@ -99,7 +99,7 @@ impl Units {
             AnyMessage::UnitDestroyedByEvent(m) => {
                 self.loot.borrow_mut().drops.remove(&m.info.removed_unit_id);
             }
-            _ => return false,
+            other => return self.apply_game_exit(other),
         }
         true
     }

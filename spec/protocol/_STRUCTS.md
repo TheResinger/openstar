@@ -210,10 +210,10 @@ One half-precision float, as an array element (the scale key list reads `count` 
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 32 | u32 | `unknown_0` | read by GetGameExitInfo as a number stored under the Lua key at 0x140b41be8 (key text not read) |
-| 1 | 32 | u32 | `unknown_4` |  |
-| 2 | 120 bytes | u8[120] | `unknown_8` | raw bytes (FUN_140337160, unaligned). GetGameExitInfo walks 8-byte entries from here and adds one Lua row per non-zero entry; entry layout not derived |
-| 3 | 152 bytes | u8[152] | `unknown_80` | raw bytes; not derived |
+| 0 | 32 | u32 | `unknown_0` | `tSignatureBonuses.nXp` in GetGameExitInfo (FUN_140701bd0; key `L"nXp"` at 0x140b41be8) `[code]` |
+| 1 | 32 | u32 | `unknown_4` | candidate `tSignatureBonuses.nElderPoints`: the call storing that key lost its arguments in the decompilation `[unproven]` |
+| 2 | 120 bytes | u8[120] | `unknown_8` | 15 little-endian u64 amounts, entry `i` the bonus in currency type `i`; GetGameExitInfo gives each non-zero one as `tSignatureBonuses.tCurrencies[i]` (a `Game.Money` of type `i`) `[code]` |
+| 3 | 152 bytes | u8[152] | `unknown_80` | 19 little-endian u64 amounts, entry `i` the bonus in account currency `i`; each non-zero one becomes `tSignatureBonuses.tAccountCurrencies[i]` (a `Game.Money` of type 15 with account currency `i`) `[code]` |
 
 ## DestroyEventInfo
 
