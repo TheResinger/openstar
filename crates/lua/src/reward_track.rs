@@ -40,6 +40,86 @@ pub struct RewardTrackTables {
     pub kinds: BTreeMap<u32, u32>,
     /// `RewardTrackRewards.tbl` `ID`s.
     pub rewards: BTreeSet<u32>,
+    /// Each track template's milestone costs (template `+0x10`, count `+0x18`; `template_costs`).
+    pub costs: BTreeMap<u32, Vec<u32>>,
+    /// The reward templates (`mgr + 0x30`), by `RewardTrackRewards.tbl` `ID`.
+    pub reward_rows: BTreeMap<u32, RewardRow>,
+}
+
+/// A `RewardTrackRewards.tbl` row, as a reward template keeps it (`FUN_1404d3050`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRow {
+    pub id: u32,
+    /// `rewardTrackId`.
+    pub track: u32,
+    /// `flags`.
+    pub flags: u32,
+    /// `currencyTypeId`.
+    pub currency_type: u32,
+    /// `currencyAmount`.
+    pub currency_amount: u32,
+    /// `(rewardTrackRewardTypeEnumNN, rewardChoiceIdNN, rewardChoiceCountNN)`, as `reward_choices` keeps them.
+    pub choices: Vec<(u32, u32, u32)>,
+}
+
+/// `FUN_1404d3050`: a reward's choices, taken in order until one has a type above 1 (AccountItem), no id or no
+/// count. None (the template fails) when there are none, an account item has a count above 1, or the row's
+/// `flags & 4` is set with more than one choice.
+pub fn reward_choices(flags: u32, raw: &[(u32, u32, u32)]) -> Option<Vec<(u32, u32, u32)>> {
+    let mut out = Vec::new();
+    for &(kind, id, count) in raw.iter().take(3) {
+        if kind > 1 || id == 0 || count == 0 {
+            break;
+        }
+        if kind == 1 && count > 1 {
+            return None;
+        }
+        out.push((kind, id, count));
+    }
+    if out.is_empty() || (flags & 4 != 0 && out.len() >= 2) {
+        return None;
+    }
+    Some(out)
+}
+
+impl RewardTrackTables {
+    /// Adds a `RewardTrack.tbl` row as the manager's init does (`FUN_1404d25c0`): a row whose costs are not a valid
+    /// template (`template_costs`) gets no template and is not kept.
+    pub fn add_track(&mut self, id: u32, kind: u32, raw_costs: &[u32]) {
+        if let Some(costs) = template_costs(raw_costs) {
+            self.kinds.insert(id, kind);
+            self.costs.insert(id, costs);
+        }
+    }
+
+    /// Adds a `RewardTrackRewards.tbl` row as the manager's init does (`FUN_1404d25c0`): kept when its track has a
+    /// template and its choices are valid (`reward_choices`).
+    pub fn add_reward(&mut self, mut row: RewardRow, raw_choices: &[(u32, u32, u32)]) {
+        if !self.costs.contains_key(&row.track) {
+            return;
+        }
+        if let Some(choices) = reward_choices(row.flags, raw_choices) {
+            row.choices = choices;
+            self.rewards.insert(row.id);
+            self.reward_rows.insert(row.id, row);
+        }
+    }
+}
+
+/// `FUN_1404d2150`: a template's milestone costs, `rewardPointCost00..09` up to the first 0. None (the template
+/// fails) when there are none or one is below the one before it.
+pub fn template_costs(raw: &[u32]) -> Option<Vec<u32>> {
+    let mut out: Vec<u32> = Vec::new();
+    for &c in raw.iter().take(10) {
+        if c == 0 {
+            break;
+        }
+        if out.last().is_some_and(|&prev| c < prev) {
+            return None;
+        }
+        out.push(c);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// One track's live state (`FUN_1404d1230`).
@@ -196,12 +276,102 @@ impl UserData for LuaRewardTrack {
             let Some(t) = track_of(&this) else { return Ok(None) };
             Ok(units(lua).and_then(|u| u.reward_tracks().get(t.0).map(|e| e.points)))
         });
+        // FUN_1406ba350: one entry per milestone of the template (module docs on `all_rewards`).
+        m.add_function("GetAllRewards", |lua, this: Value| {
+            let Some(t) = track_of(&this) else { return Ok(Value::Nil) };
+            let Some(u) = units(lua) else { return Ok(Value::Nil) };
+            Ok(Value::Table(all_rewards(lua, &u, t.0)?))
+        });
         for &(name, addr) in REWARD_TRACK_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("RewardTrack:{name} is not implemented (client FUN_{addr:x})")))
             });
         }
     }
+}
+
+/// `FUN_1406ba350`: `{ [1..n] = milestone }` over the template's costs, `nRewardIdx` from 0.
+///
+/// With the player's entry for the track (`mgr + 0xa0`) a milestone's reward is the entry's reward at that index;
+/// without one the client picks the one candidate of the template (`+0x38`) whose prerequisite passes.
+/// **PROVISIONAL**: that template path is not built, so without an entry every milestone is unresolved.
+///
+/// An unresolved milestone: `idReward` 0, `bIsValid` false, `bIsStatic` true, `monReward` 0 credits,
+/// `nNumRewardChoices` 0, `bIsCasque` / `bIsClaimed` / `bCanClaim` / `bIsAutoSoulbind` / `bIsAutoClaim` false and
+/// the milestone's `nCost`. A resolved one (field names in instruction order, `0x1406ba92e`..`0x1406bad7f`):
+/// `idReward`, `bIsValid` true, `bIsStatic`, `monReward` (`currencyTypeId` / `currencyAmount`, `FUN_140501210`),
+/// `nNumRewardChoices`, `tRewardChoices` (`{eRewardType, nRewardCount, itemReward | accountItemReward}` per
+/// choice; an item choice whose item is unknown is left out), `bIsCasque`, `bIsClaimed` (the entry's claimed bit),
+/// `bCanClaim` (`FUN_1404d2240`: unclaimed and the milestone's cost reached), `nCost`, `bIsAutoSoulbind`,
+/// `bIsAutoClaim`. **PROVISIONAL**: `bIsStatic` is false on the entry path; `bIsCasque` is `flags & 4` and
+/// `bIsAutoSoulbind` `flags & 2` (the bit the item choice's soulbind reads), `bIsAutoClaim` is false, and each
+/// choice's middle integer (its name is not recovered) is left out.
+fn all_rewards(lua: &Lua, u: &Units, id: u32) -> mlua::Result<Table> {
+    let tables = &u.reward_track_tables;
+    let costs = tables.costs.get(&id).cloned().unwrap_or_default();
+    let entry = u.reward_tracks().get(id).cloned();
+    let out = lua.create_table()?;
+    for (idx, &cost) in costs.iter().enumerate() {
+        let e = lua.create_table()?;
+        e.set("nRewardIdx", idx)?;
+        let reward = entry.as_ref().and_then(|s| s.rewards.get(idx)).and_then(|r| tables.reward_rows.get(r));
+        let Some(row) = reward else {
+            e.set("idReward", 0)?;
+            e.set("bIsValid", false)?;
+            e.set("bIsStatic", true)?;
+            e.set("monReward", crate::money::Money::new(1))?;
+            e.set("nNumRewardChoices", 0)?;
+            e.set("bIsCasque", false)?;
+            e.set("bIsClaimed", false)?;
+            e.set("bCanClaim", false)?;
+            e.set("nCost", cost)?;
+            e.set("bIsAutoSoulbind", false)?;
+            e.set("bIsAutoClaim", false)?;
+            out.push(e)?;
+            continue;
+        };
+        let state = entry.as_ref().expect("a resolved reward comes from the entry");
+        e.set("idReward", row.id)?;
+        e.set("bIsValid", true)?;
+        e.set("bIsStatic", false)?;
+        let money = crate::money::Money {
+            amount: i64::from(row.currency_amount),
+            money_type: row.currency_type as i32,
+            ..crate::money::Money::default()
+        };
+        e.set("monReward", money)?;
+        e.set("nNumRewardChoices", row.choices.len())?;
+        let choices = lua.create_table()?;
+        let items = crate::item::data(lua);
+        for &(kind, choice, count) in &row.choices {
+            let c = lua.create_table()?;
+            c.set("eRewardType", kind)?;
+            c.set("nRewardCount", count)?;
+            if kind == 0 {
+                if !items.items.contains_key(&choice) {
+                    continue;
+                }
+                c.set("itemReward", crate::item::LuaItem::Data(choice))?;
+            } else {
+                let a = lua.create_table()?;
+                if let Some(r) = u.account_item_tables.items.get(&choice) {
+                    crate::account_inventory::account_item_fields(lua, u, &a, r)?;
+                }
+                c.set("accountItemReward", a)?;
+            }
+            choices.push(c)?;
+        }
+        e.set("tRewardChoices", choices)?;
+        e.set("bIsCasque", row.flags & 4 != 0)?;
+        let claimed = state.claimed_mask >> (idx as u32 & 31) & 1 != 0;
+        e.set("bIsClaimed", claimed)?;
+        e.set("bCanClaim", !claimed && cost <= state.points)?;
+        e.set("nCost", cost)?;
+        e.set("bIsAutoSoulbind", row.flags & 2 != 0)?;
+        e.set("bIsAutoClaim", false)?;
+        out.push(e)?;
+    }
+    Ok(out)
 }
 
 /// The `Game.RewardTrack` methods not built here.
@@ -214,7 +384,6 @@ const REWARD_TRACK_NOT_BUILT: &[(&str, u64)] = &[
     ("GetRewardCost", 0x1406ba0b0),
     ("IsUnlocked", 0x1406ba240),
     ("IsLinear", 0x1406ba2d0),
-    ("GetAllRewards", 0x1406ba350),
     ("ClaimRewardPoint", 0x1406bb960),
     ("GetParent", 0x1406bba80),
     ("GetChild", 0x1406bbb00),

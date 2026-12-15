@@ -1046,18 +1046,44 @@ fn crafting_tables(fs: &FileSystem) -> openstar_lua::crafting::CraftingTables {
     out
 }
 
-/// `RewardTrack.tbl`'s types and `RewardTrackRewards.tbl`'s ids, which the reward track manager checks entries
-/// against (`FUN_1404d16d0`, `FUN_1404d1230`).
+/// `RewardTrack.tbl`'s types and milestone costs (the templates `FUN_1404d25c0` keeps) and `RewardTrackRewards.tbl`'s
+/// ids, which the reward track manager checks entries against (`FUN_1404d16d0`, `FUN_1404d1230`).
 fn reward_track_tables(fs: &FileSystem) -> openstar_lua::reward_track::RewardTrackTables {
     let mut out = openstar_lua::reward_track::RewardTrackTables::default();
     if let Some(t) = table(fs, REWARD_TRACK) {
-        if let Some([id, kind]) = columns(&t, REWARD_TRACK, ["ID", "rewardTrackTypeEnum"]) {
-            out.kinds = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+        let names = ["ID", "rewardTrackTypeEnum"];
+        let cost_names: [String; 10] = std::array::from_fn(|i| format!("rewardPointCost{i:02}"));
+        let cost_names: [&str; 10] = std::array::from_fn(|i| cost_names[i].as_str());
+        let (ids, costs) = (columns(&t, REWARD_TRACK, names), columns(&t, REWARD_TRACK, cost_names));
+        if let (Some([id, kind]), Some(costs)) = (ids, costs) {
+            for r in 0..t.row_count {
+                let raw: Vec<u32> = costs.iter().map(|&c| t.u32(r, c)).collect();
+                out.add_track(t.u32(r, id), t.u32(r, kind), &raw);
+            }
         }
     }
     if let Some(t) = table(fs, REWARD_TRACK_REWARDS) {
-        if let Some([id]) = columns(&t, REWARD_TRACK_REWARDS, ["ID"]) {
-            out.rewards = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        let names = ["ID", "rewardTrackId", "flags", "currencyTypeId", "currencyAmount"];
+        let choice_names = [
+            "rewardTrackRewardTypeEnum00", "rewardTrackRewardTypeEnum01", "rewardTrackRewardTypeEnum02",
+            "rewardChoiceId00", "rewardChoiceId01", "rewardChoiceId02",
+            "rewardChoiceCount00", "rewardChoiceCount01", "rewardChoiceCount02",
+        ];
+        let (ids, choices) = (columns(&t, REWARD_TRACK_REWARDS, names), columns(&t, REWARD_TRACK_REWARDS, choice_names));
+        if let (Some([id, track, flags, currency, amount]), Some(c)) = (ids, choices) {
+            for r in 0..t.row_count {
+                let row = openstar_lua::reward_track::RewardRow {
+                    id: t.u32(r, id),
+                    track: t.u32(r, track),
+                    flags: t.u32(r, flags),
+                    currency_type: t.u32(r, currency),
+                    currency_amount: t.u32(r, amount),
+                    choices: Vec::new(),
+                };
+                let raw: Vec<(u32, u32, u32)> =
+                    (0..3).map(|i| (t.u32(r, c[i]), t.u32(r, c[3 + i]), t.u32(r, c[6 + i]))).collect();
+                out.add_reward(row, &raw);
+            }
         }
     }
     out

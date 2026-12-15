@@ -7,7 +7,7 @@ use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, RewardTrackEntry, RewardTrackEntryUpdate, RewardTrackProgressUpdate, RewardTracksSnapshot,
 };
-use openstar_lua::reward_track::RewardTrackTables;
+use openstar_lua::reward_track::{RewardRow, RewardTrackTables};
 use openstar_lua::{LuaRuntime, RewardTrackLib, RewardTrackTypeLib, Units};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
@@ -15,6 +15,13 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         // Loyalty (2), two Challenge (3) tracks, a ContractPvE (1) one and one of type 6.
         kinds: [(10, 2), (20, 3), (21, 3), (30, 1), (40, 6)].into_iter().collect(),
         rewards: [1, 2, 3].into_iter().collect(),
+        costs: [(30, vec![1000, 2000, 3000])].into_iter().collect(),
+        reward_rows: [(
+            1,
+            RewardRow { id: 1, track: 30, flags: 2, currency_type: 1, currency_amount: 500, choices: vec![(1, 77, 1)] },
+        )]
+        .into_iter()
+        .collect(),
     };
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_reward_track_tables(tables));
     let mut rt = LuaRuntime::new().unwrap();
@@ -108,4 +115,49 @@ fn the_active_tracks_by_type() {
     // A new snapshot starts over.
     units.apply(&AnyMessage::RewardTracksSnapshot(RewardTracksSnapshot::default()));
     assert_eq!(eval(&rt, ACTIVE), "String(\"nil\")");
+}
+
+#[test]
+fn a_template_s_costs_are_its_leading_non_decreasing_ones() {
+    use openstar_lua::reward_track::template_costs;
+    assert_eq!(template_costs(&[800, 1600, 1600, 0, 5000]), Some(vec![800, 1600, 1600]));
+    assert_eq!(template_costs(&[1000, 900]), None, "a cost below the one before fails the template");
+    assert_eq!(template_costs(&[0, 1000]), None, "no milestones");
+    let mut t = RewardTrackTables::default();
+    t.add_track(5, 1, &[1000, 500]);
+    t.add_track(6, 1, &[1000, 2000, 0]);
+    assert!(!t.kinds.contains_key(&5));
+    assert_eq!(t.costs.get(&6), Some(&vec![1000, 2000]));
+}
+
+#[test]
+fn all_rewards_lists_each_milestone_with_its_cost() {
+    let (rt, units) = runtime();
+    units.apply(&AnyMessage::RewardTrackEntryUpdate(RewardTrackEntryUpdate { track: entry(30, 1500, &[1], true) }));
+    let v = eval(
+        &rt,
+        "local r = RewardTrackLib.GetActiveRewardTrackByType(1):GetAllRewards() \
+         return #r, r[2].nRewardIdx, r[3].nCost, r[2].bIsValid, r[2].monReward:GetAmount(), r[2].tRewardChoices",
+    );
+    assert_eq!(v, "Integer(3) Integer(1) Integer(3000) Boolean(false) Integer(0) Nil", "no reward at 1 and 2");
+    let v = eval(
+        &rt,
+        "local r = RewardTrackLib.GetActiveRewardTrackByType(1):GetAllRewards()[1] local c = r.tRewardChoices[1] \
+         return r.idReward, r.bIsValid, r.monReward:GetAmount(), r.nNumRewardChoices, c.eRewardType, \
+         type(c.accountItemReward), r.bIsClaimed, r.bCanClaim, r.bIsAutoSoulbind",
+    );
+    assert_eq!(
+        v,
+        "Integer(1) Boolean(true) Integer(500) Integer(1) Integer(1) String(\"table\") Boolean(false) Boolean(true) \
+         Boolean(true)"
+    );
+}
+
+#[test]
+fn a_reward_s_choices_follow_the_template_rules() {
+    use openstar_lua::reward_track::reward_choices;
+    assert_eq!(reward_choices(0, &[(0, 5, 1), (1, 6, 1), (0, 0, 1)]), Some(vec![(0, 5, 1), (1, 6, 1)]));
+    assert_eq!(reward_choices(0, &[(1, 6, 2)]), None, "an account item counts once");
+    assert_eq!(reward_choices(4, &[(0, 5, 1), (0, 6, 1)]), None, "flag 4 takes one choice");
+    assert_eq!(reward_choices(0, &[(2, 5, 1)]), None, "no choices");
 }
