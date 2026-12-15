@@ -162,7 +162,7 @@ impl Units {
                     vec![EventArg::Int(base as i32 as i64), EventArg::Int(m.rested_ep_gained as i32 as i64)],
                 );
             }
-            _ => return false,
+            other => return self.apply_reward_properties(other),
         }
         true
     }

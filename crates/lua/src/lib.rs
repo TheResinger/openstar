@@ -83,6 +83,7 @@ pub mod ui_event;
 mod vector;
 pub mod window;
 mod window_methods;
+pub mod reward_property;
 pub mod xp;
 
 pub use addon::{AddonSource, Toc};

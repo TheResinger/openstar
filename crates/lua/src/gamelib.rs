@@ -265,6 +265,7 @@ impl ApiModule for GameLib {
                 Ok(crate::item::any_item_begins_quest(lua, crate::item::INVENTORY_LOCATION))
             })?,
         )?;
+        crate::reward_property::add_reward_property_natives(lua, &t)?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;

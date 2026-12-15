@@ -283,6 +283,8 @@ pub struct Units {
     pub(crate) zone: RefCell<crate::zone::ZoneState>,
     /// `world + 0x6de8`: the client tick the local player's PvP unflag countdown ends at, 0 for none.
     pub(crate) pvp_cooldown_until: Cell<u32>,
+    /// `world + 0x1c00`: the reward properties (`reward_property`).
+    pub(crate) reward_properties: RefCell<crate::reward_property::RewardPropertyMap>,
     /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
     pub(crate) world: RefCell<crate::world_state::WorldState>,
     /// The input actions' key bindings (`keybinding`).
@@ -393,6 +395,7 @@ impl Units {
             world_zones: HashMap::new(),
             zone: RefCell::default(),
             pvp_cooldown_until: Cell::new(0),
+            reward_properties: RefCell::default(),
             world: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),
