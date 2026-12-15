@@ -7,13 +7,24 @@
 //! slot (DAT_140c63650+0x310) used for per-addon accounting and relative paths.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::profiler::Profiler;
+
+/// A window subclass registered with `Apollo.RegisterWindowSubclass(strName,
+/// tRegistrar, tEventHandlers)` (FUN_140119de0): the registrar whose
+/// `SubclassWindow(wnd, strName, strParam)` makes a window's subclass object,
+/// and the `{strEvent, strFunction}` pairs routed to that object.
+#[derive(Clone)]
+pub struct WindowSubclass {
+    pub registrar: Table,
+    pub addon: Option<AddonId>,
+    pub handlers: Vec<(String, String)>,
+}
 
 /// Index of an addon in [`Host::addons`].
 pub type AddonId = usize;
@@ -129,7 +140,9 @@ pub struct Host {
     pub named_timers: RefCell<BTreeMap<String, NamedTimer>>,
     pub object_timers: RefCell<Vec<Weak<RefCell<ObjectTimer>>>>,
     pub cvars: RefCell<HashMap<String, CVar>>,
-    pub window_subclasses: RefCell<HashSet<String>>,
+    /// `Apollo.RegisterWindowSubclass` registrations by name (the addon
+    /// manager's subclass map, CUIMgr +0xa18).
+    pub window_subclasses: RefCell<HashMap<String, WindowSubclass>>,
     pub strings: RefCell<HashMap<String, String>>,
     /// Named colours for `ApolloColor.new("Name")`, RGBA in 0..1.
     pub colors: RefCell<HashMap<String, [f32; 4]>>,

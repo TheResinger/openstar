@@ -292,16 +292,41 @@ impl ApiModule for Apollo {
         )?;
         t.set(
             "RegisterWindowSubclass",
-            // PROVISIONAL: recorded only; applied once windows exist.
-            lua.create_function(|lua, (name, _rest): (String, Variadic<Value>)| {
-                host(lua).window_subclasses.borrow_mut().insert(name);
-                Ok(())
-            })?,
+            // FUN_140119de0: false unless the registrar is a table; the
+            // handler list is read as `{strEvent, strFunction}` rows.
+            // PROVISIONAL: a second registration of a name keeps the first
+            // and returns false (FUN_1401519b0 not read in full).
+            lua.create_function(
+                |lua, (name, registrar, handlers): (String, Value, Option<Table>)| {
+                    let Value::Table(registrar) = registrar else { return Ok(false) };
+                    let h = host(lua);
+                    if name.is_empty() || h.window_subclasses.borrow().contains_key(&name) {
+                        return Ok(false);
+                    }
+                    let mut pairs = Vec::new();
+                    if let Some(handlers) = handlers {
+                        for row in handlers.sequence_values::<Value>() {
+                            let Value::Table(row) = row? else { continue };
+                            let event: Option<String> = row.get("strEvent").ok().flatten();
+                            let function: Option<String> = row.get("strFunction").ok().flatten();
+                            if let (Some(e), Some(f)) = (event, function) {
+                                pairs.push((e, f));
+                            }
+                        }
+                    }
+                    let addon = h.current_addon();
+                    h.window_subclasses.borrow_mut().insert(
+                        name,
+                        crate::host::WindowSubclass { registrar, addon, handlers: pairs },
+                    );
+                    Ok(true)
+                },
+            )?,
         )?;
         t.set(
             "IsWindowSubclassRegistered",
             lua.create_function(|lua, name: String| {
-                Ok(host(lua).window_subclasses.borrow().contains(&name))
+                Ok(host(lua).window_subclasses.borrow().contains_key(&name))
             })?,
         )?;
         t.set("NoOp", lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;

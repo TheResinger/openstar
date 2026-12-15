@@ -724,12 +724,82 @@ pub fn load_form(
     };
     let id = tree.create_form(&node, parent, key, &ui.res.borrow());
     // PROVISIONAL: WindowLoad is queued rather than called during LoadForm.
+    let mut subclassed = Vec::new();
     for d in tree.descendants(id) {
-        if tree.get(d).is_some_and(|w| w.event_function("WindowLoad").is_some()) {
+        let Some(w) = tree.get(d) else { continue };
+        let load = w.event_function("WindowLoad").is_some();
+        if let Some(name) = w.attr("Subclass").filter(|n| !n.is_empty()) {
+            subclassed.push((d, name.to_owned()));
+        }
+        if load {
             tree.push_event("WindowLoad", d, Vec::new());
         }
     }
+    drop(tree);
+    // A control whose form names a registered subclass gets it as it is
+    // created (FUN_1400c6ff0, called from window creation at 0x1400f7115).
+    // PROVISIONAL: no form passes a subclass parameter, so strParam is nil.
+    for (d, name) in subclassed {
+        subclass_window(lua, d, &name, Value::Nil)?;
+    }
     Ok(Some(id))
+}
+
+/// Give window `id` the subclass registered as `name` (FUN_1400c6ff0): the
+/// current subclass, if another, gets `OnDetached(wnd)` and is dropped, then
+/// the registrar's `SubclassWindow(wnd, strName, strParam)` runs, which is
+/// expected to call `wnd:SetWindowSubclass(obj, strParam)`. True when the
+/// window then has a subclass object.
+fn subclass_window(lua: &Lua, id: WindowId, name: &str, param: Value) -> mlua::Result<bool> {
+    let h = host(lua);
+    let Some(sub) = h.window_subclasses.borrow().get(name).cloned() else {
+        return Ok(false);
+    };
+    if let Value::String(cur) = get_prop(lua, id, "subclass_name")? {
+        if cur.to_str()? == name {
+            return Ok(true);
+        }
+        call_subclass(lua, id, "OnDetached", vec![wnd_value(lua, id)?])?;
+        set_prop(lua, id, "subclass", Value::Nil)?;
+    }
+    set_prop(lua, id, "subclass_name", Value::String(lua.create_string(name)?))?;
+    let args = vec![wnd_value(lua, id)?, Value::String(lua.create_string(name)?), param];
+    let label = format!("{name}:SubclassWindow");
+    let ran = h
+        .invoke(lua, sub.addon, &label, Some(&sub.registrar), "SubclassWindow", &MultiValue::from_vec(args))
+        .is_some();
+    if !ran || get_prop(lua, id, "subclass")?.is_nil() {
+        set_prop(lua, id, "subclass_name", Value::Nil)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Call `obj:function(args...)` on window `id`'s subclass object, if it has
+/// one with that method (FUN_1400c85f0).
+fn call_subclass(lua: &Lua, id: WindowId, function: &str, args: Vec<Value>) -> mlua::Result<()> {
+    let Value::Table(obj) = get_prop(lua, id, "subclass")? else { return Ok(()) };
+    if !matches!(obj.get::<Value>(function)?, Value::Function(_)) {
+        return Ok(());
+    }
+    let h = host(lua);
+    let addon = match get_prop(lua, id, "subclass_name")? {
+        Value::String(n) => h.window_subclasses.borrow().get(&*n.to_str()?).and_then(|s| s.addon),
+        _ => None,
+    };
+    h.invoke(lua, addon, function, Some(&obj), function, &MultiValue::from_vec(args));
+    Ok(())
+}
+
+/// The subclass method bound to window event `event` on window `id`, from
+/// the `tEventHandlers` its subclass was registered with.
+fn subclass_handler(lua: &Lua, id: WindowId, event: &str) -> mlua::Result<Option<String>> {
+    let Value::String(name) = get_prop(lua, id, "subclass_name")? else { return Ok(None) };
+    let h = host(lua);
+    let subs = h.window_subclasses.borrow();
+    Ok(subs.get(&*name.to_str()?).and_then(|s| {
+        s.handlers.iter().find(|(e, _)| e == event).map(|(_, f)| f.clone())
+    }))
 }
 
 /// Deliver queued window events and `OnDocLoaded` callbacks. Handlers may
@@ -765,6 +835,16 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
                 }
                 found
             };
+            // PROVISIONAL: a subclassed target's own handler for the event
+            // runs before the form's handler; the order is not confirmed.
+            if let Some(function) = subclass_handler(lua, ev.target, &ev.name)? {
+                let mut args = vec![wnd_value(lua, ev.target)?, wnd_value(lua, ev.target)?];
+                for a in &ev.args {
+                    args.push(arg_value(lua, a)?);
+                }
+                call_subclass(lua, ev.target, &function, args)?;
+                calls += 1;
+            }
             let Some((handler_wnd, function, key)) = found else { continue };
             let Some((table, addon)) = ui.handlers.borrow().get(key as usize - 1).cloned() else {
                 continue;
@@ -1800,9 +1880,27 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
 
     // --- subclasses and templates ---
-    m.add_method("SetWindowSubclass", |lua, this, v: Value| set_prop(lua, this.0, "subclass", v));
+    // FUN_1400df760: returns nothing when the window already has a subclass
+    // object, false unless `obj` is a table, else keeps it, calls
+    // `obj:OnAttached(wnd, strParam)` and returns true.
+    m.add_method("SetWindowSubclass", |lua, this, (obj, param): (Value, Value)| {
+        if !get_prop(lua, this.0, "subclass")?.is_nil() {
+            return Ok(Value::Nil);
+        }
+        if !matches!(obj, Value::Table(_)) {
+            return Ok(Value::Boolean(false));
+        }
+        set_prop(lua, this.0, "subclass", obj)?;
+        call_subclass(lua, this.0, "OnAttached", vec![wnd_value(lua, this.0)?, param])?;
+        Ok(Value::Boolean(true))
+    });
+    // FUN_1400df9e0.
     m.add_method("GetWindowSubclass", |lua, this, ()| get_prop(lua, this.0, "subclass"));
-    m.add_method("ResetSubclass", |lua, this, ()| set_prop(lua, this.0, "subclass", Value::Nil));
+    // FUN_1400df690: `ResetSubclass(strSubclass, strParam)` subclasses the
+    // window again with a registered subclass (FUN_1400c6ff0).
+    m.add_method("ResetSubclass", |lua, this, (name, param): (Option<String>, Value)| {
+        subclass_window(lua, this.0, name.as_deref().unwrap_or(""), param)
+    });
     m.add_method("SetWindowTemplate", |lua, this, name: String| {
         write(lua, this.0, |w| w.template = name)
     });
