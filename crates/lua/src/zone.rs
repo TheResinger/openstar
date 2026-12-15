@@ -17,8 +17,7 @@
 //!
 //! **PvP rules (`FUN_1403c9210`).** The first non-zero `WorldZone.tbl` `zonePvpRulesEnum` from the current zone
 //! up its parent chain. With none, `Pvp` (4) when the local player's PvP flags (`unit + 0x15a8`, from 0x0262 and
-//! 0x08BD) have bit 0 (`FUN_1403b48b0`) and bit 1 set, else `None` (0). `FUN_1403b48b0` also asks a unit of kind
-//! 3 or 7 about its owner (`FUN_14047b670`); the player is kind 20, so that is not modelled.
+//! 0x08BD) have bit 0 (`FUN_1403b48b0`, [`Units::is_pvp_flagged`]) and bit 1 set, else `None` (0).
 //!
 //! **PvP flag info (`GameLib.GetPvpFlagInfo`, `FUN_140700cc0`).** `bIsFlagged` is the player's bit 0 (false with no
 //! player), `bIsForced` its bit 1 (true with no player), `bIsInCrossFactionGroup` the primary group's flag 0x100

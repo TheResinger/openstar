@@ -82,6 +82,12 @@ impl Units {
         self.get(unit).and_then(|u| self.get(u.riding.0)).is_some_and(|v| v.kind == kind)
     }
 
+    /// `FUN_14047b670`: the known unit in a vehicle's first seat of type 0, index 0 (the driver).
+    pub fn driver(&self, vehicle: u32) -> Option<u32> {
+        let rider = self.get(vehicle)?.seats.iter().find(|s| s.0 == 0 && s.1 == 0).map_or(0, |s| s.2);
+        self.get(rider).map(|_| rider)
+    }
+
     /// `FUN_14039def0`: the taxi the player rides.
     pub fn player_taxi(&self) -> Option<u32> {
         let vehicle = self.get(self.player()?)?.riding.0;

@@ -120,3 +120,29 @@ fn the_base_faction_is_the_initial_one_with_a_faction2_row() {
     let got = rt.eval("t", "return A:GetBaseFaction(), B:GetBaseFaction(), C:GetBaseFaction()").unwrap();
     assert_eq!(got.iter().map(|v| v.as_i64()).collect::<Vec<_>>(), [Some(EXILES.into()), Some(0), None]);
 }
+
+#[test]
+fn a_vehicle_is_flagged_with_its_driver() {
+    let (rt, units) = runtime();
+    register(&units, 1, EXILES, player());
+    register(&units, 2, EXILES, creature());
+    units.update(2, |u| u.kind = 3);
+    register(&units, 3, EXILES, creature());
+    let flagged = |id| {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        rt.eval("t", "return U:IsPvpFlagged()").unwrap()[0].as_boolean().unwrap()
+    };
+    assert!(!flagged(1));
+    units.update(1, |u| u.pvp_flags = 1);
+    assert!(flagged(1));
+    // The vehicle's driver (seat type 0, index 0) is flagged; another seat's rider would not count.
+    assert!(!flagged(2));
+    units.update(2, |u| u.seats.push((1, 0, 1)));
+    assert!(!flagged(2));
+    units.update(2, |u| u.seats.push((0, 0, 1)));
+    assert!(flagged(2));
+    // Only vehicles and mounts ask their driver; a missing unit is not flagged.
+    units.update(3, |u| u.seats.push((0, 0, 1)));
+    assert!(!flagged(3));
+    assert!(!flagged(0x99));
+}

@@ -36,6 +36,24 @@ impl Units {
         self.get(u.owner).filter(|o| matches!(o.kind, PLAYER | GHOST)).map(|_| u.owner)
     }
 
+    /// `FUN_1403b48b0`: whether `unit` is PvP flagged: bit 0 of its flags (`unit + 0x15a8`), or, for a vehicle (3)
+    /// or mount (7), whether its driver ([`Units::driver`]) is. The client recurses without a bound; here a chain
+    /// of drivers stops after 8.
+    pub fn is_pvp_flagged(&self, unit: u32) -> bool {
+        let mut id = unit;
+        for _ in 0..8 {
+            let Some(u) = self.get(id) else { return false };
+            if u.pvp_flags & crate::zone::PVP_FLAGGED != 0 {
+                return true;
+            }
+            match self.driver(id) {
+                Some(d) if matches!(u.kind, 3 | 7) => id = d,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// `FUN_14045a950(unit, other)`; Neutral when `other` is not known.
     pub fn disposition(&self, unit: u32, other: u32) -> u32 {
         let (Some(me), Some(them)) = (self.get(unit), self.get(other)) else { return NEUTRAL };
@@ -76,6 +94,8 @@ impl Units {
 }
 
 pub(crate) fn add_disposition_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    // FUN_140661240: [`Units::is_pvp_flagged`]; false for a missing unit.
+    m.add_method("IsPvpFlagged", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_pvp_flagged(this.0))));
     // FUN_140654830: Unknown unless both are known units; asked from the local player's side when `other` is it.
     m.add_function("GetDispositionTo", |lua, (this, other): (Value, Value)| {
         let Some(u) = units(lua) else { return Ok(UNKNOWN) };
