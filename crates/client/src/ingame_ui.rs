@@ -277,6 +277,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::Target(m) => net.send(&m),
         ClientRequest::LeavePendingRemoval(m) => net.send(&m),
         ClientRequest::SetCharacterTitle(m) => net.send(&m),
+        ClientRequest::FriendshipGetLocations(m) => net.send(&m),
         ClientRequest::RequestRewardUpdate(m) => net.send(&m),
         ClientRequest::PlayerPreference(m) => net.send(&m),
         ClientRequest::IgnoreDuels(m) => net.send(&m),

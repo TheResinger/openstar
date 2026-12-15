@@ -8,7 +8,7 @@ use openstar_lua::openstar_wire::{AnyMessage, CharacterTitleChange, CharacterTit
 use openstar_lua::{CharacterTitleLib, ClientRequest, LuaRuntime, TitleRow, UnitState, Units};
 
 fn row(category: u32, title: &str, lifetime_seconds: u32, flags: u32, schedule: u32) -> TitleRow {
-    TitleRow { category, title: title.into(), lifetime_seconds, flags, schedule }
+    TitleRow { category, name: String::new(), title: title.into(), lifetime_seconds, flags, schedule }
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
@@ -102,4 +102,28 @@ fn setting_and_reading_the_active_title() {
     units.insert(2, UnitState { kind: 20, ..Default::default() });
     units.apply(&AnyMessage::UnitTitleUpdate(UnitTitleUpdate { unit_id: 2, title_id: 3 }));
     assert_eq!(log(&rt), r#"String("UnitTitleChanged")"#);
+}
+
+#[test]
+fn a_units_title_text_uses_the_name_format_with_the_unit() {
+    use openstar_lua::{GameInfo, GameLib};
+    let rows = HashMap::from([(5, TitleRow { category: 1, name: "$n(self) of Thayd".into(), ..Default::default() })]);
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_titles(rows, HashMap::new()));
+    units.insert(1, UnitState { kind: 20, name: "Ana".into(), ..Default::default() });
+    units.insert(2, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval("t", "GameLib = require 'GameLib' P = GameLib.GetPlayerUnit() U2 = GameLib.GetUnitById(2)").unwrap();
+    let read = "return P:GetTitle(), P:GetTitleOrName()";
+    assert_eq!(eval(&rt, read), r#"Nil String("Ana")"#);
+    units.apply(&AnyMessage::UnitTitleUpdate(UnitTitleUpdate { unit_id: 1, title_id: 5 }));
+    assert_eq!(eval(&rt, read), r#"String("Ana of Thayd") String("Ana of Thayd")"#);
+    // A title without a row has empty text.
+    units.apply(&AnyMessage::UnitTitleUpdate(UnitTitleUpdate { unit_id: 1, title_id: 9 }));
+    assert_eq!(eval(&rt, read), r#"String("") String("")"#);
+    // An unnamed unit does not take the title.
+    units.apply(&AnyMessage::UnitTitleUpdate(UnitTitleUpdate { unit_id: 2, title_id: 5 }));
+    assert_eq!(eval(&rt, "return U2:GetTitle(), U2:GetTitleOrName()"), r#"Nil String("")"#);
 }

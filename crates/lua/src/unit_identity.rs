@@ -92,7 +92,7 @@ impl Units {
             u.sex = b.sex.into();
             // `0x140456be5`: 0xff is stored as 0.
             u.premium_tier = if b.unknown_74 == 0xff { 0 } else { b.unknown_74 };
-            u.title = b.unknown_78.into();
+            self.set_unit_title(u, b.unknown_78.into());
             // `0x140456f3a`: the PvP flags (`unit + 0x15a8`), as 0x08BD UnitPvpFlagsUpdate later sets them.
             u.pvp_flags = b.unknown_70.into();
             u.character = Some((b.unknown_10, b.character_key_08));
@@ -112,6 +112,16 @@ impl Units {
 pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_140651bd0: `unit + 0x10`; nil when it is empty or the unit is gone. PROVISIONAL: an empty name converts to
     // no string, so nil.
+    // FUN_140652a40: `unit + 0x178`, nil while unset, "" for a missing unit.
+    m.add_method("GetTitle", |lua, this, ()| {
+        Ok(units(lua).map_or(Some(String::new()), |u| u.get(this.0).map_or(Some(String::new()), |s| s.title_text.clone())))
+    });
+    // FUN_140652b00: the name while the title is 0, else the title text.
+    m.add_method("GetTitleOrName", |lua, this, ()| {
+        Ok(units(lua).map_or(Some(String::new()), |u| {
+            u.get(this.0).map_or(Some(String::new()), |s| if s.title == 0 { Some(s.name.clone()) } else { s.title_text.clone() })
+        }))
+    });
     m.add_method("GetName", |lua, this, ()| {
         let name = units(lua).and_then(|u| u.get(this.0).map(|s| s.name.clone())).filter(|n| !n.is_empty());
         Ok(name)

@@ -9,7 +9,9 @@
 //! - 0x018A CharacterTitleChange (`FUN_1403ca390`), for an id with a row: a grant writes the entry with the row's
 //!   `lifeTimeSeconds` × 1000 and both bits clear; a revoke sets the first bit of an existing entry. Both fire
 //!   `PlayerTitleUpdate`.
-//! - 0x0189 UnitTitleUpdate (`FUN_14045b790`) sets the unit's active title (`unit + 0x168`) and fires
+//! - 0x0189 UnitTitleUpdate (`FUN_14045b790`) sets the unit's active title (`unit + 0x168`, as 0x0262's kind-20
+//!   body does through the same `FUN_14045b6f0`, which also renders the row's `localizedTextIdName` with the unit as
+//!   `self` into `unit + 0x170`, and does neither for a unit with no name) and fires
 //!   `PlayerTitleChange` for the player or the vehicle it rides (`world + 0x6490`, **PROVISIONAL**), and
 //!   `UnitTitleChanged(unit)` for any other unit.
 //!
@@ -24,6 +26,9 @@
 //! `Game.CharacterTitle` (`FUN_14066db90`) holds an id. `GetTitle` (`FUN_14072caf0` -> `FUN_1403ca5f0`) is the
 //! row's `localizedTextIdTitle` text with the player as its `self` variable, `GetCategory` (`FUN_14072cc20`) its
 //! category's `localizedTextId` text; both are "" with no player or row. `__eq` (`FUN_14072c2a0`) compares ids.
+//!
+//! `Unit:GetTitle` (`FUN_140652a40`) is that text (nil before any, "" for a missing unit), and `Unit:GetTitleOrName`
+//! (`FUN_140652b00`) the unit's name while its title is 0.
 //!
 //! Not yet: `AlertTitle` (0x018A's alert text), `GetForUnit`, `GetSpell`, `GetLifetime` and `CannotRemove`.
 
@@ -43,6 +48,8 @@ use crate::unit::{units, ClientRequest, Units};
 pub struct TitleRow {
     /// `characterTitleCategoryId`.
     pub category: u32,
+    /// `localizedTextIdName`, as text: a unit's title, with the unit as `self`.
+    pub name: String,
     /// `localizedTextIdTitle`, as text.
     pub title: String,
     /// `lifeTimeSeconds`.
@@ -155,7 +162,7 @@ impl Units {
                 self.fire("PlayerTitleUpdate", vec![]);
             }
             AnyMessage::UnitTitleUpdate(m) => {
-                if self.update(m.unit_id, |u| u.title = u32::from(m.title_id)) {
+                if self.update(m.unit_id, |u| self.set_unit_title(u, u32::from(m.title_id))) {
                     let player = self.player();
                     let vehicle = player.and_then(|p| self.get(p)).map(|p| p.riding.0).filter(|&v| v != 0);
                     if player == Some(m.unit_id) || vehicle == Some(m.unit_id) {
@@ -168,6 +175,20 @@ impl Units {
             other => return self.apply_hazard(other),
         }
         true
+    }
+
+    /// `FUN_14045b6f0`: a named unit takes the title and its text (`FUN_1403ca8b0`: the row's `localizedTextIdName`
+    /// with the unit as `self`, "" without a row); an unnamed one keeps its title and has its text emptied.
+    pub(crate) fn set_unit_title(&self, u: &mut crate::unit::UnitState, title: u32) {
+        if u.name.is_empty() {
+            if let Some(t) = u.title_text.as_mut() {
+                t.clear();
+            }
+            return;
+        }
+        u.title = title;
+        let text = self.titles.borrow().rows.get(&title).map(|r| weasel_named(&r.name, &[("self", u.name.clone())]));
+        u.title_text = Some(text.unwrap_or_default());
     }
 
     fn player_title_text(&self, id: u32, f: impl FnOnce(&TitleState, &TitleRow) -> String) -> String {

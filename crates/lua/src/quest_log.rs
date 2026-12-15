@@ -532,6 +532,17 @@ impl ApiModule for QuestLogLib {
             "IsInitialized",
             lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.quest_log.borrow().initialized)))?,
         )?;
+        // FUN_14074a670 -> FUN_1405fc680: the active quests with a `Quest2` row that are not contracts.
+        t.set(
+            "GetCount",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).map_or(0, |u| {
+                    let log = u.quest_log.borrow();
+                    let rows = &u.quest_data.quests;
+                    log.active.keys().filter(|id| rows.get(id).is_some_and(|r| r.flags & QUEST_CONTRACT == 0)).count()
+                }))
+            })?,
+        )?;
         // FUN_14074a700: `GameFormula` row 655's `dataint0`, 40 without the row.
         t.set(
             "GetMaxCount",

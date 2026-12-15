@@ -683,14 +683,23 @@ fn title_tables(
 ) -> (HashMap<u32, openstar_lua::TitleRow>, HashMap<u32, String>) {
     let mut rows = HashMap::new();
     if let Some(t) = table(fs, CHARACTER_TITLE) {
-        if let Some([id, category, title, lifetime, flags, schedule]) = columns(
+        if let Some([id, category, name, title, lifetime, flags, schedule]) = columns(
             &t,
             CHARACTER_TITLE,
-            ["ID", "characterTitleCategoryId", "localizedTextIdTitle", "lifeTimeSeconds", "playerTitleFlagsEnum", "scheduleId"],
+            [
+                "ID",
+                "characterTitleCategoryId",
+                "localizedTextIdName",
+                "localizedTextIdTitle",
+                "lifeTimeSeconds",
+                "playerTitleFlagsEnum",
+                "scheduleId",
+            ],
         ) {
             for r in 0..t.row_count {
                 let row = openstar_lua::TitleRow {
                     category: t.u32(r, category),
+                    name: text(t.u32(r, name)),
                     title: text(t.u32(r, title)),
                     lifetime_seconds: t.u32(r, lifetime),
                     flags: t.u32(r, flags),

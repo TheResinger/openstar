@@ -101,6 +101,8 @@ pub struct UnitState {
     pub sex: u32,
     /// The active title (`unit + 0x168`, `CharacterTitle.tbl`), 0 for none.
     pub title: u32,
+    /// The title's text (`unit + 0x170`), unset (nil) until a title is set on a named unit (`character_title`).
+    pub title_text: Option<String>,
     /// The unit's path (`unit + 0x3700`, 0x08B8), [`crate::path::NO_PATH`] until it arrives.
     pub path: u32,
     /// The premium tier (`unit + 0x1b2`): a player's from its 0x0262 body, and 0x097F's for the local player.
@@ -416,6 +418,8 @@ pub enum ClientRequest {
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
     Target(TargetUnitChanged),
+    /// 0x03BF, from `FriendshipLib.GetLocations` (`FUN_14070e070`).
+    FriendshipGetLocations(openstar_wire::FriendshipGetLocationsRequest),
     /// 0x078E, from `CharacterTitle.SetTitle` (`FUN_14072c8c0`).
     SetCharacterTitle(openstar_wire::SetCharacterTitle),
     /// 0x057C, from `GameLib.LeavePendingRemovalInstance` (`FUN_1406f56f0`).

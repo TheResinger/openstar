@@ -239,3 +239,12 @@ fn an_unknown_quest_ends_quest_init() {
     state(&units, 4000, 1);
     assert_eq!(units.quest_state(4000), 0);
 }
+
+#[test]
+fn the_count_leaves_out_contracts_and_quests_without_a_row() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return QuestLib.GetCount()"), ["Integer(0)"]);
+    // 104 is a contract and 555 has no row.
+    init(&units, &[], &[], vec![active(100, 1, 0), active(104, 1, 0), active(105, 1, 0), active(555, 1, 0)]);
+    assert_eq!(eval(&rt, "return QuestLib.GetCount()"), ["Integer(2)"]);
+}

@@ -41,11 +41,11 @@
 //! `+0x6ab8`, `+0x6aa8`: no codecs for their snapshots, so their lists are empty), and the request natives.
 
 use mlua::{Lua, Table, Value};
-use openstar_wire::{AnyMessage, CharacterFriendEntry, CharacterFriendInvite, ItemCharacterIdentity};
+use openstar_wire::{AnyMessage, CharacterFriendEntry, CharacterFriendInvite, FriendshipGetLocationsRequest, ItemCharacterIdentity};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// `CharacterFriendshipType_Friend`.
 pub const TYPE_FRIEND: u32 = 0;
@@ -432,6 +432,36 @@ impl ApiModule for FriendshipLib {
         t.set(
             "IsLoaded",
             lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.friendships.borrow().loaded)))?,
+        )?;
+        // FUN_14070e070: the table's distinct integer values; with 1 to 255 of them, FUN_1405de9c0 sends 0x03BF with
+        // the character identity of each that names a character friend. An id that names none is looked up among
+        // the account friends (`FUN_1405e2000`), which are not tracked, so the account list is empty.
+        t.set(
+            "GetLocations",
+            lua.create_function(|lua, ids: Value| {
+                let mut wanted: Vec<u32> = Vec::new();
+                if let Value::Table(t) = ids {
+                    for pair in t.pairs::<Value, Value>() {
+                        let (_, v) = pair?;
+                        let id = match v {
+                            Value::Integer(i) => i as u32,
+                            Value::Number(n) => n as i64 as u32,
+                            _ => continue,
+                        };
+                        if !wanted.contains(&id) {
+                            wanted.push(id);
+                        }
+                    }
+                }
+                let Some(u) = units(lua).filter(|_| (1..=255).contains(&wanted.len())) else { return Ok(()) };
+                let characters = {
+                    let f = u.friendships.borrow();
+                    wanted.iter().filter_map(|&id| f.friend(id).map(|e| e.character.clone())).collect()
+                };
+                let request = FriendshipGetLocationsRequest { characters, account_friend_uuids: Vec::new() };
+                u.push_request(ClientRequest::FriendshipGetLocations(request));
+                Ok(())
+            })?,
         )?;
         // FUN_14070e2a0 -> FUN_1405e2d90: `{ nPresenceState, strDisplayName, strPublicNote, bIgnoreStrangerInvites,
         // strAwayMsg, strBusyMsg }`; an unset string (a null pointer) leaves its key out. Nothing traced writes the

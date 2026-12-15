@@ -324,6 +324,9 @@ impl ApiModule for GuildLib {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "GuildLib")?;
         t.set("GetGuilds", lua.create_function(|lua, ()| get_guilds(lua))?)?;
+        // `0x14075c270`: whether a guild invite is pending (`DAT_140c7de28`, the inviting guild's id, which 0x0491
+        // GuildInviteNotify sets and the static setup `FUN_140581260` zeroes). 0x0491 is not handled yet, so none is.
+        t.set("IsLoading", lua.create_function(|_, ()| Ok(false))?)?;
         // FUN_14075c2a0: `CanCreate(eGuildType)`, whether the integer reward property `GuildCreate` (21) for object
         // 0 plus the one for the guild type (`FUN_1403abfe0`) is non-zero.
         t.set(

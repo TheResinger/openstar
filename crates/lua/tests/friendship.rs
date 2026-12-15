@@ -138,3 +138,26 @@ fn the_personal_status_from_its_snapshot_and_flags() {
     units.apply(&AnyMessage::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate { flags: 1 }));
     assert_eq!(eval(&rt, "return FriendshipLib.GetPersonalStatus().bIgnoreStrangerInvites"), "MultiValue([Boolean(false)])");
 }
+
+#[test]
+fn locations_are_asked_for_the_named_character_friends() {
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    // No ids: nothing is sent.
+    eval(&rt, "FriendshipLib.GetLocations({})");
+    assert!(units.drain_requests().is_empty());
+    units.apply(&AnyMessage::FriendshipSnapshot(FriendshipSnapshot { entries: vec![entry(5, 10, 0, ""), entry(6, 11, 0, "")] }));
+    // Repeated ids count once; an id that names no friend adds nothing.
+    eval(&rt, "FriendshipLib.GetLocations({2, 2, 9})");
+    let sent: Vec<_> = units
+        .drain_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            ClientRequest::FriendshipGetLocations(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].characters, vec![ItemCharacterIdentity { realm_id: 1, character_id: 11 }]);
+    assert!(sent[0].account_friend_uuids.is_empty());
+}
