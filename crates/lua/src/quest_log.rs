@@ -605,6 +605,21 @@ impl Units {
         out
     }
 
+    /// The level differential table's lookup (`DAT_140c65a10` vtable `+0x10`, `0x1404cd1b0`): `con - level`,
+    /// clamped to the least and greatest `levelDifferentialValue`, names the `LevelDifferentialAttribute.tbl` row
+    /// with that value; its ID, 1 when none has it.
+    pub fn level_differential(&self, level: u32, con: u32) -> u32 {
+        let rows = &self.quest_data.level_differentials;
+        let (min, max) = rows.iter().fold((i32::MAX, i32::MIN), |(lo, hi), r| (lo.min(r.value), hi.max(r.value)));
+        let mut diff = (con as i32).wrapping_sub(level as i32);
+        if diff >= min {
+            diff = diff.min(max);
+        } else {
+            diff = min;
+        }
+        rows.iter().find(|r| r.value == diff).map_or(1, |r| r.id)
+    }
+
     /// `Quest:CalcRewardXP` (`FUN_1405534b0`): the XP the quest gives the player.
     ///
     /// The level differential (`DAT_140c65a10` vtable `+0x10`) is the quest's `conLevel` minus the player's level
@@ -620,14 +635,7 @@ impl Units {
         let level = if player.scaled_level != 0 { player.scaled_level } else { player.level };
         let Some(&base) = data.quest_xp_per_level.get(&row.con_level) else { return 0 };
         let rows = &data.level_differentials;
-        let (min, max) = rows.iter().fold((i32::MAX, i32::MIN), |(lo, hi), r| (lo.min(r.value), hi.max(r.value)));
-        let mut diff = (row.con_level as i32).wrapping_sub(level as i32);
-        if diff >= min {
-            diff = diff.min(max);
-        } else {
-            diff = min;
-        }
-        let id = rows.iter().find(|r| r.value == diff).map_or(1, |r| r.id);
+        let id = self.level_differential(level, row.con_level);
         if id >= 10 {
             return 0;
         }
@@ -1087,7 +1095,6 @@ fn episode_of(v: &Value) -> Option<u32> {
 
 /// The `Game.Episode` methods the client registers (`0x140c5ecd0`) that are not built here.
 const EPISODE_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetColoredDifficulty", 0x14072da50),
     ("GetZoneId", 0x14072db70),
     ("GetZoneName", 0x14072dbd0),
     ("GetVisibleQuests", 0x14072dc90),
@@ -1158,6 +1165,15 @@ impl UserData for LuaEpisode {
         m.add_function("GetConLevel", |lua, this: Value| {
             let Some(id) = episode_of(&this) else { return Ok(None) };
             Ok(Some(units(lua).map_or(0, |u| u.episode_con_level(id))))
+        });
+        // FUN_14072da50: the level differential (`DAT_140c65a10` vtable `+0x10`) of the player's level
+        // (`unit + 0x3c`, else `+0x38`) against the con level; nil without a player.
+        m.add_function("GetColoredDifficulty", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(player) = u.player().and_then(|p| u.get(p)) else { return Ok(None) };
+            let level = if player.scaled_level != 0 { player.scaled_level } else { player.level };
+            Ok(Some(u.level_differential(level, u.episode_con_level(id))))
         });
         // FUN_14072ed60: the hub for the player's faction (vtable `+0x80`) when `QuestHub.tbl` has it, else nil.
         m.add_function("GetHub", |lua, this: Value| {

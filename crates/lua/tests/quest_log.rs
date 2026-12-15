@@ -741,3 +741,37 @@ fn an_episodes_con_level_is_the_lowest_of_its_quests() {
         .unwrap();
     assert_eq!(eval(&rt, "return E6:GetConLevel()"), ["Integer(9)"]);
 }
+
+#[test]
+fn an_episodes_colored_difficulty_is_its_level_differential_row() {
+    use openstar_lua::quest_log::LevelDifferentialRow;
+    use openstar_lua::UnitState;
+
+    let mut d = data();
+    d.quests.insert(102, QuestRow { con_level: 7, ..quest(&[], 0) });
+    d.quests.insert(103, QuestRow { con_level: 9, ..quest(&[], 0) });
+    d.quests.insert(106, QuestRow { con_level: 8, repeat_period: 1, ..quest(&[], 0) });
+    d.quests.insert(107, QuestRow { con_level: 8, ..quest(&[900, 903], 0) });
+    d.level_differentials = vec![
+        LevelDifferentialRow { id: 4, value: -1, quest_xp: 0.5 },
+        LevelDifferentialRow { id: 5, value: 0, quest_xp: 1.0 },
+        LevelDifferentialRow { id: 6, value: 2, quest_xp: 1.25 },
+    ];
+    let (rt, units) = runtime_with(d);
+    init(&units, &[], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 6 then E6 = e end end")
+        .unwrap();
+    // No player: nil.
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Nil"]);
+    // Con level 7 at level 7 is 0 (ID 5); at 1, +6 clamps to 2 (ID 6); scaled to 8, -1 (ID 4).
+    units.insert(1, UnitState { level: 7, ..UnitState::default() });
+    units.set_player(Some(1));
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(5)"]);
+    units.update(1, |u| u.level = 1);
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(6)"]);
+    units.update(1, |u| u.scaled_level = 8);
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(4)"]);
+    // A value between the rows (+1 at level 6) names none: ID 1.
+    units.update(1, |u| u.scaled_level = 6);
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(1)"]);
+}
