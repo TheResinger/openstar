@@ -72,6 +72,8 @@ fn get_residence_returns_nothing_without_a_plot() {
     assert!(units.drain_requests().is_empty());
     let r = rt.eval("t", "return require('HousingLib').IsOnMyResidence()").unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Boolean(false)])");
+    let r = rt.eval("t", "return require('HousingLib').IsOnMyCommunity()").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Boolean(false)])");
 }
 
 #[test]

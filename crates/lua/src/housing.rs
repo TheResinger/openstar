@@ -31,6 +31,9 @@
 //! - `IsOnMyResidence()` (`FUN_140731ad0`): whether the current plot's owner (`+0x20`) is the player
 //!   (`DAT_140c635f0 + 0x16a0`); false with no plot.
 //!
+//! - `IsOnMyCommunity()` (`0x140731b30`): whether a listed residence of type 5 belongs to the player's community
+//!   (guild type 7); the residence list (`DAT_140c7dfc0`) is never filled here, so false.
+//!
 //! Not yet: the plots, residences and the other natives; 0x04DF's removal of the own residence.
 
 use std::cell::Cell;
@@ -145,6 +148,10 @@ impl ApiModule for HousingLib {
         // FUN_140731ad0: whether the current plot (`FUN_1405b1510`)'s owner at `+0x20` is the player's id at
         // `DAT_140c635f0 + 0x16a0`; false with no plot, which is always the case here.
         t.set("IsOnMyResidence", lua.create_function(|_, ()| Ok(false))?)?;
+        // 0x140731b30: with a community among the guilds (`DAT_140c7de18`, type 7 at `+0x10`), whether a listed
+        // residence (`DAT_140c7dfc0`..`DAT_140c7dfc8`) of type 5 (`+0x30`) belongs to it (`+0x28` against the
+        // community's id); false otherwise. No residences are ever listed here, so false.
+        t.set("IsOnMyCommunity", lua.create_function(|_, ()| Ok(false))?)?;
         t.set(
             "RefreshUI",
             lua.create_function(|lua, ()| {
