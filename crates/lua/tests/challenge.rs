@@ -17,6 +17,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         zone: 5,
         tier_counts: vec![1, 2, 3],
         name: name.into(),
+        description: "Kill them".into(),
         location_name: "Hill".into(),
     };
     let tables = ChallengeTables {
@@ -119,13 +120,13 @@ fn the_getters_read_the_entry_and_definition() {
             &format!(
                 "local c = ChallengesLib.GetActiveChallengeList()[{id}] \
                  return c:GetTimer(), c:GetDuration(), tostring(c:IsInCooldown()), c:GetCurrentTier(), \
-                 c:GetCompletionCount(), c:GetCompletionTotal(), tostring(c:IsTimeTiered()), c:GetName()"
+                 c:GetCompletionCount(), c:GetCompletionTotal(), tostring(c:IsTimeTiered()), c:GetName() .. '/' .. c:GetDescription()"
             ),
         )
     };
-    assert_eq!(get(100), "Number(60.000003814697266) Number(120.00000762939453) String(\"false\") Integer(2) Integer(4) Integer(-1) String(\"true\") String(\"Kill\")");
-    assert_eq!(get(102), "Integer(5) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Ride\")");
-    assert_eq!(get(101), "Integer(0) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Collect\")");
+    assert_eq!(get(100), "Number(60.000003814697266) Number(120.00000762939453) String(\"false\") Integer(2) Integer(4) Integer(-1) String(\"true\") String(\"Kill/Kill them\")");
+    assert_eq!(get(102), "Integer(5) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Ride/Kill them\")");
+    assert_eq!(get(101), "Integer(0) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Collect/Kill them\")");
 }
 
 #[test]

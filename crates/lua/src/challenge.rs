@@ -46,6 +46,8 @@ pub struct ChallengeDef {
     pub tier_counts: Vec<u32>,
     /// `+0x44`: `localizedTextIdName`'s text.
     pub name: String,
+    /// `+0x48`: `localizedTextIdProgress`'s text, empty for none.
+    pub description: String,
     /// `+0x50`: `localizedTextIdLocation`'s text, empty for none.
     pub location_name: String,
 }
@@ -234,6 +236,12 @@ impl UserData for LuaChallenge {
             t.set("strSubZoneName", zone_name(lua, d.restriction_zone))?;
             Ok(Some(t))
         });
+        // FUN_140685db0: `localizedTextIdProgress`'s text through the client's text formatter, "" with no player.
+        // PROVISIONAL: the formatter (`FUN_1400b6f30`, vtable `PTR_FUN_140b69230`) is given no arguments and the
+        // texts sampled have no tokens, so the text is returned as it is.
+        m.add_function("GetDescription", |lua, this: Value| {
+            Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.description))
+        });
         // FUN_140685cf0: the name's text, "" with no player.
         m.add_function("GetName", |lua, this: Value| Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.name)));
         for &(name, addr) in CHALLENGE_NOT_BUILT {
@@ -252,7 +260,6 @@ const CHALLENGE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetLastRewardTier", 0x1406857d0),
     ("GetRewardTrack", 0x1406858d0),
     ("IsFullyComplete", 0x140685be0),
-    ("GetDescription", 0x140685db0),
     ("GetStartLocationRestrictionId", 0x140686240),
     ("GetAllTierCounts", 0x1406864e0),
     ("NeedsHintArrow", 0x140686730),
