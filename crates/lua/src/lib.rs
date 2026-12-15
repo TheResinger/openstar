@@ -48,6 +48,7 @@ pub mod collectibles;
 pub mod csi;
 pub mod hazard;
 pub mod chat;
+mod stored;
 pub mod live_event;
 pub mod content_finder;
 pub mod tutorial;

@@ -21,12 +21,13 @@
 //! ([`WINDOW_CLASS_METHODS`]). Behaviour not confirmed by decompilation is
 //! marked **PROVISIONAL**.
 
+use crate::stored::Stored;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use mlua::{
-    AnyUserData, Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData,
+    Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData,
     UserDataMethods, Value, Variadic,
 };
 use openstar_ui::aml::{self, Paragraph, Run};
@@ -52,13 +53,14 @@ pub struct UiHost {
     /// `LoadForm` handler tables; a window's `handler` key is index + 1.
     handlers: RefCell<Vec<(Table, Option<AddonId>)>>,
     /// `Window:SetData`.
-    data: RefCell<HashMap<WindowId, Value>>,
+    data: RefCell<HashMap<WindowId, Stored>>,
     /// Other per-window values scripts set and read back.
-    props: RefCell<HashMap<(WindowId, &'static str), Value>>,
+    props: RefCell<HashMap<(WindowId, &'static str), Stored>>,
     /// Grid cell Lua data, by (window, row, column), 1-based.
-    cells: RefCell<HashMap<(WindowId, usize, usize), Value>>,
-    /// The userdata of each live window.
-    cache: RefCell<HashMap<WindowId, AnyUserData>>,
+    cells: RefCell<HashMap<(WindowId, usize, usize), Stored>>,
+    /// The userdata of each live window, in the registry (`stored`): there can be more windows than mlua has
+    /// reference slots.
+    cache: RefCell<HashMap<WindowId, mlua::RegistryKey>>,
     /// `XmlDoc:RegisterCallback` calls waiting for the next dispatch.
     doc_callbacks: RefCell<Vec<(Table, String, Option<AddonId>)>>,
     warned: RefCell<HashSet<String>>,
@@ -167,11 +169,11 @@ pub fn wnd_value(lua: &Lua, id: WindowId) -> mlua::Result<Value> {
     if !ui.tree.borrow().contains(id) {
         return Ok(Value::Nil);
     }
-    if let Some(ud) = ui.cache.borrow().get(&id) {
-        return Ok(Value::UserData(ud.clone()));
+    if let Some(key) = ui.cache.borrow().get(&id) {
+        return lua.registry_value(key);
     }
     let ud = lua.create_userdata(Wnd(id))?;
-    ui.cache.borrow_mut().insert(id, ud.clone());
+    ui.cache.borrow_mut().insert(id, lua.create_registry_value(&ud)?);
     Ok(Value::UserData(ud))
 }
 
@@ -244,13 +246,13 @@ fn with_tree<R>(lua: &Lua, f: impl FnOnce(&mut WindowTree, &UiHost) -> R) -> mlu
 }
 
 fn get_prop(lua: &Lua, id: WindowId, key: &'static str) -> mlua::Result<Value> {
-    Ok(ui(lua)?.props.borrow().get(&(id, key)).cloned().unwrap_or(Value::Nil))
+    ui(lua)?.props.borrow().get(&(id, key)).map_or(Ok(Value::Nil), |v| v.get(lua))
 }
 
 fn set_prop(lua: &Lua, id: WindowId, key: &'static str, v: Value) -> mlua::Result<()> {
     let ui = ui(lua)?;
     if ui.tree.borrow().contains(id) {
-        ui.props.borrow_mut().insert((id, key), v);
+        ui.props.borrow_mut().insert((id, key), Stored::new(lua, v)?);
     }
     Ok(())
 }
@@ -1325,9 +1327,16 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let ids = ui.tree.borrow().descendants(this.0);
         let found = {
             let map = ui.data.borrow();
-            ids.into_iter()
-                .skip(1)
-                .find(|id| map.get(id).is_some_and(|v| *v == data))
+            let mut found = None;
+            for id in ids.into_iter().skip(1) {
+                if let Some(v) = map.get(&id) {
+                    if v.get(lua)? == data {
+                        found = Some(id);
+                        break;
+                    }
+                }
+            }
+            found
         };
         match found {
             Some(id) => wnd_value(lua, id),
@@ -1375,12 +1384,12 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
 
     // --- data ---
     m.add_method("GetData", |lua, this, ()| {
-        Ok(ui(lua)?.data.borrow().get(&this.0).cloned().unwrap_or(Value::Nil))
+        ui(lua)?.data.borrow().get(&this.0).map_or(Ok(Value::Nil), |v| v.get(lua))
     });
     m.add_method("SetData", |lua, this, v: Value| {
         let ui = ui(lua)?;
         if ui.tree.borrow().contains(this.0) {
-            ui.data.borrow_mut().insert(this.0, v);
+            ui.data.borrow_mut().insert(this.0, Stored::new(lua, v)?);
         }
         Ok(())
     });
@@ -2109,7 +2118,7 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 Some(g.rows.len())
             })?;
             if let (Some(r), false) = (row, data.is_nil()) {
-                ui(lua)?.cells.borrow_mut().insert((this.0, r, 1), data);
+                ui(lua)?.cells.borrow_mut().insert((this.0, r, 1), Stored::new(lua, data)?);
             }
             Ok(row)
         },
@@ -2253,18 +2262,18 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 }
             })?;
             if ok.is_some() && !data.is_nil() {
-                ui(lua)?.cells.borrow_mut().insert((this.0, row, col), data);
+                ui(lua)?.cells.borrow_mut().insert((this.0, row, col), Stored::new(lua, data)?);
             }
             Ok(())
         },
     );
     m.add_method("SetCellLuaData", |lua, this, (row, col, data): (usize, usize, Value)| {
-        ui(lua)?.cells.borrow_mut().insert((this.0, row, col), data);
+        ui(lua)?.cells.borrow_mut().insert((this.0, row, col), Stored::new(lua, data)?);
         Ok(())
     });
     for name in ["GetCellData", "GetCellLuaData"] {
         m.add_method(name, |lua, this, (row, col): (usize, usize)| {
-            Ok(ui(lua)?.cells.borrow().get(&(this.0, row, col)).cloned().unwrap_or(Value::Nil))
+            ui(lua)?.cells.borrow().get(&(this.0, row, col)).map_or(Ok(Value::Nil), |v| v.get(lua))
         });
     }
     for name in [
