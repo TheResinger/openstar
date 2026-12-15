@@ -296,6 +296,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::CancelTrade(m) => net.send(&m),
         ClientRequest::RequestOwnedItemAuctions(m) => net.send(&m),
         ClientRequest::PvpLeaderboard(m) => net.send(&m),
+        ClientRequest::ArchiveSetViewed(m) => net.send(&m),
         ClientRequest::RequestOwnedCommodityOrders(m) => net.send(&m),
         ClientRequest::RequestCreddExchangeInfo(m) => net.send(&m),
     }

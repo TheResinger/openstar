@@ -18,27 +18,85 @@
 //! **PROVISIONAL**: an article's entry `n` is taken to exist when its `archiveEntryId<n>` is not 0; the
 //! definition's lookup (its `+0x18` virtual) is not traced.
 //!
-//! Not yet: the objects' getters and the library's other natives.
+//! The article object's getters (`FUN_14066b300` ..) look the article up in the archive and, all but `GetTitle`,
+//! need it unlocked; `SetViewed` (`FUN_14066c1a0`) marks it read and sends 0x0105. An entry object finds its
+//! article through the definitions' entry map (`FUN_14066dab0`) and its slot's bits in that article's masks.
+//!
+//! Not yet: the links, chat links and the entries' styles and images.
 
 use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use openstar_wire::AnyMessage;
+use openstar_wire::{AnyMessage, GalacticArchiveSetViewed};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// The unlocked mask's bit for the article itself.
 const ARTICLE_UNLOCKED: u32 = 0x8000_0000;
+/// The unlocked mask's bit for the article having been read (the entry's `+0x50` virtual, `0x14049b020`).
+const ARTICLE_VIEWED: u32 = 0x4000_0000;
+/// `archiveEntryFlags` bit 0: the entry has a Scientist text.
+const ENTRY_SCIENTIST_TEXT: u32 = 1;
+/// `archiveEntryFlags` bit 1: the entry is left out of `GetEntries` until unlocked.
+const ENTRY_HIDDEN: u32 = 2;
+/// The path manager's `+0x08` for the Scientist.
+const PATH_SCIENTIST: u32 = 2;
 
-/// What the archive reads of `ArchiveArticle.tbl`: each article's `archiveEntryId00..15`; and the
-/// `ArchiveCategory.tbl` names.
+/// One `ArchiveArticle.tbl` row (`DAT_140c65998`), as the archive and the article object read it.
+#[derive(Debug, Clone, Default)]
+pub struct ArticleRow {
+    /// `archiveEntryId00..15` (`+0x2c`): slot `n` is bit `n` of the masks.
+    pub entries: [u32; 16],
+    /// `localizedTextIdTitle` (`+0x10`) as text.
+    pub title: String,
+    /// `localizedTextIdText00..05` (`+0x14`) as texts, up to the first missing one.
+    pub text: Vec<String>,
+    /// `creature2IdPortrait` (`+0x04`).
+    pub creature: u32,
+    /// `iconAssetPath` (`+0x08`).
+    pub icon: String,
+    /// `archiveCategoryId00..02` (`+0x70`).
+    pub categories: [u32; 3],
+    /// `worldZoneId` (`+0x80`).
+    pub world_zone: u32,
+    /// `characterTitleIdReward` (`+0x84`).
+    pub title_reward: u32,
+}
+
+/// One `ArchiveEntry.tbl` row.
+#[derive(Debug, Clone, Default)]
+pub struct EntryRow {
+    /// `localizedTextIdHeading` (`+0x04`) as text.
+    pub heading: String,
+    /// `localizedTextIdText00..05` (`+0x08`), up to the first missing one.
+    pub text: Vec<String>,
+    /// `localizedTextIdTextScientist00..05` (`+0x20`), up to the first missing one.
+    pub scientist_text: Vec<String>,
+    /// `archiveEntryFlags` (`+0x54`): bit 0 the Scientist text, bit 1 hidden until unlocked.
+    pub flags: u32,
+}
+
+/// What the archive reads of `ArchiveArticle.tbl`, `ArchiveEntry.tbl` and `ArchiveCategory.tbl`.
 #[derive(Debug, Clone, Default)]
 pub struct ArchiveTables {
-    pub articles: HashMap<u32, [u32; 16]>,
-    /// Each `ArchiveCategory.tbl` row's `localizedTextId` text, in row order.
-    pub categories: Vec<String>,
+    pub articles: HashMap<u32, ArticleRow>,
+    pub entries: HashMap<u32, EntryRow>,
+    /// Each `ArchiveCategory.tbl` row's `ID` and `localizedTextId` text, in row order.
+    pub categories: Vec<(u32, String)>,
+}
+
+impl ArchiveTables {
+    /// The article listing entry `entry` and its slot (the definitions' entry map, `DAT_140c65998 + 0x30`, which
+    /// `FUN_14066dab0` reads). **PROVISIONAL**: two entries are listed by two articles each; the lowest article id
+    /// is taken, as the map's fill order is not traced.
+    pub fn entry_article(&self, entry: u32) -> Option<(u32, usize)> {
+        self.articles
+            .iter()
+            .filter_map(|(&id, row)| row.entries.iter().position(|&e| e == entry).map(|slot| (id, slot)))
+            .min()
+    }
 }
 
 /// An article the server has sent: its unlocked and viewed masks.
@@ -70,7 +128,7 @@ impl Units {
             }
             AnyMessage::GalacticArchiveArticleUpdate(m) => {
                 let id = u32::from(m.article_id);
-                let Some(entries) = self.archive_tables.articles.get(&id).copied() else {
+                let Some(entries) = self.archive_tables.articles.get(&id).map(|a| a.entries) else {
                     // FUN_14049a860 returns without a definition.
                     return true;
                 };
@@ -104,6 +162,75 @@ impl Units {
     }
 }
 
+impl Units {
+    /// The article `id`'s row and masks, when there is a player and the server has sent the article: the
+    /// archive's lookup (`FUN_14048d310`) every article getter starts from.
+    fn sent_article(&self, id: u32) -> Option<(&ArticleRow, ArchiveState)> {
+        self.player()?;
+        let state = self.archive.borrow().get(&id).copied()?;
+        Some((self.archive_tables.articles.get(&id)?, state))
+    }
+
+    /// The same, only for an unlocked article (the entry's `+0x48` virtual).
+    fn unlocked_article(&self, id: u32) -> Option<(&ArticleRow, ArchiveState)> {
+        self.sent_article(id).filter(|(_, s)| s.unlocked & ARTICLE_UNLOCKED != 0)
+    }
+
+    /// `GalacticArchiveArticle:SetViewed` (`FUN_14066c1a0`): for an unlocked article not yet read, or whose
+    /// viewed mask lags the unlocked one, marks both masks and sends 0x0105 GalacticArchiveSetViewed.
+    pub fn set_article_viewed(&self, id: u32) {
+        if self.player().is_none() {
+            return;
+        }
+        {
+            let mut archive = self.archive.borrow_mut();
+            let Some(s) = archive.get_mut(&id) else { return };
+            if s.unlocked & ARTICLE_UNLOCKED == 0 || (s.unlocked & ARTICLE_VIEWED != 0 && s.viewed == s.unlocked) {
+                return;
+            }
+            s.viewed |= s.unlocked | ARTICLE_VIEWED;
+            s.unlocked |= ARTICLE_VIEWED;
+        }
+        let Ok(article_id) = u16::try_from(id) else { return };
+        self.push_request(ClientRequest::ArchiveSetViewed(GalacticArchiveSetViewed { article_id }));
+    }
+
+    /// Entry `entry`'s row, slot and its article's masks, when there is a player and the server has sent the
+    /// article that lists it (`FUN_14066dab0`).
+    fn sent_entry(&self, entry: u32) -> Option<(&EntryRow, usize, ArchiveState)> {
+        self.player()?;
+        let row = self.archive_tables.entries.get(&entry)?;
+        let (article, slot) = self.archive_tables.entry_article(entry)?;
+        let state = self.archive.borrow().get(&article).copied()?;
+        Some((row, slot, state))
+    }
+
+    /// An unlocked article's entries for `GetEntries` (`FUN_14066b6f0`): those unlocked (the entry's `+0x58`
+    /// virtual, `FUN_14049b030`) or not hidden until then (`archiveEntryFlags` bit 1). **PROVISIONAL**: in entry
+    /// id order; the definition's entry map is taken to be keyed by id.
+    pub fn article_entries(&self, id: u32) -> Vec<u32> {
+        let Some((row, state)) = self.unlocked_article(id) else { return Vec::new() };
+        let mut out: Vec<u32> = row
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|&(slot, &e)| {
+                let Some(entry) = self.archive_tables.entries.get(&e) else { return false };
+                state.unlocked & (1 << slot) != 0 || entry.flags & ENTRY_HIDDEN == 0
+            })
+            .map(|(_, &e)| e)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// A unit-less getter's value: `f` over the store, else `default`.
+fn with_units<T>(lua: &Lua, default: T, f: impl FnOnce(&Units) -> Option<T>) -> T {
+    units(lua).and_then(|u| f(&u)).unwrap_or(default)
+}
+
 /// A `Game.GalacticArchiveArticle` object: an `ArchiveArticle.tbl` id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaArchiveArticle(pub u32);
@@ -128,6 +255,66 @@ impl UserData for LuaArchiveArticle {
         m.add_meta_function("__eq", |_, (a, b): (Value, Value)| {
             Ok(matches!((article_of(&a), article_of(&b)), (Some(a), Some(b)) if a == b))
         });
+        // FUN_14066b300: the title of an article the server has sent, unlocked or not; else "".
+        m.add_method("GetTitle", |lua, this, ()| {
+            Ok(with_units(lua, String::new(), |u| u.sent_article(this.0).map(|(a, _)| a.title.clone())))
+        });
+        // FUN_14066b3e0: an unlocked article's texts run together; else "".
+        m.add_method("GetText", |lua, this, ()| {
+            Ok(with_units(lua, String::new(), |u| u.unlocked_article(this.0).map(|(a, _)| a.text.concat())))
+        });
+        // FUN_14066b6f0: an unlocked article's entries, as entry objects (FUN_140433000).
+        m.add_method("GetEntries", |lua, this, ()| {
+            let ids = with_units(lua, Vec::new(), |u| Some(u.article_entries(this.0)));
+            lua.create_sequence_from(ids.into_iter().map(LuaArchiveEntry))
+        });
+        // FUN_14066bb20: the `WorldZone.tbl` row's name (FUN_14024db80), "" without a row or an unlocked article.
+        m.add_method("GetWorldZone", |lua, this, ()| {
+            Ok(with_units(lua, String::new(), |u| {
+                let (a, _) = u.unlocked_article(this.0)?;
+                Some(u.world_zones.get(&a.world_zone).map(|z| z.name.clone()).unwrap_or_default())
+            }))
+        });
+        // FUN_14066bd30: category name -> 1-based index over the `ArchiveCategory.tbl` rows found; nil for a
+        // locked article.
+        m.add_method("GetCategories", |lua, this, ()| {
+            let Some(u) = units(lua) else { return Ok(Value::Nil) };
+            let Some((a, _)) = u.unlocked_article(this.0) else { return Ok(Value::Nil) };
+            let t = lua.create_table()?;
+            let mut index = 1;
+            for id in a.categories {
+                if let Some((_, name)) = u.archive_tables.categories.iter().find(|(c, _)| *c == id) {
+                    t.set(name.as_str(), index)?;
+                    index += 1;
+                }
+            }
+            Ok(Value::Table(t))
+        });
+        // FUN_14066bf10: `iconAssetPath`, nil for a locked article.
+        m.add_method("GetHeaderIcon", |lua, this, ()| {
+            Ok(units(lua).and_then(|u| u.unlocked_article(this.0).map(|(a, _)| a.icon.clone())))
+        });
+        // FUN_14066c040: `creature2IdPortrait`, nil for a locked article.
+        m.add_method("GetHeaderCreature", |lua, this, ()| {
+            Ok(units(lua).and_then(|u| u.unlocked_article(this.0).map(|(a, _)| a.creature)))
+        });
+        // FUN_14066c0f0: an unlocked article's read bit (bit 30 of the unlocked mask); false otherwise.
+        m.add_method("IsViewed", |lua, this, ()| {
+            Ok(with_units(lua, false, |u| u.unlocked_article(this.0).map(|(_, s)| s.unlocked & ARTICLE_VIEWED != 0)))
+        });
+        // FUN_14066c1a0.
+        m.add_method("SetViewed", |lua, this, ()| {
+            if let Some(u) = units(lua) {
+                u.set_article_viewed(this.0);
+            }
+            Ok(())
+        });
+        // FUN_14066c540: the `characterTitleIdReward` as a `Game.CharacterTitle` (FUN_14066db90), nil for none or a
+        // locked article.
+        m.add_method("GetCompletionTitle", |lua, this, ()| {
+            let id = units(lua).and_then(|u| u.unlocked_article(this.0).map(|(a, _)| a.title_reward));
+            Ok(id.filter(|&t| t != 0).map(crate::character_title::CharacterTitle))
+        });
         for &(name, addr) in ARTICLE_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!(
@@ -144,6 +331,31 @@ impl UserData for LuaArchiveEntry {
         m.add_meta_function("__eq", |_, (a, b): (Value, Value)| {
             Ok(matches!((entry_of(&a), entry_of(&b)), (Some(a), Some(b)) if a == b))
         });
+        // FUN_14066cb20: the heading, once the server has sent the entry's article; else "".
+        m.add_method("GetTitle", |lua, this, ()| {
+            Ok(with_units(lua, String::new(), |u| u.sent_entry(this.0).map(|(e, _, _)| e.heading.clone())))
+        });
+        // FUN_14066cc50: an unlocked entry's texts run together (FUN_14066a9b0), the Scientist texts for a
+        // Scientist (`DAT_140c65970 + 0x08` == 2) when `archiveEntryFlags` bit 0 is set; else "".
+        m.add_method("GetText", |lua, this, ()| {
+            Ok(with_units(lua, String::new(), |u| {
+                let (e, slot, s) = u.sent_entry(this.0)?;
+                if s.unlocked & (1 << slot) == 0 {
+                    return None;
+                }
+                let scientist = u.paths().is_some_and(|p| p.active == PATH_SCIENTIST);
+                let texts = if scientist && e.flags & ENTRY_SCIENTIST_TEXT != 0 { &e.scientist_text } else { &e.text };
+                Some(texts.concat())
+            }))
+        });
+        // FUN_14066d0c0: the entry's slot in its article's unlocked mask (the `+0x58` virtual, FUN_14049b030).
+        m.add_method("IsUnlocked", |lua, this, ()| {
+            Ok(with_units(lua, false, |u| u.sent_entry(this.0).map(|(_, slot, s)| s.unlocked & (1 << slot) != 0)))
+        });
+        // FUN_14066d1a0: the same slot in the viewed mask (the `+0x60` virtual, FUN_14049b070).
+        m.add_method("IsViewed", |lua, this, ()| {
+            Ok(with_units(lua, false, |u| u.sent_entry(this.0).map(|(_, slot, s)| s.viewed & (1 << slot) != 0)))
+        });
         for &(name, addr) in ENTRY_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!(
@@ -156,31 +368,17 @@ impl UserData for LuaArchiveEntry {
 
 /// The `Game.GalacticArchiveArticle` methods not built here.
 const ARTICLE_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetTitle", 0x14066b300),
-    ("GetText", 0x14066b3e0),
     ("GetLinkName", 0x14066b5b0),
-    ("GetEntries", 0x14066b6f0),
     ("GetIcon", 0x14066b920),
     ("GetCreaturePortrait", 0x14066ba60),
-    ("GetWorldZone", 0x14066bb20),
     ("IsComplete", 0x14066bc80),
-    ("GetCategories", 0x14066bd30),
-    ("GetHeaderIcon", 0x14066bf10),
-    ("GetHeaderCreature", 0x14066c040),
-    ("IsViewed", 0x14066c0f0),
-    ("SetViewed", 0x14066c1a0),
     ("GetLinks", 0x14066c250),
-    ("GetCompletionTitle", 0x14066c540),
     ("GetChatLinkString", 0x14066c620),
 ];
 
 /// The `Game.GalacticArchiveEntry` methods not built here.
 const ENTRY_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetTitle", 0x14066cb20),
-    ("GetText", 0x14066cc50),
     ("GetScientistText", 0x14066ce50),
-    ("IsUnlocked", 0x14066d0c0),
-    ("IsViewed", 0x14066d1a0),
     ("GetProgress", 0x14066d280),
     ("GetArticle", 0x14066d360),
     ("GetHeaderStyle", 0x14066d430),
@@ -211,7 +409,9 @@ impl ApiModule for GalacticArchiveArticleLib {
         t.set(
             "GetAllCategories",
             lua.create_function(|lua, ()| {
-                let names = units(lua).map(|u| u.archive_tables.categories.clone()).unwrap_or_default();
+                let names: Vec<String> = units(lua)
+                    .map(|u| u.archive_tables.categories.iter().map(|(_, n)| n.clone()).collect())
+                    .unwrap_or_default();
                 lua.create_sequence_from(names)
             })?,
         )?;

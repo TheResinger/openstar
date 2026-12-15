@@ -412,7 +412,7 @@ pub struct Units {
     pub(crate) primal_matrix: crate::primal_matrix::PrimalMatrixTables,
     /// The nodes' saved ranks from 0x06DF (store record `+0x40`), by node id.
     pub(crate) primal_matrix_ranks: RefCell<HashMap<u32, u8>>,
-    /// `ArchiveArticle.tbl` entry ids (`DAT_140c65998`, `crate::galactic_archive`).
+    /// The archive's article, entry and category rows (`DAT_140c65998`, `crate::galactic_archive`).
     pub(crate) archive_tables: crate::galactic_archive::ArchiveTables,
     /// The Galactic Archive's articles (`DAT_140c65990`, `crate::galactic_archive`).
     pub(crate) archive: RefCell<crate::galactic_archive::Archive>,
@@ -465,6 +465,8 @@ pub enum ClientRequest {
     RequestCreddExchangeInfo(openstar_wire::RequestCREDDExchangeInfo),
     /// 0x0799, from `LeaderboardLib.GetLeaderboard` for a stale PvP board (`FUN_1404d3b40`).
     PvpLeaderboard(openstar_wire::PvpLeaderboardRequest),
+    /// 0x0105, from `GalacticArchiveArticle:SetViewed` (`FUN_14066c1a0`).
+    ArchiveSetViewed(openstar_wire::GalacticArchiveSetViewed),
 }
 
 impl Units {

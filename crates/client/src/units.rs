@@ -80,6 +80,7 @@ const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
+const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
@@ -198,7 +199,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
     let mut hazards = Vec::new();
-    let mut archive_categories = Vec::new();
+    let mut archive = openstar_lua::galactic_archive::ArchiveTables::default();
     let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
     let mut chat_channels = Vec::new();
@@ -238,7 +239,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
-                archive_categories = archive_category_names(fs, &text);
+                archive = archive_tables(fs, &text);
                 quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
@@ -306,10 +307,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
         .with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
         .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
-        .with_archive_tables(openstar_lua::galactic_archive::ArchiveTables {
-            categories: archive_categories,
-            ..fs.map(archive_tables).unwrap_or_default()
-        })
+        .with_archive_tables(archive)
         .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
@@ -984,15 +982,77 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
     out
 }
 
-/// `ArchiveArticle.tbl`'s rows (`DAT_140c65998`) and their `archiveEntryId00..15`, which 0x0104 checks articles
-/// against.
-fn archive_tables(fs: &FileSystem) -> openstar_lua::galactic_archive::ArchiveTables {
-    let mut out = openstar_lua::galactic_archive::ArchiveTables::default();
-    let Some(t) = table(fs, ARCHIVE_ARTICLE) else { return out };
-    let names: [String; 16] = std::array::from_fn(|i| format!("archiveEntryId{i:02}"));
-    let Some([id]) = columns(&t, ARCHIVE_ARTICLE, ["ID"]) else { return out };
-    let Some(entries) = columns(&t, ARCHIVE_ARTICLE, names.each_ref().map(String::as_str)) else { return out };
-    out.articles = (0..t.row_count).map(|r| (t.u32(r, id), entries.map(|c| t.u32(r, c)))).collect();
+/// The texts of `ids` up to the first id with none, as the archive's text getters join them (`FUN_14066a9b0`).
+fn archive_texts(ids: impl IntoIterator<Item = u32>, text: &dyn Fn(u32) -> String) -> Vec<String> {
+    ids.into_iter().map(text).take_while(|s| !s.is_empty()).collect()
+}
+
+/// `ArchiveArticle.tbl` (`DAT_140c65998`), `ArchiveEntry.tbl` and `ArchiveCategory.tbl`, for the Galactic
+/// Archive's articles, entries and `GalacticArchiveArticle.GetAllCategories`.
+fn archive_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::galactic_archive::ArchiveTables {
+    use openstar_lua::galactic_archive::{ArchiveTables, ArticleRow, EntryRow};
+    let mut out = ArchiveTables::default();
+    if let Some(t) = table(fs, ARCHIVE_ARTICLE) {
+        let entry_names: [String; 16] = std::array::from_fn(|i| format!("archiveEntryId{i:02}"));
+        let text_names: [String; 6] = std::array::from_fn(|i| format!("localizedTextIdText{i:02}"));
+        let cat_names: [String; 3] = std::array::from_fn(|i| format!("archiveCategoryId{i:02}"));
+        let cols = [
+            "ID",
+            "creature2IdPortrait",
+            "iconAssetPath",
+            "localizedTextIdTitle",
+            "worldZoneId",
+            "characterTitleIdReward",
+        ];
+        if let (Some([id, creature, icon, title, zone, reward]), Some(entries), Some(texts), Some(cats)) = (
+            columns(&t, ARCHIVE_ARTICLE, cols),
+            columns(&t, ARCHIVE_ARTICLE, entry_names.each_ref().map(String::as_str)),
+            columns(&t, ARCHIVE_ARTICLE, text_names.each_ref().map(String::as_str)),
+            columns(&t, ARCHIVE_ARTICLE, cat_names.each_ref().map(String::as_str)),
+        ) {
+            out.articles = (0..t.row_count)
+                .map(|r| {
+                    let row = ArticleRow {
+                        entries: entries.map(|c| t.u32(r, c)),
+                        title: text(t.u32(r, title)),
+                        text: archive_texts(texts.map(|c| t.u32(r, c)), text),
+                        creature: t.u32(r, creature),
+                        icon: t.str(r, icon),
+                        categories: cats.map(|c| t.u32(r, c)),
+                        world_zone: t.u32(r, zone),
+                        title_reward: t.u32(r, reward),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ARCHIVE_ENTRY) {
+        let text_names: [String; 6] = std::array::from_fn(|i| format!("localizedTextIdText{i:02}"));
+        let sci_names: [String; 6] = std::array::from_fn(|i| format!("localizedTextIdTextScientist{i:02}"));
+        if let (Some([id, heading, flags]), Some(texts), Some(sci)) = (
+            columns(&t, ARCHIVE_ENTRY, ["ID", "localizedTextIdHeading", "archiveEntryFlags"]),
+            columns(&t, ARCHIVE_ENTRY, text_names.each_ref().map(String::as_str)),
+            columns(&t, ARCHIVE_ENTRY, sci_names.each_ref().map(String::as_str)),
+        ) {
+            out.entries = (0..t.row_count)
+                .map(|r| {
+                    let row = EntryRow {
+                        heading: text(t.u32(r, heading)),
+                        text: archive_texts(texts.map(|c| t.u32(r, c)), text),
+                        scientist_text: archive_texts(sci.map(|c| t.u32(r, c)), text),
+                        flags: t.u32(r, flags),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ARCHIVE_CATEGORY) {
+        if let Some([id, name]) = columns(&t, ARCHIVE_CATEGORY, ["ID", "localizedTextId"]) {
+            out.categories = (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect();
+        }
+    }
     out
 }
 
@@ -1011,12 +1071,6 @@ fn quest_hub_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32,
         .collect()
 }
 
-/// `ArchiveCategory.tbl`'s `localizedTextId` texts, in row order, for `GalacticArchiveArticle.GetAllCategories`.
-fn archive_category_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<String> {
-    let Some(t) = table(fs, ARCHIVE_CATEGORY) else { return Vec::new() };
-    let Some([name]) = columns(&t, ARCHIVE_CATEGORY, ["localizedTextId"]) else { return Vec::new() };
-    (0..t.row_count).map(|r| text(t.u32(r, name))).collect()
-}
 
 /// The one-use schematics `FUN_1405bcf90` keeps by `item2IdMaterial00` (`DAT_140c65b90 + 0xB0`), reduced to the
 /// materials with a `tier` 0 (universal) schematic, which is all `GetUniversalSchematicsOwned` asks of them. Rows

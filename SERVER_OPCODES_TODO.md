@@ -173,7 +173,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x00F3` | PlacePathBeacon | `C2S` | `derived` | [`0x00F3-PlacePathBeacon.md`](spec/protocol/0x00F3-PlacePathBeacon.md) |
 | [ ] | `0x00F9` | ExplorerPowerMapProgress | `C2S` | `verified` | [`0x00F9-PathMessage00F9.md`](spec/protocol/0x00F9-PathMessage00F9.md) |
 | [ ] | `0x0103` | GalacticArchiveUnlockRequest | `C2S` | `derived` | [`0x0103-GalacticArchiveUnlockRequest.md`](spec/protocol/0x0103-GalacticArchiveUnlockRequest.md) |
-| [ ] | `0x0105` | GalacticArchiveSetViewed | `C2S` | `derived` | [`0x0105-GalacticArchiveSetViewed.md`](spec/protocol/0x0105-GalacticArchiveSetViewed.md) |
+| [x] | `0x0105` | GalacticArchiveSetViewed | `C2S` | `derived` | [`0x0105-GalacticArchiveSetViewed.md`](spec/protocol/0x0105-GalacticArchiveSetViewed.md) |
 | [ ] | `0x015F` | PathMessage015F | `C2S` | `verified` | [`0x015F-PathMessage015F.md`](spec/protocol/0x015F-PathMessage015F.md) |
 | [ ] | `0x0180` | PathMessage0180 | `C2S` | `verified` | [`0x0180-PathMessage0180.md`](spec/protocol/0x0180-PathMessage0180.md) |
 | [ ] | `0x035A` | QuestAbandon | `C2S` | `verified` | [`0x035A-QuestAbandon.md`](spec/protocol/0x035A-QuestAbandon.md) |
