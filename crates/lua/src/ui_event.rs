@@ -42,6 +42,10 @@ pub enum EventArg {
     Guild(u64),
     /// A `Game.RewardTrack` (`RewardTrack.tbl` id).
     RewardTrack(u32),
+    /// A `Game.GalacticArchiveArticle` (`ArchiveArticle.tbl` id).
+    ArchiveArticle(u32),
+    /// A `Game.GalacticArchiveEntry` (`ArchiveEntry.tbl` id).
+    ArchiveEntry(u32),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -69,6 +73,10 @@ impl EventArg {
             EventArg::Item(id) => Value::UserData(lua.create_userdata(LuaItem::Data(id))?),
             EventArg::Guild(id) => Value::UserData(lua.create_userdata(crate::guild::LuaGuild(id))?),
             EventArg::RewardTrack(id) => Value::UserData(lua.create_userdata(crate::reward_track::LuaRewardTrack(id))?),
+            EventArg::ArchiveArticle(id) => {
+                Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveArticle(id))?)
+            }
+            EventArg::ArchiveEntry(id) => Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveEntry(id))?),
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;
                 for (k, v) in fields {

@@ -62,6 +62,7 @@ const MAP_ZONE_HEX: &str = "ClientData://DB/MapZoneHex.tbl";
 const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
+const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
@@ -238,6 +239,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
         .with_challenge_tables(challenges)
         .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
+        .with_archive_tables(fs.map(archive_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
@@ -693,6 +695,18 @@ fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::Stati
             flags: t.u32(r, flags),
         })
         .collect();
+    out
+}
+
+/// `ArchiveArticle.tbl`'s rows (`DAT_140c65998`) and their `archiveEntryId00..15`, which 0x0104 checks articles
+/// against.
+fn archive_tables(fs: &FileSystem) -> openstar_lua::galactic_archive::ArchiveTables {
+    let mut out = openstar_lua::galactic_archive::ArchiveTables::default();
+    let Some(t) = table(fs, ARCHIVE_ARTICLE) else { return out };
+    let names: [String; 16] = std::array::from_fn(|i| format!("archiveEntryId{i:02}"));
+    let Some([id]) = columns(&t, ARCHIVE_ARTICLE, ["ID"]) else { return out };
+    let Some(entries) = columns(&t, ARCHIVE_ARTICLE, names.each_ref().map(String::as_str)) else { return out };
+    out.articles = (0..t.row_count).map(|r| (t.u32(r, id), entries.map(|c| t.u32(r, c)))).collect();
     out
 }
 

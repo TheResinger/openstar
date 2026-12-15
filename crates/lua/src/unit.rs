@@ -365,6 +365,10 @@ pub struct Units {
     pub(crate) challenge_tables: crate::challenge::ChallengeTables,
     /// The universal schematics' materials (`DAT_140c65b90 + 0xB0`, `crate::crafting`).
     pub(crate) crafting_tables: crate::crafting::CraftingTables,
+    /// `ArchiveArticle.tbl` entry ids (`DAT_140c65998`, `crate::galactic_archive`).
+    pub(crate) archive_tables: crate::galactic_archive::ArchiveTables,
+    /// The Galactic Archive's articles (`DAT_140c65990`, `crate::galactic_archive`).
+    pub(crate) archive: RefCell<crate::galactic_archive::Archive>,
     /// The challenges' live state (`DAT_140c65948`, `crate::challenge`).
     pub(crate) challenges: RefCell<crate::challenge::Challenges>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
@@ -492,6 +496,8 @@ impl Units {
             reward_tracks: RefCell::default(),
             challenge_tables: Default::default(),
             crafting_tables: Default::default(),
+            archive_tables: Default::default(),
+            archive: RefCell::default(),
             challenges: RefCell::default(),
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
