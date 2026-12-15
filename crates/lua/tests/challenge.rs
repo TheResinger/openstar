@@ -22,7 +22,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         ..Default::default()
     };
     let tables = ChallengeTables {
-        defs: [(100, def(0, 0x8, "Kill")), (101, def(5, 0x10, "Collect")), (102, def(2, 0, "Ride"))]
+        defs: [(100, def(0, 0x8, "Kill")), (101, def(5, 0x10, "Collect")), (102, def(2, 0, "Ride")), (103, def(0, 0, "Fight"))]
             .into_iter()
             .collect(),
     };
@@ -205,4 +205,48 @@ fn distance_is_to_the_picked_location_in_the_start_area() {
     units.apply(&list(vec![entry(100, 0, true, true), entry(101, 1, false, false)]));
     assert_eq!(format!("{:?}", dist(100).unwrap()), "MultiValue([Integer(10)])");
     assert_eq!(format!("{:?}", dist(101).unwrap()), "MultiValue([Number(340282346638528860000000000000000000000)])");
+}
+
+#[test]
+fn counts_and_tiers_follow_the_first_entry() {
+    let (rt, units) = runtime();
+    let plain = ChallengeEntry {
+        current_count: 3,
+        total_count: 5,
+        current_tier: 1,
+        tier_goal_counts: [10, 20, u32::MAX],
+        ..entry(102, 2, true, false)
+    };
+    // Time-tiered (flags 0x8): the count is `+0x1c`, the goals in seconds.
+    let timed = ChallengeEntry {
+        total_count: 2,
+        progress_or_checklist_bits: 45,
+        tier_goal_counts: [30_000, 60_000, 90_000],
+        ..entry(100, 0, true, false)
+    };
+    // A Combat challenge counting in percent: through tier 1 (goal 10) towards the last goal (40).
+    let percent = ChallengeEntry {
+        total_count: 80,
+        progress_or_checklist_bits: 50,
+        current_tier: 1,
+        tier_goal_counts: [10, 20, 40],
+        ..entry(103, 0, true, false)
+    };
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![plain.clone(), timed, percent] }));
+    // A later entry changes the counts but neither the goals nor the display tier.
+    let later = ChallengeEntry { current_count: 4, current_tier: 2, tier_goal_counts: [7, 8, 9], ..plain };
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![later] }));
+    let get = |id: u32| {
+        eval(
+            &rt,
+            &format!(
+                "local c = ChallengesLib.GetActiveChallengeList()[{id}] local g = {{}} \
+                 for i, t in ipairs(c:GetAllTierCounts()) do g[i] = t.nGoalCount end \
+                 return c:GetCurrentCount(), c:GetTotalCount(), c:GetDisplayTier(), table.concat(g, ',')"
+            ),
+        )
+    };
+    assert_eq!(get(102), r#"Integer(4) Integer(5) Integer(1) String("10,20")"#);
+    assert_eq!(get(100), r#"Integer(45) Integer(100) Integer(0) String("30,60,90")"#);
+    assert_eq!(get(103), r#"Integer(14) Integer(100) Integer(1) String("100,100,100")"#);
 }

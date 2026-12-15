@@ -12,11 +12,12 @@
 //! row that is running or whose start area the player is in (`+0x30` or `+0x2c`).
 //!
 //! The remaining times (`+0x3c` / `+0x44` / `+0x4c`) become deadlines on the client clock on receipt; `GetTimer`
-//! counts down to them.
+//! counts down to them. An id's first entry also copies its tier goals (`+0x54..`) over its definition's
+//! (`CChallengeDef + 0x2c..`, as many as the definition has tiers) and records its `current_tier` as the display
+//! tier (`FUN_14048dde0(mgr, id, +0x20)`, `mgr + 0xd0`, for a challenge with a definition and a tier below 4).
 //!
-//! **PROVISIONAL / not built:** the tier goals
-//! a new entry copies into its definition, the zone completion counts (`FUN_1404cf010`), the display state
-//! (`FUN_14048dde0`, `FUN_14048d200`), 0x00C6 and the shared-challenge messages, the other `ChallengesLib`
+//! **PROVISIONAL / not built:** the zone completion counts (`FUN_1404cf010`), the display tier's later changes
+//! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge messages, the other `ChallengesLib`
 //! natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,10 @@ pub struct ChallengeTables {
 #[derive(Debug, Clone, Default)]
 pub struct Challenges {
     entries: BTreeMap<u32, ChallengeEntry>,
+    /// The display tier by id (`mgr + 0xd0`).
+    display_tiers: BTreeMap<u32, u32>,
+    /// The tier goals the first entry of an id copied over its definition's (`CChallengeDef + 0x2c..`).
+    tier_goals: BTreeMap<u32, Vec<u32>>,
     /// By wire `challenge_type` (4 bits).
     active: [Option<u32>; 16],
 }
@@ -85,6 +90,34 @@ impl Challenges {
     pub fn active(&self, kind: usize) -> Option<u32> {
         self.active.get(kind).copied().flatten()
     }
+
+    /// The display tier of challenge `id` (`mgr + 0xd0`), 0 when none is recorded.
+    pub fn display_tier(&self, id: u32) -> u32 {
+        self.display_tiers.get(&id).copied().unwrap_or(0)
+    }
+
+    /// The tier goals of challenge `id` (`CChallengeDef + 0x2c..`): its first entry's, else its definition's.
+    pub fn tier_goals(&self, id: u32, def: &ChallengeDef) -> Vec<u32> {
+        self.tier_goals.get(&id).cloned().unwrap_or_else(|| def.tier_counts.clone())
+    }
+}
+
+/// `FUN_14048f880`: whether the challenge counts in percent, a Combat challenge (`challengeTypeEnum` 0) without
+/// flags 0x40 / 0x100 whose entry's `total_count` is above 1.
+fn shows_percent(def: &ChallengeDef, e: &ChallengeEntry) -> bool {
+    def.kind == 0 && def.flags & 0x140 == 0 && e.total_count > 1
+}
+
+/// `FUN_14048f9f0`: the percent through the current tier, from the entry's overall percent (`+0x1c`), its total
+/// (`+0x18`) and its tier goals (`+0x54..`): the goals of the current tier and of the last of the definition's
+/// tiers. Clamped to 0..=1 (NaN to 0), then truncated to a whole percent, as the client's float arithmetic does.
+fn tier_percent(tiers: usize, e: &ChallengeEntry) -> i32 {
+    let goal = |tier: usize| if tier == 0 { 0 } else { e.tier_goal_counts.get(tier - 1).copied().unwrap_or(0) };
+    let scale = 1.0 / goal(tiers) as f32;
+    let base = goal(e.current_tier as usize) as f32 * scale;
+    let f = (e.progress_or_checklist_bits as f32 * 0.01 - base) / (e.total_count as f32 * scale - base);
+    let f = if 1.0 <= f { 1.0 } else if 0.0 <= f { f } else { 0.0 };
+    (f * 100.0) as i32
 }
 
 impl Units {
@@ -114,7 +147,14 @@ impl Units {
             let e = &e;
             let updated = {
                 let mut c = self.challenges.borrow_mut();
-                c.entries.insert(id, e.clone());
+                let first = c.entries.insert(id, e.clone()).is_none();
+                if let (true, Some(def)) = (first, self.challenge_tables.defs.get(&id)) {
+                    if e.current_tier < 4 {
+                        c.display_tiers.insert(id, e.current_tier);
+                    }
+                    let goals = e.tier_goal_counts.iter().copied().take(def.tier_counts.len()).collect();
+                    c.tier_goals.insert(id, goals);
+                }
                 if c.active[slot] == Some(id) {
                     if !e.is_activated {
                         c.active[slot] = None;
@@ -241,6 +281,48 @@ impl UserData for LuaChallenge {
         m.add_function("GetCompletionCount", |lua, this: Value| {
             Ok(with_entry(lua, &this, |_, e, _| e.completion_count as i32).unwrap_or(0))
         });
+        // FUN_140685210: the entry's `current_count`; counting in percent (`FUN_14048f880`), the time-tiered count
+        // (`+0x1c`) or the percent through the tier (`FUN_14048f9f0`). 0 without an entry.
+        m.add_function("GetCurrentCount", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |d, e, _| match shows_percent(d, e) {
+                false => e.current_count as i32,
+                true if d.flags & 0x8 != 0 => e.progress_or_checklist_bits as i32,
+                true => tier_percent(d.tier_counts.len(), e),
+            })
+            .unwrap_or(0))
+        });
+        // FUN_140685330: the entry's `total_count`, 100 counting in percent; 0 without an entry.
+        m.add_function("GetTotalCount", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |d, e, _| if shows_percent(d, e) { 100 } else { e.total_count as i32 })
+                .unwrap_or(0))
+        });
+        // FUN_140685540: the display tier (`mgr + 0xd0`), 0 with none or no player.
+        m.add_function("GetDisplayTier", |lua, this: Value| {
+            let Some(id) = challenge_of(&this).map(|c| c.0) else { return Ok(0) };
+            Ok(units(lua).filter(|u| u.player().is_some()).map_or(0, |u| u.challenges().display_tier(id)))
+        });
+        // FUN_1406864e0: `{ [tier] = { nGoalCount } }` for each tier goal up to the first 0xffffffff: in seconds for a time-tiered challenge
+        // (flags & 0x8, goals in ms), 100 counting in percent; nil with no player.
+        m.add_function("GetAllTierCounts", |lua, this: Value| {
+            let Some((id, d)) = definition(lua, &this) else { return Ok(Value::Nil) };
+            let Some(u) = units(lua) else { return Ok(Value::Nil) };
+            let c = u.challenges();
+            let percent = c.get(id).is_some_and(|e| shows_percent(&d, e));
+            let out = lua.create_table()?;
+            for (i, goal) in c.tier_goals(id, &d).into_iter().take(3).take_while(|&g| g != u32::MAX).enumerate() {
+                let t = lua.create_table()?;
+                let n = if d.flags & 0x8 != 0 {
+                    i64::from(goal / 1000)
+                } else if percent {
+                    100
+                } else {
+                    i64::from(goal as i32)
+                };
+                t.set("nGoalCount", n)?;
+                out.set(i + 1, t)?;
+            }
+            Ok(Value::Table(out))
+        });
         // FUN_140685740: the definition's `completionCount` (-1 unlimited), 0 with no player.
         m.add_function("GetCompletionTotal", |lua, this: Value| {
             Ok(definition(lua, &this).map_or(0, |(_, d)| d.completion_total))
@@ -306,14 +388,10 @@ impl UserData for LuaChallenge {
 
 /// The `Game.Challenges` methods not built here.
 const CHALLENGE_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetCurrentCount", 0x140685210),
-    ("GetTotalCount", 0x140685330),
-    ("GetDisplayTier", 0x140685540),
     ("GetLastRewardTier", 0x1406857d0),
     ("GetRewardTrack", 0x1406858d0),
     ("IsFullyComplete", 0x140685be0),
     ("GetStartLocationRestrictionId", 0x140686240),
-    ("GetAllTierCounts", 0x1406864e0),
     ("NeedsHintArrow", 0x140686730),
     ("GetMapStartLocation", 0x1406867d0),
     ("GetMapStartRegions", 0x140686b50),
