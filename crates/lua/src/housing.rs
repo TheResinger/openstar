@@ -19,6 +19,8 @@
 //!   not 0.
 //!
 //! - `RefreshUI()` (`FUN_140733330`): see [`Units::refresh_housing_ui`].
+//! - `RequestVendorList()` (`FUN_1407363b0`): sends 0x0525 for the current residence (`+0x08` / `+0x10`); none
+//!   without one.
 //! - `GetResidence()` (`FUN_140736230`): the current residence (`FUN_1405b1510`) as a `Residence` object
 //!   (`FUN_1404339c0`, by its id at `+0xbc`); with none it returns no value at all, which is always the case here.
 //!
@@ -118,6 +120,8 @@ impl ApiModule for HousingLib {
         // FUN_140736230: the current residence (`FUN_1405b1510`, its id at `+0xbc`) as a `Residence` object, else no
         // value at all. There is never a plot, so it returns nothing.
         t.set("GetResidence", lua.create_function(|_, ()| Ok(mlua::MultiValue::new()))?)?;
+        // FUN_1407363b0: with a current residence, sends 0x0525 with its `+0x08` / `+0x10`; there is never one here.
+        t.set("RequestVendorList", lua.create_function(|_, ()| Ok(()))?)?;
         t.set(
             "RefreshUI",
             lua.create_function(|lua, ()| {
