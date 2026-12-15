@@ -128,6 +128,37 @@ pub struct ProgressData {
     pub vertical: bool,
 }
 
+/// One of a `CashWindow`'s two amounts (`wnd + 0x438 + i * 0xe8`, `FUN_1405071c0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CashSlot {
+    /// `+0x00`: the amount it counts up to.
+    pub amount: u64,
+    /// `+0x08`: the most it shows; `SetAmountLimit(nil)` makes it `u64::MAX`.
+    pub limit: u64,
+    /// The currency (`+0x20`, set by `FUN_140505bb0`): the `Game.Money` type, alt type, exchange item and
+    /// account currency.
+    pub money_type: i32,
+    pub alt_type: i32,
+    pub exchange_item: u32,
+    pub account_currency: i32,
+}
+
+impl Default for CashSlot {
+    /// **PROVISIONAL**: credits with no limit; the window's constructor is not read.
+    fn default() -> Self {
+        CashSlot { amount: 0, limit: u64::MAX, money_type: 1, alt_type: 0, exchange_item: 0, account_currency: 0 }
+    }
+}
+
+/// A `CashWindow`'s amounts and display flags.
+#[derive(Debug, Clone, Default)]
+pub struct CashData {
+    pub slots: [CashSlot; 2],
+    /// `wnd + 0x298` bit 1: denominations with none are left out. **PROVISIONAL**: taken from the form's
+    /// `SkipZeroes` (or `SkipZeros`) attribute.
+    pub skip_zeroes: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GridCell {
     pub text: String,
@@ -205,6 +236,8 @@ pub struct Window {
     pub ml: Option<Vec<Paragraph>>,
     pub ml_source: String,
     pub progress: Option<ProgressData>,
+    /// CashWindow state.
+    pub cash: Option<CashData>,
     pub grid: Option<GridData>,
     pub slider: Option<SliderData>,
     pub pixies: Vec<Pixie>,
@@ -288,6 +321,7 @@ impl Window {
             ml: None,
             ml_source: String::new(),
             progress: None,
+            cash: None,
             grid: None,
             slider: None,
             pixies: Vec::new(),
@@ -1113,6 +1147,12 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
                 empty_sprite: a("ProgressEmpty").unwrap_or("").to_owned(),
                 bar_color: color("BarColor"),
                 vertical: flag("VerticallyAligned"),
+            });
+        }
+        "CashWindow" => {
+            w.cash = Some(CashData {
+                slots: Default::default(),
+                skip_zeroes: flag("SkipZeroes") || flag("SkipZeros"),
             });
         }
         "GridWindow" => {

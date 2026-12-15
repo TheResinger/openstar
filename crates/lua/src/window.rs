@@ -1123,6 +1123,7 @@ impl UserData for Wnd {
         add_ml_methods(m);
         add_grid_methods(m);
         add_progress_methods(m);
+        add_cash_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
@@ -2278,6 +2279,249 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })
     });
     m.add_method("IsThumbDragging", |_, _, ()| Ok(false));
+}
+
+// --- CashWindow ---
+
+/// The attached currency data; empty when none is.
+fn currency_data(lua: &Lua) -> Rc<crate::money::CurrencyData> {
+    lua.app_data_ref::<Rc<crate::money::CurrencyData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
+}
+
+/// The `Game.Money` a value is.
+fn money_arg(v: &Value) -> Option<crate::money::Money> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<crate::money::Money>().ok().map(|m| *m)
+}
+
+/// A Lua number argument (`FUN_140056c40`, `lua_tonumber`): numbers, and strings that convert.
+fn number_arg(v: &Value) -> Option<f64> {
+    match v {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Number(n) => Some(*n),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
+        _ => None,
+    }
+}
+
+/// An integer argument (`FUN_140056d60`, `lua_tointeger`): 0 when it is not a number.
+fn int_arg(v: Option<&Value>) -> i32 {
+    v.and_then(number_arg).map_or(0, |n| n as i64 as i32)
+}
+
+/// A double as the client converts it to an amount (`(ulonglong)dVar`).
+fn to_amount(n: f64) -> u64 {
+    if n >= 9.223_372_036_854_776e18 { (n - 9.223_372_036_854_776e18) as i64 as u64 ^ (1 << 63) } else { n as i64 as u64 }
+}
+
+/// The amount index argument at `i` (`FUN_1405075a0` and the other getters): 0 when not given, `None` when it is
+/// not 0 or 1 (the getter then answers nil).
+fn slot_arg(args: &[Value], i: usize) -> Option<usize> {
+    match args.get(i) {
+        None => Some(0),
+        Some(v) => {
+            let n = number_arg(v).map_or(0, |n| to_amount(n) as u32);
+            (n < 2).then_some(n as usize)
+        }
+    }
+}
+
+/// `FUN_140505bb0`: sets an amount's currency.
+fn set_currency(slot: &mut openstar_ui::tree::CashSlot, m: &crate::money::Money) {
+    slot.money_type = m.money_type;
+    slot.alt_type = m.alt_type;
+    slot.exchange_item = m.exchange_item;
+    slot.account_currency = m.account_currency;
+}
+
+fn slot_money(slot: &openstar_ui::tree::CashSlot, amount: u64) -> crate::money::Money {
+    crate::money::Money {
+        amount: amount as i64,
+        money_type: slot.money_type,
+        alt_type: slot.alt_type,
+        exchange_item: slot.exchange_item,
+        account_currency: slot.account_currency,
+    }
+}
+
+/// Runs `f` on a CashWindow's state; `None` (and a logged no-op) for every other class, as the methods share
+/// their names with `CashInput` and others not modelled.
+fn with_cash<R>(
+    lua: &Lua,
+    id: WindowId,
+    name: &str,
+    f: impl FnOnce(&mut openstar_ui::tree::CashData) -> R,
+) -> mlua::Result<Option<R>> {
+    let ui = ui(lua)?;
+    let mut t = ui.tree.borrow_mut();
+    match t.get_mut(id) {
+        Some(w) => match &mut w.cash {
+            Some(c) => Ok(Some(f(c))),
+            None => {
+                let class = w.class.clone();
+                drop(t);
+                ui.warn_once(&format!("{class}:{name}"));
+                Ok(None)
+            }
+        },
+        None => Ok(None),
+    }
+}
+
+/// `FUN_140506750`'s width of one amount: its denominations, largest first, each shown (with `skip_zero`) only
+/// when it has some, the smallest also when nothing else was; each takes 2 + its count's text width + the
+/// 16-pixel coin (`DAT_140c46108`). **PROVISIONAL**: the text width is the measured width rounded up plus one
+/// (the client measures a rect and takes right - left + 1).
+fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_zero: bool) -> mlua::Result<i64> {
+    const ICON_WIDTH: i64 = 16;
+    let data = currency_data(lua);
+    let denoms = money.denominations(&data);
+    let counts = money.split(&denoms);
+    let ui = ui(lua)?;
+    let mut res = ui.res.borrow_mut();
+    let mut width = 0;
+    let mut shown = false;
+    for (d, &n) in denoms.iter().zip(&counts).rev() {
+        if skip_zero && n == 0 && !(d.rate == 1 && !shown) {
+            continue;
+        }
+        shown = true;
+        let text = res.fonts.measure(&n.to_string(), font).0;
+        width += 2 + text.ceil() as i64 + 1 + ICON_WIDTH;
+    }
+    Ok(width)
+}
+
+/// The `CashWindow` class (catalogue table `0x140c59930`); each method first checks the window is one
+/// (`FUN_140506ea0`). Amounts change at once: the count-up animation (`+0x430` timer, `+0x448` shown amount) is
+/// not modelled, nor are the coins drawn. `GetAMLDocForAmount` / `GetAMLDocForPrice` are not built.
+fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    use crate::money::{currency_type, Money};
+
+    // FUN_1405071c0: a number (or numeric string) is slot 0's amount; a Game.Money also sets its currency; a table
+    // of Game.Money fills slots 0 and 1 in turn. The amount is held to slot 0's limit. The third argument (instant)
+    // only skips the animation.
+    m.add_method("SetAmount", |lua, this, args: Variadic<Value>| {
+        let v = args.first().cloned().unwrap_or(Value::Nil);
+        let mut list = Vec::new();
+        if let Value::Table(t) = &v {
+            for pair in t.clone().pairs::<Value, Value>() {
+                if let Some(m) = money_arg(&pair?.1) {
+                    list.push(m);
+                }
+            }
+        }
+        with_cash(lua, this.0, "SetAmount", |c| {
+            if matches!(v, Value::Table(_)) {
+                // FUN_140505d60 per amount. PROVISIONAL: held to that slot's limit as slot 0's is.
+                for (slot, m) in c.slots.iter_mut().zip(list) {
+                    set_currency(slot, &m);
+                    slot.amount = (m.amount as u64).min(slot.limit);
+                }
+                return;
+            }
+            let amount = match number_arg(&v) {
+                Some(n) => to_amount(n),
+                None => match money_arg(&v) {
+                    Some(m) => {
+                        set_currency(&mut c.slots[0], &m);
+                        m.amount as u64
+                    }
+                    None => 0,
+                },
+            };
+            c.slots[0].amount = amount.min(c.slots[0].limit);
+        })?;
+        Ok(())
+    });
+    // FUN_1405075a0.
+    m.add_method("GetAmount", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 0) else { return Ok(None) };
+        with_cash(lua, this.0, "GetAmount", |c| c.slots[i].amount as f64)
+    });
+    // FUN_1405078f0: a Game.Money of the amount, in slot 0's currency (whichever amount is asked for).
+    m.add_method("GetCurrency", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 0) else { return Ok(Value::Nil) };
+        match with_cash(lua, this.0, "GetCurrency", |c| slot_money(&c.slots[0], c.slots[i].amount))? {
+            Some(m) => Ok(Value::UserData(lua.create_userdata(m)?)),
+            None => Ok(Value::Nil),
+        }
+    });
+    // FUN_140507640: SetAmountLimit(limit, [index]); nil lifts it. A limit other than 0 then holds the amount to
+    // it; the client reads slot 0's amount for that whichever slot is named.
+    m.add_method("SetAmountLimit", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 1) else { return Ok(()) };
+        let limit = match args.first() {
+            None | Some(Value::Nil) => u64::MAX,
+            Some(v) => match number_arg(v) {
+                Some(n) => to_amount(n),
+                None => match money_arg(v) {
+                    Some(m) => m.amount as u64,
+                    None => return Err(mlua::Error::runtime("bad argument #2 to 'SetAmountLimit' (Game.Money expected)")),
+                },
+            },
+        };
+        with_cash(lua, this.0, "SetAmountLimit", |c| {
+            c.slots[i].limit = limit;
+            if limit != 0 {
+                c.slots[i].amount = c.slots[0].amount.min(limit);
+            }
+        })?;
+        Ok(())
+    });
+    // FUN_140507850.
+    m.add_method("GetAmountLimit", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 0) else { return Ok(None) };
+        with_cash(lua, this.0, "GetAmountLimit", |c| c.slots[i].limit as f64)
+    });
+    // FUN_140506f50: SetMoneySystem(eType, [eAltType], [itemExchange], [eAccountCurrency]) sets slot 0's
+    // currency and clears the second amount.
+    m.add_method("SetMoneySystem", |lua, this, args: Variadic<Value>| {
+        let given = |i: usize| args.get(i).filter(|v| !v.is_nil());
+        let m = Money {
+            amount: 0,
+            money_type: int_arg(args.first()),
+            alt_type: int_arg(given(1)),
+            exchange_item: given(2).and_then(|v| crate::item::data_id(lua, v)).unwrap_or(0),
+            account_currency: int_arg(given(3)),
+        };
+        with_cash(lua, this.0, "SetMoneySystem", |c| {
+            set_currency(&mut c.slots[0], &m);
+            c.slots[1].amount = 0;
+        })?;
+        Ok(())
+    });
+    // FUN_1405070d0: the currency becomes the item (group currency 15 with its id); the second amount clears.
+    m.add_method("SetExchangeItem", |lua, this, v: Option<Value>| {
+        let item = v.and_then(|v| crate::item::data_id(lua, &v)).unwrap_or(0);
+        let m = Money { exchange_item: item, ..Money::new(currency_type::GROUP_CURRENCY) };
+        with_cash(lua, this.0, "SetExchangeItem", |c| {
+            set_currency(&mut c.slots[0], &m);
+            c.slots[1].amount = 0;
+        })?;
+        Ok(())
+    });
+    // FUN_140508000: the width of slot 0, and of slot 1 when it has an amount, each followed by a spacer unless
+    // flag 0x298 bit 0 is set (then only the first is counted). PROVISIONAL: that bit is never set (the form
+    // attribute behind it is not known), and the spacer, `(int)(font metric +0x14 + 1.0)`, is taken as the
+    // font's space width plus one.
+    m.add_method("GetDisplayWidth", |lua, this, ()| {
+        let Some((cash, font)) = read(lua, this.0, |w| w.cash.clone().map(|c| (c, w.font.clone())))?.flatten() else {
+            let class = read(lua, this.0, |w| w.class.clone())?.unwrap_or_default();
+            ui(lua)?.warn_once(&format!("{class}:GetDisplayWidth"));
+            return Ok(None);
+        };
+        let spacer = ui(lua)?.res.borrow_mut().fonts.measure(" ", &font).0 as i64 + 1;
+        let mut width = 0;
+        for (i, slot) in cash.slots.iter().enumerate() {
+            if i > 0 && slot.amount == 0 {
+                continue;
+            }
+            width += cash_amount_width(lua, &slot_money(slot, slot.amount), &font, cash.skip_zeroes)?;
+            width += spacer;
+        }
+        Ok(Some(width as f64))
+    });
 }
 
 /// Convert anything `IntoLua` (helper for the client's native handler tables).
