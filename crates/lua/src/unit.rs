@@ -294,6 +294,9 @@ pub struct Units {
     pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// The exit manager (`game_exit`).
     pub(crate) game_exit: crate::game_exit::ExitManager,
+    /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
+    pub(crate) daily_login: crate::daily_login::DailyLoginCell,
+    pub(crate) daily_login_rewards: Vec<crate::daily_login::DailyLoginRewardRow>,
     /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
     pub(crate) world: RefCell<crate::world_state::WorldState>,
     /// The input actions' key bindings (`keybinding`).
@@ -410,6 +413,8 @@ impl Units {
             bug_categories: Vec::new(),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
+            daily_login: Cell::default(),
+            daily_login_rewards: Vec::new(),
             world: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),

@@ -352,7 +352,7 @@ pub(crate) fn account_items(lua: &Lua, units: &Units) -> mlua::Result<Table> {
 /// **PROVISIONAL**: held entitlements are counted 0, the prerequisite (`prereqId`, checked by the prerequisite
 /// system in the world) always passes, an item whose `Item2` row names an unlock (`+0x1d8`, `FUN_140452750`) is
 /// not checked, and the claim cooldown is 0.
-fn account_item_fields(lua: &Lua, units: &Units, t: &Table, row: &AccountItemRow) -> mlua::Result<()> {
+pub(crate) fn account_item_fields(lua: &Lua, units: &Units, t: &Table, row: &AccountItemRow) -> mlua::Result<()> {
     t.set("multiRedeem", row.flags & 2 != 0)?;
     let mut can_claim = true;
     if row.item_id != 0 && crate::item::data(lua).items.contains_key(&row.item_id) {

@@ -1085,7 +1085,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x096B	2411		S2C	unreversed	0	16			FUN_1400a0350					protocol/_STORE.md,protocol/_STRUCTS.md	Decompile read=FUN_1400a0350
 0x096C	2412		S2C	unreversed	0	16			FUN_140098280					protocol/_STORE.md	Decompile read=FUN_140098280
 0x096D	2413	AccountItemList	S2C	derived	0	16			FUN_140080630				protocol/0x096D-AccountItemList.md	protocol/_STORE.md,protocol/_STRUCTS.md	Verify against a real-client capture
-0x096E	2414		S2C	unreversed	0	28			FUN_140080810					protocol/_STORE.md	Decompile read=FUN_140080810
+0x096E	2414	DailyLoginRewardState	S2C	derived	4	28			FUN_140080810	FUN_140005540		GetDailyLoginRewardsAvailable(0)	protocol/0x096E-DailyLoginRewardState.md	protocol/_STORE.md	Resolve 4 unproven/unknown field(s) via FUN_140005540
 0x096F	2415		S2C	unreversed	0	4			FUN_14007ab50					protocol/_STORE.md	Decompile read=FUN_14007ab50
 0x0970	2416	AccountOperationResults	S2C	derived	0	8			FUN_14007a040				protocol/0x0970-AccountOperationResults.md	protocol/_STORE.md	Verify against a real-client capture
 0x0971	2417		S2C	unreversed	0	8			FUN_1400808d0					protocol/_STORE.md	Decompile read=FUN_1400808d0

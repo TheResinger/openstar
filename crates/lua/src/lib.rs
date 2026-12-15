@@ -87,6 +87,7 @@ pub mod bug_report;
 pub mod reward_property;
 pub mod loot;
 pub mod game_exit;
+pub mod daily_login;
 pub mod xp;
 
 pub use addon::{AddonSource, Toc};

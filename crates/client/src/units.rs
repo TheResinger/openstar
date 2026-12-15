@@ -64,6 +64,7 @@ const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
 const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
 const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
+const DAILY_LOGIN_REWARD: &str = "ClientData://DB/DailyLoginReward.tbl";
 const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
@@ -216,6 +217,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
         .with_path_data(path_data)
         .with_bug_categories(bug_categories)
+        .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_quest_data(fs.map(quest_tables).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
@@ -583,6 +585,26 @@ fn bug_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<ope
         .filter_map(|(id, subcategories)| {
             let name = text(*names.get(&id)?);
             Some(openstar_lua::bug_report::BugCategory { id, name, subcategories })
+        })
+        .collect()
+}
+
+/// `DailyLoginReward.tbl` in row order (`FUN_1403e0840` walks it so).
+fn daily_login_rewards(fs: &FileSystem) -> Vec<openstar_lua::daily_login::DailyLoginRewardRow> {
+    let Some(t) = table(fs, DAILY_LOGIN_REWARD) else { return Vec::new() };
+    let Some([day, kind, object, tier]) = columns(
+        &t,
+        DAILY_LOGIN_REWARD,
+        ["loginDay", "dailyLoginRewardTypeEnum", "rewardObjectValue", "dailyLoginRewardTierEnum"],
+    ) else {
+        return Vec::new();
+    };
+    (0..t.row_count)
+        .map(|r| openstar_lua::daily_login::DailyLoginRewardRow {
+            login_day: t.u32(r, day),
+            reward_type: t.u32(r, kind),
+            reward_object: t.u32(r, object),
+            tier: t.u32(r, tier),
         })
         .collect()
 }

@@ -1,0 +1,63 @@
+//! `AccountItemLib.GetDailyLoginRewardsAvailable` (`FUN_1404e65a0`): the `DailyLoginReward.tbl` rows between the
+//! claimed day and the login day 0x096E DailyLoginRewardState sets.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use openstar_lua::daily_login::DailyLoginRewardRow;
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{AnyMessage, DailyLoginRewardState};
+use openstar_lua::{AccountItemLib, AccountItemRow, AccountItemTables, LuaRuntime, Units};
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    let tables = AccountItemTables {
+        items: HashMap::from([
+            (100, AccountItemRow { account_currency: 9, account_currency_amount: 50, ..Default::default() }),
+            (101, AccountItemRow { button_icon: "Icon_Boost".into(), ..Default::default() }),
+        ]),
+        entitlements: HashMap::new(),
+    };
+    let row = |login_day, reward_type, reward_object, tier| DailyLoginRewardRow { login_day, reward_type, reward_object, tier };
+    let rows = vec![
+        row(1, 0, 100, 0),
+        row(2, 0, 101, 1),
+        // A row of another type and one naming no account item are skipped.
+        row(3, 1, 100, 0),
+        row(4, 0, 999, 0),
+        row(5, 0, 100, 2),
+        row(6, 0, 101, 0),
+    ];
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([])).with_account_item_tables(tables).with_daily_login_rewards(rows),
+    );
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AccountItemLib { info: None }).unwrap();
+    rt.eval("t", "AccountItemLib = require 'AccountItemLib'").unwrap();
+    (rt, units)
+}
+
+fn available(rt: &LuaRuntime) -> String {
+    let v = rt
+        .eval(
+            "t",
+            "local s = '' for _, r in ipairs(AccountItemLib.GetDailyLoginRewardsAvailable()) do \
+             s = s .. r.nLoginDay .. ':' .. r.eDailyLoginRewardType .. ':' .. r.eDailyLoginRewardTier .. ':' \
+             .. tostring(r.bRewarded) .. ':' .. tostring(r.tReward.icon) .. ' ' end return s",
+        )
+        .unwrap();
+    format!("{v:?}")
+}
+
+#[test]
+fn the_unclaimed_days_up_to_the_login_day_are_available() {
+    let (rt, units) = runtime();
+    assert_eq!(available(&rt), r#"MultiValue([String("")])"#);
+    units.set_clock(1_000);
+    let m = DailyLoginRewardState { login_days: 5, claimed_days: 1, rollover_ms: 60_000, ..Default::default() };
+    assert!(units.apply(&AnyMessage::DailyLoginRewardState(m)));
+    assert_eq!(available(&rt), r#"MultiValue([String("2:0:1:false:Icon_Boost 5:0:2:false: ")])"#);
+    // The rollover adds day 6.
+    units.set_clock(61_000);
+    assert_eq!(available(&rt), r#"MultiValue([String("2:0:1:false:Icon_Boost 5:0:2:false: 6:0:0:false:Icon_Boost ")])"#);
+}

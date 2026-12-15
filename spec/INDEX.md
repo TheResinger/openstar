@@ -9,11 +9,11 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **953** | **84.0%** (`verified`: 260, `derived`: 688, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 331, `S2C`: 622 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **860** | 90.2% of specs fully named |
-| Specs with remaining `[unproven]` / `unknown_` fields | **93** | listed below |
-| **Not yet specified** | **182** | **83** with a known world handler, sender or Lua binding; 99 other |
+| Specified (`spec/protocol/0x*.md`) | **954** | **84.1%** (`verified`: 260, `derived`: 689, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 331, `S2C`: 623 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **860** | 90.1% of specs fully named |
+| Specs with remaining `[unproven]` / `unknown_` fields | **94** | listed below |
+| **Not yet specified** | **181** | **83** with a known world handler, sender or Lua binding; 98 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **36** | |
 
@@ -92,7 +92,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 
 ## Specs with `[unproven]` / `unknown_` Fields
 
-Total: **93** specified opcodes still have unproven or unknown fields.
+Total: **94** specified opcodes still have unproven or unknown fields.
 
 | Opcode | Name | Dir | Status | Unknowns | Next Step |
 |---|---|---|---|---:|---|
@@ -189,6 +189,7 @@ Total: **93** specified opcodes still have unproven or unknown fields.
 | `0x0976` | [AccountPendingItemAdd](protocol/0x0976-AccountPendingItemAdd.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x097D` | [AccountPendingItemGroupRemove](protocol/0x097D-AccountPendingItemGroupRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x097E` | [AccountPendingItemRemove](protocol/0x097E-AccountPendingItemRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
+| `0x096E` | [DailyLoginRewardState](protocol/0x096E-DailyLoginRewardState.md) | `S2C` | `derived` | 4 | Resolve 4 unproven/unknown field(s) |
 
 ## Unspecified Opcodes Roadmap
 
@@ -282,7 +283,7 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x0932` | `S2C` | 8 | `FUN_14007a040` | `FUN_1403d90d0`, `FUN_14045ad90` | - | - |
 | `0x0939` | `S2C` | 24 | `FUN_140097ee0` | `FUN_1403d90d0`, `FUN_1404835c0`, `FUN_14034bdd0`, `FUN_14045b030`, `FUN_14045b790` | - | - |
 
-### B. Other Registered Opcodes (99)
+### B. Other Registered Opcodes (98)
 
 Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; each has its codec entry points from the registry.
 
@@ -366,7 +367,6 @@ Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; ea
 | `0x096A` | `S2C` | 48 | - | - | `FUN_1400a0300` | Decompile read=FUN_1400a0300 |
 | `0x096B` | `S2C` | 16 | - | - | `FUN_1400a0350` | Decompile read=FUN_1400a0350 |
 | `0x096C` | `S2C` | 16 | - | - | `FUN_140098280` | Decompile read=FUN_140098280 |
-| `0x096E` | `S2C` | 28 | - | - | `FUN_140080810` | Decompile read=FUN_140080810 |
 | `0x096F` | `S2C` | 4 | - | - | `FUN_14007ab50` | Decompile read=FUN_14007ab50 |
 | `0x0971` | `S2C` | 8 | - | - | `FUN_1400808d0` | Decompile read=FUN_1400808d0 |
 | `0x0978` | `S2C` | 16 | - | - | `FUN_1400a0160` | Decompile read=FUN_1400a0160 |

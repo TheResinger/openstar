@@ -84,7 +84,7 @@ impl Units {
     pub(crate) fn apply_game_exit(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::LogoutUpdate(m) => self.logout_update(m),
-            _ => return false,
+            other => return self.apply_daily_login(other),
         }
         true
     }

@@ -25388,23 +25388,27 @@
     {
       "opcode": 2414,
       "opcode_hex": "0x096E",
-      "spec_name": "",
+      "spec_name": "DailyLoginRewardState",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
-      "unknown_fields": 0,
+      "spec_status": "derived",
+      "date": "2026-12-14",
+      "unknown_fields": 4,
       "struct_size": 28,
       "size_fn": "",
       "write_fn": "",
       "read_fn": "FUN_140080810",
-      "world_handlers": [],
+      "world_handlers": [
+        "FUN_140005540"
+      ],
       "world_senders": [],
-      "lua_bindings": [],
-      "spec_file": "",
+      "lua_bindings": [
+        "GetDailyLoginRewardsAvailable(0)"
+      ],
+      "spec_file": "protocol/0x096E-DailyLoginRewardState.md",
       "topic_docs": [
         "protocol/_STORE.md"
       ],
-      "provenance_next_step": "Decompile read=FUN_140080810"
+      "provenance_next_step": "Resolve 4 unproven/unknown field(s) via FUN_140005540"
     },
     {
       "opcode": 2415,
