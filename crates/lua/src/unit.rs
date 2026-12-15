@@ -814,6 +814,17 @@ impl UserData for LuaUnit {
         add_combat_state(m);
         crate::buff::add_buff_methods(m);
         crate::item::add_inventory_methods(m);
+        // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
+        // console variable's current slot; nil otherwise.
+        m.add_method("GetPlayerMovementSpeed", |lua, this, ()| {
+            if !units(lua).is_some_and(|u| u.get(this.0).is_some()) {
+                return Ok(None);
+            }
+            Ok(match crate::host::host(lua).cvars.borrow().get(crate::cvars::PLAYER_MOVE_SPEED) {
+                Some(crate::host::CVar::Number(n)) => Some(*n),
+                _ => None,
+            })
+        });
         crate::death::add_death_methods(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);

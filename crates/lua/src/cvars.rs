@@ -6,7 +6,8 @@
 //! Integer variables use vtable `PTR_FUN_140b55dd8`, booleans `PTR_FUN_140b55238`.
 //!
 //! Only the `hud.*` group (`FUN_140942280` .. `FUN_140942ba0`, the HUD display options `OptionsInterface` reads)
-//! is listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the
+//! and `player.moveSpeed` (`FUN_14093ddc0`, vtable `PTR_FUN_140b55200`: the `GameLib.CodeEnumMoveSpeed` the player
+//! moves at, 2 `Sprint` in every slot, which `Unit:GetPlayerMovementSpeed` answers) are listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the
 //! client's settings file are not loaded.
 
 use std::collections::HashMap;
@@ -34,7 +35,11 @@ const BUILTIN: &[(&str, CVar, u64)] = &[
     ("hud.minimapDisplay", CVar::Number(0.0), 0x1409_42aa0),
     ("hud.healthTextOnMouseOver", CVar::Bool(true), 0x1409_42b20),
     ("hud.unitTooltipDisplay", CVar::Number(0.0), 0x1409_42ba0),
+    ("player.moveSpeed", CVar::Number(2.0), 0x1409_3ddc0),
 ];
+
+/// `player.moveSpeed`.
+pub(crate) const PLAYER_MOVE_SPEED: &str = "player.moveSpeed";
 
 /// The built-in variables with their defaults.
 pub(crate) fn builtin() -> HashMap<String, CVar> {
