@@ -580,6 +580,23 @@ impl UserData for LuaItem {
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
+        // FUN_140417fc0: false for no item; error 0x1f unless equippable, else `FUN_1403b4710` for the player: the
+        // race and class masks (errors 0x27 / 0x28), the required faction (0x84), the prerequisites (0x90), the
+        // check at `+0x19c` (0x29) and the required level (0x2a). **PROVISIONAL**: the faction, prerequisite and
+        // `+0x19c` checks pass, and the level compared is the item's `requiredLevel` (the client reads it from the
+        // instance, `+8`, when there is one).
+        m.add_function("CanEquip", |lua, this: Value| {
+            Ok(with_def(lua, &this, false, |_, i| {
+                if !i.is_equippable() {
+                    return false;
+                }
+                let Some(u) = units(lua) else { return true };
+                let player = u.player().and_then(|p| u.get(p));
+                let (class, race, level) = player.map_or((0, 0, 0), |p| (p.class_id, p.race, p.level));
+                let has = |mask: u32, id: u32| mask == 0 || (1..=32).contains(&id) && mask & (1 << (id - 1)) != 0;
+                has(i.race_required, race) && has(i.class_required, class) && level >= i.required_level
+            }))
+        });
         m.add_function("IsUnique", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.is_unique()))));
         m.add_function("GetSlot", |lua, this: Value| Ok(with_def(lua, &this, None, |d, i| i.slot(&d.slots))));
         m.add_function("GetSlotName", |lua, this: Value| {

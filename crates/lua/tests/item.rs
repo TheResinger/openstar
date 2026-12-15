@@ -297,3 +297,20 @@ fn detailed_info() {
         ["Nil", "Nil"]
     );
 }
+
+#[test]
+fn can_equip_checks_the_player_against_the_item() {
+    let (rt, units) = runtime();
+    let m = RegisterWorldUnit {
+        unit_id: 7,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+    units.set_player(Some(7));
+    let can = |rt: &LuaRuntime| eval(rt, "return Item.GetDataFromId(1001):CanEquip(), Item.GetDataFromId(2002):CanEquip()");
+    units.update(7, |u| u.level = 11);
+    assert_eq!(can(&rt), ["Boolean(false)", "Boolean(false)"], "below the required level; a potion is not gear");
+    units.update(7, |u| u.level = 12);
+    assert_eq!(can(&rt), ["Boolean(true)", "Boolean(false)"]);
+}
