@@ -228,3 +228,15 @@ fn ready_check_runs_its_cooldown() {
     assert_eq!(eval(&rt, "return GroupLib.IsReadyCheckOnCooldown()"), "Boolean(false)");
     assert_eq!(log(&rt), r#"String("Group_ReadyCheckCooldownExpired")"#);
 }
+
+#[test]
+fn group_member_puts_the_leader_first() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GroupLib.GetGroupMember(1)"), "Nil");
+    join(&units, 7, 0x1);
+    // Members sort as Me (1), Bob (2); Bob leads, so he is index 1 and Me index 2.
+    let row = "local m = GroupLib.GetGroupMember(%d) return m.strCharacterName, m.nMemberIdx, m.bIsLeader, m.bIsOnline, m.bDisconnected";
+    assert_eq!(eval(&rt, &row.replace("%d", "1")), r#"String("Bob") Integer(1) Boolean(true) Boolean(true) Boolean(false)"#);
+    assert_eq!(eval(&rt, &row.replace("%d", "2")), r#"String("Me") Integer(2) Boolean(false) Boolean(true) Boolean(false)"#);
+    assert_eq!(eval(&rt, "return GroupLib.GetGroupMember(3), GroupLib.GetGroupMember(0)"), "Nil Nil");
+}

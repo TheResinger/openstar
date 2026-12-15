@@ -335,6 +335,86 @@ impl Units {
 #[derive(Default)]
 pub struct GroupLib;
 
+/// `member + 0x08`'s bits as `FUN_1406054d0` names them (`PTR_DAT_140c39100`, 15 names, bit 0 named "").
+const MEMBER_FLAG_NAMES: [&str; 15] = [
+    "",
+    "bCanInvite",
+    "bCanKick",
+    "bDisconnected",
+    "bPending",
+    "bTank",
+    "bHealer",
+    "bDPS",
+    "bMainTank",
+    "bMainAssist",
+    "bRaidAssistant",
+    "bReady",
+    "bRoleLocked",
+    "bCanMark",
+    "bHasSetReady",
+];
+
+/// The member at 0-based position `n` in the client's order (`FUN_1406054d0`): the leader first (`group + 0x68`
+/// holds its slot), then the others in slot order. Out of range gives `None`.
+fn member_at(g: &Group, n: i64) -> Option<(&Group, &Member, i64)> {
+    let n_u = usize::try_from(n).ok().filter(|&n| n < g.members.len())?;
+    // PROVISIONAL: the leader's slot is taken as the member matching `group.leader`, 0 when none does.
+    let leader = g.members.iter().position(|m| m.identity == g.leader).unwrap_or(0);
+    let slot = match n_u {
+        0 => leader,
+        n if n <= leader => n - 1,
+        n => n,
+    };
+    Some((g, &g.members[slot], n))
+}
+
+/// The table `FUN_1406054d0` builds for member `m`, shown at 0-based position `n`.
+///
+/// PROVISIONAL: the client reads the live unit's level and vitals when it knows the member's unit
+/// (`FUN_1403d9500` by character identity) and the member record's `+0x78..+0xf8` otherwise; this store keeps
+/// neither, so those are the record's level and 0. The race and class names (`Race.tbl` / `Class.tbl` text by
+/// the member's sex at `+0x74`) are empty, the marker id 0, and the mentoring fields (`+0x110..+0x128`) empty.
+fn member_table(lua: &Lua, g: &Group, m: &Member, n: i64) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("nMemberIdx", n + 1)?;
+    t.set("nOrder", m.order + 1)?;
+    t.set("eRaceId", m.race)?;
+    t.set("eClassId", m.class_id)?;
+    t.set("strCharacterName", m.name.as_str())?;
+    t.set("strRaceName", "")?;
+    t.set("strClassName", "")?;
+    t.set("ePathType", m.path)?;
+    t.set("bIsLeader", m.identity == g.leader)?;
+    t.set("bIsOnline", m.flags & 0x8 == 0)?;
+    t.set("nLevel", m.level)?;
+    t.set("nEffectiveLevel", 0)?;
+    for key in [
+        "nHealth",
+        "nHealthMax",
+        "nShield",
+        "nShieldMax",
+        "nInterruptArmor",
+        "nInterruptArmorMax",
+        "nAbsorption",
+        "nAbsorptionMax",
+        "nMana",
+        "nManaMax",
+        "nMarkerId",
+        "nHealingAbsorb",
+        "nHealingAbsorbMax",
+        "nMenteeIdx",
+    ] {
+        t.set(key, 0)?;
+    }
+    t.set("bIsMentoring", false)?;
+    t.set("bIsMentored", false)?;
+    t.set("tMentoredBy", lua.create_table()?)?;
+    for (bit, name) in MEMBER_FLAG_NAMES.iter().enumerate() {
+        t.set(*name, m.flags & (1 << bit) != 0)?;
+    }
+    Ok(t)
+}
+
 /// Reads the primary group.
 fn with_primary<R>(lua: &Lua, f: impl FnOnce(Option<&Group>, Option<Identity>) -> R) -> R {
     match units(lua) {
@@ -414,6 +494,16 @@ impl ApiModule for GroupLib {
                     r.set(*key, value)?;
                 }
                 Ok(r)
+            })?,
+        )?;
+        // 0x1407426d0 -> FUN_1406054d0: the primary group's member at a 1-based index, nil without one.
+        t.set(
+            "GetGroupMember",
+            lua.create_function(|lua, idx: f64| {
+                with_primary(lua, |g, _| match g.and_then(|g| member_at(g, idx as i64 - 1)) {
+                    Some((g, m, n)) => member_table(lua, g, m, n).map(mlua::Value::Table),
+                    None => Ok(mlua::Value::Nil),
+                })
             })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "GroupLib")?;
