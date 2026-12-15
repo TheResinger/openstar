@@ -150,7 +150,7 @@ fn own_identity(lua: &Lua, u: &Units, kind: usize) -> (String, u64) {
     let class = u
         .player()
         .and_then(|p| u.get(p))
-        .map_or(NO_PLAYER_CLASS, |p| u32::from(p.class_id));
+        .map_or(NO_PLAYER_CLASS, |p| p.class_id);
     if class != board_class {
         return none;
     }
