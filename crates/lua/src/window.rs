@@ -1399,10 +1399,16 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("Show", |lua, this, (show, _immediate): (bool, Value)| {
         write(lua, this.0, |w| w.shown = show)
     });
+    // `Close` (0x1400d7b40 -> FUN_1400ca0f0) does nothing unless the window
+    // and every ancestor are shown (`+0x288 > 0`, FUN_1400d1a60): closing a
+    // hidden window raises no `WindowClosed` (event 0xe). Handlers that
+    // close their own hidden popups rely on this to not call themselves.
     m.add_method("Close", |lua, this, ()| {
         with_tree(lua, |t, _| {
-            if let Some(w) = t.get_mut(this.0) {
-                w.shown = false;
+            if t.is_visible(this.0) {
+                if let Some(w) = t.get_mut(this.0) {
+                    w.shown = false;
+                }
                 t.push_event("WindowClosed", this.0, Vec::new());
             }
         })
@@ -2688,6 +2694,7 @@ mod tests {
       <Control Class="EditBox" Name="Name" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="20"/>
     </Control>
     <Event Name="EditBoxReturn" Function="OnReturn"/>
+    <Event Name="WindowClosed" Function="OnClosed"/>
   </Form>
   <Form Class="Window" Name="Holder">
     <Control Class="Window" Name="Row" Text="row"/>
@@ -2822,6 +2829,31 @@ mod tests {
             &rt,
             "return H.text == 'hi' and H.handler == 'Main' and H.control == 'Name'"
         ));
+    }
+
+    #[test]
+    fn close_raises_window_closed_only_for_a_shown_window() {
+        let (rt, _tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            H = { closed = 0 }
+            -- As the housing addons do: the handler closes the (now hidden) window again.
+            function H:OnClosed(wndHandler, wndControl)
+                self.closed = self.closed + 1
+                W:Close()
+            end
+            W = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, H)
+            W:Close()
+            "#,
+        )
+        .unwrap();
+        rt.dispatch_ui_events();
+        rt.dispatch_ui_events();
+        assert!(eval_bool(&rt, "return H.closed == 1 and not W:IsShown()"));
+        // A shown child of a hidden window is not visible, so closing it does nothing either.
+        assert!(eval_bool(&rt, "local i = W:FindChild('Inner') i:Close() return i:IsShown()"));
     }
 
     #[test]
