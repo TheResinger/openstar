@@ -3,13 +3,24 @@
 
 use std::rc::Rc;
 
-use openstar_lua::challenge::ChallengeTables;
+use openstar_lua::challenge::{ChallengeDef, ChallengeTables};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{AnyMessage, ChallengeEntry, ChallengeStateList};
 use openstar_lua::{ChallengesLib, ChallengesTypeLib, LuaRuntime, UnitState, Units};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
-    let tables = ChallengeTables { kinds: [(100, 0), (101, 5), (102, 2)].into_iter().collect() };
+    let def = |kind, flags, name: &str| ChallengeDef {
+        kind,
+        flags,
+        completion_total: -1,
+        tier_counts: vec![1, 2, 3],
+        name: name.into(),
+    };
+    let tables = ChallengeTables {
+        defs: [(100, def(0, 0x8, "Kill")), (101, def(5, 0x10, "Collect")), (102, def(2, 0, "Ride"))]
+            .into_iter()
+            .collect(),
+    };
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_challenge_tables(tables));
     units.insert(1, UnitState { kind: 20, ..Default::default() });
     units.set_player(Some(1));
@@ -81,4 +92,35 @@ fn the_running_and_nearby_challenges_are_listed() {
     assert_eq!(log(&rt), "String(\"time:100\")");
     assert_eq!(units.challenges().active(0), None);
     assert_eq!(eval(&rt, LIST), "String(\"101/101/4/false\")");
+}
+
+#[test]
+fn the_getters_read_the_entry_and_definition() {
+    let (rt, units) = runtime();
+    units.set_clock(10_000);
+    let running = ChallengeEntry {
+        active_time_remaining_ms: 90_000,
+        duration_ms: 120_000,
+        current_tier: 2,
+        completion_count: 4,
+        ..entry(100, 0, false, true)
+    };
+    let cooling = ChallengeEntry { cooldown_remaining_ms: 35_000, is_in_cooldown: true, ..entry(102, 2, true, false) };
+    // Charged (flags 0x10) with no charges left: in cooldown whatever the flag says.
+    let charged = ChallengeEntry { remaining_charges: 0, ..entry(101, 4, true, false) };
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![running, cooling, charged] }));
+    units.set_clock(40_000);
+    let get = |id: u32| {
+        eval(
+            &rt,
+            &format!(
+                "local c = ChallengesLib.GetActiveChallengeList()[{id}] \
+                 return c:GetTimer(), c:GetDuration(), tostring(c:IsInCooldown()), c:GetCurrentTier(), \
+                 c:GetCompletionCount(), c:GetCompletionTotal(), tostring(c:IsTimeTiered()), c:GetName()"
+            ),
+        )
+    };
+    assert_eq!(get(100), "Number(60.000003814697266) Number(120.00000762939453) String(\"false\") Integer(2) Integer(4) Integer(-1) String(\"true\") String(\"Kill\")");
+    assert_eq!(get(102), "Integer(5) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Ride\")");
+    assert_eq!(get(101), "Integer(0) Integer(0) String(\"true\") Integer(0) Integer(0) Integer(-1) String(\"false\") String(\"Collect\")");
 }

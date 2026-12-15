@@ -77,6 +77,7 @@ const REWARD_PROPERTY: &str = "ClientData://DB/RewardProperty.tbl";
 const REWARD_PROPERTY_PREMIUM_MODIFIER: &str = "ClientData://DB/RewardPropertyPremiumModifier.tbl";
 const REWARD_TRACK: &str = "ClientData://DB/RewardTrack.tbl";
 const CHALLENGE: &str = "ClientData://DB/Challenge.tbl";
+const CHALLENGE_TIER: &str = "ClientData://DB/ChallengeTier.tbl";
 const REWARD_TRACK_REWARDS: &str = "ClientData://DB/RewardTrackRewards.tbl";
 const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
 const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
@@ -165,6 +166,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut emotes = Vec::new();
     let mut chat_channels = Vec::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
+    let mut challenges = openstar_lua::challenge::ChallengeTables::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -191,6 +193,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 emotes = emote_commands(fs, &text);
                 chat_channels = chat_channel_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
+                challenges = challenge_tables(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -232,7 +235,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_account_item_tables(account_items)
         .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
         .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
-        .with_challenge_tables(fs.map(challenge_tables).unwrap_or_default())
+        .with_challenge_tables(challenges)
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
@@ -708,13 +711,48 @@ fn reward_track_tables(fs: &FileSystem) -> openstar_lua::reward_track::RewardTra
     out
 }
 
-/// `Challenge.tbl`'s types, which the `Game.Challenges` objects read (`FUN_140685170`).
-fn challenge_tables(fs: &FileSystem) -> openstar_lua::challenge::ChallengeTables {
-    let mut out = openstar_lua::challenge::ChallengeTables::default();
-    if let Some(t) = table(fs, CHALLENGE) {
-        if let Some([id, kind]) = columns(&t, CHALLENGE, ["ID", "challengeTypeEnum"]) {
-            out.kinds = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+/// The challenge definitions `FUN_14048cb50` builds from `Challenge.tbl` and `ChallengeTier.tbl`: rows whose
+/// first tier is not a `ChallengeTier.tbl` row are left out, and the tier counts stop at the first missing tier.
+fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::challenge::ChallengeTables {
+    use openstar_lua::challenge::{ChallengeDef, ChallengeTables};
+    let mut out = ChallengeTables::default();
+    let tiers: HashMap<u32, u32> = table(fs, CHALLENGE_TIER)
+        .and_then(|t| {
+            let [id, count] = columns(&t, CHALLENGE_TIER, ["ID", "count"])?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, count))).collect())
+        })
+        .unwrap_or_default();
+    let Some(t) = table(fs, CHALLENGE) else { return out };
+    let Some([id, kind, flags, completion, tier0, tier1, tier2, name]) = columns(
+        &t,
+        CHALLENGE,
+        [
+            "ID",
+            "challengeTypeEnum",
+            "challengeFlags",
+            "completionCount",
+            "challengeTierId00",
+            "challengeTierId01",
+            "challengeTierId02",
+            "localizedTextIdName",
+        ],
+    ) else {
+        return out;
+    };
+    for r in 0..t.row_count {
+        let tier_counts: Vec<u32> =
+            [tier0, tier1, tier2].iter().map_while(|&c| tiers.get(&t.u32(r, c)).copied()).collect();
+        if tier_counts.is_empty() {
+            continue;
         }
+        let def = ChallengeDef {
+            kind: t.u32(r, kind),
+            flags: t.u32(r, flags),
+            completion_total: t.u32(r, completion) as i32,
+            tier_counts,
+            name: text(t.u32(r, name)),
+        };
+        out.defs.insert(t.u32(r, id), def);
     }
     out
 }

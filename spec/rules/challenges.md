@@ -168,6 +168,24 @@ In WildStar Reloaded (F2P / Build 16042), **Challenges** are timed or area-scope
 | `+0x50` | `localizedTextIdAreaRestriction` | `u32` | Subzone requirement label (`GetAreaRestrictionText()`). |
 | `+0x54` | `rewardTrackId` | `u32` | Explicit `RewardTrack.tbl` FK (`GetRewardTrack()`, e.g. `RT 15..28, 31..34, 36`). |
 
+**Correction (`FUN_14048cb50`, checked against the Build 16042 `Challenge.tbl` header) `[code][table]`:** the column list above does not match the table, whose columns in order are `ID`, `challengeTypeEnum`, `target`, `challengeFlags`, `worldZoneIdRestriction`, `triggerVolume2IdRestriction`, `worldZoneId`, `worldLocation2IdIndicator`, `worldLocation2IdStartLocation`, `completionCount`, `challengeTierId00..02`, `localizedTextIdName`, `localizedTextIdProgress`, `localizedTextIdAreaRestriction`, `localizedTextIdLocation`, `virtualItemIdDisplay`, `targetGroupIdRewardPane`, `questDirectionIdActive`, `questDirectionIdInactive`, `rewardTrackId`. `FUN_14048cb50` copies them into a `0x60`-byte `CChallengeDef` (the methods' `def`):
+
+| `def` offset | Column |
+|---|---|
+| `+0x00` / `+0x04` / `+0x08` / `+0x0c` | `ID` / `challengeTypeEnum` / `target` / `challengeFlags` |
+| `+0x14` | `rewardTrackId` |
+| `+0x18` | `completionCount` (`GetCompletionTotal`, `FUN_140685740`) |
+| `+0x1c` / `+0x20` | `worldZoneIdRestriction` / `triggerVolume2IdRestriction` |
+| `+0x24` | `worldLocation2IdStartLocation` |
+| `+0x28` | number of tiers: `challengeTierId00..02` looked up in order, stopping at the first that `ChallengeTier.tbl` lacks; a row whose `challengeTierId00` is missing is not loaded |
+| `+0x2c..+0x34` | each found tier's `count` (`0xffffffff` past the last) |
+| `+0x38` / `+0x3c` | `worldZoneId` / `worldLocation2IdIndicator` |
+| `+0x40` | `virtualItemIdDisplay` |
+| `+0x44` / `+0x48` / `+0x4c` / `+0x50` | `localizedTextIdName` (`GetName`, `FUN_140685cf0`) / `localizedTextIdProgress` / `localizedTextIdAreaRestriction` / `localizedTextIdLocation` |
+| `+0x54` / `+0x58` / `+0x5c` | `targetGroupIdRewardPane` / `questDirectionIdActive` / `questDirectionIdInactive` |
+
+The `Game.Challenges` getters (`FUN_1406850e0..`) return their "no value" result when there is no player (`DAT_140c65898 + 0x78`). `GetTimer` (`FUN_1406862d0`) is nil without a live entry, else `FUN_14048dd20`'s seconds left of the run (`+0x3c`) when `is_activated`, of the cooldown (`+0x44`) when `is_in_cooldown`, else 0, computed as `(float)(uint)(deadline - DAT_140c636a8) * 0.001f`; `GetDuration` (`FUN_1406863e0`) is `(float)duration_ms * 0.001f`; `IsInCooldown` (`FUN_140685ad0`) is true when `def.challengeFlags & 0x10` and `remaining_charges == 0`, else `is_in_cooldown`; `IsTimeTiered` (`FUN_140685950`) is `challengeFlags & 0x8`; `GetCurrentTier` / `GetCompletionCount` read the entry's `+0x20` / `+0x28` (0 without one). `GetDisplayTier` (`FUN_140685540`) reads the display-state map at `mgr + 0xd0`, not the entry.
+
 **`ChallengeTier.tbl` (`rsz = 0x08`):**
 - `+0x00`: `ID` (`u32`)
 - `+0x04`: `count` (`u32`) — static tier goal count (or milliseconds when `challengeFlags & 0x0008` `IsTimeTiered()`, divided by `1000` in `GetAllTierCounts()` `FUN_1406864e0`). Overwritten at runtime by `ChallengeEntry.tier_goal_counts[0..numTiers-1]` (`+0x54..+0x5f`) on initial `0x00C7` receipt!
