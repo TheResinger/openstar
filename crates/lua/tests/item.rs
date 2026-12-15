@@ -263,4 +263,9 @@ fn player_inventory_items() {
         ),
         ["Integer(2)", "Integer(1001)", "Integer(2002)", "Integer(2)", "Integer(0)"]
     );
+    // The equipped items (location 0), the ItemData straight in the list.
+    assert_eq!(
+        eval(&rt, "local l = me:GetEquippedItems() return #l, l[1]:GetItemId(), #other:GetEquippedItems()"),
+        ["Integer(1)", "Integer(1001)", "Integer(0)"]
+    );
 }
