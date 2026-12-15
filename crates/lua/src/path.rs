@@ -214,6 +214,29 @@ impl ApiModule for PlayerPathLib {
                 })?,
             )?;
         }
+        // FUN_1406edf70: `GetPathXPAtLevel(nLevel[, ePath])`, `PathLevel.tbl` `pathXP` of the path's row for that
+        // level (FUN_140491cf0: the path's rows in table order, `rows[nLevel - 1]`), 0 when there is no such row;
+        // 1 without a world, a local player or a manager.
+        t.set(
+            "GetPathXPAtLevel",
+            lua.create_function(|lua, args: MultiValue| {
+                let Some(u) = units(lua) else { return Ok(1) };
+                let Some(p) = u.paths().filter(|_| u.player().is_some()) else { return Ok(1) };
+                let num = |v: Option<&Value>| match v {
+                    Some(Value::Integer(i)) => Some(*i),
+                    Some(Value::Number(n)) => Some(*n as i64),
+                    _ => None,
+                };
+                let level = num(args.front()).unwrap_or(0) as u32;
+                let path = num(args.get(1)).map_or(p.active, |i| i as u32);
+                let xp = u
+                    .path_levels
+                    .get(&path)
+                    .and_then(|rows| level.checked_sub(1).and_then(|i| rows.get(i as usize)))
+                    .map_or(0, |r| r.0);
+                Ok(xp)
+            })?,
+        )?;
         // FUN_1406f1430: `IsPathUnlocked(ePath)`, bit `ePath` of `mgr + 0x0c`; nothing without a manager or for a
         // path index of 4 or more.
         t.set(

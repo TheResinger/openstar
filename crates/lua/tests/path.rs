@@ -164,3 +164,20 @@ fn the_premium_system_is_the_west_builds_and_the_tier_comes_from_account_tier() 
     rt.lua().globals().set("Me", LuaUnit(PLAYER)).unwrap();
     assert_eq!(eval(&rt, "return AccountItemLib.GetPremiumTier(), Me:GetPremiumTier()"), ["Integer(1)", "Integer(1)"]);
 }
+
+#[test]
+fn path_xp_at_level_reads_the_paths_level_rows() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "require 'PlayerPathLib' return PlayerPathLib.GetPathXPAtLevel(2)"), ["Integer(1)"]);
+    player(&units);
+    init(&units);
+    assert_eq!(
+        eval(
+            &rt,
+            "local p = PlayerPathLib \
+             return p.GetPathXPAtLevel(2), p.GetPathXPAtLevel(3), p.GetPathXPAtLevel(2, 3), p.GetPathXPAtLevel(0), \
+             p.GetPathXPAtLevel(4), p.GetPathXPAtLevel(1, 0)"
+        ),
+        ["Integer(30)", "Integer(120)", "Integer(30)", "Integer(0)", "Integer(0)", "Integer(0)"]
+    );
+}
