@@ -17,6 +17,10 @@ use crate::unit::Units;
 const ABILITY_LOCATION: u16 = 4;
 /// Specs in the Ability Book; 0x017B's `spec_index` 4 means all of them.
 pub(crate) const SPECS: usize = 4;
+/// Action sets at `world + 0xAC0`, one per spec.
+const ACTION_SETS: u8 = 4;
+/// Slots per action set.
+pub(crate) const ACTION_SET_SLOTS: u8 = 0x30;
 
 /// One entry of the active ability list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +42,9 @@ pub(crate) struct Abilities {
     book: HashMap<u32, [u8; SPECS]>,
     /// The current spec (`world + 0x6DEC`, set by 0x0175 SpecChanged).
     spec: u8,
+    /// `world + 0xAC0`: the four action sets' shortcuts (`shortcut_type`, `object_id`) by (set, slot), from 0x019D
+    /// ActionSet. An absent slot is empty.
+    action_sets: HashMap<(u8, u8), (u8, u32)>,
 }
 
 impl Abilities {
@@ -117,6 +124,22 @@ impl Units {
             // FUN_1403cd930, on result 0 (Ok).
             AnyMessage::SpecChanged(m) if m.result == 0 => a.spec = m.spec_index,
             AnyMessage::SpecChanged(_) => {}
+            // FUN_1403b97a0: only the listed slots change; a set past 3 fails, a slot past 0x2F is skipped, and
+            // type 0 (FUN_1403c1bf0 returns no shortcut) empties the slot.
+            AnyMessage::ActionSet(m) if m.action_set_index < ACTION_SETS => {
+                for e in &m.entries {
+                    let Ok(slot) = u8::try_from(e.location.slot) else { continue };
+                    if slot >= ACTION_SET_SLOTS {
+                        continue;
+                    }
+                    if e.shortcut_type == 0 {
+                        a.action_sets.remove(&(m.action_set_index, slot));
+                    } else {
+                        a.action_sets.insert((m.action_set_index, slot), (e.shortcut_type, e.object_id));
+                    }
+                }
+            }
+            AnyMessage::ActionSet(_) => {}
             other => return self.apply_combat_state(other),
         }
         true
@@ -140,6 +163,11 @@ impl Units {
         let mut book: Vec<(u32, [u8; SPECS])> = a.book.iter().map(|(&id, &t)| (id, t)).collect();
         book.sort_unstable_by_key(|&(id, _)| id);
         book
+    }
+
+    /// The shortcut (`shortcut_type`, `object_id`) in `slot` of action set `set`, if any.
+    pub(crate) fn action_set_slot(&self, set: u8, slot: u8) -> Option<(u8, u32)> {
+        self.abilities.borrow().action_sets.get(&(set, slot)).copied()
     }
 
     /// The current spec (`world + 0x6DEC`).

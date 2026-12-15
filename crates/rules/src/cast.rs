@@ -90,6 +90,9 @@ pub struct SpellCast {
     /// Spell text record `+0x38`, taken to be `Spell4Base.localizedTextIdLASTierPoint`
     /// (`strAbilityPerTierPointDescription`). **PROVISIONAL**, as [`Self::las_tier_text_id`].
     pub las_tier_point_text_id: u32,
+    /// `Spell4Base.spell4SpellTypesIdSpellType` (descriptor `+0xfc`, from the base row's `+0x40` in
+    /// `FUN_140568540`): `Spell4SpellTypes.tbl`, where 5 is `ClassAbility`.
+    pub spell_type: u32,
 }
 
 /// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
@@ -197,6 +200,7 @@ struct BaseRow {
     spell_class: u32,
     beneficial: bool,
     las_tier_point_text_id: u32,
+    spell_type: u32,
 }
 
 /// Every spell's [`SpellCast`], by `Spell4` id.
@@ -228,6 +232,7 @@ impl SpellCasts {
         let b_class = column(base, "spellClass")?;
         let b_icon = column(base, "icon")?;
         let b_tier_point = column(base, "localizedTextIdLASTierPoint")?;
+        let b_type = column(base, "spell4SpellTypesIdSpellType")?;
         let mut icons = HashMap::new();
         let bases: HashMap<u32, BaseRow> = (0..base.row_count)
             .map(|r| {
@@ -243,6 +248,7 @@ impl SpellCasts {
                     spell_class: base.u32(r, b_class),
                     beneficial: mechanic_flags.get(&base.u32(r, b_mechanic)).is_some_and(|f| f & 1 != 0),
                     las_tier_point_text_id: base.u32(r, b_tier_point),
+                    spell_type: base.u32(r, b_type),
                 };
                 (base.u32(r, b_id), row)
             })
@@ -315,6 +321,7 @@ impl SpellCasts {
                     las_tier_text_id: spell4.u32(r, las_tier),
                     description_text_id: spell4.u32(r, tooltip),
                     las_tier_point_text_id: b.las_tier_point_text_id,
+                    spell_type: b.spell_type,
                 },
             );
         }
