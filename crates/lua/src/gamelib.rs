@@ -234,6 +234,11 @@ impl ApiModule for GameLib {
         crate::user_text::add_user_text_natives(lua, &t)?;
         crate::recall::add_recall_natives(lua, &t)?;
         crate::ability_book::add_ability_point_natives(lua, &t)?;
+        // FUN_1406f69e0 (`innate`).
+        t.set(
+            "GetClassInnateAbilitySpells",
+            lua.create_function(|lua, ()| crate::innate::class_innate_spells(lua, units(lua).as_deref()))?,
+        )?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;

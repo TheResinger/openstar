@@ -315,6 +315,10 @@ pub struct Units {
     pub(crate) account_item_tables: crate::account_inventory::AccountItemTables,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
     pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
+    /// `Prerequisite.tbl` (`prerequisite`).
+    pub(crate) prerequisites: crate::prerequisite::Prerequisites,
+    /// Each class's innate tiers from `Class.tbl` (`innate`).
+    pub(crate) class_innates: HashMap<u32, crate::innate::ClassInnate>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -398,6 +402,8 @@ impl Units {
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
             account_item_tables: Default::default(),
             account_inventory: RefCell::default(),
+            prerequisites: Default::default(),
+            class_innates: HashMap::new(),
         }
     }
 

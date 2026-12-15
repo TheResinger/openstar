@@ -43,6 +43,8 @@ const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
+const CLASS: &str = "ClientData://DB/Class.tbl";
+const PREREQUISITE: &str = "ClientData://DB/Prerequisite.tbl";
 const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
 const WORLD: &str = "ClientData://DB/World.tbl";
@@ -183,6 +185,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_world_zones(world_zones)
         .with_bind_points(bind_points)
         .with_account_item_tables(account_items)
+        .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
+        .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
@@ -313,6 +317,74 @@ fn amp_costs(fs: &FileSystem) -> HashMap<u16, u32> {
     let Some(t) = table(fs, ELDAN_AUGMENTATION) else { return HashMap::new() };
     let Some([id, cost]) = columns(&t, ELDAN_AUGMENTATION, ["ID", "powerCost"]) else { return HashMap::new() };
     (0..t.row_count).filter_map(|r| Some((u16::try_from(t.u32(r, id)).ok()?, t.u32(r, cost)))).collect()
+}
+
+/// `Prerequisite.tbl` by `ID`, for the prerequisite checker (`openstar_lua::prerequisite`).
+fn prerequisites(fs: &FileSystem) -> openstar_lua::prerequisite::Prerequisites {
+    use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
+    let Some(t) = table(fs, PREREQUISITE) else { return Default::default() };
+    let Some(c) = columns(
+        &t,
+        PREREQUISITE,
+        [
+            "ID",
+            "flags",
+            "prerequisiteTypeId0",
+            "prerequisiteTypeId1",
+            "prerequisiteTypeId2",
+            "prerequisiteComparisonId0",
+            "prerequisiteComparisonId1",
+            "prerequisiteComparisonId2",
+            "objectId0",
+            "objectId1",
+            "objectId2",
+            "value0",
+            "value1",
+            "value2",
+        ],
+    ) else {
+        return Default::default();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let entry = |i: usize| PrerequisiteEntry {
+                kind: t.u32(r, c[2 + i]),
+                comparison: t.u32(r, c[5 + i]),
+                object: t.u32(r, c[8 + i]),
+                value: t.u32(r, c[11 + i]),
+            };
+            (t.u32(r, c[0]), PrerequisiteRow { flags: t.u32(r, c[1]), entries: [entry(0), entry(1), entry(2)] })
+        })
+        .collect()
+}
+
+/// `Class.tbl`'s innate ability tiers by `ID`, for `GameLib.GetClassInnateAbilitySpells`.
+fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInnate> {
+    let Some(t) = table(fs, CLASS) else { return HashMap::new() };
+    let Some(c) = columns(
+        &t,
+        CLASS,
+        [
+            "ID",
+            "spell4IdInnateAbilityActive00",
+            "spell4IdInnateAbilityActive01",
+            "spell4IdInnateAbilityActive02",
+            "spell4IdInnateAbilityPassive00",
+            "spell4IdInnateAbilityPassive01",
+            "spell4IdInnateAbilityPassive02",
+            "prerequisiteIdInnateAbility00",
+            "prerequisiteIdInnateAbility01",
+            "prerequisiteIdInnateAbility02",
+        ],
+    ) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let three = |at: usize| [t.u32(r, c[at]), t.u32(r, c[at + 1]), t.u32(r, c[at + 2])];
+            (t.u32(r, c[0]), openstar_lua::innate::ClassInnate::from_row(three(1), three(4), three(7)))
+        })
+        .collect()
 }
 
 /// `AccountItem.tbl` and `Entitlement.tbl` by `ID`, for `AccountItemLib.GetPendingAccountItemGroups`.

@@ -14,6 +14,8 @@
 
 pub mod ability;
 pub mod account_inventory;
+pub mod innate;
+pub mod prerequisite;
 pub mod account_item;
 pub mod buff;
 pub mod addon;
