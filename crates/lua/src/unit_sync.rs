@@ -45,6 +45,7 @@ impl Units {
                             break;
                         }
                         u.props.set(p.property.into(), p.value);
+                        u.prop_bases.insert(p.property.into(), p.base_value);
                     }
                 });
             }
@@ -196,6 +197,7 @@ impl Units {
         for p in &m.entries_a8 {
             if u32::from(p.property) < PROPERTY_COUNT {
                 u.props.set(p.property.into(), p.value);
+                u.prop_bases.insert(p.property.into(), p.base);
             }
         }
         self.leave_cluster(m.unit_id);

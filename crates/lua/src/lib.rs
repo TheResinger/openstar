@@ -98,6 +98,7 @@ mod stub;
 mod trading;
 pub mod unit;
 mod unit_identity;
+pub mod unit_property;
 mod unit_lib;
 mod unit_stats;
 mod unit_sync;

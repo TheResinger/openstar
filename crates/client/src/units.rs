@@ -187,6 +187,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut emotes = Vec::new();
     let mut chat_channels = Vec::new();
     let mut quest_categories = BTreeMap::new();
+    let mut property_rows = HashMap::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
@@ -216,6 +217,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 emotes = emote_commands(fs, &text);
                 chat_channels = chat_channel_rows(fs, &text);
                 quest_categories = quest_category_rows(fs, &text);
+                property_rows = unit_property_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
                 if let Some(c) = &creature2 {
@@ -285,7 +287,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             fs.map(|fs| openstar_lua::quest_log::QuestData { categories: quest_categories, ..quest_tables(fs) })
                 .unwrap_or_default(),
         )
-        .with_content_finder(content_finder);
+        .with_content_finder(content_finder)
+        .with_property_rows(property_rows);
     let units = match fs.and_then(factions) {
         Some(f) => units.with_factions(f),
         None => units,
@@ -1282,6 +1285,30 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
         }
     }
     data
+}
+
+/// `UnitProperty2.tbl`'s `flags`, `localizedTextId` as text and `tooltipDisplayOrder` by `ID`, for
+/// `Unit:GetUnitProperty` (`openstar_lua::unit_property`).
+fn unit_property_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> HashMap<u32, openstar_lua::unit_property::PropertyRow> {
+    let Some(t) = table(fs, UNIT_PROPERTY) else { return HashMap::new() };
+    let Some([id, flags, name, order]) =
+        columns(&t, UNIT_PROPERTY, ["ID", "flags", "localizedTextId", "tooltipDisplayOrder"])
+    else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::unit_property::PropertyRow {
+                flags: t.u32(r, flags),
+                name: text(t.u32(r, name)),
+                tooltip_order: t.u32(r, order),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
 }
 
 /// `QuestCategory.tbl`: `localizedTextIdTitle` as text and `questCategoryTypeEnum` by `ID`

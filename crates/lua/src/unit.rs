@@ -107,6 +107,9 @@ pub struct UnitState {
     pub guild_name: Option<String>,
     /// The guild's `GuildLib.GuildType_*` (`unit + 0x98`), 0 for none.
     pub guild_type: u32,
+    /// Each property's base (`unit + 0x5c0 + id * 8`) as 0x0262's entries and 0x093A last set it
+    /// (`unit_property`).
+    pub prop_bases: HashMap<u32, f32>,
     /// The unit's path (`unit + 0x3700`, 0x08B8), [`crate::path::NO_PATH`] until it arrives.
     pub path: u32,
     /// The premium tier (`unit + 0x1b2`): a player's from its 0x0262 body, and 0x097F's for the local player.
@@ -286,6 +289,8 @@ pub struct Units {
     vital_names: BTreeMap<u32, String>,
     /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
     pub(crate) creature_names: HashMap<u32, String>,
+    /// `UnitProperty2.tbl` rows `GetUnitProperty` reads (`unit_property`).
+    pub(crate) property_rows: HashMap<u32, crate::unit_property::PropertyRow>,
     /// The level-up unlocks (`DAT_140c659d8 + 0x48`).
     pub(crate) level_up_unlocks: HashMap<u32, crate::level_up::LevelUpUnlockRow>,
     /// The level-up unlocks' viewed set (`DAT_140c659d8 + 0x60`) and this character's pending set (`+0x88`).
@@ -486,6 +491,7 @@ impl Units {
             vital_names: BTreeMap::new(),
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
+            property_rows: HashMap::new(),
             level_up_unlocks: HashMap::new(),
             level_up_state: RefCell::default(),
             reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
@@ -827,6 +833,7 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_140662110: `unit + 0x1b2`, 0 for a missing unit.
     add_or(m, "GetPremiumTier", 0u32, |u| u.premium_tier.into());
     crate::unit_identity::add_identity_methods(m);
+    crate::unit_property::add_property_methods(m);
     crate::disposition::add_disposition_methods(m);
     crate::cluster::add_cluster_methods(m);
     crate::vehicle::add_vehicle_methods(m);
