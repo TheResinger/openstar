@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
-use openstar_lua::openstar_wire::{AbilityBook, AbilityBookEntry, AnyMessage};
+use openstar_lua::openstar_wire::{AbilityBook, AbilityBookEntry, AnyMessage, CharacterInitialize, SpecChanged};
 use openstar_lua::{AbilityBookLib, LuaRuntime, Units};
 
 const STRIKE: u32 = 500; // Assault, two tiers
@@ -112,4 +112,14 @@ fn amp_power() {
     units.apply(&AnyMessage::AmpList(AmpList { spec_index: 0, amp_ids: vec![10, 11] }));
     // (15 - 10) * 1.0 + 4 + 2 = 11, less 2 + 3.
     assert_eq!(ask(&rt, "A.GetTotalPower(), A.GetAvailablePower()"), "MultiValue([Integer(11), Integer(6)])");
+}
+
+#[test]
+fn current_spec_is_one_based_from_0x025e_and_0x0175() {
+    let (rt, units) = runtime(true);
+    assert_eq!(ask(&rt, "A.GetCurrentSpec()"), "MultiValue([Integer(1)])");
+    units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize { unknown_a4: 2, ..Default::default() }));
+    assert_eq!(ask(&rt, "A.GetCurrentSpec()"), "MultiValue([Integer(3)])");
+    units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 1, result: 0 }));
+    assert_eq!(ask(&rt, "A.GetCurrentSpec()"), "MultiValue([Integer(2)])");
 }

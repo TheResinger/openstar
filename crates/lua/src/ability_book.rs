@@ -66,6 +66,8 @@ impl ApiModule for AbilityBookLib {
                 Ok(Value::Table(list))
             })?,
         )?;
+        // `0x140748e60`: the current spec (`world + 0x6DEC`, from 0x025E and 0x0175) plus one.
+        t.set("GetCurrentSpec", lua.create_function(|lua, ()| Ok(units(lua).map_or(1, |u| u32::from(u.spec()) + 1)))?)?;
         // `0x140748f00`: world `+0x6E60` (i16).
         t.set("GetTotalPower", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.total_amp_power())))?)?;
         // FUN_140748f40 / FUN_140748f80: FUN_1403cdd00 with and without the pending AMPs.

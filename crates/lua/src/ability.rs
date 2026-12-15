@@ -108,6 +108,8 @@ impl Units {
                 self.set_initial_xp(&m.unknown_90_to_a0);
                 // `+0xa6`: the AMP power bonus (`spec/protocol/0x01A1-AmpPowerUpdate.md`).
                 a.amp_bonus = m.unknown_a6;
+                // `+0xa4`: the current spec (`world + 0x6DEC`, `0x1403b6092`).
+                a.spec = m.unknown_a4;
                 for item in &m.items {
                     let r = &item.record;
                     a.add(r.location.location, r.location.slot, r.item_id);
