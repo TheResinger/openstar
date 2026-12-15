@@ -35,6 +35,9 @@ pub const NO_MATCH_TYPE: u32 = 16;
 /// `GameFormula.tbl` row whose `dataint0` is the ready timer in ms (`FUN_140200220(0x26a)`).
 const READY_FORMULA: u32 = 618;
 
+/// `GameFormula.tbl` row the PvP season values come from (`FUN_140200220(0x4ba)`).
+const PVP_SEASON_FORMULA: u32 = 0x4ba;
+
 /// The pending game (`+0xa8..+0xb8`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingGame {
@@ -459,6 +462,18 @@ impl ApiModule for MatchMakingLib {
         t.set(
             "IsQueuedAsGroupForMatching",
             lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_queued_as_group)))?,
+        )?;
+        // 0x14076c1e0: the PvP season slot `n` (argument 1, 3 when it is missing or nil) of five the client caches
+        // from `GameFormula.tbl` row 0x4ba on first use: `dataint0` for slots 0-3 (all four read `+0x04`) and
+        // `dataint01` for slot 4 (`+0x08`), 0 without the row; nil for a slot past 4 (or negative).
+        t.set(
+            "GetPvpSeason",
+            lua.create_function(|lua, slot: Option<f64>| {
+                let slot = slot.map_or(3, |s| s as i64);
+                let Ok(slot @ 0..=4) = usize::try_from(slot) else { return Ok(None) };
+                let column = if slot == 4 { 1 } else { 0 };
+                Ok(Some(units(lua).map_or(0, |u| u.formulas().int(PVP_SEASON_FORMULA, column, 0))))
+            })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "MatchMakingLib")?;
         Ok(t)

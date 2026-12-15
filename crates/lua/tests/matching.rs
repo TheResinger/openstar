@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_rules::{FormulaRow, Formulas};
 use openstar_lua::openstar_wire::{
     AnyMessage, MatchEntered, MatchExited, MatchFinished, MatchJoined, MatchLeft, MatchReady, MatchReadyCancel,
     MatchReadyInProgress, PendingMemberUpdate, QueueJoined, QueueResult, QueueState,
@@ -246,4 +246,24 @@ fn a_pending_game_ends_on_cancel_result_or_join() {
     // A plain result 15 (RemovedByServer) fires MatchLeft.
     units.apply(&AnyMessage::QueueResult(QueueResult { result: 15, update_code: 2 }));
     assert_eq!(log(&rt), r#"String("MatchLeft")"#);
+}
+
+#[test]
+fn the_pvp_season_comes_from_formula_row_0x4ba() {
+    let mut row = FormulaRow::default();
+    row.ints[..2].copy_from_slice(&[7, 9]);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::new(Units::new(Formulas::from_rows([(0x4ba, row)]))));
+    rt.register(MatchMakingLib).unwrap();
+    assert_eq!(
+        eval(
+            &rt,
+            "local s = require('MatchMakingLib').GetPvpSeason \
+             return s(), s(nil), s(0), s(3), s(4), select('#', s(5)), s(5), s(-1)"
+        ),
+        "Integer(7) Integer(7) Integer(7) Integer(7) Integer(9) Integer(1) Nil Nil"
+    );
+    // Without the row every slot is 0.
+    let (rt, _) = queue_runtime();
+    assert_eq!(eval(&rt, "return MatchMakingLib.GetPvpSeason(4)"), "Integer(0)");
 }
