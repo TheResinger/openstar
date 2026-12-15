@@ -36,6 +36,11 @@ pub struct GameInfo {
     pub server_time_offset: Cell<i64>,
 }
 
+/// The host's [`GameInfo`], once `GameLib` is registered.
+pub(crate) fn game_info(lua: &Lua) -> Option<Rc<GameInfo>> {
+    lua.app_data_ref::<Rc<GameInfo>>().map(|i| Rc::clone(&i))
+}
+
 impl GameInfo {
     /// `FUN_140021540`: 0x0117's server `FILETIME` against the client's UTC clock now.
     pub fn set_server_filetime(&self, server: u64, client_now: u64) {
@@ -106,6 +111,11 @@ impl ApiModule for GameLib {
     /// `GameLib` is among the libraries `FUN_14050b520` puts in `package.preload`.
     fn preload(&self) -> bool {
         true
+    }
+
+    fn attach(&self, lua: &Lua) -> mlua::Result<()> {
+        lua.set_app_data(Rc::clone(&self.info));
+        Ok(())
     }
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {

@@ -217,6 +217,11 @@ impl MapZones {
         zone.worlds.iter().copied().find(|w| self.world_types.get(w) == Some(&0)).unwrap_or(0)
     }
 
+    /// `World.tbl` `type` of world `id`, when the row is known.
+    pub fn world_type(&self, id: u32) -> Option<u32> {
+        self.world_types.get(&id).copied()
+    }
+
     /// `IsTutorialZone` (`FUN_140703ce0`): bit 2 of the zone's `flags`, false for an unknown id.
     pub fn is_tutorial(&self, id: u32) -> bool {
         self.get(id).is_some_and(|z| z.flags & FLAG_TUTORIAL != 0)

@@ -706,6 +706,20 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // 0x140653ed0 (`unit + 0x2ac`) / 0x1406535f0 (`unit + 0x250`): false for a missing unit.
     add_or(m, "IsInCombat", false, |u| u.in_combat);
     add_or(m, "IsDead", false, |u| u.dead);
+    // 0x140654160 / 0x1406540c0: false for a missing unit or one with no effective level (`unit + 0x3c`); else
+    // whether the current world's `World.tbl` `type` (`world + 0x7258`, the row `FUN_1403e70d0` stores, `+0x14`)
+    // is non-zero (rallied in an instance) or zero / unknown (mentoring in the open world).
+    for (name, rallied) in [("IsRallied", true), ("IsMentoring", false)] {
+        m.add_method(name, move |lua, this, ()| {
+            let Some(u) = units(lua) else { return Ok(false) };
+            if u.get(this.0).is_none_or(|unit| unit.scaled_level == 0) {
+                return Ok(false);
+            }
+            let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let instanced = u.map_zones().world_type(world).is_some_and(|t| t != 0);
+            Ok(instanced == rallied)
+        });
+    }
 }
 
 /// `Unit:GetBasicStats` (0x1406505d0): nil unless the unit is known and of kind 3, 7, 20 or 23 (the

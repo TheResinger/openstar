@@ -91,6 +91,7 @@ impl LuaRuntime {
         if !self.modules.insert(name) {
             return Err(Error::DuplicateModule(name.to_owned()));
         }
+        module.attach(&self.lua)?;
         let package: Table = self.lua.globals().get("package")?;
         if module.preload() {
             let opener = self.lua.create_function(move |lua, _: Value| {
