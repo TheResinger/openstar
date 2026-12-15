@@ -46,3 +46,18 @@ fn nothing_without_rows() {
     let rt = runtime(Vec::new());
     assert_eq!(eval(&rt, "require 'GameLib' return GameLib.GetTutorialLayouts()"), ["Nil"]);
 }
+
+#[test]
+fn pending_tutorials() {
+    let mut rt = LuaRuntime::new().unwrap();
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    // Nothing before the character's first popup.
+    assert_eq!(eval(&rt, "require 'GameLib' return GameLib.GetPendingTutorials()"), ["Nil"]);
+    units.set_pending_tutorials(Some([40, 7].into_iter().collect()));
+    assert_eq!(
+        eval(&rt, "local t = GameLib.GetPendingTutorials() return #t, t[1].nTutorialId, t[2].nTutorialId"),
+        ["Integer(2)", "Integer(7)", "Integer(40)"]
+    );
+}

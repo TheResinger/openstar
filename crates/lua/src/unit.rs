@@ -292,6 +292,8 @@ pub struct Units {
     pub(crate) bug_categories: Vec<crate::bug_report::BugCategory>,
     /// `GetTutorialLayouts`'s rows (`tutorial`).
     pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
+    /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
+    pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
     pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// The exit manager (`game_exit`).
@@ -418,6 +420,7 @@ impl Units {
             game_exit: RefCell::default(),
             daily_login: Cell::default(),
             daily_login_rewards: Vec::new(),
+            pending_tutorials: RefCell::new(None),
             world: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),
