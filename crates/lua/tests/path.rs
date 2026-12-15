@@ -22,7 +22,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(PlayerPathLib).unwrap();
-    rt.register(AccountItemLib).unwrap();
+    rt.register(AccountItemLib::default()).unwrap();
     rt.register(UnitLib).unwrap();
     (rt, units)
 }

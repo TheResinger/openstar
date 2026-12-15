@@ -6,7 +6,11 @@
 //! the system is `Hybrid` (1), its highest tier 1 and its premium currency 11. The tier is 0x097F's
 //! (`FUN_140436ec0`), 255 until it arrives.
 //!
-//! Not yet: entitlements, account items, reward properties and the daily login rewards.
+//! `GetPendingAccountItemGroups` reads the pending items `account_inventory` keeps.
+//!
+//! Not yet: entitlements, bound account items, reward properties and the daily login rewards.
+
+use std::rc::Rc;
 
 use mlua::{Lua, Table};
 use openstar_wire::AccountTier;
@@ -56,14 +60,17 @@ impl Units {
                 self.premium_tier.set(m.tier);
                 true
             }
-            _ => false,
+            other => self.apply_account_inventory(other, false),
         }
     }
 }
 
 /// `AccountItemLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
-pub struct AccountItemLib;
+pub struct AccountItemLib {
+    /// The host's session info, whose wall clock `GetPendingAccountItemGroups` reads (`giftReturnTimeRemaining`).
+    pub info: Option<Rc<crate::GameInfo>>,
+}
 
 impl ApiModule for AccountItemLib {
     fn name(&self) -> &'static str {
@@ -93,6 +100,18 @@ impl ApiModule for AccountItemLib {
             lua.create_function(|lua, currency: i32| {
                 let amount = units(lua).map_or(0, |u| u.wallet().account_currency(currency));
                 Ok(crate::money::Money::account(currency, amount as i64))
+            })?,
+        )?;
+        // FUN_1404e2120: always a table, `{}` before 0x0979 (`account_inventory`).
+        let info = self.info.clone();
+        t.set(
+            "GetPendingAccountItemGroups",
+            lua.create_function(move |lua, ()| {
+                let now = info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()));
+                match units(lua) {
+                    Some(u) => crate::account_inventory::pending_groups(lua, &u, now),
+                    None => lua.create_table(),
+                }
             })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;

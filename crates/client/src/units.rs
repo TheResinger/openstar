@@ -42,6 +42,8 @@ const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
+const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
+const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
 const WORLD: &str = "ClientData://DB/World.tbl";
 const MAP_ZONE: &str = "ClientData://DB/MapZone.tbl";
@@ -117,6 +119,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut level_up_unlocks = HashMap::new();
     let mut world_zones = HashMap::new();
     let mut bind_points = HashMap::new();
+    let mut account_items = openstar_lua::AccountItemTables::default();
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let mut path_data = openstar_lua::path_episode::PathData::default();
@@ -137,6 +140,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
                 bind_points = bind_point_names(fs, &text);
+                account_items = account_item_tables(fs, &text);
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
                 path_data = path_tables(fs, &text);
@@ -178,6 +182,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_level_up_unlocks(level_up_unlocks)
         .with_world_zones(world_zones)
         .with_bind_points(bind_points)
+        .with_account_item_tables(account_items)
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
@@ -308,6 +313,65 @@ fn amp_costs(fs: &FileSystem) -> HashMap<u16, u32> {
     let Some(t) = table(fs, ELDAN_AUGMENTATION) else { return HashMap::new() };
     let Some([id, cost]) = columns(&t, ELDAN_AUGMENTATION, ["ID", "powerCost"]) else { return HashMap::new() };
     (0..t.row_count).filter_map(|r| Some((u16::try_from(t.u32(r, id)).ok()?, t.u32(r, cost)))).collect()
+}
+
+/// `AccountItem.tbl` and `Entitlement.tbl` by `ID`, for `AccountItemLib.GetPendingAccountItemGroups`.
+fn account_item_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::AccountItemTables {
+    use openstar_lua::{AccountItemRow, AccountItemTables, EntitlementRow};
+    let mut out = AccountItemTables::default();
+    if let Some(t) = table(fs, ACCOUNT_ITEM) {
+        if let Some([id, flags, item, ent, count, scope, event, currency, amount, icon]) = columns(
+            &t,
+            ACCOUNT_ITEM,
+            [
+                "ID",
+                "flags",
+                "item2Id",
+                "entitlementId",
+                "entitlementCount",
+                "entitlementScopeEnum",
+                "instantEventEnum",
+                "accountCurrencyEnum",
+                "accountCurrencyAmount",
+                "buttonIcon",
+            ],
+        ) {
+            out.items = (0..t.row_count)
+                .map(|r| {
+                    let row = AccountItemRow {
+                        flags: t.u32(r, flags),
+                        item_id: t.u32(r, item),
+                        entitlement_id: t.u32(r, ent),
+                        entitlement_count: t.u32(r, count),
+                        entitlement_scope: t.u32(r, scope),
+                        instant_event: t.u32(r, event),
+                        account_currency: t.u32(r, currency),
+                        account_currency_amount: t.u64(r, amount),
+                        button_icon: t.str(r, icon),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ENTITLEMENT) {
+        if let Some([id, max, name, desc, icon]) =
+            columns(&t, ENTITLEMENT, ["ID", "maxCount", "localizedTextIdName", "localizedTextIdDescription", "buttonIcon"])
+        {
+            out.entitlements = (0..t.row_count)
+                .map(|r| {
+                    let row = EntitlementRow {
+                        max_count: t.u32(r, max),
+                        name: text(t.u32(r, name)),
+                        description: text(t.u32(r, desc)),
+                        button_icon: t.str(r, icon),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    out
 }
 
 /// `BindPoint.tbl`: each row's name (`localizedTextId`) by `ID`, for `GameLib.HasBindPoint` / `GetBindPoint`.

@@ -154,6 +154,7 @@ impl Units {
             AnyMessage::CancelPendingWorldRemoval0687(_) | AnyMessage::CancelPendingWorldRemoval0688(_) => {
                 self.cancel_world_removal()
             }
+            other if self.apply_account_inventory(other, true) => {}
             other => return self.apply_spell(other),
         }
         true

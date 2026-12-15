@@ -1787,7 +1787,7 @@ Inline reader in `FUN_1400a0430` (`0x1400a04b8..0x1400a04cf`), fixed 69 bits, in
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 64 | u64 | `guid` | unique 64-bit bound account-item instance ID (`+0x00` -> `rec+0x00`, Lua `index`, echoed in C2S [0x0839 TakeAccountItem](0x0839-TakeAccountItem.md) and S2C [0x097C AccountItemRemove](0x097C-AccountItemRemove.md)) |
-| 1 | 32 | u32 | `account_item_id` | `AccountItem.tbl` ID (`+0x08` -> `rec+0x08` row ptr) |
+| 1 | 32 | u32 | `account_item_id` | `AccountItem.tbl` ID (`+0x08` -> `rec+0x08`, the ID itself: `FUN_1404e2120` looks the row up from it) |
 | 2 | 5 | bits | `unknown_0c` | 5-bit value (`+0x0c` -> `rec+0x10`); unread by `FUN_1404e3e10` (candidate: purchase `AccountCurrencyType` or source tag; `0` safe) |
 | 3 | 1 | bits | `unknown_10` | 1-bit flag (`+0x10` -> `rec+0x14`); unread by `FUN_1404e3e10` (`0` safe) |
 | 4 | struct | ItemCharacterIdentity | `identity` | `{14-bit realm_id, u64 character_id}` (`+0x18..+0x27` -> `rec+0x18..+0x27`, `FUN_1400852f0`; `{0, 0}` for normal account-wide bound items) |

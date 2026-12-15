@@ -1372,7 +1372,7 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     if let Err(e) = runtime.register(PlayerPathLib) {
         println!("PlayerPathLib unavailable: {e}");
     }
-    if let Err(e) = runtime.register(AccountItemLib) {
+    if let Err(e) = runtime.register(AccountItemLib { info: Some(Rc::clone(&info)) }) {
         println!("AccountItemLib unavailable: {e}");
     }
     if let Err(e) = runtime.register(GroupLib) {

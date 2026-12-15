@@ -398,7 +398,7 @@ pub enum LuaItem {
 }
 
 /// The attached item data; empty when none is.
-fn data(lua: &Lua) -> Rc<ItemData> {
+pub(crate) fn data(lua: &Lua) -> Rc<ItemData> {
     lua.app_data_ref::<Rc<ItemData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
 }
 

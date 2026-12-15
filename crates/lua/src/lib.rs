@@ -13,6 +13,7 @@
 //! modules that need game state receive it from the client.
 
 pub mod ability;
+pub mod account_inventory;
 pub mod account_item;
 pub mod buff;
 pub mod addon;
@@ -107,6 +108,7 @@ pub use spell_lib::SpellLib;
 pub use combat_floater::CombatFloaterLib;
 pub use dialog::DialogSysLib;
 pub use account_item::AccountItemLib;
+pub use account_inventory::{AccountItemRow, AccountItemTables, EntitlementRow};
 pub use path::PlayerPathLib;
 pub use group::GroupLib;
 pub use matching::{MatchMakingLib, MatchingGameLib};

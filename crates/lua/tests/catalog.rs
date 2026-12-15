@@ -58,7 +58,7 @@ fn hand_written_libraries_match_the_catalogue() {
         Box::new(ItemLib),
         Box::new(MoneyLib),
         Box::new(PlayerPathLib),
-        Box::new(AccountItemLib),
+        Box::new(AccountItemLib::default()),
         Box::new(GroupLib),
         Box::new(MatchingGameLib),
         Box::new(MatchMakingLib),

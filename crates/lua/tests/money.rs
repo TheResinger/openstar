@@ -194,7 +194,7 @@ fn wallet_and_can_afford() {
 #[test]
 fn account_currency_is_the_wallets() {
     let (mut rt, units) = runtime();
-    rt.register(AccountItemLib).unwrap();
+    rt.register(AccountItemLib::default()).unwrap();
     units.apply(&AnyMessage::AccountCurrencyUpdate(AccountCurrencyUpdate { currency_type: 9, total: 7, ..Default::default() }));
     assert_eq!(
         eval(

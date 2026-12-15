@@ -26,7 +26,7 @@ Removes a pending/escrow group matching `group_id` from `mgr+0x38` and fires `"A
 
 ## Behaviour
 
-- **`FUN_1400047c0(mgr, msg)`:** searches `mgr+0x38` (`count` `mgr+0x40`) for `group_id`, frees all `AccountPendingItemRecord`s in that group, removes their `guid`s from `mgr+0x48`, and fires `"AccountPendingItemsUpdate"` + `"AccountItemUpdate"`.
+- **`FUN_1400047c0(mgr, msg)`:** searches `mgr+0x38` (`count` `mgr+0x40`) for `group_id`, frees all `AccountPendingItemRecord`s in that group, removes their `guid`s from the new set (`mgr+0x10`, which `FUN_1404e2120` reads for `bIsNew`), and fires `"AccountPendingItemsUpdate"` + `"AccountItemUpdate"`.
 
 ## Confidence and open questions
 

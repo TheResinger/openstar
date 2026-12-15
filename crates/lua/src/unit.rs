@@ -311,6 +311,10 @@ pub struct Units {
     pub(crate) groups: RefCell<crate::group::Groups>,
     /// The account's premium tier (`DAT_140c658d0 + 0x08`).
     pub(crate) premium_tier: Cell<u8>,
+    /// `AccountItem.tbl` and `Entitlement.tbl` (`account_inventory`).
+    pub(crate) account_item_tables: crate::account_inventory::AccountItemTables,
+    /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
+    pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -392,6 +396,8 @@ impl Units {
             matching: RefCell::new(crate::matching::Matching::default()),
             public_events: RefCell::new(std::collections::BTreeMap::new()),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
+            account_item_tables: Default::default(),
+            account_inventory: RefCell::default(),
         }
     }
 
