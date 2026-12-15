@@ -7,7 +7,7 @@
 use openstar_rules::creature::effective_level;
 use openstar_rules::unit::PROPERTY_COUNT;
 use openstar_rules::UnitProperties;
-use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterWorldUnit};
+use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterUnitVariant108, RegisterWorldUnit};
 
 use crate::cast::CombatEvent;
 use crate::ui_event::EventArg;
@@ -198,7 +198,12 @@ impl Units {
                 u.props.set(p.property.into(), p.value);
             }
         }
+        self.leave_cluster(m.unit_id);
         self.insert(m.unit_id, u);
+        // 0x140457ea9: `variant_108` tag 1's 32-bit value is the cluster id.
+        if let RegisterUnitVariant108::Tag1(t) = &m.variant_108 {
+            self.set_cluster(m.unit_id, t.value_0);
+        }
     }
 }
 

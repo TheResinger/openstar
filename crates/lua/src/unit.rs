@@ -76,6 +76,8 @@ pub struct UnitState {
     pub tagged_by_me: bool,
     /// The group the unit is in (`unit + 0x18a0`, 0x0936), 0 for none.
     pub group_id: u64,
+    /// The unit's cluster key (`unit + 0x138`, [`crate::cluster`]), 0 for none.
+    pub cluster: u64,
     /// Health ceiling (`unit + 0x248`, 0x093F), 0 for none.
     pub health_ceiling: u32,
     /// Health floor (`unit + 0x24c`, 0x0940), 0 for none.
@@ -254,6 +256,8 @@ pub struct Units {
     pub(crate) creatures: Option<CreatureStats>,
     /// The faction manager's tables (`DAT_140c665d0`), for dispositions.
     pub(crate) factions: Option<openstar_rules::Factions>,
+    /// The world's unit clusters by key (`world + 0x6ee8`), each its units' ids in join order.
+    pub(crate) clusters: RefCell<HashMap<u64, Vec<u32>>>,
     /// The local player's death state (`world + 0x1b48..0x1b88`).
     pub(crate) death: RefCell<DeathTracker>,
     /// The NPC dialog (`DAT_140c7dc60`).
@@ -455,6 +459,7 @@ impl Units {
             open_tag: HashSet::new(),
             creatures: None,
             factions: None,
+            clusters: RefCell::default(),
             death: RefCell::new(DeathTracker::default()),
             dialog: RefCell::new(DialogTracker::default()),
             wallet: RefCell::new(Wallet::default()),
@@ -711,6 +716,7 @@ impl Units {
 
     /// Removes unit `id`; Lua handles on it then return nil.
     pub fn remove(&self, id: u32) {
+        self.leave_cluster(id);
         self.units.borrow_mut().remove(&id);
         self.buffs.borrow_mut().remove(&id);
     }
@@ -806,6 +812,8 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     add_or(m, "GetPremiumTier", 0u32, |u| u.premium_tier.into());
     crate::unit_identity::add_identity_methods(m);
     crate::disposition::add_disposition_methods(m);
+    crate::cluster::add_cluster_methods(m);
+    crate::vehicle::add_vehicle_methods(m);
     m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
     m.add_method("GetMaxFocus", |lua, this, ()| {
         with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))
@@ -999,6 +1007,20 @@ fn add_cast_bar<M: UserDataMethods<LuaUnit>>(m: &mut M) {
             })
         })
         .unwrap_or(false))
+    });
+    // FUN_140656440: the cast's spell's cast bar type (descriptor `+0x2c`, `Spell4Base.castBarType`); without a cast
+    // 1 while `world + 0x1ad0` is set, else 0; nothing for a missing unit. PROVISIONAL: `world + 0x1ad0` is not
+    // known, so 0.
+    m.add_method("GetCastBarType", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| c.map_or(0, |c| u.spell(c.spell4_id).cast_bar_type)))
+    });
+    // FUN_140654400: the cast's name (`cast + 0x198`), "" without a cast; nothing for a missing unit. PROVISIONAL:
+    // the name is taken to be the spell's `Spell4.spellName` text.
+    m.add_method("GetCastName", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| {
+            c.and_then(|c| u.spells.get(c.spell4_id).map(|s| u.spell_text(s.name_text_id).to_string()))
+                .unwrap_or_default()
+        }))
     });
     // `cast + 0x50`.
     m.add_method("GetCastDuration", |lua, this, ()| {

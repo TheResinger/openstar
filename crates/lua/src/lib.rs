@@ -21,6 +21,7 @@ pub mod buff;
 pub mod addon;
 mod apollo;
 pub mod cast;
+pub mod cluster;
 pub mod catalog;
 pub mod combat_floater;
 pub mod combat_log;

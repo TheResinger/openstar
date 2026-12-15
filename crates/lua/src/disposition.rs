@@ -94,6 +94,14 @@ impl Units {
 }
 
 pub(crate) fn add_disposition_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    // FUN_140660d00: the local player's primary group (`world + 0x6c50`) has the unit's group id (`group + 0x48`
+    // against `unit + 0x18a0`); false without one or for a missing unit.
+    m.add_method("IsInYourGroup", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(false) };
+        let Some(group) = u.get(this.0).map(|s| s.group_id) else { return Ok(false) };
+        let ours = u.groups().primary.as_ref().is_some_and(|g| g.id == group);
+        Ok(ours)
+    });
     // FUN_140661240: [`Units::is_pvp_flagged`]; false for a missing unit.
     m.add_method("IsPvpFlagged", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_pvp_flagged(this.0))));
     // FUN_140654830: Unknown unless both are known units; asked from the local player's side when `other` is it.

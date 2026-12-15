@@ -400,7 +400,8 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
    - For dynamic units (`(unit.displayFlags & 0x08) == 0`), computes:
      $$\Delta L = \text{clamp}\big((L_{\text{target,eff}} - L_{\text{viewer,eff}}) + (\text{includeRank} \;?\; \text{Rank}(u) : 0),\; \text{GF 780 } (-7),\; \text{GF 781 } (+7)\big)$$
    - If `(target.displayFlags & 0x08) != 0` (Static Con), uses `GF 717` (`0` vs players) or `GF 719` (`0` vs NPCs) `[code][table]`.
-   - `LevelDifferentialAttribute.tbl` maps $\Delta L$ to 9 Con bands (`Unit:GetLevelDifferential()`):
+   - **`Unit:GetLevelDifferential(other)` (`FUN_140654a90`) does not return a band**: it calls the level-differential table's (`DAT_140c65a10`, vtable `0x140b68f28`: `+0x08` the loader `FUN_1404ccce0`, `+0x10` the band lookup `0x1404cd1b0`, `+0x18` `0x1404cd220`) slot `+0x18` with the two effective levels, which returns `other - self`; `nil` unless both are known units `[code]`.
+   - `LevelDifferentialAttribute.tbl` maps $\Delta L$ to 9 Con bands (`0x1404cd1b0`: $\Delta L$ clamped to the table's range, then the row keyed by its `+0x08` column; 1 when none):
      - `<= -4`: `1` Grey (`ff9aaea3`, trivial / 0 XP)
      - `-3`: `2` Green | `-2`: `3` Cyan | `-1`: `4` Blue | `0`: `5` White | `+1`: `6` Yellow | `+2`: `7` Orange | `+3`: `8` Red | `>= +4`: `9` Magenta (`Impossible`) `[code][table][lua]`.
 2. **`Unit:IsCertainDeath()` ("??" Skull Replacement, `FUN_140654c00` & `FUN_14045b550`) `[code][table][lua]`**:

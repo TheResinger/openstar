@@ -175,3 +175,47 @@ fn a_pet_names_its_owner() {
     assert_eq!(owner(0x10), ["Nil"]);
     assert_eq!(owner(0x77), ["Nil"]);
 }
+
+#[test]
+fn player_character_level_and_ride_queries() {
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    register(&units, 0x30, creature(100));
+    units.set_player(Some(0x10));
+    units.update(0x10, |u| u.level = 10);
+    units.update(0x20, |u| {
+        u.level = 12;
+        u.scaled_level = 14;
+    });
+    // 0x30 is a mount the player rides.
+    units.update(0x30, |u| u.kind = 7);
+    units.update(0x10, |u| u.riding = (0x30, 0, 0));
+    let g = rt.lua().globals();
+    g.set("P", LuaUnit(0x10)).unwrap();
+    g.set("C", LuaUnit(0x20)).unwrap();
+    g.set("M", LuaUnit(0x30)).unwrap();
+    g.set("X", LuaUnit(0x99)).unwrap();
+    assert_eq!(
+        eval(&rt, "return P:IsThePlayer(), C:IsThePlayer(), P:IsACharacter(), C:IsACharacter(), X:IsACharacter()"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+    // The other's effective level minus this one's; nil with a missing unit.
+    assert_eq!(
+        eval(&rt, "return P:GetLevelDifferential(C), C:GetLevelDifferential(P), P:GetLevelDifferential(X)"),
+        ["Integer(4)", "Integer(-4)", "Nil"]
+    );
+    assert_eq!(eval(&rt, "return P:GetVehicle() == M, P:GetUnitMount() == M, C:GetVehicle()"), [
+        "Boolean(true)",
+        "Boolean(true)",
+        "Nil"
+    ]);
+    // A vehicle (kind 3) is no mount.
+    units.update(0x30, |u| u.kind = 3);
+    assert_eq!(eval(&rt, "return P:GetVehicle() == M, P:GetUnitMount()"), ["Boolean(true)", "Nil"]);
+    // No creature tables: no group value, soft kill, not scaled; no group: not in yours.
+    assert_eq!(
+        eval(&rt, "return C:GetGroupValue(), C:IsSoftKill(), C:IsScaled(), C:IsInYourGroup(), X:IsSoftKill()"),
+        ["Integer(0)", "Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)"]
+    );
+}

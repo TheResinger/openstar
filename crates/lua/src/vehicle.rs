@@ -95,6 +95,27 @@ impl Units {
     }
 }
 
+/// `Unit:GetVehicle` and `Unit:GetUnitMount`.
+pub(crate) fn add_vehicle_methods<M: mlua::UserDataMethods<crate::unit::LuaUnit>>(m: &mut M) {
+    // FUN_140659010 -> FUN_140649870: the unit it rides (`unit + 0xc0`), nil when that is not known.
+    m.add_method("GetVehicle", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(mlua::Value::Nil) };
+        let Some(vehicle) = u.get(this.0).map(|s| s.riding.0) else { return Ok(mlua::Value::Nil) };
+        push_unit(lua, &u, vehicle)
+    });
+    // FUN_140661b90: the unit it rides when that is a mount (kind 7). PROVISIONAL: the vehicle's `vtable + 0x20`
+    // check is taken as true, as for `GetPlayerTaxiUnit`.
+    m.add_method("GetUnitMount", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(mlua::Value::Nil) };
+        let Some(vehicle) = u.get(this.0).map(|s| s.riding.0) else { return Ok(mlua::Value::Nil) };
+        if u.get(vehicle).is_some_and(|v| v.kind == KIND_MOUNT) {
+            push_unit(lua, &u, vehicle)
+        } else {
+            Ok(mlua::Value::Nil)
+        }
+    });
+}
+
 /// Adds `GetPlayerTaxiUnit` to `GameLib`.
 pub(crate) fn add_vehicle_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(

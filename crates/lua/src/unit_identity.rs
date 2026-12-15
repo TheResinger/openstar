@@ -14,6 +14,7 @@
 //! done; the names other kinds carry in their bodies (22, 23, 24, 27) are not decoded.
 
 use mlua::{MultiValue, UserDataMethods, Value};
+use openstar_rules::creature::{effective_level, is_certain_death, player_power};
 use openstar_wire::RegisterUnitKindBody;
 
 use crate::unit::{units, LuaUnit, UnitState, Units};
@@ -177,7 +178,6 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         if matches!(u.map_zones().world_type(world), Some(3 | 8 | 9)) {
             return Ok(None);
         }
-        use openstar_rules::creature::{effective_level, is_certain_death, player_power};
         let level = effective_level(player.level, player.scaled_level);
         let item_level = crate::item::average_item_level(lua, &u, level);
         let members = u.groups().primary.as_ref().map_or(0, |g| g.members.len());
@@ -206,6 +206,49 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("GetTargetMarker", |lua, this, ()| {
         let Some(u) = units(lua) else { return Ok(None) };
         Ok(u.get(this.0).and_then(|_| u.target_marker(this.0)))
+    });
+    // FUN_140653700: the unit is the local player (`unit + 8` against the player's); false otherwise.
+    m.add_method("IsThePlayer", |lua, this, ()| {
+        Ok(units(lua).is_some_and(|u| u.get(this.0).is_some() && u.player() == Some(this.0)))
+    });
+    // FUN_140653820: the unit is of kind 20 (a player character); false for a missing unit.
+    m.add_method("IsACharacter", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.get(this.0).is_some_and(|s| s.kind == 20))));
+    // FUN_140656a80: the creature's `groupValue` (`CreatureStats::group_value`), 0 without a record; "invalid unit"
+    // for a missing unit.
+    m.add_method("GetGroupValue", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Err(mlua::Error::runtime("invalid unit")) };
+        let Some(creature) = u.get(this.0).map(|s| s.creature_id) else {
+            return Err(mlua::Error::runtime("invalid unit"));
+        };
+        Ok(u.creatures.as_ref().map_or(0, |c| c.group_value(creature)))
+    });
+    // FUN_1406614b0 -> FUN_140460250: `CreatureStats::is_scaled` at the local player's effective level (0 without
+    // one); false for a missing unit.
+    m.add_method("IsScaled", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(false) };
+        let Some(creature) = u.get(this.0).map(|s| s.creature_id) else { return Ok(false) };
+        let level = u.player().and_then(|p| u.get(p)).map_or(0, |p| effective_level(p.level, p.scaled_level));
+        Ok(u.creatures.as_ref().is_some_and(|c| c.is_scaled(creature, level)))
+    });
+    // FUN_140661420: not FUN_14045bd30 (`CreatureStats::is_hard_kill`), so true without a creature record; false for
+    // a missing unit.
+    m.add_method("IsSoftKill", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(false) };
+        let Some(creature) = u.get(this.0).map(|s| s.creature_id) else { return Ok(false) };
+        Ok(!u.creatures.as_ref().is_some_and(|c| c.is_hard_kill(creature, u.formulas())))
+    });
+    // FUN_140654a90: the other unit's effective level minus this one's (the level-differential table's vtable
+    // `+0x18`, 0x1404cd220, at `DAT_140c65a10`); nil unless both are known units.
+    m.add_function("GetLevelDifferential", |lua, (this, other): (Value, Value)| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let level = |v: &Value| match v {
+            Value::UserData(ud) => ud.borrow::<LuaUnit>().ok().and_then(|x| {
+                u.get(x.0).map(|s| effective_level(s.level, s.scaled_level) as i64)
+            }),
+            _ => None,
+        };
+        let (Some(a), Some(b)) = (level(&this), level(&other)) else { return Ok(None) };
+        Ok(Some(b as i32 as i64 - a as i32 as i64))
     });
     // FUN_140661d20: for a pet (kind 24) the unit its body names as owner (`unit + 0x2b0`), pushed by FUN_140649930;
     // nil for any other kind, a missing unit or an owner not known.

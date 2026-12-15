@@ -46,6 +46,13 @@ struct CreatureRow {
     tier: u32,
     /// `Creature2.uiFlags` (the record's `+0x94`, `FUN_1404852b0`).
     ui_flags: u32,
+    /// `Creature2.flags` (`+0x90`).
+    flags: u32,
+    /// `Creature2.CreationTypeEnum` (`+0x04`).
+    creation_type: u32,
+    /// `Creature2.minLevel` / `maxLevel`, each capped at 0xffff (`+0xb0` / `+0xb2`, u16).
+    min_level: u32,
+    max_level: u32,
 }
 
 type Multipliers = Box<[f32]>;
@@ -108,6 +115,9 @@ impl CreatureStats {
             column(c, "creature2TierId")?,
         );
         let ui_flags = c.column_index("uiFlags");
+        let optional = |name: &str| c.column_index(name);
+        let (flags, creation, min_level, max_level) =
+            (optional("flags"), optional("CreationTypeEnum"), optional("minLevel"), optional("maxLevel"));
         let creatures = (0..c.row_count)
             .map(|r| {
                 let row = CreatureRow {
@@ -115,6 +125,10 @@ impl CreatureStats {
                     difficulty: c.u32(r, diff),
                     tier: c.u32(r, tier),
                     ui_flags: ui_flags.map_or(0, |f| c.u32(r, f)),
+                    flags: flags.map_or(0, |f| c.u32(r, f)),
+                    creation_type: creation.map_or(0, |f| c.u32(r, f)),
+                    min_level: min_level.map_or(0, |f| c.u32(r, f).min(0xffff)),
+                    max_level: max_level.map_or(0, |f| c.u32(r, f).min(0xffff)),
                 };
                 (c.u32(r, id), row)
             })
@@ -207,6 +221,29 @@ impl CreatureStats {
         })
     }
 
+    /// `FUN_140460250` (`Unit:IsScaled`): the creature has `Creature2.flags & 8` and the player's effective
+    /// `player_level` is within its `minLevel..=maxLevel`; false without a record.
+    pub fn is_scaled(&self, creature_id: u32, player_level: u32) -> bool {
+        self.creatures
+            .get(&creature_id)
+            .is_some_and(|c| c.flags & 8 != 0 && c.min_level <= player_level && player_level <= c.max_level)
+    }
+
+    /// `FUN_14045bd30` (`Unit:IsSoftKill` is its negation): false without a record; true with `Creature2.flags &
+    /// 0x400`; else, for a difficulty id (25 when 0) past 24 or at most `GameFormula` 957 `dataint0` (6 without the
+    /// row), whether `CreationTypeEnum` is 5; true for the difficulties between.
+    pub fn is_hard_kill(&self, creature_id: u32, formulas: &Formulas) -> bool {
+        let Some(c) = self.creatures.get(&creature_id) else { return false };
+        if c.flags & 0x400 != 0 {
+            return true;
+        }
+        let d = if c.difficulty == 0 { 25 } else { c.difficulty } as i32;
+        if d > 24 || d <= formulas.int(HARD_KILL_DIFFICULTY, 0, 6) as i32 {
+            return c.creation_type == 5;
+        }
+        true
+    }
+
     /// The `groupValue` `Unit:IsCertainDeath` (`FUN_140654c00`) weighs: the unit's `Creature2Difficulty` row's
     /// (`unit + 0x100`, `+0x14`), else the record's `+0x159` byte, which `FUN_140483d20` copies from that same row
     /// and is 0 without it; 0 without a record.
@@ -267,6 +304,10 @@ impl CreatureStats {
         p
     }
 }
+
+/// The `GameFormula` row whose `dataint0` is the highest difficulty id a creature is a soft kill at
+/// (`FUN_14045bd30`).
+pub const HARD_KILL_DIFFICULTY: u32 = 957;
 
 /// The `GameFormula` row `Unit:IsCertainDeath` reads (`FUN_140654c00`, `FUN_14045b550`).
 pub const CERTAIN_DEATH: u32 = 1317;
@@ -352,7 +393,10 @@ mod tests {
         for id in 0..PROPERTY_COUNT {
             s.properties.insert(id, PropertyRow { default: 1.0, fixed: id == 181 });
         }
-        s.creatures.insert(52367, CreatureRow { archetype: 25, difficulty: 3, tier: 1, ui_flags: 0x10 });
+        s.creatures.insert(
+            52367,
+            CreatureRow { archetype: 25, difficulty: 3, tier: 1, ui_flags: 0x10, ..CreatureRow::default() },
+        );
         s.creatures.insert(9, CreatureRow::default());
         let mut l20 = vec![0.0; 100];
         l20[0] = 240.468_6;
@@ -422,6 +466,33 @@ mod tests {
         // 5 + 10 <= 24 + 5 * 2.
         assert!(is_certain_death(10.0, 24.0, 5, &f));
         assert!(!is_certain_death(30.0, 24.0, 5, &f));
+    }
+
+    #[test]
+    fn scaled_and_hard_kill() {
+        let mut s = stats();
+        let row = |flags, difficulty, creation_type| CreatureRow {
+            flags,
+            difficulty,
+            creation_type,
+            min_level: 10,
+            max_level: 20,
+            ..CreatureRow::default()
+        };
+        s.creatures.insert(1, row(8, 3, 0));
+        assert!(s.is_scaled(1, 10) && s.is_scaled(1, 20));
+        assert!(!s.is_scaled(1, 9) && !s.is_scaled(1, 21) && !s.is_scaled(2, 15));
+        let f = Formulas::from_rows([]);
+        // Difficulty 3 is at most 6 (no GameFormula 957): hard only for creation type 5.
+        assert!(!s.is_hard_kill(1, &f));
+        s.creatures.insert(2, row(0, 3, 5));
+        assert!(s.is_hard_kill(2, &f));
+        // Difficulty 12 is between: hard. Difficulty 0 reads 25: past 24, creation type decides.
+        s.creatures.insert(3, row(0, 12, 0));
+        s.creatures.insert(4, row(0, 0, 0));
+        s.creatures.insert(5, row(0x400, 0, 0));
+        assert!(s.is_hard_kill(3, &f) && !s.is_hard_kill(4, &f) && s.is_hard_kill(5, &f));
+        assert!(!s.is_hard_kill(99, &f));
     }
 
     #[test]
