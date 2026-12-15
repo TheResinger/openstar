@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use openstar_lua::{
     AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
-    AchievementsLib, CharacterTitleLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
+    AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
     FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
     GuildTypeLib, HazardsLib, HousingLib, ItemLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
@@ -133,6 +133,9 @@ pub(crate) fn register_ingame_libs(
     }
     if let Err(e) = runtime.register(CreddExchangeLib) {
         log::warn!("CREDDExchangeLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(ContractsLib) {
+        log::warn!("ContractsLib unavailable: {e}");
     }
     if let Err(e) = runtime.register(CraftingLib) {
         log::warn!("CraftingLib unavailable: {e}");

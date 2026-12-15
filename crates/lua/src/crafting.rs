@@ -95,6 +95,6 @@ const STATION_ENGRAVING: i32 = 0x4f;
 
 /// `FUN_1405a4850`: whether the station map holds a non-zero value for `key`. **PROVISIONAL**: the units' station
 /// components that fill it are not modelled, so it holds nothing.
-fn at_station(_key: i32) -> bool {
+pub(crate) fn at_station(_key: i32) -> bool {
     false
 }
