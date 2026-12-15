@@ -316,6 +316,8 @@ pub struct Units {
     pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
     /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
     pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
+    /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
+    pub(crate) viewed_tutorials: RefCell<std::collections::BTreeSet<u32>>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
     pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// The exit manager (`game_exit`).
@@ -402,6 +404,10 @@ pub struct Units {
     pub(crate) crafting_tables: crate::crafting::CraftingTables,
     /// The resource conversions (`DAT_140c659c8`, `crate::resource_conversion`).
     pub(crate) resource_conversions: crate::resource_conversion::ResourceConversions,
+    /// The Primal Matrix node store (`DAT_140c65a50`) and reward rows (`crate::primal_matrix`).
+    pub(crate) primal_matrix: crate::primal_matrix::PrimalMatrixTables,
+    /// The nodes' saved ranks from 0x06DF (store record `+0x40`), by node id.
+    pub(crate) primal_matrix_ranks: RefCell<HashMap<u32, u8>>,
     /// `ArchiveArticle.tbl` entry ids (`DAT_140c65998`, `crate::galactic_archive`).
     pub(crate) archive_tables: crate::galactic_archive::ArchiveTables,
     /// The Galactic Archive's articles (`DAT_140c65990`, `crate::galactic_archive`).
@@ -527,6 +533,7 @@ impl Units {
             content_finder: Default::default(),
             rand_state: Cell::new(crate::content_finder::RAND_SEED),
             pending_tutorials: RefCell::new(None),
+            viewed_tutorials: RefCell::default(),
             world: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),
@@ -553,6 +560,8 @@ impl Units {
             challenge_tables: Default::default(),
             crafting_tables: Default::default(),
             resource_conversions: Default::default(),
+            primal_matrix: Default::default(),
+            primal_matrix_ranks: RefCell::default(),
             archive_tables: Default::default(),
             archive: RefCell::default(),
             challenges: RefCell::default(),

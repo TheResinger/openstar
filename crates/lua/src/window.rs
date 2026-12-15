@@ -2845,13 +2845,19 @@ fn add_matrix_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // FUN_1406eb570: whether a pending cost is non-zero or a node's pending rank (`+0x44`) is above its allocated one
     // (`+0x40` of its record); neither happens while no node is allocated (see `GetTotalPendingCosts`).
     m.add_method("HasPendingChanges", |_, _this, _args: Variadic<Value>| Ok(false));
-    // FUN_1406eb160 / FUN_1406eb230 / FUN_1406eb2c0: sums over the window's node list (`+0x998`, count `+0x9a0`) of
-    // each node record's allocated rank (`+0x40`), its pending rank above that (node `+0x44`), and its
-    // `PrimalMatrixNode` row's maximum rank (row `+0x14`). **PROVISIONAL**: the node records are the player's matrix
-    // state, which nothing here receives yet, so the list is empty and all three are 0.
-    for name in ["GetAllocationCount", "GetPendingAllocationCount", "GetTotalAllocationCount"] {
-        m.add_method(name, |_, _this, _args: Variadic<Value>| Ok(0));
+    // FUN_1406eb160 / FUN_1406eb230 / FUN_1406eb2c0: sums over the window's nodes (`+0x998`, count `+0x9a0`) of
+    // each node's saved rank (its store record's `+0x40`), its rank above that (node `+0x44`), and its
+    // `PrimalMatrixNode` row's maximum rank (row `+0x14`) (`crate::primal_matrix`).
+    let counts = ["GetAllocationCount", "GetPendingAllocationCount", "GetTotalAllocationCount"];
+    for (i, name) in counts.into_iter().enumerate() {
+        m.add_method(name, move |lua, _this, _args: Variadic<Value>| {
+            Ok(crate::primal_matrix::allocation_counts(lua)[i])
+        });
     }
+    // FUN_1406eb610: the nodes' rewards by `CodeEnumPrimalMatrixRewardType` (`crate::primal_matrix::all_rewards`).
+    m.add_method("GetAllRewards", |lua, _this, _args: Variadic<Value>| crate::primal_matrix::all_rewards(lua));
+    // FUN_1406e9b70: the starter node's table (FUN_1406e9330), nil without one.
+    m.add_method("GetStarterNode", |lua, _this, _args: Variadic<Value>| crate::primal_matrix::starter_node(lua));
 }
 
 /// Whether `id` is a zone map window (`FUN_14052e9b0`).

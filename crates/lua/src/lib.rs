@@ -92,6 +92,7 @@ pub mod map_zone;
 pub mod path_episode;
 pub mod quest_log;
 pub mod path;
+pub mod primal_matrix;
 mod pregame;
 pub mod quest;
 pub mod profiler;

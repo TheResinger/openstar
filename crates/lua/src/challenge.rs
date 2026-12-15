@@ -138,7 +138,7 @@ impl Units {
 
     /// Applies 0x00C7; returns whether `msg` was it.
     pub(crate) fn apply_challenge(&self, msg: &AnyMessage) -> bool {
-        let AnyMessage::ChallengeStateList(m) = msg else { return self.apply_galactic_archive(msg) };
+        let AnyMessage::ChallengeStateList(m) = msg else { return self.apply_primal_matrix(msg) };
         let now = self.clock();
         for e in &m.entries {
             let id = u32::from(e.challenge_id);

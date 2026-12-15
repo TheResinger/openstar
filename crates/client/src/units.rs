@@ -56,6 +56,8 @@ const CUSTOMER_SURVEY: &str = "ClientData://DB/CustomerSurvey.tbl";
 const ACHIEVEMENT: &str = "ClientData://DB/Achievement.tbl";
 const ZONE_COMPLETION: &str = "ClientData://DB/ZoneCompletion.tbl";
 const RESOURCE_CONVERSION: &str = "ClientData://DB/ResourceConversion.tbl";
+const PRIMAL_MATRIX_NODE: &str = "ClientData://DB/PrimalMatrixNode.tbl";
+const PRIMAL_MATRIX_REWARD: &str = "ClientData://DB/PrimalMatrixReward.tbl";
 const RESOURCE_CONVERSION_GROUP: &str = "ClientData://DB/ResourceConversionGroup.tbl";
 const ACHIEVEMENT_CATEGORY: &str = "ClientData://DB/AchievementCategory.tbl";
 const CHARACTER_TITLE: &str = "ClientData://DB/CharacterTitle.tbl";
@@ -291,6 +293,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_challenge_tables(challenges)
         .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
         .with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
+        .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
         .with_archive_tables(fs.map(archive_tables).unwrap_or_default())
         .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
@@ -1048,6 +1051,54 @@ fn crafting_tables(fs: &FileSystem) -> openstar_lua::crafting::CraftingTables {
 
 /// `RewardTrack.tbl`'s types and milestone costs (the templates `FUN_1404d25c0` keeps) and `RewardTrackRewards.tbl`'s
 /// ids, which the reward track manager checks entries against (`FUN_1404d16d0`, `FUN_1404d1230`).
+/// `PrimalMatrixNode.tbl` and `PrimalMatrixReward.tbl` (`openstar_lua::primal_matrix`).
+fn primal_matrix(fs: &FileSystem) -> openstar_lua::primal_matrix::PrimalMatrixTables {
+    use openstar_lua::primal_matrix::{MatrixNodeRow, MatrixRewardSlot, PrimalMatrixTables};
+    let mut nodes = Vec::new();
+    if let Some(t) = table(fs, PRIMAL_MATRIX_NODE) {
+        let names = [
+            "ID", "positionX", "positionY", "primalMatrixNodeTypeEnum", "flags", "maxAllocations",
+            "costRedEssence", "costBlueEssence", "costGreenEssence", "costPurpleEssence",
+            "primalMatrixRewardIdWarrior", "primalMatrixRewardIdEngineer", "primalMatrixRewardIdEsper",
+            "primalMatrixRewardIdMedic", "primalMatrixRewardIdStalker", "primalMatrixRewardIdSpellslinger",
+        ];
+        if let Some(c) = columns(&t, PRIMAL_MATRIX_NODE, names) {
+            for r in 0..t.row_count {
+                nodes.push(MatrixNodeRow {
+                    id: t.u32(r, c[0]),
+                    position: (t.u32(r, c[1]) as i32, t.u32(r, c[2]) as i32),
+                    kind: t.u32(r, c[3]),
+                    flags: t.u32(r, c[4]),
+                    max_allocations: t.u32(r, c[5]),
+                    costs: std::array::from_fn(|i| t.u32(r, c[6 + i])),
+                    rewards: std::array::from_fn(|i| t.u32(r, c[10 + i])),
+                });
+            }
+        }
+    }
+    let mut rewards = HashMap::new();
+    if let Some(t) = table(fs, PRIMAL_MATRIX_REWARD) {
+        let names: [String; 16] = std::array::from_fn(|i| {
+            let base = ["primalMatrixRewardTypeEnum", "objectId", "subObjectId", "value"][i / 4];
+            format!("{base}{}", i % 4)
+        });
+        let names: [&str; 16] = std::array::from_fn(|i| names[i].as_str());
+        let (ids, slots) = (columns(&t, PRIMAL_MATRIX_REWARD, ["ID"]), columns(&t, PRIMAL_MATRIX_REWARD, names));
+        if let (Some([id]), Some(c)) = (ids, slots) {
+            for r in 0..t.row_count {
+                let slots = std::array::from_fn(|i| MatrixRewardSlot {
+                    kind: t.u32(r, c[i]),
+                    object: t.u32(r, c[4 + i]),
+                    sub_object: t.u32(r, c[8 + i]),
+                    value: t.f32(r, c[12 + i]),
+                });
+                rewards.insert(t.u32(r, id), slots);
+            }
+        }
+    }
+    PrimalMatrixTables::new(nodes, rewards)
+}
+
 fn reward_track_tables(fs: &FileSystem) -> openstar_lua::reward_track::RewardTrackTables {
     let mut out = openstar_lua::reward_track::RewardTrackTables::default();
     if let Some(t) = table(fs, REWARD_TRACK) {
