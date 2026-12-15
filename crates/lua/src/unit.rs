@@ -705,6 +705,44 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     add_or(m, "IsDead", false, |u| u.dead);
 }
 
+/// `Unit:GetBasicStats` (0x1406505d0): nil unless the unit is known and of kind 3, 7, 20 or 23 (the
+/// `0x900088` mask over `unit + 0x80`), else a table of its name, level, health, class resources and the
+/// player's death penalty. PROVISIONAL: the client leaves out the levels, the health or the resources for
+/// a unit with flag 0x4, 0x1 or 0x2 at `unit + 0x28`, which this state does not model, so they are always
+/// given.
+pub(crate) fn basic_stats(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
+    let Some(u) = units.get(id) else { return Ok(Value::Nil) };
+    if !matches!(u.kind, 3 | 7 | 20 | 23) {
+        return Ok(Value::Nil);
+    }
+    let t = lua.create_table()?;
+    t.set("strName", u.name.as_str())?;
+    t.set("nLevel", u.level)?;
+    t.set("nEffectiveLevel", u.scaled_level)?;
+    // Not for kind 23 (kind 30 would need `unit + 0x1b8 == 3`, but the mask above excludes it):
+    // CUnit vtable + 0x40 / + 0x48.
+    if u.kind != 23 {
+        t.set("nHealth", u.health)?;
+        t.set("nMaxHealth", u.max_health())?;
+    }
+    // `FUN_1403c9640` / `FUN_1403c9740`: the penalty's time left in ms and as a percentage of its length.
+    let (left, total) = units.death_penalty();
+    let percent = if left == 0 { 0 } else { ((left as i32 as f32 / total as f32) * 100.0) as i32 };
+    t.set("bShouldShowDeathPenalty", percent != 0)?;
+    t.set("nPercentageOfDeathPenaltyTimer", percent)?;
+    // The client divides the ms value by 60 for "minutes" and keeps the remainder as "seconds"; mirrored as is.
+    let shown = if percent != 0 { left } else { 0 };
+    t.set("nDeathPenaltyMinutes", shown / 60)?;
+    t.set("nDeathPenaltySeconds", shown % 60)?;
+    // `unit + 0x21c + 4 * i` and the `ResourceMax_i` properties, truncated; every minimum is 0.
+    for (i, (&v, &p)) in u.resources.iter().zip(prop::RESOURCE_MAX.iter()).enumerate() {
+        t.set(format!("nResource{i}"), v as i32)?;
+        t.set(format!("nResource{i}min"), 0)?;
+        t.set(format!("nResource{i}max"), u.props.get(p) as i32)?;
+    }
+    Ok(Value::Table(t))
+}
+
 /// A resource index as the client reads it: floored, -1 when absent.
 fn resource_index(i: Option<f64>) -> i32 {
     i.map_or(-1, |i| i.floor() as i32)
@@ -824,6 +862,10 @@ impl UserData for LuaUnit {
                 Some(crate::host::CVar::Number(n)) => Some(*n),
                 _ => None,
             })
+        });
+        m.add_method("GetBasicStats", |lua, this, ()| match units(lua) {
+            Some(u) => basic_stats(lua, &u, this.0),
+            None => Ok(Value::Nil),
         });
         crate::death::add_death_methods(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
