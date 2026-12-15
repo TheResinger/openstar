@@ -725,3 +725,19 @@ fn an_episode_hub_reads_its_location_and_zones() {
     units.update(1, |u| u.initial_faction = 167);
     assert_eq!(eval(&rt, "return E[5]:GetHub()"), ["Nil"]);
 }
+
+#[test]
+fn an_episodes_con_level_is_the_lowest_of_its_quests() {
+    let mut d = data();
+    // Episode 6 links 102 (0, taken first), 103 (12, replaces the 0), 106 (9) and 107 (15); 999 has no row.
+    d.quests.insert(103, QuestRow { con_level: 12, ..quest(&[], 0) });
+    d.quests.insert(106, QuestRow { con_level: 9, repeat_period: 1, ..quest(&[], 0) });
+    d.quests.insert(107, QuestRow { con_level: 15, ..quest(&[900, 903], 0) });
+    let (rt, units) = runtime_with(d);
+    assert_eq!(units.episode_con_level(6), 9);
+    assert_eq!(units.episode_con_level(9), 0);
+    init(&units, &[], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 6 then E6 = e end end")
+        .unwrap();
+    assert_eq!(eval(&rt, "return E6:GetConLevel()"), ["Integer(9)"]);
+}

@@ -931,6 +931,21 @@ impl Units {
             .collect()
     }
 
+    /// The episode's con level (`CEpisode + 0x14`, vtable `+0x18`), set as `FUN_140723ce0` links each
+    /// `EpisodeQuest.tbl` row whose episode and quest exist (`FUN_140787bd0`): the first quest's `conLevel`, then
+    /// the lowest one (a 0 so far is replaced by the next).
+    pub fn episode_con_level(&self, episode: u32) -> u32 {
+        let data = &self.quest_data;
+        if !data.episodes.contains(&episode) {
+            return 0;
+        }
+        data.episode_quests
+            .iter()
+            .filter(|r| r.episode == episode)
+            .filter_map(|r| data.quests.get(&r.quest))
+            .fold(0, |level, q| if level == 0 { q.con_level } else { level.min(q.con_level) })
+    }
+
     /// Episode vtable `+0x80` (`0x140787ce0`) for the player's faction: `questHubIdDominion` for 166,
     /// `questHubIdExile` for 167, 0 for any other.
     fn episode_hub(&self, episode: u32) -> u32 {
@@ -1072,7 +1087,6 @@ fn episode_of(v: &Value) -> Option<u32> {
 
 /// The `Game.Episode` methods the client registers (`0x140c5ecd0`) that are not built here.
 const EPISODE_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetConLevel", 0x14072d9f0),
     ("GetColoredDifficulty", 0x14072da50),
     ("GetZoneId", 0x14072db70),
     ("GetZoneName", 0x14072dbd0),
@@ -1140,6 +1154,11 @@ impl UserData for LuaEpisode {
                 Ok(units(lua).is_some_and(|u| u.quest_data.episode_flags.get(&id).is_some_and(|f| f & bit != 0)))
             });
         }
+        // FUN_14072d9f0: the con level (vtable `+0x18`); nothing for anything but an episode.
+        m.add_function("GetConLevel", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            Ok(Some(units(lua).map_or(0, |u| u.episode_con_level(id))))
+        });
         // FUN_14072ed60: the hub for the player's faction (vtable `+0x80`) when `QuestHub.tbl` has it, else nil.
         m.add_function("GetHub", |lua, this: Value| {
             let Some(id) = episode_of(&this) else { return Ok(None) };
