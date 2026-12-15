@@ -41,7 +41,7 @@ pub struct HousingBasics {
 impl Units {
     /// Applies 0x010E; returns whether `msg` was it.
     pub(crate) fn apply_housing(&self, msg: &AnyMessage) -> bool {
-        let AnyMessage::HousingIdentifiers(m) = msg else { return false };
+        let AnyMessage::HousingIdentifiers(m) = msg else { return self.apply_reward_track(msg) };
         let old = self.housing_basics.replace(HousingBasics { owned_residence_id: m.owned_residence_id, flags: m.flags });
         self.fire("HousingBasicsUpdated", vec![]);
         if (old.flags ^ m.flags) & 1 != 0 {

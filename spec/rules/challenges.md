@@ -126,6 +126,10 @@ In WildStar Reloaded (F2P / Build 16042), **Challenges** are timed or area-scope
    - `mgr + 0xd0`: per-challenge UI/display state map (`FUN_14048dde0`).
 2. **`CRewardTrackManager` (`DAT_140c65a38`, `FUN_1404d1230..1404d1d50`):**
    - Stores static `RewardTrack.tbl` and `RewardTrackRewards.tbl` definitions (`mgr + 0x30`) and live `RewardTrackEntry` states (`0x07D3`, `0x07CD`, `0x07D5`), tracking one active `RewardTrack` per `rewardTrackTypeEnum` at `mgr + 0xb8 + 8 * type` (`type == 3` is `RewardTrackType_Challenge`).
+   - `FUN_1404d16d0` (0x07CD, and 0x07D3 with `silent = 1`) keeps an entry only for a `RewardTrack.tbl` row whose `rewardTrackTypeEnum < 6`; when any `reward_ids` entry is not a `RewardTrackRewards.tbl` row (`FUN_1404d1230` returns `0x80004005`) the entry is deleted (`FUN_1404d2cb0`). With `is_active` the track replaces its type's slot, whatever was there, and when not silent fires `RewardTrackActive(type, track, previous)` (`FUN_1404318f0`; `previous` nil for an empty slot). An entry with `is_active = 0` leaves the slot as it was. `[code]`
+   - `FUN_1404d1570` (0x07D3) clears the entries and the five slots `+0xb8..+0xd8`. `[code]`
+   - `FUN_1404d18e0` (0x07D5) ignores a track with no entry; otherwise `FUN_1404d13a0` stores mask, points and completion count and fires `RewardTrackUpdated(track)` (plus a points-gained notice through `FUN_1404283d0` when the points rose and the type is not 2, Loyalty); with `is_active`, when the slot is empty or holds another track, the track takes it and `RewardTrackActive(type, track, previous)` fires. `[code]`
+   - `RewardTrackLib.GetActiveRewardTracks` (`FUN_1406f2e90`, `FUN_1404d1c80`) returns nil when all five slots are empty, else `{ [1..n] = Game.RewardTrack }` in type order; `GetActiveRewardTrackByType(n)` (`FUN_1406f2fd0`) returns the slot's track for `n < 5`, else nil. `Game.RewardTrack:IsActive` (`FUN_1406ba190`) is false for a type above 4. `[code]`
 3. **Zone Completion Manager (`DAT_140c659b0`, `FUN_1404cf010`):**
    - Tracks completed challenges per `WorldZone.tbl` under Zone Completion category `2` (`Challenges`).
 4. **Lua Bindings:**

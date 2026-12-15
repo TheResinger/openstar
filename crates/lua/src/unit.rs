@@ -357,6 +357,10 @@ pub struct Units {
     pub(crate) guilds: RefCell<crate::guild::Guilds>,
     /// 0x010E's owned residence and privacy flags (`crate::housing`).
     pub(crate) housing_basics: Cell<crate::housing::HousingBasics>,
+    /// `RewardTrack.tbl` types and `RewardTrackRewards.tbl` ids (`crate::reward_track`).
+    pub(crate) reward_track_tables: crate::reward_track::RewardTrackTables,
+    /// The reward tracks and the active one per type (`DAT_140c65a38`, `crate::reward_track`).
+    pub(crate) reward_tracks: RefCell<crate::reward_track::RewardTracks>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
     pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
     /// `Prerequisite.tbl` (`prerequisite`).
@@ -476,6 +480,8 @@ impl Units {
             costume_index: Cell::new(-1),
             guilds: RefCell::default(),
             housing_basics: Cell::default(),
+            reward_track_tables: Default::default(),
+            reward_tracks: RefCell::default(),
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
             class_innates: HashMap::new(),
