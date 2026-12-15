@@ -19,8 +19,9 @@ client enters the world. It streams and draws the terrain, props and sky,
 and the player's character walks with blended animation and collision,
 sending its movement to the server. A headless mode does the same without a
 window, and also tracks the units around the player and their combat and
-casts abilities. Not built yet: drawing other entities, in-game UI,
-character create/delete and most other gameplay. `README.md` has the user-facing summary.
+casts abilities. The in-game Lua addons run in both and draw in the
+window. Not built yet: drawing other entities, most of the in-game UI's
+native libraries, character create/delete and most other gameplay. `README.md` has the user-facing summary.
 
 ## Workspace layout
 
@@ -35,7 +36,7 @@ character create/delete and most other gameplay. `README.md` has the user-facing
 | `openstar-tables` | `crates/tables` | Self-describing `.tbl` reader and byte-exact writer, character creation/appearance helpers, and a `build.rs` that generates typed readers from the tables' own headers when `WS_TBL_DIR` points at extracted `.tbl` files (a synthetic fixture otherwise). `std` only. MIT, see `crates/tables/LICENSE`. |
 | `openstar-nav` | `crates/nav` | World geometry parsers (`.area` terrain, props, water, zones; `.m3` geometry; `.i3`/`.dgn`) and a layered walkable navigation grid with A* (`bake`, `grid`, `path`, `clear`). `std` only. MIT, see `crates/nav/LICENSE`. |
 | `openstar-rules` | `crates/rules` | The client's game rules from `spec/rules`, one module per spec, each function citing the client function it mirrors. So far `combat-formulas.md`: `GameFormula.tbl` rows (`formula`), unit properties (`unit`, `CombatUnit`), rating curves, secondary stats, mitigation, Assault/Support Power, power softcap and PvP multipliers (`combat`), a `Spell4Effects` row's tooltip magnitude (`spell`), and a cast's duration and cast bar from `Spell4` / `Spell4Base`, and an ability's `Spell4` row at a tier (`cast`); `spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which buff bar lists it (`buff`); `creature-stats.md`: a creature's base properties from `CreatureLevel` and its archetype, difficulty and tier (`creature`), which `openstar-lua` gives each creature it registers. Only what the client computes; outcomes the server decides arrive resolved. No I/O. |
-| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `backdrop.rs` (the PreGame scenes as the scripts build them: map props, skies, actor rigs, cameras), `scene.rs` + `scene.wgsl` (draws them), `env_map.rs` (the sky environment cube the lighting reflects), `post.rs` + `post.wgsl` (the client's bloom and colour grade between the scene and the UI), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `world.rs` (World.tbl row, terrain meshes, tile and model streaming around the player), `play.rs` (the world session: loading screen, walking, movement to the server), `collision.rs` (terrain and prop collision triangles, the swept-ellipsoid mover), `scene/world_view.rs` (draws the streamed world), `config.rs`, `units.rs` (the unit store from `GameFormula.tbl` / `UnitProperty2.tbl`), `lua_host.rs` (runs the PreGame addons per screen, routes input), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
+| `openstar-client` | `crates/client` | Binary `openstar`: winit + Vulkan 1.3 (ash, dynamic rendering) + egui. `renderer.rs` (Vulkan context), `backdrop.rs` (the PreGame scenes as the scripts build them: map props, skies, actor rigs, cameras), `scene.rs` + `scene.wgsl` (draws them), `env_map.rs` (the sky environment cube the lighting reflects), `post.rs` + `post.wgsl` (the client's bloom and colour grade between the scene and the UI), `costume.rs` (character assembly + skin atlas), `dye.rs`, `loader.rs` (background asset loading), `world.rs` (World.tbl row, terrain meshes, tile and model streaming around the player), `play.rs` (the world session: loading screen, walking, movement to the server), `collision.rs` (terrain and prop collision triangles, the swept-ellipsoid mover), `scene/world_view.rs` (draws the streamed world), `config.rs`, `units.rs` (the unit store from `GameFormula.tbl` / `UnitProperty2.tbl`), `lua_host.rs` (runs the PreGame addons per screen and the in-game addons once in the world, routes input), `ingame_ui.rs` (the in-game addon folders and libraries, shared with headless, and the window client's game state: units, `GameInfo`, the zone under the player), `charscreen.rs` (stand-in `CharacterScreenLib` etc.), `ui_render.rs` + `ui.wgsl` (draws the UI draw list; textures decode on a background thread). egui is only used for the F8 log and F9 profiler overlays. |
 
 Dependency direction: `client → net → protocol`, `client → vfs`,
 `client → lua → ui`; `wire`, `tables` and `nav` depend on nothing (std only)
@@ -204,6 +205,10 @@ The renderer can be checked without anyone looking at the screen:
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
   character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasd`) holds
   those movement keys from the start, to capture the figure moving.
+  An offline world also runs the in-game addons, with no player unit.
+- `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
+  with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
+  character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;

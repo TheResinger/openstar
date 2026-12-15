@@ -1,0 +1,343 @@
+//! The in-game UI's Lua state, shared by the window client ([`crate::lua_host`]) and the headless client
+//! ([`crate::headless`]): which addon folders it loads and the libraries it registers before them.
+//!
+//! The addon set is every folder directly under `UI` or `UI/Addons` with a `toc.xml` that is not a PreGame,
+//! external-tool or options-screen addon: the folders the client's in-game setup (FUN_140538fd0) lists with
+//! FUN_1401396e0. It also reads the per-user `Addons.xml` (FUN_1401380c0) and the user's `Addons` folder, which we
+//! have none of. **PROVISIONAL**: the load order.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use openstar_lua::{
+    AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
+    CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
+    FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
+    GuildTypeLib, HazardsLib, HousingLib, ItemLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
+    MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
+    PlayerPathLib, PublicEventLib, PublicEventsLib, QuestLib, QuestLogLib, RewardTrackLib, RewardTrackTypeLib,
+    SpellLib, StorefrontLib, TooltipLib, UnitLib, Units, ClientRequest,
+};
+use openstar_net::{NetEvent, NetHandle, Status};
+use openstar_vfs::FileSystem;
+
+use crate::lua_host::read_ui_file;
+use crate::world::ZoneProbe;
+
+/// Strata for the in-game window tree. **PROVISIONAL**: the in-game strata
+/// list is not traced; the forms fall back to the default stratum.
+pub(crate) const INGAME_STRATA: &[&str] = &["DefaultStratum"];
+
+/// Addon folders loaded before the others (the shared helpers).
+const BASE_ADDONS: &[&str] = &["UI/Util"];
+
+/// Every in-game addon folder: `UI/*` and `UI/Addons/*` with a `toc.xml`,
+/// minus PreGame, external-tool and options-screen addons, `UI/Util` first,
+/// then by path. **PROVISIONAL** order (module docs).
+pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
+    let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
+    let mut block = archive.root_block();
+    let (dirs, _) = archive.read_dir(block);
+    match dirs.into_iter().find(|d| d.name.eq_ignore_ascii_case("UI")) {
+        Some(d) => block = d.block,
+        None => return Vec::new(),
+    }
+    // FUN_140538fd0 lists `UI\Addons\*` and `UI\*` (FUN_1401396e0), one level each, so a nested folder such as
+    // `UI/PreGame/AccountServices` is never an in-game addon.
+    let mut found = Vec::new();
+    let (dirs, _) = archive.read_dir(block);
+    for d in dirs {
+        let path = format!("UI/{}", d.name);
+        let (subdirs, files) = archive.read_dir(d.block);
+        if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
+            found.push(path.clone());
+        }
+        if d.name.eq_ignore_ascii_case("Addons") {
+            for sub in subdirs {
+                let (_, files) = archive.read_dir(sub.block);
+                if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
+                    found.push(format!("{path}/{}", sub.name));
+                }
+            }
+        }
+    }
+    found.retain(|folder| {
+        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
+        match openstar_lua::addon::parse_toc(&bytes) {
+            Ok(toc) => !(toc.front_end_screen || toc.external_tool || toc.options_screen),
+            Err(e) => {
+                log::warn!("{folder}/toc.xml: {e}");
+                false
+            }
+        }
+    });
+    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
+    found
+}
+
+/// Registers the in-game libraries on `runtime` (whose UI is attached already) with `units` and `GameLib` attached,
+/// so the addons' `OnLoad` already sees the player. Returns the `Sound` library, whose play requests the host drains.
+pub(crate) fn register_ingame_libs(
+    runtime: &mut LuaRuntime,
+    fs: &Arc<FileSystem>,
+    units: Rc<Units>,
+    info: Rc<GameInfo>,
+) -> openstar_lua::SoundLib {
+    runtime.attach_units(units);
+    if let Err(e) = runtime.register(UnitLib) {
+        log::warn!("Unit unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(SpellLib) {
+        log::warn!("Spell unavailable: {e}");
+    }
+    // Nothing draws floaters yet, so their queue is left undrained.
+    if let Err(e) = runtime.register(CombatFloaterLib::new()) {
+        log::warn!("CombatFloater unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(DialogSysLib) {
+        log::warn!("DialogSys unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(QuestLib) {
+        log::warn!("Quest unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PlayerPathLib) {
+        log::warn!("PlayerPathLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(AccountItemLib { info: Some(Rc::clone(&info)) }) {
+        log::warn!("AccountItemLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(GroupLib) {
+        log::warn!("GroupLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(MatchingGameLib) {
+        log::warn!("MatchingGameLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(MatchMakingLib) {
+        log::warn!("MatchMakingLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PublicEventLib) {
+        log::warn!("PublicEvent unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PublicEventsLib) {
+        log::warn!("PublicEventsLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(StorefrontLib) {
+        log::warn!("StorefrontLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CsisLib) {
+        log::warn!("CSIsLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(MarketplaceLib) {
+        log::warn!("MarketplaceLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CreddExchangeLib) {
+        log::warn!("CREDDExchangeLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CraftingLib) {
+        log::warn!("CraftingLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(GalacticArchiveArticleLib) {
+        log::warn!("GalacticArchiveArticle unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(GalacticArchiveEntryLib) {
+        log::warn!("GalacticArchiveEntry unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(HazardsLib) {
+        log::warn!("HazardsLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CustomerSurveyLib) {
+        log::warn!("CustomerSurveyLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CustomerSurveyTypeLib) {
+        log::warn!("CustomerSurveyTypeLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(FriendshipLib) {
+        log::warn!("FriendshipLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(ChatSystemLib) {
+        log::warn!("ChatSystemLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CostumesLib) {
+        log::warn!("CostumesLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(GuildLib) {
+        log::warn!("GuildLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(GuildTypeLib) {
+        log::warn!("GuildTypeLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(RewardTrackLib) {
+        log::warn!("RewardTrackLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(RewardTrackTypeLib) {
+        log::warn!("RewardTrack unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(ChallengesLib) {
+        log::warn!("ChallengesLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(ChallengesTypeLib) {
+        log::warn!("Challenges unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(MailSystemLib) {
+        log::warn!("MailSystemLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(LiveEventsLib) {
+        log::warn!("LiveEventsLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(ContentFinderLib) {
+        log::warn!("ContentFinderLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(MatchMakingEntryLib) {
+        log::warn!("MatchMakingEntryLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(TooltipLib) {
+        log::warn!("Tooltip unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(HousingLib) {
+        log::warn!("HousingLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(openstar_lua::CollectiblesLib) {
+        log::warn!("CollectiblesLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(openstar_lua::ActionSetLib) {
+        log::warn!("ActionSetLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(openstar_lua::AbilityBookLib) {
+        log::warn!("AbilityBook unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(openstar_lua::AlienFxLib) {
+        log::warn!("AlienFxLib unavailable: {e}");
+    }
+    let sound = openstar_lua::SoundLib::default();
+    if let Err(e) = runtime.register(sound.clone()) {
+        log::warn!("Sound unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PathMissionLib) {
+        log::warn!("PathMission unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(QuestLogLib) {
+        log::warn!("QuestLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(EpisodeLib) {
+        log::warn!("Episode unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(PathEpisodeLib) {
+        log::warn!("PathEpisode unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(P2PTradingLib) {
+        log::warn!("P2PTrading unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(GameLib::new(info)) {
+        log::warn!("GameLib unavailable: {e}");
+    }
+    runtime.attach_currencies(Rc::new(crate::units::currencies(Some(fs))));
+    if let Err(e) = runtime.register(MoneyLib) {
+        log::warn!("Money unavailable: {e}");
+    }
+    runtime.attach_items(Rc::new(crate::units::items(Some(fs))));
+    if let Err(e) = runtime.register(ItemLib) {
+        log::warn!("Item unavailable: {e}");
+    }
+    // Every other library the client registers in-game, from the catalogue: its constants, and its natives as
+    // errors naming them until they are built.
+    runtime.attach_lib_rows(Rc::new(crate::units::lib_rows(Some(fs))));
+    if let Err(e) = openstar_lua::ingame::install_ingame_globals(runtime.lua()) {
+        log::warn!("in-game globals unavailable: {e}");
+    }
+    match runtime.register_catalog() {
+        Ok(added) => log::info!("{} more Lua libraries from the catalogue", added.len()),
+        Err(e) => log::warn!("catalogue libraries unavailable: {e}"),
+    }
+    sound
+}
+
+/// Adds every in-game addon folder to `runtime` (not loaded yet: the caller runs `load_addons`). Returns how many.
+pub(crate) fn add_ingame_addons(runtime: &mut LuaRuntime, fs: &FileSystem) -> usize {
+    let folders = ingame_addon_folders(fs);
+    let source = |path: &str| read_ui_file(fs, path);
+    for folder in &folders {
+        if let Err(e) = runtime.add_addon(&source, folder) {
+            log::warn!("addon {folder}: {e}");
+        }
+    }
+    folders.len()
+}
+
+/// Sends a request the in-game libraries queued (`Units::drain_requests`) to the server.
+pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
+    match request {
+        ClientRequest::Resurrect(m) => net.send(&m),
+        ClientRequest::Target(m) => net.send(&m),
+        ClientRequest::LeavePendingRemoval(m) => net.send(&m),
+        ClientRequest::RequestRewardUpdate(m) => net.send(&m),
+        ClientRequest::PlayerPreference(m) => net.send(&m),
+        ClientRequest::IgnoreDuels(m) => net.send(&m),
+        ClientRequest::CancelTrade(m) => net.send(&m),
+        ClientRequest::RequestOwnedItemAuctions(m) => net.send(&m),
+        ClientRequest::RequestOwnedCommodityOrders(m) => net.send(&m),
+        ClientRequest::RequestCreddExchangeInfo(m) => net.send(&m),
+    }
+}
+
+/// The window client's game state the in-game libraries read: the units the server registers, what `GameLib`
+/// reports of the session, and the zone under the player. Kept from login until the session ends.
+pub(crate) struct GameState {
+    pub units: Rc<Units>,
+    pub info: Rc<GameInfo>,
+    zones: Option<ZoneProbe>,
+    started: Instant,
+    /// Until the character list: the messages that arrive are the account's, kept as the headless client keeps them
+    /// (`Units::apply_pregame`).
+    pregame: bool,
+}
+
+impl GameState {
+    pub fn new(fs: Option<&Arc<FileSystem>>) -> GameState {
+        let info = Rc::new(GameInfo::default());
+        *info.wall_clock.borrow_mut() = Some(Rc::new(crate::wall_clock::SystemClock));
+        GameState {
+            units: Rc::new(crate::units::load(fs.map(|f| &**f))),
+            info,
+            zones: fs.cloned().map(ZoneProbe::new),
+            started: Instant::now(),
+            pregame: true,
+        }
+    }
+
+    /// Takes the session's part of a network event, as `headless.rs`'s session does.
+    pub fn on_net_event(&mut self, ev: &NetEvent) {
+        match ev {
+            NetEvent::Characters(_) => self.pregame = false,
+            NetEvent::ServerTime(t) => {
+                let (server, client) = crate::wall_clock::server_time_sample(*t);
+                self.info.set_server_filetime(server, client);
+            }
+            NetEvent::ChangeWorld(cw) => {
+                self.info.world_id.set(cw.world_id);
+                // A new world registers its units afresh.
+                self.units.clear();
+            }
+            NetEvent::Status(Status::InWorld) => self.info.loaded.set(true),
+            NetEvent::PlayerUnit(u) => self.units.set_player(Some(*u)),
+            NetEvent::InstanceSettings(s) => self.units.world_settings(s),
+            NetEvent::Message(m) if self.pregame => {
+                self.units.apply_pregame(m);
+            }
+            NetEvent::Message(m) if !self.units.apply(m) => {
+                log::trace!("net: {} (0x{:04X})", m.name(), m.opcode());
+            }
+            _ => {}
+        }
+    }
+
+    /// Each frame in the world: the clock, and the player's position and the zone under it (FUN_14053a990 compares
+    /// the unit's zone with the world's every frame, `SubZoneChanged`).
+    pub fn tick(&mut self, position: [f32; 3]) {
+        self.units.set_clock(self.started.elapsed().as_millis() as u32);
+        self.units.set_player_position(position);
+        if let Some(zones) = &mut self.zones {
+            self.units.set_player_zone(zones.zone(self.info.world_id.get(), position[0], position[2]));
+        }
+    }
+}

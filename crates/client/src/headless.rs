@@ -17,12 +17,8 @@
 //!   `0x0637-ClientUnitCommands.md`).
 //! - The player is a point: no collision, gravity or terrain following. Its
 //!   height stays where the server put it, which the test server accepts.
-//! - The in-game addon set is every folder directly under `UI` or
-//!   `UI/Addons` with a `toc.xml` that is not a PreGame, external-tool or
-//!   options-screen addon: the folders the client's in-game setup
-//!   (FUN_140538fd0) lists with FUN_1401396e0. It also reads the per-user
-//!   `Addons.xml` (FUN_1401380c0) and the user's `Addons` folder, which
-//!   headless has none of. **PROVISIONAL**: the load order.
+//! - The in-game addons and libraries are the window client's
+//!   ([`crate::ingame_ui`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -34,14 +30,14 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AccountItemLib, ChatSystemLib, CostumesLib, GuildLib, GuildTypeLib, RewardTrackLib, RewardTrackTypeLib, ChallengesLib, ChallengesTypeLib, MailSystemLib, ContentFinderLib, CsisLib, CreddExchangeLib, CraftingLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, MarketplaceLib, FriendshipLib, HazardsLib, CustomerSurveyLib, CustomerSurveyTypeLib, LiveEventsLib, MatchMakingEntryLib, TooltipLib, HousingLib, AddonStatus, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, PublicEventsLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
+use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
 use openstar_vfs::FileSystem;
 
 use crate::config::DataConfig;
-use crate::lua_host::{load_ui_resources, read_ui_file, VfsFiles};
+use crate::lua_host::{load_ui_resources, VfsFiles};
 
 /// Walking speed, kept low so the test server accepts every step.
 /// **PROVISIONAL**: the real client's run speed is a unit property.
@@ -58,13 +54,6 @@ const WHERE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The verify check passes when the server's position is within this many
 /// metres of where we walked to.
 const VERIFY_TOLERANCE: f32 = 0.5;
-
-/// Strata for the in-game window tree. **PROVISIONAL**: the in-game strata
-/// list is not traced; the forms fall back to the default stratum.
-const INGAME_STRATA: &[&str] = &["DefaultStratum"];
-
-/// Addon folders loaded before the others (the shared helpers).
-const BASE_ADDONS: &[&str] = &["UI/Util"];
 
 pub struct Options {
     pub email: String,
@@ -554,21 +543,10 @@ impl Session {
                 None => drop(self.units.drain_ui_events()),
             }
             for r in self.units.drain_requests() {
-                match r {
-                    ClientRequest::Resurrect(m) => self.net.send(&m),
-                    ClientRequest::LeavePendingRemoval(m) => self.net.send(&m),
-                    ClientRequest::RequestRewardUpdate(m) => self.net.send(&m),
-                    ClientRequest::PlayerPreference(m) => self.net.send(&m),
-                    ClientRequest::IgnoreDuels(m) => self.net.send(&m),
-                    ClientRequest::CancelTrade(m) => self.net.send(&m),
-                    ClientRequest::RequestOwnedItemAuctions(m) => self.net.send(&m),
-                    ClientRequest::RequestOwnedCommodityOrders(m) => self.net.send(&m),
-                    ClientRequest::RequestCreddExchangeInfo(m) => self.net.send(&m),
-                    ClientRequest::Target(m) => {
-                        self.cast_target = m.target_unit_id;
-                        self.net.send(&m);
-                    }
+                if let ClientRequest::Target(m) = &r {
+                    self.cast_target = m.target_unit_id;
                 }
+                crate::ingame_ui::send_request(&self.net, r);
             }
             let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
             if idle && !stdin_open {
@@ -1306,50 +1284,6 @@ struct IngameUi {
     load_time: Duration,
 }
 
-/// Every in-game addon folder: `UI/*` and `UI/Addons/*` with a `toc.xml`,
-/// minus PreGame, external-tool and options-screen addons, `UI/Util` first,
-/// then by path. **PROVISIONAL** order (module docs).
-fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
-    let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
-    let mut block = archive.root_block();
-    let (dirs, _) = archive.read_dir(block);
-    match dirs.into_iter().find(|d| d.name.eq_ignore_ascii_case("UI")) {
-        Some(d) => block = d.block,
-        None => return Vec::new(),
-    }
-    // FUN_140538fd0 lists `UI\Addons\*` and `UI\*` (FUN_1401396e0), one level each, so a nested folder such as
-    // `UI/PreGame/AccountServices` is never an in-game addon.
-    let mut found = Vec::new();
-    let (dirs, _) = archive.read_dir(block);
-    for d in dirs {
-        let path = format!("UI/{}", d.name);
-        let (subdirs, files) = archive.read_dir(d.block);
-        if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
-            found.push(path.clone());
-        }
-        if d.name.eq_ignore_ascii_case("Addons") {
-            for sub in subdirs {
-                let (_, files) = archive.read_dir(sub.block);
-                if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
-                    found.push(format!("{path}/{}", sub.name));
-                }
-            }
-        }
-    }
-    found.retain(|folder| {
-        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
-        match openstar_lua::addon::parse_toc(&bytes) {
-            Ok(toc) => !(toc.front_end_screen || toc.external_tool || toc.options_screen),
-            Err(e) => {
-                log::warn!("{folder}/toc.xml: {e}");
-                false
-            }
-        }
-    });
-    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
-    found
-}
-
 /// Loads the in-game addons with `units` and `GameLib` attached, so their `OnLoad` already sees the player.
 fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) -> Option<IngameUi> {
     let t = Instant::now();
@@ -1361,183 +1295,12 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
             return None;
         }
     };
-    let tree = Rc::new(RefCell::new(WindowTree::new(INGAME_STRATA)));
+    let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
-    runtime.attach_units(units);
-    if let Err(e) = runtime.register(UnitLib) {
-        println!("Unit unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(SpellLib) {
-        println!("Spell unavailable: {e}");
-    }
-    // Nothing draws floaters yet, so their queue is left undrained.
-    if let Err(e) = runtime.register(CombatFloaterLib::new()) {
-        println!("CombatFloater unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(DialogSysLib) {
-        println!("DialogSys unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(QuestLib) {
-        println!("Quest unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PlayerPathLib) {
-        println!("PlayerPathLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(AccountItemLib { info: Some(Rc::clone(&info)) }) {
-        println!("AccountItemLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GroupLib) {
-        println!("GroupLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(MatchingGameLib) {
-        println!("MatchingGameLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(MatchMakingLib) {
-        println!("MatchMakingLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PublicEventLib) {
-        println!("PublicEvent unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PublicEventsLib) {
-        println!("PublicEventsLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(StorefrontLib) {
-        println!("StorefrontLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(CsisLib) {
-        println!("CSIsLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(MarketplaceLib) {
-        println!("MarketplaceLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(CreddExchangeLib) {
-        println!("CREDDExchangeLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(CraftingLib) {
-        println!("CraftingLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GalacticArchiveArticleLib) {
-        println!("GalacticArchiveArticle unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GalacticArchiveEntryLib) {
-        println!("GalacticArchiveEntry unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(HazardsLib) {
-        println!("HazardsLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(CustomerSurveyLib) {
-        println!("CustomerSurveyLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(CustomerSurveyTypeLib) {
-        println!("CustomerSurveyTypeLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(FriendshipLib) {
-        println!("FriendshipLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(ChatSystemLib) {
-        println!("ChatSystemLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(CostumesLib) {
-        println!("CostumesLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GuildLib) {
-        println!("GuildLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GuildTypeLib) {
-        println!("GuildTypeLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(RewardTrackLib) {
-        println!("RewardTrackLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(RewardTrackTypeLib) {
-        println!("RewardTrack unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(ChallengesLib) {
-        println!("ChallengesLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(ChallengesTypeLib) {
-        println!("Challenges unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(MailSystemLib) {
-        println!("MailSystemLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(LiveEventsLib) {
-        println!("LiveEventsLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(ContentFinderLib) {
-        println!("ContentFinderLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(MatchMakingEntryLib) {
-        println!("MatchMakingEntryLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(TooltipLib) {
-        println!("Tooltip unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(HousingLib) {
-        println!("HousingLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(openstar_lua::CollectiblesLib) {
-        println!("CollectiblesLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(openstar_lua::ActionSetLib) {
-        println!("ActionSetLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(openstar_lua::AbilityBookLib) {
-        println!("AbilityBook unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(openstar_lua::AlienFxLib) {
-        println!("AlienFxLib unavailable: {e}");
-    }
-    let sound = openstar_lua::SoundLib::default();
-    if let Err(e) = runtime.register(sound.clone()) {
-        println!("Sound unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PathMissionLib) {
-        println!("PathMission unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(QuestLogLib) {
-        println!("QuestLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(EpisodeLib) {
-        println!("Episode unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PathEpisodeLib) {
-        println!("PathEpisode unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(P2PTradingLib) {
-        println!("P2PTrading unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GameLib::new(info)) {
-        println!("GameLib unavailable: {e}");
-    }
-    runtime.attach_currencies(Rc::new(crate::units::currencies(Some(fs))));
-    if let Err(e) = runtime.register(MoneyLib) {
-        println!("Money unavailable: {e}");
-    }
-    runtime.attach_items(Rc::new(crate::units::items(Some(fs))));
-    if let Err(e) = runtime.register(ItemLib) {
-        println!("Item unavailable: {e}");
-    }
-    // Every other library the client registers in-game, from the catalogue: its constants, and its natives as
-    // errors naming them until they are built.
-    runtime.attach_lib_rows(Rc::new(crate::units::lib_rows(Some(fs))));
-    if let Err(e) = openstar_lua::ingame::install_ingame_globals(runtime.lua()) {
-        println!("in-game globals unavailable: {e}");
-    }
-    match runtime.register_catalog() {
-        Ok(added) => log::info!("{} more Lua libraries from the catalogue", added.len()),
-        Err(e) => println!("catalogue libraries unavailable: {e}"),
-    }
-
-    let folders = ingame_addon_folders(fs);
-    println!("loading {} in-game addon(s)", folders.len());
-    let source = |path: &str| read_ui_file(fs, path);
-    for folder in &folders {
-        if let Err(e) = runtime.add_addon(&source, folder) {
-            println!("  addon {folder}: {e}");
-        }
-    }
+    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, units, info);
+    let count = crate::ingame_ui::add_ingame_addons(&mut runtime, fs);
+    println!("loading {count} in-game addon(s)");
     runtime.load_addons();
     Some(IngameUi { runtime, sound, tree, load_time: t.elapsed() })
 }

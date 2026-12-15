@@ -18,6 +18,7 @@ mod dye;
 mod env_map;
 mod frame_profile;
 mod headless;
+mod ingame_ui;
 mod loader;
 mod lua_host;
 mod play;
@@ -34,6 +35,7 @@ use lua_host::{LuaHost, PreGameAction, Screen};
 use openstar_net::{ChangeWorld, Character, NetEvent, NetHandle, ServerConfig, Status};
 use openstar_vfs::{area, tbl::Tbl, FileSystem};
 use renderer::GfxContext;
+use std::rc::Rc;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -170,6 +172,14 @@ struct App {
     /// The world we are in, once the server sent `ServerChangeWorld`. While
     /// set it is drawn and takes the input instead of the PreGame screens.
     world: Option<play::WorldSession>,
+    /// The session's units and `GameLib` state the in-game UI reads, from the
+    /// login on (or an offline world's start).
+    game: Option<ingame_ui::GameState>,
+    /// `OPENSTAR_AUTO_LOGIN=<character index or name>`: log in with
+    /// `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` at startup and enter the world
+    /// with that character, for captures of the live in-game UI.
+    auto_login: Option<(String, String)>,
+    auto_enter: Option<String>,
     /// The egui dev log (F8).
     log_open: bool,
     // TEMP(fps-title): FPS in the title bar; delete later.
@@ -202,9 +212,21 @@ impl App {
             displayed_character: None,
             lua,
             world: None,
+            game: None,
+            auto_login: None,
+            auto_enter: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
             fps_window: (std::time::Instant::now(), 0), // TEMP(fps-title)
         };
+        if let Ok(character) = std::env::var("OPENSTAR_AUTO_LOGIN") {
+            match (std::env::var("OPENSTAR_EMAIL"), std::env::var("OPENSTAR_PASSWORD")) {
+                (Ok(email), Ok(password)) => {
+                    app.auto_login = Some((email, password));
+                    app.auto_enter = Some(character);
+                }
+                _ => log::warn!("OPENSTAR_AUTO_LOGIN needs OPENSTAR_EMAIL and OPENSTAR_PASSWORD"),
+            }
+        }
         // `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` (spaces or commas)
         // enters that world with no server, to look at it or capture it.
         if let Ok(spec) = std::env::var("OPENSTAR_WORLD") {
@@ -217,6 +239,15 @@ impl App {
                 [id, x, y, z, ref rest @ ..] => {
                     let yaw = rest.first().copied().unwrap_or(0.0);
                     app.start_world(id as u32, [x, y, z], yaw, true);
+                    // No server: the in-game UI starts with the world, with no player unit.
+                    let game = ingame_ui::GameState::new(app.vfs.as_ref());
+                    game.info.world_id.set(id as u32);
+                    game.info.loaded.set(true);
+                    if let Some(ch) = app.login.selected.and_then(|id| app.login.characters.iter().find(|c| c.id == id)) {
+                        *game.info.character_name.borrow_mut() = ch.name.clone();
+                    }
+                    app.game = Some(game);
+                    app.start_ingame_ui();
                 }
                 _ => log::warn!("OPENSTAR_WORLD={spec}: expected <world> <x> <y> <z> [<yaw>]"),
             }
@@ -258,8 +289,17 @@ impl App {
         }
     }
 
+    /// Load the in-game addons over the session's game state.
+    fn start_ingame_ui(&mut self) {
+        let Some(game) = &self.game else { return };
+        let (units, info) = (Rc::clone(&game.units), Rc::clone(&game.info));
+        let login = &mut self.login;
+        self.lua.enter_world(units, info, |line| login.push_log(line));
+    }
+
     /// Leave the world for the PreGame screens.
     fn leave_world(&mut self) {
+        self.game = None;
         if self.world.take().is_some() {
             if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
                 scene.leave_world();
@@ -373,6 +413,9 @@ impl App {
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
             let _t = frame_profile::span("world tick");
             session.tick(gfx, self.net.as_ref());
+            if let Some(game) = &mut self.game {
+                game.tick(session.position());
+            }
             // Headless captures wait for the loading screen to go.
             let loading = session.is_loading();
             let waiting = self.sync_world_character();
@@ -408,7 +451,17 @@ impl App {
         let size = window.inner_size();
         {
             let _t = frame_profile::span("lua frame");
+            // In game: the Apollo events the server's messages raised, before the timers and window events.
+            self.lua.fire_unit_events();
             self.lua.frame(size.width as f32, size.height as f32);
+            if let Some(game) = &self.game {
+                for r in game.units.drain_requests() {
+                    match &self.net {
+                        Some(net) => ingame_ui::send_request(net, r),
+                        None => log::debug!(target: "client", "in-game request with no server: {r:?}"),
+                    }
+                }
+            }
         }
         gfx.hold_capture_ui(!scene_only && gfx.ui_pending() > 0);
 
@@ -435,18 +488,19 @@ impl App {
         drop(egui_span);
 
         // In the world the PreGame screens are gone: the loading screen, then
-        // no UI yet (the in-game addons are not run in the window).
+        // the in-game addons' windows.
         let loading = self
             .world
             .as_ref()
             .filter(|w| w.is_loading())
             .map(|w| w.loading_draw_list(size.width as f32, size.height as f32));
         let in_world = self.world.is_some();
+        let ingame_ui = self.lua.screen() == Screen::InGame;
         let render_span = frame_profile::span("render");
         let result = self.lua.with_draw_data(|list, atlas| {
             let ui = match &loading {
                 Some(loading) => Some((loading, atlas)),
-                None if in_world || scene_only => None,
+                None if scene_only || (in_world && !ingame_ui) => None,
                 None => Some((list, atlas)),
             };
             gfx.render(window, ppp, &primitives, &full_output.textures_delta, ui)
@@ -465,6 +519,9 @@ impl App {
             return;
         }
 
+        if let Some((account, password)) = self.auto_login.take() {
+            self.handle_action(PreGameAction::Login { account, password }, event_loop);
+        }
         for action in self.lua.take_actions() {
             self.handle_action(action, event_loop);
         }
@@ -478,6 +535,7 @@ impl App {
             PreGameAction::Login { account, password } => {
                 // A new attempt replaces any previous connection.
                 self.net = None;
+                self.game = Some(ingame_ui::GameState::new(self.vfs.as_ref()));
                 self.login
                     .push_log(format!("connecting to {}:{}", self.cfg.host, self.cfg.port));
                 let handle = openstar_net::connect(self.cfg.clone());
@@ -487,6 +545,7 @@ impl App {
             PreGameAction::Exit => event_loop.exit(),
             PreGameAction::ExitToLogin => {
                 self.net = None; // Drop disconnects + joins the thread.
+                self.game = None;
                 self.login.status = Status::Idle;
                 self.login.characters.clear();
                 self.login.selected = None;
@@ -507,6 +566,9 @@ impl App {
         if let Some(session) = &mut self.world {
             session.on_net_event(&ev);
         }
+        if let Some(game) = &mut self.game {
+            game.on_net_event(&ev);
+        }
         match ev {
             NetEvent::Status(s) => {
                 if self.lua.screen() == Screen::Login {
@@ -516,6 +578,10 @@ impl App {
                     self.lua.fire("NetworkStatus", network_status_text(&s));
                 }
                 self.login.push_log(format!("status: {s:?}"));
+                // FUN_140538fd0 loads the in-game addons once the player is in the world.
+                if s == Status::InWorld && self.lua.screen() != Screen::InGame {
+                    self.start_ingame_ui();
+                }
                 if matches!(s, Status::Failed(_)) && self.world.is_some() {
                     self.leave_world();
                     let login = &mut self.login;
@@ -524,7 +590,7 @@ impl App {
                 self.login.status = s;
             }
             NetEvent::Log(l) => self.login.push_log(l),
-            // The window client has no in-game UI yet, so nothing reads the server time.
+            // Taken by the game state above.
             NetEvent::ServerTime(_) => {}
             NetEvent::Characters(chars) => {
                 self.login.selected = chars.first().map(|c| c.id);
@@ -533,12 +599,31 @@ impl App {
                 let login = &mut self.login;
                 self.lua
                     .enter_character_select(&roster, |line| login.push_log(line));
+                if let Some(sel) = self.auto_enter.take() {
+                    let ch = match sel.parse::<usize>() {
+                        Ok(i) => roster.get(i),
+                        Err(_) => roster.iter().find(|c| c.name.eq_ignore_ascii_case(&sel)),
+                    };
+                    match (ch, &self.net) {
+                        (Some(ch), Some(net)) => {
+                            self.login.selected = Some(ch.id);
+                            net.select_character(ch.id);
+                        }
+                        _ => log::warn!("OPENSTAR_AUTO_LOGIN: no character {sel:?}"),
+                    }
+                }
             }
             NetEvent::ChangeWorld(cw) => {
                 log::info!(
                     "ChangeWorld: world {} at {:?} yaw {} pitch {}",
                     cw.world_id, cw.position, cw.yaw, cw.pitch
                 );
+                if let (Some(game), Some(ch)) = (
+                    &self.game,
+                    self.login.selected.and_then(|id| self.login.characters.iter().find(|c| c.id == id)),
+                ) {
+                    *game.info.character_name.borrow_mut() = ch.name.clone();
+                }
                 self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
             }
@@ -548,8 +633,8 @@ impl App {
             | NetEvent::MovementControl(_)
             | NetEvent::EntityCommand(_)
             | NetEvent::Chat(_) => {}
-            // Typed messages the client does not use yet.
-            NetEvent::Message(m) => log::trace!("net: {} (0x{:04X})", m.name(), m.opcode()),
+            // Taken by the game state above.
+            NetEvent::Message(_) => {}
         }
     }
 }
@@ -631,7 +716,18 @@ impl ApplicationHandler for App {
         // debug overlays.
         match &mut self.world {
             Some(session) if !session.is_loading() => {
-                session.window_event(&event);
+                // The in-game UI first; the world gets what no window took, and
+                // always the cursor and button releases so a camera drag ends
+                // (key releases are never the UI's, so held keys let go too).
+                let ui_took = self.lua.screen() == Screen::InGame && self.lua.window_event(&event);
+                let always = matches!(
+                    event,
+                    WindowEvent::CursorMoved { .. }
+                        | WindowEvent::MouseInput { state: winit::event::ElementState::Released, .. }
+                );
+                if !ui_took || always {
+                    session.window_event(&event);
+                }
             }
             Some(_) => {}
             None => {
