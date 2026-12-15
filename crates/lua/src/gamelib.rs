@@ -257,6 +257,14 @@ impl ApiModule for GameLib {
             "GetTotalInventorySlots",
             lua.create_function(|lua, _wnd: Value| Ok(crate::item::active_slots(lua, crate::item::INVENTORY_LOCATION)))?,
         )?;
+        // FUN_1406d6f10 -> FUN_1406d2cb0: the same window argument as `GetTotalInventorySlots`; PROVISIONAL, read as
+        // none, so the inventory.
+        t.set(
+            "DoAnyItemsBeginQuest",
+            lua.create_function(|lua, _wnd: Value| {
+                Ok(crate::item::any_item_begins_quest(lua, crate::item::INVENTORY_LOCATION))
+            })?,
+        )?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;

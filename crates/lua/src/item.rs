@@ -85,6 +85,8 @@ pub struct Item2Row {
     pub name_text: u32,
     /// `buttonIcon`.
     pub icon: String,
+    /// `quest2IdActivation`.
+    pub quest_activation: u32,
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, and for a type its
@@ -134,6 +136,8 @@ pub struct ItemDef {
     pub name_text: u32,
     /// `+0x1e8`.
     pub icon: String,
+    /// `+0x1b0`: the quest the item begins (`quest2IdActivation`), 0 unless the kinds have flag 0x200.
+    pub quest_activation: u32,
 }
 
 impl ItemDef {
@@ -178,6 +182,7 @@ impl ItemDef {
             max_charges: row.max_charges,
             name_text: row.name_text,
             icon: row.icon.clone(),
+            quest_activation: if kind_flags & 0x200 != 0 { row.quest_activation } else { 0 },
         }
     }
 
@@ -627,6 +632,18 @@ mod tests {
         let charged = Item2Row { max_charges: 5, ..row };
         assert_eq!(ItemDef::build(&charged, Some(&stackable), None, None, &HashMap::new()).max_stack, 1);
     }
+}
+
+/// `FUN_1406d2cb0` for the inventory: whether an item in it (`FUN_1403d6710`) begins a quest (`item2 + 0x154` flag
+/// 0x200, quest `item2 + 0x1b0`) that the client knows (`FUN_1405a8a40`) and the player does not have active
+/// (`FUN_140552f50`, the active tree only: a completed quest still counts).
+pub(crate) fn any_item_begins_quest(lua: &Lua, location: u16) -> bool {
+    let d = data(lua);
+    let Some(u) = units(lua) else { return false };
+    u.items().iter().filter(|i| i.location == location).any(|i| {
+        let quest = d.items.get(&i.item_id).map_or(0, |def| def.quest_activation);
+        quest != 0 && u.quest_known(quest) && !u.quest_log.borrow().active.contains_key(&quest)
+    })
 }
 
 /// A bag's slots (`Item:GetBagSlots`, `FUN_14041af50`): `item2 + 0x1a0` when the kinds have flag 0x100, else 0.

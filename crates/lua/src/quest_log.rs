@@ -251,6 +251,12 @@ impl Units {
         self.quest_log.borrow().clone()
     }
 
+    /// Whether the client has a quest object for `quest` (`FUN_1405a8a40`): a `Quest2.tbl` row. PROVISIONAL: the
+    /// registry at `DAT_140c65b80 + 0x10` is taken to hold every row.
+    pub fn quest_known(&self, quest: u32) -> bool {
+        self.quest_data.quests.contains_key(&quest)
+    }
+
     /// `FUN_1405fbc40` for the quest.
     pub fn quest_state(&self, quest: u32) -> u32 {
         quest_state(&self.quest_data, &self.quest_log.borrow(), quest)

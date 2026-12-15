@@ -850,6 +850,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "bindFlags",
         "localizedTextIdName",
         "buttonIcon",
+        "quest2IdActivation",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -868,6 +869,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             bind_flags: t.u32(r, c[11]),
             name_text: t.u32(r, c[12]),
             icon: t.str(r, c[13]),
+            quest_activation: t.u32(r, c[14]),
         })
         .collect()
 }
