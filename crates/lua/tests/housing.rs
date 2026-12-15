@@ -65,3 +65,20 @@ fn get_residence_returns_nothing_without_a_plot() {
     let r = rt.eval("t", "return select('#', require('HousingLib').GetResidence())").unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
 }
+
+#[test]
+fn refresh_ui_closes_the_housing_panels_without_a_plot() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    units.insert(1, openstar_lua::UnitState { kind: 20, ..Default::default() });
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    // No controlled unit: nothing.
+    let r = rt.eval("t", "return select('#', require('HousingLib').RefreshUI())").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
+    assert!(units.drain_ui_events().is_empty());
+    units.set_player(Some(1));
+    rt.eval("t", "require('HousingLib').RefreshUI()").unwrap();
+    let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+    assert_eq!(events, ["HousingPanelControlClose", "WarPartyBattleClose"]);
+}

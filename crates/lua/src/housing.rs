@@ -18,6 +18,7 @@
 //!   (`spec/protocol/0x010E-HousingIdentifiers.md`); `IsResidenceOwner()` (`0x140731aa0`) is whether that id is
 //!   not 0.
 //!
+//! - `RefreshUI()` (`FUN_140733330`): see [`Units::refresh_housing_ui`].
 //! - `GetResidence()` (`FUN_140736230`): the current residence (`FUN_1405b1510`) as a `Residence` object
 //!   (`FUN_1404339c0`, by its id at `+0xbc`); with none it returns no value at all, which is always the case here.
 //!
@@ -42,6 +43,25 @@ pub struct HousingBasics {
 }
 
 impl Units {
+    /// `HousingLib.RefreshUI` (`FUN_140733330`) with no plot. The client first asks the community guild (type 3)
+    /// for its plots when the residence manager has one (`DAT_140c7dfe0`), then `FUN_14053adc0(world)` updates the
+    /// housing panels from the player's residence (`world + 0x6490` `+0x17e8`) and the panel state (`world +
+    /// 0x74f4`, 0 until housing messages set it). With no residence: on a warplot map (`World.tbl` `type` 8, `world +
+    /// 0x7258` `+0x14`) it fires `HousingPanelControlOpen(0, residence, false)`; elsewhere `HousingPanelControlClose`
+    /// and `WarPartyBattleClose`. Nothing without a controlled unit. PROVISIONAL: the player's residence id at
+    /// `+0x17e8` is not kept, so it is 0.
+    pub(crate) fn refresh_housing_ui(&self, world_type: Option<u32>) {
+        if self.player().is_none() {
+            return;
+        }
+        if world_type == Some(8) {
+            self.fire("HousingPanelControlOpen", vec![EventArg::Int(0), EventArg::Int(0), EventArg::Bool(false)]);
+        } else {
+            self.fire("HousingPanelControlClose", vec![]);
+            self.fire("WarPartyBattleClose", vec![]);
+        }
+    }
+
     /// Applies 0x010E; returns whether `msg` was it.
     pub(crate) fn apply_housing(&self, msg: &AnyMessage) -> bool {
         let AnyMessage::HousingIdentifiers(m) = msg else { return self.apply_reward_track(msg) };
@@ -98,6 +118,16 @@ impl ApiModule for HousingLib {
         // FUN_140736230: the current residence (`FUN_1405b1510`, its id at `+0xbc`) as a `Residence` object, else no
         // value at all. There is never a plot, so it returns nothing.
         t.set("GetResidence", lua.create_function(|_, ()| Ok(mlua::MultiValue::new()))?)?;
+        t.set(
+            "RefreshUI",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+                    u.refresh_housing_ui(u.map_zones().world_type(world));
+                }
+                Ok(())
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "HousingLib")?;
         Ok(t)
     }
