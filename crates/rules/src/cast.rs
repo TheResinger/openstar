@@ -81,15 +81,36 @@ pub struct SpellCast {
     pub ability_point_cost: u32,
     /// `Spell4.trainingCost` (descriptor `+0x190`, `nTrainingCost`).
     pub training_cost: u32,
-    /// Spell text record `+0x34`, taken to be `Spell4.localizedTextIdLASTier` (`strTierBonusDescription`).
-    /// **PROVISIONAL**: matched by meaning; the record's builder was not traced.
+    /// `Spell4.localizedTextIdLASTier`, spell text record `+0x34` (`FUN_14055e180`; `strTierBonusDescription`).
     pub las_tier_text_id: u32,
-    /// Spell text record `+0x20` (`FUN_140564760`, `strAbilityDescription`), taken to be
-    /// `Spell4.localizedTextIdActionBarTooltip`. **PROVISIONAL**, as [`Self::las_tier_text_id`].
+    /// `Spell4.localizedTextIdActionBarTooltip`, spell text record `+0x20` (`FUN_14055e180`;
+    /// `strAbilityDescription`, `Spell:GetTooltips().strLASTooltip`).
     pub description_text_id: u32,
-    /// Spell text record `+0x38`, taken to be `Spell4Base.localizedTextIdLASTierPoint`
-    /// (`strAbilityPerTierPointDescription`). **PROVISIONAL**, as [`Self::las_tier_text_id`].
+    /// `Spell4Base.localizedTextIdLASTierPoint`, spell text record `+0x38` (`FUN_14055e180`;
+    /// `strAbilityPerTierPointDescription`).
     pub las_tier_point_text_id: u32,
+    /// `Spell4.tooltipCastTime` in ms, spell text record `+0x48` (`Spell:GetCastTimeOverride`).
+    pub tooltip_cast_time_ms: u32,
+    /// `Spell4.localizedTextIdTooltipCastInfo` / `localizedTextIdTooltipCostInfo`, spell text record `+0x4c` /
+    /// `+0x50` (`Spell:GetCastInfoString` / `GetCostInfoString`).
+    pub cast_info_text_id: u32,
+    pub cost_info_text_id: u32,
+    /// `Spell4.targetMinRange` / `targetMaxRange` (descriptor `+0x6c` / `+0x70`).
+    pub min_range: f32,
+    pub max_range: f32,
+    /// `Spell4.innateCostType0/1` and `innateCost0/1` (descriptor `+0xa8..+0xb4`): (vital, cost).
+    pub innate_costs: [(u32, u32); 2],
+    /// `Spell4.casterInnateRequirement0/1`, `casterInnateRequirementValue0/1` and `casterInnateRequirementEval0/1`
+    /// (the caster-innate record, spell `+0x40`): (vital, value, eval).
+    pub innate_requirements: [(u32, u32, u32); 2],
+    /// `Spell4TargetMechanics.targetType` of the base spell's `spell4TargetMechanicId` (descriptor `+0x7c`).
+    pub target_type: u32,
+    /// `Spell4Base.creature2IdPositionalAoe` (descriptor `+0x9c`).
+    pub positional_aoe: u32,
+    /// `Spell4.abilityChargeCount`, `abilityRechargeTime` (ms) and `abilityRechargeCount`: the charge record
+    /// (`spellMgr + 0x5b8`). **PROVISIONAL**: that record's builder was not traced; the mapping follows the
+    /// columns' order and `spec/protocol/0x0914-AbilityCharges.md`.
+    pub charges: [u32; 3],
     /// `Spell4Base.spell4SpellTypesIdSpellType` (descriptor `+0xfc`, from the base row's `+0x40` in
     /// `FUN_140568540`): `Spell4SpellTypes.tbl`, where 5 is `ClassAbility`.
     pub spell_type: u32,
@@ -112,8 +133,9 @@ impl SpellCast {
         if self.cooldown_reducible() { (self.cooldown_ms as f32 * cdr) as u32 } else { self.cooldown_ms }
     }
 
-    /// The channel record (spell info `+ 0x50`). **PROVISIONAL**: when the client builds it was not traced; this
-    /// takes a spell with a channel pulse and maximum time as having one.
+    /// The channel record (spell info `+ 0x50`). `FUN_14055e180` builds it for a cast method of 1 (`Channeled`) or 3
+    /// (`ChanneledField`). **PROVISIONAL**: this also asks for a channel pulse and maximum time, as the cast rules
+    /// did before the builder was read.
     fn channel(&self) -> Option<(u32, u32, u32)> {
         (self.channel_max_time_ms != 0 && self.channel_pulse_time_ms != 0).then_some((
             self.channel_initial_delay_ms,
@@ -125,6 +147,23 @@ impl SpellCast {
     /// The cast's duration in ms (`cast + 0x50`, `FUN_14053d1f0`): the channel's maximum time for a channelled
     /// spell, else `castTime`. **PROVISIONAL**: a `Multiphase` spell with no `castTime` sums its stage durations
     /// (spell info `+ 0x58`), which are not read here.
+    /// `Spell:GetChannelData`'s record (`FUN_14055e180`): (initial delay, maximum time, pulse time) in ms, for a
+    /// cast method of 1 or 3 only.
+    pub fn channel_record(&self) -> Option<(u32, u32, u32)> {
+        matches!(self.cast_method, 1 | 3).then_some((
+            self.channel_initial_delay_ms,
+            self.channel_max_time_ms,
+            self.channel_pulse_time_ms,
+        ))
+    }
+
+    /// `FUN_1403b4ec0` (`Spell:IsSelfSpell`): a target type of 0, 2 or 7, or a `ChanneledField` spell with no
+    /// positional AoE creature and a target type of 4 or 8.
+    pub fn is_self(&self) -> bool {
+        matches!(self.target_type, 0 | 2 | 7)
+            || (self.cast_method == 3 && self.positional_aoe == 0 && matches!(self.target_type, 4 | 8))
+    }
+
     pub fn duration_ms(&self) -> u32 {
         match self.channel() {
             Some((_, max, _)) => max,
@@ -201,6 +240,8 @@ struct BaseRow {
     beneficial: bool,
     las_tier_point_text_id: u32,
     spell_type: u32,
+    target_type: u32,
+    positional_aoe: u32,
 }
 
 /// Every spell's [`SpellCast`], by `Spell4` id.
@@ -211,6 +252,14 @@ pub struct SpellCasts {
     tiers: HashMap<(u32, u32), u32>,
     /// `Spell4Base.icon` by base spell id, where it is not empty.
     icons: HashMap<u32, String>,
+    /// `Spell4Thresholds` rows by `spell4IdParent` (`FUN_140561340`, `spellMgr + 0x788`), sorted by `orderIndex`:
+    /// (`spell4IdToCast`, `thresholdDuration` in ms).
+    thresholds: HashMap<u32, Vec<(u32, u32)>>,
+    /// `SpellLevel` rows by `classId` (`FUN_140560b20`, `spellMgr + 0x58 + class * 0x10`), in table order:
+    /// (`spell4Id`, `characterLevel`).
+    spell_levels: HashMap<u32, Vec<(u32, u32)>>,
+    /// `Spell4ServiceTokenCost.serviceTokenCost` by `spell4Id` (`FUN_1405a4d90`, the first row).
+    service_token_costs: HashMap<u32, u32>,
 }
 
 impl SpellCasts {
@@ -221,8 +270,10 @@ impl SpellCasts {
     pub fn from_tbls(spell4: &Tbl, base: &Tbl, mechanics: &Tbl) -> Result<SpellCasts, Error> {
         let m_id = column(mechanics, "ID")?;
         let m_flags = column(mechanics, "flags")?;
-        let mechanic_flags: HashMap<u32, u32> =
-            (0..mechanics.row_count).map(|r| (mechanics.u32(r, m_id), mechanics.u32(r, m_flags))).collect();
+        let m_type = column(mechanics, "targetType")?;
+        let mechanic_rows: HashMap<u32, (u32, u32)> = (0..mechanics.row_count)
+            .map(|r| (mechanics.u32(r, m_id), (mechanics.u32(r, m_flags), mechanics.u32(r, m_type))))
+            .collect();
         let b_id = column(base, "ID")?;
         let b_method = column(base, "castMethod")?;
         let b_bar = column(base, "castBarType")?;
@@ -233,6 +284,7 @@ impl SpellCasts {
         let b_icon = column(base, "icon")?;
         let b_tier_point = column(base, "localizedTextIdLASTierPoint")?;
         let b_type = column(base, "spell4SpellTypesIdSpellType")?;
+        let b_aoe = column(base, "creature2IdPositionalAoe")?;
         let mut icons = HashMap::new();
         let bases: HashMap<u32, BaseRow> = (0..base.row_count)
             .map(|r| {
@@ -246,9 +298,11 @@ impl SpellCasts {
                     name_text_id: base.u32(r, b_name),
                     school: base.u32(r, b_school),
                     spell_class: base.u32(r, b_class),
-                    beneficial: mechanic_flags.get(&base.u32(r, b_mechanic)).is_some_and(|f| f & 1 != 0),
+                    beneficial: mechanic_rows.get(&base.u32(r, b_mechanic)).is_some_and(|(f, _)| f & 1 != 0),
                     las_tier_point_text_id: base.u32(r, b_tier_point),
                     spell_type: base.u32(r, b_type),
+                    target_type: mechanic_rows.get(&base.u32(r, b_mechanic)).map_or(0, |&(_, t)| t),
+                    positional_aoe: base.u32(r, b_aoe),
                 };
                 (base.u32(r, b_id), row)
             })
@@ -286,6 +340,32 @@ impl SpellCasts {
         let training_cost = column(spell4, "trainingCost")?;
         let las_tier = column(spell4, "localizedTextIdLASTier")?;
         let tooltip = column(spell4, "localizedTextIdActionBarTooltip")?;
+        let tooltip_cast_time = column(spell4, "tooltipCastTime")?;
+        let cast_info = column(spell4, "localizedTextIdTooltipCastInfo")?;
+        let cost_info = column(spell4, "localizedTextIdTooltipCostInfo")?;
+        let min_range = column(spell4, "targetMinRange")?;
+        let max_range = column(spell4, "targetMaxRange")?;
+        let costs = [
+            (column(spell4, "innateCostType0")?, column(spell4, "innateCost0")?),
+            (column(spell4, "innateCostType1")?, column(spell4, "innateCost1")?),
+        ];
+        let requirements = [
+            (
+                column(spell4, "casterInnateRequirement0")?,
+                column(spell4, "casterInnateRequirementValue0")?,
+                column(spell4, "casterInnateRequirementEval0")?,
+            ),
+            (
+                column(spell4, "casterInnateRequirement1")?,
+                column(spell4, "casterInnateRequirementValue1")?,
+                column(spell4, "casterInnateRequirementEval1")?,
+            ),
+        ];
+        let charges = [
+            column(spell4, "abilityChargeCount")?,
+            column(spell4, "abilityRechargeTime")?,
+            column(spell4, "abilityRechargeCount")?,
+        ];
         let mut spells = HashMap::with_capacity(spell4.row_count);
         let mut tiers = HashMap::with_capacity(spell4.row_count);
         for r in 0..spell4.row_count {
@@ -322,14 +402,105 @@ impl SpellCasts {
                     description_text_id: spell4.u32(r, tooltip),
                     las_tier_point_text_id: b.las_tier_point_text_id,
                     spell_type: b.spell_type,
+                    tooltip_cast_time_ms: spell4.u32(r, tooltip_cast_time),
+                    cast_info_text_id: spell4.u32(r, cast_info),
+                    cost_info_text_id: spell4.u32(r, cost_info),
+                    min_range: spell4.f32(r, min_range),
+                    max_range: spell4.f32(r, max_range),
+                    innate_costs: costs.map(|(t, c)| (spell4.u32(r, t), spell4.u32(r, c))),
+                    innate_requirements: requirements
+                        .map(|(v, n, e)| (spell4.u32(r, v), spell4.u32(r, n), spell4.u32(r, e))),
+                    target_type: b.target_type,
+                    positional_aoe: b.positional_aoe,
+                    charges: charges.map(|c| spell4.u32(r, c)),
                 },
             );
         }
-        Ok(SpellCasts { spells, tiers, icons })
+        Ok(SpellCasts { spells, tiers, icons, ..Default::default() })
     }
 
     pub fn from_spells(spells: impl IntoIterator<Item = (u32, SpellCast)>) -> SpellCasts {
-        SpellCasts { spells: spells.into_iter().collect(), tiers: HashMap::new(), icons: HashMap::new() }
+        SpellCasts { spells: spells.into_iter().collect(), ..Default::default() }
+    }
+
+    /// Reads `Spell4Thresholds.tbl` (`FUN_140561340`): each parent's rows, sorted by `orderIndex`.
+    pub fn read_thresholds(&mut self, tbl: &Tbl) -> Result<(), Error> {
+        let parent = column(tbl, "spell4IdParent")?;
+        let to_cast = column(tbl, "spell4IdToCast")?;
+        let order = column(tbl, "orderIndex")?;
+        let duration = column(tbl, "thresholdDuration")?;
+        let mut by_parent: HashMap<u32, Vec<(u32, u32, u32)>> = HashMap::new();
+        for r in 0..tbl.row_count {
+            by_parent.entry(tbl.u32(r, parent)).or_default().push((
+                tbl.u32(r, order),
+                tbl.u32(r, to_cast),
+                tbl.u32(r, duration),
+            ));
+        }
+        self.thresholds = by_parent
+            .into_iter()
+            .map(|(p, mut rows)| {
+                rows.sort_by_key(|&(o, _, _)| o);
+                (p, rows.into_iter().map(|(_, c, d)| (c, d)).collect())
+            })
+            .collect();
+        Ok(())
+    }
+
+    /// Sets `parent`'s thresholds, in order: (`spell4IdToCast`, `thresholdDuration` ms).
+    pub fn set_thresholds(&mut self, parent: u32, rows: Vec<(u32, u32)>) {
+        self.thresholds.insert(parent, rows);
+    }
+
+    /// `parent`'s `Spell4Thresholds` rows in `orderIndex` order.
+    pub fn thresholds(&self, parent: u32) -> &[(u32, u32)] {
+        self.thresholds.get(&parent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Reads `SpellLevel.tbl` as `FUN_140560b20` keeps it: rows with `classId < 23` and `characterLevel < 100`
+    /// whose spell is known, in table order.
+    pub fn read_spell_levels(&mut self, tbl: &Tbl) -> Result<(), Error> {
+        let class = column(tbl, "classId")?;
+        let level = column(tbl, "characterLevel")?;
+        let spell = column(tbl, "spell4Id")?;
+        for r in 0..tbl.row_count {
+            let (c, l, s) = (tbl.u32(r, class), tbl.u32(r, level), tbl.u32(r, spell));
+            if c < 23 && l < 100 && self.spells.contains_key(&s) {
+                self.spell_levels.entry(c).or_default().push((s, l));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a `SpellLevel` row.
+    pub fn add_spell_level(&mut self, class_id: u32, spell4_id: u32, level: u32) {
+        self.spell_levels.entry(class_id).or_default().push((spell4_id, level));
+    }
+
+    /// `Spell:GetRequiredLevel` (`FUN_1405eb3c0`): the first `SpellLevel.characterLevel` of `class_id` for
+    /// `spell4_id`.
+    pub fn required_level(&self, class_id: u32, spell4_id: u32) -> Option<u32> {
+        self.spell_levels.get(&class_id)?.iter().find(|&&(s, _)| s == spell4_id).map(|&(_, l)| l)
+    }
+
+    /// Reads `Spell4ServiceTokenCost.tbl`; the client's scan stops at the first row for a spell.
+    pub fn read_service_token_costs(&mut self, tbl: &Tbl) -> Result<(), Error> {
+        let spell = column(tbl, "spell4Id")?;
+        let cost = column(tbl, "serviceTokenCost")?;
+        for r in 0..tbl.row_count {
+            self.service_token_costs.entry(tbl.u32(r, spell)).or_insert(tbl.u32(r, cost));
+        }
+        Ok(())
+    }
+
+    /// Sets `spell4_id`'s service token cost.
+    pub fn set_service_token_cost(&mut self, spell4_id: u32, cost: u32) {
+        self.service_token_costs.insert(spell4_id, cost);
+    }
+
+    /// `FUN_1405a4d90`: `spell4_id`'s `Spell4ServiceTokenCost.serviceTokenCost`, 0 without a row.
+    pub fn service_token_cost(&self, spell4_id: u32) -> u32 {
+        self.service_token_costs.get(&spell4_id).copied().unwrap_or(0)
     }
 
     /// Sets the icon of base spell `base_id` (`Spell4Base.icon`).
@@ -348,8 +519,15 @@ impl SpellCasts {
             self.spells
                 .values()
                 .flat_map(|s| {
-                    [s.name_text_id, s.las_tier_text_id, s.description_text_id, s.las_tier_point_text_id]
-                        .into_iter()
+                    [
+                        s.name_text_id,
+                        s.las_tier_text_id,
+                        s.description_text_id,
+                        s.las_tier_point_text_id,
+                        s.cast_info_text_id,
+                        s.cost_info_text_id,
+                    ]
+                    .into_iter()
                         .chain(s.icon_text_ids)
                 })
                 .collect();

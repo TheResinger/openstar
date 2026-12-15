@@ -19,6 +19,9 @@ const SPELL4: &str = "ClientData://DB/Spell4.tbl";
 const SPELL4_BASE: &str = "ClientData://DB/Spell4Base.tbl";
 const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl";
 const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
+const SPELL4_THRESHOLDS: &str = "ClientData://DB/Spell4Thresholds.tbl";
+const SPELL_LEVEL: &str = "ClientData://DB/SpellLevel.tbl";
+const SPELL4_SERVICE_TOKEN_COST: &str = "ClientData://DB/Spell4ServiceTokenCost.tbl";
 const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
 const CREATURE_LEVEL: &str = "ClientData://DB/CreatureLevel.tbl";
 const ARCHETYPE: &str = "ClientData://DB/Creature2ArcheType.tbl";
@@ -109,10 +112,21 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|fs| table(fs, UNIT_PROPERTY))
         .and_then(|t| UnitProperties::defaults(&t).map_err(|e| log::warn!("{UNIT_PROPERTY}: {e}")).ok())
         .unwrap_or_else(UnitProperties::zeroed);
-    let spells = fs
+    let mut spells = fs
         .and_then(|fs| Some((table(fs, SPELL4)?, table(fs, SPELL4_BASE)?, table(fs, SPELL4_TARGET_MECHANICS)?)))
         .and_then(|(s, b, m)| SpellCasts::from_tbls(&s, &b, &m).map_err(|e| log::warn!("{SPELL4}: {e}")).ok())
         .unwrap_or_default();
+    if let Some(fs) = fs {
+        if let Some(t) = table(fs, SPELL4_THRESHOLDS) {
+            spells.read_thresholds(&t).unwrap_or_else(|e| log::warn!("{SPELL4_THRESHOLDS}: {e}"));
+        }
+        if let Some(t) = table(fs, SPELL_LEVEL) {
+            spells.read_spell_levels(&t).unwrap_or_else(|e| log::warn!("{SPELL_LEVEL}: {e}"));
+        }
+        if let Some(t) = table(fs, SPELL4_SERVICE_TOKEN_COST) {
+            spells.read_service_token_costs(&t).unwrap_or_else(|e| log::warn!("{SPELL4_SERVICE_TOKEN_COST}: {e}"));
+        }
+    }
     let effect_timings = fs
         .and_then(|fs| table(fs, SPELL4_EFFECTS))
         .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
