@@ -96,6 +96,10 @@ pub struct MatchWorldRow {
     pub veteran_tier_scaling_type: u32,
     /// `rewardRotationContentId` (`+0x58`).
     pub reward_rotation_content_id: u32,
+    /// `primeLevelOffset` (`+0x48`).
+    pub prime_level_offset: u32,
+    /// `primeLevelMax` (`+0x4c`).
+    pub prime_level_max: u32,
 }
 
 /// A `VeteranTier.tbl` row.
@@ -198,6 +202,127 @@ impl Units {
                 kind && level <= t.max_level && t.min_level <= level
             })
             .collect()
+    }
+
+    /// `FUN_1405c27f0`'s per-`MatchType` lists (`mgr + 0x220`): the offered `MatchingGameMap` rows, in table order,
+    /// whose game type row is offered and has `MatchType` Battleground, Dungeon, RatedBattleground, Shiphand or
+    /// 13..15, or Adventure with the veteran flag.
+    fn random_pool(&self, match_type: u32) -> impl Iterator<Item = (&MatchingGameMapRow, &MatchingGameTypeRow)> {
+        let data = &self.content_finder;
+        data.maps.iter().filter_map(move |m| {
+            if m.flags & OFFERED == 0 {
+                return None;
+            }
+            let t = data.types.get(&m.game_type_id)?;
+            let listed = match t.match_type {
+                0 | 1 | 5 | 8 | 13..=15 => true,
+                2 => t.flags & VETERAN != 0,
+                _ => false,
+            };
+            (t.flags & OFFERED != 0 && listed && t.match_type == match_type).then_some((m, t))
+        })
+    }
+
+    fn map_prerequisite_ok(&self, m: &MatchingGameMapRow) -> bool {
+        m.prerequisite_id == 0
+            || self.player().is_some_and(|p| self.check_prerequisite(p, m.prerequisite_id) == Some(true))
+    }
+
+    /// `FUN_1405c3790(mgr, type, veteran)`: whether `GetMatchMakingEntries` offers a random entry. Battleground and
+    /// RatedBattleground only without the veteran flag, Adventure and 13/14 only with it, Dungeon, Shiphand and 15
+    /// either way; then at least two of the type's [`random_pool`](Self::random_pool) rows must have the veteran
+    /// flag asked for, the player's level in the game type's range and their prerequisite met (`FUN_1405beda0`).
+    pub fn offers_random_entry(&self, match_type: u32, veteran: bool) -> bool {
+        let allowed = match match_type {
+            0 | 5 => !veteran,
+            2 | 13 | 14 => veteran,
+            1 | 8 | 15 => true,
+            _ => false,
+        };
+        if !allowed {
+            return false;
+        }
+        let level = self.player_level();
+        self.random_pool(match_type)
+            .filter(|(m, t)| {
+                t.min_level <= level
+                    && level <= t.max_level
+                    && (t.flags & VETERAN != 0) == veteran
+                    && self.map_prerequisite_ok(m)
+            })
+            .nth(1)
+            .is_some()
+    }
+
+    /// `FUN_140645690(worldId)`: the highest prime level of a world: the highest `VeteranTier.primeLevel` of its
+    /// `veteranTierScalingType` (`FUN_1406454b0`, types 1..6) less its `primeLevelOffset` (unsigned), capped at
+    /// its `primeLevelMax`; 0 without the world row.
+    pub fn max_prime_level(&self, world_id: u32) -> u32 {
+        let data = &self.content_finder;
+        let Some(w) = data.worlds.get(&world_id) else { return 0 };
+        let top = match w.veteran_tier_scaling_type {
+            st @ 1..=6 => data.veteran_tiers.iter().filter(|v| v.scaling_type == st).map(|v| v.prime_level).max(),
+            _ => None,
+        };
+        top.unwrap_or(0).wrapping_sub(w.prime_level_offset).min(w.prime_level_max)
+    }
+
+    /// `MatchMakingLib.GetMatchMakingEntries(eMatchType, bVeteran, bAll)` (`FUN_14076b940`), for a `MatchType`
+    /// below 16:
+    /// - first a random entry (`FUN_14073a3e0`) when [`offers_random_entry`](Self::offers_random_entry);
+    /// - Arena, Warplot and OpenArena (3, 4, 6): an entry per offered `MatchingGameType` row of the type
+    ///   (`FUN_14073a490`, no map), in table order, with the player's level in its range unless `bAll`;
+    /// - any other type: an entry per `MatchingGameMap` row, in table order, whose prerequisite passes, that the
+    ///   manager does not hold back (`FUN_1405c3960`, skipped with `bAll`; no rows hold any back in 16042), that is
+    ///   offered, and whose game type is offered, of the type, with the veteran flag asked for, without flag 0x100
+    ///   and with the player's level in its range unless `bAll`. MatchTypes 10..12 carry the map's world's highest
+    ///   prime level ([`max_prime_level`](Self::max_prime_level), `FUN_1405c3320`).
+    pub fn match_making_entries(&self, match_type: u32, veteran: bool, all: bool) -> Vec<MatchEntry> {
+        let mut out = Vec::new();
+        if self.offers_random_entry(match_type, veteran) {
+            out.push(MatchEntry {
+                match_type,
+                veteran: veteran as u32,
+                max_prime_level: 0,
+                map: None,
+                game_type: None,
+            });
+        }
+        let level = self.player_level();
+        let in_range = |t: &MatchingGameTypeRow| all || (t.min_level <= level && level <= t.max_level);
+        let data = &self.content_finder;
+        if matches!(match_type, 3 | 4 | 6) {
+            // The table is kept by `ID`; its rows are in `ID` order, as the client walks them.
+            let mut types: Vec<&MatchingGameTypeRow> = data.types.values().collect();
+            types.sort_by_key(|t| t.id);
+            let listed =
+                types.into_iter().filter(|t| t.flags & OFFERED != 0 && t.match_type == match_type && in_range(t));
+            out.extend(listed.map(|t| MatchEntry {
+                match_type: t.match_type,
+                veteran: 0,
+                max_prime_level: 0,
+                map: None,
+                game_type: Some(t.clone()),
+            }));
+            return out;
+        }
+        for m in &data.maps {
+            if !self.map_prerequisite_ok(m) || m.flags & OFFERED == 0 {
+                continue;
+            }
+            let Some(t) = data.types.get(&m.game_type_id) else { continue };
+            if t.flags & OFFERED == 0
+                || t.match_type != match_type
+                || (t.flags & VETERAN != 0) != veteran
+                || t.flags & 0x100 != 0
+                || !in_range(t)
+            {
+                continue;
+            }
+            let prime = if (10..=12).contains(&match_type) { self.max_prime_level(m.world_id) } else { 0 };
+            out.extend(MatchEntry::from_map(m, &data.types, prime));
+        }
+        out
     }
 
     /// `FUN_140766220`: Fisher-Yates with `rand() % (i + 1)` from the second element on.

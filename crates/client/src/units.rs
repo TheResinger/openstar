@@ -1893,7 +1893,11 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
         }
     }
     if let Some(t) = table(fs, WORLD) {
-        if let Some([id, scaling, rrc]) = columns(&t, WORLD, ["ID", "veteranTierScalingType", "rewardRotationContentId"]) {
+        if let Some([id, scaling, rrc, offset, max]) = columns(
+            &t,
+            WORLD,
+            ["ID", "veteranTierScalingType", "rewardRotationContentId", "primeLevelOffset", "primeLevelMax"],
+        ) {
             let wanted: std::collections::HashSet<u32> = data.maps.iter().map(|m| m.world_id).collect();
             data.worlds = (0..t.row_count)
                 .filter(|&r| wanted.contains(&t.u32(r, id)))
@@ -1901,6 +1905,8 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
                     let row = MatchWorldRow {
                         veteran_tier_scaling_type: t.u32(r, scaling),
                         reward_rotation_content_id: t.u32(r, rrc),
+                        prime_level_offset: t.u32(r, offset),
+                        prime_level_max: t.u32(r, max),
                     };
                     (t.u32(r, id), row)
                 })

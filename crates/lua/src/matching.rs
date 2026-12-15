@@ -11,7 +11,7 @@
 //! 0x05BC MatchReadyCancel, 0x05C6 and 0x05E1 QueueResult, with `MatchingGameLib.IsPendingGame`.
 //!
 //! Not yet: entries for the queues and the current match (the `Game.MatchMakingEntry` object, `FUN_14073a540`, and
-//! its rows are in `content_finder`, built so far for `ContentFinderLib.GetSuggestedContent`), `GetPendingInfo` and
+//! its rows are in `content_finder`, built so far for `ContentFinderLib.GetSuggestedContent` and `MatchMakingLib.GetMatchMakingEntries`), `GetPendingInfo` and
 //! the ready response, the PvP match state, vote kicks, surrenders, replacements and penalties, and the requests `MatchingGameLib` / `MatchMakingLib` send. The chat lines of 0x05DF (text 0x57e58),
 //! 0x05BC (0x57e59) and 0x05E1 (`FUN_1405c42c0`), posted through `FUN_140003890`, the flag at `world + 0x558` they
 //! set, and 0x05DF's unit check against `GameFormula` 0x346 (`FUN_14039cce0`) are not done.
@@ -473,6 +473,25 @@ impl ApiModule for MatchMakingLib {
                 let Ok(slot @ 0..=4) = usize::try_from(slot) else { return Ok(None) };
                 let column = if slot == 4 { 1 } else { 0 };
                 Ok(Some(units(lua).map_or(0, |u| u.formulas().int(PVP_SEASON_FORMULA, column, 0))))
+            })?,
+        )?;
+        // FUN_14076b940: a list of `Game.MatchMakingEntry`s, nil for a `MatchType` past 15. Arguments 2 and 3
+        // (veteran, every level) are true unless nil or false.
+        t.set(
+            "GetMatchMakingEntries",
+            lua.create_function(|lua, (kind, veteran, all): (Option<f64>, Value, Value)| {
+                let kind = kind.map_or(0, |k| k as i64);
+                if kind > 15 {
+                    return Ok(None);
+                }
+                let truthy = |v: &Value| !matches!(v, Value::Nil | Value::Boolean(false));
+                let list = lua.create_table()?;
+                if let (Ok(kind), Some(u)) = (u32::try_from(kind), units(lua)) {
+                    for e in u.match_making_entries(kind, truthy(&veteran), truthy(&all)) {
+                        list.raw_push(lua.create_userdata(e)?)?;
+                    }
+                }
+                Ok(Some(list))
             })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "MatchMakingLib")?;

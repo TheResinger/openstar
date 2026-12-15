@@ -10,7 +10,7 @@ use openstar_lua::content_finder::{
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit};
 use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
-use openstar_lua::{ContentFinderLib, LuaRuntime, MatchMakingEntryLib, Units};
+use openstar_lua::{ContentFinderLib, LuaRuntime, MatchMakingEntryLib, MatchMakingLib, Units};
 
 const PLAYER: u32 = 0x10;
 
@@ -72,7 +72,10 @@ fn data() -> ContentFinderData {
             map(13, 13, 0, 0),
         ],
         types: types.into_iter().map(|t| (t.id, t)).collect(),
-        worlds: HashMap::from([(1005, MatchWorldRow { veteran_tier_scaling_type: 2, reward_rotation_content_id: 17 })]),
+        worlds: HashMap::from([(
+            1005,
+            MatchWorldRow { veteran_tier_scaling_type: 2, reward_rotation_content_id: 17, ..Default::default() },
+        )]),
         veteran_tiers: vec![
             VeteranTierRow { prime_level: 1, scaling_type: 2, menace: 100 },
             VeteranTierRow { prime_level: 1, scaling_type: 3, menace: 999 },
@@ -109,7 +112,8 @@ fn runtime(with_player: bool) -> (LuaRuntime, Rc<Units>) {
     rt.attach_units(Rc::clone(&units));
     rt.register(ContentFinderLib).unwrap();
     rt.register(MatchMakingEntryLib).unwrap();
-    rt.eval("t", "require 'ContentFinderLib' require 'MatchMakingEntry'").unwrap();
+    rt.register(MatchMakingLib).unwrap();
+    rt.eval("t", "require 'ContentFinderLib' require 'MatchMakingEntry' require 'MatchMakingLib'").unwrap();
     (rt, units)
 }
 
@@ -207,4 +211,51 @@ fn unbuilt_entry_methods_name_the_native() {
     units.update(PLAYER, |u| u.level = 7);
     let err = rt.eval("t", "ContentFinderLib.GetSuggestedContent().matchPvE:CanQueue()").unwrap_err().to_string();
     assert!(err.contains("MatchMakingEntry:CanQueue") && err.contains("14073c570"), "{err}");
+}
+
+/// `GetMatchMakingEntries`' entries as names, "random" for the random entry.
+fn entries(rt: &LuaRuntime, args: &str) -> String {
+    let code = format!(
+        "local l = MatchMakingLib.GetMatchMakingEntries({args}) if l == nil then return 'nil' end \
+         local s = {{}} for _, e in ipairs(l) do s[#s + 1] = e:IsRandom() and 'random' or e:GetInfo().strName end \
+         return table.concat(s, ' ')"
+    );
+    rt.eval("t", &code).unwrap().iter().map(|v| v.to_string().unwrap_or_default()).collect()
+}
+
+#[test]
+fn match_making_entries_list_the_maps_of_a_type() {
+    let (rt, units) = runtime(true);
+    units.update(PLAYER, |u| u.level = 25);
+    // Two non-veteran Dungeons in range (map 7 is gated) offer a random entry first.
+    assert_eq!(entries(&rt, "1"), "random Map1 Map2");
+    assert_eq!(entries(&rt, "1, false, false"), "random Map1 Map2");
+    // One veteran Dungeon: no random entry.
+    assert_eq!(entries(&rt, "1, true"), "Map5");
+    // Arena lists its game types, not maps; a type past 15 is nil, an unknown one empty.
+    assert_eq!(entries(&rt, "3"), "Type13");
+    assert_eq!(entries(&rt, "16"), "nil");
+    assert_eq!(entries(&rt, "9"), "");
+    // Below every range: nothing, unless every level is asked for (the prerequisite still applies).
+    units.update(PLAYER, |u| u.level = 3);
+    assert_eq!(entries(&rt, "1"), "");
+    assert_eq!(entries(&rt, "1, false, true"), "Map1 Map2");
+    assert_eq!(entries(&rt, "3, nil, 1"), "Type13");
+}
+
+#[test]
+fn the_highest_prime_level_of_a_world() {
+    let mut d = data();
+    let world = |offset, max| MatchWorldRow {
+        veteran_tier_scaling_type: 2,
+        prime_level_offset: offset,
+        prime_level_max: max,
+        ..Default::default()
+    };
+    d.worlds.insert(1, world(1, 5));
+    // The offset past the highest tier wraps, so the cap applies.
+    d.worlds.insert(2, world(3, 5));
+    d.worlds.insert(3, MatchWorldRow { veteran_tier_scaling_type: 9, prime_level_max: 5, ..Default::default() });
+    let units = Units::new(Formulas::from_rows([])).with_content_finder(d);
+    assert_eq!([1, 2, 3, 4].map(|w| units.max_prime_level(w)), [1, 5, 0, 0]);
 }
