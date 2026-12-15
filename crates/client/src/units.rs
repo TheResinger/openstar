@@ -248,6 +248,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT, openstar_lua::recall::BIND_POINT_TEXT] {
                     ui_texts.insert(id, text(id));
                 }
+                for id in openstar_lua::map_zone::ZONE_COMPLETION_TYPE_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }

@@ -374,6 +374,21 @@ pub(crate) fn add_map_zone_natives(lua: &Lua, t: &Table, world: impl Fn() -> u32
             }
         })?,
     )?;
+    // FUN_140703d60: the seven categories and the manager's texts for them.
+    t.set(
+        "GetZoneCompletionTypes",
+        lua.create_function(|lua, _: MultiValue| {
+            let out = lua.create_table()?;
+            for (i, id) in ZONE_COMPLETION_TYPE_TEXTS.into_iter().enumerate() {
+                let name = units(lua).and_then(|u| u.ui_texts.get(&id).cloned()).unwrap_or_default();
+                let t = lua.create_table()?;
+                t.set("nTypeEnum", i)?;
+                t.set("strTypeName", name)?;
+                out.raw_push(t)?;
+            }
+            Ok(out)
+        })?,
+    )?;
     // FUN_1406fb750: the zone completion list of the player's faction, nothing without one.
     t.set("GetAllZoneCompletionMapZones", lua.create_function(all_zone_completion_map_zones)?)?;
     // 0x140703ce0: a number argument (`FUN_140056d60` raises an error for anything else).
@@ -410,3 +425,8 @@ fn all_zone_completion_map_zones(lua: &Lua, _: MultiValue) -> mlua::Result<Multi
     }
     Ok(MultiValue::from_vec(vec![Value::Table(out)]))
 }
+
+/// The zone completion categories' names, which the manager's constructor (`FUN_1404cebc0`, `+0x50..+0x80`) looks up
+/// for `GameLib.GetZoneCompletionTypes`: episode quests, tasks, challenges, taxi nodes ("Unknown"), datacubes, tales,
+/// journals.
+pub const ZONE_COMPLETION_TYPE_TEXTS: [u32; 7] = [0x6f3ca, 0x6f3cb, 0x6f3cc, 0x9e3b4, 0x6f3ce, 0x6f3d4, 0x6f3d5];

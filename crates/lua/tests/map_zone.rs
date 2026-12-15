@@ -210,3 +210,14 @@ fn zone_completion_lists_the_players_faction_zones_in_table_order() {
     assert_eq!(ids(166), r#"String("1:Zone 1:100,5:Zone 5:500")"#);
     assert_eq!(ids(0), r#"String("none")"#);
 }
+
+#[test]
+fn zone_completion_types_name_the_seven_categories() {
+    use openstar_lua::map_zone::ZONE_COMPLETION_TYPE_TEXTS;
+    let texts = ZONE_COMPLETION_TYPE_TEXTS.iter().enumerate().map(|(i, &id)| (id, format!("Type {i}"))).collect();
+    let (rt, _units) = runtime(Units::new(Formulas::from_rows([])).with_ui_texts(texts));
+    assert_eq!(
+        eval(&rt, "local t = GameLib.GetZoneCompletionTypes() return #t, t[1].nTypeEnum, t[1].strTypeName, t[7].nTypeEnum, t[7].strTypeName"),
+        r#"Integer(7) Integer(0) String("Type 0") Integer(6) String("Type 6")"#
+    );
+}
