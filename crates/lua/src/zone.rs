@@ -20,6 +20,15 @@
 //! 0x08BD) have bit 0 (`FUN_1403b48b0`) and bit 1 set, else `None` (0). `FUN_1403b48b0` also asks a unit of kind
 //! 3 or 7 about its owner (`FUN_14047b670`); the player is kind 20, so that is not modelled.
 //!
+//! **PvP flag info (`GameLib.GetPvpFlagInfo`, `FUN_140700cc0`).** `bIsFlagged` is the player's bit 0 (false with no
+//! player), `bIsForced` its bit 1 (true with no player), `bIsInCrossFactionGroup` the primary group's flag 0x100
+//! (`world + 0x6c50`, `+0x08`), and `nCooldown` the seconds left of the unflag countdown (`world + 0x6de8`, a client
+//! tick): 0x013E PvpFlagCooldownSet starts it at now + `cooldown_ms`, 0x013D PvpFlagCooldownClear and a 0x08BD that
+//! unflags the local player (`FUN_1403ddc60`) end it, and the native itself clears it when the player is not
+//! flagged or the tick has passed. 0x013E / 0x013D fire `UnitPvpFlagsChanged(player)`. **PROVISIONAL:** with no
+//! player unit they fire nothing here; 0x08BD's flagging alert (`FUN_140051af0(0, 0xae)`) and sound
+//! (`FUN_140437a10(.., 0x18e, ..)`) are not raised.
+//!
 //! **PROVISIONAL / not modelled:** the housing case (world type 2 or 5, names from the residence,
 //! `FUN_1405b16c0`), the per-zone name overrides at `world + 0x7560` (phasing, `spec/rules/phasing.md`), the
 //! cinematic gate on the delayed event (`world + 0x71a8` / `+0x7198`, `spec/protocol/0x0219`), the forced
@@ -113,6 +122,31 @@ impl Units {
         }
     }
 
+    /// 0x013E (`cooldown_ms`) / 0x013D (`None`): the unflag countdown's end tick (`world + 0x6de8`), then
+    /// `UnitPvpFlagsChanged(player)`.
+    pub(crate) fn pvp_cooldown_set(&self, cooldown_ms: Option<u32>) {
+        self.pvp_cooldown_until.set(cooldown_ms.map_or(0, |ms| self.clock().wrapping_add(ms)));
+        if let Some(id) = self.player() {
+            self.fire("UnitPvpFlagsChanged", vec![EventArg::Unit(id)]);
+        }
+    }
+
+    /// `nCooldown` of `GetPvpFlagInfo` (`FUN_140700cc0`): the whole seconds until the unflag countdown ends while the
+    /// player is flagged; otherwise 0, and the countdown is cleared, as the native does.
+    pub fn pvp_cooldown_secs(&self) -> u32 {
+        let until = self.pvp_cooldown_until.get();
+        if until == 0 {
+            return 0;
+        }
+        let now = self.clock();
+        let flagged = self.player().and_then(|id| self.get(id)).is_some_and(|u| u.pvp_flags & PVP_FLAGGED != 0);
+        if flagged && now <= until {
+            return (until - now) / 1000;
+        }
+        self.pvp_cooldown_until.set(0);
+        0
+    }
+
     /// The frame update's zone part (`FUN_14053a990`, module docs) with the controlled unit's zone `zone`.
     pub fn set_player_zone(&self, zone: u32) {
         let clock = self.clock();
@@ -159,6 +193,23 @@ pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "GetCurrentZonePvpRules",
         lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.zone_pvp_rules())))?,
+    )?;
+    // `FUN_140700cc0`: see the module docs.
+    t.set(
+        "GetPvpFlagInfo",
+        lua.create_function(|lua, ()| {
+            let u = units(lua);
+            let flags = u.as_ref().and_then(|u| u.player().and_then(|id| u.get(id)).map(|p| p.pvp_flags));
+            let t = lua.create_table()?;
+            t.set("bIsFlagged", flags.is_some_and(|f| f & PVP_FLAGGED != 0))?;
+            t.set("bIsForced", flags.is_none_or(|f| f & PVP_FORCED != 0))?;
+            t.set("nCooldown", u.as_ref().map_or(0, |u| u.pvp_cooldown_secs()))?;
+            let cross = u.as_ref().is_some_and(|u| {
+                u.groups().primary.as_ref().is_some_and(|g| g.flags & crate::group::FLAG_CROSS_FACTION != 0)
+            });
+            t.set("bIsInCrossFactionGroup", cross)?;
+            Ok(t)
+        })?,
     )?;
     Ok(())
 }

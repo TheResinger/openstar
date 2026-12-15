@@ -1,4 +1,5 @@
-//! `GameLib.GetCurrentZonePvpRules`, the units' PvP flags (0x08BD) and `UnitPvpFlagsChanged`.
+//! `GameLib.GetCurrentZonePvpRules`, `GameLib.GetPvpFlagInfo`, the units' PvP flags (0x08BD), the unflag countdown
+//! (0x013E / 0x013D) and `UnitPvpFlagsChanged`.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -7,7 +8,7 @@ use openstar_lua::ingame::install_ingame_globals;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::zone::{ZoneRow, PVP_FLAGGED, PVP_FORCED};
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, UnitState, Units};
-use openstar_wire::{AnyMessage, UnitPvpFlagsUpdate};
+use openstar_wire::{AnyMessage, PvpFlagCooldownClear, PvpFlagCooldownSet, UnitPvpFlagsUpdate};
 
 const PLAYER: u32 = 7;
 
@@ -80,4 +81,46 @@ fn flag_updates_raise_the_event() {
     rt.fire_unit_events();
     let v = rt.eval("t", "return table.concat(Log, ' ')").unwrap();
     assert_eq!(format!("{:?}", v[0]), r#"String("userdata")"#);
+}
+
+fn info(rt: &LuaRuntime) -> String {
+    let v = rt
+        .eval(
+            "t",
+            "local i = GameLib.GetPvpFlagInfo() return i.bIsFlagged, i.bIsForced, i.nCooldown, i.bIsInCrossFactionGroup",
+        )
+        .unwrap();
+    v.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+}
+
+fn events(rt: &LuaRuntime) -> String {
+    rt.fire_unit_events();
+    let v = rt.eval("t", "local s = table.concat(Log, ' ') Log = {} return s").unwrap();
+    v.iter().map(|v| format!("{v:?}")).collect()
+}
+
+#[test]
+fn pvp_flag_info_and_the_unflag_countdown() {
+    let (rt, units) = runtime();
+    assert_eq!(info(&rt), "Boolean(false) Boolean(false) Integer(0) Boolean(false)");
+    flags(&units, PVP_FLAGGED);
+    events(&rt);
+    units.set_clock(1000);
+    units.apply(&AnyMessage::PvpFlagCooldownSet(PvpFlagCooldownSet { cooldown_ms: 300_000 }));
+    assert_eq!(events(&rt), "String(\"userdata\")");
+    units.set_clock(1000 + 299_500);
+    assert_eq!(info(&rt), "Boolean(true) Boolean(false) Integer(0) Boolean(false)");
+    units.set_clock(1000 + 10_000);
+    assert_eq!(info(&rt), "Boolean(true) Boolean(false) Integer(290) Boolean(false)");
+    units.apply(&AnyMessage::PvpFlagCooldownClear(PvpFlagCooldownClear {}));
+    assert_eq!(events(&rt), "String(\"userdata\")");
+    assert_eq!(info(&rt), "Boolean(true) Boolean(false) Integer(0) Boolean(false)");
+    // Unflagging the player ends a running countdown.
+    units.apply(&AnyMessage::PvpFlagCooldownSet(PvpFlagCooldownSet { cooldown_ms: 60_000 }));
+    flags(&units, 0);
+    flags(&units, PVP_FLAGGED | PVP_FORCED);
+    assert_eq!(info(&rt), "Boolean(true) Boolean(true) Integer(0) Boolean(false)");
+    // No player: forced, not flagged.
+    units.set_player(None);
+    assert_eq!(info(&rt), "Boolean(false) Boolean(true) Integer(0) Boolean(false)");
 }

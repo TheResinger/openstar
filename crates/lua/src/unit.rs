@@ -281,6 +281,8 @@ pub struct Units {
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
     pub(crate) zone: RefCell<crate::zone::ZoneState>,
+    /// `world + 0x6de8`: the client tick the local player's PvP unflag countdown ends at, 0 for none.
+    pub(crate) pvp_cooldown_until: Cell<u32>,
     /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
     pub(crate) world: RefCell<crate::world_state::WorldState>,
     /// The input actions' key bindings (`keybinding`).
@@ -390,6 +392,7 @@ impl Units {
             character_flags: Cell::new(0),
             world_zones: HashMap::new(),
             zone: RefCell::default(),
+            pvp_cooldown_until: Cell::new(0),
             world: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),

@@ -105,11 +105,17 @@ impl Units {
                 self.update(m.unit_id, |u| u.posture = m.state_enum.into());
             }
             // `FUN_1403ddc60`: `unit + 0x15a8`, then `UnitPvpFlagsChanged(unit)`.
+            // For the local player an update that clears bit 0 also ends the unflag countdown (`world + 0x6de8`).
             AnyMessage::UnitPvpFlagsUpdate(m) => {
                 if self.update(m.unit_id, |u| u.pvp_flags = m.pvp_flags.into()) {
+                    if self.player() == Some(m.unit_id) && u32::from(m.pvp_flags) & crate::zone::PVP_FLAGGED == 0 {
+                        self.pvp_cooldown_until.set(0);
+                    }
                     self.fire("UnitPvpFlagsChanged", vec![EventArg::Unit(m.unit_id)]);
                 }
             }
+            AnyMessage::PvpFlagCooldownSet(m) => self.pvp_cooldown_set(Some(m.cooldown_ms)),
+            AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::PathInitialization(m) => self.path_initialized(m),
             AnyMessage::PathXp(m) => self.path_xp(m),
