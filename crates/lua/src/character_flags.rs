@@ -7,6 +7,12 @@
 //!   else as "ignore", and sends 0x0170 SetIgnoreDuelRequests only when that changes bit 3; the flags themselves
 //!   change when the server answers with 0x00FE.
 //!
+//! - `GetGuildHolomarkVisible(eHolomark)` (`FUN_1406f9e90`): holomark 0 and 1 need the integer reward property
+//!   `GuildHolomark` (28, object 0, `FUN_1403abfe0`), then are visible while bit 5 / bit 6 is clear; holomark 2 is
+//!   visible while bit 7 is clear; any other raises "bad GuildHolomark".
+//! - `CanShowGuildHolomark(eHolomark)` (`FUN_1406f9db0`): that property for 0 and 1, true for 2.
+//! - `GetGuildHolomarkDistance()` (`0x1406f9fb0`): bit 9.
+//!
 //! Bit 1 is the friend-request lock (`spec/protocol/0x00B8-FriendshipSetLock.md`); `FriendshipLib` is not built.
 
 use mlua::{Lua, Table, Value};
@@ -30,8 +36,45 @@ impl Units {
     }
 }
 
-/// Adds `IsIgnoringDuelRequests` and `SetIgnoreDuelRequests` to `GameLib`.
+/// `RewardProperty.tbl` 28, which unlocks the left and right holomarks.
+const GUILD_HOLOMARK_PROPERTY: u32 = 28;
+
+/// The holomark argument (`FUN_1400f26a0`, an integer, 0 for nil), checked as `FUN_1406f9e90` does.
+fn holomark(v: &Value) -> mlua::Result<i64> {
+    let n = match v {
+        Value::Integer(n) => *n,
+        Value::Number(n) => *n as i64,
+        _ => 0,
+    };
+    if !(0..=2).contains(&n) {
+        return Err(mlua::Error::runtime("bad argument #1 (bad GuildHolomark)"));
+    }
+    Ok(n)
+}
+
+/// Adds the duel-request and guild holomark natives to `GameLib`.
 pub(crate) fn add_character_flag_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "GetGuildHolomarkVisible",
+        lua.create_function(|lua, v: Value| {
+            let which = holomark(&v)?;
+            let Some(u) = units(lua) else { return Ok(false) };
+            let unlocked = which == 2 || u.reward_property_int(GUILD_HOLOMARK_PROPERTY, 0) != 0;
+            let hidden = u.character_flags() >> (5 + which) & 1 != 0;
+            Ok(unlocked && !hidden)
+        })?,
+    )?;
+    t.set(
+        "CanShowGuildHolomark",
+        lua.create_function(|lua, v: Value| {
+            let which = holomark(&v)?;
+            Ok(which == 2 || units(lua).is_some_and(|u| u.reward_property_int(GUILD_HOLOMARK_PROPERTY, 0) != 0))
+        })?,
+    )?;
+    t.set(
+        "GetGuildHolomarkDistance",
+        lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.character_flags() >> 9 & 1 != 0)))?,
+    )?;
     t.set(
         "IsIgnoringDuelRequests",
         lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.character_flags() & IGNORE_DUELS != 0)))?,
