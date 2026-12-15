@@ -8463,6 +8463,80 @@ impl Message for RealmFirstAchievementAnnounce {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0799 PvpLeaderboardRequest (C2S).
+///
+/// Spec: `spec/protocol/0x0799-PvpLeaderboardRequest.md` (status derived).
+///
+/// Client functions: write `FUN_1400a2be0`; sender `FUN_1404d3b40 (via FUN_140016010, LeaderboardLib.GetLeaderboard FUN_14076dc20)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PvpLeaderboardRequest {
+    /// `LeaderboardLib.CodeEnumLeaderboardType` (`0` `Arena3v3`, `1..6` `BattlegroundWarrior..Spellslinger`; `+0x00`)
+    /// Wire: 4 bits.
+    pub leaderboard_type: u8,
+}
+
+impl Wire for PvpLeaderboardRequest {
+    const MIN_BITS: usize = 4;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.leaderboard_type as u64, 4, "PvpLeaderboardRequest.leaderboard_type")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_leaderboard_type = r.read_bits(4)? as u8;
+        Ok(Self { leaderboard_type: f_leaderboard_type })
+    }
+}
+
+impl Message for PvpLeaderboardRequest {
+    const OPCODE: u16 = 0x0799;
+    const NAME: &'static str = "PvpLeaderboardRequest";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x079A PveLeaderboardRequest (C2S).
+///
+/// Spec: `spec/protocol/0x079A-PveLeaderboardRequest.md` (status derived).
+///
+/// Client functions: write `FUN_1400a2ca0`; sender `FUN_1404d3b40 (via FUN_140016010, LeaderboardLib.GetLeaderboard FUN_14076dc20)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PveLeaderboardRequest {
+    /// `LeaderboardLib.CodeEnumLeaderboardType` (`7` `PveDungeon`, `8` `PveExpeditionGroup`, `9` `PveExpeditionSolo`; `+0x00`)
+    /// Wire: 4 bits.
+    pub leaderboard_type: u8,
+    /// `MatchingGameMap.tbl` row ID (`+0x04`)
+    /// Wire: 32 bits.
+    pub matching_map_id: u32,
+    /// Prime difficulty tier, or `0` when omitted/all-tiers (`+0x08`)
+    /// Wire: 32 bits.
+    pub prime_level: u32,
+}
+
+impl Wire for PveLeaderboardRequest {
+    const MIN_BITS: usize = 4 + 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.leaderboard_type as u64, 4, "PveLeaderboardRequest.leaderboard_type")?;
+        w.put(self.matching_map_id as u64, 32);
+        w.put(self.prime_level as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_leaderboard_type = r.read_bits(4)? as u8;
+        let f_matching_map_id = r.read_bits(32)? as u32;
+        let f_prime_level = r.read_bits(32)? as u32;
+        Ok(Self { leaderboard_type: f_leaderboard_type, matching_map_id: f_matching_map_id, prime_level: f_prime_level })
+    }
+}
+
+impl Message for PveLeaderboardRequest {
+    const OPCODE: u16 = 0x079A;
+    const NAME: &'static str = "PveLeaderboardRequest";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x07A5 PlayerLevelUpBroadcastRequest (C2S).
 ///
 /// Spec: `spec/protocol/0x07A5-PlayerLevelUpBroadcastRequest.md` (status derived).

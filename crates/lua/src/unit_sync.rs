@@ -127,6 +127,9 @@ impl Units {
             AnyMessage::MailList(_) | AnyMessage::MailRemoved(_) => {
                 self.apply_mail(msg);
             }
+            AnyMessage::PvpLeaderboardData(_) => {
+                self.apply_leaderboard(msg);
+            }
             AnyMessage::PathEpisodeSnapshot(m) => self.path_episode_snapshot(m),
             AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
             AnyMessage::QuestInit(m) => self.quest_init(m),

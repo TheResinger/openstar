@@ -14,7 +14,7 @@ use openstar_lua::{
     AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
     AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
     FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
-    GuildTypeLib, HazardsLib, HousingLib, ItemLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
+    GuildTypeLib, HazardsLib, HousingLib, ItemLib, LeaderboardLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
     PlayerPathLib, PublicEventLib, PublicEventsLib, QuestCategoryLib, QuestLib, QuestLogLib, RewardTrackLib, RewardTrackTypeLib,
     SpellLib, StorefrontLib, TooltipLib, UnitLib, Units, ClientRequest,
@@ -155,6 +155,9 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(HazardsLib) {
         log::warn!("HazardsLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(LeaderboardLib) {
+        log::warn!("LeaderboardLib unavailable: {e}");
+    }
     if let Err(e) = runtime.register(CustomerSurveyLib) {
         log::warn!("CustomerSurveyLib unavailable: {e}");
     }
@@ -289,6 +292,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::IgnoreDuels(m) => net.send(&m),
         ClientRequest::CancelTrade(m) => net.send(&m),
         ClientRequest::RequestOwnedItemAuctions(m) => net.send(&m),
+        ClientRequest::PvpLeaderboard(m) => net.send(&m),
         ClientRequest::RequestOwnedCommodityOrders(m) => net.send(&m),
         ClientRequest::RequestCreddExchangeInfo(m) => net.send(&m),
     }

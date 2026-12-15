@@ -331,6 +331,8 @@ pub struct Units {
     pub(crate) alternate_target: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
+    /// The leaderboard manager (`leaderboard`).
+    pub(crate) leaderboards: crate::leaderboard::LeaderboardCell,
     /// The achievement manager (`achievement`).
     pub(crate) achievements: crate::achievement::AchievementCell,
     /// The player's titles (`character_title`).
@@ -461,6 +463,8 @@ pub enum ClientRequest {
     RequestOwnedCommodityOrders(openstar_wire::RequestOwnedCommodityOrders),
     /// 0x0269, from `CREDDExchangeLib.RequestExchangeInfo` (`FUN_1407123c0`).
     RequestCreddExchangeInfo(openstar_wire::RequestCREDDExchangeInfo),
+    /// 0x0799, from `LeaderboardLib.GetLeaderboard` for a stale PvP board (`FUN_1404d3b40`).
+    PvpLeaderboard(openstar_wire::PvpLeaderboardRequest),
 }
 
 impl Units {
@@ -524,6 +528,7 @@ impl Units {
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
             hazards: RefCell::default(),
+            leaderboards: RefCell::default(),
             achievements: RefCell::default(),
             titles: RefCell::default(),
             friendships: RefCell::default(),

@@ -882,8 +882,8 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x078F	1935		C2S	unreversed	0	1	FUN_140001b70	FUN_140001ba0							Decompile write=FUN_140001ba0, size=FUN_140001b70
 0x0793	1939	OpenFortunesWorldNotify	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_1404d6290	OpenFortunes(2)	protocol/0x0793-OpenFortunesWorldNotify.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x0795	1941		C2S	unreversed	0	1016	FUN_14007df70	FUN_14007e070							Decompile write=FUN_14007e070, size=FUN_14007df70
-0x0799	1945	PvpLeaderboardRequest	C2S	derived	0	4	FUN_14008bc50	FUN_1400a2be0					protocol/0x0799-PvpLeaderboardRequest.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
-0x079A	1946	PveLeaderboardRequest	C2S	derived	0	12	FUN_1400a2c90	FUN_1400a2ca0					protocol/0x079A-PveLeaderboardRequest.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
+0x0799	1945	PvpLeaderboardRequest	C2S	derived	0	4	FUN_14008bc50	FUN_1400a2be0			FUN_1404d3b40		protocol/0x0799-PvpLeaderboardRequest.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
+0x079A	1946	PveLeaderboardRequest	C2S	derived	0	12	FUN_1400a2c90	FUN_1400a2ca0			FUN_1404d3b40		protocol/0x079A-PveLeaderboardRequest.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x079E	1950		C2S	unreversed	0	1	FUN_140001b70	FUN_140001ba0							Decompile write=FUN_140001ba0, size=FUN_140001b70
 0x07A1	1953	RealmJoinRedirect	S2C	derived	5	56			FUN_1400a2110				protocol/0x07A1-RealmJoinRedirect.md		Resolve 5 unproven/unknown field(s)
 0x07A4	1956	RealmListRefreshRequest	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0					protocol/0x07A4-RealmListRefreshRequest.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture

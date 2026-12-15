@@ -1261,6 +1261,16 @@ fn roundtrip_075f_realm_first_achievement_announce() {
 }
 
 #[test]
+fn roundtrip_0799_pvp_leaderboard_request() {
+    roundtrip::<PvpLeaderboardRequest>();
+}
+
+#[test]
+fn roundtrip_079a_pve_leaderboard_request() {
+    roundtrip::<PveLeaderboardRequest>();
+}
+
+#[test]
 fn roundtrip_07a5_player_level_up_broadcast_request() {
     roundtrip::<PlayerLevelUpBroadcastRequest>();
 }

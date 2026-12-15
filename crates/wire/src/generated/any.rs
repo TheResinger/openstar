@@ -890,6 +890,8 @@ pub enum AnyMessage {
     GenericMapShow(GenericMapShow),
     StoryPanelDialogHide(StoryPanelDialogHide),
     RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce),
+    PvpLeaderboardRequest(PvpLeaderboardRequest),
+    PveLeaderboardRequest(PveLeaderboardRequest),
     PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest),
     RequestRewardRotationUpdate(RequestRewardRotationUpdate),
     DestinationArrowUpdate(DestinationArrowUpdate),
@@ -1814,6 +1816,8 @@ impl AnyMessage {
             GenericMapShow::OPCODE => Self::GenericMapShow(GenericMapShow::decode(&mut r)?),
             StoryPanelDialogHide::OPCODE => Self::StoryPanelDialogHide(StoryPanelDialogHide::decode(&mut r)?),
             RealmFirstAchievementAnnounce::OPCODE => Self::RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce::decode(&mut r)?),
+            PvpLeaderboardRequest::OPCODE => Self::PvpLeaderboardRequest(PvpLeaderboardRequest::decode(&mut r)?),
+            PveLeaderboardRequest::OPCODE => Self::PveLeaderboardRequest(PveLeaderboardRequest::decode(&mut r)?),
             PlayerLevelUpBroadcastRequest::OPCODE => Self::PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest::decode(&mut r)?),
             RequestRewardRotationUpdate::OPCODE => Self::RequestRewardRotationUpdate(RequestRewardRotationUpdate::decode(&mut r)?),
             DestinationArrowUpdate::OPCODE => Self::DestinationArrowUpdate(DestinationArrowUpdate::decode(&mut r)?),
@@ -2739,6 +2743,8 @@ impl AnyMessage {
             Self::GenericMapShow(_) => GenericMapShow::OPCODE,
             Self::StoryPanelDialogHide(_) => StoryPanelDialogHide::OPCODE,
             Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::OPCODE,
+            Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::OPCODE,
+            Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::OPCODE,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::OPCODE,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::OPCODE,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::OPCODE,
@@ -3661,6 +3667,8 @@ impl AnyMessage {
             Self::GenericMapShow(_) => GenericMapShow::NAME,
             Self::StoryPanelDialogHide(_) => StoryPanelDialogHide::NAME,
             Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::NAME,
+            Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::NAME,
+            Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::NAME,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::NAME,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::NAME,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::NAME,
@@ -4584,6 +4592,8 @@ impl AnyMessage {
             Self::GenericMapShow(m) => m.encode(&mut w)?,
             Self::StoryPanelDialogHide(m) => m.encode(&mut w)?,
             Self::RealmFirstAchievementAnnounce(m) => m.encode(&mut w)?,
+            Self::PvpLeaderboardRequest(m) => m.encode(&mut w)?,
+            Self::PveLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PlayerLevelUpBroadcastRequest(m) => m.encode(&mut w)?,
             Self::RequestRewardRotationUpdate(m) => m.encode(&mut w)?,
             Self::DestinationArrowUpdate(m) => m.encode(&mut w)?,
@@ -9902,6 +9912,18 @@ impl From<StoryPanelDialogHide> for AnyMessage {
 impl From<RealmFirstAchievementAnnounce> for AnyMessage {
     fn from(m: RealmFirstAchievementAnnounce) -> Self {
         Self::RealmFirstAchievementAnnounce(m)
+    }
+}
+
+impl From<PvpLeaderboardRequest> for AnyMessage {
+    fn from(m: PvpLeaderboardRequest) -> Self {
+        Self::PvpLeaderboardRequest(m)
+    }
+}
+
+impl From<PveLeaderboardRequest> for AnyMessage {
+    fn from(m: PveLeaderboardRequest) -> Self {
+        Self::PveLeaderboardRequest(m)
     }
 }
 

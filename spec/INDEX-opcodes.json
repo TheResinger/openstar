@@ -20690,7 +20690,9 @@
       "write_fn": "FUN_1400a2be0",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
+      "world_senders": [
+        "FUN_1404d3b40"
+      ],
       "lua_bindings": [],
       "spec_file": "protocol/0x0799-PvpLeaderboardRequest.md",
       "topic_docs": [
@@ -20711,7 +20713,9 @@
       "write_fn": "FUN_1400a2ca0",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
+      "world_senders": [
+        "FUN_1404d3b40"
+      ],
       "lua_bindings": [],
       "spec_file": "protocol/0x079A-PveLeaderboardRequest.md",
       "topic_docs": [

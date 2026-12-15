@@ -79,7 +79,7 @@ impl Units {
     }
 
     /// The local player's character identity (`unit + 0x1a0`, `+0x1a8`).
-    fn player_character(&self) -> Option<(u16, u64)> {
+    pub(crate) fn player_character(&self) -> Option<(u16, u64)> {
         self.get(self.player()?)?.character
     }
 

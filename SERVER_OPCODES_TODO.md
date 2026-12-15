@@ -101,7 +101,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0624` | MatchCastVoteSurrender | `C2S` | `derived` | [`0x0624-MatchCastVoteSurrender.md`](spec/protocol/0x0624-MatchCastVoteSurrender.md) |
 | [ ] | `0x068A` | ActionBarUnitPetCommand | `C2S` | `derived` | [`0x068A-ActionBarUnitPetCommand.md`](spec/protocol/0x068A-ActionBarUnitPetCommand.md) |
 | [ ] | `0x06EE` | PublicEventCastVote | `C2S` | `derived` | [`0x06EE-PublicEventCastVote.md`](spec/protocol/0x06EE-PublicEventCastVote.md) |
-| [ ] | `0x0799` | PvpLeaderboardRequest | `C2S` | `derived` | [`0x0799-PvpLeaderboardRequest.md`](spec/protocol/0x0799-PvpLeaderboardRequest.md) |
+| [x] | `0x0799` | PvpLeaderboardRequest | `C2S` | `derived` | [`0x0799-PvpLeaderboardRequest.md`](spec/protocol/0x0799-PvpLeaderboardRequest.md) |
 | [ ] | `0x0801` | CancelCast | `C2S` | `derived` | [`0x0801-CancelCast.md`](spec/protocol/0x0801-CancelCast.md) |
 | [ ] | `0x0802` | CancelBuff | `C2S` | `derived` | [`0x0802-CancelBuff.md`](spec/protocol/0x0802-CancelBuff.md) |
 | [ ] | `0x0805` | SpellInteractionResult | `C2S` | `derived` | [`0x0805-SpellInteractionResult.md`](spec/protocol/0x0805-SpellInteractionResult.md) |

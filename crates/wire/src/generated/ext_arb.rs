@@ -2257,6 +2257,22 @@ impl Arb for RealmFirstAchievementAnnounce {
     }
 }
 
+impl Arb for PvpLeaderboardRequest {
+    fn arb(g: &mut Gen) -> Self {
+        let f_leaderboard_type = g.uint(4) as u8;
+        Self { leaderboard_type: f_leaderboard_type }
+    }
+}
+
+impl Arb for PveLeaderboardRequest {
+    fn arb(g: &mut Gen) -> Self {
+        let f_leaderboard_type = g.uint(4) as u8;
+        let f_matching_map_id = g.uint(32) as u32;
+        let f_prime_level = g.uint(32) as u32;
+        Self { leaderboard_type: f_leaderboard_type, matching_map_id: f_matching_map_id, prime_level: f_prime_level }
+    }
+}
+
 impl Arb for PlayerLevelUpBroadcastRequest {
     fn arb(g: &mut Gen) -> Self {
         let f_level = g.uint(32) as u32;
