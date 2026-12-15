@@ -38,12 +38,16 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
 }
 
 fn available(rt: &LuaRuntime) -> String {
+    listed(rt, "AccountItemLib.GetDailyLoginRewardsAvailable()")
+}
+
+fn listed(rt: &LuaRuntime, call: &str) -> String {
     let v = rt
         .eval(
             "t",
-            "local s = '' for _, r in ipairs(AccountItemLib.GetDailyLoginRewardsAvailable()) do \
+            &format!("local s = '' for _, r in ipairs({call}) do \
              s = s .. r.nLoginDay .. ':' .. r.eDailyLoginRewardType .. ':' .. r.eDailyLoginRewardTier .. ':' \
-             .. tostring(r.bRewarded) .. ':' .. tostring(r.tReward.icon) .. ' ' end return s",
+             .. tostring(r.bRewarded) .. ':' .. tostring(r.tReward.icon) .. ' ' end return s"),
         )
         .unwrap();
     format!("{v:?}")
@@ -60,4 +64,21 @@ fn the_unclaimed_days_up_to_the_login_day_are_available() {
     // The rollover adds day 6.
     units.set_clock(61_000);
     assert_eq!(available(&rt), r#"MultiValue([String("2:0:1:false:Icon_Boost 5:0:2:false: 6:0:0:false:Icon_Boost ")])"#);
+}
+
+#[test]
+fn the_rewards_of_a_day_range_are_listed_claimed_or_not() {
+    let (rt, units) = runtime();
+    let m = DailyLoginRewardState { login_days: 5, claimed_days: 2, rollover_ms: 60_000, ..Default::default() };
+    units.apply(&AnyMessage::DailyLoginRewardState(m));
+    assert_eq!(
+        listed(&rt, "AccountItemLib.GetDailyLoginRewards(nil, 5)"),
+        r#"MultiValue([String("1:0:0:true: 2:0:1:true:Icon_Boost 5:0:2:false: ")])"#
+    );
+    // With no arguments, every row (`nTo` defaults to -1, read unsigned).
+    assert_eq!(
+        listed(&rt, "AccountItemLib.GetDailyLoginRewards()"),
+        r#"MultiValue([String("1:0:0:true: 2:0:1:true:Icon_Boost 5:0:2:false: 6:0:0:false:Icon_Boost ")])"#
+    );
+    assert_eq!(listed(&rt, "AccountItemLib.GetDailyLoginRewards(5, 6)"), r#"MultiValue([String("5:0:2:false: 6:0:0:false:Icon_Boost ")])"#);
 }

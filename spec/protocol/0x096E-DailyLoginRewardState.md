@@ -39,6 +39,8 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 - When the timer fires (`FUN_140006890`) `login_days` and `unknown_04` go up by one, `DailyLoginUpdate` fires again and the timer rearms for 86 400 000 ms (one day) `[code]`.
 - `AccountItemLib.GetDailyLoginRewardsAvailable` (`FUN_1404e65a0`) walks `DailyLoginReward.tbl` in row order (`FUN_1403e0840(claimed_days + 1, login_days)`, stopping at the first row past `login_days`) and lists each row from `claimed_days + 1` whose `dailyLoginRewardTypeEnum` is 0 and whose `rewardObjectValue` is an `AccountItem.tbl` row, as `{ nLoginDay, eDailyLoginRewardType, eDailyLoginRewardTier, bRewarded, tReward }` (`FUN_1404e62f0`; `tReward` from `FUN_1404e34b0`) `[code]`.
 
+- `AccountItemLib.GetDailyLoginRewards(nFrom = 1, nTo = -1)` (defaults at `0x1404e683d` / `0x1404e6851`; `nTo` passed unsigned, so by default every row) (`FUN_1404e67e0`) gives the same rows for `FUN_1403e0840(nFrom, nTo)` `[code]`.
+
 ## Evidence
 
 - Reader `FUN_140080810`: five 32-bit reads at `+0x00..+0x10`, an f32 at `+0x14`, 3 bits at `+0x18` `[code]`.

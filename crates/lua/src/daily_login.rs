@@ -12,8 +12,11 @@
 //! `{ nLoginDay, eDailyLoginRewardType, eDailyLoginRewardTier, bRewarded, tReward }` (`FUN_1404e62f0`), `bRewarded`
 //! being `loginDay <= claimed day` and `tReward` the account item's fields (`FUN_1404e34b0`).
 //!
+//! `GetDailyLoginRewards(nFrom = 1, nTo = -1)` (`FUN_1404e67e0`) gives the same rows for `nFrom..=nTo`, `nTo`
+//! read unsigned (so by default every row).
+//!
 //! **Not modelled:** the `DailyLoginUpdate` event (its argument table, `FUN_140003c90`, is not derived), the f32
-//! and 3-bit fields of 0x096E (`+0x1d8`, `+0x1e0`), `GetDailyLoginRewards` and `RequestDailyLoginRewards`.
+//! and 3-bit fields of 0x096E (`+0x1d8`, `+0x1e0`) and `RequestDailyLoginRewards`.
 
 use std::cell::Cell;
 
@@ -77,9 +80,9 @@ impl Units {
         }
     }
 
-    /// `FUN_1403e0840(claimed + 1, login day)`: the rows available to claim.
-    pub fn daily_login_rewards_available(&self) -> Vec<DailyLoginRewardRow> {
-        let (from, to) = (self.daily_login.get().claimed_day + 1, self.daily_login_day());
+    /// `FUN_1403e0840(from, to)`: the type-0 rows naming an account item whose `loginDay` is in `from..=to`, in
+    /// table order, stopping at the first row past `to`.
+    pub fn daily_login_rewards_between(&self, from: u32, to: u32) -> Vec<DailyLoginRewardRow> {
         if to < from {
             return Vec::new();
         }
@@ -98,6 +101,11 @@ impl Units {
         out
     }
 
+    /// `FUN_1404e65a0`: the rows from the day after the claimed one up to the login day.
+    pub fn daily_login_rewards_available(&self) -> Vec<DailyLoginRewardRow> {
+        self.daily_login_rewards_between(self.daily_login.get().claimed_day + 1, self.daily_login_day())
+    }
+
     /// Applies `msg` if it is 0x096E; returns whether it was.
     pub(crate) fn apply_daily_login(&self, msg: &AnyMessage) -> bool {
         match msg {
@@ -111,28 +119,46 @@ impl Units {
 /// The manager's counters, kept in [`Units`].
 pub type DailyLoginCell = Cell<DailyLoginState>;
 
-/// Adds `GetDailyLoginRewardsAvailable` to `AccountItemLib`.
+/// `FUN_1404e62f0`'s rows for `rows`.
+fn reward_rows(lua: &Lua, u: &Units, rows: Vec<DailyLoginRewardRow>) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let claimed = u.daily_login.get().claimed_day;
+    for row in rows {
+        let r = lua.create_table()?;
+        r.set("nLoginDay", row.login_day)?;
+        r.set("eDailyLoginRewardType", row.reward_type)?;
+        r.set("eDailyLoginRewardTier", row.tier)?;
+        r.set("bRewarded", row.login_day <= claimed)?;
+        let reward = lua.create_table()?;
+        if let Some(item) = u.account_item_tables.items.get(&row.reward_object) {
+            crate::account_inventory::account_item_fields(lua, u, &reward, item)?;
+        }
+        r.set("tReward", reward)?;
+        out.push(r)?;
+    }
+    Ok(out)
+}
+
+/// Adds `GetDailyLoginRewardsAvailable` and `GetDailyLoginRewards` to `AccountItemLib`.
 pub(crate) fn add_daily_login_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "GetDailyLoginRewardsAvailable",
-        lua.create_function(|lua, ()| {
-            let out = lua.create_table()?;
-            let Some(u) = units(lua) else { return Ok(out) };
-            let claimed = u.daily_login.get().claimed_day;
-            for row in u.daily_login_rewards_available() {
-                let r = lua.create_table()?;
-                r.set("nLoginDay", row.login_day)?;
-                r.set("eDailyLoginRewardType", row.reward_type)?;
-                r.set("eDailyLoginRewardTier", row.tier)?;
-                r.set("bRewarded", row.login_day <= claimed)?;
-                let reward = lua.create_table()?;
-                if let Some(item) = u.account_item_tables.items.get(&row.reward_object) {
-                    crate::account_inventory::account_item_fields(lua, &u, &reward, item)?;
-                }
-                r.set("tReward", reward)?;
-                out.push(r)?;
+        lua.create_function(|lua, ()| match units(lua) {
+            Some(u) => reward_rows(lua, &u, u.daily_login_rewards_available()),
+            None => lua.create_table(),
+        })?,
+    )?;
+    // FUN_1404e67e0: `(nFrom = 1, nTo = -1)`, the rows of those days whether claimed or not. Both are read as
+    // ints (`FUN_1400f26a0`, defaults 1 and -1 at 0x1404e683d / 0x1404e6851) and passed on unsigned, so the
+    // default `nTo` takes every row.
+    t.set(
+        "GetDailyLoginRewards",
+        lua.create_function(|lua, (from, to): (Option<f64>, Option<f64>)| match units(lua) {
+            Some(u) => {
+                let arg = |v: Option<f64>, default: i32| v.map_or(default, |v| v.floor() as i64 as i32) as u32;
+                reward_rows(lua, &u, u.daily_login_rewards_between(arg(from, 1), arg(to, -1)))
             }
-            Ok(out)
+            None => lua.create_table(),
         })?,
     )?;
     Ok(())
