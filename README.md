@@ -69,7 +69,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
   cast bar, tagging, crowd control, targets) kept in step with the server.
 - A codec for every specified message: 662 from the imported wire crate and
-  71 more generated from newer specs by `tools/gen_wire.py`.
+  253 more generated from newer specs by `tools/gen_wire.py`.
 
 ## Not done yet
 

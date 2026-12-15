@@ -678,6 +678,7 @@ pub enum AnyMessage {
     CancelItemAuction(CancelItemAuction),
     ChallengeSharedPrompt(ChallengeSharedPrompt),
     ChallengeShareTimedOut(ChallengeShareTimedOut),
+    LootMasterAssign(LootMasterAssign),
     ItemCharges(ItemCharges),
     HideInstanceGameModeDialog(HideInstanceGameModeDialog),
     CountdownTimer(CountdownTimer),
@@ -691,10 +692,14 @@ pub enum AnyMessage {
     PublicEventLiveStatsUpdate(PublicEventLiveStatsUpdate),
     PublicEventLocationUpdate(PublicEventLocationUpdate),
     PublicEventObjectiveSecondaryUpdate(PublicEventObjectiveSecondaryUpdate),
+    PublicEventObjectiveRegionUpdate(PublicEventObjectiveRegionUpdate),
     PublicEventTeamChange(PublicEventTeamChange),
+    PveRatingUpdate(PveRatingUpdate),
     PvpFlagCooldownClear(PvpFlagCooldownClear),
     PvpFlagCooldownSet(PvpFlagCooldownSet),
+    PvpRatingSnapshot(PvpRatingSnapshot),
     RapidTransportRequest(RapidTransportRequest),
+    CommitCharacterCustomization(CommitCharacterCustomization),
     RepairItemCompleted(RepairItemCompleted),
     ResetSingleInstance(ResetSingleInstance),
     ShowInstanceRestrictedDialog(ShowInstanceRestrictedDialog),
@@ -707,87 +712,218 @@ pub enum AnyMessage {
     UnitTaggedByMe(UnitTaggedByMe),
     ElderPointsGained(ElderPointsGained),
     VanityPetUnlocked(VanityPetUnlocked),
+    ChatChannelJoinRequest(ChatChannelJoinRequest),
+    ChatChannelKick(ChatChannelKick),
+    ChatChannelLeave(ChatChannelLeave),
+    ChatChannelSetModerator(ChatChannelSetModerator),
+    ChatChannelSetMute(ChatChannelSetMute),
+    ChatChannelPassOwner(ChatChannelPassOwner),
+    ChatChannelSetPassword(ChatChannelSetPassword),
+    ChatChannelRequestMembers(ChatChannelRequestMembers),
     PetFlairCleared(PetFlairCleared),
     ClientEventTelemetry(ClientEventTelemetry),
+    ClientDiagnosticReport(ClientDiagnosticReport),
+    ClientRenderProfilerStats(ClientRenderProfilerStats),
     NetworkBandwidthStats(NetworkBandwidthStats),
     ClientFramePerformanceStats(ClientFramePerformanceStats),
     SetClientOptionFlags(SetClientOptionFlags),
     SetCombatLogDisableFlags(SetCombatLogDisableFlags),
+    CommodityOrderFilledPartial(CommodityOrderFilledPartial),
+    CommodityOrderRemoved(CommodityOrderRemoved),
+    CommodityInfoResults(CommodityInfoResults),
+    CommunityRenameResult(CommunityRenameResult),
     ContractGoodQualityChanged(ContractGoodQualityChanged),
     CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult),
     RequestCREDDExchangeInfo(RequestCREDDExchangeInfo),
     CustomerSurveyRequest(CustomerSurveyRequest),
+    CustomerSurveySendResult(CustomerSurveySendResult),
+    FriendshipAccountAddByUpgrade(FriendshipAccountAddByUpgrade),
+    FriendshipAccountCharacterOnlineUpdate(FriendshipAccountCharacterOnlineUpdate),
+    FriendshipAccountCharacterOffline(FriendshipAccountCharacterOffline),
+    FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate),
+    FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot),
     FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved),
+    FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot),
+    FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate),
     FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate),
+    FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot),
     FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate),
+    FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate),
+    FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate),
     FriendshipAccountRemoved(FriendshipAccountRemoved),
     FriendshipAccountLastOnlineUpdate(FriendshipAccountLastOnlineUpdate),
+    FriendshipAccountCharacterLevelUpdate(FriendshipAccountCharacterLevelUpdate),
+    FriendshipSetAutoResponseMessages(FriendshipSetAutoResponseMessages),
+    FriendshipGetLocationsRequest(FriendshipGetLocationsRequest),
+    FriendshipLocationsResponse(FriendshipLocationsResponse),
+    FriendshipCharacterLevelUpdate(FriendshipCharacterLevelUpdate),
+    FriendshipSetNoteByIdentity(FriendshipSetNoteByIdentity),
+    FriendshipSetNoteByName(FriendshipSetNoteByName),
+    FriendshipNoteUpdated(FriendshipNoteUpdated),
     FriendshipTypeUpdated(FriendshipTypeUpdated),
+    ServerConsoleCommand(ServerConsoleCommand),
     RequestCommodityInfo(RequestCommodityInfo),
     RequestOwnedCommodityOrders(RequestOwnedCommodityOrders),
     RequestOwnedItemAuctions(RequestOwnedItemAuctions),
+    ConfirmPartialUnlockRequest(ConfirmPartialUnlockRequest),
     GroupGotoInstance(GroupGotoInstance),
     GroupInstanceDifficultyChanged(GroupInstanceDifficultyChanged),
+    GroupJoinRequest(GroupJoinRequest),
+    GroupJoinRequested(GroupJoinRequested),
     GroupLeaderPhaseChanged(GroupLeaderPhaseChanged),
+    GroupMemberMatchPenalties(GroupMemberMatchPenalties),
+    GroupReferral(GroupReferral),
+    GroupRequestResponse(GroupRequestResponse),
+    GroupRequestResult(GroupRequestResult),
     GroupMaxSizeChanged(GroupMaxSizeChanged),
+    GroupMemberPrimeLevels(GroupMemberPrimeLevels),
+    GuildBankItemAdded(GuildBankItemAdded),
+    GuildBankItemRemoved(GuildBankItemRemoved),
+    GuildBankMoveItem(GuildBankMoveItem),
+    GuildBankTransferItem(GuildBankTransferItem),
+    GuildBankItemStackUpdate(GuildBankItemStackUpdate),
+    GuildBankOpenTab(GuildBankOpenTab),
+    GuildBankTabCountUpdate(GuildBankTabCountUpdate),
+    GuildBankTabNamesUpdate(GuildBankTabNamesUpdate),
+    GuildBankTabSnapshot(GuildBankTabSnapshot),
+    GuildClassificationUpdate(GuildClassificationUpdate),
+    GuildCreate(GuildCreate),
+    GuildEventLogAdded(GuildEventLogAdded),
+    GuildEventLogList(GuildEventLogList),
+    GuildEventLogRemoved(GuildEventLogRemoved),
+    GuildFlagsUpdate(GuildFlagsUpdate),
+    GuildCurrencyAndInfluenceUpdate(GuildCurrencyAndInfluenceUpdate),
+    GuildInfoMessageUpdate(GuildInfoMessageUpdate),
     GuildInviteRespond(GuildInviteRespond),
+    GuildInviteNotify(GuildInviteNotify),
+    GuildJoined(GuildJoined),
+    GuildLeft(GuildLeft),
+    GuildSnapshot(GuildSnapshot),
+    GuildRecruitmentAvailabilityUpdate(GuildRecruitmentAvailabilityUpdate),
+    GuildRosterBatch(GuildRosterBatch),
+    GuildBankWithdrawUpdate(GuildBankWithdrawUpdate),
+    GuildMemberRemoved(GuildMemberRemoved),
+    GuildMemberUpdated(GuildMemberUpdated),
+    GuildMessageOfTheDayUpdate(GuildMessageOfTheDayUpdate),
+    GuildModifyStandard(GuildModifyStandard),
+    GuildBankTransferMoney(GuildBankTransferMoney),
+    GuildNameplateChange(GuildNameplateChange),
+    UnitGuildNameplateChanged(UnitGuildNameplateChanged),
+    GuildRenamed(GuildRenamed),
+    GuildActivatePerk(GuildActivatePerk),
+    GuildRenameBankTab(GuildRenameBankTab),
+    GuildPerkActivated(GuildPerkActivated),
+    GuildPerkDeactivated(GuildPerkDeactivated),
+    GuildPerkUnlocked(GuildPerkUnlocked),
+    GuildPvpStatsUpdate(GuildPvpStatsUpdate),
+    GuildQueueStateChanged(GuildQueueStateChanged),
+    GuildRanksUpdate(GuildRanksUpdate),
+    GuildResult(GuildResult),
+    GuildBankResult(GuildBankResult),
+    GuildSetStandard(GuildSetStandard),
+    GuildStandardChanged(GuildStandardChanged),
+    UnitGuildMembershipsUpdate(UnitGuildMembershipsUpdate),
+    ICCommJoinChannelRequest(ICCommJoinChannelRequest),
+    ICCommJoinResult(ICCommJoinResult),
+    ICCommChannelJoined(ICCommChannelJoined),
     ICCommLeaveChannel(ICCommLeaveChannel),
     ICCommChannelLeft(ICCommChannelLeft),
+    ICCommSendMessage(ICCommSendMessage),
     ICCommSendMessageResult(ICCommSendMessageResult),
+    ICCommThrottledNotify(ICCommThrottledNotify),
+    ICCommChannelMessage(ICCommChannelMessage),
     InstanceSetBusy(InstanceSetBusy),
     PlaceItemAuctionBid(PlaceItemAuctionBid),
+    ItemAuctionBidPosted(ItemAuctionBidPosted),
+    ItemAuctionBidResult(ItemAuctionBidResult),
+    ItemAuctionExpired(ItemAuctionExpired),
+    ItemAuctionOutbid(ItemAuctionOutbid),
+    ItemAuctionSearchResults(ItemAuctionSearchResults),
+    ItemAuctionWon(ItemAuctionWon),
+    ItemAuctionCancelResult(ItemAuctionCancelResult),
     MailItemDeprecationAlert(MailItemDeprecationAlert),
     SetCurrentInputKeySet(SetCurrentInputKeySet),
+    PveLeaderboardData(PveLeaderboardData),
+    PvpLeaderboardData(PvpLeaderboardData),
+    EldanForgeRequest(EldanForgeRequest),
     MatchingEligibilityUpdate(MatchingEligibilityUpdate),
+    MatchVoteKickInitiate(MatchVoteKickInitiate),
     MatchVoteSurrenderInitiate(MatchVoteSurrenderInitiate),
+    MatchingPenaltyUpdate(MatchingPenaltyUpdate),
     PvpDeathmatchPoolUpdate(PvpDeathmatchPoolUpdate),
     MatchingPvpInactivityAlert(MatchingPvpInactivityAlert),
     PvpMatchStateInit(PvpMatchStateInit),
     PvpMatchFinished(PvpMatchFinished),
     PvpMatchStateUpdate(PvpMatchStateUpdate),
     PvpRatingUpdate(PvpRatingUpdate),
+    PvpMatchTeamInfo(PvpMatchTeamInfo),
+    MatchRoleCheckMemberNotice(MatchRoleCheckMemberNotice),
     MatchVoteKickCanceled(MatchVoteKickCanceled),
     MatchVoteKickFailed(MatchVoteKickFailed),
+    MatchVoteKickBegin(MatchVoteKickBegin),
     MatchVoteKickResult(MatchVoteKickResult),
+    MatchCastVoteKick(MatchCastVoteKick),
     MatchVoteKickSucceeded(MatchVoteKickSucceeded),
     MatchVoteSurrenderEnd(MatchVoteSurrenderEnd),
     MatchVoteSurrenderBegin(MatchVoteSurrenderBegin),
     MatchVoteSurrenderResult(MatchVoteSurrenderResult),
     MatchCastVoteSurrender(MatchCastVoteSurrender),
     MatchingAverageWaitTimeUpdate(MatchingAverageWaitTimeUpdate),
+    OwnedCommodityOrders(OwnedCommodityOrders),
+    OwnedItemAuctions(OwnedItemAuctions),
     PetCustomizationFailed(PetCustomizationFailed),
+    ReportPlayerSpamOrAbuse(ReportPlayerSpamOrAbuse),
+    SubmitSupportTicket(SubmitSupportTicket),
+    PostCommodityOrder(PostCommodityOrder),
+    PostCommodityOrderResult(PostCommodityOrderResult),
     PostItemAuction(PostItemAuction),
+    PostItemAuctionResult(PostItemAuctionResult),
+    PrimalMatrixStateUpdate(PrimalMatrixStateUpdate),
     PublicEventBombDropped(PublicEventBombDropped),
     PublicEventBombStatus(PublicEventBombStatus),
     PublicEventObjectiveStartNotify(PublicEventObjectiveStartNotify),
     PublicEventRequestScoreboard(PublicEventRequestScoreboard),
     ActivePublicEventState(ActivePublicEventState),
+    RaidInfoResponse(RaidInfoResponse),
     GenericMapNodeState(GenericMapNodeState),
     GenericMapNodeSelect(GenericMapNodeSelect),
+    GenericMapShow(GenericMapShow),
     StoryPanelDialogHide(StoryPanelDialogHide),
+    RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce),
     PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest),
     RequestRewardRotationUpdate(RequestRewardRotationUpdate),
     DestinationArrowUpdate(DestinationArrowUpdate),
+    SplineCreate(SplineCreate),
+    SplineCloneOffset(SplineCloneOffset),
     SplineDestroy(SplineDestroy),
     SplineKeepAliveQuery(SplineKeepAliveQuery),
     SummonVanityPet(SummonVanityPet),
+    SubmitSuggestion(SubmitSuggestion),
     WorldSessionResetTrigger(WorldSessionResetTrigger),
     MapTrackedUnitDisable(MapTrackedUnitDisable),
     MapTrackedUnitUpdate(MapTrackedUnitUpdate),
     PlayerModifierRemove(PlayerModifierRemove),
     LootItemLootable(LootItemLootable),
     UnitVisibility(UnitVisibility),
+    PublicEventUnitSnapshot(PublicEventUnitSnapshot),
     PublicEventUnitDelta(PublicEventUnitDelta),
     UnitPvpFlagsUpdate(UnitPvpFlagsUpdate),
     UnitLinkTargetUpdate(UnitLinkTargetUpdate),
     PlayerModifierSet(PlayerModifierSet),
     CharacterEntitlementUpdate(CharacterEntitlementUpdate),
+    UnitExperienceGainList(UnitExperienceGainList),
     UnitIdListUpdate(UnitIdListUpdate),
     UnitGroupChanged(UnitGroupChanged),
     UnitAuxiliaryValueUpdate(UnitAuxiliaryValueUpdate),
     UnitTaggerUpdate(UnitTaggerUpdate),
     UnitHealthCeiling(UnitHealthCeiling),
     UnitHealthFloor(UnitHealthFloor),
+    SpellCastWithServiceToken(SpellCastWithServiceToken),
+    WarPartyBossTokensUpdate(WarPartyBossTokensUpdate),
+    WarPartyMatchResults(WarPartyMatchResults),
+    WarPartyListBossTokensRequest(WarPartyListBossTokensRequest),
+    WarplotBattleStateUpdate(WarplotBattleStateUpdate),
+    WhoResponse(WhoResponse),
     ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup),
     AccountSupportTicketResult(AccountSupportTicketResult),
 }
@@ -1464,6 +1600,7 @@ impl AnyMessage {
             CancelItemAuction::OPCODE => Self::CancelItemAuction(CancelItemAuction::decode(&mut r)?),
             ChallengeSharedPrompt::OPCODE => Self::ChallengeSharedPrompt(ChallengeSharedPrompt::decode(&mut r)?),
             ChallengeShareTimedOut::OPCODE => Self::ChallengeShareTimedOut(ChallengeShareTimedOut::decode(&mut r)?),
+            LootMasterAssign::OPCODE => Self::LootMasterAssign(LootMasterAssign::decode(&mut r)?),
             ItemCharges::OPCODE => Self::ItemCharges(ItemCharges::decode(&mut r)?),
             HideInstanceGameModeDialog::OPCODE => Self::HideInstanceGameModeDialog(HideInstanceGameModeDialog::decode(&mut r)?),
             CountdownTimer::OPCODE => Self::CountdownTimer(CountdownTimer::decode(&mut r)?),
@@ -1477,10 +1614,14 @@ impl AnyMessage {
             PublicEventLiveStatsUpdate::OPCODE => Self::PublicEventLiveStatsUpdate(PublicEventLiveStatsUpdate::decode(&mut r)?),
             PublicEventLocationUpdate::OPCODE => Self::PublicEventLocationUpdate(PublicEventLocationUpdate::decode(&mut r)?),
             PublicEventObjectiveSecondaryUpdate::OPCODE => Self::PublicEventObjectiveSecondaryUpdate(PublicEventObjectiveSecondaryUpdate::decode(&mut r)?),
+            PublicEventObjectiveRegionUpdate::OPCODE => Self::PublicEventObjectiveRegionUpdate(PublicEventObjectiveRegionUpdate::decode(&mut r)?),
             PublicEventTeamChange::OPCODE => Self::PublicEventTeamChange(PublicEventTeamChange::decode(&mut r)?),
+            PveRatingUpdate::OPCODE => Self::PveRatingUpdate(PveRatingUpdate::decode(&mut r)?),
             PvpFlagCooldownClear::OPCODE => Self::PvpFlagCooldownClear(PvpFlagCooldownClear::decode(&mut r)?),
             PvpFlagCooldownSet::OPCODE => Self::PvpFlagCooldownSet(PvpFlagCooldownSet::decode(&mut r)?),
+            PvpRatingSnapshot::OPCODE => Self::PvpRatingSnapshot(PvpRatingSnapshot::decode(&mut r)?),
             RapidTransportRequest::OPCODE => Self::RapidTransportRequest(RapidTransportRequest::decode(&mut r)?),
+            CommitCharacterCustomization::OPCODE => Self::CommitCharacterCustomization(CommitCharacterCustomization::decode(&mut r)?),
             RepairItemCompleted::OPCODE => Self::RepairItemCompleted(RepairItemCompleted::decode(&mut r)?),
             ResetSingleInstance::OPCODE => Self::ResetSingleInstance(ResetSingleInstance::decode(&mut r)?),
             ShowInstanceRestrictedDialog::OPCODE => Self::ShowInstanceRestrictedDialog(ShowInstanceRestrictedDialog::decode(&mut r)?),
@@ -1493,87 +1634,218 @@ impl AnyMessage {
             UnitTaggedByMe::OPCODE => Self::UnitTaggedByMe(UnitTaggedByMe::decode(&mut r)?),
             ElderPointsGained::OPCODE => Self::ElderPointsGained(ElderPointsGained::decode(&mut r)?),
             VanityPetUnlocked::OPCODE => Self::VanityPetUnlocked(VanityPetUnlocked::decode(&mut r)?),
+            ChatChannelJoinRequest::OPCODE => Self::ChatChannelJoinRequest(ChatChannelJoinRequest::decode(&mut r)?),
+            ChatChannelKick::OPCODE => Self::ChatChannelKick(ChatChannelKick::decode(&mut r)?),
+            ChatChannelLeave::OPCODE => Self::ChatChannelLeave(ChatChannelLeave::decode(&mut r)?),
+            ChatChannelSetModerator::OPCODE => Self::ChatChannelSetModerator(ChatChannelSetModerator::decode(&mut r)?),
+            ChatChannelSetMute::OPCODE => Self::ChatChannelSetMute(ChatChannelSetMute::decode(&mut r)?),
+            ChatChannelPassOwner::OPCODE => Self::ChatChannelPassOwner(ChatChannelPassOwner::decode(&mut r)?),
+            ChatChannelSetPassword::OPCODE => Self::ChatChannelSetPassword(ChatChannelSetPassword::decode(&mut r)?),
+            ChatChannelRequestMembers::OPCODE => Self::ChatChannelRequestMembers(ChatChannelRequestMembers::decode(&mut r)?),
             PetFlairCleared::OPCODE => Self::PetFlairCleared(PetFlairCleared::decode(&mut r)?),
             ClientEventTelemetry::OPCODE => Self::ClientEventTelemetry(ClientEventTelemetry::decode(&mut r)?),
+            ClientDiagnosticReport::OPCODE => Self::ClientDiagnosticReport(ClientDiagnosticReport::decode(&mut r)?),
+            ClientRenderProfilerStats::OPCODE => Self::ClientRenderProfilerStats(ClientRenderProfilerStats::decode(&mut r)?),
             NetworkBandwidthStats::OPCODE => Self::NetworkBandwidthStats(NetworkBandwidthStats::decode(&mut r)?),
             ClientFramePerformanceStats::OPCODE => Self::ClientFramePerformanceStats(ClientFramePerformanceStats::decode(&mut r)?),
             SetClientOptionFlags::OPCODE => Self::SetClientOptionFlags(SetClientOptionFlags::decode(&mut r)?),
             SetCombatLogDisableFlags::OPCODE => Self::SetCombatLogDisableFlags(SetCombatLogDisableFlags::decode(&mut r)?),
+            CommodityOrderFilledPartial::OPCODE => Self::CommodityOrderFilledPartial(CommodityOrderFilledPartial::decode(&mut r)?),
+            CommodityOrderRemoved::OPCODE => Self::CommodityOrderRemoved(CommodityOrderRemoved::decode(&mut r)?),
+            CommodityInfoResults::OPCODE => Self::CommodityInfoResults(CommodityInfoResults::decode(&mut r)?),
+            CommunityRenameResult::OPCODE => Self::CommunityRenameResult(CommunityRenameResult::decode(&mut r)?),
             ContractGoodQualityChanged::OPCODE => Self::ContractGoodQualityChanged(ContractGoodQualityChanged::decode(&mut r)?),
             CostumeItemUnlockBatchResult::OPCODE => Self::CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult::decode(&mut r)?),
             RequestCREDDExchangeInfo::OPCODE => Self::RequestCREDDExchangeInfo(RequestCREDDExchangeInfo::decode(&mut r)?),
             CustomerSurveyRequest::OPCODE => Self::CustomerSurveyRequest(CustomerSurveyRequest::decode(&mut r)?),
+            CustomerSurveySendResult::OPCODE => Self::CustomerSurveySendResult(CustomerSurveySendResult::decode(&mut r)?),
+            FriendshipAccountAddByUpgrade::OPCODE => Self::FriendshipAccountAddByUpgrade(FriendshipAccountAddByUpgrade::decode(&mut r)?),
+            FriendshipAccountCharacterOnlineUpdate::OPCODE => Self::FriendshipAccountCharacterOnlineUpdate(FriendshipAccountCharacterOnlineUpdate::decode(&mut r)?),
+            FriendshipAccountCharacterOffline::OPCODE => Self::FriendshipAccountCharacterOffline(FriendshipAccountCharacterOffline::decode(&mut r)?),
+            FriendshipAccountDisplayNameUpdate::OPCODE => Self::FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate::decode(&mut r)?),
+            FriendshipAccountInvitesSnapshot::OPCODE => Self::FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot::decode(&mut r)?),
             FriendshipAccountInviteRemoved::OPCODE => Self::FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved::decode(&mut r)?),
+            FriendshipAccountFriendsSnapshot::OPCODE => Self::FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot::decode(&mut r)?),
+            FriendshipAccountLocationUpdate::OPCODE => Self::FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate::decode(&mut r)?),
             FriendshipAccountPersonalFlagsUpdate::OPCODE => Self::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate::decode(&mut r)?),
+            FriendshipAccountPersonalStatusSnapshot::OPCODE => Self::FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot::decode(&mut r)?),
             FriendshipAccountPresenceUpdate::OPCODE => Self::FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate::decode(&mut r)?),
+            FriendshipAccountPublicNoteUpdate::OPCODE => Self::FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate::decode(&mut r)?),
+            FriendshipAccountPrivateNoteUpdate::OPCODE => Self::FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate::decode(&mut r)?),
             FriendshipAccountRemoved::OPCODE => Self::FriendshipAccountRemoved(FriendshipAccountRemoved::decode(&mut r)?),
             FriendshipAccountLastOnlineUpdate::OPCODE => Self::FriendshipAccountLastOnlineUpdate(FriendshipAccountLastOnlineUpdate::decode(&mut r)?),
+            FriendshipAccountCharacterLevelUpdate::OPCODE => Self::FriendshipAccountCharacterLevelUpdate(FriendshipAccountCharacterLevelUpdate::decode(&mut r)?),
+            FriendshipSetAutoResponseMessages::OPCODE => Self::FriendshipSetAutoResponseMessages(FriendshipSetAutoResponseMessages::decode(&mut r)?),
+            FriendshipGetLocationsRequest::OPCODE => Self::FriendshipGetLocationsRequest(FriendshipGetLocationsRequest::decode(&mut r)?),
+            FriendshipLocationsResponse::OPCODE => Self::FriendshipLocationsResponse(FriendshipLocationsResponse::decode(&mut r)?),
+            FriendshipCharacterLevelUpdate::OPCODE => Self::FriendshipCharacterLevelUpdate(FriendshipCharacterLevelUpdate::decode(&mut r)?),
+            FriendshipSetNoteByIdentity::OPCODE => Self::FriendshipSetNoteByIdentity(FriendshipSetNoteByIdentity::decode(&mut r)?),
+            FriendshipSetNoteByName::OPCODE => Self::FriendshipSetNoteByName(FriendshipSetNoteByName::decode(&mut r)?),
+            FriendshipNoteUpdated::OPCODE => Self::FriendshipNoteUpdated(FriendshipNoteUpdated::decode(&mut r)?),
             FriendshipTypeUpdated::OPCODE => Self::FriendshipTypeUpdated(FriendshipTypeUpdated::decode(&mut r)?),
+            ServerConsoleCommand::OPCODE => Self::ServerConsoleCommand(ServerConsoleCommand::decode(&mut r)?),
             RequestCommodityInfo::OPCODE => Self::RequestCommodityInfo(RequestCommodityInfo::decode(&mut r)?),
             RequestOwnedCommodityOrders::OPCODE => Self::RequestOwnedCommodityOrders(RequestOwnedCommodityOrders::decode(&mut r)?),
             RequestOwnedItemAuctions::OPCODE => Self::RequestOwnedItemAuctions(RequestOwnedItemAuctions::decode(&mut r)?),
+            ConfirmPartialUnlockRequest::OPCODE => Self::ConfirmPartialUnlockRequest(ConfirmPartialUnlockRequest::decode(&mut r)?),
             GroupGotoInstance::OPCODE => Self::GroupGotoInstance(GroupGotoInstance::decode(&mut r)?),
             GroupInstanceDifficultyChanged::OPCODE => Self::GroupInstanceDifficultyChanged(GroupInstanceDifficultyChanged::decode(&mut r)?),
+            GroupJoinRequest::OPCODE => Self::GroupJoinRequest(GroupJoinRequest::decode(&mut r)?),
+            GroupJoinRequested::OPCODE => Self::GroupJoinRequested(GroupJoinRequested::decode(&mut r)?),
             GroupLeaderPhaseChanged::OPCODE => Self::GroupLeaderPhaseChanged(GroupLeaderPhaseChanged::decode(&mut r)?),
+            GroupMemberMatchPenalties::OPCODE => Self::GroupMemberMatchPenalties(GroupMemberMatchPenalties::decode(&mut r)?),
+            GroupReferral::OPCODE => Self::GroupReferral(GroupReferral::decode(&mut r)?),
+            GroupRequestResponse::OPCODE => Self::GroupRequestResponse(GroupRequestResponse::decode(&mut r)?),
+            GroupRequestResult::OPCODE => Self::GroupRequestResult(GroupRequestResult::decode(&mut r)?),
             GroupMaxSizeChanged::OPCODE => Self::GroupMaxSizeChanged(GroupMaxSizeChanged::decode(&mut r)?),
+            GroupMemberPrimeLevels::OPCODE => Self::GroupMemberPrimeLevels(GroupMemberPrimeLevels::decode(&mut r)?),
+            GuildBankItemAdded::OPCODE => Self::GuildBankItemAdded(GuildBankItemAdded::decode(&mut r)?),
+            GuildBankItemRemoved::OPCODE => Self::GuildBankItemRemoved(GuildBankItemRemoved::decode(&mut r)?),
+            GuildBankMoveItem::OPCODE => Self::GuildBankMoveItem(GuildBankMoveItem::decode(&mut r)?),
+            GuildBankTransferItem::OPCODE => Self::GuildBankTransferItem(GuildBankTransferItem::decode(&mut r)?),
+            GuildBankItemStackUpdate::OPCODE => Self::GuildBankItemStackUpdate(GuildBankItemStackUpdate::decode(&mut r)?),
+            GuildBankOpenTab::OPCODE => Self::GuildBankOpenTab(GuildBankOpenTab::decode(&mut r)?),
+            GuildBankTabCountUpdate::OPCODE => Self::GuildBankTabCountUpdate(GuildBankTabCountUpdate::decode(&mut r)?),
+            GuildBankTabNamesUpdate::OPCODE => Self::GuildBankTabNamesUpdate(GuildBankTabNamesUpdate::decode(&mut r)?),
+            GuildBankTabSnapshot::OPCODE => Self::GuildBankTabSnapshot(GuildBankTabSnapshot::decode(&mut r)?),
+            GuildClassificationUpdate::OPCODE => Self::GuildClassificationUpdate(GuildClassificationUpdate::decode(&mut r)?),
+            GuildCreate::OPCODE => Self::GuildCreate(GuildCreate::decode(&mut r)?),
+            GuildEventLogAdded::OPCODE => Self::GuildEventLogAdded(GuildEventLogAdded::decode(&mut r)?),
+            GuildEventLogList::OPCODE => Self::GuildEventLogList(GuildEventLogList::decode(&mut r)?),
+            GuildEventLogRemoved::OPCODE => Self::GuildEventLogRemoved(GuildEventLogRemoved::decode(&mut r)?),
+            GuildFlagsUpdate::OPCODE => Self::GuildFlagsUpdate(GuildFlagsUpdate::decode(&mut r)?),
+            GuildCurrencyAndInfluenceUpdate::OPCODE => Self::GuildCurrencyAndInfluenceUpdate(GuildCurrencyAndInfluenceUpdate::decode(&mut r)?),
+            GuildInfoMessageUpdate::OPCODE => Self::GuildInfoMessageUpdate(GuildInfoMessageUpdate::decode(&mut r)?),
             GuildInviteRespond::OPCODE => Self::GuildInviteRespond(GuildInviteRespond::decode(&mut r)?),
+            GuildInviteNotify::OPCODE => Self::GuildInviteNotify(GuildInviteNotify::decode(&mut r)?),
+            GuildJoined::OPCODE => Self::GuildJoined(GuildJoined::decode(&mut r)?),
+            GuildLeft::OPCODE => Self::GuildLeft(GuildLeft::decode(&mut r)?),
+            GuildSnapshot::OPCODE => Self::GuildSnapshot(GuildSnapshot::decode(&mut r)?),
+            GuildRecruitmentAvailabilityUpdate::OPCODE => Self::GuildRecruitmentAvailabilityUpdate(GuildRecruitmentAvailabilityUpdate::decode(&mut r)?),
+            GuildRosterBatch::OPCODE => Self::GuildRosterBatch(GuildRosterBatch::decode(&mut r)?),
+            GuildBankWithdrawUpdate::OPCODE => Self::GuildBankWithdrawUpdate(GuildBankWithdrawUpdate::decode(&mut r)?),
+            GuildMemberRemoved::OPCODE => Self::GuildMemberRemoved(GuildMemberRemoved::decode(&mut r)?),
+            GuildMemberUpdated::OPCODE => Self::GuildMemberUpdated(GuildMemberUpdated::decode(&mut r)?),
+            GuildMessageOfTheDayUpdate::OPCODE => Self::GuildMessageOfTheDayUpdate(GuildMessageOfTheDayUpdate::decode(&mut r)?),
+            GuildModifyStandard::OPCODE => Self::GuildModifyStandard(GuildModifyStandard::decode(&mut r)?),
+            GuildBankTransferMoney::OPCODE => Self::GuildBankTransferMoney(GuildBankTransferMoney::decode(&mut r)?),
+            GuildNameplateChange::OPCODE => Self::GuildNameplateChange(GuildNameplateChange::decode(&mut r)?),
+            UnitGuildNameplateChanged::OPCODE => Self::UnitGuildNameplateChanged(UnitGuildNameplateChanged::decode(&mut r)?),
+            GuildRenamed::OPCODE => Self::GuildRenamed(GuildRenamed::decode(&mut r)?),
+            GuildActivatePerk::OPCODE => Self::GuildActivatePerk(GuildActivatePerk::decode(&mut r)?),
+            GuildRenameBankTab::OPCODE => Self::GuildRenameBankTab(GuildRenameBankTab::decode(&mut r)?),
+            GuildPerkActivated::OPCODE => Self::GuildPerkActivated(GuildPerkActivated::decode(&mut r)?),
+            GuildPerkDeactivated::OPCODE => Self::GuildPerkDeactivated(GuildPerkDeactivated::decode(&mut r)?),
+            GuildPerkUnlocked::OPCODE => Self::GuildPerkUnlocked(GuildPerkUnlocked::decode(&mut r)?),
+            GuildPvpStatsUpdate::OPCODE => Self::GuildPvpStatsUpdate(GuildPvpStatsUpdate::decode(&mut r)?),
+            GuildQueueStateChanged::OPCODE => Self::GuildQueueStateChanged(GuildQueueStateChanged::decode(&mut r)?),
+            GuildRanksUpdate::OPCODE => Self::GuildRanksUpdate(GuildRanksUpdate::decode(&mut r)?),
+            GuildResult::OPCODE => Self::GuildResult(GuildResult::decode(&mut r)?),
+            GuildBankResult::OPCODE => Self::GuildBankResult(GuildBankResult::decode(&mut r)?),
+            GuildSetStandard::OPCODE => Self::GuildSetStandard(GuildSetStandard::decode(&mut r)?),
+            GuildStandardChanged::OPCODE => Self::GuildStandardChanged(GuildStandardChanged::decode(&mut r)?),
+            UnitGuildMembershipsUpdate::OPCODE => Self::UnitGuildMembershipsUpdate(UnitGuildMembershipsUpdate::decode(&mut r)?),
+            ICCommJoinChannelRequest::OPCODE => Self::ICCommJoinChannelRequest(ICCommJoinChannelRequest::decode(&mut r)?),
+            ICCommJoinResult::OPCODE => Self::ICCommJoinResult(ICCommJoinResult::decode(&mut r)?),
+            ICCommChannelJoined::OPCODE => Self::ICCommChannelJoined(ICCommChannelJoined::decode(&mut r)?),
             ICCommLeaveChannel::OPCODE => Self::ICCommLeaveChannel(ICCommLeaveChannel::decode(&mut r)?),
             ICCommChannelLeft::OPCODE => Self::ICCommChannelLeft(ICCommChannelLeft::decode(&mut r)?),
+            ICCommSendMessage::OPCODE => Self::ICCommSendMessage(ICCommSendMessage::decode(&mut r)?),
             ICCommSendMessageResult::OPCODE => Self::ICCommSendMessageResult(ICCommSendMessageResult::decode(&mut r)?),
+            ICCommThrottledNotify::OPCODE => Self::ICCommThrottledNotify(ICCommThrottledNotify::decode(&mut r)?),
+            ICCommChannelMessage::OPCODE => Self::ICCommChannelMessage(ICCommChannelMessage::decode(&mut r)?),
             InstanceSetBusy::OPCODE => Self::InstanceSetBusy(InstanceSetBusy::decode(&mut r)?),
             PlaceItemAuctionBid::OPCODE => Self::PlaceItemAuctionBid(PlaceItemAuctionBid::decode(&mut r)?),
+            ItemAuctionBidPosted::OPCODE => Self::ItemAuctionBidPosted(ItemAuctionBidPosted::decode(&mut r)?),
+            ItemAuctionBidResult::OPCODE => Self::ItemAuctionBidResult(ItemAuctionBidResult::decode(&mut r)?),
+            ItemAuctionExpired::OPCODE => Self::ItemAuctionExpired(ItemAuctionExpired::decode(&mut r)?),
+            ItemAuctionOutbid::OPCODE => Self::ItemAuctionOutbid(ItemAuctionOutbid::decode(&mut r)?),
+            ItemAuctionSearchResults::OPCODE => Self::ItemAuctionSearchResults(ItemAuctionSearchResults::decode(&mut r)?),
+            ItemAuctionWon::OPCODE => Self::ItemAuctionWon(ItemAuctionWon::decode(&mut r)?),
+            ItemAuctionCancelResult::OPCODE => Self::ItemAuctionCancelResult(ItemAuctionCancelResult::decode(&mut r)?),
             MailItemDeprecationAlert::OPCODE => Self::MailItemDeprecationAlert(MailItemDeprecationAlert::decode(&mut r)?),
             SetCurrentInputKeySet::OPCODE => Self::SetCurrentInputKeySet(SetCurrentInputKeySet::decode(&mut r)?),
+            PveLeaderboardData::OPCODE => Self::PveLeaderboardData(PveLeaderboardData::decode(&mut r)?),
+            PvpLeaderboardData::OPCODE => Self::PvpLeaderboardData(PvpLeaderboardData::decode(&mut r)?),
+            EldanForgeRequest::OPCODE => Self::EldanForgeRequest(EldanForgeRequest::decode(&mut r)?),
             MatchingEligibilityUpdate::OPCODE => Self::MatchingEligibilityUpdate(MatchingEligibilityUpdate::decode(&mut r)?),
+            MatchVoteKickInitiate::OPCODE => Self::MatchVoteKickInitiate(MatchVoteKickInitiate::decode(&mut r)?),
             MatchVoteSurrenderInitiate::OPCODE => Self::MatchVoteSurrenderInitiate(MatchVoteSurrenderInitiate::decode(&mut r)?),
+            MatchingPenaltyUpdate::OPCODE => Self::MatchingPenaltyUpdate(MatchingPenaltyUpdate::decode(&mut r)?),
             PvpDeathmatchPoolUpdate::OPCODE => Self::PvpDeathmatchPoolUpdate(PvpDeathmatchPoolUpdate::decode(&mut r)?),
             MatchingPvpInactivityAlert::OPCODE => Self::MatchingPvpInactivityAlert(MatchingPvpInactivityAlert::decode(&mut r)?),
             PvpMatchStateInit::OPCODE => Self::PvpMatchStateInit(PvpMatchStateInit::decode(&mut r)?),
             PvpMatchFinished::OPCODE => Self::PvpMatchFinished(PvpMatchFinished::decode(&mut r)?),
             PvpMatchStateUpdate::OPCODE => Self::PvpMatchStateUpdate(PvpMatchStateUpdate::decode(&mut r)?),
             PvpRatingUpdate::OPCODE => Self::PvpRatingUpdate(PvpRatingUpdate::decode(&mut r)?),
+            PvpMatchTeamInfo::OPCODE => Self::PvpMatchTeamInfo(PvpMatchTeamInfo::decode(&mut r)?),
+            MatchRoleCheckMemberNotice::OPCODE => Self::MatchRoleCheckMemberNotice(MatchRoleCheckMemberNotice::decode(&mut r)?),
             MatchVoteKickCanceled::OPCODE => Self::MatchVoteKickCanceled(MatchVoteKickCanceled::decode(&mut r)?),
             MatchVoteKickFailed::OPCODE => Self::MatchVoteKickFailed(MatchVoteKickFailed::decode(&mut r)?),
+            MatchVoteKickBegin::OPCODE => Self::MatchVoteKickBegin(MatchVoteKickBegin::decode(&mut r)?),
             MatchVoteKickResult::OPCODE => Self::MatchVoteKickResult(MatchVoteKickResult::decode(&mut r)?),
+            MatchCastVoteKick::OPCODE => Self::MatchCastVoteKick(MatchCastVoteKick::decode(&mut r)?),
             MatchVoteKickSucceeded::OPCODE => Self::MatchVoteKickSucceeded(MatchVoteKickSucceeded::decode(&mut r)?),
             MatchVoteSurrenderEnd::OPCODE => Self::MatchVoteSurrenderEnd(MatchVoteSurrenderEnd::decode(&mut r)?),
             MatchVoteSurrenderBegin::OPCODE => Self::MatchVoteSurrenderBegin(MatchVoteSurrenderBegin::decode(&mut r)?),
             MatchVoteSurrenderResult::OPCODE => Self::MatchVoteSurrenderResult(MatchVoteSurrenderResult::decode(&mut r)?),
             MatchCastVoteSurrender::OPCODE => Self::MatchCastVoteSurrender(MatchCastVoteSurrender::decode(&mut r)?),
             MatchingAverageWaitTimeUpdate::OPCODE => Self::MatchingAverageWaitTimeUpdate(MatchingAverageWaitTimeUpdate::decode(&mut r)?),
+            OwnedCommodityOrders::OPCODE => Self::OwnedCommodityOrders(OwnedCommodityOrders::decode(&mut r)?),
+            OwnedItemAuctions::OPCODE => Self::OwnedItemAuctions(OwnedItemAuctions::decode(&mut r)?),
             PetCustomizationFailed::OPCODE => Self::PetCustomizationFailed(PetCustomizationFailed::decode(&mut r)?),
+            ReportPlayerSpamOrAbuse::OPCODE => Self::ReportPlayerSpamOrAbuse(ReportPlayerSpamOrAbuse::decode(&mut r)?),
+            SubmitSupportTicket::OPCODE => Self::SubmitSupportTicket(SubmitSupportTicket::decode(&mut r)?),
+            PostCommodityOrder::OPCODE => Self::PostCommodityOrder(PostCommodityOrder::decode(&mut r)?),
+            PostCommodityOrderResult::OPCODE => Self::PostCommodityOrderResult(PostCommodityOrderResult::decode(&mut r)?),
             PostItemAuction::OPCODE => Self::PostItemAuction(PostItemAuction::decode(&mut r)?),
+            PostItemAuctionResult::OPCODE => Self::PostItemAuctionResult(PostItemAuctionResult::decode(&mut r)?),
+            PrimalMatrixStateUpdate::OPCODE => Self::PrimalMatrixStateUpdate(PrimalMatrixStateUpdate::decode(&mut r)?),
             PublicEventBombDropped::OPCODE => Self::PublicEventBombDropped(PublicEventBombDropped::decode(&mut r)?),
             PublicEventBombStatus::OPCODE => Self::PublicEventBombStatus(PublicEventBombStatus::decode(&mut r)?),
             PublicEventObjectiveStartNotify::OPCODE => Self::PublicEventObjectiveStartNotify(PublicEventObjectiveStartNotify::decode(&mut r)?),
             PublicEventRequestScoreboard::OPCODE => Self::PublicEventRequestScoreboard(PublicEventRequestScoreboard::decode(&mut r)?),
             ActivePublicEventState::OPCODE => Self::ActivePublicEventState(ActivePublicEventState::decode(&mut r)?),
+            RaidInfoResponse::OPCODE => Self::RaidInfoResponse(RaidInfoResponse::decode(&mut r)?),
             GenericMapNodeState::OPCODE => Self::GenericMapNodeState(GenericMapNodeState::decode(&mut r)?),
             GenericMapNodeSelect::OPCODE => Self::GenericMapNodeSelect(GenericMapNodeSelect::decode(&mut r)?),
+            GenericMapShow::OPCODE => Self::GenericMapShow(GenericMapShow::decode(&mut r)?),
             StoryPanelDialogHide::OPCODE => Self::StoryPanelDialogHide(StoryPanelDialogHide::decode(&mut r)?),
+            RealmFirstAchievementAnnounce::OPCODE => Self::RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce::decode(&mut r)?),
             PlayerLevelUpBroadcastRequest::OPCODE => Self::PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest::decode(&mut r)?),
             RequestRewardRotationUpdate::OPCODE => Self::RequestRewardRotationUpdate(RequestRewardRotationUpdate::decode(&mut r)?),
             DestinationArrowUpdate::OPCODE => Self::DestinationArrowUpdate(DestinationArrowUpdate::decode(&mut r)?),
+            SplineCreate::OPCODE => Self::SplineCreate(SplineCreate::decode(&mut r)?),
+            SplineCloneOffset::OPCODE => Self::SplineCloneOffset(SplineCloneOffset::decode(&mut r)?),
             SplineDestroy::OPCODE => Self::SplineDestroy(SplineDestroy::decode(&mut r)?),
             SplineKeepAliveQuery::OPCODE => Self::SplineKeepAliveQuery(SplineKeepAliveQuery::decode(&mut r)?),
             SummonVanityPet::OPCODE => Self::SummonVanityPet(SummonVanityPet::decode(&mut r)?),
+            SubmitSuggestion::OPCODE => Self::SubmitSuggestion(SubmitSuggestion::decode(&mut r)?),
             WorldSessionResetTrigger::OPCODE => Self::WorldSessionResetTrigger(WorldSessionResetTrigger::decode(&mut r)?),
             MapTrackedUnitDisable::OPCODE => Self::MapTrackedUnitDisable(MapTrackedUnitDisable::decode(&mut r)?),
             MapTrackedUnitUpdate::OPCODE => Self::MapTrackedUnitUpdate(MapTrackedUnitUpdate::decode(&mut r)?),
             PlayerModifierRemove::OPCODE => Self::PlayerModifierRemove(PlayerModifierRemove::decode(&mut r)?),
             LootItemLootable::OPCODE => Self::LootItemLootable(LootItemLootable::decode(&mut r)?),
             UnitVisibility::OPCODE => Self::UnitVisibility(UnitVisibility::decode(&mut r)?),
+            PublicEventUnitSnapshot::OPCODE => Self::PublicEventUnitSnapshot(PublicEventUnitSnapshot::decode(&mut r)?),
             PublicEventUnitDelta::OPCODE => Self::PublicEventUnitDelta(PublicEventUnitDelta::decode(&mut r)?),
             UnitPvpFlagsUpdate::OPCODE => Self::UnitPvpFlagsUpdate(UnitPvpFlagsUpdate::decode(&mut r)?),
             UnitLinkTargetUpdate::OPCODE => Self::UnitLinkTargetUpdate(UnitLinkTargetUpdate::decode(&mut r)?),
             PlayerModifierSet::OPCODE => Self::PlayerModifierSet(PlayerModifierSet::decode(&mut r)?),
             CharacterEntitlementUpdate::OPCODE => Self::CharacterEntitlementUpdate(CharacterEntitlementUpdate::decode(&mut r)?),
+            UnitExperienceGainList::OPCODE => Self::UnitExperienceGainList(UnitExperienceGainList::decode(&mut r)?),
             UnitIdListUpdate::OPCODE => Self::UnitIdListUpdate(UnitIdListUpdate::decode(&mut r)?),
             UnitGroupChanged::OPCODE => Self::UnitGroupChanged(UnitGroupChanged::decode(&mut r)?),
             UnitAuxiliaryValueUpdate::OPCODE => Self::UnitAuxiliaryValueUpdate(UnitAuxiliaryValueUpdate::decode(&mut r)?),
             UnitTaggerUpdate::OPCODE => Self::UnitTaggerUpdate(UnitTaggerUpdate::decode(&mut r)?),
             UnitHealthCeiling::OPCODE => Self::UnitHealthCeiling(UnitHealthCeiling::decode(&mut r)?),
             UnitHealthFloor::OPCODE => Self::UnitHealthFloor(UnitHealthFloor::decode(&mut r)?),
+            SpellCastWithServiceToken::OPCODE => Self::SpellCastWithServiceToken(SpellCastWithServiceToken::decode(&mut r)?),
+            WarPartyBossTokensUpdate::OPCODE => Self::WarPartyBossTokensUpdate(WarPartyBossTokensUpdate::decode(&mut r)?),
+            WarPartyMatchResults::OPCODE => Self::WarPartyMatchResults(WarPartyMatchResults::decode(&mut r)?),
+            WarPartyListBossTokensRequest::OPCODE => Self::WarPartyListBossTokensRequest(WarPartyListBossTokensRequest::decode(&mut r)?),
+            WarplotBattleStateUpdate::OPCODE => Self::WarplotBattleStateUpdate(WarplotBattleStateUpdate::decode(&mut r)?),
+            WhoResponse::OPCODE => Self::WhoResponse(WhoResponse::decode(&mut r)?),
             ZoneMapUpdateHexGroup::OPCODE => Self::ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup::decode(&mut r)?),
             AccountSupportTicketResult::OPCODE => Self::AccountSupportTicketResult(AccountSupportTicketResult::decode(&mut r)?),
             _ => return Err(DecodeError::UnknownOpcode(opcode)),
@@ -2251,6 +2523,7 @@ impl AnyMessage {
             Self::CancelItemAuction(_) => CancelItemAuction::OPCODE,
             Self::ChallengeSharedPrompt(_) => ChallengeSharedPrompt::OPCODE,
             Self::ChallengeShareTimedOut(_) => ChallengeShareTimedOut::OPCODE,
+            Self::LootMasterAssign(_) => LootMasterAssign::OPCODE,
             Self::ItemCharges(_) => ItemCharges::OPCODE,
             Self::HideInstanceGameModeDialog(_) => HideInstanceGameModeDialog::OPCODE,
             Self::CountdownTimer(_) => CountdownTimer::OPCODE,
@@ -2264,10 +2537,14 @@ impl AnyMessage {
             Self::PublicEventLiveStatsUpdate(_) => PublicEventLiveStatsUpdate::OPCODE,
             Self::PublicEventLocationUpdate(_) => PublicEventLocationUpdate::OPCODE,
             Self::PublicEventObjectiveSecondaryUpdate(_) => PublicEventObjectiveSecondaryUpdate::OPCODE,
+            Self::PublicEventObjectiveRegionUpdate(_) => PublicEventObjectiveRegionUpdate::OPCODE,
             Self::PublicEventTeamChange(_) => PublicEventTeamChange::OPCODE,
+            Self::PveRatingUpdate(_) => PveRatingUpdate::OPCODE,
             Self::PvpFlagCooldownClear(_) => PvpFlagCooldownClear::OPCODE,
             Self::PvpFlagCooldownSet(_) => PvpFlagCooldownSet::OPCODE,
+            Self::PvpRatingSnapshot(_) => PvpRatingSnapshot::OPCODE,
             Self::RapidTransportRequest(_) => RapidTransportRequest::OPCODE,
+            Self::CommitCharacterCustomization(_) => CommitCharacterCustomization::OPCODE,
             Self::RepairItemCompleted(_) => RepairItemCompleted::OPCODE,
             Self::ResetSingleInstance(_) => ResetSingleInstance::OPCODE,
             Self::ShowInstanceRestrictedDialog(_) => ShowInstanceRestrictedDialog::OPCODE,
@@ -2280,87 +2557,218 @@ impl AnyMessage {
             Self::UnitTaggedByMe(_) => UnitTaggedByMe::OPCODE,
             Self::ElderPointsGained(_) => ElderPointsGained::OPCODE,
             Self::VanityPetUnlocked(_) => VanityPetUnlocked::OPCODE,
+            Self::ChatChannelJoinRequest(_) => ChatChannelJoinRequest::OPCODE,
+            Self::ChatChannelKick(_) => ChatChannelKick::OPCODE,
+            Self::ChatChannelLeave(_) => ChatChannelLeave::OPCODE,
+            Self::ChatChannelSetModerator(_) => ChatChannelSetModerator::OPCODE,
+            Self::ChatChannelSetMute(_) => ChatChannelSetMute::OPCODE,
+            Self::ChatChannelPassOwner(_) => ChatChannelPassOwner::OPCODE,
+            Self::ChatChannelSetPassword(_) => ChatChannelSetPassword::OPCODE,
+            Self::ChatChannelRequestMembers(_) => ChatChannelRequestMembers::OPCODE,
             Self::PetFlairCleared(_) => PetFlairCleared::OPCODE,
             Self::ClientEventTelemetry(_) => ClientEventTelemetry::OPCODE,
+            Self::ClientDiagnosticReport(_) => ClientDiagnosticReport::OPCODE,
+            Self::ClientRenderProfilerStats(_) => ClientRenderProfilerStats::OPCODE,
             Self::NetworkBandwidthStats(_) => NetworkBandwidthStats::OPCODE,
             Self::ClientFramePerformanceStats(_) => ClientFramePerformanceStats::OPCODE,
             Self::SetClientOptionFlags(_) => SetClientOptionFlags::OPCODE,
             Self::SetCombatLogDisableFlags(_) => SetCombatLogDisableFlags::OPCODE,
+            Self::CommodityOrderFilledPartial(_) => CommodityOrderFilledPartial::OPCODE,
+            Self::CommodityOrderRemoved(_) => CommodityOrderRemoved::OPCODE,
+            Self::CommodityInfoResults(_) => CommodityInfoResults::OPCODE,
+            Self::CommunityRenameResult(_) => CommunityRenameResult::OPCODE,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::OPCODE,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::OPCODE,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::OPCODE,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::OPCODE,
+            Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::OPCODE,
+            Self::FriendshipAccountAddByUpgrade(_) => FriendshipAccountAddByUpgrade::OPCODE,
+            Self::FriendshipAccountCharacterOnlineUpdate(_) => FriendshipAccountCharacterOnlineUpdate::OPCODE,
+            Self::FriendshipAccountCharacterOffline(_) => FriendshipAccountCharacterOffline::OPCODE,
+            Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::OPCODE,
+            Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::OPCODE,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::OPCODE,
+            Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::OPCODE,
+            Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::OPCODE,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::OPCODE,
+            Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::OPCODE,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::OPCODE,
+            Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::OPCODE,
+            Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::OPCODE,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::OPCODE,
             Self::FriendshipAccountLastOnlineUpdate(_) => FriendshipAccountLastOnlineUpdate::OPCODE,
+            Self::FriendshipAccountCharacterLevelUpdate(_) => FriendshipAccountCharacterLevelUpdate::OPCODE,
+            Self::FriendshipSetAutoResponseMessages(_) => FriendshipSetAutoResponseMessages::OPCODE,
+            Self::FriendshipGetLocationsRequest(_) => FriendshipGetLocationsRequest::OPCODE,
+            Self::FriendshipLocationsResponse(_) => FriendshipLocationsResponse::OPCODE,
+            Self::FriendshipCharacterLevelUpdate(_) => FriendshipCharacterLevelUpdate::OPCODE,
+            Self::FriendshipSetNoteByIdentity(_) => FriendshipSetNoteByIdentity::OPCODE,
+            Self::FriendshipSetNoteByName(_) => FriendshipSetNoteByName::OPCODE,
+            Self::FriendshipNoteUpdated(_) => FriendshipNoteUpdated::OPCODE,
             Self::FriendshipTypeUpdated(_) => FriendshipTypeUpdated::OPCODE,
+            Self::ServerConsoleCommand(_) => ServerConsoleCommand::OPCODE,
             Self::RequestCommodityInfo(_) => RequestCommodityInfo::OPCODE,
             Self::RequestOwnedCommodityOrders(_) => RequestOwnedCommodityOrders::OPCODE,
             Self::RequestOwnedItemAuctions(_) => RequestOwnedItemAuctions::OPCODE,
+            Self::ConfirmPartialUnlockRequest(_) => ConfirmPartialUnlockRequest::OPCODE,
             Self::GroupGotoInstance(_) => GroupGotoInstance::OPCODE,
             Self::GroupInstanceDifficultyChanged(_) => GroupInstanceDifficultyChanged::OPCODE,
+            Self::GroupJoinRequest(_) => GroupJoinRequest::OPCODE,
+            Self::GroupJoinRequested(_) => GroupJoinRequested::OPCODE,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::OPCODE,
+            Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::OPCODE,
+            Self::GroupReferral(_) => GroupReferral::OPCODE,
+            Self::GroupRequestResponse(_) => GroupRequestResponse::OPCODE,
+            Self::GroupRequestResult(_) => GroupRequestResult::OPCODE,
             Self::GroupMaxSizeChanged(_) => GroupMaxSizeChanged::OPCODE,
+            Self::GroupMemberPrimeLevels(_) => GroupMemberPrimeLevels::OPCODE,
+            Self::GuildBankItemAdded(_) => GuildBankItemAdded::OPCODE,
+            Self::GuildBankItemRemoved(_) => GuildBankItemRemoved::OPCODE,
+            Self::GuildBankMoveItem(_) => GuildBankMoveItem::OPCODE,
+            Self::GuildBankTransferItem(_) => GuildBankTransferItem::OPCODE,
+            Self::GuildBankItemStackUpdate(_) => GuildBankItemStackUpdate::OPCODE,
+            Self::GuildBankOpenTab(_) => GuildBankOpenTab::OPCODE,
+            Self::GuildBankTabCountUpdate(_) => GuildBankTabCountUpdate::OPCODE,
+            Self::GuildBankTabNamesUpdate(_) => GuildBankTabNamesUpdate::OPCODE,
+            Self::GuildBankTabSnapshot(_) => GuildBankTabSnapshot::OPCODE,
+            Self::GuildClassificationUpdate(_) => GuildClassificationUpdate::OPCODE,
+            Self::GuildCreate(_) => GuildCreate::OPCODE,
+            Self::GuildEventLogAdded(_) => GuildEventLogAdded::OPCODE,
+            Self::GuildEventLogList(_) => GuildEventLogList::OPCODE,
+            Self::GuildEventLogRemoved(_) => GuildEventLogRemoved::OPCODE,
+            Self::GuildFlagsUpdate(_) => GuildFlagsUpdate::OPCODE,
+            Self::GuildCurrencyAndInfluenceUpdate(_) => GuildCurrencyAndInfluenceUpdate::OPCODE,
+            Self::GuildInfoMessageUpdate(_) => GuildInfoMessageUpdate::OPCODE,
             Self::GuildInviteRespond(_) => GuildInviteRespond::OPCODE,
+            Self::GuildInviteNotify(_) => GuildInviteNotify::OPCODE,
+            Self::GuildJoined(_) => GuildJoined::OPCODE,
+            Self::GuildLeft(_) => GuildLeft::OPCODE,
+            Self::GuildSnapshot(_) => GuildSnapshot::OPCODE,
+            Self::GuildRecruitmentAvailabilityUpdate(_) => GuildRecruitmentAvailabilityUpdate::OPCODE,
+            Self::GuildRosterBatch(_) => GuildRosterBatch::OPCODE,
+            Self::GuildBankWithdrawUpdate(_) => GuildBankWithdrawUpdate::OPCODE,
+            Self::GuildMemberRemoved(_) => GuildMemberRemoved::OPCODE,
+            Self::GuildMemberUpdated(_) => GuildMemberUpdated::OPCODE,
+            Self::GuildMessageOfTheDayUpdate(_) => GuildMessageOfTheDayUpdate::OPCODE,
+            Self::GuildModifyStandard(_) => GuildModifyStandard::OPCODE,
+            Self::GuildBankTransferMoney(_) => GuildBankTransferMoney::OPCODE,
+            Self::GuildNameplateChange(_) => GuildNameplateChange::OPCODE,
+            Self::UnitGuildNameplateChanged(_) => UnitGuildNameplateChanged::OPCODE,
+            Self::GuildRenamed(_) => GuildRenamed::OPCODE,
+            Self::GuildActivatePerk(_) => GuildActivatePerk::OPCODE,
+            Self::GuildRenameBankTab(_) => GuildRenameBankTab::OPCODE,
+            Self::GuildPerkActivated(_) => GuildPerkActivated::OPCODE,
+            Self::GuildPerkDeactivated(_) => GuildPerkDeactivated::OPCODE,
+            Self::GuildPerkUnlocked(_) => GuildPerkUnlocked::OPCODE,
+            Self::GuildPvpStatsUpdate(_) => GuildPvpStatsUpdate::OPCODE,
+            Self::GuildQueueStateChanged(_) => GuildQueueStateChanged::OPCODE,
+            Self::GuildRanksUpdate(_) => GuildRanksUpdate::OPCODE,
+            Self::GuildResult(_) => GuildResult::OPCODE,
+            Self::GuildBankResult(_) => GuildBankResult::OPCODE,
+            Self::GuildSetStandard(_) => GuildSetStandard::OPCODE,
+            Self::GuildStandardChanged(_) => GuildStandardChanged::OPCODE,
+            Self::UnitGuildMembershipsUpdate(_) => UnitGuildMembershipsUpdate::OPCODE,
+            Self::ICCommJoinChannelRequest(_) => ICCommJoinChannelRequest::OPCODE,
+            Self::ICCommJoinResult(_) => ICCommJoinResult::OPCODE,
+            Self::ICCommChannelJoined(_) => ICCommChannelJoined::OPCODE,
             Self::ICCommLeaveChannel(_) => ICCommLeaveChannel::OPCODE,
             Self::ICCommChannelLeft(_) => ICCommChannelLeft::OPCODE,
+            Self::ICCommSendMessage(_) => ICCommSendMessage::OPCODE,
             Self::ICCommSendMessageResult(_) => ICCommSendMessageResult::OPCODE,
+            Self::ICCommThrottledNotify(_) => ICCommThrottledNotify::OPCODE,
+            Self::ICCommChannelMessage(_) => ICCommChannelMessage::OPCODE,
             Self::InstanceSetBusy(_) => InstanceSetBusy::OPCODE,
             Self::PlaceItemAuctionBid(_) => PlaceItemAuctionBid::OPCODE,
+            Self::ItemAuctionBidPosted(_) => ItemAuctionBidPosted::OPCODE,
+            Self::ItemAuctionBidResult(_) => ItemAuctionBidResult::OPCODE,
+            Self::ItemAuctionExpired(_) => ItemAuctionExpired::OPCODE,
+            Self::ItemAuctionOutbid(_) => ItemAuctionOutbid::OPCODE,
+            Self::ItemAuctionSearchResults(_) => ItemAuctionSearchResults::OPCODE,
+            Self::ItemAuctionWon(_) => ItemAuctionWon::OPCODE,
+            Self::ItemAuctionCancelResult(_) => ItemAuctionCancelResult::OPCODE,
             Self::MailItemDeprecationAlert(_) => MailItemDeprecationAlert::OPCODE,
             Self::SetCurrentInputKeySet(_) => SetCurrentInputKeySet::OPCODE,
+            Self::PveLeaderboardData(_) => PveLeaderboardData::OPCODE,
+            Self::PvpLeaderboardData(_) => PvpLeaderboardData::OPCODE,
+            Self::EldanForgeRequest(_) => EldanForgeRequest::OPCODE,
             Self::MatchingEligibilityUpdate(_) => MatchingEligibilityUpdate::OPCODE,
+            Self::MatchVoteKickInitiate(_) => MatchVoteKickInitiate::OPCODE,
             Self::MatchVoteSurrenderInitiate(_) => MatchVoteSurrenderInitiate::OPCODE,
+            Self::MatchingPenaltyUpdate(_) => MatchingPenaltyUpdate::OPCODE,
             Self::PvpDeathmatchPoolUpdate(_) => PvpDeathmatchPoolUpdate::OPCODE,
             Self::MatchingPvpInactivityAlert(_) => MatchingPvpInactivityAlert::OPCODE,
             Self::PvpMatchStateInit(_) => PvpMatchStateInit::OPCODE,
             Self::PvpMatchFinished(_) => PvpMatchFinished::OPCODE,
             Self::PvpMatchStateUpdate(_) => PvpMatchStateUpdate::OPCODE,
             Self::PvpRatingUpdate(_) => PvpRatingUpdate::OPCODE,
+            Self::PvpMatchTeamInfo(_) => PvpMatchTeamInfo::OPCODE,
+            Self::MatchRoleCheckMemberNotice(_) => MatchRoleCheckMemberNotice::OPCODE,
             Self::MatchVoteKickCanceled(_) => MatchVoteKickCanceled::OPCODE,
             Self::MatchVoteKickFailed(_) => MatchVoteKickFailed::OPCODE,
+            Self::MatchVoteKickBegin(_) => MatchVoteKickBegin::OPCODE,
             Self::MatchVoteKickResult(_) => MatchVoteKickResult::OPCODE,
+            Self::MatchCastVoteKick(_) => MatchCastVoteKick::OPCODE,
             Self::MatchVoteKickSucceeded(_) => MatchVoteKickSucceeded::OPCODE,
             Self::MatchVoteSurrenderEnd(_) => MatchVoteSurrenderEnd::OPCODE,
             Self::MatchVoteSurrenderBegin(_) => MatchVoteSurrenderBegin::OPCODE,
             Self::MatchVoteSurrenderResult(_) => MatchVoteSurrenderResult::OPCODE,
             Self::MatchCastVoteSurrender(_) => MatchCastVoteSurrender::OPCODE,
             Self::MatchingAverageWaitTimeUpdate(_) => MatchingAverageWaitTimeUpdate::OPCODE,
+            Self::OwnedCommodityOrders(_) => OwnedCommodityOrders::OPCODE,
+            Self::OwnedItemAuctions(_) => OwnedItemAuctions::OPCODE,
             Self::PetCustomizationFailed(_) => PetCustomizationFailed::OPCODE,
+            Self::ReportPlayerSpamOrAbuse(_) => ReportPlayerSpamOrAbuse::OPCODE,
+            Self::SubmitSupportTicket(_) => SubmitSupportTicket::OPCODE,
+            Self::PostCommodityOrder(_) => PostCommodityOrder::OPCODE,
+            Self::PostCommodityOrderResult(_) => PostCommodityOrderResult::OPCODE,
             Self::PostItemAuction(_) => PostItemAuction::OPCODE,
+            Self::PostItemAuctionResult(_) => PostItemAuctionResult::OPCODE,
+            Self::PrimalMatrixStateUpdate(_) => PrimalMatrixStateUpdate::OPCODE,
             Self::PublicEventBombDropped(_) => PublicEventBombDropped::OPCODE,
             Self::PublicEventBombStatus(_) => PublicEventBombStatus::OPCODE,
             Self::PublicEventObjectiveStartNotify(_) => PublicEventObjectiveStartNotify::OPCODE,
             Self::PublicEventRequestScoreboard(_) => PublicEventRequestScoreboard::OPCODE,
             Self::ActivePublicEventState(_) => ActivePublicEventState::OPCODE,
+            Self::RaidInfoResponse(_) => RaidInfoResponse::OPCODE,
             Self::GenericMapNodeState(_) => GenericMapNodeState::OPCODE,
             Self::GenericMapNodeSelect(_) => GenericMapNodeSelect::OPCODE,
+            Self::GenericMapShow(_) => GenericMapShow::OPCODE,
             Self::StoryPanelDialogHide(_) => StoryPanelDialogHide::OPCODE,
+            Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::OPCODE,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::OPCODE,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::OPCODE,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::OPCODE,
+            Self::SplineCreate(_) => SplineCreate::OPCODE,
+            Self::SplineCloneOffset(_) => SplineCloneOffset::OPCODE,
             Self::SplineDestroy(_) => SplineDestroy::OPCODE,
             Self::SplineKeepAliveQuery(_) => SplineKeepAliveQuery::OPCODE,
             Self::SummonVanityPet(_) => SummonVanityPet::OPCODE,
+            Self::SubmitSuggestion(_) => SubmitSuggestion::OPCODE,
             Self::WorldSessionResetTrigger(_) => WorldSessionResetTrigger::OPCODE,
             Self::MapTrackedUnitDisable(_) => MapTrackedUnitDisable::OPCODE,
             Self::MapTrackedUnitUpdate(_) => MapTrackedUnitUpdate::OPCODE,
             Self::PlayerModifierRemove(_) => PlayerModifierRemove::OPCODE,
             Self::LootItemLootable(_) => LootItemLootable::OPCODE,
             Self::UnitVisibility(_) => UnitVisibility::OPCODE,
+            Self::PublicEventUnitSnapshot(_) => PublicEventUnitSnapshot::OPCODE,
             Self::PublicEventUnitDelta(_) => PublicEventUnitDelta::OPCODE,
             Self::UnitPvpFlagsUpdate(_) => UnitPvpFlagsUpdate::OPCODE,
             Self::UnitLinkTargetUpdate(_) => UnitLinkTargetUpdate::OPCODE,
             Self::PlayerModifierSet(_) => PlayerModifierSet::OPCODE,
             Self::CharacterEntitlementUpdate(_) => CharacterEntitlementUpdate::OPCODE,
+            Self::UnitExperienceGainList(_) => UnitExperienceGainList::OPCODE,
             Self::UnitIdListUpdate(_) => UnitIdListUpdate::OPCODE,
             Self::UnitGroupChanged(_) => UnitGroupChanged::OPCODE,
             Self::UnitAuxiliaryValueUpdate(_) => UnitAuxiliaryValueUpdate::OPCODE,
             Self::UnitTaggerUpdate(_) => UnitTaggerUpdate::OPCODE,
             Self::UnitHealthCeiling(_) => UnitHealthCeiling::OPCODE,
             Self::UnitHealthFloor(_) => UnitHealthFloor::OPCODE,
+            Self::SpellCastWithServiceToken(_) => SpellCastWithServiceToken::OPCODE,
+            Self::WarPartyBossTokensUpdate(_) => WarPartyBossTokensUpdate::OPCODE,
+            Self::WarPartyMatchResults(_) => WarPartyMatchResults::OPCODE,
+            Self::WarPartyListBossTokensRequest(_) => WarPartyListBossTokensRequest::OPCODE,
+            Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::OPCODE,
+            Self::WhoResponse(_) => WhoResponse::OPCODE,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::OPCODE,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::OPCODE,
         }
@@ -3035,6 +3443,7 @@ impl AnyMessage {
             Self::CancelItemAuction(_) => CancelItemAuction::NAME,
             Self::ChallengeSharedPrompt(_) => ChallengeSharedPrompt::NAME,
             Self::ChallengeShareTimedOut(_) => ChallengeShareTimedOut::NAME,
+            Self::LootMasterAssign(_) => LootMasterAssign::NAME,
             Self::ItemCharges(_) => ItemCharges::NAME,
             Self::HideInstanceGameModeDialog(_) => HideInstanceGameModeDialog::NAME,
             Self::CountdownTimer(_) => CountdownTimer::NAME,
@@ -3048,10 +3457,14 @@ impl AnyMessage {
             Self::PublicEventLiveStatsUpdate(_) => PublicEventLiveStatsUpdate::NAME,
             Self::PublicEventLocationUpdate(_) => PublicEventLocationUpdate::NAME,
             Self::PublicEventObjectiveSecondaryUpdate(_) => PublicEventObjectiveSecondaryUpdate::NAME,
+            Self::PublicEventObjectiveRegionUpdate(_) => PublicEventObjectiveRegionUpdate::NAME,
             Self::PublicEventTeamChange(_) => PublicEventTeamChange::NAME,
+            Self::PveRatingUpdate(_) => PveRatingUpdate::NAME,
             Self::PvpFlagCooldownClear(_) => PvpFlagCooldownClear::NAME,
             Self::PvpFlagCooldownSet(_) => PvpFlagCooldownSet::NAME,
+            Self::PvpRatingSnapshot(_) => PvpRatingSnapshot::NAME,
             Self::RapidTransportRequest(_) => RapidTransportRequest::NAME,
+            Self::CommitCharacterCustomization(_) => CommitCharacterCustomization::NAME,
             Self::RepairItemCompleted(_) => RepairItemCompleted::NAME,
             Self::ResetSingleInstance(_) => ResetSingleInstance::NAME,
             Self::ShowInstanceRestrictedDialog(_) => ShowInstanceRestrictedDialog::NAME,
@@ -3064,87 +3477,218 @@ impl AnyMessage {
             Self::UnitTaggedByMe(_) => UnitTaggedByMe::NAME,
             Self::ElderPointsGained(_) => ElderPointsGained::NAME,
             Self::VanityPetUnlocked(_) => VanityPetUnlocked::NAME,
+            Self::ChatChannelJoinRequest(_) => ChatChannelJoinRequest::NAME,
+            Self::ChatChannelKick(_) => ChatChannelKick::NAME,
+            Self::ChatChannelLeave(_) => ChatChannelLeave::NAME,
+            Self::ChatChannelSetModerator(_) => ChatChannelSetModerator::NAME,
+            Self::ChatChannelSetMute(_) => ChatChannelSetMute::NAME,
+            Self::ChatChannelPassOwner(_) => ChatChannelPassOwner::NAME,
+            Self::ChatChannelSetPassword(_) => ChatChannelSetPassword::NAME,
+            Self::ChatChannelRequestMembers(_) => ChatChannelRequestMembers::NAME,
             Self::PetFlairCleared(_) => PetFlairCleared::NAME,
             Self::ClientEventTelemetry(_) => ClientEventTelemetry::NAME,
+            Self::ClientDiagnosticReport(_) => ClientDiagnosticReport::NAME,
+            Self::ClientRenderProfilerStats(_) => ClientRenderProfilerStats::NAME,
             Self::NetworkBandwidthStats(_) => NetworkBandwidthStats::NAME,
             Self::ClientFramePerformanceStats(_) => ClientFramePerformanceStats::NAME,
             Self::SetClientOptionFlags(_) => SetClientOptionFlags::NAME,
             Self::SetCombatLogDisableFlags(_) => SetCombatLogDisableFlags::NAME,
+            Self::CommodityOrderFilledPartial(_) => CommodityOrderFilledPartial::NAME,
+            Self::CommodityOrderRemoved(_) => CommodityOrderRemoved::NAME,
+            Self::CommodityInfoResults(_) => CommodityInfoResults::NAME,
+            Self::CommunityRenameResult(_) => CommunityRenameResult::NAME,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::NAME,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::NAME,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::NAME,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::NAME,
+            Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::NAME,
+            Self::FriendshipAccountAddByUpgrade(_) => FriendshipAccountAddByUpgrade::NAME,
+            Self::FriendshipAccountCharacterOnlineUpdate(_) => FriendshipAccountCharacterOnlineUpdate::NAME,
+            Self::FriendshipAccountCharacterOffline(_) => FriendshipAccountCharacterOffline::NAME,
+            Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::NAME,
+            Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::NAME,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::NAME,
+            Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::NAME,
+            Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::NAME,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::NAME,
+            Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::NAME,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::NAME,
+            Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::NAME,
+            Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::NAME,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::NAME,
             Self::FriendshipAccountLastOnlineUpdate(_) => FriendshipAccountLastOnlineUpdate::NAME,
+            Self::FriendshipAccountCharacterLevelUpdate(_) => FriendshipAccountCharacterLevelUpdate::NAME,
+            Self::FriendshipSetAutoResponseMessages(_) => FriendshipSetAutoResponseMessages::NAME,
+            Self::FriendshipGetLocationsRequest(_) => FriendshipGetLocationsRequest::NAME,
+            Self::FriendshipLocationsResponse(_) => FriendshipLocationsResponse::NAME,
+            Self::FriendshipCharacterLevelUpdate(_) => FriendshipCharacterLevelUpdate::NAME,
+            Self::FriendshipSetNoteByIdentity(_) => FriendshipSetNoteByIdentity::NAME,
+            Self::FriendshipSetNoteByName(_) => FriendshipSetNoteByName::NAME,
+            Self::FriendshipNoteUpdated(_) => FriendshipNoteUpdated::NAME,
             Self::FriendshipTypeUpdated(_) => FriendshipTypeUpdated::NAME,
+            Self::ServerConsoleCommand(_) => ServerConsoleCommand::NAME,
             Self::RequestCommodityInfo(_) => RequestCommodityInfo::NAME,
             Self::RequestOwnedCommodityOrders(_) => RequestOwnedCommodityOrders::NAME,
             Self::RequestOwnedItemAuctions(_) => RequestOwnedItemAuctions::NAME,
+            Self::ConfirmPartialUnlockRequest(_) => ConfirmPartialUnlockRequest::NAME,
             Self::GroupGotoInstance(_) => GroupGotoInstance::NAME,
             Self::GroupInstanceDifficultyChanged(_) => GroupInstanceDifficultyChanged::NAME,
+            Self::GroupJoinRequest(_) => GroupJoinRequest::NAME,
+            Self::GroupJoinRequested(_) => GroupJoinRequested::NAME,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::NAME,
+            Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::NAME,
+            Self::GroupReferral(_) => GroupReferral::NAME,
+            Self::GroupRequestResponse(_) => GroupRequestResponse::NAME,
+            Self::GroupRequestResult(_) => GroupRequestResult::NAME,
             Self::GroupMaxSizeChanged(_) => GroupMaxSizeChanged::NAME,
+            Self::GroupMemberPrimeLevels(_) => GroupMemberPrimeLevels::NAME,
+            Self::GuildBankItemAdded(_) => GuildBankItemAdded::NAME,
+            Self::GuildBankItemRemoved(_) => GuildBankItemRemoved::NAME,
+            Self::GuildBankMoveItem(_) => GuildBankMoveItem::NAME,
+            Self::GuildBankTransferItem(_) => GuildBankTransferItem::NAME,
+            Self::GuildBankItemStackUpdate(_) => GuildBankItemStackUpdate::NAME,
+            Self::GuildBankOpenTab(_) => GuildBankOpenTab::NAME,
+            Self::GuildBankTabCountUpdate(_) => GuildBankTabCountUpdate::NAME,
+            Self::GuildBankTabNamesUpdate(_) => GuildBankTabNamesUpdate::NAME,
+            Self::GuildBankTabSnapshot(_) => GuildBankTabSnapshot::NAME,
+            Self::GuildClassificationUpdate(_) => GuildClassificationUpdate::NAME,
+            Self::GuildCreate(_) => GuildCreate::NAME,
+            Self::GuildEventLogAdded(_) => GuildEventLogAdded::NAME,
+            Self::GuildEventLogList(_) => GuildEventLogList::NAME,
+            Self::GuildEventLogRemoved(_) => GuildEventLogRemoved::NAME,
+            Self::GuildFlagsUpdate(_) => GuildFlagsUpdate::NAME,
+            Self::GuildCurrencyAndInfluenceUpdate(_) => GuildCurrencyAndInfluenceUpdate::NAME,
+            Self::GuildInfoMessageUpdate(_) => GuildInfoMessageUpdate::NAME,
             Self::GuildInviteRespond(_) => GuildInviteRespond::NAME,
+            Self::GuildInviteNotify(_) => GuildInviteNotify::NAME,
+            Self::GuildJoined(_) => GuildJoined::NAME,
+            Self::GuildLeft(_) => GuildLeft::NAME,
+            Self::GuildSnapshot(_) => GuildSnapshot::NAME,
+            Self::GuildRecruitmentAvailabilityUpdate(_) => GuildRecruitmentAvailabilityUpdate::NAME,
+            Self::GuildRosterBatch(_) => GuildRosterBatch::NAME,
+            Self::GuildBankWithdrawUpdate(_) => GuildBankWithdrawUpdate::NAME,
+            Self::GuildMemberRemoved(_) => GuildMemberRemoved::NAME,
+            Self::GuildMemberUpdated(_) => GuildMemberUpdated::NAME,
+            Self::GuildMessageOfTheDayUpdate(_) => GuildMessageOfTheDayUpdate::NAME,
+            Self::GuildModifyStandard(_) => GuildModifyStandard::NAME,
+            Self::GuildBankTransferMoney(_) => GuildBankTransferMoney::NAME,
+            Self::GuildNameplateChange(_) => GuildNameplateChange::NAME,
+            Self::UnitGuildNameplateChanged(_) => UnitGuildNameplateChanged::NAME,
+            Self::GuildRenamed(_) => GuildRenamed::NAME,
+            Self::GuildActivatePerk(_) => GuildActivatePerk::NAME,
+            Self::GuildRenameBankTab(_) => GuildRenameBankTab::NAME,
+            Self::GuildPerkActivated(_) => GuildPerkActivated::NAME,
+            Self::GuildPerkDeactivated(_) => GuildPerkDeactivated::NAME,
+            Self::GuildPerkUnlocked(_) => GuildPerkUnlocked::NAME,
+            Self::GuildPvpStatsUpdate(_) => GuildPvpStatsUpdate::NAME,
+            Self::GuildQueueStateChanged(_) => GuildQueueStateChanged::NAME,
+            Self::GuildRanksUpdate(_) => GuildRanksUpdate::NAME,
+            Self::GuildResult(_) => GuildResult::NAME,
+            Self::GuildBankResult(_) => GuildBankResult::NAME,
+            Self::GuildSetStandard(_) => GuildSetStandard::NAME,
+            Self::GuildStandardChanged(_) => GuildStandardChanged::NAME,
+            Self::UnitGuildMembershipsUpdate(_) => UnitGuildMembershipsUpdate::NAME,
+            Self::ICCommJoinChannelRequest(_) => ICCommJoinChannelRequest::NAME,
+            Self::ICCommJoinResult(_) => ICCommJoinResult::NAME,
+            Self::ICCommChannelJoined(_) => ICCommChannelJoined::NAME,
             Self::ICCommLeaveChannel(_) => ICCommLeaveChannel::NAME,
             Self::ICCommChannelLeft(_) => ICCommChannelLeft::NAME,
+            Self::ICCommSendMessage(_) => ICCommSendMessage::NAME,
             Self::ICCommSendMessageResult(_) => ICCommSendMessageResult::NAME,
+            Self::ICCommThrottledNotify(_) => ICCommThrottledNotify::NAME,
+            Self::ICCommChannelMessage(_) => ICCommChannelMessage::NAME,
             Self::InstanceSetBusy(_) => InstanceSetBusy::NAME,
             Self::PlaceItemAuctionBid(_) => PlaceItemAuctionBid::NAME,
+            Self::ItemAuctionBidPosted(_) => ItemAuctionBidPosted::NAME,
+            Self::ItemAuctionBidResult(_) => ItemAuctionBidResult::NAME,
+            Self::ItemAuctionExpired(_) => ItemAuctionExpired::NAME,
+            Self::ItemAuctionOutbid(_) => ItemAuctionOutbid::NAME,
+            Self::ItemAuctionSearchResults(_) => ItemAuctionSearchResults::NAME,
+            Self::ItemAuctionWon(_) => ItemAuctionWon::NAME,
+            Self::ItemAuctionCancelResult(_) => ItemAuctionCancelResult::NAME,
             Self::MailItemDeprecationAlert(_) => MailItemDeprecationAlert::NAME,
             Self::SetCurrentInputKeySet(_) => SetCurrentInputKeySet::NAME,
+            Self::PveLeaderboardData(_) => PveLeaderboardData::NAME,
+            Self::PvpLeaderboardData(_) => PvpLeaderboardData::NAME,
+            Self::EldanForgeRequest(_) => EldanForgeRequest::NAME,
             Self::MatchingEligibilityUpdate(_) => MatchingEligibilityUpdate::NAME,
+            Self::MatchVoteKickInitiate(_) => MatchVoteKickInitiate::NAME,
             Self::MatchVoteSurrenderInitiate(_) => MatchVoteSurrenderInitiate::NAME,
+            Self::MatchingPenaltyUpdate(_) => MatchingPenaltyUpdate::NAME,
             Self::PvpDeathmatchPoolUpdate(_) => PvpDeathmatchPoolUpdate::NAME,
             Self::MatchingPvpInactivityAlert(_) => MatchingPvpInactivityAlert::NAME,
             Self::PvpMatchStateInit(_) => PvpMatchStateInit::NAME,
             Self::PvpMatchFinished(_) => PvpMatchFinished::NAME,
             Self::PvpMatchStateUpdate(_) => PvpMatchStateUpdate::NAME,
             Self::PvpRatingUpdate(_) => PvpRatingUpdate::NAME,
+            Self::PvpMatchTeamInfo(_) => PvpMatchTeamInfo::NAME,
+            Self::MatchRoleCheckMemberNotice(_) => MatchRoleCheckMemberNotice::NAME,
             Self::MatchVoteKickCanceled(_) => MatchVoteKickCanceled::NAME,
             Self::MatchVoteKickFailed(_) => MatchVoteKickFailed::NAME,
+            Self::MatchVoteKickBegin(_) => MatchVoteKickBegin::NAME,
             Self::MatchVoteKickResult(_) => MatchVoteKickResult::NAME,
+            Self::MatchCastVoteKick(_) => MatchCastVoteKick::NAME,
             Self::MatchVoteKickSucceeded(_) => MatchVoteKickSucceeded::NAME,
             Self::MatchVoteSurrenderEnd(_) => MatchVoteSurrenderEnd::NAME,
             Self::MatchVoteSurrenderBegin(_) => MatchVoteSurrenderBegin::NAME,
             Self::MatchVoteSurrenderResult(_) => MatchVoteSurrenderResult::NAME,
             Self::MatchCastVoteSurrender(_) => MatchCastVoteSurrender::NAME,
             Self::MatchingAverageWaitTimeUpdate(_) => MatchingAverageWaitTimeUpdate::NAME,
+            Self::OwnedCommodityOrders(_) => OwnedCommodityOrders::NAME,
+            Self::OwnedItemAuctions(_) => OwnedItemAuctions::NAME,
             Self::PetCustomizationFailed(_) => PetCustomizationFailed::NAME,
+            Self::ReportPlayerSpamOrAbuse(_) => ReportPlayerSpamOrAbuse::NAME,
+            Self::SubmitSupportTicket(_) => SubmitSupportTicket::NAME,
+            Self::PostCommodityOrder(_) => PostCommodityOrder::NAME,
+            Self::PostCommodityOrderResult(_) => PostCommodityOrderResult::NAME,
             Self::PostItemAuction(_) => PostItemAuction::NAME,
+            Self::PostItemAuctionResult(_) => PostItemAuctionResult::NAME,
+            Self::PrimalMatrixStateUpdate(_) => PrimalMatrixStateUpdate::NAME,
             Self::PublicEventBombDropped(_) => PublicEventBombDropped::NAME,
             Self::PublicEventBombStatus(_) => PublicEventBombStatus::NAME,
             Self::PublicEventObjectiveStartNotify(_) => PublicEventObjectiveStartNotify::NAME,
             Self::PublicEventRequestScoreboard(_) => PublicEventRequestScoreboard::NAME,
             Self::ActivePublicEventState(_) => ActivePublicEventState::NAME,
+            Self::RaidInfoResponse(_) => RaidInfoResponse::NAME,
             Self::GenericMapNodeState(_) => GenericMapNodeState::NAME,
             Self::GenericMapNodeSelect(_) => GenericMapNodeSelect::NAME,
+            Self::GenericMapShow(_) => GenericMapShow::NAME,
             Self::StoryPanelDialogHide(_) => StoryPanelDialogHide::NAME,
+            Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::NAME,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::NAME,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::NAME,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::NAME,
+            Self::SplineCreate(_) => SplineCreate::NAME,
+            Self::SplineCloneOffset(_) => SplineCloneOffset::NAME,
             Self::SplineDestroy(_) => SplineDestroy::NAME,
             Self::SplineKeepAliveQuery(_) => SplineKeepAliveQuery::NAME,
             Self::SummonVanityPet(_) => SummonVanityPet::NAME,
+            Self::SubmitSuggestion(_) => SubmitSuggestion::NAME,
             Self::WorldSessionResetTrigger(_) => WorldSessionResetTrigger::NAME,
             Self::MapTrackedUnitDisable(_) => MapTrackedUnitDisable::NAME,
             Self::MapTrackedUnitUpdate(_) => MapTrackedUnitUpdate::NAME,
             Self::PlayerModifierRemove(_) => PlayerModifierRemove::NAME,
             Self::LootItemLootable(_) => LootItemLootable::NAME,
             Self::UnitVisibility(_) => UnitVisibility::NAME,
+            Self::PublicEventUnitSnapshot(_) => PublicEventUnitSnapshot::NAME,
             Self::PublicEventUnitDelta(_) => PublicEventUnitDelta::NAME,
             Self::UnitPvpFlagsUpdate(_) => UnitPvpFlagsUpdate::NAME,
             Self::UnitLinkTargetUpdate(_) => UnitLinkTargetUpdate::NAME,
             Self::PlayerModifierSet(_) => PlayerModifierSet::NAME,
             Self::CharacterEntitlementUpdate(_) => CharacterEntitlementUpdate::NAME,
+            Self::UnitExperienceGainList(_) => UnitExperienceGainList::NAME,
             Self::UnitIdListUpdate(_) => UnitIdListUpdate::NAME,
             Self::UnitGroupChanged(_) => UnitGroupChanged::NAME,
             Self::UnitAuxiliaryValueUpdate(_) => UnitAuxiliaryValueUpdate::NAME,
             Self::UnitTaggerUpdate(_) => UnitTaggerUpdate::NAME,
             Self::UnitHealthCeiling(_) => UnitHealthCeiling::NAME,
             Self::UnitHealthFloor(_) => UnitHealthFloor::NAME,
+            Self::SpellCastWithServiceToken(_) => SpellCastWithServiceToken::NAME,
+            Self::WarPartyBossTokensUpdate(_) => WarPartyBossTokensUpdate::NAME,
+            Self::WarPartyMatchResults(_) => WarPartyMatchResults::NAME,
+            Self::WarPartyListBossTokensRequest(_) => WarPartyListBossTokensRequest::NAME,
+            Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::NAME,
+            Self::WhoResponse(_) => WhoResponse::NAME,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::NAME,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::NAME,
         }
@@ -3820,6 +4364,7 @@ impl AnyMessage {
             Self::CancelItemAuction(m) => m.encode(&mut w)?,
             Self::ChallengeSharedPrompt(m) => m.encode(&mut w)?,
             Self::ChallengeShareTimedOut(m) => m.encode(&mut w)?,
+            Self::LootMasterAssign(m) => m.encode(&mut w)?,
             Self::ItemCharges(m) => m.encode(&mut w)?,
             Self::HideInstanceGameModeDialog(m) => m.encode(&mut w)?,
             Self::CountdownTimer(m) => m.encode(&mut w)?,
@@ -3833,10 +4378,14 @@ impl AnyMessage {
             Self::PublicEventLiveStatsUpdate(m) => m.encode(&mut w)?,
             Self::PublicEventLocationUpdate(m) => m.encode(&mut w)?,
             Self::PublicEventObjectiveSecondaryUpdate(m) => m.encode(&mut w)?,
+            Self::PublicEventObjectiveRegionUpdate(m) => m.encode(&mut w)?,
             Self::PublicEventTeamChange(m) => m.encode(&mut w)?,
+            Self::PveRatingUpdate(m) => m.encode(&mut w)?,
             Self::PvpFlagCooldownClear(m) => m.encode(&mut w)?,
             Self::PvpFlagCooldownSet(m) => m.encode(&mut w)?,
+            Self::PvpRatingSnapshot(m) => m.encode(&mut w)?,
             Self::RapidTransportRequest(m) => m.encode(&mut w)?,
+            Self::CommitCharacterCustomization(m) => m.encode(&mut w)?,
             Self::RepairItemCompleted(m) => m.encode(&mut w)?,
             Self::ResetSingleInstance(m) => m.encode(&mut w)?,
             Self::ShowInstanceRestrictedDialog(m) => m.encode(&mut w)?,
@@ -3849,87 +4398,218 @@ impl AnyMessage {
             Self::UnitTaggedByMe(m) => m.encode(&mut w)?,
             Self::ElderPointsGained(m) => m.encode(&mut w)?,
             Self::VanityPetUnlocked(m) => m.encode(&mut w)?,
+            Self::ChatChannelJoinRequest(m) => m.encode(&mut w)?,
+            Self::ChatChannelKick(m) => m.encode(&mut w)?,
+            Self::ChatChannelLeave(m) => m.encode(&mut w)?,
+            Self::ChatChannelSetModerator(m) => m.encode(&mut w)?,
+            Self::ChatChannelSetMute(m) => m.encode(&mut w)?,
+            Self::ChatChannelPassOwner(m) => m.encode(&mut w)?,
+            Self::ChatChannelSetPassword(m) => m.encode(&mut w)?,
+            Self::ChatChannelRequestMembers(m) => m.encode(&mut w)?,
             Self::PetFlairCleared(m) => m.encode(&mut w)?,
             Self::ClientEventTelemetry(m) => m.encode(&mut w)?,
+            Self::ClientDiagnosticReport(m) => m.encode(&mut w)?,
+            Self::ClientRenderProfilerStats(m) => m.encode(&mut w)?,
             Self::NetworkBandwidthStats(m) => m.encode(&mut w)?,
             Self::ClientFramePerformanceStats(m) => m.encode(&mut w)?,
             Self::SetClientOptionFlags(m) => m.encode(&mut w)?,
             Self::SetCombatLogDisableFlags(m) => m.encode(&mut w)?,
+            Self::CommodityOrderFilledPartial(m) => m.encode(&mut w)?,
+            Self::CommodityOrderRemoved(m) => m.encode(&mut w)?,
+            Self::CommodityInfoResults(m) => m.encode(&mut w)?,
+            Self::CommunityRenameResult(m) => m.encode(&mut w)?,
             Self::ContractGoodQualityChanged(m) => m.encode(&mut w)?,
             Self::CostumeItemUnlockBatchResult(m) => m.encode(&mut w)?,
             Self::RequestCREDDExchangeInfo(m) => m.encode(&mut w)?,
             Self::CustomerSurveyRequest(m) => m.encode(&mut w)?,
+            Self::CustomerSurveySendResult(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountAddByUpgrade(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountCharacterOnlineUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountCharacterOffline(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountDisplayNameUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountInvitesSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInviteRemoved(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountFriendsSnapshot(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountLocationUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPersonalFlagsUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountPersonalStatusSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPresenceUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountPublicNoteUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountPrivateNoteUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountRemoved(m) => m.encode(&mut w)?,
             Self::FriendshipAccountLastOnlineUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountCharacterLevelUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipSetAutoResponseMessages(m) => m.encode(&mut w)?,
+            Self::FriendshipGetLocationsRequest(m) => m.encode(&mut w)?,
+            Self::FriendshipLocationsResponse(m) => m.encode(&mut w)?,
+            Self::FriendshipCharacterLevelUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipSetNoteByIdentity(m) => m.encode(&mut w)?,
+            Self::FriendshipSetNoteByName(m) => m.encode(&mut w)?,
+            Self::FriendshipNoteUpdated(m) => m.encode(&mut w)?,
             Self::FriendshipTypeUpdated(m) => m.encode(&mut w)?,
+            Self::ServerConsoleCommand(m) => m.encode(&mut w)?,
             Self::RequestCommodityInfo(m) => m.encode(&mut w)?,
             Self::RequestOwnedCommodityOrders(m) => m.encode(&mut w)?,
             Self::RequestOwnedItemAuctions(m) => m.encode(&mut w)?,
+            Self::ConfirmPartialUnlockRequest(m) => m.encode(&mut w)?,
             Self::GroupGotoInstance(m) => m.encode(&mut w)?,
             Self::GroupInstanceDifficultyChanged(m) => m.encode(&mut w)?,
+            Self::GroupJoinRequest(m) => m.encode(&mut w)?,
+            Self::GroupJoinRequested(m) => m.encode(&mut w)?,
             Self::GroupLeaderPhaseChanged(m) => m.encode(&mut w)?,
+            Self::GroupMemberMatchPenalties(m) => m.encode(&mut w)?,
+            Self::GroupReferral(m) => m.encode(&mut w)?,
+            Self::GroupRequestResponse(m) => m.encode(&mut w)?,
+            Self::GroupRequestResult(m) => m.encode(&mut w)?,
             Self::GroupMaxSizeChanged(m) => m.encode(&mut w)?,
+            Self::GroupMemberPrimeLevels(m) => m.encode(&mut w)?,
+            Self::GuildBankItemAdded(m) => m.encode(&mut w)?,
+            Self::GuildBankItemRemoved(m) => m.encode(&mut w)?,
+            Self::GuildBankMoveItem(m) => m.encode(&mut w)?,
+            Self::GuildBankTransferItem(m) => m.encode(&mut w)?,
+            Self::GuildBankItemStackUpdate(m) => m.encode(&mut w)?,
+            Self::GuildBankOpenTab(m) => m.encode(&mut w)?,
+            Self::GuildBankTabCountUpdate(m) => m.encode(&mut w)?,
+            Self::GuildBankTabNamesUpdate(m) => m.encode(&mut w)?,
+            Self::GuildBankTabSnapshot(m) => m.encode(&mut w)?,
+            Self::GuildClassificationUpdate(m) => m.encode(&mut w)?,
+            Self::GuildCreate(m) => m.encode(&mut w)?,
+            Self::GuildEventLogAdded(m) => m.encode(&mut w)?,
+            Self::GuildEventLogList(m) => m.encode(&mut w)?,
+            Self::GuildEventLogRemoved(m) => m.encode(&mut w)?,
+            Self::GuildFlagsUpdate(m) => m.encode(&mut w)?,
+            Self::GuildCurrencyAndInfluenceUpdate(m) => m.encode(&mut w)?,
+            Self::GuildInfoMessageUpdate(m) => m.encode(&mut w)?,
             Self::GuildInviteRespond(m) => m.encode(&mut w)?,
+            Self::GuildInviteNotify(m) => m.encode(&mut w)?,
+            Self::GuildJoined(m) => m.encode(&mut w)?,
+            Self::GuildLeft(m) => m.encode(&mut w)?,
+            Self::GuildSnapshot(m) => m.encode(&mut w)?,
+            Self::GuildRecruitmentAvailabilityUpdate(m) => m.encode(&mut w)?,
+            Self::GuildRosterBatch(m) => m.encode(&mut w)?,
+            Self::GuildBankWithdrawUpdate(m) => m.encode(&mut w)?,
+            Self::GuildMemberRemoved(m) => m.encode(&mut w)?,
+            Self::GuildMemberUpdated(m) => m.encode(&mut w)?,
+            Self::GuildMessageOfTheDayUpdate(m) => m.encode(&mut w)?,
+            Self::GuildModifyStandard(m) => m.encode(&mut w)?,
+            Self::GuildBankTransferMoney(m) => m.encode(&mut w)?,
+            Self::GuildNameplateChange(m) => m.encode(&mut w)?,
+            Self::UnitGuildNameplateChanged(m) => m.encode(&mut w)?,
+            Self::GuildRenamed(m) => m.encode(&mut w)?,
+            Self::GuildActivatePerk(m) => m.encode(&mut w)?,
+            Self::GuildRenameBankTab(m) => m.encode(&mut w)?,
+            Self::GuildPerkActivated(m) => m.encode(&mut w)?,
+            Self::GuildPerkDeactivated(m) => m.encode(&mut w)?,
+            Self::GuildPerkUnlocked(m) => m.encode(&mut w)?,
+            Self::GuildPvpStatsUpdate(m) => m.encode(&mut w)?,
+            Self::GuildQueueStateChanged(m) => m.encode(&mut w)?,
+            Self::GuildRanksUpdate(m) => m.encode(&mut w)?,
+            Self::GuildResult(m) => m.encode(&mut w)?,
+            Self::GuildBankResult(m) => m.encode(&mut w)?,
+            Self::GuildSetStandard(m) => m.encode(&mut w)?,
+            Self::GuildStandardChanged(m) => m.encode(&mut w)?,
+            Self::UnitGuildMembershipsUpdate(m) => m.encode(&mut w)?,
+            Self::ICCommJoinChannelRequest(m) => m.encode(&mut w)?,
+            Self::ICCommJoinResult(m) => m.encode(&mut w)?,
+            Self::ICCommChannelJoined(m) => m.encode(&mut w)?,
             Self::ICCommLeaveChannel(m) => m.encode(&mut w)?,
             Self::ICCommChannelLeft(m) => m.encode(&mut w)?,
+            Self::ICCommSendMessage(m) => m.encode(&mut w)?,
             Self::ICCommSendMessageResult(m) => m.encode(&mut w)?,
+            Self::ICCommThrottledNotify(m) => m.encode(&mut w)?,
+            Self::ICCommChannelMessage(m) => m.encode(&mut w)?,
             Self::InstanceSetBusy(m) => m.encode(&mut w)?,
             Self::PlaceItemAuctionBid(m) => m.encode(&mut w)?,
+            Self::ItemAuctionBidPosted(m) => m.encode(&mut w)?,
+            Self::ItemAuctionBidResult(m) => m.encode(&mut w)?,
+            Self::ItemAuctionExpired(m) => m.encode(&mut w)?,
+            Self::ItemAuctionOutbid(m) => m.encode(&mut w)?,
+            Self::ItemAuctionSearchResults(m) => m.encode(&mut w)?,
+            Self::ItemAuctionWon(m) => m.encode(&mut w)?,
+            Self::ItemAuctionCancelResult(m) => m.encode(&mut w)?,
             Self::MailItemDeprecationAlert(m) => m.encode(&mut w)?,
             Self::SetCurrentInputKeySet(m) => m.encode(&mut w)?,
+            Self::PveLeaderboardData(m) => m.encode(&mut w)?,
+            Self::PvpLeaderboardData(m) => m.encode(&mut w)?,
+            Self::EldanForgeRequest(m) => m.encode(&mut w)?,
             Self::MatchingEligibilityUpdate(m) => m.encode(&mut w)?,
+            Self::MatchVoteKickInitiate(m) => m.encode(&mut w)?,
             Self::MatchVoteSurrenderInitiate(m) => m.encode(&mut w)?,
+            Self::MatchingPenaltyUpdate(m) => m.encode(&mut w)?,
             Self::PvpDeathmatchPoolUpdate(m) => m.encode(&mut w)?,
             Self::MatchingPvpInactivityAlert(m) => m.encode(&mut w)?,
             Self::PvpMatchStateInit(m) => m.encode(&mut w)?,
             Self::PvpMatchFinished(m) => m.encode(&mut w)?,
             Self::PvpMatchStateUpdate(m) => m.encode(&mut w)?,
             Self::PvpRatingUpdate(m) => m.encode(&mut w)?,
+            Self::PvpMatchTeamInfo(m) => m.encode(&mut w)?,
+            Self::MatchRoleCheckMemberNotice(m) => m.encode(&mut w)?,
             Self::MatchVoteKickCanceled(m) => m.encode(&mut w)?,
             Self::MatchVoteKickFailed(m) => m.encode(&mut w)?,
+            Self::MatchVoteKickBegin(m) => m.encode(&mut w)?,
             Self::MatchVoteKickResult(m) => m.encode(&mut w)?,
+            Self::MatchCastVoteKick(m) => m.encode(&mut w)?,
             Self::MatchVoteKickSucceeded(m) => m.encode(&mut w)?,
             Self::MatchVoteSurrenderEnd(m) => m.encode(&mut w)?,
             Self::MatchVoteSurrenderBegin(m) => m.encode(&mut w)?,
             Self::MatchVoteSurrenderResult(m) => m.encode(&mut w)?,
             Self::MatchCastVoteSurrender(m) => m.encode(&mut w)?,
             Self::MatchingAverageWaitTimeUpdate(m) => m.encode(&mut w)?,
+            Self::OwnedCommodityOrders(m) => m.encode(&mut w)?,
+            Self::OwnedItemAuctions(m) => m.encode(&mut w)?,
             Self::PetCustomizationFailed(m) => m.encode(&mut w)?,
+            Self::ReportPlayerSpamOrAbuse(m) => m.encode(&mut w)?,
+            Self::SubmitSupportTicket(m) => m.encode(&mut w)?,
+            Self::PostCommodityOrder(m) => m.encode(&mut w)?,
+            Self::PostCommodityOrderResult(m) => m.encode(&mut w)?,
             Self::PostItemAuction(m) => m.encode(&mut w)?,
+            Self::PostItemAuctionResult(m) => m.encode(&mut w)?,
+            Self::PrimalMatrixStateUpdate(m) => m.encode(&mut w)?,
             Self::PublicEventBombDropped(m) => m.encode(&mut w)?,
             Self::PublicEventBombStatus(m) => m.encode(&mut w)?,
             Self::PublicEventObjectiveStartNotify(m) => m.encode(&mut w)?,
             Self::PublicEventRequestScoreboard(m) => m.encode(&mut w)?,
             Self::ActivePublicEventState(m) => m.encode(&mut w)?,
+            Self::RaidInfoResponse(m) => m.encode(&mut w)?,
             Self::GenericMapNodeState(m) => m.encode(&mut w)?,
             Self::GenericMapNodeSelect(m) => m.encode(&mut w)?,
+            Self::GenericMapShow(m) => m.encode(&mut w)?,
             Self::StoryPanelDialogHide(m) => m.encode(&mut w)?,
+            Self::RealmFirstAchievementAnnounce(m) => m.encode(&mut w)?,
             Self::PlayerLevelUpBroadcastRequest(m) => m.encode(&mut w)?,
             Self::RequestRewardRotationUpdate(m) => m.encode(&mut w)?,
             Self::DestinationArrowUpdate(m) => m.encode(&mut w)?,
+            Self::SplineCreate(m) => m.encode(&mut w)?,
+            Self::SplineCloneOffset(m) => m.encode(&mut w)?,
             Self::SplineDestroy(m) => m.encode(&mut w)?,
             Self::SplineKeepAliveQuery(m) => m.encode(&mut w)?,
             Self::SummonVanityPet(m) => m.encode(&mut w)?,
+            Self::SubmitSuggestion(m) => m.encode(&mut w)?,
             Self::WorldSessionResetTrigger(m) => m.encode(&mut w)?,
             Self::MapTrackedUnitDisable(m) => m.encode(&mut w)?,
             Self::MapTrackedUnitUpdate(m) => m.encode(&mut w)?,
             Self::PlayerModifierRemove(m) => m.encode(&mut w)?,
             Self::LootItemLootable(m) => m.encode(&mut w)?,
             Self::UnitVisibility(m) => m.encode(&mut w)?,
+            Self::PublicEventUnitSnapshot(m) => m.encode(&mut w)?,
             Self::PublicEventUnitDelta(m) => m.encode(&mut w)?,
             Self::UnitPvpFlagsUpdate(m) => m.encode(&mut w)?,
             Self::UnitLinkTargetUpdate(m) => m.encode(&mut w)?,
             Self::PlayerModifierSet(m) => m.encode(&mut w)?,
             Self::CharacterEntitlementUpdate(m) => m.encode(&mut w)?,
+            Self::UnitExperienceGainList(m) => m.encode(&mut w)?,
             Self::UnitIdListUpdate(m) => m.encode(&mut w)?,
             Self::UnitGroupChanged(m) => m.encode(&mut w)?,
             Self::UnitAuxiliaryValueUpdate(m) => m.encode(&mut w)?,
             Self::UnitTaggerUpdate(m) => m.encode(&mut w)?,
             Self::UnitHealthCeiling(m) => m.encode(&mut w)?,
             Self::UnitHealthFloor(m) => m.encode(&mut w)?,
+            Self::SpellCastWithServiceToken(m) => m.encode(&mut w)?,
+            Self::WarPartyBossTokensUpdate(m) => m.encode(&mut w)?,
+            Self::WarPartyMatchResults(m) => m.encode(&mut w)?,
+            Self::WarPartyListBossTokensRequest(m) => m.encode(&mut w)?,
+            Self::WarplotBattleStateUpdate(m) => m.encode(&mut w)?,
+            Self::WhoResponse(m) => m.encode(&mut w)?,
             Self::ZoneMapUpdateHexGroup(m) => m.encode(&mut w)?,
             Self::AccountSupportTicketResult(m) => m.encode(&mut w)?,
         }
@@ -7943,6 +8623,12 @@ impl From<ChallengeShareTimedOut> for AnyMessage {
     }
 }
 
+impl From<LootMasterAssign> for AnyMessage {
+    fn from(m: LootMasterAssign) -> Self {
+        Self::LootMasterAssign(m)
+    }
+}
+
 impl From<ItemCharges> for AnyMessage {
     fn from(m: ItemCharges) -> Self {
         Self::ItemCharges(m)
@@ -8021,9 +8707,21 @@ impl From<PublicEventObjectiveSecondaryUpdate> for AnyMessage {
     }
 }
 
+impl From<PublicEventObjectiveRegionUpdate> for AnyMessage {
+    fn from(m: PublicEventObjectiveRegionUpdate) -> Self {
+        Self::PublicEventObjectiveRegionUpdate(m)
+    }
+}
+
 impl From<PublicEventTeamChange> for AnyMessage {
     fn from(m: PublicEventTeamChange) -> Self {
         Self::PublicEventTeamChange(m)
+    }
+}
+
+impl From<PveRatingUpdate> for AnyMessage {
+    fn from(m: PveRatingUpdate) -> Self {
+        Self::PveRatingUpdate(m)
     }
 }
 
@@ -8039,9 +8737,21 @@ impl From<PvpFlagCooldownSet> for AnyMessage {
     }
 }
 
+impl From<PvpRatingSnapshot> for AnyMessage {
+    fn from(m: PvpRatingSnapshot) -> Self {
+        Self::PvpRatingSnapshot(m)
+    }
+}
+
 impl From<RapidTransportRequest> for AnyMessage {
     fn from(m: RapidTransportRequest) -> Self {
         Self::RapidTransportRequest(m)
+    }
+}
+
+impl From<CommitCharacterCustomization> for AnyMessage {
+    fn from(m: CommitCharacterCustomization) -> Self {
+        Self::CommitCharacterCustomization(m)
     }
 }
 
@@ -8117,6 +8827,54 @@ impl From<VanityPetUnlocked> for AnyMessage {
     }
 }
 
+impl From<ChatChannelJoinRequest> for AnyMessage {
+    fn from(m: ChatChannelJoinRequest) -> Self {
+        Self::ChatChannelJoinRequest(m)
+    }
+}
+
+impl From<ChatChannelKick> for AnyMessage {
+    fn from(m: ChatChannelKick) -> Self {
+        Self::ChatChannelKick(m)
+    }
+}
+
+impl From<ChatChannelLeave> for AnyMessage {
+    fn from(m: ChatChannelLeave) -> Self {
+        Self::ChatChannelLeave(m)
+    }
+}
+
+impl From<ChatChannelSetModerator> for AnyMessage {
+    fn from(m: ChatChannelSetModerator) -> Self {
+        Self::ChatChannelSetModerator(m)
+    }
+}
+
+impl From<ChatChannelSetMute> for AnyMessage {
+    fn from(m: ChatChannelSetMute) -> Self {
+        Self::ChatChannelSetMute(m)
+    }
+}
+
+impl From<ChatChannelPassOwner> for AnyMessage {
+    fn from(m: ChatChannelPassOwner) -> Self {
+        Self::ChatChannelPassOwner(m)
+    }
+}
+
+impl From<ChatChannelSetPassword> for AnyMessage {
+    fn from(m: ChatChannelSetPassword) -> Self {
+        Self::ChatChannelSetPassword(m)
+    }
+}
+
+impl From<ChatChannelRequestMembers> for AnyMessage {
+    fn from(m: ChatChannelRequestMembers) -> Self {
+        Self::ChatChannelRequestMembers(m)
+    }
+}
+
 impl From<PetFlairCleared> for AnyMessage {
     fn from(m: PetFlairCleared) -> Self {
         Self::PetFlairCleared(m)
@@ -8126,6 +8884,18 @@ impl From<PetFlairCleared> for AnyMessage {
 impl From<ClientEventTelemetry> for AnyMessage {
     fn from(m: ClientEventTelemetry) -> Self {
         Self::ClientEventTelemetry(m)
+    }
+}
+
+impl From<ClientDiagnosticReport> for AnyMessage {
+    fn from(m: ClientDiagnosticReport) -> Self {
+        Self::ClientDiagnosticReport(m)
+    }
+}
+
+impl From<ClientRenderProfilerStats> for AnyMessage {
+    fn from(m: ClientRenderProfilerStats) -> Self {
+        Self::ClientRenderProfilerStats(m)
     }
 }
 
@@ -8153,6 +8923,30 @@ impl From<SetCombatLogDisableFlags> for AnyMessage {
     }
 }
 
+impl From<CommodityOrderFilledPartial> for AnyMessage {
+    fn from(m: CommodityOrderFilledPartial) -> Self {
+        Self::CommodityOrderFilledPartial(m)
+    }
+}
+
+impl From<CommodityOrderRemoved> for AnyMessage {
+    fn from(m: CommodityOrderRemoved) -> Self {
+        Self::CommodityOrderRemoved(m)
+    }
+}
+
+impl From<CommodityInfoResults> for AnyMessage {
+    fn from(m: CommodityInfoResults) -> Self {
+        Self::CommodityInfoResults(m)
+    }
+}
+
+impl From<CommunityRenameResult> for AnyMessage {
+    fn from(m: CommunityRenameResult) -> Self {
+        Self::CommunityRenameResult(m)
+    }
+}
+
 impl From<ContractGoodQualityChanged> for AnyMessage {
     fn from(m: ContractGoodQualityChanged) -> Self {
         Self::ContractGoodQualityChanged(m)
@@ -8177,9 +8971,57 @@ impl From<CustomerSurveyRequest> for AnyMessage {
     }
 }
 
+impl From<CustomerSurveySendResult> for AnyMessage {
+    fn from(m: CustomerSurveySendResult) -> Self {
+        Self::CustomerSurveySendResult(m)
+    }
+}
+
+impl From<FriendshipAccountAddByUpgrade> for AnyMessage {
+    fn from(m: FriendshipAccountAddByUpgrade) -> Self {
+        Self::FriendshipAccountAddByUpgrade(m)
+    }
+}
+
+impl From<FriendshipAccountCharacterOnlineUpdate> for AnyMessage {
+    fn from(m: FriendshipAccountCharacterOnlineUpdate) -> Self {
+        Self::FriendshipAccountCharacterOnlineUpdate(m)
+    }
+}
+
+impl From<FriendshipAccountCharacterOffline> for AnyMessage {
+    fn from(m: FriendshipAccountCharacterOffline) -> Self {
+        Self::FriendshipAccountCharacterOffline(m)
+    }
+}
+
+impl From<FriendshipAccountDisplayNameUpdate> for AnyMessage {
+    fn from(m: FriendshipAccountDisplayNameUpdate) -> Self {
+        Self::FriendshipAccountDisplayNameUpdate(m)
+    }
+}
+
+impl From<FriendshipAccountInvitesSnapshot> for AnyMessage {
+    fn from(m: FriendshipAccountInvitesSnapshot) -> Self {
+        Self::FriendshipAccountInvitesSnapshot(m)
+    }
+}
+
 impl From<FriendshipAccountInviteRemoved> for AnyMessage {
     fn from(m: FriendshipAccountInviteRemoved) -> Self {
         Self::FriendshipAccountInviteRemoved(m)
+    }
+}
+
+impl From<FriendshipAccountFriendsSnapshot> for AnyMessage {
+    fn from(m: FriendshipAccountFriendsSnapshot) -> Self {
+        Self::FriendshipAccountFriendsSnapshot(m)
+    }
+}
+
+impl From<FriendshipAccountLocationUpdate> for AnyMessage {
+    fn from(m: FriendshipAccountLocationUpdate) -> Self {
+        Self::FriendshipAccountLocationUpdate(m)
     }
 }
 
@@ -8189,9 +9031,27 @@ impl From<FriendshipAccountPersonalFlagsUpdate> for AnyMessage {
     }
 }
 
+impl From<FriendshipAccountPersonalStatusSnapshot> for AnyMessage {
+    fn from(m: FriendshipAccountPersonalStatusSnapshot) -> Self {
+        Self::FriendshipAccountPersonalStatusSnapshot(m)
+    }
+}
+
 impl From<FriendshipAccountPresenceUpdate> for AnyMessage {
     fn from(m: FriendshipAccountPresenceUpdate) -> Self {
         Self::FriendshipAccountPresenceUpdate(m)
+    }
+}
+
+impl From<FriendshipAccountPublicNoteUpdate> for AnyMessage {
+    fn from(m: FriendshipAccountPublicNoteUpdate) -> Self {
+        Self::FriendshipAccountPublicNoteUpdate(m)
+    }
+}
+
+impl From<FriendshipAccountPrivateNoteUpdate> for AnyMessage {
+    fn from(m: FriendshipAccountPrivateNoteUpdate) -> Self {
+        Self::FriendshipAccountPrivateNoteUpdate(m)
     }
 }
 
@@ -8207,9 +9067,63 @@ impl From<FriendshipAccountLastOnlineUpdate> for AnyMessage {
     }
 }
 
+impl From<FriendshipAccountCharacterLevelUpdate> for AnyMessage {
+    fn from(m: FriendshipAccountCharacterLevelUpdate) -> Self {
+        Self::FriendshipAccountCharacterLevelUpdate(m)
+    }
+}
+
+impl From<FriendshipSetAutoResponseMessages> for AnyMessage {
+    fn from(m: FriendshipSetAutoResponseMessages) -> Self {
+        Self::FriendshipSetAutoResponseMessages(m)
+    }
+}
+
+impl From<FriendshipGetLocationsRequest> for AnyMessage {
+    fn from(m: FriendshipGetLocationsRequest) -> Self {
+        Self::FriendshipGetLocationsRequest(m)
+    }
+}
+
+impl From<FriendshipLocationsResponse> for AnyMessage {
+    fn from(m: FriendshipLocationsResponse) -> Self {
+        Self::FriendshipLocationsResponse(m)
+    }
+}
+
+impl From<FriendshipCharacterLevelUpdate> for AnyMessage {
+    fn from(m: FriendshipCharacterLevelUpdate) -> Self {
+        Self::FriendshipCharacterLevelUpdate(m)
+    }
+}
+
+impl From<FriendshipSetNoteByIdentity> for AnyMessage {
+    fn from(m: FriendshipSetNoteByIdentity) -> Self {
+        Self::FriendshipSetNoteByIdentity(m)
+    }
+}
+
+impl From<FriendshipSetNoteByName> for AnyMessage {
+    fn from(m: FriendshipSetNoteByName) -> Self {
+        Self::FriendshipSetNoteByName(m)
+    }
+}
+
+impl From<FriendshipNoteUpdated> for AnyMessage {
+    fn from(m: FriendshipNoteUpdated) -> Self {
+        Self::FriendshipNoteUpdated(m)
+    }
+}
+
 impl From<FriendshipTypeUpdated> for AnyMessage {
     fn from(m: FriendshipTypeUpdated) -> Self {
         Self::FriendshipTypeUpdated(m)
+    }
+}
+
+impl From<ServerConsoleCommand> for AnyMessage {
+    fn from(m: ServerConsoleCommand) -> Self {
+        Self::ServerConsoleCommand(m)
     }
 }
 
@@ -8231,6 +9145,12 @@ impl From<RequestOwnedItemAuctions> for AnyMessage {
     }
 }
 
+impl From<ConfirmPartialUnlockRequest> for AnyMessage {
+    fn from(m: ConfirmPartialUnlockRequest) -> Self {
+        Self::ConfirmPartialUnlockRequest(m)
+    }
+}
+
 impl From<GroupGotoInstance> for AnyMessage {
     fn from(m: GroupGotoInstance) -> Self {
         Self::GroupGotoInstance(m)
@@ -8243,9 +9163,45 @@ impl From<GroupInstanceDifficultyChanged> for AnyMessage {
     }
 }
 
+impl From<GroupJoinRequest> for AnyMessage {
+    fn from(m: GroupJoinRequest) -> Self {
+        Self::GroupJoinRequest(m)
+    }
+}
+
+impl From<GroupJoinRequested> for AnyMessage {
+    fn from(m: GroupJoinRequested) -> Self {
+        Self::GroupJoinRequested(m)
+    }
+}
+
 impl From<GroupLeaderPhaseChanged> for AnyMessage {
     fn from(m: GroupLeaderPhaseChanged) -> Self {
         Self::GroupLeaderPhaseChanged(m)
+    }
+}
+
+impl From<GroupMemberMatchPenalties> for AnyMessage {
+    fn from(m: GroupMemberMatchPenalties) -> Self {
+        Self::GroupMemberMatchPenalties(m)
+    }
+}
+
+impl From<GroupReferral> for AnyMessage {
+    fn from(m: GroupReferral) -> Self {
+        Self::GroupReferral(m)
+    }
+}
+
+impl From<GroupRequestResponse> for AnyMessage {
+    fn from(m: GroupRequestResponse) -> Self {
+        Self::GroupRequestResponse(m)
+    }
+}
+
+impl From<GroupRequestResult> for AnyMessage {
+    fn from(m: GroupRequestResult) -> Self {
+        Self::GroupRequestResult(m)
     }
 }
 
@@ -8255,9 +9211,303 @@ impl From<GroupMaxSizeChanged> for AnyMessage {
     }
 }
 
+impl From<GroupMemberPrimeLevels> for AnyMessage {
+    fn from(m: GroupMemberPrimeLevels) -> Self {
+        Self::GroupMemberPrimeLevels(m)
+    }
+}
+
+impl From<GuildBankItemAdded> for AnyMessage {
+    fn from(m: GuildBankItemAdded) -> Self {
+        Self::GuildBankItemAdded(m)
+    }
+}
+
+impl From<GuildBankItemRemoved> for AnyMessage {
+    fn from(m: GuildBankItemRemoved) -> Self {
+        Self::GuildBankItemRemoved(m)
+    }
+}
+
+impl From<GuildBankMoveItem> for AnyMessage {
+    fn from(m: GuildBankMoveItem) -> Self {
+        Self::GuildBankMoveItem(m)
+    }
+}
+
+impl From<GuildBankTransferItem> for AnyMessage {
+    fn from(m: GuildBankTransferItem) -> Self {
+        Self::GuildBankTransferItem(m)
+    }
+}
+
+impl From<GuildBankItemStackUpdate> for AnyMessage {
+    fn from(m: GuildBankItemStackUpdate) -> Self {
+        Self::GuildBankItemStackUpdate(m)
+    }
+}
+
+impl From<GuildBankOpenTab> for AnyMessage {
+    fn from(m: GuildBankOpenTab) -> Self {
+        Self::GuildBankOpenTab(m)
+    }
+}
+
+impl From<GuildBankTabCountUpdate> for AnyMessage {
+    fn from(m: GuildBankTabCountUpdate) -> Self {
+        Self::GuildBankTabCountUpdate(m)
+    }
+}
+
+impl From<GuildBankTabNamesUpdate> for AnyMessage {
+    fn from(m: GuildBankTabNamesUpdate) -> Self {
+        Self::GuildBankTabNamesUpdate(m)
+    }
+}
+
+impl From<GuildBankTabSnapshot> for AnyMessage {
+    fn from(m: GuildBankTabSnapshot) -> Self {
+        Self::GuildBankTabSnapshot(m)
+    }
+}
+
+impl From<GuildClassificationUpdate> for AnyMessage {
+    fn from(m: GuildClassificationUpdate) -> Self {
+        Self::GuildClassificationUpdate(m)
+    }
+}
+
+impl From<GuildCreate> for AnyMessage {
+    fn from(m: GuildCreate) -> Self {
+        Self::GuildCreate(m)
+    }
+}
+
+impl From<GuildEventLogAdded> for AnyMessage {
+    fn from(m: GuildEventLogAdded) -> Self {
+        Self::GuildEventLogAdded(m)
+    }
+}
+
+impl From<GuildEventLogList> for AnyMessage {
+    fn from(m: GuildEventLogList) -> Self {
+        Self::GuildEventLogList(m)
+    }
+}
+
+impl From<GuildEventLogRemoved> for AnyMessage {
+    fn from(m: GuildEventLogRemoved) -> Self {
+        Self::GuildEventLogRemoved(m)
+    }
+}
+
+impl From<GuildFlagsUpdate> for AnyMessage {
+    fn from(m: GuildFlagsUpdate) -> Self {
+        Self::GuildFlagsUpdate(m)
+    }
+}
+
+impl From<GuildCurrencyAndInfluenceUpdate> for AnyMessage {
+    fn from(m: GuildCurrencyAndInfluenceUpdate) -> Self {
+        Self::GuildCurrencyAndInfluenceUpdate(m)
+    }
+}
+
+impl From<GuildInfoMessageUpdate> for AnyMessage {
+    fn from(m: GuildInfoMessageUpdate) -> Self {
+        Self::GuildInfoMessageUpdate(m)
+    }
+}
+
 impl From<GuildInviteRespond> for AnyMessage {
     fn from(m: GuildInviteRespond) -> Self {
         Self::GuildInviteRespond(m)
+    }
+}
+
+impl From<GuildInviteNotify> for AnyMessage {
+    fn from(m: GuildInviteNotify) -> Self {
+        Self::GuildInviteNotify(m)
+    }
+}
+
+impl From<GuildJoined> for AnyMessage {
+    fn from(m: GuildJoined) -> Self {
+        Self::GuildJoined(m)
+    }
+}
+
+impl From<GuildLeft> for AnyMessage {
+    fn from(m: GuildLeft) -> Self {
+        Self::GuildLeft(m)
+    }
+}
+
+impl From<GuildSnapshot> for AnyMessage {
+    fn from(m: GuildSnapshot) -> Self {
+        Self::GuildSnapshot(m)
+    }
+}
+
+impl From<GuildRecruitmentAvailabilityUpdate> for AnyMessage {
+    fn from(m: GuildRecruitmentAvailabilityUpdate) -> Self {
+        Self::GuildRecruitmentAvailabilityUpdate(m)
+    }
+}
+
+impl From<GuildRosterBatch> for AnyMessage {
+    fn from(m: GuildRosterBatch) -> Self {
+        Self::GuildRosterBatch(m)
+    }
+}
+
+impl From<GuildBankWithdrawUpdate> for AnyMessage {
+    fn from(m: GuildBankWithdrawUpdate) -> Self {
+        Self::GuildBankWithdrawUpdate(m)
+    }
+}
+
+impl From<GuildMemberRemoved> for AnyMessage {
+    fn from(m: GuildMemberRemoved) -> Self {
+        Self::GuildMemberRemoved(m)
+    }
+}
+
+impl From<GuildMemberUpdated> for AnyMessage {
+    fn from(m: GuildMemberUpdated) -> Self {
+        Self::GuildMemberUpdated(m)
+    }
+}
+
+impl From<GuildMessageOfTheDayUpdate> for AnyMessage {
+    fn from(m: GuildMessageOfTheDayUpdate) -> Self {
+        Self::GuildMessageOfTheDayUpdate(m)
+    }
+}
+
+impl From<GuildModifyStandard> for AnyMessage {
+    fn from(m: GuildModifyStandard) -> Self {
+        Self::GuildModifyStandard(m)
+    }
+}
+
+impl From<GuildBankTransferMoney> for AnyMessage {
+    fn from(m: GuildBankTransferMoney) -> Self {
+        Self::GuildBankTransferMoney(m)
+    }
+}
+
+impl From<GuildNameplateChange> for AnyMessage {
+    fn from(m: GuildNameplateChange) -> Self {
+        Self::GuildNameplateChange(m)
+    }
+}
+
+impl From<UnitGuildNameplateChanged> for AnyMessage {
+    fn from(m: UnitGuildNameplateChanged) -> Self {
+        Self::UnitGuildNameplateChanged(m)
+    }
+}
+
+impl From<GuildRenamed> for AnyMessage {
+    fn from(m: GuildRenamed) -> Self {
+        Self::GuildRenamed(m)
+    }
+}
+
+impl From<GuildActivatePerk> for AnyMessage {
+    fn from(m: GuildActivatePerk) -> Self {
+        Self::GuildActivatePerk(m)
+    }
+}
+
+impl From<GuildRenameBankTab> for AnyMessage {
+    fn from(m: GuildRenameBankTab) -> Self {
+        Self::GuildRenameBankTab(m)
+    }
+}
+
+impl From<GuildPerkActivated> for AnyMessage {
+    fn from(m: GuildPerkActivated) -> Self {
+        Self::GuildPerkActivated(m)
+    }
+}
+
+impl From<GuildPerkDeactivated> for AnyMessage {
+    fn from(m: GuildPerkDeactivated) -> Self {
+        Self::GuildPerkDeactivated(m)
+    }
+}
+
+impl From<GuildPerkUnlocked> for AnyMessage {
+    fn from(m: GuildPerkUnlocked) -> Self {
+        Self::GuildPerkUnlocked(m)
+    }
+}
+
+impl From<GuildPvpStatsUpdate> for AnyMessage {
+    fn from(m: GuildPvpStatsUpdate) -> Self {
+        Self::GuildPvpStatsUpdate(m)
+    }
+}
+
+impl From<GuildQueueStateChanged> for AnyMessage {
+    fn from(m: GuildQueueStateChanged) -> Self {
+        Self::GuildQueueStateChanged(m)
+    }
+}
+
+impl From<GuildRanksUpdate> for AnyMessage {
+    fn from(m: GuildRanksUpdate) -> Self {
+        Self::GuildRanksUpdate(m)
+    }
+}
+
+impl From<GuildResult> for AnyMessage {
+    fn from(m: GuildResult) -> Self {
+        Self::GuildResult(m)
+    }
+}
+
+impl From<GuildBankResult> for AnyMessage {
+    fn from(m: GuildBankResult) -> Self {
+        Self::GuildBankResult(m)
+    }
+}
+
+impl From<GuildSetStandard> for AnyMessage {
+    fn from(m: GuildSetStandard) -> Self {
+        Self::GuildSetStandard(m)
+    }
+}
+
+impl From<GuildStandardChanged> for AnyMessage {
+    fn from(m: GuildStandardChanged) -> Self {
+        Self::GuildStandardChanged(m)
+    }
+}
+
+impl From<UnitGuildMembershipsUpdate> for AnyMessage {
+    fn from(m: UnitGuildMembershipsUpdate) -> Self {
+        Self::UnitGuildMembershipsUpdate(m)
+    }
+}
+
+impl From<ICCommJoinChannelRequest> for AnyMessage {
+    fn from(m: ICCommJoinChannelRequest) -> Self {
+        Self::ICCommJoinChannelRequest(m)
+    }
+}
+
+impl From<ICCommJoinResult> for AnyMessage {
+    fn from(m: ICCommJoinResult) -> Self {
+        Self::ICCommJoinResult(m)
+    }
+}
+
+impl From<ICCommChannelJoined> for AnyMessage {
+    fn from(m: ICCommChannelJoined) -> Self {
+        Self::ICCommChannelJoined(m)
     }
 }
 
@@ -8273,9 +9523,27 @@ impl From<ICCommChannelLeft> for AnyMessage {
     }
 }
 
+impl From<ICCommSendMessage> for AnyMessage {
+    fn from(m: ICCommSendMessage) -> Self {
+        Self::ICCommSendMessage(m)
+    }
+}
+
 impl From<ICCommSendMessageResult> for AnyMessage {
     fn from(m: ICCommSendMessageResult) -> Self {
         Self::ICCommSendMessageResult(m)
+    }
+}
+
+impl From<ICCommThrottledNotify> for AnyMessage {
+    fn from(m: ICCommThrottledNotify) -> Self {
+        Self::ICCommThrottledNotify(m)
+    }
+}
+
+impl From<ICCommChannelMessage> for AnyMessage {
+    fn from(m: ICCommChannelMessage) -> Self {
+        Self::ICCommChannelMessage(m)
     }
 }
 
@@ -8291,6 +9559,48 @@ impl From<PlaceItemAuctionBid> for AnyMessage {
     }
 }
 
+impl From<ItemAuctionBidPosted> for AnyMessage {
+    fn from(m: ItemAuctionBidPosted) -> Self {
+        Self::ItemAuctionBidPosted(m)
+    }
+}
+
+impl From<ItemAuctionBidResult> for AnyMessage {
+    fn from(m: ItemAuctionBidResult) -> Self {
+        Self::ItemAuctionBidResult(m)
+    }
+}
+
+impl From<ItemAuctionExpired> for AnyMessage {
+    fn from(m: ItemAuctionExpired) -> Self {
+        Self::ItemAuctionExpired(m)
+    }
+}
+
+impl From<ItemAuctionOutbid> for AnyMessage {
+    fn from(m: ItemAuctionOutbid) -> Self {
+        Self::ItemAuctionOutbid(m)
+    }
+}
+
+impl From<ItemAuctionSearchResults> for AnyMessage {
+    fn from(m: ItemAuctionSearchResults) -> Self {
+        Self::ItemAuctionSearchResults(m)
+    }
+}
+
+impl From<ItemAuctionWon> for AnyMessage {
+    fn from(m: ItemAuctionWon) -> Self {
+        Self::ItemAuctionWon(m)
+    }
+}
+
+impl From<ItemAuctionCancelResult> for AnyMessage {
+    fn from(m: ItemAuctionCancelResult) -> Self {
+        Self::ItemAuctionCancelResult(m)
+    }
+}
+
 impl From<MailItemDeprecationAlert> for AnyMessage {
     fn from(m: MailItemDeprecationAlert) -> Self {
         Self::MailItemDeprecationAlert(m)
@@ -8303,15 +9613,45 @@ impl From<SetCurrentInputKeySet> for AnyMessage {
     }
 }
 
+impl From<PveLeaderboardData> for AnyMessage {
+    fn from(m: PveLeaderboardData) -> Self {
+        Self::PveLeaderboardData(m)
+    }
+}
+
+impl From<PvpLeaderboardData> for AnyMessage {
+    fn from(m: PvpLeaderboardData) -> Self {
+        Self::PvpLeaderboardData(m)
+    }
+}
+
+impl From<EldanForgeRequest> for AnyMessage {
+    fn from(m: EldanForgeRequest) -> Self {
+        Self::EldanForgeRequest(m)
+    }
+}
+
 impl From<MatchingEligibilityUpdate> for AnyMessage {
     fn from(m: MatchingEligibilityUpdate) -> Self {
         Self::MatchingEligibilityUpdate(m)
     }
 }
 
+impl From<MatchVoteKickInitiate> for AnyMessage {
+    fn from(m: MatchVoteKickInitiate) -> Self {
+        Self::MatchVoteKickInitiate(m)
+    }
+}
+
 impl From<MatchVoteSurrenderInitiate> for AnyMessage {
     fn from(m: MatchVoteSurrenderInitiate) -> Self {
         Self::MatchVoteSurrenderInitiate(m)
+    }
+}
+
+impl From<MatchingPenaltyUpdate> for AnyMessage {
+    fn from(m: MatchingPenaltyUpdate) -> Self {
+        Self::MatchingPenaltyUpdate(m)
     }
 }
 
@@ -8351,6 +9691,18 @@ impl From<PvpRatingUpdate> for AnyMessage {
     }
 }
 
+impl From<PvpMatchTeamInfo> for AnyMessage {
+    fn from(m: PvpMatchTeamInfo) -> Self {
+        Self::PvpMatchTeamInfo(m)
+    }
+}
+
+impl From<MatchRoleCheckMemberNotice> for AnyMessage {
+    fn from(m: MatchRoleCheckMemberNotice) -> Self {
+        Self::MatchRoleCheckMemberNotice(m)
+    }
+}
+
 impl From<MatchVoteKickCanceled> for AnyMessage {
     fn from(m: MatchVoteKickCanceled) -> Self {
         Self::MatchVoteKickCanceled(m)
@@ -8363,9 +9715,21 @@ impl From<MatchVoteKickFailed> for AnyMessage {
     }
 }
 
+impl From<MatchVoteKickBegin> for AnyMessage {
+    fn from(m: MatchVoteKickBegin) -> Self {
+        Self::MatchVoteKickBegin(m)
+    }
+}
+
 impl From<MatchVoteKickResult> for AnyMessage {
     fn from(m: MatchVoteKickResult) -> Self {
         Self::MatchVoteKickResult(m)
+    }
+}
+
+impl From<MatchCastVoteKick> for AnyMessage {
+    fn from(m: MatchCastVoteKick) -> Self {
+        Self::MatchCastVoteKick(m)
     }
 }
 
@@ -8405,15 +9769,63 @@ impl From<MatchingAverageWaitTimeUpdate> for AnyMessage {
     }
 }
 
+impl From<OwnedCommodityOrders> for AnyMessage {
+    fn from(m: OwnedCommodityOrders) -> Self {
+        Self::OwnedCommodityOrders(m)
+    }
+}
+
+impl From<OwnedItemAuctions> for AnyMessage {
+    fn from(m: OwnedItemAuctions) -> Self {
+        Self::OwnedItemAuctions(m)
+    }
+}
+
 impl From<PetCustomizationFailed> for AnyMessage {
     fn from(m: PetCustomizationFailed) -> Self {
         Self::PetCustomizationFailed(m)
     }
 }
 
+impl From<ReportPlayerSpamOrAbuse> for AnyMessage {
+    fn from(m: ReportPlayerSpamOrAbuse) -> Self {
+        Self::ReportPlayerSpamOrAbuse(m)
+    }
+}
+
+impl From<SubmitSupportTicket> for AnyMessage {
+    fn from(m: SubmitSupportTicket) -> Self {
+        Self::SubmitSupportTicket(m)
+    }
+}
+
+impl From<PostCommodityOrder> for AnyMessage {
+    fn from(m: PostCommodityOrder) -> Self {
+        Self::PostCommodityOrder(m)
+    }
+}
+
+impl From<PostCommodityOrderResult> for AnyMessage {
+    fn from(m: PostCommodityOrderResult) -> Self {
+        Self::PostCommodityOrderResult(m)
+    }
+}
+
 impl From<PostItemAuction> for AnyMessage {
     fn from(m: PostItemAuction) -> Self {
         Self::PostItemAuction(m)
+    }
+}
+
+impl From<PostItemAuctionResult> for AnyMessage {
+    fn from(m: PostItemAuctionResult) -> Self {
+        Self::PostItemAuctionResult(m)
+    }
+}
+
+impl From<PrimalMatrixStateUpdate> for AnyMessage {
+    fn from(m: PrimalMatrixStateUpdate) -> Self {
+        Self::PrimalMatrixStateUpdate(m)
     }
 }
 
@@ -8447,6 +9859,12 @@ impl From<ActivePublicEventState> for AnyMessage {
     }
 }
 
+impl From<RaidInfoResponse> for AnyMessage {
+    fn from(m: RaidInfoResponse) -> Self {
+        Self::RaidInfoResponse(m)
+    }
+}
+
 impl From<GenericMapNodeState> for AnyMessage {
     fn from(m: GenericMapNodeState) -> Self {
         Self::GenericMapNodeState(m)
@@ -8459,9 +9877,21 @@ impl From<GenericMapNodeSelect> for AnyMessage {
     }
 }
 
+impl From<GenericMapShow> for AnyMessage {
+    fn from(m: GenericMapShow) -> Self {
+        Self::GenericMapShow(m)
+    }
+}
+
 impl From<StoryPanelDialogHide> for AnyMessage {
     fn from(m: StoryPanelDialogHide) -> Self {
         Self::StoryPanelDialogHide(m)
+    }
+}
+
+impl From<RealmFirstAchievementAnnounce> for AnyMessage {
+    fn from(m: RealmFirstAchievementAnnounce) -> Self {
+        Self::RealmFirstAchievementAnnounce(m)
     }
 }
 
@@ -8483,6 +9913,18 @@ impl From<DestinationArrowUpdate> for AnyMessage {
     }
 }
 
+impl From<SplineCreate> for AnyMessage {
+    fn from(m: SplineCreate) -> Self {
+        Self::SplineCreate(m)
+    }
+}
+
+impl From<SplineCloneOffset> for AnyMessage {
+    fn from(m: SplineCloneOffset) -> Self {
+        Self::SplineCloneOffset(m)
+    }
+}
+
 impl From<SplineDestroy> for AnyMessage {
     fn from(m: SplineDestroy) -> Self {
         Self::SplineDestroy(m)
@@ -8498,6 +9940,12 @@ impl From<SplineKeepAliveQuery> for AnyMessage {
 impl From<SummonVanityPet> for AnyMessage {
     fn from(m: SummonVanityPet) -> Self {
         Self::SummonVanityPet(m)
+    }
+}
+
+impl From<SubmitSuggestion> for AnyMessage {
+    fn from(m: SubmitSuggestion) -> Self {
+        Self::SubmitSuggestion(m)
     }
 }
 
@@ -8537,6 +9985,12 @@ impl From<UnitVisibility> for AnyMessage {
     }
 }
 
+impl From<PublicEventUnitSnapshot> for AnyMessage {
+    fn from(m: PublicEventUnitSnapshot) -> Self {
+        Self::PublicEventUnitSnapshot(m)
+    }
+}
+
 impl From<PublicEventUnitDelta> for AnyMessage {
     fn from(m: PublicEventUnitDelta) -> Self {
         Self::PublicEventUnitDelta(m)
@@ -8564,6 +10018,12 @@ impl From<PlayerModifierSet> for AnyMessage {
 impl From<CharacterEntitlementUpdate> for AnyMessage {
     fn from(m: CharacterEntitlementUpdate) -> Self {
         Self::CharacterEntitlementUpdate(m)
+    }
+}
+
+impl From<UnitExperienceGainList> for AnyMessage {
+    fn from(m: UnitExperienceGainList) -> Self {
+        Self::UnitExperienceGainList(m)
     }
 }
 
@@ -8600,6 +10060,42 @@ impl From<UnitHealthCeiling> for AnyMessage {
 impl From<UnitHealthFloor> for AnyMessage {
     fn from(m: UnitHealthFloor) -> Self {
         Self::UnitHealthFloor(m)
+    }
+}
+
+impl From<SpellCastWithServiceToken> for AnyMessage {
+    fn from(m: SpellCastWithServiceToken) -> Self {
+        Self::SpellCastWithServiceToken(m)
+    }
+}
+
+impl From<WarPartyBossTokensUpdate> for AnyMessage {
+    fn from(m: WarPartyBossTokensUpdate) -> Self {
+        Self::WarPartyBossTokensUpdate(m)
+    }
+}
+
+impl From<WarPartyMatchResults> for AnyMessage {
+    fn from(m: WarPartyMatchResults) -> Self {
+        Self::WarPartyMatchResults(m)
+    }
+}
+
+impl From<WarPartyListBossTokensRequest> for AnyMessage {
+    fn from(m: WarPartyListBossTokensRequest) -> Self {
+        Self::WarPartyListBossTokensRequest(m)
+    }
+}
+
+impl From<WarplotBattleStateUpdate> for AnyMessage {
+    fn from(m: WarplotBattleStateUpdate) -> Self {
+        Self::WarplotBattleStateUpdate(m)
+    }
+}
+
+impl From<WhoResponse> for AnyMessage {
+    fn from(m: WhoResponse) -> Self {
+        Self::WhoResponse(m)
     }
 }
 
