@@ -376,7 +376,7 @@ impl Units {
     /// id, NULL)`, which needs `WorldSocket.tbl` row 0 (`FUN_14024c200(0)`) or an entry 0 in the world's map at
     /// `+0x7278`. PROVISIONAL: neither is taken to exist, so another world's rows are not in the world; and the
     /// phase mask is the world's initial 1 (`FUN_1403e1400`), as 0x0171 PlayerPhaseMasks is not applied.
-    fn location_in_world(&self, world: u32, id: u32) -> bool {
+    pub(crate) fn location_in_world(&self, world: u32, id: u32) -> bool {
         self.path_data
             .world_locations
             .get(&id)

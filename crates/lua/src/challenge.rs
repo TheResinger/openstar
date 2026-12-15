@@ -40,6 +40,14 @@ pub struct ChallengeDef {
     pub completion_total: i32,
     /// `+0x1c`: `worldZoneIdRestriction`.
     pub restriction_zone: u32,
+    /// `+0x20`: `triggerVolume2IdRestriction`.
+    pub trigger_volume: u32,
+    /// `+0x24`: `worldLocation2IdStartLocation`.
+    pub start_location: u32,
+    /// `+0x3c`: `worldLocation2IdIndicator`.
+    pub indicator: u32,
+    /// `+0x58` / `+0x5c`: `questDirectionIdActive` / `questDirectionIdInactive`.
+    pub quest_directions: [u32; 2],
     /// `+0x38`: `worldZoneId`.
     pub zone: u32,
     /// `+0x2c..`: the `count` of each `challengeTierId00..02` row, up to the first that `ChallengeTier.tbl` lacks.
@@ -153,6 +161,30 @@ fn with_entry<R>(lua: &Lua, this: &Value, f: impl FnOnce(&ChallengeDef, &Challen
     Some(f(&def, c.get(id)?, u.clock()))
 }
 
+/// `FUN_14048d940(mgr, id)`: the `WorldLocation2` id the challenge points at. A running challenge, or a stopped one
+/// with a restriction zone, first tries its active / inactive quest direction; then a challenge with a restriction
+/// zone or trigger volume points at its start location unless it is running (and the start location is set); else
+/// at its indicator. Errors for a quest direction, as the quest direction manager (`FUN_140487750` /
+/// `FUN_140487e40`) is not built.
+fn challenge_location(id: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> mlua::Result<u32> {
+    let running = e.is_some_and(|e| e.is_activated);
+    let quest_direction = match e {
+        Some(_) if running => d.quest_directions[0],
+        Some(_) if d.restriction_zone != 0 => d.quest_directions[1],
+        _ => 0,
+    };
+    if quest_direction != 0 {
+        return Err(mlua::Error::runtime(format!(
+            "the location of challenge {id} through quest direction {quest_direction} is not implemented \
+             (client FUN_14048d940)"
+        )));
+    }
+    if (d.restriction_zone != 0 || d.trigger_volume != 0) && d.start_location != 0 && !running {
+        return Ok(d.start_location);
+    }
+    Ok(d.indicator)
+}
+
 /// A `WorldZone.tbl` row's name (`FUN_14024db80`, text at `+0x04`), "" for a zone it lacks.
 fn zone_name(lua: &Lua, zone: u32) -> String {
     units(lua).and_then(|u| u.world_zones.get(&zone).map(|z| z.name.clone())).unwrap_or_default()
@@ -242,6 +274,26 @@ impl UserData for LuaChallenge {
         m.add_function("GetDescription", |lua, this: Value| {
             Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.description))
         });
+        // FUN_1406876b0: with the player in the start area (`FUN_14048d5a0`, the entry's `+0x2c`), the straight
+        // distance from the player to the location `FUN_14048d940` picks, when that `WorldLocation2` row is in the
+        // world (`FUN_1403f8270`); else `FLT_MAX`.
+        m.add_function("GetDistance", |lua, this: Value| {
+            let far = f64::from(f32::MAX);
+            let Some((id, d)) = definition(lua, &this) else { return Ok(far) };
+            let Some(u) = units(lua) else { return Ok(far) };
+            let entry = u.challenges().get(id).cloned();
+            if !entry.as_ref().is_some_and(|e| e.in_start_area) {
+                return Ok(far);
+            }
+            let loc = challenge_location(id, &d, entry.as_ref())?;
+            let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let Some(row) = u.path_data.world_locations.get(&loc).filter(|_| u.location_in_world(world, loc)) else {
+                return Ok(far);
+            };
+            let p = u.player_position.get();
+            let v = [p[0] - row.position[0], p[1] - row.position[1], p[2] - row.position[2]];
+            Ok(f64::from((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()))
+        });
         // FUN_140685cf0: the name's text, "" with no player.
         m.add_function("GetName", |lua, this: Value| Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.name)));
         for &(name, addr) in CHALLENGE_NOT_BUILT {
@@ -268,7 +320,6 @@ const CHALLENGE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetMapLocation", 0x140686e20),
     ("GetMapRegions", 0x1406871a0),
     ("ShouldDisplayPercentProgress", 0x140687610),
-    ("GetDistance", 0x1406876b0),
 ];
 
 /// `ChallengesLib.GetActiveChallengeList` (`FUN_1407109c0`).

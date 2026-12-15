@@ -19,6 +19,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         name: name.into(),
         description: "Kill them".into(),
         location_name: "Hill".into(),
+        ..Default::default()
     };
     let tables = ChallengeTables {
         defs: [(100, def(0, 0x8, "Kill")), (101, def(5, 0x10, "Collect")), (102, def(2, 0, "Ride"))]
@@ -161,4 +162,47 @@ fn zone_info_names_the_zones() {
         format!("{v:?}"),
         "MultiValue([Integer(5), String(\"Algoroc\"), Integer(7), String(\"Hill\"), String(\"\")])"
     );
+}
+
+#[test]
+fn distance_is_to_the_picked_location_in_the_start_area() {
+    use openstar_lua::path_episode::{PathData, WorldLocation};
+    use openstar_lua::{GameInfo, GameLib};
+    let def = |start, indicator, qd| ChallengeDef {
+        restriction_zone: 3,
+        start_location: start,
+        indicator,
+        quest_directions: [0, qd],
+        tier_counts: vec![1],
+        ..Default::default()
+    };
+    let tables = ChallengeTables {
+        defs: [(100, def(501, 502, 0)), (101, def(0, 502, 0)), (102, def(501, 502, 9))].into_iter().collect(),
+    };
+    let mut path = PathData::default();
+    path.world_locations.insert(501, WorldLocation { radius: 2.0, position: [3.0, 0.0, 4.0], world: 7, phases: 1 });
+    path.world_locations.insert(502, WorldLocation { position: [0.0, 0.0, 10.0], world: 7, phases: 1, ..Default::default() });
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_challenge_tables(tables).with_path_data(path));
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    units.set_player_position([0.0, 0.0, 0.0]);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(ChallengesLib).unwrap();
+    let info = Rc::new(GameInfo::default());
+    info.world_id.set(7);
+    rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+    let list = |entries| AnyMessage::ChallengeStateList(ChallengeStateList { entries });
+    // 100 points at its start location (not less the radius), 101 (no start location) at its indicator; 102's
+    // inactive quest direction is not built.
+    units.apply(&list(vec![entry(100, 0, true, false), entry(101, 1, true, false), entry(102, 2, true, false)]));
+    rt.eval("t", "C = require('ChallengesLib').GetActiveChallengeList()").unwrap();
+    let dist = |id: u32| rt.eval("t", &format!("return C[{id}]:GetDistance()"));
+    assert_eq!(format!("{:?}", dist(100).unwrap()), "MultiValue([Integer(5)])");
+    assert_eq!(format!("{:?}", dist(101).unwrap()), "MultiValue([Integer(10)])");
+    assert!(dist(102).unwrap_err().to_string().contains("FUN_14048d940"));
+    // Running: the indicator; out of the start area: FLT_MAX.
+    units.apply(&list(vec![entry(100, 0, true, true), entry(101, 1, false, false)]));
+    assert_eq!(format!("{:?}", dist(100).unwrap()), "MultiValue([Integer(10)])");
+    assert_eq!(format!("{:?}", dist(101).unwrap()), "MultiValue([Number(340282346638528860000000000000000000000)])");
 }
