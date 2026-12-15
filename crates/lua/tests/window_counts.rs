@@ -35,12 +35,12 @@ fn record(id: u16, completed: u64) -> AchievementRecord {
 #[test]
 fn achievement_points_add_up_from_completed_records() {
     let rows = HashMap::from([
-        (1, AchievementRow { flags: 0, point_enum: 1 }),
-        (2, AchievementRow { flags: 0, point_enum: 3 }),
+        (1, AchievementRow { flags: 0, point_enum: 1, ..Default::default() }),
+        (2, AchievementRow { flags: 0, point_enum: 3, ..Default::default() }),
         // No points.
-        (3, AchievementRow { flags: 2, point_enum: 3 }),
+        (3, AchievementRow { flags: 2, point_enum: 3, ..Default::default() }),
         // A guild achievement.
-        (4, AchievementRow { flags: 4, point_enum: 2 }),
+        (4, AchievementRow { flags: 4, point_enum: 2, ..Default::default() }),
     ]);
     let (rt, units) = runtime(Units::new(Formulas::from_rows([])).with_achievements(rows));
     let points = "return A.GetAchievementPoints()";

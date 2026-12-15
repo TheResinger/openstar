@@ -154,7 +154,7 @@ pub use challenge::{ChallengesLib, ChallengesTypeLib};
 pub use credd::CreddExchangeLib;
 pub use crafting::CraftingLib;
 pub use galactic_archive::{GalacticArchiveArticleLib, GalacticArchiveEntryLib};
-pub use achievement::{AchievementRow, AchievementsLib};
+pub use achievement::{AchievementCategoryRow, AchievementRow, AchievementsLib};
 pub use character_title::{CharacterTitleLib, TitleRow};
 pub use csi::CsisLib;
 pub use marketplace::MarketplaceLib;

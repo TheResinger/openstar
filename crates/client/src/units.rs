@@ -54,6 +54,7 @@ const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const HAZARD: &str = "ClientData://DB/Hazard.tbl";
 const CUSTOMER_SURVEY: &str = "ClientData://DB/CustomerSurvey.tbl";
 const ACHIEVEMENT: &str = "ClientData://DB/Achievement.tbl";
+const ACHIEVEMENT_CATEGORY: &str = "ClientData://DB/AchievementCategory.tbl";
 const CHARACTER_TITLE: &str = "ClientData://DB/CharacterTitle.tbl";
 const CHARACTER_TITLE_CATEGORY: &str = "ClientData://DB/CharacterTitleCategory.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
@@ -199,6 +200,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut property_rows = HashMap::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
+    let mut achievement_categories = Vec::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -233,6 +235,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 property_rows = unit_property_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
+                achievement_categories = achievement_category_rows(fs, &text);
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -293,6 +296,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_hazards(hazards)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
         .with_achievements(fs.map(achievement_rows).unwrap_or_default())
+        .with_achievement_categories(achievement_categories)
         .with_titles(titles.0, titles.1)
         .with_emotes(emotes)
         .with_chat_channels(chat_channels)
@@ -764,15 +768,39 @@ fn title_tables(
     (rows, categories)
 }
 
-/// `Achievement.tbl`'s `flags` and `achievementPointEnum` by `ID`, which the achievement points
-/// (`FUN_140643f00`) are added from.
+/// `Achievement.tbl` by `ID`: what the achievement points (`FUN_140643f00`) and the category set (`FUN_1406449a0`)
+/// read.
 fn achievement_rows(fs: &FileSystem) -> HashMap<u32, openstar_lua::AchievementRow> {
     let Some(t) = table(fs, ACHIEVEMENT) else { return HashMap::new() };
-    let Some([id, flags, points]) = columns(&t, ACHIEVEMENT, ["ID", "flags", "achievementPointEnum"]) else {
+    let cols = ["ID", "flags", "achievementPointEnum", "achievementCategoryId", "percCompletionToShow", "prerequisiteId"];
+    let Some([id, flags, points, category, perc, prerequisite]) = columns(&t, ACHIEVEMENT, cols) else {
         return HashMap::new();
     };
     (0..t.row_count)
-        .map(|r| (t.u32(r, id), openstar_lua::AchievementRow { flags: t.u32(r, flags), point_enum: t.u32(r, points) }))
+        .map(|r| {
+            let row = openstar_lua::AchievementRow {
+                flags: t.u32(r, flags),
+                point_enum: t.u32(r, points),
+                category: t.u32(r, category),
+                perc_to_show: t.f32(r, perc),
+                prerequisite: t.u32(r, prerequisite),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
+/// `AchievementCategory.tbl` in table order, named, for the category tree (`FUN_1406431b0`).
+fn achievement_category_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lua::AchievementCategoryRow> {
+    let Some(t) = table(fs, ACHIEVEMENT_CATEGORY) else { return Vec::new() };
+    let cols = ["ID", "localizedTextId", "achievementCategoryIdParent"];
+    let Some([id, name, parent]) = columns(&t, ACHIEVEMENT_CATEGORY, cols) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| openstar_lua::AchievementCategoryRow {
+            id: t.u32(r, id),
+            name: text(t.u32(r, name)),
+            parent: t.u32(r, parent),
+        })
         .collect()
 }
 
