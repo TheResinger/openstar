@@ -1,8 +1,10 @@
-//! `GameLib.GetTutorialLayouts` (`FUN_1406fd3b0`) over `TutorialLayout.tbl`.
+//! `GameLib.GetTutorialLayouts` (`FUN_1406fd3b0`) over `TutorialLayout.tbl`, the pending tutorials and the viewed
+//! set (`FUN_1406fd2b0`, `FUN_1406fd350`).
 
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit};
 use openstar_lua::tutorial::TutorialLayout;
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
@@ -60,4 +62,37 @@ fn pending_tutorials() {
         eval(&rt, "local t = GameLib.GetPendingTutorials() return #t, t[1].nTutorialId, t[2].nTutorialId"),
         ["Integer(2)", "Integer(7)", "Integer(40)"]
     );
+}
+
+#[test]
+fn marking_a_tutorial_viewed() {
+    let mut rt = LuaRuntime::new().unwrap();
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let viewed = |rt: &LuaRuntime| eval(rt, "require 'GameLib' return GameLib.IsTutorialViewed(7)");
+    assert_eq!(viewed(&rt), ["Boolean(false)"]);
+    // Nothing happens without a player.
+    eval(&rt, "GameLib.MarkTutorialViewed(7, true)");
+    assert_eq!(viewed(&rt), ["Boolean(false)"]);
+    let m = RegisterWorldUnit {
+        unit_id: 3,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+    units.set_player(Some(3));
+    units.set_pending_tutorials(Some([7, 40].into_iter().collect()));
+    eval(&rt, "GameLib.MarkTutorialViewed(7, true)");
+    assert_eq!(viewed(&rt), ["Boolean(true)"]);
+    // Viewing it also takes it off the pending list.
+    assert_eq!(
+        eval(&rt, "local t = GameLib.GetPendingTutorials() return #t, t[1].nTutorialId"),
+        ["Integer(1)", "Integer(40)"]
+    );
+    eval(&rt, "GameLib.MarkTutorialViewed(7, false)");
+    assert_eq!(viewed(&rt), ["Boolean(false)"]);
+    // Id 0 is never viewed.
+    eval(&rt, "GameLib.MarkTutorialViewed(0, true)");
+    assert_eq!(eval(&rt, "return GameLib.IsTutorialViewed(0)"), ["Boolean(false)"]);
 }

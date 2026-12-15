@@ -13,6 +13,12 @@
 //! returns nothing while the character has no set (before its first popup). Openstar does not apply 0x0179
 //! TutorialPopup yet, so no set exists and the answer is nothing, which the stock `TutorialPrompts` allows for.
 //!
+//! The manager's viewed set (`+0x20`) answers `GameLib.IsTutorialViewed` (`FUN_1406fd2b0`: a non-zero id in the
+//! set). `GameLib.MarkTutorialViewed(id, bViewed)` (`FUN_1406fd350` -> `FUN_140437dd0`, nothing without a player)
+//! adds the id for a truthy `bViewed`, also dropping it from the character's pending set, and removes it otherwise.
+//! **PROVISIONAL:** the client then saves the manager (`FUN_140438f60`); here the set starts empty each session and
+//! is not saved.
+//!
 //! Not yet: 0x0179 and its checks (`TutorialPage.tbl` flags, category visibility, minimum level, prerequisite),
 //! the `ShowTutorial` event and the other tutorial natives.
 
@@ -78,6 +84,29 @@ pub(crate) fn add_tutorial_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 out.set(i + 1, row)?;
             }
             Ok(Value::Table(out))
+        })?,
+    )?;
+    t.set(
+        "IsTutorialViewed",
+        lua.create_function(|lua, id: Option<u32>| {
+            let id = id.unwrap_or(0);
+            Ok(id != 0 && units(lua).is_some_and(|u| u.viewed_tutorials.borrow().contains(&id)))
+        })?,
+    )?;
+    t.set(
+        "MarkTutorialViewed",
+        lua.create_function(|lua, (id, viewed): (Option<u32>, Value)| {
+            let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(()) };
+            let id = id.unwrap_or(0);
+            if !matches!(viewed, Value::Nil | Value::Boolean(false)) {
+                u.viewed_tutorials.borrow_mut().insert(id);
+                if let Some(set) = u.pending_tutorials.borrow_mut().as_mut() {
+                    set.remove(&id);
+                }
+            } else {
+                u.viewed_tutorials.borrow_mut().remove(&id);
+            }
+            Ok(())
         })?,
     )?;
     Ok(())
