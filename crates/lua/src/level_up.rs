@@ -19,16 +19,24 @@
 //! The native then returns the set's unlocks in id order, sorted by level when there are two or more
 //! (`LAB_1404af890`), as a 1-based list of their tables.
 //!
+//! `GetUnlocksForLevel(nLevel, nSystem, bPeek)` (`FUN_140703900`, `FUN_1404b1290`) gives no values for a system past
+//! 1, or, when `bPeek` is falsy (nil or false), without a player. Otherwise it lists the unlocks of that system at
+//! `nLevel`, then those at level -1 (`0xffffffff`), that apply to the player (`FUN_1404af7d0`), sorted by level as
+//! above. Without `bPeek` it also makes this character's pending set if it has none and adds each listed unlock to
+//! it, and adds each level -1 unlock to the viewed set.
+//!
 //! The pending sets and the viewed set are client-local: `FUN_1404b1bb0` loads them from `LevelUpUnlocks.xml` when the
-//! manager is built and `FUN_1404b2680` saves them; a character's set is otherwise first made by
-//! `GameLib.GetUnlocksForLevel` (`FUN_1404b1290`) with a falsy third argument. Neither the file nor
-//! `GetUnlocksForLevel` is built, so the sets start empty and there is no pending set, as on a fresh client.
+//! manager is built and `FUN_1404b2680` saves them (after each `GetUnlocksForLevel`); a character's set is otherwise
+//! first made by `GetUnlocksForLevel` without `bPeek`. The file is not read or written here, so the sets start empty
+//! and there is no pending set, as on a fresh client.
 //!
 //! **PROVISIONAL**: the sort (`FUN_1404b3f40` with `LAB_1404af890`) is taken as stable; `strDescription` is the
 //! description text as it stands (the client runs it through its markup builder, and for type 0x26 passes the
 //! player's sex). An unlock whose prerequisite needs a condition the checker (`prerequisite.rs`) does not build raises.
+//! `FUN_1404af7d0` also passes the level it is asked about into the checker's context (`+0x1c`); the checker here
+//! takes the player's own state, so that level is not used.
 //!
-//! Not yet: `GetUnlocksForLevel`, `GetLevelUpUnlockTypes`, `IsLevelUpUnlockViewed`, `MarkLevelUpUnlockViewed`.
+//! Not yet: `GetLevelUpUnlockTypes`, `IsLevelUpUnlockViewed`, `MarkLevelUpUnlockViewed`.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -121,6 +129,35 @@ impl Units {
 }
 
 impl Units {
+    /// `FUN_1404b1290`: the unlocks of `system` at `level`, then at level -1, that apply to the player, sorted by
+    /// level; without `peek` they join this character's pending set (made if missing) and the level -1 ones the
+    /// viewed set. `None` for a system past 1, or without `peek` and a player.
+    fn unlocks_for_level(&self, level: u32, system: u32, peek: bool) -> mlua::Result<Option<Vec<u32>>> {
+        if system > 1 || (!peek && self.player().is_none()) {
+            return Ok(None);
+        }
+        let mut rows: Vec<&LevelUpUnlockRow> = self.level_up_unlocks.values().filter(|r| r.system == system).collect();
+        rows.sort_by_key(|r| r.id);
+        let mut listed = Vec::new();
+        for at in [level, u32::MAX] {
+            for row in rows.iter().filter(|r| r.level == at) {
+                if !self.unlock_applies(row)? {
+                    continue;
+                }
+                if !peek {
+                    let mut state = self.level_up_state.borrow_mut();
+                    state.pending.get_or_insert_with(BTreeSet::new).insert(row.id);
+                    if at == u32::MAX {
+                        state.viewed.insert(row.id);
+                    }
+                }
+                listed.push(*row);
+            }
+        }
+        listed.sort_by_key(|r| r.level);
+        Ok(Some(listed.into_iter().map(|r| r.id).collect()))
+    }
+
     /// `FUN_1404af7d0` for a `LevelUpUnlock.tbl` entry (any path, any class): with a prerequisite, false without a
     /// player, else the prerequisite checker (`FUN_1404a1ca0`, `DAT_140c659a0`) on the player. A prerequisite that
     /// needs a condition not built here raises.
@@ -164,6 +201,21 @@ pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 return Ok(MultiValue::new());
             }
             unlock_table(lua, &u, &row)?.into_lua_multi(lua)
+        })?,
+    )?;
+    // FUN_140703900: level and system default to 0; the third argument counts unless nil or false.
+    t.set(
+        "GetUnlocksForLevel",
+        lua.create_function(|lua, (level, system, peek): (Option<i64>, Option<i64>, mlua::Value)| {
+            let Some(u) = units(lua) else { return Ok(MultiValue::new()) };
+            let peek = !matches!(peek, mlua::Value::Nil | mlua::Value::Boolean(false));
+            let (level, system) = (level.unwrap_or(0) as u32, system.unwrap_or(0) as u32);
+            let Some(ids) = u.unlocks_for_level(level, system, peek)? else { return Ok(MultiValue::new()) };
+            let list = lua.create_table()?;
+            for (i, id) in ids.iter().enumerate() {
+                list.set(i + 1, unlock_table(lua, &u, &u.level_up_unlocks[id])?)?;
+            }
+            list.into_lua_multi(lua)
         })?,
     )?;
     // FUN_1407033e0.

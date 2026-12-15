@@ -190,4 +190,31 @@ mod pending {
         units.set_level_up_state(LevelUpState { viewed: BTreeSet::from([7]), pending: Some(BTreeSet::new()) });
         assert_eq!(format!("{:?}", rt.eval("t", LIST).unwrap()), r#"MultiValue([String("2:3 3:10 1:12 ")])"#);
     }
+
+    const FOR_LEVEL: &str = "require 'GameLib' local t = GameLib.GetUnlocksForLevel(...) \
+        if t == nil then return 'none' end local s = '' for i, u in ipairs(t) do s = s .. u.nId .. (u.bViewed and 'v' or '') .. ' ' end return s";
+
+    fn for_level(rt: &LuaRuntime, args: &str) -> String {
+        format!("{:?}", rt.eval("t", &format!("return (function(...) {FOR_LEVEL} end)({args})")).unwrap())
+    }
+
+    #[test]
+    fn unlocks_for_a_level_join_the_pending_set_unless_peeked() {
+        // 8 and 9 sit at level -1 (any level); 9 is the other system's.
+        let (rt, units) = runtime(&[row(8, 0, u32::MAX), row(9, 1, u32::MAX), row(10, 0, 12)]);
+        assert_eq!(for_level(&rt, "12, 0, true"), r#"MultiValue([String("1 10 8 ")])"#);
+        assert_eq!(units.level_up_state(), LevelUpState::default());
+
+        assert_eq!(for_level(&rt, "12, 0"), r#"MultiValue([String("1 10 8v ")])"#);
+        let state = units.level_up_state();
+        assert_eq!(state.pending, Some(BTreeSet::from([1, 8, 10])));
+        assert_eq!(state.viewed, BTreeSet::from([8]));
+
+        assert_eq!(for_level(&rt, "2, 1, false"), r#"MultiValue([String("6 9v ")])"#);
+        assert_eq!(for_level(&rt, "7, 0, 0"), r#"MultiValue([String("8v ")])"#);
+        assert_eq!(for_level(&rt, "1, 2"), r#"MultiValue([String("none")])"#);
+        units.set_player(None);
+        assert_eq!(for_level(&rt, "12, 0"), r#"MultiValue([String("none")])"#);
+        assert_eq!(for_level(&rt, "3, 0, true"), r#"MultiValue([String("2 8v ")])"#);
+    }
 }
