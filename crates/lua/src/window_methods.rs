@@ -9,7 +9,7 @@ pub(crate) const WINDOW_CLASS_METHODS: &[&str] = &[
     "AddObject", "AddObjectByWorldLocId", "AddPathIndicator", "AddQuestIndicator", "AddRegion",
     "AddRow", "AddTickerForm", "AddUnit", "AreAnyItemsNew", "AreButtonsLocked", "AssignBag",
     "AttachTab", "AttachWindow", "AttachWindowToNode", "BeginDoogie", "CanAssignBag",
-    "CanDropItemInBag", "CanRemoveBag", "CanZoomZone", "CenterOnPlayer", "ChangeArt", "Clear",
+    "CanDropItemInBag", "CanRemoveBag", "CanZoomZone", "ChangeArt", "Clear",
     "ClearHistoryStrings", "ClearInfo", "ClearText", "ClientPointToWorldLoc", "CollapseNode",
     "CreateOverlayType", "DeleteAll", "DeleteAllRowsAndColumns", "DeleteChildren", "DeleteNode",
     "DeleteRow", "DeleteRowsByData", "Detach", "DetachWindowFromNode", "DisableRemoval",

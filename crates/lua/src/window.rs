@@ -2545,6 +2545,29 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         }
         Ok(())
     });
+    // FUN_14052ed40 / FUN_14052e3d0: in the panning modes (1, 2) over a loaded zone, the pan becomes the player's
+    // map pixel (FUN_14052ab00 of `+0x520`) less half the drawn rect, held by FUN_14052e280; the drift (`+0x4e8`) is
+    // zeroed. **PROVISIONAL**: `+0x520` is the player's position as the map's frame update (FUN_14052a8c0,
+    // FUN_140529e90) last stored it; the current position stands in for it. That update also re-centres the map
+    // on the player whenever they move (FUN_14052e160, unless `+0x4c8` is set), which is not modelled.
+    m.add_method("CenterOnPlayer", |lua, this, _args: Variadic<Value>| {
+        if !is_zone_map(lua, this.0)? {
+            return Ok(());
+        }
+        let mode = zone_map_int(lua, this.0, "zone_map_mode", 3)?;
+        if mode >= 3 {
+            return Ok(());
+        }
+        let Some((row, client)) = zone_map_view(lua, this.0)? else { return Ok(()) };
+        let [x, _, z] = crate::unit::units(lua).map_or([0.0; 3], |u| u.player_position.get());
+        let (px, py) = zone_map_pixel(&row, client, mode, x, z);
+        let [l, t, r, b] = zone_map_drawn_rect(&row, client, mode);
+        let pan = (px as f32 - (r - l) as f32 * 0.5, py as f32 - (b - t) as f32 * 0.5);
+        let (pan_x, pan_y) = zone_map_clamp_pan(&row, client, mode, pan);
+        set_prop(lua, this.0, "zone_map_pan_x", Value::Number(pan_x.into()))?;
+        set_prop(lua, this.0, "zone_map_pan_y", Value::Number(pan_y.into()))?;
+        Ok(())
+    });
     // FUN_14052feb0: the continent's zones (the argument, -1 when absent), nothing for a window that is not a
     // zone map.
     m.add_method("GetContinentZoneInfo", |lua, this, args: Variadic<Value>| {
@@ -2588,8 +2611,8 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // for a window that is not a zone map. With no zone loaded (and, in the Continent mode, no continent) the point
     // is the world's minimum corner `DAT_140c7d6c0`, which a static initializer (at 0x1409421a0) sets to
     // `-(32768, 2048, 32768)` from `DAT_140c461c8` / `DAT_140c46228`. Over a loaded zone, only the Scaled mode (3)
-    // is built ([`scaled_world_loc`]): Panning and SuperPanning add the pan (`+0x4e0`), the Continent mode reads
-    // the continent (`+0x4a8`), and World / SolarSystem read a map size FUN_14052b440 never sets.
+    // is built for the modes 1..3 ([`zone_map_world_loc`]; the panning modes over the pan `CenterOnPlayer` sets): the
+    // Continent mode reads the continent (`+0x4a8`), and World / SolarSystem read a map size FUN_14052b440 never sets.
     m.add_method("GetWorldLocAtPoint", |lua, this, args: Variadic<Value>| {
         let Some((x, z)) = world_loc_at(lua, this.0, int_arg(args.first()), int_arg(args.get(1)))? else {
             return Ok(Value::Nil);
@@ -2646,18 +2669,10 @@ fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::Result<Optio
     let loc = match (mode, zone) {
         (4, _) if had_zone => None,
         (4, _) | (_, None) => Some((-32768.0, -32768.0)),
-        (3, Some(zone)) => {
-            let row = crate::unit::units(lua).and_then(|u| u.map_zones().get(zone).cloned());
-            let client = laid_out(lua, id, |_, w| {
-                [w.client.left - w.rect.left, w.client.top - w.rect.top, w.client.right - w.rect.left,
-                    w.client.bottom - w.rect.top]
-                    .map(|v| v as i32)
-            })?;
-            match (row, client) {
-                (Some(row), Some(client)) => Some(scaled_world_loc(&row, client, px, py)),
-                _ => Some((-32768.0, -32768.0)),
-            }
-        }
+        (1..=3, Some(_)) => match zone_map_view(lua, id)? {
+            Some((row, client)) => Some(zone_map_world_loc(&row, client, mode, zone_map_pan(lua, id)?, px, py)),
+            None => Some((-32768.0, -32768.0)),
+        },
         _ => None,
     };
     loc.map(Some).ok_or_else(|| {
@@ -2668,50 +2683,144 @@ fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::Result<Optio
     })
 }
 
-/// FUN_14052af60 in the Scaled mode (3) over the loaded zone `row`, for the point (`px`, `py`) and the window's client
-/// rect `client` (`+0x2cc..+0x2d8`, in window coordinates).
-///
-/// - The zone's edges (`FUN_14044a3b0`) are `W` wide and `D` deep; the map is 2048 pixels on its longer side, so a
-///   pixel is `max(W, D) / 2048` world units (`FUN_14052b130`, which takes `W` when `D <= W`), and the zone covers
-///   the centred rect `[m, 2048 - m)` with `m = (int)((2048 - size / scale) / 2)` per axis (`FUN_14052b810`).
-/// - `FUN_14052b440` centres that rect in the client rect when it fits; when it does not, it letterboxes the client
-///   rect to the map's aspect, keeping the margin (not the client's left / top plus the margin) as the new left or
-///   top, as the client does.
-/// - The scale is divided by the drawn rect's longer side over 2048, and the point's offset from the drawn rect's
-///   top-left corner, times the scale, is added to the zone's minimum hex corner (`FUN_14044a2d0`).
-pub(crate) fn scaled_world_loc(row: &crate::map_zone::MapZoneRow, client: [i32; 4], px: i32, py: i32) -> (f32, f32) {
+/// The world units per map pixel over the loaded zone `row` (`FUN_14052b130`): the zone's edges
+/// (`FUN_14044a3b0`) are `W` wide and `D` deep, and the map is 2048 pixels on its longer side, so a pixel is
+/// `max(W, D) / 2048` (it takes `W` when `D <= W`).
+fn zone_map_base_scale(row: &crate::map_zone::MapZoneRow) -> f32 {
     let [west, north, east, south] = crate::map_zone::zone_edges(row);
     let (w, d) = (east - west, south - north);
-    let mut scale = if d <= w { w * (1.0 / 2048.0) } else { d * (1.0 / 2048.0) };
+    if d <= w { w * (1.0 / 2048.0) } else { d * (1.0 / 2048.0) }
+}
+
+/// The zone's size in map pixels (`FUN_14052b810`): it covers the centred rect `[m, 2048 - m)` with
+/// `m = (int)((2048 - size / scale) / 2)` per axis.
+fn zone_map_size(row: &crate::map_zone::MapZoneRow) -> (i32, i32) {
+    let [west, north, east, south] = crate::map_zone::zone_edges(row);
+    let scale = zone_map_base_scale(row);
+    let mx = ((2048.0 - (east - west) * (1.0 / scale)) * 0.5) as i32;
+    let my = ((2048.0 - (south - north) * (1.0 / scale)) * 0.5) as i32;
+    (2048 - 2 * mx, 2048 - 2 * my)
+}
+
+/// The rect the zone is drawn in (`FUN_14052b440`), from the window's client rect `client` (`+0x2cc..+0x2d8`, in
+/// window coordinates), in the display modes 1..3. In the panning modes (1, 2), and in the Scaled mode (3) when the
+/// zone's map size fits both ways, the rect is centred on each axis it fits on and keeps the client's edges on the
+/// others. When it does not fit in the Scaled mode, the client rect is letterboxed to the map's aspect, keeping the
+/// margin (not the client's left / top plus the margin) as the new left or top, as the client does.
+fn zone_map_drawn_rect(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64) -> [i32; 4] {
     let [mut l, mut t, mut r, mut b] = client;
-    if r > l && b > t && east > west && south > north {
-        let mx = ((2048.0 - w * (1.0 / scale)) * 0.5) as i32;
-        let my = ((2048.0 - d * (1.0 / scale)) * 0.5) as i32;
-        let (map_w, map_h) = (2048 - 2 * mx, 2048 - 2 * my);
-        if map_w <= r - l && map_h <= b - t {
+    let [west, north, east, south] = crate::map_zone::zone_edges(row);
+    if r <= l || b <= t || east <= west || south <= north {
+        return client;
+    }
+    let (map_w, map_h) = zone_map_size(row);
+    if mode < 3 || (map_w <= r - l && map_h <= b - t) {
+        if map_w <= r - l {
             l += ((r - l) - map_w) / 2;
             r = l + map_w;
+        }
+        if map_h <= b - t {
             t += ((b - t) - map_h) / 2;
             b = t + map_h;
-        } else {
-            let (cw, ch) = ((r - l) as f32, (b - t) as f32);
-            let aspect = (1.0 / map_h as f32) * map_w as f32;
-            if cw / ch > aspect {
-                l = ((cw - (1.0 / map_h as f32) * ch * map_w as f32) * 0.5) as i32;
-                r -= l;
-            } else if cw / ch < aspect {
-                t = ((ch - (cw / map_w as f32) * map_h as f32) * 0.5) as i32;
-                b -= t;
-            }
+        }
+    } else {
+        let (cw, ch) = ((r - l) as f32, (b - t) as f32);
+        let aspect = (1.0 / map_h as f32) * map_w as f32;
+        if cw / ch > aspect {
+            l = ((cw - (1.0 / map_h as f32) * ch * map_w as f32) * 0.5) as i32;
+            r -= l;
+        } else if cw / ch < aspect {
+            t = ((ch - (cw / map_w as f32) * map_h as f32) * 0.5) as i32;
+            b -= t;
         }
     }
-    if r - l < b - t {
-        scale /= (b - t) as f32 / 2048.0;
-    } else {
-        scale /= (r - l) as f32 / 2048.0;
+    [l, t, r, b]
+}
+
+/// The drawn rect's top-left corner and the world units per pixel in the display modes 1..3, as `FUN_14052af60`
+/// sets them up: the Scaled mode (3) divides the base scale by the drawn rect's longer side over 2048; the panning
+/// modes (1, 2) move the corner by the pan (`+0x4e0`, truncated to integers), and SuperPanning (1) halves the scale.
+fn zone_map_frame(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, pan: (f32, f32)) -> (i32, i32, f32) {
+    let [l, t, r, b] = zone_map_drawn_rect(row, client, mode);
+    let mut scale = zone_map_base_scale(row);
+    match mode {
+        3 if r - l < b - t => (l, t, scale / ((b - t) as f32 / 2048.0)),
+        3 => (l, t, scale / ((r - l) as f32 / 2048.0)),
+        _ => {
+            if mode == 1 {
+                scale *= 0.5;
+            }
+            (l - pan.0 as i32, t - pan.1 as i32, scale)
+        }
     }
+}
+
+/// FUN_14052af60 in the display modes 1..3 over the loaded zone `row`: the point's offset from the drawn rect's
+/// corner ([`zone_map_frame`]), times the scale, added to the zone's minimum hex corner (`FUN_14044a2d0`).
+pub(crate) fn zone_map_world_loc(
+    row: &crate::map_zone::MapZoneRow,
+    client: [i32; 4],
+    mode: i64,
+    pan: (f32, f32),
+    px: i32,
+    py: i32,
+) -> (f32, f32) {
+    let (l, t, scale) = zone_map_frame(row, client, mode, pan);
     let (ox, oz) = crate::map_zone::hex_corner(row.hex_min.0, row.hex_min.1);
     (ox + (px - l) as f32 * scale, oz + (py - t) as f32 * scale)
+}
+
+/// FUN_14052ab00 in the panning modes (1, 2): the map pixel of the world location (`x`, `z`), from the drawn rect's
+/// unpanned corner, rounded half up.
+fn zone_map_pixel(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, x: f32, z: f32) -> (i32, i32) {
+    let [l, t, _, _] = zone_map_drawn_rect(row, client, mode);
+    let mut scale = zone_map_base_scale(row);
+    if mode == 1 {
+        scale *= 0.5;
+    }
+    let (ox, oz) = crate::map_zone::hex_corner(row.hex_min.0, row.hex_min.1);
+    (((x - ox) * (1.0 / scale) + 0.5) as i32 + l, ((z - oz) * (1.0 / scale) + 0.5) as i32 + t)
+}
+
+/// FUN_14052e280: the pan held to `[0, map size - drawn size]` per axis (the map size from `FUN_14052b810`, doubled
+/// in SuperPanning), the upper bound first.
+fn zone_map_clamp_pan(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, pan: (f32, f32)) -> (f32, f32) {
+    let (mut w, mut h) = zone_map_size(row);
+    if mode == 1 {
+        w *= 2;
+        h *= 2;
+    }
+    let [l, t, r, b] = zone_map_drawn_rect(row, client, mode);
+    let (max_x, max_y) = ((w as f32) - (r - l) as f32, (h as f32) - (b - t) as f32);
+    let x = if max_x <= pan.0 { max_x } else { pan.0 };
+    let y = if max_y <= pan.1 { max_y } else { pan.1 };
+    (if 0.0 <= x { x } else { 0.0 }, if 0.0 <= y { y } else { 0.0 })
+}
+
+/// The loaded zone's row and the window's client rect, when both are known.
+fn zone_map_view(lua: &Lua, id: WindowId) -> mlua::Result<Option<(crate::map_zone::MapZoneRow, [i32; 4])>> {
+    let zone = match get_prop(lua, id, "zone_map_zone")? {
+        Value::Integer(z) => u32::try_from(z).ok(),
+        _ => None,
+    };
+    let Some(row) = zone.and_then(|z| crate::unit::units(lua).and_then(|u| u.map_zones().get(z).cloned())) else {
+        return Ok(None);
+    };
+    let client = laid_out(lua, id, |_, w| {
+        [w.client.left - w.rect.left, w.client.top - w.rect.top, w.client.right - w.rect.left, w.client.bottom - w.rect.top]
+            .map(|v| v as i32)
+    })?;
+    Ok(client.map(|c| (row, c)))
+}
+
+/// The pan (`+0x4e0`, `+0x4e4`), zero from the constructor.
+fn zone_map_pan(lua: &Lua, id: WindowId) -> mlua::Result<(f32, f32)> {
+    let f = |v: Value| match v {
+        Value::Number(n) => n as f32,
+        Value::Integer(n) => n as f32,
+        _ => 0.0,
+    };
+    Ok((f(get_prop(lua, id, "zone_map_pan_x")?), f(get_prop(lua, id, "zone_map_pan_y")?)))
 }
 
 /// Whether `id` is a zone map window (`FUN_14052e9b0`).

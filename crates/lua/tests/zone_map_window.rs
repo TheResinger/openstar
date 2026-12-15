@@ -1,6 +1,7 @@
 //! The `ZoneMapWindow` class: `CreateOverlayType` (`FUN_140531cb0`), the display mode (`FUN_140531000`,
 //! `FUN_140530dd0`, `FUN_140530ec0`, `FUN_140530f60`), `SetZone` (`FUN_14052ea60`), `GetWorldLocAtPoint`
-//! (`FUN_140531360`), `GetHexAtPoint` (`FUN_140531050`) and `GetContinentZoneInfo` (`FUN_14052feb0`).
+//! (`FUN_140531360`), `GetHexAtPoint` (`FUN_140531050`), `CenterOnPlayer` (`FUN_14052ed40`) and
+//! `GetContinentZoneInfo` (`FUN_14052feb0`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -30,6 +31,11 @@ const FORMS: &str = r#"<Forms>
 </Forms>"#;
 
 fn runtime() -> LuaRuntime {
+    runtime_at([0.0; 3])
+}
+
+/// A runtime whose player stands at `pos`.
+fn runtime_at(pos: [f32; 3]) -> LuaRuntime {
     let mut rt = LuaRuntime::new().unwrap();
     let zone = |id: u32, continent: u32, parent: u32, name: &str| MapZoneRow {
         id,
@@ -51,7 +57,9 @@ fn runtime() -> LuaRuntime {
         HashMap::from([(1, 4), (2, 5), (3, 0)]),
         HashMap::new(),
     );
-    rt.attach_units(Rc::new(Units::new(Formulas::from_rows([])).with_map_zones(zones)));
+    let units = Units::new(Formulas::from_rows([])).with_map_zones(zones);
+    units.set_player_position(pos);
+    rt.attach_units(Rc::new(units));
     let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
     let res = Rc::new(RefCell::new(UiResources::empty()));
     let files = Files(HashMap::from([("UI/Test/Test.xml".to_owned(), FORMS.to_owned())]));
@@ -132,9 +140,43 @@ fn world_loc_projects_through_a_loaded_zone_in_the_scaled_mode() {
         "MultiValue([Integer(2), Integer(3), Nil])"
     );
 
-    // Panning needs the pan, which is not modelled.
-    let err = rt.eval("t", "local m = W:FindChild('Map') m:SetDisplayMode(2) m:GetWorldLocAtPoint(0, 0)").unwrap_err();
-    assert!(err.to_string().contains("display mode 2 over a loaded zone is not implemented (client FUN_14052af60)"), "{err}");
+    // The World mode reads a map size the client never sets.
+    let err = rt.eval("t", "local m = W:FindChild('Map') m:SetDisplayMode(5) m:GetWorldLocAtPoint(0, 0)").unwrap_err();
+    assert!(err.to_string().contains("display mode 5 over a loaded zone is not implemented (client FUN_14052af60)"), "{err}");
+}
+
+#[test]
+fn the_panning_modes_project_from_the_pan() {
+    // The 1828 x 2048 map does not fit the 200 x 200 client, so the drawn rect is the client; a pixel is
+    // 609.68 / 2048 = 0.2977 world units in Panning and half that in SuperPanning. The pan starts at 0.
+    let rt = runtime();
+    assert_eq!(
+        eval(&rt, "local m = W:FindChild('Map') m:SetZone(12) m:SetDisplayMode(2) local p = m:GetWorldLocAtPoint(100, 100) \
+            m:SetDisplayMode(1) local q = m:GetWorldLocAtPoint(100, 100) \
+            return string.format('%.2f %.2f %.2f %.2f', p.x, p.z, q.x, q.z)"),
+        r#"MultiValue([String("-32770.23 -32765.94 -32785.11 -32780.82")])"#
+    );
+}
+
+#[test]
+fn center_on_player_pans_the_player_to_the_middle() {
+    // The zone's minimum hex corner is (-32800, -32795.71); the player stands 300 and 400 units in, and lands
+    // within the pixel the client rounds to.
+    let rt = runtime_at([-32500.0, 0.0, -32395.71]);
+    assert_eq!(
+        eval(&rt, "local m = W:FindChild('Map') m:SetZone(12) m:SetDisplayMode(2) m:CenterOnPlayer() \
+            local p = m:GetWorldLocAtPoint(100, 100) \
+            m:SetDisplayMode(3) m:CenterOnPlayer() local s = m:GetWorldLocAtPoint(100, 100) \
+            return string.format('%.1f %.1f %.2f', p.x, p.z, s.x)"),
+        r#"MultiValue([String("-32499.9 -32395.6 -32525.64")])"#
+    );
+    // At the zone's corner the pan would be negative, and is held at 0.
+    let rt = runtime_at([-32800.0, 0.0, -32795.71]);
+    assert_eq!(
+        eval(&rt, "local m = W:FindChild('Map') m:SetZone(12) m:SetDisplayMode(2) m:CenterOnPlayer() \
+            local p = m:GetWorldLocAtPoint(100, 100) return string.format('%.2f %.2f', p.x, p.z)"),
+        r#"MultiValue([String("-32770.23 -32765.94")])"#
+    );
 }
 
 #[test]
