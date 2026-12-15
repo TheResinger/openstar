@@ -75,6 +75,8 @@ pub struct QuestRow {
     pub cash_override: u32,
     /// `quest2DifficultyId` (`+0x11c`).
     pub difficulty: u32,
+    /// `reward_xpOverride` (`+0x40`).
+    pub xp_override: u32,
 }
 
 /// A `Quest2Reward.tbl` row (the quest's reward list, `quest + 0x50`).
@@ -101,6 +103,16 @@ pub struct QuestDifficultyRow {
     pub cash: f32,
     /// `repRewardMultiplier` (`+0x0c`).
     pub rep: f32,
+}
+
+/// A `LevelDifferentialAttribute.tbl` row, as `FUN_1404ccce0` keeps it (`DAT_140c65a10`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LevelDifferentialRow {
+    pub id: u32,
+    /// `levelDifferentialValue`: a quest's `conLevel` minus the player's level.
+    pub value: i32,
+    /// `questXpMultiplier`.
+    pub quest_xp: f32,
 }
 
 /// What the quest rewards read of a `Faction2.tbl` row.
@@ -199,6 +211,10 @@ pub struct QuestData {
     pub difficulties: HashMap<u32, QuestDifficultyRow>,
     /// `Faction2.tbl` rows by ID, for the reputation rewards.
     pub factions: HashMap<u32, RewardFaction>,
+    /// `XpPerLevel.tbl`'s `baseQuestXpPerLevel` (`+0x08`) by ID (the level).
+    pub quest_xp_per_level: HashMap<u32, u32>,
+    /// `LevelDifferentialAttribute.tbl` in table order.
+    pub level_differentials: Vec<LevelDifferentialRow>,
 }
 
 /// The text ID of [`QuestData::pvp_prefix`].
@@ -449,6 +465,40 @@ impl Units {
             }
         }
         (total, completed)
+    }
+
+    /// `Quest:CalcRewardXP` (`FUN_1405534b0`): the XP the quest gives the player.
+    ///
+    /// The level differential (`DAT_140c65a10` vtable `+0x10`) is the quest's `conLevel` minus the player's level
+    /// (`unit + 0x3c`, else `+0x38`), clamped to the table's least and greatest `levelDifferentialValue`; it names
+    /// the `LevelDifferentialAttribute` row with that value (ID 1 when none has it), used only when its ID is under
+    /// 10. With that row, the `XpPerLevel` row of `conLevel` and the `Quest2Difficulty` row, the XP is
+    /// `reward_xpOverride` when set, else `baseQuestXpPerLevel * xpMultiplier * questXpMultiplier` truncated; 0
+    /// when any is missing.
+    pub fn quest_reward_xp(&self, quest: u32) -> i64 {
+        let data = &self.quest_data;
+        let Some(row) = data.quests.get(&quest) else { return 0 };
+        let Some(player) = self.player().and_then(|p| self.get(p)) else { return 0 };
+        let level = if player.scaled_level != 0 { player.scaled_level } else { player.level };
+        let Some(&base) = data.quest_xp_per_level.get(&row.con_level) else { return 0 };
+        let rows = &data.level_differentials;
+        let (min, max) = rows.iter().fold((i32::MAX, i32::MIN), |(lo, hi), r| (lo.min(r.value), hi.max(r.value)));
+        let mut diff = (row.con_level as i32).wrapping_sub(level as i32);
+        if diff >= min {
+            diff = diff.min(max);
+        } else {
+            diff = min;
+        }
+        let id = rows.iter().find(|r| r.value == diff).map_or(1, |r| r.id);
+        if id >= 10 {
+            return 0;
+        }
+        let Some(attr) = rows.iter().find(|r| r.id == id) else { return 0 };
+        let Some(difficulty) = data.difficulties.get(&row.difficulty) else { return 0 };
+        if row.xp_override != 0 {
+            return (row.xp_override as i32).into();
+        }
+        (base as f32 * difficulty.xp * attr.quest_xp) as i32 as i64
     }
 
     /// `FUN_140552f50`: whether the quest has an active entry (`mgr + 0x08`).

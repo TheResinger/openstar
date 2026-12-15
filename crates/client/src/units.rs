@@ -44,6 +44,7 @@ const QUEST2: &str = "ClientData://DB/Quest2.tbl";
 const QUEST_OBJECTIVE: &str = "ClientData://DB/QuestObjective.tbl";
 const QUEST2_REWARD: &str = "ClientData://DB/Quest2Reward.tbl";
 const QUEST2_DIFFICULTY: &str = "ClientData://DB/Quest2Difficulty.tbl";
+const LEVEL_DIFFERENTIAL: &str = "ClientData://DB/LevelDifferentialAttribute.tbl";
 const EPISODE: &str = "ClientData://DB/Episode.tbl";
 const EPISODE_QUEST: &str = "ClientData://DB/EpisodeQuest.tbl";
 const QUEST_CATEGORY: &str = "ClientData://DB/QuestCategory.tbl";
@@ -1249,7 +1250,8 @@ fn path_locations(fs: &FileSystem, data: &mut openstar_lua::path_episode::PathDa
 /// (`openstar_lua::quest_log`).
 fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
     use openstar_lua::quest_log::{
-        EpisodeQuestRow, QuestData, QuestDifficultyRow, QuestObjectiveRow, QuestRewardRow, QuestRow,
+        EpisodeQuestRow, LevelDifferentialRow, QuestData, QuestDifficultyRow, QuestObjectiveRow, QuestRewardRow,
+        QuestRow,
     };
     let mut data = QuestData::default();
     if let Some(t) = table(fs, QUEST2) {
@@ -1270,9 +1272,10 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             "quest2SubTypeId",
             "reward_cashOverride",
             "quest2DifficultyId",
+            "reward_xpOverride",
         ];
         if let Some(
-            [id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type, cash, difficulty],
+            [id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type, cash, difficulty, xp],
         ) = columns(&t, QUEST2, cols)
         {
             for r in 0..t.row_count {
@@ -1287,6 +1290,7 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     sub_type: t.u32(r, sub_type),
                     cash_override: t.u32(r, cash),
                     difficulty: t.u32(r, difficulty),
+                    xp_override: t.u32(r, xp),
                 };
                 data.quests.insert(t.u32(r, id), row);
             }
@@ -1304,6 +1308,19 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     flags: t.u32(r, flags),
                 });
             }
+        }
+    }
+    if let Some(t) = table(fs, XP_PER_LEVEL) {
+        if let Some([id, xp]) = columns(&t, XP_PER_LEVEL, ["ID", "baseQuestXpPerLevel"]) {
+            data.quest_xp_per_level = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, xp))).collect();
+        }
+    }
+    if let Some(t) = table(fs, LEVEL_DIFFERENTIAL) {
+        let cols = ["ID", "levelDifferentialValue", "questXpMultiplier"];
+        if let Some([id, value, xp]) = columns(&t, LEVEL_DIFFERENTIAL, cols) {
+            data.level_differentials = (0..t.row_count)
+                .map(|r| LevelDifferentialRow { id: t.u32(r, id), value: t.u32(r, value) as i32, quest_xp: t.f32(r, xp) })
+                .collect();
         }
     }
     if let Some(t) = table(fs, QUEST2_DIFFICULTY) {

@@ -555,3 +555,42 @@ fn reward_data_offers_the_choices_the_player_can_use_and_sums_reputation() {
     assert_eq!(eval(&rt, "return Describe(Q201)"), ["String(\"10:1:item500:1 | 0:3:cur1:77\")"]);
     assert_eq!(eval(&rt, "return Describe(Q202)"), ["String(\" | \")"]);
 }
+
+#[test]
+fn reward_xp_scales_by_difficulty_and_level_differential() {
+    use openstar_lua::quest_log::{LevelDifferentialRow, QuestDifficultyRow};
+    use openstar_lua::{LuaQuest, UnitState};
+
+    let mut d = QuestData::default();
+    d.quests.insert(300, QuestRow { con_level: 10, difficulty: 2, ..QuestRow::default() });
+    d.quests.insert(301, QuestRow { con_level: 10, difficulty: 2, xp_override: 55, ..QuestRow::default() });
+    d.quests.insert(302, QuestRow { con_level: 11, difficulty: 2, ..QuestRow::default() });
+    d.quests.insert(303, QuestRow { con_level: 10, difficulty: 9, xp_override: 55, ..QuestRow::default() });
+    d.difficulties.insert(2, QuestDifficultyRow { xp: 1.5, ..QuestDifficultyRow::default() });
+    d.quest_xp_per_level.insert(10, 1000);
+    // Differentials -1 (ID 1), 0 (ID 2) and 1 (ID 3); a quest further above clamps to 1.
+    d.level_differentials = vec![
+        LevelDifferentialRow { id: 1, value: -1, quest_xp: 0.5 },
+        LevelDifferentialRow { id: 2, value: 0, quest_xp: 1.0 },
+        LevelDifferentialRow { id: 3, value: 1, quest_xp: 1.25 },
+    ];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    units.insert(1, UnitState { level: 5, ..UnitState::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    let g = rt.lua().globals();
+    for q in [300, 301, 302, 303] {
+        g.set(format!("Q{q}"), LuaQuest(q)).unwrap();
+    }
+    // Level 5: +5 clamps to 1 (x1.25); the override wins; con level 11 has no XpPerLevel row; no difficulty row.
+    assert_eq!(
+        eval(&rt, "return Q300:CalcRewardXP(), Q301:CalcRewardXP(), Q302:CalcRewardXP(), Q303:CalcRewardXP()"),
+        ["Integer(1875)", "Integer(55)", "Integer(0)", "Integer(0)"]
+    );
+    // Scaled to level 10: differential 0 (x1.0); at 11, -1 (x0.5).
+    units.update(1, |u| u.scaled_level = 10);
+    assert_eq!(eval(&rt, "return Q300:CalcRewardXP()"), ["Integer(1500)"]);
+    units.update(1, |u| u.scaled_level = 11);
+    assert_eq!(eval(&rt, "return Q300:CalcRewardXP()"), ["Integer(750)"]);
+}

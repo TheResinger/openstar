@@ -146,6 +146,8 @@ impl UserData for LuaQuest {
             Ok(units(lua).is_some_and(|u| u.quest_optional_for(q.0, episode)))
         });
         m.add_method("GetRewardData", |lua, q, ()| reward_data(lua, q.0));
+        // FUN_140665a90 -> FUN_1405534b0.
+        m.add_method("CalcRewardXP", |lua, q, ()| Ok(units(lua).map_or(0, |u| u.quest_reward_xp(q.0))));
         // FUN_140668ff0: `questCategoryId` (1 for 0) looked up in the manager's categories (`FUN_1405a9420`).
         m.add_method("GetCategory", |lua, q, ()| {
             let Some(u) = units(lua) else { return Ok(None) };
@@ -317,7 +319,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("CanCompleteObjective", 0x140668c10),
     ("GetSpell", 0x140668cc0),
     ("ShowHintArrow", 0x140668e00),
-    ("CalcRewardXP", 0x140665a90),
     ("GetColoredDifficulty", 0x140665be0),
     ("GetQuestItemCount", 0x140668570),
     ("GetQuestItemData", 0x140668600),
