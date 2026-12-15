@@ -24,13 +24,22 @@
 //! (`FUN_140644d30`) other than 5 and 46, and a `prerequisiteId` of 0 or one the player passes, its category and
 //! all the categories above it.
 //!
-//! Not yet: the `Game.Achievement` objects and the rest of `AchievementsLib`, and the events `FUN_140643f00` fires
+//! Each completed record applied also pushes its id onto the recent list (`mgr + 0x100`) when the row lacks `flags`
+//! bit 1 and its root category is not 5 or 46, duplicates included, and the list is sorted newest first
+//! (`0x140642c30`). `GetRecentCompletedAchievements(nMax = 5, bGuild)` (`FUN_14074d090`) walks it, skipping ids no
+//! longer in the map or of the other kind, and returns up to `nMax` `Game.Achievement` objects.
+//!
+//! `Game.Achievement` wraps the manager's static entry for a row (`mgr + 0x18`, `0x30` bytes: the row, its parent
+//! tier and its first child tier in table order, linked at load from `achievementIdParentTier`).
+//!
+//! Not yet: the other `Game.Achievement` methods (the counts, the checklists, the date, the rewards), the rest of
+//! `AchievementsLib`, and the events `FUN_140643f00` fires
 //! (`AlertAchievement`, `AchievementGranted`, `TradeskillAchievementUpdate`, `TradeskillAchievementComplete`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AchievementRecord, AnyMessage};
 
 use crate::module::ApiModule;
@@ -49,6 +58,30 @@ pub struct AchievementRow {
     pub perc_to_show: f32,
     /// `prerequisiteId` (`+0x34`).
     pub prerequisite: u32,
+    /// `achievementTypeId` (`+0x04`).
+    pub type_id: u32,
+    /// `objectId` (`+0x24`).
+    pub object_id: u32,
+    /// `achievementIdParentTier` (`+0x44`).
+    pub parent_tier: u32,
+    /// `localizedTextIdTitle` (`+0x14`), `localizedTextIdDesc` (`+0x18`) and `localizedTextIdProgress` (`+0x1c`).
+    pub texts: [u32; 3],
+}
+
+/// `FUN_1406428d0`: the kind of progress an `achievementTypeId` keeps; 1, 3 and 5 are checklists.
+pub fn progress_kind(type_id: u32) -> u32 {
+    match type_id {
+        5..=9 | 0x10 | 0x1c | 0x50 | 0x65 | 0x68 | 0x79 | 0x8c | 0x8d => 1,
+        0xd | 0x26..=0x28 | 0x2c | 0x2f | 0x31 | 0x33 => 5,
+        0x16 => 3,
+        0x25 | 0x2a | 0x35 | 0x37 | 0x41 | 0x42 | 0x45 | 0x46 | 0x49 | 0x4a | 0x52 | 0x60 | 0x6a..=0x6d | 0x72
+        | 0x86 | 0x9d => 4,
+        0x2d | 0x34 | 0x4c | 0x4d | 0x75 => 7,
+        0x36 | 0x40 | 0x5e | 0x66 | 0x6f | 0x70 | 0x76 | 0x8a | 0x8b => 8,
+        99 => 2,
+        0x74 => 9,
+        _ => 0,
+    }
 }
 
 /// An `AchievementCategory.tbl` row.
@@ -99,6 +132,12 @@ pub struct AchievementState {
     pub categories: HashMap<u32, AchievementCategoryRow>,
     /// `mgr + 0x88`: the category tree's roots.
     pub tree: Vec<CategoryNode>,
+    /// The first child tier of each row, in table order (`entry + 0x10`).
+    pub child_tier: HashMap<u32, u32>,
+    /// The rows' texts, by text id.
+    pub texts: HashMap<u32, String>,
+    /// `mgr + 0x100`: the recently completed achievements, newest first.
+    pub recent: Vec<u32>,
 }
 
 /// `FUN_140644c60`: the node of `id` in `roots`, made (with its parents) if missing; `None` when a row is missing.
@@ -159,7 +198,21 @@ impl AchievementState {
             let (points, guild) = row.points();
             let total = if guild { &mut self.guild_points } else { &mut self.points };
             *total = total.wrapping_add(points);
+            if row.flags & 2 == 0 && !matches!(self.root_category(row.category), 5 | 0x2e) {
+                self.recent.push(id);
+                // `0x140642c30`: the later completion first. PROVISIONAL: ties keep their order (a stable sort).
+                let time = |id: &u32| self.progress.get(id).map_or(0, |r| r.value_c);
+                let mut recent = std::mem::take(&mut self.recent);
+                recent.sort_by_key(|id| std::cmp::Reverse(time(id)));
+                self.recent = recent;
+            }
         }
+    }
+
+    /// The text of the row's `slot`th text id (title, description, progress).
+    fn text(&self, id: u32, slot: usize) -> String {
+        let Some(row) = self.rows.get(&id) else { return String::new() };
+        self.texts.get(&row.texts[slot]).cloned().unwrap_or_default()
     }
 }
 
@@ -170,9 +223,17 @@ impl Units {
     /// The `Achievement.tbl` rows.
     /// Like the manager's creation (`FUN_14048c540`), the rows whose `percCompletionToShow` is not above 0 get an
     /// empty entry.
-    pub fn with_achievements(self, rows: HashMap<u32, AchievementRow>) -> Units {
+    /// The rows in table order: a row's child tier is the first row naming it as `achievementIdParentTier`.
+    pub fn with_achievements(self, rows: impl IntoIterator<Item = (u32, AchievementRow)>) -> Units {
         {
+            let rows: Vec<(u32, AchievementRow)> = rows.into_iter().collect();
             let mut a = self.achievements.borrow_mut();
+            for (id, row) in &rows {
+                if row.parent_tier != 0 {
+                    a.child_tier.entry(row.parent_tier).or_insert(*id);
+                }
+            }
+            let rows: HashMap<u32, AchievementRow> = rows.into_iter().collect();
             for (&id, row) in &rows {
                 if row.perc_to_show <= 0.0 {
                     if let Ok(achievement_id) = u16::try_from(id) {
@@ -182,6 +243,12 @@ impl Units {
             }
             a.rows = rows;
         }
+        self
+    }
+
+    /// The texts the rows name.
+    pub fn with_achievement_texts(self, texts: HashMap<u32, String>) -> Units {
+        self.achievements.borrow_mut().texts = texts;
         self
     }
 
@@ -272,6 +339,7 @@ impl ApiModule for AchievementsLib {
             lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.achievement_points().0)))?,
         )?;
         t.set("GetAchievementCategoryTree", lua.create_function(category_tree)?)?;
+        t.set("GetRecentCompletedAchievements", lua.create_function(recent_completed)?)?;
         crate::catalog::set_library_constants(lua, &t, "AchievementsLib")?;
         Ok(t)
     }
@@ -310,4 +378,115 @@ fn category_tree(lua: &Lua, guild: Value) -> mlua::Result<Table> {
         out.raw_push(ct)?;
     }
     Ok(out)
+}
+
+/// `AchievementsLib.GetRecentCompletedAchievements(nMax = 5, bGuild)` (`FUN_14074d090`).
+fn recent_completed(lua: &Lua, (max, guild): (Option<i64>, Value)) -> mlua::Result<Table> {
+    let max = max.unwrap_or(5);
+    let guild = !matches!(guild, Value::Nil | Value::Boolean(false));
+    let out = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    let a = u.achievements.borrow();
+    let mut n = 0;
+    for &id in &a.recent {
+        if n >= max {
+            break;
+        }
+        let Some(row) = a.progress.contains_key(&id).then(|| a.rows.get(&id)).flatten() else { continue };
+        if (row.flags & 4 != 0) == guild {
+            out.raw_push(Achievement(id))?;
+            n += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// `Game.Achievement`: an `Achievement.tbl` row's static entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Achievement(pub u32);
+
+/// The `Game.Achievement` methods not built here.
+const NOT_BUILT: &[(&str, u64)] = &[
+    ("GetCategory", 0x140693b00),
+    ("GetCategoryFullName", 0x140693c00),
+    ("GetGroup", 0x140693d70),
+    ("GetSubGroupId", 0x140693e70),
+    ("GetSubGroup", 0x140693ef0),
+    ("GetTradeskillLayout", 0x140693ff0),
+    ("GetDateCompleted", 0x140694400),
+    ("GetWorldZoneId", 0x140694700),
+    ("GetNumCompleted", 0x140694800),
+    ("GetNumNeeded", 0x1406948a0),
+    ("GetChecklistItems", 0x140694a00),
+    ("GetRewards", 0x140694ee0),
+    ("GetTradeskillRewards", 0x140694fe0),
+    ("GetTradeskillSchematicsRequired", 0x140695720),
+];
+
+impl Achievement {
+    fn row(&self, lua: &Lua) -> Option<AchievementRow> {
+        units(lua).and_then(|u| u.achievements.borrow().rows.get(&self.0).copied())
+    }
+
+    fn text(&self, lua: &Lua, slot: usize) -> String {
+        units(lua).map_or_else(String::new, |u| u.achievements.borrow().text(self.0, slot))
+    }
+
+    /// `FUN_140643ea0`: the progress entry, if the map has one.
+    fn completion(&self, lua: &Lua) -> Option<u64> {
+        units(lua).and_then(|u| u.achievements.borrow().progress.get(&self.0).map(|r| r.value_c))
+    }
+
+    /// An achievement object for `id`, nil when no row has it.
+    fn of(lua: &Lua, id: u32) -> Option<Achievement> {
+        units(lua).filter(|u| u.achievements.borrow().rows.contains_key(&id)).map(|_| Achievement(id))
+    }
+}
+
+impl UserData for Achievement {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_1406934a0.
+        m.add_method("GetId", |lua, a, ()| Ok(a.row(lua).map_or(0, |_| a.0)));
+        // FUN_140693520 / FUN_140693740 / FUN_140693920: the title, description and progress texts. PROVISIONAL: the
+        // title is formatted with the player as its unit argument, which these plain texts do not substitute.
+        m.add_method("GetName", |lua, a, ()| Ok(a.text(lua, 0)));
+        m.add_method("GetDescription", |lua, a, ()| Ok(a.text(lua, 1)));
+        m.add_method("GetProgressText", |lua, a, ()| Ok(a.text(lua, 2)));
+        // FUN_140693d00.
+        m.add_method("GetCategoryId", |lua, a, ()| Ok(a.row(lua).map_or(0, |r| r.category)));
+        // FUN_140694370: an entry with a completion time.
+        m.add_method("IsComplete", |lua, a, ()| Ok(a.completion(lua).is_some_and(|t| t != 0)));
+        // FUN_140694530.
+        m.add_method("GetPoints", |lua, a, ()| Ok(a.row(lua).map_or(0, |r| r.points().0)));
+        // FUN_1406945e0 / FUN_140694670.
+        m.add_method("GetParentTier", |lua, a, ()| {
+            Ok(a.row(lua).and_then(|r| (r.parent_tier != 0).then(|| Achievement::of(lua, r.parent_tier)).flatten()))
+        });
+        m.add_method("GetChildTier", |lua, a, ()| {
+            let child = units(lua).and_then(|u| u.achievements.borrow().child_tier.get(&a.0).copied());
+            Ok(child.and_then(|c| Achievement::of(lua, c)))
+        });
+        // FUN_140694780: `flags` bit 2.
+        m.add_method("IsGuildAchievement", |lua, a, ()| Ok(a.row(lua).map(|r| r.flags & 4 != 0)));
+        // FUN_140694940: an entry whose type keeps a checklist.
+        m.add_method("IsChecklist", |lua, a, ()| {
+            Ok(a.completion(lua).is_some() && a.row(lua).is_some_and(|r| matches!(progress_kind(r.type_id), 1 | 3 | 5)))
+        });
+        // FUN_1406958a0 / FUN_140695940: type 0x4B shows a currency, its `objectId` the system.
+        m.add_method("IsCurrencyShown", |lua, a, ()| Ok(a.row(lua).map(|r| r.type_id == 0x4b)));
+        m.add_method("GetCurrencySystem", |lua, a, ()| Ok(a.row(lua).filter(|r| r.type_id == 0x4b).map(|r| r.object_id)));
+        for &(name, addr) in NOT_BUILT {
+            m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
+                Err(mlua::Error::runtime(format!("Game.Achievement:{name} is not implemented (client FUN_{addr:x})")))
+            });
+        }
+        // FUN_140693090: false unless both are achievements with the same id.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            let id = |v: &Value| match v {
+                Value::UserData(u) => u.borrow::<Achievement>().ok().map(|a| a.0),
+                _ => None,
+            };
+            Ok(matches!((id(&a), id(&b)), (Some(a), Some(b)) if a == b))
+        });
+    }
 }

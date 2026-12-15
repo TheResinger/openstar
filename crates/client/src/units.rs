@@ -201,6 +201,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
     let mut achievement_categories = Vec::new();
+    let achievements = fs.map(achievement_rows).unwrap_or_default();
+    let mut achievement_texts = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -236,6 +238,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
+                for id in achievements.iter().flat_map(|(_, r)| r.texts).filter(|&id| id != 0) {
+                    achievement_texts.entry(id).or_insert_with(|| text(id));
+                }
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
@@ -295,7 +300,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_hazards(hazards)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
-        .with_achievements(fs.map(achievement_rows).unwrap_or_default())
+        .with_achievements(achievements)
+        .with_achievement_texts(achievement_texts)
         .with_achievement_categories(achievement_categories)
         .with_titles(titles.0, titles.1)
         .with_emotes(emotes)
@@ -770,11 +776,26 @@ fn title_tables(
 
 /// `Achievement.tbl` by `ID`: what the achievement points (`FUN_140643f00`) and the category set (`FUN_1406449a0`)
 /// read.
-fn achievement_rows(fs: &FileSystem) -> HashMap<u32, openstar_lua::AchievementRow> {
-    let Some(t) = table(fs, ACHIEVEMENT) else { return HashMap::new() };
-    let cols = ["ID", "flags", "achievementPointEnum", "achievementCategoryId", "percCompletionToShow", "prerequisiteId"];
-    let Some([id, flags, points, category, perc, prerequisite]) = columns(&t, ACHIEVEMENT, cols) else {
-        return HashMap::new();
+fn achievement_rows(fs: &FileSystem) -> Vec<(u32, openstar_lua::AchievementRow)> {
+    let Some(t) = table(fs, ACHIEVEMENT) else { return Vec::new() };
+    let cols = [
+        "ID",
+        "flags",
+        "achievementPointEnum",
+        "achievementCategoryId",
+        "percCompletionToShow",
+        "prerequisiteId",
+        "achievementTypeId",
+        "objectId",
+        "achievementIdParentTier",
+        "localizedTextIdTitle",
+        "localizedTextIdDesc",
+        "localizedTextIdProgress",
+    ];
+    let Some([id, flags, points, category, perc, prerequisite, type_id, object, parent, title, desc, progress]) =
+        columns(&t, ACHIEVEMENT, cols)
+    else {
+        return Vec::new();
     };
     (0..t.row_count)
         .map(|r| {
@@ -784,6 +805,10 @@ fn achievement_rows(fs: &FileSystem) -> HashMap<u32, openstar_lua::AchievementRo
                 category: t.u32(r, category),
                 perc_to_show: t.f32(r, perc),
                 prerequisite: t.u32(r, prerequisite),
+                type_id: t.u32(r, type_id),
+                object_id: t.u32(r, object),
+                parent_tier: t.u32(r, parent),
+                texts: [t.u32(r, title), t.u32(r, desc), t.u32(r, progress)],
             };
             (t.u32(r, id), row)
         })

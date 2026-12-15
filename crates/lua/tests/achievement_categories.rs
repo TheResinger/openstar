@@ -70,3 +70,59 @@ fn the_tree_lists_the_categories_with_achievements_of_the_kind() {
     rt.eval("t", "G = A.GetAchievementCategoryTree(true)").unwrap();
     assert_eq!(ask("#G, G[1].nCategoryId, #G[1].tGroups"), "MultiValue([Integer(1), Integer(20), Integer(0)])");
 }
+
+#[test]
+fn recent_completions_come_newest_first_as_achievement_objects() {
+    let tier = |category, parent_tier, texts: [u32; 3]| AchievementRow {
+        category,
+        point_enum: 2,
+        perc_to_show: 50.0,
+        parent_tier,
+        texts,
+        type_id: 7,
+        ..Default::default()
+    };
+    // In table order: 2 names 1 as its parent tier first, so it is 1's child tier.
+    let rows = vec![
+        (1, tier(10, 0, [100, 101, 102])),
+        (2, tier(10, 1, [200, 0, 0])),
+        (3, tier(10, 1, [0, 0, 0])),
+        (4, AchievementRow { category: 10, flags: 4, ..Default::default() }),
+        (5, AchievementRow { category: 5, ..Default::default() }),
+    ];
+    let texts = HashMap::from([(100, "Tier One".to_string()), (101, "Do it".into()), (102, "0/1".into()), (200, "Tier Two".into())]);
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_achievements(rows)
+            .with_achievement_texts(texts)
+            .with_achievement_categories(vec![category(10, "General", 0), category(5, "Tradeskills", 0)]),
+    );
+    let done = |id: u16, time: u64| AchievementRecord { achievement_id: id, value_c: time, ..Default::default() };
+    units.apply(&AnyMessage::AchievementList(AchievementList {
+        achievements: vec![done(1, 100), done(2, 300), done(3, 0), done(4, 200), done(5, 400)],
+        ..Default::default()
+    }));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AchievementsLib).unwrap();
+    rt.eval("t", "A = require 'AchievementsLib'").unwrap();
+    let ask = |e: &str| format!("{:?}", rt.eval("t", &format!("return {e}")).unwrap());
+
+    // 5 is under root 5 and never listed, 3 is not complete, 4 is the guild's.
+    rt.eval("t", "R = A.GetRecentCompletedAchievements()").unwrap();
+    assert_eq!(ask("#R, R[1]:GetId(), R[2]:GetId()"), "MultiValue([Integer(2), Integer(2), Integer(1)])");
+    assert_eq!(ask("#A.GetRecentCompletedAchievements(1)"), "MultiValue([Integer(1)])");
+    assert_eq!(ask("A.GetRecentCompletedAchievements(5, true)[1]:GetId()"), "MultiValue([Integer(4)])");
+
+    let one = "R[2]";
+    assert_eq!(
+        ask(&format!("{one}:GetName(), {one}:GetDescription(), {one}:GetProgressText(), {one}:GetPoints(), {one}:IsComplete()")),
+        r#"MultiValue([String("Tier One"), String("Do it"), String("0/1"), Integer(25), Boolean(true)])"#
+    );
+    assert_eq!(
+        ask(&format!("{one}:GetChildTier():GetId(), {one}:GetParentTier(), R[1]:GetParentTier() == {one}, {one}:IsChecklist()")),
+        "MultiValue([Integer(2), Nil, Boolean(true), Boolean(true)])"
+    );
+    assert_eq!(ask(&format!("{one}:IsGuildAchievement(), {one}:IsCurrencyShown(), {one}:GetCategoryId()")), "MultiValue([Boolean(false), Boolean(false), Integer(10)])");
+    assert!(rt.eval("t", "return R[1]:GetNumNeeded()").unwrap_err().to_string().contains("not implemented"));
+}
