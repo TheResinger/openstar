@@ -73,6 +73,8 @@ const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
 const EMOTES: &str = "ClientData://DB/Emotes.tbl";
 const CHAT_CHANNEL: &str = "ClientData://DB/ChatChannel.tbl";
+const REWARD_PROPERTY: &str = "ClientData://DB/RewardProperty.tbl";
+const REWARD_PROPERTY_PREMIUM_MODIFIER: &str = "ClientData://DB/RewardPropertyPremiumModifier.tbl";
 const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
 const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
 const PATH_EXPLORER_ACTIVATE: &str = "ClientData://DB/PathExplorerActivate.tbl";
@@ -225,6 +227,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_world_zones(world_zones)
         .with_bind_points(bind_points)
         .with_account_item_tables(account_items)
+        .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
@@ -639,6 +642,48 @@ fn emote_commands(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<String> 
     let Some(t) = table(fs, EMOTES) else { return Vec::new() };
     let Some([command]) = columns(&t, EMOTES, ["localizedTextIdCommand"]) else { return Vec::new() };
     (0..t.row_count).map(|r| text(t.u32(r, command))).collect()
+}
+
+/// `RewardPropertyPremiumModifier.tbl` and `RewardProperty.tbl`'s value types, which the static per-tier reward
+/// properties are built from (`FUN_140436310`).
+fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::StaticRewardTables {
+    use openstar_lua::reward_property::{PremiumModifierRow, StaticRewardTables};
+    let mut out = StaticRewardTables::default();
+    if let Some(t) = table(fs, REWARD_PROPERTY) {
+        if let Some([id, kind]) = columns(&t, REWARD_PROPERTY, ["ID", "rewardModifierValueTypeEnum"]) {
+            out.value_types = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+        }
+    }
+    let Some(t) = table(fs, REWARD_PROPERTY_PREMIUM_MODIFIER) else { return out };
+    let Some([system, tier, property, object, int, float, entitlement, flags]) = columns(
+        &t,
+        REWARD_PROPERTY_PREMIUM_MODIFIER,
+        [
+            "premiumSystemEnum",
+            "tier",
+            "rewardPropertyId",
+            "rewardPropertyData",
+            "modifierValueInt",
+            "modifierValueFloat",
+            "entitlementIdModifierCount",
+            "flags",
+        ],
+    ) else {
+        return out;
+    };
+    out.modifiers = (0..t.row_count)
+        .map(|r| PremiumModifierRow {
+            system: t.u32(r, system),
+            tier: t.u32(r, tier),
+            property: t.u32(r, property),
+            object: t.u32(r, object),
+            value_int: t.u32(r, int),
+            value_float: t.f32(r, float),
+            entitlement: t.u32(r, entitlement),
+            flags: t.u32(r, flags),
+        })
+        .collect();
+    out
 }
 
 /// `ChatChannel.tbl` in row order with the texts the channel constructor (`FUN_140401690`) reads.

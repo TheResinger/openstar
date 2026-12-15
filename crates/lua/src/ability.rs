@@ -100,6 +100,8 @@ impl Units {
                 self.set_pvp_server(m.unknown_4f4);
                 // `+0xd4`: the bind point (`0x1403b61fa`).
                 self.bind_point.set(u32::from(m.unknown_d4));
+                // `+0xd8`: the active costume slot (`world + 0xa40`, `crate::costume`).
+                self.costume_index.set(m.unknown_d8_to_e0[0] as i32);
                 // `+0x90..+0xa0`: XP, rest XP and Elder Points (`crate::xp`).
                 self.set_initial_xp(&m.unknown_90_to_a0);
                 // `+0xa6`: the AMP power bonus (`spec/protocol/0x01A1-AmpPowerUpdate.md`).

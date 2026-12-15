@@ -5,12 +5,20 @@
 //! 0x092C upserts each entry by `(property_id, object_id)` and never removes one. `FUN_1403ac060` reads a property
 //! as a float: the stored value when its `value_type` is 0 or 2, else (and when absent) 1.0.
 //!
+//! The static per-tier properties (`AccountItemLib.GetStaticRewardPropertyForTier`'s source, `DAT_140c658c8`) are
+//! built at startup from `RewardPropertyPremiumModifier.tbl` (`FUN_140436310`): each row of the premium system adds a
+//! modifier to its tier's property `(rewardPropertyId, rewardPropertyData)`, a row with flag 1 also to every higher
+//! tier (`FUN_140436700`), and an `entitlementIdModifierCount` row (integer properties only) adds that
+//! `Entitlement.tbl` row's `maxCount` in the tree that counts entitlements (`+0x38`, `FUN_1403aaba0`). Modifiers
+//! combine by `RewardProperty.tbl`'s `rewardModifierValueTypeEnum` (`FUN_1403aaec0`): 0 is 1 + the sum, 1 the sum,
+//! 2 the product, the floats clamped at 0.
+//!
 //! **PROVISIONAL / not modelled:** the modifier breakdowns, the deferred `UpdateRewardProperties(tChanged)` event
 //! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
 //! (`*(DAT_140c635f0 + 0x15d0)`), which 0x096F sets (`spec/protocol/_STORE.md`); that message has no spec yet, so
 //! it is 0 here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, Table};
 use openstar_wire::{AnyMessage, RewardProperties};
@@ -26,6 +34,115 @@ const OMNIBIT_CAP_FORMULA: u32 = 0x4e3;
 
 /// The stored properties: `(property_id, object_id)` to `(value_type, value)`.
 pub type RewardPropertyMap = BTreeMap<(u32, u32), (u8, u32)>;
+
+/// A `RewardPropertyPremiumModifier.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PremiumModifierRow {
+    /// `premiumSystemEnum`.
+    pub system: u32,
+    /// `tier`.
+    pub tier: u32,
+    /// `rewardPropertyId`.
+    pub property: u32,
+    /// `rewardPropertyData`: the property's object.
+    pub object: u32,
+    /// `modifierValueInt`.
+    pub value_int: u32,
+    /// `modifierValueFloat`.
+    pub value_float: f32,
+    /// `entitlementIdModifierCount`.
+    pub entitlement: u32,
+    /// `flags`: 1 carries the modifier to the higher tiers.
+    pub flags: u32,
+}
+
+/// The tables the static per-tier properties are built from.
+#[derive(Debug, Clone, Default)]
+pub struct StaticRewardTables {
+    /// `RewardPropertyPremiumModifier.tbl` in row order.
+    pub modifiers: Vec<PremiumModifierRow>,
+    /// `RewardProperty.tbl`'s `rewardModifierValueTypeEnum` by `ID`.
+    pub value_types: HashMap<u32, u32>,
+}
+
+/// `FUN_1403aaba0`'s test for a float modifier equal to `to` (fewer than 0x55 units in the last place apart).
+fn float_near(value: u32, to: u32) -> bool {
+    let mut v = value as i32;
+    let t = to as i32;
+    if (v ^ t) < 0 {
+        v = (0x8000_0000u32 as i32).wrapping_sub(v);
+    }
+    v.wrapping_sub(t).wrapping_abs() < 0x55
+}
+
+impl Units {
+    /// The tables for [`Units::static_reward_property`].
+    pub fn with_static_reward_tables(mut self, tables: StaticRewardTables) -> Units {
+        self.static_reward_tables = tables;
+        self
+    }
+
+    /// A static property at `tier` (clamped to the highest), as `(value type, value bits)`, or `None` when no
+    /// modifier names it. `entitlements` selects the tree that counts entitlement modifiers (`+0x38`,
+    /// `FUN_140436d70`) over the one that does not (`+0x60`).
+    pub fn static_reward_property(
+        &self,
+        tier: u32,
+        property: u32,
+        object: u32,
+        entitlements: bool,
+    ) -> Option<(u32, u32)> {
+        let tables = &self.static_reward_tables;
+        let tier = tier.min(crate::account_item::PREMIUM_TIER_MAX);
+        let value_type = *tables.value_types.get(&property)?;
+        let mut found = false;
+        let mut values = Vec::new();
+        for row in &tables.modifiers {
+            if row.system != crate::account_item::PREMIUM_SYSTEM || row.property != property || row.object != object {
+                continue;
+            }
+            let carried = row.flags & 1 != 0 && row.tier < tier;
+            if row.tier != tier && !carried {
+                continue;
+            }
+            if row.entitlement != 0 {
+                // FUN_140436310: an entitlement modifier is kept for integer properties whose entitlement exists.
+                let Some(e) = self.account_item_tables.entitlements.get(&row.entitlement) else { continue };
+                if value_type != 1 {
+                    continue;
+                }
+                found = true;
+                if entitlements {
+                    values.push(e.max_count);
+                }
+                continue;
+            }
+            found = true;
+            let value = match value_type {
+                1 => row.value_int,
+                _ => row.value_float.to_bits(),
+            };
+            let zero = match value_type {
+                0 => float_near(value, 0),
+                1 => value == 0,
+                2 => float_near(value, 1.0f32.to_bits()),
+                _ => false,
+            };
+            if !zero {
+                values.push(value);
+            }
+        }
+        if !found {
+            return None;
+        }
+        let value = match value_type {
+            1 => values.iter().fold(0i32, |a, v| a.wrapping_add(*v as i32)) as u32,
+            0 => values.iter().fold(1.0f32, |a, v| a + f32::from_bits(*v)).max(0.0).to_bits(),
+            _ => values.iter().fold(1.0f32, |a, v| a * f32::from_bits(*v)).max(0.0).to_bits(),
+        };
+        Some((value_type, value))
+    }
+}
 
 impl Units {
     /// 0x092C (`FUN_1403ab820`): upserts every entry.
