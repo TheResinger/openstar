@@ -92,6 +92,8 @@ const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
 const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
 const DAILY_LOGIN_REWARD: &str = "ClientData://DB/DailyLoginReward.tbl";
 const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
+const TICKET_CATEGORY: &str = "ClientData://DB/TicketCategory.tbl";
+const TICKET_SUBCATEGORY: &str = "ClientData://DB/TicketSubCategory.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
 const EMOTES: &str = "ClientData://DB/Emotes.tbl";
 const CHAT_CHANNEL: &str = "ClientData://DB/ChatChannel.tbl";
@@ -193,6 +195,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let mut path_data = openstar_lua::path_episode::PathData::default();
     let mut bug_categories = Vec::new();
+    let mut ticket_tables = Default::default();
     let mut hazards = Vec::new();
     let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
@@ -230,6 +233,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 map_zones = map_zone_tables(fs, &text);
                 path_data = path_tables(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
+                ticket_tables = ticket_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
@@ -306,6 +310,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
         .with_path_data(path_data)
         .with_bug_categories(bug_categories)
+        .with_ticket_tables(ticket_tables)
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_hazards(hazards)
@@ -752,6 +757,24 @@ fn bug_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<ope
             Some(openstar_lua::bug_report::BugCategory { id, name, subcategories })
         })
         .collect()
+}
+
+/// `TicketCategory.tbl` and `TicketSubCategory.tbl` with their texts, for the `PlayerTicket_*` globals.
+fn ticket_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::bug_report::TicketTables {
+    let named = |id: u32| Some(text(id)).filter(|s| !s.is_empty());
+    let mut out = openstar_lua::bug_report::TicketTables::default();
+    if let Some(t) = table(fs, TICKET_CATEGORY) {
+        if let Some([id, name]) = columns(&t, TICKET_CATEGORY, ["ID", "localizedTextId"]) {
+            out.categories = (0..t.row_count).map(|r| (t.u32(r, id), named(t.u32(r, name)))).collect();
+        }
+    }
+    if let Some(t) = table(fs, TICKET_SUBCATEGORY) {
+        if let Some([id, cat, name]) = columns(&t, TICKET_SUBCATEGORY, ["ID", "ticketCategoryId", "localizedTextId"]) {
+            out.subcategories =
+                (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, cat), named(t.u32(r, name)))).collect();
+        }
+    }
+    out
 }
 
 /// `Hazard.tbl`, the fields the hazard manager's records (`FUN_1404a5620`) and `HazardsLib.GetHazardActiveList` read.

@@ -47,6 +47,11 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         }
         // FUN_140512010: argument 1 (`tolstring`, else "") into the chat log's channel 3 (`FUN_140003890`). No
         // chat log is kept yet, so it goes to the log.
+        // FUN_14050e160 / FUN_14050e4b0: the support ticket categories (`crate::bug_report`).
+        "PlayerTicket_GetErrorTypeList" => lua.create_function(|lua, ()| crate::bug_report::ticket_categories(lua))?,
+        "PlayerTicket_GetSubtype" => lua.create_function(|lua, category: Option<f64>| {
+            crate::bug_report::ticket_subcategories(lua, category)
+        })?,
         // FUN_14050bcd0, both names: the current zone's name (`crate::zone`).
         "GetCurrentZoneName" | "GetCurrentSubZoneName" => {
             lua.create_function(|lua, ()| Ok(crate::zone::current_zone_name(lua)))?

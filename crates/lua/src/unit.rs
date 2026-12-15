@@ -312,6 +312,8 @@ pub struct Units {
     pub(crate) reward_properties: RefCell<crate::reward_property::RewardPropertyMap>,
     /// `GetErrorCategories`'s categories (`bug_report`).
     pub(crate) bug_categories: Vec<crate::bug_report::BugCategory>,
+    /// `TicketCategory.tbl` / `TicketSubCategory.tbl` (`bug_report`).
+    pub(crate) ticket_tables: crate::bug_report::TicketTables,
     /// `GetTutorialLayouts`'s rows (`tutorial`).
     pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
     /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
@@ -515,6 +517,7 @@ impl Units {
             pvp_cooldown_until: Cell::new(0),
             reward_properties: RefCell::default(),
             bug_categories: Vec::new(),
+            ticket_tables: Default::default(),
             tutorial_layouts: Vec::new(),
             loot: RefCell::default(),
             game_exit: RefCell::default(),

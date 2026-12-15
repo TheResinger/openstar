@@ -6,6 +6,13 @@
 //! `localizedTextId` strings (`BugCategory.tbl` for a category). A category no subcategory names is left out.
 //! The `strName` key is the one the stock `ErrorDialog` reads; the native passes it through `FUN_1400f0090`'s key
 //! argument, which the decompiler does not show.
+//!
+//! The `PlayerTicket` addon's globals list the support ticket categories. `PlayerTicket_GetErrorTypeList`
+//! (`FUN_14050e160`) walks `TicketCategory.tbl` and sets `[i] = { index, localizedText }` for row `i - 1`
+//! (counting from 0) when its `localizedTextId` has a text (`FUN_14034bdd0`): `index` is the row's `ID`.
+//! `PlayerTicket_GetSubtype(id)` (`FUN_14050e4b0`) gives nothing for a missing or 0 `id`, else the
+//! `TicketSubCategory.tbl` rows whose `ticketCategoryId` is `id` and that have a text, numbered from 1, the same
+//! way. **PROVISIONAL:** a row "has a text" when its text is not empty.
 
 use mlua::{Lua, Table};
 
@@ -26,6 +33,57 @@ impl Units {
         self.bug_categories = categories;
         self
     }
+}
+
+/// `TicketCategory.tbl` and `TicketSubCategory.tbl` in row order, with their texts (`None` without one).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TicketTables {
+    /// `(ID, localizedTextId's text)`.
+    pub categories: Vec<(u32, Option<String>)>,
+    /// `(ID, ticketCategoryId, localizedTextId's text)`.
+    pub subcategories: Vec<(u32, u32, Option<String>)>,
+}
+
+impl Units {
+    /// The support ticket categories.
+    pub fn with_ticket_tables(mut self, tables: TicketTables) -> Units {
+        self.ticket_tables = tables;
+        self
+    }
+}
+
+fn ticket_entry(lua: &Lua, id: u32, text: &str) -> mlua::Result<Table> {
+    let e = lua.create_table()?;
+    e.set("index", id)?;
+    e.set("localizedText", text)?;
+    Ok(e)
+}
+
+/// `PlayerTicket_GetErrorTypeList` (`FUN_14050e160`).
+pub(crate) fn ticket_categories(lua: &Lua) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    for (i, (id, text)) in u.ticket_tables.categories.iter().enumerate() {
+        if let Some(text) = text {
+            out.set(i + 1, ticket_entry(lua, *id, text)?)?;
+        }
+    }
+    Ok(out)
+}
+
+/// `PlayerTicket_GetSubtype` (`FUN_14050e4b0`): nothing for a missing or 0 category.
+pub(crate) fn ticket_subcategories(lua: &Lua, category: Option<f64>) -> mlua::Result<mlua::MultiValue> {
+    let category = category.map_or(0, |c| c as i64 as u32);
+    if category == 0 {
+        return Ok(mlua::MultiValue::new());
+    }
+    let out = lua.create_table()?;
+    let Some(u) = units(lua) else { return mlua::IntoLuaMulti::into_lua_multi(out, lua) };
+    let rows = u.ticket_tables.subcategories.iter().filter(|(_, c, _)| *c == category);
+    for (n, (id, _, text)) in rows.filter_map(|(id, c, t)| Some((id, c, t.as_ref()?))).enumerate() {
+        out.set(n + 1, ticket_entry(lua, *id, text)?)?;
+    }
+    mlua::IntoLuaMulti::into_lua_multi(out, lua)
 }
 
 /// Adds `GetErrorCategories` to `GameLib`.
