@@ -750,8 +750,11 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
             "pathMissionFactionEnum",
             "prerequisiteId",
         ];
+        let places = ["worldLocation2Id00", "worldLocation2Id01", "worldLocation2Id02", "worldLocation2Id03", "questDirectionId"];
+        let places = columns(&t, PATH_MISSION, places);
         if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq]) = columns(&t, PATH_MISSION, cols) {
             for r in 0..t.row_count {
+                let [l0, l1, l2, l3, qd] = places.map_or([0; 5], |c| c.map(|c| t.u32(r, c)));
                 let row = PathMissionRow {
                     mission_type: t.u32(r, kind),
                     display_type: t.u32(r, display),
@@ -762,6 +765,8 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
                     flags: t.u32(r, flags),
                     faction: t.u32(r, faction),
                     prerequisite: t.u32(r, prereq),
+                    world_locations: [l0, l1, l2, l3],
+                    quest_direction: qd,
                 };
                 data.missions.insert(t.u32(r, id), row);
             }
@@ -833,7 +838,56 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
             }
         }
     }
+    path_locations(fs, &mut data);
     data
+}
+
+/// `WorldLocation2.tbl` and the objective tables' per-slot locations, which `PathMission:GetDistance`
+/// (`FUN_14067c090` -> `FUN_14056c320`) reads.
+fn path_locations(fs: &FileSystem, data: &mut openstar_lua::path_episode::PathData) {
+    use openstar_lua::path_episode::WorldLocation;
+    let path = "ClientData://DB/WorldLocation2.tbl";
+    if let Some(t) = table(fs, path) {
+        let cols = ["ID", "radius", "position0", "position1", "position2", "worldId", "phases"];
+        if let Some([id, radius, x, y, z, world, phases]) = columns(&t, path, cols) {
+            for r in 0..t.row_count {
+                let row = WorldLocation {
+                    radius: t.f32(r, radius),
+                    position: [t.f32(r, x), t.f32(r, y), t.f32(r, z)],
+                    world: t.u32(r, world),
+                    phases: t.u32(r, phases),
+                };
+                data.world_locations.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    // (mission type, table, location column prefix, quest direction column prefix, slots)
+    for (ty, file, locations, directions, n) in [
+        (0x14, "PathScientistFieldStudy", "worldLocation2IdIndicator", None, 8),
+        (0x17, "PathScientistSpecimenSurvey", "worldLocation2Id", Some("questDirectionId"), 10),
+        (0x19, "PathSettlerMayor", "worldLocation2Id", Some("questDirectionId"), 8),
+    ] {
+        let path = format!("ClientData://DB/{file}.tbl");
+        let Some(t) = table(fs, &path) else { continue };
+        let Some([id]) = columns(&t, &path, ["ID"]) else { continue };
+        let numbered = |prefix: &str| -> Option<Vec<usize>> {
+            (0..n).map(|i| columns(&t, &path, [format!("{prefix}{i:02}").as_str()]).map(|[c]| c)).collect()
+        };
+        let Some(locs) = numbered(locations) else { continue };
+        let dirs = match directions {
+            Some(prefix) => match numbered(prefix) {
+                Some(d) => Some(d),
+                None => continue,
+            },
+            None => None,
+        };
+        for r in 0..t.row_count {
+            let slots = (0..n)
+                .map(|i| (t.u32(r, locs[i]), dirs.as_ref().map_or(0, |d| t.u32(r, d[i]))))
+                .collect();
+            data.slot_locations.insert((ty, t.u32(r, id)), slots);
+        }
+    }
 }
 
 /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl`, the quest log's static data

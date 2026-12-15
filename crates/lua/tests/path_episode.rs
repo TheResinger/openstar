@@ -336,3 +336,92 @@ fn sub_type_reads_the_objective_row() {
         ["Integer(3)", "Integer(-1)"]
     );
 }
+
+#[test]
+fn distance_is_to_the_nearest_location_in_the_world() {
+    use openstar_lua::path_episode::WorldLocation;
+    use openstar_lua::{GameInfo, GameLib};
+    let loc = |x: f32, z: f32, radius: f32, world: u32, phases: u32| WorldLocation { radius, position: [x, 0.0, z], world, phases };
+    let mut d = data();
+    // 501 is 10 m east with a 2 m radius, 502 30 m north; 503 is in another world, 504 in another phase.
+    d.world_locations.insert(501, loc(10.0, 0.0, 2.0, 7, 1));
+    d.world_locations.insert(502, loc(0.0, 30.0, 0.0, 7, 3));
+    d.world_locations.insert(503, loc(1.0, 0.0, 0.0, 8, 1));
+    d.world_locations.insert(504, loc(1.0, 0.0, 0.0, 7, 2));
+    // 41 (type 9) points at all four; 42 (type 4) at its first until started, then the other three; 43 (type
+    // 0x19, a mayor) at its nearest open slot; 44 has only other-world locations; 45 (type 3) and 46 (a quest
+    // direction) are not built.
+    d.missions.insert(41, PathMissionRow { world_locations: [503, 502, 504, 501], ..mission(8, 9, 0, "All") });
+    d.missions.insert(42, PathMissionRow { world_locations: [502, 501, 503, 0], ..mission(8, 4, 0, "First") });
+    d.missions.insert(43, mission(8, 0x19, 0, "Mayor"));
+    d.slot_locations.insert((0x19, 0x19 * 10), vec![(502, 0), (501, 0)]);
+    d.missions.insert(44, PathMissionRow { world_locations: [503, 0, 0, 0], ..mission(8, 0x13, 0, "Away") });
+    d.missions.insert(45, PathMissionRow { world_locations: [501, 0, 0, 0], ..mission(8, 3, 1, "Area") });
+    d.missions.insert(46, PathMissionRow { quest_direction: 12, ..mission(8, 0x16, 0, "Directed") });
+    let (mut rt, units) = runtime_with(d);
+    let info = Rc::new(GameInfo::default());
+    info.world_id.set(7);
+    rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+    player(&rt, &units);
+    units.set_player_position([0.0, 0.0, 0.0]);
+    // Every path unlocked, for the Soldier and Explorer missions.
+    let m = PathInitialization { active_path: 1, path_xp: [0; 4], unlocked_paths: 0b1111, last_change_days: 0.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    let rec = |id, complete, progress, state| PathMissionRecord { mission_id: id, complete, progress, state };
+    snapshot(
+        &units,
+        8,
+        vec![
+            rec(41, false, 0, 0),
+            rec(42, false, 0, 0),
+            rec(43, false, 0, 0),
+            rec(44, false, 0, 0),
+            rec(45, false, 0, 0),
+            rec(46, false, 0, 0),
+            rec(36, false, 0, 0),
+            rec(35, true, 0, 0),
+        ],
+    );
+    current(&units, 8);
+    let ms = "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end ";
+    let max = format!("Number({})", f64::from(f32::MAX));
+    // 41: 501 is 10 m off less its 2 m radius; 42: its first, 502; 43: of its two open slots 501 is nearer.
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[41]:GetDistance(), m[42]:GetDistance(), m[43]:GetDistance()")),
+        ["Integer(8)", "Integer(30)", "Integer(8)"]
+    );
+    // 44: no location in this world; 36: a hidden scan (state 1); 35: complete.
+    assert_eq!(eval(&rt, &format!("{ms} return m[44]:GetDistance(), m[36]:GetDistance(), m[35]:GetDistance()")), [max.clone(), max.clone(), max]);
+    // Started (state bit 0), 42 points at the other three: 501. The mayor's slot 1 done, 43 points at 502.
+    snapshot(&units, 8, vec![rec(42, false, 0, 1), rec(43, false, 0b10, 0)]);
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[42]:GetDistance(), m[43]:GetDistance()")),
+        ["Integer(8)", "Integer(30)"]
+    );
+    // From elsewhere the nearest changes.
+    units.set_player_position([0.0, 0.0, 25.0]);
+    snapshot(&units, 8, vec![rec(41, false, 0, 0)]);
+    assert_eq!(eval(&rt, &format!("{ms} return m[41]:GetDistance()")), ["Integer(5)"]);
+    snapshot(&units, 8, vec![rec(45, false, 0, 0), rec(46, false, 0, 0)]);
+    let err = rt.eval("t", &format!("{ms} return m[45]:GetDistance()")).unwrap_err().to_string();
+    assert!(err.contains("FUN_14056c320"), "{err}");
+    let err = rt.eval("t", &format!("{ms} return m[46]:GetDistance()")).unwrap_err().to_string();
+    assert!(err.contains("FUN_14056cff0"), "{err}");
+}
+
+#[test]
+fn only_a_holdout_has_a_soldier_holdout() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    snapshot(&units, 8, vec![record(33, false, 0)]);
+    current(&units, 8);
+    // 33 is a Settler mission (type 9): nil; 35 has no record: nil.
+    assert_eq!(
+        eval(
+            &rt,
+            "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end \
+             return m[33]:GetSoldierHoldout(), m[35]:GetSoldierHoldout()"
+        ),
+        ["Nil", "Nil"]
+    );
+}

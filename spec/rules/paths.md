@@ -410,6 +410,32 @@ Two layers hold episodes `[code]`:
 | `PathMission:GetEpisode` | `FUN_14067c300` | Its static episode; nil |
 | `PathMission:IsComplete` | `FUN_14067c220` | The record's complete flag (vtable `+0x38`); false without a record |
 | `PathMission:IsStarted` | `FUN_14067c4e0` | Whether the state is `3`; false without a record |
+| `PathMission:GetDistance` | `FUN_14067c090` | `FLT_MAX` (`3.4028234663852886e38`) without a record or player (`DAT_140c65898 + 0x78`) or below state `2`; else the distance to the mission's map location, see below |
+
+**`PathMission:GetDistance`** `[code][table]`. `FUN_14056c2b0` picks the location: `0` when the mission is complete (vtable `+0x38`), else the first ID of `FUN_14056c320(mission, list, 1)`. With a location whose `WorldLocation2.tbl` row exists (`FUN_14024b980`), the result is `sqrt(|row.position (+0x0c..+0x14) - unit + 0x11e0|²) - row.radius (+0x04)` in `f32`; otherwise `FLT_MAX`.
+
+`FUN_14056c320(mission, list, nearest)` builds the mission's `WorldLocation2` IDs. It returns false without a controlled unit (`DAT_140c65898 + 0x6490`). A nonzero `questDirectionId` (`PathMission.tbl +0x50`) goes first through `FUN_14056cff0`: the quest direction manager (`DAT_140c65928 + 8`, a map by ID) resolves it with `FUN_140487e40`, and a nonzero result is the whole list. Otherwise, by `pathMissionTypeEnum` (only below `0x1c`), where *add* is `FUN_14056c1a0` (a nonzero ID that passes `FUN_1403f8270`) and the mission's vtable `+0x58` (`0x140482340`) is the record's state (`+0x20`) and `+0x50(i)` (`0x140575ae0`) progress bit `i`:
+
+| Type | Locations |
+|---|---|
+| `0` | State (vtable `+0xd0`) `3`: add `worldLocation2Id01..03`; else add `worldLocation2Id00` |
+| `1` | None |
+| `2`, `0xe` | Record state bit 0: add all four `worldLocation2Id00..03`; else none |
+| `4`-`7` | Record state bit 0 clear: add `worldLocation2Id00`; set: add `01..03` |
+| `0xd` | Record state bit 30 clear: add all four; set: the hunt's clues not yet found (`FUN_140721f50`, `FUN_1407209f0`, each clue's location at `+0x10 -> +0x18`) |
+| `0x14` | `PathScientistFieldStudy.tbl` (`FUN_140220d40`): add each nonzero `worldLocation2IdIndicator00..07` (`+0x30`) whose progress bit is clear |
+| `0x17` | `PathScientistSpecimenSurvey.tbl` (`FUN_140221180`): for each slot `0..9` with its bit clear, the slot's quest direction (`questDirectionId00..09`, `+0x7c`) through `FUN_14056cff0`, else `worldLocation2Id00..09` (`+0x2c`) if it passes `FUN_1403f8270` |
+| `0x19` | `PathSettlerMayor.tbl` (`FUN_140222b00`). With `nearest` set: the open slot (`worldLocation2Id00..07`, `+0x24`, nonzero with a row, of any world) with the smallest `distance - radius` from the player, strictly below `FLT_MAX`; then as `0x17` with `questDirectionId00..07` (`+0x44`). With `nearest` clear: every open slot, as `0x17` |
+| `3`, `0xf`, `0x1b` | `nearest` set: if not complete, the next node (`FUN_14077cce0`) as `0x17`. Clear: every node of the area table not yet visited |
+| `0xc` | `PathExplorerDoor` (`FUN_14021d600`): inside its microzone (`FUN_1403c92e0`) all four; else the door manager's (`DAT_140c65978 + 0x30`) entrances for the `objectId` |
+| `0x10`, `0x18` | The zone's datacubes (`FUN_140220080` -> `FUN_1404a85e0`) not yet collected (`FUN_1404a7f50`), each by its quest direction (`+0x40`) or location (`+0x3c`) |
+| `0x12` | The `PEMP` component (vtable `+0x78`): `+0x18` zero adds `worldLocation2Id00`, else `01..03` |
+| `0x15` | The settler manager (`DAT_140c65960`, `FUN_1403d2d60`): its entry's `+0x10` zero adds `worldLocation2Id00`, else `01..03` |
+| others (`8`-`0xb`, `0x11`, `0x13`, `0x16`, `0x1a`) | Add all four `worldLocation2Id00..03` |
+
+With `nearest` set the list is then sorted (`FUN_1401c3280`) by `FUN_14056c1e0`, nearest first by `distance - radius` from the controlled unit (`+0x6490`, position `+0x11e0`). The result is whether the list is not empty.
+
+`FUN_1403f8270(world, id, 0)` passes a `WorldLocation2` row that exists, whose `worldId` (`+0x28`) is the current world (`world + 0x48` vtable `+0x08`) or for which `FUN_14043e6d0(world, 0, id, NULL)` succeeds, and whose `phases` (`+0x30`) share a bit with the player's phase mask (`world + 0x674c`, [0x0171](../protocol/0x0171-PlayerPhaseMasks.md)). For another world, `FUN_14043e6d0` looks up key `0` in the world's map at `+0x7278`, then needs the target world's `World.tbl` row and `WorldSocket.tbl` row `0` (`FUN_14024c200(0)`) in the current world.
 
 `FUN_1403d7c30(mission, player, 1)` keeps a mission when all three hold:
 
