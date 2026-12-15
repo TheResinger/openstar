@@ -85,6 +85,7 @@ pub mod window;
 mod window_methods;
 pub mod bug_report;
 pub mod reward_property;
+pub mod loot;
 pub mod xp;
 
 pub use addon::{AddonSource, Toc};

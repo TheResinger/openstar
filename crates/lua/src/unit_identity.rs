@@ -94,6 +94,7 @@ impl Units {
             u.title = b.unknown_78.into();
             // `0x140456f3a`: the PvP flags (`unit + 0x15a8`), as 0x08BD UnitPvpFlagsUpdate later sets them.
             u.pvp_flags = b.unknown_70.into();
+            u.character = Some((b.unknown_10, b.character_key_08));
             return;
         }
         let Some(creature) = self.creature_names.get(&u.creature_id).filter(|_| u.creature_id != 0) else { return };

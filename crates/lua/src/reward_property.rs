@@ -62,7 +62,7 @@ impl Units {
     pub(crate) fn apply_reward_properties(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::RewardProperties(m) => self.reward_properties_update(m),
-            _ => return false,
+            other => return self.apply_loot(other),
         }
         true
     }

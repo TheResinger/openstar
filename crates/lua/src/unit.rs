@@ -103,6 +103,9 @@ pub struct UnitState {
     pub path: u32,
     /// The premium tier (`unit + 0x1b2`): a player's from its 0x0262 body, and 0x097F's for the local player.
     pub premium_tier: u8,
+    /// A player's character identity: realm (`unit + 0x1a0`) and character id (`unit + 0x1a8`), from its kind-20
+    /// body's `unknown_10` and `character_key_08` (`FUN_140456960` case 0x14); `None` for other units.
+    pub character: Option<(u16, u64)>,
     /// The faction the unit was registered with (`unit + 0x110`, 0x0262 `initial_faction_id`, `Faction2.tbl`).
     pub initial_faction: u32,
     /// The vehicle, mount or taxi the unit rides (`unit + 0xc0`), 0 for none, with its seat type (`+0xc4`) and
@@ -287,6 +290,8 @@ pub struct Units {
     pub(crate) reward_properties: RefCell<crate::reward_property::RewardPropertyMap>,
     /// `GetErrorCategories`'s categories (`bug_report`).
     pub(crate) bug_categories: Vec<crate::bug_report::BugCategory>,
+    /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
+    pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
     pub(crate) world: RefCell<crate::world_state::WorldState>,
     /// The input actions' key bindings (`keybinding`).
@@ -401,6 +406,7 @@ impl Units {
             pvp_cooldown_until: Cell::new(0),
             reward_properties: RefCell::default(),
             bug_categories: Vec::new(),
+            loot: RefCell::default(),
             world: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),
