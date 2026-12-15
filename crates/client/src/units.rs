@@ -46,6 +46,7 @@ const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const HAZARD: &str = "ClientData://DB/Hazard.tbl";
+const CUSTOMER_SURVEY: &str = "ClientData://DB/CustomerSurvey.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
@@ -256,6 +257,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_hazards(hazards)
+        .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
         .with_emotes(emotes)
         .with_chat_channels(chat_channels)
         .with_quest_data(fs.map(quest_tables).unwrap_or_default())
@@ -649,6 +651,14 @@ fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lu
             thresholds: [t.f32(r, t0), t.f32(r, t1), t.f32(r, t2)],
         })
         .collect()
+}
+
+/// `CustomerSurvey.tbl`'s `customerSurveyTypeEnum` by `ID`, which `Game.CustomerSurvey:GetSurveyType`
+/// (`FUN_14073d1c0`) reads.
+fn customer_survey_types(fs: &FileSystem) -> HashMap<u32, u32> {
+    let Some(t) = table(fs, CUSTOMER_SURVEY) else { return HashMap::new() };
+    let Some([id, kind]) = columns(&t, CUSTOMER_SURVEY, ["ID", "customerSurveyTypeEnum"]) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect()
 }
 
 /// `Emotes.tbl`'s `localizedTextIdCommand` texts in row order, as the chat manager's setup (`FUN_1404050c0`) lists

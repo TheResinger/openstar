@@ -298,6 +298,8 @@ pub struct Units {
     pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// The exit manager (`game_exit`).
     pub(crate) game_exit: crate::game_exit::ExitManager,
+    /// The customer survey manager (`customer_survey`).
+    pub(crate) surveys: crate::customer_survey::SurveyCell,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
     /// The friendship manager's character lists (`friendship`).
@@ -466,6 +468,7 @@ impl Units {
             tutorial_layouts: Vec::new(),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
+            surveys: RefCell::default(),
             hazards: RefCell::default(),
             friendships: RefCell::default(),
             emotes: Vec::new(),

@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AccountItemLib, ChatSystemLib, CostumesLib, GuildLib, GuildTypeLib, RewardTrackLib, RewardTrackTypeLib, ChallengesLib, ChallengesTypeLib, MailSystemLib, ContentFinderLib, CsisLib, CreddExchangeLib, CraftingLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, MarketplaceLib, FriendshipLib, HazardsLib, LiveEventsLib, MatchMakingEntryLib, TooltipLib, HousingLib, AddonStatus, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, PublicEventsLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
+use openstar_lua::{rez_type, AccountItemLib, ChatSystemLib, CostumesLib, GuildLib, GuildTypeLib, RewardTrackLib, RewardTrackTypeLib, ChallengesLib, ChallengesTypeLib, MailSystemLib, ContentFinderLib, CsisLib, CreddExchangeLib, CraftingLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, MarketplaceLib, FriendshipLib, HazardsLib, CustomerSurveyLib, CustomerSurveyTypeLib, LiveEventsLib, MatchMakingEntryLib, TooltipLib, HousingLib, AddonStatus, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, PublicEventsLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -1417,6 +1417,12 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     }
     if let Err(e) = runtime.register(HazardsLib) {
         println!("HazardsLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CustomerSurveyLib) {
+        println!("CustomerSurveyLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CustomerSurveyTypeLib) {
+        println!("CustomerSurveyTypeLib unavailable: {e}");
     }
     if let Err(e) = runtime.register(FriendshipLib) {
         println!("FriendshipLib unavailable: {e}");

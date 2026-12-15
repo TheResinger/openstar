@@ -929,9 +929,9 @@ impl Arb for RequestCREDDExchangeInfo {
 
 impl Arb for CustomerSurveyRequest {
     fn arb(g: &mut Gen) -> Self {
-        let f_survey_type = g.uint(14) as u16;
-        let f_survey_id = g.uint(32) as u32;
-        Self { survey_type: f_survey_type, survey_id: f_survey_id }
+        let f_survey_id = g.uint(14) as u16;
+        let f_object_id = g.uint(32) as u32;
+        Self { survey_id: f_survey_id, object_id: f_object_id }
     }
 }
 

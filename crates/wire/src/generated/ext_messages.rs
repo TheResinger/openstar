@@ -2420,27 +2420,27 @@ impl Message for RequestCREDDExchangeInfo {
 /// Client functions: read `FUN_14007a220`; handler `FUN_1404b40b0 (world dispatcher case 0x1403f0e55)`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CustomerSurveyRequest {
-    /// 14-bit `CustomerSurvey.tbl` / category ID (`+0x00`)
+    /// `CustomerSurvey.tbl` `ID` (`+0x00`): `Game.CustomerSurvey:GetSurveyId` (`FUN_14073d150`) returns it and `GetSurveyType` (`FUN_14073d1c0`) looks up its row's `customerSurveyTypeEnum`
     /// Wire: 14 bits.
-    pub survey_type: u16,
-    /// 32-bit survey instance/context ID (`+0x04`)
+    pub survey_id: u16,
+    /// the surveyed object's id (`+0x04`): `Game.CustomerSurvey:GetObjectId` (`FUN_14073d0e0`) returns it; what it names per survey type is
     /// Wire: 32 bits.
-    pub survey_id: u32,
+    pub object_id: u32,
 }
 
 impl Wire for CustomerSurveyRequest {
     const MIN_BITS: usize = 14 + 32;
 
     fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
-        w.write_uint(self.survey_type as u64, 14, "CustomerSurveyRequest.survey_type")?;
-        w.put(self.survey_id as u64, 32);
+        w.write_uint(self.survey_id as u64, 14, "CustomerSurveyRequest.survey_id")?;
+        w.put(self.object_id as u64, 32);
         Ok(())
     }
 
     fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
-        let f_survey_type = r.read_bits(14)? as u16;
-        let f_survey_id = r.read_bits(32)? as u32;
-        Ok(Self { survey_type: f_survey_type, survey_id: f_survey_id })
+        let f_survey_id = r.read_bits(14)? as u16;
+        let f_object_id = r.read_bits(32)? as u32;
+        Ok(Self { survey_id: f_survey_id, object_id: f_object_id })
     }
 }
 
