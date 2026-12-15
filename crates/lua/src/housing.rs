@@ -8,6 +8,8 @@
 //!   `HousingEditModeChanged` with the new flag (format `"b"`, `DAT_1409ec214`).
 //! - `GetControlMode()` (`FUN_140736cb0`): 1 with no plot or a plot whose `+0xc0` is 4, else
 //!   `DAT_140c659f0 + 0xd4`.
+//! - `SetControlMode(eMode)` (`FUN_140736d30`): with a plot whose `+0xc0` is not 4, stores the mode (a number,
+//!   else 0) at `DAT_140c659f8 + 0xd4`; nothing with no plot.
 //! - `GetDecorColorOptions()` (`FUN_1407324b0`): a list with one `{ id, strName }` per id in the dye set at
 //!   `DAT_140c659f8 + 0xe8` that has a `ColorShift.tbl` row (`strName` from its text id at `+0x10`). The housing
 //!   state's constructor (`FUN_1404c89b0`) makes that set empty. **PROVISIONAL**: the message that fills it is not
@@ -125,6 +127,9 @@ impl ApiModule for HousingLib {
         )?;
         // No plot: 1 (`DecorControlMode.Local`).
         t.set("GetControlMode", lua.create_function(|_, ()| Ok(1))?)?;
+        // FUN_140736d30: with a plot whose `+0xc0` is not 4, stores argument 1 (a number, else 0) at
+        // `DAT_140c659f8 + 0xd4` and passes it to the placement control; nothing with no plot. No error either way.
+        t.set("SetControlMode", lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
         // The dye set is empty (see the module notes).
         t.set("GetDecorColorOptions", lua.create_function(|lua, ()| lua.create_table())?)?;
         // FUN_140736230: the current residence (`FUN_1405b1510`, its id at `+0xbc`) as a `Residence` object, else no
