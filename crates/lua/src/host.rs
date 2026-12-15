@@ -150,7 +150,15 @@ pub struct Host {
     /// The environment's global anchors (`+0xa58`, `FUN_14014e400`): name -> (x, y).
     pub global_anchors: RefCell<BTreeMap<String, (f32, i32)>>,
     pub start: Instant,
+    /// How many [`Host::fire`] calls are on the stack.
+    fire_depth: Cell<u32>,
 }
+
+/// The deepest [`Host::fire`] nesting dispatched. A handler that fires its own event (the stock `AccountInventory`
+/// addon through `GameLib.OpenAccountInventory`) recurses; the client goes on until its Lua stack check
+/// (`FUN_1400f3040`: 8000 slots) fails and logs an error, deeper than our native stack allows. **PROVISIONAL**
+/// limit: deeper fires are dropped with a warning.
+const MAX_FIRE_DEPTH: u32 = 24;
 
 impl Host {
     pub fn new(profiler: Rc<RefCell<Profiler>>) -> Self {
@@ -168,6 +176,7 @@ impl Host {
             keys: Cell::default(),
             global_anchors: RefCell::default(),
             start: Instant::now(),
+            fire_depth: Cell::new(0),
         }
     }
 
@@ -271,6 +280,17 @@ impl Host {
     /// Dispatch `event` to every registered handler of a running addon (or a
     /// global handler). Returns each handler's results, in registration order.
     pub fn fire(&self, lua: &Lua, event: &str, args: &MultiValue) -> Vec<MultiValue> {
+        if self.fire_depth.get() >= MAX_FIRE_DEPTH {
+            log::warn!(target: "lua", "event {event}: fired {MAX_FIRE_DEPTH} deep from its own handlers; dropped");
+            return Vec::new();
+        }
+        self.fire_depth.set(self.fire_depth.get() + 1);
+        let out = self.fire_handlers(lua, event, args);
+        self.fire_depth.set(self.fire_depth.get() - 1);
+        out
+    }
+
+    fn fire_handlers(&self, lua: &Lua, event: &str, args: &MultiValue) -> Vec<MultiValue> {
         // Snapshot: handlers may (un)register handlers while running.
         let handlers = self.events.borrow().get(event).cloned().unwrap_or_default();
         let mut out = Vec::with_capacity(handlers.len());

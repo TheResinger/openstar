@@ -404,3 +404,25 @@ pub(crate) fn account_item_fields(lua: &Lua, units: &Units, t: &Table, row: &Acc
     t.set("icon", row.button_icon.as_str())?;
     Ok(())
 }
+
+/// Adds `GameLib.OpenAccountInventory` (`FUN_1407086c0`): with a world, `FUN_1403fa490(world, 0)` fires
+/// `OpenStore` (after switching the input mode to 0xcd and logging a telemetry record, which are not kept here),
+/// then `AccountInventoryWindowShow` fires; both with no arguments and at once (`FUN_1400ea400` calls each handler
+/// as it goes). It returns nothing.
+///
+/// The stock `AccountInventory` addon answers `AccountInventoryWindowShow` by calling this again, so the call
+/// recurses: in the client until its Lua stack check fails, here until the host's dispatch depth limit
+/// (`host::MAX_FIRE_DEPTH`, **PROVISIONAL**) drops the innermost fire.
+pub(crate) fn add_account_inventory_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "OpenAccountInventory",
+        lua.create_function(|lua, ()| {
+            if crate::unit::units(lua).is_some() {
+                let host = crate::host::host(lua);
+                host.fire(lua, "OpenStore", &mlua::MultiValue::new());
+                host.fire(lua, "AccountInventoryWindowShow", &mlua::MultiValue::new());
+            }
+            Ok(())
+        })?,
+    )
+}

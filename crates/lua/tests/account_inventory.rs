@@ -10,7 +10,9 @@ use openstar_lua::openstar_wire::{
     AccountPendingItemsList, AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
 use openstar_lua::wall_clock::{CivilTime, WallClock};
-use openstar_lua::{AccountItemLib, AccountItemRow, AccountItemTables, EntitlementRow, GameInfo, LuaRuntime, Units};
+use openstar_lua::{
+    AccountItemLib, AccountItemRow, AccountItemTables, EntitlementRow, GameInfo, GameLib, LuaRuntime, Units,
+};
 
 const PLAYER: u32 = 0x10;
 const NOW: u64 = 133_000_000_000_000_000;
@@ -179,4 +181,26 @@ fn account_items() {
     assert!(units.apply(&AnyMessage::AccountItemRemove(AccountItemRemove { guid: 1 })));
     assert_eq!(units.wallet().account_currency(9), 0);
     assert_eq!(eval(&rt, &format!("{get} return #a, a[1].index")), ["Integer(3)", "Integer(1)"]);
+}
+
+#[test]
+fn open_account_inventory_fires_the_store_and_window_events() {
+    let (mut rt, _units) = runtime();
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let setup = "require 'GameLib' Log = {} \
+                 Obj = { Store = function() Log[#Log + 1] = 'store' end, \
+                         Show = function() Log[#Log + 1] = 'show' end } \
+                 Apollo.RegisterEventHandler('OpenStore', 'Store', Obj) \
+                 Apollo.RegisterEventHandler('AccountInventoryWindowShow', 'Show', Obj)";
+    rt.eval("t", setup).unwrap();
+    let get = "local n = select('#', GameLib.OpenAccountInventory()) return n, table.concat(Log, ',')";
+    let out = rt.eval("t", get).unwrap();
+    let out: Vec<String> = out.iter().map(|v| format!("{v:?}")).collect();
+    assert_eq!(out, ["Integer(0)", "String(\"store,show\")"]);
+
+    // The stock AccountInventory addon calls it again from the window event: the recursion stops at the host's
+    // dispatch depth instead of overflowing the stack.
+    rt.eval("t", "Log = {} Obj.Show = function() Log[#Log + 1] = 'show' GameLib.OpenAccountInventory() end").unwrap();
+    let n = rt.eval("t", "GameLib.OpenAccountInventory() return #Log > 1 and #Log < 100").unwrap();
+    assert_eq!(format!("{:?}", n.front()), "Some(Boolean(true))");
 }
