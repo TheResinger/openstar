@@ -182,7 +182,35 @@ pub(crate) fn current_zone_name(lua: &Lua) -> String {
 }
 
 /// Adds the zone natives to `GameLib`.
+impl Units {
+    /// `FUN_1403c9450`: whether zone `zone` is `outer` or lies in it, following `zone`'s `parentZoneId` chain in
+    /// `WorldZone.tbl` until a row is missing. The client would loop forever on a cycle; here a chain longer than
+    /// the table ends the walk.
+    pub fn is_zone_in_zone(&self, zone: u32, outer: u32) -> bool {
+        if zone == outer {
+            return true;
+        }
+        let mut id = zone;
+        for _ in 0..=self.world_zones.len() {
+            let Some(row) = self.world_zones.get(&id) else { return false };
+            if id == outer {
+                return true;
+            }
+            id = row.parent;
+        }
+        false
+    }
+}
+
 pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // `FUN_1406faf60`: `FUN_1403c9450(zone, outer)`, the arguments read as numbers (0 otherwise).
+    t.set(
+        "IsZoneInZone",
+        lua.create_function(|lua, (zone, outer): (mlua::Value, mlua::Value)| {
+            let (zone, outer) = (crate::quest_log::number_arg(&zone), crate::quest_log::number_arg(&outer));
+            Ok(units(lua).is_some_and(|u| u.is_zone_in_zone(zone, outer)))
+        })?,
+    )?;
     // `0x1406fb0c0`: world `+0x74ec`, the zone the frame update last took from the player (0 before any).
     t.set(
         "GetCurrentZoneId",

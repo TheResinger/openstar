@@ -122,3 +122,20 @@ fn no_csi_is_running() {
     let v = rt.eval("t", "require 'CSIsLib' return CSIsLib.IsCSIRunning(), CSIsLib.ClientSideInteractionType_YesNo").unwrap();
     assert_eq!(format!("{v:?}"), "MultiValue([Boolean(false), Integer(4)])");
 }
+
+#[test]
+fn zones_lie_in_their_ancestors() {
+    let (rt, _units) = runtime();
+    let inside = |a: &str, b: &str| {
+        format!("{:?}", rt.eval("t", &format!("require 'GameLib' return GameLib.IsZoneInZone({a}, {b})")).unwrap()[0])
+    };
+    assert_eq!(inside("2", "1"), "Boolean(true)");
+    assert_eq!(inside("'3'", "1"), "Boolean(true)");
+    assert_eq!(inside("1", "1"), "Boolean(true)");
+    // A zone `WorldZone.tbl` lacks equals only itself.
+    assert_eq!(inside("9", "9"), "Boolean(true)");
+    assert_eq!(inside("1", "2"), "Boolean(false)");
+    assert_eq!(inside("4", "1"), "Boolean(false)");
+    assert_eq!(inside("9", "1"), "Boolean(false)");
+    assert_eq!(inside("2", "0"), "Boolean(false)");
+}

@@ -137,12 +137,7 @@ pub(crate) fn add_entitlement_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
     t.set(
         "GetEntitlementCount",
         lua.create_function(|lua, id: mlua::Value| {
-            let id = match id {
-                mlua::Value::Integer(i) => i as u32,
-                mlua::Value::Number(n) => n as i64 as u32,
-                mlua::Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64 as u32),
-                _ => 0,
-            };
+            let id = crate::quest_log::number_arg(&id);
             Ok(units(lua).map_or(0, |u| u.entitlement_count(id)))
         })?,
     )
