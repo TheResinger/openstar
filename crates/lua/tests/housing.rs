@@ -70,6 +70,8 @@ fn get_residence_returns_nothing_without_a_plot() {
     let r = rt.eval("t", "return select('#', require('HousingLib').RequestVendorList())").unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
     assert!(units.drain_requests().is_empty());
+    let r = rt.eval("t", "return require('HousingLib').IsOnMyResidence()").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Boolean(false)])");
 }
 
 #[test]

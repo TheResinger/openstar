@@ -28,6 +28,9 @@
 //! - `IsHousingWorld()` (`FUN_140731a20`): whether the current world's `World.tbl` type is 2, 5 or 7 (mask 0xa4);
 //!   false with no row.
 //!
+//! - `IsOnMyResidence()` (`FUN_140731ad0`): whether the current plot's owner (`+0x20`) is the player
+//!   (`DAT_140c635f0 + 0x16a0`); false with no plot.
+//!
 //! Not yet: the plots, residences and the other natives; 0x04DF's removal of the own residence.
 
 use std::cell::Cell;
@@ -139,6 +142,9 @@ impl ApiModule for HousingLib {
                 Ok(u.map_zones().world_type(world).is_some_and(|t| t <= 7 && (0xa4u32 >> t) & 1 != 0))
             })?,
         )?;
+        // FUN_140731ad0: whether the current plot (`FUN_1405b1510`)'s owner at `+0x20` is the player's id at
+        // `DAT_140c635f0 + 0x16a0`; false with no plot, which is always the case here.
+        t.set("IsOnMyResidence", lua.create_function(|_, ()| Ok(false))?)?;
         t.set(
             "RefreshUI",
             lua.create_function(|lua, ()| {
