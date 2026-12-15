@@ -1818,6 +1818,18 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         m.add_method(get, move |lua, this, ()| get_prop(lua, this.0, key));
         m.add_method(set, move |lua, this, v: Value| set_prop(lua, this.0, key, v));
     }
+    // FUN_1406ca170 (`ActionBarButton:GetContent`): `strType` is the content type string (window `+0x5c0`, as
+    // `GetContentType` reads it). With a shortcut (FUN_1406c5440) the client adds its `strText`, `strIcon`, `bReady`
+    // and `spell`; without one, empty `strIcon` / `strText` and `bReady = false`. **PROVISIONAL**: the shortcut
+    // lookup is not modelled, so every button answers as having none.
+    m.add_method("GetContent", |lua, this, ()| {
+        let t = lua.create_table()?;
+        t.set("strType", get_prop(lua, this.0, "content_type")?)?;
+        t.set("strIcon", "")?;
+        t.set("strText", "")?;
+        t.set("bReady", false)?;
+        Ok(t)
+    });
     stub(m, "Button", "AttachWindow");
     stub(m, "Button", "SetInnerMargin");
 }
@@ -2318,6 +2330,24 @@ mod tests {
             assert(#W:GetChildren() == 2)
             local row = Apollo.LoadForm(xml, "Holder:Row", W, H)
             assert(row:GetText() == "row" and row:GetParent() == W)
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn action_bar_content_without_a_shortcut() {
+        let (rt, _tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            local b = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {}):FindChild("Ok")
+            b:SetContentType("LASBar")
+            b:SetContentId(3)
+            local c = b:GetContent()
+            assert(c.strType == "LASBar" and c.strIcon == "" and c.strText == "" and c.bReady == false)
+            assert(c.spell == nil)
             "#,
         )
         .unwrap();
