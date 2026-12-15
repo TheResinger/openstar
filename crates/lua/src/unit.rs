@@ -319,6 +319,7 @@ pub struct Units {
     pub(crate) prerequisites: crate::prerequisite::Prerequisites,
     /// Each class's innate tiers from `Class.tbl` (`innate`).
     pub(crate) class_innates: HashMap<u32, crate::innate::ClassInnate>,
+    pub(crate) mounts: crate::collectibles::MountData,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -404,6 +405,7 @@ impl Units {
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
             class_innates: HashMap::new(),
+            mounts: Default::default(),
         }
     }
 

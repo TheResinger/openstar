@@ -57,6 +57,7 @@ const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
+const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -187,6 +188,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_account_item_tables(account_items)
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
+        .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
@@ -385,6 +387,66 @@ fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInn
             (t.u32(r, c[0]), openstar_lua::innate::ClassInnate::from_row(three(1), three(4), three(7)))
         })
         .collect()
+}
+
+/// `CollectiblesLib.GetMountList`'s data (`collectibles.rs`): the base ids of the `Spell4.tbl` rows tagged 5 in
+/// row order (`FUN_14055e180`, spell manager `+0x7f0`), the first `effectType` 36 record of each of their spells
+/// in `Spell4Effects.tbl` row order, and the `UnitVehicle` type and flags of the creatures those effects name.
+fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountData {
+    use openstar_lua::{MountData, MountEffect};
+    const MOUNT_TAG: u32 = 5;
+    const MOUNT_EFFECT: u32 = 36;
+    let mut out = MountData::default();
+    let Some(spell4) = table(fs, SPELL4) else { return out };
+    let Some([id, base, t0, t1, t2, t3, t4]) = columns(
+        &spell4,
+        SPELL4,
+        ["ID", "spell4BaseIdBaseSpell", "spell4TagId00", "spell4TagId01", "spell4TagId02", "spell4TagId03", "spell4TagId04"],
+    ) else {
+        return out;
+    };
+    let mut mount_spells = std::collections::HashSet::new();
+    for r in 0..spell4.row_count {
+        if [t0, t1, t2, t3, t4].iter().any(|&c| spell4.u32(r, c) == MOUNT_TAG) {
+            out.bases.push(spell4.u32(r, base));
+            mount_spells.insert(spell4.u32(r, id));
+        }
+    }
+    if let Some(e) = table(fs, SPELL4_EFFECTS) {
+        if let Some([spell, kind, d0, d3, d4]) =
+            columns(&e, SPELL4_EFFECTS, ["spellId", "effectType", "dataBits00", "dataBits03", "dataBits04"])
+        {
+            for r in 0..e.row_count {
+                let s = e.u32(r, spell);
+                if e.u32(r, kind) == MOUNT_EFFECT && mount_spells.contains(&s) {
+                    out.effects
+                        .entry(s)
+                        .or_insert(MountEffect { data0: e.u32(r, d0), data3: e.u32(r, d3), data4: e.u32(r, d4) });
+                }
+            }
+        }
+    }
+    let vehicles: HashMap<u32, (u32, u32)> = table(fs, UNIT_VEHICLE)
+        .and_then(|v| {
+            let [vid, kind, flags] = columns(&v, UNIT_VEHICLE, ["ID", "vehicleTypeEnum", "flags"])?;
+            Some((0..v.row_count).map(|r| (v.u32(r, vid), (v.u32(r, kind), v.u32(r, flags)))).collect())
+        })
+        .unwrap_or_default();
+    if let Some(c) = creature2 {
+        if let Some([cid, vehicle]) = columns(c, CREATURE2, ["ID", "unitVehicleId"]) {
+            let wanted: std::collections::HashSet<u32> = out.effects.values().map(|e| e.data0).collect();
+            for r in 0..c.row_count {
+                let creature = c.u32(r, cid);
+                if wanted.contains(&creature) {
+                    if let Some(&v) = vehicles.get(&c.u32(r, vehicle)) {
+                        out.vehicles.insert(creature, v);
+                    }
+                }
+            }
+        }
+    }
+    log::info!("mounts: {} tagged spells, {} with a mount effect, {} vehicles", out.bases.len(), out.effects.len(), out.vehicles.len());
+    out
 }
 
 /// `AccountItem.tbl` and `Entitlement.tbl` by `ID`, for `AccountItemLib.GetPendingAccountItemGroups`.

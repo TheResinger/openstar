@@ -1399,6 +1399,9 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     if let Err(e) = runtime.register(HousingLib) {
         println!("HousingLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(openstar_lua::CollectiblesLib) {
+        println!("CollectiblesLib unavailable: {e}");
+    }
     if let Err(e) = runtime.register(openstar_lua::ActionSetLib) {
         println!("ActionSetLib unavailable: {e}");
     }
