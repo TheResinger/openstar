@@ -63,6 +63,17 @@ impl ApiModule for AbilityBookLib {
                 Ok(Value::Table(list))
             })?,
         )?;
+        // `0x140748f00`: world `+0x6E60` (i16).
+        t.set("GetTotalPower", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.total_amp_power())))?)?;
+        // FUN_140748f40 / FUN_140748f80: FUN_1403cdd00 with and without the pending AMPs.
+        t.set(
+            "GetAvailablePower",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.available_amp_power())))?,
+        )?;
+        t.set(
+            "GetAvailableLockedInPower",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.available_amp_power())))?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "AbilityBook")?;
         Ok(t)
     }

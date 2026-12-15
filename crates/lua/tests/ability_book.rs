@@ -91,3 +91,25 @@ fn ability_points_from_the_server() {
     units.apply(&AnyMessage::AbilityPoints(AbilityPoints { available_points: 3, total_points: 7 }));
     assert_eq!(ask(&rt, "G.GetAbilityPoints(), G.GetTotalAbilityPoints()"), "MultiValue([Integer(3), Integer(7)])");
 }
+
+#[test]
+fn amp_power() {
+    use openstar_lua::openstar_wire::{AmpList, AmpPowerUpdate, RegisterWorldUnit};
+    // A fresh store with AMP costs, a level 15 player and two AMPs committed in spec 0.
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([])).with_amp_costs([(10u16, 2u32), (11, 3)].into_iter().collect()),
+    );
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AbilityBookLib).unwrap();
+    rt.eval("t", "A = require 'AbilityBook'").unwrap();
+    // Below level 10: none.
+    assert_eq!(ask(&rt, "A.GetTotalPower(), A.GetAvailablePower()"), "MultiValue([Integer(0), Integer(0)])");
+    units.update(1, |u| u.level = 15);
+    units.apply(&AnyMessage::AmpPowerUpdate(AmpPowerUpdate { power_bonus: 2 }));
+    units.apply(&AnyMessage::AmpList(AmpList { spec_index: 0, amp_ids: vec![10, 11] }));
+    // (15 - 10) * 1.0 + 4 + 2 = 11, less 2 + 3.
+    assert_eq!(ask(&rt, "A.GetTotalPower(), A.GetAvailablePower()"), "MultiValue([Integer(11), Integer(6)])");
+}

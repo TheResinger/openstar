@@ -47,6 +47,12 @@ pub(crate) struct Abilities {
     action_sets: HashMap<(u8, u8), (u8, u32)>,
     /// `world + 0x6DD8` / `+ 0x6DE0`: unspent and total ability points, from 0x0169 AbilityPoints.
     points: (u32, u32),
+    /// `world + 0x6E64`: the signed AMP power bonus (0x025E `+0xa6`, 0x01A1 AmpPowerUpdate).
+    amp_bonus: i16,
+    /// `world + 0x6E70 + spec * 0x10`: the committed AMPs (`EldanAugmentation` ids) per spec, from 0x01A3 AmpList.
+    amps: [Vec<u16>; SPECS],
+    /// `EldanAugmentation.powerCost` by id.
+    amp_costs: HashMap<u16, u32>,
 }
 
 impl Abilities {
@@ -88,6 +94,8 @@ impl Units {
                 self.set_pvp_server(m.unknown_4f4);
                 // `+0xd4`: the bind point (`0x1403b61fa`).
                 self.bind_point.set(u32::from(m.unknown_d4));
+                // `+0xa6`: the AMP power bonus (`spec/protocol/0x01A1-AmpPowerUpdate.md`).
+                a.amp_bonus = m.unknown_a6;
                 for item in &m.items {
                     let r = &item.record;
                     a.add(r.location.location, r.location.slot, r.item_id);
@@ -144,6 +152,12 @@ impl Units {
             AnyMessage::ActionSet(_) => {}
             // FUN_1403b95c0. The staged count (`+0x6DDC`) it also adjusts is not kept: nothing stages edits yet.
             AnyMessage::AbilityPoints(m) => a.points = (m.available_points, m.total_points),
+            AnyMessage::AmpPowerUpdate(m) => a.amp_bonus = m.power_bonus,
+            // FUN_1403d1c60: replaces the spec's list (and clears the pending additions, not kept here).
+            AnyMessage::AmpList(m) if usize::from(m.spec_index) < SPECS => {
+                a.amps[usize::from(m.spec_index)] = m.amp_ids.clone();
+            }
+            AnyMessage::AmpList(_) => {}
             other => return self.apply_combat_state(other),
         }
         true
@@ -177,6 +191,39 @@ impl Units {
     /// Unspent and total ability points (`world + 0x6DD8` / `+ 0x6DE0`).
     pub(crate) fn ability_points(&self) -> (u32, u32) {
         self.abilities.borrow().points
+    }
+
+    /// Sets each AMP's `EldanAugmentation.powerCost`.
+    pub fn with_amp_costs(self, costs: HashMap<u16, u32>) -> Units {
+        self.abilities.borrow_mut().amp_costs = costs;
+        self
+    }
+
+    /// Total AMP power (`world + 0x6E60`, `FUN_1403cdbf0`): 0 below `GameFormula` 942 `dataint0`, else
+    /// `trunc((level - dataint0) * datafloat0) + dataint01` plus the Primal Matrix bonus (`+0x6E68`, from 0x06DF,
+    /// which is not decoded yet and so taken as 0) and the AMP bonus (`+0x6E64`). **PROVISIONAL**: the client
+    /// stores the total when those messages arrive; it is computed on demand here.
+    pub(crate) fn total_amp_power(&self) -> i16 {
+        const ROW: u32 = 942;
+        let level = self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0);
+        let f = self.formulas();
+        let min = f.int(ROW, 0, 10);
+        if level < min {
+            return 0;
+        }
+        let base = f.int(ROW, 1, 4) as i32;
+        let scale = f.float(ROW, 0, 1.0);
+        let total = ((level - min) as f32 * scale) as i32 + base + i32::from(self.abilities.borrow().amp_bonus);
+        total as i16
+    }
+
+    /// AMP power left (`FUN_1403cdd00`): the total less the `powerCost` of each AMP committed in the current spec.
+    /// Pending additions (`world + 0x6EB0`) are not kept, so `GetAvailableLockedInPower` answers the same.
+    pub(crate) fn available_amp_power(&self) -> i16 {
+        let total = self.total_amp_power();
+        let a = self.abilities.borrow();
+        let Some(amps) = a.amps.get(usize::from(a.spec)) else { return 0 };
+        amps.iter().fold(total, |left, id| left.wrapping_sub(a.amp_costs.get(id).copied().unwrap_or(0) as i16))
     }
 
     /// The current spec (`world + 0x6DEC`).

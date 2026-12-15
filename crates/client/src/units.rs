@@ -41,6 +41,7 @@ const EPISODE_QUEST: &str = "ClientData://DB/EpisodeQuest.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
+const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
 const WORLD: &str = "ClientData://DB/World.tbl";
 const MAP_ZONE: &str = "ClientData://DB/MapZone.tbl";
@@ -173,6 +174,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_open_tag_creatures(open_tag)
         .with_ui_texts(ui_texts)
         .with_creature_names(creature_names)
+        .with_amp_costs(fs.map(amp_costs).unwrap_or_default())
         .with_level_up_unlocks(level_up_unlocks)
         .with_world_zones(world_zones)
         .with_bind_points(bind_points)
@@ -299,6 +301,13 @@ fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32
             (t.u32(r, id), row)
         })
         .collect()
+}
+
+/// `EldanAugmentation.tbl`: each AMP's `powerCost` by `ID`, for `AbilityBook.GetAvailablePower`.
+fn amp_costs(fs: &FileSystem) -> HashMap<u16, u32> {
+    let Some(t) = table(fs, ELDAN_AUGMENTATION) else { return HashMap::new() };
+    let Some([id, cost]) = columns(&t, ELDAN_AUGMENTATION, ["ID", "powerCost"]) else { return HashMap::new() };
+    (0..t.row_count).filter_map(|r| Some((u16::try_from(t.u32(r, id)).ok()?, t.u32(r, cost)))).collect()
 }
 
 /// `BindPoint.tbl`: each row's name (`localizedTextId`) by `ID`, for `GameLib.HasBindPoint` / `GetBindPoint`.
