@@ -126,3 +126,32 @@ fn recent_completions_come_newest_first_as_achievement_objects() {
     assert_eq!(ask(&format!("{one}:IsGuildAchievement(), {one}:IsCurrencyShown(), {one}:GetCategoryId()")), "MultiValue([Boolean(false), Boolean(false), Integer(10)])");
     assert!(rt.eval("t", "return R[1]:GetNumNeeded()").unwrap_err().to_string().contains("not implemented"));
 }
+
+#[test]
+fn achievements_for_a_category_and_under_it() {
+    let rows = vec![
+        (3, row(12, 0, 0.0)),
+        (1, row(11, 0, 0.0)),
+        (2, row(12, 4, 0.0)),
+        (4, row(12, 2, 0.0)),
+    ];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_achievements(rows).with_achievement_categories(vec![
+        category(1, "General", 0),
+        category(11, "Quests", 1),
+        category(12, "Algoroc", 11),
+    ]));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AchievementsLib).unwrap();
+    rt.eval("t", "A = require 'AchievementsLib'").unwrap();
+    let ids = |args: &str| {
+        let v = rt
+            .eval("t", &format!("local r = {{}} for _, a in ipairs(A.GetAchievementsForCategory({args})) do r[#r+1] = a:GetId() end return table.concat(r, ',')"))
+            .unwrap();
+        format!("{v:?}")
+    };
+    assert_eq!(ids("12"), r#"MultiValue([String("3")])"#);
+    assert_eq!(ids("11, false"), r#"MultiValue([String("1")])"#);
+    assert_eq!(ids("11, true"), r#"MultiValue([String("1,3")])"#);
+    assert_eq!(ids("1, true, true"), r#"MultiValue([String("2")])"#);
+}

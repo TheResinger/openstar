@@ -270,19 +270,9 @@ impl Units {
     /// PROVISIONAL: a prerequisite the checker here cannot evaluate fails.
     pub fn achievement_categories(&self, guild: bool) -> std::collections::HashSet<u32> {
         let a = self.achievements.borrow();
-        let player = self.player().unwrap_or(0);
         let mut set = std::collections::HashSet::new();
         for id in a.progress.keys() {
-            let Some(row) = a.rows.get(id) else { continue };
-            if row.flags & 2 != 0 || (row.flags & 4 != 0) != guild {
-                continue;
-            }
-            if matches!(a.root_category(row.category), 5 | 0x2e) {
-                continue;
-            }
-            if row.prerequisite != 0 && self.check_prerequisite(player, row.prerequisite) != Some(true) {
-                continue;
-            }
+            let Some(row) = a.rows.get(id).filter(|r| self.achievement_listed(&a, r, guild)) else { continue };
             let mut c = row.category;
             for _ in 0..32 {
                 if c == 0 || !set.insert(c) {
@@ -295,6 +285,45 @@ impl Units {
             }
         }
         set
+    }
+
+    /// What `FUN_1406449a0` and `FUN_140644610` keep of the manager's entries: `flags` bit 1 clear, bit 2 matching
+    /// `guild`, a root category other than 5 and 46, and a `prerequisiteId` of 0 or one the player passes.
+    /// PROVISIONAL: a prerequisite the checker here cannot evaluate fails.
+    fn achievement_listed(&self, a: &AchievementState, row: &AchievementRow, guild: bool) -> bool {
+        row.flags & 2 == 0
+            && (row.flags & 4 != 0) == guild
+            && !matches!(a.root_category(row.category), 5 | 0x2e)
+            && (row.prerequisite == 0
+                || self.check_prerequisite(self.player().unwrap_or(0), row.prerequisite) == Some(true))
+    }
+
+    /// `FUN_140644610`: the listed entries, in id order, in `category` (or, with `nested`, under it).
+    pub fn achievements_in_category(&self, category: u32, nested: bool, guild: bool) -> Vec<u32> {
+        let a = self.achievements.borrow();
+        let mut ids: Vec<u32> = a.progress.keys().copied().collect();
+        ids.sort_unstable();
+        ids.retain(|id| {
+            let Some(row) = a.rows.get(id).filter(|r| self.achievement_listed(&a, r, guild)) else { return false };
+            if !nested {
+                return row.category == category;
+            }
+            let mut c = row.category;
+            for _ in 0..32 {
+                if c == 0 {
+                    break;
+                }
+                if c == category {
+                    return true;
+                }
+                match a.categories.get(&c) {
+                    Some(r) => c = r.parent,
+                    None => break,
+                }
+            }
+            false
+        });
+        ids
     }
 
     /// The character's and the guild's achievement points.
@@ -340,6 +369,18 @@ impl ApiModule for AchievementsLib {
         )?;
         t.set("GetAchievementCategoryTree", lua.create_function(category_tree)?)?;
         t.set("GetRecentCompletedAchievements", lua.create_function(recent_completed)?)?;
+        // FUN_14074d400: (nCategoryId, bIncludeSubcategories, bGuild).
+        t.set(
+            "GetAchievementsForCategory",
+            lua.create_function(|lua, (category, nested, guild): (Option<u32>, Value, Value)| {
+                let out = lua.create_table()?;
+                let Some(u) = units(lua) else { return Ok(out) };
+                for id in u.achievements_in_category(category.unwrap_or(0), truthy(&nested), truthy(&guild)) {
+                    out.raw_push(Achievement(id))?;
+                }
+                Ok(out)
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "AchievementsLib")?;
         Ok(t)
     }
@@ -348,8 +389,12 @@ impl ApiModule for AchievementsLib {
 /// `AchievementsLib.GetAchievementCategoryTree(bGuild)` (`FUN_14074e4f0`): the tree's first three levels, each node
 /// in the set as `{nCategoryId, strCategoryName, tGroups = {{nGroupId, strGroupName, tSubGroups = {{nSubGroupId,
 /// strSubGroupName}}}}}`. A node out of the set is left out with everything under it.
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
 fn category_tree(lua: &Lua, guild: Value) -> mlua::Result<Table> {
-    let guild = !matches!(guild, Value::Nil | Value::Boolean(false));
+    let guild = truthy(&guild);
     let out = lua.create_table()?;
     let Some(u) = units(lua) else { return Ok(out) };
     let set = u.achievement_categories(guild);
