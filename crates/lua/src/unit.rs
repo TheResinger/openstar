@@ -361,6 +361,10 @@ pub struct Units {
     pub(crate) reward_track_tables: crate::reward_track::RewardTrackTables,
     /// The reward tracks and the active one per type (`DAT_140c65a38`, `crate::reward_track`).
     pub(crate) reward_tracks: RefCell<crate::reward_track::RewardTracks>,
+    /// `Challenge.tbl` types (`crate::challenge`).
+    pub(crate) challenge_tables: crate::challenge::ChallengeTables,
+    /// The challenges' live state (`DAT_140c65948`, `crate::challenge`).
+    pub(crate) challenges: RefCell<crate::challenge::Challenges>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
     pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
     /// `Prerequisite.tbl` (`prerequisite`).
@@ -484,6 +488,8 @@ impl Units {
             housing_basics: Cell::default(),
             reward_track_tables: Default::default(),
             reward_tracks: RefCell::default(),
+            challenge_tables: Default::default(),
+            challenges: RefCell::default(),
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
             class_innates: HashMap::new(),

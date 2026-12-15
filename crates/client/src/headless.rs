@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AccountItemLib, ChatSystemLib, CostumesLib, GuildLib, GuildTypeLib, RewardTrackLib, RewardTrackTypeLib, MailSystemLib, ContentFinderLib, CsisLib, CreddExchangeLib, MarketplaceLib, FriendshipLib, HazardsLib, LiveEventsLib, MatchMakingEntryLib, TooltipLib, HousingLib, AddonStatus, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
+use openstar_lua::{rez_type, AccountItemLib, ChatSystemLib, CostumesLib, GuildLib, GuildTypeLib, RewardTrackLib, RewardTrackTypeLib, ChallengesLib, ChallengesTypeLib, MailSystemLib, ContentFinderLib, CsisLib, CreddExchangeLib, MarketplaceLib, FriendshipLib, HazardsLib, LiveEventsLib, MatchMakingEntryLib, TooltipLib, HousingLib, AddonStatus, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
@@ -1426,6 +1426,12 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     }
     if let Err(e) = runtime.register(RewardTrackTypeLib) {
         println!("RewardTrack unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(ChallengesLib) {
+        println!("ChallengesLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(ChallengesTypeLib) {
+        println!("Challenges unavailable: {e}");
     }
     if let Err(e) = runtime.register(MailSystemLib) {
         println!("MailSystemLib unavailable: {e}");

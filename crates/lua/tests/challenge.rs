@@ -1,0 +1,84 @@
+//! `ChallengesLib.GetActiveChallengeList` (`FUN_1407109c0`) and the `Game.Challenges` getters over the entries
+//! 0x00C7 ChallengeStateList keeps (`FUN_14048ded0`).
+
+use std::rc::Rc;
+
+use openstar_lua::challenge::ChallengeTables;
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{AnyMessage, ChallengeEntry, ChallengeStateList};
+use openstar_lua::{ChallengesLib, ChallengesTypeLib, LuaRuntime, UnitState, Units};
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    let tables = ChallengeTables { kinds: [(100, 0), (101, 5), (102, 2)].into_iter().collect() };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_challenge_tables(tables));
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(ChallengesLib).unwrap();
+    rt.register(ChallengesTypeLib).unwrap();
+    rt.eval(
+        "t",
+        "ChallengesLib = require 'ChallengesLib' Challenges = require 'Challenges' Log = {} \
+         Obj = { Time = function(_, id) Log[#Log + 1] = 'time:' .. id end, \
+                 Updated = function(_, id) Log[#Log + 1] = 'updated:' .. id end } \
+         Apollo.RegisterEventHandler('ChallengeTimeUpdated', 'Time', Obj) \
+         Apollo.RegisterEventHandler('ChallengeUpdated', 'Updated', Obj)",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn entry(id: u16, kind: u8, in_area: bool, activated: bool) -> ChallengeEntry {
+    ChallengeEntry {
+        challenge_id: id,
+        challenge_type: kind,
+        in_start_area: in_area,
+        is_activated: activated,
+        ..Default::default()
+    }
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> String {
+    let v = rt.eval("t", code).unwrap();
+    v.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+}
+
+fn log(rt: &LuaRuntime) -> String {
+    rt.fire_unit_events();
+    eval(rt, "local s = table.concat(Log, ',') Log = {} return s")
+}
+
+const LIST: &str = "local ids = {} for id, c in pairs(ChallengesLib.GetActiveChallengeList()) do \
+    ids[#ids + 1] = id .. '/' .. c:GetId() .. '/' .. c:GetType() .. '/' .. tostring(c:IsActivated()) end \
+    table.sort(ids) return table.concat(ids, ';')";
+
+#[test]
+fn the_running_and_nearby_challenges_are_listed() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, LIST), "String(\"\")");
+    let list = |entries| AnyMessage::ChallengeStateList(ChallengeStateList { entries });
+    units.apply(&list(vec![
+        entry(100, 0, false, true),
+        entry(101, 4, true, false),
+        entry(102, 2, false, false),
+        // Kept, but not listed: no Challenge.tbl row.
+        entry(999, 1, true, true),
+    ]));
+    assert_eq!(log(&rt), "String(\"time:100,updated:100,time:101,time:102,time:999,updated:999\")");
+    assert_eq!(eval(&rt, LIST), "String(\"100/100/0/true;101/101/4/false\")");
+    assert_eq!(units.challenges().active(0), Some(100));
+    assert_eq!(
+        eval(&rt, "local c = ChallengesLib.GetActiveChallengeList()[100] \
+                   return Challenges.is(c), Challenges.is({}), c == ChallengesLib.GetActiveChallengeList()[100]"),
+        "Boolean(true) Boolean(false) Boolean(true)"
+    );
+
+    // Still running: ChallengeUpdated again. Stopped: the slot empties, with no ChallengeUpdated.
+    units.apply(&list(vec![entry(100, 0, false, true)]));
+    assert_eq!(log(&rt), "String(\"time:100,updated:100\")");
+    units.apply(&list(vec![entry(100, 0, false, false)]));
+    assert_eq!(log(&rt), "String(\"time:100\")");
+    assert_eq!(units.challenges().active(0), None);
+    assert_eq!(eval(&rt, LIST), "String(\"101/101/4/false\")");
+}

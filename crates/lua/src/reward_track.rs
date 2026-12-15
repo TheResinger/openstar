@@ -153,7 +153,7 @@ impl Units {
                     self.fire_reward_track_active(kind, id, previous);
                 }
             }
-            _ => return false,
+            other => return self.apply_challenge(other),
         }
         true
     }

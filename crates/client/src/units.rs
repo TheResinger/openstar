@@ -76,6 +76,7 @@ const CHAT_CHANNEL: &str = "ClientData://DB/ChatChannel.tbl";
 const REWARD_PROPERTY: &str = "ClientData://DB/RewardProperty.tbl";
 const REWARD_PROPERTY_PREMIUM_MODIFIER: &str = "ClientData://DB/RewardPropertyPremiumModifier.tbl";
 const REWARD_TRACK: &str = "ClientData://DB/RewardTrack.tbl";
+const CHALLENGE: &str = "ClientData://DB/Challenge.tbl";
 const REWARD_TRACK_REWARDS: &str = "ClientData://DB/RewardTrackRewards.tbl";
 const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
 const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
@@ -231,6 +232,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_account_item_tables(account_items)
         .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
         .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
+        .with_challenge_tables(fs.map(challenge_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
@@ -701,6 +703,17 @@ fn reward_track_tables(fs: &FileSystem) -> openstar_lua::reward_track::RewardTra
     if let Some(t) = table(fs, REWARD_TRACK_REWARDS) {
         if let Some([id]) = columns(&t, REWARD_TRACK_REWARDS, ["ID"]) {
             out.rewards = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        }
+    }
+    out
+}
+
+/// `Challenge.tbl`'s types, which the `Game.Challenges` objects read (`FUN_140685170`).
+fn challenge_tables(fs: &FileSystem) -> openstar_lua::challenge::ChallengeTables {
+    let mut out = openstar_lua::challenge::ChallengeTables::default();
+    if let Some(t) = table(fs, CHALLENGE) {
+        if let Some([id, kind]) = columns(&t, CHALLENGE, ["ID", "challengeTypeEnum"]) {
+            out.kinds = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
         }
     }
     out
