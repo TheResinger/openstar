@@ -250,3 +250,10 @@ fn counts_and_tiers_follow_the_first_entry() {
     assert_eq!(get(100), r#"Integer(45) Integer(100) Integer(0) String("30,60,90")"#);
     assert_eq!(get(103), r#"Integer(14) Integer(100) Integer(1) String("100,100,100")"#);
 }
+
+#[test]
+fn no_zone_names_a_reward_track() {
+    let (rt, _units) = runtime();
+    assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(0))"), "String(\"nil\")");
+    assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(17))"), "String(\"nil\")");
+}

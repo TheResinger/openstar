@@ -433,8 +433,19 @@ impl ApiModule for ChallengesLib {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "ChallengesLib")?;
         t.set("GetActiveChallengeList", lua.create_function(|lua, ()| active_challenge_list(lua))?)?;
+        t.set("GetRewardTrackByZone", lua.create_function(|_, zone: Value| reward_track_by_zone(&zone))?)?;
         Ok(t)
     }
+}
+
+/// `ChallengesLib.GetRewardTrackByZone(idZone)` (`FUN_140711010`): nil for zone 0, else the
+/// `Game.RewardTrack` the challenge manager's zone map (`mgr + 0x48`, a `map<u32, u32>`) names
+/// for the zone, nil when it names none. The map is cleared when the world changes
+/// (`FUN_14048d060`) and read only here; no reference to the manager (`DAT_140c65948`) in
+/// Build 16042 inserts into it, so every zone answers nil. **PROVISIONAL** until a writer turns up.
+fn reward_track_by_zone(zone: &Value) -> mlua::Result<Value> {
+    let _zone = crate::quest_log::number_arg(zone);
+    Ok(Value::Nil)
 }
 
 /// `Challenges` (`FUN_1406850b6`): `is(value)`, whether `value` is a `Game.Challenges` (`FUN_140684d90`).
