@@ -482,8 +482,8 @@ fn row_and_inactive_getters() {
         eval(&rt, "return Q[103]:CanAbandon(), Q[106]:IsMentioned(), Q[106]:IsInactive(), Q[106]:IsIgnored(), Q[103]:IsInactive()"),
         ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
     );
-    let err = rt.eval("t", "return Q[103]:GetSpell()").unwrap_err().to_string();
-    assert!(err.contains("Quest:GetSpell is not implemented (client FUN_140668cc0)"), "{err}");
+    let err = rt.eval("t", "return Q[103]:Share()").unwrap_err().to_string();
+    assert!(err.contains("Quest:Share is not implemented"), "{err}");
 }
 
 /// `Quest:GetRewardData` as `"choices | fixed"`, each entry `idReward:eType:...`.
@@ -593,4 +593,46 @@ fn reward_xp_scales_by_difficulty_and_level_differential() {
     assert_eq!(eval(&rt, "return Q300:CalcRewardXP()"), ["Integer(1500)"]);
     units.update(1, |u| u.scaled_level = 11);
     assert_eq!(eval(&rt, "return Q300:CalcRewardXP()"), ["Integer(750)"]);
+}
+
+#[test]
+fn context_spells_answer_get_spell_and_a_group_lets_a_quest_be_shared() {
+    use openstar_lua::openstar_wire::{CharacterIdentity, ContextSpellShortcut, GroupInfo, GroupJoined};
+    use openstar_lua::LuaQuest;
+
+    let mut d = data();
+    d.quests.insert(100, QuestRow { share: 1, ..quest(&[900, 901], 0) });
+    d.quests.insert(102, QuestRow { flags: 0x2000, ..quest(&[], 0) });
+    let (rt, units) = runtime_with(d);
+    // 100 Accepted, 101 Accepted, 102 Achieved.
+    init(&units, &[], &[], vec![active(100, 1, 0), active(101, 1, 0), active(102, 2, 0)]);
+    let shortcut = |spell4_id, owner_type, owner_id, add| {
+        units.apply(&AnyMessage::ContextSpellShortcut(ContextSpellShortcut { spell4_id, owner_type, owner_id, add }));
+    };
+    shortcut(4001, 1, 100, true);
+    shortcut(4002, 2, 901, true);
+    shortcut(4003, 1, 102, true);
+    shortcut(4004, 1, 101, true);
+    shortcut(4004, 1, 101, false);
+    let g = rt.lua().globals();
+    for q in [100, 101, 102] {
+        g.set(format!("Q{q}"), LuaQuest(q)).unwrap();
+    }
+    let spells = |code: &str| -> Vec<u32> {
+        rt.eval("t", code)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_userdata().map_or(0, |u| u.borrow::<openstar_lua::buff::LuaSpell>().unwrap().0))
+            .collect()
+    };
+    assert_eq!(
+        spells("return Q100:GetSpell(), Q100:GetSpell(0), Q100:GetSpell(1), Q100:GetSpell(2), Q100:GetSpell(-1), \
+                Q101:GetSpell(), Q102:GetSpell(), Q102:GetSpell(0)"),
+        [4001, 0, 4002, 0, 4001, 0, 4003, 0]
+    );
+    assert_eq!(eval(&rt, "return Q100:CanShare(), Q101:CanShare()"), ["Boolean(false)", "Boolean(false)"]);
+    let me = CharacterIdentity { realm_id: 1, character_id: 1 };
+    let group = GroupInfo { group_id: 7, max_size: 5, leader: me.clone(), ..Default::default() };
+    units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: me, group }));
+    assert_eq!(eval(&rt, "return Q100:CanShare(), Q101:CanShare()"), ["Boolean(true)", "Boolean(false)"]);
 }

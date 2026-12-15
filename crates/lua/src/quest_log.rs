@@ -46,7 +46,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{QuestInit, QuestState};
+use openstar_wire::{ContextSpellShortcut, QuestInit, QuestState};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -77,6 +77,8 @@ pub struct QuestRow {
     pub difficulty: u32,
     /// `reward_xpOverride` (`+0x40`).
     pub xp_override: u32,
+    /// `questShareEnum` (`+0x128`): 0 when the quest cannot be shared.
+    pub share: u32,
 }
 
 /// A `Quest2Reward.tbl` row (the quest's reward list, `quest + 0x50`).
@@ -289,6 +291,18 @@ pub struct QuestLog {
     state_lists: [Vec<u32>; 4],
     /// Each category's episodes (`category + 0x10`), in the order `FUN_140723ce0` linked them.
     category_episodes: BTreeMap<u32, Vec<u32>>,
+    /// The context spell shortcuts from 0x0176 (`world + 0x1480`), in the order they were added.
+    context_spells: Vec<ContextSpell>,
+}
+
+/// A 0x0176 ContextSpellShortcut entry: a spell button its owner (a path mission, quest, quest objective, public
+/// event objective or challenge) offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextSpell {
+    pub spell: u32,
+    /// 0 path mission, 1 quest, 2 quest objective, 3 public event objective, 4 challenge.
+    pub owner_type: u8,
+    pub owner_id: u32,
 }
 
 impl QuestLog {
@@ -374,6 +388,19 @@ fn objectives(data: &QuestData, log: &QuestLog, quest: u32, row: &QuestRow) -> V
     if let Some(&dynamic) = log.dynamic.get(&quest) {
         if let Some(slot) = out.iter().rposition(|o| o.is_some_and(|o| o.kind == OBJECTIVE_DYNAMIC)) {
             out[slot] = data.objectives.get(&dynamic).copied();
+        }
+    }
+    out
+}
+
+/// [`objectives`] by `QuestObjective` ID.
+fn objective_ids(data: &QuestData, log: &QuestLog, quest: u32, row: &QuestRow) -> Vec<Option<u32>> {
+    let mut out: Vec<Option<u32>> =
+        row.objectives.iter().filter(|&&id| id != 0).filter(|id| data.objectives.contains_key(id)).map(|&id| Some(id)).collect();
+    if let Some(&dynamic) = log.dynamic.get(&quest) {
+        let kinds: Vec<u32> = out.iter().map(|o| o.and_then(|id| data.objectives.get(&id)).map_or(0, |o| o.kind)).collect();
+        if let Some(slot) = kinds.iter().rposition(|&k| k == OBJECTIVE_DYNAMIC) {
+            out[slot] = data.objectives.contains_key(&dynamic).then_some(dynamic);
         }
     }
     out
@@ -672,6 +699,53 @@ impl Units {
     }
 
     /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing.
+    /// 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`): adds the shortcut unless the same one is there, or removes it.
+    /// PROVISIONAL: the owner refresh events (`AddSpellShortcut`, `QuestStateChanged`, ...) are not fired, as this
+    /// module fires none of the quest events.
+    pub(crate) fn context_spell_shortcut(&self, m: &ContextSpellShortcut) {
+        let entry = ContextSpell { spell: m.spell4_id, owner_type: m.owner_type, owner_id: m.owner_id };
+        let spells = &mut self.quest_log.borrow_mut().context_spells;
+        if m.add {
+            if !spells.contains(&entry) {
+                spells.push(entry);
+            }
+        } else {
+            spells.retain(|s| *s != entry);
+        }
+    }
+
+    /// The spell of the first shortcut the owner has (`FUN_1403ba420`), 0 for none.
+    fn context_spell(&self, owner_type: u8, owner_id: u32) -> u32 {
+        let log = self.quest_log.borrow();
+        log.context_spells.iter().find(|s| s.owner_type == owner_type && s.owner_id == owner_id).map_or(0, |s| s.spell)
+    }
+
+    /// `Quest:GetSpell([nObjective])` (`FUN_140668cc0`): with an objective index, the shortcut of the quest's
+    /// objective in that slot (`quest + 0x18`, [`objectives`]), none while the quest is Achieved; without one, the
+    /// quest's own shortcut, none while it is Achieved unless `Quest2.flags` has 0x2000. 0 for none.
+    pub fn quest_spell(&self, quest: u32, objective: Option<u32>) -> u32 {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return 0 };
+        let achieved = self.quest_state(quest) == 2;
+        match objective {
+            Some(index) => {
+                if achieved {
+                    return 0;
+                }
+                let ids = objective_ids(&self.quest_data, &self.quest_log.borrow(), quest, row);
+                match ids.get(index as usize) {
+                    Some(&Some(id)) => self.context_spell(2, id),
+                    _ => 0,
+                }
+            }
+            None => {
+                if achieved && row.flags & 0x2000 == 0 {
+                    return 0;
+                }
+                self.context_spell(1, quest)
+            }
+        }
+    }
+
     pub(crate) fn quest_state_message(&self, m: &QuestState) {
         let id = u32::from(m.quest_id);
         if !self.quest_data.quests.contains_key(&id) {

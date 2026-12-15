@@ -146,6 +146,23 @@ impl UserData for LuaQuest {
             Ok(units(lua).is_some_and(|u| u.quest_optional_for(q.0, episode)))
         });
         m.add_method("GetRewardData", |lua, q, ()| reward_data(lua, q.0));
+        // FUN_140668470: in a primary group (`world + 0x6c50`), `questShareEnum` set and the state Accepted,
+        // Achieved or Completed (1..3).
+        m.add_method("CanShare", |lua, q, ()| {
+            let Some(u) = units(lua) else { return Ok(false) };
+            let shareable = u.quest_data.quests.get(&q.0).is_some_and(|r| r.share != 0);
+            Ok(u.groups().primary.is_some() && shareable && matches!(u.quest_state(q.0), 1..=3))
+        });
+        // FUN_140668cc0: argument 2, when given and not negative, is the objective's slot (see `Units::quest_spell`);
+        // the spell as a `Game.Spell`, nil for none.
+        m.add_method("GetSpell", |lua, q, objective: Value| {
+            let objective = match objective {
+                Value::Nil => None,
+                v => Some(crate::quest_log::number_arg(&v) as i32).filter(|&i| i >= 0).map(|i| i as u32),
+            };
+            let spell = units(lua).map_or(0, |u| u.quest_spell(q.0, objective));
+            Ok((spell != 0).then_some(crate::buff::LuaSpell(spell)))
+        });
         // FUN_140665a90 -> FUN_1405534b0.
         m.add_method("CalcRewardXP", |lua, q, ()| Ok(units(lua).map_or(0, |u| u.quest_reward_xp(q.0))));
         // FUN_140668ff0: `questCategoryId` (1 for 0) looked up in the manager's categories (`FUN_1405a9420`).
@@ -317,7 +334,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("ObjectiveIsReward", 0x1406659f0),
     ("ObjectiveIsVisible", 0x140668b50),
     ("CanCompleteObjective", 0x140668c10),
-    ("GetSpell", 0x140668cc0),
     ("ShowHintArrow", 0x140668e00),
     ("GetColoredDifficulty", 0x140665be0),
     ("GetQuestItemCount", 0x140668570),
@@ -333,7 +349,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetObjectiveMaxTime", 0x1406680f0),
     ("AcceptShare", 0x1406683d0),
     ("RejectShare", 0x140668420),
-    ("CanShare", 0x140668470),
     ("Share", 0x140668520),
     ("GetTradeskillSchematicsRequired", 0x140669050),
     ("DisplayObjectiveProgressBar", 0x1406691b0),

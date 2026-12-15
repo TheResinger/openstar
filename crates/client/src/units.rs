@@ -1273,9 +1273,10 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             "reward_cashOverride",
             "quest2DifficultyId",
             "reward_xpOverride",
+            "questShareEnum",
         ];
         if let Some(
-            [id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type, cash, difficulty, xp],
+            [id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type, cash, difficulty, xp, share],
         ) = columns(&t, QUEST2, cols)
         {
             for r in 0..t.row_count {
@@ -1291,6 +1292,7 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     cash_override: t.u32(r, cash),
                     difficulty: t.u32(r, difficulty),
                     xp_override: t.u32(r, xp),
+                    share: t.u32(r, share),
                 };
                 data.quests.insert(t.u32(r, id), row);
             }

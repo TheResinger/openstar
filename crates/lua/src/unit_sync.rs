@@ -131,6 +131,7 @@ impl Units {
             AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
             AnyMessage::QuestInit(m) => self.quest_init(m),
             AnyMessage::QuestState(m) => self.quest_state_message(m),
+            AnyMessage::ContextSpellShortcut(m) => self.context_spell_shortcut(m),
             AnyMessage::UnitPath(m) => self.unit_path(m),
             AnyMessage::AccountTier(m) => self.account_tier(m),
             AnyMessage::GroupJoined(m) => self.group_joined(m),
