@@ -504,3 +504,10 @@ fn apollo_color_forms() {
         "ApolloColor.is(ApolloColor.new('x')) and not ApolloColor.is({})"
     ));
 }
+
+#[test]
+fn window_class_globals_carry_their_enums() {
+    let rt = runtime();
+    assert!(global::<bool>(&rt, "ZoneMapWindow.CodeEnumDisplayMode.SuperPanning == 1"));
+    assert!(global::<bool>(&rt, "ZoneMapWindow.CodeEnumDisplayMode.SolarSystem == 6"));
+}

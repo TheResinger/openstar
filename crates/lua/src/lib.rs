@@ -49,6 +49,7 @@ pub mod challenge;
 pub mod credd;
 pub mod crafting;
 pub mod galactic_archive;
+pub mod window_class;
 pub mod csi;
 pub mod marketplace;
 pub mod friendship;

@@ -66,6 +66,7 @@ impl LuaRuntime {
         rt.register(WindowLocationLib)?;
         rt.register(XmlDocLib)?;
         rt.register(WindowLib)?;
+        rt.register(crate::window_class::ZoneMapWindowLib)?;
         rt.register(crate::vector::Vector3Lib)?;
         rt.register(crate::ccolor::CColorLib)?;
         Ok(rt)
