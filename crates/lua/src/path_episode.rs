@@ -19,7 +19,7 @@
 //! the client's remapping of types 0x15 and 0x1b through their own tables. Missions with a prerequisite raise
 //! errors where the client would evaluate it, as prerequisites are not evaluated.
 //!
-//! Not yet: `GetSummary`, `IsComplete`, `GetNumCompleted` and `GetRewards` on an episode, and most mission
+//! Not yet: `GetSummary`, `IsComplete` and `GetRewards` on an episode, and most mission
 //! methods (`PathMission:GetSummary` is done). They raise errors naming the client function.
 
 use std::collections::{BTreeMap, HashMap};
@@ -605,7 +605,17 @@ impl UserData for LuaPathEpisode {
         });
         m.add_function("GetSummary", not_built("PathEpisode", "GetSummary", 0x140679480));
         m.add_function("IsComplete", not_built("PathEpisode", "IsComplete", 0x1406798b0));
-        m.add_function("GetNumCompleted", not_built("PathEpisode", "GetNumCompleted", 0x140679960));
+        // FUN_140679960 -> FUN_1404a1aa0(row, ID, 1): the player's episode's missions whose record is complete
+        // (vtable `+0x38`), optional ones (`PathMission.tbl` flag 0x40) included; 0 without a manager, player,
+        // static episode or the episode held (`mgr + 0x40`).
+        m.add_function("GetNumCompleted", |lua, this: Value| {
+            let Some((u, id)) = ready_episode(lua, &this) else { return Ok(0) };
+            if u.path_data().episode(id).is_none() {
+                return Ok(0);
+            }
+            let held = u.path_episodes.borrow();
+            Ok(held.episodes.get(&id).map_or(0, |records| records.values().filter(|r| r.complete).count()))
+        });
         m.add_function("GetRewards", not_built("PathEpisode", "GetRewards", 0x140679c10));
     }
 }

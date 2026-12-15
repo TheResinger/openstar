@@ -467,3 +467,18 @@ fn map_regions_are_the_hexes_around_the_shown_locations() {
     snapshot(&units, 8, vec![record(51, true, 1)]);
     assert_eq!(eval(&rt, get), ["String(\"0\")"]);
 }
+
+#[test]
+fn an_episodes_completed_count_is_its_complete_records() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    // Held with no records yet: 0.
+    current(&units, 8);
+    snapshot(&units, 9, vec![record(37, true, 4)]);
+    log(&rt);
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode():GetNumCompleted()"), ["Integer(0)"]);
+    // Every complete record counts, whether the player sees the mission (34 is Dominion's) or not.
+    snapshot(&units, 8, vec![record(33, true, 4), record(34, true, 4), record(35, false, 3)]);
+    log(&rt);
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode():GetNumCompleted()"), ["Integer(2)"]);
+}
