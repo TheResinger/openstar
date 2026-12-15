@@ -123,6 +123,9 @@ impl Units {
             AnyMessage::PathChangeResult(m) => self.path_change_result(m),
             AnyMessage::PathRefresh(_) => self.path_refresh(),
             AnyMessage::ScanBotState(m) => self.scan_bot_state(m),
+            AnyMessage::MailList(_) | AnyMessage::MailRemoved(_) => {
+                self.apply_mail(msg);
+            }
             AnyMessage::PathEpisodeSnapshot(m) => self.path_episode_snapshot(m),
             AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
             AnyMessage::QuestInit(m) => self.quest_init(m),
