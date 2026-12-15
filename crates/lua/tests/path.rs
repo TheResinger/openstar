@@ -215,3 +215,44 @@ fn scan_bot_state_follows_0x0669() {
     assert_eq!(log(&rt), r#"String("PlayerPathScientistScanBotDespawned PlayerPathScientistScanBotCooldown:1.5")"#);
     assert_eq!(has(&rt), ["Integer(1)", "Boolean(false)"]);
 }
+
+#[test]
+fn path_statuses_list_each_path_and_the_swap_cooldown() {
+    use openstar_lua::openstar_rules::FormulaRow;
+    // GameFormula 2366: 1800 s, 10 Service Tokens.
+    let formulas = Formulas::from_rows([(0x93e, FormulaRow { ints: [1800, 10, 0, 0, 0], ..Default::default() })]);
+    let units = Rc::new(Units::new(formulas));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    rt.eval("t", "PlayerPathLib = require('PlayerPathLib')").unwrap();
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetPathStatuses()"), ["Nil"]);
+    // A change 1350 s (1/64 day) before 0x06BC arrives at clock 5000, then 300 s more.
+    units.set_clock(5_000);
+    let m =
+        PathInitialization { active_path: 1, path_xp: [0; 4], unlocked_paths: 0b0011, last_change_days: -1.0 / 64.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    units.set_clock(305_000);
+    assert_eq!(
+        eval(
+            &rt,
+            "local s = PlayerPathLib.GetPathStatuses() local p = s.tPaths \
+             return p[0].bUnlocked, p[0].bActive, p[1].bActive, p[2].bUnlocked, p[3].bActive, \
+             s.fCooldownRemaining, s.monCooldownBypassCost:GetAmount(), \
+             s.monCooldownBypassCost:GetAccountCurrencyType()"
+        ),
+        [
+            "Boolean(true)",
+            "Boolean(false)",
+            "Boolean(true)",
+            "Boolean(false)",
+            "Boolean(false)",
+            "Integer(150)",
+            "Integer(10)",
+            "Integer(9)"
+        ]
+    );
+    // Past the cooldown.
+    units.set_clock(1_000_000);
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetPathStatuses().fCooldownRemaining"), ["Integer(0)"]);
+}

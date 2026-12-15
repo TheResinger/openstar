@@ -47,7 +47,15 @@ pub struct PlayerPaths {
     pub scanbot_cooldown_end: u32,
     /// `+0x120`: the path a `SetPath` asked for, [`NO_PENDING_PATH`] for none.
     pub pending: u32,
+    /// The client clock (ms) when 0x06BC arrived, which with `last_change_days` stands in for `+0x30`.
+    pub arrived_ms: u32,
 }
+
+/// `GameFormula.tbl` 2366: the path swap cooldown in seconds (`dataint0`) and its Service Token bypass cost
+/// (`dataint01`).
+const PATH_SWAP_FORMULA: u32 = 0x93e;
+/// `AccountCurrencyType` 9, the Service Tokens the bypass costs.
+const SERVICE_TOKENS: i32 = 9;
 
 /// `PathLevel.tbl` per path (`pathTypeEnum`): `(pathXP, pathLevel)` in table order, which `FUN_140491d60` searches.
 pub type PathLevels = std::collections::HashMap<u32, Vec<(u32, u32)>>;
@@ -110,8 +118,23 @@ impl Units {
             scanbot: 0,
             scanbot_cooldown_end: 0,
             pending: NO_PENDING_PATH,
+            arrived_ms: self.clock(),
         });
         self.fire("PlayerPathRefresh", Vec::new());
+    }
+
+    /// The path swap cooldown left in seconds (`FUN_140527540`): GameFormula 2366 `dataint0` less the whole
+    /// seconds since the last change (`mgr + 0x30`), 0 once it has passed (or for a change in the future, which
+    /// the client's unsigned division also treats as passed). **PROVISIONAL**: `+0x30` is 0x06BC's offset from
+    /// the wall clock on arrival (`FUN_1401e82f0`); here the time since is measured on the client clock.
+    pub fn path_change_cooldown(&self, p: &PlayerPaths) -> u64 {
+        let since_arrival = f64::from(self.clock().wrapping_sub(p.arrived_ms)) / 1000.0;
+        let since_change = since_arrival - f64::from(p.last_change_days) * 86_400.0;
+        let duration = u64::from(self.formulas().int(PATH_SWAP_FORMULA, 0, 0));
+        if since_change < 0.0 {
+            return 0;
+        }
+        duration.saturating_sub(since_change as u64)
     }
 
     /// 0x0669 (`FUN_1406120b0`), only with a local player whose active path is Scientist: the scanbot, the
@@ -288,6 +311,30 @@ impl ApiModule for PlayerPathLib {
                 let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(MultiValue::new()) };
                 let Some(p) = u.paths().filter(|p| p.active == 2) else { return Ok(MultiValue::new()) };
                 Ok(MultiValue::from_vec(vec![Value::Boolean(p.scanbot != 0)]))
+            })?,
+        )?;
+        // FUN_1406f0b30: `{ tPaths = { [0..3] = { bUnlocked, bActive } }, fCooldownRemaining,
+        // monCooldownBypassCost }` (unlocked bit and `mgr + 0x08`; FUN_140527540; GameFormula 2366 `dataint01`
+        // Service Tokens); nil without a manager. **PROVISIONAL**: the client also needs `DAT_140c65968`, taken to
+        // exist with the manager.
+        t.set(
+            "GetPathStatuses",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let Some(p) = u.paths() else { return Ok(Value::Nil) };
+                let paths = lua.create_table()?;
+                for i in 0..4u32 {
+                    let e = lua.create_table()?;
+                    e.set("bUnlocked", p.unlocked & (1 << i) != 0)?;
+                    e.set("bActive", p.active == i)?;
+                    paths.set(i, e)?;
+                }
+                let t = lua.create_table()?;
+                t.set("tPaths", paths)?;
+                t.set("fCooldownRemaining", u.path_change_cooldown(&p) as f64)?;
+                let cost = u.formulas().int(PATH_SWAP_FORMULA, 1, 0);
+                t.set("monCooldownBypassCost", crate::money::Money::account(SERVICE_TOKENS, i64::from(cost)))?;
+                Ok(Value::Table(t))
             })?,
         )?;
         // FUN_1406eda40: the current episode (`mgr + 0x58`), nil without a world player, manager or episode.
