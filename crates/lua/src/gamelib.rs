@@ -267,6 +267,7 @@ impl ApiModule for GameLib {
         )?;
         crate::reward_property::add_reward_property_natives(lua, &t)?;
         crate::bug_report::add_bug_report_natives(lua, &t)?;
+        crate::tutorial::add_tutorial_natives(lua, &t)?;
         crate::loot::add_loot_natives(lua, &t)?;
         crate::game_exit::add_game_exit_natives(lua, &t)?;
         crate::callouts::add_callout_natives(lua, &t)?;

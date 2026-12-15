@@ -66,6 +66,7 @@ const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
 const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
 const DAILY_LOGIN_REWARD: &str = "ClientData://DB/DailyLoginReward.tbl";
 const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
+const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -218,6 +219,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_path_data(path_data)
         .with_bug_categories(bug_categories)
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
+        .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_quest_data(fs.map(quest_tables).unwrap_or_default());
     match creatures {
         Some(c) => units.with_creature_stats(c),
@@ -586,6 +588,15 @@ fn bug_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<ope
             let name = text(*names.get(&id)?);
             Some(openstar_lua::bug_report::BugCategory { id, name, subcategories })
         })
+        .collect()
+}
+
+/// `TutorialLayout.tbl` in row order, for `GameLib.GetTutorialLayouts` (`FUN_1406fd3b0`).
+fn tutorial_layouts(fs: &FileSystem) -> Vec<openstar_lua::tutorial::TutorialLayout> {
+    let Some(t) = table(fs, TUTORIAL_LAYOUT) else { return Vec::new() };
+    let Some([id, form, flags]) = columns(&t, TUTORIAL_LAYOUT, ["ID", "form", "flags"]) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| openstar_lua::tutorial::TutorialLayout { id: t.u32(r, id), form: t.str(r, form), flags: t.u32(r, flags) })
         .collect()
 }
 

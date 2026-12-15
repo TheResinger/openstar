@@ -104,13 +104,13 @@ fn a_hand_written_library_gets_its_unbuilt_natives_as_errors() {
     let mut rt = LuaRuntime::new().unwrap();
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
     let out: Vec<String> = rt
-        .eval("t", "require 'GameLib' local ok, err = pcall(GameLib.GetTutorialLayouts) return ok, err")
+        .eval("t", "require 'GameLib' local ok, err = pcall(GameLib.GetAccountRealmCharacter) return ok, err")
         .unwrap()
         .iter()
         .map(|v| format!("{v:?}"))
         .collect();
     assert_eq!(out[0], "Boolean(false)");
-    assert!(out[1].contains("GameLib.GetTutorialLayouts is not implemented (client FUN_1406fd3b0)"), "{}", out[1]);
+    assert!(out[1].contains("GameLib.GetAccountRealmCharacter is not implemented (client FUN_1406f6380)"), "{}", out[1]);
 }
 
 #[test]

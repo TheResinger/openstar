@@ -290,6 +290,8 @@ pub struct Units {
     pub(crate) reward_properties: RefCell<crate::reward_property::RewardPropertyMap>,
     /// `GetErrorCategories`'s categories (`bug_report`).
     pub(crate) bug_categories: Vec<crate::bug_report::BugCategory>,
+    /// `GetTutorialLayouts`'s rows (`tutorial`).
+    pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
     pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// The exit manager (`game_exit`).
@@ -411,6 +413,7 @@ impl Units {
             pvp_cooldown_until: Cell::new(0),
             reward_properties: RefCell::default(),
             bug_categories: Vec::new(),
+            tutorial_layouts: Vec::new(),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             daily_login: Cell::default(),

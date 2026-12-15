@@ -47,6 +47,7 @@ pub mod housing;
 pub mod collectibles;
 pub mod csi;
 pub mod live_event;
+pub mod tutorial;
 mod gamelib;
 pub mod item;
 pub mod money;
