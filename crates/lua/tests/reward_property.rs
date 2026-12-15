@@ -35,3 +35,30 @@ fn the_weekly_cap_is_the_formula_times_the_omnibit_cap_property() {
     units.apply(&AnyMessage::RewardProperties(m));
     assert_eq!(info(&rt), "Integer(2250) Integer(0)");
 }
+
+#[test]
+fn a_player_reward_property_is_its_stored_value_or_its_rows_default() {
+    use openstar_lua::reward_property::StaticRewardTables;
+    use openstar_lua::AccountItemLib;
+    let statics = StaticRewardTables { value_types: [(14, 1), (33, 0), (40, 1)].into_iter().collect(), ..Default::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_static_reward_tables(statics));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AccountItemLib::default()).unwrap();
+    let read = |p: &str| {
+        let code = format!(
+            "local t = require('AccountItemLib').GetPlayerRewardProperty({p}) \
+             return t.eValueType, t.nValue, type(t.tModifiers), next(t.tModifiers or {{}})"
+        );
+        rt.eval("t", &code).unwrap().iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+    };
+    // Unstored: the row's value type and its default; the default property is 40.
+    assert_eq!(read(""), r#"Integer(1) Integer(0) String("table") Nil"#);
+    assert_eq!(read("33"), r#"Integer(0) Integer(1) String("table") Nil"#);
+    // No row: an empty table.
+    assert_eq!(read("99"), r#"Nil Nil String("nil") Nil"#);
+    let m = RewardProperties { entries: vec![entry(33, 2, 1.5f32.to_bits()), entry(14, 1, 3)] };
+    units.apply(&AnyMessage::RewardProperties(m));
+    assert_eq!(read("33"), r#"Integer(2) Number(1.5) String("table") Nil"#);
+    assert_eq!(read("14"), r#"Integer(1) Integer(3) String("table") Nil"#);
+}

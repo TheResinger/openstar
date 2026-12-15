@@ -135,7 +135,7 @@ pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
 pub use ui_event::{CastResultRow, CcStateNames, EventArg, UiEvent};
 pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
 pub use path_episode::PathEpisodeLib;
-pub use quest_log::{EpisodeLib, QuestLogLib};
+pub use quest_log::{EpisodeLib, QuestCategoryLib, QuestLogLib};
 pub use trading::{P2PTradingLib, PathMissionLib};
 pub use spell_lib::SpellLib;
 pub use combat_floater::CombatFloaterLib;

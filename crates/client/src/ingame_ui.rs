@@ -16,7 +16,7 @@ use openstar_lua::{
     FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
     GuildTypeLib, HazardsLib, HousingLib, ItemLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
-    PlayerPathLib, PublicEventLib, PublicEventsLib, QuestLib, QuestLogLib, RewardTrackLib, RewardTrackTypeLib,
+    PlayerPathLib, PublicEventLib, PublicEventsLib, QuestCategoryLib, QuestLib, QuestLogLib, RewardTrackLib, RewardTrackTypeLib,
     SpellLib, StorefrontLib, TooltipLib, UnitLib, Units, ClientRequest,
 };
 use openstar_net::{NetEvent, NetHandle, Status};
@@ -227,6 +227,9 @@ pub(crate) fn register_ingame_libs(
     }
     if let Err(e) = runtime.register(EpisodeLib) {
         log::warn!("Episode unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(QuestCategoryLib) {
+        log::warn!("QuestCategory unavailable: {e}");
     }
     if let Err(e) = runtime.register(PathEpisodeLib) {
         log::warn!("PathEpisode unavailable: {e}");

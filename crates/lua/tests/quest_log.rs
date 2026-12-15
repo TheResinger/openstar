@@ -248,3 +248,42 @@ fn the_count_leaves_out_contracts_and_quests_without_a_row() {
     init(&units, &[], &[], vec![active(100, 1, 0), active(104, 1, 0), active(105, 1, 0), active(555, 1, 0)]);
     assert_eq!(eval(&rt, "return QuestLib.GetCount()"), ["Integer(2)"]);
 }
+
+#[test]
+fn categories_are_known_through_their_stated_episodes() {
+    use openstar_lua::quest_log::QuestCategoryRow;
+    use openstar_lua::QuestCategoryLib;
+    let mut d = data();
+    d.categories.insert(1, QuestCategoryRow { title: "Tasks".into(), kind: 0 });
+    d.categories.insert(2, QuestCategoryRow { title: "Story".into(), kind: 1 });
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.register(QuestCategoryLib).unwrap();
+    rt.eval(
+        "t",
+        "require 'QuestLib' QC = require 'QuestCategory' \
+         function Known() local t = {} for _, c in ipairs(QuestLib.GetKnownCategories()) do \
+           local e = {} for _, ep in ipairs(c:GetEpisodes()) do e[#e + 1] = ep:GetId() end \
+           t[#t + 1] = c:GetId() .. '/' .. c:GetTitle() .. '/' .. c:GetCategoryType() .. '/' .. table.concat(e, ',') \
+         end return table.concat(t, ' ') end",
+    )
+    .unwrap();
+    let known = |rt: &LuaRuntime| -> String { rt.lua().load("return Known()").eval().unwrap() };
+    assert_eq!(known(&rt), "");
+    // The contract makes episode 7's category state 2 but is no quest to know it by.
+    init(&units, &[], &[], vec![active(104, 1, 0)]);
+    assert_eq!(known(&rt), "");
+    // Quest 100 (no category: 1) is stated; episode 5's category 2 (quest 101) has no state yet.
+    state(&units, 100, 1);
+    assert_eq!(known(&rt), "1/Tasks/0/5");
+    state(&units, 101, 5);
+    state(&units, 102, 1);
+    assert_eq!(known(&rt), "1/Tasks/0/5,6 2/Story/1/5");
+    assert_eq!(
+        eval(&rt, "local c = QuestLib.GetKnownCategories() return QC.is(c[1]), QC.is(1), c[1] == QuestLib.GetKnownCategories()[1], c[1] == c[2]"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)"]
+    );
+}

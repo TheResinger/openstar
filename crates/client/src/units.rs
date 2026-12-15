@@ -44,6 +44,7 @@ const QUEST2: &str = "ClientData://DB/Quest2.tbl";
 const QUEST_OBJECTIVE: &str = "ClientData://DB/QuestObjective.tbl";
 const EPISODE: &str = "ClientData://DB/Episode.tbl";
 const EPISODE_QUEST: &str = "ClientData://DB/EpisodeQuest.tbl";
+const QUEST_CATEGORY: &str = "ClientData://DB/QuestCategory.tbl";
 const LEVEL_UP_UNLOCK: &str = "ClientData://DB/LevelUpUnlock.tbl";
 const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
@@ -185,6 +186,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
     let mut chat_channels = Vec::new();
+    let mut quest_categories = BTreeMap::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
@@ -213,6 +215,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
                 chat_channels = chat_channel_rows(fs, &text);
+                quest_categories = quest_category_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
                 if let Some(c) = &creature2 {
@@ -278,7 +281,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_titles(titles.0, titles.1)
         .with_emotes(emotes)
         .with_chat_channels(chat_channels)
-        .with_quest_data(fs.map(quest_tables).unwrap_or_default())
+        .with_quest_data(
+            fs.map(|fs| openstar_lua::quest_log::QuestData { categories: quest_categories, ..quest_tables(fs) })
+                .unwrap_or_default(),
+        )
         .with_content_finder(content_finder);
     let units = match fs.and_then(factions) {
         Some(f) => units.with_factions(f),
@@ -1276,6 +1282,25 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
         }
     }
     data
+}
+
+/// `QuestCategory.tbl`: `localizedTextIdTitle` as text and `questCategoryTypeEnum` by `ID`
+/// (`openstar_lua::quest_log`).
+fn quest_category_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> BTreeMap<u32, openstar_lua::quest_log::QuestCategoryRow> {
+    let Some(t) = table(fs, QUEST_CATEGORY) else { return BTreeMap::new() };
+    let Some([id, title, kind]) = columns(&t, QUEST_CATEGORY, ["ID", "localizedTextIdTitle", "questCategoryTypeEnum"])
+    else {
+        return BTreeMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::quest_log::QuestCategoryRow { title: text(t.u32(r, title)), kind: t.u32(r, kind) };
+            (t.u32(r, id), row)
+        })
+        .collect()
 }
 
 /// `CCStates.tbl` `localizedTextIdName` by `ID`, as text.

@@ -122,6 +122,15 @@ impl ApiModule for AccountItemLib {
                 None => lua.create_table(),
             })?,
         )?;
+        // FUN_1404e7500: the reward property (`reward_property`), nothing outside the world.
+        t.set(
+            "GetPlayerRewardProperty",
+            lua.create_function(|lua, (property, object): (Option<i64>, Option<i64>)| {
+                let Some(u) = units(lua) else { return Ok(None) };
+                let property = property.unwrap_or(40) as u32;
+                crate::reward_property::player_reward_property(lua, &u, property, object.unwrap_or(0) as u32).map(Some)
+            })?,
+        )?;
         let info = self.info.clone();
         crate::daily_login::add_daily_login_natives(lua, &t, move || {
             info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()))

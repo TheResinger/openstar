@@ -68,6 +68,14 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
             log::info!(target: "lua::chat", "{text}");
             Ok(())
         })?,
+        // FUN_14042e610: `FUN_140437a10(tutorials, id, popup, wnd, x, y, z = 1)`, which raises
+        // `ShowTutorial(id, bPopup, strContext, nAnchor, bFlag2[, wnd, x, y, z])` for a tutorial whose `Tutorial.tbl`
+        // row the manager holds (`+0x08`), not yet seen (`+0x28`, and the character's set at `+0x48` for a
+        // popup), whose `tutorialCategoryEnum` bit is set in the visibility mask (`DAT_140c3b3a0`, filled at run
+        // time; flags bit 2 skips it), whose `requiredLevel` the player has reached and whose `prerequisiteId` is
+        // met. PROVISIONAL: the manager is not modelled, so every tutorial takes the path for one it does not hold,
+        // which raises nothing.
+        "Event_ShowTutorial" => lua.create_function(|_, _: MultiValue| Ok(()))?,
         // 0x1400448e0: always true here (the in-game environment).
         "IsInGame" => lua.create_function(|_, ()| Ok(true))?,
         // 0x140044a40: whether the world (`DAT_140c65898`) exists: the in-game Lua state has one when it carries

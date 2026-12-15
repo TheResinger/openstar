@@ -16,6 +16,20 @@
 //! whose state changes moves to the end of its new state's list and `EpisodeStateChanged` fires. The active list
 //! (state 2, `mgr + 0x38`) is what `GetTrackedEpisodes` walks.
 //!
+//! Quest categories (`QuestCategory.tbl`, the manager's list at `mgr + 0x58` and map at `mgr + 0x68`): at startup
+//! each `EpisodeQuest` row whose quest exists adds its episode once to the category of its quest
+//! (`Quest2.questCategoryId`, 1 for none; `FUN_14077d790`, `category + 0x10`). The category's known episodes
+//! (`category + 0x20`) are those whose state for the category (vtable `+0xc8`) is not 0 and which hold a quest of
+//! the category that has a state and is not a contract (vtable `+0xa0`, `FUN_140788910`); `FUN_14077d8b0` keeps that
+//! list when an episode's category state changes. `QuestLib.GetKnownCategories` (`FUN_14074a7e0` ->
+//! `FUN_1405a94b0`) lists the categories with a known episode as `Game.QuestCategory` objects (`FUN_14069f380`),
+//! whose `GetId` (`FUN_14069f410`), `GetTitle` (`FUN_14069f470`, `localizedTextIdTitle`), `GetCategoryType`
+//! (`FUN_14069f610`, `questCategoryTypeEnum`) and `GetEpisodes` (`FUN_14069f510`, the known episodes) read it.
+//!
+//! **PROVISIONAL**: the known episodes are derived when asked, not kept, so a quest whose state changes without its
+//! category state changing counts at once (the client waits for the next category change); the client lists the
+//! categories in its hash set's order and the episodes in the order they became known, here both by ID.
+//!
 //! **PROVISIONAL**: 0x035C does not fire `QuestStateChanged` here (`FUN_1404261e0`, which pushes the quest object,
 //! is not built), nor play sounds or floaters; 0x0361's objective progress (`FUN_1406115a0`, which recomputes the
 //! completion bits) and the communicator's callback map (`mgr + 0x48`) are not kept. Periodic quest groups
@@ -65,9 +79,21 @@ pub struct EpisodeQuestRow {
     pub flags: u32,
 }
 
-/// The static quest data: `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl`.
+/// A `QuestCategory.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuestCategoryRow {
+    /// `localizedTextIdTitle` (`+0x10`), as text.
+    pub title: String,
+    /// `questCategoryTypeEnum` (`+0x14`).
+    pub kind: u32,
+}
+
+/// The static quest data: `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl`, `EpisodeQuest.tbl` and
+/// `QuestCategory.tbl`.
 #[derive(Debug, Clone, Default)]
 pub struct QuestData {
+    /// `QuestCategory.tbl` rows by ID.
+    pub categories: BTreeMap<u32, QuestCategoryRow>,
     pub quests: HashMap<u32, QuestRow>,
     pub objectives: HashMap<u32, QuestObjectiveRow>,
     /// `Episode.tbl` IDs.
@@ -138,6 +164,8 @@ pub struct QuestLog {
     categories: HashMap<u32, BTreeMap<u32, u32>>,
     /// The episodes in state 2, in the order they reached it (`mgr + 0x38`).
     pub active_episodes: Vec<u32>,
+    /// Each category's episodes (`category + 0x10`), in the order `FUN_140723ce0` linked them.
+    category_episodes: BTreeMap<u32, Vec<u32>>,
 }
 
 impl QuestLog {
@@ -150,6 +178,13 @@ impl QuestLog {
                 continue;
             }
             log.quest_episodes.entry(row.quest).or_default().insert(row.episode);
+            let category = category_of(data, row.quest);
+            if data.categories.contains_key(&category) {
+                let list = log.category_episodes.entry(category).or_default();
+                if !list.contains(&row.episode) {
+                    list.push(row.episode);
+                }
+            }
             log.add_to_episode(row.episode, EpisodeQuest { quest: row.quest, link: Some(*row) });
         }
         log
@@ -160,6 +195,14 @@ impl QuestLog {
         let list = self.episode_quests.entry(episode).or_default();
         let at = list.iter().position(|e| q.order() <= e.order()).unwrap_or(list.len());
         list.insert(at, q);
+    }
+}
+
+/// A quest's category: `Quest2.questCategoryId`, 1 for none (or no row).
+fn category_of(data: &QuestData, quest: u32) -> u32 {
+    match data.quests.get(&quest).map_or(0, |r| r.category) {
+        0 => 1,
+        c => c,
     }
 }
 
@@ -441,6 +484,97 @@ impl Units {
     }
 }
 
+impl Units {
+    /// The category's known episodes (module docs), by ID.
+    pub fn known_category_episodes(&self, category: u32) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let data = &self.quest_data;
+        let Some(episodes) = log.category_episodes.get(&category) else { return Vec::new() };
+        let mut known: Vec<u32> = episodes
+            .iter()
+            .copied()
+            .filter(|ep| log.categories.get(ep).and_then(|c| c.get(&category)).is_some_and(|&s| s != 0))
+            .filter(|ep| {
+                log.episode_quests.get(ep).is_some_and(|qs| {
+                    qs.iter().any(|q| {
+                        category_of(data, q.quest) == category
+                            && quest_state(data, &log, q.quest) != 0
+                            && data.quests.get(&q.quest).is_some_and(|r| r.flags & QUEST_CONTRACT == 0)
+                    })
+                })
+            })
+            .collect();
+        known.sort_unstable();
+        known
+    }
+
+    /// The categories with a known episode (`FUN_1405a94b0`), by ID.
+    pub fn known_quest_categories(&self) -> Vec<u32> {
+        let categories: Vec<u32> = self.quest_log.borrow().category_episodes.keys().copied().collect();
+        categories.into_iter().filter(|&c| !self.known_category_episodes(c).is_empty()).collect()
+    }
+}
+
+/// A `Game.QuestCategory`: a `QuestCategory.tbl` ID (`FUN_14069f380` pushes the category object).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaQuestCategory(pub u32);
+
+fn category_arg(v: &Value) -> Option<u32> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaQuestCategory>().ok().map(|c| c.0)
+}
+
+impl UserData for LuaQuestCategory {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_14069ef50: the same category.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(matches!((category_arg(&a), category_arg(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_14069f410 / FUN_14069f610: the row's `ID` and `questCategoryTypeEnum`; nothing for anything else.
+        m.add_function("GetId", |_, this: Value| Ok(category_arg(&this)));
+        m.add_function("GetCategoryType", |lua, this: Value| {
+            let Some(id) = category_arg(&this) else { return Ok(None) };
+            Ok(Some(units(lua).and_then(|u| u.quest_data.categories.get(&id).map(|r| r.kind)).unwrap_or(0)))
+        });
+        // FUN_14069f470: the `localizedTextIdTitle` text.
+        m.add_function("GetTitle", |lua, this: Value| {
+            let Some(id) = category_arg(&this) else { return Ok(None) };
+            Ok(Some(units(lua).and_then(|u| u.quest_data.categories.get(&id).map(|r| r.title.clone())).unwrap_or_default()))
+        });
+        // FUN_14069f510: the known episodes, 1-based.
+        m.add_function("GetEpisodes", |lua, this: Value| {
+            let Some(id) = category_arg(&this) else { return Ok(None) };
+            let t = lua.create_table()?;
+            for e in units(lua).map(|u| u.known_category_episodes(id)).unwrap_or_default() {
+                t.raw_push(LuaEpisode(e))?;
+            }
+            Ok(Some(t))
+        });
+    }
+}
+
+/// `QuestCategory` (preloaded, `FUN_14069f140`): `is` and the `QuestCategoryType` constants.
+#[derive(Default)]
+pub struct QuestCategoryLib;
+
+impl ApiModule for QuestCategoryLib {
+    fn name(&self) -> &'static str {
+        "QuestCategory"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
+        let t = lua.create_table()?;
+        // FUN_14069f000: whether the value is a `Game.QuestCategory`.
+        t.set("is", lua.create_function(|_, v: Value| Ok(category_arg(&v).is_some()))?)?;
+        crate::catalog::set_library_constants(lua, &t, "QuestCategory")?;
+        Ok(t)
+    }
+}
+
 /// A `Game.Episode`: the `Episode.tbl` ID of a `CEpisode` (`FUN_14072d5b0` pushes the pointer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaEpisode(pub u32);
@@ -527,6 +661,17 @@ impl ApiModule for QuestLogLib {
     fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
         let t = lua.create_table()?;
         t.set("GetTrackedEpisodes", lua.create_function(get_tracked_episodes)?)?;
+        // FUN_14074a7e0: the known categories, 1-based (module docs).
+        t.set(
+            "GetKnownCategories",
+            lua.create_function(|lua, ()| {
+                let t = lua.create_table()?;
+                for c in units(lua).map(|u| u.known_quest_categories()).unwrap_or_default() {
+                    t.raw_push(LuaQuestCategory(c))?;
+                }
+                Ok(t)
+            })?,
+        )?;
         // 0x140749de0: `mgr + 0x94`, set once 0x035F has been handled; false without a store.
         t.set(
             "IsInitialized",

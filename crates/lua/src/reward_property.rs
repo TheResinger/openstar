@@ -13,7 +13,14 @@
 //! combine by `RewardProperty.tbl`'s `rewardModifierValueTypeEnum` (`FUN_1403aaec0`): 0 is 1 + the sum, 1 the sum,
 //! 2 the product, the floats clamped at 0.
 //!
-//! **PROVISIONAL / not modelled:** the modifier breakdowns, the deferred `UpdateRewardProperties(tChanged)` event
+//! `AccountItemLib.GetPlayerRewardProperty(type = 40, data = 0)` (`FUN_1404e7500` -> `FUN_1403abc00`) gives
+//! `{ eValueType, nValue, tModifiers }`: a stored property's own value type and value (`FUN_1403aafe0`: a float for
+//! types 0 and 2, an integer for 1, no `nValue` for any other), else, for a property with a `RewardProperty.tbl`
+//! row, its `rewardModifierValueTypeEnum` with the default value (1.0 for 0 and 2, 0 for 1); `{}` for an unknown
+//! property; nothing outside the world.
+//!
+//! **PROVISIONAL / not modelled:** the modifier breakdowns (so `tModifiers` is always empty; the client lists
+//! `{ eOwnerType, nOwnerId, nValue }` per modifier), the deferred `UpdateRewardProperties(tChanged)` event
 //! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
 //! (`*(DAT_140c635f0 + 0x15d0)`), which 0x096F sets (`spec/protocol/_STORE.md`); that message has no spec yet, so
 //! it is 0 here.
@@ -183,6 +190,27 @@ impl Units {
         }
         true
     }
+}
+
+/// `FUN_1403abc00` into a new table (module docs).
+pub(crate) fn player_reward_property(lua: &Lua, units: &Units, property: u32, object: u32) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let stored = units.reward_properties.borrow().get(&(property, object)).copied();
+    let (value_type, value) = match stored {
+        Some((value_type, value)) => (u32::from(value_type), value),
+        None => match units.static_reward_tables.value_types.get(&property) {
+            Some(&value_type) => (value_type, if value_type == 1 { 0 } else { 1.0f32.to_bits() }),
+            None => return Ok(t),
+        },
+    };
+    t.set("eValueType", value_type)?;
+    match value_type {
+        0 | 2 => t.set("nValue", f64::from(f32::from_bits(value)))?,
+        1 => t.set("nValue", value)?,
+        _ => {}
+    }
+    t.set("tModifiers", lua.create_table()?)?;
+    Ok(t)
 }
 
 /// Adds `GetOmnibitsBonusInfo` to `GameLib`.
