@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use openstar_wire::{AbilityButton, AnyMessage, CastAbilitySlot};
 
+use crate::ui_event::EventArg;
 use crate::unit::Units;
 
 /// `ItemLocation.location` of an ability record.
@@ -19,6 +20,8 @@ const ABILITY_LOCATION: u16 = 4;
 pub(crate) const SPECS: usize = 4;
 /// Action sets at `world + 0xAC0`, one per spec.
 const ACTION_SETS: u8 = 4;
+/// The temporary shortcut bars at `world + 0x10C0` / `+0x10E8`.
+pub(crate) const SHORTCUT_BARS: usize = 9;
 /// Slots per action set.
 pub(crate) const ACTION_SET_SLOTS: u8 = 0x30;
 
@@ -53,6 +56,9 @@ pub(crate) struct Abilities {
     amps: [Vec<u16>; SPECS],
     /// `EldanAugmentation.powerCost` by id.
     amp_costs: HashMap<u16, u32>,
+    /// `world + 0x10C0`: whether each of the nine shortcut bars (`ActionSetLib.CodeEnumShortcutSet`) is shown,
+    /// from 0x016C ActionBarShortcutBar and 0x016B ActionBarShortcutDynamic.
+    shortcut_bars: [bool; SHORTCUT_BARS],
 }
 
 impl Abilities {
@@ -158,6 +164,29 @@ impl Units {
                 a.amps[usize::from(m.spec_index)] = m.amp_ids.clone();
             }
             AnyMessage::AmpList(_) => {}
+            // FUN_1403b9920: a set id of 0 hides the bar; any other shows it. **PROVISIONAL**: the client hides it
+            // too when `ActionBarShortcutSet.tbl` has no such row, which is not checked, and `ShowActionBarShortcut`
+            // (whose count needs that row) is fired only for the clear.
+            AnyMessage::ActionBarShortcutBar(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                let shown = m.shortcut_set_id != 0;
+                a.shortcut_bars[usize::from(m.bar_index)] = shown;
+                if !shown {
+                    self.fire("ShowActionBarShortcut", vec![EventArg::Int(m.bar_index.into()), EventArg::Bool(false), EventArg::Int(0)]);
+                }
+            }
+            // FUN_1403b9c60: an empty list, or any zero object id, hides the bar.
+            AnyMessage::ActionBarShortcutDynamic(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                let count = m.object_ids.len().min(12);
+                if m.object_ids.iter().any(|&id| id == 0) {
+                    a.shortcut_bars[usize::from(m.bar_index)] = false;
+                } else {
+                    a.shortcut_bars[usize::from(m.bar_index)] = count > 0;
+                    let args = vec![EventArg::Int(m.bar_index.into()), EventArg::Bool(count > 0), EventArg::Int(count as i64)];
+                    self.fire("ShowActionBarShortcut", args);
+                }
+            }
+            // A bar past 8 is out of bounds in the client.
+            AnyMessage::ActionBarShortcutBar(_) | AnyMessage::ActionBarShortcutDynamic(_) => {}
             other => return self.apply_combat_state(other),
         }
         true
@@ -191,6 +220,11 @@ impl Units {
     /// Unspent and total ability points (`world + 0x6DD8` / `+ 0x6DE0`).
     pub(crate) fn ability_points(&self) -> (u32, u32) {
         self.abilities.borrow().points
+    }
+
+    /// Whether shortcut bar `bar` (`world + 0x10C0`) is shown.
+    pub(crate) fn shortcut_bar_shown(&self, bar: usize) -> bool {
+        self.abilities.borrow().shortcut_bars.get(bar).copied().unwrap_or(false)
     }
 
     /// Sets each AMP's `EldanAugmentation.powerCost`.

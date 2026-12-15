@@ -51,6 +51,13 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         "GetCurrentZoneName" | "GetCurrentSubZoneName" => {
             lua.create_function(|lua, ()| Ok(crate::zone::current_zone_name(lua)))?
         }
+        // FUN_14050c310: whether shortcut bar `n` (world `+0x10C0`) is shown; no argument means bar 7
+        // (`FloatingSpellBar`), and a bar past 8 is not. A negative bar reads before the array in the client; it
+        // answers false here.
+        "IsActionBarSetVisible" => lua.create_function(|lua, bar: Option<f64>| {
+            let bar = bar.map_or(7, |b| b as i64);
+            Ok(usize::try_from(bar).ok().is_some_and(|b| units(lua).is_some_and(|u| u.shortcut_bar_shown(b))))
+        })?,
         "Print" => lua.create_function(|_, args: MultiValue| {
             let text = match args.front() {
                 Some(Value::String(s)) => s.to_string_lossy(),
