@@ -140,6 +140,9 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(CraftingLib) {
         log::warn!("CraftingLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(openstar_lua::MacrosLib) {
+        log::warn!("MacrosLib unavailable: {e}");
+    }
     if let Err(e) = runtime.register(GalacticArchiveArticleLib) {
         log::warn!("GalacticArchiveArticle unavailable: {e}");
     }
