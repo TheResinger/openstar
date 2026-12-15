@@ -71,6 +71,45 @@ pub struct QuestRow {
     pub min_level: u32,
     /// `quest2SubTypeId` (`+0x134`).
     pub sub_type: u32,
+    /// `reward_cashOverride` (`+0x44`).
+    pub cash_override: u32,
+    /// `quest2DifficultyId` (`+0x11c`).
+    pub difficulty: u32,
+}
+
+/// A `Quest2Reward.tbl` row (the quest's reward list, `quest + 0x50`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuestRewardRow {
+    pub id: u32,
+    /// `quest2RewardTypeId` (`+0x08`): 1 item, 2 reputation, 3 money, 4 tradeskill XP, 5 tradeskill, 7 account
+    /// currency, 8 / 9 unlocks, 10 a bonus account currency.
+    pub kind: u32,
+    /// `objectId` (`+0x0c`).
+    pub object: u32,
+    /// `objectAmount` (`+0x10`).
+    pub amount: u32,
+    /// `flags` (`+0x14`): 0x1 a choice, 0x2 offered whoever the player is.
+    pub flags: u32,
+}
+
+/// A `Quest2Difficulty.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct QuestDifficultyRow {
+    /// `xpMultiplier` (`+0x04`).
+    pub xp: f32,
+    /// `cashRewardMultiplier` (`+0x08`).
+    pub cash: f32,
+    /// `repRewardMultiplier` (`+0x0c`).
+    pub rep: f32,
+}
+
+/// What the quest rewards read of a `Faction2.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RewardFaction {
+    /// `flags` (`+0x08`): 0x1 keeps a reputation reward out of the fixed rewards.
+    pub flags: u32,
+    /// `localizedTextIdName` (`+0x0c`).
+    pub name: String,
 }
 
 /// A `Quest2.tbl` row's texts.
@@ -154,6 +193,12 @@ pub struct QuestData {
     pub episode_texts: HashMap<u32, EpisodeText>,
     /// Text `0xb8529` ("[PvP] "), the prefix `Quest:GetTitle` gives a PvP quest.
     pub pvp_prefix: String,
+    /// `Quest2Reward.tbl` rows by `quest2Id`, in table order.
+    pub rewards: HashMap<u32, Vec<QuestRewardRow>>,
+    /// `Quest2Difficulty.tbl` rows by ID.
+    pub difficulties: HashMap<u32, QuestDifficultyRow>,
+    /// `Faction2.tbl` rows by ID, for the reputation rewards.
+    pub factions: HashMap<u32, RewardFaction>,
 }
 
 /// The text ID of [`QuestData::pvp_prefix`].

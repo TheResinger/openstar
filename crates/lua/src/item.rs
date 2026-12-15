@@ -87,6 +87,10 @@ pub struct Item2Row {
     pub icon: String,
     /// `quest2IdActivation`.
     pub quest_activation: u32,
+    /// `classRequired`: a mask, bit `class - 1`; 0 for any.
+    pub class_required: u32,
+    /// `raceRequired`: a mask, bit `race - 1`; 0 for any.
+    pub race_required: u32,
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, and for a type its
@@ -138,6 +142,10 @@ pub struct ItemDef {
     pub icon: String,
     /// `+0x1b0`: the quest the item begins (`quest2IdActivation`), 0 unless the kinds have flag 0x200.
     pub quest_activation: u32,
+    /// `+0x18c`: `classRequired`.
+    pub class_required: u32,
+    /// `+0x190`: `raceRequired`.
+    pub race_required: u32,
 }
 
 impl ItemDef {
@@ -183,6 +191,8 @@ impl ItemDef {
             name_text: row.name_text,
             icon: row.icon.clone(),
             quest_activation: if kind_flags & 0x200 != 0 { row.quest_activation } else { 0 },
+            class_required: row.class_required,
+            race_required: row.race_required,
         }
     }
 

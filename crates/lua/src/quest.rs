@@ -9,7 +9,7 @@
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::module::ApiModule;
-use crate::quest_log::QuestRow;
+use crate::quest_log::{QuestRewardRow, QuestRow};
 use crate::unit::units;
 
 /// `Quest2.flags` 0x800000: hidden from the quest log (`Quest:ShouldHideFromQuestLog`).
@@ -145,6 +145,7 @@ impl UserData for LuaQuest {
             let episode = crate::quest_log::number_arg(&episode);
             Ok(units(lua).is_some_and(|u| u.quest_optional_for(q.0, episode)))
         });
+        m.add_method("GetRewardData", |lua, q, ()| reward_data(lua, q.0));
         // FUN_140668ff0: `questCategoryId` (1 for 0) looked up in the manager's categories (`FUN_1405a9420`).
         m.add_method("GetCategory", |lua, q, ()| {
             let Some(u) = units(lua) else { return Ok(None) };
@@ -155,6 +156,137 @@ impl UserData for LuaQuest {
             Ok(u.quest_data.categories.contains_key(&category).then_some(crate::quest_log::LuaQuestCategory(category)))
         });
     }
+}
+
+/// `GameFormula` row 0x212: `datafloat0` is the exponent of the quests' cash curve (`FUN_1405542b0`).
+const CASH_FORMULA: u32 = 0x212;
+/// `Quest2Reward.flags` 0x1: one of the rewards to choose from.
+const REWARD_CHOICE: u32 = 0x1;
+/// `Quest2Reward.flags` 0x2: offered whatever the player's class and race.
+const REWARD_ANYONE: u32 = 0x2;
+
+/// The quest's money reward (`FUN_140665c80` around `FUN_1405542b0`): `reward_cashOverride` when positive, else
+/// `pow(conLevel, GameFormula[0x212].datafloat0) * Quest2Difficulty.cashRewardMultiplier + 0.5`, truncated; the
+/// override as it is when the difficulty has no row.
+pub fn quest_cash(units: &crate::unit::Units, quest: &QuestRow) -> i64 {
+    let over = quest.cash_override as i32;
+    if over > 0 {
+        return over.into();
+    }
+    match units.quest_data.difficulties.get(&quest.difficulty) {
+        Some(d) => {
+            let exponent = units.formulas().float(CASH_FORMULA, 0, 0.0);
+            ((quest.con_level as f32).powf(exponent) * d.cash + 0.5) as i64
+        }
+        None => over.into(),
+    }
+}
+
+/// `FUN_140551c60`: whether a reward is offered to the player. Rewards that are not choices, choices flagged 0x2 and
+/// choices that are not items are; an item is when it exists and its `classRequired` / `raceRequired` masks are 0
+/// or hold the player's class / race. PROVISIONAL: the client first checks the item category's proficiency against
+/// the player's (world `+0x1b40`, from 0x025E); that mask is not kept, so every item passes it.
+fn reward_offered(lua: &Lua, units: &crate::unit::Units, r: &QuestRewardRow) -> bool {
+    if r.flags & REWARD_CHOICE == 0 || r.flags & REWARD_ANYONE != 0 || r.kind != 1 {
+        return true;
+    }
+    let items = crate::item::data(lua);
+    let Some(def) = items.items.get(&r.object) else { return false };
+    let player = units.player().and_then(|p| units.get(p));
+    let (class, race) = player.map_or((0, 0), |p| (p.class_id, p.race));
+    let has = |mask: u32, id: u32| mask == 0 || (id >= 1 && id <= 32 && mask & (1 << (id - 1)) != 0);
+    has(def.class_required, class) && has(def.race_required, race)
+}
+
+/// `Quest:GetRewardData` (`FUN_140665c80`): `{arRewardChoices, arFixedRewards}`.
+///
+/// `FUN_140551ac0` splits the quest's `Quest2Reward` rows: the choices (flag 0x1) the player is offered
+/// ([`reward_offered`]), or the first choice when there were some and none is, and the rest. Each entry is
+/// `{idReward, eType}` and by type: 1 `itemReward` (the item, when it exists) and `nAmount`; 2 `strFactionName` and
+/// `nAmount` (a choice whose faction has no row is left out); 3 `eCurrencyType` (when under 15, fixed only) and
+/// `nAmount`; 7 `eAccountCurrencyType` (when under 19, fixed only) and `nAmount`; otherwise `idObject` and `nAmount`.
+/// The fixed list starts with the money (`{idReward = 0, eType = 3, eCurrencyType = 1, nAmount}`, see
+/// [`quest_cash`], left out when 0), and ends with the fixed reputation rows summed by faction in faction order,
+/// `{idObject, strFactionName, eType = 2, nAmount}`, for factions with a row and without flag 0x1.
+///
+/// PROVISIONAL, as the client does without the data: types 4 and 5 (tradeskill XP and tradeskills) need the
+/// tradeskill manager's entry (`DAT_140c65b90 + 0x10`, `FUN_1405be150`), and 8 / 9 (unlocks) the unlock table at
+/// `DAT_140c65910`. Neither is kept, so those rewards are left out. Type 10 is moved to a bonus list, as are the
+/// zone's bonus account currencies (`FUN_140667790`) and the quest's own reputation (`faction2IdRewardReputation00`
+/// / `01`, through the player's contacts at `+0x118`), none of which is built.
+fn reward_data(lua: &Lua, quest: u32) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let choices = lua.create_table()?;
+    let fixed = lua.create_table()?;
+    out.set("arRewardChoices", choices.clone())?;
+    out.set("arFixedRewards", fixed.clone())?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    let data = &u.quest_data;
+    let Some(row) = data.quests.get(&quest) else { return Ok(out) };
+    let rows = data.rewards.get(&quest).map(Vec::as_slice).unwrap_or_default();
+    let mut offered: Vec<&QuestRewardRow> =
+        rows.iter().filter(|r| r.flags & REWARD_CHOICE != 0 && reward_offered(lua, &u, r)).collect();
+    if offered.is_empty() {
+        offered.extend(rows.iter().find(|r| r.flags & REWARD_CHOICE != 0));
+    }
+    let items = crate::item::data(lua);
+    let entry = |r: &QuestRewardRow, is_choice: bool| -> mlua::Result<Option<Table>> {
+        let e = lua.create_table()?;
+        e.set("idReward", r.id)?;
+        e.set("eType", r.kind)?;
+        match r.kind {
+            1 => {
+                if items.items.contains_key(&r.object) {
+                    e.set("itemReward", crate::item::LuaItem::Data(r.object))?;
+                }
+            }
+            2 => match data.factions.get(&r.object) {
+                Some(f) => e.set("strFactionName", f.name.as_str())?,
+                None => return Ok(None),
+            },
+            _ => e.set("idObject", r.object)?,
+        }
+        match r.kind {
+            4 | 5 | 8 | 9 | 10 => return Ok(None),
+            3 if !is_choice && r.object < 15 => e.set("eCurrencyType", r.object)?,
+            7 if !is_choice && r.object < 19 => e.set("eAccountCurrencyType", r.object)?,
+            _ => {}
+        }
+        e.set("nAmount", r.amount)?;
+        Ok(Some(e))
+    };
+    for r in offered {
+        if let Some(e) = entry(r, true)? {
+            choices.raw_push(e)?;
+        }
+    }
+    let cash = quest_cash(&u, row);
+    if cash != 0 {
+        let e = lua.create_table()?;
+        e.set("idReward", 0)?;
+        e.set("eType", 3)?;
+        e.set("eCurrencyType", 1)?;
+        e.set("nAmount", cash)?;
+        fixed.raw_push(e)?;
+    }
+    let mut reputation = std::collections::BTreeMap::<u32, u32>::new();
+    for r in rows.iter().filter(|r| r.flags & REWARD_CHOICE == 0) {
+        if r.kind == 2 {
+            *reputation.entry(r.object).or_default() += r.amount;
+        } else if let Some(e) = entry(r, false)? {
+            fixed.raw_push(e)?;
+        }
+    }
+    for (faction, amount) in reputation {
+        let Some(f) = data.factions.get(&faction).filter(|f| f.flags & 1 == 0) else { continue };
+        let e = lua.create_table()?;
+        e.set("idObject", faction)?;
+        e.set("strFactionName", f.name.as_str())?;
+        e.set("eType", 2)?;
+        e.set("nAmount", amount)?;
+        fixed.raw_push(e)?;
+    }
+    Ok(out)
 }
 
 /// The `Game.Quest` methods the client registers (table `0x140c5b8c0`) that are not built here.
@@ -189,7 +321,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetColoredDifficulty", 0x140665be0),
     ("GetQuestItemCount", 0x140668570),
     ("GetQuestItemData", 0x140668600),
-    ("GetRewardData", 0x140665c80),
     ("Abandon", 0x140665210),
     ("SetSelectedInLog", 0x1406681b0),
     ("IsPathQuest", 0x140668200),

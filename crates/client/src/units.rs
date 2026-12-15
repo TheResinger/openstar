@@ -42,6 +42,8 @@ const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
 const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
 const QUEST2: &str = "ClientData://DB/Quest2.tbl";
 const QUEST_OBJECTIVE: &str = "ClientData://DB/QuestObjective.tbl";
+const QUEST2_REWARD: &str = "ClientData://DB/Quest2Reward.tbl";
+const QUEST2_DIFFICULTY: &str = "ClientData://DB/Quest2Difficulty.tbl";
 const EPISODE: &str = "ClientData://DB/Episode.tbl";
 const EPISODE_QUEST: &str = "ClientData://DB/EpisodeQuest.tbl";
 const QUEST_CATEGORY: &str = "ClientData://DB/QuestCategory.tbl";
@@ -190,6 +192,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut quest_texts = HashMap::new();
     let mut episode_texts = HashMap::new();
     let mut quest_pvp_prefix = String::new();
+    let mut reward_factions = HashMap::new();
     let mut property_rows = HashMap::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
@@ -223,6 +226,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 quest_texts = quest_text_rows(fs, &text);
                 episode_texts = episode_text_rows(fs, &text);
                 quest_pvp_prefix = text(openstar_lua::quest_log::QUEST_PVP_PREFIX_TEXT);
+                reward_factions = reward_faction_rows(fs, &text);
                 property_rows = unit_property_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
@@ -295,6 +299,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 texts: quest_texts,
                 episode_texts,
                 pvp_prefix: quest_pvp_prefix,
+                factions: reward_factions,
                 ..quest_tables(fs)
             })
                 .unwrap_or_default(),
@@ -1243,7 +1248,9 @@ fn path_locations(fs: &FileSystem, data: &mut openstar_lua::path_episode::PathDa
 /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl`, the quest log's static data
 /// (`openstar_lua::quest_log`).
 fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
-    use openstar_lua::quest_log::{EpisodeQuestRow, QuestData, QuestObjectiveRow, QuestRow};
+    use openstar_lua::quest_log::{
+        EpisodeQuestRow, QuestData, QuestDifficultyRow, QuestObjectiveRow, QuestRewardRow, QuestRow,
+    };
     let mut data = QuestData::default();
     if let Some(t) = table(fs, QUEST2) {
         let cols = [
@@ -1261,9 +1268,12 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             "type",
             "preq_level",
             "quest2SubTypeId",
+            "reward_cashOverride",
+            "quest2DifficultyId",
         ];
-        if let Some([id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type]) =
-            columns(&t, QUEST2, cols)
+        if let Some(
+            [id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type, cash, difficulty],
+        ) = columns(&t, QUEST2, cols)
         {
             for r in 0..t.row_count {
                 let row = QuestRow {
@@ -1275,9 +1285,33 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     kind: t.u32(r, kind),
                     min_level: t.u32(r, min_level),
                     sub_type: t.u32(r, sub_type),
+                    cash_override: t.u32(r, cash),
+                    difficulty: t.u32(r, difficulty),
                 };
                 data.quests.insert(t.u32(r, id), row);
             }
+        }
+    }
+    if let Some(t) = table(fs, QUEST2_REWARD) {
+        let cols = ["ID", "quest2Id", "quest2RewardTypeId", "objectId", "objectAmount", "flags"];
+        if let Some([id, quest, kind, object, amount, flags]) = columns(&t, QUEST2_REWARD, cols) {
+            for r in 0..t.row_count {
+                data.rewards.entry(t.u32(r, quest)).or_default().push(QuestRewardRow {
+                    id: t.u32(r, id),
+                    kind: t.u32(r, kind),
+                    object: t.u32(r, object),
+                    amount: t.u32(r, amount),
+                    flags: t.u32(r, flags),
+                });
+            }
+        }
+    }
+    if let Some(t) = table(fs, QUEST2_DIFFICULTY) {
+        let cols = ["ID", "xpMultiplier", "cashRewardMultiplier", "repRewardMultiplier"];
+        if let Some([id, xp, cash, rep]) = columns(&t, QUEST2_DIFFICULTY, cols) {
+            data.difficulties = (0..t.row_count)
+                .map(|r| (t.u32(r, id), QuestDifficultyRow { xp: t.f32(r, xp), cash: t.f32(r, cash), rep: t.f32(r, rep) }))
+                .collect();
         }
     }
     if let Some(t) = table(fs, QUEST_OBJECTIVE) {
@@ -1383,6 +1417,23 @@ fn quest_text_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32
                 completed_objective_short: text(t.u32(r, objective_short)),
                 more_info: std::array::from_fn(|i| (opt(r, says[i]), opt(r, infos[i]))),
             };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
+/// `Faction2.tbl`: `flags` and `localizedTextIdName` as text by `ID`, for the quests' reputation rewards.
+fn reward_faction_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> HashMap<u32, openstar_lua::quest_log::RewardFaction> {
+    let Some(t) = table(fs, FACTION2) else { return HashMap::new() };
+    let Some([id, flags, name]) = columns(&t, FACTION2, ["ID", "flags", "localizedTextIdName"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::quest_log::RewardFaction { flags: t.u32(r, flags), name: text(t.u32(r, name)) };
             (t.u32(r, id), row)
         })
         .collect()
@@ -1644,6 +1695,8 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "localizedTextIdName",
         "buttonIcon",
         "quest2IdActivation",
+        "classRequired",
+        "raceRequired",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -1663,6 +1716,8 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             name_text: t.u32(r, c[12]),
             icon: t.str(r, c[13]),
             quest_activation: t.u32(r, c[14]),
+            class_required: t.u32(r, c[15]),
+            race_required: t.u32(r, c[16]),
         })
         .collect()
 }

@@ -482,6 +482,76 @@ fn row_and_inactive_getters() {
         eval(&rt, "return Q[103]:CanAbandon(), Q[106]:IsMentioned(), Q[106]:IsInactive(), Q[106]:IsIgnored(), Q[103]:IsInactive()"),
         ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
     );
-    let err = rt.eval("t", "return Q[103]:GetRewardData()").unwrap_err().to_string();
-    assert!(err.contains("Quest:GetRewardData is not implemented (client FUN_140665c80)"), "{err}");
+    let err = rt.eval("t", "return Q[103]:GetSpell()").unwrap_err().to_string();
+    assert!(err.contains("Quest:GetSpell is not implemented (client FUN_140668cc0)"), "{err}");
+}
+
+/// `Quest:GetRewardData` as `"choices | fixed"`, each entry `idReward:eType:...`.
+const DESCRIBE_REWARDS: &str = "function Describe(q) \
+    local function one(e) local s = (e.idReward or '-') .. ':' .. e.eType \
+      if e.itemReward then s = s .. ':item' .. e.itemReward:GetItemId() end \
+      if e.strFactionName then s = s .. ':' .. e.strFactionName end \
+      if e.idObject then s = s .. ':obj' .. e.idObject end \
+      if e.eCurrencyType then s = s .. ':cur' .. e.eCurrencyType end \
+      return s .. ':' .. e.nAmount end \
+    local d = q:GetRewardData() local c, f = {}, {} \
+    for _, e in ipairs(d.arRewardChoices) do c[#c + 1] = one(e) end \
+    for _, e in ipairs(d.arFixedRewards) do f[#f + 1] = one(e) end \
+    return table.concat(c, ' ') .. ' | ' .. table.concat(f, ' ') end";
+
+#[test]
+fn reward_data_offers_the_choices_the_player_can_use_and_sums_reputation() {
+    use openstar_lua::item::{Item2Row, ItemData};
+    use openstar_lua::openstar_rules::FormulaRow;
+    use openstar_lua::quest_log::{QuestDifficultyRow, QuestRewardRow, RewardFaction};
+    use openstar_lua::{LuaQuest, UnitState};
+    use std::collections::HashMap;
+
+    let mut d = QuestData::default();
+    d.quests.insert(200, QuestRow { con_level: 3, difficulty: 1, ..QuestRow::default() });
+    d.quests.insert(201, QuestRow { cash_override: 77, ..QuestRow::default() });
+    d.difficulties.insert(1, QuestDifficultyRow { cash: 10.0, ..QuestDifficultyRow::default() });
+    d.factions.insert(50, RewardFaction { flags: 0, name: "Dominion".into() });
+    d.factions.insert(51, RewardFaction { flags: 1, name: "Hidden".into() });
+    let reward = |id, kind, object, amount, flags| QuestRewardRow { id, kind, object, amount, flags };
+    d.rewards.insert(
+        200,
+        vec![
+            reward(1, 1, 500, 1, 1), // class 2 only: not offered
+            reward(2, 1, 501, 2, 1),
+            reward(3, 1, 500, 1, 3), // flag 0x2: offered anyway
+            reward(4, 2, 50, 100, 0),
+            reward(5, 2, 50, 25, 0),
+            reward(6, 2, 51, 10, 0), // faction flag 0x1
+            reward(7, 3, 2, 40, 0),
+            reward(8, 4, 9, 5, 0), // tradeskill XP: no tradeskills kept
+            reward(9, 1, 999, 1, 0), // no such item
+        ],
+    );
+    d.rewards.insert(201, vec![reward(10, 1, 500, 1, 1), reward(11, 1, 500, 2, 1)]);
+    let rows = [
+        Item2Row { id: 500, class_required: 0b10, ..Item2Row::default() },
+        Item2Row { id: 501, race_required: 0b1, ..Item2Row::default() },
+    ];
+    let items = ItemData::from_rows(&rows, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    let cash = FormulaRow { floats: [2.0, 0.0, 0.0, 0.0, 0.0], ..FormulaRow::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([(0x212, cash)])).with_quest_data(d));
+    units.insert(1, UnitState { class_id: 1, race: 1, ..UnitState::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(items));
+    rt.eval("t", DESCRIBE_REWARDS).unwrap();
+    let g = rt.lua().globals();
+    g.set("Q200", LuaQuest(200)).unwrap();
+    g.set("Q201", LuaQuest(201)).unwrap();
+    g.set("Q202", LuaQuest(202)).unwrap();
+    // Money: 3^2 * 10 + 0.5, truncated.
+    assert_eq!(
+        eval(&rt, "return Describe(Q200)"),
+        ["String(\"2:1:item501:2 3:1:item500:1 | 0:3:cur1:90 7:3:obj2:cur2:40 9:1:1 -:2:Dominion:obj50:125\")"]
+    );
+    // No choice is offered: the first one is. The override is the money.
+    assert_eq!(eval(&rt, "return Describe(Q201)"), ["String(\"10:1:item500:1 | 0:3:cur1:77\")"]);
+    assert_eq!(eval(&rt, "return Describe(Q202)"), ["String(\" | \")"]);
 }
