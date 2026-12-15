@@ -79,6 +79,11 @@ pub struct PathData {
     /// (types 4-7, 0x11), `collectQuantity` (0x12), `missionCount` (0x13, 0x15), the checklist, objective or
     /// slot texts that are not empty (0x14, 0x17, 0x19) or the nonzero sheriff quests (0x1a).
     pub needed: HashMap<(u32, u32), u32>,
+    /// `PathSoldierEvent.tbl`: `pathSoldierEventType` (`+0x04`) by `ID`, through the soldier event manager
+    /// (`DAT_140c65958 + 0x28`, an object per row with the row at `+0x98`, `FUN_140616f80` / `FUN_1406161f0`).
+    pub soldier_event_type: HashMap<u32, u32>,
+    /// `PathScientistCreatureInfo.tbl`: `scientistCreatureTypeEnum` (`+0x34`) by `ID`.
+    pub scientist_creature_type: HashMap<u32, u32>,
 }
 
 impl PathData {
@@ -292,6 +297,20 @@ impl Units {
         })
     }
 
+    /// `FUN_14067bd30`'s subtype: a holdout's soldier event type, a scan's creature type, a demolition or
+    /// rescue's activate mode, else -1.
+    fn mission_sub_type(&self, mission: u32) -> i64 {
+        let Some(row) = self.path_data.mission(mission) else { return -1 };
+        let d = &self.path_data;
+        let found = match row.mission_type {
+            0 => d.soldier_event_type.get(&row.object_id),
+            2 | 0xe => d.scientist_creature_type.get(&row.object_id),
+            5 | 6 => d.soldier_activate.get(&row.object_id),
+            _ => None,
+        };
+        found.map_or(-1, |&v| i64::from(v))
+    }
+
     /// `FUN_1403d7c30(mission, player, 1)`: whether the local player sees the mission. Its path must be unlocked
     /// (`mgr + 0x0c`), its faction the player's (`unit + 0x110`), and its prerequisite met, which raises an error
     /// as prerequisites are not evaluated.
@@ -404,7 +423,6 @@ impl UserData for LuaPathEpisode {
 
 /// The `Game.PathMission` methods the client registers (`0x140c5c490`) that are not built here.
 const MISSION_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetSubType", 0x14067bd30),
     ("GetRewardData", 0x14067be90),
     ("GetRewardXp", 0x14067c010),
     ("GetDistance", 0x14067c090),
@@ -487,6 +505,11 @@ impl UserData for LuaPathMission {
                 return Ok(0);
             }
             u.mission_num_completed(id)
+        });
+        // FUN_14067bd30: -1 until the mission shows (state 2 or more), then its subtype.
+        m.add_function("GetSubType", |lua, this: Value| {
+            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(-1) };
+            Ok(if s < 2 { -1 } else { u.mission_sub_type(id) })
         });
         // FUN_14067c3f0: 0 until the mission shows (state 2 or more), then FUN_14056d330's count.
         m.add_function("GetNumNeeded", |lua, this: Value| {

@@ -761,8 +761,17 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
         }
     }
     if let Some(t) = table(fs, PATH_SCIENTIST_CREATURE_INFO) {
-        if let Some([id, count]) = columns(&t, PATH_SCIENTIST_CREATURE_INFO, ["ID", "checklistCount"]) {
+        if let Some([id, count, kind]) =
+            columns(&t, PATH_SCIENTIST_CREATURE_INFO, ["ID", "checklistCount", "scientistCreatureTypeEnum"])
+        {
             data.scientist_creature_checklist = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, count))).collect();
+            data.scientist_creature_type = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+        }
+    }
+    let soldier_event = "ClientData://DB/PathSoldierEvent.tbl";
+    if let Some(t) = table(fs, soldier_event) {
+        if let Some([id, kind]) = columns(&t, soldier_event, ["ID", "pathSoldierEventType"]) {
+            data.soldier_event_type = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
         }
     }
     if let Some(t) = table(fs, PATH_EXPLORER_ACTIVATE) {

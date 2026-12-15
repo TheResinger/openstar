@@ -319,3 +319,20 @@ fn num_needed_reads_the_objective_table() {
     snapshot(&units, 8, vec![rec(36, 0)]);
     assert_eq!(eval(&rt, &format!("{ms} return m[36]:GetNumNeeded()")), ["Integer(0)"]);
 }
+
+#[test]
+fn sub_type_reads_the_objective_row() {
+    // Mission 36 (type 14) reads its PathScientistCreatureInfo row (object 140); 33 (type 9) has none, so -1.
+    let mut d = data();
+    d.scientist_creature_type.insert(140, 3);
+    let (rt, units) = runtime_with(d);
+    player(&rt, &units);
+    let rec = |id, state| PathMissionRecord { mission_id: id, complete: false, progress: 0, state };
+    snapshot(&units, 8, vec![rec(36, 1), rec(33, 0)]);
+    current(&units, 8);
+    let ms = "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end ";
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[36]:GetSubType(), m[33]:GetSubType()")),
+        ["Integer(3)", "Integer(-1)"]
+    );
+}
