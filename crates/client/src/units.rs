@@ -61,6 +61,7 @@ const MAP_CONTINENT: &str = "ClientData://DB/MapContinent.tbl";
 const MAP_ZONE_HEX: &str = "ClientData://DB/MapZoneHex.tbl";
 const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
+const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
@@ -236,6 +237,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
         .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
         .with_challenge_tables(challenges)
+        .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
@@ -691,6 +693,44 @@ fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::Stati
             flags: t.u32(r, flags),
         })
         .collect();
+    out
+}
+
+/// The one-use schematics `FUN_1405bcf90` keeps by `item2IdMaterial00` (`DAT_140c65b90 + 0xB0`), reduced to the
+/// materials with a `tier` 0 (universal) schematic, which is all `GetUniversalSchematicsOwned` asks of them. Rows
+/// whose output or crit output costs a currency other than Credits are left out, as the loader skips them.
+fn crafting_tables(fs: &FileSystem) -> openstar_lua::crafting::CraftingTables {
+    let mut out = openstar_lua::crafting::CraftingTables::default();
+    let off_credits: std::collections::HashSet<u32> = table(fs, ITEM2)
+        .and_then(|t| {
+            let [id, type0, type1, amount0, amount1] =
+                columns(&t, ITEM2, ["ID", "currencyTypeId0", "currencyTypeId1", "currencyAmount0", "currencyAmount1"])?;
+            Some(
+                (0..t.row_count)
+                    .filter(|&r| {
+                        (t.u32(r, amount0) != 0 && t.u32(r, type0) != 1) || (t.u32(r, amount1) != 0 && t.u32(r, type1) != 1)
+                    })
+                    .map(|r| t.u32(r, id))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let Some(t) = table(fs, TRADESKILL_SCHEMATIC2) else { return out };
+    let Some([output, crit, tier, flags, material]) = columns(
+        &t,
+        TRADESKILL_SCHEMATIC2,
+        ["item2IdOutput", "item2IdOutputCrit", "tier", "flags", "item2IdMaterial00"],
+    ) else {
+        return out;
+    };
+    for r in 0..t.row_count {
+        if off_credits.contains(&t.u32(r, output)) || off_credits.contains(&t.u32(r, crit)) {
+            continue;
+        }
+        if t.u32(r, flags) & 4 != 0 && t.u32(r, material) != 0 && t.u32(r, tier) == 0 {
+            out.universal_materials.insert(t.u32(r, material));
+        }
+    }
     out
 }
 

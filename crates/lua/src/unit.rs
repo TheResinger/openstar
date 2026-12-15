@@ -363,6 +363,8 @@ pub struct Units {
     pub(crate) reward_tracks: RefCell<crate::reward_track::RewardTracks>,
     /// `Challenge.tbl` types (`crate::challenge`).
     pub(crate) challenge_tables: crate::challenge::ChallengeTables,
+    /// The universal schematics' materials (`DAT_140c65b90 + 0xB0`, `crate::crafting`).
+    pub(crate) crafting_tables: crate::crafting::CraftingTables,
     /// The challenges' live state (`DAT_140c65948`, `crate::challenge`).
     pub(crate) challenges: RefCell<crate::challenge::Challenges>,
     /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
@@ -489,6 +491,7 @@ impl Units {
             reward_track_tables: Default::default(),
             reward_tracks: RefCell::default(),
             challenge_tables: Default::default(),
+            crafting_tables: Default::default(),
             challenges: RefCell::default(),
             account_inventory: RefCell::default(),
             prerequisites: Default::default(),
