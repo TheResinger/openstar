@@ -1,6 +1,6 @@
 //! The `ZoneMapWindow` class: `CreateOverlayType` (`FUN_140531cb0`), the display mode (`FUN_140531000`,
-//! `FUN_140530dd0`, `FUN_140530ec0`, `FUN_140530f60`), `SetZone` (`FUN_14052ea60`) and `GetWorldLocAtPoint`
-//! (`FUN_140531360`).
+//! `FUN_140530dd0`, `FUN_140530ec0`, `FUN_140530f60`), `SetZone` (`FUN_14052ea60`), `GetWorldLocAtPoint`
+//! (`FUN_140531360`) and `GetHexAtPoint` (`FUN_140531050`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -105,6 +105,12 @@ fn world_loc_projects_through_a_loaded_zone_in_the_scaled_mode() {
         eval(&rt, "local m = W:FindChild('Map') m:SetZone(12) local p = m:GetWorldLocAtPoint(100, 100) \
             return string.format('%.2f %d %.2f', p.x, p.y, p.z)"),
         r#"MultiValue([String("-32525.64 0 -32490.87")])"#
+    );
+
+    // (60, 60) is at (-32647.58, -32612.81): in hex (2, 3), whose corner is (-32704, -32629.43).
+    assert_eq!(
+        eval(&rt, "local m = W:FindChild('Map') local h = m:GetHexAtPoint(60, 60) return h.x, h.y, W:GetHexAtPoint(1, 1)"),
+        "MultiValue([Integer(2), Integer(3), Nil])"
     );
 
     // Panning needs the pan, which is not modelled.

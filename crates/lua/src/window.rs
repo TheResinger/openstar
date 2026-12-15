@@ -2574,44 +2574,26 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // is built ([`scaled_world_loc`]): Panning and SuperPanning add the pan (`+0x4e0`), the Continent mode reads
     // the continent (`+0x4a8`), and World / SolarSystem read a map size FUN_14052b440 never sets.
     m.add_method("GetWorldLocAtPoint", |lua, this, args: Variadic<Value>| {
-        if !is_zone_map(lua, this.0)? {
+        let Some((x, z)) = world_loc_at(lua, this.0, int_arg(args.first()), int_arg(args.get(1)))? else {
             return Ok(Value::Nil);
-        }
-        let mode = zone_map_int(lua, this.0, "zone_map_mode", 3)?;
-        let zone = match get_prop(lua, this.0, "zone_map_zone")? {
-            Value::Integer(z) => u32::try_from(z).ok(),
-            _ => None,
         };
-        let had_zone = matches!(get_prop(lua, this.0, "zone_map_had_zone")?, Value::Boolean(true));
-        let (x, z) = match (mode, zone) {
-            (4, _) if had_zone => None,
-            (4, _) | (_, None) => Some((-32768.0, -32768.0)),
-            (3, Some(id)) => {
-                let row = crate::unit::units(lua).and_then(|u| u.map_zones().get(id).cloned());
-                let client = laid_out(lua, this.0, |_, w| {
-                    [w.client.left - w.rect.left, w.client.top - w.rect.top, w.client.right - w.rect.left,
-                        w.client.bottom - w.rect.top]
-                        .map(|v| v as i32)
-                })?;
-                match (row, client) {
-                    (Some(row), Some(client)) => {
-                        Some(scaled_world_loc(&row, client, int_arg(args.first()), int_arg(args.get(1))))
-                    }
-                    _ => Some((-32768.0, -32768.0)),
-                }
-            }
-            _ => None,
-        }
-        .ok_or_else(|| {
-            mlua::Error::runtime(format!(
-                "ZoneMapWindow:GetWorldLocAtPoint in display mode {mode} over a loaded zone is not implemented \
-                 (client FUN_14052af60)"
-            ))
-        })?;
         let t = lua.create_table()?;
         t.set("x", x)?;
         t.set("y", 0)?;
         t.set("z", z)?;
+        Ok(Value::Table(t))
+    });
+    // FUN_140531050: `{ x, y }`, the hex (`FUN_14052ad50`: `map_zone::hex_at`) under the point's world location
+    // (FUN_14052af60, as `GetWorldLocAtPoint`); nil for a window that is not a zone map. In the Continent mode with a
+    // continent it also names the zone there (`FUN_140449420`), which raises above as the continent is not modelled.
+    m.add_method("GetHexAtPoint", |lua, this, args: Variadic<Value>| {
+        let Some((x, z)) = world_loc_at(lua, this.0, int_arg(args.first()), int_arg(args.get(1)))? else {
+            return Ok(Value::Nil);
+        };
+        let (hx, hy) = crate::map_zone::hex_at(x, z);
+        let t = lua.create_table()?;
+        t.set("x", hx)?;
+        t.set("y", hy)?;
         Ok(Value::Table(t))
     });
     // FUN_140531cb0: CreateOverlayType(..) bumps the map's overlay type count (`+0x580`, 5 from the constructor
@@ -2630,6 +2612,43 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         set_prop(lua, this.0, "zone_map_overlay_types", Value::Integer(n))?;
         Ok(n)
     });
+}
+
+/// FUN_14052af60: the world (x, z) under the point (`px`, `py`) of the zone map `id`, `None` when `id` is not a zone
+/// map (see `GetWorldLocAtPoint`). Errors where the projection is not built.
+fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::Result<Option<(f32, f32)>> {
+    if !is_zone_map(lua, id)? {
+        return Ok(None);
+    }
+    let mode = zone_map_int(lua, id, "zone_map_mode", 3)?;
+    let zone = match get_prop(lua, id, "zone_map_zone")? {
+        Value::Integer(z) => u32::try_from(z).ok(),
+        _ => None,
+    };
+    let had_zone = matches!(get_prop(lua, id, "zone_map_had_zone")?, Value::Boolean(true));
+    let loc = match (mode, zone) {
+        (4, _) if had_zone => None,
+        (4, _) | (_, None) => Some((-32768.0, -32768.0)),
+        (3, Some(zone)) => {
+            let row = crate::unit::units(lua).and_then(|u| u.map_zones().get(zone).cloned());
+            let client = laid_out(lua, id, |_, w| {
+                [w.client.left - w.rect.left, w.client.top - w.rect.top, w.client.right - w.rect.left,
+                    w.client.bottom - w.rect.top]
+                    .map(|v| v as i32)
+            })?;
+            match (row, client) {
+                (Some(row), Some(client)) => Some(scaled_world_loc(&row, client, px, py)),
+                _ => Some((-32768.0, -32768.0)),
+            }
+        }
+        _ => None,
+    };
+    loc.map(Some).ok_or_else(|| {
+        mlua::Error::runtime(format!(
+            "ZoneMapWindow:GetWorldLocAtPoint in display mode {mode} over a loaded zone is not implemented \
+             (client FUN_14052af60)"
+        ))
+    })
 }
 
 /// FUN_14052af60 in the Scaled mode (3) over the loaded zone `row`, for the point (`px`, `py`) and the window's client
