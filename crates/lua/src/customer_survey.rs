@@ -61,7 +61,7 @@ impl Units {
 
     /// Applies `msg` if it is 0x033E; returns whether it was.
     pub(crate) fn apply_customer_survey(&self, msg: &AnyMessage) -> bool {
-        let AnyMessage::CustomerSurveyRequest(m) = msg else { return self.apply_hazard(msg) };
+        let AnyMessage::CustomerSurveyRequest(m) = msg else { return self.apply_achievement(msg) };
         let entry = CustomerSurvey { survey_id: u32::from(m.survey_id), object_id: m.object_id };
         let count = {
             let mut s = self.surveys.borrow_mut();

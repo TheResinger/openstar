@@ -77,6 +77,8 @@ impl ApiModule for AbilityBookLib {
             "GetAvailableLockedInPower",
             lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.available_amp_power())))?,
         )?;
+        // `0x140748ea0`: how many of the four action sets have bit 0 of their 0x019D flags (`world + 0x1448`).
+        t.set("GetNumUnlockedSpecs", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.unlocked_specs())))?)?;
         crate::catalog::set_library_constants(lua, &t, "AbilityBook")?;
         Ok(t)
     }

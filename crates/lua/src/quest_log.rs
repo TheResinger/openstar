@@ -532,10 +532,20 @@ impl ApiModule for QuestLogLib {
             "IsInitialized",
             lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.quest_log.borrow().initialized)))?,
         )?;
+        // FUN_14074a700: `GameFormula` row 655's `dataint0`, 40 without the row.
+        t.set(
+            "GetMaxCount",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(QUEST_MAX_FALLBACK, |u| u.formulas().int(QUEST_MAX_FORMULA, 0, QUEST_MAX_FALLBACK))))?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "QuestLib")?;
         Ok(t)
     }
 }
+
+/// `GameFormula.tbl` row whose `dataint0` is the quest log's size (`QuestLib.GetMaxCount`, `0x28f`).
+const QUEST_MAX_FORMULA: u32 = 655;
+/// The size without that row (`FUN_14074a700`).
+const QUEST_MAX_FALLBACK: u32 = 40;
 
 /// `Episode` (preloaded, `FUN_14072d2a0`): `is` alone.
 #[derive(Default)]

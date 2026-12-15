@@ -49,6 +49,7 @@ const LEVEL_UP_UNLOCK_TYPE: &str = "ClientData://DB/LevelUpUnlockType.tbl";
 const BIND_POINT: &str = "ClientData://DB/BindPoint.tbl";
 const HAZARD: &str = "ClientData://DB/Hazard.tbl";
 const CUSTOMER_SURVEY: &str = "ClientData://DB/CustomerSurvey.tbl";
+const ACHIEVEMENT: &str = "ClientData://DB/Achievement.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
@@ -269,6 +270,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_hazards(hazards)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
+        .with_achievements(fs.map(achievement_rows).unwrap_or_default())
         .with_emotes(emotes)
         .with_chat_channels(chat_channels)
         .with_quest_data(fs.map(quest_tables).unwrap_or_default())
@@ -665,6 +667,18 @@ fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lu
             hazard_type: t.u32(r, kind),
             thresholds: [t.f32(r, t0), t.f32(r, t1), t.f32(r, t2)],
         })
+        .collect()
+}
+
+/// `Achievement.tbl`'s `flags` and `achievementPointEnum` by `ID`, which the achievement points
+/// (`FUN_140643f00`) are added from.
+fn achievement_rows(fs: &FileSystem) -> HashMap<u32, openstar_lua::AchievementRow> {
+    let Some(t) = table(fs, ACHIEVEMENT) else { return HashMap::new() };
+    let Some([id, flags, points]) = columns(&t, ACHIEVEMENT, ["ID", "flags", "achievementPointEnum"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| (t.u32(r, id), openstar_lua::AchievementRow { flags: t.u32(r, flags), point_enum: t.u32(r, points) }))
         .collect()
 }
 

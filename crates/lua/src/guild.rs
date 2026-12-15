@@ -305,6 +305,9 @@ fn get_guilds(lua: &Lua) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// `RewardProperty.tbl` row 21, which `GuildLib.CanCreate` reads.
+const GUILD_CREATE: u32 = 21;
+
 /// `GuildLib` (preloaded).
 pub struct GuildLib;
 
@@ -321,6 +324,17 @@ impl ApiModule for GuildLib {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "GuildLib")?;
         t.set("GetGuilds", lua.create_function(|lua, ()| get_guilds(lua))?)?;
+        // FUN_14075c2a0: `CanCreate(eGuildType)`, whether the integer reward property `GuildCreate` (21) for object
+        // 0 plus the one for the guild type (`FUN_1403abfe0`) is non-zero.
+        t.set(
+            "CanCreate",
+            lua.create_function(|lua, kind: Option<f64>| {
+                let kind = kind.map_or(0, |k| k as i64 as u32);
+                Ok(units(lua).is_some_and(|u| {
+                    u.reward_property_int(GUILD_CREATE, 0).wrapping_add(u.reward_property_int(GUILD_CREATE, kind)) != 0
+                }))
+            })?,
+        )?;
         Ok(t)
     }
 }

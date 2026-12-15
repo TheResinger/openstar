@@ -48,6 +48,8 @@ pub(crate) struct Abilities {
     /// `world + 0xAC0`: the four action sets' shortcuts (`shortcut_type`, `object_id`) by (set, slot), from 0x019D
     /// ActionSet. An absent slot is empty.
     action_sets: HashMap<(u8, u8), (u8, u32)>,
+    /// `world + 0x1448`: each action set's 0x019D `set_flags` (bit 0: unlocked).
+    set_flags: [u8; ACTION_SETS as usize],
     /// `world + 0x6DD8` / `+ 0x6DE0`: unspent and total ability points, from 0x0169 AbilityPoints.
     points: (u32, u32),
     /// `world + 0x6E64`: the signed AMP power bonus (0x025E `+0xa6`, 0x01A1 AmpPowerUpdate).
@@ -147,6 +149,7 @@ impl Units {
             // FUN_1403b97a0: only the listed slots change; a set past 3 fails, a slot past 0x2F is skipped, and
             // type 0 (FUN_1403c1bf0 returns no shortcut) empties the slot.
             AnyMessage::ActionSet(m) if m.action_set_index < ACTION_SETS => {
+                a.set_flags[usize::from(m.action_set_index)] = m.set_flags;
                 for e in &m.entries {
                     let Ok(slot) = u8::try_from(e.location.slot) else { continue };
                     if slot >= ACTION_SET_SLOTS {
@@ -235,6 +238,11 @@ impl Units {
     pub fn with_amp_costs(self, costs: HashMap<u16, u32>) -> Units {
         self.abilities.borrow_mut().amp_costs = costs;
         self
+    }
+
+    /// How many action sets 0x019D unlocked (bit 0 of `world + 0x1448[set]`).
+    pub(crate) fn unlocked_specs(&self) -> usize {
+        self.abilities.borrow().set_flags.iter().filter(|f| *f & 1 != 0).count()
     }
 
     /// Total AMP power (`world + 0x6E60`, `FUN_1403cdbf0`): 0 below `GameFormula` 942 `dataint0`, else

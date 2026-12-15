@@ -316,6 +316,8 @@ pub struct Units {
     pub(crate) alternate_target: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
+    /// The achievement manager (`achievement`).
+    pub(crate) achievements: crate::achievement::AchievementCell,
     /// The friendship manager's character lists (`friendship`).
     pub(crate) friendships: crate::friendship::FriendshipCell,
     /// The chat manager's emote commands, one per `Emotes.tbl` row (`chat`).
@@ -489,6 +491,7 @@ impl Units {
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
             hazards: RefCell::default(),
+            achievements: RefCell::default(),
             friendships: RefCell::default(),
             emotes: Vec::new(),
             chat: RefCell::default(),
