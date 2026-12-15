@@ -1,4 +1,4 @@
-//! The Galactic Archive from 0x0104 / 0x0102 and `GalacticArchiveArticle.GetArticles`.
+//! The Galactic Archive from 0x0104 / 0x0102, `GalacticArchiveArticle.GetArticles` and `GetAllCategories`.
 
 use std::rc::Rc;
 
@@ -20,7 +20,10 @@ fn units() -> Rc<Units> {
     let mut entries = [0; 16];
     entries[0] = 900;
     entries[2] = 902;
-    let tables = ArchiveTables { articles: [(5, entries), (7, [0; 16])].into() };
+    let tables = ArchiveTables {
+        articles: [(5, entries), (7, [0; 16])].into(),
+        categories: vec!["Lore".into(), "Creatures".into()],
+    };
     Rc::new(Units::new(Formulas::from_rows([])).with_archive_tables(tables))
 }
 
@@ -68,4 +71,15 @@ fn get_articles_lists_the_unlocked_articles() {
         )
         .unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(1), Boolean(true), Boolean(false), Boolean(false)])");
+}
+
+#[test]
+fn all_categories_are_the_category_names_in_row_order() {
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(units());
+    rt.register(GalacticArchiveArticleLib).unwrap();
+    let out = rt
+        .eval("t", "local c = require('GalacticArchiveArticle').GetAllCategories() return #c, c[1], c[2]")
+        .unwrap();
+    assert_eq!(format!("{out:?}"), r#"MultiValue([Integer(2), String("Lore"), String("Creatures")])"#);
 }

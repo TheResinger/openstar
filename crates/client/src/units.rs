@@ -79,6 +79,7 @@ const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
+const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
@@ -197,6 +198,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
     let mut hazards = Vec::new();
+    let mut archive_categories = Vec::new();
     let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
     let mut chat_channels = Vec::new();
@@ -235,6 +237,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
+                archive_categories = archive_category_names(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
                 chat_channels = chat_channel_rows(fs, &text);
@@ -301,7 +304,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
         .with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
         .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
-        .with_archive_tables(fs.map(archive_tables).unwrap_or_default())
+        .with_archive_tables(openstar_lua::galactic_archive::ArchiveTables {
+            categories: archive_categories,
+            ..fs.map(archive_tables).unwrap_or_default()
+        })
         .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
@@ -985,6 +991,13 @@ fn archive_tables(fs: &FileSystem) -> openstar_lua::galactic_archive::ArchiveTab
     let Some(entries) = columns(&t, ARCHIVE_ARTICLE, names.each_ref().map(String::as_str)) else { return out };
     out.articles = (0..t.row_count).map(|r| (t.u32(r, id), entries.map(|c| t.u32(r, c)))).collect();
     out
+}
+
+/// `ArchiveCategory.tbl`'s `localizedTextId` texts, in row order, for `GalacticArchiveArticle.GetAllCategories`.
+fn archive_category_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<String> {
+    let Some(t) = table(fs, ARCHIVE_CATEGORY) else { return Vec::new() };
+    let Some([name]) = columns(&t, ARCHIVE_CATEGORY, ["localizedTextId"]) else { return Vec::new() };
+    (0..t.row_count).map(|r| text(t.u32(r, name))).collect()
 }
 
 /// The one-use schematics `FUN_1405bcf90` keeps by `item2IdMaterial00` (`DAT_140c65b90 + 0xB0`), reduced to the

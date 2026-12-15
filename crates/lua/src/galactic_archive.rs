@@ -12,6 +12,8 @@
 //! - 0x0102 GalacticArchiveReset (`FUN_14049a790`) drops every entry and fires `GalacticArchiveRefresh`.
 //! - `GalacticArchiveArticle.GetArticles()` (`FUN_14066ad50`): a list of the articles whose unlocked mask has bit
 //!   31 (the entry's `+0x48` virtual, `0x14049b010`), in id order.
+//! - `GalacticArchiveArticle.GetAllCategories()` (`FUN_14066af40`): the `localizedTextId` (`+0x04`) text of each
+//!   `ArchiveCategory.tbl` row, in row order (the table's count and row getters), as a 1-based list.
 //!
 //! **PROVISIONAL**: an article's entry `n` is taken to exist when its `archiveEntryId<n>` is not 0; the
 //! definition's lookup (its `+0x18` virtual) is not traced.
@@ -30,10 +32,13 @@ use crate::unit::{units, Units};
 /// The unlocked mask's bit for the article itself.
 const ARTICLE_UNLOCKED: u32 = 0x8000_0000;
 
-/// What the archive reads of `ArchiveArticle.tbl`: each article's `archiveEntryId00..15`.
+/// What the archive reads of `ArchiveArticle.tbl`: each article's `archiveEntryId00..15`; and the
+/// `ArchiveCategory.tbl` names.
 #[derive(Debug, Clone, Default)]
 pub struct ArchiveTables {
     pub articles: HashMap<u32, [u32; 16]>,
+    /// Each `ArchiveCategory.tbl` row's `localizedTextId` text, in row order.
+    pub categories: Vec<String>,
 }
 
 /// An article the server has sent: its unlocked and viewed masks.
@@ -203,6 +208,13 @@ impl ApiModule for GalacticArchiveArticleLib {
         crate::catalog::set_library_constants(lua, &t, "GalacticArchiveArticle")?;
         // 0x14066a570: whether the value is an article object.
         t.set("is", lua.create_function(|_, v: Value| Ok(article_of(&v).is_some()))?)?;
+        t.set(
+            "GetAllCategories",
+            lua.create_function(|lua, ()| {
+                let names = units(lua).map(|u| u.archive_tables.categories.clone()).unwrap_or_default();
+                lua.create_sequence_from(names)
+            })?,
+        )?;
         t.set(
             "GetArticles",
             lua.create_function(|lua, ()| {
