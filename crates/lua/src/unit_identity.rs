@@ -162,6 +162,34 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         let known = |f: u32| u.factions.as_ref().is_some_and(|t| t.has(f));
         Ok(u.get(this.0).map(|s| if known(s.initial_faction) { s.initial_faction } else { 0 }))
     });
+    // FUN_140654c00: whether the unit would surely kill the local player
+    // (`openstar_rules::creature::is_certain_death`). Nil for a missing unit, with no local player, for a unit a
+    // player controls (FUN_14047dca0), and in a world of type 3, 8 or 9 (`World.tbl`, FUN_14024acc0). The unit's
+    // level is its effective level; PROVISIONAL: the client takes the player's instead while flag 0x8 of 0x0889's
+    // `flags_24` is set, which is not tracked.
+    m.add_method("IsCertainDeath", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let (Some(unit), Some(player)) = (u.get(this.0), u.player().and_then(|p| u.get(p))) else { return Ok(None) };
+        if u.controller(this.0, &unit).is_some() {
+            return Ok(None);
+        }
+        let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+        if matches!(u.map_zones().world_type(world), Some(3 | 8 | 9)) {
+            return Ok(None);
+        }
+        use openstar_rules::creature::{effective_level, is_certain_death, player_power};
+        let level = effective_level(player.level, player.scaled_level);
+        let item_level = crate::item::average_item_level(lua, &u, level);
+        let members = u.groups().primary.as_ref().map_or(0, |g| g.members.len());
+        let f = u.formulas();
+        let power = player_power(item_level, level, members, f);
+        let unit_level = effective_level(unit.level, unit.scaled_level);
+        let (danger, group) = match u.creatures.as_ref() {
+            Some(c) => (c.danger(unit.creature_id, unit_level, f), c.group_value(unit.creature_id)),
+            None => (unit_level as f32, 0),
+        };
+        Ok(Some(is_certain_death(power, danger, group, f)))
+    });
     // FUN_14064a260: `{ idArchetype, strIcon }` of the creature record's `Creature2ArcheType` row (`+0x10`); nil for
     // a missing unit, one without a record, or an archetype with no row.
     m.add_method("GetArchetype", |lua, this, ()| {

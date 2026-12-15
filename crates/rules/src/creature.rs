@@ -20,6 +20,7 @@ use std::collections::HashMap;
 
 use openstar_tables::format::Tbl;
 
+use crate::formula::Formulas;
 use crate::unit::{UnitProperties, PROPERTY_COUNT};
 use crate::{column, Error};
 
@@ -61,6 +62,8 @@ pub struct CreatureStats {
     archetypes: HashMap<u32, Multipliers>,
     difficulties: HashMap<u32, Multipliers>,
     tiers: HashMap<u32, Multipliers>,
+    /// `Creature2Difficulty` `rankValue` (`+0x10`) and `groupValue` (`+0x14`) by `ID` (empty without the columns).
+    difficulty_values: HashMap<u32, (u32, u32)>,
     /// `Creature2ArcheType.icon` by `ID` (empty without the column).
     archetype_icons: HashMap<u32, String>,
     /// `Creature2OverrideProperties` by `(creature2Id, unitPropertyIndex)`; the client keys its hash by
@@ -138,8 +141,18 @@ impl CreatureStats {
             None => HashMap::new(),
         };
 
+        let d = t.difficulty;
+        let did = column(d, "ID")?;
+        let difficulty_values = match (d.column_index("rankValue"), d.column_index("groupValue")) {
+            (Some(rank), Some(group)) => {
+                (0..d.row_count).map(|r| (d.u32(r, did), (d.u32(r, rank), d.u32(r, group)))).collect()
+            }
+            _ => HashMap::new(),
+        };
+
         Ok(CreatureStats {
             archetype_icons,
+            difficulty_values,
             properties,
             creatures,
             levels,
@@ -186,6 +199,36 @@ impl CreatureStats {
         })
     }
 
+    /// The record's difficulty id: `creature2DifficultyId`, or 25 when 0 (`FUN_140482720`).
+    fn difficulty_id(&self, creature_id: u32) -> Option<u32> {
+        Some(match self.creatures.get(&creature_id)?.difficulty {
+            0 => 25,
+            d => d,
+        })
+    }
+
+    /// The `groupValue` `Unit:IsCertainDeath` (`FUN_140654c00`) weighs: the unit's `Creature2Difficulty` row's
+    /// (`unit + 0x100`, `+0x14`), else the record's `+0x159` byte, which `FUN_140483d20` copies from that same row
+    /// and is 0 without it; 0 without a record.
+    pub fn group_value(&self, creature_id: u32) -> u32 {
+        let d = self.difficulty_id(creature_id);
+        d.and_then(|d| self.difficulty_values.get(&d)).map_or(0, |&(_, group)| group)
+    }
+
+    /// `FUN_14045b550`: how dangerous a creature at `level` (the effective level) is, for `Unit:IsCertainDeath`:
+    /// `(rankValue + level) * tier * m`. `rankValue` is the record's `Creature2Difficulty` row's (vtable `+0x10`,
+    /// 0 without one); `tier` the `unitPropertyMultiplier000` of its `Creature2Tier` row (`+0x18`, 1 without a
+    /// record), 1.0 without that row; `m` `GameFormula` 1317 `datafloat01` for archetype 30, else 1.0.
+    /// `creature_id` 0 is a unit with no record.
+    pub fn danger(&self, creature_id: u32, level: u32, formulas: &Formulas) -> f32 {
+        let c = self.creatures.get(&creature_id);
+        let rank = self.difficulty_id(creature_id).and_then(|d| self.difficulty_values.get(&d)).map_or(0, |v| v.0);
+        let tier = self.tiers.get(&c.map_or(1, |c| c.tier)).and_then(|m| m.first().copied()).unwrap_or(1.0);
+        // The client caches the row's value the first time; a missing row reads 0.
+        let m = if c.is_some_and(|c| c.archetype == 30) { formulas.float(CERTAIN_DEATH, 1, 0.0) } else { 1.0 };
+        (rank as f32 + level as f32) * tier * m
+    }
+
     fn default_value(&self, prop: u32) -> f32 {
         self.properties.get(&prop).map_or(0.0, |p| p.default)
     }
@@ -225,6 +268,75 @@ impl CreatureStats {
     }
 }
 
+/// The `GameFormula` row `Unit:IsCertainDeath` reads (`FUN_140654c00`, `FUN_14045b550`).
+pub const CERTAIN_DEATH: u32 = 1317;
+
+/// `FUN_140654c00`'s measure of the local player: its average item level ([`average_item_level`]), pulled toward
+/// its effective `level` by `GameFormula` 1317 `datafloat0` when below it, plus `datafloat02` per member of its
+/// primary group (`group + 0x60`, 0 without one).
+pub fn player_power(item_level: f32, level: u32, group_members: usize, formulas: &Formulas) -> f32 {
+    let mut p = item_level;
+    if p < level as f32 {
+        let pull = formulas.float(CERTAIN_DEATH, 0, 0.0);
+        p = p * (1.0 - pull) + pull * level as f32;
+    }
+    p + group_members as f32 * formulas.float(CERTAIN_DEATH, 2, 0.0)
+}
+
+/// `FUN_140654c00`: whether a creature of `danger` ([`CreatureStats::danger`]) and `group_value` is certain death
+/// to a player of `power` ([`player_power`]): `dataint0 + power <= danger + group_value * datafloat03` of
+/// `GameFormula` 1317.
+pub fn is_certain_death(power: f32, danger: f32, group_value: u32, formulas: &Formulas) -> bool {
+    let margin = formulas.int(CERTAIN_DEATH, 0, 0) as f32;
+    margin + power <= danger + group_value as f32 * formulas.float(CERTAIN_DEATH, 3, 0.0)
+}
+
+/// One `ItemSlot.tbl` row as `FUN_1403a7c50` reads it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ItemSlotWeight {
+    /// `armorModifier` (`+0x14`).
+    pub armor: f32,
+    /// `itemLevelModifier` (`+0x18`).
+    pub item_level: f32,
+    /// `minLevel` (`+0x24`).
+    pub min_level: u32,
+}
+
+/// The `ItemSlot` ids `FUN_1403a7c50` averages over (`DAT_140af5a28`).
+pub const AVERAGED_ITEM_SLOTS: [u32; 12] = [20, 43, 3, 4, 1, 6, 2, 5, 57, 58, 60, 46];
+
+/// The equipped-container slots it reads (`DAT_140af5268`), in that order.
+pub const AVERAGED_EQUIP_SLOTS: [u32; 12] = [16, 15, 0, 3, 5, 1, 2, 4, 7, 8, 10, 11];
+
+/// `FUN_1403a7c50`: the local player's average item level (`Unit:GetEffectiveItemLevel`, cached at
+/// `unit + 0xd4c`). `equipped` holds, for each item in the [`AVERAGED_EQUIP_SLOTS`], its record's `ItemSlot`
+/// (`+0x17c`) and item level. Each item whose `ItemSlot` has a row adds its level times the row's weight
+/// (`armorModifier * itemLevelModifier`); each of the [`AVERAGED_ITEM_SLOTS`] no such item filled adds its weight
+/// alone (an empty slot counts as level 0) once the player's effective `level` reaches its `minLevel`. The result
+/// is the weighted mean, 0 when the total weight is within 84 ULPs of zero (the client compares the float's bits).
+pub fn average_item_level(
+    equipped: impl IntoIterator<Item = (u32, u32)>,
+    slots: &HashMap<u32, ItemSlotWeight>,
+    level: u32,
+) -> f32 {
+    let mut open: Vec<u32> = AVERAGED_ITEM_SLOTS.to_vec();
+    let (mut weight, mut sum) = (0.0f32, 0.0f32);
+    for (slot, item_level) in equipped {
+        let Some(row) = slots.get(&slot) else { continue };
+        open.retain(|&s| s != slot);
+        let w = row.item_level * row.armor;
+        weight += w;
+        sum += item_level as f32 * w;
+    }
+    open.sort_unstable();
+    for s in open {
+        if let Some(row) = slots.get(&s).filter(|r| r.min_level <= level) {
+            weight += row.item_level * row.armor;
+        }
+    }
+    if weight.to_bits() & 0x7fff_ffff > 84 { sum / weight } else { 0.0 }
+}
+
 /// The effective level `FUN_1404585c0` reads: the scaled level when set, else the level.
 pub fn effective_level(level: u32, scaled_level: u32) -> u32 {
     if scaled_level != 0 { scaled_level } else { level }
@@ -233,6 +345,7 @@ pub fn effective_level(level: u32, scaled_level: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formula::FormulaRow;
 
     fn stats() -> CreatureStats {
         let mut s = CreatureStats::default();
@@ -271,6 +384,44 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= b.abs() * 1e-4
+    }
+
+    #[test]
+    fn average_item_level_weighs_filled_and_reachable_slots() {
+        let w = |armor, item_level, min_level| ItemSlotWeight { armor, item_level, min_level };
+        let mut slots: HashMap<u32, ItemSlotWeight> = AVERAGED_ITEM_SLOTS.iter().map(|&s| (s, w(1.0, 1.0, 0))).collect();
+        slots.insert(20, w(1.0, 3.0, 0));
+        slots.insert(43, w(1.0, 1.0, 50));
+        // Weapon (slot 20, weight 3) at 30 and chest (slot 1) at 20; nine more reachable empty slots weigh 1 each,
+        // the shield slot (43) needs level 50.
+        let got = average_item_level([(20, 30), (1, 20)], &slots, 10);
+        assert_eq!(got, (30.0 * 3.0 + 20.0) / 13.0);
+        // At level 50 the shield slot counts too.
+        assert_eq!(average_item_level([(20, 30), (1, 20)], &slots, 50), 110.0 / 14.0);
+        // An item in a slot with no row is skipped; no weight at all gives 0.
+        assert_eq!(average_item_level([(999, 50)], &HashMap::new(), 50), 0.0);
+    }
+
+    #[test]
+    fn certain_death_compares_the_player_to_the_creature() {
+        let mut s = stats();
+        s.difficulty_values.insert(3, (2, 5));
+        s.tiers.insert(1, vec![2.0; 197].into());
+        let f = Formulas::from_rows([(
+            CERTAIN_DEATH,
+            FormulaRow { ints: [5, 0, 0, 0, 0], floats: [0.5, 0.25, 1.0, 2.0, 0.0] },
+        )]);
+        // Creature 52367: difficulty 3 (rankValue 2, groupValue 5), tier 1 (2.0), archetype 25.
+        assert_eq!(s.danger(52367, 10, &f), (2.0 + 10.0) * 2.0);
+        assert_eq!(s.group_value(52367), 5);
+        // No record: tier 1's multiplier, no rank value, no group value.
+        assert_eq!(s.danger(0, 10, &f), 20.0);
+        assert_eq!(s.group_value(0), 0);
+        // Below its level the player's item level is pulled halfway up; two group members add 1 each.
+        assert_eq!(player_power(6.0, 10, 2, &f), 8.0 + 2.0);
+        // 5 + 10 <= 24 + 5 * 2.
+        assert!(is_certain_death(10.0, 24.0, 5, &f));
+        assert!(!is_certain_death(30.0, 24.0, 5, &f));
     }
 
     #[test]

@@ -246,6 +246,8 @@ pub struct ItemData {
     pub families: HashMap<u32, ItemKindRow>,
     /// `ItemSlot.tbl` `equippedSlotFlags` by id.
     pub slots: HashMap<u32, u32>,
+    /// `ItemSlot.tbl` weights for the average item level by id.
+    pub slot_weights: HashMap<u32, openstar_rules::creature::ItemSlotWeight>,
     /// `UnitProperty2.tbl` `localizedTextId` by id (`GetPropertyName`).
     pub properties: HashMap<u32, u32>,
     /// `GameFormula` 559 `dataint01`.
@@ -409,6 +411,20 @@ impl Units {
 pub enum LuaItem {
     Instance(u64),
     Data(u32),
+}
+
+/// `FUN_1403a7c50`: the local player's average item level from its equipped items
+/// ([`openstar_rules::creature::average_item_level`]). PROVISIONAL: an item's level is its `powerLevel`, as in
+/// `GetEffectiveLevel`; the client reads the instance's levels block, which level scaling and `Item2.flags & 8`
+/// can change.
+pub(crate) fn average_item_level(lua: &Lua, u: &Units, level: u32) -> f32 {
+    use openstar_rules::creature::{average_item_level, AVERAGED_EQUIP_SLOTS};
+    let d = data(lua);
+    let equipped = AVERAGED_EQUIP_SLOTS.iter().filter_map(|&slot| {
+        let item = u.item_at(EQUIPPED_LOCATION, slot)?;
+        d.items.get(&item.item_id).map(|def| (def.item_slot, def.power_level))
+    });
+    average_item_level(equipped.collect::<Vec<_>>(), &d.slot_weights, level)
 }
 
 /// The attached item data; empty when none is.

@@ -29,7 +29,7 @@ const GHOST: u32 = 23;
 
 impl Units {
     /// FUN_14047dca0 without the null: `id` when it is a player or ghost, else its owner when that is one.
-    fn controller(&self, id: u32, u: &UnitState) -> Option<u32> {
+    pub(crate) fn controller(&self, id: u32, u: &UnitState) -> Option<u32> {
         if matches!(u.kind, PLAYER | GHOST) {
             return Some(id);
         }

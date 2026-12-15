@@ -128,3 +128,31 @@ fn rarity_and_archetype_without_a_record() {
         assert!(err.contains("invalid unit"), "{err}");
     }
 }
+
+#[test]
+fn certain_death_against_the_players_level() {
+    use openstar_lua::openstar_rules::FormulaRow;
+    // GameFormula 1317 pulling the player's item level all the way to its level.
+    let pull = FormulaRow { floats: [1.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([(1317, pull)])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    let check = |id| {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        eval(&rt, "return U:IsCertainDeath()")
+    };
+    // No local player yet.
+    assert_eq!(check(0x20), ["Nil"]);
+    units.set_player(Some(0x10));
+    // A player-controlled unit and a missing one: nil.
+    assert_eq!(check(0x10), ["Nil"]);
+    assert_eq!(check(0x99), ["Nil"]);
+    // No items and no creature tables: the player's level against the creature's.
+    units.update(0x10, |u| u.level = 10);
+    units.update(0x20, |u| u.level = 10);
+    assert_eq!(check(0x20), ["Boolean(true)"]);
+    units.update(0x20, |u| u.level = 9);
+    assert_eq!(check(0x20), ["Boolean(false)"]);
+}

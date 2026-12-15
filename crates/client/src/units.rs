@@ -1481,10 +1481,26 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
 /// (`en-US.bin`). Empty without data.
 pub fn items(fs: Option<&FileSystem>) -> ItemData {
     let Some(fs) = fs else { return ItemData::default() };
-    let slots = table(fs, ITEM_SLOT)
+    let slot_table = table(fs, ITEM_SLOT);
+    let slots = slot_table
+        .as_ref()
         .and_then(|t| {
-            let [id, flags] = columns(&t, ITEM_SLOT, ["ID", "equippedSlotFlags"])?;
+            let [id, flags] = columns(t, ITEM_SLOT, ["ID", "equippedSlotFlags"])?;
             Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect())
+        })
+        .unwrap_or_default();
+    // The weights FUN_1403a7c50 averages the equipped item levels with.
+    let slot_weights = slot_table
+        .as_ref()
+        .and_then(|t| {
+            let [id, armor, level, min] =
+                columns(t, ITEM_SLOT, ["ID", "armorModifier", "itemLevelModifier", "minLevel"])?;
+            let weight = |r| openstar_lua::openstar_rules::creature::ItemSlotWeight {
+                armor: t.f32(r, armor),
+                item_level: t.f32(r, level),
+                min_level: t.u32(r, min),
+            };
+            Some((0..t.row_count).map(|r| (t.u32(r, id), weight(r))).collect())
         })
         .unwrap_or_default();
     let mut data = ItemData::from_rows(
@@ -1499,6 +1515,7 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
             data.properties = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, text))).collect();
         }
     }
+    data.slot_weights = slot_weights;
     data.durability_bonus = table(fs, GAME_FORMULA)
         .and_then(|t| Formulas::from_tbl(&t).ok())
         .map_or(0, |f| f.int(openstar_lua::item::DURABILITY_FORMULA, 1, 0) as i32);
