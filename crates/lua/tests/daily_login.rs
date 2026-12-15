@@ -71,8 +71,10 @@ fn the_unclaimed_days_up_to_the_login_day_are_available() {
     let m = DailyLoginRewardState { login_days: 5, claimed_days: 1, rollover_ms: 60_000, ..Default::default() };
     assert!(units.apply(&AnyMessage::DailyLoginRewardState(m)));
     assert_eq!(available(&rt), r#"MultiValue([String("2:0:1:false:Icon_Boost 5:0:2:false: ")])"#);
+    assert_eq!(format!("{:?}", rt.eval("t", "return AccountItemLib.GetLoginDays()").unwrap()), "MultiValue([Integer(5)])");
     // The rollover adds day 6.
     units.set_clock(61_000);
+    assert_eq!(format!("{:?}", rt.eval("t", "return AccountItemLib.GetLoginDays()").unwrap()), "MultiValue([Integer(6)])");
     assert_eq!(available(&rt), r#"MultiValue([String("2:0:1:false:Icon_Boost 5:0:2:false: 6:0:0:false:Icon_Boost ")])"#);
 }
 

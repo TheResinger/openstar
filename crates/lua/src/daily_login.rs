@@ -204,13 +204,16 @@ fn reward_rows(lua: &Lua, u: &Units, rows: Vec<DailyLoginRewardRow>) -> mlua::Re
     Ok(out)
 }
 
-/// Adds `GetDailyLoginRewardsAvailable`, `GetDailyLoginRewards` and `GetPremiumLockboxKeyInfo` to `AccountItemLib`;
+/// Adds `GetDailyLoginRewardsAvailable`, `GetDailyLoginRewards`, `GetLoginDays` and `GetPremiumLockboxKeyInfo` to
+/// `AccountItemLib`;
 /// `wall_now` gives the host's FILETIME, if it has a clock.
 pub(crate) fn add_daily_login_natives(
     lua: &Lua,
     t: &Table,
     wall_now: impl Fn() -> Option<u64> + 'static,
 ) -> mlua::Result<()> {
+    // 0x1404e62b0: the login day (`+0x180`).
+    t.set("GetLoginDays", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.daily_login_day())))?)?;
     // FUN_1404e7d00 -> FUN_140003d80.
     t.set(
         "GetPremiumLockboxKeyInfo",
