@@ -344,6 +344,8 @@ pub enum ClientRequest {
     PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
     /// 0x0170, from `GameLib.SetIgnoreDuelRequests` (`FUN_140701290`).
     IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
+    /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
+    CancelTrade(openstar_wire::P2PTradeCancel),
 }
 
 impl Units {

@@ -558,6 +558,7 @@ impl Session {
                     ClientRequest::RequestRewardUpdate(m) => self.net.send(&m),
                     ClientRequest::PlayerPreference(m) => self.net.send(&m),
                     ClientRequest::IgnoreDuels(m) => self.net.send(&m),
+                    ClientRequest::CancelTrade(m) => self.net.send(&m),
                     ClientRequest::Target(m) => {
                         self.cast_target = m.target_unit_id;
                         self.net.send(&m);
