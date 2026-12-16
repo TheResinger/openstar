@@ -44,10 +44,11 @@ use std::rc::Rc;
 use mlua::{Lua, Table, Value};
 
 use crate::module::ApiModule;
+use crate::money::Money;
 use crate::ui_event::EventArg;
 use openstar_wire::AnyMessage;
 
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// What 0x010E sets: `world + 0x7508` and the flags at `+0x7518`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -92,6 +93,19 @@ impl Units {
 #[derive(Default)]
 pub struct HousingLib;
 
+/// `GameFormula.tbl` row with a community's rename cost (`FUN_1407379f0`).
+const COMMUNITY_RENAME_FORMULA: u32 = 0x95b;
+
+/// Account currency 9, Service Tokens.
+const SERVICE_TOKENS: i32 = 9;
+
+/// The first community (`GuildType` 7) in the guild list (`FUN_140731c90`'s search): its id and flags.
+fn community(lua: &Lua) -> Option<(u64, u32)> {
+    let u = units(lua)?;
+    let g = u.guilds();
+    g.list().iter().find(|g| g.kind == 7).map(|g| (g.id, g.flags))
+}
+
 impl ApiModule for HousingLib {
     fn name(&self) -> &'static str {
         "HousingLib"
@@ -125,6 +139,59 @@ impl ApiModule for HousingLib {
             "IsResidenceOwner",
             lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.housing_basics.get().owned_residence_id != 0)))?,
         )?;
+        // 0x140731c90: whether the guild list (`DAT_140c7de18`) has a community (type 7).
+        t.set("HasCommunity", lua.create_function(|lua, ()| Ok(community(lua).is_some()))?)?;
+        // FUN_140737680: the community's privacy, `Private` (3) when its flag 0x10 (`guild + 0x14`) is set, else
+        // `Public` (0). **PROVISIONAL**: without a community the native is not traced; nil is given.
+        t.set(
+            "GetCommunityPrivacyLevel",
+            lua.create_function(|lua, ()| Ok(community(lua).map(|(_, flags)| if flags & 0x10 != 0 { 3 } else { 0 })))?,
+        )?;
+        // FUN_1407379f0: with a community, `{ monCreditCost, monServiceTokenCost }` from `GameFormula` 0x95b
+        // (`dataint0` credits, `dataint01` Service Tokens: money type 15, account currency 9; 0 without the row);
+        // nil without one.
+        t.set(
+            "GetCommunityRenameCosts",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|_| community(lua).is_some()) else { return Ok(Value::Nil) };
+                let t = lua.create_table()?;
+                t.set("monCreditCost", Money::credits(i64::from(u.formulas().int(COMMUNITY_RENAME_FORMULA, 0, 0))))?;
+                t.set(
+                    "monServiceTokenCost",
+                    Money::account(SERVICE_TOKENS, i64::from(u.formulas().int(COMMUNITY_RENAME_FORMULA, 1, 0))),
+                )?;
+                Ok(Value::Table(t))
+            })?,
+        )?;
+        // FUN_1407367d0 / FUN_140736890: 0x0531 with only the character / community name set; an empty name fires
+        // `HousingResult("", 3)` / `HousingResult("", 62)` (format `Si`) instead.
+        for (name, result, by_character) in [("RequestVisitPlayer", 3, true), ("RequestVisitCommunityByName", 62, false)]
+        {
+            t.set(
+                name,
+                lua.create_function(move |lua, v: Value| {
+                    let Some(u) = units(lua) else { return Ok(()) };
+                    let text = match &v {
+                        Value::String(s) => s.to_string_lossy().to_string(),
+                        Value::Integer(i) => i.to_string(),
+                        Value::Number(n) => n.to_string(),
+                        _ => String::new(),
+                    };
+                    if text.is_empty() {
+                        u.fire("HousingResult", vec![EventArg::Str(String::new()), EventArg::Int(result)]);
+                        return Ok(());
+                    }
+                    let mut m = openstar_wire::VisitHousingResidence::default();
+                    if by_character {
+                        m.character_name = text.as_str().into();
+                    } else {
+                        m.community_name = text.as_str().into();
+                    }
+                    u.push_request(ClientRequest::VisitHousingResidence(m));
+                    Ok(())
+                })?,
+            )?;
+        }
         // No plot: 1 (`DecorControlMode.Local`).
         t.set("GetControlMode", lua.create_function(|_, ()| Ok(1))?)?;
         // FUN_140736d30: with a plot whose `+0xc0` is not 4, stores argument 1 (a number, else 0) at
