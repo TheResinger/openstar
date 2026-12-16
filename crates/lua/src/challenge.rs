@@ -1,0 +1,486 @@
+//! The challenge manager (`CChallengeManager`, `DAT_140c65948`): the challenges' live state from 0x00C7
+//! ChallengeStateList, the active challenge per type, `ChallengesLib.GetActiveChallengeList` and the
+//! `Game.Challenges` object (`spec/rules/challenges.md`, `spec/protocol/0x00C7-ChallengeStateList.md`).
+//!
+//! 0x00C7 (`FUN_14048ded0`) adds or overwrites each entry by `challenge_id` (`mgr + 0x30`), whether or not
+//! `Challenge.tbl` has the row, and fires `ChallengeTimeUpdated(id)`. Then, by the entry's `challenge_type` slot
+//! (`mgr + 0x68 + 8 * type`): when the slot already holds this challenge, a stopped one (`is_activated == 0`)
+//! empties it and a running one fires `ChallengeUpdated(id)`; when it holds another, a running challenge takes the
+//! slot and fires `ChallengeUpdated(id)`.
+//!
+//! `GetActiveChallengeList` (`FUN_1407109c0`) is `{ [id] = Game.Challenges }` for each entry with a `Challenge.tbl`
+//! row that is running or whose start area the player is in (`+0x30` or `+0x2c`).
+//!
+//! The remaining times (`+0x3c` / `+0x44` / `+0x4c`) become deadlines on the client clock on receipt; `GetTimer`
+//! counts down to them. An id's first entry also copies its tier goals (`+0x54..`) over its definition's
+//! (`CChallengeDef + 0x2c..`, as many as the definition has tiers) and records its `current_tier` as the display
+//! tier (`FUN_14048dde0(mgr, id, +0x20)`, `mgr + 0xd0`, for a challenge with a definition and a tier below 4).
+//!
+//! A first entry with a `completion_count` above 0, and the running entry stopping with a `completion_count` of 1,
+//! count a challenge in its zone (`FUN_1404cf010(2, def worldZoneId, fire)`, `zone_completion`; the event only for
+//! the second).
+//!
+//! **PROVISIONAL / not built:** the display tier's later changes
+//! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge messages, the other `ChallengesLib`
+//! natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use openstar_wire::{AnyMessage, ChallengeEntry};
+
+use crate::module::ApiModule;
+use crate::ui_event::EventArg;
+use crate::unit::{units, Units};
+
+/// A challenge definition (`CChallengeDef`, built from a `Challenge.tbl` row by `FUN_14048cb50`), the fields the
+/// built natives read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChallengeDef {
+    /// `+0x04`: `challengeTypeEnum`.
+    pub kind: u32,
+    /// `+0x0c`: `challengeFlags`.
+    pub flags: u32,
+    /// `+0x18`: `completionCount`, -1 for unlimited.
+    pub completion_total: i32,
+    /// `+0x1c`: `worldZoneIdRestriction`.
+    pub restriction_zone: u32,
+    /// `+0x20`: `triggerVolume2IdRestriction`.
+    pub trigger_volume: u32,
+    /// `+0x24`: `worldLocation2IdStartLocation`.
+    pub start_location: u32,
+    /// `+0x3c`: `worldLocation2IdIndicator`.
+    pub indicator: u32,
+    /// `+0x58` / `+0x5c`: `questDirectionIdActive` / `questDirectionIdInactive`.
+    pub quest_directions: [u32; 2],
+    /// `+0x38`: `worldZoneId`.
+    pub zone: u32,
+    /// `+0x2c..`: the `count` of each `challengeTierId00..02` row, up to the first that `ChallengeTier.tbl` lacks.
+    pub tier_counts: Vec<u32>,
+    /// `+0x44`: `localizedTextIdName`'s text.
+    pub name: String,
+    /// `+0x48`: `localizedTextIdProgress`'s text, empty for none.
+    pub description: String,
+    /// `+0x50`: `localizedTextIdLocation`'s text, empty for none.
+    pub location_name: String,
+}
+
+/// `Challenge.tbl` / `ChallengeTier.tbl`, as far as the built natives read them.
+#[derive(Debug, Clone, Default)]
+pub struct ChallengeTables {
+    /// By `ID`: the rows whose `challengeTierId00` is a `ChallengeTier.tbl` row (`FUN_14048cb50` drops the others).
+    pub defs: BTreeMap<u32, ChallengeDef>,
+}
+
+/// The challenges' live state and the running one per type.
+#[derive(Debug, Clone, Default)]
+pub struct Challenges {
+    entries: BTreeMap<u32, ChallengeEntry>,
+    /// The display tier by id (`mgr + 0xd0`).
+    display_tiers: BTreeMap<u32, u32>,
+    /// The tier goals the first entry of an id copied over its definition's (`CChallengeDef + 0x2c..`).
+    tier_goals: BTreeMap<u32, Vec<u32>>,
+    /// By wire `challenge_type` (4 bits).
+    active: [Option<u32>; 16],
+}
+
+impl Challenges {
+    /// The live entry of challenge `id`.
+    pub fn get(&self, id: u32) -> Option<&ChallengeEntry> {
+        self.entries.get(&id)
+    }
+
+    /// The running challenge in slot `kind`.
+    pub fn active(&self, kind: usize) -> Option<u32> {
+        self.active.get(kind).copied().flatten()
+    }
+
+    /// The display tier of challenge `id` (`mgr + 0xd0`), 0 when none is recorded.
+    pub fn display_tier(&self, id: u32) -> u32 {
+        self.display_tiers.get(&id).copied().unwrap_or(0)
+    }
+
+    /// The tier goals of challenge `id` (`CChallengeDef + 0x2c..`): its first entry's, else its definition's.
+    pub fn tier_goals(&self, id: u32, def: &ChallengeDef) -> Vec<u32> {
+        self.tier_goals.get(&id).cloned().unwrap_or_else(|| def.tier_counts.clone())
+    }
+}
+
+/// `FUN_14048f880`: whether the challenge counts in percent, a Combat challenge (`challengeTypeEnum` 0) without
+/// flags 0x40 / 0x100 whose entry's `total_count` is above 1.
+fn shows_percent(def: &ChallengeDef, e: &ChallengeEntry) -> bool {
+    def.kind == 0 && def.flags & 0x140 == 0 && e.total_count > 1
+}
+
+/// `FUN_14048f9f0`: the percent through the current tier, from the entry's overall percent (`+0x1c`), its total
+/// (`+0x18`) and its tier goals (`+0x54..`): the goals of the current tier and of the last of the definition's
+/// tiers. Clamped to 0..=1 (NaN to 0), then truncated to a whole percent, as the client's float arithmetic does.
+fn tier_percent(tiers: usize, e: &ChallengeEntry) -> i32 {
+    let goal = |tier: usize| if tier == 0 { 0 } else { e.tier_goal_counts.get(tier - 1).copied().unwrap_or(0) };
+    let scale = 1.0 / goal(tiers) as f32;
+    let base = goal(e.current_tier as usize) as f32 * scale;
+    let f = (e.progress_or_checklist_bits as f32 * 0.01 - base) / (e.total_count as f32 * scale - base);
+    let f = if 1.0 <= f { 1.0 } else if 0.0 <= f { f } else { 0.0 };
+    (f * 100.0) as i32
+}
+
+impl Units {
+    /// Sets the `Challenge.tbl` rows the challenge objects read.
+    pub fn with_challenge_tables(mut self, tables: ChallengeTables) -> Units {
+        self.challenge_tables = tables;
+        self
+    }
+
+    /// The challenges' live state.
+    pub fn challenges(&self) -> std::cell::Ref<'_, Challenges> {
+        self.challenges.borrow()
+    }
+
+    /// Applies 0x00C7; returns whether `msg` was it.
+    pub(crate) fn apply_challenge(&self, msg: &AnyMessage) -> bool {
+        let AnyMessage::ChallengeStateList(m) = msg else { return self.apply_primal_matrix(msg) };
+        let now = self.clock();
+        for e in &m.entries {
+            let id = u32::from(e.challenge_id);
+            let slot = usize::from(e.challenge_type);
+            // The three remaining times become deadlines on the client clock (`DAT_140c636a8`).
+            let mut e = e.clone();
+            e.active_time_remaining_ms = e.active_time_remaining_ms.wrapping_add(now);
+            e.cooldown_remaining_ms = e.cooldown_remaining_ms.wrapping_add(now);
+            e.left_area_remaining_ms = e.left_area_remaining_ms.wrapping_add(now);
+            let e = &e;
+            let zone = self.challenge_tables.defs.get(&id).map(|d| d.zone);
+            let mut counts = Vec::new();
+            let updated = {
+                let mut c = self.challenges.borrow_mut();
+                let first = c.entries.insert(id, e.clone()).is_none();
+                // A first entry that has been completed counts once, without the event (`FUN_1404cf010(2, zone, 0)`).
+                if let (true, Some(zone)) = (first && e.completion_count > 0, zone) {
+                    counts.push((zone, false));
+                }
+                if let (true, Some(def)) = (first, self.challenge_tables.defs.get(&id)) {
+                    if e.current_tier < 4 {
+                        c.display_tiers.insert(id, e.current_tier);
+                    }
+                    let goals = e.tier_goal_counts.iter().copied().take(def.tier_counts.len()).collect();
+                    c.tier_goals.insert(id, goals);
+                }
+                if c.active[slot] == Some(id) {
+                    if !e.is_activated {
+                        c.active[slot] = None;
+                        // Finishing its first run counts it, with the event.
+                        if let (1, Some(zone)) = (e.completion_count, zone) {
+                            counts.push((zone, true));
+                        }
+                    }
+                    e.is_activated
+                } else if e.is_activated {
+                    c.active[slot] = Some(id);
+                    true
+                } else {
+                    false
+                }
+            };
+            self.fire("ChallengeTimeUpdated", vec![EventArg::Int(i64::from(id))]);
+            for (zone, fire) in counts {
+                self.count_zone_completion(crate::zone_completion::CATEGORY_CHALLENGE, zone, fire);
+            }
+            if updated {
+                self.fire("ChallengeUpdated", vec![EventArg::Int(i64::from(id))]);
+            }
+        }
+        true
+    }
+}
+
+/// A `Game.Challenges` object: a `Challenge.tbl` id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaChallenge(pub u32);
+
+fn challenge_of(v: &Value) -> Option<LuaChallenge> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaChallenge>().ok().map(|c| *c)
+}
+
+/// The challenge `this` names and its definition, when there is a player (`DAT_140c65898 + 0x78`).
+fn definition(lua: &Lua, this: &Value) -> Option<(u32, ChallengeDef)> {
+    let id = challenge_of(this)?.0;
+    let u = units(lua)?;
+    u.player()?;
+    Some((id, u.challenge_tables.defs.get(&id)?.clone()))
+}
+
+/// `f` of the live entry of the challenge `this` names, with a player and a definition.
+fn with_entry<R>(lua: &Lua, this: &Value, f: impl FnOnce(&ChallengeDef, &ChallengeEntry, u32) -> R) -> Option<R> {
+    let (id, def) = definition(lua, this)?;
+    let u = units(lua)?;
+    let c = u.challenges();
+    Some(f(&def, c.get(id)?, u.clock()))
+}
+
+/// `FUN_14048d940(mgr, id)`: the `WorldLocation2` id the challenge points at. A running challenge, or a stopped one
+/// with a restriction zone, first tries its active / inactive quest direction; then a challenge with a restriction
+/// zone or trigger volume points at its start location unless it is running (and the start location is set); else
+/// at its indicator. Errors for a quest direction, as the quest direction manager (`FUN_140487750` /
+/// `FUN_140487e40`) is not built.
+fn challenge_location(id: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> mlua::Result<u32> {
+    let running = e.is_some_and(|e| e.is_activated);
+    let quest_direction = match e {
+        Some(_) if running => d.quest_directions[0],
+        Some(_) if d.restriction_zone != 0 => d.quest_directions[1],
+        _ => 0,
+    };
+    if quest_direction != 0 {
+        return Err(mlua::Error::runtime(format!(
+            "the location of challenge {id} through quest direction {quest_direction} is not implemented \
+             (client FUN_14048d940)"
+        )));
+    }
+    if (d.restriction_zone != 0 || d.trigger_volume != 0) && d.start_location != 0 && !running {
+        return Ok(d.start_location);
+    }
+    Ok(d.indicator)
+}
+
+/// A `WorldZone.tbl` row's name (`FUN_14024db80`, text at `+0x04`), "" for a zone it lacks.
+fn zone_name(lua: &Lua, zone: u32) -> String {
+    units(lua).and_then(|u| u.world_zones.get(&zone).map(|z| z.name.clone())).unwrap_or_default()
+}
+
+/// `FUN_14048dd20`: the seconds left to a deadline on the client clock, as the client's float.
+fn seconds_left(deadline: u32, now: u32) -> f32 {
+    deadline.wrapping_sub(now) as f32 * 0.001
+}
+
+impl UserData for LuaChallenge {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_140684cd0.
+        m.add_meta_function("__eq", |_, (a, b): (Value, Value)| {
+            Ok(matches!((challenge_of(&a), challenge_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_1406850e0: the id, 0 with no player.
+        m.add_function("GetId", |lua, this: Value| Ok(definition(lua, &this).map_or(0, |(id, _)| id)));
+        // FUN_140685170: `challengeTypeEnum`, 5 (`ChallengeType_Item` with an item of its own) answered as 4.
+        m.add_function("GetType", |lua, this: Value| {
+            Ok(definition(lua, &this).map_or(0, |(_, d)| if d.kind == 5 { 4 } else { d.kind }))
+        });
+        // FUN_1406859e0: the entry's `is_activated`, false without one.
+        m.add_function("IsActivated", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |_, e, _| e.is_activated).unwrap_or(false))
+        });
+        // FUN_1406862d0: nil without an entry; else the seconds left of the run (`+0x3c`) while running, of the
+        // cooldown (`+0x44`) while cooling down, else 0.
+        m.add_function("GetTimer", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |_, e, now| {
+                if e.is_activated {
+                    seconds_left(e.active_time_remaining_ms, now)
+                } else if e.is_in_cooldown {
+                    seconds_left(e.cooldown_remaining_ms, now)
+                } else {
+                    0.0
+                }
+            }))
+        });
+        // FUN_1406863e0: nil without an entry, else `duration_ms` in seconds.
+        m.add_function("GetDuration", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |_, e, _| e.duration_ms as f32 * 0.001))
+        });
+        // FUN_140685ad0: true for a charged challenge (`challengeFlags & 0x10`) with no charges left, else the
+        // entry's `is_in_cooldown`; false without one.
+        m.add_function("IsInCooldown", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |d, e, _| (d.flags & 0x10 != 0 && e.remaining_charges == 0) || e.is_in_cooldown)
+                .unwrap_or(false))
+        });
+        // FUN_140685440 / FUN_140685640: the entry's `current_tier` / `completion_count`, 0 without one.
+        m.add_function("GetCurrentTier", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |_, e, _| e.current_tier as i32).unwrap_or(0))
+        });
+        m.add_function("GetCompletionCount", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |_, e, _| e.completion_count as i32).unwrap_or(0))
+        });
+        // FUN_140685210: the entry's `current_count`; counting in percent (`FUN_14048f880`), the time-tiered count
+        // (`+0x1c`) or the percent through the tier (`FUN_14048f9f0`). 0 without an entry.
+        m.add_function("GetCurrentCount", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |d, e, _| match shows_percent(d, e) {
+                false => e.current_count as i32,
+                true if d.flags & 0x8 != 0 => e.progress_or_checklist_bits as i32,
+                true => tier_percent(d.tier_counts.len(), e),
+            })
+            .unwrap_or(0))
+        });
+        // FUN_140685330: the entry's `total_count`, 100 counting in percent; 0 without an entry.
+        m.add_function("GetTotalCount", |lua, this: Value| {
+            Ok(with_entry(lua, &this, |d, e, _| if shows_percent(d, e) { 100 } else { e.total_count as i32 })
+                .unwrap_or(0))
+        });
+        // FUN_140685540: the display tier (`mgr + 0xd0`), 0 with none or no player.
+        m.add_function("GetDisplayTier", |lua, this: Value| {
+            let Some(id) = challenge_of(&this).map(|c| c.0) else { return Ok(0) };
+            Ok(units(lua).filter(|u| u.player().is_some()).map_or(0, |u| u.challenges().display_tier(id)))
+        });
+        // FUN_1406864e0: `{ [tier] = { nGoalCount } }` for each tier goal up to the first 0xffffffff: in seconds for a time-tiered challenge
+        // (flags & 0x8, goals in ms), 100 counting in percent; nil with no player.
+        m.add_function("GetAllTierCounts", |lua, this: Value| {
+            let Some((id, d)) = definition(lua, &this) else { return Ok(Value::Nil) };
+            let Some(u) = units(lua) else { return Ok(Value::Nil) };
+            let c = u.challenges();
+            let percent = c.get(id).is_some_and(|e| shows_percent(&d, e));
+            let out = lua.create_table()?;
+            for (i, goal) in c.tier_goals(id, &d).into_iter().take(3).take_while(|&g| g != u32::MAX).enumerate() {
+                let t = lua.create_table()?;
+                let n = if d.flags & 0x8 != 0 {
+                    i64::from(goal / 1000)
+                } else if percent {
+                    100
+                } else {
+                    i64::from(goal as i32)
+                };
+                t.set("nGoalCount", n)?;
+                out.set(i + 1, t)?;
+            }
+            Ok(Value::Table(out))
+        });
+        // FUN_140685740: the definition's `completionCount` (-1 unlimited), 0 with no player.
+        m.add_function("GetCompletionTotal", |lua, this: Value| {
+            Ok(definition(lua, &this).map_or(0, |(_, d)| d.completion_total))
+        });
+        // FUN_140685950: `challengeFlags & 0x8`.
+        m.add_function("IsTimeTiered", |lua, this: Value| {
+            Ok(definition(lua, &this).is_some_and(|(_, d)| d.flags & 0x8 != 0))
+        });
+        // FUN_140685f70: `{ idZone, strZoneName }` for `worldZoneId`, the name empty for a zone `WorldZone.tbl`
+        // lacks; nil with no player.
+        m.add_function("GetZoneInfo", |lua, this: Value| {
+            let Some((_, d)) = definition(lua, &this) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("idZone", d.zone)?;
+            t.set("strZoneName", zone_name(lua, d.zone))?;
+            Ok(Some(t))
+        });
+        // FUN_1406860c0: `{ idSubZone, strLocationName, strSubZoneName }` for `worldZoneIdRestriction` and
+        // `localizedTextIdLocation`; nil with no player.
+        m.add_function("GetZoneRestrictionInfo", |lua, this: Value| {
+            let Some((_, d)) = definition(lua, &this) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("idSubZone", d.restriction_zone)?;
+            t.set("strLocationName", d.location_name)?;
+            t.set("strSubZoneName", zone_name(lua, d.restriction_zone))?;
+            Ok(Some(t))
+        });
+        // FUN_140685db0: `localizedTextIdProgress`'s text through the client's text formatter, "" with no player.
+        // PROVISIONAL: the formatter (`FUN_1400b6f30`, vtable `PTR_FUN_140b69230`) is given no arguments and the
+        // texts sampled have no tokens, so the text is returned as it is.
+        m.add_function("GetDescription", |lua, this: Value| {
+            Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.description))
+        });
+        // FUN_1406876b0: with the player in the start area (`FUN_14048d5a0`, the entry's `+0x2c`), the straight
+        // distance from the player to the location `FUN_14048d940` picks, when that `WorldLocation2` row is in the
+        // world (`FUN_1403f8270`); else `FLT_MAX`.
+        m.add_function("GetDistance", |lua, this: Value| {
+            let far = f64::from(f32::MAX);
+            let Some((id, d)) = definition(lua, &this) else { return Ok(far) };
+            let Some(u) = units(lua) else { return Ok(far) };
+            let entry = u.challenges().get(id).cloned();
+            if !entry.as_ref().is_some_and(|e| e.in_start_area) {
+                return Ok(far);
+            }
+            let loc = challenge_location(id, &d, entry.as_ref())?;
+            let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let Some(row) = u.path_data.world_locations.get(&loc).filter(|_| u.location_in_world(world, loc)) else {
+                return Ok(far);
+            };
+            let p = u.player_position.get();
+            let v = [p[0] - row.position[0], p[1] - row.position[1], p[2] - row.position[2]];
+            Ok(f64::from((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()))
+        });
+        // FUN_140685cf0: the name's text, "" with no player.
+        m.add_function("GetName", |lua, this: Value| Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.name)));
+        for &(name, addr) in CHALLENGE_NOT_BUILT {
+            m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
+                Err(mlua::Error::runtime(format!("Challenges:{name} is not implemented (client FUN_{addr:x})")))
+            });
+        }
+    }
+}
+
+/// The `Game.Challenges` methods not built here.
+const CHALLENGE_NOT_BUILT: &[(&str, u64)] = &[
+    ("GetLastRewardTier", 0x1406857d0),
+    ("GetRewardTrack", 0x1406858d0),
+    ("IsFullyComplete", 0x140685be0),
+    ("GetStartLocationRestrictionId", 0x140686240),
+    ("NeedsHintArrow", 0x140686730),
+    ("GetMapStartLocation", 0x1406867d0),
+    ("GetMapStartRegions", 0x140686b50),
+    ("GetMapLocation", 0x140686e20),
+    ("GetMapRegions", 0x1406871a0),
+    ("ShouldDisplayPercentProgress", 0x140687610),
+];
+
+/// `ChallengesLib.GetActiveChallengeList` (`FUN_1407109c0`).
+fn active_challenge_list(lua: &Lua) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    let ids: BTreeSet<u32> = u
+        .challenges()
+        .entries
+        .iter()
+        .filter(|(id, e)| u.challenge_tables.defs.contains_key(id) && (e.in_start_area || e.is_activated))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        out.set(id, LuaChallenge(id))?;
+    }
+    Ok(out)
+}
+
+/// `ChallengesLib` (preloaded, `FUN_140711f80`).
+pub struct ChallengesLib;
+
+impl ApiModule for ChallengesLib {
+    fn name(&self) -> &'static str {
+        "ChallengesLib"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        crate::catalog::set_library_constants(lua, &t, "ChallengesLib")?;
+        t.set("GetActiveChallengeList", lua.create_function(|lua, ()| active_challenge_list(lua))?)?;
+        t.set("GetRewardTrackByZone", lua.create_function(|_, zone: Value| reward_track_by_zone(&zone))?)?;
+        Ok(t)
+    }
+}
+
+/// `ChallengesLib.GetRewardTrackByZone(idZone)` (`FUN_140711010`): nil for zone 0, else the
+/// `Game.RewardTrack` the challenge manager's zone map (`mgr + 0x48`, a `map<u32, u32>`) names
+/// for the zone, nil when it names none. The map is cleared when the world changes
+/// (`FUN_14048d060`) and read only here; no reference to the manager (`DAT_140c65948`) in
+/// Build 16042 inserts into it, so every zone answers nil. **PROVISIONAL** until a writer turns up.
+fn reward_track_by_zone(zone: &Value) -> mlua::Result<Value> {
+    let _zone = crate::quest_log::number_arg(zone);
+    Ok(Value::Nil)
+}
+
+/// `Challenges` (`FUN_1406850b6`): `is(value)`, whether `value` is a `Game.Challenges` (`FUN_140684d90`).
+pub struct ChallengesTypeLib;
+
+impl ApiModule for ChallengesTypeLib {
+    fn name(&self) -> &'static str {
+        "Challenges"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        crate::catalog::set_library_constants(lua, &t, "Challenges")?;
+        t.set("is", lua.create_function(|_, v: Value| Ok(challenge_of(&v).is_some()))?)?;
+        Ok(t)
+    }
+}

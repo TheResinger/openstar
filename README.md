@@ -69,17 +69,18 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
   cast bar, tagging, crowd control, targets) kept in step with the server.
 - A codec for every specified message: 662 from the imported wire crate and
-  71 more generated from newer specs by `tools/gen_wire.py`.
+  253 more generated from newer specs by `tools/gen_wire.py`.
 
 ## Not done yet
 
 - **Drawing other players and creatures.** The units are tracked (see the
   headless client), but the windowed client does not draw them yet, so its
   world is empty apart from you.
-- **In-game UI.** The in-game addons load in the headless client, but many
-  of the native libraries they need (`GameLib`, chat, inventory, ...) are
-  missing or partial. The windowed client shows no UI in the world, and has
-  no targeting or casting yet.
+- **In-game UI.** The in-game addons load and draw in the windowed client
+  (and load in the headless one), but many of the native libraries they need
+  (chat, inventory, ...) are missing or partial, so windows such as the
+  player's unit frame and the action bar's abilities are still empty. The
+  windowed client has no targeting or casting yet.
 - **Character create, delete and rename**, and realm selection.
 - **Gameplay** beyond casting: items, chat, quests, paths, housing and so on.
   10 of the 386 client→server messages are implemented, and 2 in part

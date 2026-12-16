@@ -17,6 +17,12 @@ use crate::money::{currency_type, Money, WAR_COINS};
 use crate::module::ApiModule;
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
+/// The entitlement that lifts the credit and type-2 caps of `CurrencyCap` (`FUN_1403b59f0`).
+const CURRENCY_CAP_ENTITLEMENT: u32 = 14;
+/// `GameFormula` rows of the credit and type-2 caps without it.
+const CREDIT_CAP_FORMULA: u32 = 1115;
+const TYPE2_CAP_FORMULA: u32 = 1116;
+
 /// What the host knows of the session, which `GameLib` reports.
 #[derive(Debug, Default)]
 pub struct GameInfo {
@@ -29,6 +35,23 @@ pub struct GameInfo {
     /// `world + 0x7b48 == 0x7f` (`IsCharacterLoaded`). PROVISIONAL: the host sets it once it is in the world; the
     /// client's load states before 0x7f are not modelled.
     pub loaded: Cell<bool>,
+    /// The host's wall clock, for `GetLocalTime` / `GetServerTime` (`wall_clock`).
+    pub wall_clock: RefCell<Option<Rc<dyn crate::wall_clock::WallClock>>>,
+    /// `DAT_140c658b8`: the server's `FILETIME` less the client's when 0x0117 CharacterList arrived
+    /// (`FUN_140021540`), in 100 ns ticks; see [`GameInfo::set_server_filetime`].
+    pub server_time_offset: Cell<i64>,
+}
+
+/// The host's [`GameInfo`], once `GameLib` is registered.
+pub(crate) fn game_info(lua: &Lua) -> Option<Rc<GameInfo>> {
+    lua.app_data_ref::<Rc<GameInfo>>().map(|i| Rc::clone(&i))
+}
+
+impl GameInfo {
+    /// `FUN_140021540`: 0x0117's server `FILETIME` against the client's UTC clock now.
+    pub fn set_server_filetime(&self, server: u64, client_now: u64) {
+        self.server_time_offset.set(server.wrapping_sub(client_now) as i64);
+    }
 }
 
 /// `GameLib`.
@@ -94,6 +117,11 @@ impl ApiModule for GameLib {
     /// `GameLib` is among the libraries `FUN_14050b520` puts in `package.preload`.
     fn preload(&self) -> bool {
         true
+    }
+
+    fn attach(&self, lua: &Lua) -> mlua::Result<()> {
+        lua.set_app_data(Rc::clone(&self.info));
+        Ok(())
     }
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
@@ -182,6 +210,54 @@ impl ApiModule for GameLib {
                 Ok(Money { amount: held as i64, money_type, alt_type, ..Money::default() })
             })?,
         )?;
+        // FUN_1406f7a40 -> FUN_1403b59f0: a `Game.Money` of the type (a number or numeric string, else 0) holding
+        // the type's `CurrencyType.capAmount` (`i64::MAX` without the row or a cap). Without entitlement 14, credits
+        // (1) are capped at `GameFormula` 1115's `dataint0` (500000 without the row) and type 2 at 1116's (5000).
+        t.set(
+            "CurrencyCap",
+            lua.create_function(|lua, v: Value| {
+                let money_type = match v {
+                    Value::Integer(n) => n as i32,
+                    Value::Number(n) => n as i64 as i32,
+                    Value::String(s) => s.to_str()?.trim().parse::<f64>().map_or(0, |n| n as i64 as i32),
+                    _ => 0,
+                };
+                let data = crate::money::currency_data(lua);
+                let row = u32::try_from(money_type).ok().and_then(|t| data.currencies.get(&t));
+                let mut cap = row.map_or(0, |r| r.cap as i64);
+                if cap == 0 {
+                    cap = i64::MAX;
+                }
+                let u = units(lua);
+                if u.as_ref().map_or(0, |u| u.entitlement_count(CURRENCY_CAP_ENTITLEMENT)) == 0 {
+                    let formula = |row, fallback| u.as_ref().map_or(fallback, |u| u.formulas().int(row, 0, fallback));
+                    match money_type {
+                        1 => cap = i64::from(formula(CREDIT_CAP_FORMULA, 500_000) as i32),
+                        2 => cap = i64::from(formula(TYPE2_CAP_FORMULA, 5000) as i32),
+                        _ => {}
+                    }
+                }
+                Ok(Money { amount: cap, money_type, ..Money::default() })
+            })?,
+        )?;
+        // 0x140701340: the current match's `MatchType` (`DAT_140c65b98 + 0x10c`) is Arena, Warplot or
+        // RatedBattleground (3..=5).
+        t.set(
+            "InRatedPvpMatch",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).is_some_and(|u| u.matching().match_type.wrapping_sub(3) < 3))
+            })?,
+        )?;
+        // FUN_1406f7d60: nil unless reward property 20 (`MoneyTradeLimit`) is an integer other than 0
+        // (FUN_1403b5040); then the credits left to trade (`world + 0x1670`).
+        t.set(
+            "GetMoneyTradeLimit",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua)
+                    .filter(|u| u.reward_property_int(crate::reward_property::MONEY_TRADE_LIMIT, 0) != 0)
+                    .map(|u| Money::credits(u.wallet().trade_limit as i64)))
+            })?,
+        )?;
         // 0x1406f72b0 -> FUN_14050e830.
         t.set(
             "GetPlayerDeathState",
@@ -216,7 +292,69 @@ impl ApiModule for GameLib {
         // 0x140027fc0: `DAT_140c635f0 + 0x1708`; Openstar is the West build (`CodeEnumGameMode.West`).
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
         crate::level_up::add_level_up_natives(lua, &t)?;
+        crate::reward_rotation::add_reward_rotation_natives(lua, &t)?;
+        crate::wall_clock::add_time_natives(lua, &t, Rc::clone(&self.info))?;
+        crate::vehicle::add_vehicle_natives(lua, &t)?;
+        crate::user_text::add_user_text_natives(lua, &t)?;
+        crate::recall::add_recall_natives(lua, &t)?;
+        crate::reputation::add_reputation_natives(lua, &t)?;
+        crate::taxi::add_taxi_natives(lua, &t)?;
+        crate::generic_unlock::add_generic_unlock_natives(lua, &t)?;
+        crate::player_info::add_player_info_natives(lua, &t)?;
+        crate::game_command::add_game_command_natives(lua, &t)?;
+        crate::ability_book::add_ability_point_natives(lua, &t)?;
+        crate::window::add_world_tooltip_natives(lua, &t)?;
+        // FUN_1406f69e0 (`innate`).
+        t.set(
+            "GetClassInnateAbilitySpells",
+            lua.create_function(|lua, ()| crate::innate::class_innate_spells(lua, units(lua).as_deref()))?,
+        )?;
+        // FUN_1406f6f00 (`innate`).
+        t.set(
+            "IsCurrentInnateAbilityActive",
+            lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.is_current_innate_active())))?,
+        )?;
+        crate::innate::add_innate_natives(lua, &t)?;
+        // FUN_1406d69a0: the active slots of a BagWindow's location (`wnd + 0x44c`; 0, 2 and 10, any other the
+        // inventory), else of the inventory (location 1). PROVISIONAL: BagWindows are not modelled, so any argument
+        // reads as no window.
+        t.set(
+            "GetTotalInventorySlots",
+            lua.create_function(|lua, _wnd: Value| Ok(crate::item::active_slots(lua, crate::item::INVENTORY_LOCATION)))?,
+        )?;
+        // FUN_1406d6a40: the empty slots (null entries among the descriptor's `+0x0c` active ones) of the same
+        // container `GetTotalInventorySlots` reads; PROVISIONAL, the window argument read as none, so the inventory.
+        t.set(
+            "GetEmptyInventorySlots",
+            lua.create_function(|lua, _wnd: Value| Ok(crate::item::empty_slots(lua, crate::item::INVENTORY_LOCATION)))?,
+        )?;
+        // FUN_1406d6f10 -> FUN_1406d2cb0: the same window argument as `GetTotalInventorySlots`; PROVISIONAL, read as
+        // none, so the inventory.
+        t.set(
+            "DoAnyItemsBeginQuest",
+            lua.create_function(|lua, _wnd: Value| {
+                Ok(crate::item::any_item_begins_quest(lua, crate::item::INVENTORY_LOCATION))
+            })?,
+        )?;
+        crate::reward_property::add_reward_property_natives(lua, &t)?;
+        crate::bug_report::add_bug_report_natives(lua, &t)?;
+        crate::tutorial::add_tutorial_natives(lua, &t)?;
+        crate::shortcut::add_shortcut_natives(lua, &t)?;
+        crate::duel::add_duel_natives(lua, &t)?;
+        crate::pet::add_pet_natives(lua, &t)?;
+        crate::account_inventory::add_account_inventory_natives(lua, &t)?;
+        crate::loot::add_loot_natives(lua, &t)?;
+        crate::repair::add_repair_natives(lua, &t)?;
+        crate::game_exit::add_game_exit_natives(lua, &t)?;
+        crate::callouts::add_callout_natives(lua, &t)?;
+        crate::preference::add_preference_natives(lua, &t)?;
+        crate::character_flags::add_character_flag_natives(lua, &t)?;
         crate::zone::add_zone_natives(lua, &t)?;
+        crate::zone_completion::add_zone_completion_natives(lua, &t)?;
+        crate::world_state::add_world_state_natives(lua, &t)?;
+        crate::keybinding::add_keybinding_natives(lua, &t)?;
+        let info = Rc::clone(&self.info);
+        crate::map_zone::add_map_zone_natives(lua, &t, move || info.world_id.get())?;
 
         crate::catalog::set_library_constants(lua, &t, "GameLib")?;
         Ok(t)

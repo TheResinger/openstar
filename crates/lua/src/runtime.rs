@@ -31,7 +31,13 @@ pub struct LuaRuntime {
     lua: Lua,
     modules: HashSet<&'static str>,
     profiler: Rc<RefCell<Profiler>>,
+    /// The UI's frame count (`ui + 0x30`, which FUN_1400e74a0 increments each frame).
+    frames: std::cell::Cell<u32>,
 }
+
+/// `FrameCount` fires every this many frames: FUN_1400e74a0 divides by `DAT_140c3c480[min(*DAT_140c63750,
+/// DAT_140c3c470)]`, whose two reachable entries (`DAT_140c3c470` is 1) are both 4.
+const FRAME_COUNT_PERIOD: u32 = 4;
 
 impl LuaRuntime {
     /// A runtime with the profiler configured from the environment
@@ -58,6 +64,7 @@ impl LuaRuntime {
             lua,
             modules: HashSet::new(),
             profiler,
+            frames: std::cell::Cell::new(0),
         };
         // The base environment's libraries (FUN_140119860), in every environment.
         rt.register(Apollo)?;
@@ -66,6 +73,8 @@ impl LuaRuntime {
         rt.register(WindowLocationLib)?;
         rt.register(XmlDocLib)?;
         rt.register(WindowLib)?;
+        rt.register(crate::window_class::ZoneMapWindowLib)?;
+        rt.register(crate::window_class::MatrixWindowLib)?;
         rt.register(crate::vector::Vector3Lib)?;
         rt.register(crate::ccolor::CColorLib)?;
         Ok(rt)
@@ -91,6 +100,7 @@ impl LuaRuntime {
         if !self.modules.insert(name) {
             return Err(Error::DuplicateModule(name.to_owned()));
         }
+        module.attach(&self.lua)?;
         let package: Table = self.lua.globals().get("package")?;
         if module.preload() {
             let opener = self.lua.create_function(move |lua, _: Value| {
@@ -220,11 +230,51 @@ impl LuaRuntime {
     }
 
     /// Call `OnLoad` on every registered addon whose dependencies are loaded,
-    /// repeating until no more can load (FUN_140139ae0). Addons left over have
-    /// a missing or circular dependency; their `OnDependencyError(strDep)` is
-    /// called if they define one. **PROVISIONAL**: the client's exact ordering
-    /// and its use of OnDependencyError's result are not traced yet.
+    /// repeating until no more can load (FUN_140139ae0). A dependency that
+    /// names no addon becomes a placeholder that fails with "Package not
+    /// found" (FUN_14013b140 makes it, FUN_140139ae0 fails it); a dependency
+    /// that fails calls the dependent's `OnDependencyError(strDependency,
+    /// strError)` (FUN_1401852b0 through FUN_140137770). If that returns true
+    /// the dependency is dropped and the addon loads once its other
+    /// dependencies have; otherwise the addon fails with "Error in
+    /// <dependency>: <error>". Names match case sensitively (FUN_1400454d0).
+    /// **PROVISIONAL**: the client walks its addons in name order, so the
+    /// order of `OnLoad` and `OnDependencyError` calls between unrelated
+    /// addons may differ; circular dependencies are not traced.
     pub fn load_addons(&self) {
+        loop {
+            self.load_ready_addons();
+            if !self.fail_dependencies() {
+                break;
+            }
+        }
+
+        // Left over: dependencies that never load (circular).
+        let stuck: Vec<(AddonId, String)> = {
+            let addons = self.host.addons.borrow();
+            addons
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.status == AddonStatus::Registered)
+                .filter_map(|(i, a)| {
+                    let dep = a
+                        .registrations
+                        .iter()
+                        .flat_map(|r| &r.dependencies)
+                        .find(|d| **d != a.name)?;
+                    Some((i, dep.clone()))
+                })
+                .collect()
+        };
+        for (id, dep) in stuck {
+            self.host.addons.borrow_mut()[id].status = AddonStatus::DependencyError;
+            self.host
+                .push_error(Some(id), format!("missing dependency: {dep}"));
+        }
+    }
+
+    /// Start every registered addon whose dependencies run, until none is left.
+    fn load_ready_addons(&self) {
         loop {
             let ready: Vec<AddonId> = {
                 let addons = self.host.addons.borrow();
@@ -245,43 +295,75 @@ impl LuaRuntime {
                     .collect()
             };
             if ready.is_empty() {
-                break;
+                return;
             }
             for id in ready {
                 self.start_addon(id);
             }
         }
+    }
 
-        let stuck: Vec<(AddonId, Table, String)> = {
+    /// Report each registered addon's failed dependencies (missing, or failed
+    /// to load) to its `OnDependencyError` (FUN_1401852b0). Returns whether
+    /// any were reported.
+    fn fail_dependencies(&self) -> bool {
+        let failed: Vec<(AddonId, usize, String, String)> = {
             let addons = self.host.addons.borrow();
-            addons
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| a.status == AddonStatus::Registered)
-                .flat_map(|(i, a)| {
-                    let addons = &addons;
-                    a.registrations.iter().flat_map(move |r| {
-                        r.dependencies
-                            .iter()
-                            .filter(|d| !addons.iter().any(|o| &o.name == *d && o.running()))
-                            .map(move |d| (i, r.table.clone(), d.clone()))
-                    })
-                })
-                .collect()
-        };
-        for (id, table, dep) in stuck {
-            self.host.addons.borrow_mut()[id].status = AddonStatus::DependencyError;
-            self.host
-                .push_error(Some(id), format!("missing dependency: {dep}"));
-            if has_function(&table, "OnDependencyError") {
-                let Ok(args) = dep.as_str().into_lua_multi(&self.lua) else {
+            let mut failed = Vec::new();
+            for (i, a) in addons.iter().enumerate() {
+                if a.status != AddonStatus::Registered {
                     continue;
-                };
-                let label = "OnDependencyError";
+                }
+                for (r, reg) in a.registrations.iter().enumerate() {
+                    for d in reg.dependencies.iter().filter(|d| **d != a.name) {
+                        let error = match addons.iter().find(|o| &o.name == d) {
+                            None => "Package not found".to_string(),
+                            Some(o)
+                                if matches!(
+                                    o.status,
+                                    AddonStatus::ScriptError | AddonStatus::DependencyError
+                                ) =>
+                            {
+                                o.errors.last().cloned().unwrap_or_default()
+                            }
+                            Some(_) => continue,
+                        };
+                        failed.push((i, r, d.clone(), error));
+                    }
+                }
+            }
+            failed
+        };
+        let reported = !failed.is_empty();
+        for (id, reg, dep, error) in failed {
+            let table = {
+                let addons = self.host.addons.borrow();
+                if addons[id].status != AddonStatus::Registered {
+                    continue;
+                }
+                addons[id].registrations[reg].table.clone()
+            };
+            let mut ignored = false;
+            if has_function(&table, "OnDependencyError") {
+                if let Ok(args) = (dep.as_str(), error.as_str()).into_lua_multi(&self.lua) {
+                    let label = "OnDependencyError";
+                    ignored = self
+                        .host
+                        .invoke(&self.lua, Some(id), label, Some(&table), label, &args)
+                        .and_then(|r| r.into_iter().next())
+                        .is_some_and(|v| !matches!(v, Value::Nil | Value::Boolean(false)));
+                }
+            }
+            if ignored {
+                let mut addons = self.host.addons.borrow_mut();
+                addons[id].registrations[reg].dependencies.retain(|d| *d != dep);
+            } else {
+                self.host.addons.borrow_mut()[id].status = AddonStatus::DependencyError;
                 self.host
-                    .invoke(&self.lua, Some(id), label, Some(&table), label, &args);
+                    .push_error(Some(id), format!("Error in {dep}: {error}"));
             }
         }
+        reported
     }
 
     fn start_addon(&self, id: AddonId) {
@@ -319,9 +401,26 @@ impl LuaRuntime {
         Ok(self.host.fire(&self.lua, event, &args))
     }
 
-    /// Advance timers by `dt` seconds and poll addons still loading
-    /// asynchronously. Call once per frame, before [`end_frame`](Self::end_frame).
+    /// Fire the frame's events, advance timers by `dt` seconds and poll
+    /// addons still loading asynchronously. Call once per frame, before
+    /// [`end_frame`](Self::end_frame).
+    ///
+    /// The UI's frame (FUN_1400e74a0) counts the frame, fires `NextFrame` (no
+    /// arguments) and, every [`FRAME_COUNT_PERIOD`] frames, `FrameCount` with
+    /// the count, before the rest of its work. Both fire only while
+    /// `DAT_140c3c440[min(*DAT_140c63750, DAT_140c3c430)]` is 0, which both of
+    /// its reachable entries are.
     pub fn update(&self, dt: f64) {
+        let frame = self.frames.get().wrapping_add(1);
+        self.frames.set(frame);
+        let none = MultiValue::new();
+        self.host.fire(&self.lua, "NextFrame", &none);
+        if frame % FRAME_COUNT_PERIOD == 0 {
+            match (frame as i64).into_lua_multi(&self.lua) {
+                Ok(args) => drop(self.host.fire(&self.lua, "FrameCount", &args)),
+                Err(e) => log::warn!(target: "lua", "FrameCount: {e}"),
+            }
+        }
         self.host.advance_timers(&self.lua, dt);
         self.poll_async_loads();
     }
@@ -377,6 +476,11 @@ impl LuaRuntime {
     /// Set a console variable visible to `Apollo.GetConsoleVariable`.
     pub fn set_console_variable(&self, name: &str, value: CVar) {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
+    }
+
+    /// A global anchor `Apollo.SetGlobalAnchor` set: (x, y).
+    pub fn global_anchor(&self, name: &str) -> Option<(f32, i32)> {
+        self.host.global_anchors.borrow().get(name).copied()
     }
 
     // --- units ---

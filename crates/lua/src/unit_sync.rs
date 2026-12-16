@@ -7,7 +7,7 @@
 use openstar_rules::creature::effective_level;
 use openstar_rules::unit::PROPERTY_COUNT;
 use openstar_rules::UnitProperties;
-use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterWorldUnit};
+use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterUnitVariant108, RegisterWorldUnit};
 
 use crate::cast::CombatEvent;
 use crate::ui_event::EventArg;
@@ -33,6 +33,9 @@ impl Units {
             AnyMessage::RegisterWorldUnit(m) => self.register(m),
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
+            AnyMessage::VehiclePassengerAdded(m) => self.vehicle_passenger_added(m),
+            AnyMessage::VehiclePassengerRemoved(m) => self.vehicle_passenger_removed(m),
+            AnyMessage::UnitMountLink(m) => self.unit_mount_link(m),
             // FUN_1403da360 -> FUN_140466a90 per entry; an id past the table stops the rest of the list.
             AnyMessage::UnitProperties(m) => {
                 self.update(m.unit_id, |u| {
@@ -42,6 +45,7 @@ impl Units {
                             break;
                         }
                         u.props.set(p.property.into(), p.value);
+                        u.prop_bases.insert(p.property.into(), p.base_value);
                     }
                 });
             }
@@ -101,12 +105,44 @@ impl Units {
             AnyMessage::UnitPostureStateUpdate(m) => {
                 self.update(m.unit_id, |u| u.posture = m.state_enum.into());
             }
+            // `FUN_1403ddc60`: `unit + 0x15a8`, then `UnitPvpFlagsChanged(unit)`.
+            // For the local player an update that clears bit 0 also ends the unflag countdown (`world + 0x6de8`).
+            AnyMessage::UnitPvpFlagsUpdate(m) => {
+                if self.update(m.unit_id, |u| u.pvp_flags = m.pvp_flags.into()) {
+                    if self.player() == Some(m.unit_id) && u32::from(m.pvp_flags) & crate::zone::PVP_FLAGGED == 0 {
+                        self.pvp_cooldown_until.set(0);
+                    }
+                    self.fire("UnitPvpFlagsChanged", vec![EventArg::Unit(m.unit_id)]);
+                }
+            }
+            AnyMessage::PvpFlagCooldownSet(m) => self.pvp_cooldown_set(Some(m.cooldown_ms)),
+            AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
+            AnyMessage::DuelRequest(m) => self.duel_request(m),
+            AnyMessage::DuelAccepted(m) => self.duel_accepted(m),
+            AnyMessage::DuelBegin(m) => self.duel_begin(m),
+            AnyMessage::DuelFinished(m) => self.duel_finished(m),
+            AnyMessage::DuelLeftArea(_) => self.duel_left_area(),
+            AnyMessage::DuelCancelWarning(_) => self.fire("DuelCancelWarning", Vec::new()),
+            AnyMessage::PetSpawned(m) => self.pet_spawned(m),
+            AnyMessage::PetDespawned(m) => self.pet_despawned(m),
             AnyMessage::PathInitialization(m) => self.path_initialized(m),
             AnyMessage::PathXp(m) => self.path_xp(m),
             AnyMessage::PathUnlockResult(m) => self.path_unlock_result(m),
             AnyMessage::PathChangeResult(m) => self.path_change_result(m),
             AnyMessage::PathRefresh(_) => self.path_refresh(),
+            AnyMessage::ScanBotState(m) => self.scan_bot_state(m),
+            AnyMessage::MailList(_) | AnyMessage::MailRemoved(_) => {
+                self.apply_mail(msg);
+            }
+            AnyMessage::PvpLeaderboardData(_) => {
+                self.apply_leaderboard(msg);
+            }
+            AnyMessage::PathEpisodeSnapshot(m) => self.path_episode_snapshot(m),
+            AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
+            AnyMessage::QuestInit(m) => self.quest_init(m),
+            AnyMessage::QuestState(m) => self.quest_state_message(m),
+            AnyMessage::ContextSpellShortcut(m) => self.context_spell_shortcut(m),
             AnyMessage::UnitPath(m) => self.unit_path(m),
             AnyMessage::AccountTier(m) => self.account_tier(m),
             AnyMessage::GroupJoined(m) => self.group_joined(m),
@@ -116,9 +152,19 @@ impl Units {
             AnyMessage::MatchFinished(_) => self.match_finished(),
             AnyMessage::MatchLeft(_) => self.match_left(),
             AnyMessage::QueueState(m) => self.queue_state(m),
+            AnyMessage::CharacterFlagsUpdate(m) => self.character_flags_update(m),
+            AnyMessage::BindPointSet(m) => self.bind_point.set(u32::from(m.bind_point_id)),
+            AnyMessage::InputKeySet(m) => self.key_set_delivered(m),
+            AnyMessage::QueueJoined(m) => self.queue_joined(m),
+            AnyMessage::QueueResult(m) => self.queue_result(m),
+            AnyMessage::MatchReady(m) => self.match_ready(m),
+            AnyMessage::MatchReadyInProgress(m) => self.match_ready_in_progress(m),
+            AnyMessage::PendingMemberUpdate(m) => self.pending_member_update(m),
+            AnyMessage::MatchReadyCancel(_) => self.match_ready_cancel(),
             AnyMessage::PublicEventJoin(m) => self.public_event_join(m),
             AnyMessage::PublicEventLeave(m) => self.public_event_leave(m),
             AnyMessage::PublicEventEnd(m) => self.public_event_end(m),
+            AnyMessage::ActivePublicEventState(m) => self.active_public_event_state(m),
             AnyMessage::GroupLeft(m) => self.group_left(m),
             AnyMessage::GroupMemberAdded(m) => self.group_member_added(m),
             AnyMessage::GroupMemberRemoved(m) => self.group_member_removed(m),
@@ -128,6 +174,17 @@ impl Units {
             AnyMessage::GroupInstanceDifficultyChanged(m) => self.group_difficulty_changed(m),
             AnyMessage::GroupLootRulesChanged(m) => self.group_loot_rules_changed(m),
             AnyMessage::GroupReadyCheckStarted(m) => self.group_ready_check_started(m),
+            AnyMessage::GroupTargetMarkerSet(m) => self.group_target_marker_set(m),
+            AnyMessage::WorldSettings(m) => self.world_settings(m),
+            AnyMessage::PlayerPrimeLevels(m) => self.set_prime_levels(m),
+            AnyMessage::StanceChanged(m) => self.stance_changed(m.stance_index),
+            AnyMessage::PendingWorldRemovalWarning(m) => self.pending_world_removal(m),
+            AnyMessage::CancelPendingWorldRemoval0687(_) | AnyMessage::CancelPendingWorldRemoval0688(_) => {
+                self.cancel_world_removal()
+            }
+            other if self.apply_account_inventory(other, true) => {}
+            other if self.apply_entitlement(other, true) => {}
+            other if self.apply_unlocks(other) => {}
             other => return self.apply_spell(other),
         }
         true
@@ -143,6 +200,12 @@ impl Units {
         // FUN_14045bcd0 at 0x1404578f0.
         u.tagger_unit_id = m.field_dc;
         u.tagger_group_id = m.field_e0;
+        // `0x1404578c7`: packet `+0xd8` seeds the faction at `unit + 0x110` (spec/protocol/0x0262).
+        u.initial_faction = m.field_d8.into();
+        // Then `+0xd4` to FUN_14045ab70: a faction object exists only for a `Faction2` row (FUN_140716fa0).
+        let known = |f: u32| self.factions.as_ref().is_some_and(|t| t.has(f));
+        u.faction = [m.field_d4.into(), u.initial_faction].into_iter().find(|&f| known(f)).unwrap_or(0);
+        u.owner = owner(&m.kind_body_08);
         register_stats(&mut u, m);
         self.set_identity(&mut u, &m.kind_body_08);
         u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
@@ -150,9 +213,15 @@ impl Units {
         for p in &m.entries_a8 {
             if u32::from(p.property) < PROPERTY_COUNT {
                 u.props.set(p.property.into(), p.value);
+                u.prop_bases.insert(p.property.into(), p.base);
             }
         }
+        self.leave_cluster(m.unit_id);
         self.insert(m.unit_id, u);
+        // 0x140457ea9: `variant_108` tag 1's 32-bit value is the cluster id.
+        if let RegisterUnitVariant108::Tag1(t) = &m.variant_108 {
+            self.set_cluster(m.unit_id, t.value_0);
+        }
     }
 }
 
@@ -193,6 +262,15 @@ impl Units {
 
 /// The `Creature2` id of a 0x0262 kind body (`FUN_140456960`'s `param_2[2]`): every kind that carries one; players,
 /// plugs and the kinds without a body have none.
+/// `unit + 0x2b0` as FUN_140456960 sets it from the kind body: the owner of a mount (kind 7) or scanbot (kind 24).
+fn owner(body: &RegisterUnitKindBody) -> u32 {
+    match body {
+        RegisterUnitKindBody::Mount(m) => m.owner_unit_id,
+        RegisterUnitKindBody::ScanBot(b) => b.owner_unit_id,
+        _ => 0,
+    }
+}
+
 fn creature_id(body: &RegisterUnitKindBody) -> u32 {
     use RegisterUnitKindBody as K;
     match body {

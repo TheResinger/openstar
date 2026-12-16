@@ -51,6 +51,8 @@ client_functions:
   - FUN_140552f50
   - FUN_140553110
   - FUN_140553230
+  - FUN_1405532d0
+  - FUN_140553410
   - FUN_140553630
   - FUN_1405536c0
   - FUN_140553750
@@ -105,15 +107,21 @@ client_functions:
   - FUN_140669050
   - FUN_1406691b0
   - FUN_140669350
+  - FUN_140723ce0
   - FUN_140724050
+  - FUN_140724100
+  - FUN_1407241f0
   - FUN_140724340
+  - FUN_14072d5b0
   - FUN_14072e210
   - FUN_14072e500
   - FUN_14074a270
   - FUN_14074a700
   - FUN_14074a960
   - FUN_1407575a0
+  - FUN_140787bd0
   - FUN_140787d10
+  - FUN_1407887c0
   - FUN_14079d700
   - FUN_14079f070
   - FUN_14079f6f0
@@ -437,8 +445,16 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
 
 ### 4.1 Episodes (`Episode.tbl` & `EpisodeQuest.tbl`) `[code][table]`
 
-- `Episode.tbl` (**723** rows) groups quests via `EpisodeQuest.tbl` (**3,991** links `{ episodeId, questId, orderIdx, flags }`); quests with no `EpisodeQuest` link belong to synthetic Episode `0` (*Tasks*). `(Episode.flags & 0x01) != 0` marks **World Story / Regional Story** episodes (`Episode:IsWorldStory()`), while `(flags & 0x04) != 0` marks Zone/Task sub-headers `[code][table]`.
-- `FUN_140787d10` (`CEpisodeManager::UpdateEpisodes`) recomputes each `CEpisode`'s state (`0 = Unknown`, `1 = Mentioned`, `2 = Active`, `3 = Complete`) whenever quests change and fires Lua event `EpisodeStateChanged(id, oldState, newState)` `[code]`.
+- `Episode.tbl` (**723** rows) groups quests via `EpisodeQuest.tbl` (**3,991** links `{ episodeId, questId, orderIdx, flags }`). (The `Patch` data read on 2026-12-14 has 300 `Episode.tbl` rows and 1,497 `EpisodeQuest.tbl` rows; the counts above were not rechecked.) `(Episode.flags & 0x01) != 0` marks **World Story / Regional Story** episodes (`Episode:IsWorldStory()`), while `(flags & 0x04) != 0` marks Zone/Task sub-headers `[code][table]`.
+- **Building the episodes** (`FUN_140723ce0`, from `FUN_14048bef0`, which creates the manager `DAT_140c665d8`, `FUN_140723a50`) `[code]`: one `CEpisode` (`FUN_140787970`, vtable `0x140b77ed0`) per `Episode.tbl` row, in a hash by ID (`mgr + 0x10..0x28`) and on the state-0 list (`mgr + 0x68`). Then for each `EpisodeQuest.tbl` row whose episode and quest exist, `FUN_1405532d0` adds the episode to the quest's set (`CQuest + 0x58`, a tree by episode ID; `CQuest + 0x68` is its count) and `FUN_140787bd0` puts the quest on the episode's list (`CEpisode + 0x28`, nodes `{ EpisodeQuest row, CQuest, distance }`), **before the first entry whose `orderIdx` is the same or higher** (an entry with no row counts as order 1). The episode's ID (vtable `+0x08`) is its row's `ID`.
+- **Quests no row links** go to **episode 1**, not a synthetic episode 0: 0x035F (for each completed, inactive and active record) and 0x035C call `FUN_1407241f0` for a quest whose episode set is empty, which adds it to episode `1`'s list with no `EpisodeQuest` row (order 1) `[code]`.
+- **Episode state** (vtable `+0xc0`, `0x140788b50`): each episode keeps a state per quest category (`CEpisode + 0x48`, keyed by `Quest2.questCategoryId` at `quest2 + 0x1a4`, `1` when that is 0). The episode's state is the highest category state other than 3, or `3` when every category is 3 (or there are none, as before the first recompute) `[code]`.
+- **Recompute** (`FUN_140787d10`, per episode): every category state is reset to 0; then for each quest on the list, in order, with `s = FUN_1405fbc40(quest)`: `0` -> the category is not complete unless the quest is optional (`EpisodeQuest.flags & 0x01`); `1`, `2`, `4` -> same, and the category becomes at least 2; `3` -> the category becomes at least 2; `5`, `6`, `7` -> not complete unless optional, and at least 1. A category whose every required quest was `3` (or that has only optional quests) becomes 3. If the episode's state changed it fires `EpisodeStateChanged(id, oldState, newState)` (`iii`) `[code]`.
+- **The state lists** (`FUN_140724340`, called by `FUN_140553410` for each of a quest's episodes in ID order at the end of every `FUN_1405fbdc0` state set): it reads the state, recomputes, and when the state changed removes the episode from the old state's list and appends it to the new one's: state 0 `mgr + 0x68`, 1 `mgr + 0x58`, **2 `mgr + 0x38`**, 3 `mgr + 0x48`. So the state-2 list holds the active episodes in the order they became active. `FUN_140724100` clears the lists at `+0x38`, `+0x48` and `+0x58` and recomputes every episode without relisting them (callers `0x1403b5f80`, `0x1403e3350`, not read) `[code]`.
+- **`QuestLib.GetAllEpisodes(bShowCompleted, bShowUnstarted)`** (`FUN_140749e70`) `[code]`: the state-2 list, then the state-1 list, then (first argument truthy) the state-3 list, then (second argument truthy) each episode on the state-0 list for which vtable `+0x80` (`0x140787ce0`) with the faction from `world + 0x1bf0` (vtable `+0x18`) is non-zero: `Episode.tbl` `questHubIdDominion` (`+0x20`) for faction 166, `questHubIdExile` (`+0x1c`) for 167, else 0. Because `FUN_140724340` removes an episode only from its **old** state's list and a fresh episode reads state 3 (no categories) while sitting on the state-0 list, the state-0 list keeps every episode that has never been in state 0, and an episode can appear twice in the result.
+- **Quest categories** `[code]`: the quest manager (`DAT_140c65b80`) holds a category object per `QuestCategory.tbl` row (list `mgr + 0x58`, map `mgr + 0x68`; object `+0x00` the row, `+0x10` all its episodes, `+0x20` the known ones). `FUN_140723ce0` adds each linked episode once to its quest's category (`FUN_14077d790`). When an episode's state for a category changes (`FUN_140787d10` -> `FUN_14077d8b0`) the episode is on the known list exactly while that state (vtable `+0xc8`, `0x140788be0`) is non-zero and the episode has a quest of the category with a state, not a contract (vtable `+0xa0`, `FUN_140788910`). `QuestLib.GetKnownCategories` (`FUN_14074a7e0`) lists the categories with a known episode; `Game.QuestCategory:GetEpisodes` (`FUN_14069f510`) the known episodes.
+- **`QuestLib.GetTrackedEpisodes([bByDistance])`** (`FUN_14074a270`) `[code]`: for each episode on the state-2 list, in order, the first quest on its list (in its order) with `FUN_1405fbc40` state `1`, `2` or `4`, `Quest2.flags & 0x80000 == 0` (not a contract), and **either** an active entry whose flag word has the tracked bit (`entry + 0x44 & 0x02`), **or** an active entry whose deadline `entry + 0x48` is non-zero and later than the clock (`(int)(deadline - DAT_140c636a8) > 0`), **or** state `4`, puts the episode on the result. With a truthy argument (anything but nil and false) it first measures the episode's distance (vtable `+0xe0`, `FUN_1407887c0`: the nearest of its started quests' positions to the player) and, when the result is non-empty, sorts by it (`FUN_14074a9f0`). It returns a 1-based array of `Game.Episode` (`FUN_14072d5b0`).
+- **The 10-second deadline**: a new active entry starts with flag word `2` (tracked) (`FUN_1405fbdc0`); `FUN_1406111a0` (new entry) and `FUN_140611310` (existing entry) set the entry's state and, when it changes to `1` (Accepted), set `entry + 0x48 = clock + 10000` and `entry + 0x4c = clock`. 0x035F then overwrites the flag word with the record's `flags` and sets `entry + 0x48 = 0` `[code]`.
 - `Episode:GetTrackedQuests(bShowCallback)` (`FUN_14072e210`) returns quests in `EpisodeQuest` order whose state is **`Accepted (1)`, `Achieved (2)`, or `Botched (4)`** (plus `Mentioned (5)` callbacks if `bShowCallback` is true) and whose `Quest:IsTracked()` bit (`entry + 0x44 & 0x02`, synced via C2S [0x0364-QuestTrack.md](../protocol/0x0364-QuestTrack.md)) is set `[code]`.
 
 ### 4.2 `QuestTracker.lua` & `GetVisibleObjectiveData` Display Rules `[code][lua]`

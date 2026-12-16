@@ -263,6 +263,38 @@ impl Units {
             .unwrap_or(0)
     }
 
+    /// `FUN_1405650e0` in part: the longest running spell (kind 1) or group (kind 2) cooldown on `spell4_id`, as
+    /// `(remaining_ms, duration_ms)`; `(0, 0)` with none. **PROVISIONAL**: the global cooldown (the starting value
+    /// for spells it applies to, `FUN_1403bd2f0`), the casting short-cut (1.0 for the spell being cast) and the
+    /// innate record's spell swap (`world + 0x6d90` `vtable+0x18`) are not modelled.
+    pub fn spell_cooldown(&self, spell4_id: u32) -> (u32, u32) {
+        let clock = self.clock();
+        let groups = self.spells.get(spell4_id).map(|s| s.cooldown_ids).unwrap_or_default();
+        let in_groups = |id: u32| groups.iter().take_while(|&&g| g != 0).any(|&g| g == id);
+        self.cooldowns
+            .borrow()
+            .iter()
+            .filter(|c| matches!(c.kind, 1 | 2))
+            .filter(|c| c.spell4_id == spell4_id || (c.kind == 2 && in_groups(c.cooldown_id)))
+            .map(|c| (c.remaining_ms(clock), c.duration_ms))
+            .filter(|c| c.0 > 0)
+            .max_by_key(|c| c.0)
+            .unwrap_or((0, 0))
+    }
+
+    /// The remaining time of the local player's kind-1 cooldown whose id is `cooldown_id` (`entry + 0x0c`), 0
+    /// without one.
+    pub fn cooldown_by_id_ms(&self, cooldown_id: u32) -> u32 {
+        let clock = self.clock();
+        self.cooldowns
+            .borrow()
+            .iter()
+            .filter(|c| c.kind == 1 && c.cooldown_id == cooldown_id)
+            .map(|c| c.remaining_ms(clock))
+            .find(|&r| r > 0)
+            .unwrap_or(0)
+    }
+
     /// `Spell:GetCooldownTime` (`FUN_1405ea630`) in ms: the spell's cooldown with the local player's cooldown
     /// reduction (property 136), 0 without a player or for an unknown spell.
     pub fn cooldown_time_ms(&self, spell4_id: u32) -> u32 {

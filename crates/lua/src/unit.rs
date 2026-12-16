@@ -57,6 +57,8 @@ pub struct UnitState {
     pub stat_max: [(f32, f32); 27],
     /// Posture (`unit + 0x1b8`): a `DestructibleDoor` shows vitals only in posture 3.
     pub posture: u32,
+    /// PvP flags (`unit + 0x15a8`, 0x08BD UnitPvpFlagsUpdate): bit 0 flagged, bit 1 forced.
+    pub pvp_flags: u32,
     /// In combat (`unit + 0x2ac`, 0x089A UnitCombatState).
     pub in_combat: bool,
     /// Dead (`unit + 0x250`).
@@ -74,6 +76,8 @@ pub struct UnitState {
     pub tagged_by_me: bool,
     /// The group the unit is in (`unit + 0x18a0`, 0x0936), 0 for none.
     pub group_id: u64,
+    /// The unit's cluster key (`unit + 0x138`, [`crate::cluster`]), 0 for none.
+    pub cluster: u64,
     /// Health ceiling (`unit + 0x248`, 0x093F), 0 for none.
     pub health_ceiling: u32,
     /// Health floor (`unit + 0x24c`, 0x0940), 0 for none.
@@ -97,10 +101,34 @@ pub struct UnitState {
     pub sex: u32,
     /// The active title (`unit + 0x168`, `CharacterTitle.tbl`), 0 for none.
     pub title: u32,
+    /// The title's text (`unit + 0x170`), unset (nil) until a title is set on a named unit (`character_title`).
+    pub title_text: Option<String>,
+    /// The guild tag (`unit + 0x90`, `FUN_14045b940`): unset when the name it got was empty.
+    pub guild_name: Option<String>,
+    /// The guild's `GuildLib.GuildType_*` (`unit + 0x98`), 0 for none.
+    pub guild_type: u32,
+    /// Each property's base (`unit + 0x5c0 + id * 8`) as 0x0262's entries and 0x093A last set it
+    /// (`unit_property`).
+    pub prop_bases: HashMap<u32, f32>,
     /// The unit's path (`unit + 0x3700`, 0x08B8), [`crate::path::NO_PATH`] until it arrives.
     pub path: u32,
     /// The premium tier (`unit + 0x1b2`): a player's from its 0x0262 body, and 0x097F's for the local player.
     pub premium_tier: u8,
+    /// A player's character identity: realm (`unit + 0x1a0`) and character id (`unit + 0x1a8`), from its kind-20
+    /// body's `unknown_10` and `character_key_08` (`FUN_140456960` case 0x14); `None` for other units.
+    pub character: Option<(u16, u64)>,
+    /// The faction the unit was registered with (`unit + 0x110`, 0x0262 `initial_faction_id`, `Faction2.tbl`).
+    pub initial_faction: u32,
+    /// The faction its faction object holds (`unit + 0x118`, vtable `+0x18`): 0x0262 `faction_id` (`+0xd4`,
+    /// `FUN_14045ab70`) when `Faction2` has it, else the initial faction when that exists, else 0 for no object.
+    pub faction: u32,
+    /// The unit that owns it (`unit + 0x2b0`): a mount's or scanbot's `owner_unit_id`, 0 for none.
+    pub owner: u32,
+    /// The vehicle, mount or taxi the unit rides (`unit + 0xc0`), 0 for none, with its seat type (`+0xc4`) and
+    /// index (`+0xc8`) (`vehicle`).
+    pub riding: (u32, u32, u32),
+    /// A vehicle's seats (`unit + 0x190`): (seat type, seat index, rider) (`vehicle`).
+    pub seats: Vec<(u32, u32, u32)>,
 }
 
 /// One cause of a crowd-control state on a unit (the entry `FUN_14045d440` builds).
@@ -235,6 +263,10 @@ pub struct Units {
     /// The tables a creature's base properties are synthesized from; without them every unit starts from
     /// `defaults`.
     pub(crate) creatures: Option<CreatureStats>,
+    /// The faction manager's tables (`DAT_140c665d0`), for dispositions.
+    pub(crate) factions: Option<openstar_rules::Factions>,
+    /// The world's unit clusters by key (`world + 0x6ee8`), each its units' ids in join order.
+    pub(crate) clusters: RefCell<HashMap<u64, Vec<u32>>>,
     /// The local player's death state (`world + 0x1b48..0x1b88`).
     pub(crate) death: RefCell<DeathTracker>,
     /// The NPC dialog (`DAT_140c7dc60`).
@@ -257,26 +289,179 @@ pub struct Units {
     vital_names: BTreeMap<u32, String>,
     /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
     pub(crate) creature_names: HashMap<u32, String>,
+    /// `UnitProperty2.tbl` rows `GetUnitProperty` reads (`unit_property`).
+    pub(crate) property_rows: HashMap<u32, crate::unit_property::PropertyRow>,
     /// The level-up unlocks (`DAT_140c659d8 + 0x48`).
     pub(crate) level_up_unlocks: HashMap<u32, crate::level_up::LevelUpUnlockRow>,
+    /// `LevelUpUnlockType.tbl` in row order (`level_up`), `None` when it is not loaded.
+    pub(crate) level_up_unlock_types: Option<Vec<(u32, String)>>,
+    /// The level-up unlocks' viewed set (`DAT_140c659d8 + 0x60`) and this character's pending set (`+0x88`).
+    pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
+    /// The reward rotation manager's send limits per content type (`DAT_140c65c20 + 0x150`).
+    pub(crate) reward_send_limits: RefCell<[crate::reward_rotation::SendLimit; crate::reward_rotation::CONTENT_TYPES]>,
+    /// `BindPoint.tbl` rows' names by ID, and the player's bind point (`world + 0x1694`) (`recall`).
+    pub(crate) bind_points: HashMap<u32, String>,
+    pub(crate) bind_point: Cell<u32>,
+    /// The character flags (`world + 0x6328`) from 0x00FE (`character_flags`).
+    pub(crate) character_flags: Cell<u32>,
     /// `WorldZone.tbl` rows for zone names (`zone`).
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
     pub(crate) zone: RefCell<crate::zone::ZoneState>,
+    /// `world + 0x6de8`: the client tick the local player's PvP unflag countdown ends at, 0 for none.
+    pub(crate) pvp_cooldown_until: Cell<u32>,
+    /// `world + 0x1c00`: the reward properties (`reward_property`).
+    pub(crate) reward_properties: RefCell<crate::reward_property::RewardPropertyMap>,
+    /// `GetErrorCategories`'s categories (`bug_report`).
+    pub(crate) bug_categories: Vec<crate::bug_report::BugCategory>,
+    /// `TicketCategory.tbl` / `TicketSubCategory.tbl` (`bug_report`).
+    pub(crate) ticket_tables: crate::bug_report::TicketTables,
+    /// `GetTutorialLayouts`'s rows (`tutorial`).
+    pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
+    /// The tutorial manager's tutorials (`DAT_140c658d8 + 0x08`) by id (`tutorial`).
+    pub(crate) tutorials: std::collections::BTreeMap<u32, crate::tutorial::Tutorial>,
+    /// The tutorial sound playing (`DAT_140c658d8 + 0x60`): its `soundEventId` (`tutorial`).
+    pub(crate) tutorial_sound: Cell<Option<u32>>,
+    /// The mount shortcut (`world + 0x7f6c`, `shortcut`).
+    pub(crate) shortcut_mount: Cell<u32>,
+    /// The potion shortcut (`world + 0x7f70`, `shortcut`).
+    pub(crate) shortcut_potion: Cell<u32>,
+    /// The local player's duel (`world + 0x6ee0`, `duel`).
+    pub(crate) duel: Cell<crate::duel::DuelState>,
+    /// The local player's pets (`world + 0x6fa0`) and the pet bars' shortcuts (`pet`).
+    pub(crate) pets: RefCell<crate::pet::PetState>,
+    /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
+    pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
+    /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
+    pub(crate) viewed_tutorials: RefCell<std::collections::BTreeSet<u32>>,
+    /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
+    pub(crate) loot: RefCell<crate::loot::LootManager>,
+    /// The exit manager (`game_exit`).
+    pub(crate) game_exit: crate::game_exit::ExitManager,
+    /// The customer survey manager (`customer_survey`).
+    pub(crate) surveys: crate::customer_survey::SurveyCell,
+    /// The local player's alternate (focus) target, `world + 0x6400`: what `Unit:SetAlternateTarget` sets and
+    /// `Unit:GetAlternateTarget` reads (0: none).
+    pub(crate) alternate_target: std::cell::Cell<u32>,
+    /// The hazard manager (`hazard`).
+    pub(crate) hazards: crate::hazard::HazardCell,
+    /// The leaderboard manager (`leaderboard`).
+    pub(crate) leaderboards: crate::leaderboard::LeaderboardCell,
+    /// The player's macros (`world + 0x7350`, `crate::macros`), by id.
+    pub(crate) macros: Vec<crate::macros::Macro>,
+    /// The achievement manager (`achievement`).
+    pub(crate) achievements: crate::achievement::AchievementCell,
+    /// The player's titles (`character_title`).
+    pub(crate) titles: crate::character_title::TitleCell,
+    /// The friendship manager's character lists (`friendship`).
+    pub(crate) friendships: crate::friendship::FriendshipCell,
+    /// The chat manager's emote commands, one per `Emotes.tbl` row (`chat`).
+    pub(crate) emotes: Vec<String>,
+    /// The chat manager's channels (`chat`).
+    pub(crate) chat: RefCell<crate::chat::ChatChannels>,
+    /// The mail inbox (`mail`).
+    pub(crate) mail: RefCell<crate::mail::Inbox>,
+    /// The store manager's flags (`storefront`).
+    pub(crate) store: crate::storefront::StoreCell,
+    /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
+    pub(crate) daily_login: crate::daily_login::DailyLoginCell,
+    pub(crate) daily_login_rewards: Vec<crate::daily_login::DailyLoginRewardRow>,
+    /// `MatchingGameMap.tbl`, `MatchingGameType.tbl`, the worlds they name and `VeteranTier.tbl` (`content_finder`).
+    pub(crate) content_finder: crate::content_finder::ContentFinderData,
+    /// The C runtime's `rand()` state (`content_finder`'s shuffle).
+    pub(crate) rand_state: Cell<u32>,
+    /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
+    pub(crate) world: RefCell<crate::world_state::WorldState>,
+    /// `world + 0x8010`: 0x01B2's `(world id, prime level)` records (`world_state`).
+    pub(crate) prime_levels: RefCell<Vec<(u32, u32)>>,
+    /// The input actions' key bindings (`keybinding`).
+    pub(crate) key_bindings: crate::keybinding::KeyBindings,
+    /// The map tables (`map_zone`).
+    pub(crate) map_zones: crate::map_zone::MapZones,
+    /// The player's position (`unit + 0x11e0`) as the host last gave it.
+    pub(crate) player_position: Cell<[f32; 3]>,
     /// Other `en-US.bin` texts the store's events pass, by text id.
     pub(crate) ui_texts: HashMap<u32, String>,
     /// The local player's paths (`DAT_140c65970`), `None` before 0x06BC.
     pub(crate) paths: RefCell<Option<crate::path::PlayerPaths>>,
     /// `PathLevel.tbl` per path.
     pub(crate) path_levels: crate::path::PathLevels,
+    /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
+    pub(crate) path_data: crate::path_episode::PathData,
+    /// `TaxiNode.tbl` by `ID` (`taxi`).
+    pub(crate) taxi_nodes: std::collections::BTreeMap<u32, crate::taxi::TaxiNodeRow>,
+    /// The unlocked taxi nodes (`DAT_140c659d0 + 0x108`) from 0x0188 / 0x0186 / 0x0187 (`taxi`).
+    pub(crate) taxi_unlocked: RefCell<std::collections::BTreeSet<u32>>,
+    /// 0x01B4's explored hexes per map zone (`map_zone`).
+    pub(crate) zone_exploration: RefCell<HashMap<u32, crate::map_zone::ZoneExploration>>,
+    /// The generic unlock manager (`DAT_140c65910`, `generic_unlock`).
+    pub(crate) generic_unlocks: RefCell<crate::generic_unlock::GenericUnlocks>,
+    /// `Class.tbl` name text ids by `ID` (`player_info`).
+    pub(crate) class_names: HashMap<u32, crate::player_info::ClassNames>,
+    /// The player's path episodes and the current one (`path_episode`).
+    pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
+    /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl` (`quest_log`).
+    pub(crate) quest_data: crate::quest_log::QuestData,
+    /// The quest log and its episodes (`quest_log`).
+    pub(crate) quest_log: RefCell<crate::quest_log::QuestLog>,
     /// The joined public events (`DAT_140c65980`).
     pub(crate) public_events: RefCell<std::collections::BTreeMap<u32, crate::public_event::PublicEventState>>,
+    /// The zone's active public events (`DAT_140c65988 + 0xd0`, `crate::public_event`).
+    pub(crate) active_public_events: RefCell<std::collections::BTreeSet<u32>>,
+    /// `PublicEvent.tbl` ids and their live events' flag 0x8 (`crate::public_event`).
+    pub(crate) public_event_tables: crate::public_event::PublicEventTables,
     /// The match state (`DAT_140c65b98`).
     pub(crate) matching: RefCell<crate::matching::Matching>,
     /// The groups (`world + 0x6c10`).
     pub(crate) groups: RefCell<crate::group::Groups>,
     /// The account's premium tier (`DAT_140c658d0 + 0x08`).
     pub(crate) premium_tier: Cell<u8>,
+    /// `AccountItem.tbl` and `Entitlement.tbl` (`account_inventory`).
+    pub(crate) account_item_tables: crate::account_inventory::AccountItemTables,
+    /// The static per-tier reward properties' tables (`crate::reward_property`).
+    pub(crate) static_reward_tables: crate::reward_property::StaticRewardTables,
+    /// The active costume slot, 0-based, -1 for none (`world + 0xa40`, `crate::costume`).
+    pub(crate) costume_index: Cell<i32>,
+    /// The guild list (`DAT_140c7de18`, `crate::guild`).
+    pub(crate) guilds: RefCell<crate::guild::Guilds>,
+    /// 0x010E's owned residence and privacy flags (`crate::housing`).
+    pub(crate) housing_basics: Cell<crate::housing::HousingBasics>,
+    /// `RewardTrack.tbl` types and `RewardTrackRewards.tbl` ids (`crate::reward_track`).
+    pub(crate) reward_track_tables: crate::reward_track::RewardTrackTables,
+    /// The reward tracks and the active one per type (`DAT_140c65a38`, `crate::reward_track`).
+    pub(crate) reward_tracks: RefCell<crate::reward_track::RewardTracks>,
+    /// `Challenge.tbl` types (`crate::challenge`).
+    pub(crate) challenge_tables: crate::challenge::ChallengeTables,
+    /// The universal schematics' materials (`DAT_140c65b90 + 0xB0`, `crate::crafting`).
+    pub(crate) crafting_tables: crate::crafting::CraftingTables,
+    /// The resource conversions (`DAT_140c659c8`, `crate::resource_conversion`).
+    pub(crate) resource_conversions: crate::resource_conversion::ResourceConversions,
+    /// The Primal Matrix node store (`DAT_140c65a50`) and reward rows (`crate::primal_matrix`).
+    pub(crate) primal_matrix: crate::primal_matrix::PrimalMatrixTables,
+    /// The nodes' saved ranks from 0x06DF (store record `+0x40`), by node id.
+    pub(crate) primal_matrix_ranks: RefCell<HashMap<u32, u8>>,
+    /// The archive's article, entry and category rows (`DAT_140c65998`, `crate::galactic_archive`).
+    pub(crate) archive_tables: crate::galactic_archive::ArchiveTables,
+    /// The Galactic Archive's articles (`DAT_140c65990`, `crate::galactic_archive`).
+    pub(crate) archive: RefCell<crate::galactic_archive::Archive>,
+    /// The challenges' live state (`DAT_140c65948`, `crate::challenge`).
+    pub(crate) challenges: RefCell<crate::challenge::Challenges>,
+    /// The zone completion manager (`DAT_140c65a20`).
+    pub(crate) zone_completion: RefCell<crate::zone_completion::ZoneCompletion>,
+    /// The account's pending items (`*(DAT_140c635f0 + 0x15d0)`, `account_inventory`).
+    pub(crate) account_inventory: RefCell<crate::account_inventory::AccountInventory>,
+    /// The account's and the character's entitlements (`mgr + 0x98`, `world + 0x7f58`, `crate::entitlement`).
+    pub(crate) entitlements: RefCell<crate::entitlement::Entitlements>,
+    /// `Prerequisite.tbl` (`prerequisite`).
+    pub(crate) prerequisites: crate::prerequisite::Prerequisites,
+    /// Each class's innate tiers from `Class.tbl` (`innate`).
+    pub(crate) class_innates: HashMap<u32, crate::innate::ClassInnate>,
+    /// The innate record's current index (`world + 0x6d90` `+0x30`), [`crate::innate::UNSELECTED`] until 0x019F.
+    pub(crate) innate_index: Cell<usize>,
+    pub(crate) mounts: crate::collectibles::MountData,
+    pub(crate) action_slot_prerequisites: Vec<u32>,
+    /// The local player's XP and Elder Points (`crate::xp`).
+    pub(crate) xp: RefCell<crate::xp::XpTracker>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -286,6 +471,54 @@ pub enum ClientRequest {
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
     Target(TargetUnitChanged),
+    /// 0x03BF, from `FriendshipLib.GetLocations` (`FUN_14070e070`).
+    FriendshipGetLocations(openstar_wire::FriendshipGetLocationsRequest),
+    /// 0x078E, from `CharacterTitle.SetTitle` (`FUN_14072c8c0`).
+    SetCharacterTitle(openstar_wire::SetCharacterTitle),
+    /// 0x057C, from `GameLib.LeavePendingRemovalInstance` (`FUN_1406f56f0`).
+    LeavePendingRemoval(openstar_wire::LeavePendingRemovalInstance),
+    /// 0x07CC, from `GameLib.RequestRewardUpdate` (`FUN_140636ba0`).
+    RequestRewardUpdate(openstar_wire::RequestRewardRotationUpdate),
+    /// 0x012B, from `GameLib.SetSharedChallengePreference` (`FUN_1407055b0`).
+    PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
+    /// 0x0170, from `GameLib.SetIgnoreDuelRequests` (`FUN_140701290`).
+    IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
+    /// 0x015D, from `GameLib.RollOnLoot` / `PassOnLoot` (`FUN_1406ff680` / `FUN_1406ff820`).
+    LootRollChoice(openstar_wire::LootRollChoice),
+    /// 0x00B5, from `GameLib.AssignMasterLoot` (`FUN_140700b30`).
+    LootMasterAssign(openstar_wire::LootMasterAssign),
+    /// 0x0173, from `GameLib.TogglePvpFlags` (`FUN_140701090`).
+    TogglePvpFlags(openstar_wire::TogglePvpFlags),
+    /// 0x016F, from `GameLib.SetCurrentClassInnateAbilityIndex` (`FUN_1406f7080`).
+    SetInnateIndex(openstar_wire::SetClassInnateAbilityIndex),
+    /// 0x00EC, from `GameLib.InitiateDuel` (`FUN_140701120`).
+    DuelInitiate(openstar_wire::DuelInitiate),
+    /// 0x00E8, from `GameLib.AcceptDuel` (`FUN_140701150`).
+    DuelAccept(openstar_wire::DuelAccept),
+    /// 0x00E9, from `GameLib.DeclineDuel` (`FUN_140701180`).
+    DuelDecline(openstar_wire::DuelDecline),
+    /// 0x00EA, from `GameLib.ForfeitDuel` (`FUN_1407011b0`).
+    DuelForfeit(openstar_wire::DuelForfeit),
+    /// 0x082F, from `GameLib.SummonVanityPet` (`FUN_140705f90`).
+    SummonVanityPet(openstar_wire::SummonVanityPet),
+    /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
+    CancelTrade(openstar_wire::P2PTradeCancel),
+    /// 0x03ED, from `MarketplaceLib.RequestOwnedItemAuctions` (`FUN_1407607f0`).
+    RequestOwnedItemAuctions(openstar_wire::RequestOwnedItemAuctions),
+    /// 0x03EC, from `MarketplaceLib.RequestOwnedCommodityOrders` (`FUN_14075f110`).
+    RequestOwnedCommodityOrders(openstar_wire::RequestOwnedCommodityOrders),
+    /// 0x0269, from `CREDDExchangeLib.RequestExchangeInfo` (`FUN_1407123c0`).
+    RequestCreddExchangeInfo(openstar_wire::RequestCREDDExchangeInfo),
+    /// 0x0799, from `LeaderboardLib.GetLeaderboard` for a stale PvP board (`FUN_1404d3b40`).
+    PvpLeaderboard(openstar_wire::PvpLeaderboardRequest),
+    /// 0x0105, from `GalacticArchiveArticle:SetViewed` (`FUN_14066c1a0`).
+    ArchiveSetViewed(openstar_wire::GalacticArchiveSetViewed),
+    /// 0x0570, for a keyset the server has not sent yet (`FUN_1404d7330`; `keybinding`).
+    KeySetRequest(openstar_wire::InputKeySetRequest),
+    /// 0x0571, from `GameLib.SetCurrInputKeySet` (`FUN_1406f5fe0`).
+    SetKeySet(openstar_wire::SetCurrentInputKeySet),
+    /// 0x0400, from `GameLib.ConfirmPartialUnlock` (`FUN_1404528b0`).
+    ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
 }
 
 impl Units {
@@ -316,6 +549,8 @@ impl Units {
             threat: RefCell::new(Vec::new()),
             open_tag: HashSet::new(),
             creatures: None,
+            factions: None,
+            clusters: RefCell::default(),
             death: RefCell::new(DeathTracker::default()),
             dialog: RefCell::new(DialogTracker::default()),
             wallet: RefCell::new(Wallet::default()),
@@ -328,15 +563,93 @@ impl Units {
             vital_names: BTreeMap::new(),
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
+            property_rows: HashMap::new(),
             level_up_unlocks: HashMap::new(),
+            level_up_unlock_types: None,
+            level_up_state: RefCell::default(),
+            reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
+            bind_points: HashMap::new(),
+            bind_point: Cell::new(0),
+            character_flags: Cell::new(0),
             world_zones: HashMap::new(),
             zone: RefCell::default(),
+            pvp_cooldown_until: Cell::new(0),
+            reward_properties: RefCell::default(),
+            bug_categories: Vec::new(),
+            ticket_tables: Default::default(),
+            tutorial_layouts: Vec::new(),
+            tutorials: Default::default(),
+            tutorial_sound: Cell::new(None),
+            shortcut_mount: Cell::new(0),
+            shortcut_potion: Cell::new(0),
+            duel: Cell::new(crate::duel::DuelState { opponent: 0, state: 0 }),
+            pets: RefCell::default(),
+            loot: RefCell::default(),
+            game_exit: RefCell::default(),
+            surveys: RefCell::default(),
+            alternate_target: std::cell::Cell::new(0),
+            hazards: RefCell::default(),
+            leaderboards: RefCell::default(),
+            macros: Vec::new(),
+            achievements: RefCell::default(),
+            titles: RefCell::default(),
+            friendships: RefCell::default(),
+            emotes: Vec::new(),
+            chat: RefCell::default(),
+            mail: RefCell::default(),
+            store: Default::default(),
+            daily_login: Cell::default(),
+            daily_login_rewards: Vec::new(),
+            content_finder: Default::default(),
+            rand_state: Cell::new(crate::content_finder::RAND_SEED),
+            pending_tutorials: RefCell::new(None),
+            viewed_tutorials: RefCell::default(),
+            world: RefCell::default(),
+            prime_levels: RefCell::default(),
+            key_bindings: Default::default(),
+            map_zones: Default::default(),
+            player_position: Cell::new([0.0; 3]),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
+            path_data: Default::default(),
+            taxi_nodes: Default::default(),
+            taxi_unlocked: RefCell::default(),
+            zone_exploration: RefCell::default(),
+            generic_unlocks: RefCell::default(),
+            class_names: HashMap::new(),
+            path_episodes: RefCell::default(),
+            quest_data: Default::default(),
+            quest_log: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
             matching: RefCell::new(crate::matching::Matching::default()),
             public_events: RefCell::new(std::collections::BTreeMap::new()),
+            active_public_events: RefCell::default(),
+            public_event_tables: Default::default(),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
+            account_item_tables: Default::default(),
+            static_reward_tables: Default::default(),
+            costume_index: Cell::new(-1),
+            guilds: RefCell::default(),
+            housing_basics: Cell::default(),
+            reward_track_tables: Default::default(),
+            reward_tracks: RefCell::default(),
+            challenge_tables: Default::default(),
+            crafting_tables: Default::default(),
+            resource_conversions: Default::default(),
+            primal_matrix: Default::default(),
+            primal_matrix_ranks: RefCell::default(),
+            archive_tables: Default::default(),
+            archive: RefCell::default(),
+            challenges: RefCell::default(),
+            zone_completion: RefCell::default(),
+            account_inventory: RefCell::default(),
+            entitlements: RefCell::default(),
+            prerequisites: Default::default(),
+            class_innates: HashMap::new(),
+            innate_index: Cell::new(crate::innate::UNSELECTED),
+            mounts: Default::default(),
+            xp: RefCell::default(),
+            action_slot_prerequisites: Vec::new(),
         }
     }
 
@@ -398,6 +711,12 @@ impl Units {
         self
     }
 
+    /// The same store with the faction manager's tables, which give units their faction objects and dispositions.
+    pub fn with_factions(mut self, factions: openstar_rules::Factions) -> Units {
+        self.factions = Some(factions);
+        self
+    }
+
     /// The same store synthesizing creatures' base properties from these tables (`FUN_1404584b0`).
     pub fn with_creature_stats(mut self, creatures: CreatureStats) -> Units {
         self.creatures = Some(creatures);
@@ -419,10 +738,12 @@ impl Units {
     }
 
     /// Advances the client clock; casts measure their elapsed time against it. Timers that end on the clock
-    /// queue their events here (the group ready check).
+    /// queue their events here (the group ready check, the pending game's ready timer).
     pub fn set_clock(&self, ms: u32) {
         self.clock.set(ms);
         self.expire_ready_check();
+        self.expire_world_removal();
+        self.expire_pending_game();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
@@ -465,6 +786,12 @@ impl Units {
 
     pub fn set_player(&self, id: Option<u32>) {
         self.player.set(id);
+        // 0x019B rebuilds the innate record (`FUN_1403c9f30`), whose index starts unselected.
+        self.innate_index.set(crate::innate::UNSELECTED);
+        // 0x019B builds the zone completion entries for the player's faction (`FUN_1404cedc0`).
+        if let Some(faction) = id.and_then(|p| self.get(p)).map(|u| u.initial_faction) {
+            self.build_zone_completion(faction);
+        }
     }
 
     /// How many units are known.
@@ -486,6 +813,9 @@ impl Units {
         *self.abilities.borrow_mut() = Abilities::default();
         self.cooldowns.borrow_mut().clear();
         self.threat.borrow_mut().clear();
+        // PROVISIONAL: the focus target is kept on the world, whose units are gone.
+        self.alternate_target.set(0);
+        self.world_changed();
     }
 
     /// Adds or replaces unit `id`.
@@ -506,12 +836,18 @@ impl Units {
 
     /// Removes unit `id`; Lua handles on it then return nil.
     pub fn remove(&self, id: u32) {
+        self.leave_cluster(id);
         self.units.borrow_mut().remove(&id);
         self.buffs.borrow_mut().remove(&id);
     }
 
     pub fn get(&self, id: u32) -> Option<Ref<'_, UnitState>> {
         Ref::filter_map(self.units.borrow(), |m| m.get(&id)).ok()
+    }
+
+    /// The unit of the player with character `who` (`FUN_1403d9500`, the world's player-unit map).
+    pub(crate) fn unit_of_character(&self, who: (u16, u64)) -> Option<u32> {
+        self.units.borrow().iter().find(|(_, u)| u.character == Some(who)).map(|(&id, _)| id)
     }
 }
 
@@ -600,6 +936,10 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_140662110: `unit + 0x1b2`, 0 for a missing unit.
     add_or(m, "GetPremiumTier", 0u32, |u| u.premium_tier.into());
     crate::unit_identity::add_identity_methods(m);
+    crate::unit_property::add_property_methods(m);
+    crate::disposition::add_disposition_methods(m);
+    crate::cluster::add_cluster_methods(m);
+    crate::vehicle::add_vehicle_methods(m);
     m.add_method("GetFocus", |lua, this, ()| with_unit(lua, this.0, |_, _, u| Ok(u.focus as f64)));
     m.add_method("GetMaxFocus", |lua, this, ()| {
         with_unit(lua, this.0, |_, _, u| Ok(u.props.get(prop::MAX_FOCUS) as f64))
@@ -629,6 +969,58 @@ fn add_vitals<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // 0x140653ed0 (`unit + 0x2ac`) / 0x1406535f0 (`unit + 0x250`): false for a missing unit.
     add_or(m, "IsInCombat", false, |u| u.in_combat);
     add_or(m, "IsDead", false, |u| u.dead);
+    // 0x140654160 / 0x1406540c0: false for a missing unit or one with no effective level (`unit + 0x3c`); else
+    // whether the current world's `World.tbl` `type` (`world + 0x7258`, the row `FUN_1403e70d0` stores, `+0x14`)
+    // is non-zero (rallied in an instance) or zero / unknown (mentoring in the open world).
+    for (name, rallied) in [("IsRallied", true), ("IsMentoring", false)] {
+        m.add_method(name, move |lua, this, ()| {
+            let Some(u) = units(lua) else { return Ok(false) };
+            if u.get(this.0).is_none_or(|unit| unit.scaled_level == 0) {
+                return Ok(false);
+            }
+            let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let instanced = u.map_zones().world_type(world).is_some_and(|t| t != 0);
+            Ok(instanced == rallied)
+        });
+    }
+}
+
+/// `Unit:GetBasicStats` (0x1406505d0): nil unless the unit is known and of kind 3, 7, 20 or 23 (the
+/// `0x900088` mask over `unit + 0x80`), else a table of its name, level, health, class resources and the
+/// player's death penalty. PROVISIONAL: the client leaves out the levels, the health or the resources for
+/// a unit with flag 0x4, 0x1 or 0x2 at `unit + 0x28`, which this state does not model, so they are always
+/// given.
+pub(crate) fn basic_stats(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
+    let Some(u) = units.get(id) else { return Ok(Value::Nil) };
+    if !matches!(u.kind, 3 | 7 | 20 | 23) {
+        return Ok(Value::Nil);
+    }
+    let t = lua.create_table()?;
+    t.set("strName", u.name.as_str())?;
+    t.set("nLevel", u.level)?;
+    t.set("nEffectiveLevel", u.scaled_level)?;
+    // Not for kind 23 (kind 30 would need `unit + 0x1b8 == 3`, but the mask above excludes it):
+    // CUnit vtable + 0x40 / + 0x48.
+    if u.kind != 23 {
+        t.set("nHealth", u.health)?;
+        t.set("nMaxHealth", u.max_health())?;
+    }
+    // `FUN_1403c9640` / `FUN_1403c9740`: the penalty's time left in ms and as a percentage of its length.
+    let (left, total) = units.death_penalty();
+    let percent = if left == 0 { 0 } else { ((left as i32 as f32 / total as f32) * 100.0) as i32 };
+    t.set("bShouldShowDeathPenalty", percent != 0)?;
+    t.set("nPercentageOfDeathPenaltyTimer", percent)?;
+    // The client divides the ms value by 60 for "minutes" and keeps the remainder as "seconds"; mirrored as is.
+    let shown = if percent != 0 { left } else { 0 };
+    t.set("nDeathPenaltyMinutes", shown / 60)?;
+    t.set("nDeathPenaltySeconds", shown % 60)?;
+    // `unit + 0x21c + 4 * i` and the `ResourceMax_i` properties, truncated; every minimum is 0.
+    for (i, (&v, &p)) in u.resources.iter().zip(prop::RESOURCE_MAX.iter()).enumerate() {
+        t.set(format!("nResource{i}"), v as i32)?;
+        t.set(format!("nResource{i}min"), 0)?;
+        t.set(format!("nResource{i}max"), u.props.get(p) as i32)?;
+    }
+    Ok(Value::Table(t))
 }
 
 /// A resource index as the client reads it: floored, -1 when absent.
@@ -637,7 +1029,7 @@ fn resource_index(i: Option<f64>) -> i32 {
 }
 
 /// A `Unit` handle for `id`, or nil when the client does not know it (`FUN_140649870`).
-fn push_unit(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
+pub(crate) fn push_unit(lua: &Lua, units: &Units, id: u32) -> mlua::Result<Value> {
     if units.get(id).is_some() {
         mlua::IntoLua::into_lua(LuaUnit(id), lua)
     } else {
@@ -656,6 +1048,13 @@ fn add_combat_state<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // 0x1406612c0 / 0x140661360: false for a missing unit.
     m.add_method("IsTagged", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged(this.0))));
     m.add_method("IsTaggedByMe", |lua, this, ()| Ok(units(lua).is_some_and(|u| u.is_tagged_by_me(this.0))));
+    // FUN_140661900 / FUN_140661880: whether the unit rides a mount (kind 7) / a vehicle (kind 3) (`vehicle`).
+    m.add_method("IsMounted", |lua, this, ()| {
+        Ok(units(lua).is_some_and(|u| u.rides_kind(this.0, crate::vehicle::KIND_MOUNT)))
+    });
+    m.add_method("IsInVehicle", |lua, this, ()| {
+        Ok(units(lua).is_some_and(|u| u.rides_kind(this.0, crate::vehicle::KIND_VEHICLE)))
+    });
     // 0x140653e20: false for a missing unit or a state past 27.
     m.add_method("IsInCCState", |lua, this, state: i64| {
         Ok(units(lua).is_some_and(|u| (0..28).contains(&state) && u.in_cc_state(this.0, state as u8)))
@@ -682,6 +1081,33 @@ fn add_combat_state<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         let Some(tot) = u.get(target).map(|s| s.target) else { return Ok(Value::Nil) };
         push_unit(lua, &u, tot)
     });
+    // 0x140652ce0: whatever unit it is called on, the local player's alternate target (`world + 0x6400`), nil
+    // when unknown.
+    m.add_method("GetAlternateTarget", |lua, _, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        push_unit(lua, &u, u.alternate_target.get())
+    });
+    // 0x140652d00: on a known unit, sets the alternate target to the argument's id (0 for anything that is not a
+    // known unit) when there is a local player (`world + 0x6490`, **PROVISIONAL** reading) and it changes, and fires
+    // `AlternateTargetUnitChanged` with that unit (format "U": nil for none). On an unknown unit it returns false;
+    // otherwise it pushes nothing, so Lua returns the top of the stack, its last argument.
+    m.add_function("SetAlternateTarget", |lua, args: mlua::Variadic<Value>| {
+        let Some(u) = units(lua) else { return Ok(Value::Boolean(false)) };
+        let unit_id = |v: Option<&Value>| match v {
+            Some(Value::UserData(ud)) => ud.borrow::<LuaUnit>().ok().map(|x| x.0).filter(|id| u.get(*id).is_some()),
+            _ => None,
+        };
+        if unit_id(args.first()).is_none() {
+            return Ok(Value::Boolean(false));
+        }
+        let id = unit_id(args.get(1)).unwrap_or(0);
+        if u.player().is_some() && u.alternate_target.get() != id {
+            u.alternate_target.set(id);
+            let arg = u.unit_arg(id);
+            u.fire("AlternateTargetUnitChanged", vec![arg]);
+        }
+        Ok(args.last().cloned().unwrap_or(Value::Nil))
+    });
 }
 
 /// Runs `f` on the cast unit `id`'s cast bar shows (`FUN_140561c30(mgr, unit + 0x1600)`). `None` when the unit is
@@ -697,6 +1123,31 @@ fn bar_cast<R>(lua: &Lua, id: u32, f: impl FnOnce(&Units, Option<&Cast>) -> R) -
 /// The cast-bar getters (`0x140653530`, `0x140654570..0x140654740`).
 fn add_cast_bar<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("IsCasting", |lua, this, ()| Ok(bar_cast(lua, this.0, |_, c| c.is_some())));
+    // 0x140654380 -> FUN_140469530: the cast's spell has a cast bar type (descriptor `+0x2c`,
+    // `Spell4Base.castBarType`) and time left (`cast + 0x194` + `cast + 0x50` past the clock). False for a missing unit.
+    m.add_method("ShouldShowCastBar", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| {
+            c.is_some_and(|c| {
+                u.spell(c.spell4_id).cast_bar_type != 0
+                    && c.started_ms.wrapping_add(c.duration_ms).wrapping_sub(u.clock()) as i32 > 0
+            })
+        })
+        .unwrap_or(false))
+    });
+    // FUN_140656440: the cast's spell's cast bar type (descriptor `+0x2c`, `Spell4Base.castBarType`); without a cast
+    // 1 while `world + 0x1ad0` is set, else 0; nothing for a missing unit. PROVISIONAL: `world + 0x1ad0` is not
+    // known, so 0.
+    m.add_method("GetCastBarType", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| c.map_or(0, |c| u.spell(c.spell4_id).cast_bar_type)))
+    });
+    // FUN_140654400: the cast's name (`cast + 0x198`), "" without a cast; nothing for a missing unit. PROVISIONAL:
+    // the name is taken to be the spell's `Spell4.spellName` text.
+    m.add_method("GetCastName", |lua, this, ()| {
+        Ok(bar_cast(lua, this.0, |u, c| {
+            c.and_then(|c| u.spells.get(c.spell4_id).map(|s| u.spell_text(s.name_text_id).to_string()))
+                .unwrap_or_default()
+        }))
+    });
     // `cast + 0x50`.
     m.add_method("GetCastDuration", |lua, this, ()| {
         Ok(bar_cast(lua, this.0, |_, c| c.map_or(0.0, |c| c.duration_ms as i32 as f64)))
@@ -728,6 +1179,22 @@ impl UserData for LuaUnit {
         add_cast_bar(m);
         add_combat_state(m);
         crate::buff::add_buff_methods(m);
+        crate::item::add_inventory_methods(m);
+        // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
+        // console variable's current slot; nil otherwise.
+        m.add_method("GetPlayerMovementSpeed", |lua, this, ()| {
+            if !units(lua).is_some_and(|u| u.get(this.0).is_some()) {
+                return Ok(None);
+            }
+            Ok(match crate::host::host(lua).cvars.borrow().get(crate::cvars::PLAYER_MOVE_SPEED) {
+                Some(crate::host::CVar::Number(n)) => Some(*n),
+                _ => None,
+            })
+        });
+        m.add_method("GetBasicStats", |lua, this, ()| match units(lua) {
+            Some(u) => basic_stats(lua, &u, this.0),
+            None => Ok(Value::Nil),
+        });
         crate::death::add_death_methods(m);
         for &(name, f) in crate::unit_stats::NUMBERS {
             add_number(m, name, f);

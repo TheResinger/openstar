@@ -278,8 +278,10 @@ impl Money {
 pub struct Wallet {
     /// `world + 0x15f0 + type * 8`, types 1..=15.
     currencies: [u64; 16],
-    /// `mgr + 0xd0 + type * 8`, `AccountCurrencyType` 1..=18; 1..3 come from account items (not tracked).
+    /// `mgr + 0xd0 + type * 8`, `AccountCurrencyType` 1..=18; each bound account item of one counts 1 (`account_inventory`).
     account: [u64; 19],
+    /// `world + 0x1670`: the remaining cash-trade allowance (0x025E `+0x88`, 0x0919 type 30).
+    pub trade_limit: u64,
 }
 
 impl Wallet {
@@ -288,6 +290,14 @@ impl Wallet {
         match money_type {
             1..=14 => self.currencies[money_type as usize],
             _ => 0,
+        }
+    }
+
+    /// `FUN_140006000` / `FUN_140004c40`: a bound account item of an account currency 1..=18 counts one more or
+    /// one less of it.
+    pub(crate) fn count_account_item(&mut self, currency: u32, add: bool) {
+        if let Some(slot) = self.account.get_mut(currency as usize).filter(|_| currency != 0) {
+            *slot = if add { slot.wrapping_add(1) } else { slot.wrapping_sub(1) };
         }
     }
 
@@ -311,14 +321,21 @@ impl Units {
         self.wallet.borrow_mut().currencies[1..].copy_from_slice(totals);
     }
 
+    /// 0x025E `money_trade_limit` (`+0x88` -> `world + 0x1670`).
+    pub(crate) fn set_trade_limit(&self, limit: u64) {
+        self.wallet.borrow_mut().trade_limit = limit;
+    }
+
     /// Applies `msg` if it is a currency message; returns whether it was one.
     pub(crate) fn apply_wallet(&self, msg: &AnyMessage) -> bool {
         match msg {
             // FUN_1403c70e0 (spec 0x0919): types 0..13 are currencies 1..14 (FUN_1403b5730); 29 is the Wake Here
-            // cooldown (`world + 0x1b58`). The rest feed systems not modelled here.
+            // cooldown (`world + 0x1b58`), 30 the cash-trade allowance (`world + 0x1670`). The rest feed systems not
+            // modelled here.
             AnyMessage::PlayerCounterUpdate(m) => match m.r#type {
                 t @ 0..=13 => self.wallet.borrow_mut().currencies[usize::from(t) + 1] = m.value,
                 29 => self.set_wake_here_cooldown(m.value as u32),
+                30 => self.set_trade_limit(m.value),
                 _ => {}
             },
             // FUN_140005600: slots 4..18 are zeroed, then each entry in that range is set.
@@ -344,6 +361,10 @@ impl Units {
 }
 
 /// The attached currency data; empty when none is.
+pub(crate) fn currency_data(lua: &Lua) -> Rc<CurrencyData> {
+    data(lua)
+}
+
 fn data(lua: &Lua) -> Rc<CurrencyData> {
     lua.app_data_ref::<Rc<CurrencyData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
 }

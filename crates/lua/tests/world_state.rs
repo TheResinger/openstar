@@ -1,0 +1,204 @@
+//! 0x00F1 WorldSettings, the pending-removal warning (0x0689, 0x0687, 0x0688), the nav point flag and the `GameLib`
+//! natives over them.
+
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{
+    AnyMessage, CancelPendingWorldRemoval0687, CharacterInitialize, CancelPendingWorldRemoval0688, PendingWorldRemovalWarning,
+    WorldSettings,
+};
+use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval(
+        "t",
+        "require 'GameLib' Log = {} Obj = {} \
+         for _, e in ipairs({'PendingWorldRemovalWarning', 'PendingWorldRemovalCancel', 'NavPointSet', 'NavPointCleared', \
+           'CityDirectionClear'}) do \
+           Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
+             Log[#Log + 1] = table.concat(a, ':') end \
+           Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> String {
+    rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+}
+
+fn log(rt: &LuaRuntime) -> String {
+    rt.fire_unit_events();
+    eval(rt, "local s = table.concat(Log, ' ') Log = {} return s")
+}
+
+#[test]
+fn world_settings_until_the_next_world() {
+    let (rt, units) = runtime();
+    let read = "local s = GameLib.GetInstanceSettings() \
+                return GameLib.GetWorldDifficulty(), GameLib.GetWorldPrimeLevel(), s.eWorldDifficulty, s.bWorldForcesLevelScaling";
+    // Before 0x00F1: `None` (2).
+    assert_eq!(eval(&rt, read), "Integer(2) Integer(0) Integer(2) Boolean(false)");
+    let settings = WorldSettings { difficulty: 1, prime_level: 3, flags: 0x01, movement_send_interval_ms: 250 };
+    assert!(units.apply(&AnyMessage::WorldSettings(settings)));
+    assert_eq!(eval(&rt, read), "Integer(1) Integer(3) Integer(1) Boolean(true)");
+    // A world change puts the difficulty back to `None`; the rest stays until the next 0x00F1.
+    units.clear();
+    assert_eq!(eval(&rt, read), "Integer(2) Integer(3) Integer(2) Boolean(true)");
+}
+
+#[test]
+fn the_removal_warning_counts_down_then_cancels() {
+    let (rt, units) = runtime();
+    let left = "return GameLib.GetPendingRemovalWarningRemaining()";
+    assert_eq!(eval(&rt, left), "Integer(0)");
+    // Leaving does nothing without a warning.
+    eval(&rt, "GameLib.LeavePendingRemovalInstance()");
+    assert!(units.drain_requests().is_empty());
+
+    units.set_clock(1000);
+    assert!(units.apply(&AnyMessage::PendingWorldRemovalWarning(PendingWorldRemovalWarning { reason: 2 })));
+    assert_eq!(log(&rt), r#"String("PendingWorldRemovalWarning:2")"#);
+    // No GameFormula row 1123: the 30 s fallback, in whole seconds.
+    assert_eq!(eval(&rt, left), "Integer(30)");
+    units.set_clock(1999);
+    assert_eq!(eval(&rt, left), "Integer(29)");
+    eval(&rt, "GameLib.LeavePendingRemovalInstance()");
+    assert!(matches!(units.drain_requests().as_slice(), [ClientRequest::LeavePendingRemoval(_)]));
+    units.set_clock(30_999);
+    assert_eq!(eval(&rt, left), "Integer(0)");
+    assert_eq!(log(&rt), "String(\"\")");
+    units.set_clock(31_000);
+    assert_eq!(log(&rt), r#"String("PendingWorldRemovalCancel")"#);
+    assert_eq!(eval(&rt, left), "Integer(0)");
+}
+
+#[test]
+fn the_server_cancels_the_warning() {
+    let (rt, units) = runtime();
+    for cancel in [
+        AnyMessage::CancelPendingWorldRemoval0687(CancelPendingWorldRemoval0687 {}),
+        AnyMessage::CancelPendingWorldRemoval0688(CancelPendingWorldRemoval0688 {}),
+    ] {
+        assert!(units.apply(&AnyMessage::PendingWorldRemovalWarning(PendingWorldRemovalWarning { reason: 0 })));
+        assert!(units.apply(&cancel));
+        assert_eq!(log(&rt), r#"String("PendingWorldRemovalWarning:0 PendingWorldRemovalCancel")"#);
+        assert_eq!(eval(&rt, "return GameLib.GetPendingRemovalWarningRemaining()"), "Integer(0)");
+    }
+}
+
+#[test]
+fn clearing_the_nav_point() {
+    let (rt, _) = runtime();
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+    eval(&rt, "GameLib.ClearNavPoint()");
+    assert_eq!(log(&rt), r#"String("NavPointCleared")"#);
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+}
+
+#[test]
+fn setting_the_nav_point_needs_a_player() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GameLib.CanSetNavPoint()"), "Boolean(false)");
+    eval(&rt, "GameLib.SetNavPoint({x = 1, y = 2, z = 3}, 7)");
+    assert_eq!(log(&rt), r#"String("")"#);
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(false)");
+    units.set_player(Some(1));
+    assert_eq!(eval(&rt, "return GameLib.CanSetNavPoint()"), "Boolean(true)");
+    eval(&rt, "GameLib.SetNavPoint({x = 1, y = 2, z = 3}, 7)");
+    assert_eq!(log(&rt), r#"String("NavPointSet")"#);
+    assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(true)");
+    assert_eq!(units.world_state().nav_point, ([1.0, 2.0, 3.0], 7));
+    eval(&rt, "GameLib.ClearNavPoint()");
+    assert_eq!(units.world_state().nav_point, ([0.0; 3], 0));
+}
+
+#[test]
+fn the_realm_pvp_flag_comes_from_character_initialize() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GameLib.IsPvpServer()"), "Boolean(false)");
+    units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize { unknown_4f4: true, ..Default::default() }));
+    assert_eq!(eval(&rt, "return GameLib.IsPvpServer()"), "Boolean(true)");
+    // A world change keeps it (only 0x025E writes it).
+    units.clear();
+    assert_eq!(eval(&rt, "return GameLib.IsPvpServer()"), "Boolean(true)");
+}
+
+#[test]
+fn the_interact_hint_arrow_starts_as_none() {
+    let (rt, units) = runtime();
+    let get = "local o = GameLib.GetInteractHintArrowObject() \
+               return o.eHintArrowType, o.nExtraData, type(o.objTarget), tostring(o.objTarget)";
+    // World creation's None (FUN_1403e1400): objTarget is the number 0.
+    assert_eq!(eval(&rt, get), r#"Integer(10) Integer(0) String("number") String("0")"#);
+    // A unit target: the unit while the client knows it, left out once it is gone.
+    units.insert(42, openstar_lua::UnitState::default());
+    units.set_hint_arrow(6, 42, 0);
+    assert_eq!(eval(&rt, "return GameLib.GetInteractHintArrowObject().objTarget == GameLib.GetUnitById(42)"), "Boolean(true)");
+    units.set_hint_arrow(6, 99, 0);
+    assert_eq!(eval(&rt, get), r#"Integer(6) Integer(0) String("nil") String("nil")"#);
+    // A quest with its objective index as the extra data: the quest is not looked up yet.
+    units.set_hint_arrow(1, 5, 2);
+    assert_eq!(eval(&rt, get), r#"Integer(1) Integer(2) String("nil") String("nil")"#);
+}
+
+
+#[test]
+fn setting_the_interact_hint_arrow() {
+    let (rt, units) = runtime();
+    let get = "local o = GameLib.GetInteractHintArrowObject() return o.eHintArrowType, o.nExtraData";
+    let target =
+        |id: u32| format!("return GameLib.GetInteractHintArrowObject().objTarget == GameLib.GetUnitById({id})");
+    units.insert(1, openstar_lua::UnitState::default());
+    units.set_player(Some(1));
+    units.insert(42, openstar_lua::UnitState::default());
+    eval(&rt, "GameLib.SetInteractHintArrowObject(GameLib.GetUnitById(42))");
+    assert_eq!(eval(&rt, get), "Integer(6) Integer(0)");
+    assert_eq!(eval(&rt, &target(42)), "Boolean(true)");
+
+    // A hostile unit is refused while it and the player are both PvP flagged.
+    let flagged = openstar_lua::zone::PVP_FLAGGED;
+    units.update(1, |u| u.pvp_flags = flagged);
+    let mut foe = openstar_lua::UnitState { pvp_flags: flagged, ..Default::default() };
+    foe.aggro.insert(1, 5);
+    units.insert(43, foe);
+    eval(&rt, "GameLib.SetInteractHintArrowObject(GameLib.GetUnitById(43))");
+    assert_eq!(eval(&rt, &target(42)), "Boolean(true)");
+    // Without the player's flag it is taken.
+    units.update(1, |u| u.pvp_flags = 0);
+    eval(&rt, "GameLib.SetInteractHintArrowObject(GameLib.GetUnitById(43))");
+    assert_eq!(eval(&rt, &target(43)), "Boolean(true)");
+
+    // Anything else: None, or the nav point once it is not at the origin.
+    eval(&rt, "GameLib.SetInteractHintArrowObject(nil)");
+    assert_eq!(eval(&rt, get), "Integer(10) Integer(0)");
+    eval(&rt, "GameLib.SetNavPoint({x = 1, y = 0, z = 0}, 7)");
+    eval(&rt, "GameLib.SetInteractHintArrowObject({})");
+    assert_eq!(eval(&rt, get), "Integer(8) Integer(0)");
+}
+
+#[test]
+fn clearing_the_city_direction_fires_its_id() {
+    let (rt, _) = runtime();
+    eval(&rt, "GameLib.ClearCityDirection()");
+    assert_eq!(log(&rt), r#"String("CityDirectionClear:0")"#);
+}
+
+#[test]
+fn gear_score_and_attribute_points_come_from_character_initialize() {
+    let (rt, units) = runtime();
+    const GET: &str = "return GameLib.GetGearScore(), GameLib.GetAttributePoints()";
+    assert_eq!(eval(&rt, GET), "Integer(0) Integer(0)");
+    let m = CharacterInitialize {
+        unknown_4f0: 123.25f32.to_bits(),
+        unknown_d8_to_e0: [0, (-3i32) as u32, 0],
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::CharacterInitialize(m));
+    assert_eq!(eval(&rt, GET), "Number(123.25) Integer(-3)");
+}

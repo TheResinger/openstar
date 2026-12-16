@@ -1,0 +1,777 @@
+//! The quest log (0x035F, 0x035C), the episodes derived from it, `QuestLib.GetTrackedEpisodes` and the
+//! `Game.Episode` object.
+
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{
+    AnyMessage, QuestInit, QuestInitActive, QuestInitCompleted, QuestInitInactive, QuestState,
+};
+use openstar_lua::quest_log::{EpisodeQuestRow, EpisodeText, QuestCategoryRow, QuestData, QuestObjectiveRow, QuestRow, QuestText};
+use openstar_lua::{EpisodeLib, LuaRuntime, QuestLogLib, Units};
+
+fn quest(objectives: &[u32], category: u32) -> QuestRow {
+    let mut o = [0; 6];
+    o[..objectives.len()].copy_from_slice(objectives);
+    QuestRow { objectives: o, category, ..QuestRow::default() }
+}
+
+fn link(episode: u32, quest: u32, order: u32, flags: u32) -> EpisodeQuestRow {
+    EpisodeQuestRow { episode, quest, order, flags }
+}
+
+/// Episodes 1 (tasks), 5, 6 and 7. Episode 5 has quests 100 (objectives 900 and 901, 901 optional) and 101;
+/// episode 6 quest 102 and optional quest 103; episode 7 the contract 104. Quest 105 has no episode; quest 106 is
+/// repeatable. Quest 107 has a dynamic slot (objective 903, type 31) after objective 900.
+fn data() -> QuestData {
+    let mut d = QuestData::default();
+    d.quests.insert(100, quest(&[900, 901], 0));
+    d.quests.insert(101, quest(&[], 2));
+    d.quests.insert(102, quest(&[], 0));
+    d.quests.insert(103, quest(&[], 0));
+    d.quests.insert(104, QuestRow { flags: 0x8_0000, ..quest(&[], 0) });
+    d.quests.insert(105, quest(&[], 0));
+    d.quests.insert(106, QuestRow { repeat_period: 1, ..quest(&[], 0) });
+    d.quests.insert(107, quest(&[900, 903], 0));
+    d.objectives.insert(900, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
+    d.objectives.insert(901, QuestObjectiveRow { kind: 2, flags: 0x20, data: 0 });
+    d.objectives.insert(902, QuestObjectiveRow { kind: 38, flags: 0, data: 0 });
+    d.objectives.insert(903, QuestObjectiveRow { kind: 31, flags: 0, data: 0 });
+    d.episodes = [1, 5, 6, 7].into_iter().collect();
+    d.episode_quests = vec![
+        link(5, 101, 2, 0),
+        link(5, 100, 1, 0),
+        link(6, 102, 1, 0),
+        link(6, 103, 2, 1),
+        link(7, 104, 1, 0),
+        link(9, 102, 1, 0),
+        link(6, 999, 1, 0),
+        link(6, 106, 3, 0),
+        link(6, 107, 3, 1),
+    ];
+    d
+}
+
+fn runtime() -> (LuaRuntime, Rc<Units>) {
+    runtime_with(data())
+}
+
+fn runtime_with(data: QuestData) -> (LuaRuntime, Rc<Units>) {
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(data));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.eval(
+        "t",
+        "require 'QuestLib' require 'Episode' Log = {} Obj = {} \
+         function Obj:OnQuestInit() Log[#Log + 1] = 'init' end \
+         function Obj:OnEpisodeStateChanged(id, old, new) Log[#Log + 1] = id .. ':' .. old .. '>' .. new end \
+         Apollo.RegisterEventHandler('QuestInit', 'OnQuestInit', Obj) \
+         Apollo.RegisterEventHandler('EpisodeStateChanged', 'OnEpisodeStateChanged', Obj) \
+         function Tracked(...) local t = {} for _, e in ipairs(QuestLib.GetTrackedEpisodes(...)) do \
+         t[#t + 1] = e:GetId() end return table.concat(t, ' ') end",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
+    rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect()
+}
+
+fn log(rt: &LuaRuntime) -> String {
+    rt.fire_unit_events();
+    rt.lua().load("local s = table.concat(Log, ' ') Log = {} return s").eval().unwrap()
+}
+
+fn tracked(rt: &LuaRuntime) -> String {
+    rt.lua().load("return Tracked()").eval().unwrap()
+}
+
+fn active(quest_id: u16, state: u8, flags: u32) -> QuestInitActive {
+    QuestInitActive { quest_id, state, flags, ..QuestInitActive::default() }
+}
+
+fn init(units: &Units, completed: &[(u16, bool)], inactive: &[(u16, u8)], act: Vec<QuestInitActive>) {
+    let m = QuestInit {
+        completed: completed.iter().map(|&(quest_id, counts_for_period)| QuestInitCompleted { quest_id, counts_for_period }).collect(),
+        inactive: inactive.iter().map(|&(quest_id, state)| QuestInitInactive { quest_id, state }).collect(),
+        active: act,
+        periodic_reset_time: 0,
+    };
+    units.apply(&AnyMessage::QuestInit(m));
+}
+
+fn state(units: &Units, quest_id: u16, state: u32) {
+    units.apply(&AnyMessage::QuestState(QuestState { quest_id, state, dynamic_objective_id: 0 }));
+}
+
+#[test]
+fn a_tracked_quest_lists_its_episode() {
+    let (rt, units) = runtime();
+    assert_eq!(tracked(&rt), "");
+    assert!(!units.quest_log().initialized);
+    assert_eq!(eval(&rt, "return QuestLib.IsInitialized()"), ["Boolean(false)"]);
+    init(&units, &[], &[], vec![active(100, 1, 0x2), active(102, 2, 0x2)]);
+    assert!(units.quest_log().initialized);
+    assert_eq!(eval(&rt, "return QuestLib.IsInitialized()"), ["Boolean(true)"]);
+    // A fresh episode reads 3 (no category states yet), so its first change is from 3.
+    assert_eq!(log(&rt), "5:3>2 6:3>2 init");
+    assert_eq!(tracked(&rt), "5 6");
+    assert_eq!(
+        eval(&rt, "local e = QuestLib.GetTrackedEpisodes() \
+                   return e[1]:GetState(), Episode.is(e[1]), Episode.is({}), e[1] == e[1], e[1] == e[2]"),
+        ["Integer(2)", "Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)"]
+    );
+    let err = rt.eval("t", "return QuestLib.GetTrackedEpisodes()[1]:GetTrackedQuests()").unwrap_err().to_string();
+    assert!(err.contains("Episode:GetTrackedQuests is not implemented (client FUN_14072e210)"), "{err}");
+    let err = rt.eval("t", "return QuestLib.GetTrackedEpisodes(true)").unwrap_err().to_string();
+    assert!(err.contains("by distance is not implemented"), "{err}");
+}
+
+#[test]
+fn untracked_quests_list_only_while_just_accepted_or_botched() {
+    let (rt, units) = runtime();
+    units.set_clock(1000);
+    init(&units, &[], &[], vec![active(102, 2, 0)]);
+    assert_eq!(tracked(&rt), "");
+    // By distance with nothing to list: an empty table, no error.
+    assert_eq!(eval(&rt, "return #QuestLib.GetTrackedEpisodes(true)"), ["Integer(0)"]);
+    // A change to Accepted keeps the entry's flags and lists it for 10 s.
+    state(&units, 102, 1);
+    assert_eq!(tracked(&rt), "6");
+    units.set_clock(1000 + 9_999);
+    assert_eq!(tracked(&rt), "6");
+    units.set_clock(1000 + 10_000);
+    assert_eq!(tracked(&rt), "");
+    // Botched leaves the log but stays listed.
+    state(&units, 102, 4);
+    assert_eq!(units.quest_state(102), 4);
+    assert_eq!(tracked(&rt), "6");
+}
+
+#[test]
+fn contracts_are_left_out() {
+    let (rt, units) = runtime();
+    init(&units, &[], &[], vec![active(104, 1, 0x2)]);
+    assert_eq!(units.episode_state(7), 2);
+    assert_eq!(tracked(&rt), "");
+}
+
+#[test]
+fn episodes_list_in_the_order_they_became_active() {
+    let (rt, units) = runtime();
+    init(&units, &[], &[], vec![]);
+    state(&units, 102, 1);
+    state(&units, 100, 1);
+    assert_eq!(tracked(&rt), "6 5");
+    log(&rt);
+    // A completed quest keeps its category at 2 while required quest 106 is not done: episode 6 stays active but
+    // has no quest to list.
+    state(&units, 102, 3);
+    assert_eq!(units.episode_state(6), 2);
+    assert_eq!(log(&rt), "");
+    assert_eq!(tracked(&rt), "5");
+    // With 106 done (103 and 107 are optional) the episode completes and leaves the active list.
+    state(&units, 106, 3);
+    assert_eq!(log(&rt), "6:2>3");
+    // Taking 102 up again makes it active once more, now after episode 5.
+    state(&units, 102, 1);
+    assert_eq!(log(&rt), "6:3>2");
+    assert_eq!(tracked(&rt), "5 6");
+}
+
+#[test]
+fn categories_and_optional_quests_make_the_episode_state() {
+    let (_rt, units) = runtime();
+    init(&units, &[(100, false)], &[(101, 5)], vec![]);
+    // Quest 100 (category 1) complete, 101 (category 2) mentioned: the highest state below 3.
+    assert_eq!(units.episode_state(5), 1);
+    state(&units, 101, 3);
+    assert_eq!(units.episode_state(5), 3);
+    // Episode 6: 102 and 106 complete, 103 and 107 optional.
+    init(&units, &[(102, false), (106, true)], &[], vec![]);
+    assert_eq!(units.episode_state(6), 3);
+    // A repeatable quest whose record does not count for the period joins the completed set without its episode
+    // being recomputed (it would read 3 if it were).
+    state(&units, 106, 0);
+    assert_eq!(units.episode_state(6), 2);
+    init(&units, &[(106, false)], &[], vec![]);
+    assert_eq!(units.quest_state(106), 3);
+    assert_eq!(units.episode_state(6), 2);
+}
+
+#[test]
+fn an_unlinked_quest_goes_to_episode_one() {
+    let (rt, units) = runtime();
+    init(&units, &[], &[], vec![active(105, 1, 0x2)]);
+    assert_eq!(units.episode_state(1), 2);
+    assert_eq!(tracked(&rt), "1");
+}
+
+#[test]
+fn achieved_needs_every_required_objective() {
+    let (_rt, units) = runtime();
+    // Objective 0 (900) required, 1 (901) optional.
+    init(&units, &[], &[], vec![active(100, 1, 0x2)]);
+    assert_eq!(units.quest_state(100), 1);
+    init(&units, &[], &[], vec![active(100, 1, 0x2 | 1 << 2)]);
+    assert_eq!(units.quest_state(100), 2);
+    // Quest 107: the dynamic objective 902 takes slot 1 (bit 3), and is required.
+    let m = QuestInit {
+        active: vec![QuestInitActive { dynamic_objective_id: 902, ..active(107, 1, 1 << 2) }],
+        ..QuestInit::default()
+    };
+    units.apply(&AnyMessage::QuestInit(m));
+    assert_eq!(units.quest_state(107), 1);
+    init(&units, &[], &[], vec![active(107, 1, 1 << 2 | 1 << 3)]);
+    assert_eq!(units.quest_state(107), 2);
+}
+
+#[test]
+fn an_unknown_quest_ends_quest_init() {
+    let (rt, units) = runtime();
+    log(&rt);
+    init(&units, &[], &[(102, 5), (4000, 5)], vec![active(100, 1, 0x2)]);
+    assert_eq!(units.quest_state(102), 5);
+    assert_eq!(units.quest_state(100), 0);
+    assert!(!units.quest_log().initialized);
+    assert_eq!(eval(&rt, "return QuestLib.IsInitialized()"), ["Boolean(false)"]);
+    assert_eq!(log(&rt), "6:3>1");
+    // 0x035C for an unknown quest changes nothing.
+    state(&units, 4000, 1);
+    assert_eq!(units.quest_state(4000), 0);
+}
+
+#[test]
+fn the_count_leaves_out_contracts_and_quests_without_a_row() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return QuestLib.GetCount()"), ["Integer(0)"]);
+    // 104 is a contract and 555 has no row.
+    init(&units, &[], &[], vec![active(100, 1, 0), active(104, 1, 0), active(105, 1, 0), active(555, 1, 0)]);
+    assert_eq!(eval(&rt, "return QuestLib.GetCount()"), ["Integer(2)"]);
+}
+
+#[test]
+fn categories_are_known_through_their_stated_episodes() {
+    use openstar_lua::quest_log::QuestCategoryRow;
+    use openstar_lua::QuestCategoryLib;
+    let mut d = data();
+    d.categories.insert(1, QuestCategoryRow { title: "Tasks".into(), kind: 0 });
+    d.categories.insert(2, QuestCategoryRow { title: "Story".into(), kind: 1 });
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.register(QuestCategoryLib).unwrap();
+    rt.eval(
+        "t",
+        "require 'QuestLib' QC = require 'QuestCategory' \
+         function Known() local t = {} for _, c in ipairs(QuestLib.GetKnownCategories()) do \
+           local e = {} for _, ep in ipairs(c:GetEpisodes()) do e[#e + 1] = ep:GetId() end \
+           t[#t + 1] = c:GetId() .. '/' .. c:GetTitle() .. '/' .. c:GetCategoryType() .. '/' .. table.concat(e, ',') \
+         end return table.concat(t, ' ') end",
+    )
+    .unwrap();
+    let known = |rt: &LuaRuntime| -> String { rt.lua().load("return Known()").eval().unwrap() };
+    assert_eq!(known(&rt), "");
+    // The contract makes episode 7's category state 2 but is no quest to know it by.
+    init(&units, &[], &[], vec![active(104, 1, 0)]);
+    assert_eq!(known(&rt), "");
+    // Quest 100 (no category: 1) is stated; episode 5's category 2 (quest 101) has no state yet.
+    state(&units, 100, 1);
+    assert_eq!(known(&rt), "1/Tasks/0/5");
+    state(&units, 101, 5);
+    state(&units, 102, 1);
+    assert_eq!(known(&rt), "1/Tasks/0/5,6 2/Story/1/5");
+    assert_eq!(
+        eval(&rt, "local c = QuestLib.GetKnownCategories() return QC.is(c[1]), QC.is(1), c[1] == QuestLib.GetKnownCategories()[1], c[1] == c[2]"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)"]
+    );
+}
+
+#[test]
+fn all_episodes_lists_by_state_then_the_unstarted_with_a_hub() {
+    use openstar_lua::UnitState;
+    let mut d = data();
+    // Episode 5 has a Dominion hub, 6 none, 7 an Exile hub.
+    d.episode_hubs = [(5, (0, 3)), (6, (0, 0)), (7, (4, 0))].into_iter().collect();
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    units.insert(1, UnitState { kind: 20, initial_faction: 166, ..Default::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.eval(
+        "t",
+        "require 'QuestLib' function All(...) local t = {} for _, e in ipairs(QuestLib.GetAllEpisodes(...)) do \
+         t[#t + 1] = e:GetId() end return table.concat(t, ' ') end",
+    )
+    .unwrap();
+    let all = |args: &str| -> String { rt.lua().load(format!("return All({args})")).eval().unwrap() };
+    init(&units, &[], &[], vec![]);
+    assert_eq!(all(""), "");
+    assert_eq!(all("false, true"), "5");
+    state(&units, 100, 1);
+    state(&units, 102, 3);
+    state(&units, 106, 3);
+    // Episode 5 is active, 6 complete; both stay on the state-0 list they started on.
+    assert_eq!(all(""), "5");
+    assert_eq!(all("true"), "5 6");
+    assert_eq!(all("true, true"), "5 6 5");
+}
+
+#[test]
+fn story_kinds_are_the_episode_flags() {
+    let mut d = data();
+    d.episode_flags = [(5, 0x20), (6, 0xc0)].into_iter().collect();
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.eval("t", "require 'QuestLib' E = {} for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do E[e:GetId()] = e end").unwrap();
+    // No player: the unstarted list is filtered out, so start the episodes first.
+    init(&units, &[], &[], vec![]);
+    state(&units, 100, 1);
+    state(&units, 102, 1);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes()) do E[e:GetId()] = e end").unwrap();
+    let flags = "local s = {} for _, id in ipairs({5, 6}) do local e = E[id] \
+        s[#s + 1] = tostring(e:IsWorldStory()) .. tostring(e:IsZoneStory()) .. tostring(e:IsRegionalStory()) end \
+        return table.concat(s, ' ')";
+    assert_eq!(eval(&rt, flags), [r#"String("truefalsefalse falsetruetrue")"#]);
+    assert_eq!(eval(&rt, "return E[5].IsWorldStory(1)"), ["Boolean(false)"]);
+}
+
+#[test]
+fn an_episodes_quests_are_its_stated_ones_less_the_abandoned() {
+    let (rt, units) = runtime();
+    init(&units, &[], &[], vec![active(104, 1, 0)]);
+    state(&units, 102, 1);
+    state(&units, 103, 6);
+    state(&units, 106, 3);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end").unwrap();
+    let quests = |arg: &str| -> String {
+        rt.lua()
+            .load(format!("local t = {{}} for _, q in ipairs(E6:GetAllQuests({arg})) do t[#t + 1] = q:GetId() end return table.concat(t, ' ')"))
+            .eval()
+            .unwrap()
+    };
+    // 103 is abandoned and lacks Quest2 flag 0x4; 107 has no state.
+    assert_eq!(quests(""), "102 106");
+    assert_eq!(quests("1"), "102 106");
+    assert_eq!(quests("'1'"), "102 106");
+    assert_eq!(quests("2"), "");
+}
+
+#[test]
+fn a_quests_getters_read_its_row_and_its_log_entry() {
+    let mut d = data();
+    d.quests.insert(102, QuestRow { con_level: 12, kind: 3, ..quest(&[], 0) });
+    d.quests.insert(105, QuestRow { flags: 0x80_0000, ..quest(&[], 2) });
+    d.texts.insert(102, QuestText {
+        title: "Spy".into(),
+        summary: "Go spy.".into(),
+        completed_summary: "Spied.".into(),
+        completion_override: "Report back.".into(),
+        more_info: [
+            ("Why?".into(), "Because.".into()),
+            ("Who?".into(), "Them.".into()),
+            ("Where?".into(), String::new()),
+            ("When?".into(), "Now.".into()),
+            Default::default(),
+        ],
+        ..QuestText::default()
+    });
+    d.texts.insert(103, QuestText {
+        title: "Look".into(),
+        more_info: [("A".into(), "B".into()), Default::default(), Default::default(), Default::default(), Default::default()],
+        ..QuestText::default()
+    });
+    d.pvp_prefix = "[PvP] ".into();
+    d.categories.insert(1, QuestCategoryRow { title: "Zone".into(), kind: 0 });
+    let (rt, units) = runtime_with(d);
+    init(&units, &[], &[(105, 7)], vec![active(102, 1, 2), active(103, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end \
+                  for _, q in ipairs(E6:GetAllQuests()) do if q:GetId() == 102 then Q102 = q else Q103 = q end end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "return Q102:GetState(), Q102:IsKnown(), Q102:IsInLog(), Q102:IsTracked(), Q103:IsTracked(), Q102:IsIgnored()"),
+        ["Integer(2)", "Boolean(true)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+    // 102 is PvP (type 3); its first episode is 6 (9 has no Episode row); 103 is optional for 6.
+    assert_eq!(
+        eval(&rt, "return Q102:GetTitle(), Q102:GetSummary(), Q102:GetConLevel(), Q102:GetEpisode():GetId(), \
+                   Q102:IsOptionalForEpisode(6), Q103:IsOptionalForEpisode('6'), Q103:IsOptionalForEpisode(5), Q103:GetTitle()"),
+        [
+            "String(\"[PvP] Spy\")",
+            "String(\"Go spy.\")",
+            "Integer(12)",
+            "Integer(6)",
+            "Boolean(false)",
+            "Boolean(true)",
+            "Boolean(false)",
+            "String(\"Look\")"
+        ]
+    );
+    // The more-info pairs stop at the first with an empty text; 105 has no active entry and is not completed.
+    assert_eq!(
+        eval(&rt, "local t = Q102:GetMoreInfoText() return #t, t[1].strSay, t[2].strResponse, Q102:GetCompletedSummary(), \
+                   Q102:GetCompletionObjectiveText(), Q102:GetCompletionObjectiveShortText(), #Q103:GetMoreInfoText()"),
+        ["Integer(2)", "String(\"Why?\")", "String(\"Them.\")", "String(\"Spied.\")", "String(\"Report back.\")", "String(\"\")", "Integer(1)"]
+    );
+    // Category 0 reads as 1; category 2 has no row.
+    assert_eq!(eval(&rt, "return Q102:GetCategory():GetId(), Q102:ShouldHideFromQuestLog()"), ["Integer(1)", "Boolean(false)"]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 1 then E1 = e end end").unwrap();
+    // 105 sits on the task episode, ignored, and hidden from the log.
+    assert_eq!(
+        eval(&rt, "local q = E1:GetAllQuests()[1] return q:GetId(), q:GetState(), q:IsIgnored(), q:IsInLog(), \
+                   q:ShouldHideFromQuestLog(), q:GetCategory(), q:GetEpisode():GetId()"),
+        ["Integer(105)", "Integer(7)", "Boolean(true)", "Boolean(false)", "Boolean(true)", "Nil", "Integer(1)"]
+    );
+}
+
+#[test]
+fn progress_counts_the_required_quests_and_the_completed() {
+    let (rt, units) = runtime();
+    init(&units, &[(106, false)], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end").unwrap();
+    // Episode 6: 102, 999 (no Quest2 row, never linked), 106 (completed); 103 and 107 are optional.
+    assert_eq!(
+        eval(&rt, "local p, q = E6:GetProgress(), E6:GetProgress(2) return p.nTotal, p.nCompleted, q.nTotal, q.nCompleted"),
+        ["Integer(2)", "Integer(1)", "Integer(0)", "Integer(0)"]
+    );
+}
+
+#[test]
+fn an_episodes_texts_and_task_flag_read_its_row() {
+    let mut d = data();
+    d.episode_texts.insert(6, EpisodeText { name: "Six".into(), briefing: "Go.".into(), end_summary: "Done.".into() });
+    d.episode_flags.insert(6, 0x10);
+    let (rt, units) = runtime_with(d);
+    init(&units, &[], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 6 then E6 = e end end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "return E6:GetTitle(), E6:GetDesc(), E6:GetSummary(), E6:IsTaskOnly()"),
+        ["String(\"Six\")", "String(\"Go.\")", "String(\"Done.\")", "Boolean(true)"]
+    );
+}
+
+#[test]
+fn row_and_inactive_getters() {
+    let mut d = data();
+    d.quests.insert(102, QuestRow { kind: 6, min_level: 4, sub_type: 9, repeat_period: 2, flags: 0x8000, ..quest(&[], 0) });
+    d.quests.insert(103, QuestRow { flags: 0x4000, ..quest(&[], 0) });
+    let (rt, units) = runtime_with(d);
+    // 102 Achieved (no objectives), 103 Accepted, 106 Mentioned (5).
+    init(&units, &[], &[(106, 5)], vec![active(102, 2, 0), active(103, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do if e:GetId() == 6 then E6 = e end end \
+                  for _, q in ipairs(E6:GetAllQuests()) do Q = Q or {} Q[q:GetId()] = q end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "local q = Q[102] return q:GetType(), q:GetMinLevel(), q:GetSubType(), q:GetRepeatPeriod(), q:IsBreadcrumb(), \
+                   q:IsPvPQuest(), q:IsContract(), q:CanAbandon(), q:GetContactInfo()"),
+        ["Integer(6)", "Integer(4)", "Integer(9)", "Integer(2)", "Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)", "Nil"]
+    );
+    // 103 has flag 0x4000; 106 is Mentioned.
+    assert_eq!(
+        eval(&rt, "return Q[103]:CanAbandon(), Q[106]:IsMentioned(), Q[106]:IsInactive(), Q[106]:IsIgnored(), Q[103]:IsInactive()"),
+        ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+    let err = rt.eval("t", "return Q[103]:Share()").unwrap_err().to_string();
+    assert!(err.contains("Quest:Share is not implemented"), "{err}");
+}
+
+/// `Quest:GetRewardData` as `"choices | fixed"`, each entry `idReward:eType:...`.
+const DESCRIBE_REWARDS: &str = "function Describe(q) \
+    local function one(e) local s = (e.idReward or '-') .. ':' .. e.eType \
+      if e.itemReward then s = s .. ':item' .. e.itemReward:GetItemId() end \
+      if e.strFactionName then s = s .. ':' .. e.strFactionName end \
+      if e.idObject then s = s .. ':obj' .. e.idObject end \
+      if e.eCurrencyType then s = s .. ':cur' .. e.eCurrencyType end \
+      return s .. ':' .. e.nAmount end \
+    local d = q:GetRewardData() local c, f = {}, {} \
+    for _, e in ipairs(d.arRewardChoices) do c[#c + 1] = one(e) end \
+    for _, e in ipairs(d.arFixedRewards) do f[#f + 1] = one(e) end \
+    return table.concat(c, ' ') .. ' | ' .. table.concat(f, ' ') end";
+
+#[test]
+fn reward_data_offers_the_choices_the_player_can_use_and_sums_reputation() {
+    use openstar_lua::item::{Item2Row, ItemData};
+    use openstar_lua::openstar_rules::FormulaRow;
+    use openstar_lua::quest_log::{QuestDifficultyRow, QuestRewardRow, RewardFaction};
+    use openstar_lua::{LuaQuest, UnitState};
+    use std::collections::HashMap;
+
+    let mut d = QuestData::default();
+    d.quests.insert(200, QuestRow { con_level: 3, difficulty: 1, ..QuestRow::default() });
+    d.quests.insert(201, QuestRow { cash_override: 77, ..QuestRow::default() });
+    d.difficulties.insert(1, QuestDifficultyRow { cash: 10.0, ..QuestDifficultyRow::default() });
+    d.factions.insert(50, RewardFaction { flags: 0, name: "Dominion".into() });
+    d.factions.insert(51, RewardFaction { flags: 1, name: "Hidden".into() });
+    let reward = |id, kind, object, amount, flags| QuestRewardRow { id, kind, object, amount, flags };
+    d.rewards.insert(
+        200,
+        vec![
+            reward(1, 1, 500, 1, 1), // class 2 only: not offered
+            reward(2, 1, 501, 2, 1),
+            reward(3, 1, 500, 1, 3), // flag 0x2: offered anyway
+            reward(4, 2, 50, 100, 0),
+            reward(5, 2, 50, 25, 0),
+            reward(6, 2, 51, 10, 0), // faction flag 0x1
+            reward(7, 3, 2, 40, 0),
+            reward(8, 4, 9, 5, 0), // tradeskill XP: no tradeskills kept
+            reward(9, 1, 999, 1, 0), // no such item
+        ],
+    );
+    d.rewards.insert(201, vec![reward(10, 1, 500, 1, 1), reward(11, 1, 500, 2, 1)]);
+    let rows = [
+        Item2Row { id: 500, class_required: 0b10, ..Item2Row::default() },
+        Item2Row { id: 501, race_required: 0b1, ..Item2Row::default() },
+    ];
+    let items = ItemData::from_rows(&rows, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    let cash = FormulaRow { floats: [2.0, 0.0, 0.0, 0.0, 0.0], ..FormulaRow::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([(0x212, cash)])).with_quest_data(d));
+    units.insert(1, UnitState { class_id: 1, race: 1, ..UnitState::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(items));
+    rt.eval("t", DESCRIBE_REWARDS).unwrap();
+    let g = rt.lua().globals();
+    g.set("Q200", LuaQuest(200)).unwrap();
+    g.set("Q201", LuaQuest(201)).unwrap();
+    g.set("Q202", LuaQuest(202)).unwrap();
+    // Money: 3^2 * 10 + 0.5, truncated.
+    assert_eq!(
+        eval(&rt, "return Describe(Q200)"),
+        ["String(\"2:1:item501:2 3:1:item500:1 | 0:3:cur1:90 7:3:obj2:cur2:40 9:1:1 -:2:Dominion:obj50:125\")"]
+    );
+    // No choice is offered: the first one is. The override is the money.
+    assert_eq!(eval(&rt, "return Describe(Q201)"), ["String(\"10:1:item500:1 | 0:3:cur1:77\")"]);
+    assert_eq!(eval(&rt, "return Describe(Q202)"), ["String(\" | \")"]);
+}
+
+#[test]
+fn reward_xp_scales_by_difficulty_and_level_differential() {
+    use openstar_lua::quest_log::{LevelDifferentialRow, QuestDifficultyRow};
+    use openstar_lua::{LuaQuest, UnitState};
+
+    let mut d = QuestData::default();
+    d.quests.insert(300, QuestRow { con_level: 10, difficulty: 2, ..QuestRow::default() });
+    d.quests.insert(301, QuestRow { con_level: 10, difficulty: 2, xp_override: 55, ..QuestRow::default() });
+    d.quests.insert(302, QuestRow { con_level: 11, difficulty: 2, ..QuestRow::default() });
+    d.quests.insert(303, QuestRow { con_level: 10, difficulty: 9, xp_override: 55, ..QuestRow::default() });
+    d.difficulties.insert(2, QuestDifficultyRow { xp: 1.5, ..QuestDifficultyRow::default() });
+    d.quest_xp_per_level.insert(10, 1000);
+    // Differentials -1 (ID 1), 0 (ID 2) and 1 (ID 3); a quest further above clamps to 1.
+    d.level_differentials = vec![
+        LevelDifferentialRow { id: 1, value: -1, quest_xp: 0.5 },
+        LevelDifferentialRow { id: 2, value: 0, quest_xp: 1.0 },
+        LevelDifferentialRow { id: 3, value: 1, quest_xp: 1.25 },
+    ];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d));
+    units.insert(1, UnitState { level: 5, ..UnitState::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    let g = rt.lua().globals();
+    for q in [300, 301, 302, 303] {
+        g.set(format!("Q{q}"), LuaQuest(q)).unwrap();
+    }
+    // Level 5: +5 clamps to 1 (x1.25); the override wins; con level 11 has no XpPerLevel row; no difficulty row.
+    assert_eq!(
+        eval(&rt, "return Q300:CalcRewardXP(), Q301:CalcRewardXP(), Q302:CalcRewardXP(), Q303:CalcRewardXP()"),
+        ["Integer(1875)", "Integer(55)", "Integer(0)", "Integer(0)"]
+    );
+    // Scaled to level 10: differential 0 (x1.0); at 11, -1 (x0.5).
+    units.update(1, |u| u.scaled_level = 10);
+    assert_eq!(eval(&rt, "return Q300:CalcRewardXP()"), ["Integer(1500)"]);
+    units.update(1, |u| u.scaled_level = 11);
+    assert_eq!(eval(&rt, "return Q300:CalcRewardXP()"), ["Integer(750)"]);
+}
+
+#[test]
+fn context_spells_answer_get_spell_and_a_group_lets_a_quest_be_shared() {
+    use openstar_lua::openstar_wire::{CharacterIdentity, ContextSpellShortcut, GroupInfo, GroupJoined};
+    use openstar_lua::LuaQuest;
+
+    let mut d = data();
+    d.quests.insert(100, QuestRow { share: 1, ..quest(&[900, 901], 0) });
+    d.quests.insert(102, QuestRow { flags: 0x2000, ..quest(&[], 0) });
+    let (rt, units) = runtime_with(d);
+    // 100 Accepted, 101 Accepted, 102 Achieved.
+    init(&units, &[], &[], vec![active(100, 1, 0), active(101, 1, 0), active(102, 2, 0)]);
+    let shortcut = |spell4_id, owner_type, owner_id, add| {
+        units.apply(&AnyMessage::ContextSpellShortcut(ContextSpellShortcut { spell4_id, owner_type, owner_id, add }));
+    };
+    shortcut(4001, 1, 100, true);
+    shortcut(4002, 2, 901, true);
+    shortcut(4003, 1, 102, true);
+    shortcut(4004, 1, 101, true);
+    shortcut(4004, 1, 101, false);
+    let g = rt.lua().globals();
+    for q in [100, 101, 102] {
+        g.set(format!("Q{q}"), LuaQuest(q)).unwrap();
+    }
+    let spells = |code: &str| -> Vec<u32> {
+        rt.eval("t", code)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_userdata().map_or(0, |u| u.borrow::<openstar_lua::buff::LuaSpell>().unwrap().0))
+            .collect()
+    };
+    assert_eq!(
+        spells("return Q100:GetSpell(), Q100:GetSpell(0), Q100:GetSpell(1), Q100:GetSpell(2), Q100:GetSpell(-1), \
+                Q101:GetSpell(), Q102:GetSpell(), Q102:GetSpell(0)"),
+        [4001, 0, 4002, 0, 4001, 0, 4003, 0]
+    );
+    assert_eq!(eval(&rt, "return Q100:CanShare(), Q101:CanShare()"), ["Boolean(false)", "Boolean(false)"]);
+    let me = CharacterIdentity { realm_id: 1, character_id: 1 };
+    let group = GroupInfo { group_id: 7, max_size: 5, leader: me.clone(), ..Default::default() };
+    units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: me, group }));
+    assert_eq!(eval(&rt, "return Q100:CanShare(), Q101:CanShare()"), ["Boolean(true)", "Boolean(false)"]);
+}
+
+#[test]
+fn virtual_items_come_from_the_active_quests_pushes_and_token_objectives() {
+    use openstar_lua::item::VirtualItemRow;
+    use openstar_lua::{ItemData, ItemKindRow, ItemLib};
+    use std::collections::HashMap;
+
+    let mut d = QuestData::default();
+    let token = |item, count, flags| (item, count, flags);
+    let mut q400 = quest(&[910, 911], 0);
+    q400.virtual_items = [token(70, 3, 0b10), token(71, 2, 0b01), token(0, 1, 1), token(73, 0, 0b10)];
+    d.quests.insert(400, q400);
+    let mut q401 = quest(&[], 0);
+    q401.virtual_items = [token(72, 1, 0x40), (0, 0, 0), (0, 0, 0), (0, 0, 0)];
+    d.quests.insert(401, q401);
+    d.objectives.insert(910, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
+    d.objectives.insert(911, QuestObjectiveRow { kind: 32, flags: 0, data: 77 });
+    let (mut rt, units) = runtime_with(d);
+    let mut items = ItemData::from_rows(&[], HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    items.types.insert(5, ItemKindRow { text_id: 500, ..ItemKindRow::default() });
+    items.texts.insert(500, "Quest Item".into());
+    for (id, name) in [(70, 1), (71, 2), (72, 3), (77, 4)] {
+        let row = VirtualItemRow { icon: format!("icon{id}"), item_type: 5, name_text: name, flavor_text: 0 };
+        items.texts.insert(name, format!("Token{id}"));
+        items.virtual_items.insert(id, row);
+    }
+    rt.attach_items(Rc::new(items));
+    rt.register(ItemLib).unwrap();
+    rt.eval("t", "Item = require 'Item'").unwrap();
+    // 400 Accepted with objective 0 complete and 5 of objective 1's tokens; 401 Achieved.
+    let mut a400 = active(400, 1, 1 << 2);
+    a400.objective_counts = vec![0, 5];
+    init(&units, &[], &[], vec![a400, active(401, 2, 0)]);
+    assert_eq!(
+        eval(
+            &rt,
+            "local t = {} for _, v in ipairs(Item.GetVirtualItems()) do \
+             t[#t + 1] = v.strName .. ':' .. v.nCount .. ':' .. v.strIcon .. ':' .. v.eType .. ':' .. v.queOwner:GetId() end \
+             return table.concat(t, ' ')"
+        ),
+        ["String(\"Token70:3:icon70:Quest Item:400 Token77:5:icon77:Quest Item:400 Token72:1:icon72:Quest Item:401\")"]
+    );
+}
+
+#[test]
+fn an_episode_hub_reads_its_location_and_zones() {
+    use openstar_lua::path_episode::{PathData, WorldLocation};
+    use openstar_lua::quest_log::QuestHubRow;
+    use openstar_lua::zone::ZoneRow;
+    use openstar_lua::UnitState;
+    let mut d = data();
+    // Episode 5 has Dominion hub 3 and Exile hub 4 (no `QuestHub.tbl` row); 6 has none.
+    d.episode_hubs = [(5, (4, 3)), (6, (0, 0))].into_iter().collect();
+    d.hubs = [(3, QuestHubRow { location: 70, name: "Camp".into() })].into_iter().collect();
+    let mut path = PathData::default();
+    path.world_locations.insert(70, WorldLocation { position: [1.0, 2.0, 3.0], zone: 12, ..Default::default() });
+    let zone = |name: &str, parent: u32| ZoneRow { name: name.into(), parent, ..Default::default() };
+    let zones = [(12, zone("Hollow", 11)), (11, zone("Glade", 10)), (10, zone("Algoroc", 0))].into_iter().collect();
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([])).with_quest_data(d).with_path_data(path).with_world_zones(zones),
+    );
+    units.insert(1, UnitState { kind: 20, initial_faction: 166, ..Default::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(QuestLogLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    init(&units, &[], &[], vec![]);
+    rt.eval("t", "require 'QuestLib' E = {} for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do E[e:GetId()] = e end")
+        .unwrap();
+    assert_eq!(
+        eval(&rt, "local h = E[5]:GetHub() local p = h:GetLocation() \
+                   return h:GetName(), h:GetSubZoneName(), h:GetWorldZoneName(), h:GetWorldZoneId(), p.x, p.y, p.z, \
+                   h == E[5]:GetHub()"),
+        [
+            "String(\"Camp\")",
+            "String(\"Hollow\")",
+            "String(\"Algoroc\")",
+            "Integer(10)",
+            "Integer(1)",
+            "Integer(2)",
+            "Integer(3)",
+            "Boolean(true)"
+        ]
+    );
+    // An Exile player gets hub 4, which has no row: nil.
+    units.update(1, |u| u.initial_faction = 167);
+    assert_eq!(eval(&rt, "return E[5]:GetHub()"), ["Nil"]);
+}
+
+#[test]
+fn an_episodes_con_level_is_the_lowest_of_its_quests() {
+    let mut d = data();
+    // Episode 6 links 102 (0, taken first), 103 (12, replaces the 0), 106 (9) and 107 (15); 999 has no row.
+    d.quests.insert(103, QuestRow { con_level: 12, ..quest(&[], 0) });
+    d.quests.insert(106, QuestRow { con_level: 9, repeat_period: 1, ..quest(&[], 0) });
+    d.quests.insert(107, QuestRow { con_level: 15, ..quest(&[900, 903], 0) });
+    let (rt, units) = runtime_with(d);
+    assert_eq!(units.episode_con_level(6), 9);
+    assert_eq!(units.episode_con_level(9), 0);
+    init(&units, &[], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 6 then E6 = e end end")
+        .unwrap();
+    assert_eq!(eval(&rt, "return E6:GetConLevel()"), ["Integer(9)"]);
+}
+
+#[test]
+fn an_episodes_colored_difficulty_is_its_level_differential_row() {
+    use openstar_lua::quest_log::LevelDifferentialRow;
+    use openstar_lua::UnitState;
+
+    let mut d = data();
+    d.quests.insert(102, QuestRow { con_level: 7, ..quest(&[], 0) });
+    d.quests.insert(103, QuestRow { con_level: 9, ..quest(&[], 0) });
+    d.quests.insert(106, QuestRow { con_level: 8, repeat_period: 1, ..quest(&[], 0) });
+    d.quests.insert(107, QuestRow { con_level: 8, ..quest(&[900, 903], 0) });
+    d.level_differentials = vec![
+        LevelDifferentialRow { id: 4, value: -1, quest_xp: 0.5 },
+        LevelDifferentialRow { id: 5, value: 0, quest_xp: 1.0 },
+        LevelDifferentialRow { id: 6, value: 2, quest_xp: 1.25 },
+    ];
+    let (rt, units) = runtime_with(d);
+    init(&units, &[], &[], vec![active(102, 1, 0)]);
+    rt.eval("t", "for _, e in ipairs(QuestLib.GetAllEpisodes(true, true)) do if e:GetId() == 6 then E6 = e end end")
+        .unwrap();
+    // No player: nil.
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Nil"]);
+    // Con level 7 at level 7 is 0 (ID 5); at 1, +6 clamps to 2 (ID 6); scaled to 8, -1 (ID 4).
+    units.insert(1, UnitState { level: 7, ..UnitState::default() });
+    units.set_player(Some(1));
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(5)"]);
+    units.update(1, |u| u.level = 1);
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(6)"]);
+    units.update(1, |u| u.scaled_level = 8);
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(4)"]);
+    // A value between the rows (+1 at level 6) names none: ID 1.
+    units.update(1, |u| u.scaled_level = 6);
+    assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(1)"]);
+}

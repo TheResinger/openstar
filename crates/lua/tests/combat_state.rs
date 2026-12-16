@@ -227,3 +227,35 @@ fn lua_getters() {
         ]
     );
 }
+
+#[test]
+fn alternate_target() {
+    let units = store();
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(units.clone());
+    for (name, id) in [("me", PLAYER), ("mob", MOB), ("gone", 999)] {
+        rt.lua().globals().set(name, rt.unit(id).unwrap()).unwrap();
+    }
+    drop(units.drain_ui_events());
+    let v = rt
+        .eval(
+            "t",
+            "local before = mob:GetAlternateTarget() == nil \
+             local bad = gone:SetAlternateTarget(mob) \
+             me:SetAlternateTarget(mob) \
+             return before, bad, mob:GetAlternateTarget() == mob, me:GetAlternateTarget() == mob",
+        )
+        .unwrap();
+    let got: Vec<String> = v.iter().map(|x| format!("{x:?}")).collect();
+    assert_eq!(got, ["Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(true)"]);
+    let names = |units: &Units| units.drain_ui_events().iter().map(|e| e.name).collect::<Vec<_>>();
+    assert_eq!(names(&units), ["AlternateTargetUnitChanged"]);
+
+    // The same unit again: no event. Anything not a known unit clears it.
+    rt.eval("t", "me:SetAlternateTarget(mob)").unwrap();
+    assert!(names(&units).is_empty());
+    rt.eval("t", "me:SetAlternateTarget(gone)").unwrap();
+    assert_eq!(names(&units), ["AlternateTargetUnitChanged"]);
+    let v = rt.eval("t", "return me:GetAlternateTarget() == nil").unwrap();
+    assert_eq!(format!("{:?}", v[0]), "Boolean(true)");
+}

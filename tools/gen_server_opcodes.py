@@ -33,10 +33,17 @@ DONE = {
     0x0637,  # ClientUnitCommands (SetPosition / SetRotation)
     0x009A,  # CastAbilitySlot (headless `cast`)
     0x04DB,  # AbilityButton (headless `press`)
+    0x0001,  # Pong: net answers every server Ping
+    0x015A,  # ResurrectRequest (Unit:Resurrect / headless `rez`)
+    0x0185,  # TargetUnitChanged (GameLib.SetTargetUnit / headless `target`)
+    0x057C,  # LeavePendingRemovalInstance (GameLib.LeavePendingRemovalInstance)
+    0x07CC,  # RequestRewardRotationUpdate (GameLib.RequestRewardUpdate)
+    0x0170,  # SetIgnoreDuelRequests (GameLib.SetIgnoreDuelRequests)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
     0x01C3,  # ChatSend: Say lines without item/quest link formats
+    0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
 }
 
 # Topic groups, first match wins: (title, regex on the spec name).

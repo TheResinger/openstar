@@ -1,0 +1,144 @@
+//! The entitlements the account and the character hold, and `AccountItemLib.GetEntitlementCount`.
+//!
+//! The account's counts live in the account item manager (`*(DAT_140c635f0 + 0x15d0) + 0x98`, 16-byte entries
+//! `{u64 0, u32 id, u32 count}`): 0x0968 AccountEntitlements loads them and 0x0973 AccountEntitlementUpdate
+//! changes one (both through `FUN_1400062c0`). The character's live in the world (`world + 0x7f58`, the same
+//! entries): 0x025E CharacterInitialize's `records_500` loads them and 0x0918 CharacterEntitlementUpdate changes
+//! one (both through `FUN_1403d1e40`). Neither list is ever cleared: an update to an id not held appends it
+//! (`spec/protocol/0x0968-AccountEntitlements.md`, `0x0973`, `0x0918`).
+//!
+//! In the world each upsert fires `AccountEntitlementUpdate` / `CharacterEntitlementUpdate(tEntitlementInfo,
+//! strUnlockAnnouncement, bForLoad)` (`FUN_1404312a0` / `FUN_1404313e0`); the announcement is
+//! "Entitlement Unlocked: $1n" (`LocalizedText` 0xB2C93) over the entitlement's name when a change, not a load,
+//! raised the count of a listed entitlement (`FUN_1403d2200`), and empty otherwise.
+//!
+//! Not yet: the announcement's chat line (`FUN_140003890`, channel 2), the premium manager's
+//! `OnEntitlementUpdated` and the Shared Realm Bank's slot count (`world + 0xf4`, ids 74 / 75).
+
+use mlua::{Lua, Table};
+use openstar_wire::AnyMessage;
+
+use crate::ui_event::EventArg;
+use crate::unit::{units, Units};
+
+/// `LocalizedText` 0xB2C93, "Entitlement Unlocked: $1n" (`FUN_1403d2200`).
+pub const UNLOCK_ANNOUNCEMENT_TEXT: u32 = 0xb2c93;
+
+/// `Entitlement.tbl` `flags` bit 1: not listed to the UI (`FUN_1404e41f0`) nor announced (`FUN_1403d2200`).
+pub const ENTITLEMENT_HIDDEN: u32 = 2;
+
+/// The held entitlements, `(id, count)` in arrival order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Entitlements {
+    /// The account's (`mgr + 0x98`).
+    pub account: Vec<(u32, u32)>,
+    /// The character's (`world + 0x7f58`).
+    pub character: Vec<(u32, u32)>,
+}
+
+/// Sets `id`'s count in `list`, appending it when absent. Returns the count before (0 when appended).
+fn upsert(list: &mut Vec<(u32, u32)>, id: u32, count: u32) -> u32 {
+    match list.iter_mut().find(|(i, _)| *i == id) {
+        Some(e) => std::mem::replace(&mut e.1, count),
+        None => {
+            list.push((id, count));
+            0
+        }
+    }
+}
+
+fn find(list: &[(u32, u32)], id: u32) -> u32 {
+    list.iter().find(|(i, _)| *i == id).map_or(0, |e| e.1)
+}
+
+impl Units {
+    /// `FUN_1403d2140(world, id)` in the world: the character's and the account's counts summed, at most the
+    /// `Entitlement.tbl` row's `maxCount` (no limit without a row or with 0). Before the world
+    /// (`DAT_140c65898` null, taken as no local player) only the account's count, unclamped (`FUN_1404e4ea0`).
+    pub fn entitlement_count(&self, id: u32) -> u32 {
+        let e = self.entitlements.borrow();
+        let account = find(&e.account, id);
+        if self.player().is_none() {
+            return account;
+        }
+        let max = match self.account_item_tables.entitlements.get(&id) {
+            Some(row) if row.max_count != 0 => row.max_count,
+            _ => u32::MAX,
+        };
+        account.wrapping_add(find(&e.character, id)).min(max)
+    }
+
+    /// The account's own count of `id` (`mgr + 0x98`), 0 when not held.
+    pub fn account_entitlement(&self, id: u32) -> u32 {
+        find(&self.entitlements.borrow().account, id)
+    }
+
+    /// The held entitlements.
+    pub fn entitlements(&self) -> Entitlements {
+        self.entitlements.borrow().clone()
+    }
+
+    /// 0x0968 / 0x0973 (`FUN_1400062c0`) and 0x0918 (`FUN_1403d1e40`); `fire_events` false before the world,
+    /// where the world addons' events are not raised. Returns whether `msg` was one.
+    pub(crate) fn apply_entitlement(&self, msg: &AnyMessage, fire_events: bool) -> bool {
+        match msg {
+            AnyMessage::AccountEntitlements(m) => {
+                for e in &m.entries {
+                    self.upsert_entitlement(false, e.entitlement_id, e.count, true, fire_events);
+                }
+            }
+            AnyMessage::AccountEntitlementUpdate(m) => {
+                self.upsert_entitlement(false, m.entitlement_id, m.count, false, fire_events)
+            }
+            AnyMessage::CharacterEntitlementUpdate(m) => {
+                self.upsert_entitlement(true, u32::from(m.entitlement_id), m.count, false, fire_events)
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// 0x025E's `records_500`: the character's entitlements, each through `FUN_1403d1e40` as a load.
+    pub(crate) fn load_character_entitlements(&self, records: &[openstar_wire::IdValue32]) {
+        for r in records {
+            self.upsert_entitlement(true, u32::from(r.id), r.value, true, true);
+        }
+    }
+
+    fn upsert_entitlement(&self, character: bool, id: u32, count: u32, load: bool, fire_events: bool) {
+        let before = {
+            let mut e = self.entitlements.borrow_mut();
+            upsert(if character { &mut e.character } else { &mut e.account }, id, count)
+        };
+        if !fire_events {
+            return;
+        }
+        let announcement = if !load && before < count { self.unlock_announcement(id) } else { String::new() };
+        let info = EventArg::Table(vec![("nEntitlementId", EventArg::Int(id.into())), ("nCount", EventArg::Int(count.into()))]);
+        let event = if character { "CharacterEntitlementUpdate" } else { "AccountEntitlementUpdate" };
+        self.fire(event, vec![info, EventArg::Str(announcement), EventArg::Bool(load)]);
+    }
+
+    /// `FUN_1403d2200`: the announcement for a listed entitlement, empty for a hidden one or one without a row.
+    fn unlock_announcement(&self, id: u32) -> String {
+        match self.account_item_tables.entitlements.get(&id) {
+            Some(row) if row.flags & ENTITLEMENT_HIDDEN == 0 => {
+                let format = self.ui_texts.get(&UNLOCK_ANNOUNCEMENT_TEXT).map_or("", String::as_str);
+                crate::pregame::weasel(format, &[row.name.clone()])
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+/// `AccountItemLib.GetEntitlementCount(id)` (`FUN_1404e4ea0`): [`Units::entitlement_count`], 0 with no store. A
+/// non-number id counts as 0.
+pub(crate) fn add_entitlement_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "GetEntitlementCount",
+        lua.create_function(|lua, id: mlua::Value| {
+            let id = crate::quest_log::number_arg(&id);
+            Ok(units(lua).map_or(0, |u| u.entitlement_count(id)))
+        })?,
+    )
+}

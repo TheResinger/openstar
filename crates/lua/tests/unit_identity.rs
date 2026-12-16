@@ -97,3 +97,147 @@ fn a_missing_unit_answers_as_the_client_does() {
         ["Nil", "Nil", "Integer(0)", "Integer(0)", "String(\"\")"]
     );
 }
+
+// FUN_14045ba60: a unit without a creature record (a player, or a creature whose Creature2 row is not known) ranks 1;
+// a missing unit raises.
+#[test]
+fn a_unit_without_a_creature_record_ranks_1() {
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    for id in [0x10, 0x20] {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        assert_eq!(eval(&rt, "return U:GetRank()"), ["Integer(1)"]);
+    }
+    rt.lua().globals().set("U", LuaUnit(0x99)).unwrap();
+    let err = rt.eval("t", "return U:GetRank()").unwrap_err().to_string();
+    assert!(err.contains("invalid unit"), "{err}");
+}
+
+// FUN_1406568b0 / FUN_14064a260 without a creature record: not rare, no archetype; a missing unit raises / nil.
+#[test]
+fn rarity_and_archetype_without_a_record() {
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    rt.lua().globals().set("U", LuaUnit(0x10)).unwrap();
+    assert_eq!(eval(&rt, "return U:IsRare(), U:IsElite(), U:GetArchetype()"), ["Boolean(false)", "Boolean(false)", "Nil"]);
+    rt.lua().globals().set("U", LuaUnit(0x99)).unwrap();
+    assert_eq!(eval(&rt, "return U:GetArchetype()"), ["Nil"]);
+    for call in ["return U:IsRare()", "return U:IsElite()"] {
+        let err = rt.eval("t", call).unwrap_err().to_string();
+        assert!(err.contains("invalid unit"), "{err}");
+    }
+}
+
+#[test]
+fn certain_death_against_the_players_level() {
+    use openstar_lua::openstar_rules::FormulaRow;
+    // GameFormula 1317 pulling the player's item level all the way to its level.
+    let pull = FormulaRow { floats: [1.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([(1317, pull)])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    let check = |id| {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        eval(&rt, "return U:IsCertainDeath()")
+    };
+    // No local player yet.
+    assert_eq!(check(0x20), ["Nil"]);
+    units.set_player(Some(0x10));
+    // A player-controlled unit and a missing one: nil.
+    assert_eq!(check(0x10), ["Nil"]);
+    assert_eq!(check(0x99), ["Nil"]);
+    // No items and no creature tables: the player's level against the creature's.
+    units.update(0x10, |u| u.level = 10);
+    units.update(0x20, |u| u.level = 10);
+    assert_eq!(check(0x20), ["Boolean(true)"]);
+    units.update(0x20, |u| u.level = 9);
+    assert_eq!(check(0x20), ["Boolean(false)"]);
+}
+
+#[test]
+fn a_pet_names_its_owner() {
+    use openstar_lua::openstar_wire::RegisterUnitScanBot;
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    let bot = |owner| RegisterUnitKindBody::ScanBot(RegisterUnitScanBot { owner_unit_id: owner, ..Default::default() });
+    register(&units, 0x20, bot(0x10));
+    register(&units, 0x21, bot(0x99));
+    let owner = |id| {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        eval(&rt, "local o = U:GetUnitOwner() return o and o:GetName()")
+    };
+    assert_eq!(owner(0x20), ["String(\"Unknown\")"]);
+    // An unknown owner, a unit of another kind, a missing unit.
+    assert_eq!(owner(0x21), ["Nil"]);
+    assert_eq!(owner(0x10), ["Nil"]);
+    assert_eq!(owner(0x77), ["Nil"]);
+}
+
+#[test]
+fn player_character_level_and_ride_queries() {
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    register(&units, 0x30, creature(100));
+    units.set_player(Some(0x10));
+    units.update(0x10, |u| u.level = 10);
+    units.update(0x20, |u| {
+        u.level = 12;
+        u.scaled_level = 14;
+    });
+    // 0x30 is a mount the player rides.
+    units.update(0x30, |u| u.kind = 7);
+    units.update(0x10, |u| u.riding = (0x30, 0, 0));
+    let g = rt.lua().globals();
+    g.set("P", LuaUnit(0x10)).unwrap();
+    g.set("C", LuaUnit(0x20)).unwrap();
+    g.set("M", LuaUnit(0x30)).unwrap();
+    g.set("X", LuaUnit(0x99)).unwrap();
+    assert_eq!(
+        eval(&rt, "return P:IsThePlayer(), C:IsThePlayer(), P:IsACharacter(), C:IsACharacter(), X:IsACharacter()"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+    // The other's effective level minus this one's; nil with a missing unit.
+    assert_eq!(
+        eval(&rt, "return P:GetLevelDifferential(C), C:GetLevelDifferential(P), P:GetLevelDifferential(X)"),
+        ["Integer(4)", "Integer(-4)", "Nil"]
+    );
+    assert_eq!(eval(&rt, "return P:GetVehicle() == M, P:GetUnitMount() == M, C:GetVehicle()"), [
+        "Boolean(true)",
+        "Boolean(true)",
+        "Nil"
+    ]);
+    // A vehicle (kind 3) is no mount.
+    units.update(0x30, |u| u.kind = 3);
+    assert_eq!(eval(&rt, "return P:GetVehicle() == M, P:GetUnitMount()"), ["Boolean(true)", "Nil"]);
+    // No creature tables: no group value, soft kill, not scaled; no group: not in yours.
+    assert_eq!(
+        eval(&rt, "return C:GetGroupValue(), C:IsSoftKill(), C:IsScaled(), C:IsInYourGroup(), X:IsSoftKill()"),
+        ["Integer(0)", "Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)"]
+    );
+}
+
+#[test]
+fn the_effective_item_level_is_the_players_average() {
+    use openstar_lua::openstar_rules::creature::average_item_level;
+    let (rt, units) = runtime();
+    register(&units, 0x10, RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()));
+    register(&units, 0x20, creature(100));
+    units.set_player(Some(0x10));
+    units.update(0x10, |u| u.level = 12);
+    let read = |id| {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        eval(&rt, "return U:GetEffectiveItemLevel()")
+    };
+    // Nothing equipped: the average FUN_1403a7c50 gives with no items.
+    let expected = average_item_level(Vec::new(), &HashMap::new(), 12);
+    rt.lua().globals().set("U", LuaUnit(0x10)).unwrap();
+    rt.lua().globals().set("X", f64::from(expected)).unwrap();
+    assert_eq!(eval(&rt, "return U:GetEffectiveItemLevel() == X"), ["Boolean(true)"]);
+    // Any other unit reads 0; a missing one nil.
+    assert_eq!(read(0x20), ["Integer(0)"]);
+    assert_eq!(read(0x99), ["Nil"]);
+}

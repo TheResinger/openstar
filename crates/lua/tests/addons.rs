@@ -122,6 +122,49 @@ fn dependencies_order_onload_and_report_missing() {
     let addons = rt.addons();
     assert_eq!(addons[b].status, AddonStatus::Running);
     assert_eq!(addons[c].status, AddonStatus::DependencyError);
+    assert!(
+        addons[c].errors.iter().any(|e| e == "Error in Nope: Package not found"),
+        "{:?}",
+        addons[c].errors
+    );
+}
+
+#[test]
+fn on_dependency_error_returning_true_loads_the_addon() {
+    // Nameplates names "Tooltips" but the addon is "ToolTips"; its
+    // OnDependencyError returns true and it loads anyway (FUN_1401852b0).
+    let files = Files::new(&[
+        ("UI/T/toc.xml", &toc("ToolTips", &["t.lua"])),
+        (
+            "UI/T/t.lua",
+            r#"Log = Log or {}
+               local T = {}
+               function T:OnLoad() Log[#Log + 1] = "T:OnLoad" end
+               Apollo.RegisterAddon(T)"#,
+        ),
+        ("UI/N/toc.xml", &toc("N", &["n.lua"])),
+        (
+            "UI/N/n.lua",
+            r#"Log = Log or {}
+               local N = {}
+               function N:OnLoad() Log[#Log + 1] = "N:OnLoad" end
+               function N:OnDependencyError(dep, err)
+                   Log[#Log + 1] = "N:" .. dep .. ":" .. err
+                   return true
+               end
+               Apollo.RegisterAddon(N, false, "", { "Tooltips", "ToolTips" })"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/T").unwrap();
+    let n = rt.add_addon(&files.source(), "UI/N").unwrap();
+    rt.load_addons();
+
+    assert_eq!(
+        global::<String>(&rt, "table.concat(Log, ',')"),
+        "T:OnLoad,N:Tooltips:Package not found,N:OnLoad"
+    );
+    assert_eq!(rt.addons()[n].status, AddonStatus::Running);
 }
 
 #[test]
@@ -142,6 +185,30 @@ fn script_error_stops_addon_and_is_recorded() {
 }
 
 #[test]
+fn get_addon_returns_the_first_registered_table() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"First = { n = 1 } Second = { n = 2 }
+               Apollo.RegisterAddon(First)
+               Apollo.RegisterAddon(Second)"#,
+        ),
+        ("UI/B/toc.xml", &toc("B", &["b.lua"])),
+        ("UI/B/b.lua", "Loaded = true"),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.add_addon(&files.source(), "UI/B").unwrap();
+    rt.load_addons();
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('A') == First"));
+    // Case-sensitive, and nil for an addon that registered nothing or does not exist.
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('a') == nil"));
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('B') == nil"));
+    assert!(global::<bool>(&rt, "Apollo.GetAddon('Nope') == nil and Apollo.GetAddon() == nil"));
+}
+
+#[test]
 fn handler_errors_are_contained_and_listed_by_get_addon_info() {
     let files = Files::new(&[
         ("UI/A/toc.xml", &toc("A", &["a.lua"])),
@@ -150,8 +217,12 @@ fn handler_errors_are_contained_and_listed_by_get_addon_info() {
             r#"local A = {}
                function A:OnLoad()
                    Apollo.RegisterEventHandler("Ping", "OnPing", self)
+                   -- No such method and no such global: skipped without an error (FUN_1400f3040).
                    Apollo.RegisterEventHandler("Ping", "Missing", self)
+                   -- A field that is not a function is still called, which fails.
+                   Apollo.RegisterEventHandler("Ping", "NotAFunction", self)
                end
+               A.NotAFunction = 5
                function A:OnPing() error("handler failed") end
                Apollo.RegisterAddon(A)
                Calls = 0
@@ -315,6 +386,59 @@ fn util_promise_delay_pattern_works() {
 }
 
 #[test]
+fn apollo_timer_set_and_catch_up() {
+    // CastBar's `timer:Set(0.033, true, false)`: the third argument is the catch-up flag (FUN_140133810).
+    let rt = runtime();
+    rt.lua()
+        .load(
+            r#"N, M, S = 0, 0, 0
+               local a = { Cb = function() N = N + 1 end }
+               local b = { Cb = function() M = M + 1 end }
+               local c = { Cb = function() S = S + 1 end }
+               A = ApolloTimer.Create(1.0, true, "Cb", a)
+               B = ApolloTimer.Create(1.0, true, "Cb", b)
+               B:Set(1.0, true, false)
+               -- A non-boolean flag is true; Set keeps the callback.
+               C = ApolloTimer.Create(5.0, false, "Cb", c)
+               C:Set(1.0, nil, "OnMaximumReached")"#,
+        )
+        .exec()
+        .unwrap();
+    // 3.5 periods in one frame: with catch-up 3 calls, without 1.
+    rt.update(3.5);
+    assert_eq!(global::<i64>(&rt, "N"), 3);
+    assert_eq!(global::<i64>(&rt, "M"), 1);
+    assert_eq!(global::<i64>(&rt, "S"), 3);
+    // A keeps the half period, B starts afresh.
+    rt.update(0.6);
+    assert_eq!(global::<i64>(&rt, "N"), 4);
+    assert_eq!(global::<i64>(&rt, "M"), 1);
+    // Start on a running timer does not reset it (FUN_140133080).
+    rt.lua().load("B:Start()").exec().unwrap();
+    rt.update(0.5);
+    assert_eq!(global::<i64>(&rt, "M"), 2);
+}
+
+#[test]
+fn global_anchors() {
+    let rt = runtime();
+    rt.lua()
+        .load(
+            r#"Apollo.SetGlobalAnchor("CastingBarBottom", 0.0, -120.7, true)
+               Apollo.SetGlobalAnchor("CastingBarBottom", 1.0, -90, false)
+               Apollo.SetGlobalAnchor("CenterTextBottom", 0.5, -40)
+               Apollo.SetGlobalAnchor("CenterTextBottom", 0.0, -60)
+               Apollo.SetGlobalAnchor("", 0, 0, true)"#,
+        )
+        .exec()
+        .unwrap();
+    // A false flag leaves an existing anchor alone; a missing one counts as true.
+    assert_eq!(rt.global_anchor("CastingBarBottom"), Some((0.0, -120)));
+    assert_eq!(rt.global_anchor("CenterTextBottom"), Some((0.0, -60)));
+    assert_eq!(rt.global_anchor(""), None);
+}
+
+#[test]
 fn strings_cvars_and_keys() {
     let rt = runtime();
     rt.set_strings([("CRB_Yes".to_string(), "Yes".to_string())]);
@@ -379,4 +503,41 @@ fn apollo_color_forms() {
         &rt,
         "ApolloColor.is(ApolloColor.new('x')) and not ApolloColor.is({})"
     ));
+}
+
+#[test]
+fn window_class_globals_carry_their_enums() {
+    let rt = runtime();
+    assert!(global::<bool>(&rt, "ZoneMapWindow.CodeEnumDisplayMode.SuperPanning == 1"));
+    assert!(global::<bool>(&rt, "ZoneMapWindow.CodeEnumDisplayMode.SolarSystem == 6"));
+    assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixRewardType.AbilityUnlock == 4"));
+    assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixNodeVisualType.Mixed == 4"));
+    assert!(global::<bool>(&rt, "MatrixWindow.CodeEnumPrimalMatrixNodeState.Completed == 3"));
+}
+
+#[test]
+fn update_fires_next_frame_and_every_fourth_frame_count() {
+    let files = Files::new(&[
+        ("UI/A/toc.xml", &toc("A", &["a.lua"])),
+        (
+            "UI/A/a.lua",
+            r#"Frames, Counts = 0, {}
+               local A = {}
+               function A:OnLoad()
+                   Apollo.RegisterEventHandler("NextFrame", "OnNextFrame", self)
+                   Apollo.RegisterEventHandler("FrameCount", "OnFrameCount", self)
+               end
+               function A:OnNextFrame(...) Frames = Frames + 1 + select('#', ...) * 100 end
+               function A:OnFrameCount(n) Counts[#Counts + 1] = n end
+               Apollo.RegisterAddon(A)"#,
+        ),
+    ]);
+    let rt = runtime();
+    rt.add_addon(&files.source(), "UI/A").unwrap();
+    rt.load_addons();
+    for _ in 0..9 {
+        rt.update(0.016);
+    }
+    assert_eq!(global::<i64>(&rt, "Frames"), 9, "once a frame, with no arguments");
+    assert_eq!(global::<String>(&rt, "table.concat(Counts, ',')"), "4,8");
 }

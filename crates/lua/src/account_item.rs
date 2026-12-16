@@ -6,7 +6,14 @@
 //! the system is `Hybrid` (1), its highest tier 1 and its premium currency 11. The tier is 0x097F's
 //! (`FUN_140436ec0`), 255 until it arrives.
 //!
-//! Not yet: entitlements, account items, reward properties and the daily login rewards.
+//! `GetPendingAccountItemGroups` reads the pending items `account_inventory` keeps.
+//!
+//! `GetEntitlementCount` reads the entitlements `entitlement` keeps.
+//!
+//! Not yet: the other entitlement natives (`GetAccountEntitlement(s)`, `GetCharacterEntitlement(s)`,
+//! `GetEntitlementInfo`).
+
+use std::rc::Rc;
 
 use mlua::{Lua, Table};
 use openstar_wire::AccountTier;
@@ -56,14 +63,21 @@ impl Units {
                 self.premium_tier.set(m.tier);
                 true
             }
-            _ => false,
+            other => {
+                self.apply_account_inventory(other, false)
+                    || self.apply_entitlement(other, false)
+                    || self.apply_generic_unlock(other, false)
+            }
         }
     }
 }
 
 /// `AccountItemLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
-pub struct AccountItemLib;
+pub struct AccountItemLib {
+    /// The host's session info, whose wall clock `GetPendingAccountItemGroups` reads (`giftReturnTimeRemaining`).
+    pub info: Option<Rc<crate::GameInfo>>,
+}
 
 impl ApiModule for AccountItemLib {
     fn name(&self) -> &'static str {
@@ -95,6 +109,40 @@ impl ApiModule for AccountItemLib {
                 Ok(crate::money::Money::account(currency, amount as i64))
             })?,
         )?;
+        // FUN_1404e2120: always a table, `{}` before 0x0979 (`account_inventory`).
+        let info = self.info.clone();
+        t.set(
+            "GetPendingAccountItemGroups",
+            lua.create_function(move |lua, ()| {
+                let now = info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()));
+                match units(lua) {
+                    Some(u) => crate::account_inventory::pending_groups(lua, &u, now),
+                    None => lua.create_table(),
+                }
+            })?,
+        )?;
+        // FUN_1404e3e10: `{}` outside the world (`account_inventory`).
+        t.set(
+            "GetAccountItems",
+            lua.create_function(|lua, ()| match units(lua) {
+                Some(u) => crate::account_inventory::account_items(lua, &u),
+                None => lua.create_table(),
+            })?,
+        )?;
+        // FUN_1404e7500: the reward property (`reward_property`), nothing outside the world.
+        t.set(
+            "GetPlayerRewardProperty",
+            lua.create_function(|lua, (property, object): (Option<i64>, Option<i64>)| {
+                let Some(u) = units(lua) else { return Ok(None) };
+                let property = property.unwrap_or(40) as u32;
+                crate::reward_property::player_reward_property(lua, &u, property, object.unwrap_or(0) as u32).map(Some)
+            })?,
+        )?;
+        let info = self.info.clone();
+        crate::daily_login::add_daily_login_natives(lua, &t, move || {
+            info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()))
+        })?;
+        crate::entitlement::add_entitlement_natives(lua, &t)?;
         crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;
         Ok(t)
     }

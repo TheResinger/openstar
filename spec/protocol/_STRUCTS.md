@@ -210,10 +210,10 @@ One half-precision float, as an array element (the scale key list reads `count` 
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 32 | u32 | `unknown_0` | read by GetGameExitInfo as a number stored under the Lua key at 0x140b41be8 (key text not read) |
-| 1 | 32 | u32 | `unknown_4` |  |
-| 2 | 120 bytes | u8[120] | `unknown_8` | raw bytes (FUN_140337160, unaligned). GetGameExitInfo walks 8-byte entries from here and adds one Lua row per non-zero entry; entry layout not derived |
-| 3 | 152 bytes | u8[152] | `unknown_80` | raw bytes; not derived |
+| 0 | 32 | u32 | `unknown_0` | `tSignatureBonuses.nXp` in GetGameExitInfo (FUN_140701bd0; key `L"nXp"` at 0x140b41be8) `[code]` |
+| 1 | 32 | u32 | `unknown_4` | candidate `tSignatureBonuses.nElderPoints`: the call storing that key lost its arguments in the decompilation `[unproven]` |
+| 2 | 120 bytes | u8[120] | `unknown_8` | 15 little-endian u64 amounts, entry `i` the bonus in currency type `i`; GetGameExitInfo gives each non-zero one as `tSignatureBonuses.tCurrencies[i]` (a `Game.Money` of type `i`) `[code]` |
+| 3 | 152 bytes | u8[152] | `unknown_80` | 19 little-endian u64 amounts, entry `i` the bonus in account currency `i`; each non-zero one becomes `tSignatureBonuses.tAccountCurrencies[i]` (a `Game.Money` of type 15 with account currency `i`) `[code]` |
 
 ## DestroyEventInfo
 
@@ -1771,6 +1771,15 @@ Inline reader in `FUN_1400a0430` (`0x1400a04b8..0x1400a04cf`), fixed 69 bits, in
 | 0 | 5 | bits | `currency_type` | `AccountCurrencyType.tbl` ID (`+0x00`, `4..18`; types `1..3` are ignored by `FUN_140005600` because their balances are counted from bound `AccountItem`s in `mgr+0x68`) |
 | 1 | 64 | u64 | `amount` | integer balance (`+0x08`; note `ProtoBucks = 11` and `Omnibits = 6` have `1:1` integer-to-display units) |
 
+## AccountEntitlement
+
+Read inline by `FUN_140080710` (two `FUN_14006c090(.., 0x20)` per element), fixed 64 bits, in-memory size `0x08`; the same layout as the body of [0x0973 AccountEntitlementUpdate](0x0973-AccountEntitlementUpdate.md) (`FUN_14007a040`). Element of [0x0968 AccountEntitlements](0x0968-AccountEntitlements.md); upserted into `mgr+0x98` by `FUN_1400062c0`. Added 2026-12-15.
+
+| # | bits | type | name | meaning |
+|---|---|---|---|---|
+| 0 | 32 | u32 | `entitlement_id` | `Entitlement.tbl` ID (`+0x00`) |
+| 1 | 32 | u32 | `count` | account entitlement count (`+0x04`); `0` = not held / cleared |
+
 ## AccountItemCooldown
 
 `read FUN_14007a040`, fixed 64 bits, in-memory size `0x08`. Element of [0x0969 AccountItemCooldowns](0x0969-AccountItemCooldowns.md) and body of [0x0974 AccountItemCooldownUpdate](0x0974-AccountItemCooldownUpdate.md); stored into `mgr+0x88` by `FUN_1400051c0` / `FUN_1400061e0`. Added 2026-11-18; see [_STORE.md](_STORE.md).
@@ -1787,7 +1796,7 @@ Inline reader in `FUN_1400a0430` (`0x1400a04b8..0x1400a04cf`), fixed 69 bits, in
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 64 | u64 | `guid` | unique 64-bit bound account-item instance ID (`+0x00` -> `rec+0x00`, Lua `index`, echoed in C2S [0x0839 TakeAccountItem](0x0839-TakeAccountItem.md) and S2C [0x097C AccountItemRemove](0x097C-AccountItemRemove.md)) |
-| 1 | 32 | u32 | `account_item_id` | `AccountItem.tbl` ID (`+0x08` -> `rec+0x08` row ptr) |
+| 1 | 32 | u32 | `account_item_id` | `AccountItem.tbl` ID (`+0x08` -> `rec+0x08`, the ID itself: `FUN_1404e2120` looks the row up from it) |
 | 2 | 5 | bits | `unknown_0c` | 5-bit value (`+0x0c` -> `rec+0x10`); unread by `FUN_1404e3e10` (candidate: purchase `AccountCurrencyType` or source tag; `0` safe) |
 | 3 | 1 | bits | `unknown_10` | 1-bit flag (`+0x10` -> `rec+0x14`); unread by `FUN_1404e3e10` (`0` safe) |
 | 4 | struct | ItemCharacterIdentity | `identity` | `{14-bit realm_id, u64 character_id}` (`+0x18..+0x27` -> `rec+0x18..+0x27`, `FUN_1400852f0`; `{0, 0}` for normal account-wide bound items) |
@@ -1915,8 +1924,8 @@ Inline in `read FUN_14008eb30`, fixed 46 bits (`0x2e`), in-memory size `0x08`. E
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 32 | f32 | `x` | first map/world coordinate (`+0x00`, `FUN_14006c1c0`) |
-| 1 | 32 | f32 | `z` | second map/world coordinate (`+0x04`, `FUN_14006c1c0`) |
+| 0 | 32 | f32 | `x` | multiplicative scale on a hazard's meter max (`+0x00`, `FUN_14006c1c0`; read by `FUN_1404a60e0`) |
+| 1 | 32 | f32 | `z` | additive offset on a hazard's meter max (`+0x04`, `FUN_14006c1c0`; read by `FUN_1404a60e0`) |
 | 2 | 1 | bool | `flag` | 1-bit marker flag (`+0x08`) |
 
 ## CharacterTitleEntry
@@ -1926,9 +1935,9 @@ Inline in `read FUN_14008eb30`, fixed 46 bits (`0x2e`), in-memory size `0x08`. E
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 14 | bits | `title_id` | `CharacterTitle.tbl` row ID (`+0x00`, `maxid = 1236`, stored at `entry + 0x08`) |
-| 1 | 1 | bool | `flag_04` | 1-bit state flag (`+0x04`, stored at `entry + 0x14`) |
-| 2 | 1 | bool | `revoked` | `1` = revoked/unusable (`+0x08`, stored at `entry + 0x18` / `tree_node + 0x3c`, matching `revoked = 1` in `0x018A`) |
-| 3 | 32 | u32 | `lifetime_remaining_ms` | remaining title lifetime in milliseconds (`+0x0c`, stored at `entry + 0x10`; `0` = permanent) |
+| 1 | 1 | bool | `flag_04` | `+0x04`, stored at `entry + 0x14` (`tree_node + 0x3c`): the bit 0x018A's revoke sets; while set the title is unusable (`FUN_1403d6d10`) |
+| 2 | 1 | bool | `revoked` | `+0x08`, stored at `entry + 0x18` (`tree_node + 0x40`). Despite the name, `FUN_1403d6d10` reads it as what lets a title with a `scheduleId` be used; 0x018A's revoke sets field 1, not this one (`FUN_140615f20`, `FUN_1403ca390`) |
+| 3 | 32 | u32 | `lifetime_remaining_ms` | remaining title lifetime in milliseconds (`+0x0c`, stored at `entry + 0x10`, with the client clock at arrival at `entry + 0x0c`; only read when the row's `lifeTimeSeconds` is non-zero) |
 
 ## ChallengeEntry
 
@@ -2283,22 +2292,22 @@ Inline in `read FUN_14007bfb0`, fixed 35 bits (`0x23`), in-memory size `0x08`. E
 
 ## CharacterFriendEntry
 
-`read FUN_14009bd70`, `wstring` + 146 bits, in-memory size 0x28. Element of [0x03BE FriendshipSnapshot](0x03BE-FriendshipSnapshot.md) and body of [0x03B5 FriendshipAdded](0x03B5-FriendshipAdded.md) (`read FUN_14009bf00`); stored in `world + 0x6aa0` and exposed by `FriendshipLib.GetList` / `GetById` (`FUN_1405da9f0` / `FUN_1405dab80`). Added 2026-11-18.
+`read FUN_14009bd70`, `wstring` + 146 bits, in-memory size 0x28. Element of [0x03BE FriendshipSnapshot](0x03BE-FriendshipSnapshot.md) and body of [0x03B5 FriendshipAdded](0x03B5-FriendshipAdded.md) (`read FUN_14009bf00`); copied by `FUN_1405da9f0` into a `0x118`-byte entry on the list at `world + 0x6a90` and exposed by `FriendshipLib.GetList` / `GetById` (`FUN_1405dab80`). Added 2026-11-18; corrected 2026-12-14 (list address; Lua `nId` is the client counter the entry gets at `+0x08`, not this uuid).
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 64 | u64 | `friendship_uuid` | 64-bit social entry ID (`+0x00`, Lua `nId`; values `< 0x0001000000000000` set Lua `bTemporary = true`, e.g. session-only ignore/rival) |
+| 0 | 64 | u64 | `friendship_uuid` | 64-bit social entry ID (`+0x00`, also entry `+0x00`; values `< 0x0001000000000000` set Lua `bTemporary = true`, e.g. session-only ignore/rival) |
 | 1 | struct | ItemCharacterIdentity | `character` | target `(realm_id, character_id)` (`+0x08..+0x17`, resolved via character name cache `0x0597`/`0x0599`) |
 | 2 | str | wstring | `note` | player's note for this friend/ignore/rival (`+0x18`, Lua `strNote`) |
 | 3 | 4 | bits | `friendship_type` | relationship bitmask/enum (`+0x20`: `0` = Friend (`bFriend`), `1` = Ignore (`bIgnore`), `3` = Rival (`bRival`), `4` = Friend + Rival (`bFriend` & `bRival`)) |
 
 ## CharacterFriendInvite
 
-`read FUN_14009bfd0`, two `wstring`s + 202 bits, in-memory size 0x40. Element of [0x03BA FriendshipInvitesSnapshot](0x03BA-FriendshipInvitesSnapshot.md); stored in `world + 0x6b08` by `FUN_1405e05d0` and exposed by `FriendshipLib.GetInviteList` (`FUN_1405db4d0` / `FUN_1405db6b0`). Added 2026-11-18.
+`read FUN_14009bfd0`, two `wstring`s + 202 bits, in-memory size 0x40. Element of [0x03BA FriendshipInvitesSnapshot](0x03BA-FriendshipInvitesSnapshot.md); copied by `FUN_1405db4d0` (from `FUN_1405e05d0`) into an `0x80`-byte invite on the list at `world + 0x6a98` and exposed by `FriendshipLib.GetInviteList` (`FUN_1405db6b0`). Added 2026-11-18; corrected 2026-12-14 (list address; Lua `nId` is the client counter at invite `+0x00`, the uuid sits at `+0x10`; `fDaysUntilExpired` is counted from a timestamp `FUN_1401e82f0` sets at `+0x08`).
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 64 | u64 | `invite_uuid` | 64-bit character friend invite ID (`+0x00`, Lua `nId`) |
+| 0 | 64 | u64 | `invite_uuid` | 64-bit character friend invite ID (`+0x00`; invite `+0x10`) |
 | 1 | struct | ItemCharacterIdentity | `inviter` | inviter `(realm_id, character_id)` (`+0x08..+0x17`, resolves `strRealmName`) |
 | 2 | 3 | bits | `seen_state` | `0` = unseen (`bIsNew = true`), non-zero (`2` set locally by `FUN_1405de890`) = seen (`+0x18`) |
 | 3 | 32 | f32 | `days_until_expired` | days remaining until invite expires (`+0x1c`, `FUN_14006c1c0`, Lua `fDaysUntilExpired`) |

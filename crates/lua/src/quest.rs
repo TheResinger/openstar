@@ -2,13 +2,34 @@
 //! `Quest.GetActiveQuest`, `Quest.GetCallbackList` and the quest constants the addons index (`Quest.QuestState_Accepted`,
 //! `Quest.QuestRepeatPeriod.Daily`, ...).
 //!
-//! The client keeps no quests here yet: there is no quest log (`spec/rules/quests.md`), so no `Game.Quest` is ever
-//! handed to Lua. The natives behave as the client does with none: `GetActiveQuest` returns nil and
-//! `GetCallbackList` an empty table. [`LuaQuest`] is the class's handle, with `__eq` and `GetId`.
+//! The quest log is kept (`quest_log`), but neither the active quest nor the communicator's callback map is. These
+//! natives behave as the client does with none: `GetActiveQuest` returns nil and `GetCallbackList` an empty table.
+//! [`LuaQuest`] is the class's handle, with the getters the quest log window reads.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::module::ApiModule;
+use crate::quest_log::{QuestRewardRow, QuestRow};
+use crate::unit::units;
+
+/// `Quest2.flags` 0x800000: hidden from the quest log (`Quest:ShouldHideFromQuestLog`).
+const QUEST_HIDE_FROM_LOG: u32 = 0x80_0000;
+/// `Quest2.type` 3: PvP (`Quest:GetTitle`, `Quest:IsPvPQuest`).
+const QUEST_TYPE_PVP: u32 = 3;
+/// `Quest2.type` 6: a breadcrumb (`Quest:IsBreadcrumb`).
+const QUEST_TYPE_BREADCRUMB: u32 = 6;
+
+fn text(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::QuestText) -> String) -> String {
+    units(lua).and_then(|u| u.quest_data.texts.get(&quest).map(pick)).unwrap_or_default()
+}
+
+fn inactive(lua: &Lua, quest: u32) -> Option<u32> {
+    units(lua).and_then(|u| u.quest_inactive_state(quest))
+}
+
+fn row(lua: &Lua, quest: u32) -> Option<QuestRow> {
+    units(lua).and_then(|u| u.quest_data.quests.get(&quest).copied())
+}
 
 /// A `Game.Quest`: the client pushes a pointer to the quest's record (`FUN_140663030`); here, its `Quest2` id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +43,323 @@ impl UserData for LuaQuest {
         });
         // 0x1406632c0.
         m.add_method("GetId", |_, q, ()| Ok(q.0));
+        // FUN_140663320: the state (`FUN_1405fbc40`).
+        m.add_method("GetState", |lua, q, ()| Ok(units(lua).map_or(0, |u| u.quest_state(q.0))));
+        // FUN_140664200: whether it has a state.
+        m.add_method("IsKnown", |lua, q, ()| Ok(units(lua).is_some_and(|u| u.quest_state(q.0) != 0)));
+        // FUN_1406650d0: whether the state is Accepted, Achieved or Botched (1, 2, 4).
+        m.add_method("IsInLog", |lua, q, ()| {
+            Ok(units(lua).is_some_and(|u| matches!(u.quest_state(q.0), 1 | 2 | 4)))
+        });
+        // FUN_140664290 -> FUN_14054f410: whether the inactive map holds it as Ignored (7).
+        m.add_method("IsIgnored", |lua, q, ()| Ok(inactive(lua, q.0) == Some(7)));
+        // FUN_140664300 -> FUN_14054f3a0: whether the inactive map holds it as anything but Ignored.
+        m.add_method("IsMentioned", |lua, q, ()| Ok(inactive(lua, q.0).is_some_and(|s| s != 7)));
+        // FUN_140664560 -> FUN_140552fd0: whether the inactive map holds it.
+        m.add_method("IsInactive", |lua, q, ()| Ok(inactive(lua, q.0).is_some()));
+        // FUN_140665060 -> FUN_140552930: in the log (1, 2, 4), unless not Botched and `Quest2.flags` has 0x4000,
+        // or Achieved with 0x8000.
+        m.add_method("CanAbandon", |lua, q, ()| {
+            let Some(u) = units(lua) else { return Ok(false) };
+            let state = u.quest_state(q.0);
+            let flags = u.quest_data.quests.get(&q.0).map_or(0, |r| r.flags);
+            if state != 4 && (flags & 0x4000 != 0 || (state == 2 && flags & 0x8000 != 0)) {
+                return Ok(false);
+            }
+            Ok(matches!(state, 1 | 2 | 4))
+        });
+        // FUN_140664370 -> FUN_14054f480: whether its active entry is tracked.
+        m.add_method("IsTracked", |lua, q, ()| Ok(units(lua).is_some_and(|u| u.quest_tracked(q.0))));
+        // FUN_14066a250: `Quest2.flags` bit 0x800000.
+        m.add_method("ShouldHideFromQuestLog", |lua, q, ()| {
+            Ok(row(lua, q.0).is_some_and(|r| r.flags & QUEST_HIDE_FROM_LOG != 0))
+        });
+        // FUN_140665b00: `conLevel`.
+        m.add_method("GetConLevel", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.con_level)));
+        // FUN_140665b70: `preq_level`.
+        m.add_method("GetMinLevel", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.min_level)));
+        // FUN_1406682f0 / FUN_140668360: `type` and `quest2SubTypeId`.
+        m.add_method("GetType", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.kind)));
+        m.add_method("GetSubType", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.sub_type)));
+        // FUN_140669fe0: `questRepeatPeriodEnum`.
+        m.add_method("GetRepeatPeriod", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.repeat_period)));
+        // FUN_140669ea0: `Quest2.flags` bit 0x80000. FUN_14066a200 / FUN_140669f40: `type` 3 / 6.
+        m.add_method("IsContract", |lua, q, ()| Ok(row(lua, q.0).is_some_and(|r| r.flags & 0x8_0000 != 0)));
+        m.add_method("IsPvPQuest", |lua, q, ()| Ok(row(lua, q.0).is_some_and(|r| r.kind == QUEST_TYPE_PVP)));
+        m.add_method("IsBreadcrumb", |lua, q, ()| Ok(row(lua, q.0).is_some_and(|r| r.kind == QUEST_TYPE_BREADCRUMB)));
+        // FUN_140663eb0: the first of the quest's contacts (`quest + 0x78` / `+0x88`, creature IDs) the player's
+        // communicator (`player + 0x118`, vtable `+0x30`) holds, as `{idUnit, strName, ...}`. PROVISIONAL: the
+        // communicator's contacts are not kept, so no contact matches and the client's answer for that, nil, is given.
+        m.add_method("GetContactInfo", |_, _q, ()| Ok(Value::Nil));
+        for &(name, addr) in QUEST_NOT_BUILT {
+            m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
+                Err(mlua::Error::runtime(format!("Quest:{name} is not implemented (client FUN_{addr:x})")))
+            });
+        }
+        // FUN_140663470: "$1n$2n$3n" with text 0xb8529 ("[PvP] ") for a quest of `type` 3, then the title.
+        m.add_method("GetTitle", |lua, q, ()| {
+            let Some(u) = units(lua) else { return Ok(String::new()) };
+            let data = &u.quest_data;
+            let title = data.texts.get(&q.0).map(|t| t.title.as_str()).unwrap_or_default();
+            let pvp = data.quests.get(&q.0).is_some_and(|r| r.kind == QUEST_TYPE_PVP);
+            Ok(if pvp { format!("{}{title}", data.pvp_prefix) } else { title.to_owned() })
+        });
+        // FUN_1406636b0 -> FUN_14054f9e0: the `localizedTextIdText` text. PROVISIONAL: the client formats it with
+        // the player, target and quest objectives as arguments; the text is given as stored.
+        m.add_method("GetSummary", |lua, q, ()| {
+            Ok(units(lua).and_then(|u| u.quest_data.texts.get(&q.0).map(|t| t.summary.clone())).unwrap_or_default())
+        });
+        // FUN_140663840: the `localizedTextIdCompletedSummary` text (PROVISIONAL: unformatted, as `GetSummary`).
+        m.add_method("GetCompletedSummary", |lua, q, ()| Ok(text(lua, q.0, |t| t.completed_summary.clone())));
+        // FUN_1406639f0 -> FUN_140550680: with an active entry or Completed, the `MoreInfoSay` / `MoreInfoText`
+        // pairs in order as `{strSay, strResponse}`, up to the first pair with either text empty; else `{}`.
+        m.add_method("GetMoreInfoText", |lua, q, ()| {
+            let t = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(t) };
+            if !u.quest_active(q.0) && u.quest_state(q.0) != 3 {
+                return Ok(t);
+            }
+            let Some(texts) = u.quest_data.texts.get(&q.0) else { return Ok(t) };
+            for (say, response) in texts.more_info.iter().take_while(|(s, r)| !s.is_empty() && !r.is_empty()) {
+                let e = lua.create_table()?;
+                e.set("strSay", say.as_str())?;
+                e.set("strResponse", response.as_str())?;
+                t.raw_push(e)?;
+            }
+            Ok(t)
+        });
+        // FUN_140663db0 / FUN_140663cb0 -> FUN_140550860: the `localizedTextIdCompletionOverride` /
+        // `localizedTextIdCompletedObjectiveShort` text. PROVISIONAL: without one the client formats text 0x4c3 with
+        // the quest's first receiver contact (`quest + 0x88`) as the target; the contacts are not kept, so this is
+        // empty, the client's answer for a quest with none.
+        m.add_method("GetCompletionObjectiveText", |lua, q, ()| Ok(text(lua, q.0, |t| t.completion_override.clone())));
+        m.add_method("GetCompletionObjectiveShortText", |lua, q, ()| {
+            Ok(text(lua, q.0, |t| t.completed_objective_short.clone()))
+        });
+        // FUN_140668e70: the first of its episodes, nothing without one.
+        m.add_method("GetEpisode", |lua, q, ()| {
+            Ok(units(lua).and_then(|u| u.quest_episode(q.0)).map(crate::quest_log::LuaEpisode))
+        });
+        // FUN_140668ed0: argument 1 as an episode ID (a numeric string converts, else 0).
+        m.add_method("IsOptionalForEpisode", |lua, q, episode: Value| {
+            let episode = crate::quest_log::number_arg(&episode);
+            Ok(units(lua).is_some_and(|u| u.quest_optional_for(q.0, episode)))
+        });
+        m.add_method("GetRewardData", |lua, q, ()| reward_data(lua, q.0));
+        // FUN_140668470: in a primary group (`world + 0x6c50`), `questShareEnum` set and the state Accepted,
+        // Achieved or Completed (1..3).
+        m.add_method("CanShare", |lua, q, ()| {
+            let Some(u) = units(lua) else { return Ok(false) };
+            let shareable = u.quest_data.quests.get(&q.0).is_some_and(|r| r.share != 0);
+            Ok(u.groups().primary.is_some() && shareable && matches!(u.quest_state(q.0), 1..=3))
+        });
+        // FUN_140668cc0: argument 2, when given and not negative, is the objective's slot (see `Units::quest_spell`);
+        // the spell as a `Game.Spell`, nil for none.
+        m.add_method("GetSpell", |lua, q, objective: Value| {
+            let objective = match objective {
+                Value::Nil => None,
+                v => Some(crate::quest_log::number_arg(&v) as i32).filter(|&i| i >= 0).map(|i| i as u32),
+            };
+            let spell = units(lua).map_or(0, |u| u.quest_spell(q.0, objective));
+            Ok((spell != 0).then_some(crate::buff::LuaSpell(spell)))
+        });
+        // FUN_140665a90 -> FUN_1405534b0.
+        m.add_method("CalcRewardXP", |lua, q, ()| Ok(units(lua).map_or(0, |u| u.quest_reward_xp(q.0))));
+        // FUN_140668ff0: `questCategoryId` (1 for 0) looked up in the manager's categories (`FUN_1405a9420`).
+        m.add_method("GetCategory", |lua, q, ()| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let category = match u.quest_data.quests.get(&q.0).map_or(0, |r| r.category) {
+                0 => 1,
+                c => c,
+            };
+            Ok(u.quest_data.categories.contains_key(&category).then_some(crate::quest_log::LuaQuestCategory(category)))
+        });
     }
 }
+
+/// `GameFormula` row 0x212: `datafloat0` is the exponent of the quests' cash curve (`FUN_1405542b0`).
+const CASH_FORMULA: u32 = 0x212;
+/// `Quest2Reward.flags` 0x1: one of the rewards to choose from.
+const REWARD_CHOICE: u32 = 0x1;
+/// `Quest2Reward.flags` 0x2: offered whatever the player's class and race.
+const REWARD_ANYONE: u32 = 0x2;
+
+/// The quest's money reward (`FUN_140665c80` around `FUN_1405542b0`): `reward_cashOverride` when positive, else
+/// `pow(conLevel, GameFormula[0x212].datafloat0) * Quest2Difficulty.cashRewardMultiplier + 0.5`, truncated; the
+/// override as it is when the difficulty has no row.
+pub fn quest_cash(units: &crate::unit::Units, quest: &QuestRow) -> i64 {
+    let over = quest.cash_override as i32;
+    if over > 0 {
+        return over.into();
+    }
+    match units.quest_data.difficulties.get(&quest.difficulty) {
+        Some(d) => {
+            let exponent = units.formulas().float(CASH_FORMULA, 0, 0.0);
+            ((quest.con_level as f32).powf(exponent) * d.cash + 0.5) as i64
+        }
+        None => over.into(),
+    }
+}
+
+/// `FUN_140551c60`: whether a reward is offered to the player. Rewards that are not choices, choices flagged 0x2 and
+/// choices that are not items are; an item is when it exists and its `classRequired` / `raceRequired` masks are 0
+/// or hold the player's class / race. PROVISIONAL: the client first checks the item category's proficiency against
+/// the player's (world `+0x1b40`, from 0x025E); that mask is not kept, so every item passes it.
+fn reward_offered(lua: &Lua, units: &crate::unit::Units, r: &QuestRewardRow) -> bool {
+    if r.flags & REWARD_CHOICE == 0 || r.flags & REWARD_ANYONE != 0 || r.kind != 1 {
+        return true;
+    }
+    let items = crate::item::data(lua);
+    let Some(def) = items.items.get(&r.object) else { return false };
+    let player = units.player().and_then(|p| units.get(p));
+    let (class, race) = player.map_or((0, 0), |p| (p.class_id, p.race));
+    let has = |mask: u32, id: u32| mask == 0 || (id >= 1 && id <= 32 && mask & (1 << (id - 1)) != 0);
+    has(def.class_required, class) && has(def.race_required, race)
+}
+
+/// `Quest:GetRewardData` (`FUN_140665c80`): `{arRewardChoices, arFixedRewards}`.
+///
+/// `FUN_140551ac0` splits the quest's `Quest2Reward` rows: the choices (flag 0x1) the player is offered
+/// ([`reward_offered`]), or the first choice when there were some and none is, and the rest. Each entry is
+/// `{idReward, eType}` and by type: 1 `itemReward` (the item, when it exists) and `nAmount`; 2 `strFactionName` and
+/// `nAmount` (a choice whose faction has no row is left out); 3 `eCurrencyType` (when under 15, fixed only) and
+/// `nAmount`; 7 `eAccountCurrencyType` (when under 19, fixed only) and `nAmount`; otherwise `idObject` and `nAmount`.
+/// The fixed list starts with the money (`{idReward = 0, eType = 3, eCurrencyType = 1, nAmount}`, see
+/// [`quest_cash`], left out when 0), and ends with the fixed reputation rows summed by faction in faction order,
+/// `{idObject, strFactionName, eType = 2, nAmount}`, for factions with a row and without flag 0x1.
+///
+/// PROVISIONAL, as the client does without the data: types 4 and 5 (tradeskill XP and tradeskills) need the
+/// tradeskill manager's entry (`DAT_140c65b90 + 0x10`, `FUN_1405be150`), and 8 / 9 (unlocks) the unlock table at
+/// `DAT_140c65910`. Neither is kept, so those rewards are left out. Type 10 is moved to a bonus list, as are the
+/// zone's bonus account currencies (`FUN_140667790`) and the quest's own reputation (`faction2IdRewardReputation00`
+/// / `01`, through the player's contacts at `+0x118`), none of which is built.
+fn reward_data(lua: &Lua, quest: u32) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let choices = lua.create_table()?;
+    let fixed = lua.create_table()?;
+    out.set("arRewardChoices", choices.clone())?;
+    out.set("arFixedRewards", fixed.clone())?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    let data = &u.quest_data;
+    let Some(row) = data.quests.get(&quest) else { return Ok(out) };
+    let rows = data.rewards.get(&quest).map(Vec::as_slice).unwrap_or_default();
+    let mut offered: Vec<&QuestRewardRow> =
+        rows.iter().filter(|r| r.flags & REWARD_CHOICE != 0 && reward_offered(lua, &u, r)).collect();
+    if offered.is_empty() {
+        offered.extend(rows.iter().find(|r| r.flags & REWARD_CHOICE != 0));
+    }
+    let items = crate::item::data(lua);
+    let entry = |r: &QuestRewardRow, is_choice: bool| -> mlua::Result<Option<Table>> {
+        let e = lua.create_table()?;
+        e.set("idReward", r.id)?;
+        e.set("eType", r.kind)?;
+        match r.kind {
+            1 => {
+                if items.items.contains_key(&r.object) {
+                    e.set("itemReward", crate::item::LuaItem::Data(r.object))?;
+                }
+            }
+            2 => match data.factions.get(&r.object) {
+                Some(f) => e.set("strFactionName", f.name.as_str())?,
+                None => return Ok(None),
+            },
+            _ => e.set("idObject", r.object)?,
+        }
+        match r.kind {
+            4 | 5 | 8 | 9 | 10 => return Ok(None),
+            3 if !is_choice && r.object < 15 => e.set("eCurrencyType", r.object)?,
+            7 if !is_choice && r.object < 19 => e.set("eAccountCurrencyType", r.object)?,
+            _ => {}
+        }
+        e.set("nAmount", r.amount)?;
+        Ok(Some(e))
+    };
+    for r in offered {
+        if let Some(e) = entry(r, true)? {
+            choices.raw_push(e)?;
+        }
+    }
+    let cash = quest_cash(&u, row);
+    if cash != 0 {
+        let e = lua.create_table()?;
+        e.set("idReward", 0)?;
+        e.set("eType", 3)?;
+        e.set("eCurrencyType", 1)?;
+        e.set("nAmount", cash)?;
+        fixed.raw_push(e)?;
+    }
+    let mut reputation = std::collections::BTreeMap::<u32, u32>::new();
+    for r in rows.iter().filter(|r| r.flags & REWARD_CHOICE == 0) {
+        if r.kind == 2 {
+            *reputation.entry(r.object).or_default() += r.amount;
+        } else if let Some(e) = entry(r, false)? {
+            fixed.raw_push(e)?;
+        }
+    }
+    for (faction, amount) in reputation {
+        let Some(f) = data.factions.get(&faction).filter(|f| f.flags & 1 == 0) else { continue };
+        let e = lua.create_table()?;
+        e.set("idObject", faction)?;
+        e.set("strFactionName", f.name.as_str())?;
+        e.set("eType", 2)?;
+        e.set("nAmount", amount)?;
+        fixed.raw_push(e)?;
+    }
+    Ok(out)
+}
+
+/// The `Game.Quest` methods the client registers (table `0x140c5b8c0`) that are not built here.
+const QUEST_NOT_BUILT: &[(&str, u64)] = &[
+    ("GetGroup", 0x1406633a0),
+    ("GetIntroductionText", 0x140663930),
+    ("IsMoreInfoNonSequential", 0x140663c50),
+    ("IsActiveQuest", 0x1406644b0),
+    ("IsCommunicatorReceived", 0x1406645d0),
+    ("IsCommunicatorReceivedFromRec", 0x140664620),
+    ("IsAbleToAdvanceInRaid", 0x140664670),
+    ("SetTracked", 0x140664c70),
+    ("SetActiveQuest", 0x1406646c0),
+    ("ToggleActiveQuest", 0x140664ad0),
+    ("ToggleTracked", 0x140664d80),
+    ("ToggleIgnored", 0x140664ea0),
+    ("GetTrackBlinkTime", 0x140664f30),
+    ("PulseTrackBlinkTime", 0x140664fb0),
+    ("IsSelectedInLog", 0x140665170),
+    ("GetObjectiveCount", 0x140665270),
+    ("GetVisibleObjectiveData", 0x1406652e0),
+    ("GetObjectiveDescription", 0x140668890),
+    ("GetObjectiveShortDescription", 0x1406689f0),
+    ("GetObjectiveNeeded", 0x1406687a0),
+    ("GetObjectiveCompleted", 0x140665900),
+    ("ObjectiveIsReward", 0x1406659f0),
+    ("ObjectiveIsVisible", 0x140668b50),
+    ("CanCompleteObjective", 0x140668c10),
+    ("ShowHintArrow", 0x140668e00),
+    ("GetColoredDifficulty", 0x140665be0),
+    ("GetQuestItemCount", 0x140668570),
+    ("GetQuestItemData", 0x140668600),
+    ("Abandon", 0x140665210),
+    ("SetSelectedInLog", 0x1406681b0),
+    ("IsPathQuest", 0x140668200),
+    ("GetPathQuestType", 0x140668270),
+    ("IsQuestTimed", 0x140667ea0),
+    ("GetQuestTimeRemaining", 0x140667f00),
+    ("IsObjectiveTimed", 0x140667f70),
+    ("GetObjectiveTimeRemaining", 0x140668040),
+    ("GetObjectiveMaxTime", 0x1406680f0),
+    ("AcceptShare", 0x1406683d0),
+    ("RejectShare", 0x140668420),
+    ("Share", 0x140668520),
+    ("GetTradeskillSchematicsRequired", 0x140669050),
+    ("DisplayObjectiveProgressBar", 0x1406691b0),
+    ("GetChatLinkString", 0x140669290),
+    ("GetMapRegions", 0x140669350),
+    ("GetZoneId", 0x140669e30),
+    ("IsImbuementQuest", 0x1406643e0),
+    ("IsOnlyAdvanceInPvp", 0x140669ef0),
+    ("IgnoreProximityFilter", 0x140669f90),
+    ("GetDistance", 0x14066a040),
+];
 
 /// `Quest`.
 #[derive(Default)]

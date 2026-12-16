@@ -70,6 +70,26 @@ impl ApiModule for Apollo {
             "GetAddonInfo",
             lua.create_function(|lua, name: String| addon_info(lua, &name))?,
         )?;
+        // FUN_14011a720 -> FUN_1400eadb0: the first table the named addon passed to `RegisterAddon`, found by an exact
+        // (case-sensitive) match of its toc.xml name (FUN_14013a630); nil for an empty or non-string name, an unknown
+        // addon or one that registered nothing. PROVISIONAL: the record's `+8` test is taken to mean its scripts ran,
+        // which is when our record has registrations.
+        t.set(
+            "GetAddon",
+            lua.create_function(|lua, name: Value| {
+                let Value::String(name) = name else {
+                    return Ok(Value::Nil);
+                };
+                let name = name.to_str()?;
+                let h = host(lua);
+                let addons = h.addons.borrow();
+                Ok(addons
+                    .iter()
+                    .find(|a| a.name == *name)
+                    .and_then(|a| a.registrations.first())
+                    .map_or(Value::Nil, |r| Value::Table(r.table.clone())))
+            })?,
+        )?;
 
         // --- events (FUN_140119b60 / FUN_140119ce0) ---
         let register = lua.create_function(
@@ -151,6 +171,55 @@ impl ApiModule for Apollo {
             })?,
         )?;
 
+        // FUN_14011f020 -> FUN_14014e400: `SetGlobalAnchor(name, x, y, bUpdate)` adds the named anchor, or moves an
+        // existing one when the flag is true (a non-boolean is true). An empty name does nothing. Native code reads
+        // the anchors (e.g. CastBar's "CenterTextBottom"); `LuaRuntime::global_anchor` exposes them to the host.
+        t.set(
+            "SetGlobalAnchor",
+            lua.create_function(|lua, (name, x, y, update): (Option<String>, Option<f64>, Option<f64>, Value)| {
+                let name = name.unwrap_or_default();
+                if name.is_empty() {
+                    return Ok(());
+                }
+                let anchor = (x.unwrap_or(0.0) as f32, y.unwrap_or(0.0) as i64 as i32);
+                let update = timer_flag(&update);
+                let h = host(lua);
+                let mut anchors = h.global_anchors.borrow_mut();
+                match anchors.get_mut(&name) {
+                    Some(a) if update => *a = anchor,
+                    Some(_) => {}
+                    None => {
+                        anchors.insert(name, anchor);
+                    }
+                }
+                Ok(())
+            })?,
+        )?;
+
+        // FUN_14011f4f0: `FormatNumber(value, nDigits, bGroup)`. A number (or a string Lua reads as one) is
+        // printed with `%.*lf` and passed through `GetNumberFormatW` (`FUN_14034c610` / `FUN_14034c240`) with
+        // `nDigits` decimals (0 when absent) and, only when `bGroup` is truthy, the locale's digit grouping;
+        // anything else gives "".
+        t.set(
+            "FormatNumber",
+            lua.create_function(|lua, (value, digits, group): (Value, Option<Value>, Value)| {
+                let n = match &value {
+                    Value::Integer(i) => Some(*i as f64),
+                    Value::Number(n) => Some(*n),
+                    Value::String(_) => lua.coerce_number(value.clone())?,
+                    _ => None,
+                };
+                let digits = match digits {
+                    Some(Value::Integer(i)) => i as u8,
+                    Some(Value::Number(n)) => n as i64 as u8,
+                    Some(v @ Value::String(_)) => lua.coerce_number(v)?.map_or(0, |n| n as i64 as u8),
+                    _ => 0,
+                };
+                let group = !matches!(group, Value::Nil | Value::Boolean(false));
+                Ok(n.map_or_else(String::new, |n| format_number(n, digits, group)))
+            })?,
+        )?;
+
         // --- console variables (FUN_14011eb60 / FUN_14011e290) ---
         t.set(
             "GetConsoleVariable",
@@ -223,16 +292,41 @@ impl ApiModule for Apollo {
         )?;
         t.set(
             "RegisterWindowSubclass",
-            // PROVISIONAL: recorded only; applied once windows exist.
-            lua.create_function(|lua, (name, _rest): (String, Variadic<Value>)| {
-                host(lua).window_subclasses.borrow_mut().insert(name);
-                Ok(())
-            })?,
+            // FUN_140119de0: false unless the registrar is a table; the
+            // handler list is read as `{strEvent, strFunction}` rows.
+            // PROVISIONAL: a second registration of a name keeps the first
+            // and returns false (FUN_1401519b0 not read in full).
+            lua.create_function(
+                |lua, (name, registrar, handlers): (String, Value, Option<Table>)| {
+                    let Value::Table(registrar) = registrar else { return Ok(false) };
+                    let h = host(lua);
+                    if name.is_empty() || h.window_subclasses.borrow().contains_key(&name) {
+                        return Ok(false);
+                    }
+                    let mut pairs = Vec::new();
+                    if let Some(handlers) = handlers {
+                        for row in handlers.sequence_values::<Value>() {
+                            let Value::Table(row) = row? else { continue };
+                            let event: Option<String> = row.get("strEvent").ok().flatten();
+                            let function: Option<String> = row.get("strFunction").ok().flatten();
+                            if let (Some(e), Some(f)) = (event, function) {
+                                pairs.push((e, f));
+                            }
+                        }
+                    }
+                    let addon = h.current_addon();
+                    h.window_subclasses.borrow_mut().insert(
+                        name,
+                        crate::host::WindowSubclass { registrar, addon, handlers: pairs },
+                    );
+                    Ok(true)
+                },
+            )?,
         )?;
         t.set(
             "IsWindowSubclassRegistered",
             lua.create_function(|lua, name: String| {
-                Ok(host(lua).window_subclasses.borrow().contains(&name))
+                Ok(host(lua).window_subclasses.borrow().contains_key(&name))
             })?,
         )?;
         t.set("NoOp", lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;
@@ -312,6 +406,20 @@ pub(crate) fn set_enum(
     parent.set(name, t)
 }
 
+/// A boolean argument the client defaults to true: its value if it is a boolean, otherwise true (`FUN_1401335b0`,
+/// `FUN_140133810`, `FUN_14011f020`).
+fn timer_flag(v: &Value) -> bool {
+    match v {
+        Value::Boolean(b) => *b,
+        _ => true,
+    }
+}
+
+/// A period in seconds as the timer keeps it: whole milliseconds of the `float` value.
+fn timer_period(seconds: f64) -> f64 {
+    ((seconds as f32 * 1000.0) as i64 as u32) as f64 / 1000.0
+}
+
 /// An `ApolloTimer` userdata. Dropping the last Lua reference stops the timer,
 /// like the class's `__gc` (0x140133540).
 #[derive(Clone)]
@@ -319,43 +427,32 @@ pub struct ApolloTimerHandle(pub Rc<RefCell<ObjectTimer>>);
 
 impl UserData for ApolloTimerHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        // FUN_1401337b0 -> FUN_140133080: schedules the timer from a full period, unless it is already running.
         methods.add_method("Start", |_, this, ()| {
             let mut t = this.0.borrow_mut();
-            t.running = true;
-            t.elapsed = 0.0;
+            if !t.running {
+                t.running = true;
+                t.elapsed = 0.0;
+            }
             Ok(())
         });
+        // FUN_1401337e0.
         methods.add_method("Stop", |_, this, ()| {
             this.0.borrow_mut().running = false;
             Ok(())
         });
-        // PROVISIONAL: Set takes Create's arguments, each optional.
-        methods.add_method(
-            "Set",
-            |_,
-             this,
-             (period, repeat, function, target): (
-                Option<f64>,
-                Option<bool>,
-                Option<String>,
-                Option<Table>,
-            )| {
-                let mut t = this.0.borrow_mut();
-                if let Some(p) = period {
-                    t.period = p;
-                }
-                if let Some(r) = repeat {
-                    t.repeat = r;
-                }
-                if let Some(f) = function {
-                    t.function = f;
-                }
-                if target.is_some() {
-                    t.target = target;
-                }
-                Ok(())
-            },
-        );
+        // FUN_140133810: `Set(period, repeat, catch_up)`. A missing period is 0; a flag that is not a boolean is
+        // true. The callback stays; the timer stops and starts again from a full period. PROVISIONAL: the client
+        // ignores a call from another addon's Lua state than the timer's, which one shared state cannot tell apart.
+        methods.add_method("Set", |_, this, (period, repeat, catch_up): (Option<f64>, Value, Value)| {
+            let mut t = this.0.borrow_mut();
+            t.period = timer_period(period.unwrap_or(0.0));
+            t.repeat = timer_flag(&repeat);
+            t.catch_up = timer_flag(&catch_up);
+            t.running = true;
+            t.elapsed = 0.0;
+            Ok(())
+        });
         methods.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other
                 .borrow::<ApolloTimerHandle>()
@@ -377,12 +474,14 @@ impl ApiModule for ApolloTimerLib {
         t.set(
             "Create",
             lua.create_function(
-                |lua, (period, repeat, function, target): (f64, Option<bool>, String, Option<Table>)| {
+                // FUN_1401335b0: a repeat flag that is not a boolean is true.
+                |lua, (period, repeat, function, target): (f64, Value, String, Option<Table>)| {
                     let h = host(lua);
-                    // Starts at once: Promise:Delay stops a fresh timer to keep it idle.
+                    // Starts at once (FUN_140132d40): Promise:Delay stops a fresh timer to keep it idle.
                     let timer = Rc::new(RefCell::new(ObjectTimer {
-                        period,
-                        repeat: repeat.unwrap_or(false),
+                        period: timer_period(period),
+                        repeat: timer_flag(&repeat),
+                        catch_up: true,
                         running: true,
                         elapsed: 0.0,
                         function,
@@ -402,4 +501,40 @@ impl ApiModule for ApolloTimerLib {
         )?;
         Ok(t)
     }
+}
+
+/// `FormatNumber`'s text: `%.*lf` with `digits` decimals, then `GetNumberFormatW` in the client's locale with
+/// that many decimals and grouping only when `group` is set. **PROVISIONAL**: the client asks Windows for its
+/// locale's separators (`DAT_140c7aac0 + 0xc`); these are en-US's: "." decimals, "," every three digits, a
+/// leading zero and a leading "-". A value `%lf` cannot print as digits (infinity, NaN) gives "", as
+/// `GetNumberFormatW` rejects it.
+pub(crate) fn format_number(n: f64, digits: u8, group: bool) -> String {
+    if !n.is_finite() {
+        return String::new();
+    }
+    let text = format!("{:.*}", usize::from(digits), n);
+    let (sign, body) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text.as_str()),
+    };
+    let (int, frac) = match body.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (body, None),
+    };
+    let mut out = String::from(sign);
+    if group {
+        for (i, c) in int.chars().enumerate() {
+            if i > 0 && (int.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(c);
+        }
+    } else {
+        out.push_str(int);
+    }
+    if let Some(f) = frac {
+        out.push('.');
+        out.push_str(f);
+    }
+    out
 }

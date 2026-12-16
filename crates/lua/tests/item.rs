@@ -6,8 +6,9 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, ItemAdd, ItemDurability, ItemLocation, ItemMove, ItemRecord, ItemRemove, ItemStackCount,
+    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
-use openstar_lua::{Item2Row, ItemData, ItemKindRow, ItemLib, LuaRuntime, MoneyLib, Units};
+use openstar_lua::{Item2Row, ItemData, ItemKindRow, ItemLib, LuaRuntime, LuaUnit, MoneyLib, Units};
 
 const SWORD: u32 = 1001;
 const POTION: u32 = 2002;
@@ -43,8 +44,8 @@ fn data() -> ItemData {
         },
     ];
     let types = HashMap::from([
-        (100, ItemKindRow { text_id: 600, flags: 0x400, item_slot: 7 }),
-        (200, ItemKindRow { text_id: 601, flags: 4, item_slot: 0 }),
+        (100, ItemKindRow { text_id: 600, flags: 0x400, item_slot: 7, ..Default::default() }),
+        (200, ItemKindRow { text_id: 601, flags: 4, item_slot: 0, ..Default::default() }),
     ]);
     let categories = HashMap::from([(10, ItemKindRow { text_id: 610, ..Default::default() })]);
     let families = HashMap::from([(1, ItemKindRow { text_id: 620, ..Default::default() })]);
@@ -233,4 +234,83 @@ fn equality_and_exchange_items() {
         ),
         ["Boolean(true)", "Integer(2002)", "Nil"]
     );
+}
+
+#[test]
+fn player_inventory_items() {
+    let (rt, units) = runtime();
+    let m = RegisterWorldUnit {
+        unit_id: 7,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+    add(&units, record(0x10, SWORD, 0, 0, 0));
+    add(&units, record(0x20, POTION, 1, 5, 2));
+    add(&units, record(0x30, SWORD, 1, 2, 0));
+    rt.lua().globals().set("me", LuaUnit(7)).unwrap();
+    rt.lua().globals().set("other", LuaUnit(8)).unwrap();
+    // Not the player yet: nothing.
+    assert_eq!(eval(&rt, "return #me:GetInventoryItems()"), ["Integer(0)"]);
+    units.set_player(Some(7));
+    // The inventory (location 1) in slot order, not the equipped item.
+    assert_eq!(
+        eval(
+            &rt,
+            "local l = me:GetInventoryItems() \
+             return #l, l[1].itemInBag:GetItemId(), l[2].itemInBag:GetItemId(), l[2].itemInBag:GetStackCount(), \
+                #other:GetInventoryItems()"
+        ),
+        ["Integer(2)", "Integer(1001)", "Integer(2002)", "Integer(2)", "Integer(0)"]
+    );
+    // The equipped items (location 0), the ItemData straight in the list.
+    assert_eq!(
+        eval(&rt, "local l = me:GetEquippedItems() return #l, l[1]:GetItemId(), #other:GetEquippedItems()"),
+        ["Integer(1)", "Integer(1001)", "Integer(0)"]
+    );
+}
+
+#[test]
+fn detailed_info() {
+    let (rt, _) = runtime();
+    // FUN_14066de30: tPrimary for the item, tCompare for a second one.
+    assert_eq!(
+        eval(
+            &rt,
+            "local t = Item.GetDetailedInfo(Item.GetDataFromId(1001), Item.GetDataFromId(2002)) \
+             local p, c = t.tPrimary, t.tCompare \
+             return p.nId, p.strName, p.eFamily, p.eCategory, p.eType, p.eQuality, c.nId, c.eQuality"
+        ),
+        [
+            "Integer(1001)",
+            "String(\"Battered Chestplate\")",
+            "Integer(1)",
+            "Integer(10)",
+            "Integer(100)",
+            "Integer(3)",
+            "Integer(2002)",
+            "Integer(2)",
+        ]
+    );
+    assert_eq!(
+        eval(&rt, "local t = Item.GetDataFromId(1001):GetDetailedInfo() return t.tCompare, next(Item.GetDetailedInfo(7))"),
+        ["Nil", "Nil"]
+    );
+}
+
+#[test]
+fn can_equip_checks_the_player_against_the_item() {
+    let (rt, units) = runtime();
+    let m = RegisterWorldUnit {
+        unit_id: 7,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+    units.set_player(Some(7));
+    let can = |rt: &LuaRuntime| eval(rt, "return Item.GetDataFromId(1001):CanEquip(), Item.GetDataFromId(2002):CanEquip()");
+    units.update(7, |u| u.level = 11);
+    assert_eq!(can(&rt), ["Boolean(false)", "Boolean(false)"], "below the required level; a potion is not gear");
+    units.update(7, |u| u.level = 12);
+    assert_eq!(can(&rt), ["Boolean(true)", "Boolean(false)"]);
 }

@@ -402,7 +402,22 @@ In Build 16042, `MatchMakingLib.GetMatchMakingEntries(eMatchType, bVeteran, bSki
 
 ### 2.4 Random Queue Rewards (`MatchingRandomReward.tbl` & `MatchTypeRewardRotationContent.tbl`) `[code][table]`
 
-When `MatchingGameType.flags & 0x02` is set (`FUN_1405c3790`), `GetMatchMakingEntries` prepends a **Random** `MatchMakingEntry` (`FUN_14073a3e0`, `map_ids` & `game_type` NULL) displaying rewards from `MatchingRandomReward.tbl` (`FUN_14073b390`) and `MatchTypeRewardRotationContent.tbl` (`FUN_14073c340`):
+`GetMatchMakingEntries` prepends a **Random** `MatchMakingEntry` (`FUN_14073a3e0`, `map_ids` & `game_type` NULL) when `FUN_1405c3790(mgr, eMatchType, bVeteran)` is true, and the entry shows rewards from `MatchingRandomReward.tbl` (`FUN_14073b390`) and `MatchTypeRewardRotationContent.tbl` (`FUN_14073c340`). `FUN_1405c3790` checks two things:
+
+- **The `MatchType` and veteran flag.** Battleground (`0`) and RatedBattleground (`5`) qualify only without `bVeteran`. Adventure (`2`), `13` and `14` qualify only with it. Dungeon (`1`), Shiphand (`8`) and `15` qualify either way. Every other type gets no random entry.
+- **At least two eligible maps.** The type's list at `mgr + 0x220` must hold two or more rows that pass:
+  - the game type's `minLevel <= level <= maxLevel` (checked even with `bSkipLevelCheck`);
+  - the game type's veteran bit (`flags >> 5 & 1`) equals `bVeteran`;
+  - the map's prerequisite (`FUN_1405beda0`);
+  - `FUN_1405c3960`.
+
+The list at `mgr + 0x220` is built once at startup by `FUN_1405c27f0`. It takes each offered `MatchingGameMap` row (`flags & 1`), in table order, whose offered game type (`flags & 1`) has `MatchType` `0`, `1`, `5`, `8` or `13..15`, or `2` with the veteran flag `0x20`, and files it under that `MatchType`. `MatchingGameType.flags & 0x02` plays no part.
+
+Corrected 2026-12-15 from `FUN_1405c3790` / `FUN_1405c27f0`. The earlier text tied the random entry to `MatchingGameType.flags & 0x02`.
+
+For `MatchType` `10..12`, each map entry also carries the world's highest prime level (`FUN_1405c3320` -> `FUN_140645690`): `min(maxPrime[World.veteranTierScalingType] - World.primeLevelOffset, World.primeLevelMax)`, an unsigned subtraction. `maxPrime[st]` is the highest `VeteranTier.primeLevel` among the rows of scaling type `st` (`1..6`, `FUN_1406454b0`).
+
+Random rewards in build 16042:
 
 - **Random Normal Dungeon (`MRR 2`, `matchType = 1`, `difficulty = 0`):** `Item2 92289` (*Lesser Dungeon Delver's Cache* $\times 1$), `250,000` copper (`25g`), `125,000` XP (level-scaled columns: `125,000` copper, `62,500` XP), plus `MatchTypeRewardRotationContent` `ID 3` (`rewardRotationContentIdRandomNormal = 46`) `[table]`.
 - **Random Normal Adventure (`MRR 3`, `matchType = 2`, `difficulty = 0`):** `Item2 43548` (*Adventurer's Gear Bag* $\times 1$), `200,000` copper, `100,000` XP (scaled: `100,000` copper, `50,000` XP) `[table]`.
@@ -736,7 +751,7 @@ sequenceDiagram
 3. **Bot Need-vs-Greed Eligibility Rule (`GameLib.IsNeedRollAllowed`, `FUN_14070cce0`) `[code][table]`:**
    - On the client, the Need button in `NeedVsGreed.lua` is enabled iff `FUN_14070cce0(world, item2_row)` returns `1`:
      1. `FUN_1403b4710` (class/proficiency equip check) returns `0` (equippable now) or `0x2a` (`42`, equippable once higher level — wrong class or unlearned weapon/armor proficiency returns `false`!).
-     2. If `(item2.flags & 0x400) != 0` and `item2[+0x180] != 0` and the item's `ItemProficiency.tbl` mask (`+0x19c`) intersects **`GF 1036` (`{2 = Light, 4 = Medium, 8 = Heavy}`)**, the item's armor weight **must match the character's highest unlocked armor weight** (so Heavy-armor Warriors/Engineers cannot Need on Medium/Light armor, and Medium-armor Medics/Stalkers cannot Need on Light armor!).
+     2. If the item's kind flags (`item2 + 0x154`, `Item2Type | Item2Category | Item2Family` flags) have `0x400` and its slot flags (`item2 + 0x180`) are not `0`, and the `ItemProficiency.bitMask` of its category's `itemProficiencyId` (`+0x19c`) intersects **`GF 1036` (`{2 = Heavy, 4 = Medium, 8 = Light}`**, `ItemProficiency` rows 2..4, `localizedTextIdString` 15118..15120 "Heavy / Medium / Light Armor"), the weights are tried in that order: one the item has allows the roll, one the character has (`world + 0x1b40`) that the item lacks refuses it. So the item's armor weight **must be the character's heaviest armor weight** (so Heavy-armor Warriors/Engineers cannot Need on Medium/Light armor, and Medium-armor Medics/Stalkers cannot Need on Light armor!).
    - Server bot AI should apply this exact check (and optionally yield or roll Greed/Pass according to server bot loot policy `[unproven]`) so bots never roll Need on items a player of their class could not Need!
 4. **Bot Win Notification (`0x08A6` + `0x08A5`) `[code][lua]`:**
    - When a **bot** wins, [0x08A6 LootItemNotice](../protocol/0x08A6-LootItemNotice.md) (`FUN_1403db1f0`) ignores `looter_unit_id == local_player_unit_id` and otherwise fires `GroupBagItemAdded` with `nUnitIdLooter = msg.looter_unit_id`, which `LootNotifications.lua` resolves via `GameLib.GetUnitById(nUnitIdLooter)`! Because the bot is spawned in AOI as `unit_kind = 20` (§3), `LootNotifications.lua` cleanly displays the party loot toast before `0x08A5` plays the fly-to-bot vacuum effect `[code][lua]`.

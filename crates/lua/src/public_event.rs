@@ -5,15 +5,23 @@
 //! (`FUN_1405f2ae0`), until 0x0113 PublicEventLeave removes one; 0x00D6 PublicEventEnd records its result
 //! (`event + 0x1d0`).
 //!
-//! Not yet: the `PublicEvent` object (`FUN_140432c80`) and its methods, objectives, stats, timers, votes, and the
+//! The zone's active events (`CPublicEventDataManager`, `DAT_140c65988 + 0xd0`) come from 0x0700
+//! ActivePublicEventState (`FUN_140496b10`): `active` adds the id and fires `PublicEventStart(event)`, else it is
+//! removed and `PublicEventCleared(event)` fires (`spec/protocol/0x0700-ActivePublicEventState.md`).
+//! `PublicEventsLib.GetActivePublicEventList()` (`FUN_140762360`) is `{ [id] = event }` over them, for ids with a
+//! `PublicEvent.tbl` row (`DAT_140c65988 + 0x10`) whose `liveEventIdLifetime` (`+0x24`) is not a `LiveEvent.tbl`
+//! row with flag 0x8 (`+0x0c`). **PROVISIONAL**: the two events fire only for ids with a `PublicEvent.tbl` row.
+//!
+//! Not yet: the `PublicEvent` object's methods (`FUN_140432c80` pushes it), objectives, stats, timers, votes, and the
 //! events the client fires (`PublicEventStart`, `PublicEventLeave`, `PublicEventEnd`, ...).
 
 use std::collections::BTreeMap;
 
-use mlua::{Lua, Table, Value};
-use openstar_wire::{PublicEventEnd, PublicEventJoin, PublicEventLeave};
+use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use openstar_wire::{ActivePublicEventState, PublicEventEnd, PublicEventJoin, PublicEventLeave};
 
 use crate::module::ApiModule;
+use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
 
 /// A joined event.
@@ -25,7 +33,40 @@ pub struct PublicEventState {
     pub result: Option<u32>,
 }
 
+/// What the public event objects read of the tables.
+#[derive(Debug, Clone, Default)]
+pub struct PublicEventTables {
+    /// `PublicEvent.tbl` ids, with whether their `liveEventIdLifetime` is a `LiveEvent.tbl` row with flag 0x8
+    /// (left out of `GetActivePublicEventList`).
+    pub events: std::collections::HashMap<u32, bool>,
+}
+
 impl Units {
+    /// Sets the `PublicEvent.tbl` / `LiveEvent.tbl` data the public events read.
+    pub fn with_public_event_tables(mut self, tables: PublicEventTables) -> Units {
+        self.public_event_tables = tables;
+        self
+    }
+
+    /// The zone's active events (`DAT_140c65988 + 0xd0`).
+    pub fn active_public_events(&self) -> std::cell::Ref<'_, std::collections::BTreeSet<u32>> {
+        self.active_public_events.borrow()
+    }
+
+    /// 0x0700: marks the event active or cleared.
+    pub(crate) fn active_public_event_state(&self, m: &ActivePublicEventState) {
+        let id = m.public_event_id;
+        if m.active {
+            self.active_public_events.borrow_mut().insert(id);
+        } else {
+            self.active_public_events.borrow_mut().remove(&id);
+        }
+        if self.public_event_tables.events.contains_key(&id) {
+            let name = if m.active { "PublicEventStart" } else { "PublicEventCleared" };
+            self.fire(name, vec![EventArg::PublicEvent(id)]);
+        }
+    }
+
     /// The joined events by `PublicEvent.tbl` id.
     pub fn public_events(&self) -> std::cell::Ref<'_, BTreeMap<u32, PublicEventState>> {
         self.public_events.borrow()
@@ -47,6 +88,98 @@ impl Units {
         if let Some(e) = self.public_events.borrow_mut().get_mut(&u32::from(m.public_event_id)) {
             e.result = Some(m.result);
         }
+    }
+}
+
+/// A `Game.PublicEvent` object: a `PublicEvent.tbl` id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaPublicEvent(pub u32);
+
+fn event_of(v: &Value) -> Option<LuaPublicEvent> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaPublicEvent>().ok().map(|e| *e)
+}
+
+impl UserData for LuaPublicEvent {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // 0x140687820. **PROVISIONAL**: equal when both name the same event.
+        m.add_meta_function("__eq", |_, (a, b): (Value, Value)| {
+            Ok(matches!((event_of(&a), event_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        for &(name, addr) in PUBLIC_EVENT_NOT_BUILT {
+            m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
+                Err(mlua::Error::runtime(format!("PublicEvent:{name} is not implemented (client FUN_{addr:x})")))
+            });
+        }
+    }
+}
+
+/// The `Game.PublicEvent` methods not built here.
+const PUBLIC_EVENT_NOT_BUILT: &[(&str, u64)] = &[
+    ("RequestScoreboard", 0x140689580),
+    ("GetName", 0x1406896f0),
+    ("GetId", 0x140689920),
+    ("IsActive", 0x1406899b0),
+    ("GetObjectives", 0x140689a50),
+    ("GetObjective", 0x140689c70),
+    ("GetElapsedTime", 0x140689da0),
+    ("GetTotalTime", 0x140689e60),
+    ("GetJoinedTeam", 0x140689f20),
+    ("GetTeamCount", 0x140689fd0),
+    ("GetMapZone", 0x14068a090),
+    ("GetLocations", 0x14068a1a0),
+    ("GetMapRegions", 0x14068a500),
+    ("ShowHintArrow", 0x14068ad40),
+    ("GetTrackedUnits", 0x14068adb0),
+    ("GetLiveStats", 0x14068afb0),
+    ("HasLiveStats", 0x14068b140),
+    ("GetMyStats", 0x14068b1f0),
+    ("GetStatsToDisplay", 0x14068b410),
+    ("GetTrackedSpawns", 0x14068b570),
+    ("GetEventType", 0x14068b750),
+    ("GetParentEvent", 0x14068b800),
+    ("GetRewardType", 0x14068b8d0),
+    ("GetRewardThreshold", 0x14068b990),
+    ("ShouldShowOnMiniMapEdge", 0x14050d090),
+    ("GetLiveEvent", 0x14068ba90),
+    ("PrepareInfractionReport", 0x14068bb80),
+    ("GetStat", 0x14068bd60),
+    ("ShouldShowMedalsUI", 0x14068be30),
+    ("IsPriorityDisplay", 0x14068bf30),
+    ("GetEndMessage", 0x14068bff0),
+    ("ShouldUseCustomTracker", 0x14068c220),
+];
+
+/// `PublicEventsLib` (`0x140b76100`): `GetActivePublicEventList`.
+#[derive(Default)]
+pub struct PublicEventsLib;
+
+impl ApiModule for PublicEventsLib {
+    fn name(&self) -> &'static str {
+        "PublicEventsLib"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        crate::catalog::set_library_constants(lua, &t, "PublicEventsLib")?;
+        t.set(
+            "GetActivePublicEventList",
+            lua.create_function(|lua, ()| {
+                let list = lua.create_table()?;
+                let Some(u) = units(lua) else { return Ok(list) };
+                for &id in u.active_public_events().iter() {
+                    if u.public_event_tables.events.get(&id) == Some(&false) {
+                        list.raw_set(id, LuaPublicEvent(id))?;
+                    }
+                }
+                Ok(list)
+            })?,
+        )?;
+        Ok(t)
     }
 }
 

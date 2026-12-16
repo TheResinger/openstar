@@ -4,21 +4,86 @@
 //! Kept here: the current match's `MatchingGameMap` row (`+0x108`), its `MatchType` (`+0x10c`, 16 for none), the
 //! role-check match type and flag (`+0x110`, `+0xa4`), and the in-instance and finished flags (`+0x150`, `+0x154`),
 //! from 0x05C6 MatchJoined, 0x05BF MatchEntered, 0x05C0 MatchExited, 0x05BE MatchFinished, 0x05DC MatchLeft and
-//! 0x05E3 QueueState.
+//! 0x05E3 QueueState; and the queue entries (`+0x40`, a map by `MatchType` whose header is `+0x48`) that 0x05E3's
+//! queued bits create and remove and 0x05DF QueueJoined fills, with `MatchingJoinQueue` / `MatchingLeaveQueue`, and
+//! `MatchMakingLib.IsQueuedForMatching` / `IsQueuedAsGroupForMatching` over them; and the pending game (`+0xa8..+0xb8`
+//! and its ready timer `+0xc0`) from 0x05CA MatchReady, 0x05C4 MatchReadyInProgress, 0x05CC PendingMemberUpdate,
+//! 0x05BC MatchReadyCancel, 0x05C6 and 0x05E1 QueueResult, with `MatchingGameLib.IsPendingGame`.
 //!
-//! Not yet: the queue entries (`mgr + 0x40`, 0x05DF and 0x05E3's queued bits, `MatchingJoinQueue` /
-//! `MatchingLeaveQueue`), the `Game.MatchMakingEntry` object (`FUN_14073a540`) and the `MatchingGameMap` /
-//! `MatchingGameType` rows it is built from, the pending game and ready check, the PvP match state, vote kicks,
-//! surrenders, replacements and penalties, and the requests `MatchingGameLib` sends.
+//! Not yet: entries for the queues and the current match (the `Game.MatchMakingEntry` object, `FUN_14073a540`, and
+//! its rows are in `content_finder`, built so far for `ContentFinderLib.GetSuggestedContent` and `MatchMakingLib.GetMatchMakingEntries`), `GetPendingInfo` and
+//! the ready response, the PvP match state, vote kicks, surrenders, replacements and penalties, and the requests `MatchingGameLib` / `MatchMakingLib` send. The chat lines of 0x05DF (text 0x57e58),
+//! 0x05BC (0x57e59) and 0x05E1 (`FUN_1405c42c0`), posted through `FUN_140003890`, the flag at `world + 0x558` they
+//! set, and 0x05DF's unit check against `GameFormula` 0x346 (`FUN_14039cce0`) are not done.
+
+use std::collections::BTreeMap;
 
 use mlua::{Lua, Table, Value};
-use openstar_wire::{MatchEntered, MatchJoined, QueueState};
+use openstar_wire::{
+    MatchEntered, MatchJoined, MatchReady, MatchReadyInProgress, PendingMemberUpdate, QueueJoined, QueueResult,
+    QueueState,
+};
+
+use crate::ui_event::EventArg;
 
 use crate::module::ApiModule;
 use crate::unit::{units, Units};
 
 /// `MatchType` 16: no match.
 pub const NO_MATCH_TYPE: u32 = 16;
+
+/// `GameFormula.tbl` row whose `dataint0` is the ready timer in ms (`FUN_140200220(0x26a)`).
+const READY_FORMULA: u32 = 618;
+
+/// `GameFormula.tbl` row the PvP season values come from (`FUN_140200220(0x4ba)`).
+const PVP_SEASON_FORMULA: u32 = 0x4ba;
+
+/// The pending game (`+0xa8..+0xb8`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingGame {
+    /// `+0xa8`: its `MatchType`, 16 for none.
+    pub match_type: u32,
+    /// `+0xac` / `+0xb0`: allies still to accept and accepted.
+    pub waiting_allies: u32,
+    pub accepted_allies: u32,
+    /// `+0xb4` / `+0xb8`: enemies still to accept and accepted.
+    pub waiting_enemies: u32,
+    pub accepted_enemies: u32,
+}
+
+impl Default for PendingGame {
+    fn default() -> PendingGame {
+        PendingGame {
+            match_type: NO_MATCH_TYPE,
+            waiting_allies: 0,
+            accepted_allies: 0,
+            waiting_enemies: 0,
+            accepted_enemies: 0,
+        }
+    }
+}
+
+/// `QueueEntry::options` bit 2: queued as a group (`FUN_1405bed30`).
+pub const QUEUED_AS_GROUP: u32 = 4;
+
+/// One queue entry (`mgr + 0x40`, by `MatchType`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QueueEntry {
+    /// `+0x28`: the queued `MatchingGameMap.tbl` rows.
+    pub game_map_ids: Vec<u32>,
+    /// `+0x38`: the `MatchingGameType.tbl` row.
+    pub game_type_id: u32,
+    /// `+0x3c`: this is the current match's entry, not a queue.
+    pub current: bool,
+    /// `+0x40`: the option mask; [`QUEUED_AS_GROUP`].
+    pub options: u32,
+    /// `+0x44`: the client clock when the queue began.
+    pub queued_at: u32,
+    /// `+0x48`: the average wait in ms.
+    pub average_wait_ms: u32,
+    /// `+0x4c`: the queued roles (bit 0 Tank, 1 Healer, 2 DPS).
+    pub roles: u32,
+}
 
 /// The match manager's fields that are kept.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +100,12 @@ pub struct Matching {
     pub in_instance: bool,
     /// `+0x154`.
     pub finished: bool,
+    /// `+0x40`: the queue entries by `MatchType`.
+    pub queues: BTreeMap<u32, QueueEntry>,
+    /// `+0xa8..+0xb8`.
+    pub pending: PendingGame,
+    /// `+0xc0`: the ready timer, `(start, ms)` on the client clock while it runs (`+0xd0` set).
+    pub ready_timer: Option<(u32, u32)>,
 }
 
 impl Default for Matching {
@@ -46,14 +117,45 @@ impl Default for Matching {
             role_check_active: false,
             in_instance: false,
             finished: false,
+            queues: BTreeMap::new(),
+            pending: PendingGame::default(),
+            ready_timer: None,
         }
     }
 }
 
 impl Matching {
-    /// `FUN_1405c1850`: forgets the match (`+0x108` .. `+0x154`, keeping the role-check flag at `+0xa4`).
+    /// `FUN_1405c1850`: forgets the match (`+0x108` .. `+0x154`), keeping the role check, queues and pending game.
     fn leave(&mut self) {
-        *self = Matching { role_check_active: self.role_check_active, ..Matching::default() };
+        let d = Matching::default();
+        self.game_map_id = d.game_map_id;
+        self.match_type = d.match_type;
+        self.role_check_type = d.role_check_type;
+        self.in_instance = d.in_instance;
+        self.finished = d.finished;
+    }
+
+    /// `FUN_1405c4260` and its inline copies: ends the role check and the pending game (`+0xa4..+0xb8`) and stops
+    /// the ready timer.
+    fn cancel_pending(&mut self) {
+        self.role_check_active = false;
+        self.pending = PendingGame::default();
+        self.ready_timer = None;
+    }
+
+    /// `0x14076a870`: the ready timer runs or someone is still to accept.
+    pub fn is_pending_game(&self) -> bool {
+        self.ready_timer.is_some() || self.pending.waiting_allies != 0 || self.pending.waiting_enemies != 0
+    }
+
+    /// `FUN_1405bfa40`: an entry that is not the current match's.
+    pub fn is_queued(&self) -> bool {
+        self.queues.values().any(|e| !e.current)
+    }
+
+    /// `FUN_1405bfac0`: such an entry queued as a group.
+    pub fn is_queued_as_group(&self) -> bool {
+        self.queues.values().any(|e| !e.current && e.options & QUEUED_AS_GROUP != 0)
     }
 }
 
@@ -68,7 +170,7 @@ impl Units {
         {
             let mut s = self.matching.borrow_mut();
             s.game_map_id = m.game_map_id.into();
-            s.role_check_active = false;
+            s.cancel_pending();
         }
         self.fire("MatchJoined", Vec::new());
     }
@@ -101,39 +203,192 @@ impl Units {
         self.fire("MatchLeft", Vec::new());
     }
 
-    /// 0x05E3 (`FUN_1405c3e40`, `FUN_1405c0760`): the update code's resets (`spec/protocol/0x05E3-QueueState.md`),
-    /// then a change away from the current match leaves it; then the match and role-check types. PROVISIONAL: from
-    /// the spec's reading of `FUN_1405c0760`, not decompiled here; `MatchingRoleCheckCanceled` fires for codes 1 and
-    /// 6 whether or not a role check was active.
+    /// 0x05E3 (`FUN_1405c3e40`, `FUN_1405c0760`): each of the 16 queued bits creates (clock at `+0x44`) or keeps the
+    /// entry, marking it current when it is `current_match_type`, or removes it; then the update code's resets (1, 6:
+    /// end the role check; 0, 10..15: leave the match, `MatchLeft`, and end the role check), `MatchingRoleCheckCanceled`
+    /// when a role check ended, and `MatchingLeaveQueue` with the removed types; then a change away from the current
+    /// match leaves it; then the match and role-check types.
     pub(crate) fn queue_state(&self, m: &QueueState) {
-        let mut events = Vec::new();
+        let mut events: Vec<(&'static str, Vec<EventArg>)> = Vec::new();
+        let now = self.clock();
         {
             let mut s = self.matching.borrow_mut();
-            match m.update_code {
-                1 | 6 => {
-                    s.role_check_active = false;
-                    events.push("MatchingRoleCheckCanceled");
-                }
-                0 | 10..=15 => {
-                    if s.match_type != NO_MATCH_TYPE {
-                        s.leave();
-                        events.push("MatchLeft");
+            let current = u32::from(m.current_match_type);
+            let mut left = Vec::new();
+            for (slot, &queued) in (0u32..).zip(m.queued.iter()) {
+                if queued == 0 {
+                    if s.queues.remove(&slot).is_some() {
+                        left.push(EventArg::Int(slot.into()));
                     }
+                } else {
+                    let e = s.queues.entry(slot).or_insert_with(|| QueueEntry { queued_at: now, ..Default::default() });
+                    e.current = current == slot;
+                }
+            }
+            update_code_resets(&mut s, m.update_code, &mut events);
+            if !left.is_empty() {
+                events.push(("MatchingLeaveQueue", vec![EventArg::List(left)]));
+            }
+            if s.match_type != NO_MATCH_TYPE && current != s.match_type {
+                s.leave();
+                events.push(("MatchLeft", Vec::new()));
+            }
+            s.match_type = current;
+            s.role_check_type = m.role_check_type.into();
+        }
+        for (name, args) in events {
+            self.fire(name, args);
+        }
+    }
+
+    /// 0x05E1 (`FUN_1405c3d30`): the update code's resets (`FUN_1405c0760` with no queued bits), then result 15
+    /// (`RemovedByServer`) fires `MatchLeft`, 22 (`NotConfirmingRole`) ends the role check, and 23
+    /// (`NotWaitingToAccept`) ends the pending game.
+    pub(crate) fn queue_result(&self, m: &QueueResult) {
+        let mut events: Vec<(&'static str, Vec<EventArg>)> = Vec::new();
+        {
+            let mut s = self.matching.borrow_mut();
+            update_code_resets(&mut s, m.update_code, &mut events);
+            match m.result {
+                15 => events.push(("MatchLeft", Vec::new())),
+                22 => {
                     s.role_check_active = false;
+                    events.push(("MatchingRoleCheckCanceled", Vec::new()));
+                }
+                23 => {
+                    s.cancel_pending();
+                    events.push(("MatchingCancelPendingGame", Vec::new()));
                 }
                 _ => {}
             }
-            let new_type = u32::from(m.current_match_type);
-            if s.match_type != NO_MATCH_TYPE && new_type != s.match_type {
-                s.leave();
-                events.push("MatchLeft");
+        }
+        for (name, args) in events {
+            self.fire(name, args);
+        }
+    }
+
+    /// 0x05CA (`FUN_1405c39f0`): (re)starts the ready timer (`GameFormula` 618, 0 ms without the row), the pending
+    /// game's type and waiting counts, accepted counts zeroed; `MatchingGameReady(false)`.
+    pub(crate) fn match_ready(&self, m: &MatchReady) {
+        let ms = self.formulas().int(READY_FORMULA, 0, 0);
+        {
+            let mut s = self.matching.borrow_mut();
+            s.ready_timer = Some((self.clock(), ms));
+            s.pending = PendingGame {
+                match_type: m.match_type.into(),
+                waiting_allies: m.allies_pending,
+                accepted_allies: 0,
+                waiting_enemies: m.enemies_pending,
+                accepted_enemies: 0,
+            };
+        }
+        self.fire("MatchingGameReady", vec![EventArg::Bool(false)]);
+    }
+
+    /// 0x05C4 (`FUN_1405c3af0`): as 0x05CA (30000 ms without the row) with ally counts only; outside the instance
+    /// `MatchingGameReady(true)`, inside it `MatchingGamePendingUpdate(no ally waiting)`.
+    pub(crate) fn match_ready_in_progress(&self, m: &MatchReadyInProgress) {
+        let ms = self.formulas().int(READY_FORMULA, 0, 30_000);
+        let in_instance = {
+            let mut s = self.matching.borrow_mut();
+            s.ready_timer = Some((self.clock(), ms));
+            s.pending = PendingGame {
+                match_type: m.match_type.into(),
+                waiting_allies: m.allies_pending,
+                accepted_allies: m.allies_accepted,
+                waiting_enemies: 0,
+                accepted_enemies: 0,
+            };
+            s.in_instance
+        };
+        if in_instance {
+            self.fire("MatchingGamePendingUpdate", vec![EventArg::Bool(m.allies_pending == 0)]);
+        } else {
+            self.fire("MatchingGameReady", vec![EventArg::Bool(true)]);
+        }
+    }
+
+    /// 0x05CC (`FUN_1405c3c00`): one more ally or enemy accepted; `MatchingGamePendingUpdate(no one waiting)`.
+    pub(crate) fn pending_member_update(&self, m: &PendingMemberUpdate) {
+        let all = {
+            let mut s = self.matching.borrow_mut();
+            let p = &mut s.pending;
+            let (waiting, accepted) = if m.is_ally {
+                (&mut p.waiting_allies, &mut p.accepted_allies)
+            } else {
+                (&mut p.waiting_enemies, &mut p.accepted_enemies)
+            };
+            *accepted = accepted.wrapping_add(1);
+            *waiting = waiting.saturating_sub(1);
+            p.waiting_allies == 0 && p.waiting_enemies == 0
+        };
+        self.fire("MatchingGamePendingUpdate", vec![EventArg::Bool(all)]);
+    }
+
+    /// 0x05BC (`FUN_1405c3c90`): ends the pending game; `MatchingCancelPendingGame`.
+    pub(crate) fn match_ready_cancel(&self) {
+        self.matching.borrow_mut().cancel_pending();
+        self.fire("MatchingCancelPendingGame", Vec::new());
+    }
+
+    /// The ready timer's end (`FUN_1405c4260`): ends the pending game; `MatchingCancelPendingGame`.
+    pub(crate) fn expire_pending_game(&self) {
+        let clock = self.clock();
+        let expired = {
+            let mut s = self.matching.borrow_mut();
+            let done = s.ready_timer.is_some_and(|(start, ms)| clock.wrapping_sub(start) >= ms);
+            if done {
+                s.cancel_pending();
             }
-            s.match_type = new_type;
-            s.role_check_type = m.role_check_type.into();
+            done
+        };
+        if expired {
+            self.fire("MatchingCancelPendingGame", Vec::new());
         }
-        for e in events {
-            self.fire(e, Vec::new());
+    }
+
+    /// 0x05DF (`FUN_1405c0b80`): creates or refreshes the entry for `match_type`; unless it is the current match's,
+    /// ends the role check, marks a group queue and fires `MatchingJoinQueue(eMatchType)`.
+    pub(crate) fn queue_joined(&self, m: &QueueJoined) {
+        let now = self.clock();
+        let key = u32::from(m.match_type);
+        {
+            let mut s = self.matching.borrow_mut();
+            let e = s.queues.entry(key).or_insert_with(|| QueueEntry { queued_at: now, ..Default::default() });
+            e.game_map_ids = m.game_map_ids.clone();
+            e.game_type_id = m.unknown_14.into();
+            e.options = m.options;
+            e.queued_at = now.wrapping_sub(m.queued_ms_ago);
+            e.average_wait_ms = m.unknown_24;
+            e.roles = m.unknown_28;
+            if e.current {
+                return;
+            }
+            if m.as_group {
+                e.options |= QUEUED_AS_GROUP;
+            }
+            s.role_check_active = false;
         }
+        self.fire("MatchingJoinQueue", vec![EventArg::Int(key.into())]);
+    }
+}
+
+/// `FUN_1405c0760`'s update-code resets: 1 and 6 end the role check; 0 and 10..15 leave the match (`MatchLeft`)
+/// and end the role check; `MatchingRoleCheckCanceled` when one was active.
+fn update_code_resets(s: &mut Matching, code: u8, events: &mut Vec<(&'static str, Vec<EventArg>)>) {
+    let role_check_ended = match code {
+        2..=5 | 7..=9 => false,
+        1 | 6 => std::mem::take(&mut s.role_check_active),
+        _ => {
+            if s.match_type != NO_MATCH_TYPE {
+                s.leave();
+                events.push(("MatchLeft", Vec::new()));
+            }
+            std::mem::take(&mut s.role_check_active)
+        }
+    };
+    if role_check_ended {
+        events.push(("MatchingRoleCheckCanceled", Vec::new()));
     }
 }
 
@@ -178,9 +433,68 @@ impl ApiModule for MatchingGameLib {
         // 0x14076a800 / 0x14076a7c0: `+0x150` / `+0x154` (false outside a world).
         t.set("IsInGameInstance", lua.create_function(|lua, ()| Ok(with_matching(lua, |s| s.in_instance)))?)?;
         t.set("IsFinished", lua.create_function(|lua, ()| Ok(with_matching(lua, |s| s.finished)))?)?;
+        // 0x14076a870: the ready timer runs or someone is still to accept.
+        t.set("IsPendingGame", lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_pending_game)))?)?;
         // 0x14076a950: `+0xa4`.
         t.set("IsRoleCheckActive", lua.create_function(|lua, ()| Ok(with_matching(lua, |s| s.role_check_active)))?)?;
         crate::catalog::set_library_constants(lua, &t, "MatchingGameLib")?;
+        Ok(t)
+    }
+}
+
+/// `MatchMakingLib` (preloaded, `FUN_14076acb0`). Natives not built here raise the catalogue's errors.
+#[derive(Default)]
+pub struct MatchMakingLib;
+
+impl ApiModule for MatchMakingLib {
+    fn name(&self) -> &'static str {
+        "MatchMakingLib"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        // 0x14076c300 / 0x14076c340: `FUN_1405bfa40` / `FUN_1405bfac0` on the manager.
+        t.set("IsQueuedForMatching", lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_queued)))?)?;
+        t.set(
+            "IsQueuedAsGroupForMatching",
+            lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_queued_as_group)))?,
+        )?;
+        // 0x14076c1e0: the PvP season slot `n` (argument 1, 3 when it is missing or nil) of five the client caches
+        // from `GameFormula.tbl` row 0x4ba on first use: `dataint0` for slots 0-3 (all four read `+0x04`) and
+        // `dataint01` for slot 4 (`+0x08`), 0 without the row; nil for a slot past 4 (or negative).
+        t.set(
+            "GetPvpSeason",
+            lua.create_function(|lua, slot: Option<f64>| {
+                let slot = slot.map_or(3, |s| s as i64);
+                let Ok(slot @ 0..=4) = usize::try_from(slot) else { return Ok(None) };
+                let column = if slot == 4 { 1 } else { 0 };
+                Ok(Some(units(lua).map_or(0, |u| u.formulas().int(PVP_SEASON_FORMULA, column, 0))))
+            })?,
+        )?;
+        // FUN_14076b940: a list of `Game.MatchMakingEntry`s, nil for a `MatchType` past 15. Arguments 2 and 3
+        // (veteran, every level) are true unless nil or false.
+        t.set(
+            "GetMatchMakingEntries",
+            lua.create_function(|lua, (kind, veteran, all): (Option<f64>, Value, Value)| {
+                let kind = kind.map_or(0, |k| k as i64);
+                if kind > 15 {
+                    return Ok(None);
+                }
+                let truthy = |v: &Value| !matches!(v, Value::Nil | Value::Boolean(false));
+                let list = lua.create_table()?;
+                if let (Ok(kind), Some(u)) = (u32::try_from(kind), units(lua)) {
+                    for e in u.match_making_entries(kind, truthy(&veteran), truthy(&all)) {
+                        list.raw_push(lua.create_userdata(e)?)?;
+                    }
+                }
+                Ok(Some(list))
+            })?,
+        )?;
+        crate::catalog::set_library_constants(lua, &t, "MatchMakingLib")?;
         Ok(t)
     }
 }

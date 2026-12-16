@@ -346,7 +346,184 @@ impl UserData for LuaSpell {
                 if u.player().is_none() { 0.0 } else { u.cooldown_remaining_ms(this.0) as f32 as f64 * 0.001 }
             }))
         });
+        add_tooltip_methods(m);
     }
+}
+
+/// Milliseconds as the client gives them to Lua: `float(ms) * 0.001`.
+fn secs(ms: u32) -> f64 {
+    ms as f32 as f64 * 0.001
+}
+
+/// The spell a `ChargeRelease` (method 7) spell's flags come from (`FUN_1405ee640` / `FUN_1405ee4a0`): its first
+/// threshold's spell when that is known, else the spell itself.
+fn flag_spell<'a>(u: &'a Units, id: u32, s: &'a SpellCast) -> &'a SpellCast {
+    if s.cast_method != crate::openstar_rules::cast::method::CHARGE_RELEASE {
+        return s;
+    }
+    u.spells.thresholds(id).first().and_then(|&(c, _)| u.spells.get(c)).unwrap_or(s)
+}
+
+/// The `Spell` tooltip getters `ToolTips.lua` reads. Text goes out as the string table has it. **PROVISIONAL**:
+/// the client runs it through the Weasel formatter (`FUN_1400b7660`) with no arguments first, which is not
+/// modelled.
+fn add_tooltip_methods<M: UserDataMethods<LuaSpell>>(m: &mut M) {
+    // 0x1405e9d50: `Spell4.castTime`. PROVISIONAL: the Creature2 activate override (`spellMgr + 0x598`) for a unit
+    // with an activate record is not modelled; the player has none.
+    m.add_method("GetCastTime", |lua, this, ()| with_spell(lua, this.0, 0.0, |_, s| secs(s.cast_time_ms)));
+    // 0x1405e9e30: `Spell4.tooltipCastTime`.
+    m.add_method("GetCastTimeOverride", |lua, this, ()| {
+        with_spell(lua, this.0, 0.0, |_, s| secs(s.tooltip_cast_time_ms))
+    });
+    // 0x1405e9f00 / 0x1405ea130: the cast and cost info texts, "" without one; the number 0 for an unknown spell.
+    m.add_method("GetCastInfoString", |lua, this, ()| match units(lua).filter(|u| u.spells.get(this.0).is_some()) {
+        Some(u) => mlua::IntoLua::into_lua(u.spell_text(u.spells.get(this.0).unwrap().cast_info_text_id), lua),
+        None => Ok(Value::Integer(0)),
+    });
+    m.add_method("GetCostInfoString", |lua, this, ()| match units(lua).filter(|u| u.spells.get(this.0).is_some()) {
+        Some(u) => mlua::IntoLua::into_lua(u.spell_text(u.spells.get(this.0).unwrap().cost_info_text_id), lua),
+        None => Ok(Value::Integer(0)),
+    });
+    // 0x1405ea360: `Spell4.thresholdTime`, or for `ChargeRelease` the sum of its `Spell4Thresholds` durations.
+    m.add_method("GetThresholdTime", |lua, this, ()| {
+        with_spell(lua, this.0, 0.0, |u, s| {
+            if s.cast_method == crate::openstar_rules::cast::method::CHARGE_RELEASE {
+                secs(u.spells.thresholds(this.0).iter().map(|&(_, d)| d).sum())
+            } else {
+                secs(s.threshold_time_ms)
+            }
+        })
+    });
+    // 0x1405ea490 / 0x1405ea560: `Spell4.targetMinRange` / `targetMaxRange` (the activate override as above).
+    m.add_method("GetMinimumRange", |lua, this, ()| with_spell(lua, this.0, 0.0, |_, s| f64::from(s.min_range)));
+    m.add_method("GetMaximumRange", |lua, this, ()| with_spell(lua, this.0, 0.0, |_, s| f64::from(s.max_range)));
+    // 0x1405ea980: `{ eVital, nValue }` per innate cost with a type in 1..31 and a cost; a Focus (15) cost times
+    // the player's focus cost modifier (`FUN_140462a90`), truncated.
+    m.add_method("GetCasterInnateCosts", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(s) = u.spells.get(this.0) else { return Ok(Value::Nil) };
+        let t = lua.create_table()?;
+        for &(vital, cost) in &s.innate_costs {
+            if vital == 0 || vital >= 31 || cost == 0 {
+                continue;
+            }
+            let value = if vital == 15 {
+                let modifier = u
+                    .player()
+                    .and_then(|p| u.get(p))
+                    .map_or(1.0, |p| crate::openstar_rules::combat::focus_cost_modifier(u.formulas(), &*p));
+                (cost as f32 * modifier) as i32 as i64
+            } else {
+                cost.into()
+            };
+            let e = lua.create_table()?;
+            e.set("eVital", vital)?;
+            e.set("nValue", value)?;
+            t.push(e)?;
+        }
+        Ok(Value::Table(t))
+    });
+    // 0x1405eb7d0: `{ eVital, nValue, eEval }` per caster innate requirement with a value above 0.
+    m.add_method("GetCasterInnateRequirements", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(s) = u.spells.get(this.0) else { return Ok(Value::Nil) };
+        let t = lua.create_table()?;
+        for &(vital, value, eval) in &s.innate_requirements {
+            if value as i32 <= 0 {
+                continue;
+            }
+            let e = lua.create_table()?;
+            e.set("eVital", vital)?;
+            e.set("nValue", value)?;
+            e.set("eEval", eval)?;
+            t.push(e)?;
+        }
+        Ok(Value::Table(t))
+    });
+    // 0x1405ed640: the channel record, for cast methods 1 and 3 only.
+    m.add_method("GetChannelData", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some((delay, max, pulse)) = u.spells.get(this.0).and_then(SpellCast::channel_record) else {
+            return Ok(Value::Nil);
+        };
+        let t = lua.create_table()?;
+        t.set("fMaxTime", secs(max))?;
+        t.set("fInitialDelay", secs(delay))?;
+        t.set("fPulseTime", secs(pulse))?;
+        Ok(Value::Table(t))
+    });
+    // 0x1405eb3c0: the player's class's `SpellLevel.characterLevel` for the spell; nil without a player or row.
+    m.add_method("GetRequiredLevel", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let Some(class) = u.player().and_then(|p| u.get(p)).map(|p| p.class_id) else { return Ok(None) };
+        if class >= 23 || u.spells.get(this.0).is_none() {
+            return Ok(None);
+        }
+        Ok(u.spells.required_level(class, this.0))
+    });
+    // 0x1405eedb0: with `propertyFlags` bit 31, the `Spell4ServiceTokenCost` row's cost in service tokens.
+    m.add_method("GetSpellServiceTokenCost", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        if !u.spells.get(this.0).is_some_and(|s| s.property_flags & 0x8000_0000 != 0) {
+            return Ok(None);
+        }
+        Ok(Some(crate::money::Money::account(
+            crate::death::SERVICE_TOKENS,
+            u.spells.service_token_cost(this.0).into(),
+        )))
+    });
+    // 0x1405eaec0: the four tooltip texts, always all present.
+    m.add_method("GetTooltips", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(s) = u.spells.get(this.0) else { return Ok(Value::Nil) };
+        let t = lua.create_table()?;
+        t.set("strLASTooltip", u.spell_text(s.description_text_id))?;
+        t.set("strCasterTooltip", u.spell_text(s.icon_text_ids[0]))?;
+        t.set("strPrimaryTargetTooltip", u.spell_text(s.icon_text_ids[1]))?;
+        t.set("strSecondaryTargetTooltip", u.spell_text(s.icon_text_ids[2]))?;
+        Ok(Value::Table(t))
+    });
+    // 0x1405ee640: `propertyFlags` bit 26 (of the first threshold spell for `ChargeRelease`).
+    m.add_method("IsFreeformTarget", |lua, this, ()| {
+        with_spell(lua, this.0, false, |u, s| flag_spell(u, this.0, s).property_flags & 0x400_0000 != 0)
+    });
+    // 0x1405ee7b0: `propertyFlags` bit 9.
+    m.add_method("IsMovingInterrupted", |lua, this, ()| {
+        with_spell(lua, this.0, false, |_, s| s.property_flags & 0x200 != 0)
+    });
+    // 0x1405ee4a0: `FUN_1403b4ec0` on the spell (or its first threshold spell).
+    m.add_method("IsSelfSpell", |lua, this, ()| with_spell(lua, this.0, false, |u, s| flag_spell(u, this.0, s).is_self()));
+    // 0x1405eecf0: `uiFlags` bit 11.
+    m.add_method("ShouldHideCooldownInTooltip", |lua, this, ()| {
+        with_spell(lua, this.0, false, |_, s| s.ui_flags & 0x800 != 0)
+    });
+    // 0x1405edff0: the charge record, nil without a player or charges. PROVISIONAL: the charges left
+    // (`world + 0x6d98`, 0x0914) and the bonus charges (`world + 0x6db8`, effect 90) are not tracked, so the
+    // spell's own count is the maximum, none are left and no recharge runs (100).
+    m.add_method("GetAbilityCharges", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+        let Some(s) = u.spells.get(this.0) else { return Ok(Value::Nil) };
+        let Some(player) = u.player().and_then(|p| u.get(p)) else { return Ok(Value::Nil) };
+        let [count, recharge_ms, recharge_count] = s.charges;
+        if count == 0 {
+            return Ok(Value::Nil);
+        }
+        let cdr = player.props.get(crate::openstar_rules::unit::prop::COOLDOWN_REDUCTION_MODIFIER);
+        let t = lua.create_table()?;
+        t.set("nChargesRemaining", 0)?;
+        t.set("nChargesMax", count)?;
+        t.set("fRechargeTime", secs((recharge_ms as f32 * cdr) as u32))?;
+        t.set("nRechargeCount", recharge_count)?;
+        t.set("fRechargePercentRemaining", 100.0)?;
+        Ok(Value::Table(t))
+    });
+    // 0x1405ee870 / 0x1405eeab0: the LAS tier and per-tier-point texts; nil for an unknown spell.
+    m.add_method("GetLasTierDesc", |lua, this, ()| {
+        with_spell(lua, this.0, None, |u, s| Some(u.spell_text(s.las_tier_text_id).to_string()))
+    });
+    m.add_method("GetLasBonusEachTierDesc", |lua, this, ()| {
+        with_spell(lua, this.0, None, |u, s| Some(u.spell_text(s.las_tier_point_text_id).to_string()))
+    });
 }
 
 /// One buff as `FUN_1405bc680` builds its table: `idBuff`, `unitCaster` and `unitTarget` (when the client knows

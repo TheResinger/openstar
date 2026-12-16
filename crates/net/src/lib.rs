@@ -128,6 +128,9 @@ pub enum NetEvent {
     Log(String),
     /// 0x0117 CharacterList: the account's characters, for the selection screen.
     Characters(Vec<Character>),
+    /// 0x0117 CharacterList's first field: the server's Win32 `FILETIME` (100 ns ticks since 1601 UTC), from which
+    /// the client keeps its server time offset (`FUN_140021540`, `DAT_140c658b8`).
+    ServerTime(u64),
     /// 0x00AD WorldEntryPrepare: load this `World.tbl` world, the player at
     /// this position. Sent at login and on every world change. The net thread
     /// has already answered with 0x00F2 WorldLoaded.
@@ -631,6 +634,10 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
             match decode_character_list(&payload) {
                 Ok((entries, _)) => {
                     log::warn!("CharacterList tail does not match the spec ({error}); using the entries");
+                    // The first field is 64 bits at bit 0, LSB first: little-endian bytes.
+                    if let Some(b) = payload.get(..8) {
+                        emit(tx, NetEvent::ServerTime(u64::from_le_bytes(b.try_into().expect("8 bytes"))));
+                    }
                     emit_characters(tx, entries.iter().map(Character::from).collect());
                 }
                 Err(e) => emit(tx, NetEvent::Log(format!("CharacterList did not decode: {e}"))),
@@ -645,6 +652,7 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
     };
     match msg {
         AnyMessage::CharacterList(list) => {
+            emit(tx, NetEvent::ServerTime(list.unknown_0));
             emit_characters(tx, list.characters.iter().map(Character::from).collect());
         }
         AnyMessage::WorldEntryPrepare(m) => {

@@ -9,13 +9,13 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **953** | **84.0%** (`verified`: 260, `derived`: 688, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 331, `S2C`: 622 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **860** | 90.2% of specs fully named |
-| Specs with remaining `[unproven]` / `unknown_` fields | **93** | listed below |
-| **Not yet specified** | **182** | **83** with a known world handler, sender or Lua binding; 99 other |
+| Specified (`spec/protocol/0x*.md`) | **955** | **84.1%** (`verified`: 260, `derived`: 690, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 331, `S2C`: 624 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **861** | 90.2% of specs fully named |
+| Specs with remaining `[unproven]` / `unknown_` fields | **94** | listed below |
+| **Not yet specified** | **180** | **82** with a known world handler, sender or Lua binding; 98 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **34** | |
+| Game rule specs (`spec/rules/`) | **36** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -42,10 +42,12 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/group-finder.md`](rules/group-finder.md) | Content Finder, Bot-Assisted Group Queueing, Dungeon Instance Lifecycle, Medals, and Loot Roll Ordering (Phase 1) | `derived` | 797 | 143 | Class.tbl, Creature2.tbl, GameFormula.tbl ... | `0x0001`, `0x0002`, `0x0061`, `0x00AD`, `0x00B5`, `0x00D2` ... |
 | [`rules/housing.md`](rules/housing.md) | Player Housing, Skyplots, FABkits, Decor, Rested XP, Visiting & Communities (Level 1–20) | `derived` | 566 | 102 | ColorShift.tbl, GameFormula.tbl, HousingBuild.tbl ... | `0x00C9`, `0x00D8`, `0x00D9`, `0x010E`, `0x0148`, `0x017F` ... |
 | [`rules/item-data.md`](rules/item-data.md) | The Item library, Game.ItemData and the item record | `derived` | 142 | 28 | Item2.tbl, Item2Type.tbl, Item2Category.tbl ... | `0x00CA`, `0x0111`, `0x0148`, `0x017F`, `0x01A7`, `0x025E` ... |
+| [`rules/key-bindings.md`](rules/key-bindings.md) | Key Bindings and GetKeyBinding | `derived` | 69 | 8 | InputAction.tbl | `0x056F` |
 | [`rules/launch-pads-and-model-poses.md`](rules/launch-pads-and-model-poses.md) | Launch Pads, Skinned Prop Poses, Ground-Normal Alignment & SetRotation 3D Gating (STL World 382) | `derived` | 268 | 26 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... | `0x0000`, `0x0100`, `0x0112`, `0x0132`, `0x0134`, `0x0262` ... |
 | [`rules/locomotion.md`](rules/locomotion.md) | Non-Player & Remote-Player Locomotion, Gears, SetState / SetMode & Minimal Server Commands | `derived` | 369 | 47 | Creature2DisplayInfo.tbl, GameFormula.tbl, ModelSequence.tbl ... | `0x0100`, `0x015C`, `0x0262`, `0x037E`, `0x0636`, `0x0637` ... |
 | [`rules/lore.md`](rules/lore.md) | Lore Collection — Datacubes, Chronicles, Volume-Linked Journals, Checklist Bits, 0x00AD Persistence & Per-Player Exhaustion | `derived` | 346 | 78 | Creature2.tbl, Datacube.tbl, DatacubeVolume.tbl ... | `0x0097`, `0x00AD`, `0x00B3`, `0x00E0`, `0x00E1`, `0x00E2` ... |
 | [`rules/map-transfers.md`](rules/map-transfers.md) | Map Transfers, Load-Screen Gates, Underwater Teleport Grey-Void Diagnosis & Swim-Mode Reset | `derived` | 401 | 64 | GameFormula.tbl, Hazard.tbl, MatchingGameMap.tbl ... | `0x0061`, `0x00AD`, `0x00E0`, `0x00F1`, `0x00F2`, `0x00FC` ... |
+| [`rules/map-zones.md`](rules/map-zones.md) | Map Zones and GetCurrentZoneMap | `derived` | 160 | 14 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... | |
 | [`rules/money-and-loot.md`](rules/money-and-loot.md) | Itemization Curves, Currencies, Quest Cash, Vendor Pricing, Durability, Salvage, and Loot | `derived` | 237 | 20 | GameFormula.tbl, CurrencyType.tbl, AccountCurrencyType.tbl ... | `0x0151`, `0x092C` |
 | [`rules/mounts-and-taxis.md`](rules/mounts-and-taxis.md) | Mounts, Mount Bar, Riding Progression & Client-Side Taxis (Level 1–20) | `derived` | 491 | 77 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... | `0x0098`, `0x009A`, `0x00AD`, `0x00FF`, `0x0111`, `0x0129` ... |
 | [`rules/nameplate-placement.md`](rules/nameplate-placement.md) | Nameplate and Unit-Frame Placement for Remote Units, 3D Model Attachments, Scale, and Relog / AOI Ordering (Phase 1) | `derived` | 358 | 66 | CCStates.tbl, Creature2.tbl, Creature2DisplayGroupEntry.tbl ... | `0x0061`, `0x00AD`, `0x00F1`, `0x00F2`, `0x0171`, `0x0172` ... |
@@ -55,6 +57,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/quests.md`](rules/quests.md) | Client Quest System, Objective Types, Tracker, Checklists, Timers, Escorts, Communicator, Share, and Abandon (Phase 1) | `derived` | 681 | 116 | Quest2.tbl, QuestObjective.tbl, QuestObjectiveChecklistItem.tbl ... | `0x0001`, `0x0002`, `0x0098`, `0x0100`, `0x012C`, `0x0171` ... |
 | [`rules/regen-and-resources.md`](rules/regen-and-resources.md) | Regeneration, Shields, Focus, Cooldowns, Innate Class Resources, and Sprint | `derived` | 153 | 12 | UnitProperty2.tbl, GameFormula.tbl, Class.tbl ... | `0x016F`, `0x019F`, `0x0262`, `0x07F8`, `0x0935`, `0x0937` ... |
 | [`rules/spell-effects.md`](rules/spell-effects.md) | Client Spell Effects, Crowd Control, Forced Movement, Shields/Absorbs, Stealth, Auras, and Combat Floaters (Phase 1) | `derived` | 582 | 87 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... | `0x00C3`, `0x00C4`, `0x00DE`, `0x0109`, `0x015C`, `0x0169` ... |
+| [`rules/spell-tooltips.md`](rules/spell-tooltips.md) | Spell Tooltip Getters (Game.Spell) | `derived` | 302 | 26 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0914` |
 | [`rules/spell-visuals-and-beams.md`](rules/spell-visuals-and-beams.md) | Aura Spell4Visual Attachment, Late-Viewer 0x0262.entries_c8, Caster-to-Target Channel Beams, and InvisibleMan.m3 Visual Carriers | `derived` | 354 | 46 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0262`, `0x0355`, `0x0638`, `0x07F4`, `0x07FE`, `0x07FF` ... |
 | [`rules/telegraphs.md`](rules/telegraphs.md) | Client Ground Telegraphs, Anchoring Modes & Multi-Phase Spells | `derived` | 210 | 25 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... | `0x07F4`, `0x07F9`, `0x07FA`, `0x07FD`, `0x07FE`, `0x07FF` ... |
 | [`rules/threat-and-aggro.md`](rules/threat-and-aggro.md) | Threat, Aggro, Leash/Evade & In-Combat Client Rules | `derived` | 386 | 50 | CCStateAdditionalData.tbl, CCStates.tbl, Creature2.tbl ... | `0x00B1`, `0x0151`, `0x0174`, `0x0183`, `0x0185`, `0x01A2` ... |
@@ -89,7 +92,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 
 ## Specs with `[unproven]` / `unknown_` Fields
 
-Total: **93** specified opcodes still have unproven or unknown fields.
+Total: **94** specified opcodes still have unproven or unknown fields.
 
 | Opcode | Name | Dir | Status | Unknowns | Next Step |
 |---|---|---|---|---:|---|
@@ -186,10 +189,11 @@ Total: **93** specified opcodes still have unproven or unknown fields.
 | `0x0976` | [AccountPendingItemAdd](protocol/0x0976-AccountPendingItemAdd.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x097D` | [AccountPendingItemGroupRemove](protocol/0x097D-AccountPendingItemGroupRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x097E` | [AccountPendingItemRemove](protocol/0x097E-AccountPendingItemRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
+| `0x096E` | [DailyLoginRewardState](protocol/0x096E-DailyLoginRewardState.md) | `S2C` | `derived` | 2 | Resolve 2 unproven/unknown field(s) |
 
 ## Unspecified Opcodes Roadmap
 
-### A. With a Known World Handler, Sender or Lua Binding (83)
+### A. With a Known World Handler, Sender or Lua Binding (82)
 
 The easiest to specify next: the client's world dispatcher case, sender call site and/or Lua API name is already known.
 
@@ -212,7 +216,6 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x019C` | `S2C` | 16 | `FUN_14008e1f0` | `FUN_1403d1c00` | - | - |
 | `0x01A6` | `S2C` | 4 | `FUN_140080c60` | `FUN_1400ea3e0` | - | - |
 | `0x01A8` | `S2C` | 16 | `FUN_14008de20` | `FUN_1403acbb0` | - | - |
-| `0x01B2` | `S2C` | 16 | `FUN_14008ffb0` | `FUN_1403705b0` | - | - |
 | `0x01EF` | `S2C` | 16 | `FUN_1400a0890` | `FUN_1405ef270` | - | - |
 | `0x025F` | `S2C` | 44 | `FUN_140095c20` | `FUN_140600e10` | - | - |
 | `0x0260` | `S2C` | 16 | `FUN_140095ce0` | `FUN_140600e10` | - | - |
@@ -279,7 +282,7 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x0932` | `S2C` | 8 | `FUN_14007a040` | `FUN_1403d90d0`, `FUN_14045ad90` | - | - |
 | `0x0939` | `S2C` | 24 | `FUN_140097ee0` | `FUN_1403d90d0`, `FUN_1404835c0`, `FUN_14034bdd0`, `FUN_14045b030`, `FUN_14045b790` | - | - |
 
-### B. Other Registered Opcodes (99)
+### B. Other Registered Opcodes (98)
 
 Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; each has its codec entry points from the registry.
 
@@ -363,7 +366,6 @@ Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; ea
 | `0x096A` | `S2C` | 48 | - | - | `FUN_1400a0300` | Decompile read=FUN_1400a0300 |
 | `0x096B` | `S2C` | 16 | - | - | `FUN_1400a0350` | Decompile read=FUN_1400a0350 |
 | `0x096C` | `S2C` | 16 | - | - | `FUN_140098280` | Decompile read=FUN_140098280 |
-| `0x096E` | `S2C` | 28 | - | - | `FUN_140080810` | Decompile read=FUN_140080810 |
 | `0x096F` | `S2C` | 4 | - | - | `FUN_14007ab50` | Decompile read=FUN_14007ab50 |
 | `0x0971` | `S2C` | 8 | - | - | `FUN_1400808d0` | Decompile read=FUN_1400808d0 |
 | `0x0978` | `S2C` | 16 | - | - | `FUN_1400a0160` | Decompile read=FUN_1400a0160 |

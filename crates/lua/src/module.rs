@@ -22,4 +22,10 @@ pub trait ApiModule {
 
     /// Build the library table (functions, constants, nested enum tables).
     fn build(&self, lua: &Lua) -> mlua::Result<Table>;
+
+    /// Called once when the module is registered, before any `build`: for state other natives read whether or not
+    /// this library has been required yet (e.g. `GameLib`'s [`GameInfo`](crate::GameInfo)).
+    fn attach(&self, _lua: &Lua) -> mlua::Result<()> {
+        Ok(())
+    }
 }

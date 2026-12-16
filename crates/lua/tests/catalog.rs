@@ -6,8 +6,8 @@ use std::rc::Rc;
 use openstar_lua::catalog::{self, Const, LibRows};
 use openstar_lua::mlua::{Lua, Table, Value};
 use openstar_lua::{
-    AccountItemLib, GroupLib, MatchingGameLib, PublicEventLib, StorefrontLib, PlayerPathLib, ApiModule, CatalogLib, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, ItemLib, LuaRuntime, MoneyLib,
-    P2PTradingLib, PathMissionLib, QuestLib, SpellLib, UnitLib,
+    AccountItemLib, GroupLib, MatchMakingLib, MatchingGameLib, PublicEventLib, StorefrontLib, PlayerPathLib, ApiModule, CatalogLib, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, ItemLib, LuaRuntime, MoneyLib,
+    P2PTradingLib, PathEpisodeLib, PathMissionLib, QuestLogLib, EpisodeLib, QuestLib, SpellLib, UnitLib,
 };
 
 /// Compare every constant the catalogue lists for a library with the table a module builds.
@@ -51,13 +51,17 @@ fn hand_written_libraries_match_the_catalogue() {
         Box::new(DialogSysLib),
         Box::new(QuestLib),
         Box::new(PathMissionLib),
+        Box::new(PathEpisodeLib),
+        Box::new(QuestLogLib),
+        Box::new(EpisodeLib),
         Box::new(P2PTradingLib),
         Box::new(ItemLib),
         Box::new(MoneyLib),
         Box::new(PlayerPathLib),
-        Box::new(AccountItemLib),
+        Box::new(AccountItemLib::default()),
         Box::new(GroupLib),
         Box::new(MatchingGameLib),
+        Box::new(MatchMakingLib),
         Box::new(PublicEventLib),
         Box::new(StorefrontLib),
     ];
@@ -100,13 +104,13 @@ fn a_hand_written_library_gets_its_unbuilt_natives_as_errors() {
     let mut rt = LuaRuntime::new().unwrap();
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
     let out: Vec<String> = rt
-        .eval("t", "require 'GameLib' local ok, err = pcall(GameLib.GetKeyBinding, 'x') return ok, err")
+        .eval("t", "require 'GameLib' local ok, err = pcall(GameLib.GetAccountRealmCharacter) return ok, err")
         .unwrap()
         .iter()
         .map(|v| format!("{v:?}"))
         .collect();
     assert_eq!(out[0], "Boolean(false)");
-    assert!(out[1].contains("GameLib.GetKeyBinding is not implemented (client FUN_1406f4cd0)"), "{}", out[1]);
+    assert!(out[1].contains("GameLib.GetAccountRealmCharacter is not implemented (client FUN_1406f6380)"), "{}", out[1]);
 }
 
 #[test]
@@ -148,4 +152,15 @@ fn register_catalog_adds_only_the_missing_libraries() {
         .map(|v| format!("{v:?}"))
         .collect();
     assert_eq!(out, ["Boolean(true)", "Integer(4)", "Boolean(true)"]);
+}
+
+#[test]
+fn tooltip_forms_are_nil_until_replaced() {
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.register(openstar_lua::TooltipLib).unwrap();
+    let r = rt
+        .eval("t", "return Tooltip.GetSpellTooltipForm({}, nil, nil), Tooltip.GetItemTooltipForm(), Tooltip.TooltipGenerateType_Default")
+        .unwrap();
+    let r: Vec<String> = r.iter().map(|v| format!("{v:?}")).collect();
+    assert_eq!(r, ["Nil", "Nil", "Integer(0)"]);
 }

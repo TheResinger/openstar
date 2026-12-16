@@ -1,0 +1,1356 @@
+//! The local player's quest log (`CQuestManager`, `*DAT_140c65b80`), the episodes the client derives from it
+//! (`CEpisodeManager`, `DAT_140c665d8`), `QuestLib.GetTrackedEpisodes`, and the `Game.Episode` object
+//! (`spec/rules/quests.md` §1.2, §4.1).
+//!
+//! The quest log has the containers of `spec/rules/quests.md` §1.2: the active quests (`mgr + 0x08`, each with its
+//! state, flag word `entry + 0x44` and recently-accepted deadline `entry + 0x48`), the inactive states
+//! (`mgr + 0x28`) and the completed set (`mgr + 0x60`). 0x035F QuestInit (`FUN_1405fb350`) and 0x035C QuestState
+//! (`FUN_1405fb670`) set states through `FUN_1405fbdc0`.
+//!
+//! Episodes have no message of their own. At startup `FUN_140723ce0` makes one `CEpisode` per `Episode.tbl` row and
+//! hangs every `EpisodeQuest.tbl` row's quest on its episode (`FUN_140787bd0`, kept sorted by `orderIdx`); a quest
+//! the log names that no row links goes to episode 1 when its state is first set (`FUN_1407241f0`). Each state
+//! change recomputes the quest's episodes (`FUN_140553410` -> `FUN_140724340` -> `FUN_140787d10`): an episode keeps
+//! a state per quest category (`Quest2.questCategoryId`, 1 for none), and its own state is the highest category
+//! state below 3, or 3 when every category is complete. The manager keeps a list per episode state; an episode
+//! whose state changes moves to the end of its new state's list and `EpisodeStateChanged` fires. The active list
+//! (state 2, `mgr + 0x38`) is what `GetTrackedEpisodes` walks.
+//!
+//! Quest categories (`QuestCategory.tbl`, the manager's list at `mgr + 0x58` and map at `mgr + 0x68`): at startup
+//! each `EpisodeQuest` row whose quest exists adds its episode once to the category of its quest
+//! (`Quest2.questCategoryId`, 1 for none; `FUN_14077d790`, `category + 0x10`). The category's known episodes
+//! (`category + 0x20`) are those whose state for the category (vtable `+0xc8`) is not 0 and which hold a quest of
+//! the category that has a state and is not a contract (vtable `+0xa0`, `FUN_140788910`); `FUN_14077d8b0` keeps that
+//! list when an episode's category state changes. `QuestLib.GetKnownCategories` (`FUN_14074a7e0` ->
+//! `FUN_1405a94b0`) lists the categories with a known episode as `Game.QuestCategory` objects (`FUN_14069f380`),
+//! whose `GetId` (`FUN_14069f410`), `GetTitle` (`FUN_14069f470`, `localizedTextIdTitle`), `GetCategoryType`
+//! (`FUN_14069f610`, `questCategoryTypeEnum`) and `GetEpisodes` (`FUN_14069f510`, the known episodes) read it.
+//!
+//! `QuestLib.GetAllEpisodes(bShowCompleted, bShowUnstarted)` (`FUN_140749e70`) lists the state-2 episodes, then the
+//! state-1 ones, then with the first argument the state-3 ones, then with the second the state-0 list's episodes
+//! with a quest hub for the player's faction (vtable `+0x80`, `0x140787ce0`: `questHubIdDominion` for 166,
+//! `questHubIdExile` for 167, 0 for any other). An episode leaves only its old state's list (`FUN_140724340`), and
+//! a new one starts on the state-0 list while its state reads 3, so the state-0 list keeps every episode that has
+//! not been through state 0 and an episode can be listed twice. **PROVISIONAL**: the faction (`world + 0x1bf0`,
+//! vtable `+0x18`) is taken to be the player's initial faction, as `path_episode` does.
+//!
+//! **PROVISIONAL**: the known episodes are derived when asked, not kept, so a quest whose state changes without its
+//! category state changing counts at once (the client waits for the next category change); the client lists the
+//! categories in its hash set's order and the episodes in the order they became known, here both by ID.
+//!
+//! **PROVISIONAL**: 0x035C does not fire `QuestStateChanged` here (`FUN_1404261e0`, which pushes the quest object,
+//! is not built), nor play sounds or floaters; 0x0361's objective progress (`FUN_1406115a0`, which recomputes the
+//! completion bits) and the communicator's callback map (`mgr + 0x48`) are not kept. Periodic quest groups
+//! (`FUN_14048a0f0`, `FUN_14048a1f0`) are not tracked. The episode lists of the states other than 2 are not kept.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
+use openstar_wire::{ContextSpellShortcut, QuestInit, QuestState};
+
+use crate::module::ApiModule;
+use crate::ui_event::EventArg;
+use crate::unit::{units, Units};
+
+/// The `Quest2.tbl` columns the log reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuestRow {
+    /// `flags` (`+0x0c`).
+    pub flags: u32,
+    /// `objective0..05` (`+0x78..+0x8c`), `QuestObjective.tbl` IDs.
+    pub objectives: [u32; 6],
+    /// `questCategoryId` (`+0x1a4`).
+    pub category: u32,
+    /// `questRepeatPeriodEnum` (`+0x1b4`).
+    pub repeat_period: u32,
+    /// `conLevel` (`+0x10`).
+    pub con_level: u32,
+    /// `type` (`+0x14`): 3 PvP, 6 breadcrumb.
+    pub kind: u32,
+    /// `preq_level` (`+0x18`).
+    pub min_level: u32,
+    /// `quest2SubTypeId` (`+0x134`).
+    pub sub_type: u32,
+    /// `virtualItemIdPushed00..03` (`+0x160`), `virtualItemPushedCount00..03` (`+0x170`) and
+    /// `virtualItemPushedObjectiveFlagsEnum00..03` (`+0x180`).
+    pub virtual_items: [(u32, u32, u32); 4],
+    /// `reward_cashOverride` (`+0x44`).
+    pub cash_override: u32,
+    /// `quest2DifficultyId` (`+0x11c`).
+    pub difficulty: u32,
+    /// `reward_xpOverride` (`+0x40`).
+    pub xp_override: u32,
+    /// `questShareEnum` (`+0x128`): 0 when the quest cannot be shared.
+    pub share: u32,
+}
+
+/// A `Quest2Reward.tbl` row (the quest's reward list, `quest + 0x50`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuestRewardRow {
+    pub id: u32,
+    /// `quest2RewardTypeId` (`+0x08`): 1 item, 2 reputation, 3 money, 4 tradeskill XP, 5 tradeskill, 7 account
+    /// currency, 8 / 9 unlocks, 10 a bonus account currency.
+    pub kind: u32,
+    /// `objectId` (`+0x0c`).
+    pub object: u32,
+    /// `objectAmount` (`+0x10`).
+    pub amount: u32,
+    /// `flags` (`+0x14`): 0x1 a choice, 0x2 offered whoever the player is.
+    pub flags: u32,
+}
+
+/// A `Quest2Difficulty.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct QuestDifficultyRow {
+    /// `xpMultiplier` (`+0x04`).
+    pub xp: f32,
+    /// `cashRewardMultiplier` (`+0x08`).
+    pub cash: f32,
+    /// `repRewardMultiplier` (`+0x0c`).
+    pub rep: f32,
+}
+
+/// A `LevelDifferentialAttribute.tbl` row, as `FUN_1404ccce0` keeps it (`DAT_140c65a10`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LevelDifferentialRow {
+    pub id: u32,
+    /// `levelDifferentialValue`: a quest's `conLevel` minus the player's level.
+    pub value: i32,
+    /// `questXpMultiplier`.
+    pub quest_xp: f32,
+}
+
+/// What the quest rewards read of a `Faction2.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RewardFaction {
+    /// `flags` (`+0x08`): 0x1 keeps a reputation reward out of the fixed rewards.
+    pub flags: u32,
+    /// `localizedTextIdName` (`+0x0c`).
+    pub name: String,
+}
+
+/// A `Quest2.tbl` row's texts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuestText {
+    /// `localizedTextIdTitle` (`+0x04`).
+    pub title: String,
+    /// `localizedTextIdText` (`+0x08`).
+    pub summary: String,
+    /// `localizedTextIdCompletedSummary` (`+0x110`).
+    pub completed_summary: String,
+    /// `localizedTextIdCompletionOverride` (`+0x3c`).
+    pub completion_override: String,
+    /// `localizedTextIdCompletedObjectiveShort` (`+0x130`).
+    pub completed_objective_short: String,
+    /// `localizedTextIdMoreInfoSay00..04` / `localizedTextIdMoreInfoText00..04` (`+0x138..` / `+0x14c..`), paired.
+    pub more_info: [(String, String); 5],
+}
+
+/// The `QuestObjective.tbl` columns the log reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuestObjectiveRow {
+    /// `type` (`+0x04`).
+    pub kind: u32,
+    /// `flags` (`+0x08`).
+    pub flags: u32,
+    /// `data` (`+0x0c`): for type 32, the `VirtualItem` it counts.
+    pub data: u32,
+}
+
+/// An `EpisodeQuest.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EpisodeQuestRow {
+    /// `episodeId` (`+0x04`).
+    pub episode: u32,
+    /// `questId` (`+0x08`).
+    pub quest: u32,
+    /// `orderIdx` (`+0x0c`).
+    pub order: u32,
+    /// `flags` (`+0x10`): 0x1 the quest is optional for the episode.
+    pub flags: u32,
+}
+
+/// An `Episode.tbl` row's texts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EpisodeText {
+    /// `localizedTextIdName` (`+0x04`, vtable `+0x28`).
+    pub name: String,
+    /// `localizedTextIdBriefing` (`+0x08`, vtable `+0x30`).
+    pub briefing: String,
+    /// `localizedTextIdEndSummary` (`+0x0c`, vtable `+0x38`).
+    pub end_summary: String,
+}
+
+/// A `QuestCategory.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuestCategoryRow {
+    /// `localizedTextIdTitle` (`+0x10`), as text.
+    pub title: String,
+    /// `questCategoryTypeEnum` (`+0x14`).
+    pub kind: u32,
+}
+
+/// The static quest data: `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl`, `EpisodeQuest.tbl` and
+/// `QuestCategory.tbl`.
+#[derive(Debug, Clone, Default)]
+pub struct QuestData {
+    /// `QuestCategory.tbl` rows by ID.
+    pub categories: BTreeMap<u32, QuestCategoryRow>,
+    pub quests: HashMap<u32, QuestRow>,
+    pub objectives: HashMap<u32, QuestObjectiveRow>,
+    /// `Episode.tbl` IDs.
+    pub episodes: BTreeSet<u32>,
+    /// `Episode.tbl` `flags` (`+0x10`) by ID.
+    pub episode_flags: HashMap<u32, u32>,
+    /// `Episode.tbl` `questHubIdExile` / `questHubIdDominion` (`+0x1c` / `+0x20`) by ID.
+    pub episode_hubs: HashMap<u32, (u32, u32)>,
+    /// `QuestHub.tbl` rows by ID (`FUN_14022bfc0`).
+    pub hubs: HashMap<u32, QuestHubRow>,
+    /// `EpisodeQuest.tbl` rows in table order.
+    pub episode_quests: Vec<EpisodeQuestRow>,
+    /// `Quest2.tbl` texts by ID.
+    pub texts: HashMap<u32, QuestText>,
+    /// `Episode.tbl` texts by ID.
+    pub episode_texts: HashMap<u32, EpisodeText>,
+    /// Text `0xb8529` ("[PvP] "), the prefix `Quest:GetTitle` gives a PvP quest.
+    pub pvp_prefix: String,
+    /// `Quest2Reward.tbl` rows by `quest2Id`, in table order.
+    pub rewards: HashMap<u32, Vec<QuestRewardRow>>,
+    /// `Quest2Difficulty.tbl` rows by ID.
+    pub difficulties: HashMap<u32, QuestDifficultyRow>,
+    /// `Faction2.tbl` rows by ID, for the reputation rewards.
+    pub factions: HashMap<u32, RewardFaction>,
+    /// `XpPerLevel.tbl`'s `baseQuestXpPerLevel` (`+0x08`) by ID (the level).
+    pub quest_xp_per_level: HashMap<u32, u32>,
+    /// `LevelDifferentialAttribute.tbl` in table order.
+    pub level_differentials: Vec<LevelDifferentialRow>,
+}
+
+/// A `QuestHub.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QuestHubRow {
+    /// `worldLocation2Id` (`+0x04`).
+    pub location: u32,
+    /// `localizedTextIdName` (`+0x08`), as text.
+    pub name: String,
+}
+
+/// The text ID of [`QuestData::pvp_prefix`].
+pub const QUEST_PVP_PREFIX_TEXT: u32 = 0xb8529;
+
+/// The factions episode vtable `+0x80` (`0x140787ce0`) answers for: `questHubIdDominion` / `questHubIdExile`.
+const FACTION_DOMINION: u32 = 166;
+const FACTION_EXILE: u32 = 167;
+
+/// `Quest2.flags` 0x80000: a contract.
+const QUEST_CONTRACT: u32 = 0x8_0000;
+/// `QuestObjective.flags` 0x20: optional.
+const OBJECTIVE_OPTIONAL: u32 = 0x20;
+/// `QuestObjective.type` 31: the slot a dynamic objective replaces (`FUN_14054f290`).
+const OBJECTIVE_DYNAMIC: u32 = 31;
+/// `EpisodeQuest.flags` 0x1: optional for the episode.
+const LINK_OPTIONAL: u32 = 0x1;
+/// The active entry's flag word bit 0x2: tracked (`Quest:IsTracked`).
+const ENTRY_TRACKED: u32 = 0x2;
+/// The episode `FUN_1407241f0` gives a quest no `EpisodeQuest` row links.
+const TASK_EPISODE: u32 = 1;
+/// How long an accepted quest stays tracked unasked (`FUN_1406111a0` / `FUN_140611310`: `entry + 0x48`).
+const RECENT_ACCEPT_MS: u32 = 10_000;
+
+/// An entry of the active quests (`mgr + 0x08`, the entry at `node + 0x28`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActiveQuest {
+    /// `entry + 0x08`: 1 Accepted or 2 Achieved.
+    pub state: u32,
+    /// `entry + 0x44`: 0x2 tracked, `1 << (idx + 2)` objective `idx` complete.
+    pub flags: u32,
+    /// `entry + 0x48`: the clock until which a just-accepted quest counts as tracked, 0 for none.
+    pub recent_until: u32,
+    /// Each objective's progress (the entry's objective objects, vtable `+0x40`), from 0x035F.
+    pub objective_counts: [u32; 6],
+}
+
+/// A quest on an episode's list (`episode + 0x28`): the quest and its `EpisodeQuest` row, none for a quest
+/// `FUN_1407241f0` added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EpisodeQuest {
+    quest: u32,
+    link: Option<EpisodeQuestRow>,
+}
+
+impl EpisodeQuest {
+    /// The order `FUN_140787bd0` sorts by: the row's `orderIdx`, 1 without one.
+    fn order(&self) -> u32 {
+        self.link.map_or(1, |l| l.order)
+    }
+}
+
+/// The quest log and the episodes derived from it.
+#[derive(Debug, Clone, Default)]
+pub struct QuestLog {
+    /// `mgr + 0x94`: set once 0x035F has been handled.
+    pub initialized: bool,
+    /// The active quests by ID.
+    pub active: BTreeMap<u32, ActiveQuest>,
+    /// The inactive quests' states (`mgr + 0x28`, `node + 0x24`): 4..7.
+    pub inactive: BTreeMap<u32, u32>,
+    /// The completed quests (`mgr + 0x60`).
+    pub completed: BTreeSet<u32>,
+    /// Dynamic objectives that replaced a quest's type-31 slot (`quest + 0x18 + slot * 8`), by quest.
+    dynamic: HashMap<u32, u32>,
+    /// Each episode's quests in list order.
+    episode_quests: HashMap<u32, Vec<EpisodeQuest>>,
+    /// Each quest's episodes (`quest + 0x58`, by episode ID).
+    quest_episodes: HashMap<u32, BTreeSet<u32>>,
+    /// Each episode's state per quest category (`episode + 0x48`).
+    categories: HashMap<u32, BTreeMap<u32, u32>>,
+    /// The episode list of each state (`FUN_140724340`): 0 `mgr + 0x68`, 1 `+0x58`, 2 `+0x38` (the active episodes, in
+    /// the order they became active), 3 `+0x48`.
+    state_lists: [Vec<u32>; 4],
+    /// Each category's episodes (`category + 0x10`), in the order `FUN_140723ce0` linked them.
+    category_episodes: BTreeMap<u32, Vec<u32>>,
+    /// The context spell shortcuts from 0x0176 (`world + 0x1480`), in the order they were added.
+    context_spells: Vec<ContextSpell>,
+}
+
+/// A 0x0176 ContextSpellShortcut entry: a spell button its owner (a path mission, quest, quest objective, public
+/// event objective or challenge) offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextSpell {
+    pub spell: u32,
+    /// 0 path mission, 1 quest, 2 quest objective, 3 public event objective, 4 challenge.
+    pub owner_type: u8,
+    pub owner_id: u32,
+}
+
+impl QuestLog {
+    /// `FUN_140723ce0`'s links: each `EpisodeQuest` row whose episode and quest exist puts the quest on the
+    /// episode's list, before the first entry of the same or a higher order, and the episode in the quest's set.
+    fn linked(data: &QuestData) -> QuestLog {
+        let mut log = QuestLog::default();
+        // Every episode starts on the state-0 list, though its state reads 3 until a quest gives it a category.
+        log.state_lists[0] = data.episodes.iter().copied().collect();
+        for row in &data.episode_quests {
+            if !data.episodes.contains(&row.episode) || !data.quests.contains_key(&row.quest) {
+                continue;
+            }
+            log.quest_episodes.entry(row.quest).or_default().insert(row.episode);
+            let category = category_of(data, row.quest);
+            if data.categories.contains_key(&category) {
+                let list = log.category_episodes.entry(category).or_default();
+                if !list.contains(&row.episode) {
+                    list.push(row.episode);
+                }
+            }
+            log.add_to_episode(row.episode, EpisodeQuest { quest: row.quest, link: Some(*row) });
+        }
+        log
+    }
+
+    /// `FUN_140787bd0`.
+    fn add_to_episode(&mut self, episode: u32, q: EpisodeQuest) {
+        let list = self.episode_quests.entry(episode).or_default();
+        let at = list.iter().position(|e| q.order() <= e.order()).unwrap_or(list.len());
+        list.insert(at, q);
+    }
+}
+
+/// Episode vtable `+0xa0` (`FUN_140788910`): the episode's quests, in list order, that have a state, are not
+/// contracts and are in `category` (any for 0).
+fn stated_quests(data: &QuestData, log: &QuestLog, episode: u32, category: u32) -> Vec<u32> {
+    let Some(quests) = log.episode_quests.get(&episode) else { return Vec::new() };
+    quests
+        .iter()
+        .map(|q| q.quest)
+        .filter(|&q| quest_state(data, log, q) != 0)
+        .filter(|q| data.quests.get(q).is_some_and(|r| r.flags & QUEST_CONTRACT == 0))
+        .filter(|&q| category == 0 || category_of(data, q) == category)
+        .collect()
+}
+
+/// A quest's category: `Quest2.questCategoryId`, 1 for none (or no row).
+fn category_of(data: &QuestData, quest: u32) -> u32 {
+    match data.quests.get(&quest).map_or(0, |r| r.category) {
+        0 => 1,
+        c => c,
+    }
+}
+
+/// `FUN_1405fbc40`: a quest's state. An active entry stored as Accepted reads as Achieved once every required
+/// objective has its completion bit.
+fn quest_state(data: &QuestData, log: &QuestLog, quest: u32) -> u32 {
+    let Some(entry) = log.active.get(&quest) else {
+        if log.completed.contains(&quest) {
+            return 3;
+        }
+        return log.inactive.get(&quest).copied().unwrap_or(0);
+    };
+    if entry.state != 1 {
+        return entry.state;
+    }
+    let Some(row) = data.quests.get(&quest) else { return 1 };
+    for (idx, obj) in objectives(data, log, quest, row).into_iter().enumerate() {
+        if obj.is_some_and(|o| o.flags & OBJECTIVE_OPTIONAL == 0) && entry.flags & (1 << (idx + 2)) == 0 {
+            return 1;
+        }
+    }
+    2
+}
+
+/// `FUN_14054f290`: the quest's objectives, its `objective0..05` that name a row, in order. A dynamic objective
+/// replaces the last type-31 one (`quest + 0x98`); one the table lacks leaves the slot empty (`FUN_14022d0c0`
+/// returns null), which the state check skips.
+fn objectives(data: &QuestData, log: &QuestLog, quest: u32, row: &QuestRow) -> Vec<Option<QuestObjectiveRow>> {
+    let mut out: Vec<Option<QuestObjectiveRow>> =
+        row.objectives.iter().filter(|&&id| id != 0).filter_map(|id| data.objectives.get(id).copied()).map(Some).collect();
+    if let Some(&dynamic) = log.dynamic.get(&quest) {
+        if let Some(slot) = out.iter().rposition(|o| o.is_some_and(|o| o.kind == OBJECTIVE_DYNAMIC)) {
+            out[slot] = data.objectives.get(&dynamic).copied();
+        }
+    }
+    out
+}
+
+/// `FUN_1405510d0`: whether the quest's objective `idx` is complete: always for a Completed quest, else its bit
+/// (`1 << (idx + 2)`, only for the first 6) in the active entry's flags.
+fn objective_done(log: &QuestLog, state: u32, quest: u32, idx: usize, count: usize) -> bool {
+    if idx >= count {
+        return false;
+    }
+    if state == 3 {
+        return true;
+    }
+    idx < 6 && log.active.get(&quest).is_some_and(|e| e.flags & (1 << (idx + 2)) != 0)
+}
+
+/// `FUN_140553790`: whether objective `idx` is open. One of type 0 is; with flag 0x2 when every earlier
+/// non-optional (0x20) objective is complete; with flag 0x1 when each earlier one, back to the first, is complete
+/// or open itself; otherwise it is.
+fn objective_open(objs: &[Option<QuestObjectiveRow>], idx: usize, done: &dyn Fn(usize) -> bool) -> bool {
+    let Some(Some(o)) = objs.get(idx) else { return false };
+    if o.kind == 0 {
+        return true;
+    }
+    if o.flags & 2 != 0 {
+        return (0..idx).all(|j| objs[j].is_none_or(|p| p.flags & OBJECTIVE_OPTIONAL != 0) || done(j));
+    }
+    if o.flags & 1 != 0 {
+        return (0..idx).rev().all(|j| done(j) || objective_open(objs, j, done));
+    }
+    true
+}
+
+/// `FUN_140550f70` for an objective slot: whether it can be worked on. It needs a type, and when `strict` no flag
+/// 0x8; with flag 0x1 the earlier ones must be reachable (strictly, skipping typeless and 0x8 ones), or with 0x1 and
+/// 0x2 the earlier non-optional ones complete.
+fn objective_reachable(objs: &[Option<QuestObjectiveRow>], idx: usize, strict: bool, done: &dyn Fn(usize) -> bool) -> bool {
+    let Some(Some(o)) = objs.get(idx) else { return false };
+    if o.kind == 0 || (strict && o.flags & 8 != 0) {
+        return false;
+    }
+    if o.flags & 1 != 0 {
+        if o.flags & 2 == 0 {
+            return (0..idx).all(|j| match objs[j] {
+                Some(p) if p.kind != 0 && p.flags & 8 == 0 => objective_reachable(objs, j, true, done),
+                _ => true,
+            });
+        }
+        return (0..idx).all(|j| objs[j].is_none_or(|p| p.flags & OBJECTIVE_OPTIONAL != 0) || done(j));
+    }
+    true
+}
+
+/// [`objectives`] by `QuestObjective` ID.
+fn objective_ids(data: &QuestData, log: &QuestLog, quest: u32, row: &QuestRow) -> Vec<Option<u32>> {
+    let mut out: Vec<Option<u32>> =
+        row.objectives.iter().filter(|&&id| id != 0).filter(|id| data.objectives.contains_key(id)).map(|&id| Some(id)).collect();
+    if let Some(&dynamic) = log.dynamic.get(&quest) {
+        let kinds: Vec<u32> = out.iter().map(|o| o.and_then(|id| data.objectives.get(&id)).map_or(0, |o| o.kind)).collect();
+        if let Some(slot) = kinds.iter().rposition(|&k| k == OBJECTIVE_DYNAMIC) {
+            out[slot] = data.objectives.contains_key(&dynamic).then_some(dynamic);
+        }
+    }
+    out
+}
+
+/// The episode's state (vtable `+0xc0`): the highest category state below 3, or 3 when none is below 3.
+fn episode_state(log: &QuestLog, episode: u32) -> u32 {
+    log.categories.get(&episode).and_then(|c| c.values().filter(|&&s| s != 3).max().copied()).unwrap_or(3)
+}
+
+/// `FUN_140787d10`: recompute the episode's category states from its quests.
+fn recompute_episode(data: &QuestData, log: &mut QuestLog, episode: u32) {
+    let quests = log.episode_quests.get(&episode).cloned().unwrap_or_default();
+    let mut states = log.categories.remove(&episode).unwrap_or_default();
+    states.values_mut().for_each(|s| *s = 0);
+    // Whether every required quest of the category is complete.
+    let mut done: BTreeMap<u32, bool> = BTreeMap::new();
+    for q in &quests {
+        let category = data.quests.get(&q.quest).map_or(0, |r| r.category);
+        let category = if category == 0 { 1 } else { category };
+        let s = states.entry(category).or_insert(0);
+        let d = done.entry(category).or_insert(true);
+        let required = !q.link.is_some_and(|l| l.flags & LINK_OPTIONAL != 0);
+        match quest_state(data, log, q.quest) {
+            0 => *d &= !required,
+            1 | 2 | 4 => {
+                *d &= !required;
+                *s = (*s).max(2);
+            }
+            3 => *s = (*s).max(2),
+            5..=7 => {
+                *d &= !required;
+                *s = (*s).max(1);
+            }
+            _ => {}
+        }
+    }
+    for (category, done) in done {
+        if done {
+            states.insert(category, 3);
+        }
+    }
+    log.categories.insert(episode, states);
+}
+
+impl Units {
+    /// The same store with this quest data, its episodes linked (`FUN_140723ce0`).
+    pub fn with_quest_data(mut self, data: QuestData) -> Units {
+        *self.quest_log.get_mut() = QuestLog::linked(&data);
+        self.quest_data = data;
+        self
+    }
+
+    /// The quest log.
+    pub fn quest_log(&self) -> QuestLog {
+        self.quest_log.borrow().clone()
+    }
+
+    /// Whether the client has a quest object for `quest` (`FUN_1405a8a40`): a `Quest2.tbl` row. PROVISIONAL: the
+    /// registry at `DAT_140c65b80 + 0x10` is taken to hold every row.
+    pub fn quest_known(&self, quest: u32) -> bool {
+        self.quest_data.quests.contains_key(&quest)
+    }
+
+    /// `FUN_1405fbc40` for the quest.
+    pub fn quest_state(&self, quest: u32) -> u32 {
+        quest_state(&self.quest_data, &self.quest_log.borrow(), quest)
+    }
+
+    /// `Episode:GetProgress` (`FUN_14072e500`): over the episode's quests in `category` (any for 0; vtable `+0x98`,
+    /// `FUN_1407886f0`) that are not contracts and whose `EpisodeQuest` row, if any, has neither flag 0x1 nor 0x2,
+    /// how many there are and how many are Completed.
+    pub fn episode_progress(&self, episode: u32, category: u32) -> (u32, u32) {
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let Some(quests) = log.episode_quests.get(&episode) else { return (0, 0) };
+        let mut total = 0;
+        let mut completed = 0;
+        for q in quests {
+            if category != 0 && category_of(data, q.quest) != category {
+                continue;
+            }
+            if q.link.is_some_and(|l| l.flags & 0x3 != 0) || data.quests.get(&q.quest).is_some_and(|r| r.flags & QUEST_CONTRACT != 0) {
+                continue;
+            }
+            total += 1;
+            if quest_state(data, &log, q.quest) == 3 {
+                completed += 1;
+            }
+        }
+        (total, completed)
+    }
+
+    /// The quest manager's virtual items (`FUN_1405fcd70`), as `(VirtualItem ID, count, quest)` in quest order.
+    ///
+    /// For each active quest, first each `virtualItemIdPushed` with a count: while the quest is Achieved when its
+    /// flags have 0x40, else when a flagged objective (bit `idx`) is neither complete nor waiting on an earlier
+    /// one ([`objective_open`]). Then its type-32 objectives from the last back, with the objective's `data` and
+    /// progress, when [`objective_reachable`]; a completed objective with flag 0x800 ends that scan.
+    /// PROVISIONAL: the progress is 0x035F's, as 0x0361's updates are not handled.
+    pub fn quest_virtual_items(&self) -> Vec<(u32, u32, u32)> {
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let mut out = Vec::new();
+        for (&quest, entry) in &log.active {
+            let Some(row) = data.quests.get(&quest) else { continue };
+            let objs = objectives(data, &log, quest, row);
+            let ids = objective_ids(data, &log, quest, row);
+            let state = quest_state(data, &log, quest);
+            let done = |idx: usize| objective_done(&log, state, quest, idx, objs.len());
+            for &(item, count, flags) in &row.virtual_items {
+                if item == 0 || count == 0 {
+                    continue;
+                }
+                let pushed = if state == 2 {
+                    flags & 0x40 != 0
+                } else {
+                    (0..objs.len().min(32)).any(|u| flags >> u & 1 != 0 && !done(u) && objective_open(&objs, u, &done))
+                };
+                if pushed {
+                    out.push((item, count, quest));
+                }
+            }
+            for idx in (0..objs.len()).rev() {
+                let Some(o) = objs[idx] else { continue };
+                if done(idx) && o.flags & 0x800 != 0 {
+                    break;
+                }
+                if o.kind == 32 && objective_reachable(&objs, idx, o.flags & 0x100 == 0, &done) {
+                    let object = ids[idx].and_then(|id| data.objectives.get(&id)).map_or(0, |r| r.data);
+                    out.push((object, entry.objective_counts.get(idx).copied().unwrap_or(0), quest));
+                }
+            }
+        }
+        out
+    }
+
+    /// The level differential table's lookup (`DAT_140c65a10` vtable `+0x10`, `0x1404cd1b0`): `con - level`,
+    /// clamped to the least and greatest `levelDifferentialValue`, names the `LevelDifferentialAttribute.tbl` row
+    /// with that value; its ID, 1 when none has it.
+    pub fn level_differential(&self, level: u32, con: u32) -> u32 {
+        let rows = &self.quest_data.level_differentials;
+        let (min, max) = rows.iter().fold((i32::MAX, i32::MIN), |(lo, hi), r| (lo.min(r.value), hi.max(r.value)));
+        let mut diff = (con as i32).wrapping_sub(level as i32);
+        if diff >= min {
+            diff = diff.min(max);
+        } else {
+            diff = min;
+        }
+        rows.iter().find(|r| r.value == diff).map_or(1, |r| r.id)
+    }
+
+    /// `Quest:CalcRewardXP` (`FUN_1405534b0`): the XP the quest gives the player.
+    ///
+    /// The level differential (`DAT_140c65a10` vtable `+0x10`) is the quest's `conLevel` minus the player's level
+    /// (`unit + 0x3c`, else `+0x38`), clamped to the table's least and greatest `levelDifferentialValue`; it names
+    /// the `LevelDifferentialAttribute` row with that value (ID 1 when none has it), used only when its ID is under
+    /// 10. With that row, the `XpPerLevel` row of `conLevel` and the `Quest2Difficulty` row, the XP is
+    /// `reward_xpOverride` when set, else `baseQuestXpPerLevel * xpMultiplier * questXpMultiplier` truncated; 0
+    /// when any is missing.
+    pub fn quest_reward_xp(&self, quest: u32) -> i64 {
+        let data = &self.quest_data;
+        let Some(row) = data.quests.get(&quest) else { return 0 };
+        let Some(player) = self.player().and_then(|p| self.get(p)) else { return 0 };
+        let level = if player.scaled_level != 0 { player.scaled_level } else { player.level };
+        let Some(&base) = data.quest_xp_per_level.get(&row.con_level) else { return 0 };
+        let rows = &data.level_differentials;
+        let id = self.level_differential(level, row.con_level);
+        if id >= 10 {
+            return 0;
+        }
+        let Some(attr) = rows.iter().find(|r| r.id == id) else { return 0 };
+        let Some(difficulty) = data.difficulties.get(&row.difficulty) else { return 0 };
+        if row.xp_override != 0 {
+            return (row.xp_override as i32).into();
+        }
+        (base as f32 * difficulty.xp * attr.quest_xp) as i32 as i64
+    }
+
+    /// `FUN_140552f50`: whether the quest has an active entry (`mgr + 0x08`).
+    pub fn quest_active(&self, quest: u32) -> bool {
+        self.quest_log.borrow().active.contains_key(&quest)
+    }
+
+    /// The quest's entry in the inactive map (`mgr + 0x28`, `node + 0x24`), which `FUN_140552fd0` (any),
+    /// `FUN_14054f3a0` (not 7) and `FUN_14054f410` (7, Ignored) test.
+    pub fn quest_inactive_state(&self, quest: u32) -> Option<u32> {
+        self.quest_log.borrow().inactive.get(&quest).copied()
+    }
+
+    /// `FUN_14054f480`: whether the quest's active entry has the tracked bit (`entry + 0x44` & 2).
+    pub fn quest_tracked(&self, quest: u32) -> bool {
+        self.quest_log.borrow().active.get(&quest).is_some_and(|e| e.flags & ENTRY_TRACKED != 0)
+    }
+
+    /// `Quest:GetEpisode` (`FUN_140668e70`): the first of the quest's episodes by ID (`quest + 0x60`), if any.
+    pub fn quest_episode(&self, quest: u32) -> Option<u32> {
+        self.quest_log.borrow().quest_episodes.get(&quest).and_then(|e| e.first().copied())
+    }
+
+    /// `Quest:IsOptionalForEpisode` (`FUN_140668ed0`): whether the quest's link to the episode is an
+    /// `EpisodeQuest` row with flag 0x1. A quest `FUN_1407241f0` put on episode 1 has no row.
+    pub fn quest_optional_for(&self, quest: u32, episode: u32) -> bool {
+        let log = self.quest_log.borrow();
+        if !log.quest_episodes.get(&quest).is_some_and(|e| e.contains(&episode)) {
+            return false;
+        }
+        log.episode_quests
+            .get(&episode)
+            .and_then(|l| l.iter().find(|q| q.quest == quest))
+            .and_then(|q| q.link)
+            .is_some_and(|l| l.flags & LINK_OPTIONAL != 0)
+    }
+
+    /// `FUN_1407241f0`, which 0x035F and 0x035C run for a quest with no episode: it goes on episode 1's list.
+    fn give_task_episode(&self, quest: u32) {
+        let mut log = self.quest_log.borrow_mut();
+        if log.quest_episodes.get(&quest).is_some_and(|e| !e.is_empty()) || !self.quest_data.episodes.contains(&TASK_EPISODE)
+        {
+            return;
+        }
+        log.quest_episodes.entry(quest).or_default().insert(TASK_EPISODE);
+        log.add_to_episode(TASK_EPISODE, EpisodeQuest { quest, link: None });
+    }
+
+    /// `FUN_1405fbdc0`: set a quest's state, then recompute its episodes.
+    fn set_quest_state(&self, quest: u32, state: u32, dynamic_objective: u32) {
+        {
+            let mut log = self.quest_log.borrow_mut();
+            let clock = self.clock();
+            if dynamic_objective != 0 {
+                let has_slot = self.quest_data.quests.get(&quest).is_some_and(|r| {
+                    r.objectives
+                        .iter()
+                        .filter_map(|id| self.quest_data.objectives.get(id))
+                        .any(|o| o.kind == OBJECTIVE_DYNAMIC)
+                });
+                if has_slot {
+                    log.dynamic.insert(quest, dynamic_objective);
+                }
+            }
+            match state {
+                0 => {
+                    log.active.remove(&quest);
+                    log.inactive.remove(&quest);
+                    log.completed.remove(&quest);
+                }
+                1 | 2 => {
+                    // A new entry starts tracked (`entry + 0x44` = 2, `FUN_1405fbdc0`); `FUN_1406111a0` /
+                    // `FUN_140611310` set the state, and on a change to Accepted the 10 s deadline.
+                    let entry = log.active.entry(quest).or_insert(ActiveQuest { flags: ENTRY_TRACKED, ..ActiveQuest::default() });
+                    if entry.state != state {
+                        entry.state = state;
+                        if state == 1 {
+                            entry.recent_until = clock.wrapping_add(RECENT_ACCEPT_MS);
+                        }
+                    }
+                    log.inactive.remove(&quest);
+                    log.completed.remove(&quest);
+                }
+                3 => {
+                    log.active.remove(&quest);
+                    log.inactive.remove(&quest);
+                    log.completed.insert(quest);
+                }
+                4..=7 => {
+                    log.active.remove(&quest);
+                    log.inactive.insert(quest, state);
+                    log.completed.remove(&quest);
+                }
+                _ => {}
+            }
+        }
+        self.recompute_quest_episodes(quest);
+    }
+
+    /// `FUN_140553410`: for each of the quest's episodes in ID order, `FUN_140724340` recomputes it and, when its
+    /// state changed, moves it to the end of its new state's list and fires `EpisodeStateChanged`.
+    fn recompute_quest_episodes(&self, quest: u32) {
+        let mut changes = Vec::new();
+        {
+            let mut log = self.quest_log.borrow_mut();
+            let episodes: Vec<u32> = log.quest_episodes.get(&quest).into_iter().flatten().copied().collect();
+            for episode in episodes {
+                let old = episode_state(&log, episode);
+                recompute_episode(&self.quest_data, &mut log, episode);
+                let new = episode_state(&log, episode);
+                if old == new {
+                    continue;
+                }
+                // FUN_140724340: off the old state's list only, onto the end of the new one's.
+                if let Some(list) = log.state_lists.get_mut(old as usize) {
+                    list.retain(|&e| e != episode);
+                }
+                if let Some(list) = log.state_lists.get_mut(new as usize) {
+                    list.push(episode);
+                }
+                changes.push((episode, old, new));
+            }
+        }
+        for (episode, old, new) in changes {
+            self.fire(
+                "EpisodeStateChanged",
+                vec![EventArg::Int(i64::from(episode)), EventArg::Int(i64::from(old)), EventArg::Int(i64::from(new))],
+            );
+        }
+    }
+
+    /// 0x035F (`FUN_1405fb350`): clears `mgr + 0x94`, sets each completed, inactive and active quest's state
+    /// (a repeatable completed quest whose record does not count for the period only joins the completed set), writes
+    /// the active entries' flag words and clears their deadlines, fires `QuestInit` and sets `mgr + 0x94`. A quest
+    /// `Quest2.tbl` lacks ends the handling there.
+    pub(crate) fn quest_init(&self, m: &QuestInit) {
+        self.quest_log.borrow_mut().initialized = false;
+        let known = |id: u32| self.quest_data.quests.get(&id).copied();
+        for c in &m.completed {
+            let id = u32::from(c.quest_id);
+            let Some(row) = known(id) else { return };
+            self.give_task_episode(id);
+            if row.repeat_period == 0 || c.counts_for_period {
+                self.set_quest_state(id, 3, 0);
+            } else {
+                self.quest_log.borrow_mut().completed.insert(id);
+            }
+        }
+        for i in &m.inactive {
+            let id = u32::from(i.quest_id);
+            if known(id).is_none() {
+                return;
+            }
+            self.give_task_episode(id);
+            self.set_quest_state(id, u32::from(i.state), 0);
+        }
+        for a in &m.active {
+            let id = u32::from(a.quest_id);
+            if known(id).is_none() {
+                return;
+            }
+            self.give_task_episode(id);
+            self.set_quest_state(id, u32::from(a.state), a.dynamic_objective_id);
+            if let Some(entry) = self.quest_log.borrow_mut().active.get_mut(&id) {
+                entry.flags = a.flags;
+                entry.recent_until = 0;
+                for (slot, &count) in entry.objective_counts.iter_mut().zip(&a.objective_counts) {
+                    *slot = count;
+                }
+            }
+        }
+        self.fire("QuestInit", Vec::new());
+        self.quest_log.borrow_mut().initialized = true;
+    }
+
+    /// 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`): adds the shortcut unless the same one is there, or removes it.
+    /// PROVISIONAL: the owner refresh events (`AddSpellShortcut`, `QuestStateChanged`, ...) are not fired, as this
+    /// module fires none of the quest events.
+    pub(crate) fn context_spell_shortcut(&self, m: &ContextSpellShortcut) {
+        let entry = ContextSpell { spell: m.spell4_id, owner_type: m.owner_type, owner_id: m.owner_id };
+        let spells = &mut self.quest_log.borrow_mut().context_spells;
+        if m.add {
+            if !spells.contains(&entry) {
+                spells.push(entry);
+            }
+        } else {
+            spells.retain(|s| *s != entry);
+        }
+    }
+
+    /// The spell of the first shortcut the owner has (`FUN_1403ba420`), 0 for none.
+    fn context_spell(&self, owner_type: u8, owner_id: u32) -> u32 {
+        let log = self.quest_log.borrow();
+        log.context_spells.iter().find(|s| s.owner_type == owner_type && s.owner_id == owner_id).map_or(0, |s| s.spell)
+    }
+
+    /// `Quest:GetSpell([nObjective])` (`FUN_140668cc0`): with an objective index, the shortcut of the quest's
+    /// objective in that slot (`quest + 0x18`, [`objectives`]), none while the quest is Achieved; without one, the
+    /// quest's own shortcut, none while it is Achieved unless `Quest2.flags` has 0x2000. 0 for none.
+    pub fn quest_spell(&self, quest: u32, objective: Option<u32>) -> u32 {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return 0 };
+        let achieved = self.quest_state(quest) == 2;
+        match objective {
+            Some(index) => {
+                if achieved {
+                    return 0;
+                }
+                let ids = objective_ids(&self.quest_data, &self.quest_log.borrow(), quest, row);
+                match ids.get(index as usize) {
+                    Some(&Some(id)) => self.context_spell(2, id),
+                    _ => 0,
+                }
+            }
+            None => {
+                if achieved && row.flags & 0x2000 == 0 {
+                    return 0;
+                }
+                self.context_spell(1, quest)
+            }
+        }
+    }
+
+    /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing.
+    pub(crate) fn quest_state_message(&self, m: &QuestState) {
+        let id = u32::from(m.quest_id);
+        if !self.quest_data.quests.contains_key(&id) {
+            return;
+        }
+        self.give_task_episode(id);
+        self.set_quest_state(id, m.state, m.dynamic_objective_id);
+    }
+
+    /// `QuestLib.GetTrackedEpisodes`'s list (`FUN_14074a270`, before its distance sort): the active episodes, in
+    /// list order, with a quest (in the episode's order) that is Accepted, Achieved or Botched, not a contract, and
+    /// tracked, accepted in the last 10 s, or Botched.
+    pub fn tracked_episodes(&self) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let clock = self.clock();
+        let mut out = Vec::new();
+        for &episode in &log.state_lists[2] {
+            for q in log.episode_quests.get(&episode).into_iter().flatten() {
+                let state = quest_state(&self.quest_data, &log, q.quest);
+                if !matches!(state, 1 | 2 | 4) {
+                    continue;
+                }
+                if self.quest_data.quests.get(&q.quest).is_some_and(|r| r.flags & QUEST_CONTRACT != 0) {
+                    continue;
+                }
+                let entry = log.active.get(&q.quest);
+                let tracked = entry.is_some_and(|e| e.flags & ENTRY_TRACKED != 0);
+                let recent =
+                    entry.is_some_and(|e| e.recent_until != 0 && (e.recent_until.wrapping_sub(clock) as i32) > 0);
+                if tracked || recent || state == 4 {
+                    out.push(episode);
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// An episode's state (vtable `+0xc0`).
+    pub fn episode_state(&self, episode: u32) -> u32 {
+        episode_state(&self.quest_log.borrow(), episode)
+    }
+}
+
+impl Units {
+    /// The category's known episodes (module docs), by ID.
+    pub fn known_category_episodes(&self, category: u32) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let data = &self.quest_data;
+        let Some(episodes) = log.category_episodes.get(&category) else { return Vec::new() };
+        let mut known: Vec<u32> = episodes
+            .iter()
+            .copied()
+            .filter(|ep| log.categories.get(ep).and_then(|c| c.get(&category)).is_some_and(|&s| s != 0))
+            .filter(|&ep| !stated_quests(data, &log, ep, category).is_empty())
+            .collect();
+        known.sort_unstable();
+        known
+    }
+
+    /// `Episode:GetAllQuests(category)` (`FUN_14072ea40`): the stated quests (vtable `+0xa0`) less the abandoned
+    /// ones (state 6) whose `Quest2.flags` lack 0x4.
+    pub fn episode_all_quests(&self, episode: u32, category: u32) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let data = &self.quest_data;
+        stated_quests(data, &log, episode, category)
+            .into_iter()
+            .filter(|q| quest_state(data, &log, *q) != 6 || data.quests.get(q).is_some_and(|r| r.flags & 0x4 != 0))
+            .collect()
+    }
+
+    /// The episode's con level (`CEpisode + 0x14`, vtable `+0x18`), set as `FUN_140723ce0` links each
+    /// `EpisodeQuest.tbl` row whose episode and quest exist (`FUN_140787bd0`): the first quest's `conLevel`, then
+    /// the lowest one (a 0 so far is replaced by the next).
+    pub fn episode_con_level(&self, episode: u32) -> u32 {
+        let data = &self.quest_data;
+        if !data.episodes.contains(&episode) {
+            return 0;
+        }
+        data.episode_quests
+            .iter()
+            .filter(|r| r.episode == episode)
+            .filter_map(|r| data.quests.get(&r.quest))
+            .fold(0, |level, q| if level == 0 { q.con_level } else { level.min(q.con_level) })
+    }
+
+    /// Episode vtable `+0x80` (`0x140787ce0`) for the player's faction: `questHubIdDominion` for 166,
+    /// `questHubIdExile` for 167, 0 for any other.
+    fn episode_hub(&self, episode: u32) -> u32 {
+        let faction = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.initial_faction);
+        let (exile, dominion) = self.quest_data.episode_hubs.get(&episode).copied().unwrap_or_default();
+        match faction {
+            FACTION_DOMINION => dominion,
+            FACTION_EXILE => exile,
+            _ => 0,
+        }
+    }
+
+    /// The `WorldZone` row of a quest hub's location (`FUN_14022bfc0` -> `FUN_14024b980` `+0x2c` ->
+    /// `FUN_14024db80`), with its ID.
+    fn hub_zone(&self, hub: u32) -> Option<(u32, &crate::zone::ZoneRow)> {
+        let location = self.quest_data.hubs.get(&hub)?.location;
+        let zone = self.path_data.world_locations.get(&location)?.zone;
+        Some((zone, self.world_zones.get(&zone)?))
+    }
+
+    /// The root of a hub's zone chain (`FUN_140741940` / `FUN_140741800`): `parentZoneId` followed to a zone with
+    /// none; `None` when the hub, its location or a zone on the way is missing.
+    fn hub_root_zone(&self, hub: u32) -> Option<(u32, &crate::zone::ZoneRow)> {
+        let (mut id, mut row) = self.hub_zone(hub)?;
+        while row.parent != 0 {
+            id = row.parent;
+            row = self.world_zones.get(&id)?;
+        }
+        Some((id, row))
+    }
+
+    /// `QuestLib.GetAllEpisodes`' episodes (module docs).
+    pub fn all_episodes(&self, completed: bool, unstarted: bool) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let mut out: Vec<u32> = log.state_lists[2].iter().chain(&log.state_lists[1]).copied().collect();
+        if completed {
+            out.extend(&log.state_lists[3]);
+        }
+        if unstarted {
+            let faction = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.initial_faction);
+            let hubs = &self.quest_data.episode_hubs;
+            out.extend(log.state_lists[0].iter().copied().filter(|e| {
+                let (exile, dominion) = hubs.get(e).copied().unwrap_or_default();
+                match faction {
+                    FACTION_DOMINION => dominion != 0,
+                    FACTION_EXILE => exile != 0,
+                    _ => false,
+                }
+            }));
+        }
+        out
+    }
+
+    /// The categories with a known episode (`FUN_1405a94b0`), by ID.
+    pub fn known_quest_categories(&self) -> Vec<u32> {
+        let categories: Vec<u32> = self.quest_log.borrow().category_episodes.keys().copied().collect();
+        categories.into_iter().filter(|&c| !self.known_category_episodes(c).is_empty()).collect()
+    }
+}
+
+/// A `Game.QuestCategory`: a `QuestCategory.tbl` ID (`FUN_14069f380` pushes the category object).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaQuestCategory(pub u32);
+
+fn category_arg(v: &Value) -> Option<u32> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaQuestCategory>().ok().map(|c| c.0)
+}
+
+impl UserData for LuaQuestCategory {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_14069ef50: the same category.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(matches!((category_arg(&a), category_arg(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_14069f410 / FUN_14069f610: the row's `ID` and `questCategoryTypeEnum`; nothing for anything else.
+        m.add_function("GetId", |_, this: Value| Ok(category_arg(&this)));
+        m.add_function("GetCategoryType", |lua, this: Value| {
+            let Some(id) = category_arg(&this) else { return Ok(None) };
+            Ok(Some(units(lua).and_then(|u| u.quest_data.categories.get(&id).map(|r| r.kind)).unwrap_or(0)))
+        });
+        // FUN_14069f470: the `localizedTextIdTitle` text.
+        m.add_function("GetTitle", |lua, this: Value| {
+            let Some(id) = category_arg(&this) else { return Ok(None) };
+            Ok(Some(units(lua).and_then(|u| u.quest_data.categories.get(&id).map(|r| r.title.clone())).unwrap_or_default()))
+        });
+        // FUN_14069f510: the known episodes, 1-based.
+        m.add_function("GetEpisodes", |lua, this: Value| {
+            let Some(id) = category_arg(&this) else { return Ok(None) };
+            let t = lua.create_table()?;
+            for e in units(lua).map(|u| u.known_category_episodes(id)).unwrap_or_default() {
+                t.raw_push(LuaEpisode(e))?;
+            }
+            Ok(Some(t))
+        });
+    }
+}
+
+/// `QuestCategory` (preloaded, `FUN_14069f140`): `is` and the `QuestCategoryType` constants.
+#[derive(Default)]
+pub struct QuestCategoryLib;
+
+impl ApiModule for QuestCategoryLib {
+    fn name(&self) -> &'static str {
+        "QuestCategory"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
+        let t = lua.create_table()?;
+        // FUN_14069f000: whether the value is a `Game.QuestCategory`.
+        t.set("is", lua.create_function(|_, v: Value| Ok(category_arg(&v).is_some()))?)?;
+        crate::catalog::set_library_constants(lua, &t, "QuestCategory")?;
+        Ok(t)
+    }
+}
+
+/// A Lua argument as a number, a numeric string converted, else 0 (`FUN_14005ac80`).
+pub(crate) fn number_arg(v: &Value) -> u32 {
+    match v {
+        Value::Integer(i) => *i as u32,
+        Value::Number(n) => *n as i64 as u32,
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64 as u32),
+        _ => 0,
+    }
+}
+
+/// A `Game.Episode`: the `Episode.tbl` ID of a `CEpisode` (`FUN_14072d5b0` pushes the pointer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaEpisode(pub u32);
+
+fn episode_of(v: &Value) -> Option<u32> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaEpisode>().ok().map(|e| e.0)
+}
+
+/// The `Game.Episode` methods the client registers (`0x140c5ecd0`) that are not built here.
+const EPISODE_NOT_BUILT: &[(&str, u64)] = &[
+    ("GetZoneId", 0x14072db70),
+    ("GetZoneName", 0x14072dbd0),
+    ("GetVisibleQuests", 0x14072dc90),
+    ("GetTrackedQuests", 0x14072e210),
+    ("GetQuest", 0x14072e480),
+    ("GetCategories", 0x14072e930),
+];
+
+impl UserData for LuaEpisode {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_14072d0a0: both episodes with the same ID (vtable `+0x08`).
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(matches!((episode_of(&a), episode_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_14072d640: the ID (vtable `+0x08`, the `Episode.tbl` row's `ID`); nothing for anything else.
+        m.add_function("GetId", |_, this: Value| Ok(episode_of(&this)));
+        // FUN_14072d6a0: the state (vtable `+0xc0`).
+        m.add_function("GetState", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            Ok(Some(units(lua).map_or(3, |u| u.episode_state(id))))
+        });
+        // FUN_14072ec40 / FUN_14072eca0 / FUN_14072ed00: the row's `flags` (`+0x10`) bit 0x20, 0x40 and 0x80 (vtable
+        // `+0x68` / `+0x70` / `+0x78`); false for anything but an episode.
+        // FUN_14072ea40: argument 2 as a number (a numeric string converts), else 0 for every category.
+        m.add_function("GetAllQuests", |lua, (this, category): (Value, Value)| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let category = number_arg(&category);
+            let t = lua.create_table()?;
+            for q in units(lua).map(|u| u.episode_all_quests(id, category)).unwrap_or_default() {
+                t.raw_push(crate::quest::LuaQuest(q))?;
+            }
+            Ok(Some(t))
+        });
+        // FUN_14072d700 / FUN_14072d790 / FUN_14072d8c0: the name, briefing and end summary texts (vtable `+0x28` /
+        // `+0x30` / `+0x38`). PROVISIONAL: the client runs the last two through its text formatter with no
+        // arguments (`FUN_1400b7090`); they are given as stored.
+        for (name, pick) in [
+            ("GetTitle", (|t: &EpisodeText| t.name.clone()) as fn(&EpisodeText) -> String),
+            ("GetDesc", |t| t.briefing.clone()),
+            ("GetSummary", |t| t.end_summary.clone()),
+        ] {
+            m.add_function(name, move |lua, this: Value| {
+                let Some(id) = episode_of(&this) else { return Ok(None) };
+                Ok(Some(units(lua).and_then(|u| u.quest_data.episode_texts.get(&id).map(pick)).unwrap_or_default()))
+            });
+        }
+        // FUN_14072db10: the row's `flags` bit 0x10 (vtable `+0x60`).
+        m.add_function("IsTaskOnly", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(false) };
+            Ok(units(lua).is_some_and(|u| u.quest_data.episode_flags.get(&id).is_some_and(|f| f & 0x10 != 0)))
+        });
+        // FUN_14072e500: `{nTotal, nCompleted}` over the category's quests (argument 2 as in `GetAllQuests`).
+        m.add_function("GetProgress", |lua, (this, category): (Value, Value)| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let (total, completed) = units(lua).map_or((0, 0), |u| u.episode_progress(id, number_arg(&category)));
+            let t = lua.create_table()?;
+            t.set("nTotal", total)?;
+            t.set("nCompleted", completed)?;
+            Ok(Some(t))
+        });
+        for (name, bit) in [("IsWorldStory", 0x20u32), ("IsZoneStory", 0x40), ("IsRegionalStory", 0x80)] {
+            m.add_function(name, move |lua, this: Value| {
+                let Some(id) = episode_of(&this) else { return Ok(false) };
+                Ok(units(lua).is_some_and(|u| u.quest_data.episode_flags.get(&id).is_some_and(|f| f & bit != 0)))
+            });
+        }
+        // FUN_14072d9f0: the con level (vtable `+0x18`); nothing for anything but an episode.
+        m.add_function("GetConLevel", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            Ok(Some(units(lua).map_or(0, |u| u.episode_con_level(id))))
+        });
+        // FUN_14072da50: the level differential (`DAT_140c65a10` vtable `+0x10`) of the player's level
+        // (`unit + 0x3c`, else `+0x38`) against the con level; nil without a player.
+        m.add_function("GetColoredDifficulty", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(player) = u.player().and_then(|p| u.get(p)) else { return Ok(None) };
+            let level = if player.scaled_level != 0 { player.scaled_level } else { player.level };
+            Ok(Some(u.level_differential(level, u.episode_con_level(id))))
+        });
+        // FUN_14072ed60: the hub for the player's faction (vtable `+0x80`) when `QuestHub.tbl` has it, else nil.
+        m.add_function("GetHub", |lua, this: Value| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let Some(u) = units(lua) else { return Ok(None) };
+            let hub = u.episode_hub(id);
+            Ok(u.quest_data.hubs.contains_key(&hub).then_some(LuaQuestHub(hub)))
+        });
+        for &(name, addr) in EPISODE_NOT_BUILT {
+            m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
+                Err(mlua::Error::runtime(format!("Episode:{name} is not implemented (client FUN_{addr:x})")))
+            });
+        }
+    }
+}
+
+/// A `Game.QuestHub` (`FUN_14072ed60`): `+0x08` the `QuestHub.tbl` ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaQuestHub(pub u32);
+
+fn hub_of(v: &Value) -> Option<u32> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<LuaQuestHub>().ok().map(|h| h.0)
+}
+
+impl UserData for LuaQuestHub {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_140741360: both hubs with the same ID.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            Ok(matches!((hub_of(&a), hub_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        // FUN_140741750: the row's `localizedTextIdName` text; nil without the row.
+        m.add_function("GetName", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            Ok(hub_of(&this).and_then(|h| u.quest_data.hubs.get(&h)).map(|r| r.name.clone()))
+        });
+        // FUN_140741a40: the name of the location's `worldZoneId` zone; nil without one.
+        m.add_function("GetSubZoneName", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            Ok(hub_of(&this).and_then(|h| u.hub_zone(h)).map(|(_, z)| z.name.clone()))
+        });
+        // FUN_140741800: the name of the root of that zone's `parentZoneId` chain; nil when it breaks.
+        m.add_function("GetWorldZoneName", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            Ok(hub_of(&this).and_then(|h| u.hub_root_zone(h)).map(|(_, z)| z.name.clone()))
+        });
+        // FUN_140741940: that root's ID; 0 when the chain breaks, nil without the hub's row.
+        m.add_function("GetWorldZoneId", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(h) = hub_of(&this).filter(|h| u.quest_data.hubs.contains_key(h)) else { return Ok(None) };
+            Ok(Some(u.hub_root_zone(h).map_or(0, |(id, _)| id)))
+        });
+        // FUN_140741c40: `{ x, y, z }` from the location's `position0..2` (zeros without the location); nil without
+        // the hub's row.
+        m.add_function("GetLocation", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(row) = hub_of(&this).and_then(|h| u.quest_data.hubs.get(&h)) else { return Ok(None) };
+            let p = u.path_data.world_locations.get(&row.location).map_or([0.0; 3], |l| l.position);
+            let t = lua.create_table()?;
+            t.set("x", p[0])?;
+            t.set("y", p[1])?;
+            t.set("z", p[2])?;
+            Ok(Some(t))
+        });
+        // FUN_140741b30 reads a zone through `FUN_140448be0` (`DAT_140c658f8`), not the hub's location; not traced.
+        m.add_function("GetSubZoneId", |_, _: MultiValue| -> mlua::Result<()> {
+            Err(mlua::Error::runtime("QuestHub:GetSubZoneId is not implemented (client FUN_140741b30)"))
+        });
+    }
+}
+
+/// `QuestLib.GetTrackedEpisodes([bByDistance])` (`FUN_14074a270`): the tracked episodes, 1-based. With a truthy
+/// argument and episodes to list, the client measures each one's distance (vtable `+0xe0`, `FUN_1407887c0`) and
+/// sorts by it (`FUN_14074a9f0`), which is not built: that raises an error.
+fn get_tracked_episodes(lua: &Lua, args: MultiValue) -> mlua::Result<mlua::Table> {
+    let by_distance = args.front().is_some_and(|v| !matches!(v, Value::Nil | Value::Boolean(false)));
+    let episodes = units(lua).map(|u| u.tracked_episodes()).unwrap_or_default();
+    if by_distance && !episodes.is_empty() {
+        return Err(mlua::Error::runtime(
+            "QuestLib.GetTrackedEpisodes by distance is not implemented (client FUN_1407887c0, FUN_14074a9f0)",
+        ));
+    }
+    let t = lua.create_table()?;
+    for e in episodes {
+        t.raw_push(LuaEpisode(e))?;
+    }
+    Ok(t)
+}
+
+/// `QuestLib` (preloaded, `FUN_14074a9c0`): `GetTrackedEpisodes` and `IsInitialized` so far.
+#[derive(Default)]
+pub struct QuestLogLib;
+
+impl ApiModule for QuestLogLib {
+    fn name(&self) -> &'static str {
+        "QuestLib"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
+        let t = lua.create_table()?;
+        t.set("GetTrackedEpisodes", lua.create_function(get_tracked_episodes)?)?;
+        // FUN_140749e70 (module docs).
+        t.set(
+            "GetAllEpisodes",
+            lua.create_function(|lua, (completed, unstarted): (Value, Value)| {
+                let truthy = |v: &Value| !matches!(v, Value::Nil | Value::Boolean(false));
+                let t = lua.create_table()?;
+                for e in units(lua).map(|u| u.all_episodes(truthy(&completed), truthy(&unstarted))).unwrap_or_default() {
+                    t.raw_push(LuaEpisode(e))?;
+                }
+                Ok(t)
+            })?,
+        )?;
+        // FUN_14074a7e0: the known categories, 1-based (module docs).
+        t.set(
+            "GetKnownCategories",
+            lua.create_function(|lua, ()| {
+                let t = lua.create_table()?;
+                for c in units(lua).map(|u| u.known_quest_categories()).unwrap_or_default() {
+                    t.raw_push(LuaQuestCategory(c))?;
+                }
+                Ok(t)
+            })?,
+        )?;
+        // 0x140749de0: `mgr + 0x94`, set once 0x035F has been handled; false without a store.
+        t.set(
+            "IsInitialized",
+            lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.quest_log.borrow().initialized)))?,
+        )?;
+        // FUN_14074a670 -> FUN_1405fc680: the active quests with a `Quest2` row that are not contracts.
+        t.set(
+            "GetCount",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).map_or(0, |u| {
+                    let log = u.quest_log.borrow();
+                    let rows = &u.quest_data.quests;
+                    log.active.keys().filter(|id| rows.get(id).is_some_and(|r| r.flags & QUEST_CONTRACT == 0)).count()
+                }))
+            })?,
+        )?;
+        // FUN_14074a700: `GameFormula` row 655's `dataint0`, 40 without the row.
+        t.set(
+            "GetMaxCount",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(QUEST_MAX_FALLBACK, |u| u.formulas().int(QUEST_MAX_FORMULA, 0, QUEST_MAX_FALLBACK))))?,
+        )?;
+        crate::catalog::set_library_constants(lua, &t, "QuestLib")?;
+        Ok(t)
+    }
+}
+
+/// `GameFormula.tbl` row whose `dataint0` is the quest log's size (`QuestLib.GetMaxCount`, `0x28f`).
+const QUEST_MAX_FORMULA: u32 = 655;
+/// The size without that row (`FUN_14074a700`).
+const QUEST_MAX_FALLBACK: u32 = 40;
+
+/// `Episode` (preloaded, `FUN_14072d2a0`): `is` alone.
+#[derive(Default)]
+pub struct EpisodeLib;
+
+impl ApiModule for EpisodeLib {
+    fn name(&self) -> &'static str {
+        "Episode"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
+        let t = lua.create_table()?;
+        // FUN_14072d160: whether the value is a `Game.Episode`.
+        t.set("is", lua.create_function(|_, v: Value| Ok(episode_of(&v).is_some()))?)?;
+        crate::catalog::set_library_constants(lua, &t, "Episode")?;
+        Ok(t)
+    }
+}

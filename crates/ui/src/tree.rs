@@ -128,6 +128,37 @@ pub struct ProgressData {
     pub vertical: bool,
 }
 
+/// One of a `CashWindow`'s two amounts (`wnd + 0x438 + i * 0xe8`, `FUN_1405071c0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CashSlot {
+    /// `+0x00`: the amount it counts up to.
+    pub amount: u64,
+    /// `+0x08`: the most it shows; `SetAmountLimit(nil)` makes it `u64::MAX`.
+    pub limit: u64,
+    /// The currency (`+0x20`, set by `FUN_140505bb0`): the `Game.Money` type, alt type, exchange item and
+    /// account currency.
+    pub money_type: i32,
+    pub alt_type: i32,
+    pub exchange_item: u32,
+    pub account_currency: i32,
+}
+
+impl Default for CashSlot {
+    /// **PROVISIONAL**: credits with no limit; the window's constructor is not read.
+    fn default() -> Self {
+        CashSlot { amount: 0, limit: u64::MAX, money_type: 1, alt_type: 0, exchange_item: 0, account_currency: 0 }
+    }
+}
+
+/// A `CashWindow`'s amounts and display flags.
+#[derive(Debug, Clone, Default)]
+pub struct CashData {
+    pub slots: [CashSlot; 2],
+    /// `wnd + 0x298` bit 1: denominations with none are left out. **PROVISIONAL**: taken from the form's
+    /// `SkipZeroes` (or `SkipZeros`) attribute.
+    pub skip_zeroes: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GridCell {
     pub text: String,
@@ -205,6 +236,8 @@ pub struct Window {
     pub ml: Option<Vec<Paragraph>>,
     pub ml_source: String,
     pub progress: Option<ProgressData>,
+    /// CashWindow state.
+    pub cash: Option<CashData>,
     pub grid: Option<GridData>,
     pub slider: Option<SliderData>,
     pub pixies: Vec<Pixie>,
@@ -288,6 +321,7 @@ impl Window {
             ml: None,
             ml_source: String::new(),
             progress: None,
+            cash: None,
             grid: None,
             slider: None,
             pixies: Vec::new(),
@@ -728,6 +762,35 @@ impl WindowTree {
         w.children.iter().find_map(|&c| self.find_child(c, name))
     }
 
+    /// `Window:FindChild(name)` without a `:` (`FUN_1400d3940`): `id` itself when its name matches, else each child in
+    /// order searched the same way (pre-order, depth first).
+    pub fn find_window(&self, id: WindowId, name: &str) -> Option<WindowId> {
+        let w = self.get(id)?;
+        if w.name == name {
+            return Some(id);
+        }
+        w.children.iter().find_map(|&c| self.find_window(c, name))
+    }
+
+    /// `Window:FindChild(path)` with a `:` (`FUN_1400d3830`): each segment names a direct child of the window
+    /// reached so far; a segment no child has is skipped, staying at the same window. The window the last segment
+    /// names, or `None` when no child has that name.
+    pub fn find_path(&self, id: WindowId, path: &str) -> Option<WindowId> {
+        let mut cur = id;
+        let mut segments = path.split(':').peekable();
+        while let Some(seg) = segments.next() {
+            let last = segments.peek().is_none();
+            let found = self.get(cur)?.children.iter().copied().find(|&c| self.get(c).is_some_and(|w| w.name == seg));
+            match found {
+                Some(c) if last => return Some(c),
+                Some(c) => cur = c,
+                None if last => return None,
+                None => {}
+            }
+        }
+        None
+    }
+
     /// Shown, and every ancestor shown.
     pub fn is_visible(&self, id: WindowId) -> bool {
         let mut cur = Some(id);
@@ -1115,6 +1178,12 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
                 vertical: flag("VerticallyAligned"),
             });
         }
+        "CashWindow" => {
+            w.cash = Some(CashData {
+                slots: Default::default(),
+                skip_zeroes: flag("SkipZeroes") || flag("SkipZeros"),
+            });
+        }
         "GridWindow" => {
             w.grid = Some(GridData {
                 columns: node
@@ -1217,6 +1286,27 @@ mod tests {
         assert_eq!(tree.get(frame).unwrap().rect, Rect::new(12.0, 12.0, 408.0, 85.0));
         assert_eq!(tree.get(m).unwrap().rect, Rect::new(17.0, 12.0, 403.0, 12.0));
         assert!(tree.find_child(c, "Container").is_none());
+    }
+
+    #[test]
+    fn find_child_names_and_paths() {
+        let res = UiResources::empty();
+        let doc = FormDoc::parse(LOGIN).unwrap();
+        let mut tree = WindowTree::new(&["Top", "Login"]);
+        let c = tree.create_form(&doc.form("Container").unwrap(), Parent::Default, None, &res);
+        let frame = tree.find_child(c, "Frame").unwrap();
+        let m = tree.find_child(c, "RealmMessage").unwrap();
+        // A name: the window itself first, then its descendants.
+        assert_eq!(tree.find_window(c, "Container"), Some(c));
+        assert_eq!(tree.find_window(c, "RealmMessage"), Some(m));
+        assert_eq!(tree.find_window(c, "Nope"), None);
+        // A path: direct children only, a missing segment skipped, the last one required.
+        assert_eq!(tree.find_path(c, "Frame:RealmMessage"), Some(m));
+        assert_eq!(tree.find_path(c, "Frame:Gone:Missing:RealmMessage"), Some(m));
+        assert_eq!(tree.find_path(c, "Gone:Frame"), Some(frame));
+        assert_eq!(tree.find_path(c, "Frame:Missing"), None);
+        assert_eq!(tree.find_path(c, "RealmMessage:"), None);
+        assert_eq!(tree.find_path(c, ":RealmMessage"), None);
     }
 
     #[test]

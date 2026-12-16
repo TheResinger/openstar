@@ -47,10 +47,22 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         }
         // FUN_140512010: argument 1 (`tolstring`, else "") into the chat log's channel 3 (`FUN_140003890`). No
         // chat log is kept yet, so it goes to the log.
+        // FUN_14050e160 / FUN_14050e4b0: the support ticket categories (`crate::bug_report`).
+        "PlayerTicket_GetErrorTypeList" => lua.create_function(|lua, ()| crate::bug_report::ticket_categories(lua))?,
+        "PlayerTicket_GetSubtype" => lua.create_function(|lua, category: Option<f64>| {
+            crate::bug_report::ticket_subcategories(lua, category)
+        })?,
         // FUN_14050bcd0, both names: the current zone's name (`crate::zone`).
         "GetCurrentZoneName" | "GetCurrentSubZoneName" => {
             lua.create_function(|lua, ()| Ok(crate::zone::current_zone_name(lua)))?
         }
+        // FUN_14050c310: whether shortcut bar `n` (world `+0x10C0`) is shown; no argument means bar 7
+        // (`FloatingSpellBar`), and a bar past 8 is not. A negative bar reads before the array in the client; it
+        // answers false here.
+        "IsActionBarSetVisible" => lua.create_function(|lua, bar: Option<f64>| {
+            let bar = bar.map_or(7, |b| b as i64);
+            Ok(usize::try_from(bar).ok().is_some_and(|b| units(lua).is_some_and(|u| u.shortcut_bar_shown(b))))
+        })?,
         "Print" => lua.create_function(|_, args: MultiValue| {
             let text = match args.front() {
                 Some(Value::String(s)) => s.to_string_lossy(),
@@ -61,6 +73,14 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
             log::info!(target: "lua::chat", "{text}");
             Ok(())
         })?,
+        // FUN_14042e610: `FUN_140437a10(tutorials, id, popup, wnd, x, y, z = 1)`, which raises
+        // `ShowTutorial(id, bPopup, strContext, nAnchor, bFlag2[, wnd, x, y, z])` for a tutorial whose `Tutorial.tbl`
+        // row the manager holds (`+0x08`), not yet seen (`+0x28`, and the character's set at `+0x48` for a
+        // popup), whose `tutorialCategoryEnum` bit is set in the visibility mask (`DAT_140c3b3a0`, filled at run
+        // time; flags bit 2 skips it), whose `requiredLevel` the player has reached and whose `prerequisiteId` is
+        // met. PROVISIONAL: the manager is not modelled, so every tutorial takes the path for one it does not hold,
+        // which raises nothing.
+        "Event_ShowTutorial" => lua.create_function(|_, _: MultiValue| Ok(()))?,
         // 0x1400448e0: always true here (the in-game environment).
         "IsInGame" => lua.create_function(|_, ()| Ok(true))?,
         // 0x140044a40: whether the world (`DAT_140c65898`) exists: the in-game Lua state has one when it carries
@@ -85,7 +105,7 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         })?,
         // FUN_14050c1d0: the unit under the mouse (`world + 0x64c4`). Nothing is under a mouse here, so nothing.
         "GetMouseOverUnit" => lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
-        _ => return Ok(None),
+        other => return crate::xp::global(lua, other),
     };
     Ok(Some(f))
 }

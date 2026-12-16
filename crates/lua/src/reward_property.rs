@@ -1,0 +1,247 @@
+//! The character's reward properties (`world + 0x1bf8`, the tree at `world + 0x1c00`) from 0x092C RewardProperties
+//! (`spec/protocol/0x092C-RewardProperties.md`), and `GameLib.GetOmnibitsBonusInfo` (`FUN_1407087c0`), which reads
+//! one of them.
+//!
+//! 0x092C upserts each entry by `(property_id, object_id)` and never removes one. `FUN_1403ac060` reads a property
+//! as a float: the stored value when its `value_type` is 0 or 2, else (and when absent) 1.0.
+//!
+//! The static per-tier properties (`AccountItemLib.GetStaticRewardPropertyForTier`'s source, `DAT_140c658c8`) are
+//! built at startup from `RewardPropertyPremiumModifier.tbl` (`FUN_140436310`): each row of the premium system adds a
+//! modifier to its tier's property `(rewardPropertyId, rewardPropertyData)`, a row with flag 1 also to every higher
+//! tier (`FUN_140436700`), and an `entitlementIdModifierCount` row (integer properties only) adds that
+//! `Entitlement.tbl` row's `maxCount` in the tree that counts entitlements (`+0x38`, `FUN_1403aaba0`). Modifiers
+//! combine by `RewardProperty.tbl`'s `rewardModifierValueTypeEnum` (`FUN_1403aaec0`): 0 is 1 + the sum, 1 the sum,
+//! 2 the product, the floats clamped at 0.
+//!
+//! `AccountItemLib.GetPlayerRewardProperty(type = 40, data = 0)` (`FUN_1404e7500` -> `FUN_1403abc00`) gives
+//! `{ eValueType, nValue, tModifiers }`: a stored property's own value type and value (`FUN_1403aafe0`: a float for
+//! types 0 and 2, an integer for 1, no `nValue` for any other), else, for a property with a `RewardProperty.tbl`
+//! row, its `rewardModifierValueTypeEnum` with the default value (1.0 for 0 and 2, 0 for 1); `{}` for an unknown
+//! property; nothing outside the world.
+//!
+//! **PROVISIONAL / not modelled:** the modifier breakdowns (so `tModifiers` is always empty; the client lists
+//! `{ eOwnerType, nOwnerId, nValue }` per modifier), the deferred `UpdateRewardProperties(tChanged)` event
+//! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
+//! (`*(DAT_140c635f0 + 0x15d0)`), which 0x096F sets (`spec/protocol/_STORE.md`); that message has no spec yet, so
+//! it is 0 here.
+
+use std::collections::{BTreeMap, HashMap};
+
+use mlua::{Lua, Table};
+use openstar_wire::{AnyMessage, RewardProperties};
+
+use crate::unit::{units, Units};
+
+/// `RewardProperty.tbl` 13, `BankSlots`: the bank bag slots bought (`GameLib.GetNumBankBagSlots`).
+pub const BANK_SLOTS: u32 = 13;
+/// `RewardProperty.tbl` 26, `BagSlots`: the inventory bag slots (`GameLib.GetNumInventoryBagSlots`).
+pub const BAG_SLOTS: u32 = 26;
+/// `RewardProperty.tbl` 14, `Trading`.
+pub const TRADING: u32 = 14;
+/// `RewardProperty.tbl` 20, `MoneyTradeLimit`: `GameLib.GetMoneyTradeLimit` answers only while it is set.
+pub const MONEY_TRADE_LIMIT: u32 = 20;
+/// `RewardProperty.tbl` 33, `OmnibitCap`: the weekly Omnibit cap's multiplier.
+pub const OMNIBIT_CAP: u32 = 33;
+/// `GameFormula.tbl` row whose `dataint0` is the weekly Omnibit cap (`FUN_140006ac0`, `0x4e3`).
+const OMNIBIT_CAP_FORMULA: u32 = 0x4e3;
+
+/// The stored properties: `(property_id, object_id)` to `(value_type, value)`.
+pub type RewardPropertyMap = BTreeMap<(u32, u32), (u8, u32)>;
+
+/// A `RewardPropertyPremiumModifier.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PremiumModifierRow {
+    /// `premiumSystemEnum`.
+    pub system: u32,
+    /// `tier`.
+    pub tier: u32,
+    /// `rewardPropertyId`.
+    pub property: u32,
+    /// `rewardPropertyData`: the property's object.
+    pub object: u32,
+    /// `modifierValueInt`.
+    pub value_int: u32,
+    /// `modifierValueFloat`.
+    pub value_float: f32,
+    /// `entitlementIdModifierCount`.
+    pub entitlement: u32,
+    /// `flags`: 1 carries the modifier to the higher tiers.
+    pub flags: u32,
+}
+
+/// The tables the static per-tier properties are built from.
+#[derive(Debug, Clone, Default)]
+pub struct StaticRewardTables {
+    /// `RewardPropertyPremiumModifier.tbl` in row order.
+    pub modifiers: Vec<PremiumModifierRow>,
+    /// `RewardProperty.tbl`'s `rewardModifierValueTypeEnum` by `ID`.
+    pub value_types: HashMap<u32, u32>,
+}
+
+/// `FUN_1403aaba0`'s test for a float modifier equal to `to` (fewer than 0x55 units in the last place apart).
+fn float_near(value: u32, to: u32) -> bool {
+    let mut v = value as i32;
+    let t = to as i32;
+    if (v ^ t) < 0 {
+        v = (0x8000_0000u32 as i32).wrapping_sub(v);
+    }
+    v.wrapping_sub(t).wrapping_abs() < 0x55
+}
+
+impl Units {
+    /// The tables for [`Units::static_reward_property`].
+    pub fn with_static_reward_tables(mut self, tables: StaticRewardTables) -> Units {
+        self.static_reward_tables = tables;
+        self
+    }
+
+    /// A static property at `tier` (clamped to the highest), as `(value type, value bits)`, or `None` when no
+    /// modifier names it. `entitlements` selects the tree that counts entitlement modifiers (`+0x38`,
+    /// `FUN_140436d70`) over the one that does not (`+0x60`).
+    pub fn static_reward_property(
+        &self,
+        tier: u32,
+        property: u32,
+        object: u32,
+        entitlements: bool,
+    ) -> Option<(u32, u32)> {
+        let tables = &self.static_reward_tables;
+        let tier = tier.min(crate::account_item::PREMIUM_TIER_MAX);
+        let value_type = *tables.value_types.get(&property)?;
+        let mut found = false;
+        let mut values = Vec::new();
+        for row in &tables.modifiers {
+            if row.system != crate::account_item::PREMIUM_SYSTEM || row.property != property || row.object != object {
+                continue;
+            }
+            let carried = row.flags & 1 != 0 && row.tier < tier;
+            if row.tier != tier && !carried {
+                continue;
+            }
+            if row.entitlement != 0 {
+                // FUN_140436310: an entitlement modifier is kept for integer properties whose entitlement exists.
+                let Some(e) = self.account_item_tables.entitlements.get(&row.entitlement) else { continue };
+                if value_type != 1 {
+                    continue;
+                }
+                found = true;
+                if entitlements {
+                    values.push(e.max_count);
+                }
+                continue;
+            }
+            found = true;
+            let value = match value_type {
+                1 => row.value_int,
+                _ => row.value_float.to_bits(),
+            };
+            let zero = match value_type {
+                0 => float_near(value, 0),
+                1 => value == 0,
+                2 => float_near(value, 1.0f32.to_bits()),
+                _ => false,
+            };
+            if !zero {
+                values.push(value);
+            }
+        }
+        if !found {
+            return None;
+        }
+        let value = match value_type {
+            1 => values.iter().fold(0i32, |a, v| a.wrapping_add(*v as i32)) as u32,
+            0 => values.iter().fold(1.0f32, |a, v| a + f32::from_bits(*v)).max(0.0).to_bits(),
+            _ => values.iter().fold(1.0f32, |a, v| a * f32::from_bits(*v)).max(0.0).to_bits(),
+        };
+        Some((value_type, value))
+    }
+}
+
+impl Units {
+    /// 0x092C (`FUN_1403ab820`): upserts every entry.
+    fn reward_properties_update(&self, m: &RewardProperties) {
+        let mut props = self.reward_properties.borrow_mut();
+        for e in &m.entries {
+            props.insert((u32::from(e.property_id), e.object_id), (e.value_type, e.value));
+        }
+    }
+
+    /// `FUN_1403ac060`: the property as a float, 1.0 when absent or not of a float type.
+    pub fn reward_property_float(&self, property: u32, object: u32) -> f32 {
+        match self.reward_properties.borrow().get(&(property, object)) {
+            Some(&(0 | 2, v)) => f32::from_bits(v),
+            _ => 1.0,
+        }
+    }
+
+    /// An integer property's value (`value_type` 1), else 0 (`FUN_1403a6930` for `Trading`).
+    pub fn reward_property_int(&self, property: u32, object: u32) -> u32 {
+        match self.reward_properties.borrow().get(&(property, object)) {
+            Some(&(1, v)) => v,
+            _ => 0,
+        }
+    }
+
+    /// `FUN_140006ac0`: `GameFormula[0x4e3].dataint0` times the `OmnibitCap` multiplier, truncated.
+    pub fn omnibit_weekly_max(&self) -> u32 {
+        let base = self.formulas().int(OMNIBIT_CAP_FORMULA, 0, 0);
+        (self.reward_property_float(OMNIBIT_CAP, 0) * base as f32) as i64 as u32
+    }
+
+    /// Applies `msg` if it is 0x092C; returns whether it was.
+    pub(crate) fn apply_reward_properties(&self, msg: &AnyMessage) -> bool {
+        match msg {
+            AnyMessage::RewardProperties(m) => self.reward_properties_update(m),
+            other => return self.apply_loot(other),
+        }
+        true
+    }
+}
+
+/// `FUN_1403abc00` into a new table (module docs).
+pub(crate) fn player_reward_property(lua: &Lua, units: &Units, property: u32, object: u32) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let stored = units.reward_properties.borrow().get(&(property, object)).copied();
+    let (value_type, value) = match stored {
+        Some((value_type, value)) => (u32::from(value_type), value),
+        None => match units.static_reward_tables.value_types.get(&property) {
+            Some(&value_type) => (value_type, if value_type == 1 { 0 } else { 1.0f32.to_bits() }),
+            None => return Ok(t),
+        },
+    };
+    t.set("eValueType", value_type)?;
+    match value_type {
+        0 | 2 => t.set("nValue", f64::from(f32::from_bits(value)))?,
+        1 => t.set("nValue", value)?,
+        _ => {}
+    }
+    t.set("tModifiers", lua.create_table()?)?;
+    Ok(t)
+}
+
+/// Adds `GetOmnibitsBonusInfo` to `GameLib`.
+pub(crate) fn add_reward_property_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // FUN_1406f8cf0 -> FUN_1403b4d60: property 13 object 0 in the tree at world `+0x1c00` when its value type is 1
+    // (an integer), else 0.
+    t.set(
+        "GetNumBankBagSlots",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.reward_property_int(BANK_SLOTS, 0))))?,
+    )?;
+    // FUN_1406f8d40 -> FUN_1403b4dd0: the same for property 26.
+    t.set(
+        "GetNumInventoryBagSlots",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.reward_property_int(BAG_SLOTS, 0))))?,
+    )?;
+    // FUN_1407087c0: `{ nWeeklyBonusMax, nWeeklyBonusEarned }`. With no world `FUN_140006ac0` gives the formula's
+    // value alone; with no store attached here, 0.
+    t.set(
+        "GetOmnibitsBonusInfo",
+        lua.create_function(|lua, ()| {
+            let t = lua.create_table()?;
+            t.set("nWeeklyBonusMax", units(lua).map_or(0, |u| u.omnibit_weekly_max()))?;
+            t.set("nWeeklyBonusEarned", 0)?;
+            Ok(t)
+        })?,
+    )?;
+    Ok(())
+}

@@ -11,7 +11,7 @@ date: 2026-11-18
 
 # 0x03BE FriendshipSnapshot (S2C)
 
-Delivers the login snapshot of character friends, ignores, and rivals (`CharacterFriendEntry[]`), populating `world + 0x6aa0` and firing `FriendshipLoaded`.
+Delivers the login snapshot of character friends, ignores, and rivals (`CharacterFriendEntry[]`), adding each entry whose `friendship_uuid` is new to the friendship manager (`world + 0x6838`), setting its loaded flag (`+0x28c` = `world + 0x6ac4`, `FriendshipLib.IsLoaded`) and firing `FriendshipLoaded`.
 
 **Where in the flow:** world entry: sent once during login so `FriendshipLib.IsLoaded()` becomes `true` and addons receive `FriendshipLoaded`.
 
@@ -27,3 +27,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`u16 count`, `CharacterFriendEntry[count]` via `FUN_14009be30`) and handler `FUN_1405dfab0` (`FriendshipLoaded`) are `[code][lua]`-proven.
+- Corrected 2026-12-14 from `FUN_1405dfab0` / `FUN_1405da9f0` / `FUN_14070ddc0`: each new entry (`0x118` bytes) gets `nId` = `++mgr[+0x288]` (a client counter shared with the invites, not the uuid) and is pushed at the head of the list at `mgr + 0x258` (`world + 0x6a90`, next at `+0x110`), which `FriendshipLib.GetList` walks, so the list reads newest first. It is also hashed by `nId` (`+0x50`), uuid (`+0x78`) and character identity (`+0xa0`), marked resolved (`+0x100 = 1`), and the character-info (`FUN_1403f8660`, 0x0597) and realm-name (`FUN_1403f87b0`) lookups are started for it. The earlier `world + 0x6aa0` was wrong.

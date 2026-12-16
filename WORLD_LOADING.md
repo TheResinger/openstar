@@ -297,7 +297,11 @@ What is ours, not the client's (**PROVISIONAL**):
   them are ours.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
 - Only `.m3` props are drawn (`.i3` and `.dgn`, under 1 %, are not read).
-- No in-game UI in the window (the headless client runs the addons).
+- The in-game addons start once the server says `ServerPlayerEnteredWorld`
+  (offline: with the world) and draw over the world once the loading screen
+  goes (`lua_host.rs`, `ingame_ui.rs`). Input goes to the UI first; the
+  world gets what no window took. **PROVISIONAL**: one `DefaultStratum`
+  stratum, and the UI stays loaded across world changes.
 - Prop models stay uploaded for the world's life (tiles and placements are
   freed as they go out of range). Loading is slow (about a minute on a slow
   laptop), mostly texture decoding, repeated for textures several models share.

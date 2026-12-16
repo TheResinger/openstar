@@ -25,6 +25,8 @@ Selects the active class innate ability stance/index (0-based `u8`). Sent throug
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32-bit IEEE 754 float; `s32` = 32-bit signed integer; `wstring` = length-prefixed UTF-16LE string (`FUN_140336040` / `FUN_140336a40`); nested `struct`s are defined in [_STRUCTS.md](_STRUCTS.md).
 
+With the send flag set (every caller above), `FUN_1405e7490` also refuses the switch (returns `0x80004005`, nothing sent) when there is no player (`world + 0x78`), or when the new tier's passive (`mgr + 0x14 + index * 4`, resolved with `FUN_1403acd90`) has `Spell4.globalCooldownEnum` (descriptor `+0x24`, `FUN_140568540` from Spell4 slot `0x57`) of 0 or 2 (`& 0xfffffffd == 0`) while the player's cooldown list (`unit + 0x1608`) holds a kind-0 (global cooldown) entry whose timer runs (`FUN_140195f70`) `[code][table]`.
+
 ## Server handling contract
 
 - Validate `innate_index` against the player's `Class.tbl` row (`0..1` on Warrior `1` / Engineer `2` with `innate_index == 1` gated on Level $\ge 6$ `Prereq 39778`; `0..2` on Stalker `5` with `1` gated on Level $\ge 6` and `2` on Level $\ge 10` `Prereq 39779`; `0` only on ESPer `3`, Medic `4`, Spellslinger `7`), swap the passive stance aura (`Class.spell4IdInnateAbilityPassive00..02`: Warrior `44926`/`44932`, Engineer `45000`/`41504`, Stalker `45057`/`45058`/`46059`), and persist `innate_index` on the character so [0x019F StanceChanged](0x019F-StanceChanged.md) restores it after [0x00AD](0x00AD-WorldEntryPrepare.md) or relog; see [ui-lifecycle.md](../rules/ui-lifecycle.md#52-complete-classtbl-active--passive-innate-spell4tbl--spell4basetbl-table-table) `[code][table]`.

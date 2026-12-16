@@ -21,12 +21,13 @@
 //! ([`WINDOW_CLASS_METHODS`]). Behaviour not confirmed by decompilation is
 //! marked **PROVISIONAL**.
 
+use crate::stored::Stored;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use mlua::{
-    AnyUserData, Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData,
+    Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData,
     UserDataMethods, Value, Variadic,
 };
 use openstar_ui::aml::{self, Paragraph, Run};
@@ -52,18 +53,21 @@ pub struct UiHost {
     /// `LoadForm` handler tables; a window's `handler` key is index + 1.
     handlers: RefCell<Vec<(Table, Option<AddonId>)>>,
     /// `Window:SetData`.
-    data: RefCell<HashMap<WindowId, Value>>,
+    data: RefCell<HashMap<WindowId, Stored>>,
     /// Other per-window values scripts set and read back.
-    props: RefCell<HashMap<(WindowId, &'static str), Value>>,
+    props: RefCell<HashMap<(WindowId, &'static str), Stored>>,
     /// Grid cell Lua data, by (window, row, column), 1-based.
-    cells: RefCell<HashMap<(WindowId, usize, usize), Value>>,
-    /// The userdata of each live window.
-    cache: RefCell<HashMap<WindowId, AnyUserData>>,
+    cells: RefCell<HashMap<(WindowId, usize, usize), Stored>>,
+    /// The userdata of each live window, in the registry (`stored`): there can be more windows than mlua has
+    /// reference slots.
+    cache: RefCell<HashMap<WindowId, mlua::RegistryKey>>,
     /// `XmlDoc:RegisterCallback` calls waiting for the next dispatch.
     doc_callbacks: RefCell<Vec<(Table, String, Option<AddonId>)>>,
     warned: RefCell<HashSet<String>>,
     /// The unit each `BuffContainerWindow` shows (`window + 0x400`, `SetUnit` = `FUN_1405bac80`).
     buff_units: RefCell<HashMap<WindowId, u32>>,
+    /// The world tooltip container (`*(world + 0x7340) + 0xe80`, `GameLib.SetWorldTooltipContainer`).
+    world_tooltip_container: std::cell::Cell<Option<WindowId>>,
 }
 
 impl UiHost {
@@ -85,6 +89,7 @@ impl UiHost {
             doc_callbacks: RefCell::default(),
             warned: RefCell::default(),
             buff_units: RefCell::default(),
+            world_tooltip_container: Default::default(),
         }
     }
 
@@ -164,12 +169,39 @@ pub fn wnd_value(lua: &Lua, id: WindowId) -> mlua::Result<Value> {
     if !ui.tree.borrow().contains(id) {
         return Ok(Value::Nil);
     }
-    if let Some(ud) = ui.cache.borrow().get(&id) {
-        return Ok(Value::UserData(ud.clone()));
+    if let Some(key) = ui.cache.borrow().get(&id) {
+        return lua.registry_value(key);
     }
     let ud = lua.create_userdata(Wnd(id))?;
-    ui.cache.borrow_mut().insert(id, ud.clone());
+    ui.cache.borrow_mut().insert(id, lua.create_registry_value(&ud)?);
     Ok(Value::UserData(ud))
+}
+
+/// `GameLib.SetWorldTooltipContainer` (`FUN_140704c00`) and `GetWorldTooltipContainer` (`FUN_140704ce0`): the
+/// window the in-game UI (`world + 0x7340`) shows world tooltips in. Both act only for a caller in that UI's Lua
+/// state, which every in-game addon is; a value that is not a window clears it. **PROVISIONAL**: what
+/// `FUN_1400d42f0(window, 1, 1, 4.0)` does to the new container is not modelled.
+pub(crate) fn add_world_tooltip_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "SetWorldTooltipContainer",
+        lua.create_function(|lua, v: Value| {
+            if let Ok(ui) = ui(lua) {
+                ui.world_tooltip_container.set(wnd_arg(&v));
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "GetWorldTooltipContainer",
+        lua.create_function(|lua, ()| {
+            let Ok(ui) = ui(lua) else { return Ok(Value::Nil) };
+            match ui.world_tooltip_container.get() {
+                Some(id) => wnd_value(lua, id),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    Ok(())
 }
 
 fn wnd_arg(v: &Value) -> Option<WindowId> {
@@ -214,13 +246,13 @@ fn with_tree<R>(lua: &Lua, f: impl FnOnce(&mut WindowTree, &UiHost) -> R) -> mlu
 }
 
 fn get_prop(lua: &Lua, id: WindowId, key: &'static str) -> mlua::Result<Value> {
-    Ok(ui(lua)?.props.borrow().get(&(id, key)).cloned().unwrap_or(Value::Nil))
+    ui(lua)?.props.borrow().get(&(id, key)).map_or(Ok(Value::Nil), |v| v.get(lua))
 }
 
 fn set_prop(lua: &Lua, id: WindowId, key: &'static str, v: Value) -> mlua::Result<()> {
     let ui = ui(lua)?;
     if ui.tree.borrow().contains(id) {
-        ui.props.borrow_mut().insert((id, key), v);
+        ui.props.borrow_mut().insert((id, key), Stored::new(lua, v)?);
     }
     Ok(())
 }
@@ -694,12 +726,82 @@ pub fn load_form(
     };
     let id = tree.create_form(&node, parent, key, &ui.res.borrow());
     // PROVISIONAL: WindowLoad is queued rather than called during LoadForm.
+    let mut subclassed = Vec::new();
     for d in tree.descendants(id) {
-        if tree.get(d).is_some_and(|w| w.event_function("WindowLoad").is_some()) {
+        let Some(w) = tree.get(d) else { continue };
+        let load = w.event_function("WindowLoad").is_some();
+        if let Some(name) = w.attr("Subclass").filter(|n| !n.is_empty()) {
+            subclassed.push((d, name.to_owned()));
+        }
+        if load {
             tree.push_event("WindowLoad", d, Vec::new());
         }
     }
+    drop(tree);
+    // A control whose form names a registered subclass gets it as it is
+    // created (FUN_1400c6ff0, called from window creation at 0x1400f7115).
+    // PROVISIONAL: no form passes a subclass parameter, so strParam is nil.
+    for (d, name) in subclassed {
+        subclass_window(lua, d, &name, Value::Nil)?;
+    }
     Ok(Some(id))
+}
+
+/// Give window `id` the subclass registered as `name` (FUN_1400c6ff0): the
+/// current subclass, if another, gets `OnDetached(wnd)` and is dropped, then
+/// the registrar's `SubclassWindow(wnd, strName, strParam)` runs, which is
+/// expected to call `wnd:SetWindowSubclass(obj, strParam)`. True when the
+/// window then has a subclass object.
+fn subclass_window(lua: &Lua, id: WindowId, name: &str, param: Value) -> mlua::Result<bool> {
+    let h = host(lua);
+    let Some(sub) = h.window_subclasses.borrow().get(name).cloned() else {
+        return Ok(false);
+    };
+    if let Value::String(cur) = get_prop(lua, id, "subclass_name")? {
+        if cur.to_str()? == name {
+            return Ok(true);
+        }
+        call_subclass(lua, id, "OnDetached", vec![wnd_value(lua, id)?])?;
+        set_prop(lua, id, "subclass", Value::Nil)?;
+    }
+    set_prop(lua, id, "subclass_name", Value::String(lua.create_string(name)?))?;
+    let args = vec![wnd_value(lua, id)?, Value::String(lua.create_string(name)?), param];
+    let label = format!("{name}:SubclassWindow");
+    let ran = h
+        .invoke(lua, sub.addon, &label, Some(&sub.registrar), "SubclassWindow", &MultiValue::from_vec(args))
+        .is_some();
+    if !ran || get_prop(lua, id, "subclass")?.is_nil() {
+        set_prop(lua, id, "subclass_name", Value::Nil)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Call `obj:function(args...)` on window `id`'s subclass object, if it has
+/// one with that method (FUN_1400c85f0).
+fn call_subclass(lua: &Lua, id: WindowId, function: &str, args: Vec<Value>) -> mlua::Result<()> {
+    let Value::Table(obj) = get_prop(lua, id, "subclass")? else { return Ok(()) };
+    if !matches!(obj.get::<Value>(function)?, Value::Function(_)) {
+        return Ok(());
+    }
+    let h = host(lua);
+    let addon = match get_prop(lua, id, "subclass_name")? {
+        Value::String(n) => h.window_subclasses.borrow().get(&*n.to_str()?).and_then(|s| s.addon),
+        _ => None,
+    };
+    h.invoke(lua, addon, function, Some(&obj), function, &MultiValue::from_vec(args));
+    Ok(())
+}
+
+/// The subclass method bound to window event `event` on window `id`, from
+/// the `tEventHandlers` its subclass was registered with.
+fn subclass_handler(lua: &Lua, id: WindowId, event: &str) -> mlua::Result<Option<String>> {
+    let Value::String(name) = get_prop(lua, id, "subclass_name")? else { return Ok(None) };
+    let h = host(lua);
+    let subs = h.window_subclasses.borrow();
+    Ok(subs.get(&*name.to_str()?).and_then(|s| {
+        s.handlers.iter().find(|(e, _)| e == event).map(|(_, f)| f.clone())
+    }))
 }
 
 /// Deliver queued window events and `OnDocLoaded` callbacks. Handlers may
@@ -735,6 +837,16 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
                 }
                 found
             };
+            // PROVISIONAL: a subclassed target's own handler for the event
+            // runs before the form's handler; the order is not confirmed.
+            if let Some(function) = subclass_handler(lua, ev.target, &ev.name)? {
+                let mut args = vec![wnd_value(lua, ev.target)?, wnd_value(lua, ev.target)?];
+                for a in &ev.args {
+                    args.push(arg_value(lua, a)?);
+                }
+                call_subclass(lua, ev.target, &function, args)?;
+                calls += 1;
+            }
             let Some((handler_wnd, function, key)) = found else { continue };
             let Some((table, addon)) = ui.handlers.borrow().get(key as usize - 1).cloned() else {
                 continue;
@@ -1093,6 +1205,9 @@ impl UserData for Wnd {
         add_ml_methods(m);
         add_grid_methods(m);
         add_progress_methods(m);
+        add_cash_methods(m);
+        add_zone_map_methods(m);
+        add_matrix_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
@@ -1199,10 +1314,15 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         Ok(())
     });
     // `"A:B:C"` finds A, then B under it, ... (Character.lua uses paths).
+    // FUN_1400d6bc0: a name with a `:` is a path (`FUN_1400d3830`), else a search from the window itself
+    // (`FUN_1400d3940`; the client also logs a hint when the match is not a direct child).
     m.add_method("FindChild", |lua, this, name: String| {
         let found = with_tree(lua, |t, _| {
-            name.split(':')
-                .try_fold(this.0, |cur, part| t.find_child(cur, part))
+            if name.contains(':') {
+                t.find_path(this.0, &name)
+            } else {
+                t.find_window(this.0, &name)
+            }
         })?;
         match found {
             Some(id) => wnd_value(lua, id),
@@ -1214,9 +1334,16 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let ids = ui.tree.borrow().descendants(this.0);
         let found = {
             let map = ui.data.borrow();
-            ids.into_iter()
-                .skip(1)
-                .find(|id| map.get(id).is_some_and(|v| *v == data))
+            let mut found = None;
+            for id in ids.into_iter().skip(1) {
+                if let Some(v) = map.get(&id) {
+                    if v.get(lua)? == data {
+                        found = Some(id);
+                        break;
+                    }
+                }
+            }
+            found
         };
         match found {
             Some(id) => wnd_value(lua, id),
@@ -1264,12 +1391,12 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
 
     // --- data ---
     m.add_method("GetData", |lua, this, ()| {
-        Ok(ui(lua)?.data.borrow().get(&this.0).cloned().unwrap_or(Value::Nil))
+        ui(lua)?.data.borrow().get(&this.0).map_or(Ok(Value::Nil), |v| v.get(lua))
     });
     m.add_method("SetData", |lua, this, v: Value| {
         let ui = ui(lua)?;
         if ui.tree.borrow().contains(this.0) {
-            ui.data.borrow_mut().insert(this.0, v);
+            ui.data.borrow_mut().insert(this.0, Stored::new(lua, v)?);
         }
         Ok(())
     });
@@ -1278,10 +1405,16 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("Show", |lua, this, (show, _immediate): (bool, Value)| {
         write(lua, this.0, |w| w.shown = show)
     });
+    // `Close` (0x1400d7b40 -> FUN_1400ca0f0) does nothing unless the window
+    // and every ancestor are shown (`+0x288 > 0`, FUN_1400d1a60): closing a
+    // hidden window raises no `WindowClosed` (event 0xe). Handlers that
+    // close their own hidden popups rely on this to not call themselves.
     m.add_method("Close", |lua, this, ()| {
         with_tree(lua, |t, _| {
-            if let Some(w) = t.get_mut(this.0) {
-                w.shown = false;
+            if t.is_visible(this.0) {
+                if let Some(w) = t.get_mut(this.0) {
+                    w.shown = false;
+                }
                 t.push_event("WindowClosed", this.0, Vec::new());
             }
         })
@@ -1769,9 +1902,27 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
 
     // --- subclasses and templates ---
-    m.add_method("SetWindowSubclass", |lua, this, v: Value| set_prop(lua, this.0, "subclass", v));
+    // FUN_1400df760: returns nothing when the window already has a subclass
+    // object, false unless `obj` is a table, else keeps it, calls
+    // `obj:OnAttached(wnd, strParam)` and returns true.
+    m.add_method("SetWindowSubclass", |lua, this, (obj, param): (Value, Value)| {
+        if !get_prop(lua, this.0, "subclass")?.is_nil() {
+            return Ok(Value::Nil);
+        }
+        if !matches!(obj, Value::Table(_)) {
+            return Ok(Value::Boolean(false));
+        }
+        set_prop(lua, this.0, "subclass", obj)?;
+        call_subclass(lua, this.0, "OnAttached", vec![wnd_value(lua, this.0)?, param])?;
+        Ok(Value::Boolean(true))
+    });
+    // FUN_1400df9e0.
     m.add_method("GetWindowSubclass", |lua, this, ()| get_prop(lua, this.0, "subclass"));
-    m.add_method("ResetSubclass", |lua, this, ()| set_prop(lua, this.0, "subclass", Value::Nil));
+    // FUN_1400df690: `ResetSubclass(strSubclass, strParam)` subclasses the
+    // window again with a registered subclass (FUN_1400c6ff0).
+    m.add_method("ResetSubclass", |lua, this, (name, param): (Option<String>, Value)| {
+        subclass_window(lua, this.0, name.as_deref().unwrap_or(""), param)
+    });
     m.add_method("SetWindowTemplate", |lua, this, name: String| {
         write(lua, this.0, |w| w.template = name)
     });
@@ -1818,6 +1969,18 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         m.add_method(get, move |lua, this, ()| get_prop(lua, this.0, key));
         m.add_method(set, move |lua, this, v: Value| set_prop(lua, this.0, key, v));
     }
+    // FUN_1406ca170 (`ActionBarButton:GetContent`): `strType` is the content type string (window `+0x5c0`, as
+    // `GetContentType` reads it). With a shortcut (FUN_1406c5440) the client adds its `strText`, `strIcon`, `bReady`
+    // and `spell`; without one, empty `strIcon` / `strText` and `bReady = false`. **PROVISIONAL**: the shortcut
+    // lookup is not modelled, so every button answers as having none.
+    m.add_method("GetContent", |lua, this, ()| {
+        let t = lua.create_table()?;
+        t.set("strType", get_prop(lua, this.0, "content_type")?)?;
+        t.set("strIcon", "")?;
+        t.set("strText", "")?;
+        t.set("bReady", false)?;
+        Ok(t)
+    });
     stub(m, "Button", "AttachWindow");
     stub(m, "Button", "SetInnerMargin");
 }
@@ -1968,7 +2131,7 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 Some(g.rows.len())
             })?;
             if let (Some(r), false) = (row, data.is_nil()) {
-                ui(lua)?.cells.borrow_mut().insert((this.0, r, 1), data);
+                ui(lua)?.cells.borrow_mut().insert((this.0, r, 1), Stored::new(lua, data)?);
             }
             Ok(row)
         },
@@ -2112,18 +2275,18 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 }
             })?;
             if ok.is_some() && !data.is_nil() {
-                ui(lua)?.cells.borrow_mut().insert((this.0, row, col), data);
+                ui(lua)?.cells.borrow_mut().insert((this.0, row, col), Stored::new(lua, data)?);
             }
             Ok(())
         },
     );
     m.add_method("SetCellLuaData", |lua, this, (row, col, data): (usize, usize, Value)| {
-        ui(lua)?.cells.borrow_mut().insert((this.0, row, col), data);
+        ui(lua)?.cells.borrow_mut().insert((this.0, row, col), Stored::new(lua, data)?);
         Ok(())
     });
     for name in ["GetCellData", "GetCellLuaData"] {
         m.add_method(name, |lua, this, (row, col): (usize, usize)| {
-            Ok(ui(lua)?.cells.borrow().get(&(this.0, row, col)).cloned().unwrap_or(Value::Nil))
+            ui(lua)?.cells.borrow().get(&(this.0, row, col)).map_or(Ok(Value::Nil), |v| v.get(lua))
         });
     }
     for name in [
@@ -2238,6 +2401,610 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("IsThumbDragging", |_, _, ()| Ok(false));
 }
 
+// --- CashWindow ---
+
+/// The attached currency data; empty when none is.
+fn currency_data(lua: &Lua) -> Rc<crate::money::CurrencyData> {
+    lua.app_data_ref::<Rc<crate::money::CurrencyData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
+}
+
+/// The `Game.Money` a value is.
+fn money_arg(v: &Value) -> Option<crate::money::Money> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow::<crate::money::Money>().ok().map(|m| *m)
+}
+
+/// A Lua number argument (`FUN_140056c40`, `lua_tonumber`): numbers, and strings that convert.
+fn number_arg(v: &Value) -> Option<f64> {
+    match v {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Number(n) => Some(*n),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
+        _ => None,
+    }
+}
+
+/// An integer argument (`FUN_140056d60`, `lua_tointeger`): 0 when it is not a number.
+fn int_arg(v: Option<&Value>) -> i32 {
+    v.and_then(number_arg).map_or(0, |n| n as i64 as i32)
+}
+
+/// A double as the client converts it to an amount (`(ulonglong)dVar`).
+fn to_amount(n: f64) -> u64 {
+    if n >= 9.223_372_036_854_776e18 { (n - 9.223_372_036_854_776e18) as i64 as u64 ^ (1 << 63) } else { n as i64 as u64 }
+}
+
+/// The amount index argument at `i` (`FUN_1405075a0` and the other getters): 0 when not given, `None` when it is
+/// not 0 or 1 (the getter then answers nil).
+fn slot_arg(args: &[Value], i: usize) -> Option<usize> {
+    match args.get(i) {
+        None => Some(0),
+        Some(v) => {
+            let n = number_arg(v).map_or(0, |n| to_amount(n) as u32);
+            (n < 2).then_some(n as usize)
+        }
+    }
+}
+
+/// `FUN_140505bb0`: sets an amount's currency.
+fn set_currency(slot: &mut openstar_ui::tree::CashSlot, m: &crate::money::Money) {
+    slot.money_type = m.money_type;
+    slot.alt_type = m.alt_type;
+    slot.exchange_item = m.exchange_item;
+    slot.account_currency = m.account_currency;
+}
+
+fn slot_money(slot: &openstar_ui::tree::CashSlot, amount: u64) -> crate::money::Money {
+    crate::money::Money {
+        amount: amount as i64,
+        money_type: slot.money_type,
+        alt_type: slot.alt_type,
+        exchange_item: slot.exchange_item,
+        account_currency: slot.account_currency,
+    }
+}
+
+/// Runs `f` on a CashWindow's state; `None` (and a logged no-op) for every other class, as the methods share
+/// their names with `CashInput` and others not modelled.
+fn with_cash<R>(
+    lua: &Lua,
+    id: WindowId,
+    name: &str,
+    f: impl FnOnce(&mut openstar_ui::tree::CashData) -> R,
+) -> mlua::Result<Option<R>> {
+    let ui = ui(lua)?;
+    let mut t = ui.tree.borrow_mut();
+    match t.get_mut(id) {
+        Some(w) => match &mut w.cash {
+            Some(c) => Ok(Some(f(c))),
+            None => {
+                let class = w.class.clone();
+                drop(t);
+                ui.warn_once(&format!("{class}:{name}"));
+                Ok(None)
+            }
+        },
+        None => Ok(None),
+    }
+}
+
+/// `FUN_140506750`'s width of one amount: its denominations, largest first, each shown (with `skip_zero`) only
+/// when it has some, the smallest also when nothing else was; each takes 2 + its count's text width + the
+/// 16-pixel coin (`DAT_140c46108`). **PROVISIONAL**: the text width is the measured width rounded up plus one
+/// (the client measures a rect and takes right - left + 1).
+fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_zero: bool) -> mlua::Result<i64> {
+    const ICON_WIDTH: i64 = 16;
+    let data = currency_data(lua);
+    let denoms = money.denominations(&data);
+    let counts = money.split(&denoms);
+    let ui = ui(lua)?;
+    let mut res = ui.res.borrow_mut();
+    let mut width = 0;
+    let mut shown = false;
+    for (d, &n) in denoms.iter().zip(&counts).rev() {
+        if skip_zero && n == 0 && !(d.rate == 1 && !shown) {
+            continue;
+        }
+        shown = true;
+        let text = res.fonts.measure(&n.to_string(), font).0;
+        width += 2 + text.ceil() as i64 + 1 + ICON_WIDTH;
+    }
+    Ok(width)
+}
+
+/// The `ZoneMapWindow` class (catalogue table `0x140c59f40`, built by `FUN_1405379e0`); its methods find the zone
+/// map behind the window with `FUN_14052e9b0`. So far the overlay types, the display mode, the loaded zone and
+/// `GetWorldLocAtPoint` while no zone is loaded.
+///
+/// The constructor (`FUN_140528bd0`) sets the display mode (`+0x4f0`) to 3 (Scaled), its minimum (`+0x4f4`) to 1
+/// and its maximum (`+0x4f8`) to 5, with no map zone (`+0x480`) and no continent (`+0x4a8`).
+fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // FUN_140531000: the display mode; 3 when the window is not a zone map.
+    m.add_method("GetDisplayMode", |lua, this, ()| {
+        Ok(if is_zone_map(lua, this.0)? { zone_map_int(lua, this.0, "zone_map_mode", 3)? } else { 3 })
+    });
+    // FUN_140530dd0: the argument (0 when not a number) held to the maximum, then to the minimum. **PROVISIONAL**:
+    // `ZoneMapPlayerIndicatorUpdated`, fired when the player indicator (`FUN_140529ff0`, `+0x534`) changes, is not.
+    m.add_method("SetDisplayMode", |lua, this, args: Variadic<Value>| {
+        if is_zone_map(lua, this.0)? {
+            let n = int_arg(args.first()).min(zone_map_int(lua, this.0, "zone_map_max", 5)? as i32);
+            let n = n.max(zone_map_int(lua, this.0, "zone_map_min", 1)? as i32);
+            set_prop(lua, this.0, "zone_map_mode", Value::Integer(n.into()))?;
+        }
+        Ok(())
+    });
+    // FUN_140530ec0 / FUN_140530f60: the minimum, at least 1, and the maximum, at most 5. The mode is not clamped.
+    m.add_method("SetMinDisplayMode", |lua, this, args: Variadic<Value>| {
+        if is_zone_map(lua, this.0)? {
+            set_prop(lua, this.0, "zone_map_min", Value::Integer(int_arg(args.first()).max(1).into()))?;
+        }
+        Ok(())
+    });
+    m.add_method("SetMaxDisplayMode", |lua, this, args: Variadic<Value>| {
+        if is_zone_map(lua, this.0)? {
+            set_prop(lua, this.0, "zone_map_max", Value::Integer(int_arg(args.first()).min(5).into()))?;
+        }
+        Ok(())
+    });
+    // FUN_14052ed40 / FUN_14052e3d0: in the panning modes (1, 2) over a loaded zone, the pan becomes the player's
+    // map pixel (FUN_14052ab00 of `+0x520`) less half the drawn rect, held by FUN_14052e280; the drift (`+0x4e8`) is
+    // zeroed. **PROVISIONAL**: `+0x520` is the player's position as the map's frame update (FUN_14052a8c0,
+    // FUN_140529e90) last stored it; the current position stands in for it. That update also re-centres the map
+    // on the player whenever they move (FUN_14052e160, unless `+0x4c8` is set), which is not modelled.
+    m.add_method("CenterOnPlayer", |lua, this, _args: Variadic<Value>| {
+        if !is_zone_map(lua, this.0)? {
+            return Ok(());
+        }
+        let mode = zone_map_int(lua, this.0, "zone_map_mode", 3)?;
+        if mode >= 3 {
+            return Ok(());
+        }
+        let Some((row, client)) = zone_map_view(lua, this.0)? else { return Ok(()) };
+        let [x, _, z] = crate::unit::units(lua).map_or([0.0; 3], |u| u.player_position.get());
+        let (px, py) = zone_map_pixel(&row, client, mode, x, z);
+        let [l, t, r, b] = zone_map_drawn_rect(&row, client, mode);
+        let pan = (px as f32 - (r - l) as f32 * 0.5, py as f32 - (b - t) as f32 * 0.5);
+        let (pan_x, pan_y) = zone_map_clamp_pan(&row, client, mode, pan);
+        set_prop(lua, this.0, "zone_map_pan_x", Value::Number(pan_x.into()))?;
+        set_prop(lua, this.0, "zone_map_pan_y", Value::Number(pan_y.into()))?;
+        Ok(())
+    });
+    // FUN_14052feb0: the continent's zones (the argument, -1 when absent), nothing for a window that is not a
+    // zone map.
+    m.add_method("GetContinentZoneInfo", |lua, this, args: Variadic<Value>| {
+        if !is_zone_map(lua, this.0)? {
+            return Ok(MultiValue::new());
+        }
+        let id = match args.first() {
+            None | Some(Value::Nil) => u32::MAX,
+            v => int_arg(v) as u32,
+        };
+        Ok(MultiValue::from_vec(vec![Value::Table(crate::map_zone::continent_zone_tables(lua, id)?)]))
+    });
+    // FUN_14052ea60: the argument (-1 when absent), unless it is the loaded zone's id, becomes the loaded zone
+    // through the map-zone manager (`FUN_140448420`, one record per `MapZone.tbl` row, `map_zone`): none for an
+    // unknown id (`FUN_140529b60`). Loading one also sets the continent (`+0x4a8`) when known, and it is never
+    // cleared; it is kept here as `zone_map_had_zone`.
+    m.add_method("SetZone", |lua, this, args: Variadic<Value>| {
+        if !is_zone_map(lua, this.0)? {
+            return Ok(());
+        }
+        let id = match args.first() {
+            None | Some(Value::Nil) => -1,
+            v => int_arg(v),
+        };
+        let loaded = get_prop(lua, this.0, "zone_map_zone")?;
+        if matches!(loaded, Value::Integer(z) if z == i64::from(id)) {
+            return Ok(());
+        }
+        let known = u32::try_from(id).ok().is_some_and(|id| {
+            crate::unit::units(lua).is_some_and(|u| u.map_zones().get(id).is_some())
+        });
+        if known {
+            set_prop(lua, this.0, "zone_map_zone", Value::Integer(id.into()))?;
+            set_prop(lua, this.0, "zone_map_had_zone", Value::Boolean(true))?;
+        } else {
+            set_prop(lua, this.0, "zone_map_zone", Value::Nil)?;
+        }
+        Ok(())
+    });
+    // FUN_140531360: `{ x, y = 0, z }` of the point (two integers, 0 when not numbers) through FUN_14052af60; nil
+    // for a window that is not a zone map. With no zone loaded (and, in the Continent mode, no continent) the point
+    // is the world's minimum corner `DAT_140c7d6c0`, which a static initializer (at 0x1409421a0) sets to
+    // `-(32768, 2048, 32768)` from `DAT_140c461c8` / `DAT_140c46228`. Over a loaded zone, only the Scaled mode (3)
+    // is built for the modes 1..3 ([`zone_map_world_loc`]; the panning modes over the pan `CenterOnPlayer` sets): the
+    // Continent mode reads the continent (`+0x4a8`), and World / SolarSystem read a map size FUN_14052b440 never sets.
+    m.add_method("GetWorldLocAtPoint", |lua, this, args: Variadic<Value>| {
+        let Some((x, z)) = world_loc_at(lua, this.0, int_arg(args.first()), int_arg(args.get(1)))? else {
+            return Ok(Value::Nil);
+        };
+        let t = lua.create_table()?;
+        t.set("x", x)?;
+        t.set("y", 0)?;
+        t.set("z", z)?;
+        Ok(Value::Table(t))
+    });
+    // FUN_140531050: `{ x, y }`, the hex (`FUN_14052ad50`: `map_zone::hex_at`) under the point's world location
+    // (FUN_14052af60, as `GetWorldLocAtPoint`); nil for a window that is not a zone map. In the Continent mode with a
+    // continent it also names the zone there (`FUN_140449420`), which raises above as the continent is not modelled.
+    m.add_method("GetHexAtPoint", |lua, this, args: Variadic<Value>| {
+        let Some((x, z)) = world_loc_at(lua, this.0, int_arg(args.first()), int_arg(args.get(1)))? else {
+            return Ok(Value::Nil);
+        };
+        let (hx, hy) = crate::map_zone::hex_at(x, z);
+        let t = lua.create_table()?;
+        t.set("x", hx)?;
+        t.set("y", hy)?;
+        Ok(Value::Table(t))
+    });
+    // FUN_140531cb0: CreateOverlayType(..) bumps the map's overlay type count (`+0x580`, 5 from the constructor
+    // `FUN_140528bd0`) and returns the new count; 5 when the window is not a zone map. **PROVISIONAL**: the type's
+    // colours and sprites (arguments 2..5) are not kept, as no overlay is drawn.
+    m.add_method("CreateOverlayType", |lua, this, _args: Variadic<Value>| {
+        let ui = ui(lua)?;
+        let is_map = ui.tree.borrow().get(this.0).is_some_and(|w| w.class == "ZoneMapWindow");
+        if !is_map {
+            return Ok(5);
+        }
+        let n = match get_prop(lua, this.0, "zone_map_overlay_types")? {
+            Value::Integer(n) => n,
+            _ => 5,
+        } + 1;
+        set_prop(lua, this.0, "zone_map_overlay_types", Value::Integer(n))?;
+        Ok(n)
+    });
+}
+
+/// FUN_14052af60: the world (x, z) under the point (`px`, `py`) of the zone map `id`, `None` when `id` is not a zone
+/// map (see `GetWorldLocAtPoint`). Errors where the projection is not built.
+fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::Result<Option<(f32, f32)>> {
+    if !is_zone_map(lua, id)? {
+        return Ok(None);
+    }
+    let mode = zone_map_int(lua, id, "zone_map_mode", 3)?;
+    let zone = match get_prop(lua, id, "zone_map_zone")? {
+        Value::Integer(z) => u32::try_from(z).ok(),
+        _ => None,
+    };
+    let had_zone = matches!(get_prop(lua, id, "zone_map_had_zone")?, Value::Boolean(true));
+    let loc = match (mode, zone) {
+        (4, _) if had_zone => None,
+        (4, _) | (_, None) => Some((-32768.0, -32768.0)),
+        (1..=3, Some(_)) => match zone_map_view(lua, id)? {
+            Some((row, client)) => Some(zone_map_world_loc(&row, client, mode, zone_map_pan(lua, id)?, px, py)),
+            None => Some((-32768.0, -32768.0)),
+        },
+        _ => None,
+    };
+    loc.map(Some).ok_or_else(|| {
+        mlua::Error::runtime(format!(
+            "ZoneMapWindow:GetWorldLocAtPoint in display mode {mode} over a loaded zone is not implemented \
+             (client FUN_14052af60)"
+        ))
+    })
+}
+
+/// The world units per map pixel over the loaded zone `row` (`FUN_14052b130`): the zone's edges
+/// (`FUN_14044a3b0`) are `W` wide and `D` deep, and the map is 2048 pixels on its longer side, so a pixel is
+/// `max(W, D) / 2048` (it takes `W` when `D <= W`).
+fn zone_map_base_scale(row: &crate::map_zone::MapZoneRow) -> f32 {
+    let [west, north, east, south] = crate::map_zone::zone_edges(row);
+    let (w, d) = (east - west, south - north);
+    if d <= w { w * (1.0 / 2048.0) } else { d * (1.0 / 2048.0) }
+}
+
+/// The zone's size in map pixels (`FUN_14052b810`): it covers the centred rect `[m, 2048 - m)` with
+/// `m = (int)((2048 - size / scale) / 2)` per axis.
+fn zone_map_size(row: &crate::map_zone::MapZoneRow) -> (i32, i32) {
+    let [west, north, east, south] = crate::map_zone::zone_edges(row);
+    let scale = zone_map_base_scale(row);
+    let mx = ((2048.0 - (east - west) * (1.0 / scale)) * 0.5) as i32;
+    let my = ((2048.0 - (south - north) * (1.0 / scale)) * 0.5) as i32;
+    (2048 - 2 * mx, 2048 - 2 * my)
+}
+
+/// The rect the zone is drawn in (`FUN_14052b440`), from the window's client rect `client` (`+0x2cc..+0x2d8`, in
+/// window coordinates), in the display modes 1..3. In the panning modes (1, 2), and in the Scaled mode (3) when the
+/// zone's map size fits both ways, the rect is centred on each axis it fits on and keeps the client's edges on the
+/// others. When it does not fit in the Scaled mode, the client rect is letterboxed to the map's aspect, keeping the
+/// margin (not the client's left / top plus the margin) as the new left or top, as the client does.
+fn zone_map_drawn_rect(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64) -> [i32; 4] {
+    let [mut l, mut t, mut r, mut b] = client;
+    let [west, north, east, south] = crate::map_zone::zone_edges(row);
+    if r <= l || b <= t || east <= west || south <= north {
+        return client;
+    }
+    let (map_w, map_h) = zone_map_size(row);
+    if mode < 3 || (map_w <= r - l && map_h <= b - t) {
+        if map_w <= r - l {
+            l += ((r - l) - map_w) / 2;
+            r = l + map_w;
+        }
+        if map_h <= b - t {
+            t += ((b - t) - map_h) / 2;
+            b = t + map_h;
+        }
+    } else {
+        let (cw, ch) = ((r - l) as f32, (b - t) as f32);
+        let aspect = (1.0 / map_h as f32) * map_w as f32;
+        if cw / ch > aspect {
+            l = ((cw - (1.0 / map_h as f32) * ch * map_w as f32) * 0.5) as i32;
+            r -= l;
+        } else if cw / ch < aspect {
+            t = ((ch - (cw / map_w as f32) * map_h as f32) * 0.5) as i32;
+            b -= t;
+        }
+    }
+    [l, t, r, b]
+}
+
+/// The drawn rect's top-left corner and the world units per pixel in the display modes 1..3, as `FUN_14052af60`
+/// sets them up: the Scaled mode (3) divides the base scale by the drawn rect's longer side over 2048; the panning
+/// modes (1, 2) move the corner by the pan (`+0x4e0`, truncated to integers), and SuperPanning (1) halves the scale.
+fn zone_map_frame(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, pan: (f32, f32)) -> (i32, i32, f32) {
+    let [l, t, r, b] = zone_map_drawn_rect(row, client, mode);
+    let mut scale = zone_map_base_scale(row);
+    match mode {
+        3 if r - l < b - t => (l, t, scale / ((b - t) as f32 / 2048.0)),
+        3 => (l, t, scale / ((r - l) as f32 / 2048.0)),
+        _ => {
+            if mode == 1 {
+                scale *= 0.5;
+            }
+            (l - pan.0 as i32, t - pan.1 as i32, scale)
+        }
+    }
+}
+
+/// FUN_14052af60 in the display modes 1..3 over the loaded zone `row`: the point's offset from the drawn rect's
+/// corner ([`zone_map_frame`]), times the scale, added to the zone's minimum hex corner (`FUN_14044a2d0`).
+pub(crate) fn zone_map_world_loc(
+    row: &crate::map_zone::MapZoneRow,
+    client: [i32; 4],
+    mode: i64,
+    pan: (f32, f32),
+    px: i32,
+    py: i32,
+) -> (f32, f32) {
+    let (l, t, scale) = zone_map_frame(row, client, mode, pan);
+    let (ox, oz) = crate::map_zone::hex_corner(row.hex_min.0, row.hex_min.1);
+    (ox + (px - l) as f32 * scale, oz + (py - t) as f32 * scale)
+}
+
+/// FUN_14052ab00 in the panning modes (1, 2): the map pixel of the world location (`x`, `z`), from the drawn rect's
+/// unpanned corner, rounded half up.
+fn zone_map_pixel(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, x: f32, z: f32) -> (i32, i32) {
+    let [l, t, _, _] = zone_map_drawn_rect(row, client, mode);
+    let mut scale = zone_map_base_scale(row);
+    if mode == 1 {
+        scale *= 0.5;
+    }
+    let (ox, oz) = crate::map_zone::hex_corner(row.hex_min.0, row.hex_min.1);
+    (((x - ox) * (1.0 / scale) + 0.5) as i32 + l, ((z - oz) * (1.0 / scale) + 0.5) as i32 + t)
+}
+
+/// FUN_14052e280: the pan held to `[0, map size - drawn size]` per axis (the map size from `FUN_14052b810`, doubled
+/// in SuperPanning), the upper bound first.
+fn zone_map_clamp_pan(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, pan: (f32, f32)) -> (f32, f32) {
+    let (mut w, mut h) = zone_map_size(row);
+    if mode == 1 {
+        w *= 2;
+        h *= 2;
+    }
+    let [l, t, r, b] = zone_map_drawn_rect(row, client, mode);
+    let (max_x, max_y) = ((w as f32) - (r - l) as f32, (h as f32) - (b - t) as f32);
+    let x = if max_x <= pan.0 { max_x } else { pan.0 };
+    let y = if max_y <= pan.1 { max_y } else { pan.1 };
+    (if 0.0 <= x { x } else { 0.0 }, if 0.0 <= y { y } else { 0.0 })
+}
+
+/// The loaded zone's row and the window's client rect, when both are known.
+fn zone_map_view(lua: &Lua, id: WindowId) -> mlua::Result<Option<(crate::map_zone::MapZoneRow, [i32; 4])>> {
+    let zone = match get_prop(lua, id, "zone_map_zone")? {
+        Value::Integer(z) => u32::try_from(z).ok(),
+        _ => None,
+    };
+    let Some(row) = zone.and_then(|z| crate::unit::units(lua).and_then(|u| u.map_zones().get(z).cloned())) else {
+        return Ok(None);
+    };
+    let client = laid_out(lua, id, |_, w| {
+        [w.client.left - w.rect.left, w.client.top - w.rect.top, w.client.right - w.rect.left, w.client.bottom - w.rect.top]
+            .map(|v| v as i32)
+    })?;
+    Ok(client.map(|c| (row, c)))
+}
+
+/// The pan (`+0x4e0`, `+0x4e4`), zero from the constructor.
+fn zone_map_pan(lua: &Lua, id: WindowId) -> mlua::Result<(f32, f32)> {
+    let f = |v: Value| match v {
+        Value::Number(n) => n as f32,
+        Value::Integer(n) => n as f32,
+        _ => 0.0,
+    };
+    Ok((f(get_prop(lua, id, "zone_map_pan_x")?), f(get_prop(lua, id, "zone_map_pan_y")?)))
+}
+
+/// The `MatrixWindow` class (catalogue table `0x140c5e970`, the Primal Matrix).
+fn add_matrix_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // FUN_1406ecd40: the Primal Matrix's currency conversions; any window will do (FUN_1406e8880 only checks the
+    // argument is one).
+    m.add_method("GetResourceConversions", |lua, _this, _args: Variadic<Value>| {
+        crate::resource_conversion::resource_conversions(lua)
+    });
+    // FUN_1406eb390: `{ nRed, nGreen, nBlue, nPurple }`, the window's pending costs (`+0xa90..+0xa9c`). Only
+    // allocating a node raises them (FUN_1406e4e90, from the window's input handling FUN_1406e73e0 /
+    // FUN_1406e6b70: the node's rank change times its costs at `+0x18`, `+0x20`, `+0x1c`, `+0x24`). **PROVISIONAL**:
+    // no node is allocated here, so they stay 0.
+    m.add_method("GetTotalPendingCosts", |lua, _this, _args: Variadic<Value>| {
+        let t = lua.create_table()?;
+        for key in ["nRed", "nGreen", "nBlue", "nPurple"] {
+            t.set(key, 0)?;
+        }
+        Ok(t)
+    });
+    // FUN_1406eb570: whether a pending cost is non-zero or a node's pending rank (`+0x44`) is above its allocated one
+    // (`+0x40` of its record); neither happens while no node is allocated (see `GetTotalPendingCosts`).
+    m.add_method("HasPendingChanges", |_, _this, _args: Variadic<Value>| Ok(false));
+    // FUN_1406eb160 / FUN_1406eb230 / FUN_1406eb2c0: sums over the window's nodes (`+0x998`, count `+0x9a0`) of
+    // each node's saved rank (its store record's `+0x40`), its rank above that (node `+0x44`), and its
+    // `PrimalMatrixNode` row's maximum rank (row `+0x14`) (`crate::primal_matrix`).
+    let counts = ["GetAllocationCount", "GetPendingAllocationCount", "GetTotalAllocationCount"];
+    for (i, name) in counts.into_iter().enumerate() {
+        m.add_method(name, move |lua, _this, _args: Variadic<Value>| {
+            Ok(crate::primal_matrix::allocation_counts(lua)[i])
+        });
+    }
+    // FUN_1406eb610: the nodes' rewards by `CodeEnumPrimalMatrixRewardType` (`crate::primal_matrix::all_rewards`).
+    m.add_method("GetAllRewards", |lua, _this, _args: Variadic<Value>| crate::primal_matrix::all_rewards(lua));
+    // FUN_1406e9b70: the starter node's table (FUN_1406e9330), nil without one.
+    m.add_method("GetStarterNode", |lua, _this, _args: Variadic<Value>| crate::primal_matrix::starter_node(lua));
+}
+
+/// Whether `id` is a zone map window (`FUN_14052e9b0`).
+fn is_zone_map(lua: &Lua, id: WindowId) -> mlua::Result<bool> {
+    Ok(ui(lua)?.tree.borrow().get(id).is_some_and(|w| w.class == "ZoneMapWindow"))
+}
+
+/// A zone map's integer field, `default` until it is set.
+fn zone_map_int(lua: &Lua, id: WindowId, key: &'static str, default: i64) -> mlua::Result<i64> {
+    Ok(match get_prop(lua, id, key)? {
+        Value::Integer(n) => n,
+        _ => default,
+    })
+}
+
+/// The `CashWindow` class (catalogue table `0x140c59930`); each method first checks the window is one
+/// (`FUN_140506ea0`). Amounts change at once: the count-up animation (`+0x430` timer, `+0x448` shown amount) is
+/// not modelled, nor are the coins drawn. `GetAMLDocForAmount` / `GetAMLDocForPrice` are not built.
+fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    use crate::money::{currency_type, Money};
+
+    // FUN_1405071c0: a number (or numeric string) is slot 0's amount; a Game.Money also sets its currency; a table
+    // of Game.Money fills slots 0 and 1 in turn. The amount is held to slot 0's limit. The third argument (instant)
+    // only skips the animation.
+    m.add_method("SetAmount", |lua, this, args: Variadic<Value>| {
+        let v = args.first().cloned().unwrap_or(Value::Nil);
+        let mut list = Vec::new();
+        if let Value::Table(t) = &v {
+            for pair in t.clone().pairs::<Value, Value>() {
+                if let Some(m) = money_arg(&pair?.1) {
+                    list.push(m);
+                }
+            }
+        }
+        with_cash(lua, this.0, "SetAmount", |c| {
+            if matches!(v, Value::Table(_)) {
+                // FUN_140505d60 per amount. PROVISIONAL: held to that slot's limit as slot 0's is.
+                for (slot, m) in c.slots.iter_mut().zip(list) {
+                    set_currency(slot, &m);
+                    slot.amount = (m.amount as u64).min(slot.limit);
+                }
+                return;
+            }
+            let amount = match number_arg(&v) {
+                Some(n) => to_amount(n),
+                None => match money_arg(&v) {
+                    Some(m) => {
+                        set_currency(&mut c.slots[0], &m);
+                        m.amount as u64
+                    }
+                    None => 0,
+                },
+            };
+            c.slots[0].amount = amount.min(c.slots[0].limit);
+        })?;
+        Ok(())
+    });
+    // FUN_1405075a0.
+    m.add_method("GetAmount", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 0) else { return Ok(None) };
+        with_cash(lua, this.0, "GetAmount", |c| c.slots[i].amount as f64)
+    });
+    // FUN_1405078f0: a Game.Money of the amount, in slot 0's currency (whichever amount is asked for).
+    m.add_method("GetCurrency", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 0) else { return Ok(Value::Nil) };
+        match with_cash(lua, this.0, "GetCurrency", |c| slot_money(&c.slots[0], c.slots[i].amount))? {
+            Some(m) => Ok(Value::UserData(lua.create_userdata(m)?)),
+            None => Ok(Value::Nil),
+        }
+    });
+    // FUN_140507640: SetAmountLimit(limit, [index]); nil lifts it. A limit other than 0 then holds the amount to
+    // it; the client reads slot 0's amount for that whichever slot is named.
+    m.add_method("SetAmountLimit", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 1) else { return Ok(()) };
+        let limit = match args.first() {
+            None | Some(Value::Nil) => u64::MAX,
+            Some(v) => match number_arg(v) {
+                Some(n) => to_amount(n),
+                None => match money_arg(v) {
+                    Some(m) => m.amount as u64,
+                    None => return Err(mlua::Error::runtime("bad argument #2 to 'SetAmountLimit' (Game.Money expected)")),
+                },
+            },
+        };
+        with_cash(lua, this.0, "SetAmountLimit", |c| {
+            c.slots[i].limit = limit;
+            if limit != 0 {
+                c.slots[i].amount = c.slots[0].amount.min(limit);
+            }
+        })?;
+        Ok(())
+    });
+    // FUN_140507850.
+    m.add_method("GetAmountLimit", |lua, this, args: Variadic<Value>| {
+        let Some(i) = slot_arg(&args, 0) else { return Ok(None) };
+        with_cash(lua, this.0, "GetAmountLimit", |c| c.slots[i].limit as f64)
+    });
+    // FUN_140506f50: SetMoneySystem(eType, [eAltType], [itemExchange], [eAccountCurrency]) sets slot 0's
+    // currency and clears the second amount.
+    m.add_method("SetMoneySystem", |lua, this, args: Variadic<Value>| {
+        let given = |i: usize| args.get(i).filter(|v| !v.is_nil());
+        let m = Money {
+            amount: 0,
+            money_type: int_arg(args.first()),
+            alt_type: int_arg(given(1)),
+            exchange_item: given(2).and_then(|v| crate::item::data_id(lua, v)).unwrap_or(0),
+            account_currency: int_arg(given(3)),
+        };
+        with_cash(lua, this.0, "SetMoneySystem", |c| {
+            set_currency(&mut c.slots[0], &m);
+            c.slots[1].amount = 0;
+        })?;
+        Ok(())
+    });
+    // FUN_1405070d0: the currency becomes the item (group currency 15 with its id); the second amount clears.
+    m.add_method("SetExchangeItem", |lua, this, v: Option<Value>| {
+        let item = v.and_then(|v| crate::item::data_id(lua, &v)).unwrap_or(0);
+        let m = Money { exchange_item: item, ..Money::new(currency_type::GROUP_CURRENCY) };
+        with_cash(lua, this.0, "SetExchangeItem", |c| {
+            set_currency(&mut c.slots[0], &m);
+            c.slots[1].amount = 0;
+        })?;
+        Ok(())
+    });
+    // FUN_140508000: the width of slot 0, and of slot 1 when it has an amount, each followed by a spacer unless
+    // flag 0x298 bit 0 is set (then only the first is counted). PROVISIONAL: that bit is never set (the form
+    // attribute behind it is not known), and the spacer, `(int)(font metric +0x14 + 1.0)`, is taken as the
+    // font's space width plus one.
+    m.add_method("GetDisplayWidth", |lua, this, ()| {
+        let Some((cash, font)) = read(lua, this.0, |w| w.cash.clone().map(|c| (c, w.font.clone())))?.flatten() else {
+            let class = read(lua, this.0, |w| w.class.clone())?.unwrap_or_default();
+            ui(lua)?.warn_once(&format!("{class}:GetDisplayWidth"));
+            return Ok(None);
+        };
+        let spacer = ui(lua)?.res.borrow_mut().fonts.measure(" ", &font).0 as i64 + 1;
+        let mut width = 0;
+        for (i, slot) in cash.slots.iter().enumerate() {
+            if i > 0 && slot.amount == 0 {
+                continue;
+            }
+            width += cash_amount_width(lua, &slot_money(slot, slot.amount), &font, cash.skip_zeroes)?;
+            width += spacer;
+        }
+        Ok(Some(width as f64))
+    });
+}
+
 /// Convert anything `IntoLua` (helper for the client's native handler tables).
 pub fn to_value(lua: &Lua, v: impl IntoLua) -> mlua::Result<Value> {
     v.into_lua(lua)
@@ -2273,6 +3040,7 @@ mod tests {
       <Control Class="EditBox" Name="Name" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="20"/>
     </Control>
     <Event Name="EditBoxReturn" Function="OnReturn"/>
+    <Event Name="WindowClosed" Function="OnClosed"/>
   </Form>
   <Form Class="Window" Name="Holder">
     <Control Class="Window" Name="Row" Text="row"/>
@@ -2324,6 +3092,45 @@ mod tests {
     }
 
     #[test]
+    fn action_bar_content_without_a_shortcut() {
+        let (rt, _tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            local b = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {}):FindChild("Ok")
+            b:SetContentType("LASBar")
+            b:SetContentId(3)
+            local c = b:GetContent()
+            assert(c.strType == "LASBar" and c.strIcon == "" and c.strText == "" and c.bReady == false)
+            assert(c.spell == nil)
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn world_tooltip_container() {
+        let (rt, _tree) = runtime();
+        let t = rt.lua().create_table().unwrap();
+        super::add_world_tooltip_natives(rt.lua(), &t).unwrap();
+        rt.lua().globals().set("G", t).unwrap();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            assert(G.GetWorldTooltipContainer() == nil)
+            local w = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
+            G.SetWorldTooltipContainer(w)
+            assert(G.GetWorldTooltipContainer() == w)
+            G.SetWorldTooltipContainer(nil)
+            assert(G.GetWorldTooltipContainer() == nil)
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn events_reach_the_handler() {
         let (rt, tree) = runtime();
         rt.exec(
@@ -2368,6 +3175,31 @@ mod tests {
             &rt,
             "return H.text == 'hi' and H.handler == 'Main' and H.control == 'Name'"
         ));
+    }
+
+    #[test]
+    fn close_raises_window_closed_only_for_a_shown_window() {
+        let (rt, _tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            H = { closed = 0 }
+            -- As the housing addons do: the handler closes the (now hidden) window again.
+            function H:OnClosed(wndHandler, wndControl)
+                self.closed = self.closed + 1
+                W:Close()
+            end
+            W = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, H)
+            W:Close()
+            "#,
+        )
+        .unwrap();
+        rt.dispatch_ui_events();
+        rt.dispatch_ui_events();
+        assert!(eval_bool(&rt, "return H.closed == 1 and not W:IsShown()"));
+        // A shown child of a hidden window is not visible, so closing it does nothing either.
+        assert!(eval_bool(&rt, "local i = W:FindChild('Inner') i:Close() return i:IsShown()"));
     }
 
     #[test]

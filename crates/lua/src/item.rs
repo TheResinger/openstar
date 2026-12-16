@@ -27,6 +27,12 @@ use crate::unit::{units, Units};
 /// The location of the ability list in an item record (not an item).
 pub const ABILITY_LOCATION: u16 = 4;
 
+/// Location 0, the equipped items: the container at world `+0xa0`.
+pub const EQUIPPED_LOCATION: u16 = 0;
+
+/// Location 1, the inventory: the container at world `+0xb8` (`spec/protocol/_BANK.md`).
+pub const INVENTORY_LOCATION: u16 = 1;
+
 /// The containers `GetItemFromInventoryLoc` looks in (`FUN_140416080`).
 const LOOKUP_LOCATIONS: [u16; 7] = [0, 1, 2, 10, 5, 8, 9];
 
@@ -79,10 +85,20 @@ pub struct Item2Row {
     pub name_text: u32,
     /// `buttonIcon`.
     pub icon: String,
+    /// `quest2IdActivation`.
+    pub quest_activation: u32,
+    /// `classRequired`: a mask, bit `class - 1`; 0 for any.
+    pub class_required: u32,
+    /// `raceRequired`: a mask, bit `race - 1`; 0 for any.
+    pub race_required: u32,
+    /// `faction2IdRequired`.
+    pub faction_required: u32,
+    /// `prerequisiteId`.
+    pub prerequisite: u32,
 }
 
-/// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, and for a type its
-/// `itemSlotId`.
+/// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
+/// `itemSlotId`, for a category its `itemProficiencyId`, and its `vendorMultiplier`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ItemKindRow {
     /// `localizedTextId`.
@@ -91,6 +107,10 @@ pub struct ItemKindRow {
     pub flags: u32,
     /// `Item2Type.itemSlotId` (0 for the others).
     pub item_slot: u32,
+    /// `Item2Category.itemProficiencyId` (0 for the others).
+    pub proficiency: u32,
+    /// `vendorMultiplier`.
+    pub vendor_multiplier: f32,
 }
 
 /// An item's data, as the record `FUN_1404445d0` builds (offsets in it).
@@ -128,6 +148,21 @@ pub struct ItemDef {
     pub name_text: u32,
     /// `+0x1e8`.
     pub icon: String,
+    /// `+0x1b0`: the quest the item begins (`quest2IdActivation`), 0 unless the kinds have flag 0x200.
+    pub quest_activation: u32,
+    /// `+0x18c`: `classRequired`.
+    pub class_required: u32,
+    /// `+0x190`: `raceRequired`.
+    pub race_required: u32,
+    /// `+0x194`: `faction2IdRequired`.
+    pub faction_required: u32,
+    /// `+0x198`: `prerequisiteId`.
+    pub prerequisite: u32,
+    /// `+0x19c`: the category's `itemProficiencyId`.
+    pub proficiency: u32,
+    /// The levels block's `+0x90` (`FUN_14040d160`): the category's, family's and type's `vendorMultiplier`
+    /// multiplied (1 for a missing row).
+    pub vendor_multiplier: f32,
 }
 
 impl ItemDef {
@@ -172,6 +207,16 @@ impl ItemDef {
             max_charges: row.max_charges,
             name_text: row.name_text,
             icon: row.icon.clone(),
+            quest_activation: if kind_flags & 0x200 != 0 { row.quest_activation } else { 0 },
+            class_required: row.class_required,
+            race_required: row.race_required,
+            faction_required: row.faction_required,
+            prerequisite: row.prerequisite,
+            proficiency: category.map_or(0, |c| c.proficiency),
+            vendor_multiplier: [category, family, item_type]
+                .iter()
+                .map(|r| r.map_or(1.0, |r| r.vendor_multiplier))
+                .product(),
         }
     }
 
@@ -224,6 +269,118 @@ pub fn durability(max: i32, fraction: f32) -> i32 {
     }
 }
 
+/// `GameFormula` row of the vendor price curve (`0x436`, `FUN_14041d200`).
+pub const PRICE_CURVE_FORMULA: u32 = 1078;
+/// `GameFormula` row whose `dataint0..02` are the armour weights a need roll is limited to (`0x40c`,
+/// `FUN_14070cce0`): the `ItemProficiency` bits of Heavy, Medium and Light Armor, heaviest first.
+pub const NEED_ROLL_FORMULA: u32 = 1036;
+
+/// `FUN_140569f10`: whether an item with `max` durability and `fraction` of it left needs a repair. A fraction
+/// within 0x54 float steps of 1.0 does not; otherwise one whose durability ([`durability`]) is below its maximum.
+pub fn needs_repair(max: i32, fraction: f32) -> bool {
+    let bits = fraction.to_bits() as i32;
+    let one: i32 = if bits ^ 0x3f80_0000 < 0 { 0x4080_0000 } else { 0x3f80_0000 };
+    if one.wrapping_sub(bits).wrapping_abs() < 0x55 || max == 0 {
+        return false;
+    }
+    (durability(max, fraction) as u32) < max as u32
+}
+
+/// `FUN_14041d200`, the price curve at `level`: with `x = level - dataint0` (unsigned),
+/// `datafloat0 * e^(x * datafloat01) + datafloat02 * x^datafloat03` of `GameFormula` 1078.
+fn price_curve(f: &openstar_rules::Formulas, level: u32) -> f32 {
+    let x = level.wrapping_sub(f.int(PRICE_CURVE_FORMULA, 0, 0)) as f32;
+    let fl = |c| f.float(PRICE_CURVE_FORMULA, c, 0.0);
+    std::f32::consts::E.powf(x * fl(1)) * fl(0) + x.powf(fl(3)) * fl(2)
+}
+
+impl ItemDef {
+    /// The levels block's `+0x88` (`FUN_14040d160` -> `FUN_14040bee0`): the item's base value, the price curve at
+    /// its level times its quality (1 for none) and its kinds' vendor multipliers, truncated to 32 bits, and
+    /// never 0. **PROVISIONAL**: the level and quality are the `Item2` row's; the client takes them from the
+    /// instance when `Item2.flags` bit 20 is set.
+    pub fn base_value(&self, f: &openstar_rules::Formulas) -> u32 {
+        let quality = if self.quality == 0 { 1.0 } else { self.quality as f32 };
+        match (price_curve(f, self.power_level) * quality * self.vendor_multiplier) as u64 as u32 {
+            0 => 1,
+            n => n,
+        }
+    }
+}
+
+/// `FUN_1403b54a0`: the cost to repair an item with `max` durability and `fraction` of it left, `GameFormula` 559
+/// `datafloat03` (`factor`) of its base value for each part of the maximum lost; 0 when it lacks none.
+pub fn repair_cost(max: i32, fraction: f32, base_value: u32, factor: f32) -> u64 {
+    if max == 0 {
+        return 0;
+    }
+    let left = durability(max, fraction);
+    if left == max {
+        return 0;
+    }
+    let lost = (max as u32).wrapping_sub(left as u32) as f32 / max as u32 as f32;
+    (factor * lost * base_value as f32 + 0.5) as u64
+}
+
+/// `FUN_1403b4710(world, item, levels)` for the local player: 0 when it may use the item, else the error. 0x27 its
+/// race is not in `raceRequired`, 0x28 its class not in `classRequired`, 0x90 it fails the item's prerequisite,
+/// 0x29 it lacks the item category's proficiency (`FUN_1403ca2b0`), 0x2a its level is below the required one.
+/// With no player unit the race and class are taken as 0x11 and 0x17, as the client does.
+///
+/// **PROVISIONAL**: the required faction (`+0x194`, against `world + 0x1bf0`'s vtable `+0x18`, error 0x84) and the
+/// levels block's second prerequisite (`+0x110`) pass; a prerequisite needing a condition not built passes; the
+/// required level is the `Item2` row's (the client reads the instance's levels block when there is one).
+pub(crate) fn use_error(u: &Units, data: &ItemData, def: &ItemDef) -> u32 {
+    let player = u.player();
+    let unit = player.and_then(|p| u.get(p).map(|s| (s.race, s.class_id, s.level)));
+    let (race, class, level) = unit.unwrap_or((0x11, 0x17, 0));
+    let lacks = |mask: u32, id: u32| mask != 0 && mask & (1u32 << (id.wrapping_sub(1) & 0x1f)) == 0;
+    if lacks(def.race_required, race) {
+        return 0x27;
+    }
+    if lacks(def.class_required, class) {
+        return 0x28;
+    }
+    if def.prerequisite != 0 && u.check_prerequisite(player.unwrap_or(0), def.prerequisite) == Some(false) {
+        return 0x90;
+    }
+    let mask = data.proficiencies.get(&def.proficiency).copied().unwrap_or(0);
+    if mask != 0 && u.item_proficiencies() & mask == 0 {
+        return 0x29;
+    }
+    if level < def.required_level { 0x2a } else { 0 }
+}
+
+/// `FUN_14070cce0`: whether the local player may roll need on `def`. It must be usable now or at a higher level
+/// ([`use_error`] 0 or 0x2a). Equippable gear (`kind_flags & 0x400` and slot flags) whose proficiency is one of
+/// the armour weights of `GameFormula` 1036 must also be the heaviest of those weights the player has: the weights
+/// are tried heaviest first, and one the player has that the item is not ends the search.
+pub(crate) fn can_need(u: &Units, data: &ItemData, def: &ItemDef) -> bool {
+    let code = use_error(u, data, def);
+    if code != 0 && code != 0x2a {
+        return false;
+    }
+    if def.kind_flags & 0x400 == 0 || def.slot_flags == 0 {
+        return true;
+    }
+    let f = u.formulas();
+    let weights = [0, 1, 2].map(|c| f.int(NEED_ROLL_FORMULA, c, 0));
+    let item = data.proficiencies.get(&def.proficiency).copied().unwrap_or(0);
+    if item & (weights[0] | weights[1] | weights[2]) == 0 {
+        return true;
+    }
+    let player = u.item_proficiencies();
+    for w in weights {
+        if item & w != 0 {
+            return true;
+        }
+        if player & w != 0 {
+            break;
+        }
+    }
+    false
+}
+
 /// What the item getters read of the game data.
 #[derive(Debug, Clone, Default)]
 pub struct ItemData {
@@ -235,12 +392,31 @@ pub struct ItemData {
     pub families: HashMap<u32, ItemKindRow>,
     /// `ItemSlot.tbl` `equippedSlotFlags` by id.
     pub slots: HashMap<u32, u32>,
+    /// `ItemSlot.tbl` weights for the average item level by id.
+    pub slot_weights: HashMap<u32, openstar_rules::creature::ItemSlotWeight>,
     /// `UnitProperty2.tbl` `localizedTextId` by id (`GetPropertyName`).
     pub properties: HashMap<u32, u32>,
     /// `GameFormula` 559 `dataint01`.
     pub durability_bonus: i32,
     /// The `LocalizedText` strings the rows name.
     pub texts: HashMap<u32, String>,
+    /// `VirtualItem.tbl` rows by ID.
+    pub virtual_items: HashMap<u32, VirtualItemRow>,
+    /// `ItemProficiency.tbl` `bitMask` by `ID`.
+    pub proficiencies: HashMap<u32, u32>,
+}
+
+/// A `VirtualItem.tbl` row: a quest token shown in the inventory's virtual list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VirtualItemRow {
+    /// `buttonIcon` (`+0x08`).
+    pub icon: String,
+    /// `item2TypeId` (`+0x10`).
+    pub item_type: u32,
+    /// `localizedTextIdName` (`+0x14`).
+    pub name_text: u32,
+    /// `localizedTextIdFlavor` (`+0x18`).
+    pub flavor_text: u32,
 }
 
 impl ItemData {
@@ -277,6 +453,7 @@ impl ItemData {
             .chain(kinds.map(|k| k.text_id))
             .chain(self.properties.values().copied())
             .chain(SLOT_NAMES.iter().map(|&(_, t)| t))
+            .chain(self.virtual_items.values().flat_map(|v| [v.name_text, v.flavor_text]))
             .filter(|&t| t != 0)
             .collect()
     }
@@ -384,7 +561,10 @@ impl Units {
                     i.slot = (m.inventory_id & 0xff) as u32;
                 }
             }
-            _ => return false,
+            other => {
+                drop(inv);
+                return self.apply_xp(other);
+            }
         }
         true
     }
@@ -397,8 +577,22 @@ pub enum LuaItem {
     Data(u32),
 }
 
+/// `FUN_1403a7c50`: the local player's average item level from its equipped items
+/// ([`openstar_rules::creature::average_item_level`]). PROVISIONAL: an item's level is its `powerLevel`, as in
+/// `GetEffectiveLevel`; the client reads the instance's levels block, which level scaling and `Item2.flags & 8`
+/// can change.
+pub(crate) fn average_item_level(lua: &Lua, u: &Units, level: u32) -> f32 {
+    use openstar_rules::creature::{average_item_level, AVERAGED_EQUIP_SLOTS};
+    let d = data(lua);
+    let equipped = AVERAGED_EQUIP_SLOTS.iter().filter_map(|&slot| {
+        let item = u.item_at(EQUIPPED_LOCATION, slot)?;
+        d.items.get(&item.item_id).map(|def| (def.item_slot, def.power_level))
+    });
+    average_item_level(equipped.collect::<Vec<_>>(), &d.slot_weights, level)
+}
+
 /// The attached item data; empty when none is.
-fn data(lua: &Lua) -> Rc<ItemData> {
+pub(crate) fn data(lua: &Lua) -> Rc<ItemData> {
     lua.app_data_ref::<Rc<ItemData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
 }
 
@@ -408,7 +602,7 @@ fn item_of(v: &Value) -> Option<LuaItem> {
 }
 
 /// The instance a value names, if it still exists.
-fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
+pub(crate) fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
     match item_of(v)? {
         LuaItem::Instance(guid) => units(lua)?.item(guid),
         LuaItem::Data(_) => None,
@@ -446,6 +640,20 @@ fn with_def<R>(lua: &Lua, v: &Value, none: R, f: impl FnOnce(&ItemData, &ItemDef
         Some((d, id)) => f(&d, &d.items[&id]),
         None => none,
     }
+}
+
+/// One side of `GetDetailedInfo` (FUN_14066e860's first fields), or `None` for a value that names no item.
+fn detailed_info(lua: &Lua, v: &Value) -> mlua::Result<Option<Table>> {
+    let Some((d, id)) = def_of(lua, v) else { return Ok(None) };
+    let i = &d.items[&id];
+    let t = lua.create_table()?;
+    t.set("nId", id)?;
+    t.set("strName", d.text(i.name_text))?;
+    t.set("eFamily", i.family)?;
+    t.set("eCategory", i.category)?;
+    t.set("eType", i.item_type)?;
+    t.set("eQuality", i.quality)?;
+    Ok(Some(t))
 }
 
 /// A kind's name ("" when the kind or its string is unknown).
@@ -492,9 +700,35 @@ impl UserData for LuaItem {
         m.add_function("GetEffectiveLevel", |lua, this: Value| {
             Ok(with_def(lua, &this, None, |_, i| Some(i.power_level)))
         });
+        // FUN_140417de0 -> FUN_14066de30: `{tPrimary, tCompare}`, each built by FUN_14066e6d0 in sections
+        // chosen by a flag word (all set here). Only the first part of the base section (FUN_14066e860) is
+        // built: `nId`, `strName`, `eFamily`, `eCategory`, `eType` from the Item2 row and `eQuality`.
+        // PROVISIONAL: `eQuality` comes from the client's per-item info block (+0xc0), taken here as the
+        // Item2 quality; the level, flavour, stat, rune, price and other sections are not built.
+        m.add_function("GetDetailedInfo", |lua, (this, compare): (Value, Value)| {
+            let t = lua.create_table()?;
+            if let Some(p) = detailed_info(lua, &this)? {
+                t.set("tPrimary", p)?;
+            }
+            if let Some(c) = detailed_info(lua, &compare)? {
+                t.set("tCompare", c)?;
+            }
+            Ok(t)
+        });
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
+        // FUN_140417fc0: false for no item; error 0x1f unless equippable, else `FUN_1403b4710` for the player
+        // ([`use_error`], with its PROVISIONAL parts).
+        m.add_function("CanEquip", |lua, this: Value| {
+            Ok(with_def(lua, &this, false, |d, i| {
+                if !i.is_equippable() {
+                    return false;
+                }
+                let Some(u) = units(lua) else { return true };
+                use_error(&u, d, i) == 0
+            }))
+        });
         m.add_function("IsUnique", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.is_unique()))));
         m.add_function("GetSlot", |lua, this: Value| Ok(with_def(lua, &this, None, |d, i| i.slot(&d.slots))));
         m.add_function("GetSlotName", |lua, this: Value| {
@@ -555,6 +789,7 @@ impl ApiModule for ItemLib {
         )?;
         // FUN_140417470 / FUN_1404174f0. PROVISIONAL: an instance always has data.
         t.set("isData", lua.create_function(|_, v: Value| Ok(item_of(&v).is_some()))?)?;
+        t.set("GetVirtualItems", lua.create_function(get_virtual_items)?)?;
         t.set("isModdableData", lua.create_function(|_, v: Value| Ok(item_of(&v).is_some()))?)?;
         // FUN_140417570: rune data is not modelled.
         t.set("isRuneData", lua.create_function(|_, _: Value| Ok(false))?)?;
@@ -618,4 +853,112 @@ mod tests {
         let charged = Item2Row { max_charges: 5, ..row };
         assert_eq!(ItemDef::build(&charged, Some(&stackable), None, None, &HashMap::new()).max_stack, 1);
     }
+}
+
+/// `FUN_1406d2cb0` for the inventory: whether an item in it (`FUN_1403d6710`) begins a quest (`item2 + 0x154` flag
+/// 0x200, quest `item2 + 0x1b0`) that the client knows (`FUN_1405a8a40`) and the player does not have active
+/// (`FUN_140552f50`, the active tree only: a completed quest still counts).
+pub(crate) fn any_item_begins_quest(lua: &Lua, location: u16) -> bool {
+    let d = data(lua);
+    let Some(u) = units(lua) else { return false };
+    u.items().iter().filter(|i| i.location == location).any(|i| {
+        let quest = d.items.get(&i.item_id).map_or(0, |def| def.quest_activation);
+        quest != 0 && u.quest_known(quest) && !u.quest_log.borrow().active.contains_key(&quest)
+    })
+}
+
+/// A bag's slots (`Item:GetBagSlots`, `FUN_14041af50`): `item2 + 0x1a0` when the kinds have flag 0x100, else 0.
+fn bag_slots(d: &ItemData, item_id: u32) -> u32 {
+    d.items.get(&item_id).filter(|i| i.kind_flags & 0x100 != 0).map_or(0, |i| i.max_stack)
+}
+
+/// The active slots of the container for `location` (its descriptor's `+0x0c`, `spec/protocol/_BANK.md` §3.1):
+/// 31 equipped; the inventory 16 and the bank 32, each plus the bag slots of the bags equipped in slots 17..20 /
+/// 21..30 (`FUN_1403d2e10`). **PROVISIONAL:** the shared realm bank (10) gives 0, as the entitlements it is
+/// sized by (74, 75) are not kept; other locations give 0.
+pub(crate) fn active_slots(lua: &Lua, location: u16) -> u32 {
+    let bags = |base: u32, slots: std::ops::RangeInclusive<u32>| {
+        let d = data(lua);
+        let Some(u) = units(lua) else { return base };
+        base + slots.filter_map(|s| u.item_at(EQUIPPED_LOCATION, s)).map(|i| bag_slots(&d, i.item_id)).sum::<u32>()
+    };
+    match location {
+        EQUIPPED_LOCATION => 31,
+        INVENTORY_LOCATION => bags(16, 17..=20),
+        2 => bags(32, 21..=30),
+        _ => 0,
+    }
+}
+
+/// The active slots of `location`'s container that hold no item (`FUN_1406d6a40`).
+pub(crate) fn empty_slots(lua: &Lua, location: u16) -> u32 {
+    let active = active_slots(lua, location);
+    let Some(u) = units(lua) else { return active };
+    let mut used: Vec<u32> =
+        u.items().iter().filter(|i| i.location == location && i.slot < active).map(|i| i.slot).collect();
+    used.dedup();
+    active - used.len() as u32
+}
+
+/// `Item.GetVirtualItems` (`FUN_1404165e0`): one table per virtual item the managers hold with a count, as
+/// `FUN_140416130` fills it from its `VirtualItem` row (an unknown row is left out): `strName`, `strFlavor`,
+/// `nCount`, `strIcon`, and `eType` (the name of its `Item2Type`, when that has a row), with its owner.
+///
+/// Only the quest manager's are built ([`Units::quest_virtual_items`], owner `queOwner`, the `Game.Quest`).
+/// PROVISIONAL: the path missions' (`FUN_140570660`, `pmOwner`), challenges' (`FUN_14048d3d0`, `clgOwner`) and
+/// public events' (`FUN_1405f6560`, `peoOwner`) are not kept, so none are listed.
+fn get_virtual_items(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(units) = units(lua) else { return Ok(out) };
+    let data = data(lua);
+    for (id, count, quest) in units.quest_virtual_items() {
+        if count == 0 {
+            continue;
+        }
+        let Some(row) = data.virtual_items.get(&id) else { continue };
+        let t = lua.create_table()?;
+        t.set("strName", data.text(row.name_text))?;
+        t.set("strFlavor", data.text(row.flavor_text))?;
+        t.set("nCount", count)?;
+        t.set("strIcon", row.icon.as_str())?;
+        if let Some(kind) = data.types.get(&row.item_type) {
+            t.set("eType", data.text(kind.text_id))?;
+        }
+        if units.quest_data.quests.contains_key(&quest) {
+            t.set("queOwner", crate::quest::LuaQuest(quest))?;
+        }
+        out.raw_push(t)?;
+    }
+    Ok(out)
+}
+
+/// `Unit:GetInventoryItems` (`FUN_14065ccd0`): for the local player, `{ { itemInBag = <Game.ItemData> }, ... }` with
+/// one entry per occupied slot of the inventory container (world `+0xb8`, `FUN_1403d6710`) in slot order; an empty
+/// table for any other unit or one the client does not know. `Unit:GetEquippedItems` (`FUN_14065c780`) is the same
+/// over the equipped container (world `+0xa0`), with the `Game.ItemData`s straight in the list.
+pub(crate) fn add_inventory_methods<M: UserDataMethods<crate::unit::LuaUnit>>(m: &mut M) {
+    m.add_method("GetEquippedItems", |lua, this, ()| {
+        let list = lua.create_table()?;
+        let Some(u) = units(lua) else { return Ok(list) };
+        if u.player() != Some(this.0) || u.get(this.0).is_none() {
+            return Ok(list);
+        }
+        for i in u.items().into_iter().filter(|i| i.location == EQUIPPED_LOCATION) {
+            list.raw_push(LuaItem::Instance(i.guid))?;
+        }
+        Ok(list)
+    });
+    m.add_method("GetInventoryItems", |lua, this, ()| {
+        let list = lua.create_table()?;
+        let Some(u) = units(lua) else { return Ok(list) };
+        if u.player() != Some(this.0) || u.get(this.0).is_none() {
+            return Ok(list);
+        }
+        for i in u.items().into_iter().filter(|i| i.location == INVENTORY_LOCATION) {
+            let e = lua.create_table()?;
+            e.set("itemInBag", LuaItem::Instance(i.guid))?;
+            list.raw_push(e)?;
+        }
+        Ok(list)
+    });
 }

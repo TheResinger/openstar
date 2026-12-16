@@ -31,7 +31,7 @@ Fixed 180 bits (`0xb4`, `AccountItemRecord` in [_STRUCTS.md](_STRUCTS.md#account
 
 ## Behaviour
 
-- **`FUN_1400049b0(mgr, msg)`:** inserts into `mgr+0x68` via `FUN_140006000`, appends `guid` to the "newly added" list `mgr+0x48` (lighting up the Account Inventory HUD badge), and fires `"AccountInventoryUpdate"` (via `FUN_1400a8020`) + `"AccountItemUpdate"`.
+- **`FUN_1400049b0(mgr, msg)`:** inserts into `mgr+0x68` via `FUN_140006000(mgr, rec, 0)` (skipped when the `guid` is already there; counts 1 toward `mgr + 0xd0 + accountCurrencyEnum * 8` for currencies `1..0x12` and toward `mgr+0xcc` for `instantEventEnum == 1`), adds `guid` to the "newly added" set `mgr+0x48` (its tree head at `mgr+0x50`, which `GetAccountItems` `FUN_1404e3e10` reads for `bIsNew`), and fires `"AccountInventoryUpdate"` (via `FUN_1400a8020`) + `"AccountItemUpdate"`.
 
 ## Confidence and open questions
 

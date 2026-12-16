@@ -167,6 +167,12 @@ impl Units {
         self.death.borrow().camera_unit.or(self.player())
     }
 
+    /// The death penalty's time left and full length in ms (`world + 0x1b50` / `+0x1b48`, `FUN_1403c9740`).
+    pub(crate) fn death_penalty(&self) -> (u32, u32) {
+        let p = self.death.borrow().penalty;
+        (p.remaining_ms(self.clock()), p.duration_ms)
+    }
+
     /// `GameLib.GetPlayerDeathState` (`FUN_14050e830`).
     pub fn death_state(&self) -> DeathState {
         let clock = self.clock();

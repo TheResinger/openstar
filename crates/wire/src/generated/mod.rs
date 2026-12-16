@@ -6,6 +6,7 @@
 
 pub mod any;
 pub mod ext_messages;
+pub mod ext_structs;
 pub mod messages;
 pub mod router;
 pub mod structs;

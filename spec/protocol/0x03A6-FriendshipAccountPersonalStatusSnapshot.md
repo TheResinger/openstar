@@ -13,7 +13,7 @@ date: 2026-11-18
 
 Delivers the full snapshot of the local player's account-friendship personal status (`public_note`, `display_name`, `presence_state`, `ignore_stranger_invites`) and fires `FriendshipAccountPersonalStatusUpdate`.
 
-**Where in the flow:** world entry and in world: initializes the table returned by `FriendshipLib.GetPersonalStatus` (`FUN_1405dc7f0`).
+**Where in the flow:** world entry and in world: initializes the table returned by `FriendshipLib.GetPersonalStatus` (`FUN_14070e2a0` -> `FUN_1405e2d90`). `FUN_1405e16c0` stores `public_note` at friendship manager (`world + 0x6838`) `+0x298`, `display_name` at `+0x2a0`, `presence_state` at `+0x290` and `+0x2f0` and `ignore_stranger_invites` at `+0x2a8`; `GetPersonalStatus` reads `+0x2f0`, `+0x2a0`, `+0x298`, `+0x2a8` and the away / busy messages at `+0x2b8` / `+0x2d8`, leaving out a string that is unset.
 
 ## Fields in wire order
 

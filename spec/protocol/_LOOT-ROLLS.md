@@ -13,11 +13,13 @@ There is **no separate "roll started" message**. The loot manager (world+0x7D90)
 |---|---|---|
 | `unknown_14` (1 bit) | +0x14 | **`needs_roll`**: 1 puts the drop in the roll map, 0 removes it. Either change fires the throttled `LootRollUpdate()` |
 | `time_left_ms` (u32) | +0x20 | the roll window: entry+0x54 = receive time + this; Lua `nTimeLeft` (ms) |
-| `unknown_18` (1 bit) | +0x18 | entry+0x50; read right before the `bIsMaster` key in the master-loot table builder (candidate: the receiver is the master looter) |
+| `unknown_18` (1 bit) | +0x18 | entry+0x50: `GetMasterLoot`'s `bIsMaster` (FUN_1406fed70 reads the map node's `+0x78` = entry `+0x50` for it) |
 | `eligible_count` / `eligible` | +0x38 / +0x40 | **non-empty puts the drop in the master-loot map** with this looter list; empty removes it. Either fires the throttled `MasterLootUpdate()` |
 
-- `GameLib.GetLootRolls()` (FUN_1406ff290, row builder FUN_1406fed70): rows `{nLootId, nTimeLeft, itemDrop}`. NeedVsGreed shows the roll with the least time left; `GameLib.IsNeedRollAllowed(nLootId)` (FUN_1406ff510) is a client-side item check (the drop must be an Item2 row that passes FUN_14070cce0).
-- `GameLib.GetMasterLoot()` (FUN_1406ff970): rows `{nLootId, itemDrop, bIsMaster, tLooters, tLootersOutOfRange}`; an eligible identity whose unit is known goes to `tLooters` (unit), else its cached name to `tLootersOutOfRange`.
+- `GameLib.GetLootRolls()` (FUN_1406ff290, row builder FUN_1406fed70): rows `{nLootId, nTimeLeft, itemDrop}`. NeedVsGreed shows the roll with the least time left; `GameLib.IsNeedRollAllowed(nLootId)` (FUN_1406ff510) is a client-side item check: false unless the drop is in the roll set (`+0x40`) and the drops map has it with an `Item2` row (`entry + 0x10`), then FUN_14070cce0 on that row (the item usable now or once higher level, and for armour the character's heaviest weight; see [group-finder.md](../rules/group-finder.md) "Mandatory Loot Roll Invariants" 3).
+- `GameLib.GetMasterLoot()` (FUN_1406ff970): rows `{nLootId, itemDrop, bIsMaster, tLooters, tLootersOutOfRange}` in `loot_id` order over the master-loot map (`+0x60`); FUN_1406fed70 skips a drop the drops map lacks or that has no `Item2` row. An eligible identity whose unit is known (FUN_1403d9500) goes to `tLooters` (unit), else its name from the name cache (kind `0x21`, FUN_1403f82f0) to `tLootersOutOfRange`, which is only set when one was found. Each LootList replaces a drop's looter list.
+- `GameLib.AssignMasterLoot(nLootId, unitLooter)` (FUN_140700b30) looks the drop up in the drops map (`+0x20`, not the master-loot map) and needs a known unit; it returns nothing.
+- A LootList that changed the roll set fires `LootRollUpdate`, one that changed the master-loot map `MasterLootUpdate` (no arguments), each through a throttle timer in `world + 0x7340` (FUN_140195960); FUN_1405ff370 (0x08A2 own roll, 0x08A3) fires the same for the map it changed.
 - 0x08A1 LootOwnerCleared removes an owner's drops from all three maps.
 
 ### 0x015D LootRollChoice (C2S)

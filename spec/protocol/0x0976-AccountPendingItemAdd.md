@@ -36,7 +36,7 @@ Single `AccountPendingItemRecord` (`FUN_1400a9b20`, [_STRUCTS.md](_STRUCTS.md#ac
 
 ## Behaviour
 
-- **`FUN_140004470(mgr, msg)`:** inserts `msg` via `FUN_140005bf0(mgr, msg, 1)` (marking `bIsNew = true` in `mgr+0x48`) and fires `"AccountPendingItemsUpdate"` + `"AccountItemUpdate"`.
+- **`FUN_140004470(mgr, msg)`:** inserts `msg` via `FUN_140005bf0(mgr, msg, 1)` (marking `bIsNew = true`: the guid goes into the set at `mgr+0x10`, which `FUN_1404e2120` reads for `bIsNew`) and fires `"AccountPendingItemsUpdate"` + `"AccountItemUpdate"`.
 
 ## Confidence and open questions
 

@@ -37,13 +37,13 @@ Synchronizes the full 16-slot matchmaking queue snapshot, active match category,
 | 17 | 1 | bool | `queued_scaled_prime_level_dungeon` | Queued flag for `MatchType` `14` `ScaledPrimeLevelDungeon` (`+0x44`) |
 | 18 | 1 | bool | `queued_scaled_prime_level_expedition` | Queued flag for `MatchType` `15` `ScaledPrimeLevelExpedition` (`+0x48`) |
 
-`FUN_1405c3e40` (`0x1403ef9c1`) calls `FUN_1405c0760(mgr, update_code, &queued[0], current_match_type)`. `FUN_1405c0760` loops over all 16 fixed slots (`0x1405c07aa–0x1405c0918`): a `1` bit inserts or preserves the category in `mgr+0x48` and sets `entry+0x3c = (slot == current_match_type)`; a `0` bit removes an existing entry and appends its `MatchType` to the `MatchingLeaveQueue` event payload (`0x1405c0a85`).
+`FUN_1405c3e40` (`0x1403ef9c1`) calls `FUN_1405c0760(mgr, update_code, &queued[0], current_match_type)`. `FUN_1405c0760` loops over all 16 fixed slots (`0x1405c07aa–0x1405c0918`): a `1` bit inserts or preserves the category in `mgr+0x48` (a new entry gets the client clock `DAT_140c636a8` at `entry+0x44`) and sets `entry+0x3c = (slot == current_match_type)`; a `0` bit removes an existing entry and appends its `MatchType` to the `MatchingLeaveQueue` event payload (`0x1405c0a85`). After the update-code resets below, `MatchingLeaveQueue` fires (`FUN_14042fd40`) when any entry was removed, with a 1-based list of the removed `MatchType`s.
 
 | `update_code` | Additional effect in `FUN_1405c0760` (`0x1405c0aa8`) |
 |---|---|
-| `1`, `6` | Cancels an active role check (`mgr+0xa4 = 0`) and fires `MatchingRoleCheckCanceled` (`0x1405c0965`) |
+| `1`, `6` | If a role check is active (`mgr+0xa4 != 0`), clears it and fires `MatchingRoleCheckCanceled` (`0x1405c0965`); otherwise nothing |
 | `2..5`, `7..9` | No extra reset in `FUN_1405c0760` |
-| `0`, `10..15` | If `mgr+0x10c != 16`, clears active match state and fires `MatchLeft`, and cancels any active role check (`0x1405c097e–0x1405c0a59`) |
+| `0`, `10..15` | If `mgr+0x10c != 16`, clears active match state and fires `MatchLeft`; then, if a role check is active, clears it and fires `MatchingRoleCheckCanceled` (`0x1405c097e–0x1405c0a59`) |
 
 After `FUN_1405c0760` returns, if the previous `mgr+0x10c` was not `16` and differs from `current_match_type`, `FUN_1405c3e40` clears the assigned match state and fires `MatchLeft` (`0x1405c3e77–0x1405c3f1d`), then writes `current_match_type` and `role_check_type` to `mgr+0x10c` and `mgr+0x110` (`0x1405c3f27–0x1405c3f33`).
 

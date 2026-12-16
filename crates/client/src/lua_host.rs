@@ -11,6 +11,9 @@
 //! - **Character select**: strata `Top`, `AccountServices`, `Navigation`,
 //!   `DefaultStratum`, `TempBlocker`; addons `UI/Util`, `UI/PreGame/Character`,
 //!   `UI/PreGame/CharacterSelection` (see [`crate::charscreen`]).
+//! - **In game**: the in-game addons and libraries of [`crate::ingame_ui`],
+//!   over the session's [`Units`] and [`GameInfo`], started once the server
+//!   has put the player in the world.
 //!
 //! Shared UI data (sprites, fonts, colours, templates, strings) loads once.
 //!
@@ -32,7 +35,7 @@ use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::{
-    AddonStatus, FrameSample, KeyMods, LuaRuntime, PreGameLib, PreGameRequest,
+    AddonStatus, FrameSample, GameInfo, KeyMods, LuaRuntime, PreGameLib, PreGameRequest, SoundLib, Units,
 };
 use openstar_net::Character;
 use openstar_vfs::FileSystem;
@@ -78,6 +81,7 @@ pub enum Screen {
     None,
     Login,
     Character,
+    InGame,
 }
 
 /// The UI files in the mounted archives. The localised archive is tried
@@ -175,6 +179,8 @@ pub struct LuaHost {
     last_frame: FrameSample,
     last_update: Instant,
     version: String,
+    /// In game: `Sound`'s play requests, logged as they come (there is no audio).
+    sound: Option<SoundLib>,
 }
 
 impl LuaHost {
@@ -201,6 +207,7 @@ impl LuaHost {
             last_frame: FrameSample::default(),
             last_update: Instant::now(),
             version: format!("Openstar {}", env!("CARGO_PKG_VERSION")),
+            sound: None,
         }
     }
 
@@ -208,14 +215,14 @@ impl LuaHost {
         self.screen
     }
 
-    /// Start a screen: a new Lua state and window tree, the base addons and
-    /// the screen's own, then `OnLoad`. `setup` registers screen libraries
-    /// before the addons run; `after` runs once they have loaded.
+    /// Start a screen: a new Lua state and window tree, the screen's addons,
+    /// then `OnLoad`. `setup` registers screen libraries before the addons
+    /// run.
     fn start_screen(
         &mut self,
         screen: Screen,
         strata: &[&str],
-        addons: &[&str],
+        addons: &[String],
         setup: impl FnOnce(&mut LuaRuntime, &Self) -> mlua::Result<()>,
         log_line: &mut dyn FnMut(String),
     ) {
@@ -224,6 +231,7 @@ impl LuaHost {
         *self.tree.borrow_mut() = WindowTree::new(strata);
         self.screen = screen;
         self.caps_indicator = None;
+        self.sound = None;
 
         let mut runtime = match LuaRuntime::new() {
             Ok(rt) => rt,
@@ -232,14 +240,6 @@ impl LuaHost {
                 return;
             }
         };
-        let pregame = PreGameLib {
-            version: self.version.clone(),
-            realm_messages: Vec::new(),
-            requests: Rc::clone(&self.requests),
-        };
-        if let Err(e) = runtime.register(pregame) {
-            log_line(format!("PreGameLib unavailable: {e}"));
-        }
         if let Some(files) = &self.files {
             runtime.attach_ui(
                 Rc::clone(&self.tree),
@@ -252,19 +252,24 @@ impl LuaHost {
         }
         if let Some(fs) = &self.fs {
             let source = |path: &str| read_ui_file(fs, path);
-            for folder in PREGAME_BASE_ADDONS.iter().chain(addons) {
+            for folder in addons {
                 if let Err(e) = runtime.add_addon(&source, folder) {
                     log_line(format!("addon {folder}: {e}"));
                 }
             }
             runtime.load_addons();
+            let mut clean = 0;
             for a in runtime.addons() {
                 let state = match a.status {
-                    AddonStatus::Running if a.errors.is_empty() => "loaded".to_owned(),
+                    AddonStatus::Running if a.errors.is_empty() => {
+                        clean += 1;
+                        continue;
+                    }
                     other => format!("{other:?}: {}", a.errors.join("; ")),
                 };
                 log_line(format!("addon {}: {state}", a.name));
             }
+            log_line(format!("{screen:?} screen: {clean} of {} addon(s) loaded cleanly", runtime.addons().len()));
         }
         if let Ok(path) = std::env::var("OPENSTAR_LUA_SCRIPT") {
             match std::fs::read(&path) {
@@ -283,9 +288,20 @@ impl LuaHost {
         self.runtime = Some(runtime);
     }
 
+    /// `PreGameLib`, which both PreGame screens have.
+    fn register_pregame(&self, runtime: &mut LuaRuntime) -> mlua::Result<()> {
+        runtime.register(PreGameLib {
+            version: self.version.clone(),
+            realm_messages: Vec::new(),
+            requests: Rc::clone(&self.requests),
+        })
+        .map_err(mlua::Error::external)
+    }
+
     /// The login screen.
     pub fn enter_login(&mut self, mut log_line: impl FnMut(String)) {
-        self.start_screen(Screen::Login, LOGIN_STRATA, LOGIN_ADDONS, |_, _| Ok(()), &mut log_line);
+        let addons = pregame_addons(LOGIN_ADDONS);
+        self.start_screen(Screen::Login, LOGIN_STRATA, &addons, |rt, host| host.register_pregame(rt), &mut log_line);
         let Some(rt) = &self.runtime else { return };
         let handlers = match login_handlers(rt.lua(), &self.tree, &self.actions) {
             Ok(h) => h,
@@ -314,15 +330,57 @@ impl LuaHost {
     ) {
         let roster = characters.to_vec();
         let actions = Rc::clone(&self.actions);
+        let addons = pregame_addons(CHARACTER_ADDONS);
         self.start_screen(
             Screen::Character,
             CHARACTER_STRATA,
-            CHARACTER_ADDONS,
-            move |rt, _| crate::charscreen::install(rt, roster, actions),
+            &addons,
+            move |rt, host| {
+                host.register_pregame(rt)?;
+                crate::charscreen::install(rt, roster, actions)
+            },
             &mut log_line,
         );
         if let Some(rt) = &self.runtime {
             crate::charscreen::fire_character_list(rt, characters);
+        }
+    }
+
+    /// The in-game UI: the in-game addons over the session's `units` and
+    /// `info` (FUN_140538fd0 loads them on entering the world).
+    pub fn enter_world(&mut self, units: Rc<Units>, info: Rc<GameInfo>, mut log_line: impl FnMut(String)) {
+        let Some(fs) = self.fs.clone() else {
+            log_line("in-game UI: no game data mounted".to_owned());
+            return;
+        };
+        let addons = crate::ingame_ui::ingame_addon_folders(&fs);
+        let sound = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&sound);
+        self.start_screen(
+            Screen::InGame,
+            crate::ingame_ui::INGAME_STRATA,
+            &addons,
+            move |rt, _| {
+                *slot.borrow_mut() = Some(crate::ingame_ui::register_ingame_libs(rt, &fs, units, info));
+                Ok(())
+            },
+            &mut log_line,
+        );
+        self.sound = sound.take();
+    }
+
+    /// In game: fire the Apollo events the session's messages raised
+    /// (`Units::apply` queues them) and log the `Sound` requests.
+    pub fn fire_unit_events(&self) {
+        let Some(rt) = &self.runtime else { return };
+        if self.screen != Screen::InGame {
+            return;
+        }
+        rt.fire_unit_events();
+        if let Some(sound) = &self.sound {
+            for r in sound.drain() {
+                log::debug!(target: "ui", "sound {r:?}");
+            }
         }
     }
 
@@ -533,6 +591,11 @@ impl LuaHost {
             runtime.profiler_mut().reset_counters();
         }
     }
+}
+
+/// The PreGame base addons followed by a screen's own.
+fn pregame_addons(screen: &[&str]) -> Vec<String> {
+    PREGAME_BASE_ADDONS.iter().chain(screen).map(|s| s.to_string()).collect()
 }
 
 /// The text of the first edit box named `name` (the login form's fields).

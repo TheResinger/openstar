@@ -280,6 +280,11 @@ impl WorldSession {
         self.loading
     }
 
+    /// Where the player stands.
+    pub fn position(&self) -> [f32; 3] {
+        self.position.to_array()
+    }
+
     /// This frame's camera: behind the player, orbiting the eye point.
     pub fn camera(&self) -> CameraPose {
         let target = self.position + Vec3::Y * EYE_HEIGHT;

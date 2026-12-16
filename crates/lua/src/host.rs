@@ -7,13 +7,24 @@
 //! slot (DAT_140c63650+0x310) used for per-addon accounting and relative paths.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::profiler::Profiler;
+
+/// A window subclass registered with `Apollo.RegisterWindowSubclass(strName,
+/// tRegistrar, tEventHandlers)` (FUN_140119de0): the registrar whose
+/// `SubclassWindow(wnd, strName, strParam)` makes a window's subclass object,
+/// and the `{strEvent, strFunction}` pairs routed to that object.
+#[derive(Clone)]
+pub struct WindowSubclass {
+    pub registrar: Table,
+    pub addon: Option<AddonId>,
+    pub handlers: Vec<(String, String)>,
+}
 
 /// Index of an addon in [`Host::addons`].
 pub type AddonId = usize;
@@ -90,8 +101,13 @@ pub struct NamedTimer {
 /// An `ApolloTimer` object: it calls `target[function](target)` directly.
 #[derive(Debug)]
 pub struct ObjectTimer {
+    /// `+0x40`, whole milliseconds (`(float)seconds * 1000`, truncated), here in seconds.
     pub period: f64,
+    /// `+0x4c`.
     pub repeat: bool,
+    /// `+0x50`: a late repeating timer fires again for each whole period it fell behind (`FUN_1401330e0`); without
+    /// it the lateness is dropped. On by default (`FUN_140132d40`); `Set`'s third argument changes it.
+    pub catch_up: bool,
     pub running: bool,
     pub elapsed: f64,
     pub function: String,
@@ -124,13 +140,25 @@ pub struct Host {
     pub named_timers: RefCell<BTreeMap<String, NamedTimer>>,
     pub object_timers: RefCell<Vec<Weak<RefCell<ObjectTimer>>>>,
     pub cvars: RefCell<HashMap<String, CVar>>,
-    pub window_subclasses: RefCell<HashSet<String>>,
+    /// `Apollo.RegisterWindowSubclass` registrations by name (the addon
+    /// manager's subclass map, CUIMgr +0xa18).
+    pub window_subclasses: RefCell<HashMap<String, WindowSubclass>>,
     pub strings: RefCell<HashMap<String, String>>,
     /// Named colours for `ApolloColor.new("Name")`, RGBA in 0..1.
     pub colors: RefCell<HashMap<String, [f32; 4]>>,
     pub keys: Cell<KeyMods>,
+    /// The environment's global anchors (`+0xa58`, `FUN_14014e400`): name -> (x, y).
+    pub global_anchors: RefCell<BTreeMap<String, (f32, i32)>>,
     pub start: Instant,
+    /// How many [`Host::fire`] calls are on the stack.
+    fire_depth: Cell<u32>,
 }
+
+/// The deepest [`Host::fire`] nesting dispatched. A handler that fires its own event (the stock `AccountInventory`
+/// addon through `GameLib.OpenAccountInventory`) recurses; the client goes on until its Lua stack check
+/// (`FUN_1400f3040`: 8000 slots) fails and logs an error, deeper than our native stack allows. **PROVISIONAL**
+/// limit: deeper fires are dropped with a warning.
+const MAX_FIRE_DEPTH: u32 = 24;
 
 impl Host {
     pub fn new(profiler: Rc<RefCell<Profiler>>) -> Self {
@@ -141,12 +169,14 @@ impl Host {
             events: RefCell::default(),
             named_timers: RefCell::default(),
             object_timers: RefCell::default(),
-            cvars: RefCell::default(),
+            cvars: RefCell::new(crate::cvars::builtin()),
             window_subclasses: RefCell::default(),
             strings: RefCell::default(),
             colors: RefCell::default(),
             keys: Cell::default(),
+            global_anchors: RefCell::default(),
             start: Instant::now(),
+            fire_depth: Cell::new(0),
         }
     }
 
@@ -250,6 +280,17 @@ impl Host {
     /// Dispatch `event` to every registered handler of a running addon (or a
     /// global handler). Returns each handler's results, in registration order.
     pub fn fire(&self, lua: &Lua, event: &str, args: &MultiValue) -> Vec<MultiValue> {
+        if self.fire_depth.get() >= MAX_FIRE_DEPTH {
+            log::warn!(target: "lua", "event {event}: fired {MAX_FIRE_DEPTH} deep from its own handlers; dropped");
+            return Vec::new();
+        }
+        self.fire_depth.set(self.fire_depth.get() + 1);
+        let out = self.fire_handlers(lua, event, args);
+        self.fire_depth.set(self.fire_depth.get() - 1);
+        out
+    }
+
+    fn fire_handlers(&self, lua: &Lua, event: &str, args: &MultiValue) -> Vec<MultiValue> {
         // Snapshot: handlers may (un)register handlers while running.
         let handlers = self.events.borrow().get(event).cloned().unwrap_or_default();
         let mut out = Vec::with_capacity(handlers.len());
@@ -263,6 +304,9 @@ impl Host {
                 if !running {
                     continue;
                 }
+            }
+            if handler_missing(lua, h.target.as_ref(), &h.function) {
+                continue;
             }
             if let Some(v) = self.invoke(lua, h.addon, event, h.target.as_ref(), &h.function, args)
             {
@@ -307,15 +351,17 @@ impl Host {
         for timer in timers {
             let call = {
                 let mut t = timer.borrow_mut();
-                let (period, repeat) = (t.period, t.repeat);
-                let ObjectTimer {
-                    running, elapsed, ..
-                } = &mut *t;
-                tick(running, elapsed, period, repeat, dt)
-                    .then(|| (t.addon, t.target.clone(), t.function.clone()))
+                let fires = tick_object(&mut t, dt);
+                (fires > 0).then(|| (fires, t.addon, t.target.clone(), t.function.clone()))
             };
-            if let Some((addon, target, function)) = call {
-                self.invoke(lua, addon, &function, target.as_ref(), &function, &none);
+            if let Some((fires, addon, target, function)) = call {
+                for _ in 0..fires {
+                    self.invoke(lua, addon, &function, target.as_ref(), &function, &none);
+                    // A callback may stop or reset its timer (FUN_1401330e0 checks after each call).
+                    if !timer.borrow().running {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -340,7 +386,45 @@ fn tick(running: &mut bool, elapsed: &mut f64, period: f64, repeat: bool, dt: f6
     true
 }
 
+/// Advance an `ApolloTimer` (`FUN_1401330e0`); how many times it fires. A one-shot timer fires once and stops; a
+/// repeating one fires once, then with catch-up once more for each further whole period it is late, keeping the
+/// remainder, and without catch-up starts its next period afresh.
+fn tick_object(t: &mut ObjectTimer, dt: f64) -> u32 {
+    if !t.running {
+        return 0;
+    }
+    t.elapsed += dt;
+    if t.elapsed < t.period {
+        return 0;
+    }
+    if !t.repeat || t.period <= 0.0 {
+        t.elapsed = 0.0;
+        t.running = t.repeat;
+        return 1;
+    }
+    if !t.catch_up {
+        t.elapsed = 0.0;
+        return 1;
+    }
+    let fires = (t.elapsed / t.period).floor();
+    t.elapsed -= fires * t.period;
+    fires.min(f64::from(u32::MAX)) as u32
+}
+
 /// Call `f` as a method on `target` (self first) or as a plain function.
+/// Whether FUN_1400f3040 finds no handler and returns "not handled" without an error: the target's field (or, with
+/// no target, the global) is nil and the global of that name is not a function. A field holding any other
+/// non-function value is still called, which raises the error. **PROVISIONAL**: when the field is nil but a global
+/// function of that name exists the client calls that instead; Openstar still reports the missing field then.
+fn handler_missing(lua: &Lua, target: Option<&Table>, function: &str) -> bool {
+    if let Some(t) = target {
+        if !matches!(t.get::<Value>(function), Ok(Value::Nil)) {
+            return false;
+        }
+    }
+    !matches!(lua.globals().get::<Value>(function), Ok(Value::Function(_)))
+}
+
 pub fn call_method(
     f: &Function,
     target: Option<&Table>,

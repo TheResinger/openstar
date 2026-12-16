@@ -179,7 +179,9 @@ impl ApiModule for PreGameLib {
             lua.create_function(move |_, ()| Ok(messages.clone()))?,
         )?;
         // PROVISIONAL: limits of CodeEnumUserText (character names), taken
-        // from the shipped UI's own checks rather than the client.
+        // from the shipped UI's own checks rather than the client. The client's
+        // (FUN_140041d40) reads the table `user_text` describes, less 2 for
+        // type 0; whether that table is filled before PreGame is not traced.
         t.set(
             "GetTextTypeMaxLength",
             lua.create_function(|_, _kind: Value| Ok(24))?,

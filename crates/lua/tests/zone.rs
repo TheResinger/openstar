@@ -9,7 +9,7 @@ use openstar_lua::zone::ZoneRow;
 use openstar_lua::{CsisLib, GameInfo, GameLib, LuaRuntime, Units};
 
 fn row(name: &str, parent: u32) -> ZoneRow {
-    ZoneRow { name: name.into(), parent }
+    ZoneRow { name: name.into(), parent, ..ZoneRow::default() }
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
@@ -121,4 +121,36 @@ fn no_csi_is_running() {
     let (rt, _) = runtime();
     let v = rt.eval("t", "require 'CSIsLib' return CSIsLib.IsCSIRunning(), CSIsLib.ClientSideInteractionType_YesNo").unwrap();
     assert_eq!(format!("{v:?}"), "MultiValue([Boolean(false), Integer(4)])");
+}
+
+#[test]
+fn zones_lie_in_their_ancestors() {
+    let (rt, _units) = runtime();
+    let inside = |a: &str, b: &str| {
+        format!("{:?}", rt.eval("t", &format!("require 'GameLib' return GameLib.IsZoneInZone({a}, {b})")).unwrap()[0])
+    };
+    assert_eq!(inside("2", "1"), "Boolean(true)");
+    assert_eq!(inside("'3'", "1"), "Boolean(true)");
+    assert_eq!(inside("1", "1"), "Boolean(true)");
+    // A zone `WorldZone.tbl` lacks equals only itself.
+    assert_eq!(inside("9", "9"), "Boolean(true)");
+    assert_eq!(inside("1", "2"), "Boolean(false)");
+    assert_eq!(inside("4", "1"), "Boolean(false)");
+    assert_eq!(inside("9", "1"), "Boolean(false)");
+    assert_eq!(inside("2", "0"), "Boolean(false)");
+}
+
+#[test]
+fn the_current_zone_lies_in_a_world_zone() {
+    let (rt, units) = runtime();
+    let inside = |z: &str| {
+        format!("{:?}", rt.eval("t", &format!("require 'GameLib' return GameLib.IsInWorldZone({z})")).unwrap()[0])
+    };
+    // Before any zone the current zone is 0, which only 0 matches.
+    assert_eq!(inside("0"), "Boolean(true)");
+    assert_eq!(inside("1"), "Boolean(false)");
+    units.set_player_zone(2);
+    assert_eq!(inside("2"), "Boolean(true)");
+    assert_eq!(inside("'1'"), "Boolean(true)");
+    assert_eq!(inside("4"), "Boolean(false)");
 }

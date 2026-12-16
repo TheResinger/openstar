@@ -7,7 +7,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AccountTier, AnyMessage, PathChangeResult, PathInitialization, PathRefresh, PathUnlockResult, PathXp,
-    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, UnitPath,
+    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, ScanBotState, UnitPath,
 };
 use openstar_lua::path::{PATH_LEVEL_TEXT, PATH_XP_TEXT};
 use openstar_lua::{AccountItemLib, LuaRuntime, LuaUnit, PlayerPathLib, UnitLib, Units};
@@ -22,7 +22,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(PlayerPathLib).unwrap();
-    rt.register(AccountItemLib).unwrap();
+    rt.register(AccountItemLib::default()).unwrap();
     rt.register(UnitLib).unwrap();
     (rt, units)
 }
@@ -163,4 +163,96 @@ fn the_premium_system_is_the_west_builds_and_the_tier_comes_from_account_tier() 
     assert_eq!(log(&rt), "String(\"PremiumTierChanged:1:1\")");
     rt.lua().globals().set("Me", LuaUnit(PLAYER)).unwrap();
     assert_eq!(eval(&rt, "return AccountItemLib.GetPremiumTier(), Me:GetPremiumTier()"), ["Integer(1)", "Integer(1)"]);
+}
+
+#[test]
+fn path_xp_at_level_reads_the_paths_level_rows() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "require 'PlayerPathLib' return PlayerPathLib.GetPathXPAtLevel(2)"), ["Integer(1)"]);
+    player(&units);
+    init(&units);
+    assert_eq!(
+        eval(
+            &rt,
+            "local p = PlayerPathLib \
+             return p.GetPathXPAtLevel(2), p.GetPathXPAtLevel(3), p.GetPathXPAtLevel(2, 3), p.GetPathXPAtLevel(0), \
+             p.GetPathXPAtLevel(4), p.GetPathXPAtLevel(1, 0)"
+        ),
+        ["Integer(30)", "Integer(120)", "Integer(30)", "Integer(0)", "Integer(0)", "Integer(0)"]
+    );
+}
+
+/// 0x0669 sets the Scientist's scanbot (`ScientistHasScanBot`, `FUN_1406ef240`) and fires its events; another
+/// active path ignores it and the native answers nothing.
+#[test]
+fn scan_bot_state_follows_0x0669() {
+    let (rt, units) = runtime();
+    player(&units);
+    rt.eval(
+        "t",
+        "require 'PlayerPathLib' Log = {} Obj = {} \
+         for _, e in ipairs({'PlayerPathScientistScanBotDeployed', 'PlayerPathScientistScanBotDespawned', \
+         'PlayerPathScientistScanBotCooldown'}) do \
+           Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
+             Log[#Log + 1] = table.concat(a, ':') end \
+           Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
+    )
+    .unwrap();
+    let has = |rt: &LuaRuntime| eval(rt, "return select('#', PlayerPathLib.ScientistHasScanBot()), PlayerPathLib.ScientistHasScanBot()");
+    // Settler: ignored, and nothing returned.
+    init(&units);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 1, cooldown_ms: 0 }));
+    assert_eq!(has(&rt), ["Integer(0)"]);
+    log(&rt);
+    let m = PathInitialization { active_path: 2, path_xp: [0; 4], unlocked_paths: 0b0100, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    log(&rt);
+    assert_eq!(has(&rt), ["Integer(1)", "Boolean(false)"]);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 1, cooldown_ms: 0 }));
+    assert_eq!(log(&rt), r#"String("PlayerPathScientistScanBotDeployed")"#);
+    assert_eq!(has(&rt), ["Integer(1)", "Boolean(true)"]);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 0, cooldown_ms: 1500 }));
+    assert_eq!(log(&rt), r#"String("PlayerPathScientistScanBotDespawned PlayerPathScientistScanBotCooldown:1.5")"#);
+    assert_eq!(has(&rt), ["Integer(1)", "Boolean(false)"]);
+}
+
+#[test]
+fn path_statuses_list_each_path_and_the_swap_cooldown() {
+    use openstar_lua::openstar_rules::FormulaRow;
+    // GameFormula 2366: 1800 s, 10 Service Tokens.
+    let formulas = Formulas::from_rows([(0x93e, FormulaRow { ints: [1800, 10, 0, 0, 0], ..Default::default() })]);
+    let units = Rc::new(Units::new(formulas));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    rt.eval("t", "PlayerPathLib = require('PlayerPathLib')").unwrap();
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetPathStatuses()"), ["Nil"]);
+    // A change 1350 s (1/64 day) before 0x06BC arrives at clock 5000, then 300 s more.
+    units.set_clock(5_000);
+    let m =
+        PathInitialization { active_path: 1, path_xp: [0; 4], unlocked_paths: 0b0011, last_change_days: -1.0 / 64.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    units.set_clock(305_000);
+    assert_eq!(
+        eval(
+            &rt,
+            "local s = PlayerPathLib.GetPathStatuses() local p = s.tPaths \
+             return p[0].bUnlocked, p[0].bActive, p[1].bActive, p[2].bUnlocked, p[3].bActive, \
+             s.fCooldownRemaining, s.monCooldownBypassCost:GetAmount(), \
+             s.monCooldownBypassCost:GetAccountCurrencyType()"
+        ),
+        [
+            "Boolean(true)",
+            "Boolean(false)",
+            "Boolean(true)",
+            "Boolean(false)",
+            "Boolean(false)",
+            "Integer(150)",
+            "Integer(10)",
+            "Integer(9)"
+        ]
+    );
+    // Past the cooldown.
+    units.set_clock(1_000_000);
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetPathStatuses().fCooldownRemaining"), ["Integer(0)"]);
 }

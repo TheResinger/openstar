@@ -17,10 +17,8 @@
 //!   `0x0637-ClientUnitCommands.md`).
 //! - The player is a point: no collision, gravity or terrain following. Its
 //!   height stays where the server put it, which the test server accepts.
-//! - The in-game addon set is every `UI/**/toc.xml` that is not a PreGame,
-//!   external-tool or options-screen addon. **PROVISIONAL**: the real client
-//!   adds its built-in addons from the engine (FUN_1401395d0, `LUA_API.md`)
-//!   and the per-user `Addons.xml`; neither list is traced yet.
+//! - The in-game addons and libraries are the window client's
+//!   ([`crate::ingame_ui`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -32,14 +30,14 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
-use openstar_lua::{rez_type, AccountItemLib, CsisLib, AddonStatus, GroupLib, MatchingGameLib, PublicEventLib, StorefrontLib, ClientRequest, CombatFloaterLib, DialogSysLib, GameInfo, GameLib, CombatEvent, ItemLib, LuaRuntime, MoneyLib, P2PTradingLib, PathMissionLib, PlayerPathLib, QuestLib, SpellLib, UnitLib, Units};
+use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
 use openstar_vfs::FileSystem;
 
 use crate::config::DataConfig;
-use crate::lua_host::{load_ui_resources, read_ui_file, VfsFiles};
+use crate::lua_host::{load_ui_resources, VfsFiles};
 
 /// Walking speed, kept low so the test server accepts every step.
 /// **PROVISIONAL**: the real client's run speed is a unit property.
@@ -56,13 +54,6 @@ const WHERE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The verify check passes when the server's position is within this many
 /// metres of where we walked to.
 const VERIFY_TOLERANCE: f32 = 0.5;
-
-/// Strata for the in-game window tree. **PROVISIONAL**: the in-game strata
-/// list is not traced; the forms fall back to the default stratum.
-const INGAME_STRATA: &[&str] = &["DefaultStratum"];
-
-/// Addon folders loaded before the others (the shared helpers).
-const BASE_ADDONS: &[&str] = &["UI/Util"];
 
 pub struct Options {
     pub email: String,
@@ -205,7 +196,8 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if let Some(host) = &opts.host {
         cfg.host = host.clone();
     }
-    let (handle, characters, pregame) = crate::login_keeping_messages(&cfg, &opts.email, &opts.password)?;
+    let crate::Login { handle, characters, messages: pregame, server_time } =
+        crate::login_keeping_messages(&cfg, &opts.email, &opts.password)?;
     println!("{} character(s):", characters.len());
     for (i, ch) in characters.iter().enumerate() {
         println!(
@@ -230,6 +222,10 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     }
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
+    *info.wall_clock.borrow_mut() = Some(Rc::new(crate::wall_clock::SystemClock));
+    if let Some((server, client)) = server_time {
+        info.set_server_filetime(server, client);
+    }
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
     session.zones = fs.clone().map(crate::world::ZoneProbe::new);
     session.wait_in_world()?;
@@ -392,6 +388,10 @@ impl Session {
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
             NetEvent::Characters(_) => {}
+            NetEvent::ServerTime(t) => {
+                let (server, client) = crate::wall_clock::server_time_sample(t);
+                self.info.set_server_filetime(server, client);
+            }
             NetEvent::ChangeWorld(cw) => {
                 println!(
                     "ServerChangeWorld: world {} at {} yaw {:.3}",
@@ -415,6 +415,7 @@ impl Session {
                 self.units.set_player(Some(u));
             }
             NetEvent::InstanceSettings(s) => {
+                self.units.world_settings(&s);
                 if s.movement_send_interval_ms > 0 {
                     self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
                 }
@@ -488,6 +489,7 @@ impl Session {
         loop {
             self.units.set_clock(self.started.elapsed().as_millis() as u32);
             // FUN_14053a990 compares the unit's zone with the world's every frame (`SubZoneChanged`).
+            self.units.set_player_position(self.position);
             if let Some(zones) = &mut self.zones {
                 self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
             }
@@ -534,17 +536,17 @@ impl Session {
             match ui {
                 Some(ui) => {
                     ui.runtime.fire_unit_events();
+                    for r in ui.sound.drain() {
+                        log::debug!("sound {r:?}");
+                    }
                 }
                 None => drop(self.units.drain_ui_events()),
             }
             for r in self.units.drain_requests() {
-                match r {
-                    ClientRequest::Resurrect(m) => self.net.send(&m),
-                    ClientRequest::Target(m) => {
-                        self.cast_target = m.target_unit_id;
-                        self.net.send(&m);
-                    }
+                if let ClientRequest::Target(m) = &r {
+                    self.cast_target = m.target_unit_id;
                 }
+                crate::ingame_ui::send_request(&self.net, r);
             }
             let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
             if idle && !stdin_open {
@@ -1276,46 +1278,10 @@ fn parse_where(text: &str) -> Option<[f32; 3]> {
 /// The in-game UI: a Lua state with the in-game addons and their window tree.
 struct IngameUi {
     runtime: LuaRuntime,
+    /// `Sound`'s requests, logged as they come (there is no audio).
+    sound: openstar_lua::SoundLib,
     tree: Rc<RefCell<WindowTree>>,
     load_time: Duration,
-}
-
-/// Every in-game addon folder: `UI/**/toc.xml` minus PreGame, external-tool
-/// and options-screen addons, `UI/Util` first, then by path. **PROVISIONAL**
-/// set and order (module docs).
-fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
-    let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
-    let mut block = archive.root_block();
-    let (dirs, _) = archive.read_dir(block);
-    match dirs.into_iter().find(|d| d.name.eq_ignore_ascii_case("UI")) {
-        Some(d) => block = d.block,
-        None => return Vec::new(),
-    }
-    let mut found = Vec::new();
-    let mut stack = vec![(block, "UI".to_owned(), 0)];
-    while let Some((block, path, depth)) = stack.pop() {
-        let (dirs, files) = archive.read_dir(block);
-        if files.iter().any(|f| f.name.eq_ignore_ascii_case("toc.xml")) {
-            found.push(path.clone());
-        }
-        if depth < 3 {
-            for d in dirs {
-                stack.push((d.block, format!("{path}/{}", d.name), depth + 1));
-            }
-        }
-    }
-    found.retain(|folder| {
-        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
-        match openstar_lua::addon::parse_toc(&bytes) {
-            Ok(toc) => !(toc.front_end_screen || toc.external_tool || toc.options_screen),
-            Err(e) => {
-                log::warn!("{folder}/toc.xml: {e}");
-                false
-            }
-        }
-    });
-    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
-    found
 }
 
 /// Loads the in-game addons with `units` and `GameLib` attached, so their `OnLoad` already sees the player.
@@ -1329,85 +1295,14 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
             return None;
         }
     };
-    let tree = Rc::new(RefCell::new(WindowTree::new(INGAME_STRATA)));
+    let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
-    runtime.attach_units(units);
-    if let Err(e) = runtime.register(UnitLib) {
-        println!("Unit unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(SpellLib) {
-        println!("Spell unavailable: {e}");
-    }
-    // Nothing draws floaters yet, so their queue is left undrained.
-    if let Err(e) = runtime.register(CombatFloaterLib::new()) {
-        println!("CombatFloater unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(DialogSysLib) {
-        println!("DialogSys unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(QuestLib) {
-        println!("Quest unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PlayerPathLib) {
-        println!("PlayerPathLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(AccountItemLib) {
-        println!("AccountItemLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GroupLib) {
-        println!("GroupLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(MatchingGameLib) {
-        println!("MatchingGameLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PublicEventLib) {
-        println!("PublicEvent unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(StorefrontLib) {
-        println!("StorefrontLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(CsisLib) {
-        println!("CSIsLib unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(PathMissionLib) {
-        println!("PathMission unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(P2PTradingLib) {
-        println!("P2PTrading unavailable: {e}");
-    }
-    if let Err(e) = runtime.register(GameLib::new(info)) {
-        println!("GameLib unavailable: {e}");
-    }
-    runtime.attach_currencies(Rc::new(crate::units::currencies(Some(fs))));
-    if let Err(e) = runtime.register(MoneyLib) {
-        println!("Money unavailable: {e}");
-    }
-    runtime.attach_items(Rc::new(crate::units::items(Some(fs))));
-    if let Err(e) = runtime.register(ItemLib) {
-        println!("Item unavailable: {e}");
-    }
-    // Every other library the client registers in-game, from the catalogue: its constants, and its natives as
-    // errors naming them until they are built.
-    runtime.attach_lib_rows(Rc::new(crate::units::lib_rows(Some(fs))));
-    if let Err(e) = openstar_lua::ingame::install_ingame_globals(runtime.lua()) {
-        println!("in-game globals unavailable: {e}");
-    }
-    match runtime.register_catalog() {
-        Ok(added) => log::info!("{} more Lua libraries from the catalogue", added.len()),
-        Err(e) => println!("catalogue libraries unavailable: {e}"),
-    }
-
-    let folders = ingame_addon_folders(fs);
-    println!("loading {} in-game addon(s)", folders.len());
-    let source = |path: &str| read_ui_file(fs, path);
-    for folder in &folders {
-        if let Err(e) = runtime.add_addon(&source, folder) {
-            println!("  addon {folder}: {e}");
-        }
-    }
+    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, units, info);
+    let count = crate::ingame_ui::add_ingame_addons(&mut runtime, fs);
+    println!("loading {count} in-game addon(s)");
     runtime.load_addons();
-    Some(IngameUi { runtime, tree, load_time: t.elapsed() })
+    Some(IngameUi { runtime, sound, tree, load_time: t.elapsed() })
 }
 
 impl IngameUi {

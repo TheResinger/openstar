@@ -22,6 +22,7 @@ pub mod buff;
 pub mod cast;
 pub mod combat;
 pub mod creature;
+pub mod faction;
 pub mod formula;
 pub mod spell;
 pub mod unit;
@@ -29,6 +30,7 @@ pub mod unit;
 pub use buff::{EffectTiming, EffectTimings};
 pub use cast::{SpellCast, SpellCasts};
 pub use creature::{CreatureStats, CreatureTables};
+pub use faction::Factions;
 pub use formula::{FormulaRow, Formulas};
 pub use unit::{CombatUnit, UnitProperties};
 

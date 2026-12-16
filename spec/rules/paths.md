@@ -5,6 +5,10 @@ status: derived
 date: 2026-11-19
 client_functions:
   - FUN_140200220
+  - FUN_1406eda40
+  - FUN_1406edaa0
+  - FUN_140679a10
+  - FUN_14056b410
   - FUN_140398540
   - FUN_14039a040
   - FUN_14039b930
@@ -370,6 +374,78 @@ Across all `1,064` rows in `PathMission.tbl`, 22 mission types (out of enum `0..
   - When building HUD/minimap edge directional arrows (`FUN_1406c1040`), candidate `WorldLocation2` rows with `radius > GameFormula 1039.datafloat0` (**`5.0 m`**) are suppressed so broad region markers do not spawn pinpoint target arrows `[code][table]`.
 
 ---
+
+### 1.5 Episodes, Mission Records & the `Game.PathEpisode` / `Game.PathMission` Objects `[code][table]`
+
+Two layers hold episodes `[code]`:
+
+- **Static path data (`DAT_140c65968`)**: per path (`+0x10 + path * 0x20`), a map of episode ID to a static episode `{ PathEpisode.tbl row*, ..., +0x10 map<missionId, static mission> }`; a static mission is `{ PathMission.tbl row*, ... }`. `FUN_140491bd0(data, id)` finds an episode: its row must exist with `pathTypeEnum` (`+0x14`) below 4. `FUN_140491c60(data, missionId)` finds a mission through its row's `pathEpisodeId` (`+0x20`). The builder was not read: that an episode lists every mission whose `pathEpisodeId` names it is **PROVISIONAL**.
+- **Player episodes (manager `+0x38`)**: [0x06B5](../protocol/0x06B5-PathEpisodeSnapshot.md) (`FUN_14056da50`) builds one per snapshot. Records whose mission does not resolve are skipped. A repeated mission ID, or a second mission with the same `(pathMissionTypeEnum, objectId)` key, ends the build there with no `PlayerPathRefresh`. Types `0x15` and `0x1b` remap the `objectId` through their own tables (`FUN_140221e40`, `FUN_14021d1c0`). Each record becomes a mission instance (`FUN_14056b0f0`, vtable `0x140b6c950`): `+0x24` complete, `+0x1c` progress, `+0x20` state.
+- **Current episode (manager `+0x58`)**: [0x06BF](../protocol/0x06BF-PathCurrentEpisode.md) (`FUN_14056ea80`) clears it. An ID of 0 then fires `PlayerPathRefresh`; an ID `FUN_140491bd0` does not find fires nothing. Otherwise the stored episode becomes current. With none stored, an empty one is created (`FUN_1405729b0`, `+0x48` = the static episode) and `PlayerPathRefresh` fires. The episode is then activated (`FUN_140572f10`, `FUN_140570340` per mission), and `PlayerPathRefresh` fires.
+
+**Mission state** (vtable `+0xd0`, `FUN_14056b410`) `[code]`:
+
+| Condition | State |
+|---|---|
+| complete (`+0x24`, vtable `+0x38`) | `4` |
+| type `0` | `3` if the manager's set at `+0x68` has the row's `objectId`, else `2` |
+| types `2`, `14` | `3` if `state & 1`, else `1` |
+| types `4..7` | `3` if `state & 1`, else `2` |
+| type `13` | `3` if `state & 0x40000000`, else `2` |
+| type `18` | `3` if the mission's `PEMP` component has `+0x18` set, else `2` |
+| any other | `3` |
+
+**Lua objects** `[code]`. `PlayerPathLib.GetCurrentEpisode` (`FUN_1406eda40`) returns nil without a world player, a manager or a current episode. Otherwise `FUN_140432ba0` pushes a `Game.PathEpisode` over the static episode (`episode + 0x48`). `FUN_140432ac0` pushes a `Game.PathMission` over a static mission. Both `__eq` compare row IDs. A mission's record is looked up by `FUN_1403d7bc0` (its episode in `+0x38`, then the mission ID).
+
+| Method | Client | Returns |
+|---|---|---|
+| `PathEpisode:GetName` | `FUN_1406793a0` | The name; `""` without a manager, player or episode |
+| `PathEpisode:GetWorldZone` | `FUN_140679790` | The name of `worldZoneId`'s `WorldZone` row; `""` |
+| `PathEpisode:GetPathType` | `FUN_140679dc0` | `pathTypeEnum`; nil |
+| `PathEpisode:GetMissions` | `FUN_140679a10` | The static missions in ID order that pass `FUN_1403d7c30(mission, player, 1)`; see below |
+| `PathMission:GetId` | `FUN_14067b7c0` | The row ID; `0` |
+| `PathMission:GetMissionState` | `FUN_14067c470` | The state, with `1` read as `0`; `0` without a record |
+| `PathMission:GetName` / `GetType` / `GetDisplayType` | `FUN_14067b840` / `FUN_14067bcb0` / `FUN_14067be10` | Name / `pathMissionTypeEnum` / `pathMissionDisplayTypeEnum` when the state is `2` or more; otherwise `""` / `28` / `-1` |
+| `PathMission:GetMapIcon` | `FUN_14067c950` | When the state is `2` or more: `sprMM_SmallIcon` + `Soldier` / `Settler` / `Scientist` / `Explorer` for the active path (`WhiteCircle` otherwise); else `""` |
+| `PathMission:GetEpisode` | `FUN_14067c300` | Its static episode; nil |
+| `PathMission:IsComplete` | `FUN_14067c220` | The record's complete flag (vtable `+0x38`); false without a record |
+| `PathMission:IsStarted` | `FUN_14067c4e0` | Whether the state is `3`; false without a record |
+| `PathMission:GetDistance` | `FUN_14067c090` | `FLT_MAX` (`3.4028234663852886e38`) without a record or player (`DAT_140c65898 + 0x78`) or below state `2`; else the distance to the mission's map location, see below |
+
+**`PathMission:GetDistance`** `[code][table]`. `FUN_14056c2b0` picks the location: `0` when the mission is complete (vtable `+0x38`), else the first ID of `FUN_14056c320(mission, list, 1)`. With a location whose `WorldLocation2.tbl` row exists (`FUN_14024b980`), the result is `sqrt(|row.position (+0x0c..+0x14) - unit + 0x11e0|²) - row.radius (+0x04)` in `f32`; otherwise `FLT_MAX`.
+
+`FUN_14056c320(mission, list, nearest)` builds the mission's `WorldLocation2` IDs. It returns false without a controlled unit (`DAT_140c65898 + 0x6490`). A nonzero `questDirectionId` (`PathMission.tbl +0x50`) goes first through `FUN_14056cff0`: the quest direction manager (`DAT_140c65928 + 8`, a map by ID) resolves it with `FUN_140487e40`, and a nonzero result is the whole list. Otherwise, by `pathMissionTypeEnum` (only below `0x1c`), where *add* is `FUN_14056c1a0` (a nonzero ID that passes `FUN_1403f8270`) and the mission's vtable `+0x58` (`0x140482340`) is the record's state (`+0x20`) and `+0x50(i)` (`0x140575ae0`) progress bit `i`:
+
+| Type | Locations |
+|---|---|
+| `0` | State (vtable `+0xd0`) `3`: add `worldLocation2Id01..03`; else add `worldLocation2Id00` |
+| `1` | None |
+| `2`, `0xe` | Record state bit 0: add all four `worldLocation2Id00..03`; else none |
+| `4`-`7` | Record state bit 0 clear: add `worldLocation2Id00`; set: add `01..03` |
+| `0xd` | Record state bit 30 clear: add all four; set: the hunt's clues not yet found (`FUN_140721f50`, `FUN_1407209f0`, each clue's location at `+0x10 -> +0x18`) |
+| `0x14` | `PathScientistFieldStudy.tbl` (`FUN_140220d40`): add each nonzero `worldLocation2IdIndicator00..07` (`+0x30`) whose progress bit is clear |
+| `0x17` | `PathScientistSpecimenSurvey.tbl` (`FUN_140221180`): for each slot `0..9` with its bit clear, the slot's quest direction (`questDirectionId00..09`, `+0x7c`) through `FUN_14056cff0`, else `worldLocation2Id00..09` (`+0x2c`) if it passes `FUN_1403f8270` |
+| `0x19` | `PathSettlerMayor.tbl` (`FUN_140222b00`). With `nearest` set: the open slot (`worldLocation2Id00..07`, `+0x24`, nonzero with a row, of any world) with the smallest `distance - radius` from the player, strictly below `FLT_MAX`; then as `0x17` with `questDirectionId00..07` (`+0x44`). With `nearest` clear: every open slot, as `0x17` |
+| `3`, `0xf`, `0x1b` | `nearest` set: if not complete, the next node (`FUN_14077cce0`) as `0x17`. Clear: every node of the area table not yet visited |
+| `0xc` | `PathExplorerDoor` (`FUN_14021d600`): inside its microzone (`FUN_1403c92e0`) all four; else the door manager's (`DAT_140c65978 + 0x30`) entrances for the `objectId` |
+| `0x10`, `0x18` | The zone's datacubes (`FUN_140220080` -> `FUN_1404a85e0`) not yet collected (`FUN_1404a7f50`), each by its quest direction (`+0x40`) or location (`+0x3c`) |
+| `0x12` | The `PEMP` component (vtable `+0x78`): `+0x18` zero adds `worldLocation2Id00`, else `01..03` |
+| `0x15` | The settler manager (`DAT_140c65960`, `FUN_1403d2d60`): its entry's `+0x10` zero adds `worldLocation2Id00`, else `01..03` |
+| others (`8`-`0xb`, `0x11`, `0x13`, `0x16`, `0x1a`) | Add all four `worldLocation2Id00..03` |
+
+With `nearest` set the list is then sorted (`FUN_1401c3280`) by `FUN_14056c1e0`, nearest first by `distance - radius` from the controlled unit (`+0x6490`, position `+0x11e0`). The result is whether the list is not empty.
+
+`FUN_1403f8270(world, id, 0)` passes a `WorldLocation2` row that exists, whose `worldId` (`+0x28`) is the current world (`world + 0x48` vtable `+0x08`) or for which `FUN_14043e6d0(world, 0, id, NULL)` succeeds, and whose `phases` (`+0x30`) share a bit with the player's phase mask (`world + 0x674c`, [0x0171](../protocol/0x0171-PlayerPhaseMasks.md)). For another world, `FUN_14043e6d0` looks up key `0` in the world's map at `+0x7278`, then needs the target world's `World.tbl` row and `WorldSocket.tbl` row `0` (`FUN_14024c200(0)`) in the current world.
+
+`FUN_1403d7c30(mission, player, 1)` keeps a mission when all three hold:
+
+- **Path.** The mission's path (`FUN_140491ef0(pathMissionTypeEnum)`, where 4 means none) is unlocked (manager `+0x0c`).
+- **Faction.** `pathMissionFactionEnum` (`+0x38`) is `0`. Otherwise it must be `2` with the player's `unit + 0x110` faction `166` (Dominion), or `1` with faction `167` (Exile).
+- **Prerequisite.** `prerequisiteId` (`+0x3c`) is 0 or passes the prerequisite checker (`DAT_140c659a0` vtable `+0x18`).
+
+`PlayerPathLib.GetEpisodes([ePath])` (`FUN_1406edaa0`) returns an empty table when there is no world player or manager, or when the path is 4 or more. The path is argument 1 when given (`FUN_140056d60`), else the active one. It walks that path's static episodes in ID order and lists each one the player holds (`+0x38`) if it is the current one or has a mission in state `2` or more. Missions are checked in ID order and the check stops at the first one. `[code]`
+
+`FUN_140491ef0` maps mission types to paths: `0, 4..8` → Soldier (`0`); `9, 0x13, 0x15, 0x19..0x1b` → Settler (`1`); `2, 10, 0xe, 0x14, 0x16..0x18` → Scientist (`2`); `3, 0xb..0xd, 0xf..0x12` → Explorer (`3`).
 
 ## 2. Settler (`Path = 1`) — Depots, Builds, Buffs, Infrastructure, Mayor, Sheriff & Scout `[code][table][lua]`
 

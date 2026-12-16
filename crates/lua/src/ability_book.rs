@@ -1,0 +1,181 @@
+//! `AbilityBook` (preloaded, opener `0x140749690`): the local player's Ability Book as the ability windows read it.
+//!
+//! So far `GetAbilitiesList` (`FUN_1407478d0` -> `FUN_1403bb990`): nil with no player (world `+0x78`), else one
+//! entry per Ability Book ability (`world + 0xAA8`, in `Spell4Base` id order) that the tag filter keeps. Tags 3, 4,
+//! 5 and 10 (`Path`, `Misc`, `Mount`, `VanityPet`) build their entries with `FUN_1403bc9a0`, the others with
+//! `FUN_1403bbb90`; the two differ in a few keys (see [`entry`]).
+//!
+//! **PROVISIONAL**, not modelled yet:
+//! - `nLevelReq` and `bCanPurchase` need the class spell levels (`FUN_1407a1630`, likely `SpellLevel.tbl`), the
+//!   level per tier (`DAT_140c65b70 + 0x4f0`) and, for path abilities, the path levels (`FUN_140491e90`). They are
+//!   answered as 0 and false.
+//! - `bPrereqLocked` / `strPrereqFailure` (the class spell level's prerequisite) are false and empty.
+//! - The current tier ignores the override map at world `+0x1460`, and the player's override spells
+//!   (`FUN_1403acd90` -> `FUN_1405a5b90`) are not applied.
+//! - The texts are given raw; the client passes the descriptions through `FUN_1400b7660`.
+
+use mlua::{Lua, Table, Value};
+
+use crate::ability::SPECS;
+use crate::buff::LuaSpell;
+use crate::module::ApiModule;
+use crate::unit::{units, Units};
+
+/// `Spell.CodeEnumSpellTag.DoesNotUseSpecIndex`: such an ability has one spec record, not four (`FUN_1403ba550`).
+const TAG_NO_SPEC: u32 = 6;
+/// `FUN_1403bb170`: whether the Ability Book's record of `base_id` for the current spec (`world + 0x6dec`, at most
+/// the last record) has a non-zero tier. An ability with tag 6 on its first tier has one record.
+pub(crate) fn known_in_current_spec(u: &Units, base_id: u32) -> bool {
+    if base_id == 0 {
+        return false;
+    }
+    let Some((_, tiers)) = u.ability_book().into_iter().find(|(id, _)| *id == base_id) else { return false };
+    let first = u.spells.tiers_of(base_id).first().and_then(|&id| u.spells.get(id));
+    let records = if first.is_some_and(|s| s.tags.contains(&TAG_NO_SPEC)) { 1 } else { crate::ability::SPECS };
+    tiers[usize::from(u.current_spec()).min(records - 1)] != 0
+}
+
+/// Whether a spell may sit on the secondary bars: the spell descriptor's bit `0x40000000` (`desc + 0x108`) clear,
+/// which `FUN_140568540` copies from bit 0 of `Spell4.uiFlags` (row `+0x164`).
+pub(crate) fn on_secondary_bars(s: &openstar_rules::cast::SpellCast) -> bool {
+    s.ui_flags & 1 == 0
+}
+
+/// Whether `FUN_1403bc9a0` builds the entry (`Path`, `Misc`, `Mount`, `VanityPet`).
+fn non_combat(tag: i64) -> bool {
+    (3..=5).contains(&tag) || tag == 10
+}
+
+/// `AbilityBook`. Natives not built here raise the catalogue's errors.
+#[derive(Default)]
+pub struct AbilityBookLib;
+
+impl ApiModule for AbilityBookLib {
+    fn name(&self) -> &'static str {
+        "AbilityBook"
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn build(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        // FUN_1407478d0: the tag is read as an integer (`FUN_1400f26a0`), 0 when absent, and 0 keeps every ability.
+        t.set(
+            "GetAbilitiesList",
+            lua.create_function(|lua, tag: Option<f64>| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else {
+                    return Ok(Value::Nil);
+                };
+                let tag = tag.map_or(0, |t| t.floor() as i64);
+                let list = lua.create_table()?;
+                for (base_id, tiers) in u.ability_book() {
+                    if let Some(e) = entry(lua, &u, base_id, &tiers, tag)? {
+                        list.raw_push(e)?;
+                    }
+                }
+                Ok(Value::Table(list))
+            })?,
+        )?;
+        // `0x140748e60`: the current spec (`world + 0x6DEC`, from 0x025E and 0x0175) plus one.
+        t.set("GetCurrentSpec", lua.create_function(|lua, ()| Ok(units(lua).map_or(1, |u| u32::from(u.spec()) + 1)))?)?;
+        // `0x140748f00`: world `+0x6E60` (i16).
+        t.set("GetTotalPower", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.total_amp_power())))?)?;
+        // FUN_140748f40 / FUN_140748f80: FUN_1403cdd00 with and without the pending AMPs.
+        t.set(
+            "GetAvailablePower",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.available_amp_power())))?,
+        )?;
+        t.set(
+            "GetAvailableLockedInPower",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.available_amp_power())))?,
+        )?;
+        // `0x140748ea0`: how many of the four action sets have bit 0 of their 0x019D flags (`world + 0x1448`).
+        t.set("GetNumUnlockedSpecs", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.unlocked_specs())))?)?;
+        crate::catalog::set_library_constants(lua, &t, "AbilityBook")?;
+        Ok(t)
+    }
+}
+
+/// `GameLib.GetAbilityPoints` (`0x1406feb50`) and `GetTotalAbilityPoints` (`0x1406feb90`), from 0x0169.
+/// `GetAbilityPoints` answers the staged count (`world + 0x6DDC`) when an edit is staged, else the unspent points
+/// (`+0x6DD8`); no edit is ever staged here. Both read the world unconditionally; with no store they answer 0.
+pub(crate) fn add_ability_point_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set("GetAbilityPoints", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.ability_points().0)))?)?;
+    t.set(
+        "GetTotalAbilityPoints",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.ability_points().1)))?,
+    )?;
+    Ok(())
+}
+
+/// One ability's entry, or `None` when the filter drops it (`FUN_1403bbb90` / `FUN_1403bc9a0`).
+fn entry(lua: &Lua, u: &Units, base_id: u32, tiers: &[u8; SPECS], tag: i64) -> mlua::Result<Option<Table>> {
+    let spells = &u.spells;
+    // FUN_1407a1500: the ability's Spell4 rows by tier; FUN_1407a1440(base, 1) is the first.
+    let tier_ids = spells.tiers_of(base_id);
+    let Some(spl1) = tier_ids.first().and_then(|&id| spells.get(id)) else {
+        return Ok(None);
+    };
+    let has_tag = |t: i64| t != 0 && spl1.tags.iter().any(|&x| i64::from(x) == t);
+    let other = non_combat(tag);
+    if other {
+        // FUN_1403b5000 is false for tag 0, so the caller only tests a non-zero tag.
+        if tag != 0 && !has_tag(tag) {
+            return Ok(None);
+        }
+    } else if !on_secondary_bars(spl1) || (tag != 0 && !has_tag(tag)) {
+        return Ok(None);
+    }
+    // The record of the current spec: `min(spec, records - 1)`.
+    let records = if spl1.tags.contains(&TAG_NO_SPEC) { 1 } else { SPECS };
+    let spec = usize::from(u.current_spec()).min(records - 1);
+    let tier = tiers[spec];
+    let max_tier = tier_ids.len() as f64;
+
+    let e = lua.create_table()?;
+    e.set("nId", base_id)?;
+    e.set("strName", u.spell_text(spl1.name_text_id))?;
+    if other {
+        e.set("nMaxTiers", max_tier)?;
+        e.set("bIsActive", tier > 0)?;
+        e.set("bCanUseOnSecondaryBars", on_secondary_bars(spl1))?;
+        e.set("nCurrentTier", tier.max(1))?;
+    } else {
+        e.set("nMaxTier", max_tier)?;
+        e.set("bIsActive", tier > 0)?;
+        e.set("bCanUseOnSecondaryBars", false)?;
+        e.set("nCurrentTier", tier)?;
+    }
+    e.set("strAbilityDescription", u.spell_text(spl1.description_text_id))?;
+    e.set("strAbilityPerTierPointDescription", u.spell_text(spl1.las_tier_point_text_id))?;
+
+    let list = lua.create_table()?;
+    for &spell4_id in &tier_ids {
+        let Some(s) = spells.get(spell4_id) else { continue };
+        let t = lua.create_table()?;
+        t.set("strName", u.spell_text(s.name_text_id))?;
+        t.set("nId", base_id)?;
+        if other {
+            t.set("nTierSpellId", spell4_id)?;
+        }
+        t.set("nTier", s.tier)?;
+        t.set("nTrainingCost", s.training_cost)?;
+        // The record's cost per tier, copied from each tier's `abilityPointCost` (`FUN_1403ba550`).
+        t.set("nTierPointCost", s.ability_point_cost)?;
+        t.set("bCanPurchase", false)?;
+        if !other {
+            t.set("bPrereqLocked", false)?;
+            t.set("strPrereqFailure", "")?;
+        }
+        t.set("nLevelReq", 0)?;
+        t.set("bIsActive", s.tier <= tier)?;
+        // The tier-1 spell's text, for every tier.
+        t.set("strTierBonusDescription", u.spell_text(spl1.las_tier_text_id))?;
+        t.set("splObject", LuaSpell(spell4_id))?;
+        list.raw_push(t)?;
+    }
+    e.set("tTiers", list)?;
+    Ok(Some(e))
+}

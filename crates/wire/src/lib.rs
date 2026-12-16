@@ -33,6 +33,7 @@ pub use envelope::{open_c2s, open_s2c, seal_c2s, seal_s2c, seal_s2c_bare, C2sPat
 pub use error::{DecodeError, EncodeError, WireError};
 pub use generated::any::AnyMessage;
 pub use generated::ext_messages::*;
+pub use generated::ext_structs::*;
 pub use generated::messages::*;
 pub use generated::structs::*;
 pub use half::F16;

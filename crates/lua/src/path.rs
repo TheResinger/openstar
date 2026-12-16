@@ -4,14 +4,15 @@
 //! 0x06BC PathInitialization builds the manager (`FUN_1404927d0` → `FUN_14056e070`), 0x01AA PathXp changes the
 //! active path's XP (`FUN_14056e610`), 0x06BE PathUnlockResult the unlocked mask (`0x1403f11df`), 0x06B3
 //! PathChangeResult clears the pending change (`FUN_14056f800`) and 0x06B4 PathRefresh fires `PlayerPathRefresh`
-//! (`FUN_14056e380`). A unit's own path is 0x08B8 UnitPath's (`unit + 0x3700`), which `Unit:GetPlayerPathType`
+//! (`FUN_14056e380`). 0x0669 ScanBotState keeps the Scientist's scanbot (`FUN_1406120b0`). A unit's own path is 0x08B8 UnitPath's (`unit + 0x3700`), which `Unit:GetPlayerPathType`
 //! reads.
 //!
-//! Not yet: episodes (0x06B5, 0x06BF: `GetEpisodes`, `GetCurrentEpisode`), the Explorer, Scientist, Settler and
-//! Soldier state, and the level caps and costs.
+//! The episodes (0x06B5, 0x06BF, `GetCurrentEpisode`, `GetEpisodes`) are in [`crate::path_episode`].
+//!
+//! Not yet: the Explorer, Scientist, Settler and Soldier state, and the level caps and costs.
 
 use mlua::{Lua, MultiValue, Table, Value};
-use openstar_wire::{PathChangeResult, PathInitialization, PathUnlockResult, PathXp, UnitPath};
+use openstar_wire::{PathChangeResult, PathInitialization, PathUnlockResult, PathXp, ScanBotState, UnitPath};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -21,7 +22,7 @@ use crate::unit::{units, Units};
 pub const NO_PATH: u32 = 0x7fff_ffff;
 
 /// `pendingSetPath` (`mgr + 0x120`) with no change pending.
-const NO_PENDING_PATH: u32 = 4;
+pub(crate) const NO_PENDING_PATH: u32 = 4;
 
 /// Text 0x26a7a, the `xp` line `UpdatePathXp` passes, and 0x26a7c, the `level` line of `PathLevelUp`.
 pub const PATH_XP_TEXT: u32 = 0x26a7a;
@@ -40,9 +41,21 @@ pub struct PlayerPaths {
     pub level: [u32; 4],
     /// `+0x30`, as 0x06BC sends it: the last change, in days from the client's clock when it arrived.
     pub last_change_days: f32,
+    /// `+0xc0`: the Scientist's scanbot, 0 when dismissed (0x0669 `deployed`).
+    pub scanbot: u32,
+    /// `+0xc4`: the client clock (ms) the scanbot's summon cooldown ends at, 0 for none.
+    pub scanbot_cooldown_end: u32,
     /// `+0x120`: the path a `SetPath` asked for, [`NO_PENDING_PATH`] for none.
     pub pending: u32,
+    /// The client clock (ms) when 0x06BC arrived, which with `last_change_days` stands in for `+0x30`.
+    pub arrived_ms: u32,
 }
+
+/// `GameFormula.tbl` 2366: the path swap cooldown in seconds (`dataint0`) and its Service Token bypass cost
+/// (`dataint01`).
+const PATH_SWAP_FORMULA: u32 = 0x93e;
+/// `AccountCurrencyType` 9, the Service Tokens the bypass costs.
+const SERVICE_TOKENS: i32 = 9;
 
 /// `PathLevel.tbl` per path (`pathTypeEnum`): `(pathXP, pathLevel)` in table order, which `FUN_140491d60` searches.
 pub type PathLevels = std::collections::HashMap<u32, Vec<(u32, u32)>>;
@@ -102,9 +115,49 @@ impl Units {
             xp: m.path_xp,
             level,
             last_change_days: m.last_change_days,
+            scanbot: 0,
+            scanbot_cooldown_end: 0,
             pending: NO_PENDING_PATH,
+            arrived_ms: self.clock(),
         });
         self.fire("PlayerPathRefresh", Vec::new());
+    }
+
+    /// The path swap cooldown left in seconds (`FUN_140527540`): GameFormula 2366 `dataint0` less the whole
+    /// seconds since the last change (`mgr + 0x30`), 0 once it has passed (or for a change in the future, which
+    /// the client's unsigned division also treats as passed). **PROVISIONAL**: `+0x30` is 0x06BC's offset from
+    /// the wall clock on arrival (`FUN_1401e82f0`); here the time since is measured on the client clock.
+    pub fn path_change_cooldown(&self, p: &PlayerPaths) -> u64 {
+        let since_arrival = f64::from(self.clock().wrapping_sub(p.arrived_ms)) / 1000.0;
+        let since_change = since_arrival - f64::from(p.last_change_days) * 86_400.0;
+        let duration = u64::from(self.formulas().int(PATH_SWAP_FORMULA, 0, 0));
+        if since_change < 0.0 {
+            return 0;
+        }
+        duration.saturating_sub(since_change as u64)
+    }
+
+    /// 0x0669 (`FUN_1406120b0`), only with a local player whose active path is Scientist: the scanbot, the
+    /// cooldown's end when it has one, then `PlayerPathScientistScanBotDeployed`, or
+    /// `PlayerPathScientistScanBotDespawned` and `PlayerPathScientistScanBotCooldown(fSeconds)`.
+    pub(crate) fn scan_bot_state(&self, m: &ScanBotState) {
+        if self.player().is_none() {
+            return;
+        }
+        {
+            let mut paths = self.paths.borrow_mut();
+            let Some(p) = paths.as_mut().filter(|p| p.active == 2) else { return };
+            p.scanbot = m.deployed;
+            if m.cooldown_ms != 0 {
+                p.scanbot_cooldown_end = self.clock().wrapping_add(m.cooldown_ms);
+            }
+        }
+        if m.deployed != 0 {
+            self.fire("PlayerPathScientistScanBotDeployed", Vec::new());
+        } else {
+            self.fire("PlayerPathScientistScanBotDespawned", Vec::new());
+            self.fire("PlayerPathScientistScanBotCooldown", vec![EventArg::Float(f64::from(m.cooldown_ms) * 0.001)]);
+        }
     }
 
     /// 0x01AA (`FUN_14056e610`): the active path's new total XP. Fires `UpdatePathXp(nGained, strText)` and, when
@@ -153,9 +206,10 @@ impl Units {
     }
 
     /// 0x06B4 (`0x1403ecc74` → `FUN_14056e380`): with a local player and a manager, clears the episodes and
-    /// clues (none are kept yet) and fires `PlayerPathRefresh`.
+    /// clues (no clues are kept yet) and fires `PlayerPathRefresh`.
     pub(crate) fn path_refresh(&self) {
         if self.player().is_some() && self.paths.borrow().is_some() {
+            self.clear_path_episodes();
             self.fire("PlayerPathRefresh", Vec::new());
         }
     }
@@ -212,6 +266,29 @@ impl ApiModule for PlayerPathLib {
                 })?,
             )?;
         }
+        // FUN_1406edf70: `GetPathXPAtLevel(nLevel[, ePath])`, `PathLevel.tbl` `pathXP` of the path's row for that
+        // level (FUN_140491cf0: the path's rows in table order, `rows[nLevel - 1]`), 0 when there is no such row;
+        // 1 without a world, a local player or a manager.
+        t.set(
+            "GetPathXPAtLevel",
+            lua.create_function(|lua, args: MultiValue| {
+                let Some(u) = units(lua) else { return Ok(1) };
+                let Some(p) = u.paths().filter(|_| u.player().is_some()) else { return Ok(1) };
+                let num = |v: Option<&Value>| match v {
+                    Some(Value::Integer(i)) => Some(*i),
+                    Some(Value::Number(n)) => Some(*n as i64),
+                    _ => None,
+                };
+                let level = num(args.front()).unwrap_or(0) as u32;
+                let path = num(args.get(1)).map_or(p.active, |i| i as u32);
+                let xp = u
+                    .path_levels
+                    .get(&path)
+                    .and_then(|rows| level.checked_sub(1).and_then(|i| rows.get(i as usize)))
+                    .map_or(0, |r| r.0);
+                Ok(xp)
+            })?,
+        )?;
         // FUN_1406f1430: `IsPathUnlocked(ePath)`, bit `ePath` of `mgr + 0x0c`; nothing without a manager or for a
         // path index of 4 or more.
         t.set(
@@ -226,6 +303,44 @@ impl ApiModule for PlayerPathLib {
                 Ok(MultiValue::from_vec(vec![Value::Boolean(bit)]))
             })?,
         )?;
+        // FUN_1406ef240: whether the scanbot is out (`mgr + 0xc0`), with a local player whose active path is
+        // Scientist; nothing otherwise.
+        t.set(
+            "ScientistHasScanBot",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(MultiValue::new()) };
+                let Some(p) = u.paths().filter(|p| p.active == 2) else { return Ok(MultiValue::new()) };
+                Ok(MultiValue::from_vec(vec![Value::Boolean(p.scanbot != 0)]))
+            })?,
+        )?;
+        // FUN_1406f0b30: `{ tPaths = { [0..3] = { bUnlocked, bActive } }, fCooldownRemaining,
+        // monCooldownBypassCost }` (unlocked bit and `mgr + 0x08`; FUN_140527540; GameFormula 2366 `dataint01`
+        // Service Tokens); nil without a manager. **PROVISIONAL**: the client also needs `DAT_140c65968`, taken to
+        // exist with the manager.
+        t.set(
+            "GetPathStatuses",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let Some(p) = u.paths() else { return Ok(Value::Nil) };
+                let paths = lua.create_table()?;
+                for i in 0..4u32 {
+                    let e = lua.create_table()?;
+                    e.set("bUnlocked", p.unlocked & (1 << i) != 0)?;
+                    e.set("bActive", p.active == i)?;
+                    paths.set(i, e)?;
+                }
+                let t = lua.create_table()?;
+                t.set("tPaths", paths)?;
+                t.set("fCooldownRemaining", u.path_change_cooldown(&p) as f64)?;
+                let cost = u.formulas().int(PATH_SWAP_FORMULA, 1, 0);
+                t.set("monCooldownBypassCost", crate::money::Money::account(SERVICE_TOKENS, i64::from(cost)))?;
+                Ok(Value::Table(t))
+            })?,
+        )?;
+        // FUN_1406eda40: the current episode (`mgr + 0x58`), nil without a world player, manager or episode.
+        t.set("GetCurrentEpisode", lua.create_function(|lua, ()| Ok(crate::path_episode::current_episode(lua)))?)?;
+        // FUN_1406edaa0: `GetEpisodes([ePath])`, the path's episodes the player has under way.
+        t.set("GetEpisodes", lua.create_function(crate::path_episode::episodes)?)?;
         crate::catalog::set_library_constants(lua, &t, "PlayerPathLib")?;
         Ok(t)
     }

@@ -102,7 +102,7 @@ At the time of this survey, 485 opcodes already had `protocol/0xXXXX-*.md` speci
 | 14 | `0x056F` | both | Stage 1: Keybindings | [0x056F-KeyBindingSetData.md](0x056F-KeyBindingSetData.md) — server-stored account/character keybindings (`FUN_1404d7090` / `FUN_1404db030`) [code] |
 | 15 | `0x0570` | C2S | Stage 1: Keybindings | [0x0570-KeyBindingSetRequest.md](0x0570-KeyBindingSetRequest.md) — requests uncached keybinding set (`FUN_1404d7330`, sel 3) [code] |
 | 16 | `0x0571` | C2S | Stage 1: Keybindings | [0x0571-SetCurrentInputKeySet.md](0x0571-SetCurrentInputKeySet.md) — `GameLib.SetCurrInputKeySet` (`FUN_1406f5fe0`, sel 3) [code][lua] |
-| 17 | `0x012B` | C2S | Stage 1: Client Options | [0x012B-SetPlayerPreferenceOption.md](0x012B-SetPlayerPreferenceOption.md) — player option flags & `SetSharedChallengePreference` (`FUN_1403f7510` / `FUN_140702010`, sel 3) [code][lua] |
+| 17 | `0x012B` | C2S | Stage 1: Client Options | [0x012B-SetPlayerPreferenceOption.md](0x012B-SetPlayerPreferenceOption.md) — player option flags & `SetSharedChallengePreference` (`FUN_1403f7510` / `FUN_1407055b0`, sel 3) [code][lua] |
 | 18 | `0x0248` | C2S | Stage 1: Client Options | [0x0248-SetClientOptionFlags.md](0x0248-SetClientOptionFlags.md) — updates `world+0x7ba4` option bitmask (`FUN_1403f7640`, sel 3) [code] |
 | 19 | `0x0249` | C2S | Stage 1: Client Options | [0x0249-SetCombatLogDisableFlags.md](0x0249-SetCombatLogDisableFlags.md) — live update of `world+0x7ba8` combat-log filter mask (`FUN_1403f76b0`, sel 3) [code] |
 | 20 | `0x023F` | C2S | Stage 1: Auto Telemetry | [0x023F-NetworkBandwidthStats.md](0x023F-NetworkBandwidthStats.md) — automatic 60 s ping & byte-rate telemetry (`FUN_14053a000`, sel 3) [code] |
