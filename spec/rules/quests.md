@@ -565,7 +565,7 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
 | `+0x00` | `ID` | `u32` | Message ID (sent on wire in S2C `0x0757`, chained by `communicatorMessagesIdNext`). |
 | `+0x04` | `localizedTextIdMessage` | `u32` | Portrait/Datachron speech text (`LocalizedText.tbl`). |
 | `+0x08` | `delay` | `u32` | Delay in **milliseconds** queued in `DAT_140c7cd28` (`FUN_14043bd20`, ticked by `FUN_14043b1b0`) before the call fires (`>0` on 1,148 rows) `[code][table]`. |
-| `+0x0c` | `flags` | `u32` | **`0x01` = Server-Triggered Only** (2,031 rows; client auto-scan `FUN_14043d3d0` requires `(flags & 0x01) == 0` — 2,074 rows — whereas S2C `0x0757` handler `FUN_14043b7b0` requires `(flags & 0x01) != 0`!). **`0x02` = Repeatable Spam** (420 rows; bypasses per-session seen-spam set `DAT_140c7cc88`). **`0x04` = Priority Spam** (`bPri` arg to `Communicator_ShowSpamMsg`, 31 rows) `[code][table]`. |
+| `+0x0c` | `flags` | `u32` | **`0x01` = Server-Triggered Only** (2,031 rows; client auto-scan `FUN_14043d3d0` requires `(flags & 0x01) == 0` — 2,074 rows — whereas S2C `0x0757` handler `FUN_14043b7b0` requires `(flags & 0x01) != 0`!). **`0x02` = Repeatable Spam** (420 rows; bypasses per-session seen-spam set `DAT_140c7cc88`). **`0x04`** (31 rows): not read on the call path; the `bPriority` argument of `Communicator_ShowSpamMsg` is the call record's `+0x3c`, which `FUN_14043cc10` sets to `0` for every row (only the NPC speech path `FUN_14043ba60` sets it to `1`) `[code][table][unproven: meaning of 0x04]`. |
 | `+0x10` | `creatureId` | `u32` | Caller `Creature2.tbl` ID (portrait model, name, and quest giver/receiver validation). |
 | `+0x14` | `worldId` | `u32` | Required current `World.tbl` map ID (`0` = any) `[code]`. |
 | `+0x18` | `worldZoneId` | `u32` | Required `WorldZone.tbl` ID (`0` = any; `FUN_14043d7e0` walks the `parentZoneId` chain so subzones match parent zone triggers!) `[code]`. |
@@ -576,8 +576,11 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
 | `+0x48..0x50` | `factionIdReputation`, `reputationMin`, `reputationMax` | `u32[3]` | Reputation range filter (`0` = any) `[code]`. |
 | `+0x54` | `questIdDelivered` | `u32` | `0` = Spam/VO message; non-zero = `Quest2.tbl` offered or turned in by this call `[code]`. |
 | `+0x58` | `prerequisiteId` | `u32` | `Prerequisite.tbl` ID (`0` = none) `[code]`. |
-| `+0x5c` | `communicatorPortraitPlacementEnum` | `u32` | Portrait framing (`0` default, `1..3` camera presets) `[table]`. |
+| `+0x5c` | `displayDuration` | `u32` | Spam display time in **milliseconds**; `CommunicatorLib.GetMessageLayoutForSpam` returns it as `fDuration` = value * 0.001, falling back to `GameFormula 486` `dataint0` when `0` (`FUN_140757670`) `[code][table]`. |
 | `+0x60` | `communicatorMessagesIdNext` | `u32` | Chained follow-up `CommunicatorMessages.tbl` ID (251 rows), queued automatically via `CommunicatorLib.QueueNextCall(idMsg)` (`FUN_14043be50`) when VO finishes (`Communicator_SpamVOEnded`) `[code][lua]`. |
+| `+0x64` | `communicatorPortraitPlacementEnum` | `u32` | `ePortraitPlacement` of `GetMessageLayoutForSpam` / `GetMessageLayoutForQuest` (`FUN_140757670`, `FUN_1407575a0`) `[code][table]`. |
+| `+0x68` | `communicatorOverlayEnum` | `u32` | `eOverlay` of the same layout tables `[code][table]`. |
+| `+0x6c` | `communicatorBackgroundEnum` | `u32` | `eBackground` of the same layout tables `[code][table]`. |
 
 ### 8.2 Client Auto-Trigger Hooks & `state00..02` (`0..19`) Codes `[code]`
 
@@ -616,7 +619,7 @@ When `questIdDelivered != 0`, `FUN_14043d650(creatureId, questId)` enforces `[co
 
 When the call fires (`FUN_14043c1a0`) `[code][lua]`:
 1. If the delivered quest was `Unknown (0)`, the client sets its local state to **`5 (Mentioned)`** (`FUN_1405fbdc0`) **and immediately sends C2S [0x0360-QuestMentioned.md](../protocol/0x0360-QuestMentioned.md) `{ quest_id, mentioned = 1 }`** (`FUN_1405fca00`) so the server records the callback state `[code]`.
-2. Plays incoming call sound `0x3e`, fires `Communicator_ShowQuestMsg(idMsg, creatureId, quest, strText)` and `Communicator_UpdateCallback`, and starts a **60,000 ms** incoming-call ring timer (`DAT_140c7cd6c` in `FUN_14043b1b0`, ringing sound `0x38` every `5,000 ms` until `60 s` elapses -> `Communicator_EndIncoming` + sound `0x92`) `[code]`.
+2. Plays incoming call sound `0x3e`, fires `Communicator_ShowQuestMsg(idMsg, creatureId, quest, strText)` and `Communicator_UpdateCallback`, and, unless the communicator dialog is open, starts a **15 s** incoming-call ring timer (`FUN_14043bf30` stores `15.0f` (`0x41700000`) in `DAT_140c7cd6c`; `FUN_14043b1b0`, called from the world tick `FUN_1403e85d0` with the frame time, counts it down, plays ringing sound `0x38` each time it crosses a multiple of 5 unless `DAT_140c7cd70` is set, and on expiry fires `Communicator_EndIncoming` + sound `0x92`) `[code]`. The frame time is taken to be in seconds `[unproven]`.
 3. Clicking the Datachron button (`CommunicatorLib.CallContact(quest)` `FUN_140757950` / `CallbackLastContact` `FUN_140757980` -> `FUN_14043c700`) opens a **local communicator dialog** (`FUN_140554580`, playing visual effect **`GameFormula.tbl` ID `562` / `0x232` = `14936`**) **without** sending C2S `0x0356 Interact`. Accepting sends `0x035B QuestAccept`; completing sends `0x035D QuestComplete` with **`by_communicator = 1`** `[code][table]`.
 4. Missed or ignored offer calls remain accessible in `Quest:GetCallbackList(bShowOutleveled)` (`FUN_140664880`, backed by `mgr + 0x48`, hiding quests with `conLevel < effectiveLevel - 10` unless `bShowOutleveled` is true) `[code]`.
 
