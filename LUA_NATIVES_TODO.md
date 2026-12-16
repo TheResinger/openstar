@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 458 of 1006 library natives built; 396 of the 730 the stock addons name.
+**Coverage:** 477 of 1006 library natives built; 411 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -34,15 +34,8 @@ The unbuilt natives the stock addons name most often.
 | `AccountItemLib.GetMaxEntitlementCount` | `FUN_1404e4fb0` | 3 | Costumes, MarketplaceAuction, MarketplaceCommodity |
 | `AccountItemLib.GetStaticRewardPropertyValueForTier` | `FUN_1404e78d0` | 3 | WelcomeWindow |
 | `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
-| `Apollo.LinkAddon` | `FUN_14013b810` | 3 | Mail, SuggestedMenu |
-| `Apollo.UnlinkAddon` | `FUN_14013b940` | 3 | Mail, SuggestedMenu |
 | `Contract.is` | `FUN_1406a2d00` | 3 | Contracts |
 | `CraftingLib.GetEngravingInfo` | `FUN_14059d130` | 3 | Runecrafting |
-| `DatacubeLib.GetDatacubesForZone` | `FUN_140756220` | 3 | LoreWindow |
-| `DatacubeLib.GetJournalsForZone` | `FUN_140756430` | 3 | LoreWindow |
-| `DatacubeLib.GetLastUpdatedDatacube` | `FUN_140756110` | 3 | HUDAlerts, LoreWindow |
-| `DatacubeLib.GetTalesForZone` | `FUN_140756610` | 3 | LoreWindow |
-| `DatacubeLib.StopDatacubeSound` | `FUN_140757420` | 3 | HUDAlerts, LoreWindow |
 | `GameLib.GetRewardRotation` | `FUN_140709210` | 3 | MatchMaker |
 | `GameLib.GetSpellThresholdTimePrcntDone` | `FUN_1406fad90` | 3 | CastBar |
 | `GameLib.OpenStore` | `FUN_140708680` | 3 | InterfaceMenuList |
@@ -70,6 +63,13 @@ The unbuilt natives the stock addons name most often.
 | `QuestLib.GetEpisode` | `FUN_140749e10` | 3 | FloatText, QuestLog, QuestTracker |
 | `AbilityBook.ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
 | `AbilityBook.UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
+| `AccountItemLib.GetRewardPropertyName` | `FUN_1404e7a00` | 2 | PrimalMatrix |
+| `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
+| `ActionSetLib.RequestActionSetChanges` | `FUN_1407580e0` | 2 | Abilities, PathFrame |
+| `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
+| `Apollo.DPF` | `FUN_14011e190` | 2 | GroupFrame |
+| `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
+| `Apollo.SuspendAddon` | `FUN_14013ba70` | 2 | ErrorDialog |
 
 ---
 
@@ -189,7 +189,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `SetLightColor` | `FUN_1404e9dd0` |  |  |
 | [ ] | `SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 
-### Apollo  (38/70 built)
+### Apollo  (40/70 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -247,8 +247,8 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `RegisterPackage` | `FUN_14013a7a0` |  |  |
 | [ ] | `SuspendAddon` | `FUN_14013ba70` | 2 | ErrorDialog |
 | [ ] | `DisableAddon` | `FUN_14013bbb0` | 1 | ErrorDialog |
-| [ ] | `LinkAddon` | `FUN_14013b810` | 3 | Mail, SuggestedMenu |
-| [ ] | `UnlinkAddon` | `FUN_14013b940` | 3 | Mail, SuggestedMenu |
+| [x] | `LinkAddon` | `FUN_14013b810` | 3 | Mail, SuggestedMenu |
+| [x] | `UnlinkAddon` | `FUN_14013b940` | 3 | Mail, SuggestedMenu |
 | [x] | `GetAddonInfo` | `FUN_14013c8b0` |  |  |
 | [x] | `AddAddonErrorText` | `FUN_14013c9c0` | 4 | ContractTracker, MasterCraftsman, PubliceventTracker, QuestTracker |
 | [ ] | `GetObjectSize` | `FUN_14011add0` |  |  |
@@ -516,28 +516,28 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetPending` | `FUN_14073db00` | 3 | CustomerSurvey, WelcomeWindow |
 | [x] | `GetPendingCount` | `FUN_14073dc80` | 1 | CustomerSurvey |
 
-### DatacubeLib  (0/18 built)
+### DatacubeLib  (17/18 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `IsDatacubeComplete` | `FUN_140755f10` |  |  |
-| [ ] | `GetVolumes` | `FUN_140755f80` |  |  |
-| [ ] | `GetLastUpdatedDatacube` | `FUN_140756110` | 3 | HUDAlerts, LoreWindow |
-| [ ] | `GetDatacubesForZone` | `FUN_140756220` | 3 | LoreWindow |
-| [ ] | `GetTotalDatacubesForZone` | `FUN_1407563a0` | 2 | LoreWindow |
-| [ ] | `GetJournalsForZone` | `FUN_140756430` | 3 | LoreWindow |
-| [ ] | `GetTotalJournalsForZone` | `FUN_1407565b0` | 2 | LoreWindow |
-| [ ] | `GetTalesForZone` | `FUN_140756610` | 3 | LoreWindow |
-| [ ] | `GetTotalTalesForZone` | `FUN_140756790` | 2 | LoreWindow |
-| [ ] | `GetDatacubesForVolume` | `FUN_140756820` | 1 | LoreWindow |
-| [ ] | `GetTales` | `FUN_140756950` |  |  |
-| [ ] | `GetZonesWithDatacubes` | `FUN_140756ae0` | 2 | LoreWindow |
-| [ ] | `GetZonesWithJournals` | `FUN_140756d80` | 2 | LoreWindow |
-| [ ] | `GetZonesWithTales` | `FUN_140757020` | 2 | LoreWindow |
+| [x] | `IsDatacubeComplete` | `FUN_140755f10` |  |  |
+| [x] | `GetVolumes` | `FUN_140755f80` |  |  |
+| [x] | `GetLastUpdatedDatacube` | `FUN_140756110` | 3 | HUDAlerts, LoreWindow |
+| [x] | `GetDatacubesForZone` | `FUN_140756220` | 3 | LoreWindow |
+| [x] | `GetTotalDatacubesForZone` | `FUN_1407563a0` | 2 | LoreWindow |
+| [x] | `GetJournalsForZone` | `FUN_140756430` | 3 | LoreWindow |
+| [x] | `GetTotalJournalsForZone` | `FUN_1407565b0` | 2 | LoreWindow |
+| [x] | `GetTalesForZone` | `FUN_140756610` | 3 | LoreWindow |
+| [x] | `GetTotalTalesForZone` | `FUN_140756790` | 2 | LoreWindow |
+| [x] | `GetDatacubesForVolume` | `FUN_140756820` | 1 | LoreWindow |
+| [x] | `GetTales` | `FUN_140756950` |  |  |
+| [x] | `GetZonesWithDatacubes` | `FUN_140756ae0` | 2 | LoreWindow |
+| [x] | `GetZonesWithJournals` | `FUN_140756d80` | 2 | LoreWindow |
+| [x] | `GetZonesWithTales` | `FUN_140757020` | 2 | LoreWindow |
 | [ ] | `GetTotalCollectionSize` | `FUN_1407572c0` |  |  |
-| [ ] | `GetTotalVolumeCount` | `FUN_140757330` |  |  |
-| [ ] | `PlayDatacubeSound` | `FUN_1407573d0` | 2 | HUDAlerts, LoreWindow |
-| [ ] | `StopDatacubeSound` | `FUN_140757420` | 3 | HUDAlerts, LoreWindow |
+| [x] | `GetTotalVolumeCount` | `FUN_140757330` |  |  |
+| [x] | `PlayDatacubeSound` | `FUN_1407573d0` | 2 | HUDAlerts, LoreWindow |
+| [x] | `StopDatacubeSound` | `FUN_140757420` | 3 | HUDAlerts, LoreWindow |
 
 ### Decor  (0/1 built)
 
