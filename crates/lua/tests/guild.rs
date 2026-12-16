@@ -180,6 +180,49 @@ mod natives {
     }
 
     #[test]
+    fn minimum_levels_and_alternate_cost() {
+        let int0 = |v: u32| FormulaRow { ints: [v, 0, 0, 0, 0], ..Default::default() };
+        let (rt, _units) = runtime(Formulas::from_rows([
+            (1044, int0(10)),
+            (872, int0(30)),
+            (1159, FormulaRow { ints: [1_000_000, 250, 0, 0, 0], ..Default::default() }),
+        ]));
+        assert_eq!(
+            eval(
+                &rt,
+                "return GuildLib.GetMinimumLevel(GuildLib.GuildType_Guild), \
+                 GuildLib.GetMinimumLevel(GuildLib.GuildType_WarParty), \
+                 GuildLib.GetMinimumLevel(GuildLib.GuildType_Circle)"
+            ),
+            "Integer(10) Integer(30) Nil"
+        );
+        assert_eq!(
+            eval(
+                &rt,
+                "local m = GuildLib.GetAlternateCreateCost(GuildLib.GuildType_Community) \
+                 return m:GetAmount(), m:GetMoneyType(), m:GetAccountCurrencyType(), \
+                 GuildLib.GetAlternateCreateCost(GuildLib.GuildType_Guild)"
+            ),
+            "Integer(250) Integer(15) Integer(9) Nil"
+        );
+
+        // Without the rows: level 0, and 100 of the account currency.
+        let (rt, _units) = runtime(Formulas::from_rows([]));
+        assert_eq!(
+            eval(
+                &rt,
+                "return GuildLib.GetMinimumLevel(GuildLib.GuildType_Guild), \
+                 GuildLib.GetAlternateCreateCost(GuildLib.GuildType_Community):GetAmount()"
+            ),
+            "Integer(0) Integer(100)"
+        );
+
+        // An amount of 0 is no cost.
+        let (rt, _units) = runtime(Formulas::from_rows([(1159, FormulaRow::default())]));
+        assert_eq!(eval(&rt, "return GuildLib.GetAlternateCreateCost(GuildLib.GuildType_Community)"), "Nil");
+    }
+
+    #[test]
     fn accept_and_decline_answer_the_invite() {
         let (rt, units) = runtime(Formulas::from_rows([]));
         eval(&rt, "GuildLib.Accept() GuildLib.Decline()");

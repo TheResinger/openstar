@@ -10,22 +10,31 @@
 //! - `IsThereUnreadMail` (`FUN_1406b4c70`): whether any mail lacks flag 0x02.
 //! - `is` (`FUN_1406b5d90`): whether a value is a message object.
 //! - `Game.MailSystem:GetIdStr` (`FUN_1406b4420`): the held id as `%I64u`, whether or not the mail is still there.
+//! - `AtMailbox` (`FUN_1406b4da0` → `FUN_1406b4cf0`): whether the nearest mailbox (`+0x00`) is a known mailbox
+//!   unit in range; see [`at_mailbox`].
+//! - `GetSendCost` (`FUN_1406b4f70` → `FUN_1403e0630`): the credits a mail costs to send; see [`send_cost`].
 //!
 //! Not yet: `GetMessageInfo` (`FUN_1406b43c0` → `FUN_1406b33f0`) and the other message methods, the `AvailableMail`
-//! / `UnavailableMail` events, 0x05A2 / 0x05A8, the mailbox range and the requests.
+//! / `UnavailableMail` events, 0x05A2 / 0x05A8, the per-tick nearest-mailbox search (`FUN_14062a160`, which needs
+//! the other units' positions) and the requests.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, MailEntry};
 
 use crate::module::ApiModule;
+use crate::money::Money;
 use crate::unit::{units, Units};
 
 /// Mail flag 0x02: read.
 const READ: u32 = 0x02;
 
-/// The inbox, in descending mail id order.
+/// The mail system (`world + 0x6bc8`): the nearest mailbox and the inbox, in descending mail id order.
 #[derive(Debug, Default)]
 pub struct Inbox {
+    /// `+0x00` / `+0x04`: the nearest mailbox unit in range and its edge-to-edge distance, `None` when there is none
+    /// (`spec/protocol/_MAIL.md` §2.2).
+    nearest_mailbox: Option<(u32, f32)>,
+    /// `+0x20`, count `+0x28`.
     mails: Vec<MailEntry>,
 }
 
@@ -44,6 +53,14 @@ impl Units {
     /// The inbox.
     pub fn inbox(&self) -> std::cell::Ref<'_, Inbox> {
         self.mail.borrow()
+    }
+
+    /// Sets the nearest mailbox (`world + 0x6bc8`) and its edge-to-edge distance, which the client finds each world
+    /// tick (`FUN_1403e85d0` resets it, `FUN_14062a160` keeps the closest non-hostile kind-12 unit within range).
+    /// **PROVISIONAL:** the host does not search for it yet (the store has no unit positions), so nothing calls this
+    /// outside tests and `AtMailbox` answers false.
+    pub fn set_nearest_mailbox(&self, mailbox: Option<(u32, f32)>) {
+        self.mail.borrow_mut().nearest_mailbox = mailbox;
     }
 
     /// 0x05A3 / 0x05A7; returns whether `msg` was one of them.
@@ -113,6 +130,94 @@ fn inbox(lua: &Lua) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// `unit_kind` 12, a mailbox (`Creature2.CreationTypeEnum` 12, `spec/rules/creature-presentation.md`).
+const MAILBOX_KIND: u32 = 12;
+/// `GameFormula.tbl` row whose `datafloat0` is the mailbox range (`+0x18`), 50 without the row.
+const MAILBOX_RANGE_FORMULA: u32 = 237;
+const MISSING_MAILBOX_RANGE: f32 = 50.0;
+
+/// `MailSystemLib.AtMailbox()` (`FUN_1406b4da0` → `FUN_1406b4cf0`): whether the unit at `world + 0x6bc8` exists, is a
+/// mailbox (`unit + 0x80 == 12`) and is within `GameFormula` 237's range of the player (`FUN_14062b670`).
+///
+/// **PROVISIONAL:** `FUN_14062b670` is read as the edge-to-edge distance `_MAIL.md` §2.2 describes (3D distance less
+/// both bounding radii, at least 0) compared `<=` the range; the client measures it again here, while this uses the
+/// distance stored with the nearest mailbox. Without a player unit it answers false. Nothing sets the nearest
+/// mailbox yet ([`Units::set_nearest_mailbox`]), so in a session this is false.
+pub fn at_mailbox(units: &Units) -> bool {
+    let Some((id, distance)) = units.mail.borrow().nearest_mailbox else { return false };
+    if id == 0 || units.player().is_none() || !units.get(id).is_some_and(|u| u.kind == MAILBOX_KIND) {
+        return false;
+    }
+    distance <= units.formulas().float(MAILBOX_RANGE_FORMULA, 0, MISSING_MAILBOX_RANGE)
+}
+
+/// `GameFormula.tbl` rows `FUN_1403e0370` picks the send cost from: no attachments, and with attachments by delivery
+/// speed (1, 2, any other).
+const SEND_COST_NO_ATTACHMENTS: u32 = 0x35c;
+const SEND_COST_ATTACHMENTS: u32 = 0x35d;
+const SEND_COST_ATTACHMENTS_SPEED_1: u32 = 0x35e;
+const SEND_COST_ATTACHMENTS_SPEED_2: u32 = 0x35f;
+/// `dataint0` (base) and `dataint01` (per item) without the row.
+const MISSING_SEND_COST: u32 = 50;
+/// At most this many attachments are read from the table.
+const MAX_ATTACHMENTS: usize = 10;
+
+/// `FUN_1403e0370`: the row a mail's cost comes from.
+fn send_cost_row(has_attachments: bool, speed: u32) -> u32 {
+    match (has_attachments, speed) {
+        (false, _) => SEND_COST_NO_ATTACHMENTS,
+        (true, 1) => SEND_COST_ATTACHMENTS_SPEED_1,
+        (true, 2) => SEND_COST_ATTACHMENTS_SPEED_2,
+        (true, _) => SEND_COST_ATTACHMENTS,
+    }
+}
+
+/// A table value as `FUN_14005ac80` (`lua_tonumber`) reads it: a number, a string Lua converts to one, else 0.
+fn number(lua: &Lua, v: &Value) -> f64 {
+    match v {
+        Value::Integer(i) => *i as f64,
+        Value::Number(n) => *n,
+        Value::String(_) => lua.coerce_number(v.clone()).ok().flatten().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// `MailSystemLib.GetSendCost(eDeliverySpeed, arAttachments)` (`FUN_1406b4f70`): a `Game.Money` of credits.
+///
+/// The attachments are inventory ids (`location << 8 | slot`), read in `lua_next` order; one is kept when its location
+/// is not 0 or its slot is below 0x1f, up to 10. Each kept id names the player's item there (`FUN_1403d6540` on the
+/// containers at `world + 0xa0`). The cost (`FUN_1403e0630`) is the row's `dataint0` plus its `dataint01` for each
+/// item found; the row is picked by whether any id was kept (found or not) and the speed.
+///
+/// The client then adds, when the row's factor is not 0, the factor times each of two credit amounts on each item
+/// (`item + 0x58` when `item + 0x60 == 1`, and `item + 0x70` when `item + 0x78 == 1`), truncated. **PROVISIONAL /
+/// left out:** those two amounts are not modelled (`spec/protocol/_ITEM-USE-ACTION-BARS.md` puts the stack count at
+/// `item + 0x78`, so which item fields they are is unproven), so those terms are 0 here. The factor would be
+/// `datafloat01`: `FUN_1403e0370` copies row `+0x1c` (`datafloat01`) to the cost struct's `+0x10` and `+0x18`
+/// (`datafloat0`) to `+0x14`, and `FUN_1403e0630` multiplies by `+0x10` (**PROVISIONAL** reading of that mapping).
+pub fn send_cost(lua: &Lua, speed: u32, attachments: &Value) -> mlua::Result<Money> {
+    let mut slots: Vec<(u16, u32)> = Vec::new();
+    if let Value::Table(t) = attachments {
+        for pair in t.pairs::<Value, Value>() {
+            if slots.len() == MAX_ATTACHMENTS {
+                break;
+            }
+            let (_, v) = pair?;
+            let id = number(lua, &v) as i64 as u32;
+            let (location, slot) = ((id >> 8) & 0xff, id & 0xff);
+            if location != 0 || slot < 0x1f {
+                slots.push((location as u16, slot));
+            }
+        }
+    }
+    let row = send_cost_row(!slots.is_empty(), speed);
+    let Some(u) = units(lua) else { return Ok(Money::credits(i64::from(MISSING_SEND_COST))) };
+    let f = u.formulas();
+    let (base, per_item) = (f.int(row, 0, MISSING_SEND_COST), f.int(row, 1, MISSING_SEND_COST));
+    let found = slots.iter().filter(|&&(location, slot)| u.item_at(location, slot).is_some()).count() as i64;
+    Ok(Money::credits(i64::from(base) + i64::from(per_item) * found))
+}
+
 /// `MailSystemLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
 pub struct MailSystemLib;
@@ -131,6 +236,13 @@ impl ApiModule for MailSystemLib {
         crate::catalog::set_library_constants(lua, &t, "MailSystemLib")?;
         t.set("is", lua.create_function(|_, v: Value| Ok(mail_of(&v).is_some()))?)?;
         t.set("GetInbox", lua.create_function(|lua, ()| inbox(lua))?)?;
+        t.set("AtMailbox", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| at_mailbox(&u))))?)?;
+        t.set(
+            "GetSendCost",
+            lua.create_function(|lua, (speed, attachments): (f64, Value)| {
+                send_cost(lua, speed as i64 as u32, &attachments)
+            })?,
+        )?;
         t.set(
             "IsThereUnreadMail",
             lua.create_function(|lua, ()| {
