@@ -226,8 +226,21 @@ fn node_table(lua: &Lua, u: &Units, node: &TaxiNodeRow, loc: &WorldLocation, wor
     Ok(t)
 }
 
-/// Adds `GetRapidTransportDestinationsForWorld` to `GameLib`.
+/// Adds `GetRapidTransportDestinationsForWorld` and `GetRapidTransportCooldown` to `GameLib`.
 pub(crate) fn add_taxi_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // FUN_1407076d0: the seconds left on the player's kind-1 cooldown whose id is `GameFormula` 1307 (0x51b)
+    // `dataint0`, the rapid transport spell (0 without the row), 0 without one or a player.
+    t.set(
+        "GetRapidTransportCooldown",
+        lua.create_function(|lua, ()| {
+            let Some(u) = units(lua) else { return Ok(0.0) };
+            if u.player().is_none() {
+                return Ok(0.0);
+            }
+            let id = u.formulas().int(COST_SPELLS, 0, 0);
+            Ok(f64::from(u.cooldown_by_id_ms(id) as f32 * 0.001))
+        })?,
+    )?;
     t.set(
         "GetRapidTransportDestinationsForWorld",
         lua.create_function(|lua, world: Option<f64>| {

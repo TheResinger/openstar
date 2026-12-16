@@ -26,6 +26,10 @@ use crate::unit::{units, Units};
 /// The text `GetBindPoint` renders.
 pub const BIND_POINT_TEXT: u32 = 173_882;
 
+/// `GetStuckCooldowns`' recall spells by `SupportStuckAction` (1 RecallBind, 2 RecallHouse, 3 RecallDeath): the
+/// `GameFormula` row whose `dataint0` names the spell, and the spell when the row is missing (`FUN_140700480`).
+pub const STUCK_SPELLS: [(u32, u32); 3] = [(0x3cb, 0xc2d9), (0x3cc, 0xc2da), (0x3e2, 0xcd61)];
+
 /// The value at start-up: `BindPoint`.
 pub const DEFAULT_RECALL: u32 = 18;
 
@@ -80,6 +84,31 @@ pub(crate) fn add_recall_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 command.set(value);
             }
             Ok(())
+        })?,
+    )?;
+    // FUN_140700480: `{ [action] = { fCooldownPercent, fCooldownTime } }` for actions 1..3, each over its recall
+    // spell's cooldown (`FUN_1405650e0`): the fraction gone (`1 - remaining / duration`) and the seconds left, both
+    // 0 without a cooldown, a player or a spell.
+    t.set(
+        "GetStuckCooldowns",
+        lua.create_function(|lua, ()| {
+            let out = lua.create_table()?;
+            let u = units(lua);
+            for (action, (row, fallback)) in (1..).zip(STUCK_SPELLS) {
+                let (remaining, duration) = match &u {
+                    Some(u) if u.player().is_some() => {
+                        let spell = u.formulas().int(row, 0, fallback);
+                        if spell == 0 { (0, 0) } else { u.spell_cooldown(spell) }
+                    }
+                    _ => (0, 0),
+                };
+                let t = lua.create_table()?;
+                let percent = if remaining == 0 { 0.0 } else { 1.0 - remaining as f32 / duration as f32 };
+                t.set("fCooldownPercent", f64::from(percent))?;
+                t.set("fCooldownTime", f64::from(remaining as f32 * 0.001))?;
+                out.raw_set(action, t)?;
+            }
+            Ok(out)
         })?,
     )?;
     t.set(

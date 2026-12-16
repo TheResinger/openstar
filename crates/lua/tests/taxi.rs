@@ -120,3 +120,21 @@ fn destinations_with_prices() {
     }));
     assert_eq!(dump(&rt, Some(51)), "1 3 0 Node 3 false 3 8 nil true false true 15/9/3 1/0/15640 0,5,0 0");
 }
+
+#[test]
+fn the_rapid_transport_cooldown_in_seconds() {
+    let cooldown =
+        |rt: &LuaRuntime| format!("{:?}", rt.eval("t", "return require('GameLib').GetRapidTransportCooldown()").unwrap());
+    let (rt, _) = runtime(false);
+    assert_eq!(cooldown(&rt), "MultiValue([Integer(0)])");
+    let (rt, units) = runtime(true);
+    assert_eq!(cooldown(&rt), "MultiValue([Integer(0)])");
+    let cd = |r#type, cooldown_id| SpellCooldown { r#type, spell4_id: 1, cooldown_id, duration_ms: 90_000 };
+    // A group cooldown with that id does not count; the spell cooldown does (seconds as the client's float).
+    units.apply(&AnyMessage::SpellCooldown(cd(2, COOLDOWN_SPELL)));
+    assert_eq!(cooldown(&rt), "MultiValue([Integer(0)])");
+    units.apply(&AnyMessage::SpellCooldown(cd(1, COOLDOWN_SPELL)));
+    assert_eq!(cooldown(&rt), "MultiValue([Number(90.00000762939453)])");
+    units.set_clock(units.clock() + 30_000);
+    assert_eq!(cooldown(&rt), "MultiValue([Number(60.000003814697266)])");
+}

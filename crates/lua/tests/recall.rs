@@ -52,3 +52,36 @@ fn bind_point_from_server() {
     units.apply(&AnyMessage::BindPointSet(BindPointSet { bind_point_id: 9 }));
     assert_eq!(ask(&rt), r#"MultiValue([Boolean(false), String("Unbound")])"#);
 }
+
+#[test]
+fn stuck_cooldowns_of_the_recall_spells() {
+    use openstar_lua::openstar_rules::{FormulaRow, Formulas};
+    use openstar_lua::openstar_wire::{AnyMessage, SpellCooldown};
+    use openstar_lua::{UnitState, Units};
+    // RecallBind's spell comes from its formula row (500); the others fall back to their fixed spells.
+    let row = FormulaRow { ints: [500, 0, 0, 0, 0], ..Default::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([(0x3cb, row)])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let dump = |rt: &LuaRuntime| {
+        let v = rt
+            .eval(
+                "t",
+                "local t = require('GameLib').GetStuckCooldowns() local out = {} \
+                 for i = 1, 3 do out[i] = t[i].fCooldownPercent .. '/' .. t[i].fCooldownTime end \
+                 return table.concat(out, ' ')",
+            )
+            .unwrap();
+        format!("{:?}", v[0])
+    };
+    assert_eq!(dump(&rt), r#"String("0/0 0/0 0/0")"#);
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let cd = |spell4_id| SpellCooldown { r#type: 1, spell4_id, cooldown_id: spell4_id, duration_ms: 40_000 };
+    units.apply(&AnyMessage::SpellCooldown(cd(500)));
+    units.apply(&AnyMessage::SpellCooldown(cd(0xcd61)));
+    units.set_clock(units.clock() + 10_000);
+    // A quarter gone, 30 seconds left (in the client's float arithmetic).
+    assert_eq!(dump(&rt), r#"String("0.25/30.000001907349 0/0 0.25/30.000001907349")"#);
+}
