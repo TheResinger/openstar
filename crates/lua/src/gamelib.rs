@@ -30,6 +30,12 @@ pub struct GameInfo {
     pub character_name: RefCell<String>,
     /// `DAT_140c635f0 + 0x1678` (`GetRealmName`); nil until known.
     pub realm_name: RefCell<Option<String>>,
+    /// `DAT_140c635f0 + 0x1670`: the login account name (`Account.%s.ini`, the addon save folders).
+    pub account_name: RefCell<String>,
+    /// `DAT_140c635f0 + 0x1668`: 0x03DB's `realm_token`, which names the account's addon save folder.
+    pub realm_token: Cell<u32>,
+    /// `DAT_140c635f0 + 0x16a0`: the selected character's id (0x07DD), 0 before one is chosen.
+    pub character_id: Cell<u64>,
     /// The current world's id (`GetCurrentWorldId`: `world + 0x48` vtable + 0x08).
     pub world_id: Cell<u32>,
     /// `world + 0x7b48 == 0x7f` (`IsCharacterLoaded`). PROVISIONAL: the host sets it once it is in the world; the
@@ -48,6 +54,17 @@ pub(crate) fn game_info(lua: &Lua) -> Option<Rc<GameInfo>> {
 }
 
 impl GameInfo {
+    /// The names the addon save paths are built from ([`crate::saved_data`]), as far as they are known.
+    pub fn save_identity(&self) -> crate::SaveIdentity {
+        let account = self.account_name.borrow().clone();
+        let character = self.character_name.borrow().clone();
+        crate::SaveIdentity {
+            account: (!account.is_empty()).then(|| (account, self.realm_token.get())),
+            realm: self.realm_name.borrow().clone(),
+            character: (self.character_id.get() != 0).then(|| (character, self.character_id.get())),
+        }
+    }
+
     /// `FUN_140021540`: 0x0117's server `FILETIME` against the client's UTC clock now.
     pub fn set_server_filetime(&self, server: u64, client_now: u64) {
         self.server_time_offset.set(server.wrapping_sub(client_now) as i64);

@@ -28,6 +28,7 @@ mod renderer;
 mod scene;
 mod ui_render;
 mod units;
+mod user_data;
 mod wall_clock;
 mod world;
 
@@ -536,7 +537,9 @@ impl App {
             PreGameAction::Login { account, password } => {
                 // A new attempt replaces any previous connection.
                 self.net = None;
-                self.game = Some(ingame_ui::GameState::new(self.vfs.as_ref()));
+                let game = ingame_ui::GameState::new(self.vfs.as_ref());
+                *game.info.account_name.borrow_mut() = account.clone();
+                self.game = Some(game);
                 self.login
                     .push_log(format!("connecting to {}:{}", self.cfg.host, self.cfg.port));
                 let handle = openstar_net::connect(self.cfg.clone());
@@ -592,7 +595,7 @@ impl App {
             }
             NetEvent::Log(l) => self.login.push_log(l),
             // Taken by the game state above.
-            NetEvent::ServerTime(_) => {}
+            NetEvent::ServerTime(_) | NetEvent::Realm { .. } => {}
             NetEvent::Characters(chars) => {
                 self.login.selected = chars.first().map(|c| c.id);
                 self.login.characters = chars;
@@ -624,6 +627,7 @@ impl App {
                     self.login.selected.and_then(|id| self.login.characters.iter().find(|c| c.id == id)),
                 ) {
                     *game.info.character_name.borrow_mut() = ch.name.clone();
+                    game.info.character_id.set(ch.id);
                 }
                 self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
@@ -1023,6 +1027,8 @@ pub(crate) struct Login {
     pub messages: Vec<openstar_protocol::wire::AnyMessage>,
     /// 0x0117 CharacterList's server `FILETIME` and the client's when it arrived, if it did.
     pub server_time: Option<(u64, u64)>,
+    /// 0x03DB's realm name and `realm_token`, if it arrived.
+    pub realm: Option<(String, u32)>,
 }
 
 /// [`login_for_characters`], also returning the messages that arrived before the character list and the server
@@ -1036,6 +1042,7 @@ fn login_keeping_messages(cfg: &ServerConfig, email: &str, password: &str) -> an
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut messages = Vec::new();
     let mut server_time = None;
+    let mut realm = None;
     let characters = loop {
         if std::time::Instant::now() >= deadline {
             anyhow::bail!("timed out waiting for character list");
@@ -1044,6 +1051,7 @@ fn login_keeping_messages(cfg: &ServerConfig, email: &str, password: &str) -> an
             Ok(NetEvent::Characters(chars)) => break chars,
             Ok(NetEvent::Message(m)) => messages.push(*m),
             Ok(NetEvent::ServerTime(t)) => server_time = Some(wall_clock::server_time_sample(t)),
+            Ok(NetEvent::Realm { name, token, .. }) => realm = Some((name, token)),
             Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
             Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("login failed: {e}"),
             Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
@@ -1054,7 +1062,7 @@ fn login_keeping_messages(cfg: &ServerConfig, email: &str, password: &str) -> an
             }
         }
     };
-    Ok(Login { handle, characters, messages, server_time })
+    Ok(Login { handle, characters, messages, server_time, realm })
 }
 
 /// Enter the world with character `index` and print the decoded

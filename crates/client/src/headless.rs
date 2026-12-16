@@ -196,7 +196,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if let Some(host) = &opts.host {
         cfg.host = host.clone();
     }
-    let crate::Login { handle, characters, messages: pregame, server_time } =
+    let crate::Login { handle, characters, messages: pregame, server_time, realm } =
         crate::login_keeping_messages(&cfg, &opts.email, &opts.password)?;
     println!("{} character(s):", characters.len());
     for (i, ch) in characters.iter().enumerate() {
@@ -222,6 +222,12 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     }
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
+    info.character_id.set(ch.id);
+    *info.account_name.borrow_mut() = opts.email.clone();
+    if let Some((name, token)) = realm {
+        *info.realm_name.borrow_mut() = Some(name);
+        info.realm_token.set(token);
+    }
     *info.wall_clock.borrow_mut() = Some(Rc::new(crate::wall_clock::SystemClock));
     if let Some((server, client)) = server_time {
         info.set_server_filetime(server, client);
@@ -243,7 +249,12 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if opts.interactive {
         println!("type `help` for commands");
     }
-    session.run(opts.commands, stdin, ui.as_ref())
+    let result = session.run(opts.commands, stdin, ui.as_ref());
+    // Leaving the world closes the in-game UI, whose addons save their data (FUN_140539640).
+    if let Some(ui) = &ui {
+        crate::user_data::save(&ui.runtime, &ui.info);
+    }
+    result
 }
 
 /// Read stdin lines on a thread (blocking reads can't share the main loop).
@@ -387,7 +398,7 @@ impl Session {
             NetEvent::Status(Status::Failed(e)) => anyhow::bail!("session failed: {e}"),
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
-            NetEvent::Characters(_) => {}
+            NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
             NetEvent::ServerTime(t) => {
                 let (server, client) = crate::wall_clock::server_time_sample(t);
                 self.info.set_server_filetime(server, client);
@@ -1282,6 +1293,8 @@ struct IngameUi {
     sound: openstar_lua::SoundLib,
     tree: Rc<RefCell<WindowTree>>,
     load_time: Duration,
+    /// The session the addons' saved data belongs to.
+    info: Rc<GameInfo>,
 }
 
 /// Loads the in-game addons with `units` and `GameLib` attached, so their `OnLoad` already sees the player.
@@ -1298,11 +1311,13 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
-    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, units, info);
+    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, units, Rc::clone(&info));
     let count = crate::ingame_ui::add_ingame_addons(&mut runtime, fs);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();
-    Some(IngameUi { runtime, sound, tree, load_time: t.elapsed() })
+    // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.
+    crate::user_data::restore(&runtime, &info);
+    Some(IngameUi { runtime, sound, tree, load_time: t.elapsed(), info })
 }
 
 impl IngameUi {

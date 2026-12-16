@@ -114,7 +114,12 @@ impl UiFiles for VfsFiles {
     }
 }
 
+/// A UI file by its data path: from the archives, or from the user's `Addons` folder for a user addon's path
+/// ([`crate::user_data::USER_ADDONS`]).
 pub(crate) fn read_ui_file(fs: &FileSystem, path: &str) -> Option<Vec<u8>> {
+    if let Some(rel) = crate::user_data::user_addon_path(path) {
+        return crate::user_data::read_user_addon_file(rel);
+    }
     ["ClientDataEN", "ClientData"]
         .iter()
         .find_map(|archive| fs.read(&format!("{archive}://{path}")).ok())
@@ -181,6 +186,15 @@ pub struct LuaHost {
     version: String,
     /// In game: `Sound`'s play requests, logged as they come (there is no audio).
     sound: Option<SoundLib>,
+    /// In game: the session the addons save their data for when the in-game UI closes.
+    ingame_info: Option<Rc<GameInfo>>,
+}
+
+/// Quitting from the world closes the in-game UI too, so its addons save.
+impl Drop for LuaHost {
+    fn drop(&mut self) {
+        self.save_ingame_data();
+    }
 }
 
 impl LuaHost {
@@ -208,6 +222,7 @@ impl LuaHost {
             last_update: Instant::now(),
             version: format!("Openstar {}", env!("CARGO_PKG_VERSION")),
             sound: None,
+            ingame_info: None,
         }
     }
 
@@ -226,7 +241,8 @@ impl LuaHost {
         setup: impl FnOnce(&mut LuaRuntime, &Self) -> mlua::Result<()>,
         log_line: &mut dyn FnMut(String),
     ) {
-        // Drop the previous screen's state before building the next one.
+        // Drop the previous screen's state before building the next one, the in-game addons saving theirs first.
+        self.save_ingame_data();
         self.runtime = None;
         *self.tree.borrow_mut() = WindowTree::new(strata);
         self.screen = screen;
@@ -356,6 +372,7 @@ impl LuaHost {
         let addons = crate::ingame_ui::ingame_addon_folders(&fs);
         let sound = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&sound);
+        let session = Rc::clone(&info);
         self.start_screen(
             Screen::InGame,
             crate::ingame_ui::INGAME_STRATA,
@@ -367,6 +384,20 @@ impl LuaHost {
             &mut log_line,
         );
         self.sound = sound.take();
+        // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.
+        if let Some(rt) = &self.runtime {
+            crate::user_data::restore(rt, &session);
+        }
+        self.ingame_info = Some(session);
+    }
+
+    /// The in-game addons' `OnSave`, written to the user's `AddonSaveData` (FUN_140539640, as the in-game UI
+    /// closes). Nothing outside the world.
+    fn save_ingame_data(&mut self) {
+        let Some(info) = self.ingame_info.take() else { return };
+        if let (Some(rt), Screen::InGame) = (&self.runtime, self.screen) {
+            crate::user_data::save(rt, &info);
+        }
     }
 
     /// In game: fire the Apollo events the session's messages raised

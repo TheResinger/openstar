@@ -12,6 +12,7 @@ use crate::apollo::{Apollo, ApolloTimerLib};
 use crate::color::ApolloColorLib;
 use crate::host::{AddonId, AddonRecord, AddonStatus, CVar, Host, KeyMods};
 use crate::profiler::{FrameSample, Profiler, ProfilerConfig, Runaway};
+use crate::saved_data::{self, SaveLevel};
 use crate::window::{UiHost, WindowLib, WindowLocationLib, XmlDocLib};
 use crate::{stdlib, ApiModule, Error, Result};
 use openstar_ui::{UiFiles, UiResources, WindowId, WindowTree};
@@ -33,6 +34,16 @@ pub struct LuaRuntime {
     profiler: Rc<RefCell<Profiler>>,
     /// The UI's frame count (`ui + 0x30`, which FUN_1400e74a0 increments each frame).
     frames: std::cell::Cell<u32>,
+}
+
+/// One addon file [`LuaRuntime::save_addon_data`] produced: write `xml` to the stem's file at `level`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedFile {
+    /// The addon's toc name.
+    pub addon: String,
+    pub stem: String,
+    pub level: SaveLevel,
+    pub xml: String,
 }
 
 /// `FrameCount` fires every this many frames: FUN_1400e74a0 divides by `DAT_140c3c480[min(*DAT_140c63750,
@@ -384,6 +395,65 @@ impl LuaRuntime {
                 self.host.addons.borrow_mut()[id].registrations[i].async_pending = true;
             }
         }
+    }
+
+    // --- saved data ---
+
+    /// Call every running addon's `OnRestore(self, eLevel, tSavedData)` with the data `read` returns for its file
+    /// (`FUN_140185b10` per addon, run by FUN_140139ae0 right after the `OnLoad` pass, so call this after
+    /// [`load_addons`](Self::load_addons)). `read(stem, level)` answers the saved XML of [`saved_data::file_stem`]
+    /// at that level, or `None` when there is no file (or no path for the level yet); a file that does not parse
+    /// is logged and skipped. Levels go General, Account, Realm, Character per registration.
+    pub fn restore_addon_data(&self, read: &dyn Fn(&str, SaveLevel) -> Option<String>) {
+        for (id, stem, table) in self.saved_data_registrations("OnRestore") {
+            for level in SaveLevel::ALL {
+                let Some(xml) = read(&stem, level) else { continue };
+                let data = match saved_data::xml_to_table(&self.lua, &xml) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::warn!(target: "lua", "{}: {e}", saved_data::file_name(&stem, level));
+                        continue;
+                    }
+                };
+                let args = MultiValue::from_vec(vec![Value::Number(level as i32 as f64), Value::Table(data)]);
+                self.host.invoke(&self.lua, Some(id), "OnRestore", Some(&table), "OnRestore", &args);
+            }
+        }
+    }
+
+    /// Call every running addon's `OnSave(self, eLevel)` for each level in `levels` (those with a path, as
+    /// `FUN_140135120` skips a level whose path is empty) and return the tables they gave as saved-data XML. A
+    /// result that is not a table writes nothing (`FUN_14012e780` checks for type 5).
+    pub fn save_addon_data(&self, levels: &[SaveLevel]) -> Vec<SavedFile> {
+        let mut out = Vec::new();
+        for (id, stem, table) in self.saved_data_registrations("OnSave") {
+            for &level in levels {
+                let args = MultiValue::from_vec(vec![Value::Number(level as i32 as f64)]);
+                let Some(result) = self.host.invoke(&self.lua, Some(id), "OnSave", Some(&table), "OnSave", &args)
+                else {
+                    continue;
+                };
+                if let Some(Value::Table(t)) = result.into_iter().next() {
+                    let addon = self.host.addons.borrow()[id].name.clone();
+                    out.push(SavedFile { addon, stem: stem.clone(), level, xml: saved_data::table_to_xml(&t) });
+                }
+            }
+        }
+        out
+    }
+
+    /// Each running addon's registrations that define `callback`, with their file stems.
+    fn saved_data_registrations(&self, callback: &str) -> Vec<(AddonId, String, Table)> {
+        let addons = self.host.addons.borrow();
+        let mut out = Vec::new();
+        for (id, a) in addons.iter().enumerate().filter(|(_, a)| a.running()) {
+            for (i, r) in a.registrations.iter().enumerate() {
+                if has_function(&r.table, callback) {
+                    out.push((id, saved_data::file_stem(&a.name, i), r.table.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// Snapshot of the addon records (for diagnostics and `GetAddonInfo`).

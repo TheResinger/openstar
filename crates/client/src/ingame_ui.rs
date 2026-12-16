@@ -3,8 +3,8 @@
 //!
 //! The addon set is every folder directly under `UI` or `UI/Addons` with a `toc.xml` that is not a PreGame,
 //! external-tool or options-screen addon: the folders the client's in-game setup (FUN_140538fd0) lists with
-//! FUN_1401396e0. It also reads the per-user `Addons.xml` (FUN_1401380c0) and the user's `Addons` folder, which we
-//! have none of. **PROVISIONAL**: the load order.
+//! FUN_1401396e0, then the user's own `Addons` folder ([`crate::user_data`]), keeping those `Addons.xml` lets load
+//! (FUN_1401380c0, FUN_140136b00). **PROVISIONAL**: the load order.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,9 +32,9 @@ pub(crate) const INGAME_STRATA: &[&str] = &["DefaultStratum"];
 /// Addon folders loaded before the others (the shared helpers).
 const BASE_ADDONS: &[&str] = &["UI/Util"];
 
-/// Every in-game addon folder: `UI/*` and `UI/Addons/*` with a `toc.xml`,
-/// minus PreGame, external-tool and options-screen addons, `UI/Util` first,
-/// then by path. **PROVISIONAL** order (module docs).
+/// Every in-game addon folder: `UI/*` and `UI/Addons/*` with a `toc.xml`, then the user's addons
+/// ([`crate::user_data::USER_ADDONS`]), minus PreGame, external-tool and options-screen addons and those `Addons.xml`
+/// turns off, `UI/Util` first, then the stock ones by path. **PROVISIONAL** order (module docs).
 pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
     let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
     let mut block = archive.root_block();
@@ -62,17 +62,26 @@ pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
             }
         }
     }
+    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
+    found.extend(crate::user_data::user_addon_folders());
+    let addons_xml = crate::user_data::AddonsXml::load();
     found.retain(|folder| {
         let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
         match openstar_lua::addon::parse_toc(&bytes) {
-            Ok(toc) => !(toc.front_end_screen || toc.external_tool || toc.options_screen),
+            Ok(toc) if toc.front_end_screen || toc.external_tool || toc.options_screen => false,
+            Ok(toc) => {
+                let on = addons_xml.loads(folder, &toc);
+                if !on {
+                    log::info!("{folder}: off in Addons.xml");
+                }
+                on
+            }
             Err(e) => {
                 log::warn!("{folder}/toc.xml: {e}");
                 false
             }
         }
     });
-    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
     found
 }
 
@@ -346,6 +355,11 @@ impl GameState {
     pub fn on_net_event(&mut self, ev: &NetEvent) {
         match ev {
             NetEvent::Characters(_) => self.pregame = false,
+            NetEvent::Realm { account, name, token } => {
+                *self.info.account_name.borrow_mut() = account.clone();
+                *self.info.realm_name.borrow_mut() = Some(name.clone());
+                self.info.realm_token.set(*token);
+            }
             NetEvent::ServerTime(t) => {
                 let (server, client) = crate::wall_clock::server_time_sample(*t);
                 self.info.set_server_filetime(server, client);

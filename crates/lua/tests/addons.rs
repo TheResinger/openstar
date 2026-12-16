@@ -541,3 +541,45 @@ fn update_fires_next_frame_and_every_fourth_frame_count() {
     assert_eq!(global::<i64>(&rt, "Frames"), 9, "once a frame, with no arguments");
     assert_eq!(global::<String>(&rt, "table.concat(Counts, ',')"), "4,8");
 }
+
+/// `OnSave(self, eLevel)` per registration and level, written as `<toc name>_<index>`; `OnRestore(self, eLevel,
+/// tData)` gets it back after `OnLoad`.
+#[test]
+fn saved_data_round_trips_through_on_save_and_on_restore() {
+    use openstar_lua::SaveLevel;
+    const SAVER: &str = r#"
+Log = Log or {}
+local A = {}
+function A:OnLoad() Log[#Log + 1] = "OnLoad" end
+function A:OnSave(eLevel)
+    if eLevel ~= GameLib.CodeEnumAddonSaveLevel.Character then return nil end
+    return { nCount = 3, strName = "x", tPos = { 0.5, -2 }, bOn = true, fn = print }
+end
+function A:OnRestore(eLevel, tData)
+    Log[#Log + 1] = "OnRestore:" .. eLevel .. ":" .. tData.nCount .. ":" .. tData.tPos[1] .. ":" .. tostring(tData.bOn)
+end
+Apollo.RegisterAddon(A)
+-- A second registration in the same addon saves under index 1.
+local B = {}
+function B:OnSave(eLevel) return { n = eLevel } end
+Apollo.RegisterAddon(B)
+"#;
+    let files = Files::new(&[("UI/S/toc.xml", &toc("Saver", &["s.lua"])), ("UI/S/s.lua", SAVER)]);
+    let rt = runtime();
+    rt.lua()
+        .load("GameLib = { CodeEnumAddonSaveLevel = { General = 1, Account = 2, Realm = 3, Character = 4 } }")
+        .exec()
+        .unwrap();
+    rt.add_addon(&files.source(), "UI/S").unwrap();
+    rt.load_addons();
+
+    let saved = rt.save_addon_data(&[SaveLevel::General, SaveLevel::Character]);
+    let names: Vec<String> = saved.iter().map(|f| openstar_lua::saved_data::file_name(&f.stem, f.level)).collect();
+    assert_eq!(names, ["Saver_0_Char.xml", "Saver_1_Gen.xml", "Saver_1_Char.xml"]);
+    assert!(!saved[0].xml.contains("K=\"fn\""));
+
+    let char_file = saved[0].xml.clone();
+    rt.restore_addon_data(&|stem, level| (stem == "Saver_0" && level == SaveLevel::Character).then(|| char_file.clone()));
+    let log: Vec<String> = global(&rt, "Log");
+    assert_eq!(log, ["OnLoad", "OnRestore:4:3:0.5:true"]);
+}
