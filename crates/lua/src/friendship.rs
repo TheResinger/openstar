@@ -36,12 +36,44 @@
 //! **PROVISIONAL:** `fLastOnline` and `fDaysUntilExpired` are the day counts as received; the client keeps a
 //! timestamp (`FUN_1401e82f0`) and counts from it at each call (`FUN_1401e83a0`), which is not done here.
 //!
+//! The account friends and account invites (`spec/protocol/`):
+//! - `+0x278` (`world + 0x6ab0`): the account friends (`0x88` bytes, `FUN_1405dc130`, next at `+0x80`), newest
+//!   first, hashed by `nId` (`+0x168`), by `account_key` (`+0x190`) and by `friend_uuid` (`+0x1b8`);
+//! - `+0x280` (`world + 0x6ab8`): the account invites (`0x48` bytes, `FUN_1405dd0c0`, next at `+0x40`), newest
+//!   first, hashed by `nId` (`+0x208`) and by `invite_uuid` (`+0x230`).
+//!
+//! Both take their `nId` from the same counter as the character lists.
+//! - 0x03A3 FriendshipAccountFriendsSnapshot (`FUN_1405e0bd0`): adds each friend whose `account_key` is new. A
+//!   friend whose last-online count is not 0 is offline: `FUN_1405dcee0` drops its characters, sets its presence
+//!   to 3 and fires `FriendshipAccountDataUpdate(nId)` from inside the constructor. Then its characters are added
+//!   (`FUN_1405dcbe0`: one already listed by identity only takes the new level and zone). The handler fires
+//!   `FriendshipAccountFriendsRecieved(tNewFriends)` with the new friends' tables; it does nothing for an empty
+//!   list (the array pointer it tests is null). **PROVISIONAL:** that an empty list has a null array.
+//! - 0x03B0 FriendshipAccountRemoved (`FUN_1405e0f80`): fires `FriendshipAccountFriendRemoved(nId)` and drops the
+//!   friend with that `friend_uuid`.
+//! - 0x039F FriendshipAccountInvitesSnapshot (`FUN_1405e1c10`): adds each invite whose `invite_uuid` is new and
+//!   fires `FriendshipAccountInvitesRecieved(tNewInvites)`, also for an empty list.
+//! - 0x03A0 FriendshipAccountInviteRemoved (`FUN_1405e1f20`): fires `FriendshipAccountInviteRemoved(nId)` and drops
+//!   the invite.
+//!
+//! An account friend's character asks the realm lookup for its realm name (`FUN_1403f87b0`, callback
+//! `FUN_1405e2c10`), which is not built: `strRealm` is text 108 ([`UNKNOWN_REALM_TEXT`]) until it answers.
+//!
+//! The request natives: `AddByName` sends 0x03B4, `Remove` 0x03C1 and `RespondToInvite` 0x03BC; a missing entry
+//! or a note `IsTextValid` rejects fires `FriendshipResult(strName, eResult)` instead. **PROVISIONAL:** the client
+//! passes a null name there (`"Si"` with 0), queued as nil.
+//!
 //! Not yet: 0x03C6 FriendshipCharacterLevelUpdate and 0x03C9 FriendshipNoteUpdated (no codec), 0x03C4
-//! FriendshipResult's event, the account friends, account invites and suggested friends (`world + 0x6ab0`,
-//! `+0x6ab8`, `+0x6aa8`: no codecs for their snapshots, so their lists are empty), and the request natives.
+//! FriendshipResult's event, the account friends' other updates (0x0399, 0x039A, 0x039C, 0x03A4, 0x03AA, 0x03AD,
+//! 0x03AE, 0x03B1, 0x03B2), and the suggested friends (`world + 0x6aa8`: no message that fills it is specced,
+//! so `GetSuggestedList` is empty and `GetSuggestedById` finds nothing).
 
-use mlua::{Lua, Table, Value};
-use openstar_wire::{AnyMessage, CharacterFriendEntry, CharacterFriendInvite, FriendshipGetLocationsRequest, ItemCharacterIdentity};
+use mlua::{Lua, LuaString, Table, Value};
+use openstar_wire::{
+    AccountFriendCharacter, AccountFriendEntry, AccountFriendInvite, AnyMessage, CharacterFriendEntry,
+    CharacterFriendInvite, FriendshipAddByName, FriendshipGetLocationsRequest, FriendshipInviteRespond,
+    FriendshipRemoveByIdentity, ItemCharacterIdentity,
+};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -222,13 +254,212 @@ impl FriendInvite {
     }
 }
 
-/// The friendship manager's character lists.
+/// `LocalizedText` 108 (`0x6c`): an account friend's character's `strRealm` before the realm lookup answers
+/// (`FUN_1405dbd60`).
+pub const UNKNOWN_REALM_TEXT: u32 = 0x6c;
+
+/// `FUN_1405da960`: the name of `WorldZone.tbl` row `zone`, or of the nearest parent that has one; `None` when
+/// none does.
+fn zone_name(units: &Units, zone: u32) -> Option<String> {
+    let mut row = units.world_zones.get(&zone);
+    let mut steps = 0;
+    while let Some(r) = row {
+        if !r.name.is_empty() {
+            return Some(r.name.clone());
+        }
+        // Guard against a cycle in the table; the client has none to meet.
+        steps += 1;
+        if steps > 64 {
+            break;
+        }
+        row = units.world_zones.get(&r.parent);
+    }
+    None
+}
+
+/// One of an account friend's online characters (`0x40` bytes, `FUN_1405dbc40`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountCharacter {
+    /// `+0x00` (copied to `+0x30`).
+    pub name: String,
+    /// `+0x08`.
+    pub identity: ItemCharacterIdentity,
+    /// `+0x18`.
+    pub class_id: u32,
+    /// `+0x1c`.
+    pub race_id: u32,
+    /// `+0x20`.
+    pub path_id: u32,
+    /// `+0x24`.
+    pub level: u32,
+    /// `+0x28`: `WorldZone.tbl` id.
+    pub world_zone_id: u32,
+    /// `+0x2c`.
+    pub faction_id: u32,
+    /// `+0x38`: from the realm lookup, which is not built.
+    pub realm_name: Option<String>,
+}
+
+impl AccountCharacter {
+    fn new(c: &AccountFriendCharacter) -> AccountCharacter {
+        AccountCharacter {
+            name: c.character_name.to_string_lossy(),
+            identity: c.identity.clone(),
+            class_id: c.class_id.into(),
+            race_id: c.race_id.into(),
+            path_id: c.path_id,
+            level: c.level,
+            world_zone_id: c.world_zone_id.into(),
+            faction_id: c.faction_id.into(),
+            realm_name: None,
+        }
+    }
+
+    /// `FUN_1405dbd60`'s table.
+    fn fields(&self, units: &Units) -> Vec<(&'static str, EventArg)> {
+        let realm = self.realm_name.clone().unwrap_or_else(|| {
+            units.ui_texts.get(&UNKNOWN_REALM_TEXT).cloned().unwrap_or_default()
+        });
+        vec![
+            ("strCharacterName", EventArg::Str(self.name.clone())),
+            ("nClassId", EventArg::Int(self.class_id.into())),
+            ("nRaceId", EventArg::Int(self.race_id.into())),
+            ("nPathId", EventArg::Int(self.path_id.into())),
+            ("nLevel", EventArg::Int(self.level.into())),
+            ("nFactionId", EventArg::Int(self.faction_id.into())),
+            // DAT_1409f390c, an empty string, for a zone with no name.
+            ("strWorldZone", EventArg::Str(zone_name(units, self.world_zone_id).unwrap_or_default())),
+            ("strRealm", EventArg::Str(realm)),
+        ]
+    }
+}
+
+/// `FriendshipLib.AccountPresenceState` the client gives an offline account friend (`FUN_1405dcee0`).
+pub const PRESENCE_OFFLINE: u32 = 3;
+
+/// One account friend (`0x88` bytes, `FUN_1405dc130`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountFriend {
+    /// `+0x00`: the client's id (`nId`).
+    pub id: u32,
+    /// `+0x10`: `account_key`.
+    pub account_key: u32,
+    /// `+0x18`: `friend_uuid`.
+    pub uuid: u64,
+    /// `+0x50`.
+    pub public_note: String,
+    /// `+0x58`.
+    pub private_note: String,
+    /// `+0x60`: the account's display name.
+    pub display_name: String,
+    /// `+0x40`: `FriendshipLib.AccountPresenceState`.
+    pub presence: u32,
+    /// `+0x08`: days since last online, `None` when the wire gave 0.
+    pub last_online_days: Option<f32>,
+    /// `+0x68` / `+0x70`: the online characters, in arrival order.
+    pub characters: Vec<AccountCharacter>,
+}
+
+impl AccountFriend {
+    /// `FUN_1405dcbe0`: adds the characters not listed yet; a listed one takes the new level and zone.
+    fn add_characters(&mut self, list: &[AccountFriendCharacter]) {
+        for c in list {
+            if let Some(known) = self.characters.iter_mut().find(|k| k.identity == c.identity) {
+                known.level = c.level;
+                known.world_zone_id = c.world_zone_id.into();
+            } else {
+                self.characters.push(AccountCharacter::new(c));
+            }
+        }
+    }
+
+    /// `FUN_1405dc440`'s table.
+    pub fn fields(&self, units: &Units) -> Vec<(&'static str, EventArg)> {
+        let mut t = vec![
+            ("nId", EventArg::Int(self.id.into())),
+            ("strPublicNote", EventArg::Str(self.public_note.clone())),
+            ("strPrivateNote", EventArg::Str(self.private_note.clone())),
+            ("strCharacterName", EventArg::Str(self.display_name.clone())),
+            ("nPresenceState", EventArg::Int(self.presence.into())),
+        ];
+        if self.characters.is_empty() {
+            let days = match self.last_online_days {
+                None => 0.0,
+                Some(d) if d > 0.0 => d,
+                Some(_) => 1e-6,
+            };
+            t.push(("fLastOnline", EventArg::Float(f64::from(days))));
+        } else {
+            // FUN_1405dc7f0.
+            t.push(("fLastOnline", EventArg::Float(0.0)));
+            let chars = self.characters.iter().map(|c| EventArg::Table(c.fields(units))).collect();
+            t.push(("arCharacters", EventArg::List(chars)));
+        }
+        t
+    }
+}
+
+/// One incoming account friend invite (`0x48` bytes, `FUN_1405dd0c0`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountInvite {
+    /// `+0x00`: the client's id (`nId`).
+    pub id: u32,
+    /// `+0x08`.
+    pub uuid: u64,
+    /// `+0x10`: the invite type, given as an integer under `strInviteType`.
+    pub kind: u32,
+    /// `+0x18`.
+    pub display_name: String,
+    /// `+0x20`.
+    pub note: String,
+    /// `+0x28`: days until the invite expires, `None` when the wire gave 0.
+    pub days_until_expired: Option<f32>,
+    /// `+0x30`: bit 0 set once seen.
+    pub flags: u32,
+}
+
+impl AccountInvite {
+    fn new(id: u32, i: &AccountFriendInvite) -> AccountInvite {
+        AccountInvite {
+            id,
+            uuid: i.invite_uuid,
+            kind: i.invite_type.into(),
+            display_name: i.display_name.to_string_lossy(),
+            note: i.note.to_string_lossy(),
+            days_until_expired: (i.days_until_expired != 0.0).then_some(i.days_until_expired),
+            flags: i.flags,
+        }
+    }
+
+    /// `FUN_1405dd250`'s table.
+    pub fn fields(&self) -> Vec<(&'static str, EventArg)> {
+        let days = match self.days_until_expired {
+            None => 0.0,
+            Some(d) if d > 1e-6 => d,
+            Some(_) => 1e-6,
+        };
+        vec![
+            ("nId", EventArg::Int(self.id.into())),
+            ("strInviteType", EventArg::Int(self.kind.into())),
+            ("strNote", EventArg::Str(self.note.clone())),
+            ("strDisplayName", EventArg::Str(self.display_name.clone())),
+            ("bIsNew", EventArg::Bool(self.flags & 1 == 0)),
+            ("fDaysUntilExpired", EventArg::Float(f64::from(days))),
+        ]
+    }
+}
+
+/// The friendship manager's character and account lists.
 #[derive(Debug, Clone, Default)]
 pub struct Friendships {
     /// `+0x258`, newest first.
     pub friends: Vec<Friend>,
     /// `+0x260`, newest first.
     pub invites: Vec<FriendInvite>,
+    /// `+0x278`, newest first.
+    pub accounts: Vec<AccountFriend>,
+    /// `+0x280`, newest first.
+    pub account_invites: Vec<AccountInvite>,
     /// `+0x288`: the last id given out.
     pub last_id: u32,
     /// `+0x28c`: 0x03BE has arrived.
@@ -272,6 +503,40 @@ impl Friendships {
 
     pub fn invite(&self, id: u32) -> Option<&FriendInvite> {
         self.invites.iter().find(|i| i.id == id)
+    }
+
+    /// `FUN_1405e2000`: the account friend with that `nId`.
+    pub fn account(&self, id: u32) -> Option<&AccountFriend> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// `FUN_1405e2270`: the account invite with that `nId`.
+    pub fn account_invite(&self, id: u32) -> Option<&AccountInvite> {
+        self.account_invites.iter().find(|i| i.id == id)
+    }
+
+    /// `FUN_1405dc130` (and `FUN_1405dcee0` for an offline friend) then `FUN_1405dcbe0`. Returns the new friend's
+    /// id and whether it came in offline.
+    fn add_account(&mut self, e: &AccountFriendEntry) -> Option<(u32, bool)> {
+        if self.accounts.iter().any(|a| a.account_key == e.account_key) {
+            return None;
+        }
+        let id = self.next_id();
+        let offline = e.last_online_days != 0.0;
+        let mut friend = AccountFriend {
+            id,
+            account_key: e.account_key,
+            uuid: e.friend_uuid,
+            public_note: e.public_note.to_string_lossy(),
+            private_note: e.private_note.to_string_lossy(),
+            display_name: e.display_name.to_string_lossy(),
+            presence: if offline { PRESENCE_OFFLINE } else { u32::from(e.presence_state) },
+            last_online_days: offline.then_some(e.last_online_days),
+            characters: Vec::new(),
+        };
+        friend.add_characters(&e.characters);
+        self.accounts.insert(0, friend);
+        Some((id, offline))
     }
 }
 
@@ -348,6 +613,52 @@ impl Units {
                 f.personal.ignore_stranger_invites = m.flags & 2 != 0;
                 self.fire("FriendshipAccountPersonalStatusUpdate", vec![]);
             }
+            // FUN_1405e0bd0.
+            AnyMessage::FriendshipAccountFriendsSnapshot(m) => {
+                if m.friends.is_empty() {
+                    return true;
+                }
+                let mut added = Vec::new();
+                for e in &m.friends {
+                    let Some((id, offline)) = f.add_account(e) else { continue };
+                    if offline {
+                        // FUN_1405dcee0, from inside the constructor.
+                        self.fire("FriendshipAccountDataUpdate", vec![EventArg::Int(id.into())]);
+                    }
+                    if let Some(a) = f.account(id) {
+                        added.push(EventArg::Table(a.fields(self)));
+                    }
+                }
+                self.fire("FriendshipAccountFriendsRecieved", vec![EventArg::List(added)]);
+            }
+            // FUN_1405e0f80.
+            AnyMessage::FriendshipAccountRemoved(m) => {
+                if let Some(pos) = f.accounts.iter().position(|a| a.uuid == m.friend_uuid) {
+                    let a = f.accounts.remove(pos);
+                    self.fire("FriendshipAccountFriendRemoved", vec![EventArg::Int(a.id.into())]);
+                }
+            }
+            // FUN_1405e1c10.
+            AnyMessage::FriendshipAccountInvitesSnapshot(m) => {
+                let mut added = Vec::new();
+                for i in &m.invites {
+                    if f.account_invites.iter().any(|x| x.uuid == i.invite_uuid) {
+                        continue;
+                    }
+                    let id = f.next_id();
+                    let invite = AccountInvite::new(id, i);
+                    added.push(EventArg::Table(invite.fields()));
+                    f.account_invites.insert(0, invite);
+                }
+                self.fire("FriendshipAccountInvitesRecieved", vec![EventArg::List(added)]);
+            }
+            // FUN_1405e1f20.
+            AnyMessage::FriendshipAccountInviteRemoved(m) => {
+                if let Some(pos) = f.account_invites.iter().position(|i| i.uuid == m.invite_uuid) {
+                    let i = f.account_invites.remove(pos);
+                    self.fire("FriendshipAccountInviteRemoved", vec![EventArg::Int(i.id.into())]);
+                }
+            }
             other => {
                 drop(f);
                 return self.apply_guild(other);
@@ -364,6 +675,33 @@ fn id_arg(v: &Value) -> u32 {
         Value::Number(n) => *n as i64 as u32,
         _ => 0,
     }
+}
+
+/// `FUN_140056d60(L, n)` where the client does check the type: a number (or numeric string) as an integer.
+fn check_integer(_lua: &Lua, v: &Value, n: usize) -> mlua::Result<u32> {
+    match v {
+        Value::Integer(i) => Ok(*i as u32),
+        Value::Number(x) => Ok(*x as i64 as u32),
+        Value::String(s) => s
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|x| x as i64 as u32)
+            .ok_or_else(|| mlua::Error::runtime(format!("bad argument #{n} (number expected, got string)"))),
+        other => Err(mlua::Error::runtime(format!("bad argument #{n} (number expected, got {})", other.type_name()))),
+    }
+}
+
+/// The `CodeEnumUserText` type `AddByName` checks its note as (`FUN_1403e1170(note, 0xc)`).
+const NOTE_TEXT_TYPE: i64 = 12;
+/// `FriendshipResult` values the natives raise themselves (`FriendshipLib.FriendshipResult_*`).
+const RESULT_NOT_FOUND: i64 = 0;
+const RESULT_INVITE_NOT_FOUND: i64 = 7;
+const RESULT_INVALID_NOTE: i64 = 10;
+
+/// `FriendshipResult(strName, eResult)` with the null name the natives pass.
+fn friendship_result(u: &Units, result: i64) {
+    u.fire("FriendshipResult", vec![EventArg::Nil, EventArg::Int(result)]);
 }
 
 fn sequence(lua: &Lua, rows: Vec<Vec<(&'static str, EventArg)>>) -> mlua::Result<Table> {
@@ -483,11 +821,129 @@ impl ApiModule for FriendshipLib {
             "IsLocked",
             lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.character_flags() & 0x02 != 0)))?,
         )?;
-        // FUN_14070f180 (world + 0x6aa8), FUN_14070e880 (+0x6ab0) and FUN_14070e690 (+0x6ab8) walk the suggested
-        // friends, account friends and account invites. Nothing fills those lists yet, so they are empty.
-        for name in ["GetSuggestedList", "GetAccountList", "GetAccountInviteList"] {
-            t.set(name, lua.create_function(|lua, ()| lua.create_table())?)?;
-        }
+        // FUN_14070f180 walks the suggested friends (world + 0x6aa8). Nothing fills that list, so it is empty.
+        t.set("GetSuggestedList", lua.create_function(|lua, ()| lua.create_table())?)?;
+        // FUN_14070f370: the suggested friend with that nId (FUN_1405e29a0), none since the list is empty.
+        t.set("GetSuggestedById", lua.create_function(|_, _id: Value| Ok(Value::Nil))?)?;
+        // FUN_14070e880: the account friends (world + 0x6ab0), newest first.
+        t.set(
+            "GetAccountList",
+            lua.create_function(|lua, ()| {
+                let rows = units(lua)
+                    .map(|u| u.friendships.borrow().accounts.iter().map(|a| a.fields(&u)).collect())
+                    .unwrap_or_default();
+                sequence(lua, rows)
+            })?,
+        )?;
+        // FUN_14070ece0: the account friend with that nId (FUN_1405e2000), nothing when there is none.
+        t.set(
+            "GetAccountById",
+            lua.create_function(|lua, v: Value| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let row = u.friendships.borrow().account(id_arg(&v)).map(|a| a.fields(&u));
+                row.map_or(Ok(Value::Nil), |r| EventArg::Table(r).into_value(lua))
+            })?,
+        )?;
+        // FUN_14070e690: the account invites (world + 0x6ab8), newest first.
+        t.set(
+            "GetAccountInviteList",
+            lua.create_function(|lua, ()| {
+                let rows = units(lua)
+                    .map(|u| u.friendships.borrow().account_invites.iter().map(AccountInvite::fields).collect())
+                    .unwrap_or_default();
+                sequence(lua, rows)
+            })?,
+        )?;
+        // FUN_14070ede0: the account invite with that nId (FUN_1405e2270), nothing when there is none.
+        t.set(
+            "GetAccountInviteById",
+            lua.create_function(|lua, v: Value| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let row = u.friendships.borrow().account_invite(id_arg(&v)).map(AccountInvite::fields);
+                row.map_or(Ok(Value::Nil), |r| EventArg::Table(r).into_value(lua))
+            })?,
+        )?;
+        // FUN_14070f070: the unit of the character friend with that nId (by its identity, FUN_1403d9500), else of
+        // the suggested friend with it; nothing when neither is in view. The client first walks the account
+        // friend's characters with the same lookup but drops what it finds (`0x14070f0ec` falls through to the
+        // character friends), so account friends never give a unit.
+        t.set(
+            "GetUnitById",
+            lua.create_function(|lua, v: Value| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let who = u.friendships.borrow().friend(id_arg(&v)).map(|f| f.character.clone());
+                let who = who.map(|c| (c.realm_id, c.character_id));
+                match who.and_then(|w| u.unit_of_character(w)) {
+                    Some(unit) => EventArg::Unit(unit).into_value(lua),
+                    None => Ok(Value::Nil),
+                }
+            })?,
+        )?;
+        // FUN_14070d1f0: `AddByName(eType, strName[, strRealm[, strNote]])`, the realm and note "" when nil.
+        // FUN_1405de4d0 checks the note as text type 12 (FUN_1403e1170): a bad one fires `FriendshipResult(nil, 10)`,
+        // else 0x03B4 goes out.
+        t.set(
+            "AddByName",
+            lua.create_function(
+                |lua, (kind, name, realm, note): (f64, LuaString, Option<LuaString>, Option<LuaString>)| {
+                    let Some(u) = units(lua) else { return Ok(()) };
+                    let kind = kind as i64 as u32;
+                    let realm = realm.map(|s| s.to_string_lossy()).unwrap_or_default();
+                    let note = note.map(|s| s.to_string_lossy()).unwrap_or_default();
+                    if !crate::user_text::is_valid_text(lua, &note, NOTE_TEXT_TYPE) {
+                        friendship_result(&u, RESULT_INVALID_NOTE);
+                        return Ok(());
+                    }
+                    u.push_request(ClientRequest::FriendshipAddByName(FriendshipAddByName {
+                        character_name: name.to_string_lossy().as_str().into(),
+                        realm_name: realm.as_str().into(),
+                        // The writer keeps 4 bits.
+                        friendship_type: (kind & 0xf) as u8,
+                        note: note.as_str().into(),
+                    }));
+                    Ok(())
+                },
+            )?,
+        )?;
+        // FUN_14070da00: `Remove(nId, eType)`. An unknown nId fires `FriendshipResult(nil, 0)`; else 0x03C1 with the
+        // entry's character identity and eType (read only then).
+        t.set(
+            "Remove",
+            lua.create_function(|lua, (v, kind): (Value, Value)| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let target = u.friendships.borrow().friend(id_arg(&v)).map(|f| f.character.clone());
+                let Some(target) = target else {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                    return Ok(());
+                };
+                let kind = check_integer(lua, &kind, 2)?;
+                u.push_request(ClientRequest::FriendshipRemove(FriendshipRemoveByIdentity {
+                    target,
+                    friendship_type: (kind & 0xf) as u8,
+                }));
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070d1a0 -> FUN_1405de7a0: `RespondToInvite(nId, eResponse)`. An unknown invite fires
+        // `FriendshipResult(nil, 7)`; else 0x03BC with its uuid and the response.
+        t.set(
+            "RespondToInvite",
+            lua.create_function(|lua, (v, response): (Value, Value)| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let id = id_arg(&v);
+                let response = check_integer(lua, &response, 2)?;
+                let uuid = u.friendships.borrow().invite(id).map(|i| i.uuid);
+                match uuid {
+                    Some(invite_uuid) => u.push_request(ClientRequest::FriendshipInviteRespond(FriendshipInviteRespond {
+                        invite_uuid,
+                        // The writer keeps 3 bits.
+                        response: (response & 0x7) as u8,
+                    })),
+                    None => friendship_result(&u, RESULT_INVITE_NOT_FOUND),
+                }
+                Ok(())
+            })?,
+        )?;
         Ok(t)
     }
 }

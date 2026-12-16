@@ -202,6 +202,12 @@ fn bound_in(lua: &Lua, kind: i64) -> Option<i64> {
     bound(kind, formula)
 }
 
+/// `FUN_1403e1170(text, kind)` as other natives call it: whether `text` is a valid text of `kind`.
+pub(crate) fn is_valid_text(lua: &Lua, text: &str, kind: i64) -> bool {
+    let wide: Vec<u16> = text.encode_utf16().take_while(|&c| c != 0).collect();
+    bound_in(lua, kind).is_some_and(|max| is_valid(&wide, kind, max))
+}
+
 /// Adds `GetTextTypeMaxLength` and `IsTextValid` to `GameLib`.
 pub(crate) fn add_user_text_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(

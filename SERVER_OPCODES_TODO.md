@@ -249,17 +249,17 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x03AC` | FriendshipSetPublicNote | `C2S` | `derived` | [`0x03AC-FriendshipSetPublicNote.md`](spec/protocol/0x03AC-FriendshipSetPublicNote.md) |
 | [ ] | `0x03AF` | FriendshipAccountRemove | `C2S` | `derived` | [`0x03AF-FriendshipAccountRemove.md`](spec/protocol/0x03AF-FriendshipAccountRemove.md) |
 | [ ] | `0x03B3` | FriendshipAddByIdentity | `C2S` | `derived` | [`0x03B3-FriendshipAddByIdentity.md`](spec/protocol/0x03B3-FriendshipAddByIdentity.md) |
-| [ ] | `0x03B4` | FriendshipAddByName | `C2S` | `derived` | [`0x03B4-FriendshipAddByName.md`](spec/protocol/0x03B4-FriendshipAddByName.md) |
+| [x] | `0x03B4` | FriendshipAddByName | `C2S` | `derived` | [`0x03B4-FriendshipAddByName.md`](spec/protocol/0x03B4-FriendshipAddByName.md) |
 | [ ] | `0x03B7` | FriendshipSetAutoResponseMessages | `C2S` | `derived` | [`0x03B7-FriendshipSetAutoResponseMessages.md`](spec/protocol/0x03B7-FriendshipSetAutoResponseMessages.md) |
-| [ ] | `0x03BC` | FriendshipInviteRespond | `C2S` | `derived` | [`0x03BC-FriendshipInviteRespond.md`](spec/protocol/0x03BC-FriendshipInviteRespond.md) |
+| [x] | `0x03BC` | FriendshipInviteRespond | `C2S` | `derived` | [`0x03BC-FriendshipInviteRespond.md`](spec/protocol/0x03BC-FriendshipInviteRespond.md) |
 | [ ] | `0x03BD` | FriendshipInvitesMarkSeen | `C2S` | `derived` | [`0x03BD-FriendshipInvitesMarkSeen.md`](spec/protocol/0x03BD-FriendshipInvitesMarkSeen.md) |
 | [ ] | `0x03BF` | FriendshipGetLocationsRequest | `C2S` | `derived` | [`0x03BF-FriendshipGetLocationsRequest.md`](spec/protocol/0x03BF-FriendshipGetLocationsRequest.md) |
-| [ ] | `0x03C1` | FriendshipRemoveByIdentity | `C2S` | `derived` | [`0x03C1-FriendshipRemoveByIdentity.md`](spec/protocol/0x03C1-FriendshipRemoveByIdentity.md) |
+| [x] | `0x03C1` | FriendshipRemoveByIdentity | `C2S` | `derived` | [`0x03C1-FriendshipRemoveByIdentity.md`](spec/protocol/0x03C1-FriendshipRemoveByIdentity.md) |
 | [ ] | `0x03C2` | FriendshipRemoveByName | `C2S` | `derived` | [`0x03C2-FriendshipRemoveByName.md`](spec/protocol/0x03C2-FriendshipRemoveByName.md) |
 | [ ] | `0x03C7` | FriendshipSetNoteByIdentity | `C2S` | `derived` | [`0x03C7-FriendshipSetNoteByIdentity.md`](spec/protocol/0x03C7-FriendshipSetNoteByIdentity.md) |
 | [ ] | `0x03C8` | FriendshipSetNoteByName | `C2S` | `derived` | [`0x03C8-FriendshipSetNoteByName.md`](spec/protocol/0x03C8-FriendshipSetNoteByName.md) |
-| [ ] | `0x0481` | GuildCreate | `C2S` | `derived` | [`0x0481-GuildCreate.md`](spec/protocol/0x0481-GuildCreate.md) |
-| [ ] | `0x0490` | GuildInviteRespond | `C2S` | `derived` | [`0x0490-GuildInviteRespond.md`](spec/protocol/0x0490-GuildInviteRespond.md) |
+| [x] | `0x0481` | GuildCreate | `C2S` | `derived` | [`0x0481-GuildCreate.md`](spec/protocol/0x0481-GuildCreate.md) |
+| [x] | `0x0490` | GuildInviteRespond | `C2S` | `derived` | [`0x0490-GuildInviteRespond.md`](spec/protocol/0x0490-GuildInviteRespond.md) |
 | [ ] | `0x04A6` | GuildModifyStandard | `C2S` | `derived` | [`0x04A6-GuildModifyStandard.md`](spec/protocol/0x04A6-GuildModifyStandard.md) |
 | [ ] | `0x04B1` | GuildOperation | `C2S` | `derived` | [`0x04B1-GuildOperation.md`](spec/protocol/0x04B1-GuildOperation.md) |
 | [ ] | `0x04B2` | GuildActivatePerk | `C2S` | `derived` | [`0x04B2-GuildActivatePerk.md`](spec/protocol/0x04B2-GuildActivatePerk.md) |
