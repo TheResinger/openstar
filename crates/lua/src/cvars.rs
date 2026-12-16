@@ -36,6 +36,7 @@ const BUILTIN: &[(&str, CVar, u64)] = &[
     ("hud.healthTextOnMouseOver", CVar::Bool(true), 0x1409_42b20),
     ("hud.unitTooltipDisplay", CVar::Number(0.0), 0x1409_42ba0),
     ("player.moveSpeed", CVar::Number(2.0), 0x1409_3ddc0),
+    ("tutorial.visibilityFlags", CVar::Number(-1.0), 0x1409_373c0),
 ];
 
 /// `player.moveSpeed`.

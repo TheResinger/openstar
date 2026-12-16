@@ -19,10 +19,33 @@
 //! **PROVISIONAL:** the client then saves the manager (`FUN_140438f60`); here the set starts empty each session and
 //! is not saved.
 //!
+//! **The tutorials** (manager `+0x08`, tutorial id to a record: the `Tutorial.tbl` row at `+0x00`, its pages from
+//! `+0x08`, a vector `GameLib.PlayTutorialSound` indexes by page). **PROVISIONAL:** the code that fills the map is not
+//! traced; here it holds every `Tutorial.tbl` row with its `TutorialPage.tbl` rows in `page` order.
+//! - `GetTutorialsForCategory(e)` (`FUN_1406fd270`) and `GetAllTutorials()` (`0x1406fd2a0`, category 31) both call
+//!   `FUN_140438080`: for each tutorial in id order whose category is `e` (any for 31), without `flags & 8` and
+//!   with a page, `{ id, title, tutorialCategoryEnum, viewed }`, the title being the first page's
+//!   `localizedTextIdTitle`. Nil before the manager is ready (`+0x10`).
+//! - `GetTutorial(id)` (`FUN_1406fbfe0`): nil for an unknown tutorial or one without pages; otherwise
+//!   `{ nTutorialId, eTutorialCategory, bIsViewed, [i] = page }`, each page `{ strTitle, nLayoutId, strLayoutForm,
+//!   tSprites, tBody }`: `localizedTextIdTitle`, `tutorialLayoutId` and that `TutorialLayout` row's `form` ("" without
+//!   it), `sprite00..02` and `localizedTextIdBody00..02`. The client renders each body through the text formatter with
+//!   `unitSelf` (the player) and `unitTarget` (its target) as variables. **PROVISIONAL:** bodies are the plain text,
+//!   and empty sprites and missing bodies are left out of their lists.
+//! - `IsTutorialNoPageAlert(id)` (`FUN_1406fda40`): the tutorial's `flags & 4`; nothing for an unknown tutorial.
+//!
+//! **The visibility flags**: the console variable `tutorial.visibilityFlags` (`0x140c3b380`, set up by
+//! `FUN_1409373c0` to -1, every category shown), one bit per `tutorialCategoryEnum`.
+//! `GetTutorialVisibilityFlags()` (`FUN_1406fd6d0`) gives `{ [1..31] = bit i - 1 }`, `IsTutorialCategoryVisible(e)`
+//! (`FUN_1406fd980`) bit `e & 31`, `ToggleTutorialVisibilityFlags(e)` (`FUN_1406fd9e0`) flips that bit, and
+//! `ResetTutorials()` (`FUN_1406fd940`, nothing without the manager) sets every bit and then (`FUN_140437f00`) empties
+//! the viewed set and the characters' pending sets. **PROVISIONAL:** the client then saves the manager; nothing is
+//! saved here.
+//!
 //! Not yet: 0x0179 and its checks (`TutorialPage.tbl` flags, category visibility, minimum level, prerequisite),
-//! the `ShowTutorial` event and the other tutorial natives.
+//! the `ShowTutorial` event and the tutorial sounds.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mlua::{Lua, Table, Value};
 
@@ -39,7 +62,102 @@ pub struct TutorialLayout {
     pub flags: u32,
 }
 
+/// A `TutorialPage.tbl` row, its texts resolved.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TutorialPage {
+    /// `page`.
+    pub page: u32,
+    /// `tutorialLayoutId`.
+    pub layout: u32,
+    /// `localizedTextIdTitle`'s text, `None` without one.
+    pub title: Option<String>,
+    /// `localizedTextIdBody00..02`'s texts, `None` for each without one.
+    pub bodies: [Option<String>; 3],
+    /// `sprite00..02`.
+    pub sprites: [String; 3],
+}
+
+/// A `Tutorial.tbl` row and its pages.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tutorial {
+    /// `flags`: 4 a no-page alert, 8 left out of the lists.
+    pub flags: u32,
+    /// `tutorialCategoryEnum`.
+    pub category: u32,
+    /// The pages in `page` order.
+    pub pages: Vec<TutorialPage>,
+}
+
+/// `tutorial.visibilityFlags`.
+pub const VISIBILITY_FLAGS: &str = "tutorial.visibilityFlags";
+
+/// The tutorial visibility flags (the console variable, -1 when unset or not a number).
+fn visibility_flags(lua: &Lua) -> u32 {
+    match crate::host::host(lua).cvars.borrow().get(VISIBILITY_FLAGS) {
+        Some(crate::host::CVar::Number(n)) => *n as i64 as u32,
+        _ => u32::MAX,
+    }
+}
+
+fn set_visibility_flags(lua: &Lua, flags: u32) {
+    let v = crate::host::CVar::Number(f64::from(flags as i32));
+    crate::host::host(lua).cvars.borrow_mut().insert(VISIBILITY_FLAGS.into(), v);
+}
+
+/// `FUN_140438080`: the listable tutorials of `category` (31 for all).
+fn tutorial_list(lua: &Lua, category: u32) -> mlua::Result<Value> {
+    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+    let out = lua.create_table()?;
+    let viewed = u.viewed_tutorials.borrow();
+    let listed = u.tutorials.iter().filter(|(_, t)| category == 31 || t.category == category);
+    for (id, t) in listed.filter(|(_, t)| t.flags & 8 == 0) {
+        let Some(first) = t.pages.first() else { continue };
+        let row = lua.create_table()?;
+        row.set("id", *id)?;
+        row.set("title", first.title.as_deref())?;
+        row.set("tutorialCategoryEnum", t.category)?;
+        row.set("viewed", viewed.contains(id))?;
+        out.raw_push(row)?;
+    }
+    Ok(Value::Table(out))
+}
+
+/// `FUN_1406fbfe0`: see the module docs.
+fn get_tutorial(lua: &Lua, id: u32) -> mlua::Result<Value> {
+    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+    let Some(t) = u.tutorials.get(&id).filter(|t| !t.pages.is_empty()) else { return Ok(Value::Nil) };
+    let out = lua.create_table()?;
+    out.set("nTutorialId", id)?;
+    out.set("eTutorialCategory", t.category)?;
+    out.set("bIsViewed", id != 0 && u.viewed_tutorials.borrow().contains(&id))?;
+    for p in &t.pages {
+        let page = lua.create_table()?;
+        page.set("strTitle", p.title.as_deref())?;
+        page.set("nLayoutId", p.layout)?;
+        let form = u.tutorial_layouts.iter().find(|l| l.id == p.layout).map_or("", |l| l.form.as_str());
+        page.set("strLayoutForm", form)?;
+        let sprites = lua.create_table()?;
+        for s in p.sprites.iter().filter(|s| !s.is_empty()) {
+            sprites.raw_push(s.as_str())?;
+        }
+        page.set("tSprites", sprites)?;
+        let body = lua.create_table()?;
+        for b in p.bodies.iter().flatten() {
+            body.raw_push(b.as_str())?;
+        }
+        page.set("tBody", body)?;
+        out.raw_push(page)?;
+    }
+    Ok(Value::Table(out))
+}
+
 impl Units {
+    /// The tutorials by id.
+    pub fn with_tutorials(mut self, tutorials: BTreeMap<u32, Tutorial>) -> Units {
+        self.tutorials = tutorials;
+        self
+    }
+
     /// `TutorialLayout.tbl` in row order.
     pub fn with_tutorial_layouts(mut self, layouts: Vec<TutorialLayout>) -> Units {
         self.tutorial_layouts = layouts;
@@ -52,8 +170,52 @@ impl Units {
     }
 }
 
-/// Adds `GetTutorialLayouts` to `GameLib`.
+/// Adds the tutorial natives to `GameLib`.
 pub(crate) fn add_tutorial_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set("GetTutorialsForCategory", lua.create_function(|lua, e: f64| tutorial_list(lua, e as i64 as u32))?)?;
+    t.set("GetAllTutorials", lua.create_function(|lua, ()| tutorial_list(lua, 31))?)?;
+    t.set("GetTutorial", lua.create_function(|lua, id: f64| get_tutorial(lua, id as i64 as u32))?)?;
+    t.set(
+        "IsTutorialNoPageAlert",
+        lua.create_function(|lua, id: f64| {
+            let id = id as i64 as u32;
+            Ok(units(lua).and_then(|u| u.tutorials.get(&id).map(|t| t.flags & 4 != 0)))
+        })?,
+    )?;
+    t.set(
+        "GetTutorialVisibilityFlags",
+        lua.create_function(|lua, ()| {
+            let flags = visibility_flags(lua);
+            let out = lua.create_table()?;
+            for i in 1..=31u32 {
+                out.raw_set(i, flags & (1 << (i - 1)) != 0)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    t.set(
+        "IsTutorialCategoryVisible",
+        lua.create_function(|lua, e: f64| Ok(visibility_flags(lua) >> (e as i64 as u32 & 31) & 1 != 0))?,
+    )?;
+    t.set(
+        "ToggleTutorialVisibilityFlags",
+        lua.create_function(|lua, e: f64| {
+            set_visibility_flags(lua, visibility_flags(lua) ^ 1 << (e as i64 as u32 & 31));
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "ResetTutorials",
+        lua.create_function(|lua, ()| {
+            let Some(u) = units(lua) else { return Ok(()) };
+            set_visibility_flags(lua, u32::MAX);
+            u.viewed_tutorials.borrow_mut().clear();
+            if let Some(set) = u.pending_tutorials.borrow_mut().as_mut() {
+                set.clear();
+            }
+            Ok(())
+        })?,
+    )?;
     t.set(
         "GetTutorialLayouts",
         lua.create_function(|lua, ()| {

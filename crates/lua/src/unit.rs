@@ -316,6 +316,8 @@ pub struct Units {
     pub(crate) ticket_tables: crate::bug_report::TicketTables,
     /// `GetTutorialLayouts`'s rows (`tutorial`).
     pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
+    /// The tutorial manager's tutorials (`DAT_140c658d8 + 0x08`) by id (`tutorial`).
+    pub(crate) tutorials: std::collections::BTreeMap<u32, crate::tutorial::Tutorial>,
     /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
     pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
@@ -533,6 +535,7 @@ impl Units {
             bug_categories: Vec::new(),
             ticket_tables: Default::default(),
             tutorial_layouts: Vec::new(),
+            tutorials: Default::default(),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),

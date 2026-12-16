@@ -97,6 +97,8 @@ const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
 const TICKET_CATEGORY: &str = "ClientData://DB/TicketCategory.tbl";
 const TICKET_SUBCATEGORY: &str = "ClientData://DB/TicketSubCategory.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
+const TUTORIAL: &str = "ClientData://DB/Tutorial.tbl";
+const TUTORIAL_PAGE: &str = "ClientData://DB/TutorialPage.tbl";
 const EMOTES: &str = "ClientData://DB/Emotes.tbl";
 const CHAT_CHANNEL: &str = "ClientData://DB/ChatChannel.tbl";
 const REWARD_PROPERTY: &str = "ClientData://DB/RewardProperty.tbl";
@@ -199,6 +201,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
     let mut hazards = Vec::new();
+    let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
     let mut archive = openstar_lua::galactic_archive::ArchiveTables::default();
     let mut titles = (HashMap::new(), HashMap::new());
@@ -241,6 +244,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
+                tutorials = tutorial_rows(fs, &text);
                 taxi_nodes = taxi_node_rows(fs, &text);
                 archive = archive_tables(fs, &text);
                 quest_hubs = quest_hub_rows(fs, &text);
@@ -336,6 +340,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_ticket_tables(ticket_tables)
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
+        .with_tutorials(tutorials)
         .with_hazards(hazards)
         .with_taxi_nodes(taxi_nodes)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
@@ -1399,6 +1404,47 @@ fn chat_channel_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<opens
 }
 
 /// `TutorialLayout.tbl` in row order, for `GameLib.GetTutorialLayouts` (`FUN_1406fd3b0`).
+/// `Tutorial.tbl` with its `TutorialPage.tbl` rows in `page` order, the tutorial manager's tutorials (`tutorial`).
+fn tutorial_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32, openstar_lua::tutorial::Tutorial> {
+    let Some(t) = table(fs, TUTORIAL) else { return BTreeMap::new() };
+    let Some([id, flags, category]) = columns(&t, TUTORIAL, ["ID", "flags", "tutorialCategoryEnum"]) else {
+        return BTreeMap::new();
+    };
+    let mut out: BTreeMap<u32, openstar_lua::tutorial::Tutorial> = (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::tutorial::Tutorial {
+                flags: t.u32(r, flags),
+                category: t.u32(r, category),
+                pages: Vec::new(),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect();
+    let Some(p) = table(fs, TUTORIAL_PAGE) else { return out };
+    let names = [
+        "tutorialId", "page", "tutorialLayoutId", "localizedTextIdTitle", "localizedTextIdBody00",
+        "localizedTextIdBody01", "localizedTextIdBody02", "sprite00", "sprite01", "sprite02",
+    ];
+    let Some([tutorial, page, layout, title, b0, b1, b2, s0, s1, s2]) = columns(&p, TUTORIAL_PAGE, names) else {
+        return out;
+    };
+    let opt = |id: u32| (id != 0).then(|| text(id));
+    for r in 0..p.row_count {
+        let Some(row) = out.get_mut(&p.u32(r, tutorial)) else { continue };
+        row.pages.push(openstar_lua::tutorial::TutorialPage {
+            page: p.u32(r, page),
+            layout: p.u32(r, layout),
+            title: opt(p.u32(r, title)),
+            bodies: [opt(p.u32(r, b0)), opt(p.u32(r, b1)), opt(p.u32(r, b2))],
+            sprites: [p.str(r, s0), p.str(r, s1), p.str(r, s2)],
+        });
+    }
+    for row in out.values_mut() {
+        row.pages.sort_by_key(|pg| pg.page);
+    }
+    out
+}
+
 fn tutorial_layouts(fs: &FileSystem) -> Vec<openstar_lua::tutorial::TutorialLayout> {
     let Some(t) = table(fs, TUTORIAL_LAYOUT) else { return Vec::new() };
     let Some([id, form, flags]) = columns(&t, TUTORIAL_LAYOUT, ["ID", "form", "flags"]) else { return Vec::new() };
