@@ -256,3 +256,128 @@ fn path_statuses_list_each_path_and_the_swap_cooldown() {
     units.set_clock(1_000_000);
     assert_eq!(eval(&rt, "return PlayerPathLib.GetPathStatuses().fCooldownRemaining"), ["Integer(0)"]);
 }
+
+/// A Scientist runtime: GameFormula 1158 names prerequisite 35491 (type 240, not checked here, so met), and profiles
+/// 1 and 3 have the shipped scan and processing times.
+fn scientist_runtime() -> (LuaRuntime, Rc<Units>) {
+    use openstar_lua::openstar_rules::FormulaRow;
+    use openstar_lua::path::ScanBotProfileRow;
+    use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
+    let formulas = Formulas::from_rows([(1158, FormulaRow { ints: [35491, 0, 0, 0, 0], ..Default::default() })]);
+    let e = PrerequisiteEntry { kind: 240, comparison: 2, object: 3, value: 1888 };
+    let prereqs =
+        HashMap::from([(35491, PrerequisiteRow { flags: 0, entries: [e, Default::default(), Default::default()] })]);
+    let row = ScanBotProfileRow { scan_time_ms: 3200, processing_time_ms: 2600 };
+    let profiles = HashMap::from([(1, row), (3, row)]);
+    let units = Rc::new(Units::new(formulas).with_prerequisites(prereqs).with_scanbot_profiles(profiles));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    rt.eval("t", "PlayerPathLib = require('PlayerPathLib')").unwrap();
+    (rt, units)
+}
+
+fn scientist(units: &Units) {
+    let m = PathInitialization { active_path: 2, path_xp: [0; 4], unlocked_paths: 0b0100, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+}
+
+fn requests(units: &Units) -> Vec<String> {
+    units.drain_requests().iter().map(|r| format!("{r:?}")).collect()
+}
+
+const SUMMON_1: &str = "ScanBotSummon(ScanBotSummon { profile_id: 1, flag: false })";
+const SUMMON_3: &str = "ScanBotSummon(ScanBotSummon { profile_id: 3, flag: false })";
+const SUMMON_3_ACTION: &str = "ScanBotSummon(ScanBotSummon { profile_id: 3, flag: true })";
+const DISMISS: &str = "ScanBotDismiss(ScanBotDismiss)";
+const SCAN: &str = "ScanBotAction(ScanBotAction)";
+
+/// `ScientistGetScanBotProfile` (`FUN_1406ef450`): the row of `path.scientistScanbotProfile` for a Scientist, with
+/// `GetScanTime` (`FUN_1406842b0`) the scan and processing times; nothing for another path or a missing row.
+#[test]
+fn the_scanbot_profile_is_the_console_variables_row() {
+    let (rt, units) = scientist_runtime();
+    let get = "return select('#', PlayerPathLib.ScientistGetScanBotProfile())";
+    assert_eq!(eval(&rt, get), ["Integer(0)"]);
+    player(&units);
+    init(&units);
+    assert_eq!(eval(&rt, get), ["Integer(0)"]);
+    scientist(&units);
+    assert_eq!(eval(&rt, "return Apollo.GetConsoleVariable('path.scientistScanbotProfile')"), ["Integer(1)"]);
+    assert_eq!(eval(&rt, "return PlayerPathLib.ScientistGetScanBotProfile():GetScanTime()"), ["Integer(5800)"]);
+    rt.eval("t", "Apollo.SetConsoleVariable('path.scientistScanbotProfile', 2)").unwrap();
+    assert_eq!(eval(&rt, get), ["Integer(0)"]);
+}
+
+/// `ScientistToggleScanBot` (`FUN_1406ef1f0` -> `FUN_1405712a0`): a nonzero id becomes the profile; with the
+/// scanbot out 0x00F0, else 0x0180 once the cooldown has passed (`FUN_140571350`).
+#[test]
+fn toggling_the_scanbot_deploys_or_dismisses_it() {
+    let (rt, units) = scientist_runtime();
+    player(&units);
+    // Not a Scientist: nothing.
+    init(&units);
+    rt.eval("t", "PlayerPathLib.ScientistToggleScanBot(3)").unwrap();
+    assert!(requests(&units).is_empty());
+    assert_eq!(eval(&rt, "return Apollo.GetConsoleVariable('path.scientistScanbotProfile')"), ["Integer(1)"]);
+    scientist(&units);
+    rt.eval("t", "PlayerPathLib.ScientistToggleScanBot()").unwrap();
+    assert_eq!(requests(&units), [SUMMON_1]);
+    rt.eval("t", "PlayerPathLib.ScientistToggleScanBot(3)").unwrap();
+    assert_eq!(requests(&units), [SUMMON_3]);
+    assert_eq!(eval(&rt, "return Apollo.GetConsoleVariable('path.scientistScanbotProfile')"), ["Integer(3)"]);
+    // Out: dismissed.
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 1, cooldown_ms: 0 }));
+    rt.eval("t", "PlayerPathLib.ScientistToggleScanBot('0')").unwrap();
+    assert_eq!(requests(&units), [DISMISS]);
+    // Despawned with a 1.5 s cooldown: no deploy until it passes.
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 0, cooldown_ms: 1500 }));
+    rt.eval("t", "PlayerPathLib.ScientistToggleScanBot()").unwrap();
+    assert!(requests(&units).is_empty());
+    units.set_clock(1500);
+    rt.eval("t", "PlayerPathLib.ScientistToggleScanBot()").unwrap();
+    assert_eq!(requests(&units), [SUMMON_3]);
+}
+
+/// Without the deploy prerequisite (an unknown GameFormula 1158 row names prerequisite 0, which fails) the
+/// scanbot is not deployed, but one that is out is still dismissed.
+#[test]
+fn the_scanbot_needs_its_prerequisite() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    player(&units);
+    scientist(&units);
+    rt.eval("t", "require('PlayerPathLib').ScientistToggleScanBot()").unwrap();
+    assert!(requests(&units).is_empty());
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 1, cooldown_ms: 0 }));
+    rt.eval("t", "require('PlayerPathLib').ScientistToggleScanBot()").unwrap();
+    assert_eq!(requests(&units), [DISMISS]);
+}
+
+/// `PathAction` (`FUN_1406f0780`): a Scientist with no scanbot out deploys it (`from_action` 0) and then, on foot,
+/// asks again from the action (`FUN_140571200`, `from_action` 1); with it out, 0x015F scans. A dead player only
+/// gets the deploy; the other paths' actions send nothing.
+#[test]
+fn the_path_action_deploys_and_scans() {
+    let (rt, units) = scientist_runtime();
+    rt.eval("t", "PlayerPathLib.PathAction()").unwrap();
+    assert!(requests(&units).is_empty());
+    player(&units);
+    init(&units);
+    rt.eval("t", "PlayerPathLib.PathAction()").unwrap();
+    assert!(requests(&units).is_empty());
+    scientist(&units);
+    rt.eval("t", "PlayerPathLib.ScientistToggleScanBot(3)").unwrap();
+    requests(&units);
+    rt.eval("t", "PlayerPathLib.PathAction()").unwrap();
+    assert_eq!(requests(&units), [SUMMON_3, SUMMON_3_ACTION]);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 1, cooldown_ms: 0 }));
+    rt.eval("t", "PlayerPathLib.PathAction()").unwrap();
+    assert_eq!(requests(&units), [SCAN]);
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 0, cooldown_ms: 0 }));
+    units.update(PLAYER, |u| u.dead = true);
+    rt.eval("t", "PlayerPathLib.PathAction()").unwrap();
+    assert_eq!(requests(&units), [SUMMON_3]);
+}

@@ -388,6 +388,8 @@ pub struct Units {
     pub(crate) paths: RefCell<Option<crate::path::PlayerPaths>>,
     /// `PathLevel.tbl` per path.
     pub(crate) path_levels: crate::path::PathLevels,
+    /// `PathScientistScanBotProfile.tbl` by `ID` (`path`).
+    pub(crate) scanbot_profiles: crate::path::ScanBotProfiles,
     /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
     pub(crate) path_data: crate::path_episode::PathData,
     /// `TaxiNode.tbl` by `ID` (`taxi`).
@@ -559,6 +561,13 @@ pub enum ClientRequest {
     GuildCreate(openstar_wire::GuildCreate),
     /// 0x00C5, from `ChallengesLib.ActivateChallenge` / `AbandonChallenge` (`FUN_140710c10` / `FUN_140710d60`).
     ChallengeAction(openstar_wire::ChallengeActionRequest),
+    /// 0x00F0, from `PlayerPathLib.ScientistToggleScanBot` with the scanbot out (`FUN_1405712a0`).
+    ScanBotDismiss(openstar_wire::ScanBotDismiss),
+    /// 0x0180, from `PlayerPathLib.ScientistToggleScanBot` / `PathAction` with no scanbot out (`FUN_1405712a0` /
+    /// `FUN_140571200`).
+    ScanBotSummon(openstar_wire::ScanBotSummon),
+    /// 0x015F, from `PlayerPathLib.PathAction` with the scanbot out (`FUN_140571200`).
+    ScanBotAction(openstar_wire::ScanBotAction),
 }
 
 impl Units {
@@ -652,6 +661,7 @@ impl Units {
             player_position: Cell::new([0.0; 3]),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
+            scanbot_profiles: HashMap::new(),
             path_data: Default::default(),
             taxi_nodes: Default::default(),
             taxi_unlocked: RefCell::default(),

@@ -8,8 +8,9 @@
 //! Only the `hud.*` group (`FUN_140942280` .. `FUN_140942ba0`, the HUD display options `OptionsInterface` reads)
 //! and `player.moveSpeed` (`FUN_14093ddc0`, vtable `PTR_FUN_140b55200`: the `GameLib.CodeEnumMoveSpeed` the player
 //! moves at, 2 `Sprint` in every slot, which `Unit:GetPlayerMovementSpeed` answers), `tutorial.visibilityFlags` and
-//! the input manager's `input.cascadeModifiers` / `input.doubleClickTime` are listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the
-//! client's settings file are not loaded.
+//! the input manager's `input.cascadeModifiers` / `input.doubleClickTime` and `path.scientistScanbotProfile` are
+//! listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the client's
+//! settings file are not loaded. Every variable here has one value: the client's layers are not kept apart.
 
 use std::collections::HashMap;
 
@@ -41,10 +42,16 @@ const BUILTIN: &[(&str, CVar, u64)] = &[
     // The input manager's lookup (`spec/rules/key-bindings.md` §6.3, §6.4).
     ("input.cascadeModifiers", CVar::Bool(true), 0x1409_4b190),
     ("input.doubleClickTime", CVar::Number(250.0), 0x1409_4b0e0),
+    // The Scientist's scanbot profile (`DAT_140c4d450`, slots `DAT_140c4d470`; integer, min 1, max 0x7fffffff), the
+    // `PathScientistScanBotProfile.tbl` row `PlayerPathLib` deploys (`path`).
+    ("path.scientistScanbotProfile", CVar::Number(1.0), 0x1409_47b40),
 ];
 
 /// `player.moveSpeed`.
 pub(crate) const PLAYER_MOVE_SPEED: &str = "player.moveSpeed";
+
+/// `path.scientistScanbotProfile`.
+pub(crate) const SCANBOT_PROFILE: &str = "path.scientistScanbotProfile";
 
 /// The built-in variables with their defaults.
 pub(crate) fn builtin() -> HashMap<String, CVar> {

@@ -352,6 +352,9 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::GuildInviteRespond(m) => net.send(&m),
         ClientRequest::GuildCreate(m) => net.send(&m),
         ClientRequest::ChallengeAction(m) => net.send(&m),
+        ClientRequest::ScanBotDismiss(m) => net.send(&m),
+        ClientRequest::ScanBotSummon(m) => net.send(&m),
+        ClientRequest::ScanBotAction(m) => net.send(&m),
     }
 }
 

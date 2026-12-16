@@ -38,6 +38,7 @@ const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
+const SCANBOT_PROFILE: &str = "ClientData://DB/PathScientistScanBotProfile.tbl";
 const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
 const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
 const QUEST2: &str = "ClientData://DB/Quest2.tbl";
@@ -363,6 +364,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_key_bindings(key_bindings)
         .with_map_zones(map_zones)
         .with_path_levels(fs.map(path_levels).unwrap_or_default())
+        .with_scanbot_profiles(fs.map(scanbot_profiles).unwrap_or_default())
         .with_path_data(path_data)
         .with_bug_categories(bug_categories)
         .with_ticket_tables(ticket_tables)
@@ -1804,6 +1806,21 @@ fn path_levels(fs: &FileSystem) -> openstar_lua::path::PathLevels {
         levels.entry(t.u32(r, path)).or_default().push((t.u32(r, xp), t.u32(r, level)));
     }
     levels
+}
+
+/// `PathScientistScanBotProfile.tbl` by `ID`: `scanTimeMS` and `processingTimeMS` (`openstar_lua::path`).
+fn scanbot_profiles(fs: &FileSystem) -> openstar_lua::path::ScanBotProfiles {
+    use openstar_lua::path::ScanBotProfileRow;
+    let Some(t) = table(fs, SCANBOT_PROFILE) else { return Default::default() };
+    let Some([id, scan, processing]) = columns(&t, SCANBOT_PROFILE, ["ID", "scanTimeMS", "processingTimeMS"]) else {
+        return Default::default();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = ScanBotProfileRow { scan_time_ms: t.u32(r, scan), processing_time_ms: t.u32(r, processing) };
+            (t.u32(r, id), row)
+        })
+        .collect()
 }
 
 /// `PathEpisode.tbl` and `PathMission.tbl`, the static path data (`openstar_lua::path_episode`).
