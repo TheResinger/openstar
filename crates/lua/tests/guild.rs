@@ -108,7 +108,7 @@ mod natives {
     use std::collections::HashMap;
     use std::rc::Rc;
 
-    use openstar_lua::guild::{GuildPermission, GuildTables, CREATE_RANK_TEXTS};
+    use openstar_lua::guild::{GuildPermission, GuildStandardPartRow, GuildTables, CREATE_RANK_TEXTS};
     use openstar_lua::openstar_rules::{FormulaRow, Formulas};
     use openstar_lua::{ClientRequest, GuildLib, LuaRuntime, Units};
 
@@ -131,6 +131,10 @@ mod natives {
                 perm("bAll", 0, 1),
             ],
             standard_parts: [4, 9].into_iter().collect(),
+            standard_part_rows: [(9, 4, "Star"), (4, 3, "Plain"), (12, 3, "Stripes"), (7, 1, "Cloth")]
+                .into_iter()
+                .map(|(id, part_type, name)| GuildStandardPartRow { id, part_type, name: name.into() })
+                .collect(),
         };
         let texts: HashMap<u32, String> =
             CREATE_RANK_TEXTS[0].1.iter().zip(["Master", "Council", "Member"]).map(|(&id, s)| (id, s.to_string())).collect();
@@ -140,6 +144,22 @@ mod natives {
         rt.register(GuildLib).unwrap();
         rt.eval("t", "GuildLib = require 'GuildLib'").unwrap();
         (rt, units)
+    }
+
+    #[test]
+    fn banner_icons_list_the_parts_of_their_type_in_row_order() {
+        let (rt, _units) = runtime(Formulas::from_rows([]));
+        let list = |f: &str| {
+            eval(
+                &rt,
+                &format!(
+                    "local s = '' for _, p in ipairs(GuildLib.{f}()) do s = s .. p.idBannerPart .. '=' .. p.strName \
+                     .. ';' end return s"
+                ),
+            )
+        };
+        assert_eq!(list("GetBannerBackgroundIcons"), r#"String("4=Plain;12=Stripes;")"#);
+        assert_eq!(list("GetBannerForegroundIcons"), r#"String("9=Star;")"#);
     }
 
     #[test]

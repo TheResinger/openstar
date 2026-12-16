@@ -1,4 +1,4 @@
-//! `MacrosLib.GetMacrosList` over the player's macros.
+//! `MacrosLib.GetMacrosList` and `GetMacro` over the player's macros.
 
 use std::rc::Rc;
 
@@ -48,4 +48,25 @@ fn without_macros_the_list_is_empty() {
     rt.register(MacrosLib).unwrap();
     let r = rt.eval("t", "return #require('MacrosLib').GetMacrosList()").unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(0)])");
+}
+
+#[test]
+fn get_macro_finds_any_characters_macro_by_id() {
+    let mac = |id, character: &str| Macro {
+        id,
+        global: false,
+        character: character.into(),
+        name: format!("M{id}"),
+        sprite: "Icon".into(),
+        commands: vec!["/dance".into()],
+    };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_macros(vec![mac(4, "Other")]));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(MacrosLib).unwrap();
+    let r = rt
+        .eval("t", "local m = require('MacrosLib').GetMacro(4) return m.nId, m.strName, m.arCommands[1], \
+               require('MacrosLib').GetMacro(5)")
+        .unwrap();
+    assert_eq!(format!("{r:?}"), r#"MultiValue([Integer(4), String("M4"), String("/dance"), Nil])"#);
 }

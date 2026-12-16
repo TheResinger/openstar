@@ -16,6 +16,9 @@
 //! - `MarkMultipleMessagesAsRead` (`FUN_1406b5a40` → `FUN_14062b0b0`): marks mails read and sends 0x0122; see
 //!   [`Units::mark_mails_read`].
 //!
+//! - `GetSubjectCharacterLimit` (`0x1406b4f10`) 49, `GetRealmCharacterLimit` (`0x1406b4eb0`) 50,
+//!   `GetNameCharacterLimit` (`0x1406b4e80`) 32 and `GetMessageCharacterLimit` (`0x1406b4ee0`) 499: constants.
+//!
 //! Not yet: `GetMessageInfo` (`FUN_1406b43c0` → `FUN_1406b33f0`) and the other message methods, the `AvailableMail`
 //! / `UnavailableMail` events, 0x05A2 / 0x05A8, the per-tick nearest-mailbox search (`FUN_14062a160`, which needs
 //! the other units' positions) and the other requests.
@@ -319,6 +322,15 @@ impl ApiModule for MailSystemLib {
         crate::catalog::set_library_constants(lua, &t, "MailSystemLib")?;
         t.set("is", lua.create_function(|_, v: Value| Ok(mail_of(&v).is_some()))?)?;
         t.set("GetInbox", lua.create_function(|lua, ()| inbox(lua))?)?;
+        // The limits are constants in the natives.
+        for (name, limit) in [
+            ("GetSubjectCharacterLimit", 49),
+            ("GetRealmCharacterLimit", 50),
+            ("GetNameCharacterLimit", 32),
+            ("GetMessageCharacterLimit", 499),
+        ] {
+            t.set(name, lua.create_function(move |_, ()| Ok(limit))?)?;
+        }
         t.set("AtMailbox", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| at_mailbox(&u))))?)?;
         t.set(
             "GetSendCost",

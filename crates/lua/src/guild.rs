@@ -16,8 +16,9 @@
 //! once it has gone. Methods are registered by `FUN_140695c20`, which also registers `GuildTypeLib`.
 //!
 //! `GuildLib` also has `CanCreate` / `CanInvite` (one native, `FUN_14075c2a0`), `Accept` / `Decline` (0x0490),
-//! `GetCreateCost`, `GetAlternateCreateCost`, `GetMinimumLevel`, `GetPermissions` (`GuildPermission.tbl`) and
-//! `Create` (0x0481); see the functions below.
+//! `GetCreateCost`, `GetAlternateCreateCost`, `GetMinimumLevel`, `GetPermissions` (`GuildPermission.tbl`),
+//! `GetBannerBackgroundIcons` / `GetBannerForegroundIcons` (`GuildStandardPart.tbl`) and `Create` (0x0481); see the
+//! functions below.
 //!
 //! **PROVISIONAL / not built:** the roster, ranks, bank, perks, event log and the other guild messages (they decode
 //! but are not applied), the guild chat channels `FUN_14057b840` joins, and every method not listed in
@@ -91,6 +92,19 @@ pub struct GuildTables {
     pub permissions: Vec<GuildPermission>,
     /// `GuildStandardPart.tbl`'s `ID`s (`FUN_140202860`).
     pub standard_parts: std::collections::HashSet<u32>,
+    /// `GuildStandardPart.tbl` in row order, for the banner icon lists.
+    pub standard_part_rows: Vec<GuildStandardPartRow>,
+}
+
+/// A `GuildStandardPart.tbl` row, as `FUN_14075c660` reads it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuildStandardPartRow {
+    /// `ID` (`+0x00`).
+    pub id: u32,
+    /// `guildStandardPartTypeEnum` (`+0x04`).
+    pub part_type: u32,
+    /// `localizedTextIdName` (`+0x08`) as text.
+    pub name: String,
 }
 
 /// The guild list, in descending id order.
@@ -599,8 +613,24 @@ impl ApiModule for GuildLib {
         )?;
         t.set("GetPermissions", lua.create_function(|lua, kind: f64| get_permissions(lua, kind as i64 as u32))?)?;
         t.set("Create", lua.create_function(create)?)?;
+        // 0x14075c960 / 0x14075c970 -> FUN_14075c660(L, 3 / 4).
+        t.set("GetBannerBackgroundIcons", lua.create_function(|lua, ()| banner_parts(lua, 3))?)?;
+        t.set("GetBannerForegroundIcons", lua.create_function(|lua, ()| banner_parts(lua, 4))?)?;
         Ok(t)
     }
+}
+
+/// `FUN_14075c660`: `{ idBannerPart, strName }` for each `GuildStandardPart.tbl` row of `part_type`, in row order.
+fn banner_parts(lua: &Lua, part_type: u32) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(list) };
+    for r in u.guilds().tables.standard_part_rows.iter().filter(|r| r.part_type == part_type) {
+        let e = lua.create_table()?;
+        e.set("idBannerPart", r.id)?;
+        e.set("strName", r.name.as_str())?;
+        list.raw_push(e)?;
+    }
+    Ok(list)
 }
 
 /// `GuildTypeLib` (`FUN_140695c20`): `is(value)`, whether `value` is a `Game.Guild` (`FUN_140695a60`).
