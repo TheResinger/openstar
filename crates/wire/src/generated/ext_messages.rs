@@ -6676,7 +6676,7 @@ impl Message for MailItemDeprecationAlert {
 /// Client functions: write `FUN_14007d010`; sender `FUN_1406f5fe0 (GameLib.SetCurrInputKeySet)`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SetCurrentInputKeySet {
-    /// active `CodeEnumInputSets` value (`+0x00`, stored at `world+0x7590` via `FUN_1404da540`)
+    /// active `CodeEnumInputSets` value (`+0x00`): the value `FUN_1406f5fe0` has just stored at `world+0x7590`, unchecked, sent whether or not the keyset was complete (`spec/rules/key-bindings.md` §5)
     /// Wire: 32 bits.
     pub key_set: u32,
 }
