@@ -381,3 +381,38 @@ fn the_path_action_deploys_and_scans() {
     rt.eval("t", "PlayerPathLib.PathAction()").unwrap();
     assert_eq!(requests(&units), [SUMMON_3]);
 }
+
+/// `ScientistGetScanBotUnit` (0x1406ef540): the deployed scanbot as a unit, for a Scientist only.
+#[test]
+fn scientist_scan_bot_unit() {
+    let (rt, units) = runtime();
+    player(&units);
+    rt.eval("t", "PlayerPathLib = require 'PlayerPathLib'").unwrap();
+    let get = |rt: &LuaRuntime| eval(rt, "return PlayerPathLib.ScientistGetScanBotUnit() ~= nil");
+    assert_eq!(get(&rt), ["Boolean(false)"]);
+    let m = PathInitialization { active_path: 2, path_xp: [0; 4], unlocked_paths: 0b0100, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    units.apply(&AnyMessage::ScanBotState(ScanBotState { deployed: 77, cooldown_ms: 0 }));
+    // Not a known unit yet.
+    assert_eq!(get(&rt), ["Boolean(false)"]);
+    register(&units, 77, RegisterUnitKindBody::default());
+    assert_eq!(get(&rt), ["Boolean(true)"]);
+}
+
+/// `GetPathChangeCooldownBypassCost` (`FUN_1406f11f0`): GameFormula 2366 `dataint01` Service Tokens.
+#[test]
+fn path_change_bypass_cost() {
+    use openstar_lua::openstar_rules::FormulaRow;
+    let formulas = Formulas::from_rows([(0x93e, FormulaRow { ints: [1800, 10, 0, 0, 0], ..Default::default() })]);
+    let units = Rc::new(Units::new(formulas));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    rt.eval("t", "PlayerPathLib = require('PlayerPathLib')").unwrap();
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetPathChangeCooldownBypassCost()"), ["Nil"]);
+    init(&units);
+    assert_eq!(
+        eval(&rt, "local m = PlayerPathLib.GetPathChangeCooldownBypassCost() return m:GetAmount(), m:GetMoneyType()"),
+        ["Integer(10)", "Integer(15)"]
+    );
+}

@@ -562,6 +562,30 @@ impl ApiModule for PlayerPathLib {
                 Ok(u.paths().map(|p| u.path_change_cooldown(&p) as f64))
             })?,
         )?;
+        // FUN_1406f11f0: the swap cooldown's bypass cost, GameFormula 2366 `dataint01` (0 without the row) in
+        // Service Tokens (money type 15, account currency 9); without a path manager the client returns no value,
+        // given here as nil.
+        t.set(
+            "GetPathChangeCooldownBypassCost",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|u| u.paths().is_some()) else { return Ok(None) };
+                let cost = u.formulas().int(PATH_SWAP_FORMULA, 1, 0);
+                Ok(Some(crate::money::Money::account(SERVICE_TOKENS, i64::from(cost))))
+            })?,
+        )?;
+        // 0x1406ef540: the scanbot (`mgr + 0xc0`) as a unit, when there is a world player, the active path
+        // (`mgr + 0x08`) is Scientist (2) and the client knows the unit (`FUN_1403d90d0`); nil otherwise.
+        t.set(
+            "ScientistGetScanBotUnit",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let Some(p) = u.paths().filter(|p| p.active == 2 && p.scanbot != 0) else { return Ok(Value::Nil) };
+                if u.player().is_none() {
+                    return Ok(Value::Nil);
+                }
+                crate::unit::push_unit(lua, &u, p.scanbot)
+            })?,
+        )?;
         // FUN_1406f08c0: the custom name of pet customization record (0, 0) (`FUN_1403a8810(world, 0, 0)`, which
         // creates an empty record when there is none), "" when it has none; nil unless the player's active path
         // (`DAT_140c65970 + 0x08`) is Scientist (2).

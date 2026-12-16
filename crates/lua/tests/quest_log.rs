@@ -931,3 +931,17 @@ fn imbuement_quests_come_from_the_imbuement_table() {
         ["Boolean(true)", "Boolean(false)", "Boolean(false)"]
     );
 }
+
+/// `QuestLib.GetEpisode` (`FUN_140749e10`): a known episode whose state is not 0, nil otherwise.
+#[test]
+fn get_episode_by_id() {
+    let (rt, units) = runtime();
+    // Quest 100 (category 1) complete, 101 (category 2) unknown: episode 5's state is 0.
+    init(&units, &[(100, false)], &[], vec![]);
+    let get = |id: u32| eval(&rt, &format!("local e = QuestLib.GetEpisode({id}) return e and e:GetId() or false"));
+    // Episode 1 has no quests (state 3); 9 is not in Episode.tbl.
+    assert_eq!(get(1), ["Integer(1)"]);
+    assert_eq!(get(9), ["Boolean(false)"]);
+    assert_eq!(units.episode_state(5), 0);
+    assert_eq!(get(5), ["Boolean(false)"]);
+}
