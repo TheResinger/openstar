@@ -86,6 +86,7 @@ const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
 const INPUT_ACTION: &str = "ClientData://DB/InputAction.tbl";
+const INPUT_ACTION_CATEGORY: &str = "ClientData://DB/InputActionCategory.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
@@ -512,6 +513,13 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
                     category: t.u32(r, category),
                     display_index: t.u32(r, display),
                 })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, INPUT_ACTION_CATEGORY) {
+        if let Some([id, name]) = columns(&t, INPUT_ACTION_CATEGORY, ["ID", "localizedTextId"]) {
+            bindings.categories = (0..t.row_count)
+                .map(|r| openstar_lua::keybinding::InputActionCategory { id: t.u32(r, id), name: text(t.u32(r, name)) })
                 .collect();
         }
     }

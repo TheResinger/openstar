@@ -505,6 +505,10 @@ pub enum ClientRequest {
     PvpLeaderboard(openstar_wire::PvpLeaderboardRequest),
     /// 0x0105, from `GalacticArchiveArticle:SetViewed` (`FUN_14066c1a0`).
     ArchiveSetViewed(openstar_wire::GalacticArchiveSetViewed),
+    /// 0x0570, for a keyset the server has not sent yet (`FUN_1404d7330`; `keybinding`).
+    KeySetRequest(openstar_wire::InputKeySetRequest),
+    /// 0x0571, from `GameLib.SetCurrInputKeySet` (`FUN_1406f5fe0`).
+    SetKeySet(openstar_wire::SetCurrentInputKeySet),
 }
 
 impl Units {

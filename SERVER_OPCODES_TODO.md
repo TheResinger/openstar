@@ -404,8 +404,8 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0240` | ClientFramePerformanceStats | `C2S` | `derived` | [`0x0240-ClientFramePerformanceStats.md`](spec/protocol/0x0240-ClientFramePerformanceStats.md) |
 | [ ] | `0x0248` | SetClientOptionFlags | `C2S` | `derived` | [`0x0248-SetClientOptionFlags.md`](spec/protocol/0x0248-SetClientOptionFlags.md) |
 | [ ] | `0x03E0` | ServerConsoleCommand | `C2S` | `derived` | [`0x03E0-ServerConsoleCommand.md`](spec/protocol/0x03E0-ServerConsoleCommand.md) |
-| [ ] | `0x0570` | KeyBindingSetRequest | `C2S` | `derived` | [`0x0570-KeyBindingSetRequest.md`](spec/protocol/0x0570-KeyBindingSetRequest.md) |
-| [ ] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](spec/protocol/0x0571-SetCurrentInputKeySet.md) |
+| [x] | `0x0570` | KeyBindingSetRequest | `C2S` | `derived` | [`0x0570-KeyBindingSetRequest.md`](spec/protocol/0x0570-KeyBindingSetRequest.md) |
+| [x] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](spec/protocol/0x0571-SetCurrentInputKeySet.md) |
 | [ ] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](spec/protocol/0x063B-ClientOptionValue.md) |
 
 ## Not yet specified  (0/52 done)

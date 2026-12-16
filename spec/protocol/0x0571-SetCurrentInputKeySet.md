@@ -20,7 +20,7 @@ Persists the player's selected input keybinding set (`GameLib.CodeEnumInputSets`
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 32 | u32 | `key_set` | active `CodeEnumInputSets` value (`+0x00`, stored at `world+0x7590` via `FUN_1404da540`) |
+| 0 | 32 | u32 | `key_set` | active `CodeEnumInputSets` value (`+0x00`): the value `FUN_1406f5fe0` has just stored at `world+0x7590`, unchecked, sent whether or not the keyset was complete (`spec/rules/key-bindings.md` §5) |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32-bit IEEE 754 float; `s32` = 32-bit signed integer; `wstring` = length-prefixed UTF-16LE string (`FUN_140336040` / `FUN_140336a40`); nested `struct`s are defined in [_STRUCTS.md](_STRUCTS.md).
 

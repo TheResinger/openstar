@@ -154,6 +154,7 @@ impl Units {
             AnyMessage::QueueState(m) => self.queue_state(m),
             AnyMessage::CharacterFlagsUpdate(m) => self.character_flags_update(m),
             AnyMessage::BindPointSet(m) => self.bind_point.set(u32::from(m.bind_point_id)),
+            AnyMessage::InputKeySet(m) => self.key_set_delivered(m),
             AnyMessage::QueueJoined(m) => self.queue_joined(m),
             AnyMessage::QueueResult(m) => self.queue_result(m),
             AnyMessage::MatchReady(m) => self.match_ready(m),

@@ -310,6 +310,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::ArchiveSetViewed(m) => net.send(&m),
         ClientRequest::RequestOwnedCommodityOrders(m) => net.send(&m),
         ClientRequest::RequestCreddExchangeInfo(m) => net.send(&m),
+        ClientRequest::KeySetRequest(m) => net.send(&m),
+        ClientRequest::SetKeySet(m) => net.send(&m),
     }
 }
 

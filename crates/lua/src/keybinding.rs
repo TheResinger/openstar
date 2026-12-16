@@ -22,17 +22,23 @@
 //! `spec/rules/key-bindings.md` §4: a key named long (`param_5 = 0`: long key texts, upper-cased long modifiers), and
 //! the actions by their `InputAction.tbl` id.
 //!
+//! The keysets (`spec/rules/key-bindings.md` §5): `GetCurrInputKeySet` / `SetCurrInputKeySet` over world `+0x7590`
+//! (0x025E CharacterInitialize sets it to its `+0xd0`, 3 unless that is 4), `GetInputKeySet`, the keysets the server
+//! has sent (0x056F, world `+0x7920`) and the 0x0570 request for one it has not, `IsKeyBindable`,
+//! `GetInputActionCategories` over `InputActionCategory.tbl`, and `PauseGameActionInput` (the manager's `+0x5c`).
+//!
 //! PROVISIONAL: keys the client names through `GetKeyNameTextW` follow the player's keyboard layout; Openstar gives
 //! the US layout's names. `Order` is taken as the slot index, and `MetaKeys` as `CTRL` / `ALT` / `SHIFT` words
-//! (only `CTRL` and `ALT` occur in the data). Only the base map is loaded: the keyset file (`FUN_1404db630`) and the
-//! server's 0x056F bindings are not (the generated 0x056F codec does not decode its entries yet), nor a copy in the
-//! user's folder.
+//! (only `CTRL` and `ALT` occur in the data). Every keyset starts from the base map (`FUN_1404db630` loads only
+//! `InputMap_Base.xml`); the server's 0x056F bindings are not laid over it (the generated 0x056F codec does not
+//! decode its entries yet), nor is a copy of the map in the user's folder read.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use mlua::{Lua, Table};
 
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// The archive's base input map.
 pub const BASE_INPUT_MAP: &str = "ClientData://UI/InputMap_Base.xml";
@@ -157,13 +163,36 @@ pub struct InputAction {
 /// The binding slots the manager keeps per action (`+0x9c`, 0x1C bytes each).
 pub const BINDING_SLOTS: usize = 8;
 
-/// The actions' binding slots by name (lower case), the actions themselves and the texts to name them.
+/// `CodeEnumInputSets.Account`: the account's keyset, which the server keeps under owner 0.
+pub const KEY_SET_ACCOUNT: i32 = 3;
+/// `CodeEnumInputSets.Character`: the character's keyset, kept under the character's id.
+pub const KEY_SET_CHARACTER: i32 = 4;
+
+/// An `InputActionCategory.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputActionCategory {
+    /// `ID` (record `+0x00`).
+    pub id: u32,
+    /// `localizedTextId`'s text (record `+0x04`).
+    pub name: String,
+}
+
+/// The actions' binding slots by name (lower case), the actions themselves and the texts to name them, with the
+/// keyset state.
 #[derive(Debug, Clone, Default)]
 pub struct KeyBindings {
     actions: HashMap<String, Vec<Key>>,
     texts: KeyTexts,
     /// `InputAction.tbl` in table order.
     pub list: Vec<InputAction>,
+    /// `InputActionCategory.tbl` in table order.
+    pub categories: Vec<InputActionCategory>,
+    /// World `+0x7590`, the current keyset; `None` until 0x025E CharacterInitialize or `SetCurrInputKeySet` sets it.
+    current: Cell<Option<i32>>,
+    /// The owners (0 the account, else a character id) of the keysets 0x056F has delivered (world `+0x7920`).
+    delivered: RefCell<HashSet<u64>>,
+    /// The manager's `+0x5c`, set by `PauseGameActionInput`.
+    paused: Cell<bool>,
 }
 
 impl KeyBindings {
@@ -190,7 +219,7 @@ impl KeyBindings {
             }
             actions.insert(name.to_lowercase(), slots);
         }
-        Ok(KeyBindings { actions, texts, list: Vec::new() })
+        Ok(KeyBindings { actions, texts, ..Default::default() })
     }
 
     /// Slot `slot` of the action named `name`, if the action exists (a missing slot is unbound).
@@ -274,6 +303,85 @@ impl Units {
         self.key_bindings = bindings;
         self
     }
+
+    /// The current keyset (world `+0x7590`). PROVISIONAL: before 0x025E CharacterInitialize sets it the value is
+    /// not known; 3 (Account), what CharacterInitialize makes of any value but 4, is given.
+    pub fn input_key_set(&self) -> i32 {
+        self.key_bindings.current.get().unwrap_or(KEY_SET_ACCOUNT)
+    }
+
+    /// Whether `PauseGameActionInput(true)` holds the game's actions (the input manager's `+0x5c`).
+    pub fn game_action_input_paused(&self) -> bool {
+        self.key_bindings.paused.get()
+    }
+
+    /// The owner the server keeps `key_set` under: 0 for the account's, the character's id for the character's
+    /// (`FUN_1404db630`: `DAT_140c635f0 + 0x16a0`). `None` for the stock keysets, which the client has itself, and
+    /// for the character's while the player's character id is not known.
+    fn key_set_owner(&self, key_set: i32) -> Option<u64> {
+        match key_set {
+            KEY_SET_ACCOUNT => Some(0),
+            KEY_SET_CHARACTER => self.player_character().map(|(_, id)| id),
+            _ => None,
+        }
+    }
+
+    /// `FUN_1404db630` (+ `FUN_1404d7330` with `param_3 = 1`): loads `key_set` and says whether it is complete.
+    /// The stock keysets are the base map; the account's and the character's are complete once 0x056F has
+    /// delivered them, and otherwise 0x0570 asks for them (on every miss, as the client does) and the answer is
+    /// false. PROVISIONAL: with the character's id not yet known the character's keyset is reported incomplete
+    /// without a request.
+    pub(crate) fn load_key_set(&self, key_set: i32) -> bool {
+        if key_set != KEY_SET_ACCOUNT && key_set != KEY_SET_CHARACTER {
+            return true;
+        }
+        let Some(owner_id) = self.key_set_owner(key_set) else { return false };
+        if self.key_bindings.delivered.borrow().contains(&owner_id) {
+            return true;
+        }
+        self.push_request(ClientRequest::KeySetRequest(openstar_wire::InputKeySetRequest { owner_id }));
+        false
+    }
+
+    /// 0x025E CharacterInitialize `+0xd0` (`0x1403b6365`): kept if it is 3 or 4, else 3, and that keyset loaded
+    /// into the active list (`FUN_1404db630(world, set, _, 0)`).
+    pub(crate) fn init_input_key_set(&self, value: u32) {
+        let key_set = match value as i32 {
+            k @ (KEY_SET_ACCOUNT | KEY_SET_CHARACTER) => k,
+            _ => KEY_SET_ACCOUNT,
+        };
+        self.key_bindings.current.set(Some(key_set));
+        self.load_key_set(key_set);
+    }
+
+    /// 0x056F (`FUN_1404d7090`): caches the keyset under its owner (`FUN_1404d7130`) and, if it is the current
+    /// keyset's (3 with owner 0, 4 with the character's id), reloads it and fires `KeyBindingUpdated`.
+    /// PROVISIONAL: the generated codec reads no entries, so a message with entries is not understood and is
+    /// dropped.
+    pub(crate) fn key_set_delivered(&self, m: &openstar_wire::InputKeySet) {
+        if m.binding_count != 0 {
+            log::warn!("0x056F: {} key binding entries, which are not decoded yet; ignored", m.binding_count);
+            return;
+        }
+        self.key_bindings.delivered.borrow_mut().insert(m.owner_id);
+        let current = self.input_key_set();
+        if (current == KEY_SET_ACCOUNT || current == KEY_SET_CHARACTER)
+            && self.key_set_owner(current) == Some(m.owner_id)
+        {
+            self.fire("KeyBindingUpdated", Vec::new());
+        }
+    }
+}
+
+/// `IsKeyBindable(nCode, eModifier)` (`FUN_1406f5d00`): every key but Enter (28), the Shift, Ctrl and Alt keys
+/// (42, 54, 29, 285, 56, 312), `/` (53), and Alt-F4 (62 with modifier 4). The code is compared unsigned.
+pub fn is_key_bindable(code: u32, modifier: i32) -> bool {
+    const RESERVED: u64 = 0x0160_0400_3000_0000;
+    let reserved = (code < 0x39 && (RESERVED >> code) & 1 != 0)
+        || code == 0x11d
+        || code == 0x138
+        || (modifier == MOD_ALT as i32 && code == 0x3e);
+    !reserved
 }
 
 /// `MetaKeys` as modifier bits.
@@ -318,9 +426,16 @@ fn us_key_name(code: u32) -> Option<&'static str> {
 /// PROVISIONAL: the list's order is not known (the manager keeps three, `+0x68` / `+0x78` / `+0x88`); the table's
 /// is used. `iInputKeyLookupGroup` (record `+0x98`) is not read from the data yet and is 0.
 fn get_key_bindings(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
+    match units(lua) {
+        Some(u) => binding_list(lua, &u.key_bindings),
+        None => lua.create_table(),
+    }
+}
+
+/// `FUN_1406f5730`: the list `GetKeyBindings` and `GetInputKeySet` give. Every keyset is the base map here, so
+/// lists 0 and 2 hold the same bindings.
+fn binding_list(lua: &Lua, b: &KeyBindings) -> mlua::Result<Table> {
     let out = lua.create_table()?;
-    let Some(u) = units(lua) else { return Ok(out) };
-    let b = &u.key_bindings;
     for a in b.list.iter().filter(|a| a.category.wrapping_sub(1) & !8 != 0) {
         let t = lua.create_table()?;
         t.set("strAction", a.name.as_str())?;
@@ -342,6 +457,26 @@ fn get_key_bindings(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
         out.raw_push(t)?;
     }
     Ok(out)
+}
+
+/// `GameLib.GetInputActionCategories()` (`FUN_1406f5d90`): `{nCategoryId, strName}` for each `InputActionCategory.tbl`
+/// row in table order (`ID`, `localizedTextId`'s text) but IDs 1 and 9 (the unnamed one and Debug), numbered from 1.
+/// The table comes from the game data, not the input manager, so it is listed with or without one.
+fn get_input_action_categories(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    for c in u.key_bindings.categories.iter().filter(|c| c.id.wrapping_sub(1) & !8 != 0) {
+        let t = lua.create_table()?;
+        t.set("nCategoryId", c.id)?;
+        t.set("strName", c.name.as_str())?;
+        out.raw_push(t)?;
+    }
+    Ok(out)
+}
+
+/// `luaL_checkinteger`, as the 32-bit value the client keeps.
+fn check_int(v: f64) -> i32 {
+    v as i64 as i32
 }
 
 /// The client's 64-character buffers keep 63 characters (`FUN_1406f4bd0`, `FUN_1406f5050`).
@@ -389,5 +524,55 @@ pub(crate) fn add_keybinding_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // `FUN_1406f60c0`: keysets 0..2 are the stock `InputMap_Default1..3.xml`; only the account and character sets
     // (3, 4) can be edited.
     t.set("CanEditKeySet", lua.create_function(|_, n: f64| Ok(n as i64 > 2))?)?;
+    add_key_set_natives(lua, t)
+}
+
+/// The keyset natives (`spec/rules/key-bindings.md` §5).
+fn add_key_set_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // `0x1406f5fb0`: world `+0x7590`.
+    t.set("GetCurrInputKeySet", lua.create_function(|lua, ()| Ok(units(lua).map(|u| u.input_key_set())))?)?;
+    // `FUN_1406f5fe0`: stores the keyset unchecked, loads it into the active list, sends 0x0571 with it and returns
+    // whether the keyset was complete (false while the server's copy is still to come, then `KeyBindingUpdated`).
+    t.set(
+        "SetCurrInputKeySet",
+        lua.create_function(|lua, n: f64| {
+            let Some(u) = units(lua) else { return Ok(false) };
+            let key_set = check_int(n);
+            u.key_bindings.current.set(Some(key_set));
+            let complete = u.load_key_set(key_set);
+            u.push_request(ClientRequest::SetKeySet(openstar_wire::SetCurrentInputKeySet { key_set: key_set as u32 }));
+            Ok(complete)
+        })?,
+    )?;
+    // `FUN_1406f6060`: loads the keyset into list 2 (`FUN_1404db630(world, n, _, 2)`) and returns it shaped like
+    // `GetKeyBindings`; nothing at all while it is incomplete (the request is sent as for `SetCurrInputKeySet`).
+    t.set(
+        "GetInputKeySet",
+        lua.create_function(|lua, n: f64| {
+            let Some(u) = units(lua) else { return Ok(mlua::MultiValue::new()) };
+            if !u.load_key_set(check_int(n)) {
+                return Ok(mlua::MultiValue::new());
+            }
+            Ok(mlua::MultiValue::from_iter([mlua::Value::Table(binding_list(lua, &u.key_bindings)?)]))
+        })?,
+    )?;
+    t.set(
+        "IsKeyBindable",
+        lua.create_function(|_, (code, modifier): (f64, f64)| {
+            Ok(is_key_bindable(check_int(code) as u32, check_int(modifier)))
+        })?,
+    )?;
+    t.set("GetInputActionCategories", lua.create_function(get_input_action_categories)?)?;
+    // `FUN_1406f4b60`: the first argument's truth (`nil` and `false` are false, a missing one too) into the input
+    // manager's `+0x5c` (vtable `+0x90`, `0x1407a7760`); returns nothing.
+    t.set(
+        "PauseGameActionInput",
+        lua.create_function(|lua, v: mlua::Value| {
+            if let Some(u) = units(lua) {
+                u.key_bindings.paused.set(!matches!(v, mlua::Value::Nil | mlua::Value::Boolean(false)));
+            }
+            Ok(())
+        })?,
+    )?;
     Ok(())
 }

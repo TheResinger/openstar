@@ -106,6 +106,8 @@ impl Units {
                 self.set_character_scores(m.unknown_4f0, m.unknown_d8_to_e0[1]);
                 // `+0xd4`: the bind point (`0x1403b61fa`).
                 self.bind_point.set(u32::from(m.unknown_d4));
+                // `+0xd0`: the current keyset (world `+0x7590`, `crate::keybinding`).
+                self.init_input_key_set(m.unknown_d0);
                 // `+0xd8`: the active costume slot (`world + 0xa40`, `crate::costume`).
                 self.costume_index.set(m.unknown_d8_to_e0[0] as i32);
                 // `+0x90..+0xa0`: XP, rest XP and Elder Points (`crate::xp`).
