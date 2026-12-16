@@ -5728,6 +5728,57 @@ impl Message for GuildRenamed {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x04B1 GuildOperation (C2S).
+///
+/// Spec: `spec/protocol/0x04B1-GuildOperation.md` (status derived).
+///
+/// Client functions: write `FUN_1400915f0`; sender `FUN_14057e730, FUN_14057e7b0, FUN_14057e830, FUN_14057e8d0, FUN_14057e950, FUN_14057e9d0, FUN_14057ea50, FUN_14057ead0, FUN_14057eb50, FUN_14057ebd0, FUN_14057ec50, FUN_14057ecd0, FUN_14057ed50, FUN_14057edd0, FUN_14057efa0, FUN_14057f020, FUN_14057f8a0, FUN_14057f9a0, FUN_14057fa20, FUN_14057faa0, FUN_14057fb80, FUN_14057fc80, FUN_14057fd00, FUN_14057fd80, FUN_14057fe00, FUN_14057fe90, FUN_14057ff10, FUN_140588950, FUN_14058b030, FUN_14058ec50, FUN_14069b740, FUN_14069c7a0, FUN_14069c8a0, FUN_14069cf90, FUN_14069d0f0, FUN_14069d250`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuildOperation {
+    /// Target `(realm_id, guild_id)` (`+0x00..+0x0f`, `FUN_140085170`; `realm_id` loaded from `DAT_140c635f0 + 0x1680`)
+    pub guild: GuildIdentity,
+    /// 32-bit operation argument (`+0x10`, `FUN_140090b40`: 0-based `rank_index`, recruitment demand word, or `0`)
+    /// Wire: 32 bits.
+    pub arg_u32: u32,
+    /// 64-bit operation argument (`+0x18`, `FUN_140090b40`: permission mask, bank limit, perk ID, log filter, flags, plot index, or `0`)
+    /// Wire: 64 bits.
+    pub arg_u64: u64,
+    /// UTF-16 string argument (`+0x20`, `FUN_140336040`: member name, rank name, MOTD, note, info, rename, or empty)
+    /// Wire: a wide string.
+    pub arg_str: WString,
+    /// 6-bit operation selector (`+0x28`, `FUN_140090b40`)
+    /// Wire: 6 bits.
+    pub op: u8,
+}
+
+impl Wire for GuildOperation {
+    const MIN_BITS: usize = <GuildIdentity as Wire>::MIN_BITS + 32 + 64 + 8 + 6;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.guild.encode(w)?;
+        w.put(self.arg_u32 as u64, 32);
+        w.put(self.arg_u64, 64);
+        w.write_wstring(&self.arg_str, "GuildOperation.arg_str")?;
+        w.write_uint(self.op as u64, 6, "GuildOperation.op")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_guild = GuildIdentity::decode(r)?;
+        let f_arg_u32 = r.read_bits(32)? as u32;
+        let f_arg_u64 = r.read_bits(64)?;
+        let f_arg_str = r.read_wstring("GuildOperation.arg_str")?;
+        let f_op = r.read_bits(6)? as u8;
+        Ok(Self { guild: f_guild, arg_u32: f_arg_u32, arg_u64: f_arg_u64, arg_str: f_arg_str, op: f_op })
+    }
+}
+
+impl Message for GuildOperation {
+    const OPCODE: u16 = 0x04B1;
+    const NAME: &'static str = "GuildOperation";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x04B2 GuildActivatePerk (C2S).
 ///
 /// Spec: `spec/protocol/0x04B2-GuildActivatePerk.md` (status derived).

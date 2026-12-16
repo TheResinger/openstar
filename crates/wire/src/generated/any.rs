@@ -820,6 +820,7 @@ pub enum AnyMessage {
     GuildNameplateChange(GuildNameplateChange),
     UnitGuildNameplateChanged(UnitGuildNameplateChanged),
     GuildRenamed(GuildRenamed),
+    GuildOperation(GuildOperation),
     GuildActivatePerk(GuildActivatePerk),
     GuildRenameBankTab(GuildRenameBankTab),
     GuildPerkActivated(GuildPerkActivated),
@@ -1764,6 +1765,7 @@ impl AnyMessage {
             GuildNameplateChange::OPCODE => Self::GuildNameplateChange(GuildNameplateChange::decode(&mut r)?),
             UnitGuildNameplateChanged::OPCODE => Self::UnitGuildNameplateChanged(UnitGuildNameplateChanged::decode(&mut r)?),
             GuildRenamed::OPCODE => Self::GuildRenamed(GuildRenamed::decode(&mut r)?),
+            GuildOperation::OPCODE => Self::GuildOperation(GuildOperation::decode(&mut r)?),
             GuildActivatePerk::OPCODE => Self::GuildActivatePerk(GuildActivatePerk::decode(&mut r)?),
             GuildRenameBankTab::OPCODE => Self::GuildRenameBankTab(GuildRenameBankTab::decode(&mut r)?),
             GuildPerkActivated::OPCODE => Self::GuildPerkActivated(GuildPerkActivated::decode(&mut r)?),
@@ -2709,6 +2711,7 @@ impl AnyMessage {
             Self::GuildNameplateChange(_) => GuildNameplateChange::OPCODE,
             Self::UnitGuildNameplateChanged(_) => UnitGuildNameplateChanged::OPCODE,
             Self::GuildRenamed(_) => GuildRenamed::OPCODE,
+            Self::GuildOperation(_) => GuildOperation::OPCODE,
             Self::GuildActivatePerk(_) => GuildActivatePerk::OPCODE,
             Self::GuildRenameBankTab(_) => GuildRenameBankTab::OPCODE,
             Self::GuildPerkActivated(_) => GuildPerkActivated::OPCODE,
@@ -3651,6 +3654,7 @@ impl AnyMessage {
             Self::GuildNameplateChange(_) => GuildNameplateChange::NAME,
             Self::UnitGuildNameplateChanged(_) => UnitGuildNameplateChanged::NAME,
             Self::GuildRenamed(_) => GuildRenamed::NAME,
+            Self::GuildOperation(_) => GuildOperation::NAME,
             Self::GuildActivatePerk(_) => GuildActivatePerk::NAME,
             Self::GuildRenameBankTab(_) => GuildRenameBankTab::NAME,
             Self::GuildPerkActivated(_) => GuildPerkActivated::NAME,
@@ -4594,6 +4598,7 @@ impl AnyMessage {
             Self::GuildNameplateChange(m) => m.encode(&mut w)?,
             Self::UnitGuildNameplateChanged(m) => m.encode(&mut w)?,
             Self::GuildRenamed(m) => m.encode(&mut w)?,
+            Self::GuildOperation(m) => m.encode(&mut w)?,
             Self::GuildActivatePerk(m) => m.encode(&mut w)?,
             Self::GuildRenameBankTab(m) => m.encode(&mut w)?,
             Self::GuildPerkActivated(m) => m.encode(&mut w)?,
@@ -9582,6 +9587,12 @@ impl From<UnitGuildNameplateChanged> for AnyMessage {
 impl From<GuildRenamed> for AnyMessage {
     fn from(m: GuildRenamed) -> Self {
         Self::GuildRenamed(m)
+    }
+}
+
+impl From<GuildOperation> for AnyMessage {
+    fn from(m: GuildOperation) -> Self {
+        Self::GuildOperation(m)
     }
 }
 
