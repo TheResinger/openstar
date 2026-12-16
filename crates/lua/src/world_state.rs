@@ -33,6 +33,14 @@
 //!   `SetInteractHintArrowObject` (`FUN_140707eb0`) changes it. `GetInteractHintArrowObject` (`FUN_140708120`)
 //!   returns `{ eHintArrowType, nExtraData, objTarget }`: `objTarget` is the number 0 for types 2, 5 and 10 and the
 //!   object the id names otherwise, left out when it cannot be found.
+//! - `SetInteractHintArrowObject(obj, nExtra)` (`FUN_140707eb0`) sets it from the argument's class, tried in this
+//!   order: a challenge (7), a path mission (0), a public event (3, its id through vtable `+0x20`), a public event
+//!   objective (4), a quest (1, with the optional second argument as the extra data, -1 without it), a unit the
+//!   world knows (6; left as it is when the unit and the player are both PvP flagged, `FUN_1403b48b0`, and the
+//!   unit is hostile to the player, `FUN_14045a950` = 0); anything else gives the nav point (8) when its x, y or z
+//!   is not 0, else the server point (9) when world `+0x7f14` is set, else None (10). The extra data is 0 but for
+//!   a quest. **PROVISIONAL:** public event objectives have no Lua object here yet and the server point
+//!   (`+0x7f14`) is not modelled, so neither is ever chosen.
 //!
 //! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
 //!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
@@ -45,11 +53,11 @@
 //! the actor's `+0x398`, which `FUN_14038c060` recomputes as "no scene volume holds the actor" (`FUN_1403589f0`, a
 //! hash of 2048-unit cells of scene objects that each test containment, or `FUN_140358d20` over its bounds); without
 //! it, `SetNavPoint` goes through `FUN_14042fbc0` instead. The scene volumes are not modelled, so with a player both
-//! take the actor as outside every volume. Not yet: the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
-//! arrow's targets other than a unit (path missions, quests, public events and objectives, challenges, the nav and
-//! server points), which read as not found.
+//! take the actor as outside every volume. Not yet: the 0x00F1 flag bits 2 and 3 timers, and
+//! `GetInteractHintArrowObject`'s targets other than a unit (path missions, quests, public events and objectives,
+//! challenges, the nav and server points), which read as not found.
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use openstar_wire::{LeavePendingRemovalInstance, PendingWorldRemovalWarning, PlayerPrimeLevels, WorldSettings};
 
 use crate::ui_event::EventArg;
@@ -83,8 +91,18 @@ pub struct WorldState {
     pub hint_arrow: (u32, u32, i32),
 }
 
+/// `GameLib.CodeEnumHintType.PathMission`.
+pub const HINT_PATH_MISSION: u32 = 0;
+/// `GameLib.CodeEnumHintType.Quest`.
+pub const HINT_QUEST: u32 = 1;
+/// `GameLib.CodeEnumHintType.PublicEvent`.
+pub const HINT_PUBLIC_EVENT: u32 = 3;
 /// `GameLib.CodeEnumHintType.Unit`.
 pub const HINT_UNIT: u32 = 6;
+/// `GameLib.CodeEnumHintType.Challenge`.
+pub const HINT_CHALLENGE: u32 = 7;
+/// `GameLib.CodeEnumHintType.NavPoint`.
+pub const HINT_NAV_POINT: u32 = 8;
 /// `GameLib.CodeEnumHintType.None`.
 pub const HINT_NONE: u32 = 10;
 
@@ -132,7 +150,7 @@ impl Units {
     }
 
     /// The hint arrow's type, target id and extra data, as `SetInteractHintArrowObject` (`FUN_140707eb0`) writes
-    /// them; that native is not built yet.
+    /// them.
     pub fn set_hint_arrow(&self, kind: u32, id: u32, extra: i32) {
         self.world.borrow_mut().hint_arrow = (kind, id, extra);
     }
@@ -260,6 +278,54 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
                 _ => r.set("objTarget", 0)?,
             }
             Ok(r)
+        })?,
+    )?;
+    // FUN_140707eb0.
+    t.set(
+        "SetInteractHintArrowObject",
+        lua.create_function(|lua, (obj, extra): (Value, Option<f64>)| {
+            let Some(u) = units(lua) else { return Ok(()) };
+            let ud = match &obj {
+                Value::UserData(ud) => Some(ud),
+                _ => None,
+            };
+            let id_of = |kind: u32| -> Option<u32> {
+                let ud = ud?;
+                match kind {
+                    HINT_CHALLENGE => ud.borrow::<crate::challenge::LuaChallenge>().ok().map(|c| c.0),
+                    HINT_PATH_MISSION => ud.borrow::<crate::path_episode::LuaPathMission>().ok().map(|m| m.0),
+                    HINT_PUBLIC_EVENT => ud.borrow::<crate::public_event::LuaPublicEvent>().ok().map(|e| e.0),
+                    HINT_QUEST => ud.borrow::<crate::quest::LuaQuest>().ok().map(|q| q.0),
+                    _ => ud.borrow::<crate::unit::LuaUnit>().ok().map(|x| x.0).filter(|&id| u.get(id).is_some()),
+                }
+            };
+            let set = |kind: u32, id: u32, extra: i32| u.set_hint_arrow(kind, id, extra);
+            for kind in [HINT_CHALLENGE, HINT_PATH_MISSION, HINT_PUBLIC_EVENT] {
+                if let Some(id) = id_of(kind) {
+                    set(kind, id, 0);
+                    return Ok(());
+                }
+            }
+            if let Some(id) = id_of(HINT_QUEST) {
+                set(HINT_QUEST, id, extra.map_or(-1, |e| e as i64 as i32));
+                return Ok(());
+            }
+            if let Some(id) = id_of(HINT_UNIT) {
+                let player = u.player();
+                let refused = player.is_some_and(|p| {
+                    u.is_pvp_flagged(id)
+                        && u.is_pvp_flagged(p)
+                        && u.disposition(p, id) == openstar_rules::faction::HOSTILE
+                });
+                if !refused {
+                    set(HINT_UNIT, id, 0);
+                }
+                return Ok(());
+            }
+            let ([x, y, z], _) = u.world_state().nav_point;
+            let kind = if x != 0.0 || y != 0.0 || z != 0.0 { HINT_NAV_POINT } else { HINT_NONE };
+            set(kind, 0, 0);
+            Ok(())
         })?,
     )?;
     t.set("IsPvpServer", lua.create_function(move |lua, ()| Ok(state(lua).pvp_server))?)?;

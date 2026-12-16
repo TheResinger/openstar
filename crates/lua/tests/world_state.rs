@@ -145,3 +145,38 @@ fn the_interact_hint_arrow_starts_as_none() {
     units.set_hint_arrow(1, 5, 2);
     assert_eq!(eval(&rt, get), r#"Integer(1) Integer(2) String("nil") String("nil")"#);
 }
+
+
+#[test]
+fn setting_the_interact_hint_arrow() {
+    let (rt, units) = runtime();
+    let get = "local o = GameLib.GetInteractHintArrowObject() return o.eHintArrowType, o.nExtraData";
+    let target =
+        |id: u32| format!("return GameLib.GetInteractHintArrowObject().objTarget == GameLib.GetUnitById({id})");
+    units.insert(1, openstar_lua::UnitState::default());
+    units.set_player(Some(1));
+    units.insert(42, openstar_lua::UnitState::default());
+    eval(&rt, "GameLib.SetInteractHintArrowObject(GameLib.GetUnitById(42))");
+    assert_eq!(eval(&rt, get), "Integer(6) Integer(0)");
+    assert_eq!(eval(&rt, &target(42)), "Boolean(true)");
+
+    // A hostile unit is refused while it and the player are both PvP flagged.
+    let flagged = openstar_lua::zone::PVP_FLAGGED;
+    units.update(1, |u| u.pvp_flags = flagged);
+    let mut foe = openstar_lua::UnitState { pvp_flags: flagged, ..Default::default() };
+    foe.aggro.insert(1, 5);
+    units.insert(43, foe);
+    eval(&rt, "GameLib.SetInteractHintArrowObject(GameLib.GetUnitById(43))");
+    assert_eq!(eval(&rt, &target(42)), "Boolean(true)");
+    // Without the player's flag it is taken.
+    units.update(1, |u| u.pvp_flags = 0);
+    eval(&rt, "GameLib.SetInteractHintArrowObject(GameLib.GetUnitById(43))");
+    assert_eq!(eval(&rt, &target(43)), "Boolean(true)");
+
+    // Anything else: None, or the nav point once it is not at the origin.
+    eval(&rt, "GameLib.SetInteractHintArrowObject(nil)");
+    assert_eq!(eval(&rt, get), "Integer(10) Integer(0)");
+    eval(&rt, "GameLib.SetNavPoint({x = 1, y = 0, z = 0}, 7)");
+    eval(&rt, "GameLib.SetInteractHintArrowObject({})");
+    assert_eq!(eval(&rt, get), "Integer(8) Integer(0)");
+}
