@@ -13,6 +13,11 @@
 //! - 0x025E CharacterInitialize (`FUN_1403b5f80`) copies its bit at `+0x4f4` (`unknown_4f4`) to world `+0x751c`
 //!   (`0x1403b6234`), the realm's PvP flag; `IsPvpServer` (`0x140701310`) returns whether it is non-zero. It is
 //!   not the player's own PvP flag (`unit + 0x15a8`). Only 0x025E writes it, once per session.
+//! - 0x01B2 PlayerPrimeLevels (dispatcher case `0x1403f122c`, `spec/protocol/0x01B2-PlayerPrimeLevels.md`) replaces
+//!   the `(world id, prime level)` list at world `+0x8010` (count `+0x8018`), which world creation empties
+//!   (`FUN_1403e1400`). `GetPrimeLevelAchieved(nWorldId)` (`FUN_140708d50` -> `FUN_1403fa980`) is the first entry
+//!   for the world (1 without one), capped at the world's highest prime level
+//!   ([`Units::max_prime_level`], `FUN_140645690`'s formula).
 //! - The nav point (world `+0x7ee0..+0x7ef4`): `IsNavPointSet` (`0x140704df0`) reads the flag at `+0x7ef4`,
 //!   `ClearNavPoint` (`FUN_140705210`) zeroes the point and flag and fires `NavPointCleared`.
 //! - The interact hint arrow (world `+0x7f20` type, `+0x7f24` id, `+0x7f28` extra data): world creation
@@ -37,7 +42,7 @@
 //! server points), which read as not found.
 
 use mlua::{Lua, Table};
-use openstar_wire::{LeavePendingRemovalInstance, PendingWorldRemovalWarning, WorldSettings};
+use openstar_wire::{LeavePendingRemovalInstance, PendingWorldRemovalWarning, PlayerPrimeLevels, WorldSettings};
 
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
@@ -95,7 +100,18 @@ impl Units {
         w.forces_level_scaling = m.flags & 1 != 0;
     }
 
-    /// A world change (0x00AD): the difficulty is `None` until the next 0x00F1.
+    /// 0x01B2 PlayerPrimeLevels: the dispatcher sets the count to 0 and appends the entries (`FUN_1403705b0`).
+    pub fn set_prime_levels(&self, m: &PlayerPrimeLevels) {
+        *self.prime_levels.borrow_mut() = m.entries.iter().map(|e| (e.world_id.into(), e.level.into())).collect();
+    }
+
+    /// `FUN_1403fa980(worldId)`: the first 0x01B2 entry for the world (1 without one), at most the world's highest
+    /// prime level (0 without its `World.tbl` row).
+    pub fn prime_level_achieved(&self, world_id: u32) -> u32 {
+        let achieved = self.prime_levels.borrow().iter().find(|e| e.0 == world_id).map_or(1, |e| e.1);
+        achieved.min(self.max_prime_level(world_id))
+    }
+
     /// The hint arrow's type, target id and extra data, as `SetInteractHintArrowObject` (`FUN_140707eb0`) writes
     /// them; that native is not built yet.
     pub fn set_hint_arrow(&self, kind: u32, id: u32, extra: i32) {
@@ -107,6 +123,7 @@ impl Units {
         self.world.borrow_mut().pvp_server = pvp;
     }
 
+    /// A world change (0x00AD): the difficulty is `None` until the next 0x00F1.
     pub(crate) fn world_changed(&self) {
         self.world.borrow_mut().difficulty = DIFFICULTY_NONE;
     }
@@ -147,6 +164,13 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
     let state = |lua: &Lua| units(lua).map(|u| u.world_state()).unwrap_or_default();
     t.set("GetWorldDifficulty", lua.create_function(move |lua, ()| Ok(state(lua).difficulty))?)?;
     t.set("GetWorldPrimeLevel", lua.create_function(move |lua, ()| Ok(state(lua).prime_level))?)?;
+    // FUN_140708d50: the world id is a required integer (`FUN_140056d60`); 0 without the unit store.
+    t.set(
+        "GetPrimeLevelAchieved",
+        lua.create_function(|lua, world: f64| {
+            Ok(units(lua).map_or(0, |u| u.prime_level_achieved(world as i64 as u32)))
+        })?,
+    )?;
     t.set(
         "GetInstanceSettings",
         lua.create_function(move |lua, ()| {

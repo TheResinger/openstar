@@ -728,6 +728,14 @@ impl Arb for VanityPetUnlocked {
     }
 }
 
+impl Arb for PlayerPrimeLevels {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_entries = (0..n_count).map(|_| GroupPrimeLevel::arb(g)).collect();
+        Self { entries: f_entries }
+    }
+}
+
 impl Arb for ChatChannelJoinRequest {
     fn arb(g: &mut Gen) -> Self {
         let f_channel_type = g.uint(14) as u16;

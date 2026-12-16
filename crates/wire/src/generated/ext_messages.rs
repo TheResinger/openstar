@@ -1461,6 +1461,43 @@ impl Message for VanityPetUnlocked {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x01B2 PlayerPrimeLevels (S2C).
+///
+/// Spec: `spec/protocol/0x01B2-PlayerPrimeLevels.md` (status derived).
+///
+/// Client functions: read `FUN_14008ffb0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlayerPrimeLevels {
+    /// `count` [GroupMemberPrimeLevel](_STRUCTS.md#groupmemberprimelevel) records (`*(+0x08)`, read inline by `FUN_14008ffb0` with the same layout as `FUN_1400ad150`): `15`-bit `world_id` (`World.tbl` ID) then `16`-bit `prime_level`
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub entries: Vec<GroupPrimeLevel>,
+}
+
+impl Wire for PlayerPrimeLevels {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.entries.len(), 32, "PlayerPrimeLevels.count")?;
+        for e in self.entries.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <GroupPrimeLevel as Wire>::MIN_BITS, "PlayerPrimeLevels.count")?;
+        let mut f_entries = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_entries.push(GroupPrimeLevel::decode(r)?); }
+        Ok(Self { entries: f_entries })
+    }
+}
+
+impl Message for PlayerPrimeLevels {
+    const OPCODE: u16 = 0x01B2;
+    const NAME: &'static str = "PlayerPrimeLevels";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x01BA ChatChannelJoinRequest (C2S).
 ///
 /// Spec: `spec/protocol/0x01BA-ChatChannelJoinRequest.md` (status derived).

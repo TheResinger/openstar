@@ -712,6 +712,7 @@ pub enum AnyMessage {
     UnitTaggedByMe(UnitTaggedByMe),
     ElderPointsGained(ElderPointsGained),
     VanityPetUnlocked(VanityPetUnlocked),
+    PlayerPrimeLevels(PlayerPrimeLevels),
     ChatChannelJoinRequest(ChatChannelJoinRequest),
     ChatChannelKick(ChatChannelKick),
     ChatChannelLeave(ChatChannelLeave),
@@ -1638,6 +1639,7 @@ impl AnyMessage {
             UnitTaggedByMe::OPCODE => Self::UnitTaggedByMe(UnitTaggedByMe::decode(&mut r)?),
             ElderPointsGained::OPCODE => Self::ElderPointsGained(ElderPointsGained::decode(&mut r)?),
             VanityPetUnlocked::OPCODE => Self::VanityPetUnlocked(VanityPetUnlocked::decode(&mut r)?),
+            PlayerPrimeLevels::OPCODE => Self::PlayerPrimeLevels(PlayerPrimeLevels::decode(&mut r)?),
             ChatChannelJoinRequest::OPCODE => Self::ChatChannelJoinRequest(ChatChannelJoinRequest::decode(&mut r)?),
             ChatChannelKick::OPCODE => Self::ChatChannelKick(ChatChannelKick::decode(&mut r)?),
             ChatChannelLeave::OPCODE => Self::ChatChannelLeave(ChatChannelLeave::decode(&mut r)?),
@@ -2565,6 +2567,7 @@ impl AnyMessage {
             Self::UnitTaggedByMe(_) => UnitTaggedByMe::OPCODE,
             Self::ElderPointsGained(_) => ElderPointsGained::OPCODE,
             Self::VanityPetUnlocked(_) => VanityPetUnlocked::OPCODE,
+            Self::PlayerPrimeLevels(_) => PlayerPrimeLevels::OPCODE,
             Self::ChatChannelJoinRequest(_) => ChatChannelJoinRequest::OPCODE,
             Self::ChatChannelKick(_) => ChatChannelKick::OPCODE,
             Self::ChatChannelLeave(_) => ChatChannelLeave::OPCODE,
@@ -3489,6 +3492,7 @@ impl AnyMessage {
             Self::UnitTaggedByMe(_) => UnitTaggedByMe::NAME,
             Self::ElderPointsGained(_) => ElderPointsGained::NAME,
             Self::VanityPetUnlocked(_) => VanityPetUnlocked::NAME,
+            Self::PlayerPrimeLevels(_) => PlayerPrimeLevels::NAME,
             Self::ChatChannelJoinRequest(_) => ChatChannelJoinRequest::NAME,
             Self::ChatChannelKick(_) => ChatChannelKick::NAME,
             Self::ChatChannelLeave(_) => ChatChannelLeave::NAME,
@@ -4414,6 +4418,7 @@ impl AnyMessage {
             Self::UnitTaggedByMe(m) => m.encode(&mut w)?,
             Self::ElderPointsGained(m) => m.encode(&mut w)?,
             Self::VanityPetUnlocked(m) => m.encode(&mut w)?,
+            Self::PlayerPrimeLevels(m) => m.encode(&mut w)?,
             Self::ChatChannelJoinRequest(m) => m.encode(&mut w)?,
             Self::ChatChannelKick(m) => m.encode(&mut w)?,
             Self::ChatChannelLeave(m) => m.encode(&mut w)?,
@@ -8844,6 +8849,12 @@ impl From<ElderPointsGained> for AnyMessage {
 impl From<VanityPetUnlocked> for AnyMessage {
     fn from(m: VanityPetUnlocked) -> Self {
         Self::VanityPetUnlocked(m)
+    }
+}
+
+impl From<PlayerPrimeLevels> for AnyMessage {
+    fn from(m: PlayerPrimeLevels) -> Self {
+        Self::PlayerPrimeLevels(m)
     }
 }
 

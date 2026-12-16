@@ -167,6 +167,7 @@ impl Units {
             AnyMessage::GroupReadyCheckStarted(m) => self.group_ready_check_started(m),
             AnyMessage::GroupTargetMarkerSet(m) => self.group_target_marker_set(m),
             AnyMessage::WorldSettings(m) => self.world_settings(m),
+            AnyMessage::PlayerPrimeLevels(m) => self.set_prime_levels(m),
             AnyMessage::StanceChanged(m) => self.stance_changed(m.stance_index),
             AnyMessage::PendingWorldRemovalWarning(m) => self.pending_world_removal(m),
             AnyMessage::CancelPendingWorldRemoval0687(_) | AnyMessage::CancelPendingWorldRemoval0688(_) => {

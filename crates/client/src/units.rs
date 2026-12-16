@@ -2029,9 +2029,8 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
             WORLD,
             ["ID", "veteranTierScalingType", "rewardRotationContentId", "primeLevelOffset", "primeLevelMax"],
         ) {
-            let wanted: std::collections::HashSet<u32> = data.maps.iter().map(|m| m.world_id).collect();
+            // Every world: `GameLib.GetPrimeLevelAchieved` caps by any world's row, not only the matching maps'.
             data.worlds = (0..t.row_count)
-                .filter(|&r| wanted.contains(&t.u32(r, id)))
                 .map(|r| {
                     let row = MatchWorldRow {
                         veteran_tier_scaling_type: t.u32(r, scaling),

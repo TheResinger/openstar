@@ -9,11 +9,11 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **954** | **84.1%** (`verified`: 260, `derived`: 689, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 331, `S2C`: 623 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **860** | 90.1% of specs fully named |
+| Specified (`spec/protocol/0x*.md`) | **955** | **84.1%** (`verified`: 260, `derived`: 690, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 331, `S2C`: 624 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **861** | 90.2% of specs fully named |
 | Specs with remaining `[unproven]` / `unknown_` fields | **94** | listed below |
-| **Not yet specified** | **181** | **83** with a known world handler, sender or Lua binding; 98 other |
+| **Not yet specified** | **180** | **82** with a known world handler, sender or Lua binding; 98 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **36** | |
 
@@ -193,7 +193,7 @@ Total: **94** specified opcodes still have unproven or unknown fields.
 
 ## Unspecified Opcodes Roadmap
 
-### A. With a Known World Handler, Sender or Lua Binding (83)
+### A. With a Known World Handler, Sender or Lua Binding (82)
 
 The easiest to specify next: the client's world dispatcher case, sender call site and/or Lua API name is already known.
 
@@ -216,7 +216,6 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x019C` | `S2C` | 16 | `FUN_14008e1f0` | `FUN_1403d1c00` | - | - |
 | `0x01A6` | `S2C` | 4 | `FUN_140080c60` | `FUN_1400ea3e0` | - | - |
 | `0x01A8` | `S2C` | 16 | `FUN_14008de20` | `FUN_1403acbb0` | - | - |
-| `0x01B2` | `S2C` | 16 | `FUN_14008ffb0` | `FUN_1403705b0` | - | - |
 | `0x01EF` | `S2C` | 16 | `FUN_1400a0890` | `FUN_1405ef270` | - | - |
 | `0x025F` | `S2C` | 44 | `FUN_140095c20` | `FUN_140600e10` | - | - |
 | `0x0260` | `S2C` | 16 | `FUN_140095ce0` | `FUN_140600e10` | - | - |

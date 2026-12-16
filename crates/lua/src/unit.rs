@@ -358,6 +358,8 @@ pub struct Units {
     pub(crate) rand_state: Cell<u32>,
     /// 0x00F1's settings, the pending-removal timer and the nav point (`world_state`).
     pub(crate) world: RefCell<crate::world_state::WorldState>,
+    /// `world + 0x8010`: 0x01B2's `(world id, prime level)` records (`world_state`).
+    pub(crate) prime_levels: RefCell<Vec<(u32, u32)>>,
     /// The input actions' key bindings (`keybinding`).
     pub(crate) key_bindings: crate::keybinding::KeyBindings,
     /// The map tables (`map_zone`).
@@ -550,6 +552,7 @@ impl Units {
             pending_tutorials: RefCell::new(None),
             viewed_tutorials: RefCell::default(),
             world: RefCell::default(),
+            prime_levels: RefCell::default(),
             key_bindings: Default::default(),
             map_zones: Default::default(),
             player_position: Cell::new([0.0; 3]),

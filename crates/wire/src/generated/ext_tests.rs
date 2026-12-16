@@ -371,6 +371,11 @@ fn roundtrip_01ae_vanity_pet_unlocked() {
 }
 
 #[test]
+fn roundtrip_01b2_player_prime_levels() {
+    roundtrip::<PlayerPrimeLevels>();
+}
+
+#[test]
 fn roundtrip_01ba_chat_channel_join_request() {
     roundtrip::<ChatChannelJoinRequest>();
 }

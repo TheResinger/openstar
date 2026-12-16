@@ -120,7 +120,7 @@ pub struct ContentFinderData {
     pub maps: Vec<MatchingGameMapRow>,
     /// `MatchingGameType.tbl` by `ID`.
     pub types: HashMap<u32, MatchingGameTypeRow>,
-    /// `World.tbl` rows by `ID` (those the maps name are enough).
+    /// `World.tbl` rows by `ID` (every world: `GameLib.GetPrimeLevelAchieved` reads any).
     pub worlds: HashMap<u32, MatchWorldRow>,
     /// `VeteranTier.tbl` in table order.
     pub veteran_tiers: Vec<VeteranTierRow>,
