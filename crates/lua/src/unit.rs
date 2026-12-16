@@ -570,6 +570,8 @@ pub enum ClientRequest {
     ScanBotSummon(openstar_wire::ScanBotSummon),
     /// 0x015F, from `PlayerPathLib.PathAction` with the scanbot out (`FUN_140571200`).
     ScanBotAction(openstar_wire::ScanBotAction),
+    /// 0x0831, from `GameLib.SupportStuck` (`FUN_140700450` -> `FUN_14053bcc0`).
+    SupportStuck(openstar_wire::SupportStuck),
 }
 
 impl Units {

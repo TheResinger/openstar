@@ -111,3 +111,30 @@ fn updates_announce_a_raised_count() {
     assert_eq!(ev[0].name, "CharacterEntitlementUpdate");
     assert_eq!(units.entitlement_count(27), 2);
 }
+
+#[test]
+fn max_entitlement_count_is_the_rows_max_or_no_limit() {
+    let (rt, _units) = runtime();
+    let max = |id: &str| {
+        let code = format!(
+            "local n = require('AccountItemLib').GetMaxEntitlementCount({id}) \
+             return n == 4294967295 and 'none' or tostring(n)"
+        );
+        format!("{:?}", rt.eval("t", &code).unwrap()[0])
+    };
+    // A row's maxCount, without a world; a numeric string is converted.
+    assert_eq!(max("27"), r#"String("4")"#);
+    assert_eq!(max("'27'"), r#"String("4")"#);
+    assert_eq!(max("27.9"), r#"String("4")"#);
+    // A row with 0, no row, and a non-number (id 0): the unsigned "no limit", not -1.
+    assert_eq!(max("49"), r#"String("none")"#);
+    assert_eq!(max("99"), r#"String("none")"#);
+    assert_eq!(max("'x'"), r#"String("none")"#);
+    assert_eq!(max(""), r#"String("none")"#);
+
+    // With no store attached: no tables, so no limit.
+    let mut bare = LuaRuntime::new().unwrap();
+    bare.register(AccountItemLib::default()).unwrap();
+    let v = bare.eval("t", "return require('AccountItemLib').GetMaxEntitlementCount(27) == 4294967295").unwrap();
+    assert_eq!(format!("{:?}", v[0]), "Boolean(true)");
+}

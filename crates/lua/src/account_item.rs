@@ -8,7 +8,8 @@
 //!
 //! `GetPendingAccountItemGroups` reads the pending items `account_inventory` keeps.
 //!
-//! `GetEntitlementCount` reads the entitlements `entitlement` keeps.
+//! `GetEntitlementCount` reads the entitlements `entitlement` keeps; `GetMaxEntitlementCount` the `Entitlement.tbl`
+//! rows.
 //!
 //! Not yet: the other entitlement natives (`GetAccountEntitlement(s)`, `GetCharacterEntitlement(s)`,
 //! `GetEntitlementInfo`).
@@ -152,6 +153,24 @@ impl ApiModule for AccountItemLib {
                         object.unwrap_or(0) as u32,
                         matches!(no_entitlements, Value::Boolean(true)),
                     )
+                },
+            )?,
+        )?;
+        // FUN_1404e78d0: the static property's value alone (`reward_property`), the arguments read as for
+        // `GetStaticRewardPropertyForTier`; nil with no store.
+        t.set(
+            "GetStaticRewardPropertyValueForTier",
+            lua.create_function(
+                |lua, (tier, property, object, no_entitlements): (Option<i64>, Option<i64>, Option<i64>, Value)| {
+                    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                    Ok(crate::reward_property::static_reward_property_value(
+                        &u,
+                        tier.unwrap_or(0) as u32,
+                        property.unwrap_or(40) as u32,
+                        object.unwrap_or(0) as u32,
+                        matches!(no_entitlements, Value::Boolean(true)),
+                    )
+                    .unwrap_or(Value::Nil))
                 },
             )?,
         )?;
