@@ -477,6 +477,8 @@ pub enum ClientRequest {
     LootRollChoice(openstar_wire::LootRollChoice),
     /// 0x0173, from `GameLib.TogglePvpFlags` (`FUN_140701090`).
     TogglePvpFlags(openstar_wire::TogglePvpFlags),
+    /// 0x016F, from `GameLib.SetCurrentClassInnateAbilityIndex` (`FUN_1406f7080`).
+    SetInnateIndex(openstar_wire::SetClassInnateAbilityIndex),
     /// 0x00EC, from `GameLib.InitiateDuel` (`FUN_140701120`).
     DuelInitiate(openstar_wire::DuelInitiate),
     /// 0x00E8, from `GameLib.AcceptDuel` (`FUN_140701150`).

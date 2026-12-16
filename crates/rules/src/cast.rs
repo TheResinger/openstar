@@ -114,6 +114,9 @@ pub struct SpellCast {
     /// `Spell4Base.spell4SpellTypesIdSpellType` (descriptor `+0xfc`, from the base row's `+0x40` in
     /// `FUN_140568540`): `Spell4SpellTypes.tbl`, where 5 is `ClassAbility`.
     pub spell_type: u32,
+    /// `Spell4.globalCooldownEnum` (descriptor `+0x24`, `FUN_140568540`). `FUN_1405e7490` reads 0 and 2 as a spell
+    /// the global cooldown holds back.
+    pub global_cooldown: u32,
 }
 
 /// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
@@ -331,6 +334,7 @@ impl SpellCasts {
         let duration = column(spell4, "spellDuration")?;
         let ui_flags = column(spell4, "uiFlags")?;
         let property_flags = column(spell4, "propertyFlags")?;
+        let global_cooldown = column(spell4, "globalCooldownEnum")?;
         let icon_texts = [
             column(spell4, "localizedTextIdCasterIconSpellText")?,
             column(spell4, "localizedTextIdPrimaryTargetIconSpellText")?,
@@ -394,6 +398,7 @@ impl SpellCasts {
                     spell_duration_ms: spell4.u32(r, duration),
                     ui_flags: spell4.u32(r, ui_flags),
                     property_flags: spell4.u32(r, property_flags),
+                    global_cooldown: spell4.u32(r, global_cooldown),
                     beneficial: b.beneficial,
                     icon_text_ids: icon_texts.map(|c| spell4.u32(r, c)),
                     ability_point_cost: spell4.u32(r, point_cost),

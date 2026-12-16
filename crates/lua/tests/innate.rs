@@ -4,11 +4,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::innate::ClassInnate;
+use openstar_lua::openstar_rules::cast::{SpellCast, SpellCasts};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, SpellGo, SpellStart, SpellTargetInfo,
-    StanceChanged,
+    AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, SpellCooldown, SpellGo, SpellStart,
+    SpellTargetInfo, StanceChanged,
 };
+use openstar_lua::ClientRequest;
 use openstar_lua::prerequisite::{compare, PrerequisiteEntry, PrerequisiteRow};
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
@@ -25,7 +27,12 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     let units = Rc::new(
         Units::new(Formulas::from_rows([]))
             .with_class_innates(HashMap::from([(STALKER, innate), (3, ClassInnate::from_row([58586, 0, 0], [0; 3], [0; 3]))]))
-            .with_prerequisites(HashMap::from([(39778, level_at_least(6)), (39779, level_at_least(10))])),
+            .with_prerequisites(HashMap::from([(39778, level_at_least(6)), (39779, level_at_least(10))]))
+            // Tier 1's passive waits on the global cooldown (`globalCooldownEnum` 0), tier 2's does not.
+            .with_spells(SpellCasts::from_spells([
+                (45058, SpellCast::default()),
+                (46059, SpellCast { global_cooldown: 1, ..Default::default() }),
+            ])),
     );
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
@@ -124,4 +131,65 @@ fn current_innate_follows_the_stance() {
     assert_eq!(eval(&rt, ACTIVE), ["Boolean(true)"]);
     let names: Vec<_> = units.drain_ui_events().iter().map(|e| e.name).collect();
     assert_eq!(names, ["StanceChanged"]);
+}
+
+#[test]
+fn current_innate_index_and_selecting_a_tier() {
+    let (rt, units) = runtime();
+    const GET: &str = "require 'GameLib' return GameLib.GetNumClassInnateAbilitySpells(), \
+        GameLib.GetCurrentClassInnateAbilityIndex(), GameLib.GetCurrentClassInnateAbilitySpell():GetId()";
+    let set = |n: &str| eval(&rt, &format!("require 'GameLib' return GameLib.SetCurrentClassInnateAbilityIndex({n})"));
+    // No record: no tiers, index 1, spell 0 (which the store does not know, so its id is nil).
+    assert_eq!(eval(&rt, GET), ["Integer(0)", "Integer(1)", "Nil"]);
+    assert_eq!(set("2"), ["Integer(2)"]);
+    assert!(units.drain_requests().is_empty());
+
+    let m = RegisterWorldUnit {
+        unit_id: PLAYER,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::RegisterWorldUnit(m));
+    units.set_player(Some(PLAYER));
+    units.update(PLAYER, |u| {
+        u.class_id = STALKER;
+        u.level = 50;
+    });
+    // Unselected: index 4 (shown as 5) reads tier 1's passive.
+    assert_eq!(eval(&rt, GET), ["Integer(3)", "Integer(5)", "Integer(45058)"]);
+
+    let sent = |units: &Units| -> Vec<u8> {
+        units
+            .drain_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                ClientRequest::SetInnateIndex(m) => Some(m.innate_index),
+                _ => None,
+            })
+            .collect()
+    };
+    // Past the tiers, and 0 or a negative (0 stays 0, which is tier 0; -1 reads as past the tiers).
+    set("4");
+    set("-1");
+    assert_eq!(sent(&units), Vec::<u8>::new());
+    set("'1'");
+    assert_eq!(sent(&units), [0]);
+    assert_eq!(eval(&rt, GET)[1], "Integer(1)");
+    // The current tier sends nothing.
+    set("1");
+    assert_eq!(sent(&units), Vec::<u8>::new());
+
+    // While the global cooldown runs, tier 1 (its passive uses it) is refused and tier 2 is not.
+    units.set_clock(0);
+    let gcd = SpellCooldown { r#type: 0, spell4_id: 0, cooldown_id: 0, duration_ms: 1000 };
+    units.apply(&AnyMessage::SpellCooldown(gcd));
+    set("2");
+    assert_eq!(sent(&units), Vec::<u8>::new());
+    set("3");
+    assert_eq!(sent(&units), [2]);
+    units.set_clock(1000);
+    set(2.9.to_string().as_str());
+    assert_eq!(sent(&units), [1]);
+    // Tier 1's active, 46074, is not in the store: its id is nil.
+    assert_eq!(eval(&rt, GET)[1..], ["Integer(2)", "Nil"]);
 }

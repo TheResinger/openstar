@@ -87,7 +87,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0151` | RespecAmps | `C2S` | `derived` | [`0x0151-RespecAmps.md`](spec/protocol/0x0151-RespecAmps.md) |
 | [x] | `0x015A` | ResurrectRequest | `C2S` | `verified` | [`0x015A-ResurrectRequest.md`](spec/protocol/0x015A-ResurrectRequest.md) |
 | [ ] | `0x016A` | ActionBarShortcutSet | `C2S` | `verified` | [`0x016A-ActionBarShortcutSet.md`](spec/protocol/0x016A-ActionBarShortcutSet.md) |
-| [ ] | `0x016F` | SetClassInnateAbilityIndex | `C2S` | `derived` | [`0x016F-SetClassInnateAbilityIndex.md`](spec/protocol/0x016F-SetClassInnateAbilityIndex.md) |
+| [x] | `0x016F` | SetClassInnateAbilityIndex | `C2S` | `derived` | [`0x016F-SetClassInnateAbilityIndex.md`](spec/protocol/0x016F-SetClassInnateAbilityIndex.md) |
 | [x] | `0x0170` | SetIgnoreDuelRequests | `C2S` | `derived` | [`0x0170-SetIgnoreDuelRequests.md`](spec/protocol/0x0170-SetIgnoreDuelRequests.md) |
 | [x] | `0x0173` | TogglePvpFlags | `C2S` | `derived` | [`0x0173-TogglePvpFlags.md`](spec/protocol/0x0173-TogglePvpFlags.md) |
 | [ ] | `0x0174` | SetSpec | `C2S` | `verified` | [`0x0174-SetSpec.md`](spec/protocol/0x0174-SetSpec.md) |

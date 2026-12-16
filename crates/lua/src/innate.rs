@@ -5,13 +5,23 @@
 //! record: up to three `spell4IdInnateAbilityActive`s, stopping at the first 0, each with its
 //! `spell4IdInnateAbilityPassive` and `prerequisiteIdInnateAbility`. The record's vtable depends on the class's
 //! `mechanic`, which nothing here reads.
+//!
+//! The record's natives read the world without checking it; outside one they answer as with no record:
+//! - `GetNumClassInnateAbilitySpells` (`FUN_1406f6e60`): the tier count (`FUN_1405e73e0`), 0 with no record.
+//! - `GetCurrentClassInnateAbilitySpell` (`FUN_1406f6eb0`): a `Game.Spell` of the record's entry at its current
+//!   index (a passive before any selection), of spell 0 with no record.
+//! - `GetCurrentClassInnateAbilityIndex` (`0x1406f7030`): the current index plus 1, so 5 before any selection;
+//!   1 with no record.
+//! - `SetCurrentClassInnateAbilityIndex(n)` (`FUN_1406f7080` -> `FUN_1405e7490` with its send flag): `n` (a number,
+//!   or a string read as one, else 0) truncated and lowered by 1 when positive, then selected as
+//!   [`Units::set_innate_index`] says. The native returns one value without pushing one: Lua gets its argument.
 
 use std::collections::HashMap;
 
-use mlua::{Lua, Table};
+use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::buff::LuaSpell;
-use crate::unit::Units;
+use crate::unit::{units, ClientRequest, Units};
 
 /// A class's innate tiers (`FUN_1405e7330`): `+0x08` actives, `+0x14` passives, `+0x20` prerequisites.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -82,6 +92,38 @@ impl Units {
         })
     }
 
+    /// `FUN_1405e7490` with its send flag set: selects tier `index` and sends 0x016F
+    /// [`openstar_wire::SetClassInnateAbilityIndex`]. Nothing happens (false) without a record, for an index not
+    /// below the tier count (a negative one reads as past it), for a tier whose active is 0, without a player, or
+    /// while the global cooldown runs (a kind-0 entry of the player's cooldowns) when the tier's passive spell uses
+    /// it (`Spell4.globalCooldownEnum` 0 or 2). The current index answers true and sends nothing. Binding the active
+    /// onto the innate bar (`FUN_1405c7960`) is not modelled. **PROVISIONAL**: the passive is looked up in the static
+    /// spells, not the player's own copies (`FUN_1403acd90` -> `FUN_1405a5b90`); an unknown one skips the check.
+    pub fn set_innate_index(&self, index: i64) -> bool {
+        let Some(innate) = self.player_innate() else { return false };
+        let Ok(index) = usize::try_from(index) else { return false };
+        if index >= self.innate_tier_count(innate) {
+            return false;
+        }
+        if index == self.innate_index.get() {
+            return true;
+        }
+        if innate.slot(index) == 0 || self.player().and_then(|p| self.get(p)).is_none() {
+            return false;
+        }
+        let passive = innate.slot(index + 3);
+        if self.spells.get(passive).is_some_and(|s| s.global_cooldown & !2 == 0) {
+            let clock = self.clock();
+            if self.cooldowns.borrow().iter().any(|c| c.kind == 0 && c.remaining_ms(clock) > 0) {
+                return false;
+            }
+        }
+        self.innate_index.set(index);
+        let innate_index = index as u8;
+        self.push_request(ClientRequest::SetInnateIndex(openstar_wire::SetClassInnateAbilityIndex { innate_index }));
+        true
+    }
+
     /// Sets each class's innate tiers by `Class.tbl` id.
     pub fn with_class_innates(mut self, innates: HashMap<u32, ClassInnate>) -> Units {
         self.class_innates = innates;
@@ -120,4 +162,50 @@ pub(crate) fn class_innate_spells(lua: &Lua, units: Option<&Units>) -> mlua::Res
     t.set("nSpellCount", count)?;
     t.set("tSpells", spells)?;
     Ok(t)
+}
+
+/// The record's index and spell natives on `GameLib` (see the module docs).
+pub(crate) fn add_innate_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "GetNumClassInnateAbilitySpells",
+        lua.create_function(|lua, ()| {
+            let u = units(lua);
+            Ok(u.as_deref().and_then(|u| u.player_innate().map(|i| u.innate_tier_count(i))).unwrap_or(0))
+        })?,
+    )?;
+    t.set(
+        "GetCurrentClassInnateAbilitySpell",
+        lua.create_function(|lua, ()| {
+            let u = units(lua);
+            let spell = u.as_deref().and_then(|u| u.player_innate().map(|i| i.slot(u.innate_index.get())));
+            Ok(LuaSpell(spell.unwrap_or(0)))
+        })?,
+    )?;
+    t.set(
+        "GetCurrentClassInnateAbilityIndex",
+        lua.create_function(|lua, ()| {
+            let u = units(lua);
+            Ok(u.as_deref().and_then(|u| u.player_innate().map(|_| u.innate_index.get() + 1)).unwrap_or(1))
+        })?,
+    )?;
+    t.set(
+        "SetCurrentClassInnateAbilityIndex",
+        lua.create_function(|lua, args: MultiValue| {
+            let n = match args.front() {
+                Some(Value::Integer(n)) => *n as f64,
+                Some(Value::Number(n)) => *n,
+                Some(Value::String(s)) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0),
+                _ => 0.0,
+            };
+            let mut index = n as i32;
+            if index > 0 {
+                index -= 1;
+            }
+            if let Some(u) = units(lua) {
+                u.set_innate_index(i64::from(index));
+            }
+            Ok(args.into_iter().last())
+        })?,
+    )?;
+    Ok(())
 }

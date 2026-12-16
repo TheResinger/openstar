@@ -299,6 +299,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::DuelInitiate(m) => net.send(&m),
         ClientRequest::LootRollChoice(m) => net.send(&m),
         ClientRequest::TogglePvpFlags(m) => net.send(&m),
+        ClientRequest::SetInnateIndex(m) => net.send(&m),
         ClientRequest::DuelAccept(m) => net.send(&m),
         ClientRequest::DuelDecline(m) => net.send(&m),
         ClientRequest::DuelForfeit(m) => net.send(&m),
