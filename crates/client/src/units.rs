@@ -87,6 +87,8 @@ const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
 const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
 const TRADESKILL_ACHIEVEMENT_REWARD: &str = "ClientData://DB/TradeskillAchievementReward.tbl";
 const TRADESKILL_MATERIAL: &str = "ClientData://DB/TradeskillMaterial.tbl";
+const DATACUBE: &str = "ClientData://DB/Datacube.tbl";
+const DATACUBE_VOLUME: &str = "ClientData://DB/DatacubeVolume.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
@@ -233,6 +235,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
     let mut crafting = None;
+    let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
@@ -280,6 +283,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
                 crafting = Some(crafting_tables(fs, &text));
+                datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
                 for id in achievements.iter().flat_map(|(_, r)| r.texts).filter(|&id| id != 0) {
                     achievement_texts.entry(id).or_insert_with(|| text(id));
@@ -352,6 +356,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
         .with_challenge_tables(challenges)
         .with_crafting_tables(crafting.or_else(|| fs.map(|fs| crafting_tables(fs, &|_| String::new()))).unwrap_or_default())
+        .with_datacube_tables(datacubes)
         .with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
         .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
         .with_archive_tables(archive)
@@ -1505,6 +1510,56 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
             }
         }
     }
+}
+
+/// `Datacube.tbl`, `DatacubeVolume.tbl` and the `WorldZone.tbl` names (`FUN_1404a8d30`, `openstar_lua::datacube`).
+fn datacube_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::datacube::DatacubeTables {
+    use openstar_lua::datacube::{DatacubeRow, DatacubeTables, VolumeRow, LOCKED_TEXT};
+    let mut out = DatacubeTables { locked_text: text(LOCKED_TEXT), ..DatacubeTables::default() };
+    if let Some(t) = table(fs, DATACUBE) {
+        let cols = [
+            "ID", "datacubeTypeEnum", "localizedTextIdTitle", "soundEventId", "worldZoneId", "unlockCount",
+            "assetPathImage", "datacubeFactionEnum",
+        ];
+        let text_names: [String; 6] = std::array::from_fn(|i| format!("localizedTextIdText{i:02}"));
+        if let (Some([id, kind, title, sound, zone, unlock, image, faction]), Some(texts)) =
+            (columns(&t, DATACUBE, cols), columns(&t, DATACUBE, text_names.each_ref().map(String::as_str)))
+        {
+            for r in 0..t.row_count {
+                let row = DatacubeRow {
+                    kind: t.u32(r, kind),
+                    title: text(t.u32(r, title)),
+                    text: archive_texts(texts.map(|c| t.u32(r, c)), text),
+                    sound: t.u32(r, sound),
+                    zone: t.u32(r, zone),
+                    unlock_count: t.u32(r, unlock),
+                    image: t.str(r, image),
+                    faction: t.u32(r, faction),
+                };
+                out.datacubes.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, DATACUBE_VOLUME) {
+        let child_names: [String; 16] = std::array::from_fn(|i| format!("datacubeId{i:02}"));
+        if let (Some([id, name, image]), Some(children)) = (
+            columns(&t, DATACUBE_VOLUME, ["ID", "localizedTextIdName", "assetPath"]),
+            columns(&t, DATACUBE_VOLUME, child_names.each_ref().map(String::as_str)),
+        ) {
+            for r in 0..t.row_count {
+                let children =
+                    children.iter().map(|&c| t.u32(r, c)).filter(|c| out.datacubes.contains_key(c)).collect();
+                let row = VolumeRow { name: text(t.u32(r, name)), image: t.str(r, image), children };
+                out.volumes.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, WORLD_ZONE) {
+        if let Some([id, name]) = columns(&t, WORLD_ZONE, ["ID", "localizedTextIdName"]) {
+            out.zones = (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect();
+        }
+    }
+    out
 }
 
 /// `RewardTrack.tbl`'s types and milestone costs (the templates `FUN_1404d25c0` keeps) and `RewardTrackRewards.tbl`'s

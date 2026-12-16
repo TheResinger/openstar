@@ -451,7 +451,7 @@ impl Units {
                 self.professions.borrow_mut().craft = CurrentCraft::default();
                 true
             }
-            _ => false,
+            other => self.apply_datacube(other),
         }
     }
 
