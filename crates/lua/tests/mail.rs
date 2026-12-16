@@ -231,3 +231,16 @@ mod mark_read {
         assert_eq!(sent(&units), [vec![12345678901, 30]]);
     }
 }
+
+#[test]
+fn character_limits_are_the_clients_constants() {
+    let (rt, _units) = runtime();
+    let r = rt
+        .eval(
+            "t",
+            "return MailSystemLib.GetSubjectCharacterLimit(), MailSystemLib.GetRealmCharacterLimit(), \
+             MailSystemLib.GetNameCharacterLimit(), MailSystemLib.GetMessageCharacterLimit()",
+        )
+        .unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Integer(49), Integer(50), Integer(32), Integer(499)])");
+}
