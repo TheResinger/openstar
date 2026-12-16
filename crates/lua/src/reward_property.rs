@@ -24,6 +24,14 @@
 //! without entitlement modifiers (`+0x60`, `FUN_140020690`) when the fourth argument is the boolean `true`, else from
 //! the one with them (`+0x38`, `FUN_140436d70`). It answers outside the world too.
 //!
+//! `AccountItemLib.GetStaticRewardPropertyValueForTier(tier = 0, type = 40, data = 0, bNoEntitlements)`
+//! (`FUN_1404e78d0`) reads the same trees, arguments and clamp, but returns the value alone (`FUN_1403abf30`): nil
+//! when `RewardProperty.tbl` has no row `type` (`FUN_14022f2c0`); for a row whose `rewardModifierValueTypeEnum` is 0
+//! or 2 the float of `FUN_1403ac060` (the stored value when its own value type is 0 or 2, else and when absent 1.0);
+//! for 1 the integer of `FUN_1403abfe0` (the stored value when its value type is 1, else 0). For any other value
+//! type `FUN_1403abf30` returns no value; it is taken here as nil (**PROVISIONAL**: what the native then pushes is
+//! not traced).
+//!
 //! **PROVISIONAL / not modelled:** the modifier breakdowns (so `tModifiers` is always empty; the client lists
 //! `{ eOwnerType, nOwnerId, nValue }` per modifier), the deferred `UpdateRewardProperties(tChanged)` event
 //! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
@@ -221,6 +229,33 @@ pub(crate) fn static_reward_property_table(
 ) -> mlua::Result<Table> {
     let stored = units.static_reward_property(tier, property, object, !without_entitlements);
     reward_property_table(lua, units, property, stored)
+}
+
+/// A static property's value (`AccountItemLib.GetStaticRewardPropertyValueForTier`, `FUN_1404e78d0` ->
+/// `FUN_1403abf30`; module docs): a float for value types 0 and 2, an integer for 1, nil for an unknown property or
+/// another value type.
+pub(crate) fn static_reward_property_value(
+    units: &Units,
+    tier: u32,
+    property: u32,
+    object: u32,
+    without_entitlements: bool,
+) -> Option<mlua::Value> {
+    let value_type = *units.static_reward_tables.value_types.get(&property)?;
+    let stored = units.static_reward_property(tier, property, object, !without_entitlements);
+    match value_type {
+        // FUN_1403ac060.
+        0 | 2 => Some(mlua::Value::Number(match stored {
+            Some((0 | 2, v)) => f64::from(f32::from_bits(v)),
+            _ => 1.0,
+        })),
+        // FUN_1403abfe0.
+        1 => Some(mlua::Value::Integer(match stored {
+            Some((1, v)) => v.into(),
+            _ => 0,
+        })),
+        _ => None,
+    }
 }
 
 /// `FUN_1403abc00`: `{ eValueType, nValue, tModifiers }` for a property whose tree entry is `stored`.

@@ -262,3 +262,40 @@ fn the_unlocked_items_are_kept_by_costume_slot() {
     assert_eq!(eval(&rt, "return ids(1, true)"), r#"String("11 12 ")"#);
     assert_eq!(count(&rt), "Integer(2) Integer(500)");
 }
+
+#[test]
+fn a_static_reward_property_value_for_a_tier() {
+    use openstar_lua::reward_property::PremiumModifierRow as Row;
+    let (mut statics, accounts) = tables();
+    // A float property (type 0) with a tier-0 modifier only, an untouched product property (type 2) and one of an
+    // unknown value type.
+    statics.modifiers.push(Row { system: 1, property: 12, value_float: 0.5, ..Default::default() });
+    statics.value_types.extend([(12, 0), (13, 2), (14, 5)]);
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_account_item_tables(accounts)
+            .with_static_reward_tables(statics),
+    );
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AccountItemLib::default()).unwrap();
+    let read = |args: &str| {
+        let code = format!(
+            "local A = require('AccountItemLib') \
+             return select('#', A.GetStaticRewardPropertyValueForTier({args})), \
+             A.GetStaticRewardPropertyValueForTier({args})"
+        );
+        eval(&rt, &code)
+    };
+    // CostumeSlots: the integer, with the entitlement's 8 unless the fourth argument is the boolean true.
+    assert_eq!(read("0, 11"), "Integer(1) Integer(12)");
+    assert_eq!(read("1, 11, nil, true"), "Integer(1) Integer(4)");
+    assert_eq!(read("5, 11, 0, 1"), "Integer(1) Integer(12)");
+    // The float property: 1 + 0.5 at tier 0; at tier 1 no modifier (not carried), so 1.0.
+    assert_eq!(read("0, 12"), "Integer(1) Number(1.5)");
+    assert_eq!(read("1, 12"), "Integer(1) Integer(1)");
+    assert_eq!(read("0, 13"), "Integer(1) Integer(1)");
+    // No `RewardProperty.tbl` row (the default type is 40), or another value type: nil.
+    assert_eq!(read(""), "Integer(1) Nil");
+    assert_eq!(read("0, 14"), "Integer(1) Nil");
+}

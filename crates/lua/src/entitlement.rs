@@ -1,4 +1,5 @@
-//! The entitlements the account and the character hold, and `AccountItemLib.GetEntitlementCount`.
+//! The entitlements the account and the character hold, and `AccountItemLib.GetEntitlementCount` /
+//! `GetMaxEntitlementCount`.
 //!
 //! The account's counts live in the account item manager (`*(DAT_140c635f0 + 0x15d0) + 0x98`, 16-byte entries
 //! `{u64 0, u32 id, u32 count}`): 0x0968 AccountEntitlements loads them and 0x0973 AccountEntitlementUpdate
@@ -61,11 +62,16 @@ impl Units {
         if self.player().is_none() {
             return account;
         }
-        let max = match self.account_item_tables.entitlements.get(&id) {
+        account.wrapping_add(find(&e.character, id)).min(self.max_entitlement_count(id))
+    }
+
+    /// `AccountItemLib.GetMaxEntitlementCount(id)` (`FUN_1404e4fb0`): the `Entitlement.tbl` row's `maxCount` (`+0x04`,
+    /// `FUN_1401fe020`), `u32::MAX` (no limit) when there is no row or it is 0. It needs no world.
+    pub fn max_entitlement_count(&self, id: u32) -> u32 {
+        match self.account_item_tables.entitlements.get(&id) {
             Some(row) if row.max_count != 0 => row.max_count,
             _ => u32::MAX,
-        };
-        account.wrapping_add(find(&e.character, id)).min(max)
+        }
     }
 
     /// The account's own count of `id` (`mgr + 0x98`), 0 when not held.
@@ -133,12 +139,23 @@ impl Units {
 
 /// `AccountItemLib.GetEntitlementCount(id)` (`FUN_1404e4ea0`): [`Units::entitlement_count`], 0 with no store. A
 /// non-number id counts as 0.
+///
+/// `AccountItemLib.GetMaxEntitlementCount(id)` (`FUN_1404e4fb0`): [`Units::max_entitlement_count`], the id read the
+/// same way (a number, a numeric string converted, else 0; truncated). The unsigned limit becomes a Lua number, so
+/// "no limit" is 4294967295, not -1; with no store (no tables) it is that too.
 pub(crate) fn add_entitlement_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "GetEntitlementCount",
         lua.create_function(|lua, id: mlua::Value| {
             let id = crate::quest_log::number_arg(&id);
             Ok(units(lua).map_or(0, |u| u.entitlement_count(id)))
+        })?,
+    )?;
+    t.set(
+        "GetMaxEntitlementCount",
+        lua.create_function(|lua, id: mlua::Value| {
+            let id = crate::quest_log::number_arg(&id);
+            Ok(f64::from(units(lua).map_or(u32::MAX, |u| u.max_entitlement_count(id))))
         })?,
     )
 }
