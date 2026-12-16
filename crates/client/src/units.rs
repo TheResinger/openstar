@@ -354,77 +354,91 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         open_tag.len(),
         if creatures.is_some() { "loaded" } else { "missing" }
     );
-    let units = Units::with_defaults(formulas, defaults)
-        .with_spells(spells)
-        .with_effect_timings(effect_timings)
-        .with_spell_texts(spell_texts)
-        .with_cc_state_names(cc_states)
-        .with_cast_results(cast_results)
-        .with_vital_names(vitals)
-        .with_open_tag_creatures(open_tag)
-        .with_ui_texts(ui_texts)
-        .with_creature_names(creature_names)
-        .with_amp_table(fs.map(amp_table).unwrap_or_default())
-        .with_level_up_unlocks(level_up_unlocks)
-        .with_level_up_unlock_types(level_up_unlock_types)
-        .with_world_zones(world_zones)
-        .with_bind_points(bind_points)
-        .with_account_item_tables(account_items)
-        .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
-        .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
-        .with_challenge_tables(challenges)
-        .with_crafting_tables(crafting.or_else(|| fs.map(|fs| crafting_tables(fs, &|_| String::new()))).unwrap_or_default())
-        .with_datacube_tables(datacubes)
-        .with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
-        .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
-        .with_archive_tables(archive)
-        .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
-        .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
-        .with_class_innates(fs.map(class_innates).unwrap_or_default())
-        .with_costume_tables(costume_tables)
-        .with_class_names(class_names)
-        .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
-        .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
-        .with_xp_levels(fs.map(xp_levels).unwrap_or_default())
-        .with_key_bindings(key_bindings)
-        .with_map_zones(map_zones)
-        .with_path_levels(fs.map(path_levels).unwrap_or_default())
-        .with_scanbot_profiles(fs.map(scanbot_profiles).unwrap_or_default())
-        .with_path_data(path_data)
-        .with_bug_categories(bug_categories)
-        .with_ticket_tables(ticket_tables)
-        .with_guild_tables(guild_tables)
-        .with_housing_tables(housing_tables)
-        .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
-        .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
-        .with_tutorials(tutorials)
-        .with_hazards(hazards)
-        .with_shortcut_sets(fs.map(shortcut_sets).unwrap_or_default())
-        .with_taxi_nodes(taxi_nodes)
-        .with_generic_unlocks(generic_unlocks)
-        .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
-        .with_achievements(achievements)
-        .with_achievement_texts(achievement_texts)
-        .with_achievement_categories(achievement_categories)
-        .with_titles(titles.0, titles.1)
-        .with_emotes(emotes)
-        .with_chat_channels(chat_channels)
-        .with_emote_universal_commands(emote_universal)
-        .with_say_command(say_command)
-        .with_quest_data(
-            fs.map(|fs| openstar_lua::quest_log::QuestData {
-                categories: quest_categories,
-                texts: quest_texts,
-                episode_texts,
-                hubs: quest_hubs,
-                pvp_prefix: quest_pvp_prefix,
-                factions: reward_factions,
-                ..quest_tables(fs)
-            })
-                .unwrap_or_default(),
-        )
-        .with_content_finder(content_finder)
-        .with_property_rows(property_rows);
+    // In stages: each `with_*` moves the ~15 KB `Units`, and a debug build keeps every intermediate copy in the
+    // frame, so one chain of them all overflows the 1 MB main-thread stack. Each stage's closure has its own frame.
+    let units = Units::with_defaults(formulas, defaults);
+    let units = stage(units, move |u| {
+        u.with_spells(spells)
+            .with_effect_timings(effect_timings)
+            .with_spell_texts(spell_texts)
+            .with_cc_state_names(cc_states)
+            .with_cast_results(cast_results)
+            .with_vital_names(vitals)
+            .with_open_tag_creatures(open_tag)
+            .with_ui_texts(ui_texts)
+            .with_creature_names(creature_names)
+            .with_amp_table(fs.map(amp_table).unwrap_or_default())
+    });
+    let units = stage(units, move |u| {
+        u.with_level_up_unlocks(level_up_unlocks)
+            .with_level_up_unlock_types(level_up_unlock_types)
+            .with_world_zones(world_zones)
+            .with_bind_points(bind_points)
+            .with_account_item_tables(account_items)
+            .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
+            .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
+            .with_challenge_tables(challenges)
+            .with_crafting_tables(crafting.or_else(|| fs.map(|fs| crafting_tables(fs, &|_| String::new()))).unwrap_or_default())
+            .with_datacube_tables(datacubes)
+    });
+    let units = stage(units, move |u| {
+        u.with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
+            .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
+            .with_archive_tables(archive)
+            .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
+            .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
+            .with_class_innates(fs.map(class_innates).unwrap_or_default())
+            .with_costume_tables(costume_tables)
+            .with_class_names(class_names)
+            .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
+            .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
+    });
+    let units = stage(units, move |u| {
+        u.with_xp_levels(fs.map(xp_levels).unwrap_or_default())
+            .with_key_bindings(key_bindings)
+            .with_map_zones(map_zones)
+            .with_path_levels(fs.map(path_levels).unwrap_or_default())
+            .with_scanbot_profiles(fs.map(scanbot_profiles).unwrap_or_default())
+            .with_path_data(path_data)
+            .with_bug_categories(bug_categories)
+            .with_ticket_tables(ticket_tables)
+            .with_guild_tables(guild_tables)
+            .with_housing_tables(housing_tables)
+    });
+    let units = stage(units, move |u| {
+        u.with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
+            .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
+            .with_tutorials(tutorials)
+            .with_hazards(hazards)
+            .with_shortcut_sets(fs.map(shortcut_sets).unwrap_or_default())
+            .with_taxi_nodes(taxi_nodes)
+            .with_generic_unlocks(generic_unlocks)
+            .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
+            .with_achievements(achievements)
+            .with_achievement_texts(achievement_texts)
+    });
+    let units = stage(units, move |u| {
+        u.with_achievement_categories(achievement_categories)
+            .with_titles(titles.0, titles.1)
+            .with_emotes(emotes)
+            .with_chat_channels(chat_channels)
+            .with_emote_universal_commands(emote_universal)
+            .with_say_command(say_command)
+            .with_quest_data(
+                fs.map(|fs| openstar_lua::quest_log::QuestData {
+                    categories: quest_categories,
+                    texts: quest_texts,
+                    episode_texts,
+                    hubs: quest_hubs,
+                    pvp_prefix: quest_pvp_prefix,
+                    factions: reward_factions,
+                    ..quest_tables(fs)
+                })
+                    .unwrap_or_default(),
+            )
+            .with_content_finder(content_finder)
+            .with_property_rows(property_rows)
+    });
     let units = match fs.and_then(factions) {
         Some(f) => units.with_factions(f),
         None => units,
@@ -433,6 +447,11 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// Run one stage of [`load`]'s builder chain in a frame of its own.
+fn stage(units: Units, f: impl FnOnce(Units) -> Units) -> Units {
+    f(units)
 }
 
 /// `MapZone.tbl` with its worlds (`MapZoneWorldJoin.tbl`) and hexes (`MapZoneHex.tbl`), the continents' `flags`
