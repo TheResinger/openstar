@@ -494,3 +494,63 @@ fn an_episodes_completed_count_is_its_complete_records() {
     log(&rt);
     assert_eq!(eval(&rt, "return PlayerPathLib.GetCurrentEpisode():GetNumCompleted()"), ["Integer(2)"]);
 }
+
+#[test]
+fn datacube_discovery_points_at_the_zone_s_open_datacubes() {
+    use openstar_lua::datacube::{DatacubeRow, DatacubeTables};
+    use openstar_lua::openstar_wire::ZoneCompletionUpdate;
+    use openstar_lua::path_episode::WorldLocation;
+    use openstar_lua::{GameInfo, GameLib};
+    let loc = |x: f32, z: f32| WorldLocation { position: [x, 0.0, z], world: 7, phases: 1, ..Default::default() };
+    let mut d = data();
+    d.world_locations.insert(501, loc(10.0, 0.0));
+    d.world_locations.insert(502, loc(0.0, 30.0));
+    // Mission 50 (type 0x18, object 240) and 51 (type 0x10 with a discovery row, object 160): zone 40.
+    d.missions.insert(50, mission(8, 0x18, 0, "Discovery"));
+    d.missions.insert(51, mission(8, 0x10, 0, "Cartography"));
+    d.datacube_discovery_zone.insert(240, 40);
+    d.datacube_discovery_zone.insert(160, 40);
+    // Zone 40's datacubes: 1 (Exile, at 501), 2 (both, at 502), 3 (Dominion) and 4 (a chronicle), which the
+    // Exile player's map leaves out.
+    let cube = |kind, faction, world_location| DatacubeRow { kind, faction, zone: 40, world_location, ..Default::default() };
+    let mut t = DatacubeTables::default();
+    t.datacubes.insert(1, cube(0, 1, 501));
+    t.datacubes.insert(2, cube(0, 0, 502));
+    t.datacubes.insert(3, cube(0, 2, 501));
+    t.datacubes.insert(4, cube(1, 0, 501));
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_path_data(d)
+            .with_world_zones(HashMap::from([(5, ZoneRow { name: "Algoroc".into(), ..ZoneRow::default() })]))
+            .with_datacube_tables(t),
+    );
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(PlayerPathLib).unwrap();
+    rt.register(PathEpisodeLib).unwrap();
+    rt.register(PathMissionLib).unwrap();
+    let info = Rc::new(GameInfo::default());
+    info.world_id.set(7);
+    rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+    rt.eval("t", "require 'PlayerPathLib' require 'PathEpisode' require 'PathMission' Log = {}").unwrap();
+    player(&rt, &units);
+    units.set_player_position([0.0, 0.0, 0.0]);
+    let m = PathInitialization { active_path: 2, path_xp: [0; 4], unlocked_paths: 0b1111, last_change_days: 0.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    let rec = |id, complete, progress| PathMissionRecord { mission_id: id, complete, progress, state: 0 };
+    snapshot(&units, 8, vec![rec(50, false, 1), rec(51, false, 0)]);
+    current(&units, 8);
+    let ms = "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end ";
+    // The two datacubes the faction sees; 1 at 501 is the nearer, 10 m off.
+    assert_eq!(
+        eval(&rt, &format!("{ms} return m[50]:GetNumNeeded(), m[50]:GetNumCompleted(), m[50]:GetDistance(), m[51]:GetDistance()")),
+        ["Integer(2)", "Integer(1)", "Integer(10)", "Integer(10)"]
+    );
+    // Once 1 is collected, 502 is left.
+    units.apply(&AnyMessage::ZoneCompletionUpdate(ZoneCompletionUpdate { datacube_id: 1, progress_bitmask: 1 }));
+    assert_eq!(eval(&rt, &format!("{ms} return m[50]:GetDistance()")), ["Integer(30)"]);
+    // Cartography with no exploration of map zone 160 is 0, and 100 once complete.
+    assert_eq!(eval(&rt, &format!("{ms} return m[51]:GetNumCompleted(), m[51]:GetNumNeeded()")), ["Integer(0)", "Integer(100)"]);
+    snapshot(&units, 8, vec![rec(51, true, 0)]);
+    assert_eq!(eval(&rt, &format!("{ms} return m[51]:GetNumCompleted()")), ["Integer(100)"]);
+}

@@ -104,6 +104,8 @@ pub struct PathData {
     pub soldier_activate: HashMap<u32, u32>,
     /// `PathScientistCreatureInfo.tbl`: `checklistCount` (`+0x30`) by `ID`.
     pub scientist_creature_checklist: HashMap<u32, u32>,
+    /// `PathScientistDatacubeDiscovery.tbl` (`FUN_140220080`): `worldZoneId` (`+0x04`) by `ID`.
+    pub datacube_discovery_zone: HashMap<u32, u32>,
     /// `PathExplorerActivate.tbl`: the row IDs.
     pub explorer_activate: std::collections::HashSet<u32>,
     /// What `FUN_14056d330` reads from each objective table, by mission type and `objectId`: the row's `count`
@@ -375,7 +377,15 @@ impl Units {
             },
             // `PathExplorerActivate.tbl` (`FUN_14021cd80`).
             0x11 if data.explorer_activate.contains(&row.object_id) => bits,
-            0x10 | 0x12 => {
+            // Cartography: the map zone `objectId`'s explored share in percent (`FUN_140448420`, the record's slot
+            // `0xa8`: explored and total hexes), 100 once complete. PROVISIONAL: a zone without 0x01B4 counts as
+            // (0, 0), where the client's record would hold the counts of an empty bitmap.
+            0x10 if r.complete => 100,
+            0x10 => match self.zone_explored(row.object_id) {
+                (explored, total) if total != 0 => explored * 100 / total,
+                _ => 0,
+            },
+            0x12 => {
                 return Err(mlua::Error::runtime(format!(
                     "the completed count of path mission {mission} (type {}) is not implemented (client FUN_14056d0d0)",
                     row.mission_type
@@ -394,7 +404,13 @@ impl Units {
             // The area's node count (`spec/rules/paths.md` §1.4, `popcount / nodeCount`). PROVISIONAL: 0 for a
             // mission whose area the node manager does not have.
             3 | 0xf | 0x1b => self.explorer_area(row).map_or(0, |nodes| nodes.len() as u32),
-            0xd | 0x18 => {
+            // The size of the faction's datacube map for the zone of `PathScientistDatacubeDiscovery` row
+            // `objectId` (`FUN_140220080`, `FUN_1404a85e0`, the map's count at `+0x10`).
+            0x18 => match self.path_data.datacube_discovery_zone.get(&row.object_id) {
+                Some(&zone) => self.zone_datacubes(zone).count() as u32,
+                None => 0,
+            },
+            0xd => {
                 return Err(mlua::Error::runtime(format!(
                     "the needed count of path mission {mission} (type {}) is not implemented (client FUN_14056d330)",
                     row.mission_type
@@ -611,7 +627,26 @@ impl Units {
                 }
             }
             0xc => return not_built("the door's entrances or goals (FUN_14021d600, DAT_140c65978)"),
-            0x10 | 0x18 => return not_built("the zone's datacubes (FUN_1404a85e0)"),
+            // The zone of `PathScientistDatacubeDiscovery` row `objectId` (`FUN_140220080`): with a player, each of
+            // the faction's datacubes there (`FUN_1404a85e0`) not yet complete (`FUN_1404a7f50`), by its quest
+            // direction, else its location. With `nearest` and the player inside a region (`world + 0x7248`,
+            // vtable `+0x1c8` then `+0x18`), the client holds the locations back and adds them only when no quest
+            // direction gave one, which without quest directions is the same list. PROVISIONAL: that the region
+            // object at `world + 0x7248` is always there (the client returns nothing without it).
+            0x10 | 0x18 => {
+                let zone = self.path_data.datacube_discovery_zone.get(&row.object_id).copied();
+                if let Some(zone) = zone.filter(|_| self.player().is_some()) {
+                    let open: Vec<(u32, u32)> = self
+                        .zone_datacubes(zone)
+                        .filter(|&(id, _)| !self.is_datacube_complete(id))
+                        .map(|(_, c)| (c.world_location, c.quest_direction))
+                        .collect();
+                    for (l, qd) in open {
+                        Self::no_quest_direction(mission, qd)?;
+                        push(&mut out, l);
+                    }
+                }
+            }
             0x12 => return not_built("the power map's PEMP component"),
             0x15 => return not_built("the settler infrastructure manager (FUN_1403d2d60)"),
             1 => {}
