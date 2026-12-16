@@ -52,6 +52,8 @@ pub enum EventArg {
     Quest(u32),
     /// A `Game.ChatChannel` handle: (type, unique id).
     ChatChannel(u32, u64),
+    /// A `Game.PetCustomization`: (pet type, pet id).
+    PetCustomization(u32, u32),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -87,6 +89,9 @@ impl EventArg {
             EventArg::ArchiveEntry(id) => Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveEntry(id))?),
             EventArg::ChatChannel(kind, unique_id) => {
                 Value::UserData(lua.create_userdata(crate::chat::LuaChatChannel { kind, unique_id })?)
+            }
+            EventArg::PetCustomization(pet_type, pet_id) => {
+                Value::UserData(lua.create_userdata(crate::collectibles::LuaPetCustomization { pet_type, pet_id })?)
             }
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;

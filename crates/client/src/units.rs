@@ -291,7 +291,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
-                for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT, openstar_lua::recall::BIND_POINT_TEXT] {
+                for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT, openstar_lua::recall::BIND_POINT_TEXT, openstar_lua::path_episode::SCOUT_PLACE_TEXT] {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::game_command::command_text_ids() {
@@ -2021,7 +2021,39 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
         }
     }
     path_locations(fs, &mut data);
+    explorer_areas(fs, text, &mut data);
     data
+}
+
+/// `PathExplorerArea.tbl` and `PathExplorerNode.tbl`: the explorer node manager's areas (`DAT_140c65978 + 0x10`),
+/// each with its nodes in `ID` order (`openstar_lua::path_episode::PathData::explorer_areas`).
+fn explorer_areas(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
+    use openstar_lua::path_episode::ExplorerNodeRow;
+    let area_path = "ClientData://DB/PathExplorerArea.tbl";
+    let node_path = "ClientData://DB/PathExplorerNode.tbl";
+    let Some(areas) = table(fs, area_path) else { return };
+    let Some([area_id]) = columns(&areas, area_path, ["ID"]) else { return };
+    let mut by_area: HashMap<u32, Vec<ExplorerNodeRow>> =
+        (0..areas.row_count).map(|r| (areas.u32(r, area_id), Vec::new())).collect();
+    if let Some(t) = table(fs, node_path) {
+        let cols = ["ID", "pathExplorerAreaId", "worldLocation2Id", "questDirectionId", "localizedTextIdSettlerButton"];
+        if let Some([id, area, location, direction, button]) = columns(&t, node_path, cols) {
+            for r in 0..t.row_count {
+                let Some(nodes) = by_area.get_mut(&t.u32(r, area)) else { continue };
+                let button = t.u32(r, button);
+                nodes.push(ExplorerNodeRow {
+                    id: t.u32(r, id),
+                    world_location: t.u32(r, location),
+                    quest_direction: t.u32(r, direction),
+                    settler_button: (button != 0).then(|| text(button)),
+                });
+            }
+        }
+    }
+    for nodes in by_area.values_mut() {
+        nodes.sort_by_key(|n| n.id);
+    }
+    data.explorer_areas = by_area;
 }
 
 /// `WorldLocation2.tbl` and the objective tables' per-slot locations, which `PathMission:GetDistance`

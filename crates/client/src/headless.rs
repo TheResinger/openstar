@@ -218,6 +218,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     handle.select_character(ch.id);
 
     let units = Rc::new(crate::units::load(fs.as_deref()));
+    units.set_wall_clock(Rc::new(crate::wall_clock::SystemClock));
     for m in &pregame {
         units.apply_pregame(m);
     }

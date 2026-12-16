@@ -367,8 +367,8 @@ fn distance_is_to_the_nearest_location_in_the_world() {
     d.world_locations.insert(503, loc(1.0, 0.0, 0.0, 8, 1));
     d.world_locations.insert(504, loc(1.0, 0.0, 0.0, 7, 2));
     // 41 (type 9) points at all four; 42 (type 4) at its first until started, then the other three; 43 (type
-    // 0x19, a mayor) at its nearest open slot; 44 has only other-world locations; 45 (type 3) and 46 (a quest
-    // direction) are not built.
+    // 0x19, a mayor) at its nearest open slot; 44 has only other-world locations; 45 (type 3) has no area; 46 (a
+    // quest direction) is not built.
     d.missions.insert(41, PathMissionRow { world_locations: [503, 502, 504, 501], ..mission(8, 9, 0, "All") });
     d.missions.insert(42, PathMissionRow { world_locations: [502, 501, 503, 0], ..mission(8, 4, 0, "First") });
     d.missions.insert(43, mission(8, 0x19, 0, "Mayor"));
@@ -421,8 +421,8 @@ fn distance_is_to_the_nearest_location_in_the_world() {
     snapshot(&units, 8, vec![rec(41, false, 0, 0)]);
     assert_eq!(eval(&rt, &format!("{ms} return m[41]:GetDistance()")), ["Integer(5)"]);
     snapshot(&units, 8, vec![rec(45, false, 0, 0), rec(46, false, 0, 0)]);
-    let err = rt.eval("t", &format!("{ms} return m[45]:GetDistance()")).unwrap_err().to_string();
-    assert!(err.contains("FUN_14056c320"), "{err}");
+    // 45's area (`objectId` 31) is not in the explorer node manager: no next node.
+    assert_eq!(eval(&rt, &format!("{ms} return m[45]:GetDistance()")), [format!("Number({})", f64::from(f32::MAX))]);
     let err = rt.eval("t", &format!("{ms} return m[46]:GetDistance()")).unwrap_err().to_string();
     assert!(err.contains("FUN_14056cff0"), "{err}");
 }

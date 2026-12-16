@@ -26,6 +26,14 @@
 //!   not applied.
 //! - `Game.PetCustomization` has no methods yet.
 //!
+//! The pet customization records (`world + 0x7e88`, `spec/protocol/_STRUCTS.md` `PetCustomizationRecord`): one per
+//! `(pet type, pet id)`, a custom name (UTF-16, up to 31 units at `+0x08`) and four `PetFlair.tbl` slots (`u16` at
+//! `+0x48`). 0x012E PetCustomizationSnapshot (`FUN_1403a8920`) fills them and 0x012F PetCustomizationUpdate
+//! (`FUN_1403a8d60`) updates one through `FUN_1403a8810` (which creates a missing record empty), then fires
+//! `PetCustomizationUpdated` with its `Game.PetCustomization`. `PlayerPathLib.GetScannerName` reads record (0, 0).
+//! **PROVISIONAL**: a snapshot is taken to replace every record; its unlocked flair bitmap and counts
+//! (`world + 0x7e68`, `+0x7ea8`) are not kept.
+//!
 //! `PetCustomizationLib.CanCustomize(ePetType, nSpellId)` gives nothing without a first argument or for type 3;
 //! otherwise the pet customization manager's (`DAT_140c65a18`, vtable `0x140b68f98`) `+0x28`, `FUN_1404ce430`:
 //! true for type 0; for types 1 and 2 (ground mount, hoverboard) and a spell id the spell manager knows, the
@@ -33,9 +41,10 @@
 //! clear, false when any is missing; false for every other type. **PROVISIONAL**: only the tag-5 (`Mount`)
 //! spells' effects are loaded, so another spell reads as having no mount effect.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, Table, UserData};
+use openstar_wire::{PetCustomizationSnapshot, PetCustomizationUpdate};
 
 use crate::buff::LuaSpell;
 use crate::module::ApiModule;
@@ -69,7 +78,8 @@ pub struct MountData {
     pub vehicles: HashMap<u32, (u32, u32)>,
 }
 
-/// `Game.PetCustomization` (`FUN_1406b7660`): `+8` the pet type (1 mount, 2 hoverboard), `+0xc` the pet id.
+/// `Game.PetCustomization` (`FUN_1406b7660`): `+8` the pet type (0 scanbot, 1 mount, 2 hoverboard), `+0xc` the
+/// pet id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaPetCustomization {
     pub pet_type: u32,
@@ -77,6 +87,45 @@ pub struct LuaPetCustomization {
 }
 
 impl UserData for LuaPetCustomization {}
+
+/// A pet customization record (`world + 0x7e88`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PetCustomizationRecord {
+    /// The custom name (`+0x08`), "" for none.
+    pub name: String,
+    /// The `PetFlair.tbl` IDs in slots 0..3 (`+0x48`), 0 for empty.
+    pub flair: [u16; 4],
+}
+
+/// The records by `(pet type, pet id)`.
+pub type PetCustomizations = BTreeMap<(u32, u32), PetCustomizationRecord>;
+
+/// A wire record as the client stores it: the name cut to 31 UTF-16 units, each slot's low 16 bits.
+fn stored(r: &openstar_wire::PetCustomizationRecord) -> ((u32, u32), PetCustomizationRecord) {
+    let units = r.custom_name.units();
+    let name = String::from_utf16_lossy(&units[..units.len().min(31)]);
+    let flair = r.flair_slot_ids.map(|id| id as u16);
+    ((u32::from(r.pet_type), r.pet_id), PetCustomizationRecord { name, flair })
+}
+
+impl Units {
+    /// `FUN_1403a8810(world, type, id)`: the record, created empty when there is none.
+    pub fn pet_customization(&self, pet_type: u32, pet_id: u32) -> PetCustomizationRecord {
+        self.pet_customizations.borrow_mut().entry((pet_type, pet_id)).or_default().clone()
+    }
+
+    /// 0x012E (`FUN_1403a8920`): the records.
+    pub(crate) fn pet_customization_snapshot(&self, m: &PetCustomizationSnapshot) {
+        *self.pet_customizations.borrow_mut() = m.customizations.iter().map(stored).collect();
+    }
+
+    /// 0x012F (`FUN_1403a8d60`): the record's new name and slots, then `PetCustomizationUpdated(custPet)`.
+    pub(crate) fn pet_customization_update(&self, m: &PetCustomizationUpdate) {
+        let (key, record) = stored(&m.customization);
+        self.pet_customizations.borrow_mut().insert(key, record);
+        self.fire("PetCustomizationUpdated", vec![crate::ui_event::EventArg::PetCustomization(key.0, key.1)]);
+    }
+}
 
 impl Units {
     /// Sets the mount list's data.
