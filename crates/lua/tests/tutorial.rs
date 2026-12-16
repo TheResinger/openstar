@@ -105,6 +105,7 @@ fn page(page: u32, title: &str) -> TutorialPage {
         title: Some(title.into()),
         bodies: [Some(format!("{title} body")), None, Some("last".into())],
         sprites: ["Sprite1".into(), String::new(), String::new()],
+        sound: if page == 1 { 77 } else { 0 },
     }
 }
 
@@ -115,7 +116,7 @@ fn tutorial_units() -> Rc<Units> {
         (6, Tutorial { flags: 8, category: 2, pages: vec![page(0, "Hidden")] }),
         // No pages: left out, and GetTutorial gives nil.
         (7, Tutorial { flags: 0, category: 2, pages: Vec::new() }),
-        (9, Tutorial { flags: 0, category: 4, pages: vec![page(0, "Combat")] }),
+        (9, Tutorial { flags: 0, category: 4, pages: vec![page(0, "Combat"), page(1, "Blocking")] }),
     ];
     let layouts = vec![TutorialLayout { id: 3, form: "TutorialPrompt_Small".into(), flags: 0 }];
     let units = Units::new(Formulas::from_rows([])).with_tutorial_layouts(layouts);
@@ -218,4 +219,30 @@ fn visibility_flags_and_reset() {
         eval(&rt, "return GameLib.IsTutorialCategoryVisible(4), #GameLib.GetPendingTutorials()"),
         ["Boolean(true)", "Integer(0)"]
     );
+}
+
+#[test]
+fn tutorial_sounds() {
+    let mut rt = LuaRuntime::new().unwrap();
+    let units = tutorial_units();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    // Pages are 1-based; the second page of each tutorial has a sound.
+    assert_eq!(
+        eval(
+            &rt,
+            "require 'GameLib' return GameLib.HasTutorialSound(9), GameLib.HasTutorialSound(9, 2), \
+             GameLib.HasTutorialSound(9, 3), GameLib.HasTutorialSound(1, 2)"
+        ),
+        ["Boolean(false)", "Boolean(true)", "Boolean(false)", "Nil"]
+    );
+    eval(&rt, "GameLib.PlayTutorialSound(9, 1)");
+    assert_eq!(units.tutorial_sound(), None);
+    eval(&rt, "GameLib.PlayTutorialSound(9, 2)");
+    assert_eq!(units.tutorial_sound(), Some(77));
+    eval(&rt, "GameLib.StopTutorialSound()");
+    assert_eq!(units.tutorial_sound(), None);
+    // A hidden category plays nothing.
+    eval(&rt, "GameLib.ToggleTutorialVisibilityFlags(4) GameLib.PlayTutorialSound(9, 2)");
+    assert_eq!(units.tutorial_sound(), None);
 }

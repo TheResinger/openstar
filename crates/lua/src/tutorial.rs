@@ -42,8 +42,17 @@
 //! the viewed set and the characters' pending sets. **PROVISIONAL:** the client then saves the manager; nothing is
 //! saved here.
 //!
-//! Not yet: 0x0179 and its checks (`TutorialPage.tbl` flags, category visibility, minimum level, prerequisite),
-//! the `ShowTutorial` event and the tutorial sounds.
+//! **The tutorial sound**: the manager's one sound channel (`+0x60`). The page argument of the sound natives is
+//! 1-based (1 when absent, a page below 1 taken as 0, so index -1). `PlayTutorialSound(id, page)` (`FUN_1406fdaf0`
+//! -> `FUN_14043a1f0`) plays the page's `soundEventId` when the page exists, has one, and the tutorial has
+//! `flags & 2` or its category is visible; `StopTutorialSound()` (`FUN_1406fdb80`) stops the channel;
+//! `HasTutorialSound(id, page)` (`FUN_1406fdbb0`) is whether the page has a sound, nothing for an unknown tutorial.
+//! Openstar has no sound system: the playing sound is kept for the host ([`Units::tutorial_sound`]).
+//! **PROVISIONAL**: `HasTutorialSound` does not bound the page index; a page out of range gives false here, and
+//! the client's end-of-sound callback (`LAB_14043a2f0`) is not modelled, so the sound stays until stopped.
+//!
+//! Not yet: 0x0179 and its checks (`TutorialPage.tbl` flags, category visibility, minimum level, prerequisite)
+//! and the `ShowTutorial` event.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,6 +84,8 @@ pub struct TutorialPage {
     pub bodies: [Option<String>; 3],
     /// `sprite00..02`.
     pub sprites: [String; 3],
+    /// `soundEventId`.
+    pub sound: u32,
 }
 
 /// A `Tutorial.tbl` row and its pages.
@@ -151,7 +162,29 @@ fn get_tutorial(lua: &Lua, id: u32) -> mlua::Result<Value> {
     Ok(Value::Table(out))
 }
 
+/// The page index the sound natives take from their second argument (`FUN_1406fdaf0`).
+fn sound_page(page: Option<f64>) -> i64 {
+    page.map_or(1, |p| (p as i64 as i32).max(0) as i64) - 1
+}
+
+/// `FUN_14043a1f0`.
+fn play_tutorial_sound(lua: &Lua, id: u32, page: i64) {
+    let Some(u) = units(lua) else { return };
+    let Some(t) = u.tutorials.get(&id) else { return };
+    let Some(p) = usize::try_from(page).ok().and_then(|i| t.pages.get(i)).filter(|p| p.sound != 0) else { return };
+    if t.flags & 2 == 0 && visibility_flags(lua) >> (t.category & 31) & 1 == 0 {
+        return;
+    }
+    u.tutorial_sound.set(Some(p.sound));
+}
+
 impl Units {
+    /// The tutorial sound `GameLib.PlayTutorialSound` started and `StopTutorialSound` has not stopped: its
+    /// `soundEventId`.
+    pub fn tutorial_sound(&self) -> Option<u32> {
+        self.tutorial_sound.get()
+    }
+
     /// The tutorials by id.
     pub fn with_tutorials(mut self, tutorials: BTreeMap<u32, Tutorial>) -> Units {
         self.tutorials = tutorials;
@@ -175,6 +208,31 @@ pub(crate) fn add_tutorial_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set("GetTutorialsForCategory", lua.create_function(|lua, e: f64| tutorial_list(lua, e as i64 as u32))?)?;
     t.set("GetAllTutorials", lua.create_function(|lua, ()| tutorial_list(lua, 31))?)?;
     t.set("GetTutorial", lua.create_function(|lua, id: f64| get_tutorial(lua, id as i64 as u32))?)?;
+    t.set(
+        "PlayTutorialSound",
+        lua.create_function(|lua, (id, page): (f64, Option<f64>)| {
+            play_tutorial_sound(lua, id as i64 as u32, sound_page(page));
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "StopTutorialSound",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                u.tutorial_sound.set(None);
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "HasTutorialSound",
+        lua.create_function(|lua, (id, page): (f64, Option<f64>)| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(t) = u.tutorials.get(&(id as i64 as u32)) else { return Ok(None) };
+            let p = usize::try_from(sound_page(page)).ok().and_then(|i| t.pages.get(i));
+            Ok(Some(p.is_some_and(|p| p.sound != 0)))
+        })?,
+    )?;
     t.set(
         "IsTutorialNoPageAlert",
         lua.create_function(|lua, id: f64| {

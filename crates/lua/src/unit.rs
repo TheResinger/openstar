@@ -318,6 +318,8 @@ pub struct Units {
     pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
     /// The tutorial manager's tutorials (`DAT_140c658d8 + 0x08`) by id (`tutorial`).
     pub(crate) tutorials: std::collections::BTreeMap<u32, crate::tutorial::Tutorial>,
+    /// The tutorial sound playing (`DAT_140c658d8 + 0x60`): its `soundEventId` (`tutorial`).
+    pub(crate) tutorial_sound: Cell<Option<u32>>,
     /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
     pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
@@ -536,6 +538,7 @@ impl Units {
             ticket_tables: Default::default(),
             tutorial_layouts: Vec::new(),
             tutorials: Default::default(),
+            tutorial_sound: Cell::new(None),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),

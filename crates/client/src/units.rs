@@ -1423,9 +1423,9 @@ fn tutorial_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32,
     let Some(p) = table(fs, TUTORIAL_PAGE) else { return out };
     let names = [
         "tutorialId", "page", "tutorialLayoutId", "localizedTextIdTitle", "localizedTextIdBody00",
-        "localizedTextIdBody01", "localizedTextIdBody02", "sprite00", "sprite01", "sprite02",
+        "localizedTextIdBody01", "localizedTextIdBody02", "sprite00", "sprite01", "sprite02", "soundEventId",
     ];
-    let Some([tutorial, page, layout, title, b0, b1, b2, s0, s1, s2]) = columns(&p, TUTORIAL_PAGE, names) else {
+    let Some([tutorial, page, layout, title, b0, b1, b2, s0, s1, s2, sound]) = columns(&p, TUTORIAL_PAGE, names) else {
         return out;
     };
     let opt = |id: u32| (id != 0).then(|| text(id));
@@ -1437,6 +1437,7 @@ fn tutorial_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32,
             title: opt(p.u32(r, title)),
             bodies: [opt(p.u32(r, b0)), opt(p.u32(r, b1)), opt(p.u32(r, b2))],
             sprites: [p.str(r, s0), p.str(r, s1), p.str(r, s2)],
+            sound: p.u32(r, sound),
         });
     }
     for row in out.values_mut() {
