@@ -21,7 +21,7 @@ Plays one row of `CommunicatorMessages.tbl` on the player's communicator (Datach
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 15 | bits | `communicator_message_id` | `CommunicatorMessages.tbl` row ID (`+0x00`, `FUN_1401f4fa0`; ignored unless `row->flags & 1` is set) `[code][table]` |
-| 1 | 1 | bool | `skip_if_shown` | when `1` and `row->delay == 0` (`+0x04`), skips the message if `FUN_14043d3d0` reports the row was already shown or queued `[code][table]` |
+| 1 | 1 | bool | `skip_if_shown` | when `1` and `row->delay == 0` (`+0x08`), skips the message if `FUN_14043d3d0` returns non-zero: any of the row's conditions fails (world, zone, class, race, faction, reputation, level, quest states, prerequisite, an identical delayed row already waiting, or the delivery check; `quests.md` §8.2). A row with a `delay` is scheduled (`FUN_14043bd20`) without any check `[code][table]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32 bits read with the
 32-bit primitive and used as an IEEE float; nested `struct`s are in `_STRUCTS.md`. Offsets in the `unknown_<hex>` names are
