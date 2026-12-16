@@ -34,6 +34,8 @@ use crate::unit::{units, Units};
 
 /// `RewardProperty.tbl` 14, `Trading`.
 pub const TRADING: u32 = 14;
+/// `RewardProperty.tbl` 20, `MoneyTradeLimit`: `GameLib.GetMoneyTradeLimit` answers only while it is set.
+pub const MONEY_TRADE_LIMIT: u32 = 20;
 /// `RewardProperty.tbl` 33, `OmnibitCap`: the weekly Omnibit cap's multiplier.
 pub const OMNIBIT_CAP: u32 = 33;
 /// `GameFormula.tbl` row whose `dataint0` is the weekly Omnibit cap (`FUN_140006ac0`, `0x4e3`).

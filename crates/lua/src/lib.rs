@@ -41,6 +41,7 @@ pub mod ability_book;
 pub mod action_set;
 pub mod character_flags;
 mod cvars;
+pub mod player_info;
 pub mod preference;
 pub mod recall;
 pub mod reputation;

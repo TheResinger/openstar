@@ -204,6 +204,16 @@ impl ApiModule for GameLib {
                 Ok(Money { amount: held as i64, money_type, alt_type, ..Money::default() })
             })?,
         )?;
+        // FUN_1406f7d60: nil unless reward property 20 (`MoneyTradeLimit`) is an integer other than 0
+        // (FUN_1403b5040); then the credits left to trade (`world + 0x1670`).
+        t.set(
+            "GetMoneyTradeLimit",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua)
+                    .filter(|u| u.reward_property_int(crate::reward_property::MONEY_TRADE_LIMIT, 0) != 0)
+                    .map(|u| Money::credits(u.wallet().trade_limit as i64)))
+            })?,
+        )?;
         // 0x1406f72b0 -> FUN_14050e830.
         t.set(
             "GetPlayerDeathState",
@@ -245,6 +255,7 @@ impl ApiModule for GameLib {
         crate::recall::add_recall_natives(lua, &t)?;
         crate::reputation::add_reputation_natives(lua, &t)?;
         crate::taxi::add_taxi_natives(lua, &t)?;
+        crate::player_info::add_player_info_natives(lua, &t)?;
         crate::game_command::add_game_command_natives(lua, &t)?;
         crate::ability_book::add_ability_point_natives(lua, &t)?;
         crate::window::add_world_tooltip_natives(lua, &t)?;

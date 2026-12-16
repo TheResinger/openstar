@@ -23,7 +23,11 @@
 //! - `GetWorldHeroismMenaceLevel` (`0x140708e60`): `heroismMenaceLevel` of the current world's `World.tbl` row
 //!   (world `+0x7258`), 0 without one.
 //! - The nav point (world `+0x7ee0..+0x7ef4`): `IsNavPointSet` (`0x140704df0`) reads the flag at `+0x7ef4`,
-//!   `ClearNavPoint` (`FUN_140705210`) zeroes the point and flag and fires `NavPointCleared`.
+//!   `ClearNavPoint` (`FUN_140705210`) zeroes the point and flag and fires `NavPointCleared`. `GetNavPoint`
+//!   (`FUN_1407053b0` -> `FUN_140705250`) is nil while the flag is clear, else `{ tPosition = { x, y, z },
+//!   nMapZoneId, strZoneName }`: the name of the map zone with that id (`FUN_140448420` in the map-zone manager),
+//!   left out when there is none. **PROVISIONAL:** the name is also left out when the zone's object answers flag
+//!   bit 0 (vtable `+0x18`, then `+0x30`); that is taken to be `MapZone.tbl` `flags` bit 0.
 //! - The interact hint arrow (world `+0x7f20` type, `+0x7f24` id, `+0x7f28` extra data): world creation
 //!   (`FUN_1403e1400`, `0x1403e32dd`) sets type 10 (`CodeEnumHintType.None`) and zeroes the rest; only
 //!   `SetInteractHintArrowObject` (`FUN_140707eb0`) changes it. `GetInteractHintArrowObject` (`FUN_140708120`)
@@ -41,7 +45,7 @@
 //! the actor's `+0x398`, which `FUN_14038c060` recomputes as "no scene volume holds the actor" (`FUN_1403589f0`, a
 //! hash of 2048-unit cells of scene objects that each test containment, or `FUN_140358d20` over its bounds); without
 //! it, `SetNavPoint` goes through `FUN_14042fbc0` instead. The scene volumes are not modelled, so with a player both
-//! take the actor as outside every volume. Not yet: `GetNavPoint`, the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
+//! take the actor as outside every volume. Not yet: the 0x00F1 flag bits 2 and 3 timers, `SetInteractHintArrowObject` and the hint
 //! arrow's targets other than a unit (path missions, quests, public events and objectives, challenges, the nav and
 //! server points), which read as not found.
 
@@ -278,6 +282,30 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
         })?,
     )?;
     t.set("IsNavPointSet", lua.create_function(move |lua, ()| Ok(state(lua).nav_point_set))?)?;
+    // FUN_1407053b0.
+    t.set(
+        "GetNavPoint",
+        lua.create_function(move |lua, ()| {
+            let w = state(lua);
+            if !w.nav_point_set {
+                return Ok(None);
+            }
+            let ([x, y, z], zone) = w.nav_point;
+            let r = lua.create_table()?;
+            let pos = lua.create_table()?;
+            pos.set("x", x)?;
+            pos.set("y", y)?;
+            pos.set("z", z)?;
+            r.set("tPosition", pos)?;
+            r.set("nMapZoneId", zone)?;
+            let name = units(lua).and_then(|u| {
+                let z = u.map_zones().get(zone).filter(|z| z.flags & 1 == 0)?;
+                Some(z.name.clone())
+            });
+            r.set("strZoneName", name)?;
+            Ok(Some(r))
+        })?,
+    )?;
     t.set(
         "ClearNavPoint",
         lua.create_function(|lua, ()| {

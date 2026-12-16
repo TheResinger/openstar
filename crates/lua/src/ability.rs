@@ -99,6 +99,8 @@ impl Units {
         match msg {
             AnyMessage::CharacterInitialize(m) => {
                 self.set_currency_totals(&m.currency_totals);
+                // `+0x88`: `money_trade_limit` (`spec/protocol/0x025E-CharacterInitialize.md`).
+                self.set_trade_limit(m.unknown_88);
                 self.set_pvp_server(m.unknown_4f4);
                 // `+0xd4`: the bind point (`0x1403b61fa`).
                 self.bind_point.set(u32::from(m.unknown_d4));

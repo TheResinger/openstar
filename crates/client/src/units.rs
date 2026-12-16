@@ -217,6 +217,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
+    let class_names = fs.map(class_names).unwrap_or_default();
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
         match language(fs) {
@@ -265,6 +266,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::game_command::command_text_ids() {
+                    ui_texts.insert(id, text(id));
+                }
+                let class_texts = class_names.values().flat_map(|c| [c.name, c.female]);
+                for id in class_texts.chain([openstar_lua::player_info::UNKNOWN_CLASS_TEXT]).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS {
@@ -319,6 +324,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
+        .with_class_names(class_names)
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
         .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
         .with_xp_levels(fs.map(xp_levels).unwrap_or_default())
@@ -568,6 +574,16 @@ fn prerequisites(fs: &FileSystem) -> openstar_lua::prerequisite::Prerequisites {
             (t.u32(r, c[0]), PrerequisiteRow { flags: t.u32(r, c[1]), entries: [entry(0), entry(1), entry(2)] })
         })
         .collect()
+}
+
+/// `Class.tbl`'s name text ids by `ID`, for `GameLib.GetClassName`.
+fn class_names(fs: &FileSystem) -> HashMap<u32, openstar_lua::player_info::ClassNames> {
+    let Some(t) = table(fs, CLASS) else { return HashMap::new() };
+    let Some([id, name, female]) = columns(&t, CLASS, ["ID", "localizedTextId", "localizedTextIdNameFemale"]) else {
+        return HashMap::new();
+    };
+    let row = |r| openstar_lua::player_info::ClassNames { name: t.u32(r, name), female: t.u32(r, female) };
+    (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect()
 }
 
 /// `Class.tbl`'s innate ability tiers by `ID`, for `GameLib.GetClassInnateAbilitySpells`.
