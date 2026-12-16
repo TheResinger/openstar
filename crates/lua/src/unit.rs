@@ -535,6 +535,16 @@ pub enum ClientRequest {
     GroupInvite(openstar_wire::GroupInvite),
     /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
     GroupSetLootRules(openstar_wire::GroupSetLootRules),
+    /// 0x03B4, from `FriendshipLib.AddByName` (`FUN_14070d1f0`).
+    FriendshipAddByName(openstar_wire::FriendshipAddByName),
+    /// 0x03C1, from `FriendshipLib.Remove` (`FUN_14070da00`).
+    FriendshipRemove(openstar_wire::FriendshipRemoveByIdentity),
+    /// 0x03BC, from `FriendshipLib.RespondToInvite` (`FUN_1405de7a0`).
+    FriendshipInviteRespond(openstar_wire::FriendshipInviteRespond),
+    /// 0x0490, from `GuildLib.Accept` / `Decline` (`FUN_14075bcc0` / `FUN_14075bcf0`).
+    GuildInviteRespond(openstar_wire::GuildInviteRespond),
+    /// 0x0481, from `GuildLib.Create` (`FUN_14075bd20` -> `FUN_140584490`).
+    GuildCreate(openstar_wire::GuildCreate),
 }
 
 impl Units {

@@ -105,6 +105,8 @@ const DAILY_LOGIN_REWARD: &str = "ClientData://DB/DailyLoginReward.tbl";
 const BUG_SUBCATEGORY: &str = "ClientData://DB/BugSubcategory.tbl";
 const TICKET_CATEGORY: &str = "ClientData://DB/TicketCategory.tbl";
 const TICKET_SUBCATEGORY: &str = "ClientData://DB/TicketSubCategory.tbl";
+const GUILD_PERMISSION: &str = "ClientData://DB/GuildPermission.tbl";
+const GUILD_STANDARD_PART: &str = "ClientData://DB/GuildStandardPart.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
 const TUTORIAL: &str = "ClientData://DB/Tutorial.tbl";
 const TUTORIAL_PAGE: &str = "ClientData://DB/TutorialPage.tbl";
@@ -210,6 +212,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut path_data = openstar_lua::path_episode::PathData::default();
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
+    let mut guild_tables = openstar_lua::guild::GuildTables::default();
     let mut hazards = Vec::new();
     let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
@@ -256,6 +259,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 path_data = path_tables(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
+                guild_tables = guild_table_rows(fs, &text);
                 hazards = hazard_rows(fs, &text);
                 tutorials = tutorial_rows(fs, &text);
                 taxi_nodes = taxi_node_rows(fs, &text);
@@ -301,6 +305,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::generic_unlock::RESULT_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
+                let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
+                for id in guild_texts.chain([openstar_lua::friendship::UNKNOWN_REALM_TEXT]) {
                     ui_texts.insert(id, text(id));
                 }
             }
@@ -357,6 +365,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_path_data(path_data)
         .with_bug_categories(bug_categories)
         .with_ticket_tables(ticket_tables)
+        .with_guild_tables(guild_tables)
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_tutorials(tutorials)
@@ -825,6 +834,32 @@ fn bug_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<ope
             Some(openstar_lua::bug_report::BugCategory { id, name, subcategories })
         })
         .collect()
+}
+
+/// `GuildPermission.tbl` in row order with its texts, and `GuildStandardPart.tbl`'s IDs, for `GuildLib`.
+fn guild_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::guild::GuildTables {
+    let mut out = openstar_lua::guild::GuildTables::default();
+    let names =
+        ["luaVariable", "localizedTextIdName", "localizedTextIdDescription", "guildTypeEnumFlags", "displayIndex"];
+    if let Some(t) = table(fs, GUILD_PERMISSION) {
+        if let Some([lua, name, desc, flags, index]) = columns(&t, GUILD_PERMISSION, names) {
+            out.permissions = (0..t.row_count)
+                .map(|r| openstar_lua::guild::GuildPermission {
+                    lua_variable: t.str(r, lua),
+                    name: text(t.u32(r, name)),
+                    description: text(t.u32(r, desc)),
+                    type_flags: t.u32(r, flags),
+                    display_index: t.u32(r, index),
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, GUILD_STANDARD_PART) {
+        if let Some([id]) = columns(&t, GUILD_STANDARD_PART, ["ID"]) {
+            out.standard_parts = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        }
+    }
+    out
 }
 
 /// `TicketCategory.tbl` and `TicketSubCategory.tbl` with their texts, for the `PlayerTicket_*` globals.

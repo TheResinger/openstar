@@ -161,3 +161,221 @@ fn locations_are_asked_for_the_named_character_friends() {
     assert_eq!(sent[0].characters, vec![ItemCharacterIdentity { realm_id: 1, character_id: 11 }]);
     assert!(sent[0].account_friend_uuids.is_empty());
 }
+
+mod account {
+    //! The account friends and invites (0x03A3 / 0x03B0 / 0x039F / 0x03A0) and `GetAccountById` /
+    //! `GetAccountInviteById` (`FUN_14070ece0` / `FUN_14070ede0`).
+
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::openstar_wire::{
+        AccountFriendCharacter, AccountFriendEntry, AccountFriendInvite, AnyMessage, FriendshipAccountFriendsSnapshot,
+        FriendshipAccountInviteRemoved, FriendshipAccountInvitesSnapshot, FriendshipAccountRemoved, ItemCharacterIdentity,
+    };
+    use openstar_lua::zone::ZoneRow;
+    use openstar_lua::{FriendshipLib, LuaRuntime, Units};
+
+    use super::eval;
+
+    fn runtime() -> (LuaRuntime, Rc<Units>) {
+        let zones = HashMap::from([
+            (5, ZoneRow { name: String::new(), parent: 4, pvp_rules: 0 }),
+            (4, ZoneRow { name: "Thayd".into(), parent: 0, pvp_rules: 0 }),
+        ]);
+        let texts = HashMap::from([(openstar_lua::friendship::UNKNOWN_REALM_TEXT, "Unknown".to_string())]);
+        let units = Rc::new(Units::new(Formulas::from_rows([])).with_world_zones(zones).with_ui_texts(texts));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(FriendshipLib).unwrap();
+        rt.eval(
+            "t",
+            "FriendshipLib = require 'FriendshipLib' Log = {} \
+             Obj = {} \
+             for _, e in ipairs({'FriendshipAccountDataUpdate', 'FriendshipAccountFriendsRecieved', \
+                 'FriendshipAccountFriendRemoved', 'FriendshipAccountInvitesRecieved', 'FriendshipAccountInviteRemoved'}) do \
+               Obj[e] = function(_, a) Log[#Log + 1] = e .. ':' .. (type(a) == 'table' and #a or tostring(a)) end \
+               Apollo.RegisterEventHandler(e, e, Obj) \
+             end",
+        )
+        .unwrap();
+        (rt, units)
+    }
+
+    fn log(rt: &LuaRuntime) -> String {
+        rt.fire_unit_events();
+        eval(rt, "local s = table.concat(Log, ';') Log = {} return s")
+    }
+
+    fn character(id: u64, level: u32, zone: u16) -> AccountFriendCharacter {
+        AccountFriendCharacter {
+            character_name: format!("Char{id}").as_str().into(),
+            identity: ItemCharacterIdentity { realm_id: 2, character_id: id },
+            class_id: 3,
+            race_id: 1,
+            path_id: 2,
+            level,
+            world_zone_id: zone,
+            faction_id: 166,
+        }
+    }
+
+    fn friend(key: u32, uuid: u64, last_online: f32, characters: Vec<AccountFriendCharacter>) -> AccountFriendEntry {
+        AccountFriendEntry {
+            account_key: key,
+            friend_uuid: uuid,
+            public_note: "pub".into(),
+            last_online_days: last_online,
+            private_note: "priv".into(),
+            display_name: format!("Acct{key}").as_str().into(),
+            presence_state: 1,
+            characters,
+        }
+    }
+
+    #[test]
+    fn the_snapshot_fills_the_account_list() {
+        let (rt, units) = runtime();
+        let snap = FriendshipAccountFriendsSnapshot {
+            friends: vec![
+                // The second character repeats the first: only its level and zone are taken.
+                friend(10, 100, 0.0, vec![character(7, 20, 5), character(7, 25, 4)]),
+                friend(11, 101, 3.0, vec![]),
+                friend(10, 102, 0.0, vec![]),
+            ],
+        };
+        assert!(units.apply(&AnyMessage::FriendshipAccountFriendsSnapshot(snap)));
+        // The offline friend fires its data update from the constructor, before the list event; the repeated
+        // account key is skipped.
+        assert_eq!(log(&rt), r#"MultiValue([String("FriendshipAccountDataUpdate:2;FriendshipAccountFriendsRecieved:2")])"#);
+        assert_eq!(
+            eval(&rt, "local l = FriendshipLib.GetAccountList() return #l, l[1].nId, l[2].nId"),
+            "MultiValue([Integer(2), Integer(2), Integer(1)])"
+        );
+        assert_eq!(
+            eval(
+                &rt,
+                "local a = FriendshipLib.GetAccountById(1) local c = a.arCharacters[1] \
+                 return a.strCharacterName, a.strPublicNote, a.strPrivateNote, a.nPresenceState, a.fLastOnline, \
+                 #a.arCharacters, c.strCharacterName, c.nLevel, c.strWorldZone, c.strRealm, c.nFactionId, c.nRaceId"
+            ),
+            r#"MultiValue([String("Acct10"), String("pub"), String("priv"), Integer(1), Integer(0), Integer(1), String("Char7"), Integer(25), String("Thayd"), String("Unknown"), Integer(166), Integer(1)])"#
+        );
+        // Offline: presence 3, the days since, no characters.
+        assert_eq!(
+            eval(&rt, "local a = FriendshipLib.GetAccountById(2) return a.nPresenceState, a.fLastOnline, a.arCharacters"),
+            "MultiValue([Integer(3), Integer(3), Nil])"
+        );
+        assert_eq!(eval(&rt, "return FriendshipLib.GetAccountById(9)"), "MultiValue([Nil])");
+
+        assert!(units.apply(&AnyMessage::FriendshipAccountRemoved(FriendshipAccountRemoved { friend_uuid: 100 })));
+        assert_eq!(log(&rt), r#"MultiValue([String("FriendshipAccountFriendRemoved:1")])"#);
+        assert_eq!(eval(&rt, "return #FriendshipLib.GetAccountList(), FriendshipLib.GetAccountById(1)"), "MultiValue([Integer(1), Nil])");
+
+        // An empty snapshot fires nothing.
+        units.apply(&AnyMessage::FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot { friends: vec![] }));
+        assert_eq!(log(&rt), r#"MultiValue([String("")])"#);
+    }
+
+    #[test]
+    fn account_invites_and_their_removal() {
+        let (rt, units) = runtime();
+        let invite = |uuid: u64, flags: u32| AccountFriendInvite {
+            invite_uuid: uuid,
+            invite_type: 1,
+            display_name: "Stranger".into(),
+            note: "add me".into(),
+            days_until_expired: 4.5,
+            flags,
+        };
+        let snap = FriendshipAccountInvitesSnapshot { unknown_0: 0, invites: vec![invite(50, 0), invite(51, 1), invite(50, 0)] };
+        assert!(units.apply(&AnyMessage::FriendshipAccountInvitesSnapshot(snap)));
+        assert_eq!(log(&rt), r#"MultiValue([String("FriendshipAccountInvitesRecieved:2")])"#);
+        assert_eq!(
+            eval(
+                &rt,
+                "local i = FriendshipLib.GetAccountInviteById(1) \
+                 return #FriendshipLib.GetAccountInviteList(), i.strInviteType, i.strNote, i.strDisplayName, i.bIsNew, \
+                 i.fDaysUntilExpired, FriendshipLib.GetAccountInviteById(2).bIsNew"
+            ),
+            r#"MultiValue([Integer(2), Integer(1), String("add me"), String("Stranger"), Boolean(true), Number(4.5), Boolean(false)])"#
+        );
+        assert!(units.apply(&AnyMessage::FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved {
+            reason_or_unused: 0,
+            invite_uuid: 50,
+        })));
+        assert_eq!(log(&rt), r#"MultiValue([String("FriendshipAccountInviteRemoved:1")])"#);
+        assert_eq!(eval(&rt, "return FriendshipLib.GetAccountInviteById(1)"), "MultiValue([Nil])");
+    }
+}
+
+mod requests {
+    //! `AddByName` (0x03B4), `Remove` (0x03C1), `RespondToInvite` (0x03BC), `GetUnitById` and `GetSuggestedById`.
+
+    use openstar_lua::openstar_wire::{
+        AnyMessage, CharacterFriendInvite, FriendshipInvitesSnapshot, FriendshipSnapshot, ItemCharacterIdentity,
+    };
+    use openstar_lua::ClientRequest;
+
+    use super::{entry, eval, runtime};
+
+    const RESULTS: &str = "Results = {} Res = { On = function(_, n, r) Results[#Results + 1] = tostring(n) .. ':' .. r end } \
+                           Apollo.RegisterEventHandler('FriendshipResult', 'On', Res)";
+
+    #[test]
+    fn add_by_name_checks_the_note() {
+        let (rt, units) = runtime();
+        eval(&rt, RESULTS);
+        eval(&rt, "FriendshipLib.AddByName(FriendshipLib.CharacterFriendshipType_Rival, 'Bob')");
+        eval(&rt, "FriendshipLib.AddByName(0, 'Ann', 'Other', 'hello')");
+        // Type 12 allows 32 characters.
+        eval(&rt, "FriendshipLib.AddByName(0, 'Cy', nil, string.rep('x', 40))");
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                ClientRequest::FriendshipAddByName(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent.len(), 2);
+        assert_eq!((sent[0].character_name.to_string_lossy(), sent[0].realm_name.to_string_lossy(), sent[0].friendship_type), ("Bob".into(), String::new(), 3));
+        assert_eq!((sent[1].realm_name.to_string_lossy(), sent[1].note.to_string_lossy()), ("Other".into(), "hello".into()));
+        rt.fire_unit_events();
+        assert_eq!(eval(&rt, "return table.concat(Results, ';')"), r#"MultiValue([String("nil:10")])"#);
+    }
+
+    #[test]
+    fn remove_and_respond_need_a_known_entry() {
+        let (rt, units) = runtime();
+        eval(&rt, RESULTS);
+        units.apply(&AnyMessage::FriendshipSnapshot(FriendshipSnapshot { entries: vec![entry(5, 10, 0, "")] }));
+        let invite = CharacterFriendInvite {
+            invite_uuid: 77,
+            inviter: ItemCharacterIdentity { realm_id: 1, character_id: 6 },
+            character_name: "Bob".into(),
+            ..Default::default()
+        };
+        units.apply(&AnyMessage::FriendshipInvitesSnapshot(FriendshipInvitesSnapshot { invites: vec![invite] }));
+        eval(&rt, "FriendshipLib.Remove(1, 0) FriendshipLib.Remove(9, 0)");
+        eval(&rt, "FriendshipLib.RespondToInvite(2, 1) FriendshipLib.RespondToInvite(1, 1)");
+        let sent = units.drain_requests();
+        assert_eq!(sent.len(), 2);
+        match &sent[0] {
+            ClientRequest::FriendshipRemove(m) => {
+                assert_eq!(m.target, ItemCharacterIdentity { realm_id: 1, character_id: 10 });
+                assert_eq!(m.friendship_type, 0);
+            }
+            other => panic!("{other:?}"),
+        }
+        match &sent[1] {
+            ClientRequest::FriendshipInviteRespond(m) => assert_eq!((m.invite_uuid, m.response), (77, 1)),
+            other => panic!("{other:?}"),
+        }
+        rt.fire_unit_events();
+        assert_eq!(eval(&rt, "return table.concat(Results, ';')"), r#"MultiValue([String("nil:0;nil:7")])"#);
+        // The friend's character is not in view, and there are no suggested friends.
+        assert_eq!(eval(&rt, "return FriendshipLib.GetUnitById(1), FriendshipLib.GetSuggestedById(1)"), "MultiValue([Nil, Nil])");
+    }
+}

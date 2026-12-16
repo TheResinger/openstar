@@ -340,6 +340,11 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::TradeskillLearn(m) => net.send(&m),
         ClientRequest::GroupInvite(m) => net.send(&m),
         ClientRequest::GroupSetLootRules(m) => net.send(&m),
+        ClientRequest::FriendshipAddByName(m) => net.send(&m),
+        ClientRequest::FriendshipRemove(m) => net.send(&m),
+        ClientRequest::FriendshipInviteRespond(m) => net.send(&m),
+        ClientRequest::GuildInviteRespond(m) => net.send(&m),
+        ClientRequest::GuildCreate(m) => net.send(&m),
     }
 }
 
