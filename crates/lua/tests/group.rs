@@ -1,5 +1,6 @@
-//! The groups (0x0427, 0x042D, 0x0405, 0x0450, 0x0447, 0x0410, 0x0462, 0x0414, 0x042F, 0x044C), the `GroupLib` getters
-//! and its requests.
+//! The groups (0x0427, 0x042D, 0x0405, 0x0450, 0x0447, 0x0410, 0x0462, 0x0414, 0x042F, 0x044C), the invite and join
+//! requests (0x041F, 0x041D, 0x0424, 0x0456), the members' locations, prime levels and phases (0x0467, 0x0468, 0x0466,
+//! 0x0171), the `GroupLib` getters and its requests.
 
 use std::rc::Rc;
 
@@ -440,4 +441,400 @@ fn mentoring_requests_need_the_players_group() {
             ClientRequest::GroupCancelMentoring(GroupCancelMentoring { group_id: 7 }),
         ]
     );
+}
+
+// ---- The invite, join requests and the remaining GroupLib natives.
+
+use std::collections::HashMap;
+
+use openstar_lua::map_zone::MapZones;
+use openstar_lua::openstar_wire::{
+    GroupGotoInstance, GroupInviteResponse, GroupInviteResult, GroupInvited, GroupJoinRequest, GroupJoinRequested,
+    GroupLeave, GroupMemberLocation, GroupMemberPlace, GroupMemberPrimeLevels, GroupMemberStats,
+    GroupMentorAreaDialogClosed, GroupPrimeLevel, GroupReadyCheckStart, GroupRequestResponse, GroupRequestResult,
+    GroupSetFlags, GroupSetInstanceDifficulty, GroupSetMemberFlags, GroupSetMemberOrder, GroupSwapMemberOrder,
+    ItemCharacterIdentity, PlayerPhaseMasks,
+};
+use openstar_lua::player_info::ClassNames;
+use openstar_lua::{ClientRequest, GameInfo, GameLib};
+
+const EVENTS: &str = "'Group_Invited', 'Group_Invite_Result', 'Group_AcceptInvite', 'Group_DeclineInvite', \
+     'HideInstanceGameModeDialog', 'Group_JoinRequest', 'Group_Request_Result', 'Group_Operation_Result'";
+
+/// A runtime whose world 870 is open world (`World.tbl` type 0), 1000 a dungeon (type 2, which the group instance
+/// check refuses) and 2000 a type-3 instance; class 1 has the texts 10 / 11.
+fn full_runtime() -> (LuaRuntime, Rc<Units>, Rc<GameInfo>) {
+    let zones = MapZones::new(vec![], HashMap::new(), HashMap::from([(870, 0), (1000, 2), (2000, 3)]));
+    let texts = HashMap::from([(10, "Warrior".to_string()), (11, "Warrioress".to_string())]);
+    let units = Units::new(Formulas::from_rows([]))
+        .with_map_zones(zones)
+        .with_ui_texts(texts)
+        .with_class_names(HashMap::from([(1, ClassNames { name: 10, female: 11 })]));
+    let units = Rc::new(units);
+    let info = Rc::new(GameInfo::default());
+    info.world_id.set(870);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+    rt.register(GroupLib).unwrap();
+    let code = format!(
+        "require 'GroupLib' Log = {{}} Obj = {{}} \
+         for _, e in ipairs({{{EVENTS}}}) do \
+           Obj['On' .. e] = function(self, ...) local a = {{e}} for i = 1, select('#', ...) do \
+             a[#a + 1] = tostring(select(i, ...)) end Log[#Log + 1] = table.concat(a, ':') end \
+           Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end"
+    );
+    rt.eval("t", &code).unwrap();
+    (rt, units, info)
+}
+
+fn info(name: &str, class_id: u16, name_variant: u8, level: u8) -> GroupMemberInfo {
+    let name = WString::from(name);
+    GroupMemberInfo { name, faction_id: 166, race_id: 3, class_id, name_variant, level, path: 2, ..Default::default() }
+}
+
+fn invited(group_id: u64) -> AnyMessage {
+    AnyMessage::GroupInvited(GroupInvited {
+        group_id,
+        leader_index: 1,
+        inviter_index: 2,
+        members: vec![info("Ann", 1, 0, 10), info("Bea", 1, 1, 12), info("Cid", 9, 0, 14)],
+    })
+}
+
+const INVITE: &str = "local t = GroupLib.GetInvite() if not t then return nil end local s = {} \
+     for i, r in ipairs(t) do s[i] = table.concat({r.strCharacterName, r.nLevel, tostring(r.bIsLeader), \
+     r.strClassName, r.nFactionId, r.eRaceId, r.eClassId, r.ePathType}, ',') end return table.concat(s, ' ')";
+
+// 0x041F (FUN_1406021e0), GetInvite (FUN_140606150), AcceptInvite / DeclineInvite (FUN_1406019a0 / FUN_140601a50).
+#[test]
+fn invite_is_listed_leader_first_and_answered_once() {
+    let (rt, units, _) = full_runtime();
+    assert_eq!(eval(&rt, "return GroupLib.GetInvite()"), "Nil");
+    eval(&rt, "GroupLib.AcceptInvite() GroupLib.DeclineInvite()");
+    assert!(units.drain_requests().is_empty());
+    assert!(units.apply(&invited(5)));
+    assert_eq!(log(&rt), r#"String("Group_Invited:Cid")"#);
+    // The leader's row (1) first, with the female class text for variant 1; class 9 has no Class.tbl row.
+    assert_eq!(
+        eval(&rt, INVITE),
+        r#"String("Bea,12,true,Warrioress,166,3,1,2 Ann,10,false,Warrior,166,3,1,2 Cid,14,false,,166,3,9,2")"#
+    );
+    // Numbers below 3 set role bits; the others are skipped. Nothing is returned.
+    assert_eq!(eval(&rt, "return GroupLib.AcceptInvite({0, 2, 5, 'x', -1})"), "");
+    assert_eq!(log(&rt), r#"String("HideInstanceGameModeDialog Group_AcceptInvite")"#);
+    let response = |accept, roles| ClientRequest::GroupInviteResponse(GroupInviteResponse { group_id: 5, accept, roles });
+    assert_eq!(units.drain_requests(), [response(true, 0b101)]);
+    // The invite is forgotten.
+    assert_eq!(eval(&rt, "GroupLib.AcceptInvite() return GroupLib.GetInvite()"), "Nil");
+    assert!(units.drain_requests().is_empty());
+    units.apply(&invited(5));
+    log(&rt);
+    eval(&rt, "GroupLib.DeclineInvite()");
+    assert_eq!(log(&rt), r#"String("Group_DeclineInvite")"#);
+    assert_eq!(units.drain_requests(), [response(false, 0)]);
+    // A group id of 0 is no invite.
+    units.apply(&invited(0));
+    assert_eq!(eval(&rt, "return GroupLib.GetInvite()"), "Nil");
+}
+
+// 0x041D (FUN_140602180) and 0x0427 drop the invite.
+#[test]
+fn expired_invite_and_joining_drop_the_invite() {
+    let (rt, units, _) = full_runtime();
+    units.apply(&invited(5));
+    let result = |result| {
+        AnyMessage::GroupInviteResult(GroupInviteResult { group_id: 5, name: WString::from("Cid"), result })
+    };
+    units.apply(&result(1));
+    assert_ne!(eval(&rt, "return GroupLib.GetInvite()"), "Nil");
+    units.apply(&result(10));
+    assert_eq!(eval(&rt, "return GroupLib.GetInvite()"), "Nil");
+    assert_eq!(log(&rt), r#"String("Group_Invited:Cid Group_Invite_Result:Cid:1 Group_Invite_Result:Cid:10")"#);
+    units.apply(&invited(5));
+    join(&units, 7, 0x1);
+    assert_eq!(eval(&rt, "return GroupLib.GetInvite()"), "Nil");
+}
+
+// 0x0424 (inline 0x1403f051e), 0x0456 (FUN_140602240), AcceptRequest / DenyRequest (0x140742e10 / 0x140742ea0).
+#[test]
+fn join_requests_are_answered_once() {
+    let (rt, units, _) = full_runtime();
+    assert_eq!(eval(&rt, "return GroupLib.AcceptRequest(), GroupLib.DenyRequest()"), "Boolean(false) Boolean(false)");
+    let requested = AnyMessage::GroupJoinRequested(GroupJoinRequested {
+        group_id: 7,
+        requester: GroupMember { identity: who(4), info: info("Dan", 1, 0, 9), ..Default::default() },
+    });
+    units.apply(&requested);
+    assert_eq!(log(&rt), r#"String("Group_JoinRequest:Dan")"#);
+    assert_eq!(eval(&rt, "return GroupLib.AcceptRequest(), GroupLib.AcceptRequest()"), "Boolean(true) Boolean(false)");
+    units.apply(&requested);
+    assert_eq!(eval(&rt, "return GroupLib.DenyRequest()"), "Boolean(true)");
+    let answer = |accept| {
+        let m = GroupRequestResponse { group_id: 7, accept, name: WString::from("Dan"), is_join_request: true };
+        ClientRequest::GroupRequestResponse(m)
+    };
+    assert_eq!(units.drain_requests(), [answer(true), answer(false)]);
+    // Result 10 drops the request.
+    units.apply(&requested);
+    let result = GroupRequestResult { group_id: 7, name: WString::from("Dan"), result: 10, is_join: true };
+    units.apply(&AnyMessage::GroupRequestResult(result));
+    assert_eq!(log(&rt), r#"String("Group_JoinRequest:Dan Group_JoinRequest:Dan Group_Request_Result:Dan:10:true")"#);
+    assert_eq!(eval(&rt, "return GroupLib.DenyRequest()"), "Boolean(false)");
+}
+
+// DisbandGroup (0x140742af0) and Join (0x1407427b0).
+#[test]
+fn disband_and_join() {
+    let (rt, units, _) = full_runtime();
+    eval(&rt, "GroupLib.DisbandGroup() GroupLib.Join('') GroupLib.Join()");
+    assert!(units.drain_requests().is_empty());
+    join(&units, 7, 0x1);
+    eval(&rt, "GroupLib.DisbandGroup() GroupLib.Join('Bob') GroupLib.Join('Ann', 'Elsewhere') GroupLib.Join(12, {})");
+    let join = |name: &str, realm: &str| {
+        ClientRequest::GroupJoinRequest(GroupJoinRequest { name: WString::from(name), realm: WString::from(realm) })
+    };
+    assert_eq!(
+        units.drain_requests(),
+        [
+            ClientRequest::GroupLeave(GroupLeave { group_id: 7, disband: true }),
+            join("Bob", ""),
+            join("Ann", "Elsewhere"),
+            join("12", ""),
+        ]
+    );
+}
+
+// The FUN_140601d20 wrappers (0x1407430c0 .. 0x140743b20) and SetReady (0x1407432c0).
+#[test]
+fn member_flag_setters_and_ready() {
+    let (rt, units, _) = full_runtime();
+    let none = "return GroupLib.SetReady(true), GroupLib.SetKickPermission(1, true)";
+    assert_eq!(eval(&rt, none), "Boolean(false) Boolean(false)");
+    let mut me = member(1, "Me", 166);
+    me.flags = 0x2;
+    let members = vec![member(2, "Bob", 166), me];
+    let group = GroupInfo { group_id: 7, max_size: 5, members, leader: who(2), ..Default::default() };
+    units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: who(1), group }));
+    let calls = "return GroupLib.SetKickPermission(2, true), GroupLib.SetInvitePermission(1, false), \
+                 GroupLib.SetRaidAssistant(2, 1), GroupLib.SetMainTank(2, true), GroupLib.SetMainAssist(2, true), \
+                 GroupLib.SetRoleLocked(2, true), GroupLib.SetCanMark(2, true), GroupLib.SetInvitePermission(1, true)";
+    assert_eq!(eval(&rt, calls), ["Boolean(true)"; 7].join(" ") + " Boolean(false)");
+    let flags = |target, flags, changed| {
+        ClientRequest::GroupSetMemberFlags(GroupSetMemberFlags { group_id: 7, target: who(target), flags, changed })
+    };
+    let expected: Vec<_> = [0x4, 0x400, 0x100, 0x200, 0x1000, 0x2000].iter().map(|&m| flags(2, m, m)).collect();
+    let sent = units.drain_requests();
+    assert_eq!(sent[0], expected[0]);
+    assert_eq!(sent[1], flags(1, 0x0, 0x2));
+    assert_eq!(sent[2..], expected[1..]);
+    // SetReady always sends for the player's own row, with bHasSetReady.
+    assert_eq!(eval(&rt, "return GroupLib.SetReady(true), GroupLib.SetReady(false)"), "Boolean(true) Boolean(true)");
+    assert_eq!(units.drain_requests(), [flags(1, 0x4802, 0x4800), flags(1, 0x4002, 0x4000)]);
+}
+
+// ReadyCheck (0x140743c20 -> FUN_140602020).
+#[test]
+fn ready_check_needs_a_group_valid_text_and_no_cooldown() {
+    let (rt, units, _) = full_runtime();
+    assert_eq!(eval(&rt, "return GroupLib.ReadyCheck('go')"), "Boolean(false)");
+    join(&units, 7, 0x1);
+    assert_eq!(eval(&rt, "return GroupLib.ReadyCheck(' go'), GroupLib.ReadyCheck('go')"), "Boolean(false) Boolean(true)");
+    let start = GroupReadyCheckStart { group_id: 7, message: WString::from("go") };
+    assert_eq!(units.drain_requests(), [ClientRequest::GroupReadyCheckStart(start)]);
+    let started = GroupReadyCheckStarted { group_id: 7, initiator: who(1), message: WString::from("go") };
+    units.apply(&AnyMessage::GroupReadyCheckStarted(started));
+    assert_eq!(eval(&rt, "return GroupLib.ReadyCheck('go')"), "Boolean(false)");
+}
+
+// ConvertToRaid (0x140743d70), the methods (FUN_140601c10 / FUN_140601c90, 0x140743df0 / 0x140743e80) and
+// SetInstanceDifficulty (0x140743f30).
+#[test]
+fn group_flags_and_difficulty_requests() {
+    let (rt, units, _) = full_runtime();
+    assert_eq!(eval(&rt, "return GroupLib.GetJoinRequestMethod(), GroupLib.GetReferralMethod()"), "Integer(3) Integer(3)");
+    eval(&rt, "GroupLib.ConvertToRaid() GroupLib.SetJoinRequestMethod(0) GroupLib.SetInstanceDifficulty(1)");
+    assert!(units.drain_requests().is_empty());
+    join(&units, 7, 0x1);
+    assert_eq!(eval(&rt, "return GroupLib.GetJoinRequestMethod(), GroupLib.GetReferralMethod()"), "Integer(1) Integer(1)");
+    // Neutral on a neutral group and an unknown method send nothing.
+    eval(&rt, "GroupLib.ConvertToRaid() GroupLib.SetJoinRequestMethod(0) GroupLib.SetJoinRequestMethod(1) \
+               GroupLib.SetJoinRequestMethod(5) GroupLib.SetReferralMethod(2)");
+    let set = |flags| ClientRequest::GroupSetFlags(GroupSetFlags { group_id: 7, flags });
+    assert_eq!(units.drain_requests(), [set(0x3), set(0x11), set(0x81)]);
+    units.apply(&AnyMessage::GroupFlagsChanged(GroupFlagsChanged { group_id: 7, flags: 0x61, ..Default::default() }));
+    assert_eq!(eval(&rt, "return GroupLib.GetJoinRequestMethod(), GroupLib.GetReferralMethod()"), "Integer(2) Integer(0)");
+    eval(&rt, "GroupLib.SetJoinRequestMethod(0) GroupLib.SetReferralMethod(1)");
+    assert_eq!(units.drain_requests(), [set(0x51), set(0x21)]);
+    eval(&rt, "GroupLib.SetInstanceDifficulty('1') GroupLib.SetInstanceDifficulty(6) GroupLib.SetInstanceDifficulty({})");
+    let difficulty =
+        |difficulty| ClientRequest::GroupSetInstanceDifficulty(GroupSetInstanceDifficulty { group_id: 7, difficulty });
+    assert_eq!(units.drain_requests(), [difficulty(1), difficulty(2), difficulty(0)]);
+}
+
+fn item_who(id: u64) -> ItemCharacterIdentity {
+    ItemCharacterIdentity { realm_id: 1, character_id: id }
+}
+
+// SwapOrder (FUN_140601df0) and SetOrder (FUN_140601f00).
+#[test]
+fn order_requests_name_the_members() {
+    let (rt, units, _) = full_runtime();
+    assert_eq!(eval(&rt, "return GroupLib.SwapOrder(1, 2), GroupLib.SetOrder(1, 1)"), "Boolean(false) Boolean(false)");
+    join(&units, 7, 0x1);
+    let calls = "return GroupLib.SwapOrder(1, 2), GroupLib.SwapOrder(2, 2), GroupLib.SwapOrder(0, 2), \
+                 GroupLib.SetOrder(2, 4), GroupLib.SetOrder(3, 1)";
+    assert_eq!(eval(&rt, calls), "Boolean(true) Boolean(false) Boolean(false) Boolean(true) Boolean(false)");
+    assert_eq!(
+        units.drain_requests(),
+        [
+            ClientRequest::GroupSwapMemberOrder(GroupSwapMemberOrder {
+                group_id: 7,
+                first: item_who(1),
+                second: item_who(2),
+            }),
+            ClientRequest::GroupSetMemberOrder(GroupSetMemberOrder { group_id: 7, target: item_who(2), order: 4 }),
+        ]
+    );
+}
+
+fn located(id: u64, name: &str, world_id: u16, instance: u32, in_group_instance: bool) -> GroupMember {
+    let mut m = member(id, name, 166);
+    m.info.location = GroupMemberLocation { realm_id: 1, world_id, unknown_80: 0, unknown_88: instance };
+    m.info.in_group_instance = in_group_instance;
+    m
+}
+
+/// Joins group 7 as Me (1) with Bob (2) and Cat (3).
+fn join_located(units: &Units, members: Vec<GroupMember>) {
+    let group = GroupInfo { group_id: 7, max_size: 5, members, leader: who(1), ..Default::default() };
+    units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: who(1), group }));
+}
+
+// CanGotoGroupInstance / GotoGroupInstance (FUN_140601fb0, 0x140744610), IsMemberInGroupInstance (0x140744680),
+// InInstanceWithMember (0x140744720) and 0x0467.
+#[test]
+fn group_instance_checks_follow_the_locations() {
+    let (rt, units, _) = full_runtime();
+    let go = "return GroupLib.CanGotoGroupInstance(), GroupLib.IsMemberInGroupInstance(1)";
+    assert_eq!(eval(&rt, go), "Boolean(false) Boolean(false)");
+    let members = vec![located(1, "Me", 2000, 0, false), located(2, "Bob", 2000, 0, true), located(3, "Cat", 1000, 9, true)];
+    join_located(&units, members);
+    let ask = "return GroupLib.CanGotoGroupInstance(), GroupLib.IsMemberInGroupInstance(1), \
+               GroupLib.IsMemberInGroupInstance(2), GroupLib.IsMemberInGroupInstance(4), \
+               GroupLib.InInstanceWithMember(1, 2), GroupLib.InInstanceWithMember(1, 3), \
+               GroupLib.InInstanceWithMember(1, 4)";
+    let all = "Boolean(true) Boolean(false) Boolean(true) Boolean(false) Integer(1) Integer(0) Boolean(false)";
+    assert_eq!(eval(&rt, ask), all);
+    eval(&rt, "GroupLib.GotoGroupInstance()");
+    assert_eq!(units.drain_requests(), [ClientRequest::GroupGotoInstance(GroupGotoInstance { group_id: 7 })]);
+    // The player moves into Cat's dungeon (type 2): no going to the group instance.
+    let place = GroupMemberPlace {
+        group_id: 7,
+        member: who(1),
+        location: GroupMemberLocation { realm_id: 1, world_id: 1000, unknown_80: 0, unknown_88: 9 },
+        in_group_instance: false,
+    };
+    units.apply(&AnyMessage::GroupMemberPlace(place.clone()));
+    let with_cat = "return GroupLib.CanGotoGroupInstance(), GroupLib.InInstanceWithMember(1, 3)";
+    assert_eq!(eval(&rt, with_cat), "Boolean(false) Integer(1)");
+    // In the group instance, or in a world without a row: no.
+    units.apply(&AnyMessage::GroupMemberPlace(GroupMemberPlace { in_group_instance: true, ..place.clone() }));
+    assert_eq!(eval(&rt, go), "Boolean(false) Boolean(true)");
+    let unknown = GroupMemberLocation { world_id: 77, ..place.location.clone() };
+    units.apply(&AnyMessage::GroupMemberPlace(GroupMemberPlace { location: unknown, ..place }));
+    eval(&rt, "GroupLib.GotoGroupInstance()");
+    assert!(units.drain_requests().is_empty());
+}
+
+// GetMemberVisibility (0x140744860) from 0x0466's phase masks and 0x0171's.
+#[test]
+fn member_visibility_compares_phase_masks() {
+    let (rt, units, _) = full_runtime();
+    let ask = "local v = GroupLib.GetMemberVisibility(2) if not v then return nil end return v.bCanISee, v.bCanSeeMe";
+    assert_eq!(eval(&rt, ask), "Nil");
+    join(&units, 7, 0x1);
+    // The add path leaves the member's masks 0.
+    assert_eq!(eval(&rt, ask), "Boolean(false) Boolean(false)");
+    let stats =
+        GroupMemberStats { group_id: 7, member: who(2), phases_occupied: 0x3, phases_visible: 0x4, ..Default::default() };
+    units.apply(&AnyMessage::GroupMemberStats(stats));
+    assert_eq!(eval(&rt, ask), "Boolean(true) Boolean(false)");
+    units.apply(&AnyMessage::PlayerPhaseMasks(PlayerPhaseMasks { player_phase_mask: 0x4, visible_phase_mask: 0x8 }));
+    assert_eq!(eval(&rt, ask), "Boolean(false) Boolean(true)");
+    assert_eq!(eval(&rt, "return GroupLib.GetMemberVisibility(3), GroupLib.GetMemberVisibility(0)"), "Nil Nil");
+}
+
+// GetPrimeLevelAchieved (0x140744d00 -> FUN_14079ef50) and 0x0468.
+#[test]
+fn prime_level_achieved_is_the_lowest_members_best() {
+    let (rt, units, _) = full_runtime();
+    assert_eq!(eval(&rt, "return GroupLib.GetPrimeLevelAchieved(5)"), "Integer(0)");
+    let mut me = member(1, "Me", 166);
+    me.info.prime_levels = vec![GroupPrimeLevel { world_id: 5, level: 3 }];
+    join_located(&units, vec![me, member(2, "Bob", 166)]);
+    // Bob has no record for world 5: 1.
+    let primes = "return GroupLib.GetPrimeLevelAchieved(5), GroupLib.GetPrimeLevelAchieved(6)";
+    assert_eq!(eval(&rt, primes), "Integer(1) Integer(1)");
+    let entries = vec![
+        GroupPrimeLevel { world_id: 5, level: 4 },
+        GroupPrimeLevel { world_id: 5, level: 2 },
+        GroupPrimeLevel { world_id: 6, level: 9 },
+    ];
+    let m = GroupMemberPrimeLevels { group_id: 7, member: item_who(2), entries };
+    units.apply(&AnyMessage::GroupMemberPrimeLevels(m));
+    assert_eq!(eval(&rt, primes), "Integer(3) Integer(1)");
+}
+
+fn leveled(id: u64, name: &str, level: u8, mentee: u64) -> GroupMember {
+    let mut m = member(id, name, 166);
+    m.info.level = level;
+    if mentee != 0 {
+        m.info.mentor = who(mentee);
+    }
+    m
+}
+
+fn player_unit(units: &Units, unit_id: u32, character: u64, name: &str) {
+    use openstar_lua::openstar_wire::{RegisterUnitKind20, RegisterUnitKindBody};
+    let name_18 = WString::from(name);
+    let body = RegisterUnitKind20 { unknown_10: 1, character_key_08: character, name_18, ..Default::default() };
+    let kind_body_08 = RegisterUnitKindBody::PlayerCandidate(body);
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id, kind_body_08, ..Default::default() }));
+}
+
+// GetMentoringList (FUN_1406069b0), CloseMentoringDialog (0x140742fc0), CloseMentoringAOIDialog (FUN_1406052d0) and
+// the instance check of AcceptMentoring (FUN_1406050e0).
+#[test]
+fn mentoring_list_and_dialogs() {
+    let (rt, units, info) = full_runtime();
+    assert_eq!(eval(&rt, "return GroupLib.GetMentoringList()"), "Nil");
+    eval(&rt, "GroupLib.CloseMentoringDialog() GroupLib.CloseMentoringAOIDialog()");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(log(&rt), r#"String("")"#);
+    // Me (20); Bob (10) has a unit; Cat (30) is above the player; Dan (5) mentors Eve; Eve (5) has no unit.
+    let members = vec![leveled(1, "Me", 20, 0), leveled(2, "Bob", 10, 0), leveled(3, "Cat", 30, 0)];
+    join_located(&units, [members, vec![leveled(4, "Dan", 5, 5), leveled(5, "Eve", 5, 0)]].concat());
+    for (unit, character, name) in [(0x21, 1, "Me"), (0x22, 2, "Bob"), (0x23, 3, "Cat"), (0x24, 4, "Dan")] {
+        player_unit(&units, unit, character, name);
+    }
+    let list = "local l = GroupLib.GetMentoringList() if not l then return nil end local s = {} \
+                for i, e in ipairs(l) do s[i] = e.unitMentee:GetName() .. '=' .. e.tMemberInfo.strCharacterName .. '/' .. \
+                e.tMemberInfo.nMemberIdx end return table.concat(s, ' ')";
+    assert_eq!(eval(&rt, list), r#"String("Bob=Bob/2")"#);
+    eval(&rt, "GroupLib.CloseMentoringDialog() GroupLib.CloseMentoringAOIDialog()");
+    assert_eq!(log(&rt), r#"String("Group_Operation_Result:Me:29")"#);
+    let closed = GroupMentorAreaDialogClosed { group_id: 7, self_identity: item_who(1) };
+    assert_eq!(units.drain_requests(), [ClientRequest::GroupMentorAreaDialogClosed(closed)]);
+    // In an instance (World.tbl type 3) the dialogs do nothing and mentoring is refused with result 23.
+    info.world_id.set(2000);
+    eval(&rt, "GroupLib.CloseMentoringDialog() GroupLib.CloseMentoringAOIDialog() GroupLib.CancelMentoring()");
+    rt.lua().globals().set("U", LuaUnit(0x22)).unwrap();
+    eval(&rt, "GroupLib.AcceptMentoring(U)");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(log(&rt), r#"String("Group_Operation_Result:Me:23 Group_Operation_Result:Me:23")"#);
+    // With no one left to mentor, nil.
+    let removed = GroupMemberRemoved { group_id: 7, member: who(2), ..Default::default() };
+    units.apply(&AnyMessage::GroupMemberRemoved(removed));
+    assert_eq!(eval(&rt, list), "Nil");
 }

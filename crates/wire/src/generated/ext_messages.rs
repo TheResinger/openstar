@@ -3851,6 +3851,42 @@ impl Message for GroupMemberMatchPenalties {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0439 GroupMentorAreaDialogClosed (C2S).
+///
+/// Spec: `spec/protocol/0x0439-GroupMentorAreaDialogClosed.md` (status derived).
+///
+/// Client functions: write `FUN_140083320`; sender `FUN_140743010 (GroupLib.CloseMentoringAOIDialog) -> FUN_1406052d0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupMentorAreaDialogClosed {
+    /// active primary group ID (`+0x00`, `group + 0x48`)
+    /// Wire: 64 bits.
+    pub group_id: u64,
+    /// the player (`+0x08..+0x17`, copied from `mgr + 0x50` / `+0x58`, the self identity 0x0427 stores)
+    pub self_identity: ItemCharacterIdentity,
+}
+
+impl Wire for GroupMentorAreaDialogClosed {
+    const MIN_BITS: usize = 64 + <ItemCharacterIdentity as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.group_id, 64);
+        self.self_identity.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_bits(64)?;
+        let f_self_identity = ItemCharacterIdentity::decode(r)?;
+        Ok(Self { group_id: f_group_id, self_identity: f_self_identity })
+    }
+}
+
+impl Message for GroupMentorAreaDialogClosed {
+    const OPCODE: u16 = 0x0439;
+    const NAME: &'static str = "GroupMentorAreaDialogClosed";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x043B GroupCancelMentoring (C2S).
 ///
 /// Spec: `spec/protocol/0x043B-GroupCancelMentoring.md` (status derived).
@@ -4051,6 +4087,47 @@ impl Message for GroupRequestResult {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x045C GroupSetMemberOrder (C2S).
+///
+/// Spec: `spec/protocol/0x045C-GroupSetMemberOrder.md` (status derived).
+///
+/// Client functions: write `FUN_140083190`; sender `FUN_140744550 (GroupLib.SetOrder) -> FUN_140601f00`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupSetMemberOrder {
+    /// active primary group ID (`+0x00`, `group + 0x48`)
+    /// Wire: 64 bits.
+    pub group_id: u64,
+    /// the member (`+0x08..+0x17`, member `+0x10` / `+0x18`)
+    pub target: ItemCharacterIdentity,
+    /// the Lua `nOrder` argument as given (`+0x18`)
+    /// Wire: 32 bits.
+    pub order: u32,
+}
+
+impl Wire for GroupSetMemberOrder {
+    const MIN_BITS: usize = 64 + <ItemCharacterIdentity as Wire>::MIN_BITS + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.group_id, 64);
+        self.target.encode(w)?;
+        w.put(self.order as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_bits(64)?;
+        let f_target = ItemCharacterIdentity::decode(r)?;
+        let f_order = r.read_bits(32)? as u32;
+        Ok(Self { group_id: f_group_id, target: f_target, order: f_order })
+    }
+}
+
+impl Message for GroupSetMemberOrder {
+    const OPCODE: u16 = 0x045C;
+    const NAME: &'static str = "GroupSetMemberOrder";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x0462 GroupMaxSizeChanged (S2C).
 ///
 /// Spec: `spec/protocol/0x0462-GroupMaxSizeChanged.md` (status derived).
@@ -4091,6 +4168,46 @@ impl Message for GroupMaxSizeChanged {
     const OPCODE: u16 = 0x0462;
     const NAME: &'static str = "GroupMaxSizeChanged";
     const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0463 GroupSwapMemberOrder (C2S).
+///
+/// Spec: `spec/protocol/0x0463-GroupSwapMemberOrder.md` (status derived).
+///
+/// Client functions: write `FUN_1400830a0`; sender `FUN_1407444e0 (GroupLib.SwapOrder) -> FUN_140601df0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupSwapMemberOrder {
+    /// active primary group ID (`+0x00`, `group + 0x48`)
+    /// Wire: 64 bits.
+    pub group_id: u64,
+    /// the first member (`+0x08..+0x17`)
+    pub first: ItemCharacterIdentity,
+    /// the second member (`+0x18..+0x27`)
+    pub second: ItemCharacterIdentity,
+}
+
+impl Wire for GroupSwapMemberOrder {
+    const MIN_BITS: usize = 64 + <ItemCharacterIdentity as Wire>::MIN_BITS + <ItemCharacterIdentity as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.group_id, 64);
+        self.first.encode(w)?;
+        self.second.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_bits(64)?;
+        let f_first = ItemCharacterIdentity::decode(r)?;
+        let f_second = ItemCharacterIdentity::decode(r)?;
+        Ok(Self { group_id: f_group_id, first: f_first, second: f_second })
+    }
+}
+
+impl Message for GroupSwapMemberOrder {
+    const OPCODE: u16 = 0x0463;
+    const NAME: &'static str = "GroupSwapMemberOrder";
+    const DIRECTION: Direction = Direction::C2s;
 }
 
 /// 0x0468 GroupMemberPrimeLevels (S2C).

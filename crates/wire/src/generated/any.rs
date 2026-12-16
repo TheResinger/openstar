@@ -773,12 +773,15 @@ pub enum AnyMessage {
     GroupJoinRequested(GroupJoinRequested),
     GroupLeaderPhaseChanged(GroupLeaderPhaseChanged),
     GroupMemberMatchPenalties(GroupMemberMatchPenalties),
+    GroupMentorAreaDialogClosed(GroupMentorAreaDialogClosed),
     GroupCancelMentoring(GroupCancelMentoring),
     GroupAcceptMentoring(GroupAcceptMentoring),
     GroupReferral(GroupReferral),
     GroupRequestResponse(GroupRequestResponse),
     GroupRequestResult(GroupRequestResult),
+    GroupSetMemberOrder(GroupSetMemberOrder),
     GroupMaxSizeChanged(GroupMaxSizeChanged),
+    GroupSwapMemberOrder(GroupSwapMemberOrder),
     GroupMemberPrimeLevels(GroupMemberPrimeLevels),
     GuildBankItemAdded(GuildBankItemAdded),
     GuildBankItemRemoved(GuildBankItemRemoved),
@@ -1710,12 +1713,15 @@ impl AnyMessage {
             GroupJoinRequested::OPCODE => Self::GroupJoinRequested(GroupJoinRequested::decode(&mut r)?),
             GroupLeaderPhaseChanged::OPCODE => Self::GroupLeaderPhaseChanged(GroupLeaderPhaseChanged::decode(&mut r)?),
             GroupMemberMatchPenalties::OPCODE => Self::GroupMemberMatchPenalties(GroupMemberMatchPenalties::decode(&mut r)?),
+            GroupMentorAreaDialogClosed::OPCODE => Self::GroupMentorAreaDialogClosed(GroupMentorAreaDialogClosed::decode(&mut r)?),
             GroupCancelMentoring::OPCODE => Self::GroupCancelMentoring(GroupCancelMentoring::decode(&mut r)?),
             GroupAcceptMentoring::OPCODE => Self::GroupAcceptMentoring(GroupAcceptMentoring::decode(&mut r)?),
             GroupReferral::OPCODE => Self::GroupReferral(GroupReferral::decode(&mut r)?),
             GroupRequestResponse::OPCODE => Self::GroupRequestResponse(GroupRequestResponse::decode(&mut r)?),
             GroupRequestResult::OPCODE => Self::GroupRequestResult(GroupRequestResult::decode(&mut r)?),
+            GroupSetMemberOrder::OPCODE => Self::GroupSetMemberOrder(GroupSetMemberOrder::decode(&mut r)?),
             GroupMaxSizeChanged::OPCODE => Self::GroupMaxSizeChanged(GroupMaxSizeChanged::decode(&mut r)?),
+            GroupSwapMemberOrder::OPCODE => Self::GroupSwapMemberOrder(GroupSwapMemberOrder::decode(&mut r)?),
             GroupMemberPrimeLevels::OPCODE => Self::GroupMemberPrimeLevels(GroupMemberPrimeLevels::decode(&mut r)?),
             GuildBankItemAdded::OPCODE => Self::GuildBankItemAdded(GuildBankItemAdded::decode(&mut r)?),
             GuildBankItemRemoved::OPCODE => Self::GuildBankItemRemoved(GuildBankItemRemoved::decode(&mut r)?),
@@ -2648,12 +2654,15 @@ impl AnyMessage {
             Self::GroupJoinRequested(_) => GroupJoinRequested::OPCODE,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::OPCODE,
             Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::OPCODE,
+            Self::GroupMentorAreaDialogClosed(_) => GroupMentorAreaDialogClosed::OPCODE,
             Self::GroupCancelMentoring(_) => GroupCancelMentoring::OPCODE,
             Self::GroupAcceptMentoring(_) => GroupAcceptMentoring::OPCODE,
             Self::GroupReferral(_) => GroupReferral::OPCODE,
             Self::GroupRequestResponse(_) => GroupRequestResponse::OPCODE,
             Self::GroupRequestResult(_) => GroupRequestResult::OPCODE,
+            Self::GroupSetMemberOrder(_) => GroupSetMemberOrder::OPCODE,
             Self::GroupMaxSizeChanged(_) => GroupMaxSizeChanged::OPCODE,
+            Self::GroupSwapMemberOrder(_) => GroupSwapMemberOrder::OPCODE,
             Self::GroupMemberPrimeLevels(_) => GroupMemberPrimeLevels::OPCODE,
             Self::GuildBankItemAdded(_) => GuildBankItemAdded::OPCODE,
             Self::GuildBankItemRemoved(_) => GuildBankItemRemoved::OPCODE,
@@ -3583,12 +3592,15 @@ impl AnyMessage {
             Self::GroupJoinRequested(_) => GroupJoinRequested::NAME,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::NAME,
             Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::NAME,
+            Self::GroupMentorAreaDialogClosed(_) => GroupMentorAreaDialogClosed::NAME,
             Self::GroupCancelMentoring(_) => GroupCancelMentoring::NAME,
             Self::GroupAcceptMentoring(_) => GroupAcceptMentoring::NAME,
             Self::GroupReferral(_) => GroupReferral::NAME,
             Self::GroupRequestResponse(_) => GroupRequestResponse::NAME,
             Self::GroupRequestResult(_) => GroupRequestResult::NAME,
+            Self::GroupSetMemberOrder(_) => GroupSetMemberOrder::NAME,
             Self::GroupMaxSizeChanged(_) => GroupMaxSizeChanged::NAME,
+            Self::GroupSwapMemberOrder(_) => GroupSwapMemberOrder::NAME,
             Self::GroupMemberPrimeLevels(_) => GroupMemberPrimeLevels::NAME,
             Self::GuildBankItemAdded(_) => GuildBankItemAdded::NAME,
             Self::GuildBankItemRemoved(_) => GuildBankItemRemoved::NAME,
@@ -4519,12 +4531,15 @@ impl AnyMessage {
             Self::GroupJoinRequested(m) => m.encode(&mut w)?,
             Self::GroupLeaderPhaseChanged(m) => m.encode(&mut w)?,
             Self::GroupMemberMatchPenalties(m) => m.encode(&mut w)?,
+            Self::GroupMentorAreaDialogClosed(m) => m.encode(&mut w)?,
             Self::GroupCancelMentoring(m) => m.encode(&mut w)?,
             Self::GroupAcceptMentoring(m) => m.encode(&mut w)?,
             Self::GroupReferral(m) => m.encode(&mut w)?,
             Self::GroupRequestResponse(m) => m.encode(&mut w)?,
             Self::GroupRequestResult(m) => m.encode(&mut w)?,
+            Self::GroupSetMemberOrder(m) => m.encode(&mut w)?,
             Self::GroupMaxSizeChanged(m) => m.encode(&mut w)?,
+            Self::GroupSwapMemberOrder(m) => m.encode(&mut w)?,
             Self::GroupMemberPrimeLevels(m) => m.encode(&mut w)?,
             Self::GuildBankItemAdded(m) => m.encode(&mut w)?,
             Self::GuildBankItemRemoved(m) => m.encode(&mut w)?,
@@ -9268,6 +9283,12 @@ impl From<GroupMemberMatchPenalties> for AnyMessage {
     }
 }
 
+impl From<GroupMentorAreaDialogClosed> for AnyMessage {
+    fn from(m: GroupMentorAreaDialogClosed) -> Self {
+        Self::GroupMentorAreaDialogClosed(m)
+    }
+}
+
 impl From<GroupCancelMentoring> for AnyMessage {
     fn from(m: GroupCancelMentoring) -> Self {
         Self::GroupCancelMentoring(m)
@@ -9298,9 +9319,21 @@ impl From<GroupRequestResult> for AnyMessage {
     }
 }
 
+impl From<GroupSetMemberOrder> for AnyMessage {
+    fn from(m: GroupSetMemberOrder) -> Self {
+        Self::GroupSetMemberOrder(m)
+    }
+}
+
 impl From<GroupMaxSizeChanged> for AnyMessage {
     fn from(m: GroupMaxSizeChanged) -> Self {
         Self::GroupMaxSizeChanged(m)
+    }
+}
+
+impl From<GroupSwapMemberOrder> for AnyMessage {
+    fn from(m: GroupSwapMemberOrder) -> Self {
+        Self::GroupSwapMemberOrder(m)
     }
 }
 

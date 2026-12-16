@@ -766,6 +766,11 @@ fn roundtrip_0436_group_member_match_penalties() {
 }
 
 #[test]
+fn roundtrip_0439_group_mentor_area_dialog_closed() {
+    roundtrip::<GroupMentorAreaDialogClosed>();
+}
+
+#[test]
 fn roundtrip_043b_group_cancel_mentoring() {
     roundtrip::<GroupCancelMentoring>();
 }
@@ -791,8 +796,18 @@ fn roundtrip_0456_group_request_result() {
 }
 
 #[test]
+fn roundtrip_045c_group_set_member_order() {
+    roundtrip::<GroupSetMemberOrder>();
+}
+
+#[test]
 fn roundtrip_0462_group_max_size_changed() {
     roundtrip::<GroupMaxSizeChanged>();
+}
+
+#[test]
+fn roundtrip_0463_group_swap_member_order() {
+    roundtrip::<GroupSwapMemberOrder>();
 }
 
 #[test]

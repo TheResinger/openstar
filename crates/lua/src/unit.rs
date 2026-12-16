@@ -424,6 +424,9 @@ pub struct Units {
     pub(crate) matching: RefCell<crate::matching::Matching>,
     /// The groups (`world + 0x6c10`).
     pub(crate) groups: RefCell<crate::group::Groups>,
+    /// The player's phase masks from 0x0171 as (occupied `world + 0x674c`, visible `world + 0x6750`); both 1 as
+    /// `FUN_1403e1400` constructs the world.
+    pub(crate) phase_masks: Cell<(u32, u32)>,
     /// The account's premium tier (`DAT_140c658d0 + 0x08`).
     pub(crate) premium_tier: Cell<u8>,
     /// `AccountItem.tbl` and `Entitlement.tbl` (`account_inventory`).
@@ -576,6 +579,27 @@ pub enum ClientRequest {
     GroupAcceptMentoring(openstar_wire::GroupAcceptMentoring),
     /// 0x043B, from `GroupLib.CancelMentoring` (`FUN_140742fa0`).
     GroupCancelMentoring(openstar_wire::GroupCancelMentoring),
+    /// 0x041A, from `GroupLib.AcceptInvite` / `DeclineInvite` (`FUN_1406019a0` / `FUN_140601a50`).
+    GroupInviteResponse(openstar_wire::GroupInviteResponse),
+    /// 0x0422, from `GroupLib.Join` (`FUN_1407427b0`).
+    GroupJoinRequest(openstar_wire::GroupJoinRequest),
+    /// 0x0453, from `GroupLib.AcceptRequest` / `DenyRequest` (`FUN_140742e10` / `FUN_140742ea0`).
+    GroupRequestResponse(openstar_wire::GroupRequestResponse),
+    /// 0x0406, from `GroupLib.ConvertToRaid`, `SetJoinRequestMethod` and `SetReferralMethod` (`FUN_140743d70`,
+    /// `FUN_140601c10`, `FUN_140601c90`).
+    GroupSetFlags(openstar_wire::GroupSetFlags),
+    /// 0x044A, from `GroupLib.ReadyCheck` (`FUN_140602020`).
+    GroupReadyCheckStart(openstar_wire::GroupReadyCheckStart),
+    /// 0x0412, from `GroupLib.SetInstanceDifficulty` (`FUN_140743f30`).
+    GroupSetInstanceDifficulty(openstar_wire::GroupSetInstanceDifficulty),
+    /// 0x0411, from `GroupLib.GotoGroupInstance` (`FUN_140744610`).
+    GroupGotoInstance(openstar_wire::GroupGotoInstance),
+    /// 0x045C, from `GroupLib.SetOrder` (`FUN_140601f00`).
+    GroupSetMemberOrder(openstar_wire::GroupSetMemberOrder),
+    /// 0x0463, from `GroupLib.SwapOrder` (`FUN_140601df0`).
+    GroupSwapMemberOrder(openstar_wire::GroupSwapMemberOrder),
+    /// 0x0439, from `GroupLib.CloseMentoringAOIDialog` (`FUN_1406052d0`).
+    GroupMentorAreaDialogClosed(openstar_wire::GroupMentorAreaDialogClosed),
     /// 0x03B4, from `FriendshipLib.AddByName` (`FUN_14070d1f0`).
     FriendshipAddByName(openstar_wire::FriendshipAddByName),
     /// 0x03C1, from `FriendshipLib.Remove` (`FUN_14070da00`).
@@ -726,6 +750,7 @@ impl Units {
             quest_data: Default::default(),
             quest_log: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
+            phase_masks: Cell::new((1, 1)),
             matching: RefCell::new(crate::matching::Matching::default()),
             public_events: RefCell::new(std::collections::BTreeMap::new()),
             active_public_events: RefCell::default(),
