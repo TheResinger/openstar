@@ -2024,10 +2024,19 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
         }
     }
     if let Some(t) = table(fs, WORLD) {
-        if let Some([id, scaling, rrc, offset, max]) = columns(
+        if let Some([id, scaling, rrc, offset, max, flags, name, menace]) = columns(
             &t,
             WORLD,
-            ["ID", "veteranTierScalingType", "rewardRotationContentId", "primeLevelOffset", "primeLevelMax"],
+            [
+                "ID",
+                "veteranTierScalingType",
+                "rewardRotationContentId",
+                "primeLevelOffset",
+                "primeLevelMax",
+                "flags",
+                "localizedTextIdName",
+                "heroismMenaceLevel",
+            ],
         ) {
             // Every world: `GameLib.GetPrimeLevelAchieved` caps by any world's row, not only the matching maps'.
             data.worlds = (0..t.row_count)
@@ -2037,7 +2046,14 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
                         reward_rotation_content_id: t.u32(r, rrc),
                         prime_level_offset: t.u32(r, offset),
                         prime_level_max: t.u32(r, max),
+                        flags: t.u32(r, flags),
+                        name_text: t.u32(r, name),
+                        heroism_menace_level: t.u32(r, menace),
                     };
+                    // `GameLib.GetPrimeLevelsAchieved` names the flag-0x40 worlds.
+                    if row.flags & 0x40 != 0 {
+                        data.texts.insert(row.name_text, text(row.name_text));
+                    }
                     (t.u32(r, id), row)
                 })
                 .collect();

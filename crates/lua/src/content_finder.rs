@@ -89,7 +89,7 @@ pub struct MatchingGameTypeRow {
     pub max_level: u32,
 }
 
-/// The `World.tbl` columns `Game.MatchMakingEntry:GetInfo` reads.
+/// The `World.tbl` columns `Game.MatchMakingEntry:GetInfo` and the prime-level natives read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MatchWorldRow {
     /// `veteranTierScalingType` (`+0x50`).
@@ -100,6 +100,12 @@ pub struct MatchWorldRow {
     pub prime_level_offset: u32,
     /// `primeLevelMax` (`+0x4c`).
     pub prime_level_max: u32,
+    /// `flags` (`+0x10`): 0x40 lists the world in `GameLib.GetPrimeLevelsAchieved`.
+    pub flags: u32,
+    /// `localizedTextIdName` (`+0x3c`), its text in [`ContentFinderData::texts`].
+    pub name_text: u32,
+    /// `heroismMenaceLevel` (`+0x54`).
+    pub heroism_menace_level: u32,
 }
 
 /// A `VeteranTier.tbl` row.
@@ -124,7 +130,8 @@ pub struct ContentFinderData {
     pub worlds: HashMap<u32, MatchWorldRow>,
     /// `VeteranTier.tbl` in table order.
     pub veteran_tiers: Vec<VeteranTierRow>,
-    /// The texts of the random entries' fixed text ids ([`RANDOM_ENTRY_TEXTS`]), by id.
+    /// The texts of the random entries' fixed text ids ([`RANDOM_ENTRY_TEXTS`]) and of the flag-0x40 worlds' names,
+    /// by id.
     pub texts: HashMap<u32, String>,
 }
 

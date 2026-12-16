@@ -17,7 +17,11 @@
 //!   the `(world id, prime level)` list at world `+0x8010` (count `+0x8018`), which world creation empties
 //!   (`FUN_1403e1400`). `GetPrimeLevelAchieved(nWorldId)` (`FUN_140708d50` -> `FUN_1403fa980`) is the first entry
 //!   for the world (1 without one), capped at the world's highest prime level
-//!   ([`Units::max_prime_level`], `FUN_140645690`'s formula).
+//!   ([`Units::max_prime_level`], `FUN_140645690`'s formula). `GetPrimeLevelsAchieved` (`FUN_1407089c0`) lists
+//!   `{ strWorldName, nLevel }` for the entries whose `World.tbl` row has flag 0x40 and whose level is not 0, in list
+//!   order; `GetWorldMaxPrimeLevel` (`FUN_140708dd0`) is the current world's highest prime level.
+//! - `GetWorldHeroismMenaceLevel` (`0x140708e60`): `heroismMenaceLevel` of the current world's `World.tbl` row
+//!   (world `+0x7258`), 0 without one.
 //! - The nav point (world `+0x7ee0..+0x7ef4`): `IsNavPointSet` (`0x140704df0`) reads the flag at `+0x7ef4`,
 //!   `ClearNavPoint` (`FUN_140705210`) zeroes the point and flag and fires `NavPointCleared`.
 //! - The interact hint arrow (world `+0x7f20` type, `+0x7f24` id, `+0x7f28` extra data): world creation
@@ -112,6 +116,17 @@ impl Units {
         achieved.min(self.max_prime_level(world_id))
     }
 
+    /// `FUN_1407089c0`'s entries: the flag-0x40 worlds' names and levels, in 0x01B2's order.
+    pub fn prime_levels_achieved(&self) -> Vec<(String, u32)> {
+        let data = &self.content_finder;
+        let levels = self.prime_levels.borrow();
+        let named = levels.iter().filter_map(|&(world, level)| {
+            let row = data.worlds.get(&world).filter(|w| w.flags & 0x40 != 0 && level != 0)?;
+            Some((data.texts.get(&row.name_text).cloned().unwrap_or_default(), level))
+        });
+        named.collect()
+    }
+
     /// The hint arrow's type, target id and extra data, as `SetInteractHintArrowObject` (`FUN_140707eb0`) writes
     /// them; that native is not built yet.
     pub fn set_hint_arrow(&self, kind: u32, id: u32, extra: i32) {
@@ -165,6 +180,34 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
     t.set("GetWorldDifficulty", lua.create_function(move |lua, ()| Ok(state(lua).difficulty))?)?;
     t.set("GetWorldPrimeLevel", lua.create_function(move |lua, ()| Ok(state(lua).prime_level))?)?;
     // FUN_140708d50: the world id is a required integer (`FUN_140056d60`); 0 without the unit store.
+    // FUN_1407089c0.
+    t.set(
+        "GetPrimeLevelsAchieved",
+        lua.create_function(|lua, ()| {
+            let r = lua.create_table()?;
+            let entries = units(lua).map(|u| u.prime_levels_achieved()).unwrap_or_default();
+            for (i, (name, level)) in entries.into_iter().enumerate() {
+                let e = lua.create_table()?;
+                e.set("strWorldName", name)?;
+                e.set("nLevel", level)?;
+                r.set(i + 1, e)?;
+            }
+            Ok(r)
+        })?,
+    )?;
+    // FUN_140708dd0 and 0x140708e60, over the current world (world `+0x48`, `+0x7258`).
+    let world = |lua: &Lua| crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+    t.set(
+        "GetWorldMaxPrimeLevel",
+        lua.create_function(move |lua, ()| Ok(units(lua).map_or(0, |u| u.max_prime_level(world(lua)))))?,
+    )?;
+    t.set(
+        "GetWorldHeroismMenaceLevel",
+        lua.create_function(move |lua, ()| {
+            let w = world(lua);
+            Ok(units(lua).and_then(|u| u.content_finder.worlds.get(&w).map(|r| r.heroism_menace_level)).unwrap_or(0))
+        })?,
+    )?;
     t.set(
         "GetPrimeLevelAchieved",
         lua.create_function(|lua, world: f64| {

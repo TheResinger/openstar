@@ -27,7 +27,7 @@ Replaces the local player's unlocked Prime levels per `World.tbl` world (`world 
 
 - The world dispatcher's case at `0x1403f122c` (jump table entry `0x1403f1888`) sets the count at `world + 0x8018` to `0` and appends the message's entries with `FUN_1403705b0`, so the message **replaces** the list. It raises no Lua event `[code]`.
 - `GameLib.GetPrimeLevelAchieved(nWorldId)` (`FUN_140708d50` -> `FUN_1403fa980`) takes the first entry whose `world_id` matches (default `1` when none does). It caps that at the world's highest Prime level: `0` when the `World.tbl` row is missing, else `min(maxPrime[veteranTierScalingType] - primeLevelOffset, primeLevelMax)`, an unsigned subtraction (`maxPrime` as in [group-finder.md](../rules/group-finder.md), `FUN_1406454b0`) `[code][table]`.
-- `FUN_1407089c0` lists the worlds with flag `0x40` in `World.tbl` `flags` and a nonzero entry here, by `strWorldName` `[code]`.
+- `GameLib.GetPrimeLevelsAchieved()` (`FUN_1407089c0`) returns a 1-based list of `{ strWorldName, nLevel }`, one per entry in list order whose `World.tbl` row has `flags & 0x40` and whose `prime_level` is not `0`. `strWorldName` is the row's `localizedTextIdName` text and `nLevel` the uncapped `prime_level` `[code]`.
 
 ## Confidence and open questions
 

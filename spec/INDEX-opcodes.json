@@ -6267,7 +6267,8 @@
       ],
       "world_senders": [],
       "lua_bindings": [
-        "GetPrimeLevelAchieved(0)"
+        "GetPrimeLevelAchieved(0)",
+        "GetPrimeLevelsAchieved(0)"
       ],
       "spec_file": "protocol/0x01B2-PlayerPrimeLevels.md",
       "topic_docs": [],
