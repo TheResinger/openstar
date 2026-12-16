@@ -519,6 +519,8 @@ pub enum ClientRequest {
     SetKeySet(openstar_wire::SetCurrentInputKeySet),
     /// 0x0400, from `GameLib.ConfirmPartialUnlock` (`FUN_1404528b0`).
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
+    /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
+    QuestTrack(openstar_wire::QuestTrack),
 }
 
 impl Units {

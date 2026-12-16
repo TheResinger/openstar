@@ -62,3 +62,21 @@ fn active_public_event_list_from_0x0700() {
     let r = rt.eval("t", "return next(require('PublicEventsLib').GetActivePublicEventList())").unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Nil])");
 }
+
+#[test]
+fn objectives_are_empty_for_an_event_not_joined() {
+    use openstar_lua::public_event::LuaPublicEvent;
+    use openstar_lua::UnitState;
+    let (rt, units) = runtime();
+    rt.lua().globals().set("E", LuaPublicEvent(667)).unwrap();
+    // No player: empty.
+    assert_eq!(format!("{:?}", rt.eval("t", "return #E:GetObjectives()").unwrap()), "MultiValue([Integer(0)])");
+    units.insert(1, UnitState::default());
+    units.set_player(Some(1));
+    assert_eq!(format!("{:?}", rt.eval("t", "return #E:GetObjectives()").unwrap()), "MultiValue([Integer(0)])");
+    // Joined: the objectives are not kept yet.
+    let join = PublicEventJoin { public_event_id: 667, joined_team_id: 1, ..Default::default() };
+    units.apply(&AnyMessage::PublicEventJoin(join));
+    let err = rt.eval("t", "return E:GetObjectives()").unwrap_err().to_string();
+    assert!(err.contains("not implemented for a joined event"), "{err}");
+}

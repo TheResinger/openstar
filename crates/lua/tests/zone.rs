@@ -121,6 +121,17 @@ fn no_csi_is_running() {
     let (rt, _) = runtime();
     let v = rt.eval("t", "require 'CSIsLib' return CSIsLib.IsCSIRunning(), CSIsLib.ClientSideInteractionType_YesNo").unwrap();
     assert_eq!(format!("{v:?}"), "MultiValue([Boolean(false), Integer(4)])");
+    // With no interaction: nil from GetActiveCSI, nothing from the rest.
+    let v = rt
+        .eval(
+            "t",
+            "return select('#', CSIsLib.GetActiveCSI()), CSIsLib.GetActiveCSI(), \
+             select('#', CSIsLib.StartActiveCSI()) + select('#', CSIsLib.CancelActiveCSI()) \
+             + select('#', CSIsLib.CSIProcessInteraction(true)) + select('#', CSIsLib.SelectCSIOption(2)) \
+             + select('#', CSIsLib.GetTimeRemainingForActiveCSI())",
+        )
+        .unwrap();
+    assert_eq!(format!("{v:?}"), "MultiValue([Integer(1), Nil, Integer(0)])");
 }
 
 #[test]

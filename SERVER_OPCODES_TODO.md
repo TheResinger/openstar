@@ -181,7 +181,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x035D` | QuestComplete | `C2S` | `verified` | [`0x035D-QuestComplete.md`](spec/protocol/0x035D-QuestComplete.md) |
 | [ ] | `0x035E` | QuestIgnore | `C2S` | `verified` | [`0x035E-QuestIgnore.md`](spec/protocol/0x035E-QuestIgnore.md) |
 | [ ] | `0x0360` | QuestMentioned | `C2S` | `verified` | [`0x0360-QuestMentioned.md`](spec/protocol/0x0360-QuestMentioned.md) |
-| [ ] | `0x0364` | QuestTrack | `C2S` | `verified` | [`0x0364-QuestTrack.md`](spec/protocol/0x0364-QuestTrack.md) |
+| [x] | `0x0364` | QuestTrack | `C2S` | `verified` | [`0x0364-QuestTrack.md`](spec/protocol/0x0364-QuestTrack.md) |
 | [ ] | `0x0365` | QuestRetry | `C2S` | `verified` | [`0x0365-QuestRetry.md`](spec/protocol/0x0365-QuestRetry.md) |
 | [ ] | `0x03CD` | FortunesFlipCardRequest | `C2S` | `derived` | [`0x03CD-FortunesFlipCardRequest.md`](spec/protocol/0x03CD-FortunesFlipCardRequest.md) |
 | [ ] | `0x03D3` | FortunesOpenSessionRequest | `C2S` | `derived` | [`0x03D3-FortunesOpenSessionRequest.md`](spec/protocol/0x03D3-FortunesOpenSessionRequest.md) |

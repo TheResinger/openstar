@@ -34,6 +34,11 @@
 //! not been through state 0 and an episode can be listed twice. **PROVISIONAL**: the faction (`world + 0x1bf0`,
 //! vtable `+0x18`) is taken to be the player's initial faction, as `path_episode` does.
 //!
+//! `Episode:GetTrackedQuests` (`FUN_14072e210`) and `Episode:GetVisibleQuests` (`FUN_14072dc90`) filter the episode's
+//! stated quests (vtable `+0xa0`); `GetTrackedEpisodes(true)` and `GetTrackedQuests(c, true)` sort nearest first by
+//! the distances vtable `+0xe0` (`FUN_1407887c0`) measures. **PROVISIONAL**: no quest has a position yet (see
+//! `Units::quest_position`), so those sorts keep list order.
+//!
 //! **PROVISIONAL**: the known episodes are derived when asked, not kept, so a quest whose state changes without its
 //! category state changing counts at once (the client waits for the next category change); the client lists the
 //! categories in its hash set's order and the episodes in the order they became known, here both by ID.
@@ -82,6 +87,8 @@ pub struct QuestRow {
     pub xp_override: u32,
     /// `questShareEnum` (`+0x128`): 0 when the quest cannot be shared.
     pub share: u32,
+    /// `subMissionPathType` (`+0x12c`): `QuestTrackedChanged`'s third argument is whether it is below 4.
+    pub sub_mission_path_type: u32,
 }
 
 /// A `Quest2Reward.tbl` row (the quest's reward list, `quest + 0x50`).
@@ -224,6 +231,9 @@ pub struct QuestData {
     pub quest_xp_per_level: HashMap<u32, u32>,
     /// `LevelDifferentialAttribute.tbl` in table order.
     pub level_differentials: Vec<LevelDifferentialRow>,
+    /// Every `ItemImbuement.tbl` row's `quest2Id00..14`, each row's up to its first 0 (`FUN_1405a7c90`: the sorted
+    /// set at quest store `+0x88`, `Quest:IsImbuementQuest`).
+    pub imbuement_quests: BTreeSet<u32>,
 }
 
 /// A `QuestHub.tbl` row.
@@ -309,6 +319,10 @@ pub struct QuestLog {
     state_lists: [Vec<u32>; 4],
     /// Each category's episodes (`category + 0x10`), in the order `FUN_140723ce0` linked them.
     category_episodes: BTreeMap<u32, Vec<u32>>,
+    /// The highlighted ("active") quest (`DAT_140c65c38`), 0 for none, and the character that set it
+    /// (`DAT_140c7e820`, a copy of `world + 0x88`). Only the `Quest` natives set them.
+    active_quest: u32,
+    active_owner: String,
     /// The context spell shortcuts from 0x0176 (`world + 0x1480`), in the order they were added.
     context_spells: Vec<ContextSpell>,
 }
@@ -910,6 +924,276 @@ impl Units {
     pub fn episode_state(&self, episode: u32) -> u32 {
         episode_state(&self.quest_log.borrow(), episode)
     }
+
+    /// Whether the quest counts as tracked (`FUN_14074a270`, `FUN_14072e210`): its active entry's tracked flag
+    /// (`FUN_14054f480`, `entry + 0x44` bit 0x2), a recently-accepted deadline still ahead of the clock
+    /// (`FUN_14054f4f0`, `entry + 0x48`), or state Botched.
+    fn quest_counts_tracked(&self, log: &QuestLog, quest: u32, state: u32) -> bool {
+        let clock = self.clock();
+        let entry = log.active.get(&quest);
+        entry.is_some_and(|e| e.flags & ENTRY_TRACKED != 0)
+            || entry.is_some_and(|e| e.recent_until != 0 && (e.recent_until.wrapping_sub(clock) as i32) > 0)
+            || state == 4
+    }
+
+    /// `FUN_1405fcb80`: sets an active quest's tracked flag, clearing its recently-accepted deadline when the flag
+    /// changes, sends 0x0364 QuestTrack and fires `QuestTrackedChanged(quest, bTracked, subMissionPathType < 4)`.
+    /// Nothing happens for a quest with no active entry, or when untracking one that is not tracked; tracking one
+    /// that is already tracked still sends and fires.
+    pub fn set_quest_tracked(&self, quest: u32, tracked: bool) {
+        {
+            let mut log = self.quest_log.borrow_mut();
+            let Some(entry) = log.active.get_mut(&quest) else { return };
+            let was = entry.flags & ENTRY_TRACKED != 0;
+            if !tracked && !was {
+                return;
+            }
+            if tracked != was {
+                entry.flags ^= ENTRY_TRACKED;
+                entry.recent_until = 0;
+            }
+        }
+        self.push_request(crate::unit::ClientRequest::QuestTrack(openstar_wire::QuestTrack {
+            quest_id: quest as u16,
+            tracked,
+        }));
+        if let Some(row) = self.quest_data.quests.get(&quest) {
+            let from_path = row.sub_mission_path_type < 4;
+            self.fire("QuestTrackedChanged", vec![EventArg::Quest(quest), EventArg::Bool(tracked), EventArg::Bool(from_path)]);
+        }
+    }
+
+    /// The highlighted quest (`DAT_140c65c38`), 0 for none.
+    pub fn active_quest(&self) -> u32 {
+        self.quest_log.borrow().active_quest
+    }
+
+    /// `FUN_140426190`: `QuestHighlightChanged(quest, bHighlighted)` for a quest the client has a record for
+    /// (`FUN_1405a8a40`), highlighted when it is the active quest.
+    fn fire_highlight(&self, quest: u32) {
+        if self.quest_data.quests.contains_key(&quest) {
+            let on = self.active_quest() == quest;
+            self.fire("QuestHighlightChanged", vec![EventArg::Quest(quest), EventArg::Bool(on)]);
+        }
+    }
+
+    /// Clears the highlight (`DAT_140c65c38` and the owner string).
+    fn clear_highlight(&self) {
+        let mut log = self.quest_log.borrow_mut();
+        log.active_quest = 0;
+        log.active_owner.clear();
+    }
+
+    /// `Quest:IsActiveQuest` (`FUN_1406644b0`): the quest is tracked, the highlight's owner is `character` and the
+    /// highlighted quest is this one.
+    pub fn is_active_quest(&self, quest: u32, character: &str) -> bool {
+        if !self.quest_tracked(quest) {
+            return false;
+        }
+        let log = self.quest_log.borrow();
+        log.active_owner == character && log.active_quest == quest
+    }
+
+    /// `Quest:SetActiveQuest(bActive)` (`FUN_1406646c0`): with `active` the quest becomes the highlight, owned by
+    /// `character`; without, the highlight is cleared, but only when `character` owns it and it is this quest. A
+    /// change fires `QuestHighlightChanged` for the new quest, then the old one.
+    pub fn set_active_quest(&self, quest: u32, active: bool, character: &str) {
+        let old = self.active_quest();
+        let new = if active {
+            self.quest_log.borrow_mut().active_owner = character.to_owned();
+            quest
+        } else {
+            let log = self.quest_log.borrow();
+            if log.active_owner != character || old != quest {
+                return;
+            }
+            drop(log);
+            self.quest_log.borrow_mut().active_owner.clear();
+            0
+        };
+        self.quest_log.borrow_mut().active_quest = new;
+        if old != new {
+            self.fire_highlight(new);
+            self.fire_highlight(old);
+        }
+    }
+
+    /// `Quest:ToggleActiveQuest` (`FUN_140664ad0`): clears the highlight when `character` owns it and it is this
+    /// quest, else makes this quest the highlight, owned by `character`. `QuestHighlightChanged` fires for the quest
+    /// the highlight now names, so not on clearing (no record has ID 0).
+    pub fn toggle_active_quest(&self, quest: u32, character: &str) {
+        let owned = {
+            let log = self.quest_log.borrow();
+            log.active_owner == character && log.active_quest == quest
+        };
+        let new = if owned {
+            self.clear_highlight();
+            0
+        } else {
+            let mut log = self.quest_log.borrow_mut();
+            log.active_owner = character.to_owned();
+            log.active_quest = quest;
+            quest
+        };
+        self.fire_highlight(new);
+    }
+
+    /// `Quest:SetTracked(bTracked)` (`FUN_140664c70`): untracking the highlighted quest clears the highlight when
+    /// `character` owns it; then [`Units::set_quest_tracked`].
+    pub fn set_tracked(&self, quest: u32, tracked: bool, character: &str) {
+        if !tracked {
+            let owned = {
+                let log = self.quest_log.borrow();
+                log.active_quest == quest && log.active_owner == character
+            };
+            if owned {
+                self.clear_highlight();
+            }
+        }
+        self.set_quest_tracked(quest, tracked);
+    }
+
+    /// `Quest:ToggleTracked` (`FUN_140664d80`): flips the tracked flag; when the quest is then not tracked (or has no
+    /// entry) the highlight is cleared, whichever quest it names.
+    pub fn toggle_tracked(&self, quest: u32) {
+        self.set_quest_tracked(quest, !self.quest_tracked(quest));
+        if !self.quest_tracked(quest) {
+            self.clear_highlight();
+        }
+    }
+
+    /// `Quest:IsImbuementQuest` (`FUN_1406643e0`): the quest is in an `ItemImbuement.tbl` row.
+    pub fn is_imbuement_quest(&self, quest: u32) -> bool {
+        self.quest_data.imbuement_quests.contains(&quest)
+    }
+
+    /// Where the quest leads the player (`FUN_1407887c0`): its turn-in when Achieved (`FUN_14054f710`), else the
+    /// first open objective's (`FUN_140553bd0`), as a `WorldLocation2` row's position (`FUN_14024b980`, `+0x0c`).
+    /// **PROVISIONAL**: both read the quest-target store (`DAT_140c65928`, `FUN_140487750`) and resolve positions
+    /// through the units the server has registered (`FUN_140487e40`), which are not built, so no quest has one.
+    fn quest_position(&self, _quest: u32) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Episode vtable `+0xe0` (`FUN_1407887c0`): the distance from the player (`unit + 0x11e0`) to each stated
+    /// quest's position, and the episode's own, the least of them (`episode + 0x30`, `FLT_MAX` when none has a
+    /// position). Nothing is measured without a player; the episode is then as far as can be.
+    fn episode_distances(&self, episode: u32) -> (f32, HashMap<u32, f32>) {
+        let mut each = HashMap::new();
+        if self.player().and_then(|p| self.get(p)).is_none() {
+            return (f32::MAX, each);
+        }
+        let at = self.player_position.get();
+        let mut least = f32::MAX;
+        let quests = self.quest_log.borrow().episode_quests.get(&episode).cloned().unwrap_or_default();
+        for q in quests {
+            if self.quest_state(q.quest) == 0 {
+                continue;
+            }
+            let Some(p) = self.quest_position(q.quest) else { continue };
+            let d = ((at[0] - p[0]).powi(2) + (at[1] - p[1]).powi(2) + (at[2] - p[2]).powi(2)).sqrt();
+            each.insert(q.quest, d);
+            least = least.min(d);
+        }
+        (least, each)
+    }
+
+    /// `Episode:GetTrackedQuests(idQuestCategory, bSortByDistance)` (`FUN_14072e210`): the episode's stated quests
+    /// of the category (vtable `+0xa0`, `FUN_140788910`) that count as tracked, in list order, or with
+    /// `by_distance` nearest first (`FUN_140788c30`, a stable sort on the quests' distances, `LAB_1407887b0`).
+    pub fn episode_tracked_quests(&self, episode: u32, category: u32, by_distance: bool) -> Vec<u32> {
+        let mut quests = stated_quests(&self.quest_data, &self.quest_log.borrow(), episode, category);
+        if by_distance {
+            let (_, each) = self.episode_distances(episode);
+            let far = |q: &u32| each.get(q).copied().unwrap_or(f32::MAX);
+            quests.sort_by(|a, b| far(a).partial_cmp(&far(b)).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        let log = self.quest_log.borrow();
+        quests.retain(|&q| self.quest_counts_tracked(&log, q, quest_state(&self.quest_data, &log, q)));
+        quests
+    }
+
+    /// `Episode:GetVisibleQuests(bShowCompleted, bShowOutLeveled, bSortByName, idQuestCategory)` (`FUN_14072dc90`).
+    ///
+    /// The floor is the player's level (`unit + 0x3c`, else `+0x38`) less 10, 0 with `show_outleveled` or no
+    /// player. A story episode (not task-only, vtable `+0x60`) whose con level is below the floor lists nothing; a
+    /// task-only one lists nothing unless `show_completed` or one of its stated quests is Accepted, Achieved or
+    /// Botched. Then each stated quest of the category that is not inactive (or is Botched) is listed: a story
+    /// episode's in list order; a task-only one's without the Completed ones (unless `show_completed`) and the ones
+    /// whose `conLevel` is below the floor, each placed before the first listed quest with a higher `conLevel`, or
+    /// with `sort_by_name` before the first one whose title it sorts before (UTF-16 order, `FUN_14018e220`; a quest
+    /// with no title goes first).
+    pub fn episode_visible_quests(
+        &self,
+        episode: u32,
+        show_completed: bool,
+        show_outleveled: bool,
+        sort_by_name: bool,
+        category: u32,
+    ) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        let data = &self.quest_data;
+        if !log.episode_quests.get(&episode).is_some_and(|q| !q.is_empty()) {
+            return Vec::new();
+        }
+        let stated = stated_quests(data, &log, episode, category);
+        let mut any = false;
+        let mut botched = false;
+        for &q in &stated {
+            match quest_state(data, &log, q) {
+                1 | 2 => any = true,
+                4 => {
+                    any = true;
+                    botched = true;
+                }
+                _ => {}
+            }
+        }
+        let task_only = data.episode_flags.get(&episode).is_some_and(|f| f & 0x10 != 0);
+        let floor = match self.player().and_then(|p| self.get(p)) {
+            Some(_) if show_outleveled => 0,
+            Some(u) => (if u.scaled_level != 0 { u.scaled_level } else { u.level }) as i32 - 10,
+            None => 0,
+        };
+        if !task_only {
+            if (self.episode_con_level(episode) as i32) < floor {
+                return Vec::new();
+            }
+        } else if !show_completed && !any && !botched {
+            return Vec::new();
+        }
+        let title = |q: u32| data.texts.get(&q).map(|t| t.title.as_str()).unwrap_or_default();
+        let con = |q: u32| data.quests.get(&q).map_or(0, |r| r.con_level);
+        let mut out: Vec<u32> = Vec::new();
+        for q in stated {
+            let state = quest_state(data, &log, q);
+            if log.inactive.contains_key(&q) && state != 4 {
+                continue;
+            }
+            if !task_only {
+                out.push(q);
+                continue;
+            }
+            if (!show_completed && state == 3) || (!show_outleveled && (con(q) as i32) < floor) {
+                continue;
+            }
+            let at = if sort_by_name {
+                let name = title(q);
+                if name.is_empty() {
+                    Some(0)
+                } else {
+                    out.iter().position(|&o| {
+                        let other = title(o);
+                        !other.is_empty() && name.encode_utf16().cmp(other.encode_utf16()).is_lt()
+                    })
+                }
+            } else {
+                out.iter().position(|&o| con(q) < con(o))
+            };
+            out.insert(at.unwrap_or(out.len()), q);
+        }
+        out
+    }
 }
 
 impl Units {
@@ -1097,8 +1381,6 @@ fn episode_of(v: &Value) -> Option<u32> {
 const EPISODE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetZoneId", 0x14072db70),
     ("GetZoneName", 0x14072dbd0),
-    ("GetVisibleQuests", 0x14072dc90),
-    ("GetTrackedQuests", 0x14072e210),
     ("GetQuest", 0x14072e480),
     ("GetCategories", 0x14072e930),
 ];
@@ -1182,6 +1464,38 @@ impl UserData for LuaEpisode {
             let hub = u.episode_hub(id);
             Ok(u.quest_data.hubs.contains_key(&hub).then_some(LuaQuestHub(hub)))
         });
+        // FUN_14072e210: argument 2 as a number (a numeric string converts), else 0 for every category; argument 3
+        // truthy sorts nearest first. An episode with no quests (vtable `+0xa8`) gives an empty table.
+        m.add_function("GetTrackedQuests", |lua, (this, category, by_distance): (Value, Value, Value)| {
+            let Some(id) = episode_of(&this) else { return Ok(None) };
+            let t = lua.create_table()?;
+            let quests = units(lua).map(|u| u.episode_tracked_quests(id, number_arg(&category), truthy(&by_distance)));
+            for q in quests.unwrap_or_default() {
+                t.raw_push(crate::quest::LuaQuest(q))?;
+            }
+            Ok(Some(t))
+        });
+        // FUN_14072dc90: arguments 2..4 as booleans, argument 5 as the category (`FUN_1400584e0`).
+        m.add_function(
+            "GetVisibleQuests",
+            |lua, (this, completed, outleveled, by_name, category): (Value, Value, Value, Value, Value)| {
+                let Some(id) = episode_of(&this) else { return Ok(None) };
+                let t = lua.create_table()?;
+                let quests = units(lua).map(|u| {
+                    u.episode_visible_quests(
+                        id,
+                        truthy(&completed),
+                        truthy(&outleveled),
+                        truthy(&by_name),
+                        number_arg(&category),
+                    )
+                });
+                for q in quests.unwrap_or_default() {
+                    t.raw_push(crate::quest::LuaQuest(q))?;
+                }
+                Ok(Some(t))
+            },
+        );
         for &(name, addr) in EPISODE_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Episode:{name} is not implemented (client FUN_{addr:x})")))
@@ -1245,16 +1559,22 @@ impl UserData for LuaQuestHub {
     }
 }
 
+/// A Lua value as the client's boolean test (`nil` and `false` are false).
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
 /// `QuestLib.GetTrackedEpisodes([bByDistance])` (`FUN_14074a270`): the tracked episodes, 1-based. With a truthy
-/// argument and episodes to list, the client measures each one's distance (vtable `+0xe0`, `FUN_1407887c0`) and
-/// sorts by it (`FUN_14074a9f0`), which is not built: that raises an error.
+/// argument each one's distance is measured (vtable `+0xe0`, `FUN_1407887c0`) and the list sorted nearest first
+/// (`FUN_14074a9f0`, a stable list sort on vtable `+0xd8`, `FUN_14074a230`).
 fn get_tracked_episodes(lua: &Lua, args: MultiValue) -> mlua::Result<mlua::Table> {
-    let by_distance = args.front().is_some_and(|v| !matches!(v, Value::Nil | Value::Boolean(false)));
-    let episodes = units(lua).map(|u| u.tracked_episodes()).unwrap_or_default();
-    if by_distance && !episodes.is_empty() {
-        return Err(mlua::Error::runtime(
-            "QuestLib.GetTrackedEpisodes by distance is not implemented (client FUN_1407887c0, FUN_14074a9f0)",
-        ));
+    let by_distance = args.front().is_some_and(truthy);
+    let mut episodes = units(lua).map(|u| u.tracked_episodes()).unwrap_or_default();
+    if by_distance {
+        if let Some(u) = units(lua) {
+            let far: HashMap<u32, f32> = episodes.iter().map(|&e| (e, u.episode_distances(e).0)).collect();
+            episodes.sort_by(|a, b| far[a].partial_cmp(&far[b]).unwrap_or(std::cmp::Ordering::Equal));
+        }
     }
     let t = lua.create_table()?;
     for e in episodes {

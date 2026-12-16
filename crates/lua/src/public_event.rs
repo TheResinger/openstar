@@ -106,6 +106,20 @@ impl UserData for LuaPublicEvent {
         m.add_meta_function("__eq", |_, (a, b): (Value, Value)| {
             Ok(matches!((event_of(&a), event_of(&b)), (Some(a), Some(b)) if a == b))
         });
+        // FUN_140689a50: a table of the event's visible objectives (vtable `+0x1e8` false), from the joined event
+        // the client manager holds (`FUN_140498a40(DAT_140c65980, id)`); empty without a player, for anything but
+        // an event, or for an event the player has not joined. The joined events' objectives are not kept yet, so
+        // one of those raises the catalogue's error.
+        m.add_function("GetObjectives", |lua, this: Value| {
+            let t = lua.create_table()?;
+            let (Some(e), Some(u)) = (event_of(&this), units(lua)) else { return Ok(t) };
+            if u.player().is_none() || !u.public_events().contains_key(&e.0) {
+                return Ok(t);
+            }
+            Err(mlua::Error::runtime(
+                "PublicEvent:GetObjectives is not implemented for a joined event (client FUN_140689a50)",
+            ))
+        });
         for &(name, addr) in PUBLIC_EVENT_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("PublicEvent:{name} is not implemented (client FUN_{addr:x})")))
@@ -120,7 +134,6 @@ const PUBLIC_EVENT_NOT_BUILT: &[(&str, u64)] = &[
     ("GetName", 0x1406896f0),
     ("GetId", 0x140689920),
     ("IsActive", 0x1406899b0),
-    ("GetObjectives", 0x140689a50),
     ("GetObjective", 0x140689c70),
     ("GetElapsedTime", 0x140689da0),
     ("GetTotalTime", 0x140689e60),

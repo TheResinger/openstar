@@ -2,8 +2,12 @@
 //! `Quest.GetActiveQuest`, `Quest.GetCallbackList` and the quest constants the addons index (`Quest.QuestState_Accepted`,
 //! `Quest.QuestRepeatPeriod.Daily`, ...).
 //!
-//! The quest log is kept (`quest_log`), but neither the active quest nor the communicator's callback map is. These
-//! natives behave as the client does with none: `GetActiveQuest` returns nil and `GetCallbackList` an empty table.
+//! The quest log is kept (`quest_log`), with the highlighted ("active") quest the `Quest` natives set
+//! (`GetActiveQuest`, `IsActiveQuest`, `SetActiveQuest`, `ToggleActiveQuest`) and the tracked flag they change
+//! (`SetTracked`, `ToggleTracked`, which send 0x0364). The communicator's callback map is not kept, so
+//! `GetCallbackList` returns an empty table as the client does with none. **PROVISIONAL**: the class's `__gc`
+//! (`FUN_1406630c0`), which clears the highlight when its quest is collected untracked, done or without a visible
+//! objective, is not modelled.
 //! [`LuaQuest`] is the class's handle, with the getters the quest log window reads.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
@@ -29,6 +33,21 @@ fn inactive(lua: &Lua, quest: u32) -> Option<u32> {
 
 fn row(lua: &Lua, quest: u32) -> Option<QuestRow> {
     units(lua).and_then(|u| u.quest_data.quests.get(&quest).copied())
+}
+
+/// The quest a Lua value holds, if it is a `Game.Quest`.
+fn quest_of(v: &Value) -> Option<u32> {
+    v.as_userdata().and_then(|u| u.borrow::<LuaQuest>().ok()).map(|q| q.0)
+}
+
+/// A Lua value as the client's boolean test (`nil` and `false` are false).
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
+/// The character's name (`world + 0x88`), which owns the quest highlight; "" without a session.
+fn character(lua: &Lua) -> String {
+    crate::gamelib::game_info(lua).map(|i| i.character_name.borrow().clone()).unwrap_or_default()
 }
 
 /// A `Game.Quest`: the client pushes a pointer to the quest's record (`FUN_140663030`); here, its `Quest2` id.
@@ -91,6 +110,42 @@ impl UserData for LuaQuest {
         // communicator (`player + 0x118`, vtable `+0x30`) holds, as `{idUnit, strName, ...}`. PROVISIONAL: the
         // communicator's contacts are not kept, so no contact matches and the client's answer for that, nil, is given.
         m.add_method("GetContactInfo", |_, _q, ()| Ok(Value::Nil));
+        // FUN_1406644b0: false for anything but a quest; else tracked, highlighted and owned by this character.
+        m.add_function("IsActiveQuest", |lua, this: Value| {
+            let Some(q) = quest_of(&this) else { return Ok(false) };
+            let name = character(lua);
+            Ok(units(lua).is_some_and(|u| u.is_active_quest(q, &name)))
+        });
+        // FUN_1406646c0 / FUN_140664ad0 / FUN_140664c70 / FUN_140664d80: no results; nothing for anything but a
+        // quest. Argument 2 is tested for truth (`SetTracked` tracks unless it is nil or false).
+        m.add_function("SetActiveQuest", |lua, (this, active): (Value, Value)| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                u.set_active_quest(q, truthy(&active), &character(lua));
+            }
+            Ok(())
+        });
+        m.add_function("ToggleActiveQuest", |lua, this: Value| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                u.toggle_active_quest(q, &character(lua));
+            }
+            Ok(())
+        });
+        m.add_function("SetTracked", |lua, (this, tracked): (Value, Value)| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                u.set_tracked(q, truthy(&tracked), &character(lua));
+            }
+            Ok(())
+        });
+        m.add_function("ToggleTracked", |lua, this: Value| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                u.toggle_tracked(q);
+            }
+            Ok(())
+        });
+        // FUN_1406643e0: false for anything but a quest; else whether an `ItemImbuement.tbl` row names it.
+        m.add_function("IsImbuementQuest", |lua, this: Value| {
+            Ok(quest_of(&this).is_some_and(|q| units(lua).is_some_and(|u| u.is_imbuement_quest(q))))
+        });
         for &(name, addr) in QUEST_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Quest:{name} is not implemented (client FUN_{addr:x})")))
@@ -313,14 +368,9 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetGroup", 0x1406633a0),
     ("GetIntroductionText", 0x140663930),
     ("IsMoreInfoNonSequential", 0x140663c50),
-    ("IsActiveQuest", 0x1406644b0),
     ("IsCommunicatorReceived", 0x1406645d0),
     ("IsCommunicatorReceivedFromRec", 0x140664620),
     ("IsAbleToAdvanceInRaid", 0x140664670),
-    ("SetTracked", 0x140664c70),
-    ("SetActiveQuest", 0x1406646c0),
-    ("ToggleActiveQuest", 0x140664ad0),
-    ("ToggleTracked", 0x140664d80),
     ("ToggleIgnored", 0x140664ea0),
     ("GetTrackBlinkTime", 0x140664f30),
     ("PulseTrackBlinkTime", 0x140664fb0),
@@ -355,7 +405,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetChatLinkString", 0x140669290),
     ("GetMapRegions", 0x140669350),
     ("GetZoneId", 0x140669e30),
-    ("IsImbuementQuest", 0x1406643e0),
     ("IsOnlyAdvanceInPvp", 0x140669ef0),
     ("IgnoreProximityFilter", 0x140669f90),
     ("GetDistance", 0x14066a040),
@@ -383,8 +432,21 @@ impl ApiModule for QuestLib {
             lua.create_function(|_, v: Value| Ok(v.as_userdata().is_some_and(|u| u.is::<LuaQuest>())))?,
         )?;
         // FUN_140664840: nil without an active quest (`DAT_140c65c38`), else the quest, or nothing when the
-        // client has no record for its id. No quest is ever active yet (module docs).
-        t.set("GetActiveQuest", lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?)?;
+        // client has no record for its id.
+        t.set(
+            "GetActiveQuest",
+            lua.create_function(|lua, _: MultiValue| {
+                let Some(u) = units(lua) else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+                let q = u.active_quest();
+                if q == 0 {
+                    return Ok(MultiValue::from_vec(vec![Value::Nil]));
+                }
+                if !u.quest_data.quests.contains_key(&q) {
+                    return Ok(MultiValue::new());
+                }
+                Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(LuaQuest(q))?)]))
+            })?,
+        )?;
         // FUN_140664880: `GetCallbackList(bShowAll)`, a list of the quests in the communicator's callback map
         // (`*DAT_140c65b80 + 0x48`); without `bShowAll` only those at most 10 levels below the player. The map is
         // empty here, so the list is too.

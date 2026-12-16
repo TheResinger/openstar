@@ -43,6 +43,7 @@ const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
 const QUEST2: &str = "ClientData://DB/Quest2.tbl";
 const QUEST_OBJECTIVE: &str = "ClientData://DB/QuestObjective.tbl";
 const QUEST2_REWARD: &str = "ClientData://DB/Quest2Reward.tbl";
+const ITEM_IMBUEMENT: &str = "ClientData://DB/ItemImbuement.tbl";
 const QUEST2_DIFFICULTY: &str = "ClientData://DB/Quest2Difficulty.tbl";
 const LEVEL_DIFFERENTIAL: &str = "ClientData://DB/LevelDifferentialAttribute.tbl";
 const EPISODE: &str = "ClientData://DB/Episode.tbl";
@@ -1849,12 +1850,26 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     difficulty: t.u32(r, difficulty),
                     xp_override: t.u32(r, xp),
                     share: t.u32(r, share),
+                    sub_mission_path_type: t.column_index("subMissionPathType").map_or(0, |c| t.u32(r, c)),
                     virtual_items: std::array::from_fn(|i| {
                         let col = |name: &str| t.column_index(&format!("{name}{i:02}")).map_or(0, |c| t.u32(r, c));
                         (col("virtualItemIdPushed"), col("virtualItemPushedCount"), col("virtualItemPushedObjectiveFlagsEnum"))
                     }),
                 };
                 data.quests.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    // FUN_1405a7c90's last pass: each row's quest columns in order, up to the first 0.
+    if let Some(t) = table(fs, ITEM_IMBUEMENT) {
+        let cols: Vec<Option<usize>> = (0..15).map(|i| t.column_index(&format!("quest2Id{i:02}"))).collect();
+        for r in 0..t.row_count {
+            for c in &cols {
+                let quest = c.map_or(0, |c| t.u32(r, c));
+                if quest == 0 {
+                    break;
+                }
+                data.imbuement_quests.insert(quest);
             }
         }
     }
