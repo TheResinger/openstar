@@ -102,6 +102,8 @@ impl Units {
                 // `+0x88`: `money_trade_limit` (`spec/protocol/0x025E-CharacterInitialize.md`).
                 self.set_trade_limit(m.unknown_88);
                 self.set_pvp_server(m.unknown_4f4);
+                // `+0x4f0` / `+0xdc`: the gear score and attribute points (`crate::world_state`).
+                self.set_character_scores(m.unknown_4f0, m.unknown_d8_to_e0[1]);
                 // `+0xd4`: the bind point (`0x1403b61fa`).
                 self.bind_point.set(u32::from(m.unknown_d4));
                 // `+0xd8`: the active costume slot (`world + 0xa40`, `crate::costume`).

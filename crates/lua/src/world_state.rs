@@ -13,6 +13,10 @@
 //! - 0x025E CharacterInitialize (`FUN_1403b5f80`) copies its bit at `+0x4f4` (`unknown_4f4`) to world `+0x751c`
 //!   (`0x1403b6234`), the realm's PvP flag; `IsPvpServer` (`0x140701310`) returns whether it is non-zero. It is
 //!   not the player's own PvP flag (`unit + 0x15a8`). Only 0x025E writes it, once per session.
+//! - 0x025E also copies its `+0x4f0` (`unknown_4f0`, an `f32`) to world `+0x55c` (`0x1403b629a`) and its `+0xdc`
+//!   (`unknown_d8_to_e0[1]`, signed) to world `+0x560` (`0x1403b6214`): `GetGearScore` (`0x1406f9c10`) and
+//!   `GetAttributePoints` (`0x1406febc0`) read them, 0 before any 0x025E. **PROVISIONAL:** other writers of the two
+//!   fields were not searched for.
 //! - 0x01B2 PlayerPrimeLevels (dispatcher case `0x1403f122c`, `spec/protocol/0x01B2-PlayerPrimeLevels.md`) replaces
 //!   the `(world id, prime level)` list at world `+0x8010` (count `+0x8018`), which world creation empties
 //!   (`FUN_1403e1400`). `GetPrimeLevelAchieved(nWorldId)` (`FUN_140708d50` -> `FUN_1403fa980`) is the first entry
@@ -89,6 +93,9 @@ pub struct WorldState {
     pub nav_point_set: bool,
     /// `+0x7ee0..+0x7eec`: the nav point's x, y, z, and `+0x7ef0` the map zone id `SetNavPoint` was given.
     pub nav_point: ([f32; 3], u32),
+    /// `+0x55c` / `+0x560`: 0x025E's gear score and attribute points.
+    pub gear_score: f32,
+    pub attribute_points: i32,
     /// `+0x7ed0`: the marked `CityDirection.tbl` id, 0 for none.
     pub city_direction: u32,
     /// `+0x751c`, from 0x025E.
@@ -114,7 +121,7 @@ pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
     }
 }
 
@@ -164,6 +171,13 @@ impl Units {
     /// 0x025E's realm PvP flag (`world + 0x751c`).
     pub(crate) fn set_pvp_server(&self, pvp: bool) {
         self.world.borrow_mut().pvp_server = pvp;
+    }
+
+    /// 0x025E's gear score (`+0x4f0`, the bits of an `f32`) and attribute points (`+0xdc`).
+    pub(crate) fn set_character_scores(&self, gear_score_bits: u32, attribute_points: u32) {
+        let mut w = self.world.borrow_mut();
+        w.gear_score = f32::from_bits(gear_score_bits);
+        w.attribute_points = attribute_points as i32;
     }
 
     /// A world change (0x00AD): the difficulty is `None` until the next 0x00F1.
@@ -377,6 +391,14 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
             r.set("strZoneName", name)?;
             Ok(Some(r))
         })?,
+    )?;
+    t.set(
+        "GetGearScore",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0.0, |u| f64::from(u.world.borrow().gear_score))))?,
+    )?;
+    t.set(
+        "GetAttributePoints",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.world.borrow().attribute_points)))?,
     )?;
     t.set(
         "ClearCityDirection",

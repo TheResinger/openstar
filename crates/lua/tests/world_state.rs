@@ -188,3 +188,17 @@ fn clearing_the_city_direction_fires_its_id() {
     eval(&rt, "GameLib.ClearCityDirection()");
     assert_eq!(log(&rt), r#"String("CityDirectionClear:0")"#);
 }
+
+#[test]
+fn gear_score_and_attribute_points_come_from_character_initialize() {
+    let (rt, units) = runtime();
+    const GET: &str = "return GameLib.GetGearScore(), GameLib.GetAttributePoints()";
+    assert_eq!(eval(&rt, GET), "Integer(0) Integer(0)");
+    let m = CharacterInitialize {
+        unknown_4f0: 123.25f32.to_bits(),
+        unknown_d8_to_e0: [0, (-3i32) as u32, 0],
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::CharacterInitialize(m));
+    assert_eq!(eval(&rt, GET), "Number(123.25) Integer(-3)");
+}
