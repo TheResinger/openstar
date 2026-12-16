@@ -26,6 +26,21 @@ client_functions:
   - FUN_1406f5d00
   - FUN_1406f5d90
   - FUN_1406f4b60
+  - FUN_1407ac6f0
+  - FUN_1407ab6b0
+  - FUN_1407aba80
+  - FUN_1407ab780
+  - FUN_1407abb30
+  - FUN_1407abd10
+  - FUN_1407ac2c0
+  - FUN_1407ac430
+  - FUN_1407ac240
+  - FUN_1407a8190
+  - FUN_1407a9150
+  - FUN_1404d79f0
+  - FUN_1404d7a10
+  - FUN_14094b0e0
+  - FUN_14094b190
 tables:
   - InputAction.tbl
   - InputActionCategory.tbl
@@ -138,9 +153,173 @@ otherwise, and loads it into list 0 (`FUN_1404db630(world, set, _, 0)`, `0x1403b
   the manager's `vtable + 0x90` (`0x1407a7760`), which stores it at manager `+0x5c`; nothing without the manager;
   returns no values `[code]`. The Keybind addon holds it while its window is open.
 
+## 6. Input dispatch: a key to an action
+
+### 6.1 Window messages (`vtable + 0x1a8`, `FUN_1407ac6f0(mgr, msg, wParam, lParam)`)
+
+- `WM_KEYDOWN` (0x100) / `WM_SYSKEYDOWN` (0x104): dropped when lParam bit 30 (auto-repeat) is set. The code is
+  `(lParam >> 16) & 0x1ff`, the scan code with the extended bit as `0x100`; 0x11c (numpad Enter) is folded to 0x1c.
+  The key is pressed (`FUN_1407ab6b0`). A `wParam` of `VK_SHIFT` / `VK_CONTROL` / `VK_MENU` sets bit 1 / 2 / 4 of
+  `mgr + 0x60` (the held modifiers), which is then masked with `mgr + 0x64` and refreshed from `GetAsyncKeyState`
+  (`FUN_1407a8190`) `[code]`.
+- `WM_KEYUP` (0x101) / `WM_SYSKEYUP` (0x105): the same code; the modifier's bit is cleared; the key is released
+  (`FUN_1407aba80`). Auto-repeat is not checked on release `[code]`.
+- Mouse (device 2): left down / double-click (0x201 / 0x203) press button 0, 0x202 releases it; right (0x204 / 0x206,
+  0x205) button 1; middle (0x207 / 0x209, 0x208) button 2; X buttons (0x20b / 0x20d, 0x20c) buttons 3 (XBUTTON1) and
+  4 (XBUTTON2). The wheel (0x20a) presses button 5 (up) or 6 (down) once per 120 units of delta, at least once
+  `[code]`. **PROVISIONAL:** the mouse press and release (`FUN_1407aaf60`, `FUN_1407ab3a0`) are taken to work like the
+  keyboard's; they were not decompiled.
+- `WM_ACTIVATEAPP` (0x1c) going inactive clears the held modifiers and every action's down flag (`vtable + 0x78`
+  with an empty list), without any release events `[code]`.
+- `WM_MOUSEMOVE` keeps the cursor; `WM_INPUT` adds raw mouse motion to the look deltas (`mgr + 0x6a7e0..`) while
+  mouse look is on (`vtable + 0xb8`) `[code]`.
+
+The return value says whether a dispatched action used the message.
+
+### 6.2 Bindings
+
+The loader (`vtable + 0x50`, `FUN_1407a9150`) puts each binding slot into a per-key list: keyboard
+`mgr + 0xa0 + ((code * 8 + modifiers) * 2 + group) * 8`, mouse at the `0x2000`-entry offset. New entries go to
+the head of the list. Each entry holds the action, its event type and a context mask/value pair. `group` is
+the action record's `+0x98`, 1 for actions 200..203 and 0 for all others, so those four actions have a list
+of their own and can share keys with the rest `[code]`.
+
+`EventType` in the map is the index into the wide-string table at `0x140b52e00`: 0 `Raw`, 1 `Click`, 2 `Hold`,
+3 `DoubleClick`, 4 `DoubleHold`, 5 `Rapid` `[code]`. The shipped map uses Raw, Click and DoubleClick `[data]`.
+**PROVISIONAL:** the XML parser that reads `EventType` (and `MouseOverInteractive`, `MouseOverHostile`,
+`AutomaticMouseMode` into the context mask) was not traced. The table order is taken as the value.
+
+If `SprintModifier` (action 33) is bound to a modifier key, that modifier is taken out of `mgr + 0x64`, the
+modifiers the lookup sees: Shift for 0x2a / 0x36, Ctrl for 0x1d / 0x11d, Alt for 0x38 / 0x138. `mgr + 0x64`
+starts at 7 `[code]`. In the base map Shift is the sprint key, so Shift does not change which binding a key
+finds.
+
+### 6.3 Lookup (`FUN_1407abd10(mgr, modifiers, code, type, context, group)`)
+
+With the console variable `input.cascadeModifiers` set (`FUN_14094b190`, a boolean, true by default), the
+lookup tries the held modifier combinations in the order of the table at `0x140b53390`:
+
+| held | tried |
+|---|---|
+| 0 | 0 |
+| Shift (1) | 1, 0 |
+| Ctrl (2) | 2, 0 |
+| Shift+Ctrl (3) | 3, 2, 1, 0 |
+| Alt (4) | 4, 0 |
+| Shift+Alt (5) | 5, 4, 1, 0 |
+| Ctrl+Alt (6) | 6, 4, 2, 0 |
+| all (7) | 7, 6, 5, 3, 4, 2, 1, 0 |
+
+With the variable unset, only the held combination is tried `[code]`.
+
+For each combination it walks that key's list. The first entry that matches decides the lookup. An entry
+matches when `(entry.mask & context) == entry.value` and, while `PauseGameActionInput` holds `mgr + 0x5c`,
+its action is 7 (Escape). If that entry's event type is the one asked for, its action is returned. If not,
+nothing is returned `[code]`.
+
+### 6.4 Press (`FUN_1407ab6b0` → `FUN_1407ab780` per group 0, 1)
+
+The key's record (`mgr + 0x10420 + (modifiers + code * 8) * 0x58`) remembers the held modifiers at the press
+(`mgr + 0x69760 + code * 4`) and the context (`+0x69f7c`). It shifts its last three press times
+(`+0x1c` ← now, `+0x20`, `+0x24`). `T` is `input.doubleClickTime` (`FUN_14094b0e0`, an integer, 250 ms in
+every slot) `[code]`. For each group:
+
+1. `Raw`: an action bound Raw is dispatched down.
+2. The typed binding:
+   - If `now − previous press > T`, the press is single: try `Click`, then `Hold`.
+   - Otherwise it is a double. If `previous − the one before ≤ T` as well, try `Rapid` first. Then try
+     `DoubleClick` and `DoubleHold`, then fall back to `Click` and `Hold`.
+   - The type found is kept on the record (`+0xc`; a `Rapid` record is also linked at `mgr + 0x6a7a0`), and its
+     action is dispatched down `[code]`.
+
+Dispatching down (`FUN_1407ac2c0`) skips an action whose record `+0x90` is 0. The action is only marked down
+(`+0x17c = 1`, time at `+0x180`) and handed to the listeners (`vtable + 0x88`) if it is enabled
+(`vtable + 0x160`: `mgr + 0x6a888 + id * 4`) `[code]`.
+
+### 6.5 Release (`FUN_1407aba80` → `FUN_1407abb30` per group)
+
+The release looks the bindings up with the modifiers and context remembered at the press, not the ones held
+now, so letting go of Shift before the key still ends the action. Then:
+
+- The Raw binding is released with an up event.
+- The typed binding is looked up by the type kept at the press, unless that type was `Rapid`, which has no
+  release. It is released with an up event unless it is `Click` or `DoubleClick` (`((type − 1) & ~2) != 0`).
+  Those two only clear the down flag `[code]`.
+
+A release (`FUN_1407ac430`) does nothing to an action that is not down. Otherwise it clears `+0x17c`, adds the
+time held to `+0x184`, and with an up event calls the listeners if the action is enabled `[code]`.
+
+### 6.6 Listeners (`vtable + 0x88`, `FUN_1407ac240`)
+
+The manager calls the two callbacks set by `vtable + 0x58` and `+0x60` with `(action, info, down)`, where
+`info` is `{1, modifiers, code, type, context, −1, 1}` `[code]`. The world installs `FUN_1404d79f0` (→
+`FUN_1404d7a10(world, action, info, down)`) through `vtable + 0x58` in `FUN_1404d6e30` `[code]`. If
+`FUN_1405ccde0(world + 0x7198)` reports a modal state, every action but 7 is dropped. Otherwise it switches on
+the action id `[code]`:
+
+- **Apollo events, with no arguments, on every dispatch.** The switch does not test `down`, but these actions
+  are bound `Click`, so they are dispatched only on the press.
+
+  | Action id | Event |
+  |---|---|
+  | 2 | `InvokeOptionsDialog` |
+  | 3 | `ToggleCharacterWindow` |
+  | 4 | `ToggleInventory` |
+  | 5 | `ToggleQuestLog` |
+  | 110 | `ToggleFramerate` |
+  | 114 | `ToggleZoneMap` |
+  | 115 | `ToggleAbilitiesWindow` |
+  | 131 | `ToggleCodex` |
+  | 151 | `ToggleGroupFinder` |
+  | 178 | `ToggleAchievementWindow` |
+  | 179 | `ToggleAuctionList` |
+  | 180 | `ToggleChallengesWindow` |
+  | 182 | `InvokeFriendsList` |
+  | 183 | `InterfaceMenu_ToggleLoreWindow` |
+  | 184 | `ToggleMailWindow` |
+  | 185 | `PlayerPathShow` |
+  | 187 | `ToggleSocialWindow` |
+  | 188 | `ToggleTradeskills` |
+  | 196 | `ToggleGhostModeMap` |
+  | 199 | `ToggleGuild` |
+  | 207 | `ToggleAccountInventoryWindow` |
+  | 208 | `ToggleCREDDExchangeWindow` (unless `DAT_140c635f0 + 0x1708`) |
+  | 209 | `ToggleCollectiblesWindow` |
+  | 210 | `ToggleContractsWindow` |
+  | 211 | `ToggleHoloWardrobeWindow` |
+  | 212 | `ToggleLevelUpUnlockWindow` |
+  | 214 | `ToggleWhoWindow` |
+  | 215 | `ToggleNonCombatAbilitiesWindow` |
+  | 216 | `ToggleMacrosWindow` |
+  | 217 | `ToggleReputationInterface` |
+  | 219 | `ToggleWelcomeWindow` |
+  | 221 | `ToggleLeaderboardsWindow` |
+  | 222 | `TogglePrimalMatrix` |
+
+  168 `ChatReply` and 169 `ChatReWhisper` fire only on the release (`info + 0x18 != 0 && !down`).
+- **Movement 24..29** (`FUN_1404d97a0` etc.):
+  - Down: clears autorun (`DAT_140c89aa0`), and with a `DoubleHold` binding starts a dodge
+    (`FUN_14039eff0`). It then starts a timer of GameFormula 493's `dataint0` (250 ms) that sets the
+    direction's held flag (world `+0x75dc` for MoveForward).
+  - Up: clears the flag and stops the timer.
+
+  The motion itself is not made here. **PROVISIONAL:** it reads the actions' down flags.
+- 7 Escape (`FUN_1404d8a90`); 9 Control; 10 Select; 11..13 interact; 14..18 target self and party; 19..22
+  tab-targeting (`FUN_1404d9fd0`); 23 assist; 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
+  `FUN_1404daf50` / `FUN_1404daeb0`; the release ends it, `FUN_1404d7830`); 34 VacuumLoot; 35 PathAction;
+  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit; 39 ToggleWalk;
+  40 ToggleAutoRun (flips `DAT_140c89aa0`); 45 / 46 camera zoom; 48 CastObjectiveAbility.
+- 49..96: the action bars and the limited action set (`FUN_1404da740(world, id − 49, down)`; slot `id − 49`,
+  0..47); 57 CastGadgetAbility (`FUN_1404da3e0`); 103..105 SetStance1..3; 109 ToggleInterface (flips
+  `DAT_140c89bb4`); 154..161 and 162..165 dashes (`FUN_14039eff0`).
+
+After each handled action the world calls `FUN_1405df340(world + 0x6838)` `[code]`.
+
 ## Open questions
 
 - Which keyset `world + 0x7590` holds before 0x025E CharacterInitialize sets it, and whether keysets 0..2 match
   actions by name or by position.
-- Which input the manager's `+0x5c` (`PauseGameActionInput`) holds back: its readers are not traced.
+- The mouse press and release (`FUN_1407aaf60`, `FUN_1407ab3a0`), the `EventType` / context parser of the
+  `+0x1b0` loader, and which context bits `MouseOverInteractive` / `MouseOverHostile` / `AutomaticMouseMode` set.
+- What moves the player: §6.6's movement handlers only time the held flags.
 - The `KeyBindingEntry` records of 0x056F: the generated codec (`InputKeySet`) does not decode them yet.

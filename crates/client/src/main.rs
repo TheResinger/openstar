@@ -32,6 +32,8 @@ mod units;
 mod user_data;
 mod wall_clock;
 mod world;
+mod world_input;
+mod scancode;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
@@ -178,6 +180,8 @@ struct App {
     /// The session's units and `GameLib` state the in-game UI reads, from the
     /// login on (or an offline world's start).
     game: Option<ingame_ui::GameState>,
+    /// The window's keys and buttons as the input manager sees them.
+    world_input: world_input::WorldInput,
     /// `OPENSTAR_AUTO_LOGIN=<character index or name>`: log in with
     /// `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` at startup and enter the world
     /// with that character, for captures of the live in-game UI.
@@ -216,6 +220,7 @@ impl App {
             lua,
             world: None,
             game: None,
+            world_input: world_input::WorldInput::new(),
             auto_login: None,
             auto_enter: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
@@ -415,7 +420,7 @@ impl App {
         frame_profile::frame_start();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
             let _t = frame_profile::span("world tick");
-            session.tick(gfx, self.net.as_ref());
+            session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| g.units.key_bindings()));
             if let Some(game) = &mut self.game {
                 game.tick(session.position());
             }
@@ -733,6 +738,16 @@ impl ApplicationHandler for App {
                 );
                 if !ui_took || always {
                     session.window_event(&event);
+                }
+                // Keys and buttons through the bindings to the game's input actions.
+                if let Some(game) = &self.game {
+                    let input = game.units.key_bindings();
+                    for ev in self.world_input.route(&event, ui_took, input) {
+                        session.input_action(&ev, input);
+                        if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
+                            self.lua.fire(name, ());
+                        }
+                    }
                 }
             }
             Some(_) => {}

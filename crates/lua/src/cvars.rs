@@ -7,7 +7,8 @@
 //!
 //! Only the `hud.*` group (`FUN_140942280` .. `FUN_140942ba0`, the HUD display options `OptionsInterface` reads)
 //! and `player.moveSpeed` (`FUN_14093ddc0`, vtable `PTR_FUN_140b55200`: the `GameLib.CodeEnumMoveSpeed` the player
-//! moves at, 2 `Sprint` in every slot, which `Unit:GetPlayerMovementSpeed` answers) are listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the
+//! moves at, 2 `Sprint` in every slot, which `Unit:GetPlayerMovementSpeed` answers), `tutorial.visibilityFlags` and
+//! the input manager's `input.cascadeModifiers` / `input.doubleClickTime` are listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the
 //! client's settings file are not loaded.
 
 use std::collections::HashMap;
@@ -37,6 +38,9 @@ const BUILTIN: &[(&str, CVar, u64)] = &[
     ("hud.unitTooltipDisplay", CVar::Number(0.0), 0x1409_42ba0),
     ("player.moveSpeed", CVar::Number(2.0), 0x1409_3ddc0),
     ("tutorial.visibilityFlags", CVar::Number(-1.0), 0x1409_373c0),
+    // The input manager's lookup (`spec/rules/key-bindings.md` §6.3, §6.4).
+    ("input.cascadeModifiers", CVar::Bool(true), 0x1409_4b190),
+    ("input.doubleClickTime", CVar::Number(250.0), 0x1409_4b0e0),
 ];
 
 /// `player.moveSpeed`.

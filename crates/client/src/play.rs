@@ -16,11 +16,15 @@
 //!   terrain's triangles and the props' collision meshes, with a swept
 //!   ellipsoid that slides, steps and falls. Its box, gravity and the
 //!   walkable slope are **PROVISIONAL**.
-//! - Controls and camera are our own (**PROVISIONAL**, not the client's):
-//!   W/S/A/D or the arrows walk relative to the camera, a mouse drag turns the
-//!   camera and the wheel zooms.
+//! - Keys and buttons reach it as the game's input actions, through the
+//!   input map's bindings (`openstar_lua::input_dispatch`,
+//!   `spec/rules/key-bindings.md` §6): it polls MoveForward, MoveBackward,
+//!   StrafeLeft / StrafeRight and TurnLeft / TurnRight, drags the camera while
+//!   MouseLook or MouseTurn is down and zooms on CameraIn / CameraOut. What
+//!   those actions do is our own (**PROVISIONAL**): the client's mover and
+//!   camera behind them are not traced.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,8 +40,9 @@ use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles};
 use crate::entities::{self, Entities};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use openstar_lua::input_dispatch::ActionEvent;
+use openstar_lua::keybinding::KeyBindings;
+use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
@@ -45,6 +50,20 @@ use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// Walking speed, the headless client's (one the test server accepts).
 const WALK_SPEED: f32 = 7.0;
+/// Keyboard turning, radians a second. **PROVISIONAL**: the client's rate is not traced.
+const TURN_RATE: f32 = std::f32::consts::PI;
+
+// `InputAction.tbl` IDs the world reads.
+const ACTION_MOVE_FORWARD: u32 = 24;
+const ACTION_MOVE_BACKWARD: u32 = 25;
+const ACTION_STRAFE_LEFT: u32 = 26;
+const ACTION_STRAFE_RIGHT: u32 = 27;
+const ACTION_TURN_LEFT: u32 = 28;
+const ACTION_TURN_RIGHT: u32 = 29;
+const ACTION_MOUSE_TURN: u32 = 32;
+const ACTION_CAMERA_IN: u32 = 45;
+const ACTION_CAMERA_OUT: u32 = 46;
+const ACTION_MOUSE_LOOK: u32 = 47;
 /// Movement send interval until `ServerInstanceSettings` gives one.
 /// The player's collision box: half its width and its height.
 /// **PROVISIONAL**: the box the client gives the mover for the player
@@ -189,7 +208,8 @@ pub struct WorldSession {
     cam_yaw: f32,
     cam_pitch: f32,
     cam_distance: f32,
-    keys: HashSet<KeyCode>,
+    /// Scan codes `OPENSTAR_WORLD_HOLD` presses once the bindings are at hand.
+    hold: Vec<u32>,
     dragging: bool,
     cursor: Option<(f64, f64)>,
 
@@ -253,16 +273,19 @@ impl WorldSession {
             cam_yaw: yaw + orbit.get(2).copied().unwrap_or(0.0),
             cam_pitch: orbit.get(1).copied().unwrap_or(0.3),
             cam_distance: orbit.first().copied().unwrap_or(8.0),
-            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d) holds those keys
-            // from the start, to capture the figure moving.
-            keys: std::env::var("OPENSTAR_WORLD_HOLD")
+            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e) holds those
+            // keys from the start, to capture the figure moving: pressed through
+            // the bindings like any key (W forward, A / D turn, Q / E strafe).
+            hold: std::env::var("OPENSTAR_WORLD_HOLD")
                 .unwrap_or_default()
                 .chars()
                 .filter_map(|c| match c.to_ascii_lowercase() {
-                    'w' => Some(KeyCode::KeyW),
-                    'a' => Some(KeyCode::KeyA),
-                    's' => Some(KeyCode::KeyS),
-                    'd' => Some(KeyCode::KeyD),
+                    'w' => Some(0x11),
+                    'a' => Some(0x1e),
+                    's' => Some(0x1f),
+                    'd' => Some(0x20),
+                    'q' => Some(0x10),
+                    'e' => Some(0x12),
                     _ => None,
                 })
                 .collect(),
@@ -346,21 +369,27 @@ impl WorldSession {
         }
     }
 
-    /// Keyboard and mouse. Returns whether the event was used.
+    /// An input action going down or up (`spec/rules/key-bindings.md` §6).
+    /// **PROVISIONAL**: what each does is ours; see the module comment.
+    pub fn input_action(&mut self, ev: &ActionEvent, input: &KeyBindings) {
+        match ev.action {
+            ACTION_MOUSE_TURN | ACTION_MOUSE_LOOK => {
+                self.dragging = input.is_action_down(ACTION_MOUSE_TURN) || input.is_action_down(ACTION_MOUSE_LOOK);
+            }
+            ACTION_CAMERA_IN if ev.down => self.zoom(1.0),
+            ACTION_CAMERA_OUT if ev.down => self.zoom(-1.0),
+            _ => {}
+        }
+    }
+
+    /// Zoom the camera by `notches` of the wheel (in: positive).
+    fn zoom(&mut self, notches: f32) {
+        self.cam_distance = (self.cam_distance * 0.9f32.powf(notches)).clamp(2.0, 80.0);
+    }
+
+    /// The cursor, for the camera drag. Returns whether the event was used.
     pub fn window_event(&mut self, event: &WindowEvent) -> bool {
         match event {
-            WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(code) = event.physical_key else { return false };
-                match event.state {
-                    ElementState::Pressed => self.keys.insert(code),
-                    ElementState::Released => self.keys.remove(&code),
-                };
-                true
-            }
-            WindowEvent::MouseInput { button: MouseButton::Left | MouseButton::Right, state, .. } => {
-                self.dragging = *state == ElementState::Pressed;
-                true
-            }
             WindowEvent::CursorMoved { position, .. } => {
                 let now = (position.x, position.y);
                 if let (true, Some(last)) = (self.dragging, self.cursor) {
@@ -370,26 +399,26 @@ impl WorldSession {
                 self.cursor = Some(now);
                 true
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => *y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
-                self.cam_distance = (self.cam_distance * 0.9f32.powf(lines)).clamp(2.0, 80.0);
-                true
-            }
             _ => false,
         }
     }
 
     /// One frame: stream tiles around the player, upload what arrived, walk,
     /// tell the server, and hand the camera to the scene.
-    pub fn tick(&mut self, gfx: &mut GfxContext, net: Option<&NetHandle>) {
+    pub fn tick(&mut self, gfx: &mut GfxContext, net: Option<&NetHandle>, input: Option<&KeyBindings>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
         let was = self.motion;
-        self.motion = if self.loading { Motion::Stand } else { self.walk(dt) };
+        if let (Some(input), false) = (input, self.hold.is_empty()) {
+            for code in self.hold.drain(..) {
+                input.press(openstar_lua::keybinding::DEVICE_KEYBOARD, code, 0, 0, 0);
+            }
+        }
+        self.motion = match (self.loading, input) {
+            (false, Some(input)) => self.walk(dt, input),
+            _ => Motion::Stand,
+        };
         self.stream(gfx);
         self.send_movement(net);
         if let Some(scene) = gfx.scene_mut() {
@@ -512,18 +541,26 @@ impl WorldSession {
         }
     }
 
-    /// Walk with the held keys, relative to the camera, on the terrain, and
-    /// say how the figure moves. Forward (and diagonally forward) it faces
+    /// Walk with the movement actions that are down, relative to the camera,
+    /// on the terrain, and say how the figure moves. TurnLeft / TurnRight
+    /// turn the camera and the figure with it. Forward (and diagonally forward) it faces
     /// and runs where it goes; backward it keeps facing away from the camera
     /// and walks backwards; sideways it faces away from the camera and
     /// strafes, or turns and runs when its model has no strafe sequences.
-    /// **PROVISIONAL**: our controls, not the client's (its keyboard turning,
+    /// **PROVISIONAL**: our motion, not the client's (its turning rate, its
     /// strafing on a held mouse button and backpedal speed are not traced),
     /// and one speed for every direction.
-    fn walk(&mut self, dt: f32) -> Motion {
-        let held = |codes: &[KeyCode]| codes.iter().any(|c| self.keys.contains(c));
-        let ahead = held(&[KeyCode::KeyW, KeyCode::ArrowUp]) as i32 - held(&[KeyCode::KeyS, KeyCode::ArrowDown]) as i32;
-        let side = held(&[KeyCode::KeyD, KeyCode::ArrowRight]) as i32 - held(&[KeyCode::KeyA, KeyCode::ArrowLeft]) as i32;
+    fn walk(&mut self, dt: f32, input: &KeyBindings) -> Motion {
+        let held = |id: u32| input.is_action_down(id) as i32;
+        let ahead = held(ACTION_MOVE_FORWARD) - held(ACTION_MOVE_BACKWARD);
+        let side = held(ACTION_STRAFE_RIGHT) - held(ACTION_STRAFE_LEFT);
+        let turn = held(ACTION_TURN_LEFT) - held(ACTION_TURN_RIGHT);
+        if turn != 0 {
+            self.cam_yaw += turn as f32 * TURN_RATE * dt;
+            if ahead == 0 && side == 0 {
+                self.yaw = self.cam_yaw;
+            }
+        }
         let (sy, cy) = self.cam_yaw.sin_cos();
         let forward = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
