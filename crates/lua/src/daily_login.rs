@@ -26,8 +26,12 @@
 //! **PROVISIONAL:** the key's time is measured on the client clock from 0x096E's arrival, not the system clock;
 //! before any 0x096E the key time is 0, so the seconds come from the host's wall clock when it has one (else 0).
 //! The event's `itemKey` is set when the AccountItem names an item, without checking `Item2.tbl`. The rollover
-//! timer's own `DailyLoginUpdate` is not fired (the rollovers are counted when read). `RequestDailyLoginRewards`
-//! is not built.
+//! timer's own `DailyLoginUpdate` is not fired (the rollovers are counted when read).
+//!
+//! `AccountItemLib.RequestDailyLoginRewards()` (`FUN_1404e6a80` -> `FUN_1400070f0`) sends 0x078F
+//! ClaimDailyLoginRewards (empty, selector 11) unless no reward is available (`FUN_1403e0840` from the day after
+//! the claimed one to the login day) and the key status is not 4; `RequestPremiumLockboxKey()` (`FUN_1404e6aa0`)
+//! always sends 0x079E ClaimPremiumLockboxKey (empty, selector 11). Neither returns a value.
 
 use std::cell::Cell;
 
@@ -35,7 +39,7 @@ use mlua::{Lua, Table};
 use openstar_wire::{AnyMessage, DailyLoginRewardState};
 
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// `GameFormula.tbl` row whose `dataint0` is the premium lockbox key's `AccountItem.tbl` row (`0x140003db8`).
 const LOCKBOX_KEY_FORMULA: u32 = 0x932;
@@ -227,6 +231,26 @@ pub(crate) fn add_daily_login_natives(
             out.set("ePremiumKeyStatus", u.daily_login.get().key_status)?;
             out.set("fSecondsUntilNextKey", u.seconds_until_next_key(wall_now()))?;
             Ok(out)
+        })?,
+    )?;
+    t.set(
+        "RequestDailyLoginRewards",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                if !u.daily_login_rewards_available().is_empty() || u.daily_login.get().key_status == 4 {
+                    u.push_request(ClientRequest::ClaimDailyLoginRewards(openstar_wire::ClaimDailyLoginRewards {}));
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "RequestPremiumLockboxKey",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                u.push_request(ClientRequest::ClaimPremiumLockboxKey(openstar_wire::ClaimPremiumLockboxKey {}));
+            }
+            Ok(())
         })?,
     )?;
     t.set(

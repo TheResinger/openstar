@@ -81,7 +81,7 @@ pub(crate) struct AccountInventory {
     pub groups: Vec<PendingGroup>,
     /// `mgr + 0x28`: the items with no group.
     pub singles: Vec<AccountPendingItemRecord>,
-    /// `mgr + 0x10`: the guids 0x0976 added this session (`bIsNew`).
+    /// `mgr + 0x08` (a set; its tree at `+0x10`): the guids 0x0976 added this session (`bIsNew`).
     pub new: HashSet<u64>,
     /// `mgr + 0x68`: the bound items, in arrival order.
     pub bound: Vec<AccountItemRecord>,

@@ -32,6 +32,14 @@
 //! type `FUN_1403abf30` returns no value; it is taken here as nil (**PROVISIONAL**: what the native then pushes is
 //! not traced).
 //!
+//! `AccountItemLib.GetPlayerRewardPropertyValue(type = 40, data = 0)` (`FUN_1404e7820`) is the same value
+//! (`FUN_1403abf30`) read from the character's tree, nothing outside the world. `GetPlayerRewardProperties()`
+//! (`FUN_1404e6b30`, the world needed too) and `GetStaticRewardPropertiesForTier(tier, bNoEntitlements)`
+//! (`FUN_1404e6f40`; the tree without entitlement modifiers when the second argument is the boolean `true`) list a
+//! whole tree (`FUN_1403abab0`'s keys): one `GetPlayerRewardProperty` table per key with `eRewardProperty` and
+//! `nObjectId` added. `GetRewardPropertyName(type = 40)` (`FUN_1404e7a00`) is the `RewardProperty.tbl` row's
+//! `localizedTextId` text, nil without a row.
+//!
 //! **PROVISIONAL / not modelled:** the modifier breakdowns (so `tModifiers` is always empty; the client lists
 //! `{ eOwnerType, nOwnerId, nValue }` per modifier), the deferred `UpdateRewardProperties(tChanged)` event
 //! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
@@ -89,6 +97,8 @@ pub struct StaticRewardTables {
     pub modifiers: Vec<PremiumModifierRow>,
     /// `RewardProperty.tbl`'s `rewardModifierValueTypeEnum` by `ID`.
     pub value_types: HashMap<u32, u32>,
+    /// `RewardProperty.tbl`'s `localizedTextId` texts by `ID` (`AccountItemLib.GetRewardPropertyName`).
+    pub names: HashMap<u32, String>,
 }
 
 /// `FUN_1403aaba0`'s test for a float modifier equal to `to` (fewer than 0x55 units in the last place apart).
@@ -168,6 +178,20 @@ impl Units {
         };
         Some((value_type, value))
     }
+
+    /// The keys of the static tree of `tier` (`FUN_1403abab0` over `FUN_140436d70` / `FUN_140020690`): every
+    /// `(property, object)` some modifier of that tier names, in key order (**PROVISIONAL**: the tree's order is
+    /// taken as ascending `(property, object)`).
+    pub fn static_reward_property_keys(&self, tier: u32, entitlements: bool) -> Vec<(u32, u32)> {
+        let keys: std::collections::BTreeSet<(u32, u32)> = self
+            .static_reward_tables
+            .modifiers
+            .iter()
+            .filter(|r| r.system == crate::account_item::PREMIUM_SYSTEM)
+            .map(|r| (r.property, r.object))
+            .collect();
+        keys.into_iter().filter(|&(p, o)| self.static_reward_property(tier, p, o, entitlements).is_some()).collect()
+    }
 }
 
 impl Units {
@@ -231,18 +255,48 @@ pub(crate) fn static_reward_property_table(
     reward_property_table(lua, units, property, stored)
 }
 
-/// A static property's value (`AccountItemLib.GetStaticRewardPropertyValueForTier`, `FUN_1404e78d0` ->
-/// `FUN_1403abf30`; module docs): a float for value types 0 and 2, an integer for 1, nil for an unknown property or
-/// another value type.
-pub(crate) fn static_reward_property_value(
+/// `{ eRewardProperty, nObjectId, ...FUN_1403abc00's fields }` for each key, as `FUN_1404e6b30` /
+/// `FUN_1404e6f40` list a tree.
+fn reward_property_list(
+    lua: &Lua,
+    units: &Units,
+    keys: Vec<(u32, u32)>,
+    stored: impl Fn(u32, u32) -> Option<(u32, u32)>,
+) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    for (property, object) in keys {
+        let t = reward_property_table(lua, units, property, stored(property, object))?;
+        t.set("eRewardProperty", property)?;
+        t.set("nObjectId", object)?;
+        out.push(t)?;
+    }
+    Ok(out)
+}
+
+/// `AccountItemLib.GetPlayerRewardProperties()` (`FUN_1404e6b30`): every property in the character's tree (0x092C's
+/// entries, in key order), each with its `eRewardProperty` and `nObjectId`.
+pub(crate) fn player_reward_properties(lua: &Lua, units: &Units) -> mlua::Result<Table> {
+    let props = units.reward_properties.borrow().clone();
+    let keys = props.keys().copied().collect();
+    reward_property_list(lua, units, keys, |p, o| props.get(&(p, o)).map(|&(kind, value)| (u32::from(kind), value)))
+}
+
+/// `AccountItemLib.GetStaticRewardPropertiesForTier(tier, bNoEntitlements)` (`FUN_1404e6f40`): every property in
+/// the static tree of `tier` (clamped to the highest).
+pub(crate) fn static_reward_properties(
+    lua: &Lua,
     units: &Units,
     tier: u32,
-    property: u32,
-    object: u32,
     without_entitlements: bool,
-) -> Option<mlua::Value> {
+) -> mlua::Result<Table> {
+    let keys = units.static_reward_property_keys(tier, !without_entitlements);
+    reward_property_list(lua, units, keys, |p, o| units.static_reward_property(tier, p, o, !without_entitlements))
+}
+
+/// `FUN_1403abf30` for a tree entry `stored` of `property`: a float for value types 0 and 2, an integer for 1, nil
+/// for an unknown property or another value type.
+fn reward_property_value(units: &Units, property: u32, stored: Option<(u32, u32)>) -> Option<mlua::Value> {
     let value_type = *units.static_reward_tables.value_types.get(&property)?;
-    let stored = units.static_reward_property(tier, property, object, !without_entitlements);
     match value_type {
         // FUN_1403ac060.
         0 | 2 => Some(mlua::Value::Number(match stored {
@@ -256,6 +310,27 @@ pub(crate) fn static_reward_property_value(
         })),
         _ => None,
     }
+}
+
+/// `AccountItemLib.GetPlayerRewardPropertyValue(type = 40, data = 0)` (`FUN_1404e7820` -> `FUN_1403abf30` on the
+/// character's tree).
+pub(crate) fn player_reward_property_value(units: &Units, property: u32, object: u32) -> Option<mlua::Value> {
+    let stored = units.reward_properties.borrow().get(&(property, object)).map(|&(kind, value)| (u32::from(kind), value));
+    reward_property_value(units, property, stored)
+}
+
+/// A static property's value (`AccountItemLib.GetStaticRewardPropertyValueForTier`, `FUN_1404e78d0` ->
+/// `FUN_1403abf30`; module docs): a float for value types 0 and 2, an integer for 1, nil for an unknown property or
+/// another value type.
+pub(crate) fn static_reward_property_value(
+    units: &Units,
+    tier: u32,
+    property: u32,
+    object: u32,
+    without_entitlements: bool,
+) -> Option<mlua::Value> {
+    let stored = units.static_reward_property(tier, property, object, !without_entitlements);
+    reward_property_value(units, property, stored)
 }
 
 /// `FUN_1403abc00`: `{ eValueType, nValue, tModifiers }` for a property whose tree entry is `stored`.
