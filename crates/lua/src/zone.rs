@@ -170,6 +170,7 @@ impl Units {
     pub fn set_player_zone(&self, zone: u32) {
         let clock = self.clock();
         let mut events = Vec::new();
+        let changed = zone != self.zone.borrow().current;
         {
             let mut st = self.zone.borrow_mut();
             if zone != st.current {
@@ -191,6 +192,10 @@ impl Units {
         }
         for (id, name) in events {
             self.fire("SubZoneChanged", vec![EventArg::Int(id.into()), EventArg::Str(name)]);
+        }
+        // FUN_14043b3f0: the communicator's zone scan.
+        if changed {
+            self.communicator_zone_changed(zone);
         }
     }
 }

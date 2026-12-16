@@ -13,7 +13,7 @@ use std::time::Instant;
 use openstar_lua::{
     AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
     CostumeLib, AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
-    FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
+    CommunicatorLib, FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
     GuildTypeLib, HazardsLib, HousingLib, ItemLib, LeaderboardLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
     PlayerPathLib, PublicEventLib, PublicEventsLib, QuestCategoryLib, QuestLib, QuestLogLib, RewardTrackLib, RewardTrackTypeLib,
@@ -188,6 +188,9 @@ pub(crate) fn register_ingame_libs(
     }
     if let Err(e) = runtime.register(FriendshipLib) {
         log::warn!("FriendshipLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CommunicatorLib) {
+        log::warn!("CommunicatorLib unavailable: {e}");
     }
     if let Err(e) = runtime.register(ChatSystemLib) {
         log::warn!("ChatSystemLib unavailable: {e}");
@@ -406,6 +409,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::MatchCastVoteKick(m) => net.send(&m),
         ClientRequest::MatchCastVoteSurrender(m) => net.send(&m),
         ClientRequest::MatchingRoleCheckResponse(m) => net.send(&m),
+        ClientRequest::QuestMentioned(m) => net.send(&m),
     }
 }
 
@@ -452,10 +456,16 @@ impl GameState {
             NetEvent::RealmId(id) => self.info.realm_id.set(*id),
             NetEvent::ChangeWorld(cw) => {
                 self.info.world_id.set(cw.world_id);
+                self.units.set_current_world(cw.world_id);
                 // A new world registers its units afresh.
                 self.units.clear();
             }
-            NetEvent::Status(Status::InWorld) => self.info.loaded.set(true),
+            NetEvent::Status(Status::InWorld) => {
+                self.info.loaded.set(true);
+                // FUN_14043aff0 runs from the world-ready check (FUN_1403e8000). PROVISIONAL: the net thread sends
+                // 0x00F2 as soon as 0x00AD arrives, before the player and quest log; 0x0061 is taken instead.
+                self.units.communicator_world_ready();
+            }
             NetEvent::PlayerUnit(u) => self.units.set_player(Some(*u)),
             NetEvent::InstanceSettings(s) => self.units.world_settings(s),
             NetEvent::Message(m) if self.pregame => {

@@ -21,7 +21,13 @@ impl Units {
     /// client fires for it are queued for [`Units::drain_ui_events`].
     pub fn apply(&self, msg: &AnyMessage) -> bool {
         let first = self.events.borrow().len();
+        let level = self.communicator_player_level();
         let handled = self.apply_message(msg);
+        // FUN_14043b4a0: the communicator's level scan, when the message changed the player's level.
+        let new_level = self.communicator_player_level();
+        if level.is_some() && new_level.is_some() && level != new_level {
+            self.communicator_level_changed();
+        }
         let new: Vec<CombatEvent> = self.events.borrow().get(first..).map(<[_]>::to_vec).unwrap_or_default();
         self.queue_for(&new);
         handled
@@ -154,7 +160,16 @@ impl Units {
             AnyMessage::SoldierTowerBuilt(m) => self.soldier_tower_built(m),
             AnyMessage::SoldierHoldoutDeath(m) => self.soldier_holdout_death(m),
             AnyMessage::QuestInit(m) => self.quest_init(m),
-            AnyMessage::QuestState(m) => self.quest_state_message(m),
+            AnyMessage::QuestState(m) => {
+                self.quest_state_message(m);
+                // FUN_1405fb670 -> FUN_14043b4e0 over the rows of the quest.
+                self.communicator_quest_changed(u32::from(m.quest_id));
+            }
+            // FUN_1405fb830 -> FUN_14043b4e0. PROVISIONAL: the objective counters and completion bits
+            // (`FUN_1406115a0`) are not kept (`crate::quest_log`); only the communicator scan runs.
+            AnyMessage::QuestObjectiveProgress(m) => self.communicator_quest_changed(u32::from(m.quest_id)),
+            AnyMessage::CommunicatorMessage(m) => self.communicator_message(m),
+            AnyMessage::CommunicatorText(m) => self.communicator_text(m),
             AnyMessage::ContextSpellShortcut(m) => self.context_spell_shortcut(m),
             AnyMessage::UnitPath(m) => self.unit_path(m),
             AnyMessage::AccountTier(m) => self.account_tier(m),

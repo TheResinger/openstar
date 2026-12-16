@@ -661,6 +661,15 @@ impl Units {
         (base as f32 * difficulty.xp * attr.quest_xp) as i32 as i64
     }
 
+    /// `FUN_1405510d0` for the quest: whether its objective `idx` is complete ([`objective_done`]).
+    pub fn quest_objective_done(&self, quest: u32, idx: usize) -> bool {
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let Some(row) = data.quests.get(&quest) else { return false };
+        let count = objectives(data, &log, quest, row).len();
+        objective_done(&log, quest_state(data, &log, quest), quest, idx, count)
+    }
+
     /// `FUN_140552f50`: whether the quest has an active entry (`mgr + 0x08`).
     pub fn quest_active(&self, quest: u32) -> bool {
         self.quest_log.borrow().active.contains_key(&quest)
@@ -708,7 +717,7 @@ impl Units {
     }
 
     /// `FUN_1405fbdc0`: set a quest's state, then recompute its episodes.
-    fn set_quest_state(&self, quest: u32, state: u32, dynamic_objective: u32) {
+    pub(crate) fn set_quest_state(&self, quest: u32, state: u32, dynamic_objective: u32) {
         {
             let mut log = self.quest_log.borrow_mut();
             let clock = self.clock();

@@ -494,6 +494,10 @@ pub struct Units {
     pub(crate) wall_clock: RefCell<Option<std::rc::Rc<dyn crate::wall_clock::WallClock>>>,
     /// The pet customization records (`world + 0x7e88`) by pet type and id (`crate::collectibles`).
     pub(crate) pet_customizations: RefCell<crate::collectibles::PetCustomizations>,
+    /// `CommunicatorMessages.tbl` and the quests' contacts (`crate::communicator`).
+    pub(crate) communicator_data: crate::communicator::CommunicatorData,
+    /// The communicator manager (`DAT_140c7cc70`, `crate::communicator`).
+    pub(crate) communicator: RefCell<crate::communicator::Communicator>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -685,6 +689,8 @@ pub enum ClientRequest {
     MatchCastVoteSurrender(openstar_wire::MatchCastVoteSurrender),
     /// 0x05B2, from `MatchingGameLib.ConfirmRole` / `DeclineRoleCheck` (`FUN_1405c36e0` / `FUN_1407697a0`).
     MatchingRoleCheckResponse(openstar_wire::MatchingRoleCheckResponse),
+    /// 0x0360, when a communicator call mentions an `Unknown` quest (`FUN_14043c1a0` -> `FUN_1405fca00`).
+    QuestMentioned(openstar_wire::QuestMentioned),
 }
 
 impl Units {
@@ -832,6 +838,8 @@ impl Units {
             action_slot_prerequisites: Vec::new(),
             wall_clock: RefCell::new(None),
             pet_customizations: RefCell::default(),
+            communicator_data: Default::default(),
+            communicator: RefCell::default(),
         }
     }
 
@@ -929,6 +937,7 @@ impl Units {
         self.expire_costume_cooldown();
         self.expire_spell_thresholds();
         self.expire_friendship_timers();
+        self.communicator_tick();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
