@@ -66,6 +66,27 @@ impl ApiModule for Apollo {
                 Ok(())
             })?,
         )?;
+        // FUN_14013b810 / FUN_14013b940: tie a table to the addon that owns another (Mail's compose and read windows,
+        // SuggestedMenu), so lookups of the addon by table (`AddAddonErrorText`) find it. Non-table arguments do
+        // nothing; neither returns a value.
+        t.set(
+            "LinkAddon",
+            lua.create_function(|lua, (owner, linked): (Value, Value)| {
+                if let (Value::Table(owner), Value::Table(linked)) = (owner, linked) {
+                    host(lua).link_addon(&owner, linked);
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "UnlinkAddon",
+            lua.create_function(|lua, (owner, linked): (Value, Value)| {
+                if let (Value::Table(owner), Value::Table(linked)) = (owner, linked) {
+                    host(lua).unlink_addon(&owner, &linked);
+                }
+                Ok(())
+            })?,
+        )?;
         t.set(
             "GetAddonInfo",
             lua.create_function(|lua, name: String| addon_info(lua, &name))?,

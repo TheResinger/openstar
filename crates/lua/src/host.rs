@@ -58,6 +58,16 @@ pub struct Registration {
     pub async_pending: bool,
 }
 
+/// A table `Apollo.LinkAddon` tied to an addon (`FUN_14013b810` -> `FUN_140137c20`): an entry of the addon's
+/// instance list (`addon + 0x1c8`) after its registrations, holding a reference to the table and no callbacks, so
+/// `OnLoad`, `OnSave` and the rest are never called on it.
+#[derive(Debug, Clone)]
+pub struct LinkedTable {
+    /// `"<addon name>_<n>"`, `n` the addon's instance count (registrations and links) when it was linked.
+    pub name: String,
+    pub table: Table,
+}
+
 #[derive(Debug, Clone)]
 pub struct AddonRecord {
     /// toc.xml `Name`.
@@ -66,6 +76,9 @@ pub struct AddonRecord {
     pub folder: String,
     pub status: AddonStatus,
     pub registrations: Vec<Registration>,
+    /// `Apollo.LinkAddon` tables, in link order. The client keeps these in the same instance list as the
+    /// registrations; we keep them apart since only registrations get callbacks.
+    pub links: Vec<LinkedTable>,
     /// `arErrors` in `GetAddonInfo`.
     pub errors: Vec<String>,
     pub author: String,
@@ -189,12 +202,39 @@ impl Host {
             .unwrap_or_else(|| "<global>".to_owned())
     }
 
-    /// The addon whose registration owns `table`.
+    /// The addon one of whose instances is `table` (`FUN_14013a580`, raw equality through `FUN_140134c00`): a
+    /// table it registered with `Apollo.RegisterAddon` or one linked to it with `Apollo.LinkAddon`.
     pub fn addon_of_table(&self, table: &Table) -> Option<AddonId> {
-        self.addons
-            .borrow()
-            .iter()
-            .position(|a| a.registrations.iter().any(|r| &r.table == table))
+        self.addons.borrow().iter().position(|a| {
+            a.registrations.iter().any(|r| &r.table == table) || a.links.iter().any(|l| &l.table == table)
+        })
+    }
+
+    /// `Apollo.LinkAddon` (`FUN_14013b810`): append `linked` to `owner`'s addon as a callback-less instance
+    /// (`FUN_140137c20`). Nothing happens when `owner` belongs to no addon. Linking a table twice adds it twice.
+    pub fn link_addon(&self, owner: &Table, linked: Table) {
+        let Some(id) = self.addon_of_table(owner) else {
+            return;
+        };
+        let mut addons = self.addons.borrow_mut();
+        let a = &mut addons[id];
+        let name = format!("{}_{}", a.name, a.registrations.len() + a.links.len());
+        a.links.push(LinkedTable { name, table: linked });
+    }
+
+    /// `Apollo.UnlinkAddon` (`FUN_14013b940` -> `FUN_140137d70`): remove the first instance of `owner`'s addon equal
+    /// to `linked`, never the first instance (the addon's first registration). The client does not check that
+    /// `owner` belongs to an addon; here that is a no-op. **PROVISIONAL**: the client's walk could also remove a
+    /// second `RegisterAddon` registration of the same table; ours only removes links.
+    pub fn unlink_addon(&self, owner: &Table, linked: &Table) {
+        let Some(id) = self.addon_of_table(owner) else {
+            return;
+        };
+        let mut addons = self.addons.borrow_mut();
+        let links = &mut addons[id].links;
+        if let Some(i) = links.iter().position(|l| &l.table == linked) {
+            links.remove(i);
+        }
     }
 
     pub fn push_error(&self, addon: Option<AddonId>, message: String) {

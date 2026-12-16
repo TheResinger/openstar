@@ -217,6 +217,7 @@ impl LuaRuntime {
                 folder: folder.clone(),
                 status: AddonStatus::Added,
                 registrations: Vec::new(),
+                links: Vec::new(),
                 errors: Vec::new(),
                 author: toc.author.clone(),
                 api_version: toc.api_version,
