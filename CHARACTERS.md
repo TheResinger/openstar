@@ -202,6 +202,42 @@ The fields that matter for body pieces:
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds a single selected character of that
   race/sex on the stage (for capturing one combo without driving the UI).
 
+## Weapons (`ItemSlot` 20 `WeaponPrimary`)
+
+Most weapons are not skinned pieces but rigid **object models** the costume
+holds at body attachment points (`ModelAttachment.tbl`):
+
+- `FUN_1401e6bf0` loads `ItemDisplay.objectModel` into the right-hand
+  instance and, when `objectModelL` is set, the same `objectModel` path again
+  into the left one. `objectTexture0/1` go into the model's texture
+  substitution slots named by `modelTextureIdObject00/01` (3 and 4 on the
+  generic claws and resonators, whose embedded textures are the defaults).
+  It switches on geoset key `0x3d` and `modelMeshId00..03` (those below
+  `0xca`), then plays sequence 150. The `skinnedModel` / `skinnedModelL`
+  and `attachedModel` (at `modelAttachmentIdAttached`) of the same row load
+  beside them.
+- `FUN_1401e6820` picks the attachment ids for slot 20: right is costume
+  `+0xc58` when the weapon is not drawn (`(+0xc44 & 2) == 0`) and `+0xc48`
+  is clear, else `+0xc50` unless `+0xc4c` is set; left the same with
+  `+0xc5c` / `+0xc54` and bit 0. `FUN_1401e09e0` sets the `+0xc44` bits,
+  `FUN_1401e0a70` `+0xc48` and `FUN_1401e0ad0` `+0xc4c`. The same choice
+  recurs in `FUN_1401e7a30` / `FUN_1401e7c40`, and `FUN_1401e7940`
+  attaches the instances through the body's vtable `+0x380`.
+- `FUN_1401e0b40` maps the display's `item2TypeId` to a weapon class, the
+  column of `ModelSequenceByWeapon.tbl` (`FUN_1401db470` remaps animation
+  sequences by it): 1 one-handed, 2 Greatsword, 3 two-handed L, 4 Plasma
+  Rifle, 5 Pistols, 6 Claws, 7 Resonators, 9 Psyblade, 10 Heavy Gun.
+
+What writes `+0xc50..+0xc5c` is not found (only zeroing in `FUN_1401df8f0`
+and the constructor). `costume::sheathed_attachments` therefore picks the
+sheathed points by attachment name per class (**PROVISIONAL**): claws on
+`CLAW_RT/LF` (204/203), pistols `SHEATH_PISTOL_*`, resonators
+`SHEATH_SHOCKPADDLE_*`, greatswords `BACK_SWORD`, rifles and heavy guns
+`BACK_RIFLE`, the rest `BACK`. The body's attachment bones carry all-zero
+bind matrices, so `scene::attachment_anchor` places a point from its nearest
+bound ancestor and the rest-pose offset down to it. Weapons stay at their
+bind pose (sequence 150 is not played) and are never drawn in hand yet.
+
 ## Still open / deferred
 
 - **Normal atlas is built but not sampled.** `SkinAtlas.normal` (slot 2) is
