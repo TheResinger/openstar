@@ -4,9 +4,11 @@
 use std::rc::Rc;
 
 use openstar_lua::challenge::{ChallengeDef, ChallengeTables};
-use openstar_lua::openstar_rules::Formulas;
-use openstar_lua::openstar_wire::{AnyMessage, ChallengeEntry, ChallengeStateList};
-use openstar_lua::{ChallengesLib, ChallengesTypeLib, LuaRuntime, UnitState, Units};
+use openstar_lua::openstar_rules::{FormulaRow, Formulas};
+use openstar_lua::openstar_wire::{
+    AnyMessage, ChallengeActionRequest, ChallengeEntry, ChallengeStateList, RewardProperties, RewardPropertyEntry,
+};
+use openstar_lua::{ChallengesLib, ChallengesTypeLib, ClientRequest, LuaRuntime, UnitState, Units};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     let def = |kind, flags, name: &str| ChallengeDef {
@@ -257,4 +259,94 @@ fn no_zone_names_a_reward_track() {
     let (rt, _units) = runtime();
     assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(0))"), "String(\"nil\")");
     assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(17))"), "String(\"nil\")");
+}
+
+/// A runtime over `units` with `ChallengesLib` loaded and the `GenericError` events logged.
+fn lib(units: Units) -> (LuaRuntime, Rc<Units>) {
+    let units = Rc::new(units);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(ChallengesLib).unwrap();
+    rt.eval(
+        "t",
+        "ChallengesLib = require 'ChallengesLib' Log = {} \
+         Obj = { Err = function(_, e, s) Log[#Log + 1] = e .. ':' .. s end } \
+         Apollo.RegisterEventHandler('GenericError', 'Err', Obj)",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn actions(units: &Units) -> Vec<(u16, u8)> {
+    units
+        .drain_requests()
+        .into_iter()
+        .map(|r| match r {
+            ClientRequest::ChallengeAction(ChallengeActionRequest { challenge_id, action, aux_param: 0 }) => {
+                (challenge_id, action)
+            }
+            other => panic!("unexpected request {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn activate_and_abandon_send_the_challenge_action() {
+    let texts = [(0x7F1F8, "You cannot do that while dead.".to_string())].into_iter().collect();
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])).with_ui_texts(texts));
+    // No player: activating raises generic error 0x39 and sends nothing; abandoning still sends.
+    assert_eq!(eval(&rt, "return select('#', ChallengesLib.ActivateChallenge(100))"), "Integer(0)");
+    assert_eq!(eval(&rt, "ChallengesLib.AbandonChallenge(100)"), "");
+    assert_eq!(actions(&units), [(100, 2)]);
+    assert_eq!(log(&rt), r#"String("57:You cannot do that while dead.")"#);
+    // A living player.
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    eval(&rt, "ChallengesLib.ActivateChallenge(101) ChallengesLib.ActivateChallenge(7.9)");
+    assert_eq!(actions(&units), [(101, 1), (7, 1)]);
+    assert_eq!(log(&rt), r#"String("")"#);
+    // A dead one.
+    units.update(1, |u| u.dead = true);
+    eval(&rt, "ChallengesLib.ActivateChallenge(102) ChallengesLib.AbandonChallenge(102)");
+    assert_eq!(actions(&units), [(102, 2)]);
+    assert_eq!(log(&rt), r#"String("57:You cannot do that while dead.")"#);
+}
+
+#[test]
+fn reward_track_points_are_the_formula_times_the_property() {
+    let row = FormulaRow { ints: [10, 20, 30, 40, 55], ..Default::default() };
+    let (rt, units) = lib(Units::new(Formulas::from_rows([(1268, row)])));
+    let points = |rt: &LuaRuntime| {
+        eval(
+            rt,
+            "local t = {} for e = -1, 5 do t[#t + 1] = ChallengesLib.GetRewardTrackPoints(e) end \
+             t[#t + 1] = ChallengesLib.GetRewardTrackPoints() return table.concat(t, ',')",
+        )
+    };
+    assert_eq!(points(&rt), r#"String("0,10,20,30,40,55,0,10")"#);
+    let entry = |property_id, object_id, value_type, value| RewardPropertyEntry {
+        property_id,
+        object_id,
+        value_type,
+        value,
+        ..Default::default()
+    };
+    // Only the (4, 3) float property scales them, truncated.
+    let m = RewardProperties { entries: vec![entry(4, 3, 0, 1.5f32.to_bits()), entry(4, 0, 0, 9.0f32.to_bits())] };
+    assert!(units.apply(&AnyMessage::RewardProperties(m)));
+    assert_eq!(points(&rt), r#"String("0,15,30,45,60,82,0,15")"#);
+    // No row: nothing.
+    let (rt, _units) = lib(Units::new(Formulas::from_rows([])));
+    assert_eq!(points(&rt), r#"String("0,0,0,0,0,0,0,0")"#);
+}
+
+#[test]
+fn the_hint_arrow_needs_a_player() {
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])));
+    assert_eq!(eval(&rt, "return select('#', ChallengesLib.ShowHintArrow(100))"), "Integer(0)");
+    assert_eq!(units.challenges().hint_arrow(), None);
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    eval(&rt, "ChallengesLib.ShowHintArrow(100) ChallengesLib.ShowHintArrow(101)");
+    assert_eq!(units.challenges().hint_arrow(), Some(101));
 }
