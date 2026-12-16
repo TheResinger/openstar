@@ -13,6 +13,8 @@
 //!   them.
 //!
 //! **PROVISIONAL**: the player's own spell copies are not modelled, so the static spell is used.
+//! The potion count's flag 2 also adds an item's virtual count (`FUN_1403ac840`: item def `+0x1c8` indexing the
+//! inventory's counts at `+0xa8`), which is not modelled.
 
 use mlua::{Lua, Table};
 

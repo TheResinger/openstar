@@ -23,6 +23,8 @@ use crate::unit::{units, Units};
 
 /// `GameFormula.tbl` row whose `dataint0` is the level cap (`0x91`).
 pub const LEVEL_CAP_FORMULA: u32 = 145;
+/// `GameFormula` row of the level dyeing unlocks at (`FUN_1406f4660`).
+pub const DYE_UNLOCK_FORMULA: u32 = 1002;
 /// The row `GetUnlockedLevelCap` reads without entitlement 10 (`0x44a`).
 pub const LOCKED_LEVEL_CAP_FORMULA: u32 = 1098;
 /// The entitlement that unlocks the full level cap.
@@ -62,6 +64,16 @@ impl Units {
 pub(crate) fn add_player_info_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     let formula =
         |lua: &Lua, id: u32, fallback: u32| units(lua).map_or(fallback, |u| u.formulas().int(id, 0, fallback));
+    // FUN_1406f9b60 -> FUN_1406f4660: `GameFormula` row 1002's `dataint0`, 0 without the row. FUN_1406f9ba0: the
+    // player's level (`unit + 0x38`, 0 without a player) is at least that.
+    t.set("GetDyeUnlockLevel", lua.create_function(move |lua, ()| Ok(formula(lua, DYE_UNLOCK_FORMULA, 0)))?)?;
+    t.set(
+        "CanDye",
+        lua.create_function(move |lua, ()| {
+            let level = units(lua).and_then(|u| u.player().and_then(|id| u.get(id)).map(|p| p.level)).unwrap_or(0);
+            Ok(formula(lua, DYE_UNLOCK_FORMULA, 0) <= level)
+        })?,
+    )?;
     t.set("GetLevelCap", lua.create_function(move |lua, ()| Ok(formula(lua, LEVEL_CAP_FORMULA, 50) as i32))?)?;
     t.set(
         "GetUnlockedLevelCap",

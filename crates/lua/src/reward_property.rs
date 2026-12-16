@@ -34,6 +34,8 @@ use crate::unit::{units, Units};
 
 /// `RewardProperty.tbl` 13, `BankSlots`: the bank bag slots bought (`GameLib.GetNumBankBagSlots`).
 pub const BANK_SLOTS: u32 = 13;
+/// `RewardProperty.tbl` 26, `BagSlots`: the inventory bag slots (`GameLib.GetNumInventoryBagSlots`).
+pub const BAG_SLOTS: u32 = 26;
 /// `RewardProperty.tbl` 14, `Trading`.
 pub const TRADING: u32 = 14;
 /// `RewardProperty.tbl` 20, `MoneyTradeLimit`: `GameLib.GetMoneyTradeLimit` answers only while it is set.
@@ -224,6 +226,11 @@ pub(crate) fn add_reward_property_natives(lua: &Lua, t: &Table) -> mlua::Result<
     t.set(
         "GetNumBankBagSlots",
         lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.reward_property_int(BANK_SLOTS, 0))))?,
+    )?;
+    // FUN_1406f8d40 -> FUN_1403b4dd0: the same for property 26.
+    t.set(
+        "GetNumInventoryBagSlots",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.reward_property_int(BAG_SLOTS, 0))))?,
     )?;
     // FUN_1407087c0: `{ nWeeklyBonusMax, nWeeklyBonusEarned }`. With no world `FUN_140006ac0` gives the formula's
     // value alone; with no store attached here, 0.

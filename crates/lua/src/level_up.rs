@@ -198,7 +198,18 @@ fn unlock_table(lua: &Lua, units: &Units, r: &LevelUpUnlockRow) -> mlua::Result<
 }
 
 /// Adds the level-up natives to `GameLib`.
+/// `GameFormula` row of the level-up fanfare's length (`FUN_140703c60`).
+pub const FANFARE_FORMULA: u32 = 990;
+
 pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // FUN_140703c60: the row's `dataint0` (5000 without the row) in seconds, as the client's f32.
+    t.set(
+        "GetLevelUpFanfareDuration",
+        lua.create_function(|lua, ()| {
+            let ms = units(lua).map_or(5000, |u| u.formulas().int(FANFARE_FORMULA, 0, 5000));
+            Ok(f64::from(ms as i32 as f32 * 0.001))
+        })?,
+    )?;
     t.set(
         "IsLevelUpUnlockViewed",
         lua.create_function(|lua, id: Option<f64>| {

@@ -17,6 +17,12 @@ use crate::money::{currency_type, Money, WAR_COINS};
 use crate::module::ApiModule;
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
+/// The entitlement that lifts the credit and type-2 caps of `CurrencyCap` (`FUN_1403b59f0`).
+const CURRENCY_CAP_ENTITLEMENT: u32 = 14;
+/// `GameFormula` rows of the credit and type-2 caps without it.
+const CREDIT_CAP_FORMULA: u32 = 1115;
+const TYPE2_CAP_FORMULA: u32 = 1116;
+
 /// What the host knows of the session, which `GameLib` reports.
 #[derive(Debug, Default)]
 pub struct GameInfo {
@@ -202,6 +208,44 @@ impl ApiModule for GameLib {
                     None => 0,
                 };
                 Ok(Money { amount: held as i64, money_type, alt_type, ..Money::default() })
+            })?,
+        )?;
+        // FUN_1406f7a40 -> FUN_1403b59f0: a `Game.Money` of the type (a number or numeric string, else 0) holding
+        // the type's `CurrencyType.capAmount` (`i64::MAX` without the row or a cap). Without entitlement 14, credits
+        // (1) are capped at `GameFormula` 1115's `dataint0` (500000 without the row) and type 2 at 1116's (5000).
+        t.set(
+            "CurrencyCap",
+            lua.create_function(|lua, v: Value| {
+                let money_type = match v {
+                    Value::Integer(n) => n as i32,
+                    Value::Number(n) => n as i64 as i32,
+                    Value::String(s) => s.to_str()?.trim().parse::<f64>().map_or(0, |n| n as i64 as i32),
+                    _ => 0,
+                };
+                let data = crate::money::currency_data(lua);
+                let row = u32::try_from(money_type).ok().and_then(|t| data.currencies.get(&t));
+                let mut cap = row.map_or(0, |r| r.cap as i64);
+                if cap == 0 {
+                    cap = i64::MAX;
+                }
+                let u = units(lua);
+                if u.as_ref().map_or(0, |u| u.entitlement_count(CURRENCY_CAP_ENTITLEMENT)) == 0 {
+                    let formula = |row, fallback| u.as_ref().map_or(fallback, |u| u.formulas().int(row, 0, fallback));
+                    match money_type {
+                        1 => cap = i64::from(formula(CREDIT_CAP_FORMULA, 500_000) as i32),
+                        2 => cap = i64::from(formula(TYPE2_CAP_FORMULA, 5000) as i32),
+                        _ => {}
+                    }
+                }
+                Ok(Money { amount: cap, money_type, ..Money::default() })
+            })?,
+        )?;
+        // 0x140701340: the current match's `MatchType` (`DAT_140c65b98 + 0x10c`) is Arena, Warplot or
+        // RatedBattleground (3..=5).
+        t.set(
+            "InRatedPvpMatch",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).is_some_and(|u| u.matching().match_type.wrapping_sub(3) < 3))
             })?,
         )?;
         // FUN_1406f7d60: nil unless reward property 20 (`MoneyTradeLimit`) is an integer other than 0
