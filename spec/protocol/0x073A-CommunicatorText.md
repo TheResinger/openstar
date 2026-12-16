@@ -22,7 +22,7 @@ Shows a one-way communicator message whose text is supplied inline as a `Localiz
 |---|---|---|---|---|
 | 0 | struct | LocalizedMessage | `text` | message line and arguments (`+0x00..+0x17`, `FUN_140080f80`; see [LocalizedMessage](_STRUCTS.md#localizedmessage)) `[code]` |
 | 1 | 18 | bits | `creature_id` | `Creature2.tbl` row ID of the caller portrait (`+0x18`, event argument `idCreature`; also used with `FUN_140612e30` when `text.text_line_id != 0`) `[code][table]` |
-| 2 | 32 | u32 | `display_duration` | display duration (`+0x1C`, same record slot as `CommunicatorMessages.displayDuration`, passed as `nDuration`) `[code][table]` |
+| 2 | 32 | u32 | `display_duration` | display duration (`+0x1C`, same record slot (`+0x40`) as `CommunicatorMessages.displayDuration`, in milliseconds; Lua reads it as `CommunicatorLib.GetMessageLayoutForSpam(idMsg).fDuration` = value * 0.001, `FUN_140757670`) `[code][table]` |
 | 3 | 2 | bits | `portrait_placement` | portrait placement (`+0x20`, same slot as `communicatorPortraitPlacementEnum`) `[code][table]` |
 | 4 | 2 | bits | `overlay` | portrait overlay (`+0x24`, same slot as `communicatorOverlayEnum`) `[code][table]` |
 | 5 | 3 | bits | `background` | portrait background (`+0x28`, same slot as `communicatorBackgroundEnum`) `[code][table]` |
@@ -33,7 +33,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 ## Behaviour
 
-- Nothing is shown if `FUN_1406416d0` fails; otherwise `FUN_14043b880` / `FUN_14043bf30` fires `Communicator_ShowSpamMsg(idMsg, idCreature, strText, nDuration)` (handled by `CommDisplay`) `[code][lua]`.
+- Nothing is shown if `FUN_1406416d0` fails; otherwise `FUN_14043b880` / `FUN_14043bf30` fires `Communicator_ShowSpamMsg(idMsg, idCreature, strText, bPriority)` (handled by `Datachron`) `[code][lua]`. `idMsg` is the client's own spam sequence number (`++DAT_140c658e0` in `FUN_14043c1a0`), not a table ID; `bPriority` is the record's `+0x3c`, which `FUN_14043b880` sets to `0`. A message whose text is empty is not shown (`FUN_14043bf30`) `[code]`.
 
 ## Evidence
 
