@@ -33,6 +33,7 @@ use openstar_protocol::wire::ClientUnitCommands;
 use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles};
+use crate::entities::{self, Entities};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -208,6 +209,8 @@ pub struct WorldSession {
     /// Whether the figure has strafe sequences (learned on the first
     /// strafe); without them it turns and runs sideways.
     can_strafe: Option<bool>,
+    /// The other units the server registers, drawn with their creature models.
+    entities: Entities,
 }
 
 impl WorldSession {
@@ -273,6 +276,7 @@ impl WorldSession {
             transitions: sequence_transitions(&fs_for_tables),
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
+            entities: Entities::new(fs_for_tables),
         }
     }
 
@@ -314,6 +318,7 @@ impl WorldSession {
 
     /// Take the in-world part of a network event.
     pub fn on_net_event(&mut self, ev: &NetEvent) {
+        self.entities.on_net_event(ev);
         match ev {
             NetEvent::Status(Status::InWorld) => self.server_ready = true,
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
@@ -386,6 +391,10 @@ impl WorldSession {
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             scene.set_world_player(self.position, self.yaw);
+            // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
+            if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
+                scene.set_world_units(self.entities.placements());
+            }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
                 if self.can_strafe == Some(false) {
@@ -451,10 +460,20 @@ impl WorldSession {
                     self.areas.insert(tile.id, tile.area);
                 }
                 Loaded::Model(m) => {
-                    self.collision.add_model(&m.path, m.model.as_ref());
+                    // A creature display's model is drawn on its unit, not placed as a prop.
+                    if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
+                        self.collision.add_model(&m.path, m.model.as_ref());
+                    }
                     self.models.push_back(*m);
                 }
             }
+        }
+        // The models the registered units wear, read once each.
+        if self.entities.poll_tables() {
+            log::info!("world: creature displays read; {} units registered so far", self.entities.len());
+        }
+        for (key, path, mesh_keys) in self.entities.models() {
+            self.streamer.request_display_model(key, path, mesh_keys);
         }
         let budget = if self.loading { LOADING_UPLOAD_BUDGET } else { UPLOAD_BUDGET };
         let start = Instant::now();

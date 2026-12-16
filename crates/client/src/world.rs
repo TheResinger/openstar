@@ -430,7 +430,8 @@ fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> {
 
 /// A prop model read by the [`Streamer`], with its textures decoded.
 pub struct LoadedModel {
-    /// The prop path as the `.area` stores it.
+    /// The prop path as the `.area` stores it, or a creature display's key
+    /// ([`crate::entities::model_key`]).
     pub path: String,
     /// `None` when the model is missing or fails to parse (logged).
     pub model: Option<Model>,
@@ -500,7 +501,15 @@ pub fn is_drawn_prop(prop: &Prop) -> bool {
 
 enum Job {
     Tile(TileId),
-    Model(String),
+    Model(ModelJob),
+}
+
+/// A model to read: a prop's (keyed by its path) or a creature display's (keyed by
+/// [`crate::entities::model_key`], its submeshes gated by the display's mesh keys).
+struct ModelJob {
+    key: String,
+    path: String,
+    mesh_keys: Option<Vec<u16>>,
 }
 
 /// The job queue the workers share. Tiles go ahead of models, so the ground
@@ -508,7 +517,7 @@ enum Job {
 #[derive(Default)]
 struct Queue {
     tiles: VecDeque<TileId>,
-    models: VecDeque<String>,
+    models: VecDeque<ModelJob>,
 }
 
 struct Shared {
@@ -588,6 +597,16 @@ impl Streamer {
         far
     }
 
+    /// Read a creature display's model under `key` (once per world), its
+    /// submeshes gated by `mesh_keys` as a costume piece's are.
+    pub fn request_display_model(&mut self, key: String, path: String, mesh_keys: Vec<u16>) {
+        if !self.shared.seen_models.lock().unwrap().insert(key.clone()) {
+            return;
+        }
+        self.shared.queue.lock().unwrap().models.push_back(ModelJob { key, path, mesh_keys: Some(mesh_keys) });
+        self.shared.wake.notify_all();
+    }
+
     /// Whether `tile` is requested (loaded or on its way).
     pub fn is_requested(&self, tile: TileId) -> bool {
         self.requested.contains(&tile)
@@ -657,14 +676,18 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         .collect()
                 };
                 if !fresh.is_empty() {
-                    shared.queue.lock().unwrap().models.extend(fresh);
+                    let jobs = fresh.into_iter().map(|path| ModelJob { key: path.clone(), path, mesh_keys: None });
+                    shared.queue.lock().unwrap().models.extend(jobs);
                     shared.wake.notify_all();
                 }
                 Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, maps, layers })
             }
-            Job::Model(path) => {
+            Job::Model(ModelJob { key, path, mesh_keys }) => {
                 let start = std::time::Instant::now();
-                let model = read_model(&fs, &path);
+                let mut model = read_model(&fs, &path);
+                if let (Some(m), Some(keys)) = (&mut model, &mesh_keys) {
+                    crate::costume::apply_geoset_gating(m, keys, &key);
+                }
                 let read = start.elapsed();
                 let textures = match &model {
                     Some(m) => DecodedTextures::decode(fs.clone(), m),
@@ -675,7 +698,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     textures.by_path.len(),
                     start.elapsed() - read
                 );
-                Loaded::Model(Box::new(LoadedModel { path, model, textures }))
+                Loaded::Model(Box::new(LoadedModel { path: key, model, textures }))
             }
         };
         if tx.send(loaded).is_err() {

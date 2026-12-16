@@ -211,7 +211,7 @@ fn model_mesh_keys(fs: &FileSystem, prefix: &str) -> Vec<u16> {
 /// ungated (geoset id outside the table), when its key is active, or when it is
 /// flagged on-by-default and none of the model's own keys is active (so a variant
 /// set with a default shows that default until something picks another).
-fn apply_geoset_gating(model: &mut Model, active: &[u16], what: &str) {
+pub(crate) fn apply_geoset_gating(model: &mut Model, active: &[u16], what: &str) {
     let own_keys_active = model
         .submeshes
         .iter()

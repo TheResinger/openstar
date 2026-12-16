@@ -52,6 +52,9 @@ pub(super) struct WorldView {
     camera: CameraPose,
     /// Where the player's character stands: its model-to-world transform.
     player: Option<Mat4>,
+    /// The other units drawn ([`crate::entities`]): each one's model key (in
+    /// `models`) and model-to-world transform, replaced every tick.
+    units: Vec<(String, Mat4)>,
 }
 
 /// A ground layer's colour map on the GPU (`None`: missing, drawn white) and
@@ -123,6 +126,7 @@ impl Scene {
             lighting: Mutex::new(lighting),
             camera,
             player: None,
+            units: Vec::new(),
         });
         Ok(())
     }
@@ -183,6 +187,15 @@ impl Scene {
                 Quat::from_rotation_y(yaw + std::f32::consts::PI),
                 position,
             ));
+        }
+    }
+
+    /// The other units to draw this frame: each one's model key (a model added
+    /// with [`Scene::world_add_model`] under that path) and transform. A unit
+    /// whose model has not arrived yet is skipped.
+    pub fn set_world_units(&mut self, units: Vec<(String, Mat4)>) {
+        if let Some(w) = &mut self.world {
+            w.units = units;
         }
     }
 
@@ -411,6 +424,18 @@ impl WorldView {
             }
             items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE));
         }
+        // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
+        // models' winding has not been checked.
+        for (key, world) in &self.units {
+            let Some(&Some(i)) = self.models.get(key) else { continue };
+            let pm = &self.meshes[i];
+            let center = world.transform_point3(pm.center);
+            let radius = pm.radius * world.x_axis.truncate().length();
+            if (center - camera.eye).length() - radius > WORLD_FAR || !frustum.intersects_sphere(center, radius) {
+                continue;
+            }
+            items.push((&pm.mesh, *world, vk::CullModeFlags::NONE));
+        }
         let lighting_set = {
             let mut lighting = self.lighting.lock().unwrap();
             let worlds: Vec<Mat4> = items
@@ -440,11 +465,18 @@ impl WorldView {
             }
             placement
         });
+        // A unit's model faces the camera from the first unit wearing it.
+        let mut unit_placement: HashMap<usize, Mat4> = HashMap::new();
+        for (key, world) in &self.units {
+            if let Some(&Some(i)) = models.get(key) {
+                unit_placement.entry(i).or_insert(*world);
+            }
+        }
         for (i, pm) in self.meshes.iter_mut().enumerate() {
             pm.mesh.animate_textures(elapsed_ms, slot);
             let stride = pm.mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
-                let world = placement.get(&i).copied().unwrap_or(Mat4::IDENTITY);
+                let world = placement.get(&i).or(unit_placement.get(&i)).copied().unwrap_or(Mat4::IDENTITY);
                 write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
         }

@@ -290,8 +290,8 @@ What is ours, not the client's (**PROVISIONAL**):
   parallax or the client's land shader, which is stripped).
 - The player's figure turns by yaw + π (the model faces +z; checked on
   screen) and collides with the terrain and the props' collision meshes
-  (below, "What we build"). Other players and creatures
-  (`ServerEntityCreate`) are not drawn.
+  (below, "What we build"). Other units are drawn as "Other units" below
+  says; players and humanoid NPCs are not yet.
 - Movement sequences (below) blend as the client's do, but play at their
   authored speed whatever the walking speed, and the controls that pick
   them are ours.
@@ -305,6 +305,32 @@ What is ours, not the client's (**PROVISIONAL**):
 - Prop models stay uploaded for the world's life (tiles and placements are
   freed as they go out of range). Loading is slow (about a minute on a slow
   laptop), mostly texture decoding, repeated for textures several models share.
+
+### Other units
+
+`entities.rs` keeps the units the server registers (0x0262 RegisterWorldUnit,
+moved and turned by 0x0638 UnitCommands, redisplayed by 0x0905
+UnitModelUpdate, removed by 0x0355 UnitDestroy) and the world view draws each
+with its creature model (`spec/rules/creature-presentation.md` §2): the
+`Creature2DisplayInfo` row the server sent (`display_info_id`, packet
+`+0x118`), its `assetPath` with the submeshes its `modelMeshId00..15` switch
+on (the costume's geoset gating), at `Creature2.modelScale *
+Creature2DisplayInfo.scale`, facing `SetRotation`'s yaw. Each display's model
+streams in once, on the world's loader threads, under the key
+`display:<id>`. `HiddenSpell`, `Trigger` and `Camera` units are not drawn.
+
+Checked live on world 990 (2026-12-16, `OPENSTAR_AUTO_LOGIN`): 145 units
+registered at the Everstar Grove start; the birds, the small critters and the
+Thrasher Ferns of the Scientist mission stand where the server puts them
+(compared against a capture with `OPENSTAR_HIDE_UNITS=1`).
+
+**PROVISIONAL**, not done yet: the display's texture overrides
+(`assetTexture00..05`) and skin FX, outfits and item visuals (so NPCs show
+their base model only), humanoid NPCs and players (a display with no
+`assetPath` uses the `Race.tbl` rig and costume), pitch and roll, motion
+between commands (a unit jumps to each new position), the hover and fly
+offsets, per-unit animation (every unit of a model plays the model's idle
+loop, sequence 150), back-face culling and the AOI fade.
 
 ### Player animation
 
@@ -583,9 +609,10 @@ props' "has collision" answer.
 1. Run the windowed client in the world against the server. So far the
    world was checked offline (`OPENSTAR_WORLD`), and the movement messages
    through the headless client.
-2. Draw the other entities the server creates (0x0262 and their movement,
-   already tracked in the `Units` store), and trace the client's own camera,
-   movement controls and speeds.
+2. Finish the other units ("Other units"): humanoid NPCs and players through
+   the costume route, texture overrides, outfits, their own animation and
+   movement between commands; and trace the client's own camera, movement
+   controls and speeds.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming"), and draw the `_Low` tiles past the view
    distance.
