@@ -405,6 +405,7 @@ impl Session {
                 let (server, client) = crate::wall_clock::server_time_sample(t);
                 self.info.set_server_filetime(server, client);
             }
+            NetEvent::RealmId(id) => self.info.realm_id.set(id),
             NetEvent::ChangeWorld(cw) => {
                 println!(
                     "ServerChangeWorld: world {} at {} yaw {:.3}",

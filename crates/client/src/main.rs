@@ -601,7 +601,7 @@ impl App {
             }
             NetEvent::Log(l) => self.login.push_log(l),
             // Taken by the game state above.
-            NetEvent::ServerTime(_) | NetEvent::Realm { .. } => {}
+            NetEvent::ServerTime(_) | NetEvent::RealmId(_) | NetEvent::Realm { .. } => {}
             NetEvent::Characters(chars) => {
                 self.login.selected = chars.first().map(|c| c.id);
                 self.login.characters = chars;

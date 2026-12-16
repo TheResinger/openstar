@@ -164,7 +164,7 @@ fn realm_handshake_rekeys_and_reaches_the_world() {
     assert_eq!(sent[1], (C2sPath::Pregame, AnyMessage::CharacterSelect(CharacterSelect { character_id: 1001 })));
 
     let entry = CharacterEntry { character_id: 1001, name: "Explorer".into(), unknown_40: 990, ..Default::default() };
-    let list = CharacterList { characters: vec![entry], ..Default::default() };
+    let list = CharacterList { characters: vec![entry], realm_id: 7, ..Default::default() };
     c.push(&server_frame(&session_cipher, ConnState::CharacterSelect, &list));
     let prepare = WorldEntryPrepare { unknown_0: 990, unknown_4: [-771.8, -904.3, -2269.6, 2.0, 0.0] };
     c.push(&server_frame(&session_cipher, ConnState::CharacterSelect, &prepare));
@@ -196,6 +196,8 @@ fn realm_handshake_rekeys_and_reaches_the_world() {
     assert_eq!((chars[0].id, chars[0].name.as_str(), chars[0].world_id), (1001, "Explorer", 990));
     assert!(events.iter().any(|e| matches!(e, NetEvent::ChangeWorld(cw) if cw.world_id == 990 && cw.yaw == 2.0)));
     assert!(events.iter().any(|e| matches!(e, NetEvent::Status(Status::InWorld))));
+    // 0x0117's realm id becomes the current one (`FUN_140023400`).
+    assert!(events.iter().any(|e| matches!(e, NetEvent::RealmId(7))));
     // A message the client has no special handling for arrives typed.
     assert!(events.iter().any(|e| matches!(e,
         NetEvent::Message(m) if **m == AnyMessage::UnitCombatState(UnitCombatState { unit_id: 77, in_combat: true }))));
