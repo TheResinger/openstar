@@ -443,6 +443,8 @@ pub struct Units {
     pub(crate) guilds: RefCell<crate::guild::Guilds>,
     /// 0x010E's owned residence and privacy flags (`crate::housing`).
     pub(crate) housing_basics: Cell<crate::housing::HousingBasics>,
+    /// `ColorShift.tbl` and the housing decor and plug tables (`crate::housing`).
+    pub(crate) housing_tables: crate::housing::HousingTables,
     /// `RewardTrack.tbl` types and `RewardTrackRewards.tbl` ids (`crate::reward_track`).
     pub(crate) reward_track_tables: crate::reward_track::RewardTrackTables,
     /// The reward tracks and the active one per type (`DAT_140c65a38`, `crate::reward_track`).
@@ -776,6 +778,7 @@ impl Units {
             costume_tables: Default::default(),
             guilds: RefCell::default(),
             housing_basics: Cell::default(),
+            housing_tables: Default::default(),
             reward_track_tables: Default::default(),
             reward_tracks: RefCell::default(),
             challenge_tables: Default::default(),

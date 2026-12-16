@@ -113,6 +113,11 @@ const TICKET_CATEGORY: &str = "ClientData://DB/TicketCategory.tbl";
 const TICKET_SUBCATEGORY: &str = "ClientData://DB/TicketSubCategory.tbl";
 const GUILD_PERMISSION: &str = "ClientData://DB/GuildPermission.tbl";
 const GUILD_STANDARD_PART: &str = "ClientData://DB/GuildStandardPart.tbl";
+const COLOR_SHIFT: &str = "ClientData://DB/ColorShift.tbl";
+const HOUSING_DECOR_INFO: &str = "ClientData://DB/HousingDecorInfo.tbl";
+const HOUSING_PLUG_ITEM: &str = "ClientData://DB/HousingPlugItem.tbl";
+const HOUSING_CONTRIBUTION_INFO: &str = "ClientData://DB/HousingContributionInfo.tbl";
+const HOUSING_WARPLOT_PLUG_INFO: &str = "ClientData://DB/HousingWarplotPlugInfo.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
 const TUTORIAL: &str = "ClientData://DB/Tutorial.tbl";
 const TUTORIAL_PAGE: &str = "ClientData://DB/TutorialPage.tbl";
@@ -219,6 +224,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
     let mut guild_tables = openstar_lua::guild::GuildTables::default();
+    let mut housing_tables = openstar_lua::housing::HousingTables::default();
     let mut hazards = Vec::new();
     let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
@@ -270,6 +276,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
                 guild_tables = guild_table_rows(fs, &text);
+                housing_tables = housing_table_rows(fs, &text);
                 hazards = hazard_rows(fs, &text);
                 tutorials = tutorial_rows(fs, &text);
                 taxi_nodes = taxi_node_rows(fs, &text);
@@ -387,6 +394,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_bug_categories(bug_categories)
         .with_ticket_tables(ticket_tables)
         .with_guild_tables(guild_tables)
+        .with_housing_tables(housing_tables)
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_tutorials(tutorials)
@@ -938,6 +946,129 @@ fn guild_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
                 .collect();
         }
     }
+    out
+}
+
+/// The columns `<prefix>00`, `<prefix>01`, ... of `t`, or `None` (with a warning) if one is missing.
+fn numbered_columns<const N: usize>(t: &Tbl, path: &str, prefix: &str) -> Option<[usize; N]> {
+    let names: [String; N] = std::array::from_fn(|i| format!("{prefix}{i:02}"));
+    columns(t, path, names.each_ref().map(String::as_str))
+}
+
+/// `ColorShift.tbl` and the housing decor, plug, contribution and warplot plug tables with their texts, for
+/// `HousingLib`.
+fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::housing::HousingTables {
+    use openstar_lua::housing::{ColorShiftRow, ContributionInfoRow, DecorInfoRow, PlugItemRow, WarplotPlugInfoRow};
+    let mut out = openstar_lua::housing::HousingTables::default();
+    if let Some(t) = table(fs, COLOR_SHIFT) {
+        if let Some([id, name, swatch]) = columns(&t, COLOR_SHIFT, ["ID", "localizedTextId", "previewSwatchIcon"]) {
+            out.color_shifts = (0..t.row_count)
+                .map(|r| (t.u32(r, id), ColorShiftRow { name: text(t.u32(r, name)), preview_swatch: t.str(r, swatch) }))
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, HOUSING_DECOR_INFO) {
+        let names = [
+            "ID", "housingDecorTypeId", "hookTypeId", "localizedTextIdName", "flags", "hookAssetId", "cost",
+            "costCurrencyTypeId", "prerequisiteIdUnlock", "spell4IdInteriorBuff",
+        ];
+        if let Some([id, kind, hook, name, flags, asset, cost, currency, prereq, buff]) =
+            columns(&t, HOUSING_DECOR_INFO, names)
+        {
+            out.decor = (0..t.row_count)
+                .map(|r| DecorInfoRow {
+                    id: t.u32(r, id),
+                    decor_type: t.u32(r, kind),
+                    hook_type: t.u32(r, hook),
+                    name: text(t.u32(r, name)),
+                    flags: t.u32(r, flags),
+                    hook_asset_id: t.u32(r, asset),
+                    cost: t.u32(r, cost),
+                    currency_type: t.u32(r, currency),
+                    prerequisite_unlock: t.u32(r, prereq),
+                    interior_buff: t.u32(r, buff),
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, HOUSING_PLUG_ITEM) {
+        let names = [
+            "ID", "housingPlotTypeId", "localizedTextIdName", "localizedTextIdTooltip", "flags",
+            "housingUpkeepTypeEnum",
+        ];
+        let p = HOUSING_PLUG_ITEM;
+        let shots = numbered_columns::<5>(&t, p, "screenshotSprite");
+        let contrib = numbered_columns::<5>(&t, p, "housingContributionInfoId");
+        let upkeep = numbered_columns::<5>(&t, p, "housingContributionInfoIdUpkeepCost");
+        let prereqs = numbered_columns::<3>(&t, p, "prerequisiteId");
+        let tips = numbered_columns::<3>(&t, p, "localizedTextIdPrereqTooltip");
+        let numbered = shots.zip(contrib).zip(upkeep).zip(prereqs).zip(tips);
+        if let (Some([id, plot, name, tip, flags, upkeep_type]), Some(((((shots, contrib), upkeep), prereqs), tips))) =
+            (columns(&t, p, names), numbered)
+        {
+            out.plug_items = (0..t.row_count)
+                .map(|r| {
+                    let row = PlugItemRow {
+                        plot_type: t.u32(r, plot),
+                        name: text(t.u32(r, name)),
+                        tooltip: text(t.u32(r, tip)),
+                        flags: t.u32(r, flags),
+                        screenshots: shots.map(|c| t.str(r, c)),
+                        upkeep_type: t.u32(r, upkeep_type),
+                        contributions: contrib.map(|c| t.u32(r, c)),
+                        upkeep_contributions: upkeep.map(|c| t.u32(r, c)),
+                        prerequisites: prereqs.map(|c| t.u32(r, c)),
+                        prerequisite_tooltips: tips.map(|c| text(t.u32(r, c))),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, HOUSING_CONTRIBUTION_INFO) {
+        let names = [
+            "ID", "housingContributionTypeId", "contributionPointRequirement", "item2IdTier00",
+            "contributionPointValueTier00",
+        ];
+        if let Some([id, kind, points, item, value]) = columns(&t, HOUSING_CONTRIBUTION_INFO, names) {
+            out.contributions = (0..t.row_count)
+                .map(|r| {
+                    let row = ContributionInfoRow {
+                        kind: t.u32(r, kind),
+                        point_requirement: t.u32(r, points),
+                        item: t.u32(r, item),
+                        point_value: t.u32(r, value),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, HOUSING_WARPLOT_PLUG_INFO) {
+        let p = HOUSING_WARPLOT_PLUG_INFO;
+        let upgrades = numbered_columns::<3>(&t, p, "upgradeCost");
+        let spells = numbered_columns::<3>(&t, p, "spell4IdAbility");
+        if let (Some([plug, cost]), Some(upgrades), Some(spells)) =
+            (columns(&t, p, ["housingPlugItemId", "maintenanceCost"]), upgrades, spells)
+        {
+            out.warplot_plugs = (0..t.row_count)
+                .map(|r| WarplotPlugInfoRow {
+                    plug_item: t.u32(r, plug),
+                    maintenance_cost: t.u32(r, cost),
+                    upgrade_costs: upgrades.map(|c| t.u32(r, c)),
+                    abilities: spells.map(|c| t.u32(r, c)),
+                })
+                .collect();
+        }
+    }
+    log::info!(
+        "housing: {} colour shifts, {} decor rows, {} plug items, {} contributions, {} warplot plugs",
+        out.color_shifts.len(),
+        out.decor.len(),
+        out.plug_items.len(),
+        out.contributions.len(),
+        out.warplot_plugs.len()
+    );
     out
 }
 
