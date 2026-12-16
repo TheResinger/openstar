@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 496 of 1006 library natives built; 429 of the 730 the stock addons name.
+**Coverage:** 527 of 1006 library natives built; 458 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -45,7 +45,6 @@ The unbuilt natives the stock addons name most often.
 | `PetCustomizationLib.GetUnlockedPetFlairByType` | `FUN_1406f3b00` | 3 | MountCustomization, PathScientistContent |
 | `PlayerPathLib.GetInfrastructureStatusForMission` | `FUN_1406f0270` | 3 | PathSettlerContent, PathTracker |
 | `PublicEvent.is` | `FUN_140687900` | 3 | ZoneMap |
-| `QuestLib.GetEpisode` | `FUN_140749e10` | 3 | FloatText, QuestLog, QuestTracker |
 | `AbilityBook.ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
 | `AbilityBook.UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 | `AccountItemLib.GetRewardPropertyName` | `FUN_1404e7a00` | 2 | PrimalMatrix |
@@ -70,6 +69,7 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
 | `DialogSys.GetNPCText` | `FUN_14050f8f0` | 2 | CommDisplay, Dialog |
 | `FriendshipLib.AccountInviteRespond` | `FUN_14070ec40` | 2 | FriendsList |
+| `FriendshipLib.AccountRemove` | `FUN_14070ecb0` | 2 | FriendsList |
 
 ---
 
@@ -987,7 +987,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
 | [ ] | `GetPrimeLevelAchieved` | `FUN_140744d00` | 2 | MatchMaker |
 
-### GuildLib  (11/23 built)
+### GuildLib  (13/23 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1000,8 +1000,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `CanInvite` | `FUN_14075c2a0` | 7 | Circles, Communities, GuildContentRoster, Warparty |
 | [ ] | `GetDyes` | `FUN_14075c370` |  |  |
 | [ ] | `GetBannerScanLines` | `FUN_14075c950` | 1 | GuildDesigner |
-| [ ] | `GetBannerBackgroundIcons` | `FUN_14075c960` | 2 | GuildDesigner, GuildRegistration |
-| [ ] | `GetBannerForegroundIcons` | `FUN_14075c970` | 2 | GuildDesigner, GuildRegistration |
+| [x] | `GetBannerBackgroundIcons` | `FUN_14075c960` | 2 | GuildDesigner, GuildRegistration |
+| [x] | `GetBannerForegroundIcons` | `FUN_14075c970` | 2 | GuildDesigner, GuildRegistration |
 | [x] | `GetPermissions` | `FUN_14075c980` | 4 | Circles, Communities, GuildContentRoster, Warparty |
 | [ ] | `GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
 | [ ] | `GetHolomarkModifyCost` | `FUN_14075d250` | 1 | GuildDesigner |
@@ -1163,7 +1163,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetBonusLiveEventList` | `FUN_1406f37f0` | 1 | WelcomeWindow |
 | [ ] | `GetLiveEvent` | `FUN_1406f3a90` |  |  |
 
-### MacrosLib  (1/8 built)
+### MacrosLib  (2/8 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1171,12 +1171,12 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetMacroIconList` | `FUN_140746e90` | 1 | Macros |
 | [ ] | `CreateMacro` | `FUN_140747210` | 1 | Macros |
 | [ ] | `SetMacroData` | `FUN_140747380` | 1 | Macros |
-| [ ] | `GetMacro` | `FUN_140746de0` | 2 | Macros |
+| [x] | `GetMacro` | `FUN_140746de0` | 2 | Macros |
 | [ ] | `DoMacro` | `FUN_1407476f0` | 1 | Macros |
 | [ ] | `DeleteMacro` | `FUN_1407476c0` | 1 | Macros |
 | [ ] | `SaveMacros` | `FUN_140747720` |  |  |
 
-### MailSystemLib  (6/14 built)
+### MailSystemLib  (10/14 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1185,10 +1185,10 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetItemFromInventoryId` | `FUN_1406b46d0` | 1 | Mail |
 | [x] | `IsThereUnreadMail` | `FUN_1406b4c70` |  |  |
 | [x] | `AtMailbox` | `FUN_1406b4da0` | 5 | Mail |
-| [ ] | `GetMessageCharacterLimit` | `FUN_1406b4ee0` | 2 | Mail |
-| [ ] | `GetSubjectCharacterLimit` | `FUN_1406b4f10` | 2 | Mail |
-| [ ] | `GetNameCharacterLimit` | `FUN_1406b4e80` | 2 | Mail |
-| [ ] | `GetRealmCharacterLimit` | `FUN_1406b4eb0` | 2 | Mail |
+| [x] | `GetMessageCharacterLimit` | `FUN_1406b4ee0` | 2 | Mail |
+| [x] | `GetSubjectCharacterLimit` | `FUN_1406b4f10` | 2 | Mail |
+| [x] | `GetNameCharacterLimit` | `FUN_1406b4e80` | 2 | Mail |
+| [x] | `GetRealmCharacterLimit` | `FUN_1406b4eb0` | 2 | Mail |
 | [ ] | `GetAttachmentMaxCount` | `FUN_1406b4f40` | 1 | Mail |
 | [x] | `GetSendCost` | `FUN_1406b4f70` | 4 | Mail |
 | [ ] | `DeleteMultipleMessages` | `FUN_1406b53a0` | 1 | Mail |
@@ -1231,13 +1231,13 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14073a110` | 3 | WelcomeWindow |
 
-### MatchMakingLib  (6/15 built)
+### MatchMakingLib  (12/15 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `CanLeaveQueueAsGroup` | `FUN_14076b5c0` | 1 | MatchMaker |
-| [ ] | `CanQueueAsGroup` | `FUN_14076b6e0` | 2 | MatchMaker |
-| [ ] | `GetEligibleRoles` | `FUN_14076b770` | 2 | MatchMaker |
+| [x] | `CanLeaveQueueAsGroup` | `FUN_14076b5c0` | 1 | MatchMaker |
+| [x] | `CanQueueAsGroup` | `FUN_14076b6e0` | 2 | MatchMaker |
+| [x] | `GetEligibleRoles` | `FUN_14076b770` | 2 | MatchMaker |
 | [x] | `GetMatchMakingEntries` | `FUN_14076b940` | 6 | Leaderboards, MatchMaker |
 | [x] | `GetPenalizedPartyMembers` | `FUN_14076bd30` | 3 | MatchMaker |
 | [ ] | `GetPvpRatingByType` | `FUN_14076c1b0` | 1 | MatchMaker |
@@ -1245,41 +1245,41 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsQueuedForMatching` | `FUN_14076c300` | 5 | MatchMaker, MiniMap |
 | [x] | `IsQueuedAsGroupForMatching` | `FUN_14076c340` | 1 | MatchMaker |
 | [x] | `GetQueuedEntries` | `FUN_14076c380` | 6 | MatchMaker |
-| [ ] | `GetSelectedEntry` | `FUN_14076a080` |  |  |
-| [ ] | `LeaveAllQueues` | `FUN_14076c730` | 1 | MatchMaker |
+| [x] | `GetSelectedEntry` | `FUN_14076a080` |  |  |
+| [x] | `LeaveAllQueues` | `FUN_14076c730` | 1 | MatchMaker |
 | [ ] | `Queue` | `FUN_14076c770` | 1 | MatchMaker |
 | [ ] | `QueueAsGroup` | `FUN_14076c7d0` | 1 | MatchMaker |
-| [ ] | `GetMatchQueueResultString` | `FUN_14076d2c0` | 2 | MatchMaker |
+| [x] | `GetMatchQueueResultString` | `FUN_14076d2c0` | 2 | MatchMaker |
 
-### MatchingGameLib  (10/25 built)
+### MatchingGameLib  (25/25 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `CanLookForReplacements` | `FUN_140769400` | 1 | MatchMaker |
-| [ ] | `CanVoteKick` | `FUN_140769450` |  |  |
-| [ ] | `CanVoteSurrender` | `FUN_1407694b0` | 1 | MatchMaker |
-| [ ] | `CastVoteKick` | `FUN_140769500` | 2 | MatchMaker |
-| [ ] | `CastVoteSurrender` | `FUN_1407695b0` | 2 | MatchMaker |
-| [ ] | `ConfirmRole` | `FUN_140769620` | 1 | MatchMaker |
-| [ ] | `DeclineRoleCheck` | `FUN_1407697a0` | 1 | MatchMaker |
-| [ ] | `GetPendingInfo` | `FUN_1407697f0` | 2 | MatchMaker |
+| [x] | `CanLookForReplacements` | `FUN_140769400` | 1 | MatchMaker |
+| [x] | `CanVoteKick` | `FUN_140769450` |  |  |
+| [x] | `CanVoteSurrender` | `FUN_1407694b0` | 1 | MatchMaker |
+| [x] | `CastVoteKick` | `FUN_140769500` | 2 | MatchMaker |
+| [x] | `CastVoteSurrender` | `FUN_1407695b0` | 2 | MatchMaker |
+| [x] | `ConfirmRole` | `FUN_140769620` | 1 | MatchMaker |
+| [x] | `DeclineRoleCheck` | `FUN_1407697a0` | 1 | MatchMaker |
+| [x] | `GetPendingInfo` | `FUN_1407697f0` | 2 | MatchMaker |
 | [x] | `GetPvpMatchState` | `FUN_140769a00` | 15 | ContextMenuPlayer, Death, MatchTracker, PublicEventStats, PvPKillBoard, Sabotage, +1 |
 | [x] | `GetQueueEntry` | `FUN_14076a080` | 11 | MatchMaker, MatchTracker, Nameplates, Sabotage, Warplots |
-| [ ] | `GetWarplotBattleState` | `FUN_14076a0e0` | 1 | Warparty |
-| [ ] | `InitiateVoteToKick` | `FUN_14076a6e0` | 1 | ContextMenuPlayer |
+| [x] | `GetWarplotBattleState` | `FUN_14076a0e0` | 1 | Warparty |
+| [x] | `InitiateVoteToKick` | `FUN_14076a6e0` | 1 | ContextMenuPlayer |
 | [x] | `InitiateVoteToSurrender` | `FUN_14076a7a0` | 3 | ContextMenuPlayer, MatchMaker, PublicEventStats |
 | [x] | `IsFinished` | `FUN_14076a7c0` | 3 | ContextMenuPlayer, MatchMaker |
 | [x] | `IsInGameInstance` | `FUN_14076a800` | 6 | AdventureNorthernWilds, ContextMenuPlayer, MatchMaker, MatchTracker, PublicEventStats |
-| [ ] | `IsLookingForReplacements` | `FUN_14076a840` | 1 | MatchMaker |
+| [x] | `IsLookingForReplacements` | `FUN_14076a840` | 1 | MatchMaker |
 | [x] | `IsPendingGame` | `FUN_14076a870` | 1 | MatchMaker |
 | [x] | `IsInPvpGame` | `FUN_14076a8c0` | 6 | LoreWindow, MatchMaker, MatchTracker, PvPKillBoard, ReportPlayer |
 | [x] | `IsRoleCheckActive` | `FUN_14076a950` |  |  |
-| [ ] | `IsVoteKickActive` | `FUN_14076a980` | 1 | ContextMenuPlayer |
+| [x] | `IsVoteKickActive` | `FUN_14076a980` | 1 | ContextMenuPlayer |
 | [x] | `IsVoteSurrenderActive` | `FUN_14076a9c0` | 2 | ContextMenuPlayer, PublicEventStats |
 | [x] | `LeaveGame` | `FUN_14076a9f0` | 3 | MatchMaker, MatchTracker, PublicEventStats |
-| [ ] | `LookForReplacements` | `FUN_14076aa30` | 1 | MatchMaker |
-| [ ] | `StopLookingForReplacements` | `FUN_14076abb0` | 1 | MatchMaker |
-| [ ] | `TransferIntoMatch` | `FUN_14076ac30` | 1 | MatchMaker |
+| [x] | `LookForReplacements` | `FUN_14076aa30` | 1 | MatchMaker |
+| [x] | `StopLookingForReplacements` | `FUN_14076abb0` | 1 | MatchMaker |
+| [x] | `TransferIntoMatch` | `FUN_14076ac30` | 1 | MatchMaker |
 
 ### MessageManagerLib  (0/2 built)
 
@@ -1349,7 +1349,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `is` | `FUN_1406b7990` |  |  |
 
-### PlayerPathLib  (14/34 built)
+### PlayerPathLib  (16/34 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1372,7 +1372,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `ScientistAllGetScanBotProfiles` | `FUN_1406ef2b0` | 1 | PathScientistContent |
 | [x] | `ScientistGetScanBotProfile` | `FUN_1406ef450` | 5 | PathScientistContent |
 | [ ] | `ScientistSetScanBotProfile` | `FUN_1406ef4d0` | 1 | PathScientistContent |
-| [ ] | `ScientistGetScanBotUnit` | `FUN_1406ef540` | 2 | PathScientistContent, TargetFrame |
+| [x] | `ScientistGetScanBotUnit` | `FUN_1406ef540` | 2 | PathScientistContent, TargetFrame |
 | [ ] | `GetSettlerHubValues` | `FUN_1406ef8d0` | 2 | BuildMap, PathSettlerContent |
 | [ ] | `GetCurrentSettlerHubMission` | `FUN_1406eff70` | 2 | BuildMap |
 | [ ] | `GetCurrentSettlerInfrastructure` | `FUN_1406effe0` |  |  |
@@ -1384,7 +1384,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetScannerName` | `FUN_1406f08c0` | 3 | PathScientistContent |
 | [x] | `GetPathStatuses` | `FUN_1406f0b30` | 2 | PlayerPath |
 | [x] | `GetPathChangeCooldown` | `FUN_1406f1190` | 3 | PlayerPath |
-| [ ] | `GetPathChangeCooldownBypassCost` | `FUN_1406f11f0` | 2 | PlayerPath |
+| [x] | `GetPathChangeCooldownBypassCost` | `FUN_1406f11f0` | 2 | PlayerPath |
 | [ ] | `GetPathUnlockCost` | `FUN_1406f1310` | 1 | PlayerPath |
 | [x] | `IsPathUnlocked` | `FUN_1406f1430` | 1 | PlayerPath |
 
@@ -1430,11 +1430,11 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `is` | `FUN_140741400` | 1 | WelcomeWindow |
 
-### QuestLib  (6/10 built)
+### QuestLib  (7/10 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `GetEpisode` | `FUN_140749e10` | 3 | FloatText, QuestLog, QuestTracker |
+| [x] | `GetEpisode` | `FUN_140749e10` | 3 | FloatText, QuestLog, QuestTracker |
 | [x] | `GetAllEpisodes` | `FUN_140749e70` | 7 | ErrorDialog, MatchMaker, QuestLog |
 | [x] | `GetTrackedEpisodes` | `FUN_14074a270` | 6 | HUDAlerts, MiniMap, QuestTracker, ZoneMap |
 | [x] | `GetCount` | `FUN_14074a670` | 1 | QuestLog |
