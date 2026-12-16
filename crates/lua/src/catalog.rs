@@ -220,6 +220,46 @@ impl ApiModule for CatalogLib {
     }
 }
 
+/// Whether a userdata is one of a class's objects.
+type ClassCheck = fn(&mlua::AnyUserData) -> bool;
+
+/// The object class a library's `is` tests a value against, for the libraries with no module of their own.
+///
+/// Every `is` is the same client function (e.g. `FUN_140687b80` for `PublicEventObjective`): it pushes the value's
+/// metatable and the registry's `Game.<Class>` metatable and returns whether they are equal, false for a value with
+/// no metatable. Here that is whether the value is the userdata type the class is built as; the classes listed
+/// with `None` are ones no native creates yet, so no value is one of them.
+fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
+    use mlua::AnyUserData;
+    Some(match lib {
+        "ChatChannelLib" => Some(|ud: &AnyUserData| ud.is::<crate::chat::LuaChatChannel>()),
+        "QuestHub" => Some(|ud: &AnyUserData| ud.is::<crate::quest_log::LuaQuestHub>()),
+        "SoldierEvent" => Some(|ud: &AnyUserData| ud.is::<crate::soldier_event::LuaSoldierEvent>()),
+        "Achievement" | "ApolloCursor" | "CREDDExchangeOrder" | "CommDialog" | "CommodityOrder" | "Contract"
+        | "Decor" | "DialogResponse" | "GenericMapNode" | "HexGroups" | "HousingPlot" | "ICComm"
+        | "IncidentReportLib" | "ItemAuction" | "LiveEvent" | "PetCustomization" | "PetFlair"
+        | "PublicEventObjective" | "Residence" | "ScientistScanBotProfile" | "SettlerImprovement"
+        | "SoldierImprovement" => None,
+        _ => return None,
+    })
+}
+
+/// [`CatalogLib::new`] with the library's `is` built when [`class_is`] knows its class.
+pub fn catalog_lib(name: &str) -> CatalogLib {
+    let lib = CatalogLib::new(name);
+    match class_is(name) {
+        Some(check) => lib.native("is", move |lua| {
+            lua.create_function(move |_, v: Value| {
+                Ok(match (&v, check) {
+                    (Value::UserData(ud), Some(check)) => check(ud),
+                    _ => false,
+                })
+            })
+        }),
+        None => lib,
+    }
+}
+
 /// Set every constant the client's registration function sets on the library `name`. Panics if the catalogue has
 /// no such library (a programming error).
 pub fn set_library_constants(lua: &Lua, t: &Table, name: &str) -> mlua::Result<()> {

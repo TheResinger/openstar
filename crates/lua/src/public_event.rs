@@ -258,6 +258,8 @@ impl ApiModule for PublicEventLib {
                 Ok(Value::Table(lua.create_table()?))
             })?,
         )?;
+        // FUN_140687900: whether the value's metatable is `Game.PublicEvent`'s.
+        t.set("is", lua.create_function(|_, v: Value| Ok(event_of(&v).is_some()))?)?;
         crate::catalog::set_library_constants(lua, &t, "PublicEvent")?;
         Ok(t)
     }
