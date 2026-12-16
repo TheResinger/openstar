@@ -181,8 +181,8 @@ mod account {
 
     fn runtime() -> (LuaRuntime, Rc<Units>) {
         let zones = HashMap::from([
-            (5, ZoneRow { name: String::new(), parent: 4, pvp_rules: 0 }),
-            (4, ZoneRow { name: "Thayd".into(), parent: 0, pvp_rules: 0 }),
+            (5, ZoneRow { name: String::new(), parent: 4, ..Default::default() }),
+            (4, ZoneRow { name: "Thayd".into(), ..Default::default() }),
         ]);
         let texts = HashMap::from([(openstar_lua::friendship::UNKNOWN_REALM_TEXT, "Unknown".to_string())]);
         let units = Rc::new(Units::new(Formulas::from_rows([])).with_world_zones(zones).with_ui_texts(texts));

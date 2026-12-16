@@ -396,6 +396,7 @@ pub struct Units {
     pub(crate) scanbot_profiles: crate::path::ScanBotProfiles,
     /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
     pub(crate) path_data: crate::path_episode::PathData,
+    pub(crate) quest_directions: crate::quest_direction::QuestDirectionTables,
     /// `TaxiNode.tbl` by `ID` (`taxi`).
     pub(crate) taxi_nodes: std::collections::BTreeMap<u32, crate::taxi::TaxiNodeRow>,
     /// The unlocked taxi nodes (`DAT_140c659d0 + 0x108`) from 0x0188 / 0x0186 / 0x0187 (`taxi`).
@@ -755,6 +756,7 @@ impl Units {
             path_levels: HashMap::new(),
             scanbot_profiles: HashMap::new(),
             path_data: Default::default(),
+            quest_directions: Default::default(),
             taxi_nodes: Default::default(),
             taxi_unlocked: RefCell::default(),
             zone_exploration: RefCell::default(),

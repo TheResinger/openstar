@@ -13,7 +13,7 @@ use openstar_wire::{AnyMessage, PvpFlagCooldownClear, PvpFlagCooldownSet, UnitPv
 const PLAYER: u32 = 7;
 
 fn row(parent: u32, pvp_rules: u32) -> ZoneRow {
-    ZoneRow { name: String::new(), parent, pvp_rules }
+    ZoneRow { name: String::new(), parent, pvp_rules, ..Default::default() }
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
