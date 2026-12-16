@@ -132,3 +132,21 @@ fn map_regions_are_the_hexes_around_the_events_location() {
     units.apply(&AnyMessage::PublicEventJoin(join));
     assert!(get(10).unwrap_err().contains("FUN_14068a500"));
 }
+
+#[test]
+fn an_event_is_active_while_joined() {
+    use openstar_lua::public_event::LuaPublicEvent;
+    use openstar_lua::UnitState;
+    let (rt, units) = runtime();
+    rt.lua().globals().set("E", LuaPublicEvent(667)).unwrap();
+    let active = || format!("{:?}", rt.eval("t", "return E:IsActive()").unwrap());
+    let join = PublicEventJoin { public_event_id: 667, joined_team_id: 1, ..Default::default() };
+    units.apply(&AnyMessage::PublicEventJoin(join));
+    // No player: false.
+    assert_eq!(active(), "MultiValue([Boolean(false)])");
+    units.insert(1, UnitState::default());
+    units.set_player(Some(1));
+    assert_eq!(active(), "MultiValue([Boolean(true)])");
+    units.apply(&AnyMessage::PublicEventLeave(PublicEventLeave { public_event_id: 667, reason: 0 }));
+    assert_eq!(active(), "MultiValue([Boolean(false)])");
+}

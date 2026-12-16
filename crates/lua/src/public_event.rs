@@ -12,7 +12,7 @@
 //! `PublicEvent.tbl` row (`DAT_140c65988 + 0x10`) whose `liveEventIdLifetime` (`+0x24`) is not a `LiveEvent.tbl`
 //! row with flag 0x8 (`+0x0c`). **PROVISIONAL**: the two events fire only for ids with a `PublicEvent.tbl` row.
 //!
-//! `PublicEvent:GetObjectives` and `GetMapRegions` serve the events not joined (see each).
+//! `PublicEvent:IsActive` reads the joined events; `GetObjectives` and `GetMapRegions` serve the events not joined (see each).
 //!
 //! Not yet: the `PublicEvent` object's other methods (`FUN_140432c80` pushes it), objectives, stats, timers, votes, and the
 //! events the client fires (`PublicEventStart`, `PublicEventLeave`, `PublicEventEnd`, ...).
@@ -124,6 +124,15 @@ impl UserData for LuaPublicEvent {
                 "PublicEvent:GetObjectives is not implemented for a joined event (client FUN_140689a50)",
             ))
         });
+        // FUN_1406899b0: false without a player or for an event not in the client manager (`FUN_140498a40`), else
+        // its vtable `+0x68` (`0x14038c790`), which reads `event + 0x18`: 0x0112's handler (`FUN_1405f2ae0`) sets
+        // it to 1, and refuses an event already active. **PROVISIONAL**: where the client clears it on 0x0113 is
+        // not traced (the leave handler `FUN_1405f2e90` resets the event through vtable `+0xb8`); here a left
+        // event is dropped from the joined events, so it reads false.
+        m.add_function("IsActive", |lua, this: Value| {
+            let (Some(e), Some(u)) = (event_of(&this), units(lua)) else { return Ok(false) };
+            Ok(u.player().is_some() && u.public_events().contains_key(&e.0))
+        });
         // FUN_14068a500: `{ { tHexes = { Vector2, ... }, tIndicator = Vector3 }, ... }` over the event's locations
         // (see `path_episode::push_map_regions`), keeping those in this world that share the player's phases (the
         // same test as `Units::location_in_world`). Empty without a player. An event the player has not joined
@@ -159,7 +168,6 @@ const PUBLIC_EVENT_NOT_BUILT: &[(&str, u64)] = &[
     ("RequestScoreboard", 0x140689580),
     ("GetName", 0x1406896f0),
     ("GetId", 0x140689920),
-    ("IsActive", 0x1406899b0),
     ("GetObjective", 0x140689c70),
     ("GetElapsedTime", 0x140689da0),
     ("GetTotalTime", 0x140689e60),
