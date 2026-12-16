@@ -71,6 +71,8 @@ pub struct Item2Row {
     pub power_level: u32,
     /// `requiredLevel`.
     pub required_level: u32,
+    /// `requiredItemLevel`.
+    pub required_item_level: u32,
     /// `equippedSlotFlags`.
     pub equipped_slot_flags: u32,
     /// `maxStackCount`.
@@ -136,6 +138,9 @@ pub struct ItemDef {
     pub required_level: u32,
     /// `+0x160`.
     pub power_level: u32,
+    /// `+0x164`: `Item2.requiredItemLevel` (for a crafted item, the highest power core level it takes,
+    /// `FUN_14059c630`).
+    pub required_item_level: u32,
     /// `+0x17c`: the type's `ItemSlot` when `kind_flags & 0x400`, else 0.
     pub item_slot: u32,
     /// `+0x180`: the `ItemSlot`'s `equippedSlotFlags` and the item's own.
@@ -201,6 +206,7 @@ impl ItemDef {
             quality: row.quality,
             required_level,
             power_level: row.power_level,
+            required_item_level: row.required_item_level,
             item_slot,
             slot_flags,
             max_stack,
@@ -575,6 +581,8 @@ impl Units {
 pub enum LuaItem {
     Instance(u64),
     Data(u32),
+    /// An `Item2` row with a stack count, as `FUN_140415e70` builds one (the supply satchel's entries).
+    Stack(u32, u32),
 }
 
 /// `FUN_1403a7c50`: the local player's average item level from its equipped items
@@ -605,7 +613,7 @@ fn item_of(v: &Value) -> Option<LuaItem> {
 pub(crate) fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
     match item_of(v)? {
         LuaItem::Instance(guid) => units(lua)?.item(guid),
-        LuaItem::Data(_) => None,
+        LuaItem::Data(_) | LuaItem::Stack(..) => None,
     }
 }
 
@@ -616,7 +624,7 @@ fn item_id_of(lua: &Lua, v: &Value) -> Option<u32> {
         Value::Number(n) => Some(*n as i64 as u32),
         _ => match item_of(v)? {
             LuaItem::Instance(_) => instance_of(lua, v).map(|i| i.item_id),
-            LuaItem::Data(id) => Some(id),
+            LuaItem::Data(id) | LuaItem::Stack(id, _) => Some(id),
         },
     }
 }
@@ -748,6 +756,9 @@ impl UserData for LuaItem {
         });
         // FUN_14041bbb0: a count of 0 is shown as 1.
         m.add_function("GetStackCount", |lua, this: Value| {
+            if let Some(LuaItem::Stack(_, count)) = item_of(&this) {
+                return Ok(count);
+            }
             Ok(instance_of(lua, &this).map_or(0, |i| i.stack_count.max(1)))
         });
         m.add_function("GetCharges", |lua, this: Value| Ok(instance_of(lua, &this).map_or(0, |i| i.charges)));

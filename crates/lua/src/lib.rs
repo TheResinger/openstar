@@ -59,6 +59,7 @@ pub mod challenge;
 pub mod credd;
 pub mod contracts;
 pub mod crafting;
+pub mod tradeskill;
 pub mod galactic_archive;
 pub mod window_class;
 pub mod achievement;
