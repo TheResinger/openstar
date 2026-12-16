@@ -42,6 +42,12 @@ Layouts handled:
   its only list becomes the list's length; otherwise (fields between them,
   or several lists sharing it, which must then have equal lengths) it stays
   in place.
+- a tagged union (bits `union`, type `Union[tag]`, written in place of the
+  `tag` field just before it): the `## Name` section's variant table
+  (`| type | body struct | name | ... |`) gives each tag's body struct and
+  variant name. The union becomes an enum in `ext_structs.rs` with the
+  imported unions' interface (`tag`, `encode_body`, `decode_body`), and the
+  tag field is not a member of the struct.
 
 A struct is the one `structs.rs` defines under that name; or the `structs.rs`
 struct whose doc names first the section's `read FUN_...` (the same codec
@@ -185,19 +191,46 @@ def field_rows(text):
 
 
 def struct_sections():
-    """`## Name` section of `_STRUCTS.md` -> (its first field table's rows, its first paragraph)."""
+    """`## Name` section of `_STRUCTS.md` -> (its first field table's rows, its first paragraph, the rows of
+    its union variant table: the first later table whose second column is `body struct`)."""
     out = {}
     text = read(os.path.join(SPEC, "_STRUCTS.md"))
     for m in re.finditer(r"^## (\w+)\n(.*?)(?=^## |\Z)", text, re.M | re.S):
-        rows, intro = [], ""
+        rows, intro, variants = [], "", []
+        state = "fields"
         for line in m.group(2).splitlines():
-            if line.startswith("|"):
-                rows.append(line)
-            elif rows:
+            if state == "fields":
+                if line.startswith("|"):
+                    rows.append(line)
+                elif rows:
+                    state = "after"
+                elif line.strip() and not intro:
+                    intro = line.strip()
+            elif state == "after":
+                cells = [c.strip() for c in line.strip().strip("|").split("|")] if line.startswith("|") else []
+                if len(cells) > 1 and cells[1] == "body struct":
+                    variants.append(line)
+                    state = "variants"
+            elif line.startswith("|"):
+                variants.append(line)
+            else:
                 break
-            elif line.strip() and not intro:
-                intro = line.strip()
-        out[m.group(1)] = (rows, intro)
+        out[m.group(1)] = (rows, intro, variants)
+    return out
+
+
+def variant_rows(rows):
+    """The (tag, body struct, variant name) of a `| type | body struct | name | ... |` table's rows."""
+    out = []
+    for r in rows[2:]:
+        cells = [c.strip().strip("`") for c in r.strip().strip("|").split("|")]
+        if len(cells) < 3 or not cells[0].isdigit():
+            raise Skip(f"variant row {r!r}")
+        if not re.fullmatch(r"[A-Z]\w*", cells[1]) or not re.fullmatch(r"[A-Z]\w*", cells[2]):
+            raise Skip(f"variant row {r!r}")
+        out.append((int(cells[0]), cells[1], cells[2]))
+    if not out:
+        raise Skip("empty variant table")
     return out
 
 
@@ -233,13 +266,15 @@ def doc(meaning):
 
 
 class Field:
-    """kind: 'uint' | 'int' | 'bool' | 'f32' | 'vec' | 'count' | 'struct' | 'wstring' | 'array' | 'bytes'
+    """kind: 'uint' | 'int' | 'bool' | 'f32' | 'vec' | 'count' | 'struct' | 'wstring' | 'array' | 'bytes' | 'union'
 
     A `vec` is a list whose length is a count field: `inline` when the count is
     written just before it and counts nothing else (the count is then not a
     field of its own), else the count stays in place as a `count` field that
     holds its `users`. An `array` has a fixed length `n`; `bytes` is `n` raw
-    bytes (`FUN_140337160` / `FUN_1403360d0`, unaligned).
+    bytes (`FUN_140337160` / `FUN_1403360d0`, unaligned). A `union` is written
+    as its `bits`-bit tag (the field `tag`) and the body of the variant that
+    tag selects; `variants` holds each variant's (tag, name, body struct).
     """
 
     def __init__(self, name, kind, bits=0, rust="", doc="", elem=None, count=None, n=0):
@@ -249,6 +284,8 @@ class Field:
         self.n = n  # array / bytes: the fixed length
         self.inline = True  # vec: the count is written with the list
         self.users = []  # count: the vecs it counts
+        self.tag = None  # union: the tag field's name
+        self.variants = []  # union: (tag, variant name, body struct)
 
 
 def scalar_elem(et, eb):
@@ -264,10 +301,11 @@ def scalar_elem(et, eb):
     raise Skip(f"array element {et!r} ({eb} bits)")
 
 
-def parse_fields(rows, resolve):
+def parse_fields(rows, resolve, variants=None):
     """The fields of a field table. `resolve(name)` gives the Rust type of a
     struct the generated code can use (from `structs.rs` or generated into
-    `ext_structs.rs`), or raises `Skip`."""
+    `ext_structs.rs`), or raises `Skip`. `variants` are the rows of the
+    section's union variant table, if it has one."""
     fields = []
     counts = {}
     for num, bits, ty, name, meaning in rows:
@@ -341,6 +379,25 @@ def parse_fields(rows, resolve):
         if bits == "struct":
             fields.append(Field(name, "struct", rust=resolve(ty), doc=d))
             continue
+        if bits == "union":
+            um = re.fullmatch(r"([A-Z]\w*)\[([a-z_]\w*)\]", ty)
+            if not um:
+                raise Skip(f"field `{name}` union type {ty!r}")
+            if not variants:
+                raise Skip(f"field `{name}`: union without a variant table")
+            tag = fields[-1] if fields else None
+            if tag is None or tag.kind != "uint" or tag.name != um.group(2) or tag.bits > 32:
+                raise Skip(f"field `{name}`: union tag `{um.group(2)}` is not the unsigned field just before it")
+            f = Field(name, "union", tag.bits, um.group(1), d)
+            f.tag = tag.name
+            for t, body, vname in variant_rows(variants):
+                if t >= 1 << tag.bits or any(v[0] == t or v[1] == vname for v in f.variants):
+                    raise Skip(f"field `{name}`: variant {t} {vname}")
+                f.variants.append((t, vname, resolve(body)))
+            fields.remove(tag)
+            counts.pop(tag.name, None)
+            fields.append(f)
+            continue
         if bits == "str":
             if ty != "wstring":
                 raise Skip(f"field `{name}` str type {ty!r}")
@@ -396,6 +453,14 @@ class ExtStruct:
         self.name, self.fields, self.intro = name, fields, intro
 
 
+class ExtUnion:
+    """The enum of a union field `field` of the struct `owner`."""
+
+    def __init__(self, owner, field):
+        self.name, self.owner, self.field = field.rust, owner, field
+        self.fields = []
+
+
 class Structs:
     """The structs a field table may name: those `structs.rs` defines, and the
     `_STRUCTS.md` sections whose layout this script can express (generated
@@ -408,12 +473,13 @@ class Structs:
         self.taken = taken
         self.sections = struct_sections()
         self.parsed = {}  # name -> ExtStruct | Skip
+        self.unions = {}  # union enum name -> ExtUnion
         self.stack = []
         by_reader = {}
         for n, f in struct_readers().items():
             by_reader.setdefault(f, []).append(n)
         self.alias = {}
-        for name, (rows, intro) in self.sections.items():
+        for name, (rows, intro, _) in self.sections.items():
             r = re.match(r"`read (FUN_[0-9a-f]+)", intro)
             if name not in existing and r and len(by_reader.get(r.group(1), [])) == 1:
                 self.alias[name] = by_reader[r.group(1)][0]
@@ -434,10 +500,16 @@ class Structs:
             raise Skip(f"unknown struct {name}")
         if name in self.taken:
             raise Skip(f"struct {name}: name taken by a message")
-        rows, intro = self.sections[name]
+        rows, intro, variants = self.sections[name]
         self.stack.append(name)
         try:
-            fields = parse_fields(table_cells(rows), self.resolve)
+            fields = parse_fields(table_cells(rows), self.resolve, variants)
+            for f in fields:
+                u = f.rust if f.kind == "union" else None
+                if u and (u in self.existing or u in self.taken or u in self.sections or u in self.unions):
+                    raise Skip(f"union name {u} taken")
+                if u:
+                    self.unions[u] = ExtUnion(name, f)
             self.parsed[name] = ExtStruct(name, fields, intro)
         except Skip as e:
             err = Skip(str(e) if str(e).startswith(("struct ", "unknown struct ")) else f"struct {name}: {e}")
@@ -453,6 +525,13 @@ class Structs:
 
         def visit(fields):
             for f in fields:
+                if f.kind == "union":
+                    for _, _, b in f.variants:
+                        visit([Field("", "struct", rust=b)])
+                    if f.rust not in seen:
+                        seen.add(f.rust)
+                        order.append(self.unions[f.rust])
+                    continue
                 t = f.rust if f.kind == "struct" else f.elem[2] if f.elem and f.elem[0] == "struct" else None
                 if t and t not in self.existing and t not in seen:
                     seen.add(t)
@@ -539,6 +618,8 @@ def min_bits(fields):
             parts.append(f"{f.n} * ({elem_min(f.elem)})")
         elif f.kind == "bytes":
             parts.append(str(f.n * 8))
+        elif f.kind == "union":
+            parts.append(f"{f.bits} + {f.rust}::MIN_BITS")
         else:
             parts.append(str(f.bits))
     return " + ".join(parts) if parts else "0"
@@ -621,6 +702,8 @@ def emit_type(owner, fields, L):
                 L.append(f"    /// Wire: {f.n} {e}.")
             elif f.kind == "bytes":
                 L.append(f"    /// Wire: {f.n} raw bytes, unaligned.")
+            elif f.kind == "union":
+                L.append(f"    /// Wire: the {f.bits}-bit tag `{f.tag}`, then the body it selects.")
             L.append(f"    pub {rid(f.name)}: {f.rust},")
     L.append("}")
     L.append("")
@@ -652,6 +735,9 @@ def emit_type(owner, fields, L):
             L.append(f'        w.write_wstring(&self.{n}, "{path}")?;')
         elif f.kind == "bytes":
             L.append(f"        w.write_bytes(&self.{n});")
+        elif f.kind == "union":
+            L.append(f"        {put_uint(f'self.{n}.tag()', f.bits, 'u32', f'{owner}.{f.tag}')}")
+            L.append(f"        self.{n}.encode_body(w)?;")
         elif f.kind == "array":
             L.append(f"        for e in self.{n}.iter() {{")
             L.append(f"            {write_elem(f.elem, path)}")
@@ -702,6 +788,9 @@ def emit_type(owner, fields, L):
             L.append(f"        let f_{f.name} = {f.rust}::decode(r)?;")
         elif f.kind == "wstring":
             L.append(f'        let f_{f.name} = r.read_wstring("{path}")?;')
+        elif f.kind == "union":
+            L.append(f"        let t_{f.tag} = r.read_bits({f.bits})?;")
+            L.append(f'        let f_{f.name} = {f.rust}::decode_body(t_{f.tag}, r, "{path}")?;')
         elif f.kind == "bytes":
             L.append(f"        let mut f_{f.name} = [0u8; {f.n}];")
             L.append(f"        r.read_bytes_into(&mut f_{f.name})?;")
@@ -767,6 +856,86 @@ def emit_struct(st):
     return "\n".join(L)
 
 
+def emit_union(u):
+    """The enum of a union, as the imported unions (`structs.rs`) are written."""
+    f, n = u.field, u.name
+    vs = f.variants
+    L = [f"/// Tagged union `{u.owner}.{f.name}`, selected by `{u.owner}.{f.tag}` (the variant's tag is written in its place).", "///"]
+    L.append(f"/// Spec: `spec/protocol/_STRUCTS.md` (`## {u.owner}`).")
+    for line in (f.doc or "").splitlines():
+        L.append(f"/// {line}" if line else "///")
+    L.append("#[derive(Debug, Clone, PartialEq)]")
+    L.append(f"pub enum {n} {{")
+    for t, v, b in vs:
+        L.append(f"    /// Tag {t}.")
+        L.append(f"    {v}({b}),")
+    L.append("}")
+    L.append("")
+    L.append(f"impl Default for {n} {{")
+    L.append("    fn default() -> Self {")
+    L.append(f"        Self::{vs[0][1]}(Default::default())")
+    L.append("    }")
+    L.append("}")
+    L.append("")
+    L.append(f"impl {n} {{")
+    L.append("    /// Fewest bits of any variant's body (the tag not included).")
+    mins = ", ".join(f"<{b} as Wire>::MIN_BITS" for _, _, b in vs)
+    L.append(f"    pub const MIN_BITS: usize = crate::min_of(&[{mins}]);")
+    L.append("    /// Variant names, in tag order.")
+    L.append(f"    pub const NAMES: [&'static str; {len(vs)}] = [{', '.join(chr(34) + v + chr(34) for _, v, _ in vs)}];")
+    L.append("    /// The tag of each variant, in the order of [`Self::NAMES`].")
+    L.append(f"    pub const TAGS: [u32; {len(vs)}] = [{', '.join(str(t) for t, _, _ in vs)}];")
+    L.append("")
+    L.append("    /// The tag value of this variant.")
+    L.append("    pub fn tag(&self) -> u32 {")
+    L.append("        match self {")
+    for t, v, _ in vs:
+        L.append(f"            Self::{v}(_) => {t},")
+    L.append("        }")
+    L.append("    }")
+    L.append("")
+    L.append("    pub fn name(&self) -> &'static str {")
+    L.append("        match self {")
+    for _, v, _ in vs:
+        L.append(f'            Self::{v}(_) => "{v}",')
+    L.append("        }")
+    L.append("    }")
+    L.append("")
+    L.append("    /// Encode the selected body (the caller has written the tag).")
+    L.append("    pub fn encode_body(&self, w: &mut BitWriter) -> Result<(), EncodeError> {")
+    L.append("        match self {")
+    for _, v, _ in vs:
+        L.append(f"            Self::{v}(b) => b.encode(w),")
+    L.append("        }")
+    L.append("    }")
+    L.append("")
+    L.append("    /// Decode the body `tag` selects; a tag with no variant is an error.")
+    L.append("    pub fn decode_body(tag: u64, r: &mut BitReader<'_>, field: &'static str) -> Result<Self, DecodeError> {")
+    L.append("        Ok(match tag {")
+    for t, v, b in vs:
+        L.append(f"            {t} => Self::{v}({b}::decode(r)?),")
+    L.append("            _ => return Err(DecodeError::BadTag { field, value: tag, bit: r.bit_pos() }),")
+    L.append("        })")
+    L.append("    }")
+    L.append("}")
+    L.append("")
+    return "\n".join(L)
+
+
+def emit_union_arb(u, out):
+    vs = u.field.variants
+    out.append(f"impl Arb for {u.name} {{")
+    out.append("    fn arb(g: &mut Gen) -> Self {")
+    out.append(f"        match g.pick({len(vs)}) {{")
+    for i, (_, v, b) in enumerate(vs):
+        pat = str(i) if i + 1 < len(vs) else "_"
+        out.append(f"            {pat} => Self::{v}({b}::arb(g)),")
+    out.append("        }")
+    out.append("    }")
+    out.append("}")
+    out.append("")
+
+
 def emit_ext_messages(msgs, has_structs):
     out = [HEADER]
     out.append("//! Messages whose specs were written after the imported codec (`tools/gen_wire.py`).\n")
@@ -799,7 +968,7 @@ def emit_ext_structs(structs):
     out.append("use super::structs::*;")
     out.append("")
     for s in structs:
-        out.append(emit_struct(s))
+        out.append(emit_union(s) if isinstance(s, ExtUnion) else emit_struct(s))
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -826,6 +995,8 @@ def emit_arb_impl(name, fields, out):
             out.append(f"        let f_{f.name} = g.byte_array::<{f.n}>();")
         elif f.kind == "array":
             out.append(f"        let f_{f.name} = core::array::from_fn(|_| {arb_elem(f.elem)});")
+        elif f.kind == "union":
+            out.append(f"        let f_{f.name} = {f.rust}::arb(g);")
         elif f.kind == "count":
             out.append(f"        let n_{f.name} = g.len({f.bits});")
         else:
@@ -851,7 +1022,10 @@ def emit_ext_arb(msgs, structs):
     out.append("use super::structs::*;")
     out.append("")
     for s in structs:
-        emit_arb_impl(s.name, s.fields, out)
+        if isinstance(s, ExtUnion):
+            emit_union_arb(s, out)
+        else:
+            emit_arb_impl(s.name, s.fields, out)
     for m in msgs:
         emit_arb_impl(m.name, m.fields, out)
     return "\n".join(out).rstrip("\n") + "\n"
@@ -872,9 +1046,11 @@ def emit_ext_tests(msgs, structs):
         out.append("use super::ext_messages::*;")
     out.append("")
     for s in structs:
+        if isinstance(s, ExtUnion):
+            continue
         out.append("#[test]")
         out.append(f"fn roundtrip_struct_{snake(s.name)}() {{")
-        out.append(f"    roundtrip_value(|g| {s.name}::arb(g), None, |_: &{s.name}| 0, 0);")
+        out.append(f"    roundtrip_value({s.name}::arb, None, |_: &{s.name}| 0, 0);")
         out.append("}")
         out.append("")
     for m in msgs:
@@ -1033,7 +1209,7 @@ def main():
     write(os.path.join(GEN, "mod.rs"), emit_mod(), check, changed)
 
     print(f"{len(msgs)} extension message(s); {len(skipped)} spec(s) without a codec skipped")
-    print(f"{len(ext_structs)} extension struct(s)")
+    print(f"{len(ext_structs)} extension struct(s) and union(s)")
     if "--list-skipped" in sys.argv:
         for fn, why in skipped:
             print(f"  skip {fn}: {why}")

@@ -855,6 +855,7 @@ pub enum AnyMessage {
     MatchingPenaltyUpdate(MatchingPenaltyUpdate),
     PvpDeathmatchPoolUpdate(PvpDeathmatchPoolUpdate),
     MatchingPvpInactivityAlert(MatchingPvpInactivityAlert),
+    PvpKillNotification(PvpKillNotification),
     PvpMatchStateInit(PvpMatchStateInit),
     PvpMatchFinished(PvpMatchFinished),
     PvpMatchStateUpdate(PvpMatchStateUpdate),
@@ -897,6 +898,7 @@ pub enum AnyMessage {
     PveLeaderboardRequest(PveLeaderboardRequest),
     PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest),
     RequestRewardRotationUpdate(RequestRewardRotationUpdate),
+    RequestItemAuctions(RequestItemAuctions),
     DestinationArrowUpdate(DestinationArrowUpdate),
     SplineCreate(SplineCreate),
     SplineCloneOffset(SplineCloneOffset),
@@ -928,6 +930,7 @@ pub enum AnyMessage {
     WarPartyMatchResults(WarPartyMatchResults),
     WarPartyListBossTokensRequest(WarPartyListBossTokensRequest),
     WarplotBattleStateUpdate(WarplotBattleStateUpdate),
+    WhoRequest(WhoRequest),
     WhoResponse(WhoResponse),
     ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup),
     AccountEntitlements(AccountEntitlements),
@@ -1789,6 +1792,7 @@ impl AnyMessage {
             MatchingPenaltyUpdate::OPCODE => Self::MatchingPenaltyUpdate(MatchingPenaltyUpdate::decode(&mut r)?),
             PvpDeathmatchPoolUpdate::OPCODE => Self::PvpDeathmatchPoolUpdate(PvpDeathmatchPoolUpdate::decode(&mut r)?),
             MatchingPvpInactivityAlert::OPCODE => Self::MatchingPvpInactivityAlert(MatchingPvpInactivityAlert::decode(&mut r)?),
+            PvpKillNotification::OPCODE => Self::PvpKillNotification(PvpKillNotification::decode(&mut r)?),
             PvpMatchStateInit::OPCODE => Self::PvpMatchStateInit(PvpMatchStateInit::decode(&mut r)?),
             PvpMatchFinished::OPCODE => Self::PvpMatchFinished(PvpMatchFinished::decode(&mut r)?),
             PvpMatchStateUpdate::OPCODE => Self::PvpMatchStateUpdate(PvpMatchStateUpdate::decode(&mut r)?),
@@ -1831,6 +1835,7 @@ impl AnyMessage {
             PveLeaderboardRequest::OPCODE => Self::PveLeaderboardRequest(PveLeaderboardRequest::decode(&mut r)?),
             PlayerLevelUpBroadcastRequest::OPCODE => Self::PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest::decode(&mut r)?),
             RequestRewardRotationUpdate::OPCODE => Self::RequestRewardRotationUpdate(RequestRewardRotationUpdate::decode(&mut r)?),
+            RequestItemAuctions::OPCODE => Self::RequestItemAuctions(RequestItemAuctions::decode(&mut r)?),
             DestinationArrowUpdate::OPCODE => Self::DestinationArrowUpdate(DestinationArrowUpdate::decode(&mut r)?),
             SplineCreate::OPCODE => Self::SplineCreate(SplineCreate::decode(&mut r)?),
             SplineCloneOffset::OPCODE => Self::SplineCloneOffset(SplineCloneOffset::decode(&mut r)?),
@@ -1862,6 +1867,7 @@ impl AnyMessage {
             WarPartyMatchResults::OPCODE => Self::WarPartyMatchResults(WarPartyMatchResults::decode(&mut r)?),
             WarPartyListBossTokensRequest::OPCODE => Self::WarPartyListBossTokensRequest(WarPartyListBossTokensRequest::decode(&mut r)?),
             WarplotBattleStateUpdate::OPCODE => Self::WarplotBattleStateUpdate(WarplotBattleStateUpdate::decode(&mut r)?),
+            WhoRequest::OPCODE => Self::WhoRequest(WhoRequest::decode(&mut r)?),
             WhoResponse::OPCODE => Self::WhoResponse(WhoResponse::decode(&mut r)?),
             ZoneMapUpdateHexGroup::OPCODE => Self::ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup::decode(&mut r)?),
             AccountEntitlements::OPCODE => Self::AccountEntitlements(AccountEntitlements::decode(&mut r)?),
@@ -2724,6 +2730,7 @@ impl AnyMessage {
             Self::MatchingPenaltyUpdate(_) => MatchingPenaltyUpdate::OPCODE,
             Self::PvpDeathmatchPoolUpdate(_) => PvpDeathmatchPoolUpdate::OPCODE,
             Self::MatchingPvpInactivityAlert(_) => MatchingPvpInactivityAlert::OPCODE,
+            Self::PvpKillNotification(_) => PvpKillNotification::OPCODE,
             Self::PvpMatchStateInit(_) => PvpMatchStateInit::OPCODE,
             Self::PvpMatchFinished(_) => PvpMatchFinished::OPCODE,
             Self::PvpMatchStateUpdate(_) => PvpMatchStateUpdate::OPCODE,
@@ -2766,6 +2773,7 @@ impl AnyMessage {
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::OPCODE,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::OPCODE,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::OPCODE,
+            Self::RequestItemAuctions(_) => RequestItemAuctions::OPCODE,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::OPCODE,
             Self::SplineCreate(_) => SplineCreate::OPCODE,
             Self::SplineCloneOffset(_) => SplineCloneOffset::OPCODE,
@@ -2797,6 +2805,7 @@ impl AnyMessage {
             Self::WarPartyMatchResults(_) => WarPartyMatchResults::OPCODE,
             Self::WarPartyListBossTokensRequest(_) => WarPartyListBossTokensRequest::OPCODE,
             Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::OPCODE,
+            Self::WhoRequest(_) => WhoRequest::OPCODE,
             Self::WhoResponse(_) => WhoResponse::OPCODE,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::OPCODE,
             Self::AccountEntitlements(_) => AccountEntitlements::OPCODE,
@@ -3656,6 +3665,7 @@ impl AnyMessage {
             Self::MatchingPenaltyUpdate(_) => MatchingPenaltyUpdate::NAME,
             Self::PvpDeathmatchPoolUpdate(_) => PvpDeathmatchPoolUpdate::NAME,
             Self::MatchingPvpInactivityAlert(_) => MatchingPvpInactivityAlert::NAME,
+            Self::PvpKillNotification(_) => PvpKillNotification::NAME,
             Self::PvpMatchStateInit(_) => PvpMatchStateInit::NAME,
             Self::PvpMatchFinished(_) => PvpMatchFinished::NAME,
             Self::PvpMatchStateUpdate(_) => PvpMatchStateUpdate::NAME,
@@ -3698,6 +3708,7 @@ impl AnyMessage {
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::NAME,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::NAME,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::NAME,
+            Self::RequestItemAuctions(_) => RequestItemAuctions::NAME,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::NAME,
             Self::SplineCreate(_) => SplineCreate::NAME,
             Self::SplineCloneOffset(_) => SplineCloneOffset::NAME,
@@ -3729,6 +3740,7 @@ impl AnyMessage {
             Self::WarPartyMatchResults(_) => WarPartyMatchResults::NAME,
             Self::WarPartyListBossTokensRequest(_) => WarPartyListBossTokensRequest::NAME,
             Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::NAME,
+            Self::WhoRequest(_) => WhoRequest::NAME,
             Self::WhoResponse(_) => WhoResponse::NAME,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::NAME,
             Self::AccountEntitlements(_) => AccountEntitlements::NAME,
@@ -4589,6 +4601,7 @@ impl AnyMessage {
             Self::MatchingPenaltyUpdate(m) => m.encode(&mut w)?,
             Self::PvpDeathmatchPoolUpdate(m) => m.encode(&mut w)?,
             Self::MatchingPvpInactivityAlert(m) => m.encode(&mut w)?,
+            Self::PvpKillNotification(m) => m.encode(&mut w)?,
             Self::PvpMatchStateInit(m) => m.encode(&mut w)?,
             Self::PvpMatchFinished(m) => m.encode(&mut w)?,
             Self::PvpMatchStateUpdate(m) => m.encode(&mut w)?,
@@ -4631,6 +4644,7 @@ impl AnyMessage {
             Self::PveLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PlayerLevelUpBroadcastRequest(m) => m.encode(&mut w)?,
             Self::RequestRewardRotationUpdate(m) => m.encode(&mut w)?,
+            Self::RequestItemAuctions(m) => m.encode(&mut w)?,
             Self::DestinationArrowUpdate(m) => m.encode(&mut w)?,
             Self::SplineCreate(m) => m.encode(&mut w)?,
             Self::SplineCloneOffset(m) => m.encode(&mut w)?,
@@ -4662,6 +4676,7 @@ impl AnyMessage {
             Self::WarPartyMatchResults(m) => m.encode(&mut w)?,
             Self::WarPartyListBossTokensRequest(m) => m.encode(&mut w)?,
             Self::WarplotBattleStateUpdate(m) => m.encode(&mut w)?,
+            Self::WhoRequest(m) => m.encode(&mut w)?,
             Self::WhoResponse(m) => m.encode(&mut w)?,
             Self::ZoneMapUpdateHexGroup(m) => m.encode(&mut w)?,
             Self::AccountEntitlements(m) => m.encode(&mut w)?,
@@ -9745,6 +9760,12 @@ impl From<MatchingPvpInactivityAlert> for AnyMessage {
     }
 }
 
+impl From<PvpKillNotification> for AnyMessage {
+    fn from(m: PvpKillNotification) -> Self {
+        Self::PvpKillNotification(m)
+    }
+}
+
 impl From<PvpMatchStateInit> for AnyMessage {
     fn from(m: PvpMatchStateInit) -> Self {
         Self::PvpMatchStateInit(m)
@@ -9997,6 +10018,12 @@ impl From<RequestRewardRotationUpdate> for AnyMessage {
     }
 }
 
+impl From<RequestItemAuctions> for AnyMessage {
+    fn from(m: RequestItemAuctions) -> Self {
+        Self::RequestItemAuctions(m)
+    }
+}
+
 impl From<DestinationArrowUpdate> for AnyMessage {
     fn from(m: DestinationArrowUpdate) -> Self {
         Self::DestinationArrowUpdate(m)
@@ -10180,6 +10207,12 @@ impl From<WarPartyListBossTokensRequest> for AnyMessage {
 impl From<WarplotBattleStateUpdate> for AnyMessage {
     fn from(m: WarplotBattleStateUpdate) -> Self {
         Self::WarplotBattleStateUpdate(m)
+    }
+}
+
+impl From<WhoRequest> for AnyMessage {
+    fn from(m: WhoRequest) -> Self {
+        Self::WhoRequest(m)
     }
 }
 
