@@ -563,11 +563,14 @@ impl ApiModule for PlayerPathLib {
             })?,
         )?;
         // FUN_1406f08c0: the custom name of pet customization record (0, 0) (`FUN_1403a8810(world, 0, 0)`, which
-        // creates an empty record when there is none), "" when it has none; nil unless the connection's state
-        // (`+0x08`) is 2. PROVISIONAL: that state is taken to hold whenever the store exists.
+        // creates an empty record when there is none), "" when it has none; nil unless the player's active path
+        // (`DAT_140c65970 + 0x08`) is Scientist (2).
         t.set(
             "GetScannerName",
-            lua.create_function(|lua, ()| Ok(units(lua).map(|u| u.pet_customization(0, 0).name)))?,
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|u| u.paths().is_some_and(|p| p.active == 2)) else { return Ok(None) };
+                Ok(Some(u.pet_customization(0, 0).name))
+            })?,
         )?;
         // FUN_1406eda40: the current episode (`mgr + 0x58`), nil without a world player, manager or episode.
         t.set("GetCurrentEpisode", lua.create_function(|lua, ()| Ok(crate::path_episode::current_episode(lua)))?)?;

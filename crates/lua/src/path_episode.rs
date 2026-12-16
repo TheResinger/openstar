@@ -670,23 +670,28 @@ fn mission_state(lua: &Lua, this: &Value) -> mlua::Result<Option<(std::rc::Rc<Un
 /// `PathMission:GetExplorerNodeInfo()` (`FUN_14067e870`) and, with `scout`, `GetSettlerScoutInfo()`
 /// (`FUN_1406805b0`; `spec/rules/paths.md` §2 point 4, §3.1).
 ///
-/// The mission comes from `FUN_14067b760` (a connection, a local player and the mission's record). It needs the
-/// mission's state (vtable `+0xd0`) at 2 or more, the connection in state 3 and a player; its type one of the node
-/// engine's (3, 15, 27) and its area ([`Units::explorer_area`]). nil when the mission is complete (vtable `+0x38`)
-/// or has no next node ([`Units::next_explorer_node`]). Otherwise a table: `bIsCompleted = true` if the node's
-/// progress bit is set (vtable `+0x50`), else `bCanPlace` and `fRatio`, `FUN_140720b10`'s ratio ([`node_ratio`])
-/// over 0.75 (`_DAT_140c4ac48`), so 1 at the placing threshold. `GetSettlerScoutInfo` adds `strButton`, the node's
-/// `localizedTextIdSettlerButton` or text 0x20e19 "Place".
+/// The mission comes from `FUN_14067b760` (a path manager, a local player and the mission's record). It needs the
+/// mission's state (vtable `+0xd0`) at 2 or more, the player's active path (`DAT_140c65970 + 0x08`) Explorer (3), or
+/// Settler (1) for the scout, which also takes only type 27; its type one of the node engine's (3, 15, 27) and its
+/// area ([`Units::explorer_area`]). nil when the mission is complete (vtable `+0x38`) or has no next node
+/// ([`Units::next_explorer_node`]). Otherwise a table with every key:
+/// - `bCanPlace`: `FUN_140720b10` ([`node_ratio`]), false for a node whose progress bit (vtable `+0x50`) is set;
+/// - `nMaxStates` (`eState` for the scout): 4 for such a node, else `trunc(raw * 4) + 1` when the raw ratio is above
+///   1e-5 (`_DAT_140c4abe8`, `DAT_140b79fe8` = 4.0), else 0;
+/// - `bIsCompleted`: the node's progress bit;
+/// - `fRatio`: the raw ratio over 0.75 (`_DAT_140c4ac48`), so 1 at the placing threshold; 0 for a set node.
 ///
-/// The type is checked before the state here: for any other type the client answers nil whatever the state, and
-/// the state of some types (0, 0x12) is not kept. **PROVISIONAL**: the connection's state 3 is taken to hold
-/// whenever the store has a local player; `GetSettlerScoutInfo` is taken to share `GetExplorerNodeInfo`'s checks
-/// and table, with `strButton` in every table it returns (the spec names only the ratio and the button). The stock
-/// `PathExplorerMissions.lua` also reads `nMaxStates` for a vista, which no spec names; it is not set.
+/// `GetSettlerScoutInfo` adds `strButton`, the node's `localizedTextIdSettlerButton` or text 0x20e19 "Place". The
+/// type is checked before the state here: for any other type the client answers nil whatever the state, and the
+/// state of some types (0, 0x12) is not kept.
 fn node_info(lua: &Lua, this: &Value, scout: bool) -> mlua::Result<Value> {
     let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(Value::Nil) };
     let Some(id) = mission_of(this) else { return Ok(Value::Nil) };
     let Some(row) = u.path_data().mission(id) else { return Ok(Value::Nil) };
+    let path = if scout { 1 } else { 3 };
+    if u.paths().is_none_or(|p| p.active != path) || (scout && row.mission_type != 0x1b) {
+        return Ok(Value::Nil);
+    }
     if !is_node_mission(row.mission_type) || u.mission_state(id)?.is_none_or(|s| s < 2) {
         return Ok(Value::Nil);
     }
@@ -695,15 +700,19 @@ fn node_info(lua: &Lua, this: &Value, scout: bool) -> mlua::Result<Value> {
         return Ok(Value::Nil);
     }
     let Some((index, node)) = u.next_explorer_node(id) else { return Ok(Value::Nil) };
-    let t = lua.create_table()?;
-    if record.progress & (1 << (index & 0x1f)) != 0 {
-        t.set("bIsCompleted", true)?;
+    let completed = record.progress & (1 << (index & 0x1f)) != 0;
+    let (can_place, raw, states) = if completed {
+        (false, 0.0, 4)
     } else {
         let location = u.path_data().world_locations.get(&node.world_location);
         let (can_place, raw) = node_ratio(location, u.player_position.get());
-        t.set("bCanPlace", can_place)?;
-        t.set("fRatio", f64::from(raw / PLACE_RATIO))?;
-    }
+        (can_place, raw, if raw > 1e-5 { (raw * 4.0) as i64 + 1 } else { 0 })
+    };
+    let t = lua.create_table()?;
+    t.set("bCanPlace", can_place)?;
+    t.set(if scout { "eState" } else { "nMaxStates" }, states)?;
+    t.set("bIsCompleted", completed)?;
+    t.set("fRatio", f64::from(raw / PLACE_RATIO))?;
     if scout {
         let button = match &node.settler_button {
             Some(text) => text.clone(),

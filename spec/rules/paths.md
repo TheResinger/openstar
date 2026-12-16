@@ -503,7 +503,7 @@ With `nearest` set the list is then sorted (`FUN_1401c3280`) by `FUN_14056c1e0`,
 3. **Public Safety / Sheriff (`type 26`, `PathSettlerSheriff.tbl`, `44` missions):**
    - Up to 8 bounty/wanted-poster sub-quests (`quest2Id00..07`, `localizedTextIdDescription00..07`, `characterTitleId00..07`), exposed by `PathMission:GetSettlerSheriffInfo` (`FUN_140680180`) `[code][table]`.
 4. **Cache / Settler Scout (`type 27`, `PathExplorerArea.tbl` + `PathExplorerNode.tbl`, `45` missions):**
-   - Shares the exact `0x8008008` node-proximity engine with Explorer `Area`/`Vista` (§3.1), exposed via `PathMission:GetSettlerScoutInfo` (`FUN_1406805b0`, adding `strButton` from `PathExplorerNode.localizedTextIdButton` or fallback `0x20e19` `"Place"`), and triggered by Settler `PathAction` (`FUN_1405700f0`) sending C2S [0x00F3-PlacePathBeacon.md](../protocol/0x00F3-PlacePathBeacon.md) `[code][table][lua]`.
+   - Shares the exact `0x8008008` node-proximity engine with Explorer `Area`/`Vista` (§3.1), exposed via `PathMission:GetSettlerScoutInfo` (`FUN_1406805b0`, adding `strButton` from `PathExplorerNode.localizedTextIdSettlerButton` or fallback `0x20e19` `"Place"`; it answers only while the active path (`DAT_140c65970 + 0x08`) is Settler `1` and only for type `27`, where `GetExplorerNodeInfo` needs Explorer `3`), and triggered by Settler `PathAction` (`FUN_1405700f0`) sending C2S [0x00F3-PlacePathBeacon.md](../protocol/0x00F3-PlacePathBeacon.md) `[code][table][lua]`.
 
 ---
 
@@ -526,6 +526,7 @@ Missions matching bitmask `0x8008008` (`1<<3 | 1<<15 | 1<<27`) evaluate `PathExp
    - `PathMission:GetExplorerNodeInfo()` and `GetSettlerScoutInfo()` divide `rawRatio` by `0.75f` (`_DAT_140c4ac48 = 0.75f`):
      $$\text{fRatio}_{\text{UI}} = \frac{\text{rawRatio}}{0.75}$$
      so `PathExplorerMissions.lua` reaches `fRatio == 1.0` (`100%`) **at the exact `0.75` placement boundary** `[code][lua]`.
+   - Both tables always carry `bCanPlace`, `bIsCompleted`, `fRatio` and a signal-bar count, `nMaxStates` (`GetExplorerNodeInfo`) or `eState` (`GetSettlerScoutInfo`): `4` for a node whose progress bit is set (then `bCanPlace = false`, `fRatio = 0`), else `trunc(rawRatio * 4.0) + 1` when `rawRatio > 1e-5` (`_DAT_140c4abe8`, `DAT_140b79fe8 = 4.0`), else `0` (`FUN_14067e870` at `0x14067e99e`, `FUN_1406805b0` at `0x1406806e1`) `[code]`.
    - Overhead/ground 3D Explorer hint arrows (`FUN_14077cf00` / `FUN_14056f850` / `FUN_1403aa0a0`) switch models by `rawRatio`: `<= 0.0` `RED`, `0.0 < r < 0.50` `YLW`, `0.50 <= r < 0.75` `GRN`, and `>= 0.75` `BLU` (`Destination_Arrow_01_BLU.m3` / `Explorer_Arrow_01_BLU.m3`) `[code]`.
 
 ### 3.2 Cartography (`16 ExploreZone`), Checklist Activate (`17`) & Surveillance / Tracking (`18 PowerMap`) `[code][table][lua]`

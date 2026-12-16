@@ -105,11 +105,12 @@ fn records(units: &Units, list: &[(u16, bool, u32)]) {
 const MISSIONS: &str =
     "local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end ";
 
-/// `GetExplorerNodeInfo` of mission `id` as `bCanPlace ratio` (ratio to 4 places), or `nil`.
+/// `GetExplorerNodeInfo` of mission `id` as `bCanPlace ratio bIsCompleted nMaxStates` (ratio to 4 places), or `nil`.
 fn node_info(rt: &LuaRuntime, id: u32) -> String {
     let code = format!(
         "{MISSIONS} local t = m[{id}]:GetExplorerNodeInfo() if t == nil then return 'nil' end \
-         return tostring(t.bCanPlace) .. ' ' .. string.format('%.4f', t.fRatio) .. ' ' .. tostring(t.bIsCompleted)"
+         return tostring(t.bCanPlace) .. ' ' .. string.format('%.4f', t.fRatio) .. ' ' .. tostring(t.bIsCompleted) \
+         .. ' ' .. tostring(t.nMaxStates)"
     );
     eval(rt, &code).join("")
 }
@@ -133,19 +134,19 @@ fn the_ratio_follows_fun_140720b10() {
 fn explorer_node_info_is_the_next_nodes_ratio() {
     let (rt, units) = runtime();
     // 10 m from node 5 (radius 8): -0.25 / 0.75.
-    assert_eq!(node_info(&rt, 61), "String(\"false -0.3333 nil\")");
+    assert_eq!(node_info(&rt, 61), "String(\"false -0.3333 false 0\")");
     // 1 m off: 0.875 / 0.75, placeable.
     units.set_player_position([9.0, 0.0, 0.0]);
-    assert_eq!(node_info(&rt, 61), "String(\"true 1.1667 nil\")");
+    assert_eq!(node_info(&rt, 61), "String(\"true 1.1667 false 4\")");
     // On it.
     units.set_player_position([10.0, 0.0, 0.0]);
-    assert_eq!(node_info(&rt, 61), "String(\"true 1.3333 nil\")");
+    assert_eq!(node_info(&rt, 61), "String(\"true 1.3333 false 5\")");
     // Node 5 placed (bit 0): node 7 is next, 40 m off: 1 - 40 / 8.
     records(&units, &[(61, false, 0b1)]);
     units.set_player_position([0.0, 0.0, 0.0]);
-    assert_eq!(node_info(&rt, 61), "String(\"false -5.3333 nil\")");
+    assert_eq!(node_info(&rt, 61), "String(\"false -5.3333 false 0\")");
     units.set_player_position([0.0, 0.0, 36.0]);
-    assert_eq!(node_info(&rt, 61), "String(\"false 0.6667 nil\")");
+    assert_eq!(node_info(&rt, 61), "String(\"false 0.6667 false 3\")");
     // Both placed: node 9 has no location, so there is no next node.
     records(&units, &[(61, false, 0b11)]);
     assert_eq!(node_info(&rt, 61), "String(\"nil\")");
@@ -155,15 +156,22 @@ fn explorer_node_info_is_the_next_nodes_ratio() {
     // A settler hub (type 19) has no node info, and a scout (27) has.
     assert_eq!(node_info(&rt, 64), "String(\"nil\")");
     records(&units, &[(63, false, 0)]);
-    assert_eq!(node_info(&rt, 63), "String(\"false 0.0000 nil\")");
+    assert_eq!(node_info(&rt, 63), "String(\"false 0.0000 false 0\")");
 }
 
 #[test]
 fn the_nearest_node_wins_and_placed_nodes_are_skipped() {
     let (rt, units) = runtime();
     let max = format!("Number({})", f64::from(f32::MAX));
-    // From the origin node 3 (100 m north) and node 4 (100 m south) tie: the first is kept.
+    // GetSettlerScoutInfo answers only a Settler (`DAT_140c65970 + 0x08` == 1).
     let scout = format!("{MISSIONS} local t = m[63]:GetSettlerScoutInfo() return t.strButton, m[63]:GetDistance()");
+    assert!(rt.eval("t", &scout).is_err());
+    let m = PathInitialization { active_path: 1, path_xp: [0; 4], unlocked_paths: 0b1111, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    records(&units, &[(61, false, 0), (62, false, 0), (63, false, 0), (64, false, 0)]);
+    let info = format!("{MISSIONS} local t = m[63]:GetSettlerScoutInfo() return t.eState, t.nMaxStates, t.bIsCompleted");
+    assert_eq!(eval(&rt, &info), ["Integer(0)", "Nil", "Boolean(false)"]);
+    // From the origin node 3 (100 m north) and node 4 (100 m south) tie: the first is kept.
     assert_eq!(eval(&rt, &scout), ["String(\"Survey\")", "Integer(96)"]);
     // Nearer the south one: it has no text of its own, so "Place".
     units.set_player_position([0.0, 0.0, -50.0]);
@@ -258,6 +266,10 @@ fn the_scanner_name_is_pet_customization_zero() {
     .unwrap();
     assert_eq!(eval(&rt, "return PlayerPathLib.GetScannerName()"), ["Nil"]);
     rt.attach_units(Rc::clone(&units));
+    // Not a Scientist (`DAT_140c65970 + 0x08` != 2): nil.
+    assert_eq!(eval(&rt, "return PlayerPathLib.GetScannerName()"), ["Nil"]);
+    let m = PathInitialization { active_path: 2, path_xp: [0; 4], unlocked_paths: 0b1111, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
     // No record: "", and an empty one is made.
     assert_eq!(eval(&rt, "return PlayerPathLib.GetScannerName()"), ["String(\"\")"]);
     assert_eq!(units.pet_customization(0, 0).name, "");
