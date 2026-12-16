@@ -9805,8 +9805,12 @@
       "write_fn": "FUN_140082c10",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405df0e0"
+      ],
+      "lua_bindings": [
+        "AccountInviteRespond(1)"
+      ],
       "spec_file": "protocol/0x03A1-FriendshipAccountInviteRespond.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
@@ -9941,8 +9945,12 @@
       "write_fn": "FUN_14007edf0",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405df720"
+      ],
+      "lua_bindings": [
+        "SetPersonalPresenceState(2)"
+      ],
       "spec_file": "protocol/0x03A7-FriendshipSetAccountPresenceState.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
@@ -10059,8 +10067,12 @@
       "write_fn": "FUN_14007d840",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405def50"
+      ],
+      "lua_bindings": [
+        "AccountRemove(1)"
+      ],
       "spec_file": "protocol/0x03AF-FriendshipAccountRemove.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md",

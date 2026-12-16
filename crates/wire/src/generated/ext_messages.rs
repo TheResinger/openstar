@@ -2770,6 +2770,42 @@ impl Message for FriendshipAccountInviteRemoved {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x03A1 FriendshipAccountInviteRespond (C2S).
+///
+/// Spec: `spec/protocol/0x03A1-FriendshipAccountInviteRespond.md` (status derived).
+///
+/// Client functions: write `FUN_140082c10`; sender `FUN_1405df0e0 (FriendshipLib.AccountInviteRespond), FUN_1405e3a70 (/friendAccountInviteAccept), FUN_1405e3c10 (/friendAccountInviteDecline)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipAccountInviteRespond {
+    /// 64-bit account invite ID (`+0x00`)
+    /// Wire: 64 bits.
+    pub invite_uuid: u64,
+    /// `1` to accept the account-friend invite, `0` to decline/reject (`+0x08`)
+    pub accept: bool,
+}
+
+impl Wire for FriendshipAccountInviteRespond {
+    const MIN_BITS: usize = 64 + 1;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.invite_uuid, 64);
+        w.write_bool(self.accept);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_invite_uuid = r.read_bits(64)?;
+        let f_accept = r.read_bool()?;
+        Ok(Self { invite_uuid: f_invite_uuid, accept: f_accept })
+    }
+}
+
+impl Message for FriendshipAccountInviteRespond {
+    const OPCODE: u16 = 0x03A1;
+    const NAME: &'static str = "FriendshipAccountInviteRespond";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x03A3 FriendshipAccountFriendsSnapshot (S2C).
 ///
 /// Spec: `spec/protocol/0x03A3-FriendshipAccountFriendsSnapshot.md` (status derived).
@@ -2922,6 +2958,38 @@ impl Message for FriendshipAccountPersonalStatusSnapshot {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x03A7 FriendshipSetAccountPresenceState (C2S).
+///
+/// Spec: `spec/protocol/0x03A7-FriendshipSetAccountPresenceState.md` (status derived).
+///
+/// Client functions: write `FUN_14007edf0`; sender `FUN_1405df720 <- FUN_1405df560 <- FUN_14070e4a0 (FriendshipLib.SetPersonalPresenceState), /afk, /dnd`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipSetAccountPresenceState {
+    /// `FriendshipLib.AccountPresenceState_*` (`+0x00`: `0` = `Available`, `1` = `Away`, `2` = `Busy`, `3` = `Invisible`)
+    /// Wire: 3 bits.
+    pub presence_state: u8,
+}
+
+impl Wire for FriendshipSetAccountPresenceState {
+    const MIN_BITS: usize = 3;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.presence_state as u64, 3, "FriendshipSetAccountPresenceState.presence_state")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_presence_state = r.read_bits(3)? as u8;
+        Ok(Self { presence_state: f_presence_state })
+    }
+}
+
+impl Message for FriendshipSetAccountPresenceState {
+    const OPCODE: u16 = 0x03A7;
+    const NAME: &'static str = "FriendshipSetAccountPresenceState";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x03AA FriendshipAccountPresenceUpdate (S2C).
 ///
 /// Spec: `spec/protocol/0x03AA-FriendshipAccountPresenceUpdate.md` (status derived).
@@ -3063,6 +3131,38 @@ impl Message for FriendshipAccountPrivateNoteUpdate {
     const OPCODE: u16 = 0x03AE;
     const NAME: &'static str = "FriendshipAccountPrivateNoteUpdate";
     const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x03AF FriendshipAccountRemove (C2S).
+///
+/// Spec: `spec/protocol/0x03AF-FriendshipAccountRemove.md` (status derived).
+///
+/// Client functions: write `FUN_14007d840`; sender `FUN_1405def50 (FriendshipLib.AccountRemove), FUN_1405e3db0 (/unfriendAccount)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipAccountRemove {
+    /// 64-bit account friendship ID to remove (`+0x00`)
+    /// Wire: 64 bits.
+    pub friend_uuid: u64,
+}
+
+impl Wire for FriendshipAccountRemove {
+    const MIN_BITS: usize = 64;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.friend_uuid, 64);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_friend_uuid = r.read_bits(64)?;
+        Ok(Self { friend_uuid: f_friend_uuid })
+    }
+}
+
+impl Message for FriendshipAccountRemove {
+    const OPCODE: u16 = 0x03AF;
+    const NAME: &'static str = "FriendshipAccountRemove";
+    const DIRECTION: Direction = Direction::C2s;
 }
 
 /// 0x03B0 FriendshipAccountRemoved (S2C).

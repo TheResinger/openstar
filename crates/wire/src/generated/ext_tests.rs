@@ -621,6 +621,11 @@ fn roundtrip_03a0_friendship_account_invite_removed() {
 }
 
 #[test]
+fn roundtrip_03a1_friendship_account_invite_respond() {
+    roundtrip::<FriendshipAccountInviteRespond>();
+}
+
+#[test]
 fn roundtrip_03a3_friendship_account_friends_snapshot() {
     roundtrip::<FriendshipAccountFriendsSnapshot>();
 }
@@ -641,6 +646,11 @@ fn roundtrip_03a6_friendship_account_personal_status_snapshot() {
 }
 
 #[test]
+fn roundtrip_03a7_friendship_set_account_presence_state() {
+    roundtrip::<FriendshipSetAccountPresenceState>();
+}
+
+#[test]
 fn roundtrip_03aa_friendship_account_presence_update() {
     roundtrip::<FriendshipAccountPresenceUpdate>();
 }
@@ -658,6 +668,11 @@ fn roundtrip_03ad_friendship_account_public_note_update() {
 #[test]
 fn roundtrip_03ae_friendship_account_private_note_update() {
     roundtrip::<FriendshipAccountPrivateNoteUpdate>();
+}
+
+#[test]
+fn roundtrip_03af_friendship_account_remove() {
+    roundtrip::<FriendshipAccountRemove>();
 }
 
 #[test]
