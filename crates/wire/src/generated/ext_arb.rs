@@ -1428,6 +1428,14 @@ impl Arb for GroupMemberMatchPenalties {
     }
 }
 
+impl Arb for GroupMentorAreaDialogClosed {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_self_identity = ItemCharacterIdentity::arb(g);
+        Self { group_id: f_group_id, self_identity: f_self_identity }
+    }
+}
+
 impl Arb for GroupCancelMentoring {
     fn arb(g: &mut Gen) -> Self {
         let f_group_id = g.uint(64);
@@ -1472,12 +1480,30 @@ impl Arb for GroupRequestResult {
     }
 }
 
+impl Arb for GroupSetMemberOrder {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_target = ItemCharacterIdentity::arb(g);
+        let f_order = g.uint(32) as u32;
+        Self { group_id: f_group_id, target: f_target, order: f_order }
+    }
+}
+
 impl Arb for GroupMaxSizeChanged {
     fn arb(g: &mut Gen) -> Self {
         let f_group_id = g.uint(64);
         let f_unknown_8 = g.uint(32) as u32;
         let f_max_size = g.uint(32) as u32;
         Self { group_id: f_group_id, unknown_8: f_unknown_8, max_size: f_max_size }
+    }
+}
+
+impl Arb for GroupSwapMemberOrder {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_first = ItemCharacterIdentity::arb(g);
+        let f_second = ItemCharacterIdentity::arb(g);
+        Self { group_id: f_group_id, first: f_first, second: f_second }
     }
 }
 
