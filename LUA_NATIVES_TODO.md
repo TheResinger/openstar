@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 625 of 1006 library natives built; 533 of the 730 the stock addons name.
+**Coverage:** 649 of 1006 library natives built; 548 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -21,7 +21,6 @@ The unbuilt natives the stock addons name most often.
 | Native | Client | Uses | Addons |
 |---|---|---|---|
 | `Apollo.BeginDragDrop` | `FUN_14011d310` | 8 | GuildBank, Macros, MountCustomization, NonCombatSpellbook, SupplySatchel, VanityPets, +1 |
-| `CommunicatorLib.CallContact` | `FUN_140757950` | 5 | Datachron, HUDAlerts, QuestLog, QuestTracker |
 | `PetCustomizationLib.GetCustomization` | `FUN_1406f3cc0` | 4 | MountCustomization |
 | `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
 | `CraftingLib.GetEngravingInfo` | `FUN_14059d130` | 3 | Runecrafting |
@@ -29,7 +28,6 @@ The unbuilt natives the stock addons name most often.
 | `GameLib.SearchRelationshipStatusByCharacterName` | `FUN_1406f9fe0` | 3 | ContextMenuPlayer |
 | `PetCustomizationLib.GetUnlockedPetFlairByType` | `FUN_1406f3b00` | 3 | MountCustomization, PathScientistContent |
 | `PlayerPathLib.GetInfrastructureStatusForMission` | `FUN_1406f0270` | 3 | PathSettlerContent, PathTracker |
-| `AccountItemLib.GetRewardPropertyName` | `FUN_1404e7a00` | 2 | PrimalMatrix |
 | `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.DPF` | `FUN_14011e190` | 2 | GroupFrame |
@@ -38,10 +36,6 @@ The unbuilt natives the stock addons name most often.
 | `ChallengesLib.GetRewardTrackInfo` | `FUN_140711220` | 2 | Challenges |
 | `CommodityOrder.newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
 | `CommodityOrder.newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
-| `CommunicatorLib.CallbackLastContact` | `FUN_140757980` | 2 | Datachron, HUDAlerts |
-| `CommunicatorLib.GetPathMissionDelivered` | `FUN_140757850` | 2 | CommDisplay, Datachron |
-| `CommunicatorLib.QueueMessage` | `FUN_140757b90` | 2 | CommDisplay |
-| `CommunicatorLib.QueueNextCall` | `FUN_1407579a0` | 2 | Datachron |
 | `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 | `CraftingLib.CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
 | `CraftingLib.GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
@@ -69,7 +63,13 @@ The unbuilt natives the stock addons name most often.
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | `AbilityBook.NextSpec` | `FUN_140748d40` | 1 | Abilities |
 | `AbilityBook.PrevSpec` | `FUN_140748dd0` | 1 | Abilities |
-| `AccountItemLib.GetAccountEntitlements` | `FUN_1404e4700` | 1 | Character |
+| `AchievementsLib.GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |
+| `AchievementsLib.GetCategoryParent` | `FUN_14074d350` | 1 | Achievements |
+| `AchievementsLib.GetGuildAchievementPoints` | `FUN_14074feb0` | 1 | Achievements |
+| `Apollo.BeginClickStick` | `FUN_14011d590` | 1 | Macros |
+| `Apollo.DisableAddon` | `FUN_14013bbb0` | 1 | ErrorDialog |
+| `Apollo.GetMetaKeysDown` | `FUN_14011de30` | 1 | Keybinding |
+| `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
 
 ---
 
@@ -104,17 +104,17 @@ The unbuilt natives the stock addons name most often.
 | [x] | `ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
 | [x] | `UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 
-### AccountItemLib  (17/32 built)
+### AccountItemLib  (30/32 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `GetPendingAccountItemGroups` | `FUN_1404e2120` | 2 | AccountInventory, MarketplaceCREDD |
 | [x] | `GetAccountItems` | `FUN_1404e3e10` | 1 | AccountInventory |
-| [ ] | `GetEntitlementInfo` | `FUN_1404e4450` | 1 | RealmBankViewer |
-| [ ] | `GetAccountEntitlement` | `FUN_1404e4960` |  |  |
-| [ ] | `GetAccountEntitlements` | `FUN_1404e4700` | 1 | Character |
-| [ ] | `GetCharacterEntitlement` | `FUN_1404e4cf0` |  |  |
-| [ ] | `GetCharacterEntitlements` | `FUN_1404e4af0` | 1 | Character |
+| [x] | `GetEntitlementInfo` | `FUN_1404e4450` | 1 | RealmBankViewer |
+| [x] | `GetAccountEntitlement` | `FUN_1404e4960` |  |  |
+| [x] | `GetAccountEntitlements` | `FUN_1404e4700` | 1 | Character |
+| [x] | `GetCharacterEntitlement` | `FUN_1404e4cf0` |  |  |
+| [x] | `GetCharacterEntitlements` | `FUN_1404e4af0` | 1 | Character |
 | [x] | `GetEntitlementCount` | `FUN_1404e4ea0` | 13 | AccountInventory, Challenges, Character, Costumes, CraftingGrid, MarketplaceAuction, +4 |
 | [x] | `GetMaxEntitlementCount` | `FUN_1404e4fb0` | 3 | Costumes, MarketplaceAuction, MarketplaceCommodity |
 | [ ] | `GetInstantEventCount` | `FUN_1404e5580` |  |  |
@@ -122,17 +122,17 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetLoginDays` | `FUN_1404e62b0` | 1 | WelcomeWindow |
 | [x] | `GetDailyLoginRewardsAvailable` | `FUN_1404e65a0` | 2 | WelcomeWindow |
 | [x] | `GetDailyLoginRewards` | `FUN_1404e67e0` | 2 | WelcomeWindow |
-| [ ] | `RequestDailyLoginRewards` | `FUN_1404e6a80` | 1 | WelcomeWindow |
-| [ ] | `RequestPremiumLockboxKey` | `FUN_1404e6aa0` | 1 | WelcomeWindow |
-| [ ] | `MarkAllInventoryItemsAsSeen` | `FUN_1404e6ad0` |  |  |
-| [ ] | `MarkAllPendingItemsAsSeen` | `FUN_1404e6b00` |  |  |
-| [ ] | `GetPlayerRewardProperties` | `FUN_1404e6b30` |  |  |
-| [ ] | `GetStaticRewardPropertiesForTier` | `FUN_1404e6f40` |  |  |
+| [x] | `RequestDailyLoginRewards` | `FUN_1404e6a80` | 1 | WelcomeWindow |
+| [x] | `RequestPremiumLockboxKey` | `FUN_1404e6aa0` | 1 | WelcomeWindow |
+| [x] | `MarkAllInventoryItemsAsSeen` | `FUN_1404e6ad0` |  |  |
+| [x] | `MarkAllPendingItemsAsSeen` | `FUN_1404e6b00` |  |  |
+| [x] | `GetPlayerRewardProperties` | `FUN_1404e6b30` |  |  |
+| [x] | `GetStaticRewardPropertiesForTier` | `FUN_1404e6f40` |  |  |
 | [x] | `GetPlayerRewardProperty` | `FUN_1404e7500` | 12 | Character, ContextMenuPlayer, Mail, MarketplaceAuction, MarketplaceCommodity, MarketplaceListings, +1 |
 | [x] | `GetStaticRewardPropertyForTier` | `FUN_1404e7650` | 9 | MarketplaceAuction, MarketplaceCommodity, MarketplaceListings |
-| [ ] | `GetPlayerRewardPropertyValue` | `FUN_1404e7820` |  |  |
+| [x] | `GetPlayerRewardPropertyValue` | `FUN_1404e7820` |  |  |
 | [x] | `GetStaticRewardPropertyValueForTier` | `FUN_1404e78d0` | 3 | WelcomeWindow |
-| [ ] | `GetRewardPropertyName` | `FUN_1404e7a00` | 2 | PrimalMatrix |
+| [x] | `GetRewardPropertyName` | `FUN_1404e7a00` | 2 | PrimalMatrix |
 | [x] | `GetPremiumSystem` | `FUN_1404e7af0` | 17 | Challenges, ContextMenuPlayer, Crafting, CraftingGrid, GuildBank, GuildRegistration, +10 |
 | [x] | `GetPremiumTier` | `FUN_1404e7b30` | 7 | Inventory, MarketplaceAuction, MarketplaceCommodity, SupplySatchel, WelcomeWindow, XPBar |
 | [x] | `GetPremiumTierMax` | `FUN_1404e7b90` | 5 | MarketplaceAuction, MarketplaceCommodity, XPBar |
@@ -407,21 +407,21 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
 | [ ] | `newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
 
-### CommunicatorLib  (0/11 built)
+### CommunicatorLib  (11/11 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `GetMessageLayoutForQuest` | `FUN_1407575a0` | 1 | Datachron |
-| [ ] | `GetMessageLayoutForSpam` | `FUN_140757670` | 1 | Datachron |
-| [ ] | `GetPathMissionDelivered` | `FUN_140757850` | 2 | CommDisplay, Datachron |
-| [ ] | `IsVisible` | `FUN_140757920` |  |  |
-| [ ] | `CallContact` | `FUN_140757950` | 5 | Datachron, HUDAlerts, QuestLog, QuestTracker |
-| [ ] | `CallbackLastContact` | `FUN_140757980` | 2 | Datachron, HUDAlerts |
-| [ ] | `QueueNextCall` | `FUN_1407579a0` | 2 | Datachron |
-| [ ] | `IgnoreCallback` | `FUN_1407579d0` | 1 | Datachron |
-| [ ] | `PlaySpamVO` | `FUN_140757a40` | 1 | CommDisplay |
-| [ ] | `Close` | `FUN_140757aa0` |  |  |
-| [ ] | `QueueMessage` | `FUN_140757b90` | 2 | CommDisplay |
+| [x] | `GetMessageLayoutForQuest` | `FUN_1407575a0` | 1 | Datachron |
+| [x] | `GetMessageLayoutForSpam` | `FUN_140757670` | 1 | Datachron |
+| [x] | `GetPathMissionDelivered` | `FUN_140757850` | 2 | CommDisplay, Datachron |
+| [x] | `IsVisible` | `FUN_140757920` |  |  |
+| [x] | `CallContact` | `FUN_140757950` | 5 | Datachron, HUDAlerts, QuestLog, QuestTracker |
+| [x] | `CallbackLastContact` | `FUN_140757980` | 2 | Datachron, HUDAlerts |
+| [x] | `QueueNextCall` | `FUN_1407579a0` | 2 | Datachron |
+| [x] | `IgnoreCallback` | `FUN_1407579d0` | 1 | Datachron |
+| [x] | `PlaySpamVO` | `FUN_140757a40` | 1 | CommDisplay |
+| [x] | `Close` | `FUN_140757aa0` |  |  |
+| [x] | `QueueMessage` | `FUN_140757b90` | 2 | CommDisplay |
 
 ### ContentFinderLib  (1/2 built)
 
