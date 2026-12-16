@@ -1234,6 +1234,13 @@ impl Arb for FriendshipAccountPresenceUpdate {
     }
 }
 
+impl Arb for FriendshipSetPublicNote {
+    fn arb(g: &mut Gen) -> Self {
+        let f_public_note = g.wstring();
+        Self { public_note: f_public_note }
+    }
+}
+
 impl Arb for FriendshipAccountPublicNoteUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_account_key = g.uint(32) as u32;

@@ -2959,6 +2959,38 @@ impl Message for FriendshipAccountPresenceUpdate {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x03AC FriendshipSetPublicNote (C2S).
+///
+/// Spec: `spec/protocol/0x03AC-FriendshipSetPublicNote.md` (status derived).
+///
+/// Client functions: write `FUN_14007ae80`; sender `FUN_1405df1b0 <- FUN_14070eee0 (FriendshipLib.SetPublicNote)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipSetPublicNote {
+    /// new public account status note (`+0x00`)
+    /// Wire: a wide string.
+    pub public_note: WString,
+}
+
+impl Wire for FriendshipSetPublicNote {
+    const MIN_BITS: usize = 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.public_note, "FriendshipSetPublicNote.public_note")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_public_note = r.read_wstring("FriendshipSetPublicNote.public_note")?;
+        Ok(Self { public_note: f_public_note })
+    }
+}
+
+impl Message for FriendshipSetPublicNote {
+    const OPCODE: u16 = 0x03AC;
+    const NAME: &'static str = "FriendshipSetPublicNote";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x03AD FriendshipAccountPublicNoteUpdate (S2C).
 ///
 /// Spec: `spec/protocol/0x03AD-FriendshipAccountPublicNoteUpdate.md` (status derived).

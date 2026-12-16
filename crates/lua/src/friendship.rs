@@ -63,6 +63,16 @@
 //! or a note `IsTextValid` rejects fires `FriendshipResult(strName, eResult)` instead. **PROVISIONAL:** the client
 //! passes a null name there (`"Si"` with 0), queued as nil.
 //!
+//! `SetPublicNote(strNote)` (`FUN_14070eee0` → `FUN_1405df1b0`, `spec/protocol/0x03AC-FriendshipSetPublicNote.md`)
+//! runs the account throttle (`FUN_1405df7c0`: at least 800 ms on the client clock since the last account request
+//! it let through, manager `+0x00`, else `FriendshipResult(nil, ThrottledRequest)`), then checks the note as
+//! `CodeEnumUserText` 20 (`FUN_1403e1170`, else `InvalidPublicNote`) and the word filter (else `ContainsProfanity`),
+//! and sends 0x03AC unless the presence copy (`+0x290`) is 4. **PROVISIONAL:** the word filter (`DAT_140c65890`) is
+//! not loaded, so no note fails it; the throttle's last time starts unset, so the first account request passes,
+//! and its `+0x308` guard is taken to be null; the spec records the refusal as code 33 named `InvalidPublicNote`,
+//! but the client's enum has `FriendshipResult_InvalidPublicNote` = 32 (33 is `InvalidPublicDisplayName`): the
+//! enum's 32 is used here until the code is re-read.
+//!
 //! Not yet: 0x03C6 FriendshipCharacterLevelUpdate and 0x03C9 FriendshipNoteUpdated (no codec), 0x03C4
 //! FriendshipResult's event, the account friends' other updates (0x0399, 0x039A, 0x039C, 0x03A4, 0x03AA, 0x03AD,
 //! 0x03AE, 0x03B1, 0x03B2), and the suggested friends (`world + 0x6aa8`: no message that fills it is specced,
@@ -72,7 +82,7 @@ use mlua::{Lua, LuaString, Table, Value};
 use openstar_wire::{
     AccountFriendCharacter, AccountFriendEntry, AccountFriendInvite, AnyMessage, CharacterFriendEntry,
     CharacterFriendInvite, FriendshipAddByName, FriendshipGetLocationsRequest, FriendshipInviteRespond,
-    FriendshipRemoveByIdentity, ItemCharacterIdentity,
+    FriendshipRemoveByIdentity, FriendshipSetPublicNote, ItemCharacterIdentity,
 };
 
 use crate::module::ApiModule;
@@ -466,6 +476,8 @@ pub struct Friendships {
     pub loaded: bool,
     /// The local player's account status (`GetPersonalStatus`).
     pub personal: PersonalStatus,
+    /// `+0x00`: the client clock at the last account request the throttle (`FUN_1405df7c0`) let through.
+    pub last_account_request: Option<u32>,
 }
 
 /// The local player's account-friendship status (`+0x290..+0x2f0`), from 0x03A6 and 0x03A5.
@@ -698,6 +710,44 @@ const NOTE_TEXT_TYPE: i64 = 12;
 const RESULT_NOT_FOUND: i64 = 0;
 const RESULT_INVITE_NOT_FOUND: i64 = 7;
 const RESULT_INVALID_NOTE: i64 = 10;
+const RESULT_THROTTLED_REQUEST: i64 = 30;
+/// `FriendshipResult_InvalidPublicNote` in the client's enum (module docs: the spec reads 33).
+const RESULT_INVALID_PUBLIC_NOTE: i64 = 32;
+/// The `CodeEnumUserText` type `SetPublicNote` checks its note as (`FUN_1403e1170(note, 20)`).
+const PUBLIC_NOTE_TEXT_TYPE: i64 = 20;
+/// `FUN_1405df7c0`: the least time between two account requests, in client ms.
+const ACCOUNT_THROTTLE_MS: u32 = 800;
+/// The presence copy (`+0x290`) for which `FUN_1405df1b0` sends nothing.
+const PRESENCE_NO_PUBLIC_NOTE: u32 = 4;
+
+/// `FUN_1405df7c0`: whether an account request may go now. Marks the time when it may, else fires
+/// `FriendshipResult(nil, ThrottledRequest)`.
+fn account_request_allowed(u: &Units) -> bool {
+    let now = u.clock();
+    let throttled = {
+        let mut f = u.friendships.borrow_mut();
+        let throttled = f.last_account_request.is_some_and(|last| now.wrapping_sub(last) < ACCOUNT_THROTTLE_MS);
+        if !throttled {
+            f.last_account_request = Some(now);
+        }
+        throttled
+    };
+    if throttled {
+        friendship_result(u, RESULT_THROTTLED_REQUEST);
+    }
+    !throttled
+}
+
+/// `FUN_140056bb0`: a string argument, numbers as Lua formats them; anything else reads as the null string `""`.
+fn opt_string(lua: &Lua, v: Value) -> String {
+    match v {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Integer(_) | Value::Number(_) => {
+            lua.coerce_string(v).ok().flatten().map(|s| s.to_string_lossy()).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
+}
 
 /// `FriendshipResult(strName, eResult)` with the null name the natives pass.
 fn friendship_result(u: &Units, result: i64) {
@@ -941,6 +991,27 @@ impl ApiModule for FriendshipLib {
                     })),
                     None => friendship_result(&u, RESULT_INVITE_NOT_FOUND),
                 }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070eee0 -> FUN_1405df1b0: `SetPublicNote(strNote)` (module docs).
+        t.set(
+            "SetPublicNote",
+            lua.create_function(|lua, note: Value| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                if !account_request_allowed(&u) {
+                    return Ok(());
+                }
+                let note = opt_string(lua, note);
+                if !crate::user_text::is_valid_text(lua, &note, PUBLIC_NOTE_TEXT_TYPE) {
+                    friendship_result(&u, RESULT_INVALID_PUBLIC_NOTE);
+                    return Ok(());
+                }
+                if u.friendships.borrow().personal.presence == PRESENCE_NO_PUBLIC_NOTE {
+                    return Ok(());
+                }
+                let public_note = note.as_str().into();
+                u.push_request(ClientRequest::FriendshipSetPublicNote(FriendshipSetPublicNote { public_note }));
                 Ok(())
             })?,
         )?;

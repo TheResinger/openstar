@@ -536,6 +536,14 @@ pub enum ClientRequest {
     RequestItemAuctions(openstar_wire::RequestItemAuctions),
     /// 0x0122, from `MailSystemLib.MarkMultipleMessagesAsRead` (`FUN_1406b5a40` -> `FUN_14062b0b0`).
     MailMarkRead(openstar_wire::MailMarkRead),
+    /// 0x0125, from `MailSystemLib.TakeAllAttachmentsFromMultipleMessages` (`FUN_1406b56f0` -> `FUN_14062aa70`).
+    MailTakeAll(openstar_wire::MailTakeAll),
+    /// 0x01C3, from `ChatChannel:Send` and the channel slash commands (`FUN_140401e40`; `chat`).
+    ChatSend(openstar_wire::ChatSend),
+    /// 0x01D4, the same on the Whisper channel (`FUN_140401e40`; `chat`).
+    ChatWhisperSend(openstar_wire::ChatWhisperSend),
+    /// 0x01BA, from `ChatSystemLib.JoinChannel` (`FUN_140730c30`; `chat`).
+    ChatChannelJoin(openstar_wire::ChatChannelJoinRequest),
     /// 0x03ED, from `MarketplaceLib.RequestOwnedItemAuctions` (`FUN_1407607f0`).
     RequestOwnedItemAuctions(openstar_wire::RequestOwnedItemAuctions),
     /// 0x03EC, from `MarketplaceLib.RequestOwnedCommodityOrders` (`FUN_14075f110`).
@@ -582,6 +590,8 @@ pub enum ClientRequest {
     FriendshipRemove(openstar_wire::FriendshipRemoveByIdentity),
     /// 0x03BC, from `FriendshipLib.RespondToInvite` (`FUN_1405de7a0`).
     FriendshipInviteRespond(openstar_wire::FriendshipInviteRespond),
+    /// 0x03AC, from `FriendshipLib.SetPublicNote` (`FUN_14070eee0` -> `FUN_1405df1b0`).
+    FriendshipSetPublicNote(openstar_wire::FriendshipSetPublicNote),
     /// 0x0490, from `GuildLib.Accept` / `Decline` (`FUN_14075bcc0` / `FUN_14075bcf0`).
     GuildInviteRespond(openstar_wire::GuildInviteRespond),
     /// 0x0481, from `GuildLib.Create` (`FUN_14075bd20` -> `FUN_140584490`).

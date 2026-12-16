@@ -378,4 +378,43 @@ mod requests {
         // The friend's character is not in view, and there are no suggested friends.
         assert_eq!(eval(&rt, "return FriendshipLib.GetUnitById(1), FriendshipLib.GetSuggestedById(1)"), "MultiValue([Nil, Nil])");
     }
+
+    #[test]
+    fn public_note_is_throttled_and_checked() {
+        use openstar_lua::openstar_wire::FriendshipAccountPersonalStatusSnapshot;
+        use openstar_lua::Units;
+        let (rt, units) = runtime();
+        eval(&rt, RESULTS);
+        let notes = |units: &Units| -> Vec<String> {
+            units
+                .drain_requests()
+                .into_iter()
+                .map(|r| match r {
+                    ClientRequest::FriendshipSetPublicNote(m) => m.public_note.to_string_lossy(),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        eval(&rt, "FriendshipLib.SetPublicNote('Away for a bit')");
+        assert_eq!(notes(&units), ["Away for a bit"]);
+        // Within 800 ms of the last account request it let through: ThrottledRequest (30).
+        units.set_clock(799);
+        eval(&rt, "FriendshipLib.SetPublicNote('again')");
+        assert!(notes(&units).is_empty());
+        units.set_clock(800);
+        eval(&rt, "FriendshipLib.SetPublicNote(42)");
+        assert_eq!(notes(&units), ["42"]);
+        // A note past type 20's bound: InvalidPublicNote (32 in the client's enum). The throttle still counts it.
+        units.set_clock(5000);
+        eval(&rt, &format!("FriendshipLib.SetPublicNote('{}')", "y".repeat(200)));
+        assert!(notes(&units).is_empty());
+        // Presence 4: nothing is sent and nothing fires.
+        let status = FriendshipAccountPersonalStatusSnapshot { presence_state: 4, ..Default::default() };
+        units.apply(&AnyMessage::FriendshipAccountPersonalStatusSnapshot(status));
+        units.set_clock(10_000);
+        eval(&rt, "FriendshipLib.SetPublicNote('busy')");
+        assert!(notes(&units).is_empty());
+        rt.fire_unit_events();
+        assert_eq!(eval(&rt, "return table.concat(Results, ';')"), r#"MultiValue([String("nil:30;nil:32")])"#);
+    }
 }

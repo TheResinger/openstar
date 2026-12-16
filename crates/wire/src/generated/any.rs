@@ -749,6 +749,7 @@ pub enum AnyMessage {
     FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate),
     FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot),
     FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate),
+    FriendshipSetPublicNote(FriendshipSetPublicNote),
     FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate),
     FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate),
     FriendshipAccountRemoved(FriendshipAccountRemoved),
@@ -1686,6 +1687,7 @@ impl AnyMessage {
             FriendshipAccountPersonalFlagsUpdate::OPCODE => Self::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate::decode(&mut r)?),
             FriendshipAccountPersonalStatusSnapshot::OPCODE => Self::FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot::decode(&mut r)?),
             FriendshipAccountPresenceUpdate::OPCODE => Self::FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate::decode(&mut r)?),
+            FriendshipSetPublicNote::OPCODE => Self::FriendshipSetPublicNote(FriendshipSetPublicNote::decode(&mut r)?),
             FriendshipAccountPublicNoteUpdate::OPCODE => Self::FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate::decode(&mut r)?),
             FriendshipAccountPrivateNoteUpdate::OPCODE => Self::FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate::decode(&mut r)?),
             FriendshipAccountRemoved::OPCODE => Self::FriendshipAccountRemoved(FriendshipAccountRemoved::decode(&mut r)?),
@@ -2624,6 +2626,7 @@ impl AnyMessage {
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::OPCODE,
             Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::OPCODE,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::OPCODE,
+            Self::FriendshipSetPublicNote(_) => FriendshipSetPublicNote::OPCODE,
             Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::OPCODE,
             Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::OPCODE,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::OPCODE,
@@ -3559,6 +3562,7 @@ impl AnyMessage {
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::NAME,
             Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::NAME,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::NAME,
+            Self::FriendshipSetPublicNote(_) => FriendshipSetPublicNote::NAME,
             Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::NAME,
             Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::NAME,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::NAME,
@@ -4495,6 +4499,7 @@ impl AnyMessage {
             Self::FriendshipAccountPersonalFlagsUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPersonalStatusSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPresenceUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipSetPublicNote(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPublicNoteUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPrivateNoteUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountRemoved(m) => m.encode(&mut w)?,
@@ -9121,6 +9126,12 @@ impl From<FriendshipAccountPersonalStatusSnapshot> for AnyMessage {
 impl From<FriendshipAccountPresenceUpdate> for AnyMessage {
     fn from(m: FriendshipAccountPresenceUpdate) -> Self {
         Self::FriendshipAccountPresenceUpdate(m)
+    }
+}
+
+impl From<FriendshipSetPublicNote> for AnyMessage {
+    fn from(m: FriendshipSetPublicNote) -> Self {
+        Self::FriendshipSetPublicNote(m)
     }
 }
 

@@ -226,6 +226,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut archive = openstar_lua::galactic_archive::ArchiveTables::default();
     let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
+    let mut emote_universal = Vec::new();
+    let mut say_command = String::new();
     let mut chat_channels = Vec::new();
     let mut quest_categories = BTreeMap::new();
     let mut quest_texts = HashMap::new();
@@ -276,6 +278,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
+                emote_universal = emote_universal_commands(fs);
+                say_command = text(0x65);
                 chat_channels = chat_channel_rows(fs, &text);
                 quest_categories = quest_category_rows(fs, &text);
                 quest_texts = quest_text_rows(fs, &text);
@@ -397,6 +401,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_titles(titles.0, titles.1)
         .with_emotes(emotes)
         .with_chat_channels(chat_channels)
+        .with_emote_universal_commands(emote_universal)
+        .with_say_command(say_command)
         .with_quest_data(
             fs.map(|fs| openstar_lua::quest_log::QuestData {
                 categories: quest_categories,
@@ -1187,6 +1193,14 @@ fn emote_commands(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<String> 
     (0..t.row_count).map(|r| text(t.u32(r, command))).collect()
 }
 
+/// `Emotes.tbl`'s `universalCommand00/01` strings in row order, which the chat manager's setup (`FUN_1404050c0`)
+/// registers as slash commands with the row's command. A column the table does not have reads as empty.
+fn emote_universal_commands(fs: &FileSystem) -> Vec<[String; 2]> {
+    let Some(t) = table(fs, EMOTES) else { return Vec::new() };
+    let cols = ["universalCommand00", "universalCommand01"].map(|c| t.column_index(c));
+    (0..t.row_count).map(|r| cols.map(|c| c.map(|c| t.str(r, c)).unwrap_or_default())).collect()
+}
+
 /// `RewardPropertyPremiumModifier.tbl` and `RewardProperty.tbl`'s value types, which the static per-tier reward
 /// properties are built from (`FUN_140436310`).
 fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::StaticRewardTables {
@@ -1766,7 +1780,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
 /// `ChatChannel.tbl` in row order with the texts the channel constructor (`FUN_140401690`) reads.
 fn chat_channel_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lua::chat::ChatChannelRow> {
     let Some(t) = table(fs, CHAT_CHANNEL) else { return Vec::new() };
-    let Some([id, flags, name, command, abbreviation, alt0, alt1]) = columns(
+    let Some([id, flags, name, command, abbreviation, alt0, alt1, universal0, universal1]) = columns(
         &t,
         CHAT_CHANNEL,
         [
@@ -1777,6 +1791,8 @@ fn chat_channel_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<opens
             "localizedTextIdAbbreviation",
             "localizedTextIdAlternate00",
             "localizedTextIdAlternate01",
+            "universalCommand00",
+            "universalCommand01",
         ],
     ) else {
         return Vec::new();
@@ -1789,6 +1805,7 @@ fn chat_channel_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<opens
             command: text(t.u32(r, command)),
             abbreviation: text(t.u32(r, abbreviation)),
             alternates: [text(t.u32(r, alt0)), text(t.u32(r, alt1))],
+            universal: [t.str(r, universal0), t.str(r, universal1)],
         })
         .collect()
 }

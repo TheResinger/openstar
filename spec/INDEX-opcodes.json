@@ -9986,8 +9986,12 @@
       "write_fn": "FUN_14007ae80",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405df1b0"
+      ],
+      "lua_bindings": [
+        "SetPublicNote(1)"
+      ],
       "spec_file": "protocol/0x03AC-FriendshipSetPublicNote.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"

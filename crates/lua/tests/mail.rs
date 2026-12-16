@@ -244,3 +244,82 @@ fn character_limits_are_the_clients_constants() {
         .unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Integer(49), Integer(50), Integer(32), Integer(499)])");
 }
+
+/// `TakeAllAttachmentsFromMultipleMessages` (`FUN_1406b56f0` → `FUN_14062aa70`): 0x0125 behind the rate limit and
+/// the level check.
+mod take_all {
+    use super::*;
+    use openstar_lua::ui_event::EventArg;
+    use openstar_lua::{ClientRequest, UnitState};
+
+    const PLAYER: u32 = 1;
+    const TAKE: &str = "MailSystemLib.TakeAllAttachmentsFromMultipleMessages(MailSystemLib.GetInbox())";
+
+    fn mail(id: u64, expiry_days: f32) -> MailEntry {
+        MailEntry { mail_id: id, expiry_days, ..Default::default() }
+    }
+
+    fn fired(units: &Units) -> Vec<(&'static str, Vec<EventArg>)> {
+        units.drain_ui_events().into_iter().map(|e| (e.name, e.args)).collect()
+    }
+
+    fn taken(units: &Units) -> Vec<(Vec<u64>, u32)> {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::MailTakeAll(m) => (m.mail_ids, m.mailbox_unit_id),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn take_all_needs_the_level_and_names_the_mailbox() {
+        let (rt, units) = runtime();
+        units.apply(&AnyMessage::MailList(MailList {
+            is_new: false,
+            mails: vec![mail(5, 3.0), mail(6, 30.0), mail(7, 10.0)],
+        }));
+        let _ = units.drain_ui_events();
+        units.set_nearest_mailbox(Some((42, 3.0)));
+        // No player (level 0) is below GameFormula 2361's level (3 without the row): Mail_LevelRequirement.
+        rt.eval("t", TAKE).unwrap();
+        assert!(taken(&units).is_empty());
+        assert_eq!(fired(&units), [("MailResult", vec![EventArg::Int(161)])]);
+
+        units.insert(PLAYER, UnitState { level: 10, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        // Each listed mail once, latest expiry first, with the nearest mailbox.
+        rt.eval("t", "local m = MailSystemLib.GetInbox() \
+            MailSystemLib.TakeAllAttachmentsFromMultipleMessages({ m[1], m[2], m[3], m[1], 'x' })")
+            .unwrap();
+        assert_eq!(taken(&units), [(vec![6, 7, 5], 42)]);
+        assert!(fired(&units).is_empty());
+
+        // No mailbox: 0. No mail listed: nothing is sent.
+        units.set_nearest_mailbox(None);
+        rt.eval("t", "MailSystemLib.TakeAllAttachmentsFromMultipleMessages({ MailSystemLib.GetInbox()[3] })").unwrap();
+        rt.eval("t", "MailSystemLib.TakeAllAttachmentsFromMultipleMessages({})").unwrap();
+        assert_eq!(taken(&units), [(vec![5], 0)]);
+    }
+
+    #[test]
+    fn take_all_shares_the_rate_limit() {
+        let (rt, units) = runtime();
+        units.insert(PLAYER, UnitState { level: 10, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        units.apply(&AnyMessage::MailList(MailList { is_new: false, mails: vec![mail(5, 1.0)] }));
+        let _ = units.drain_ui_events();
+        units.set_clock(100_000);
+        for _ in 0..51 {
+            rt.eval("t", "MailSystemLib.MarkMultipleMessagesAsRead({})").unwrap();
+        }
+        rt.eval("t", TAKE).unwrap();
+        assert!(taken(&units).is_empty());
+        assert_eq!(fired(&units), [("MailResult", vec![EventArg::Int(64)])]);
+        units.set_clock(200_000);
+        rt.eval("t", TAKE).unwrap();
+        assert_eq!(taken(&units), [(vec![5], 0)]);
+    }
+}
