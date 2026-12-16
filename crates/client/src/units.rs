@@ -199,6 +199,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
     let mut hazards = Vec::new();
+    let mut taxi_nodes = Vec::new();
     let mut archive = openstar_lua::galactic_archive::ArchiveTables::default();
     let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
@@ -239,6 +240,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
                 hazards = hazard_rows(fs, &text);
+                taxi_nodes = taxi_node_rows(fs, &text);
                 archive = archive_tables(fs, &text);
                 quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
@@ -326,6 +328,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_hazards(hazards)
+        .with_taxi_nodes(taxi_nodes)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
         .with_achievements(achievements)
         .with_achievement_texts(achievement_texts)
@@ -807,6 +810,35 @@ fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lu
             flags: t.u32(r, flags),
             hazard_type: t.u32(r, kind),
             thresholds: [t.f32(r, t0), t.f32(r, t1), t.f32(r, t2)],
+        })
+        .collect()
+}
+
+/// `TaxiNode.tbl`, which `GameLib.GetRapidTransportDestinationsForWorld` (`taxi`) lists.
+fn taxi_node_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lua::taxi::TaxiNodeRow> {
+    const PATH: &str = "ClientData://DB/TaxiNode.tbl";
+    let Some(t) = table(fs, PATH) else { return Vec::new() };
+    let cols = [
+        "ID", "localizedTextId", "taxiNodeTypeEnum", "flags", "flightPathTypeEnum", "taxiNodeFactionEnum",
+        "worldLocation2Id", "contentTier", "autoUnlockLevel", "recommendedMinLevel", "recommendedMaxLevel",
+    ];
+    let Some([id, name, kind, flags, flight, faction, location, tier, unlock, min, max]) = columns(&t, PATH, cols)
+    else {
+        return Vec::new();
+    };
+    (0..t.row_count)
+        .map(|r| openstar_lua::taxi::TaxiNodeRow {
+            id: t.u32(r, id),
+            name: text(t.u32(r, name)),
+            node_type: t.u32(r, kind),
+            flags: t.u32(r, flags),
+            flight_path_type: t.u32(r, flight),
+            faction: t.u32(r, faction),
+            world_location: t.u32(r, location),
+            content_tier: t.u32(r, tier),
+            auto_unlock_level: t.u32(r, unlock),
+            min_level: t.u32(r, min),
+            max_level: t.u32(r, max),
         })
         .collect()
 }

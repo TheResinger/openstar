@@ -372,6 +372,8 @@ pub struct Units {
     pub(crate) path_levels: crate::path::PathLevels,
     /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
     pub(crate) path_data: crate::path_episode::PathData,
+    /// `TaxiNode.tbl` by `ID` (`taxi`).
+    pub(crate) taxi_nodes: std::collections::BTreeMap<u32, crate::taxi::TaxiNodeRow>,
     /// The player's path episodes and the current one (`path_episode`).
     pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
     /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl` (`quest_log`).
@@ -554,6 +556,7 @@ impl Units {
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             path_data: Default::default(),
+            taxi_nodes: Default::default(),
             path_episodes: RefCell::default(),
             quest_data: Default::default(),
             quest_log: RefCell::default(),

@@ -44,6 +44,7 @@ mod cvars;
 pub mod preference;
 pub mod recall;
 pub mod reputation;
+pub mod taxi;
 pub mod user_text;
 pub mod vehicle;
 pub mod tooltip;
