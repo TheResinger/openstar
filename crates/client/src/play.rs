@@ -173,6 +173,8 @@ pub struct WorldSession {
     /// Models read and waiting for their upload, and how many were uploaded.
     models: VecDeque<LoadedModel>,
     models_uploaded: usize,
+    /// Humanoid units' assembled figures waiting for upload, by appearance key.
+    figures: VecDeque<(String, crate::costume::Costume)>,
     /// The tiles that must arrive before the loading screen goes.
     spawn_tiles: Vec<TileId>,
     loading: bool,
@@ -240,6 +242,7 @@ impl WorldSession {
             body: Body { position, fall_speed: 0.0, grounded: true },
             models: VecDeque::new(),
             models_uploaded: 0,
+            figures: VecDeque::new(),
             loading: true,
             loading_since: now,
             server_ready: offline,
@@ -475,6 +478,8 @@ impl WorldSession {
         for (key, path, mesh_keys) in self.entities.models() {
             self.streamer.request_display_model(key, path, mesh_keys);
         }
+        // The humanoid units' figures, assembled once per appearance.
+        self.figures.extend(self.entities.poll_costumes());
         let budget = if self.loading { LOADING_UPLOAD_BUDGET } else { UPLOAD_BUDGET };
         let start = Instant::now();
         while start.elapsed() < budget {
@@ -485,6 +490,14 @@ impl WorldSession {
             }
             log::debug!("world: uploaded {} in {:.1?}", m.path, t.elapsed());
             self.models_uploaded += 1;
+        }
+        while start.elapsed() < budget {
+            let Some((key, costume)) = self.figures.pop_front() else { break };
+            let t = Instant::now();
+            if let Some(scene) = gfx.scene_mut() {
+                scene.world_add_character(key.clone(), &costume, &self.fs);
+            }
+            log::debug!("world: uploaded figure {key} in {:.1?}", t.elapsed());
         }
         // The sky of the cell the player stands in.
         let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {

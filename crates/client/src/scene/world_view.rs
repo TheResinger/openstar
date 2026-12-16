@@ -53,9 +53,20 @@ pub(super) struct WorldView {
     /// Where the player's character stands: its model-to-world transform.
     player: Option<Mat4>,
     /// The other units drawn ([`crate::entities`]): each one's model key (in
-    /// `models`) and model-to-world transform, replaced every tick.
+    /// `models` or `characters`) and model-to-world transform, replaced every tick.
     units: Vec<(String, Mat4)>,
+    /// The humanoid units' costumed figures by appearance key: every unit with
+    /// the same appearance shares one figure (and its pose).
+    characters: HashMap<String, Character>,
 }
+
+/// `Default_Stand`, the idle the world's costumed figures loop.
+const SEQ_STAND: u16 = 150;
+/// A costumed figure's culling sphere: centred this far above its feet, with
+/// this radius, both in model units. **PROVISIONAL**: a fixed bound, not the
+/// model's own.
+const FIGURE_CENTRE_Y: f32 = 1.0;
+const FIGURE_RADIUS: f32 = 2.0;
 
 /// A ground layer's colour map on the GPU (`None`: missing, drawn white) and
 /// its tiling.
@@ -127,6 +138,7 @@ impl Scene {
             camera,
             player: None,
             units: Vec::new(),
+            characters: HashMap::new(),
         });
         Ok(())
     }
@@ -143,6 +155,9 @@ impl Scene {
         }
         for (_, g) in w.ground.drain() {
             destroy_image(device, allocator, g.image);
+        }
+        for (_, mut c) in w.characters.drain() {
+            destroy_character(device, allocator, &mut c);
         }
         let lighting = w.lighting.get_mut().unwrap();
         for buf in [&mut lighting.buffer, &mut lighting.tables] {
@@ -288,6 +303,38 @@ impl Scene {
         };
         w.models.insert(loaded.path.clone(), index);
         w.placements = None;
+    }
+
+    /// Upload a humanoid unit's costume as the figure every unit placed under
+    /// `key` (see [`Scene::set_world_units`]) is drawn with. A no-op outside a
+    /// world or when `key` already has one.
+    pub fn world_add_character(&mut self, key: String, costume: &Costume, fs: &FileSystem) {
+        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(&key)) {
+            return;
+        }
+        let pool = match create_descriptor_pool(&self.device, 64) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("world: figure {key}: {e}");
+                return;
+            }
+        };
+        let mut c = match self.build_character(costume, Some(fs), pool) {
+            Ok(c) => c,
+            Err(e) => {
+                unsafe { self.device.destroy_descriptor_pool(pool, None) };
+                log::warn!("world: figure {key}: {e}");
+                return;
+            }
+        };
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        if let Some(anim) = &mut c.animator {
+            anim.play(&[SEQ_STAND], now_ms, &HashMap::new(), None, Some(0.0));
+        }
+        if let Some(w) = &mut self.world {
+            log::debug!("world: figure {key} uploaded ({} pieces)", c.attachments.len());
+            w.characters.insert(key, c);
+        }
     }
 
     /// Show `WorldSky` `sky_id` (a no-op if it is already shown). The GPU
@@ -436,6 +483,20 @@ impl WorldView {
             }
             items.push((&pm.mesh, *world, vk::CullModeFlags::NONE));
         }
+        // The humanoid units' figures, drawn like the player's.
+        for (key, world) in &self.units {
+            let Some(c) = self.characters.get(key) else { continue };
+            let center = world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y);
+            let radius = FIGURE_RADIUS * world.x_axis.truncate().length();
+            if (center - camera.eye).length() - radius > WORLD_FAR || !frustum.intersects_sphere(center, radius) {
+                continue;
+            }
+            items.push((&c.mesh, *world, vk::CullModeFlags::BACK));
+            for att in &c.attachments {
+                let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
+                items.push((&att.mesh, *world, cull));
+            }
+        }
         let lighting_set = {
             let mut lighting = self.lighting.lock().unwrap();
             let worlds: Vec<Mat4> = items
@@ -479,6 +540,12 @@ impl WorldView {
                 let world = placement.get(&i).or(unit_placement.get(&i)).copied().unwrap_or(Mat4::IDENTITY);
                 write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
+        }
+        for c in self.characters.values_mut() {
+            let Some(anim) = &mut c.animator else { continue };
+            anim.advance(elapsed_ms);
+            let body_skin = anim.pose(elapsed_ms);
+            write_character_pose(c, &body_skin, slot);
         }
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
             mesh.animate_textures(elapsed_ms, slot);

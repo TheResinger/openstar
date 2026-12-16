@@ -203,8 +203,10 @@ The fields that matter for body pieces:
   `m3::Submesh::anatomy_id` is the `ModelMesh` id to gate on — not yet applied.
 - Facial animation: facial bones are static (neutral); only the shared neck/head
   bones follow the body idle.
-- **Armour dyes.** Only the skin path (component map 0, single ramp) is
-  implemented; armour's three-channel packing (below) waits on gear layering.
+- **Gear on the character-select figure.** World units are dressed in their
+  gear (`costume::assemble_appearance`, WORLD_LOADING.md "Other units"), but the
+  character-select figure still shows only its body visuals (`CharacterSummary.gear`
+  is not layered).
 
 ## Dyes (implemented — `crates/client/src/dye.rs`)
 
@@ -234,7 +236,8 @@ the result is then masked like any layer. The cbuffer is
 `vN = rN·rowScale + rowOffset`; the `cb1.w < v` test means *rampIndex ≥ 1*
 (row 0 = undyed). Permutation index = `(dyeMap not L8) + 2·(skin ? 1 : 2) + 6·hasMask`:
 - **Skin** uses only ramp 0 over the full `d` range.
-- **Armour** (map ≠ 0) packs three channels into thirds of `d`:
+- **Armour** (map ≠ 0; `SkinDyes::apply_armor`, sampling
+  `Art/Dev/DyeColor_Armor_Ramp.tex`) packs three channels into thirds of `d`:
   `s = 3d − 1.5/255`, channel = ⌊s⌋ selects r0/r1/r2, `u = frac(s)`.
 - **Weight**: dye maps stored as **L8** (format 6, which is every character dye
   map; the client uploads them as `R8_UNORM`, so green reads 0) use the dyed fraction
@@ -290,7 +293,7 @@ legitimately differ from the reference shots. Only compare structure and texturi
   LegsFemale,ChestFemale}`, composited as masked Skin_Body layers
   (`costume::underwear_visuals`). Mordesh M and Draken M have none in the table
   (Mordesh M's shorts are part of its base skin).
-- [ ] Underwear should hide when legs/chest gear is equipped (gear not layered yet).
+- [x] Underwear hides when legs/chest gear is equipped (world units; **PROVISIONAL** rule).
 - [x] Dyes (`skinDyeMap` + `itemColorSetId` / server `dye_data`). Reverse-engineered
   from the client's atlas compositor + `Shaders/ComponentPS`; implemented in
   `crates/client/src/dye.rs` (write-up in `CHARACTERS.md`, "Dyes").

@@ -324,13 +324,53 @@ registered at the Everstar Grove start; the birds, the small critters and the
 Thrasher Ferns of the Scientist mission stand where the server puts them
 (compared against a capture with `OPENSTAR_HIDE_UNITS=1`).
 
-**PROVISIONAL**, not done yet: the display's texture overrides
-(`assetTexture00..05`) and skin FX, outfits and item visuals (so NPCs show
-their base model only), humanoid NPCs and players (a display with no
-`assetPath` uses the `Race.tbl` rig and costume), pitch and roll, motion
-between commands (a unit jumps to each new position), the hover and fly
-offsets, per-unit animation (every unit of a model plays the model's idle
-loop, sequence 150), back-face culling and the AOI fade.
+Humanoid units are drawn as costumed figures:
+
+- **Which units.** A unit is humanoid when its display row has no `assetPath`
+  (dressed NPCs: the row's `raceId` and `sex` pick the `Race.tbl` rig), or when
+  it has no display and a race of its own (players: race and sex from 0x0262's
+  player body, or from 0x0905).
+- **Dressing.** The unit is dressed in `FUN_1404674c0`'s order, each step
+  overriding the same item slot:
+  1. the display row's `itemDisplayId00..19`;
+  2. the `Creature2OutfitInfo` row (packet `+0x11c`) with its colour sets;
+  3. the wire visuals: 0x0262 `entries_b8`, 0x0905 `visuals`, and 0x0933
+     slot by slot, where display 0 empties the slot.
+
+  A display's slot is its `ItemDisplay.item2TypeId`'s `Item2Type.itemSlotId`.
+- **Assembly.** `costume::assemble_appearance` builds the figure on a worker
+  thread, once per distinct appearance, under the key `costume:<hash>`. The
+  world view poses it with the 150 `Default_Stand` loop and draws it at every
+  unit with that appearance.
+- **Gear.** Armour pieces are the displays' `skinnedModel`, named per wearer
+  (`AMR_X_Chest.M3` → `AMR_X_Chest_Mordesh_M.m3`). They are textured from an
+  armour atlas composited like the skin one, from the `armorColorMap` region
+  crops (`Armor_*` regions, component map 1) with the three-channel armour
+  dyes (see CHARACTERS.md).
+
+Checked live on world 990 (2026-12-16): 17 distinct humanoid appearances
+(Mordesh and Aurin NPCs) assembled and drawn in their outfits; one stands
+inside a Thrasher Fern.
+
+**PROVISIONAL**, not done yet:
+
+- **Displays.** The display's texture overrides (`assetTexture00..05`) and
+  skin FX.
+- **Creature item visuals.** The item displays of creature (non-humanoid)
+  displays.
+- **Weapons and held items.** `Creature2.itemIdDisplayItemRight` and every
+  other weapon or held item: attached models are not built.
+- **Bodies.** The player bone sliders.
+- **Movement.** Pitch and roll, and motion between commands (a unit jumps to
+  each new position).
+- **Offsets.** The hover and fly offsets.
+- **Animation.** Per-unit animation: every unit of a model or appearance plays
+  the same idle loop, sequence 150.
+- **Culling and fade.** Back-face culling of creature models, a fixed culling
+  sphere for figures, and the AOI fade.
+- **Underwear.** The rule that drops the underwear under chest and legs gear.
+- **Armour layout.** Which component layout the armour regions use (the only
+  one that holds them, layout 10, is taken).
 
 ### Player animation
 
