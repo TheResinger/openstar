@@ -80,10 +80,10 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x00B3` | ActivateUnitNoSpell | `C2S` | `verified` | [`0x00B3-ActivateUnitNoSpell.md`](spec/protocol/0x00B3-ActivateUnitNoSpell.md) |
 | [ ] | `0x00E3` | DefaultAttackRequest | `C2S` | `derived` | [`0x00E3-DefaultAttackRequest.md`](spec/protocol/0x00E3-DefaultAttackRequest.md) |
 | [ ] | `0x00E4` | TargetPlayerResurrectCast | `C2S` | `derived` | [`0x00E4-TargetPlayerResurrectCast.md`](spec/protocol/0x00E4-TargetPlayerResurrectCast.md) |
-| [ ] | `0x00E8` | DuelAccept | `C2S` | `derived` | [`0x00E8-DuelAccept.md`](spec/protocol/0x00E8-DuelAccept.md) |
-| [ ] | `0x00E9` | DuelDecline | `C2S` | `derived` | [`0x00E9-DuelDecline.md`](spec/protocol/0x00E9-DuelDecline.md) |
-| [ ] | `0x00EA` | DuelForfeit | `C2S` | `derived` | [`0x00EA-DuelForfeit.md`](spec/protocol/0x00EA-DuelForfeit.md) |
-| [ ] | `0x00EC` | DuelInitiate | `C2S` | `derived` | [`0x00EC-DuelInitiate.md`](spec/protocol/0x00EC-DuelInitiate.md) |
+| [x] | `0x00E8` | DuelAccept | `C2S` | `derived` | [`0x00E8-DuelAccept.md`](spec/protocol/0x00E8-DuelAccept.md) |
+| [x] | `0x00E9` | DuelDecline | `C2S` | `derived` | [`0x00E9-DuelDecline.md`](spec/protocol/0x00E9-DuelDecline.md) |
+| [x] | `0x00EA` | DuelForfeit | `C2S` | `derived` | [`0x00EA-DuelForfeit.md`](spec/protocol/0x00EA-DuelForfeit.md) |
+| [x] | `0x00EC` | DuelInitiate | `C2S` | `derived` | [`0x00EC-DuelInitiate.md`](spec/protocol/0x00EC-DuelInitiate.md) |
 | [ ] | `0x0151` | RespecAmps | `C2S` | `derived` | [`0x0151-RespecAmps.md`](spec/protocol/0x0151-RespecAmps.md) |
 | [x] | `0x015A` | ResurrectRequest | `C2S` | `verified` | [`0x015A-ResurrectRequest.md`](spec/protocol/0x015A-ResurrectRequest.md) |
 | [ ] | `0x016A` | ActionBarShortcutSet | `C2S` | `verified` | [`0x016A-ActionBarShortcutSet.md`](spec/protocol/0x016A-ActionBarShortcutSet.md) |

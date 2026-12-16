@@ -45,6 +45,7 @@ pub mod player_info;
 pub mod preference;
 pub mod recall;
 pub mod reputation;
+pub mod duel;
 pub mod shortcut;
 pub mod taxi;
 pub mod game_command;

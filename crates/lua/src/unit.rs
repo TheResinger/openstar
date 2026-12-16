@@ -324,6 +324,8 @@ pub struct Units {
     pub(crate) shortcut_mount: Cell<u32>,
     /// The potion shortcut (`world + 0x7f70`, `shortcut`).
     pub(crate) shortcut_potion: Cell<u32>,
+    /// The local player's duel (`world + 0x6ee0`, `duel`).
+    pub(crate) duel: Cell<crate::duel::DuelState>,
     /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
     pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
@@ -471,6 +473,14 @@ pub enum ClientRequest {
     PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
     /// 0x0170, from `GameLib.SetIgnoreDuelRequests` (`FUN_140701290`).
     IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
+    /// 0x00EC, from `GameLib.InitiateDuel` (`FUN_140701120`).
+    DuelInitiate(openstar_wire::DuelInitiate),
+    /// 0x00E8, from `GameLib.AcceptDuel` (`FUN_140701150`).
+    DuelAccept(openstar_wire::DuelAccept),
+    /// 0x00E9, from `GameLib.DeclineDuel` (`FUN_140701180`).
+    DuelDecline(openstar_wire::DuelDecline),
+    /// 0x00EA, from `GameLib.ForfeitDuel` (`FUN_1407011b0`).
+    DuelForfeit(openstar_wire::DuelForfeit),
     /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
     CancelTrade(openstar_wire::P2PTradeCancel),
     /// 0x03ED, from `MarketplaceLib.RequestOwnedItemAuctions` (`FUN_1407607f0`).
@@ -545,6 +555,7 @@ impl Units {
             tutorial_sound: Cell::new(None),
             shortcut_mount: Cell::new(0),
             shortcut_potion: Cell::new(0),
+            duel: Cell::new(crate::duel::DuelState { opponent: 0, state: 0 }),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
