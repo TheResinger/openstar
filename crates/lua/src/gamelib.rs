@@ -243,6 +243,7 @@ impl ApiModule for GameLib {
         crate::vehicle::add_vehicle_natives(lua, &t)?;
         crate::user_text::add_user_text_natives(lua, &t)?;
         crate::recall::add_recall_natives(lua, &t)?;
+        crate::reputation::add_reputation_natives(lua, &t)?;
         crate::ability_book::add_ability_point_natives(lua, &t)?;
         crate::window::add_world_tooltip_natives(lua, &t)?;
         // FUN_1406f69e0 (`innate`).

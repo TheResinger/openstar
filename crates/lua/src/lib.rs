@@ -43,6 +43,7 @@ pub mod character_flags;
 mod cvars;
 pub mod preference;
 pub mod recall;
+pub mod reputation;
 pub mod user_text;
 pub mod vehicle;
 pub mod tooltip;
