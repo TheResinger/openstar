@@ -51,7 +51,9 @@ are taken when `spec/INDEX-opcodes.tsv` lists an in-world handler (route: state
 `0x0966..=0x0980`, which `FUN_140014f10` (`0x1400155a0`) hands to the account
 item manager's handler `FUN_140003fb0` in every state once the manager exists,
 and whose spec names that handler (route: states `RealmSelect`,
-`CharacterSelect` and `World`, carrier `0x03DC`, as the imported 0x0973); C2S messages when the index lists an in-world sender
+`CharacterSelect` and `World`, carrier `0x03DC`, as the imported 0x0973), and likewise the generic unlock
+messages `0x0981..=0x0985`, which `FUN_140014f10` hands to the unlock manager's handler `FUN_140452670` in the
+same states and whose spec names that handler; C2S messages when the index lists an in-world sender
 and the spec names the message's `0x038C` selector (route: state `World`, carrier
 `0x038C`, that selector). Everything else is reported as skipped, with the reason.
 
@@ -384,7 +386,8 @@ class Msg:
         self.read_fn, self.handler, self.fields = read_fn, handler, fields
         # `None` for S2C; the `0x038C` selector for C2S.
         self.selector = selector
-        # An account message (`0x0966..=0x0980`, handled by `FUN_140003fb0` in every state).
+        # An account message (`0x0966..=0x0980`, handled by `FUN_140003fb0` in every state), or a generic unlock
+        # message (`0x0981..=0x0985`, handled by `FUN_140452670` in every state).
         self.account = account
 
 
@@ -482,7 +485,10 @@ def load_ext(imported, structs, index):
             selector = None
             account = False
             if direction == "S2C":
-                account = 0x0966 <= op <= 0x0980 and "FUN_140003fb0" in fm.get("client_functions.handler", "")
+                handler_doc = fm.get("client_functions.handler", "")
+                account = (0x0966 <= op <= 0x0980 and "FUN_140003fb0" in handler_doc) or (
+                    0x0981 <= op <= 0x0985 and "FUN_140452670" in handler_doc
+                )
                 if not account and (not row or not row.get("world_handlers")):
                     raise Skip("no in-world handler in INDEX-opcodes.tsv")
                 read_fn = fm.get("client_functions.read", row.get("read_fn", ""))

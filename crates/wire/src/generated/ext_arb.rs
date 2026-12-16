@@ -2596,3 +2596,41 @@ impl Arb for AccountWalletUpdate {
         Self { wallet_balance: f_wallet_balance }
     }
 }
+
+impl Arb for CharacterGenericUnlockList {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_entry_ids = (0..n_count).map(|_| g.uint(32) as u32).collect();
+        Self { entry_ids: f_entry_ids }
+    }
+}
+
+impl Arb for CharacterGenericUnlockAdded {
+    fn arb(g: &mut Gen) -> Self {
+        let f_entry_id = g.uint(14) as u16;
+        Self { entry_id: f_entry_id }
+    }
+}
+
+impl Arb for AccountGenericUnlockAdded {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_entry_ids = (0..n_count).map(|_| g.uint(32) as u32).collect();
+        Self { entry_ids: f_entry_ids }
+    }
+}
+
+impl Arb for AccountGenericUnlockSnapshot {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_entry_ids = (0..n_count).map(|_| g.uint(32) as u32).collect();
+        Self { entry_ids: f_entry_ids }
+    }
+}
+
+impl Arb for GenericUnlockResult {
+    fn arb(g: &mut Gen) -> Self {
+        let f_result_code = g.uint(3) as u8;
+        Self { result_code: f_result_code }
+    }
+}

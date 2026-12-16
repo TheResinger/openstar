@@ -10030,3 +10030,178 @@ impl Message for AccountWalletUpdate {
     const NAME: &'static str = "AccountWalletUpdate";
     const DIRECTION: Direction = Direction::S2c;
 }
+
+/// 0x0981 CharacterGenericUnlockList (S2C).
+///
+/// Spec: `spec/protocol/0x0981-CharacterGenericUnlockList.md` (status derived).
+///
+/// Client functions: read `FUN_14008eaa0`; handler `FUN_140452d90 (via FUN_140014f10 -> FUN_140452670, pregame and world)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CharacterGenericUnlockList {
+    /// raw block of `count x 4` bytes (`FUN_140337160`): `GenericUnlockEntry.tbl` IDs marked unlocked at character scope (`node + 0x08 = 1`)
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub entry_ids: Vec<u32>,
+}
+
+impl Wire for CharacterGenericUnlockList {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.entry_ids.len(), 32, "CharacterGenericUnlockList.count")?;
+        for e in self.entry_ids.iter() {
+            w.write_uint(*e as u64, 32, "CharacterGenericUnlockList.entry_ids")?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, 32, "CharacterGenericUnlockList.count")?;
+        let mut f_entry_ids = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_entry_ids.push(r.read_bits(32)? as u32); }
+        Ok(Self { entry_ids: f_entry_ids })
+    }
+}
+
+impl Message for CharacterGenericUnlockList {
+    const OPCODE: u16 = 0x0981;
+    const NAME: &'static str = "CharacterGenericUnlockList";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0982 CharacterGenericUnlockAdded (S2C).
+///
+/// Spec: `spec/protocol/0x0982-CharacterGenericUnlockAdded.md` (status derived).
+///
+/// Client functions: read `FUN_14007a530`; handler `FUN_140452670 (via FUN_140014f10, pregame and world)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CharacterGenericUnlockAdded {
+    /// `GenericUnlockEntry.tbl` ID (`+0x00`, looked up via `FUN_140453180` and marked `node + 0x08 = 1`)
+    /// Wire: 14 bits.
+    pub entry_id: u16,
+}
+
+impl Wire for CharacterGenericUnlockAdded {
+    const MIN_BITS: usize = 14;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.entry_id as u64, 14, "CharacterGenericUnlockAdded.entry_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_entry_id = r.read_bits(14)? as u16;
+        Ok(Self { entry_id: f_entry_id })
+    }
+}
+
+impl Message for CharacterGenericUnlockAdded {
+    const OPCODE: u16 = 0x0982;
+    const NAME: &'static str = "CharacterGenericUnlockAdded";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0983 AccountGenericUnlockAdded (S2C).
+///
+/// Spec: `spec/protocol/0x0983-AccountGenericUnlockAdded.md` (status derived).
+///
+/// Client functions: read `FUN_14008eaa0`; handler `FUN_140453040 (via FUN_140014f10 -> FUN_140452670, pregame and world)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountGenericUnlockAdded {
+    /// raw block of `count x 4` bytes (`FUN_140337160`): `GenericUnlockEntry.tbl` IDs marked `node + 0x04 = 1`
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub entry_ids: Vec<u32>,
+}
+
+impl Wire for AccountGenericUnlockAdded {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.entry_ids.len(), 32, "AccountGenericUnlockAdded.count")?;
+        for e in self.entry_ids.iter() {
+            w.write_uint(*e as u64, 32, "AccountGenericUnlockAdded.entry_ids")?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, 32, "AccountGenericUnlockAdded.count")?;
+        let mut f_entry_ids = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_entry_ids.push(r.read_bits(32)? as u32); }
+        Ok(Self { entry_ids: f_entry_ids })
+    }
+}
+
+impl Message for AccountGenericUnlockAdded {
+    const OPCODE: u16 = 0x0983;
+    const NAME: &'static str = "AccountGenericUnlockAdded";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0984 AccountGenericUnlockSnapshot (S2C).
+///
+/// Spec: `spec/protocol/0x0984-AccountGenericUnlockSnapshot.md` (status derived).
+///
+/// Client functions: read `FUN_14008eaa0`; handler `FUN_140452e40 (via FUN_140014f10 -> FUN_140452670, pregame and world)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountGenericUnlockSnapshot {
+    /// raw block of `count x 4` bytes (`FUN_140337160`): `GenericUnlockEntry.tbl` IDs set to `node + 0x04 = 1`
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub entry_ids: Vec<u32>,
+}
+
+impl Wire for AccountGenericUnlockSnapshot {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.entry_ids.len(), 32, "AccountGenericUnlockSnapshot.count")?;
+        for e in self.entry_ids.iter() {
+            w.write_uint(*e as u64, 32, "AccountGenericUnlockSnapshot.entry_ids")?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, 32, "AccountGenericUnlockSnapshot.count")?;
+        let mut f_entry_ids = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_entry_ids.push(r.read_bits(32)? as u32); }
+        Ok(Self { entry_ids: f_entry_ids })
+    }
+}
+
+impl Message for AccountGenericUnlockSnapshot {
+    const OPCODE: u16 = 0x0984;
+    const NAME: &'static str = "AccountGenericUnlockSnapshot";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0985 GenericUnlockResult (S2C).
+///
+/// Spec: `spec/protocol/0x0985-GenericUnlockResult.md` (status derived).
+///
+/// Client functions: read `FUN_14007fdc0`; handler `FUN_140452a30 (via FUN_140014f10 -> FUN_140452670, pregame and world)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GenericUnlockResult {
+    /// `0` = `AlreadyAcquired` (`LocalizedText` `0xba77b` `"This unlock has already been acquired."`), `1` = `Granted` (`0xba787` `"Unlock Granted!"`), `2` = `Invalid` (`0xba77c` `"This unlock is invalid."`), `3..7` = no floater
+    /// Wire: 3 bits.
+    pub result_code: u8,
+}
+
+impl Wire for GenericUnlockResult {
+    const MIN_BITS: usize = 3;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.result_code as u64, 3, "GenericUnlockResult.result_code")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_result_code = r.read_bits(3)? as u8;
+        Ok(Self { result_code: f_result_code })
+    }
+}
+
+impl Message for GenericUnlockResult {
+    const OPCODE: u16 = 0x0985;
+    const NAME: &'static str = "GenericUnlockResult";
+    const DIRECTION: Direction = Direction::S2c;
+}

@@ -1464,3 +1464,28 @@ fn roundtrip_0972_account_support_ticket_result() {
 fn roundtrip_0980_account_wallet_update() {
     roundtrip::<AccountWalletUpdate>();
 }
+
+#[test]
+fn roundtrip_0981_character_generic_unlock_list() {
+    roundtrip::<CharacterGenericUnlockList>();
+}
+
+#[test]
+fn roundtrip_0982_character_generic_unlock_added() {
+    roundtrip::<CharacterGenericUnlockAdded>();
+}
+
+#[test]
+fn roundtrip_0983_account_generic_unlock_added() {
+    roundtrip::<AccountGenericUnlockAdded>();
+}
+
+#[test]
+fn roundtrip_0984_account_generic_unlock_snapshot() {
+    roundtrip::<AccountGenericUnlockSnapshot>();
+}
+
+#[test]
+fn roundtrip_0985_generic_unlock_result() {
+    roundtrip::<GenericUnlockResult>();
+}

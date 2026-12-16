@@ -931,6 +931,11 @@ pub enum AnyMessage {
     AccountEntitlements(AccountEntitlements),
     AccountSupportTicketResult(AccountSupportTicketResult),
     AccountWalletUpdate(AccountWalletUpdate),
+    CharacterGenericUnlockList(CharacterGenericUnlockList),
+    CharacterGenericUnlockAdded(CharacterGenericUnlockAdded),
+    AccountGenericUnlockAdded(AccountGenericUnlockAdded),
+    AccountGenericUnlockSnapshot(AccountGenericUnlockSnapshot),
+    GenericUnlockResult(GenericUnlockResult),
 }
 
 impl AnyMessage {
@@ -1858,6 +1863,11 @@ impl AnyMessage {
             AccountEntitlements::OPCODE => Self::AccountEntitlements(AccountEntitlements::decode(&mut r)?),
             AccountSupportTicketResult::OPCODE => Self::AccountSupportTicketResult(AccountSupportTicketResult::decode(&mut r)?),
             AccountWalletUpdate::OPCODE => Self::AccountWalletUpdate(AccountWalletUpdate::decode(&mut r)?),
+            CharacterGenericUnlockList::OPCODE => Self::CharacterGenericUnlockList(CharacterGenericUnlockList::decode(&mut r)?),
+            CharacterGenericUnlockAdded::OPCODE => Self::CharacterGenericUnlockAdded(CharacterGenericUnlockAdded::decode(&mut r)?),
+            AccountGenericUnlockAdded::OPCODE => Self::AccountGenericUnlockAdded(AccountGenericUnlockAdded::decode(&mut r)?),
+            AccountGenericUnlockSnapshot::OPCODE => Self::AccountGenericUnlockSnapshot(AccountGenericUnlockSnapshot::decode(&mut r)?),
+            GenericUnlockResult::OPCODE => Self::GenericUnlockResult(GenericUnlockResult::decode(&mut r)?),
             _ => return Err(DecodeError::UnknownOpcode(opcode)),
         };
         r.finish()?;
@@ -2786,6 +2796,11 @@ impl AnyMessage {
             Self::AccountEntitlements(_) => AccountEntitlements::OPCODE,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::OPCODE,
             Self::AccountWalletUpdate(_) => AccountWalletUpdate::OPCODE,
+            Self::CharacterGenericUnlockList(_) => CharacterGenericUnlockList::OPCODE,
+            Self::CharacterGenericUnlockAdded(_) => CharacterGenericUnlockAdded::OPCODE,
+            Self::AccountGenericUnlockAdded(_) => AccountGenericUnlockAdded::OPCODE,
+            Self::AccountGenericUnlockSnapshot(_) => AccountGenericUnlockSnapshot::OPCODE,
+            Self::GenericUnlockResult(_) => GenericUnlockResult::OPCODE,
         }
     }
 
@@ -3711,6 +3726,11 @@ impl AnyMessage {
             Self::AccountEntitlements(_) => AccountEntitlements::NAME,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::NAME,
             Self::AccountWalletUpdate(_) => AccountWalletUpdate::NAME,
+            Self::CharacterGenericUnlockList(_) => CharacterGenericUnlockList::NAME,
+            Self::CharacterGenericUnlockAdded(_) => CharacterGenericUnlockAdded::NAME,
+            Self::AccountGenericUnlockAdded(_) => AccountGenericUnlockAdded::NAME,
+            Self::AccountGenericUnlockSnapshot(_) => AccountGenericUnlockSnapshot::NAME,
+            Self::GenericUnlockResult(_) => GenericUnlockResult::NAME,
         }
     }
 
@@ -4637,6 +4657,11 @@ impl AnyMessage {
             Self::AccountEntitlements(m) => m.encode(&mut w)?,
             Self::AccountSupportTicketResult(m) => m.encode(&mut w)?,
             Self::AccountWalletUpdate(m) => m.encode(&mut w)?,
+            Self::CharacterGenericUnlockList(m) => m.encode(&mut w)?,
+            Self::CharacterGenericUnlockAdded(m) => m.encode(&mut w)?,
+            Self::AccountGenericUnlockAdded(m) => m.encode(&mut w)?,
+            Self::AccountGenericUnlockSnapshot(m) => m.encode(&mut w)?,
+            Self::GenericUnlockResult(m) => m.encode(&mut w)?,
         }
         Ok(w.into_bytes())
     }
@@ -10163,5 +10188,35 @@ impl From<AccountSupportTicketResult> for AnyMessage {
 impl From<AccountWalletUpdate> for AnyMessage {
     fn from(m: AccountWalletUpdate) -> Self {
         Self::AccountWalletUpdate(m)
+    }
+}
+
+impl From<CharacterGenericUnlockList> for AnyMessage {
+    fn from(m: CharacterGenericUnlockList) -> Self {
+        Self::CharacterGenericUnlockList(m)
+    }
+}
+
+impl From<CharacterGenericUnlockAdded> for AnyMessage {
+    fn from(m: CharacterGenericUnlockAdded) -> Self {
+        Self::CharacterGenericUnlockAdded(m)
+    }
+}
+
+impl From<AccountGenericUnlockAdded> for AnyMessage {
+    fn from(m: AccountGenericUnlockAdded) -> Self {
+        Self::AccountGenericUnlockAdded(m)
+    }
+}
+
+impl From<AccountGenericUnlockSnapshot> for AnyMessage {
+    fn from(m: AccountGenericUnlockSnapshot) -> Self {
+        Self::AccountGenericUnlockSnapshot(m)
+    }
+}
+
+impl From<GenericUnlockResult> for AnyMessage {
+    fn from(m: GenericUnlockResult) -> Self {
+        Self::GenericUnlockResult(m)
     }
 }
