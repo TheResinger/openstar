@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 452 of 1006 library natives built; 390 of the 730 the stock addons name.
+**Coverage:** 458 of 1006 library natives built; 396 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -22,21 +22,15 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|
 | `HousingLib.GetPlugItem` | `FUN_140736310` | 11 | Housing |
 | `Apollo.BeginDragDrop` | `FUN_14011d310` | 8 | GuildBank, Macros, MountCustomization, NonCombatSpellbook, SupplySatchel, VanityPets, +1 |
-| `PlayerPathLib.PathAction` | `FUN_1406f0780` | 8 | PathExplorerContent, PathSettlerContent, PathTracker |
 | `CostumesLib.GetCostume` | `FUN_1407633f0` | 6 | Character, CharacterCustomization, Costumes |
 | `HousingLib.GetRemodelWallpaperInteriorList` | `FUN_1407350c0` | 6 | Housing |
-| `AbilityBook.GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
 | `ChatSystemLib.SplitInput` | `FUN_140730dc0` | 5 | ChatLog |
 | `CommunicatorLib.CallContact` | `FUN_140757950` | 5 | Datachron, HUDAlerts, QuestLog, QuestTracker |
-| `PlayerPathLib.ScientistGetScanBotProfile` | `FUN_1406ef450` | 5 | PathScientistContent |
-| `PlayerPathLib.ScientistToggleScanBot` | `FUN_1406ef1f0` | 5 | PathScientistContent, PathTracker |
-| `AbilityBook.RespecEldanAugmentations` | `FUN_140749330` | 4 | AbilityAMPs |
 | `AbilityBook.UpdateSpellTier` | `FUN_140748390` | 4 | Abilities |
 | `HousingLib.GetDecorColorPrice` | `FUN_140732b20` | 4 | Housing |
 | `HousingLib.GetWarplotMaintenanceCost` | `FUN_140737060` | 4 | Housing |
 | `PetCustomizationLib.GetCustomization` | `FUN_1406f3cc0` | 4 | MountCustomization |
 | `PublicEventObjective.is` | `FUN_140687b80` | 4 | ZoneMap |
-| `AbilityBook.ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
 | `AccountItemLib.GetMaxEntitlementCount` | `FUN_1404e4fb0` | 3 | Costumes, MarketplaceAuction, MarketplaceCommodity |
 | `AccountItemLib.GetStaticRewardPropertyValueForTier` | `FUN_1404e78d0` | 3 | WelcomeWindow |
 | `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
@@ -70,12 +64,18 @@ The unbuilt natives the stock addons name most often.
 | `P2PTrading.DeclineInvite` | `FUN_14074aed0` | 3 | ReportPlayer, Trading |
 | `PetCustomizationLib.GetUnlockedPetFlairByType` | `FUN_1406f3b00` | 3 | MountCustomization, PathScientistContent |
 | `PlayerPathLib.GetInfrastructureStatusForMission` | `FUN_1406f0270` | 3 | PathSettlerContent, PathTracker |
+| `PlayerPathLib.GetPathChangeCooldown` | `FUN_1406f1190` | 3 | PlayerPath |
+| `PlayerPathLib.GetScannerName` | `FUN_1406f08c0` | 3 | PathScientistContent |
+| `PublicEvent.is` | `FUN_140687900` | 3 | ZoneMap |
+| `QuestLib.GetEpisode` | `FUN_140749e10` | 3 | FloatText, QuestLog, QuestTracker |
+| `AbilityBook.ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
+| `AbilityBook.UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 
 ---
 
 ## By library
 
-### AbilityBook  (7/24 built)
+### AbilityBook  (10/24 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -99,9 +99,9 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetEldanAugmentationResetData` | `FUN_140748fc0` |  |  |
 | [ ] | `GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | [ ] | `CommitEldanAugmentationSpec` | `FUN_1407492b0` | 1 | AbilityVendor |
-| [ ] | `RespecEldanAugmentations` | `FUN_140749330` | 4 | AbilityAMPs |
-| [ ] | `GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
-| [ ] | `ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
+| [x] | `RespecEldanAugmentations` | `FUN_140749330` | 4 | AbilityAMPs |
+| [x] | `GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
+| [x] | `ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
 | [ ] | `UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 
 ### AccountItemLib  (15/32 built)
@@ -1349,7 +1349,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `is` | `FUN_1406b7990` |  |  |
 
-### PlayerPathLib  (9/34 built)
+### PlayerPathLib  (12/34 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1367,10 +1367,10 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `ExplorerShowHint` | `FUN_1406ef710` | 2 | PathExplorerContent, PathSettlerContent |
 | [ ] | `CanExplorerShowHint` | `FUN_1406ef590` | 1 | PathExplorerContent |
 | [ ] | `ExplorerApplyRelicSpell` | `FUN_1406ef7e0` |  |  |
-| [ ] | `ScientistToggleScanBot` | `FUN_1406ef1f0` | 5 | PathScientistContent, PathTracker |
+| [x] | `ScientistToggleScanBot` | `FUN_1406ef1f0` | 5 | PathScientistContent, PathTracker |
 | [x] | `ScientistHasScanBot` | `FUN_1406ef240` | 7 | PathScientistContent, PathTracker, TargetFrame |
 | [ ] | `ScientistAllGetScanBotProfiles` | `FUN_1406ef2b0` | 1 | PathScientistContent |
-| [ ] | `ScientistGetScanBotProfile` | `FUN_1406ef450` | 5 | PathScientistContent |
+| [x] | `ScientistGetScanBotProfile` | `FUN_1406ef450` | 5 | PathScientistContent |
 | [ ] | `ScientistSetScanBotProfile` | `FUN_1406ef4d0` | 1 | PathScientistContent |
 | [ ] | `ScientistGetScanBotUnit` | `FUN_1406ef540` | 2 | PathScientistContent, TargetFrame |
 | [ ] | `GetSettlerHubValues` | `FUN_1406ef8d0` | 2 | BuildMap, PathSettlerContent |
@@ -1378,7 +1378,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetCurrentSettlerInfrastructure` | `FUN_1406effe0` |  |  |
 | [ ] | `GetInfrastructureStatusForMission` | `FUN_1406f0270` | 3 | PathSettlerContent, PathTracker |
 | [x] | `GetPlayerPathType` | `FUN_1406f0740` | 28 | BuildMap, FloatText, Nameplates, OptionsInterface, PathScientistContent, PathTracker, +6 |
-| [ ] | `PathAction` | `FUN_1406f0780` | 8 | PathExplorerContent, PathSettlerContent, PathTracker |
+| [x] | `PathAction` | `FUN_1406f0780` | 8 | PathExplorerContent, PathSettlerContent, PathTracker |
 | [ ] | `PathAction2` | `FUN_1406f07c0` |  |  |
 | [ ] | `SetScannerName` | `FUN_1406f0800` | 1 | PathScientistContent |
 | [ ] | `GetScannerName` | `FUN_1406f08c0` | 3 | PathScientistContent |
