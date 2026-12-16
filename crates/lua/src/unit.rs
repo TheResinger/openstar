@@ -434,6 +434,12 @@ pub struct Units {
     pub(crate) challenge_tables: crate::challenge::ChallengeTables,
     /// The universal schematics' materials (`DAT_140c65b90 + 0xB0`, `crate::crafting`).
     pub(crate) crafting_tables: crate::crafting::CraftingTables,
+    /// The profession manager (world `+0x1698`) and the current craft (`crate::tradeskill`).
+    pub(crate) professions: RefCell<crate::tradeskill::Professions>,
+    /// The datacube manager's static rows (`DAT_140c659b0`, `crate::datacube`).
+    pub(crate) datacube_tables: crate::datacube::DatacubeTables,
+    /// The datacube manager's progress (`+0x3f0`, `+0x410`, `+0x430`).
+    pub(crate) datacubes: RefCell<crate::datacube::DatacubeProgress>,
     /// The resource conversions (`DAT_140c659c8`, `crate::resource_conversion`).
     pub(crate) resource_conversions: crate::resource_conversion::ResourceConversions,
     /// The Primal Matrix node store (`DAT_140c65a50`) and reward rows (`crate::primal_matrix`).
@@ -519,6 +525,8 @@ pub enum ClientRequest {
     SetKeySet(openstar_wire::SetCurrentInputKeySet),
     /// 0x0400, from `GameLib.ConfirmPartialUnlock` (`FUN_1404528b0`).
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
+    /// 0x0857, from `CraftingLib.LearnTradeskill` (`FUN_140593db0`).
+    TradeskillLearn(openstar_wire::TradeskillLearn),
 }
 
 impl Units {
@@ -635,6 +643,9 @@ impl Units {
             reward_tracks: RefCell::default(),
             challenge_tables: Default::default(),
             crafting_tables: Default::default(),
+            professions: RefCell::default(),
+            datacube_tables: Default::default(),
+            datacubes: RefCell::default(),
             resource_conversions: Default::default(),
             primal_matrix: Default::default(),
             primal_matrix_ranks: RefCell::default(),
