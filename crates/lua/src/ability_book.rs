@@ -14,12 +14,26 @@
 //! - The current tier ignores the override map at world `+0x1460`, and the player's override spells
 //!   (`FUN_1403acd90` -> `FUN_1405a5b90`) are not applied.
 //! - The texts are given raw; the client passes the descriptions through `FUN_1400b7660`.
+//!
+//! The AMP respec natives (state and cost in `crate::ability`):
+//! - `GetEldanAugmentationRespecCost(eType, nId)` (`FUN_140749450`): `false` with no player or `eType >= 3`, else
+//!   the cost `FUN_1403d16c0` (`GameFormula` 1118 and 1190 over the current spec's committed AMPs).
+//! - `RespecEldanAugmentations(eType, nId)` (`FUN_140749330`): `false` with no player, the player in combat (unit
+//!   `+0x2ac`), `FUN_1403bb8d0` true, `eType > 2`, or an unknown category (`Section`) or AMP (`Single`); else
+//!   `FUN_1403d1610` (a free respec undoes the pending AMPs locally and fires `CharacterEldanAugmentationsUpdated`,
+//!   a paid one sends 0x0151 RespecAmps) and `true`.
+//! - `ClearCachedEldanAugmentationSpec()` (`0x140749550`): `false` with no player or in combat, else empties the
+//!   pending AMPs (`world + 0x6EB8 = 0`) and `true`.
+//!
+//! **PROVISIONAL**: `FUN_1403bb8d0` (`GameFormula` 1054 `dataint0` non-zero and found among the player's
+//! `+0x15C0` entries, likely an active spell or buff) is taken as false.
 
 use mlua::{Lua, Table, Value};
 
 use crate::ability::SPECS;
 use crate::buff::LuaSpell;
 use crate::module::ApiModule;
+use crate::costume::int_arg;
 use crate::unit::{units, Units};
 
 /// `Spell.CodeEnumSpellTag.DoesNotUseSpecIndex`: such an ability has one spec record, not four (`FUN_1403ba550`).
@@ -118,9 +132,51 @@ impl ApiModule for AbilityBookLib {
         )?;
         // `0x140748ea0`: how many of the four action sets have bit 0 of their 0x019D flags (`world + 0x1448`).
         t.set("GetNumUnlockedSpecs", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.unlocked_specs())))?)?;
+        // FUN_140749450: both arguments read as integers (`FUN_1400f26a0`).
+        t.set(
+            "GetEldanAugmentationRespecCost",
+            lua.create_function(|lua, (kind, id): (Value, Value)| {
+                let kind = int_arg(lua, kind, 0, "GetEldanAugmentationRespecCost")?;
+                let id = int_arg(lua, id, 0, "GetEldanAugmentationRespecCost")?;
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(Value::Boolean(false)) };
+                if kind as u32 >= 3 {
+                    return Ok(Value::Boolean(false));
+                }
+                Ok(Value::Number(f64::from(u.amp_respec_cost(kind as u32, id as u32) as i32)))
+            })?,
+        )?;
+        // FUN_140749330.
+        t.set(
+            "RespecEldanAugmentations",
+            lua.create_function(|lua, (kind, id): (Value, Value)| {
+                let kind = int_arg(lua, kind, 0, "RespecEldanAugmentations")? as u32;
+                let id = int_arg(lua, id, 0, "RespecEldanAugmentations")? as u32;
+                let Some(u) = units(lua).filter(|u| player_may_respec(u)) else { return Ok(false) };
+                if !u.amp_respec_target_known(kind, id) {
+                    return Ok(false);
+                }
+                u.respec_amps(kind, id);
+                Ok(true)
+            })?,
+        )?;
+        // 0x140749550.
+        t.set(
+            "ClearCachedEldanAugmentationSpec",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|u| player_may_respec(u)) else { return Ok(false) };
+                u.set_pending_amps(Vec::new());
+                Ok(true)
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "AbilityBook")?;
         Ok(t)
     }
+}
+
+/// A player unit (world `+0x78`) out of combat (unit `+0x2ac`), and `FUN_1403bb8d0` false (**PROVISIONAL**, see
+/// the module docs).
+fn player_may_respec(u: &Units) -> bool {
+    u.player().and_then(|p| u.get(p).map(|p| !p.in_combat)).unwrap_or(false)
 }
 
 /// `GameLib.GetAbilityPoints` (`0x1406feb50`) and `GetTotalAbilityPoints` (`0x1406feb90`), from 0x0169.
