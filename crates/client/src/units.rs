@@ -666,28 +666,65 @@ fn quest_direction_tables(fs: &FileSystem) -> openstar_lua::quest_direction::Que
     out
 }
 
-/// `EldanAugmentation.tbl` (each AMP's `powerCost`, category and required AMP by `ID`) and the
-/// `EldanAugmentationCategory.tbl` ids, for `AbilityBook`'s AMP power and respec natives.
+/// `EldanAugmentation.tbl` (each AMP's `powerCost`, category, required AMP, class, unlock item and category tier by
+/// `ID`) and `EldanAugmentationCategory.tbl` (each category's power categories and tier costs), for `AbilityBook`'s
+/// AMP power, respec and spec validation natives.
 fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
-    use openstar_lua::{AmpRow, AmpTable};
+    use openstar_lua::{AmpCategory, AmpRow, AmpTable};
     let Some(t) = table(fs, ELDAN_AUGMENTATION) else { return AmpTable::default() };
-    let Some([id, cost, category, required]) = columns(
+    let Some([id, cost, category, required, class, unlock, tier]) = columns(
         &t,
         ELDAN_AUGMENTATION,
-        ["ID", "powerCost", "eldanAugmentationCategoryId", "eldanAugmentationIdRequired"],
+        [
+            "ID",
+            "powerCost",
+            "eldanAugmentationCategoryId",
+            "eldanAugmentationIdRequired",
+            "classId",
+            "item2IdUnlock",
+            "categoryTier",
+        ],
     ) else {
         return AmpTable::default();
     };
     let rows = (0..t.row_count).map(|r| {
-        (t.u32(r, id), AmpRow { power_cost: t.u32(r, cost), category_id: t.u32(r, category), required_id: t.u32(r, required) })
+        let row = AmpRow {
+            power_cost: t.u32(r, cost),
+            category_id: t.u32(r, category),
+            required_id: t.u32(r, required),
+            class_id: t.u32(r, class),
+            unlock_item_id: t.u32(r, unlock),
+            category_tier: t.u32(r, tier),
+        };
+        (t.u32(r, id), row)
     });
     let categories = table(fs, ELDAN_AUGMENTATION_CATEGORY)
         .and_then(|c| {
-            let [cid] = columns(&c, ELDAN_AUGMENTATION_CATEGORY, ["ID"])?;
-            Some((0..c.row_count).map(|r| c.u32(r, cid)).collect::<Vec<_>>())
+            let [cid, c0, c1, t20, t21, t30, t31] = columns(
+                &c,
+                ELDAN_AUGMENTATION_CATEGORY,
+                [
+                    "ID",
+                    "eldanAugmentationCategoryIdTier2Category00",
+                    "eldanAugmentationCategoryIdTier2Category01",
+                    "tier2CostAmount00",
+                    "tier2CostAmount01",
+                    "tier3CostAmount00",
+                    "tier3CostAmount01",
+                ],
+            )?;
+            let rows = (0..c.row_count).map(|r| {
+                let row = AmpCategory {
+                    categories: [c.u32(r, c0), c.u32(r, c1)],
+                    tier2_costs: [c.u32(r, t20), c.u32(r, t21)],
+                    tier3_costs: [c.u32(r, t30), c.u32(r, t31)],
+                };
+                (c.u32(r, cid), row)
+            });
+            Some(rows.collect::<Vec<_>>())
         })
         .unwrap_or_default();
-    AmpTable::new(rows, categories)
+    AmpTable::with_categories(rows, categories)
 }
 
 /// `Prerequisite.tbl` by `ID`, for the prerequisite checker (`openstar_lua::prerequisite`).

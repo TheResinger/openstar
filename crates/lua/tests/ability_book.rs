@@ -155,7 +155,8 @@ fn ability_info_is_nil_with_no_player() {
 /// spec 0, for a level `level` player.
 fn respec_runtime(level: u32) -> (LuaRuntime, Rc<Units>) {
     use openstar_lua::openstar_wire::{AmpList, RegisterWorldUnit};
-    let row = |power_cost, category_id, required_id| AmpRow { power_cost, category_id, required_id };
+    let row =
+        |power_cost, category_id, required_id| AmpRow { power_cost, category_id, required_id, ..Default::default() };
     let table = AmpTable::new([(10, row(2, 1, 0)), (11, row(3, 1, 10)), (12, row(4, 2, 11)), (13, row(5, 2, 0))], [1, 2]);
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_amp_table(table));
     units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));

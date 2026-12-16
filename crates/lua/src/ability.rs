@@ -6,10 +6,35 @@
 //! 0x01A0 AbilityBook and 0x017B AbilityUpdate). A cast names the ability by its index in the list
 //! (0x009A CastAbilitySlot, 0x04DB AbilityButton); the `Spell4` row it runs is the ability at its tier
 //! in the current spec (`FUN_1405a4b80` -> `FUN_1403bad30`).
+//!
+//! The Limited Action Set edits the ability windows stage before committing them with 0x00B1
+//! RequestActionSetChanges (`crate::action_set`) are kept here too:
+//! - The staged tiers (`world + 0x1458`, `Spell4Base` id -> tier, in id order) and the staged available points
+//!   (`world + 0x6DDC`, -1 when nothing is staged), from `AbilityBook.UpdateSpellTier` (`FUN_140748390`, the stager
+//!   `FUN_1403bb340` and the cost delta `FUN_1403bb2b0`) and emptied by `ClearCachedLASUpdates` (`FUN_140748630`).
+//!   0x0169 AbilityPoints moves the staged points by the change in the unspent points, clamped to `0..=total`.
+//! - The pending AMPs (`world + 0x6EB0`), from `AbilityBook.UpdateEldanAugmentationSpec` (`FUN_1407495c0` ->
+//!   `FUN_1403d1b10`), which keeps an AMP only when the spec with it passes the AMP spec validation
+//!   (`FUN_1403d02a0`, [`Units::validate_amp_spec`]).
+//!
+//! **PROVISIONAL** in the staging:
+//! - The tier's level requirement (`FUN_1403bb040`: the class spell level and its prerequisite, the path level, or
+//!   `DAT_140c65b70 + 0x4f0[tier]` against the player's level) is taken as met.
+//! - The player's override spells (`FUN_1403acd90`) are not modelled: the ability's tier-1 `Spell4` row stands for
+//!   the player's spell.
+//! - The Ability Book record's cost per tier (`+0x18`) is read from each tier's `Spell4.abilityPointCost`; a tier
+//!   the ability does not have costs 0.
+//! - In the AMP validation, the required-AMP check (`FUN_1403d5640`) is taken as set inclusion (every
+//!   `eldanAugmentationIdRequired` among the spec's AMPs), and a rejected AMP removes the first pending entry equal
+//!   to it (`FUN_140334370`'s position argument is lost in the decompile).
+//! - In 0x00B1's staged tiers (`FUN_1403bb480`), the record's spell (`+4`) is read as the ability's `Spell4` row at
+//!   the record's tier, and `FUN_1403d8c10(spell) == 0` is taken as true.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use openstar_wire::{AbilityButton, AnyMessage, CastAbilitySlot, RespecAmps};
+use openstar_wire::{
+    AbilityButton, ActionSetTierRequest, AnyMessage, CastAbilitySlot, RequestActionSetChanges, RespecAmps,
+};
 
 use crate::ui_event::EventArg;
 use crate::unit::{ClientRequest, Units};
@@ -56,9 +81,15 @@ pub(crate) struct Abilities {
     amp_bonus: i16,
     /// `world + 0x6E70 + spec * 0x10`: the committed AMPs (`EldanAugmentation` ids) per spec, from 0x01A3 AmpList.
     amps: [Vec<u16>; SPECS],
-    /// `world + 0x6EB0` / `+0x6EB8`: the staged (uncommitted) AMPs of the current spec. Nothing stages them yet
-    /// (`AbilityBook.UpdateEldanAugmentationSpec` is not built), so this stays empty outside tests.
+    /// `world + 0x6EB0` / `+0x6EB8`: the staged (uncommitted) AMPs of the current spec, from
+    /// `AbilityBook.UpdateEldanAugmentationSpec`.
     pending_amps: Vec<u16>,
+    /// `world + 0x6DF0` / `+0x6DF4`: the unlocked AMPs (`EldanAugmentation` ids), from 0x025E `unlocked_amp_ids`.
+    unlocked_amps: Vec<u16>,
+    /// `world + 0x1458`: the staged ability tiers by `Spell4Base` id.
+    staged_tiers: BTreeMap<u32, u8>,
+    /// `world + 0x6DDC`: the staged available points, `None` for the client's -1 (nothing staged).
+    staged_points: Option<u32>,
     /// `EldanAugmentation.tbl` and `EldanAugmentationCategory.tbl`.
     amp_table: AmpTable,
     /// `world + 0x10C0`: whether each of the nine shortcut bars (`ActionSetLib.CodeEnumShortcutSet`) is shown,
@@ -119,6 +150,8 @@ impl Units {
                 a.amp_bonus = m.unknown_a6;
                 // `+0xa4`: the current spec (`world + 0x6DEC`, `0x1403b6092`).
                 a.spec = m.unknown_a4;
+                // `+0xe4` / `+0xe8`: the unlocked AMPs (`world + 0x6DF0` / `+0x6DF4`).
+                a.unlocked_amps = m.words_e8.clone();
                 // `+0x500`: the character's entitlements (`crate::entitlement`).
                 self.load_character_entitlements(&m.records_500);
                 // `+0xf0`: the supply satchel (world `+0x148`, `crate::tradeskill`).
@@ -178,8 +211,15 @@ impl Units {
                 }
             }
             AnyMessage::ActionSet(_) => {}
-            // FUN_1403b95c0. The staged count (`+0x6DDC`) it also adjusts is not kept: nothing stages edits yet.
-            AnyMessage::AbilityPoints(m) => a.points = (m.available_points, m.total_points),
+            // FUN_1403b95c0: a staged count (`+0x6DDC`) moves by the change in the unspent points, clamped to
+            // `0..=total` (`spec/protocol/0x0169-AbilityPoints.md`).
+            AnyMessage::AbilityPoints(m) => {
+                if let Some(staged) = a.staged_points {
+                    let moved = i64::from(staged) + i64::from(m.available_points) - i64::from(a.points.0);
+                    a.staged_points = Some(moved.clamp(0, i64::from(m.total_points)) as u32);
+                }
+                a.points = (m.available_points, m.total_points);
+            }
             AnyMessage::AmpPowerUpdate(m) => a.amp_bonus = m.power_bonus,
             // FUN_1403d1c60: replaces the spec's list and clears the pending additions.
             AnyMessage::AmpList(m) if usize::from(m.spec_index) < SPECS => {
@@ -349,22 +389,57 @@ pub struct AmpRow {
     pub category_id: u32,
     /// `eldanAugmentationIdRequired`: the AMP this one needs.
     pub required_id: u32,
+    /// `classId` (row `+0x0c`): the class the AMP is for.
+    pub class_id: u32,
+    /// `item2IdUnlock` (row `+0x1c`): non-zero for an AMP the player must unlock (0x025E's unlocked AMPs).
+    pub unlock_item_id: u32,
+    /// `categoryTier` (row `+0x24`): 0, 1 or 2.
+    pub category_tier: u32,
 }
 
-/// The AMP tables: `EldanAugmentation` rows by id, the `EldanAugmentationCategory` ids (`FUN_1401fd360`) and each
+/// One `EldanAugmentationCategory.tbl` row: the categories a tier-0 AMP's power counts toward and the power a
+/// category's tier 2 and tier 3 AMPs need there (`FUN_1403d02a0`). A second category (`...Category01` non-zero)
+/// makes it a hybrid one; no row of build 16042 has one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AmpCategory {
+    /// `eldanAugmentationCategoryIdTier2Category00` / `...Category01` (row `+0x04` / `+0x08`).
+    pub categories: [u32; 2],
+    /// `tier2CostAmount00` / `tier2CostAmount01` (row `+0x0c` / `+0x10`).
+    pub tier2_costs: [u32; 2],
+    /// `tier3CostAmount00` / `tier3CostAmount01` (row `+0x14` / `+0x18`).
+    pub tier3_costs: [u32; 2],
+}
+
+impl AmpCategory {
+    fn hybrid(&self) -> bool {
+        self.categories[1] != 0
+    }
+}
+
+/// The AMP tables: `EldanAugmentation` rows by id, the `EldanAugmentationCategory` rows (`FUN_1401fd360`) and each
 /// AMP's dependents (`FUN_14079b380`).
 #[derive(Debug, Clone, Default)]
 pub struct AmpTable {
     rows: HashMap<u32, AmpRow>,
-    categories: HashSet<u32>,
+    categories: HashMap<u32, AmpCategory>,
     dependents: HashMap<u32, Vec<u32>>,
 }
 
 impl AmpTable {
-    /// The table from its rows and the category ids. **PROVISIONAL**: the dependents map (`DAT_140c65a30 + 0x30`,
+    /// The table from its rows and the category ids, each category counting toward itself with no tier costs.
+    pub fn new(rows: impl IntoIterator<Item = (u32, AmpRow)>, categories: impl IntoIterator<Item = u32>) -> AmpTable {
+        let categories =
+            categories.into_iter().map(|id| (id, AmpCategory { categories: [id, 0], ..Default::default() }));
+        AmpTable::with_categories(rows, categories)
+    }
+
+    /// The table from its rows and the category rows. **PROVISIONAL**: the dependents map (`DAT_140c65a30 + 0x30`,
     /// read by `FUN_14079b380`) is taken to list, for each AMP, the AMPs whose `eldanAugmentationIdRequired` names
     /// it; the client's builder of that map was not traced.
-    pub fn new(rows: impl IntoIterator<Item = (u32, AmpRow)>, categories: impl IntoIterator<Item = u32>) -> AmpTable {
+    pub fn with_categories(
+        rows: impl IntoIterator<Item = (u32, AmpRow)>,
+        categories: impl IntoIterator<Item = (u32, AmpCategory)>,
+    ) -> AmpTable {
         let rows: HashMap<u32, AmpRow> = rows.into_iter().collect();
         let mut dependents: HashMap<u32, Vec<u32>> = HashMap::new();
         for (&id, row) in &rows {
@@ -376,6 +451,11 @@ impl AmpTable {
             list.sort_unstable();
         }
         AmpTable { rows, categories: categories.into_iter().collect(), dependents }
+    }
+
+    /// Whether the table has AMP `id`.
+    pub(crate) fn has(&self, id: u32) -> bool {
+        self.rows.contains_key(&id)
     }
 
     fn power_cost(&self, id: u32) -> i16 {
@@ -446,7 +526,7 @@ impl Units {
         match kind {
             RESPEC_FULL => i32::from(self.amp_power_in_category(0)).wrapping_mul(mult) as u32,
             RESPEC_SECTION => {
-                if !self.abilities.borrow().amp_table.categories.contains(&id) {
+                if !self.abilities.borrow().amp_table.categories.contains_key(&id) {
                     return 0;
                 }
                 i32::from(self.amp_power_in_category(id)).wrapping_mul(mult) as u32
@@ -474,7 +554,7 @@ impl Units {
         let a = self.abilities.borrow();
         match kind {
             RESPEC_FULL => true,
-            RESPEC_SECTION => a.amp_table.categories.contains(&id),
+            RESPEC_SECTION => a.amp_table.categories.contains_key(&id),
             RESPEC_SINGLE => a.amp_table.rows.contains_key(&id),
             _ => false,
         }
@@ -517,8 +597,326 @@ impl Units {
         self.abilities.borrow().pending_amps.clone()
     }
 
-    /// Replaces the staged AMPs; stands in for `AbilityBook.UpdateEldanAugmentationSpec` until it is built.
+    /// Replaces the staged AMPs (`world + 0x6EB0`) without validating them.
     pub fn set_pending_amps(&self, ids: Vec<u16>) {
         self.abilities.borrow_mut().pending_amps = ids;
+    }
+}
+
+/// `CodeEnumLimitedActionSetResult` values the AMP spec validation (`FUN_1403d02a0`) answers.
+pub(crate) mod amp_result {
+    pub const OK: u32 = 1;
+    pub const UNKNOWN_CLASS_ID: u32 = 4;
+    pub const NOT_ENOUGH_POWER: u32 = 31;
+    pub const LOCKED_INLAID: u32 = 32;
+    pub const LOCKED_CATEGORY_TIER: u32 = 33;
+    pub const INVALID_SERIES: u32 = 34;
+    pub const INVALID_ID: u32 = 35;
+    pub const INVALID_CATEGORY_ID: u32 = 36;
+    pub const INVALID_CATEGORY_TIER: u32 = 37;
+}
+
+/// `GameFormula` 942 (0x3AE): its `datafloat01` (row `+0x1c`) splits a hybrid category's AMP power between its two
+/// categories.
+const AMP_FORMULA: u32 = 942;
+/// The class `FUN_1403d02a0` checks the AMPs against with no player unit.
+const NO_PLAYER_CLASS: u32 = 0x17;
+/// A staged tier at or past this is dropped (`FUN_1403bb340`, `FUN_1403bb480`).
+const TIER_LIMIT: u8 = 10;
+
+/// The Limited Action Set edits: staged tiers and AMPs, and the 0x00B1 commit.
+impl Units {
+    /// The record's cost of `tier` (`+0x18[tier]`): the tier's `Spell4.abilityPointCost` (`FUN_1403ba550`), 0 for a
+    /// tier the ability does not have (**PROVISIONAL**).
+    fn tier_point_cost(&self, base_id: u32, tier: u8) -> u32 {
+        if tier == 0 {
+            return 0;
+        }
+        self.spells.spell4_for(base_id, tier).and_then(|id| self.spells.get(id)).map_or(0, |s| s.ability_point_cost)
+    }
+
+    /// `FUN_1403bb2b0(record, a, b)`: the points moving from tier `a` to `b` gives back (negative: costs). Up from a
+    /// non-zero tier costs tiers `a + 1 ..= b`; down refunds tiers `a`, `a - 1`, .. above `b`, never tier 1.
+    fn tier_points_delta(&self, base_id: u32, a: u8, b: u8) -> i32 {
+        if a < b && a != 0 && b > 1 {
+            let cost = (a + 1..=b).fold(0u32, |sum, t| sum.wrapping_add(self.tier_point_cost(base_id, t)));
+            (cost as i32).wrapping_neg()
+        } else if b < a && a > 1 {
+            let mut t = a;
+            let mut refund = 0u32;
+            while t > b && t > 1 {
+                refund = refund.wrapping_add(self.tier_point_cost(base_id, t));
+                t -= 1;
+            }
+            refund as i32
+        } else {
+            0
+        }
+    }
+
+    /// Whether `EldanAugmentation.tbl` has AMP `id`.
+    pub(crate) fn has_amp(&self, id: u32) -> bool {
+        self.abilities.borrow().amp_table.has(id)
+    }
+
+    /// The staged tier of `base_id` (`world + 0x1458`), if any.
+    pub fn staged_tier(&self, base_id: u32) -> Option<u8> {
+        self.abilities.borrow().staged_tiers.get(&base_id).copied()
+    }
+
+    /// `FUN_1403bb340`: stages tier `new` of `base_id`, for a tier below 10 of an ability with a record in the
+    /// current spec. Staging the record's own tier over a staged one removes the entry. The staged points start
+    /// from the unspent ones and move by the cost delta, truncated to a signed byte; the sum is compared unsigned
+    /// with the total, so one that goes below 0 wraps and is clamped to the total.
+    pub(crate) fn stage_tier(&self, base_id: u32, new: u8) {
+        if new >= TIER_LIMIT {
+            return;
+        }
+        let Some(record) = crate::ability_book::record_tier(self, base_id) else { return };
+        let old = {
+            let mut a = self.abilities.borrow_mut();
+            let old = a.staged_tiers.get(&base_id).copied();
+            match old {
+                Some(_) if new == record => {
+                    a.staged_tiers.remove(&base_id);
+                }
+                _ => {
+                    a.staged_tiers.insert(base_id, new);
+                }
+            }
+            old.unwrap_or(record)
+        };
+        let delta = self.tier_points_delta(base_id, old, new) as i8;
+        let mut a = self.abilities.borrow_mut();
+        let staged = a.staged_points.unwrap_or(a.points.0);
+        a.staged_points = Some(((staged as i32).wrapping_add(i32::from(delta)) as u32).min(a.points.1));
+    }
+
+    /// `FUN_140748390` past the LAS guard: `Some(false)` where the native answers `false`, `None` where it returns
+    /// nothing.
+    pub(crate) fn update_spell_tier(&self, base_id: u32, new: u8) -> Option<bool> {
+        // FUN_1403acd90 on the tier-1 spell (override spells not modelled), then FUN_1404823c0: one of its
+        // `Spell4.spell4TagId00..04` (descriptor `+0x198`) is 1, 2 or 7.
+        let Some(spell) = self.spells.spell4_for(base_id, 1).and_then(|id| self.spells.get(id)) else {
+            return Some(false);
+        };
+        if !spell.cooldown_reducible() || !crate::ability_book::known_in_current_spec(self, base_id) {
+            return Some(false);
+        }
+        let Some(record) = crate::ability_book::record_tier(self, base_id) else {
+            self.stage_tier(base_id, new);
+            return None;
+        };
+        let cur = self.staged_tier(base_id).filter(|&t| t != 0).unwrap_or(record);
+        if new == cur {
+            return Some(false);
+        }
+        if new < cur {
+            self.stage_tier(base_id, new);
+            return None;
+        }
+        // FUN_1403bb040, the tier's level requirement: **PROVISIONAL**, taken as met.
+        if base_id == 0 || self.spells.spell4_for(base_id, new).is_none() {
+            return Some(false);
+        }
+        let mut avail = {
+            let a = self.abilities.borrow();
+            a.staged_points.unwrap_or(a.points.0)
+        };
+        if avail == 0 {
+            return Some(false);
+        }
+        // As far up as the points reach.
+        let mut target = new;
+        for t in cur + 1..=new {
+            let cost = self.tier_point_cost(base_id, t);
+            if avail < cost {
+                target = t - 1;
+                break;
+            }
+            avail -= cost;
+        }
+        self.stage_tier(base_id, target);
+        None
+    }
+
+    /// `FUN_140748630` past its guard: drops the staged tiers and points.
+    pub(crate) fn clear_staged_tiers(&self) {
+        let mut a = self.abilities.borrow_mut();
+        a.staged_tiers.clear();
+        a.staged_points = None;
+    }
+
+    /// The points `GameLib.GetAbilityPoints` answers: the staged count (`world + 0x6DDC`) while something is
+    /// staged, else the unspent points (`+0x6DD8`).
+    pub(crate) fn shown_ability_points(&self) -> u32 {
+        let a = self.abilities.borrow();
+        a.staged_points.unwrap_or(a.points.0)
+    }
+
+    /// `FUN_1403d1b10`: stages AMP `id` and validates the spec with it. On `Ok` (1) it stays and
+    /// `CharacterEldanAugmentationsUpdated` fires; otherwise it is taken off again (the first pending entry equal
+    /// to it, **PROVISIONAL**) and the validation's result is returned.
+    pub(crate) fn update_amp_spec(&self, id: u16) -> u32 {
+        self.abilities.borrow_mut().pending_amps.push(id);
+        let result = self.validate_amp_spec();
+        if result == amp_result::OK {
+            self.fire("CharacterEldanAugmentationsUpdated", Vec::new());
+            return result;
+        }
+        let mut a = self.abilities.borrow_mut();
+        if let Some(i) = a.pending_amps.iter().position(|&x| x == id) {
+            a.pending_amps.remove(i);
+        }
+        result
+    }
+
+    /// `FUN_1403d02a0`: the AMP spec validation over the current spec's committed AMPs followed by the pending ones,
+    /// as a `CodeEnumLimitedActionSetResult`.
+    pub(crate) fn validate_amp_spec(&self) -> u32 {
+        use amp_result::*;
+        let total = i64::from(self.total_amp_power());
+        let class = self.player().and_then(|p| self.get(p).map(|u| u.class_id)).unwrap_or(NO_PLAYER_CLASS);
+        let f = self.formulas().float(AMP_FORMULA, 1, 0.5);
+        let a = self.abilities.borrow();
+        if a.pending_amps.is_empty() {
+            return OK;
+        }
+        if total < 1 {
+            return NOT_ENOUGH_POWER;
+        }
+        let table = &a.amp_table;
+        let committed = a.amps.get(usize::from(a.spec)).map_or(&[][..], Vec::as_slice);
+        // `spent` by the categories a tier-0 AMP counts toward; the rest by the AMP's own category.
+        let mut spent: BTreeMap<u32, f32> = BTreeMap::new();
+        let mut tier1: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        let mut tier2: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        let mut max_tier: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut required = BTreeSet::new();
+        let mut present = BTreeSet::new();
+        let mut sum = 0i64;
+        for id in committed.iter().chain(&a.pending_amps).map(|&x| u32::from(x)) {
+            let Some(row) = table.rows.get(&id) else { return INVALID_ID };
+            sum += i64::from(row.power_cost);
+            if sum > total {
+                return NOT_ENOUGH_POWER;
+            }
+            if row.class_id != class {
+                return UNKNOWN_CLASS_ID;
+            }
+            if row.unlock_item_id != 0 && !a.unlocked_amps.iter().any(|&x| u32::from(x) == id) {
+                return LOCKED_INLAID;
+            }
+            let Some(cat) = table.categories.get(&row.category_id) else { return INVALID_CATEGORY_ID };
+            let cost = row.power_cost as f32;
+            match row.category_tier {
+                0 if cat.hybrid() => {
+                    *spent.entry(cat.categories[0]).or_default() += cost * f;
+                    *spent.entry(cat.categories[1]).or_default() += cost * f;
+                }
+                0 => *spent.entry(cat.categories[0]).or_default() += cost,
+                tier @ (1 | 2) => {
+                    let set = if tier == 1 { &mut tier1 } else { &mut tier2 };
+                    set.entry(row.category_id).or_default().insert(id);
+                    let m = max_tier.entry(row.category_id).or_default();
+                    *m = (*m).max(tier);
+                }
+                _ => return INVALID_CATEGORY_TIER,
+            }
+            if row.required_id != 0 {
+                required.insert(row.required_id);
+            }
+            present.insert(id);
+        }
+        let spent_in = |spent: &BTreeMap<u32, f32>, c: u32| spent.get(&c).copied().unwrap_or(0.0);
+        let empty = BTreeSet::new();
+        // Each pass walks the categories with a tier 1 or 2 AMP in id order. A: hybrid categories' tier 2 gate, then
+        // their tier 1 AMPs' power split between both categories.
+        for &cat_id in max_tier.keys() {
+            let Some(cat) = table.categories.get(&cat_id) else { return INVALID_ID };
+            if !cat.hybrid() {
+                continue;
+            }
+            let [c0, c1] = cat.categories;
+            if spent_in(&spent, c0) < cat.tier2_costs[0] as f32 || spent_in(&spent, c1) < cat.tier2_costs[1] as f32 {
+                return LOCKED_CATEGORY_TIER;
+            }
+            for amp in tier1.get(&cat_id).unwrap_or(&empty) {
+                let Some(row) = table.rows.get(amp) else { return INVALID_ID };
+                *spent.entry(c0).or_default() += row.power_cost as f32 * f;
+                *spent.entry(c1).or_default() += row.power_cost as f32 * f;
+            }
+        }
+        // B: the other categories' tier 2 gate, then their tier 1 AMPs at full cost.
+        for &cat_id in max_tier.keys() {
+            let Some(cat) = table.categories.get(&cat_id) else { return INVALID_CATEGORY_ID };
+            if cat.hybrid() {
+                continue;
+            }
+            let c0 = cat.categories[0];
+            if spent_in(&spent, c0) < cat.tier2_costs[0] as f32 {
+                return LOCKED_CATEGORY_TIER;
+            }
+            for amp in tier1.get(&cat_id).unwrap_or(&empty) {
+                let Some(row) = table.rows.get(amp) else { return INVALID_ID };
+                *spent.entry(c0).or_default() += row.power_cost as f32;
+            }
+        }
+        // C: hybrid categories with a tier 2 AMP: the tier 3 gate, then their tier 2 AMPs split.
+        for (&cat_id, _) in max_tier.iter().filter(|&(_, &t)| t == 2) {
+            let Some(cat) = table.categories.get(&cat_id) else { return INVALID_CATEGORY_ID };
+            if !cat.hybrid() {
+                continue;
+            }
+            let [c0, c1] = cat.categories;
+            if spent_in(&spent, c0) < cat.tier3_costs[0] as f32 || spent_in(&spent, c1) < cat.tier3_costs[1] as f32 {
+                return LOCKED_CATEGORY_TIER;
+            }
+            for amp in tier2.get(&cat_id).unwrap_or(&empty) {
+                let Some(row) = table.rows.get(amp) else { return INVALID_ID };
+                *spent.entry(c0).or_default() += row.power_cost as f32 * f;
+                *spent.entry(c1).or_default() += row.power_cost as f32 * f;
+            }
+        }
+        // D: the other categories with a tier 2 AMP: the tier 3 gate.
+        for (&cat_id, _) in max_tier.iter().filter(|&(_, &t)| t == 2) {
+            let Some(cat) = table.categories.get(&cat_id) else { return INVALID_CATEGORY_ID };
+            if !cat.hybrid() && spent_in(&spent, cat.categories[0]) < cat.tier3_costs[0] as f32 {
+                return LOCKED_CATEGORY_TIER;
+            }
+        }
+        // FUN_1403d5640: **PROVISIONAL**, every required AMP among the spec's.
+        if required.is_subset(&present) { OK } else { INVALID_SERIES }
+    }
+
+    /// `FUN_1403bb480`'s 0x00B1 RequestActionSetChanges for `slots`: the current spec, the staged tiers of abilities
+    /// whose current-spec record has a non-zero tier (below 10, the record's spell known), and the current spec's
+    /// committed AMPs followed by the pending ones. **PROVISIONAL**: the record's spell (`+4`) is read as the
+    /// ability's `Spell4` row at the record's tier, and `FUN_1403d8c10(spell) == 0` is taken as true.
+    pub(crate) fn action_set_changes(&self, slots: Vec<u32>) -> RequestActionSetChanges {
+        let staged: Vec<(u32, u8)> = self.abilities.borrow().staged_tiers.iter().map(|(&b, &t)| (b, t)).collect();
+        let tiers = staged
+            .into_iter()
+            .filter(|&(base_id, tier)| {
+                let record = crate::ability_book::record_tier(self, base_id).unwrap_or(0);
+                base_id != 0 && record != 0 && tier < TIER_LIMIT && self.spells.spell4_for(base_id, record).is_some()
+            })
+            .map(|(spell4_base_id, tier)| ActionSetTierRequest { spell4_base_id, tier })
+            .collect();
+        let a = self.abilities.borrow();
+        let committed = a.amps.get(usize::from(a.spec)).map_or(&[][..], Vec::as_slice);
+        RequestActionSetChanges {
+            slot_ids: slots,
+            spec_index: a.spec,
+            tiers,
+            amp_ids: committed.iter().chain(&a.pending_amps).copied().collect(),
+        }
+    }
+
+    /// Sends 0x00B1 for `slots` and clears the pending AMPs (`world + 0x6EB8 = 0`); the staged tiers stay.
+    pub(crate) fn request_action_set_changes(&self, slots: Vec<u32>) {
+        let msg = self.action_set_changes(slots);
+        self.push_request(ClientRequest::RequestActionSetChanges(msg));
+        self.abilities.borrow_mut().pending_amps.clear();
     }
 }
