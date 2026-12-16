@@ -308,7 +308,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
-                for id in guild_texts.chain([openstar_lua::friendship::UNKNOWN_REALM_TEXT]) {
+                let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT, openstar_lua::challenge::ACTIVATE_DEAD_ERROR_TEXT];
+                for id in guild_texts.chain(other_texts) {
                     ui_texts.insert(id, text(id));
                 }
             }

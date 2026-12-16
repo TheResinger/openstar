@@ -20,6 +20,25 @@
 //! count a challenge in its zone (`FUN_1404cf010(2, def worldZoneId, fire)`, `zone_completion`; the event only for
 //! the second).
 //!
+//! The requests: `ActivateChallenge(nId)` (`FUN_140710c10`) and `AbandonChallenge(nId)` (`FUN_140710d60`) read the
+//! id as an integer from the top of the stack (`FUN_1400f26a0(L, -1, 0)`, 0 when absent) and send 0x00C5
+//! ChallengeActionRequest `{ challenge_id, action, aux_param: 0 }` (`FUN_1403f4900`, 0x038C selector 3,
+//! `spec/protocol/0x00C5-ChallengeActionRequest.md`) with action 1 / 2. Activating first needs a player unit that is
+//! not dead (`unit + 0x250` / `+0x254`, both set together by `FUN_14045ec90`, kept as `UnitState::dead`); otherwise
+//! it raises generic error 0x39 (`FUN_1403cc530(world, 0x39)`): `GenericError(57, text 0x7F1F8)`, sending nothing.
+//! Abandoning checks nothing. Neither returns anything.
+//!
+//! `GetRewardTrackPoints(eType)` (`FUN_140711110`): `FUN_14079d2f0(type)`, `GameFormula` row 1268's `dataint0` ..
+//! `dataint04` for types 0..4 (0 for any other type or a missing row), times the `(4, 3)` reward property
+//! (`FUN_1403ac060`, 1.0 when absent), in f32 and truncated (`cvttss2si`) to an unsigned integer.
+//!
+//! `ShowHintArrow(nId)` (`FUN_140710ec0` -> `FUN_14048d680`): with a controlled unit (world `+0x6490`) it clears the
+//! current arrow (`FUN_14048d7a0`), looks up the challenge's target (`FUN_14048d940`) and spawns
+//! [`crate::world_state::EXPLORER_ARROW_MODEL`] or [`crate::world_state::DESTINATION_ARROW_MODEL`] there. Kept as
+//! [`Challenges::hint_arrow`], the challenge id, for the host to draw. **PROVISIONAL:** which of the two arrows is
+//! chosen, what happens when the target lookup finds nothing, and the arrow's later updates are not modelled;
+//! nothing draws it yet.
+//!
 //! **PROVISIONAL / not built:** the display tier's later changes
 //! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge messages, the other `ChallengesLib`
 //! natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
@@ -27,11 +46,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use openstar_wire::{AnyMessage, ChallengeEntry};
+use openstar_wire::{AnyMessage, ChallengeActionRequest, ChallengeEntry};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
+
+/// 0x00C5's `action` for `ActivateChallenge`.
+pub const ACTION_ACTIVATE: u8 = 1;
+/// 0x00C5's `action` for `AbandonChallenge`.
+pub const ACTION_ABANDON: u8 = 2;
+
+/// `GameLib.CodeEnumGenericError` 0x39, raised by `ActivateChallenge` with no living player (`FUN_140710c10`).
+pub const ACTIVATE_DEAD_ERROR: i64 = 0x39;
+/// The localized text `FUN_1403cc530` gives generic error 0x39.
+pub const ACTIVATE_DEAD_ERROR_TEXT: u32 = 0x7F1F8;
+
+/// The `GameFormula.tbl` row whose `dataint0` .. `dataint04` are the reward track points per type (`FUN_14079d2f0`).
+pub const REWARD_TRACK_POINTS_FORMULA: u32 = 1268;
+/// The reward property `(property_id, object_id)` that scales them (`FUN_140711110`).
+pub const REWARD_TRACK_POINTS_PROPERTY: (u32, u32) = (4, 3);
 
 /// A challenge definition (`CChallengeDef`, built from a `Challenge.tbl` row by `FUN_14048cb50`), the fields the
 /// built natives read.
@@ -82,6 +116,8 @@ pub struct Challenges {
     tier_goals: BTreeMap<u32, Vec<u32>>,
     /// By wire `challenge_type` (4 bits).
     active: [Option<u32>; 16],
+    /// The challenge whose hint arrow `ShowHintArrow` last showed.
+    hint_arrow: Option<u32>,
 }
 
 impl Challenges {
@@ -93,6 +129,11 @@ impl Challenges {
     /// The running challenge in slot `kind`.
     pub fn active(&self, kind: usize) -> Option<u32> {
         self.active.get(kind).copied().flatten()
+    }
+
+    /// The challenge `ShowHintArrow` last showed the hint arrow of (`FUN_14048d680`), for the host to draw.
+    pub fn hint_arrow(&self) -> Option<u32> {
+        self.hint_arrow
     }
 
     /// The display tier of challenge `id` (`mgr + 0xd0`), 0 when none is recorded.
@@ -451,8 +492,81 @@ impl ApiModule for ChallengesLib {
         crate::catalog::set_library_constants(lua, &t, "ChallengesLib")?;
         t.set("GetActiveChallengeList", lua.create_function(|lua, ()| active_challenge_list(lua))?)?;
         t.set("GetRewardTrackByZone", lua.create_function(|_, zone: Value| reward_track_by_zone(&zone))?)?;
+        t.set(
+            "ActivateChallenge",
+            lua.create_function(|lua, args: MultiValue| challenge_action(lua, args, ACTION_ACTIVATE, "ActivateChallenge"))?,
+        )?;
+        t.set(
+            "AbandonChallenge",
+            lua.create_function(|lua, args: MultiValue| challenge_action(lua, args, ACTION_ABANDON, "AbandonChallenge"))?,
+        )?;
+        t.set(
+            "GetRewardTrackPoints",
+            lua.create_function(|lua, kind: Value| {
+                let kind = crate::costume::int_arg(lua, kind, 0, "GetRewardTrackPoints")?;
+                Ok(units(lua).map_or(0, |u| reward_track_points(&u, kind)))
+            })?,
+        )?;
+        t.set(
+            "ShowHintArrow",
+            lua.create_function(|lua, id: Value| {
+                let id = crate::costume::int_arg(lua, id, 0, "ShowHintArrow")? as u32;
+                if let Some(u) = units(lua) {
+                    u.show_challenge_hint_arrow(id);
+                }
+                Ok(())
+            })?,
+        )?;
         Ok(t)
     }
+}
+
+impl Units {
+    /// `FUN_14048d680(hint_mgr, id)`: with a controlled unit, the current arrow is cleared and challenge `id`'s
+    /// shown. PROVISIONAL: the arrow is kept even when the challenge has no definition or target, as what
+    /// `FUN_14048d940` finding nothing does to it is not traced.
+    pub fn show_challenge_hint_arrow(&self, id: u32) {
+        if self.controlled_unit().is_none() {
+            return;
+        }
+        // FUN_14048d7a0 clears the old arrow; the new one replaces it.
+        self.challenges.borrow_mut().hint_arrow = Some(id);
+    }
+}
+
+/// `FUN_140711110`: the type's points from `GameFormula` row 1268 (`FUN_14079d2f0`), times the `(4, 3)` reward
+/// property, in f32 and truncated to an unsigned integer.
+fn reward_track_points(u: &Units, kind: i32) -> u32 {
+    let points = match kind {
+        0..=4 => u.formulas().int(REWARD_TRACK_POINTS_FORMULA, kind as usize, 0),
+        _ => 0,
+    };
+    let (property, object) = REWARD_TRACK_POINTS_PROPERTY;
+    (u.reward_property_float(property, object) * points as f32) as i64 as u32
+}
+
+/// `ActivateChallenge` / `AbandonChallenge` (`FUN_140710c10` / `FUN_140710d60`): 0x00C5 with `action` for the id on
+/// the top of the stack. Activating needs a living player, else generic error 0x39 is raised and nothing is sent.
+fn challenge_action(lua: &Lua, args: MultiValue, action: u8, native: &str) -> mlua::Result<()> {
+    let id = crate::costume::int_arg(lua, args.into_iter().last().unwrap_or(Value::Nil), 0, native)? as u32;
+    let Some(u) = units(lua) else { return Ok(()) };
+    if action == ACTION_ACTIVATE {
+        let alive = u.player().and_then(|p| u.get(p).map(|s| !s.dead)).unwrap_or(false);
+        if !alive {
+            // FUN_1403cc530(world, 0x39): the error's text through the Apollo event.
+            let text = u.ui_texts.get(&ACTIVATE_DEAD_ERROR_TEXT).cloned().unwrap_or_default();
+            u.fire("GenericError", vec![EventArg::Int(ACTIVATE_DEAD_ERROR), EventArg::Str(text)]);
+            return Ok(());
+        }
+    }
+    // The id goes out in 14 bits (`FUN_14008a210`); the bits above are dropped as the bit writer drops them.
+    // PROVISIONAL: the writer's handling of a wider id is taken from the field width, not traced.
+    u.push_request(ClientRequest::ChallengeAction(ChallengeActionRequest {
+        challenge_id: (id & 0x3fff) as u16,
+        action,
+        aux_param: 0,
+    }));
+    Ok(())
 }
 
 /// `ChallengesLib.GetRewardTrackByZone(idZone)` (`FUN_140711010`): nil for zone 0, else the

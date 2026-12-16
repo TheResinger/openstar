@@ -229,7 +229,7 @@ pub(crate) fn wardrobe_error(u: &Units, data: &ItemData, def: &ItemDef) -> u32 {
 }
 
 /// `FUN_1400f26a0`: a number argument floored to an integer, `default` when it is nil or absent.
-fn int_arg(lua: &Lua, v: Value, default: i32, native: &str) -> mlua::Result<i32> {
+pub(crate) fn int_arg(lua: &Lua, v: Value, default: i32, native: &str) -> mlua::Result<i32> {
     if v.is_nil() {
         return Ok(default);
     }

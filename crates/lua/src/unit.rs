@@ -557,6 +557,8 @@ pub enum ClientRequest {
     GuildInviteRespond(openstar_wire::GuildInviteRespond),
     /// 0x0481, from `GuildLib.Create` (`FUN_14075bd20` -> `FUN_140584490`).
     GuildCreate(openstar_wire::GuildCreate),
+    /// 0x00C5, from `ChallengesLib.ActivateChallenge` / `AbandonChallenge` (`FUN_140710c10` / `FUN_140710d60`).
+    ChallengeAction(openstar_wire::ChallengeActionRequest),
 }
 
 impl Units {
