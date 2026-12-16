@@ -136,7 +136,7 @@ pub use addon::{AddonSource, Toc};
 pub use apollo::{Apollo, ApolloTimerLib};
 pub use color::{ApolloColor, ApolloColorLib};
 pub use error::{Error, Result};
-pub use host::{AddonRecord, AddonStatus, CVar, KeyMods};
+pub use host::{AddonRecord, AddonStatus, CVar, KeyMods, LinkedTable};
 pub use module::ApiModule;
 pub use pregame::{PreGameLib, PreGameRequest};
 pub use stub::stub_object;
