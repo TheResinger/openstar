@@ -36,6 +36,33 @@ const BASE_ADDONS: &[&str] = &["UI/Util"];
 /// ([`crate::user_data::USER_ADDONS`]), minus PreGame, external-tool and options-screen addons and those `Addons.xml`
 /// turns off, `UI/Util` first, then the stock ones by path. **PROVISIONAL** order (module docs).
 pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
+    let mut found = stock_addon_folders(fs);
+    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
+    found.extend(crate::user_data::user_addon_folders());
+    let addons_xml = crate::user_data::AddonsXml::load();
+    found.retain(|folder| {
+        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
+        match openstar_lua::addon::parse_toc(&bytes) {
+            Ok(toc) if toc.front_end_screen || toc.external_tool || toc.options_screen => false,
+            Ok(toc) => {
+                let on = addons_xml.loads(folder, &toc);
+                if !on {
+                    log::info!("{folder}: off in Addons.xml");
+                }
+                on
+            }
+            Err(e) => {
+                log::warn!("{folder}/toc.xml: {e}");
+                false
+            }
+        }
+    });
+    found
+}
+
+/// The game's own addon folders with a `toc.xml`, in archive order: `UI/*` and `UI/Addons/*`, one level each. The
+/// PreGame, external-tool and options addons are still among them (see [`ingame_addon_folders`]).
+pub(crate) fn stock_addon_folders(fs: &FileSystem) -> Vec<String> {
     let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
     let mut block = archive.root_block();
     let (dirs, _) = archive.read_dir(block);
@@ -62,26 +89,6 @@ pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
             }
         }
     }
-    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
-    found.extend(crate::user_data::user_addon_folders());
-    let addons_xml = crate::user_data::AddonsXml::load();
-    found.retain(|folder| {
-        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
-        match openstar_lua::addon::parse_toc(&bytes) {
-            Ok(toc) if toc.front_end_screen || toc.external_tool || toc.options_screen => false,
-            Ok(toc) => {
-                let on = addons_xml.loads(folder, &toc);
-                if !on {
-                    log::info!("{folder}: off in Addons.xml");
-                }
-                on
-            }
-            Err(e) => {
-                log::warn!("{folder}/toc.xml: {e}");
-                false
-            }
-        }
-    });
     found
 }
 

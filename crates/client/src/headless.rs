@@ -176,6 +176,7 @@ commands:
   money                 what the character and the account hold of each currency
   items                 the character's items: location, slot, item id, stack, charges
   addons                in-game addon report
+  unbuilt               the library natives not implemented yet
   lua <code>            run Lua in the in-game UI state
   help                  this text
   quit                  log out and exit";
@@ -807,6 +808,10 @@ impl Session {
             }
             "addons" => match ui {
                 Some(ui) => ui.print_report(true),
+                None => println!("the in-game UI is not loaded"),
+            },
+            "unbuilt" => match ui {
+                Some(ui) => ui.runtime.unbuilt_natives().iter().for_each(|n| println!("unbuilt {n}")),
                 None => println!("the in-game UI is not loaded"),
             },
             "lua" => match ui {

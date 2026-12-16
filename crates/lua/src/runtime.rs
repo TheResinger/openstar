@@ -169,6 +169,19 @@ impl LuaRuntime {
         })
     }
 
+    /// The `Lib.Name` of each native registered as not implemented (`catalog::unimplemented`), sorted, for the
+    /// headless `unbuilt` report. Methods of the object classes are not included.
+    pub fn unbuilt_natives(&self) -> Vec<String> {
+        let mut out = self
+            .lua
+            .app_data_ref::<crate::catalog::UnbuiltNatives>()
+            .map(|u| u.0.borrow().clone())
+            .unwrap_or_default();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Evaluate a chunk and return its values (tests and a future debug
     /// console). Not attributed to any addon.
     pub fn eval(&self, chunk_name: &str, source: &str) -> Result<MultiValue> {

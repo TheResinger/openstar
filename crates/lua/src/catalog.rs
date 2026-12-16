@@ -95,8 +95,19 @@ pub fn set_constants(lua: &Lua, t: &Table, entries: &[(&str, Const)]) -> mlua::R
     Ok(())
 }
 
-/// A native the client registers that is not implemented here: calling it raises an error naming it.
+/// The `Lib.Name` of every native [`unimplemented`] made in a Lua state, in the order they were made.
+#[derive(Debug, Default)]
+pub struct UnbuiltNatives(pub std::cell::RefCell<Vec<String>>);
+
+/// A native the client registers that is not implemented here: calling it raises an error naming it. Its name is
+/// recorded in the state's [`UnbuiltNatives`] (`LuaRuntime::unbuilt_natives`).
 pub fn unimplemented(lua: &Lua, lib: &'static str, name: &'static str, addr: u64) -> mlua::Result<Function> {
+    if lua.app_data_ref::<UnbuiltNatives>().is_none() {
+        lua.set_app_data(UnbuiltNatives::default());
+    }
+    if let Some(u) = lua.app_data_ref::<UnbuiltNatives>() {
+        u.0.borrow_mut().push(format!("{lib}.{name}"));
+    }
     lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<()> {
         Err(mlua::Error::runtime(format!("{lib}.{name} is not implemented (client FUN_{addr:x})")))
     })
