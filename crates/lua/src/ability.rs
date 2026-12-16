@@ -7,12 +7,12 @@
 //! (0x009A CastAbilitySlot, 0x04DB AbilityButton); the `Spell4` row it runs is the ability at its tier
 //! in the current spec (`FUN_1405a4b80` -> `FUN_1403bad30`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use openstar_wire::{AbilityButton, AnyMessage, CastAbilitySlot};
+use openstar_wire::{AbilityButton, AnyMessage, CastAbilitySlot, RespecAmps};
 
 use crate::ui_event::EventArg;
-use crate::unit::Units;
+use crate::unit::{ClientRequest, Units};
 
 /// `ItemLocation.location` of an ability record.
 const ABILITY_LOCATION: u16 = 4;
@@ -56,8 +56,11 @@ pub(crate) struct Abilities {
     amp_bonus: i16,
     /// `world + 0x6E70 + spec * 0x10`: the committed AMPs (`EldanAugmentation` ids) per spec, from 0x01A3 AmpList.
     amps: [Vec<u16>; SPECS],
-    /// `EldanAugmentation.powerCost` by id.
-    amp_costs: HashMap<u16, u32>,
+    /// `world + 0x6EB0` / `+0x6EB8`: the staged (uncommitted) AMPs of the current spec. Nothing stages them yet
+    /// (`AbilityBook.UpdateEldanAugmentationSpec` is not built), so this stays empty outside tests.
+    pending_amps: Vec<u16>,
+    /// `EldanAugmentation.tbl` and `EldanAugmentationCategory.tbl`.
+    amp_table: AmpTable,
     /// `world + 0x10C0`: whether each of the nine shortcut bars (`ActionSetLib.CodeEnumShortcutSet`) is shown,
     /// from 0x016C ActionBarShortcutBar and 0x016B ActionBarShortcutDynamic.
     shortcut_bars: [bool; SHORTCUT_BARS],
@@ -178,9 +181,10 @@ impl Units {
             // FUN_1403b95c0. The staged count (`+0x6DDC`) it also adjusts is not kept: nothing stages edits yet.
             AnyMessage::AbilityPoints(m) => a.points = (m.available_points, m.total_points),
             AnyMessage::AmpPowerUpdate(m) => a.amp_bonus = m.power_bonus,
-            // FUN_1403d1c60: replaces the spec's list (and clears the pending additions, not kept here).
+            // FUN_1403d1c60: replaces the spec's list and clears the pending additions.
             AnyMessage::AmpList(m) if usize::from(m.spec_index) < SPECS => {
                 a.amps[usize::from(m.spec_index)] = m.amp_ids.clone();
+                a.pending_amps.clear();
             }
             AnyMessage::AmpList(_) => {}
             // FUN_1403b9920: a set id of 0 hides the bar; any other shows it. **PROVISIONAL**: the client hides it
@@ -248,9 +252,9 @@ impl Units {
         self.abilities.borrow().shortcut_bars.get(bar).copied().unwrap_or(false)
     }
 
-    /// Sets each AMP's `EldanAugmentation.powerCost`.
-    pub fn with_amp_costs(self, costs: HashMap<u16, u32>) -> Units {
-        self.abilities.borrow_mut().amp_costs = costs;
+    /// Sets the `EldanAugmentation` rows and the `EldanAugmentationCategory` ids.
+    pub fn with_amp_table(self, table: AmpTable) -> Units {
+        self.abilities.borrow_mut().amp_table = table;
         self
     }
 
@@ -278,12 +282,12 @@ impl Units {
     }
 
     /// AMP power left (`FUN_1403cdd00`): the total less the `powerCost` of each AMP committed in the current spec.
-    /// Pending additions (`world + 0x6EB0`) are not kept, so `GetAvailableLockedInPower` answers the same.
+    /// Pending additions (`world + 0x6EB0`) are not counted, so `GetAvailableLockedInPower` answers the same.
     pub(crate) fn available_amp_power(&self) -> i16 {
         let total = self.total_amp_power();
         let a = self.abilities.borrow();
         let Some(amps) = a.amps.get(usize::from(a.spec)) else { return 0 };
-        amps.iter().fold(total, |left, id| left.wrapping_sub(a.amp_costs.get(id).copied().unwrap_or(0) as i16))
+        amps.iter().fold(total, |left, &id| left.wrapping_sub(a.amp_table.power_cost(u32::from(id))))
     }
 
     /// The current spec (`world + 0x6DEC`).
@@ -333,5 +337,188 @@ impl Units {
             target_unit_id,
             pressed,
         })
+    }
+}
+
+/// One `EldanAugmentation.tbl` row (`FUN_1401fd7a0`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AmpRow {
+    /// `powerCost` (row `+0x10`, summed as i16).
+    pub power_cost: u32,
+    /// `eldanAugmentationCategoryId` (row `+0x20`).
+    pub category_id: u32,
+    /// `eldanAugmentationIdRequired`: the AMP this one needs.
+    pub required_id: u32,
+}
+
+/// The AMP tables: `EldanAugmentation` rows by id, the `EldanAugmentationCategory` ids (`FUN_1401fd360`) and each
+/// AMP's dependents (`FUN_14079b380`).
+#[derive(Debug, Clone, Default)]
+pub struct AmpTable {
+    rows: HashMap<u32, AmpRow>,
+    categories: HashSet<u32>,
+    dependents: HashMap<u32, Vec<u32>>,
+}
+
+impl AmpTable {
+    /// The table from its rows and the category ids. **PROVISIONAL**: the dependents map (`DAT_140c65a30 + 0x30`,
+    /// read by `FUN_14079b380`) is taken to list, for each AMP, the AMPs whose `eldanAugmentationIdRequired` names
+    /// it; the client's builder of that map was not traced.
+    pub fn new(rows: impl IntoIterator<Item = (u32, AmpRow)>, categories: impl IntoIterator<Item = u32>) -> AmpTable {
+        let rows: HashMap<u32, AmpRow> = rows.into_iter().collect();
+        let mut dependents: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&id, row) in &rows {
+            if row.required_id != 0 {
+                dependents.entry(row.required_id).or_default().push(id);
+            }
+        }
+        for list in dependents.values_mut() {
+            list.sort_unstable();
+        }
+        AmpTable { rows, categories: categories.into_iter().collect(), dependents }
+    }
+
+    fn power_cost(&self, id: u32) -> i16 {
+        self.rows.get(&id).map_or(0, |r| r.power_cost as i16)
+    }
+
+    /// `FUN_1403cdaa0`: every transitive dependent of `id`, each once. The client recurses into every child; a
+    /// child already collected is not walked again here, so a cycle in the data cannot loop.
+    fn dependents_of(&self, id: u32, out: &mut Vec<u32>) {
+        for &child in self.dependents.get(&id).map_or(&[][..], Vec::as_slice) {
+            if !out.contains(&child) {
+                out.push(child);
+                self.dependents_of(child, out);
+            }
+        }
+    }
+}
+
+/// `GameFormula` 1118 (0x45E): the respec cost multiplier's curve.
+const RESPEC_COST_FORMULA: u32 = 1118;
+/// `GameFormula` 1190 (0x4A6): the single-AMP respec scale.
+const RESPEC_SINGLE_FORMULA: u32 = 1190;
+/// `AbilityBook.CodeEnumAMPRespecType`.
+const RESPEC_FULL: u32 = 0;
+const RESPEC_SECTION: u32 = 1;
+const RESPEC_SINGLE: u32 = 2;
+
+/// An x86 `cvttss2si` to 64 bits: out of range (or NaN) gives `i64::MIN`, where Rust's `as` saturates.
+fn cvtt_i64(x: f32) -> i64 {
+    if x.is_finite() && x.abs() < 9.223_372e18 { x as i64 } else { i64::MIN }
+}
+
+impl Units {
+    /// `FUN_1403cdf50`: whether AMP `id` is committed in `spec` (false past 3). The pending list is searched too
+    /// when `spec` is the current one and `exclude_pending` is false.
+    pub(crate) fn amp_in_spec(&self, id: u32, spec: u8, exclude_pending: bool) -> bool {
+        let a = self.abilities.borrow();
+        let Some(list) = a.amps.get(usize::from(spec)) else { return false };
+        if list.iter().any(|&x| u32::from(x) == id) {
+            return true;
+        }
+        spec == a.spec && !exclude_pending && a.pending_amps.iter().any(|&x| u32::from(x) == id)
+    }
+
+    /// `FUN_1403cde70`: the `powerCost` of the current spec's committed AMPs in `category` (0: all of them).
+    fn amp_power_in_category(&self, category: u32) -> i16 {
+        let a = self.abilities.borrow();
+        let Some(list) = a.amps.get(usize::from(a.spec)) else { return 0 };
+        list.iter()
+            .filter_map(|&id| a.amp_table.rows.get(&u32::from(id)))
+            .filter(|r| category == 0 || r.category_id == category)
+            .fold(0i16, |sum, r| sum.wrapping_add(r.power_cost as i16))
+    }
+
+    /// `FUN_1403d16c0`: the cost of an AMP respec of `kind` (`CodeEnumAMPRespecType`) on `id` (a category for
+    /// `Section`, an AMP for `Single`). The player's level (unit `+0x38`, **PROVISIONAL**: read as the unit's
+    /// level) feeds `GameFormula` 1118's curve.
+    pub fn amp_respec_cost(&self, kind: u32, id: u32) -> u32 {
+        if kind > RESPEC_SINGLE {
+            return 0;
+        }
+        let f = self.formulas();
+        let (f0, f1, f2) =
+            (f.float(RESPEC_COST_FORMULA, 0, 0.117_692), f.float(RESPEC_COST_FORMULA, 1, -4.6), f.float(RESPEC_COST_FORMULA, 2, 4.0));
+        let level = self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0);
+        let curve = (level as f32 + f1).powf(f2) * f0 / (level.wrapping_sub(5) as f32);
+        let mult = (cvtt_i64(curve) as u32 as i32).max(1);
+        match kind {
+            RESPEC_FULL => i32::from(self.amp_power_in_category(0)).wrapping_mul(mult) as u32,
+            RESPEC_SECTION => {
+                if !self.abilities.borrow().amp_table.categories.contains(&id) {
+                    return 0;
+                }
+                i32::from(self.amp_power_in_category(id)).wrapping_mul(mult) as u32
+            }
+            _ => {
+                let spec = self.current_spec();
+                if !self.abilities.borrow().amp_table.rows.contains_key(&id) || !self.amp_in_spec(id, spec, true) {
+                    return 0;
+                }
+                let g = f.float(RESPEC_SINGLE_FORMULA, 0, 1.1);
+                let mut set = vec![id];
+                self.abilities.borrow().amp_table.dependents_of(id, &mut set);
+                let sum = set
+                    .iter()
+                    .filter(|&&x| self.abilities.borrow().amp_table.rows.contains_key(&x) && self.amp_in_spec(x, spec, true))
+                    .fold(0i16, |sum, &x| sum.wrapping_add(self.abilities.borrow().amp_table.power_cost(x)));
+                cvtt_i64(mult as f32 * g * f32::from(sum)) as u32
+            }
+        }
+    }
+
+    /// Whether a respec of `kind` on `id` is well formed: `kind` at most 2, a `Section`'s category and a `Single`'s
+    /// AMP known (`FUN_140749330`).
+    pub(crate) fn amp_respec_target_known(&self, kind: u32, id: u32) -> bool {
+        let a = self.abilities.borrow();
+        match kind {
+            RESPEC_FULL => true,
+            RESPEC_SECTION => a.amp_table.categories.contains(&id),
+            RESPEC_SINGLE => a.amp_table.rows.contains_key(&id),
+            _ => false,
+        }
+    }
+
+    /// `FUN_1403d1610`: a respec with no cost only undoes the pending AMPs in scope (`FUN_1403d1440`) and fires
+    /// `CharacterEldanAugmentationsUpdated`; one with a cost sends 0x0151 RespecAmps for the current spec.
+    pub(crate) fn respec_amps(&self, kind: u32, id: u32) {
+        if self.amp_respec_cost(kind, id) != 0 {
+            self.push_request(ClientRequest::RespecAmps(RespecAmps {
+                spec_index: self.current_spec(),
+                respec_type: kind as u8,
+                id,
+            }));
+            return;
+        }
+        let in_spec = kind == RESPEC_SINGLE && self.amp_in_spec(id, self.current_spec(), false);
+        {
+            let mut a = self.abilities.borrow_mut();
+            let a = &mut *a;
+            match kind {
+                RESPEC_FULL => a.pending_amps.clear(),
+                RESPEC_SECTION => {
+                    let rows = &a.amp_table.rows;
+                    a.pending_amps.retain(|&x| rows.get(&u32::from(x)).is_none_or(|r| r.category_id != id));
+                }
+                RESPEC_SINGLE if in_spec => {
+                    let mut set = vec![id];
+                    a.amp_table.dependents_of(id, &mut set);
+                    a.pending_amps.retain(|&x| !set.contains(&u32::from(x)));
+                }
+                _ => {}
+            }
+        }
+        self.fire("CharacterEldanAugmentationsUpdated", Vec::new());
+    }
+
+    /// The staged AMPs (`world + 0x6EB0`).
+    pub fn pending_amps(&self) -> Vec<u16> {
+        self.abilities.borrow().pending_amps.clone()
+    }
+
+    /// Replaces the staged AMPs; stands in for `AbilityBook.UpdateEldanAugmentationSpec` until it is built.
+    pub fn set_pending_amps(&self, ids: Vec<u16>) {
+        self.abilities.borrow_mut().pending_amps = ids;
     }
 }

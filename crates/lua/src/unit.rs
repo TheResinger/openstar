@@ -559,6 +559,8 @@ pub enum ClientRequest {
     GuildCreate(openstar_wire::GuildCreate),
     /// 0x00C5, from `ChallengesLib.ActivateChallenge` / `AbandonChallenge` (`FUN_140710c10` / `FUN_140710d60`).
     ChallengeAction(openstar_wire::ChallengeActionRequest),
+    /// 0x0151, from `AbilityBook.RespecEldanAugmentations` (`FUN_140749330` -> `FUN_1403d1610`).
+    RespecAmps(openstar_wire::RespecAmps),
 }
 
 impl Units {

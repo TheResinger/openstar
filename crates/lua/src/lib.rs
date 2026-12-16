@@ -145,7 +145,7 @@ pub use vector::Vector3Lib;
 pub use profiler::{AddonStats, FrameSample, Profiler, ProfilerConfig};
 pub use runtime::{LuaRuntime, SavedFile};
 pub use saved_data::{SaveIdentity, SaveLevel};
-pub use ability::Ability;
+pub use ability::{Ability, AmpRow, AmpTable};
 pub use buff::{Buff, LuaSpell};
 pub use combat_state::Cooldown;
 pub use death::{rez_type, DeathState};
