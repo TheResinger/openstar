@@ -84,6 +84,7 @@ const TRADESKILL_TIER: &str = "ClientData://DB/TradeskillTier.tbl";
 const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
 const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
 const TRADESKILL_ACHIEVEMENT_REWARD: &str = "ClientData://DB/TradeskillAchievementReward.tbl";
+const TRADESKILL_MATERIAL: &str = "ClientData://DB/TradeskillMaterial.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
@@ -1359,6 +1360,12 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
 /// ids and `TradeskillAchievementReward.tbl` (`FUN_1405bcf90`, `openstar_lua::tradeskill`).
 fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut openstar_lua::tradeskill::TradeskillTables) {
     use openstar_lua::tradeskill::{TalentTierRow, TierRow, TradeskillDef};
+    // TradeskillMaterial.tbl in table order: the supply satchel's materials (`FUN_14059c630`).
+    if let Some(t) = table(fs, TRADESKILL_MATERIAL) {
+        if let Some([id, item]) = columns(&t, TRADESKILL_MATERIAL, ["ID", "item2IdStatRevolution"]) {
+            out.materials = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, item))).collect();
+        }
+    }
     if let Some(t) = table(fs, TRADESKILL) {
         let axis: [String; 4] = std::array::from_fn(|i| format!("localizedTextIdAxisName{i:02}"));
         if let (Some([id, name, desc, flags, additives]), Some(axis)) = (
@@ -2456,6 +2463,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "raceRequired",
         "faction2IdRequired",
         "prerequisiteId",
+        "requiredItemLevel",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -2479,6 +2487,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             race_required: t.u32(r, c[16]),
             faction_required: t.u32(r, c[17]),
             prerequisite: t.u32(r, c[18]),
+            required_item_level: t.u32(r, c[19]),
         })
         .collect()
 }

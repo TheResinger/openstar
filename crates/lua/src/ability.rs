@@ -118,6 +118,8 @@ impl Units {
                 a.spec = m.unknown_a4;
                 // `+0x500`: the character's entitlements (`crate::entitlement`).
                 self.load_character_entitlements(&m.records_500);
+                // `+0xf0`: the supply satchel (world `+0x148`, `crate::tradeskill`).
+                self.set_supply_satchel(&m.supply_satchel);
                 for item in &m.items {
                     let r = &item.record;
                     a.add(r.location.location, r.location.slot, r.item_id);

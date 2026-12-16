@@ -28,8 +28,12 @@
 //! - `LearnTradeskill(idLearn, idDrop)` (`FUN_140593db0`): sends 0x0857 unless that profession is active.
 //! - `GetSchematicInfo(id)` (`FUN_140599010`) with the coordinate block (`FUN_14059e9a0`).
 //! - `GetCurrentCraft()` (`FUN_14059b2f0`) with the coordinate block (`FUN_1405a0050`).
-//! - `CraftItem(id, itemCatalyst, nCount)` (`FUN_14059bb20` -> `FUN_1405a1970`): the checks of
-//!   `spec/rules/tradeskills.md` §5.1; the station check always fails here (see `at_station`), so it sends nothing.
+//! - `GetAvailablePowerCores(id)` (`FUN_14059c630`): the power cores a circuit board schematic takes, held and in
+//!   the supply satchel.
+//! - The schematic argument of these (`FUN_1405925d0`) is an id or the `Game.ItemData` of a one-use schematic.
+//! - `CraftItem(id, itemCatalyst, nCount)` (`FUN_14059bb20` -> `FUN_1405a1970`): returns nothing and fires
+//!   `CraftingInterrupted` when the craft cannot start; the station check always fails here (see `at_station`),
+//!   so it never sends.
 //!
 //! **PROVISIONAL / not built:** `GetSchematicInfo`'s runecrafting (`FUN_14059ff20`) and circuit board
 //! (`FUN_14059f9c0`: `arStats`, `monMaxCraftingCost`) blocks and `achTier`; `GetCurrentCraft`'s runecrafting cost
@@ -155,14 +159,27 @@ impl ApiModule for CraftingLib {
                 Ok(())
             })?,
         )?;
-        t.set("GetSchematicInfo", lua.create_function(|lua, id: Value| schematic_info(lua, to_u32(&id)))?)?;
+        t.set(
+            "GetSchematicInfo",
+            lua.create_function(|lua, args: MultiValue| schematic_info(lua, schematic_arg(lua, args.front())?))?,
+        )?;
+        t.set(
+            "GetAvailablePowerCores",
+            lua.create_function(|lua, args: MultiValue| available_power_cores(lua, schematic_arg(lua, args.front())?))?,
+        )?;
         t.set("GetCurrentCraft", lua.create_function(|lua, _: MultiValue| current_craft(lua))?)?;
         t.set(
             "CraftItem",
             lua.create_function(|lua, args: MultiValue| {
-                let id = args.front().map_or(0, to_u32);
+                // FUN_14059bb20: no results; `CraftingInterrupted` when FUN_1405a1970 fails.
+                let id = schematic_arg(lua, args.front())?;
                 let count = args.get(2).map_or(1, to_u32).max(1);
-                Ok(craft_item(lua, id, count))
+                if !craft_item(lua, id, count) {
+                    if let Some(u) = units(lua) {
+                        u.fire("CraftingInterrupted", vec![]);
+                    }
+                }
+                Ok(())
             })?,
         )?;
         // FUN_14059b270 / FUN_14059b2b0: the station map's entries for 0x2c and 0x4f; it is never filled here.
@@ -192,6 +209,72 @@ fn to_u32(v: &Value) -> u32 {
         Value::Number(n) => *n as i64 as u32,
         _ => 0,
     }
+}
+
+/// `FUN_1405925d0(L, idx)`: a schematic argument. A `Game.ItemData` names the first one-use schematic keyed by its
+/// item id (`FUN_1405be2c0`, 0 for none); a number is read with `luaL_checkinteger`; nil or none gives 0.
+fn schematic_arg(lua: &Lua, v: Option<&Value>) -> mlua::Result<u32> {
+    let Some(v) = v else { return Ok(0) };
+    if let Some(item) = crate::item::data_id(lua, v) {
+        let u = units(lua);
+        let first = u.as_ref().and_then(|u| u.tradeskill_tables().one_use.get(&item).and_then(|l| l.first().copied()));
+        return Ok(first.unwrap_or(0));
+    }
+    match v {
+        Value::Nil => Ok(0),
+        Value::Integer(_) | Value::Number(_) => Ok(to_u32(v)),
+        Value::String(s) => match s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()) {
+            Some(n) => Ok(n as i64 as u32),
+            None => Err(mlua::Error::runtime("bad argument #1 (number expected, got string)")),
+        },
+        other => Err(mlua::Error::runtime(format!("bad argument #1 (number expected, got {})", other.type_name()))),
+    }
+}
+
+/// `Item2.tbl` `item2CategoryId` 143, the power cores (`FUN_14059c630`).
+const CATEGORY_POWER_CORE: u32 = 0x8f;
+
+/// `FUN_14059c630`: `CraftingLib.GetAvailablePowerCores(schematic)`, the current craft's schematic for 0. Nil
+/// unless the schematic's tradeskill is a circuit board one (`flags & 4`) and its output item exists. Else the
+/// power cores (`item2CategoryId` 143) whose `powerLevel` (`+0x160`) is at most the output's `requiredItemLevel`
+/// (`+0x164`) and whose slot flags (`+0x180`) are 0 or share a bit with the output's: first the items of the
+/// inventory, the bank and the shared realm bank (world `+0xb8`, `+0xd0`, `+0xe8`), then, for each
+/// `TradeskillMaterial.tbl` row below 512 with a supply satchel count, its `item2IdStatRevolution` as a
+/// `Game.ItemData` of that count (`FUN_140415e70`). **PROVISIONAL**: the schematic is looked up among the rows the
+/// tradeskill database keeps, where the client reads `TradeskillSchematic2.tbl` itself (`FUN_140245c00`).
+fn available_power_cores(lua: &Lua, id: u32) -> mlua::Result<Option<Table>> {
+    let Some(u) = units(lua) else { return Ok(None) };
+    let id = if id == 0 { u.current_craft().schematic } else { id };
+    let tables = u.tradeskill_tables();
+    let Some(row) = tables.schematics.get(&id) else { return Ok(None) };
+    let d = crate::item::data(lua);
+    let (Some(def), Some(output)) = (tables.tradeskills.get(&row.tradeskill), d.items.get(&row.output)) else {
+        return Ok(None);
+    };
+    if def.flags & TRADESKILL_CIRCUIT == 0 {
+        return Ok(None);
+    }
+    let fits = |item: u32| {
+        d.items.get(&item).is_some_and(|c| {
+            c.category == CATEGORY_POWER_CORE
+                && c.power_level <= output.required_item_level
+                && (c.slot_flags == 0 || output.slot_flags & c.slot_flags != 0)
+        })
+    };
+    let list = lua.create_table()?;
+    let items = u.items();
+    for location in [INVENTORY_LOCATION, BANK_LOCATION, REALM_BANK_LOCATION] {
+        for i in items.iter().filter(|i| i.location == location && fits(i.item_id)) {
+            list.raw_push(LuaItem::Instance(i.guid))?;
+        }
+    }
+    for &(material, item) in &tables.materials {
+        let count = u.satchel_count(material);
+        if material < 512 && count != 0 && item != 0 && fits(item) {
+            list.raw_push(LuaItem::Stack(item, count))?;
+        }
+    }
+    Ok(Some(list))
 }
 
 /// An item's name (`Item2.tbl` `localizedTextIdName`), "" when the item data lacks it.
@@ -474,24 +557,22 @@ fn current_craft(lua: &Lua) -> mlua::Result<Option<Table>> {
     Ok(Some(t))
 }
 
-/// `FUN_1405a1970`'s checks (`spec/rules/tradeskills.md` §5.1): no craft running, the schematic known (or a
-/// one-use schematic whose `item2IdMaterial00` is owned), its tier reached (unless 0), the station in range. The
-/// station map is never filled here (see [`at_station`]), so nothing is sent and the result is false.
+/// `FUN_1405a1970`, in its order: false while a craft runs (world `+0x1ad0`), for schematic 0 or one without a
+/// `TradeskillSchematic2.tbl` row, and when the station the schematic needs is not in range: an engraving station
+/// (0x4f) for runecrafting (tradeskill 22), a Master Craftsman (0x57) for a one-use `tier` 0 schematic, else a
+/// crafting station (0x2c). The station map is never filled here (see [`at_station`]), so it stops there.
+/// **Not built**: what follows the station check (the output item, the profession, the craft count against
+/// `FUN_1405e47c0`, the materials over scan mask 0x406, the catalyst of a coordinate schematic, then 0x0851 /
+/// 0x0852 or the auto-craft cast, `spec/rules/tradeskills.md` §5.1).
 fn craft_item(lua: &Lua, id: u32, _count: u32) -> bool {
     let Some(u) = units(lua) else { return false };
-    if u.current_craft().schematic != 0 {
+    if u.current_craft().schematic != 0 || id == 0 {
         return false;
     }
     let Some(row) = u.tradeskill_tables().schematics.get(&id).copied() else { return false };
-    let Some(p) = u.profession(row.tradeskill) else { return false };
-    let one_use = row.flags & SCHEMATIC_ONE_USE != 0;
-    let usable = p.known.contains(&id) || (one_use && u.crafting_material_count(row.materials[0]) != 0);
-    if !usable || (row.tier != 0 && row.tier > p.tier) {
-        return false;
-    }
     let station = if row.tradeskill == TRADESKILL_RUNECRAFTING {
         STATION_ENGRAVING
-    } else if row.tier == 0 && one_use {
+    } else if row.flags & SCHEMATIC_ONE_USE != 0 && row.tier == 0 {
         STATION_MASTER_CRAFTSMAN
     } else {
         STATION_CRAFTING

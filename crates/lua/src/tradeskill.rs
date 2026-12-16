@@ -22,10 +22,12 @@
 //! - 0x0854 CraftingCurrentCraft installs the current craft (world `+0x1ad0..`) and fires `CraftingUpdateCurrent`;
 //!   0x0853 CraftingFinish fires `CraftingSchematicComplete(idSchematic, bPass, nEarnedXP, arMaterialReturnedIds,
 //!   idSchematicCrafted, idItemCrafted)` and clears it.
+//! - The supply satchel (world `+0x148`, `spec/rules/tradeskills.md` §4): 0x025E CharacterInitialize's 512 counts,
+//!   then 0x0199 SupplySatchelCount (`FUN_1403c0d70`) per material. Crafting counts a material over the
+//!   inventory, the satchel, the bank and the shared realm bank (scan mask 0x406, `FUN_1403ac840`).
 //!
 //! **PROVISIONAL / not built:** the talent bonuses of 0x084C (`FUN_1405e6140` / `FUN_1405e6300`) are taken as
-//! none: every multiplier is 1 and every additive bonus 0; the supply satchel's counts (scan mask bit 0x40) are
-//! not kept, so materials count only the inventory, the bank and the overflow container; `CraftingSchematicLearned`
+//! none: every multiplier is 1 and every additive bonus 0; `CraftingSchematicLearned`
 //! is fired for every 0x085F (the learn path's own checks are not traced); `CraftingDiscoveryHotCold` is not
 //! fired.
 
@@ -149,6 +151,11 @@ pub struct TradeskillTables {
     pub bonuses: HashSet<u32>,
     /// `TradeskillAchievementReward.tbl`: schematic id -> `achievementId`.
     pub achievement_rewards: HashMap<u32, u32>,
+    /// `TradeskillMaterial.tbl` in table order: `(ID, item2IdStatRevolution)`.
+    pub materials: Vec<(u32, u32)>,
+    /// The one-use schematics (`flags & 4`) by their `item2IdMaterial00`, each list in table order (`+0xB0`,
+    /// read by `FUN_1405be2c0`).
+    pub one_use: HashMap<u32, Vec<u32>>,
 }
 
 impl TradeskillTables {
@@ -160,6 +167,9 @@ impl TradeskillTables {
             }
             if row.flags & SCHEMATIC_AUTO_LEARN != 0 {
                 self.auto_learn.entry(row.tradeskill).or_default().push(id);
+            }
+            if row.flags & SCHEMATIC_ONE_USE != 0 && row.materials[0] != 0 {
+                self.one_use.entry(row.materials[0]).or_default().push(id);
             }
             self.schematics.insert(id, row);
         }
@@ -235,6 +245,8 @@ pub struct Professions {
     /// World `+0x1b38`: the clock (ms) the relearn cooldown ends at, while one runs (`+0x1b34`).
     pub relearn_end: Option<u32>,
     pub craft: CurrentCraft,
+    /// World `+0x148`: the supply satchel's count per `TradeskillMaterial.tbl` id below 512 (empty until 0x025E).
+    pub satchel: Vec<u16>,
 }
 
 impl Professions {
@@ -258,6 +270,24 @@ impl Units {
         &self.crafting_tables.tradeskill
     }
 
+    /// 0x025E CharacterInitialize's `supply_satchel` (`+0xf0`): 512 little-endian counts (world `+0x148`).
+    pub(crate) fn set_supply_satchel(&self, bytes: &[u8; 1024]) {
+        self.professions.borrow_mut().satchel =
+            (0..512).map(|i| u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]])).collect();
+    }
+
+    /// The supply satchel's count of `TradeskillMaterial.tbl` row `material` (world `+0x148`), 0 from 512 up.
+    pub fn satchel_count(&self, material: u32) -> u32 {
+        self.professions.borrow().satchel.get(material as usize).map_or(0, |&n| n.into())
+    }
+
+    /// An item's tradeskill material (its record's `+0x1c8`). **PROVISIONAL**: the first `TradeskillMaterial.tbl`
+    /// row whose `item2IdStatRevolution` is the item, 0 for none.
+    pub fn material_of(&self, item_id: u32) -> u32 {
+        let t = self.tradeskill_tables();
+        t.materials.iter().find(|&&(_, item)| item == item_id && item != 0).map_or(0, |&(id, _)| id)
+    }
+
     /// Takes a profession record into `p`: XP, the active bit, talents and the tier the XP reaches.
     fn take_record(&self, p: &mut Profession, r: &openstar_wire::TradeskillRecord) {
         p.xp = r.xp;
@@ -279,9 +309,23 @@ impl Units {
             .collect()
     }
 
-    /// 0x0856, 0x0860, 0x085F, 0x085E, 0x0861, 0x0854 and 0x0853, else the next message handler.
+    /// 0x0856, 0x0860, 0x085F, 0x085E, 0x0861, 0x0854, 0x0853 and 0x0199, else the next message handler.
     pub(crate) fn apply_tradeskill(&self, msg: &AnyMessage) -> bool {
         match msg {
+            // FUN_1403c0d70: a material row below 512 takes the new count. PROVISIONAL: the `ChannelUpdate_Loot`
+            // it raises on a rise and the inventory signal are not fired.
+            AnyMessage::SupplySatchelCount(m) => {
+                let id = usize::from(m.material_id);
+                let known = self.tradeskill_tables().materials.iter().any(|&(row, _)| row as usize == id);
+                if id < 512 && known {
+                    let mut pr = self.professions.borrow_mut();
+                    if pr.satchel.len() < 512 {
+                        pr.satchel.resize(512, 0);
+                    }
+                    pr.satchel[id] = m.count;
+                }
+                true
+            }
             AnyMessage::ProfessionsLoad(m) => {
                 let mut list = Vec::new();
                 for r in &m.tradeskills {
@@ -425,13 +469,17 @@ impl Units {
         (f0 * (p.tier as f32 + f1).ln() + f3).ceil() as i64
     }
 
-    /// The count of item `item_id` in the containers of scan mask 0x406 (`FUN_1403ac840`): the inventory, the
-    /// bank and the tradeskill overflow container. **PROVISIONAL**: the supply satchel is not counted.
+    /// The count of item `item_id` in the containers of scan mask 0x406 (`FUN_1403ac840`): the inventory (bit 2),
+    /// the supply satchel (bits 0x42), the bank (4) and the shared realm bank (0x400, world `+0xe8`). An item
+    /// counts its stack, 1 when that is 0.
     pub fn crafting_material_count(&self, item_id: u32) -> u32 {
-        self.items()
+        let held: u32 = self
+            .items()
             .iter()
-            .filter(|i| i.item_id == item_id && matches!(i.location, 1 | 2 | 5))
-            .map(|i| i.stack_count)
-            .sum()
+            .filter(|i| i.item_id == item_id && matches!(i.location, 1 | 2 | 10))
+            .map(|i| i.stack_count.max(1))
+            .sum();
+        let material = self.material_of(item_id);
+        held + if material != 0 { self.satchel_count(material) } else { 0 }
     }
 }

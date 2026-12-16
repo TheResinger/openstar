@@ -91,6 +91,7 @@ reference; two data references compare by item id.
 | `+0x158` | `Item2.itemQualityId` |
 | `+0x15c` | `Item2.requiredLevel`, or `1` when it is `0` or `Item2.flags & 1` |
 | `+0x160` | `Item2.powerLevel` |
+| `+0x164` | `Item2.requiredItemLevel` (`puVar4[0x11]` in `FUN_1404445d0`; a crafted item's power core cap, `FUN_14059c630`) |
 | `+0x17c` | the type's `ItemSlot` id when `+0x154 & 0x400`, else `0` |
 | `+0x180` | `ItemSlot.equippedSlotFlags \| Item2.equippedSlotFlags` |
 | `+0x1a0` | `Item2.maxStackCount`, see below |

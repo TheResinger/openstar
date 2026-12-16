@@ -8,8 +8,8 @@ use openstar_lua::crafting::CraftingTables;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, CraftingCurrentCraft, CraftingFinish, ItemAdd, ItemLocation, ItemRecord, ProfessionUpdate,
-    ProfessionsLoad, SchematicAddLearned, SchematicCoordinate, SchematicRemoveLearned, TradeskillRecord,
-    TradeskillRelearnCooldown,
+    ProfessionsLoad, SchematicAddLearned, SchematicCoordinate, SchematicRemoveLearned, SupplySatchelCount,
+    TradeskillRecord, TradeskillRelearnCooldown,
 };
 use openstar_lua::tradeskill::{SchematicRow, TalentTierRow, TierRow, TradeskillDef, TradeskillTables};
 use openstar_lua::{ClientRequest, CraftingLib, ItemData, ItemDef, LuaRuntime, Units};
@@ -115,7 +115,7 @@ fn eval(rt: &LuaRuntime, code: &str) -> String {
 }
 
 fn run(rt: &LuaRuntime, code: &str) -> mlua::MultiValue {
-    rt.eval("t", &format!("local CraftingLib = require('CraftingLib') {code}")).unwrap()
+    rt.eval("t", &format!("local CraftingLib = require('CraftingLib') local Item = require('Item') {code}")).unwrap()
 }
 
 #[test]
@@ -272,8 +272,11 @@ fn learning_sends_0x0857_unless_the_profession_is_active() {
     load(&units, 300);
     run(&rt, "CraftingLib.LearnTradeskill(2, 0)");
     assert!(units.drain_requests().is_empty());
-    // No station is in range, so nothing is crafted.
-    assert_eq!(eval(&rt, "return CraftingLib.CraftItem(100)"), "MultiValue([Boolean(false)])");
+    // No station is in range, so nothing is crafted: no results, and `CraftingInterrupted`.
+    units.drain_ui_events();
+    assert_eq!(eval(&rt, "return CraftingLib.CraftItem(100)"), "MultiValue([])");
+    let names: Vec<&str> = units.drain_ui_events().iter().map(|e| e.name).collect();
+    assert_eq!(names, ["CraftingInterrupted"]);
 }
 
 #[test]
@@ -290,4 +293,110 @@ fn a_learned_schematic_fires_its_event() {
     assert!(units.profession(COOKING).unwrap().known.contains(&OPEN));
     let names: Vec<&str> = units.drain_ui_events().iter().map(|e| e.name).collect();
     assert_eq!(names, ["CraftingSchematicLearned"]);
+}
+
+fn add_item(units: &Units, guid: u64, item_id: u32, location: u16, stack_count: u32) {
+    let item = ItemRecord {
+        item_guid: guid,
+        item_id,
+        location: ItemLocation { location, slot: guid as u32 },
+        stack_count,
+        durability: 1.0,
+        ..ItemRecord::default()
+    };
+    assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+}
+
+fn satchel(units: &Units, material_id: u16, count: u16) {
+    assert!(units.apply(&AnyMessage::SupplySatchelCount(SupplySatchelCount { material_id, count })));
+}
+
+#[test]
+fn materials_count_the_inventory_the_satchel_and_both_banks() {
+    let mut t = tables();
+    t.materials = vec![(6, MATERIAL), (7, 999)];
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_crafting_tables(CraftingTables { tradeskill: t, ..CraftingTables::default() }),
+    );
+    add_item(&units, 1, MATERIAL, 1, 4);
+    add_item(&units, 2, MATERIAL, 2, 0);
+    add_item(&units, 3, MATERIAL, 10, 2);
+    // The tradeskill overflow container (location 5) is not in scan mask 0x406.
+    add_item(&units, 4, MATERIAL, 5, 50);
+    assert_eq!(units.crafting_material_count(MATERIAL), 4 + 1 + 2);
+    satchel(&units, 6, 5);
+    // An id without a TradeskillMaterial row is ignored.
+    satchel(&units, 8, 9);
+    assert_eq!(units.satchel_count(8), 0);
+    assert_eq!(units.crafting_material_count(MATERIAL), 4 + 1 + 2 + 5);
+}
+
+const CIRCUIT: u32 = 7;
+const BOARD: u32 = 200;
+const BLUEPRINT: u32 = 650;
+const OUTPUT: u32 = 700;
+
+/// A circuit board tradeskill whose schematic makes an item taking cores up to level 20 in slot bit 2, and the
+/// cores: one that fits, one above the level, one for another slot, and one kept in the supply satchel.
+fn power_core_setup() -> (Rc<Units>, LuaRuntime) {
+    let mut t = tables();
+    t.tradeskills.insert(CIRCUIT, TradeskillDef { name: "Armorer".into(), flags: 4, ..TradeskillDef::default() });
+    t.materials = vec![(5, 803), (6, 804)];
+    let row = SchematicRow { tradeskill: CIRCUIT, output: OUTPUT, tier: 1, ..SchematicRow::default() };
+    let universal =
+        SchematicRow { tradeskill: CIRCUIT, output: OUTPUT, tier: 0, flags: 4, materials: [BLUEPRINT, 0, 0, 0, 0], ..row };
+    t.index_schematics([(BOARD, row), (BOARD + 1, universal)]);
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_crafting_tables(CraftingTables { tradeskill: t, ..CraftingTables::default() }),
+    );
+    let mut d = items();
+    let core = |id, power_level, slot_flags| ItemDef { id, category: 143, power_level, slot_flags, ..ItemDef::default() };
+    d.items.insert(OUTPUT, ItemDef { id: OUTPUT, required_item_level: 20, slot_flags: 2, ..ItemDef::default() });
+    d.items.insert(BLUEPRINT, ItemDef { id: BLUEPRINT, ..ItemDef::default() });
+    for c in [core(800, 10, 0), core(801, 30, 0), core(802, 10, 4), core(803, 15, 2), core(804, 15, 2)] {
+        d.items.insert(c.id, c);
+    }
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(d));
+    rt.register(CraftingLib).unwrap();
+    rt.register(openstar_lua::ItemLib).unwrap();
+    add_item(&units, 1, 800, 1, 3);
+    add_item(&units, 2, 801, 2, 1);
+    add_item(&units, 3, 802, 10, 1);
+    add_item(&units, 4, BLUEPRINT, 1, 1);
+    satchel(&units, 5, 7);
+    (units, rt)
+}
+
+#[test]
+fn power_cores_fit_the_output_item_and_include_the_satchel() {
+    let (_units, rt) = power_core_setup();
+    let r = eval(
+        &rt,
+        "local t = CraftingLib.GetAvailablePowerCores(200) \
+         return #t, t[1]:GetItemId(), t[1]:GetStackCount(), t[2]:GetItemId(), t[2]:GetStackCount()",
+    );
+    assert_eq!(r, "MultiValue([Integer(2), Integer(800), Integer(3), Integer(803), Integer(7)])");
+    // Not a circuit board schematic, an unknown one, and no current craft.
+    assert_eq!(
+        eval(&rt, "return CraftingLib.GetAvailablePowerCores(100), CraftingLib.GetAvailablePowerCores(999), \
+             CraftingLib.GetAvailablePowerCores()"),
+        "MultiValue([Nil, Nil, Nil])"
+    );
+}
+
+#[test]
+fn a_schematic_argument_may_be_its_item() {
+    let (units, rt) = power_core_setup();
+    // The blueprint's item names its one-use schematic, the first keyed by it.
+    let r = eval(&rt, "local i = Item.GetDataFromId(650) return #CraftingLib.GetAvailablePowerCores(i)");
+    assert_eq!(r, "MultiValue([Integer(2)])");
+    assert_eq!(eval(&rt, "return CraftingLib.GetSchematicInfo(Item.GetDataFromId(650)).nSchematicId"), "MultiValue([Integer(201)])");
+    // An item that keys no schematic is schematic 0.
+    assert_eq!(eval(&rt, "return CraftingLib.GetSchematicInfo(Item.GetDataFromId(800))"), "MultiValue([Nil])");
+    assert!(rt.eval("t", "require('CraftingLib').GetSchematicInfo({})").is_err());
+    drop(units);
 }
