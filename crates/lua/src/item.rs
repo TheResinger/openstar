@@ -97,6 +97,8 @@ pub struct Item2Row {
     pub faction_required: u32,
     /// `prerequisiteId`.
     pub prerequisite: u32,
+    /// `itemDisplayId`.
+    pub item_display: u32,
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
@@ -165,6 +167,9 @@ pub struct ItemDef {
     pub prerequisite: u32,
     /// `+0x19c`: the category's `itemProficiencyId`.
     pub proficiency: u32,
+    /// `+0x184`: the `ItemDisplay` row `Costume:GetCostOfChanges` reads the dye channels of (`FUN_14073faf0`).
+    /// **PROVISIONAL**: taken as `Item2.itemDisplayId`.
+    pub item_display: u32,
     /// The levels block's `+0x90` (`FUN_14040d160`): the category's, family's and type's `vendorMultiplier`
     /// multiplied (1 for a missing row).
     pub vendor_multiplier: f32,
@@ -219,6 +224,7 @@ impl ItemDef {
             faction_required: row.faction_required,
             prerequisite: row.prerequisite,
             proficiency: category.map_or(0, |c| c.proficiency),
+            item_display: row.item_display,
             vendor_multiplier: [category, family, item_type]
                 .iter()
                 .map(|r| r.map_or(1.0, |r| r.vendor_multiplier))
@@ -483,6 +489,9 @@ pub struct ItemInstance {
     pub durability: f32,
     /// Bit 0: soulbound.
     pub flags: u8,
+    /// `item+0x88`: the packed dye word (`ItemRecord.unknown_44`). With bit 31 set, bits 0-9, 10-19 and 20-29 are
+    /// the three channels' `DyeColorRamp.rampIndex` (`FUN_14073f5c0` reads it for `Game.Costume`).
+    pub dyes: u32,
 }
 
 impl ItemInstance {
@@ -496,6 +505,7 @@ impl ItemInstance {
             charges: r.charges,
             durability: r.durability,
             flags: r.flags,
+            dyes: r.unknown_44,
         }
     }
 
@@ -618,7 +628,7 @@ pub(crate) fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
 }
 
 /// The item id a value names: a `Game.ItemData`, or a number (`FUN_140417bf0`).
-fn item_id_of(lua: &Lua, v: &Value) -> Option<u32> {
+pub(crate) fn item_id_of(lua: &Lua, v: &Value) -> Option<u32> {
     match v {
         Value::Integer(i) => u32::try_from(*i).ok(),
         Value::Number(n) => Some(*n as i64 as u32),

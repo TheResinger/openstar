@@ -68,6 +68,8 @@ const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const ELDAN_AUGMENTATION_CATEGORY: &str = "ClientData://DB/EldanAugmentationCategory.tbl";
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
+const DYE_COLOR_RAMP: &str = "ClientData://DB/DyeColorRamp.tbl";
+const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const PREREQUISITE: &str = "ClientData://DB/Prerequisite.tbl";
 const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
 const WORLD_ZONE: &str = "ClientData://DB/WorldZone.tbl";
@@ -237,6 +239,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut crafting = None;
     let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
+    let mut costume_tables = openstar_lua::costume::CostumeTables::default();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
@@ -285,6 +288,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 crafting = Some(crafting_tables(fs, &text));
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
+                costume_tables = costume_table_rows(fs, &text);
                 for id in achievements.iter().flat_map(|(_, r)| r.texts).filter(|&id| id != 0) {
                     achievement_texts.entry(id).or_insert_with(|| text(id));
                 }
@@ -363,6 +367,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
         .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
         .with_class_innates(fs.map(class_innates).unwrap_or_default())
+        .with_costume_tables(costume_tables)
         .with_class_names(class_names)
         .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
         .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
@@ -654,7 +659,36 @@ fn class_names(fs: &FileSystem) -> HashMap<u32, openstar_lua::player_info::Class
     (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect()
 }
 
-/// `Class.tbl`'s innate ability tiers by `ID`, for `GameLib.GetClassInnateAbilitySpells`.
+/// `DyeColorRamp.tbl` (`ID`, `localizedTextIdName`, `rampIndex`, `costMultiplier`, `componentMapEnum`) and
+/// `ItemDisplay.tbl`'s `dyeChannelFlags` by `ID`, for `Game.Costume` (`openstar_lua::costume`).
+fn costume_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::costume::CostumeTables {
+    use openstar_lua::costume::{CostumeTables, DyeRampRow};
+    let mut ramps = HashMap::new();
+    if let Some(t) = table(fs, DYE_COLOR_RAMP) {
+        let cols = ["ID", "localizedTextIdName", "rampIndex", "costMultiplier", "componentMapEnum"];
+        if let Some([id, name, index, cost, map]) = columns(&t, DYE_COLOR_RAMP, cols) {
+            for r in 0..t.row_count {
+                let row = DyeRampRow {
+                    name: text(t.u32(r, name)),
+                    ramp_index: t.u32(r, index),
+                    cost_multiplier: t.f32(r, cost),
+                    component_map: t.u32(r, map),
+                };
+                ramps.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    let mut channels = HashMap::new();
+    if let Some(t) = table(fs, ITEM_DISPLAY) {
+        if let Some([id, flags]) = columns(&t, ITEM_DISPLAY, ["ID", "dyeChannelFlags"]) {
+            channels = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect();
+        }
+    }
+    CostumeTables::new(ramps, channels)
+}
+
+/// `Class.tbl`'s innate ability tiers and `mechanic` by `ID`, for `GameLib.GetClassInnateAbilitySpells`,
+/// `IsSpellSurgeActive` and `IsOverdriveActive`.
 fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInnate> {
     let Some(t) = table(fs, CLASS) else { return HashMap::new() };
     let Some(c) = columns(
@@ -671,6 +705,7 @@ fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInn
             "prerequisiteIdInnateAbility00",
             "prerequisiteIdInnateAbility01",
             "prerequisiteIdInnateAbility02",
+            "mechanic",
         ],
     ) else {
         return HashMap::new();
@@ -678,7 +713,8 @@ fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInn
     (0..t.row_count)
         .map(|r| {
             let three = |at: usize| [t.u32(r, c[at]), t.u32(r, c[at + 1]), t.u32(r, c[at + 2])];
-            (t.u32(r, c[0]), openstar_lua::innate::ClassInnate::from_row(three(1), three(4), three(7)))
+            let innate = openstar_lua::innate::ClassInnate::from_row(three(1), three(4), three(7));
+            (t.u32(r, c[0]), innate.with_mechanic(t.u32(r, c[10])))
         })
         .collect()
 }
@@ -2590,6 +2626,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "faction2IdRequired",
         "prerequisiteId",
         "requiredItemLevel",
+        "itemDisplayId",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -2614,6 +2651,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             faction_required: t.u32(r, c[17]),
             prerequisite: t.u32(r, c[18]),
             required_item_level: t.u32(r, c[19]),
+            item_display: t.u32(r, c[20]),
         })
         .collect()
 }

@@ -1162,7 +1162,7 @@ Read inline by `FUN_140097ae0`, in-memory size 12. One of the two prices of a Ve
 | 7 | 32 | u32 | `unknown_30` | item+0xDC; also set by 0x056B and 0x056D |
 | 8 | 64 | u64 | `unknown_38` | item+0xE0; also set by 0x056B |
 | 9 | 32 | f32 | `durability` | item+0x84, a fraction of the maximum: the object's default is 1.0 and `Item:GetDurability()` multiplies it with the item's maximum (FUN_1403b5360). 0x01A7 updates it |
-| 10 | 32 | u32 | `unknown_44` | item+0x88 |
+| 10 | 32 | u32 | `unknown_44` | item+0x88: the packed dye word. With bit 31 set, bits 0-9, 10-19 and 20-29 are the three channels' `DyeColorRamp.rampIndex` (`FUN_14073f5c0` reads the equipped items' word into `Game.Costume`'s dyes) |
 | 11 | 8 | u8 | `flags` | item+0x80. Bit 0 = soulbound (`Item:IsSoulbound()` for bind-on-equip items); bit 3 = no return window (`GetReturnTimeRemaining` gives 0). 0x0567 rewrites the byte |
 | 12 | 32 | u32 | `return_time_ms` | when non-zero: the two `return_costs` apply and item+0xEC = now + this (`Item:GetReturnTimeRemaining()`, the vendor refund window) |
 | 13 | 32 | u32 | `duration_ms` | when non-zero: item+0x120 = now + this (`Item:GetDurationRemaining()`, items that expire) |
