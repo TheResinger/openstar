@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 482 of 1006 library natives built; 416 of the 730 the stock addons name.
+**Coverage:** 496 of 1006 library natives built; 429 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -22,7 +22,6 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|
 | `HousingLib.GetPlugItem` | `FUN_140736310` | 11 | Housing |
 | `Apollo.BeginDragDrop` | `FUN_14011d310` | 8 | GuildBank, Macros, MountCustomization, NonCombatSpellbook, SupplySatchel, VanityPets, +1 |
-| `CostumesLib.GetCostume` | `FUN_1407633f0` | 6 | Character, CharacterCustomization, Costumes |
 | `HousingLib.GetRemodelWallpaperInteriorList` | `FUN_1407350c0` | 6 | Housing |
 | `ChatSystemLib.SplitInput` | `FUN_140730dc0` | 5 | ChatLog |
 | `CommunicatorLib.CallContact` | `FUN_140757950` | 5 | Datachron, HUDAlerts, QuestLog, QuestTracker |
@@ -43,17 +42,8 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.GetRemodelSkyExteriorList` | `FUN_1407352d0` | 3 | Housing |
 | `HousingLib.HasCommunity` | `FUN_140731c90` | 3 | Housing |
 | `HousingLib.RequestRandomResidenceList` | `FUN_140736410` | 3 | Housing |
-| `MailSystemLib.MarkMultipleMessagesAsRead` | `FUN_1406b5a40` | 3 | Mail |
-| `MarketplaceLib.RequestCommodityInfo` | `FUN_14075f0d0` | 3 | MarketplaceCommodity |
-| `MarketplaceLib.RequestItemAuctionsByItems` | `FUN_140760460` | 3 | MarketplaceAuction |
-| `MatchMakingLib.GetPenalizedPartyMembers` | `FUN_14076bd30` | 3 | MatchMaker |
-| `MatchingGameLib.InitiateVoteToSurrender` | `FUN_14076a7a0` | 3 | ContextMenuPlayer, MatchMaker, PublicEventStats |
-| `MatchingGameLib.LeaveGame` | `FUN_14076a9f0` | 3 | MatchMaker, MatchTracker, PublicEventStats |
-| `P2PTrading.DeclineInvite` | `FUN_14074aed0` | 3 | ReportPlayer, Trading |
 | `PetCustomizationLib.GetUnlockedPetFlairByType` | `FUN_1406f3b00` | 3 | MountCustomization, PathScientistContent |
 | `PlayerPathLib.GetInfrastructureStatusForMission` | `FUN_1406f0270` | 3 | PathSettlerContent, PathTracker |
-| `PlayerPathLib.GetPathChangeCooldown` | `FUN_1406f1190` | 3 | PlayerPath |
-| `PlayerPathLib.GetScannerName` | `FUN_1406f08c0` | 3 | PathScientistContent |
 | `PublicEvent.is` | `FUN_140687900` | 3 | ZoneMap |
 | `QuestLib.GetEpisode` | `FUN_140749e10` | 3 | FloatText, QuestLog, QuestTracker |
 | `AbilityBook.ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
@@ -70,6 +60,16 @@ The unbuilt natives the stock addons name most often.
 | `CommodityOrder.newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
 | `CommunicatorLib.CallbackLastContact` | `FUN_140757980` | 2 | Datachron, HUDAlerts |
 | `CommunicatorLib.GetPathMissionDelivered` | `FUN_140757850` | 2 | CommDisplay, Datachron |
+| `CommunicatorLib.QueueMessage` | `FUN_140757b90` | 2 | CommDisplay |
+| `CommunicatorLib.QueueNextCall` | `FUN_1407579a0` | 2 | Datachron |
+| `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
+| `CraftingLib.CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
+| `CraftingLib.GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
+| `CraftingLib.GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
+| `CraftingLib.GetRunecraftingSchematicFilters` | `FUN_140594980` | 2 | Runecrafting |
+| `CraftingLib.GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
+| `DialogSys.GetNPCText` | `FUN_14050f8f0` | 2 | CommDisplay, Dialog |
+| `FriendshipLib.AccountInviteRespond` | `FUN_14070ec40` | 2 | FriendsList |
 
 ---
 
@@ -445,13 +445,13 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsAtContractBoard` | `FUN_140762ed0` | 1 | Contracts |
 | [x] | `GetMaxActiveContracts` | `FUN_140762f10` | 3 | Contracts |
 
-### Costume  (0/1 built)
+### Costume  (1/1 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `is` | `FUN_14073f300` |  |  |
+| [x] | `is` | `FUN_14073f300` |  |  |
 
-### CostumesLib  (7/9 built)
+### CostumesLib  (8/9 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -460,7 +460,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetCostumeIndex` | `FUN_1407632c0` | 4 | Character, CharacterCustomization, Costumes |
 | [x] | `SetCostumeIndex` | `FUN_140763300` | 4 | Character, Costumes |
 | [x] | `GetCostumeCooldownTimeRemaining` | `FUN_140763390` | 2 | Costumes |
-| [ ] | `GetCostume` | `FUN_1407633f0` | 6 | Character, CharacterCustomization, Costumes |
+| [x] | `GetCostume` | `FUN_1407633f0` | 6 | Character, CharacterCustomization, Costumes |
 | [x] | `GetUnlockedSlotItems` | `FUN_140763490` | 4 | Costumes |
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
 | [ ] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (177/241 built)
+### GameLib  (179/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -695,8 +695,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetCurrentClassInnateAbilityIndex` | `FUN_1406f7030` |  |  |
 | [x] | `SetCurrentClassInnateAbilityIndex` | `FUN_1406f7080` | 1 | ActionBarFrame |
 | [x] | `IsCurrentInnateAbilityActive` | `FUN_1406f6f00` | 4 | ClassResources |
-| [ ] | `IsSpellSurgeActive` | `FUN_1406f6f70` | 1 | ClassResources |
-| [ ] | `IsOverdriveActive` | `FUN_1406f6fd0` | 1 | ClassResources |
+| [x] | `IsSpellSurgeActive` | `FUN_1406f6f70` | 1 | ClassResources |
+| [x] | `IsOverdriveActive` | `FUN_1406f6fd0` | 1 | ClassResources |
 | [ ] | `GetGadgetAbility` | `FUN_1406f7110` |  |  |
 | [x] | `CanVacuum` | `FUN_1406f8850` | 3 | HUDAlerts, LootConfirm |
 | [x] | `GetSpell` | `FUN_1406f8880` | 6 | Abilities, CastBar, NonCombatSpellbook, ServiceTokenConfirmation |
@@ -1176,7 +1176,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `DeleteMacro` | `FUN_1407476c0` | 1 | Macros |
 | [ ] | `SaveMacros` | `FUN_140747720` |  |  |
 
-### MailSystemLib  (5/14 built)
+### MailSystemLib  (6/14 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1193,9 +1193,9 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetSendCost` | `FUN_1406b4f70` | 4 | Mail |
 | [ ] | `DeleteMultipleMessages` | `FUN_1406b53a0` | 1 | Mail |
 | [ ] | `TakeAllAttachmentsFromMultipleMessages` | `FUN_1406b56f0` | 1 | Mail |
-| [ ] | `MarkMultipleMessagesAsRead` | `FUN_1406b5a40` | 3 | Mail |
+| [x] | `MarkMultipleMessagesAsRead` | `FUN_1406b5a40` | 3 | Mail |
 
-### MarketplaceLib  (2/25 built)
+### MarketplaceLib  (4/25 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1204,7 +1204,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetCommodityTypes` | `FUN_14075e380` | 1 | MarketplaceCommodity |
 | [ ] | `GetCommodityItems` | `FUN_14075e7b0` |  |  |
 | [ ] | `SearchCommodityItems` | `FUN_14075f090` | 1 | MarketplaceCommodity |
-| [ ] | `RequestCommodityInfo` | `FUN_14075f0d0` | 3 | MarketplaceCommodity |
+| [x] | `RequestCommodityInfo` | `FUN_14075f0d0` | 3 | MarketplaceCommodity |
 | [x] | `RequestOwnedCommodityOrders` | `FUN_14075f110` | 5 | MarketplaceCommodity, MarketplaceListings |
 | [ ] | `GetAuctionableFamilies` | `FUN_14075de50` | 1 | MarketplaceAuction |
 | [ ] | `GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
@@ -1214,7 +1214,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `RequestItemAuctionsByFamily` | `FUN_140760340` | 1 | MarketplaceAuction |
 | [ ] | `RequestItemAuctionsByCategory` | `FUN_1407603a0` | 1 | MarketplaceAuction |
 | [ ] | `RequestItemAuctionsByType` | `FUN_140760400` | 1 | MarketplaceAuction |
-| [ ] | `RequestItemAuctionsByItems` | `FUN_140760460` | 3 | MarketplaceAuction |
+| [x] | `RequestItemAuctionsByItems` | `FUN_140760460` | 3 | MarketplaceAuction |
 | [x] | `RequestOwnedItemAuctions` | `FUN_1407607f0` | 3 | MarketplaceAuction, MarketplaceListings |
 | [ ] | `GetItemAuctionCost` | `FUN_140760820` | 1 | MarketplaceAuction |
 | [ ] | `GetItemProperties` | `FUN_140760970` | 1 | MarketplaceAuction |
@@ -1231,7 +1231,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14073a110` | 3 | WelcomeWindow |
 
-### MatchMakingLib  (5/15 built)
+### MatchMakingLib  (6/15 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1239,7 +1239,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `CanQueueAsGroup` | `FUN_14076b6e0` | 2 | MatchMaker |
 | [ ] | `GetEligibleRoles` | `FUN_14076b770` | 2 | MatchMaker |
 | [x] | `GetMatchMakingEntries` | `FUN_14076b940` | 6 | Leaderboards, MatchMaker |
-| [ ] | `GetPenalizedPartyMembers` | `FUN_14076bd30` | 3 | MatchMaker |
+| [x] | `GetPenalizedPartyMembers` | `FUN_14076bd30` | 3 | MatchMaker |
 | [ ] | `GetPvpRatingByType` | `FUN_14076c1b0` | 1 | MatchMaker |
 | [x] | `GetPvpSeason` | `FUN_14076c1e0` | 2 | Leaderboards, MatchMaker |
 | [x] | `IsQueuedForMatching` | `FUN_14076c300` | 5 | MatchMaker, MiniMap |
@@ -1251,7 +1251,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `QueueAsGroup` | `FUN_14076c7d0` | 1 | MatchMaker |
 | [ ] | `GetMatchQueueResultString` | `FUN_14076d2c0` | 2 | MatchMaker |
 
-### MatchingGameLib  (7/25 built)
+### MatchingGameLib  (10/25 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1267,7 +1267,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetQueueEntry` | `FUN_14076a080` | 11 | MatchMaker, MatchTracker, Nameplates, Sabotage, Warplots |
 | [ ] | `GetWarplotBattleState` | `FUN_14076a0e0` | 1 | Warparty |
 | [ ] | `InitiateVoteToKick` | `FUN_14076a6e0` | 1 | ContextMenuPlayer |
-| [ ] | `InitiateVoteToSurrender` | `FUN_14076a7a0` | 3 | ContextMenuPlayer, MatchMaker, PublicEventStats |
+| [x] | `InitiateVoteToSurrender` | `FUN_14076a7a0` | 3 | ContextMenuPlayer, MatchMaker, PublicEventStats |
 | [x] | `IsFinished` | `FUN_14076a7c0` | 3 | ContextMenuPlayer, MatchMaker |
 | [x] | `IsInGameInstance` | `FUN_14076a800` | 6 | AdventureNorthernWilds, ContextMenuPlayer, MatchMaker, MatchTracker, PublicEventStats |
 | [ ] | `IsLookingForReplacements` | `FUN_14076a840` | 1 | MatchMaker |
@@ -1275,8 +1275,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsInPvpGame` | `FUN_14076a8c0` | 6 | LoreWindow, MatchMaker, MatchTracker, PvPKillBoard, ReportPlayer |
 | [x] | `IsRoleCheckActive` | `FUN_14076a950` |  |  |
 | [ ] | `IsVoteKickActive` | `FUN_14076a980` | 1 | ContextMenuPlayer |
-| [ ] | `IsVoteSurrenderActive` | `FUN_14076a9c0` | 2 | ContextMenuPlayer, PublicEventStats |
-| [ ] | `LeaveGame` | `FUN_14076a9f0` | 3 | MatchMaker, MatchTracker, PublicEventStats |
+| [x] | `IsVoteSurrenderActive` | `FUN_14076a9c0` | 2 | ContextMenuPlayer, PublicEventStats |
+| [x] | `LeaveGame` | `FUN_14076a9f0` | 3 | MatchMaker, MatchTracker, PublicEventStats |
 | [ ] | `LookForReplacements` | `FUN_14076aa30` | 1 | MatchMaker |
 | [ ] | `StopLookingForReplacements` | `FUN_14076abb0` | 1 | MatchMaker |
 | [ ] | `TransferIntoMatch` | `FUN_14076ac30` | 1 | MatchMaker |
@@ -1295,7 +1295,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `is` | `FUN_140503260` |  |  |
 | [x] | `new` | `FUN_1405012a0` | 24 | AbilityAMPs, AccountInventory, ChatLog, Contracts, Costumes, Dialog, +4 |
 
-### P2PTrading  (9/17 built)
+### P2PTrading  (10/17 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1303,7 +1303,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsTrading` | `FUN_14074ac90` | 1 | Trading |
 | [ ] | `InitiateTrade` | `FUN_14074ada0` | 1 | Trading |
 | [ ] | `AcceptInvite` | `FUN_14074ae30` | 1 | Trading |
-| [ ] | `DeclineInvite` | `FUN_14074aed0` | 3 | ReportPlayer, Trading |
+| [x] | `DeclineInvite` | `FUN_14074aed0` | 3 | ReportPlayer, Trading |
 | [ ] | `AddItem` | `FUN_14074af50` | 2 | Trading |
 | [ ] | `RemoveItem` | `FUN_14074b020` | 1 | Trading |
 | [ ] | `SetMoney` | `FUN_14074b0c0` | 2 | Trading |
@@ -1349,7 +1349,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `is` | `FUN_1406b7990` |  |  |
 
-### PlayerPathLib  (12/34 built)
+### PlayerPathLib  (14/34 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1381,9 +1381,9 @@ The unbuilt natives the stock addons name most often.
 | [x] | `PathAction` | `FUN_1406f0780` | 8 | PathExplorerContent, PathSettlerContent, PathTracker |
 | [ ] | `PathAction2` | `FUN_1406f07c0` |  |  |
 | [ ] | `SetScannerName` | `FUN_1406f0800` | 1 | PathScientistContent |
-| [ ] | `GetScannerName` | `FUN_1406f08c0` | 3 | PathScientistContent |
+| [x] | `GetScannerName` | `FUN_1406f08c0` | 3 | PathScientistContent |
 | [x] | `GetPathStatuses` | `FUN_1406f0b30` | 2 | PlayerPath |
-| [ ] | `GetPathChangeCooldown` | `FUN_1406f1190` | 3 | PlayerPath |
+| [x] | `GetPathChangeCooldown` | `FUN_1406f1190` | 3 | PlayerPath |
 | [ ] | `GetPathChangeCooldownBypassCost` | `FUN_1406f11f0` | 2 | PlayerPath |
 | [ ] | `GetPathUnlockCost` | `FUN_1406f1310` | 1 | PlayerPath |
 | [x] | `IsPathUnlocked` | `FUN_1406f1430` | 1 | PlayerPath |
