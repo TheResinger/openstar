@@ -334,7 +334,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 }
                 let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
                 let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT, openstar_lua::challenge::ACTIVATE_DEAD_ERROR_TEXT];
-                for id in guild_texts.chain(other_texts) {
+                let presence_texts = openstar_lua::friendship::PRESENCE_TEXTS;
+                for id in guild_texts.chain(other_texts).chain(presence_texts) {
                     ui_texts.insert(id, text(id));
                 }
             }

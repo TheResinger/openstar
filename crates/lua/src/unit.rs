@@ -622,6 +622,16 @@ pub enum ClientRequest {
     VisitHousingResidence(openstar_wire::VisitHousingResidence),
     /// 0x03AC, from `FriendshipLib.SetPublicNote` (`FUN_14070eee0` -> `FUN_1405df1b0`).
     FriendshipSetPublicNote(openstar_wire::FriendshipSetPublicNote),
+    /// 0x03A1, from `FriendshipLib.AccountInviteRespond` (`FUN_14070ec40` -> `FUN_1405df0e0`).
+    FriendshipAccountInviteRespond(openstar_wire::FriendshipAccountInviteRespond),
+    /// 0x03AF, from `FriendshipLib.AccountRemove` (`FUN_14070ecb0` -> `FUN_1405def50`).
+    FriendshipAccountRemove(openstar_wire::FriendshipAccountRemove),
+    /// 0x03BD, the batch `FriendshipLib.InviteMarkSeen` queues (`FUN_1405de890`, sent by `FUN_1405df820`).
+    FriendshipInvitesMarkSeen(openstar_wire::FriendshipInvitesMarkSeen),
+    /// 0x03A7, from `FriendshipLib.SetPersonalPresenceState` (`FUN_1405df560` -> `FUN_1405df720`).
+    FriendshipSetAccountPresenceState(openstar_wire::FriendshipSetAccountPresenceState),
+    /// 0x03B7, from `FriendshipLib.SetPersonalPresenceState` (`FUN_1405df560` / `FUN_1405de2e0`).
+    FriendshipSetAutoResponseMessages(openstar_wire::FriendshipSetAutoResponseMessages),
     /// 0x0490, from `GuildLib.Accept` / `Decline` (`FUN_14075bcc0` / `FUN_14075bcf0`).
     GuildInviteRespond(openstar_wire::GuildInviteRespond),
     /// 0x0481, from `GuildLib.Create` (`FUN_14075bd20` -> `FUN_140584490`).
@@ -901,6 +911,7 @@ impl Units {
         self.expire_pending_game();
         self.expire_costume_cooldown();
         self.expire_spell_thresholds();
+        self.expire_friendship_timers();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.

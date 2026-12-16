@@ -418,3 +418,195 @@ mod requests {
         assert_eq!(eval(&rt, "return table.concat(Results, ';')"), r#"MultiValue([String("nil:30;nil:32")])"#);
     }
 }
+
+mod account_requests {
+    //! `AccountInviteRespond` (0x03A1), `AccountRemove` (0x03AF), `InviteMarkSeen` (0x03BD) and
+    //! `SetPersonalPresenceState` (0x03A7 / 0x03B7).
+
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use openstar_lua::friendship::{DEFAULT_AWAY_TEXT, DEFAULT_BUSY_TEXT};
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::openstar_wire::{
+        AccountFriendEntry, AccountFriendInvite, AnyMessage, CharacterFriendInvite, FriendshipAccountFriendsSnapshot,
+        FriendshipAccountInvitesSnapshot, FriendshipInvitesSnapshot, ItemCharacterIdentity,
+    };
+    use openstar_lua::{ClientRequest, FriendshipLib, LuaRuntime, Units};
+
+    use super::eval;
+
+    fn runtime() -> (LuaRuntime, Rc<Units>) {
+        let texts = HashMap::from([(DEFAULT_AWAY_TEXT, "Away".to_string()), (DEFAULT_BUSY_TEXT, "Busy".to_string())]);
+        let units = Rc::new(Units::new(Formulas::from_rows([])).with_ui_texts(texts));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(FriendshipLib).unwrap();
+        rt.eval(
+            "t",
+            "FriendshipLib = require 'FriendshipLib' Log = {} \
+             Obj = { Res = function(_, n, r) Log[#Log + 1] = tostring(n) .. ':' .. r end, \
+                     Status = function() Log[#Log + 1] = 'status' end } \
+             Apollo.RegisterEventHandler('FriendshipResult', 'Res', Obj) \
+             Apollo.RegisterEventHandler('FriendshipAccountPersonalStatusUpdate', 'Status', Obj)",
+        )
+        .unwrap();
+        (rt, units)
+    }
+
+    fn log(rt: &LuaRuntime) -> String {
+        rt.fire_unit_events();
+        match rt.eval("t", "local s = table.concat(Log, ';') Log = {} return s").unwrap().into_iter().next() {
+            Some(mlua::Value::String(s)) => s.to_string_lossy(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn account_invite_respond_and_remove_go_through_the_throttle() {
+        let (rt, units) = runtime();
+        let invite = AccountFriendInvite { invite_uuid: 500, display_name: "Stranger".into(), ..Default::default() };
+        let invites = FriendshipAccountInvitesSnapshot { unknown_0: 0, invites: vec![invite] };
+        units.apply(&AnyMessage::FriendshipAccountInvitesSnapshot(invites));
+        let friend = AccountFriendEntry { account_key: 9, friend_uuid: 600, ..Default::default() };
+        let friends = FriendshipAccountFriendsSnapshot { friends: vec![friend] };
+        units.apply(&AnyMessage::FriendshipAccountFriendsSnapshot(friends));
+        log(&rt);
+        // Invite nId 1, friend nId 2.
+        eval(&rt, "FriendshipLib.AccountInviteRespond(1, true)");
+        // Within 800 ms: ThrottledRequest, nothing sent.
+        units.set_clock(799);
+        eval(&rt, "FriendshipLib.AccountRemove(2)");
+        units.set_clock(800);
+        eval(&rt, "FriendshipLib.AccountRemove(2)");
+        // Only nil and false decline; a number 0 accepts.
+        units.set_clock(1600);
+        eval(&rt, "FriendshipLib.AccountInviteRespond(1, 0)");
+        units.set_clock(2400);
+        eval(&rt, "FriendshipLib.AccountInviteRespond(1)");
+        // An unknown id passes the throttle but sends and fires nothing.
+        units.set_clock(3200);
+        eval(&rt, "FriendshipLib.AccountInviteRespond(7, true)");
+        units.set_clock(4000);
+        eval(&rt, "FriendshipLib.AccountRemove(1)");
+        let sent: Vec<String> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipAccountInviteRespond(m) => format!("respond {} {}", m.invite_uuid, m.accept),
+                ClientRequest::FriendshipAccountRemove(m) => format!("remove {}", m.friend_uuid),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, ["respond 500 true", "remove 600", "respond 500 true", "respond 500 false"]);
+        assert_eq!(log(&rt), "nil:30");
+    }
+
+    fn invite(uuid: u64, seen_state: u8) -> CharacterFriendInvite {
+        CharacterFriendInvite {
+            invite_uuid: uuid,
+            inviter: ItemCharacterIdentity { realm_id: 1, character_id: uuid },
+            seen_state,
+            ..Default::default()
+        }
+    }
+
+    fn marked(units: &Units) -> Vec<Vec<u64>> {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipInvitesMarkSeen(m) => m.invite_uuids,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn invite_mark_seen_batches_for_30_seconds() {
+        let (rt, units) = runtime();
+        let snap = FriendshipInvitesSnapshot { invites: vec![invite(77, 0), invite(78, 0), invite(79, 1)] };
+        units.apply(&AnyMessage::FriendshipInvitesSnapshot(snap));
+        // nIds 1..3 for 77, 78, 79. An unknown id starts nothing.
+        eval(&rt, "FriendshipLib.InviteMarkSeen(9)");
+        units.set_clock(40_000);
+        assert!(marked(&units).is_empty());
+
+        units.set_clock(50_000);
+        eval(&rt, "FriendshipLib.InviteMarkSeen(2)");
+        assert_eq!(eval(&rt, "return FriendshipLib.GetInviteById(2).bIsNew"), "MultiValue([Boolean(false)])");
+        units.set_clock(60_000);
+        // Marked again, or already seen: not queued again.
+        eval(&rt, "FriendshipLib.InviteMarkSeen(1) FriendshipLib.InviteMarkSeen(2) FriendshipLib.InviteMarkSeen(3)");
+        units.set_clock(79_999);
+        assert!(marked(&units).is_empty());
+        units.set_clock(80_000);
+        assert_eq!(marked(&units), [vec![78, 77]]);
+        // A seen invite still starts the timer, but an empty batch sends nothing.
+        eval(&rt, "FriendshipLib.InviteMarkSeen(1)");
+        units.set_clock(110_000);
+        assert!(marked(&units).is_empty());
+    }
+
+    fn sent(units: &Units) -> Vec<String> {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipSetAccountPresenceState(m) => format!("presence {}", m.presence_state),
+                ClientRequest::FriendshipSetAutoResponseMessages(m) => {
+                    format!("auto {}/{}", m.away_message.to_string_lossy(), m.busy_message.to_string_lossy())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn presence_changes_send_and_fire() {
+        let (rt, units) = runtime();
+        let status = "local p = FriendshipLib.GetPersonalStatus() return p.nPresenceState, p.strAwayMsg, p.strBusyMsg";
+        assert_eq!(eval(&rt, status), "MultiValue([Integer(0), Nil, Nil])");
+        // The empty messages take their defaults and go out; then the presence.
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalPresenceState(1)"), "MultiValue([Integer(1)])");
+        assert_eq!(sent(&units), ["auto Away/Busy", "presence 1"]);
+        assert_eq!(log(&rt), "status");
+        assert_eq!(eval(&rt, status), r#"MultiValue([Integer(1), String("Away"), String("Busy")])"#);
+        // The same presence again: nothing.
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalPresenceState(1)"), "MultiValue([Integer(1)])");
+        assert!(sent(&units).is_empty());
+        assert_eq!(log(&rt), "");
+
+        // Busy with a message, within 800 ms of the last account request: 0x03A7 waits, the message goes.
+        units.set_clock(100);
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalPresenceState(2, 'brb')"), "MultiValue([Integer(2)])");
+        assert_eq!(sent(&units), ["auto Away/brb"]);
+        assert_eq!(log(&rt), "status;nil:30");
+        units.set_clock(899);
+        assert!(sent(&units).is_empty());
+        units.set_clock(900);
+        assert_eq!(sent(&units), ["presence 2"]);
+
+        // A message type 7 rejects: InvalidAutoResponse (37), nothing changes.
+        let long = format!("return FriendshipLib.SetPersonalPresenceState(2, '{}')", "x".repeat(600));
+        assert_eq!(eval(&rt, &long), "MultiValue([Integer(2)])");
+        assert!(sent(&units).is_empty());
+        assert_eq!(log(&rt), "nil:37");
+        assert_eq!(eval(&rt, status), r#"MultiValue([Integer(2), String("Away"), String("brb")])"#);
+
+        // Back to the presence 0x03A6 gave (0): the event fires but 0x03A7 is not sent; a message is ignored.
+        units.set_clock(2000);
+        let r = eval(&rt, "return FriendshipLib.SetPersonalPresenceState(0, 'ignored')");
+        assert_eq!(r, "MultiValue([Integer(0)])");
+        assert!(sent(&units).is_empty());
+        assert_eq!(log(&rt), "status");
+
+        // Past 4 clamps to 4, which then never changes.
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalPresenceState(9)"), "MultiValue([Integer(4)])");
+        assert_eq!(sent(&units), ["presence 4"]);
+        units.set_clock(4000);
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalPresenceState(1, 'x')"), "MultiValue([Integer(4)])");
+        assert!(sent(&units).is_empty());
+        assert_eq!(log(&rt), "status");
+    }
+}

@@ -744,14 +744,17 @@ pub enum AnyMessage {
     FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate),
     FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot),
     FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved),
+    FriendshipAccountInviteRespond(FriendshipAccountInviteRespond),
     FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot),
     FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate),
     FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate),
     FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot),
+    FriendshipSetAccountPresenceState(FriendshipSetAccountPresenceState),
     FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate),
     FriendshipSetPublicNote(FriendshipSetPublicNote),
     FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate),
     FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate),
+    FriendshipAccountRemove(FriendshipAccountRemove),
     FriendshipAccountRemoved(FriendshipAccountRemoved),
     FriendshipAccountLastOnlineUpdate(FriendshipAccountLastOnlineUpdate),
     FriendshipAccountCharacterLevelUpdate(FriendshipAccountCharacterLevelUpdate),
@@ -1685,14 +1688,17 @@ impl AnyMessage {
             FriendshipAccountDisplayNameUpdate::OPCODE => Self::FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate::decode(&mut r)?),
             FriendshipAccountInvitesSnapshot::OPCODE => Self::FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot::decode(&mut r)?),
             FriendshipAccountInviteRemoved::OPCODE => Self::FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved::decode(&mut r)?),
+            FriendshipAccountInviteRespond::OPCODE => Self::FriendshipAccountInviteRespond(FriendshipAccountInviteRespond::decode(&mut r)?),
             FriendshipAccountFriendsSnapshot::OPCODE => Self::FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot::decode(&mut r)?),
             FriendshipAccountLocationUpdate::OPCODE => Self::FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate::decode(&mut r)?),
             FriendshipAccountPersonalFlagsUpdate::OPCODE => Self::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate::decode(&mut r)?),
             FriendshipAccountPersonalStatusSnapshot::OPCODE => Self::FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot::decode(&mut r)?),
+            FriendshipSetAccountPresenceState::OPCODE => Self::FriendshipSetAccountPresenceState(FriendshipSetAccountPresenceState::decode(&mut r)?),
             FriendshipAccountPresenceUpdate::OPCODE => Self::FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate::decode(&mut r)?),
             FriendshipSetPublicNote::OPCODE => Self::FriendshipSetPublicNote(FriendshipSetPublicNote::decode(&mut r)?),
             FriendshipAccountPublicNoteUpdate::OPCODE => Self::FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate::decode(&mut r)?),
             FriendshipAccountPrivateNoteUpdate::OPCODE => Self::FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate::decode(&mut r)?),
+            FriendshipAccountRemove::OPCODE => Self::FriendshipAccountRemove(FriendshipAccountRemove::decode(&mut r)?),
             FriendshipAccountRemoved::OPCODE => Self::FriendshipAccountRemoved(FriendshipAccountRemoved::decode(&mut r)?),
             FriendshipAccountLastOnlineUpdate::OPCODE => Self::FriendshipAccountLastOnlineUpdate(FriendshipAccountLastOnlineUpdate::decode(&mut r)?),
             FriendshipAccountCharacterLevelUpdate::OPCODE => Self::FriendshipAccountCharacterLevelUpdate(FriendshipAccountCharacterLevelUpdate::decode(&mut r)?),
@@ -2627,14 +2633,17 @@ impl AnyMessage {
             Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::OPCODE,
             Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::OPCODE,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::OPCODE,
+            Self::FriendshipAccountInviteRespond(_) => FriendshipAccountInviteRespond::OPCODE,
             Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::OPCODE,
             Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::OPCODE,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::OPCODE,
             Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::OPCODE,
+            Self::FriendshipSetAccountPresenceState(_) => FriendshipSetAccountPresenceState::OPCODE,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::OPCODE,
             Self::FriendshipSetPublicNote(_) => FriendshipSetPublicNote::OPCODE,
             Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::OPCODE,
             Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::OPCODE,
+            Self::FriendshipAccountRemove(_) => FriendshipAccountRemove::OPCODE,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::OPCODE,
             Self::FriendshipAccountLastOnlineUpdate(_) => FriendshipAccountLastOnlineUpdate::OPCODE,
             Self::FriendshipAccountCharacterLevelUpdate(_) => FriendshipAccountCharacterLevelUpdate::OPCODE,
@@ -3566,14 +3575,17 @@ impl AnyMessage {
             Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::NAME,
             Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::NAME,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::NAME,
+            Self::FriendshipAccountInviteRespond(_) => FriendshipAccountInviteRespond::NAME,
             Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::NAME,
             Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::NAME,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::NAME,
             Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::NAME,
+            Self::FriendshipSetAccountPresenceState(_) => FriendshipSetAccountPresenceState::NAME,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::NAME,
             Self::FriendshipSetPublicNote(_) => FriendshipSetPublicNote::NAME,
             Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::NAME,
             Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::NAME,
+            Self::FriendshipAccountRemove(_) => FriendshipAccountRemove::NAME,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::NAME,
             Self::FriendshipAccountLastOnlineUpdate(_) => FriendshipAccountLastOnlineUpdate::NAME,
             Self::FriendshipAccountCharacterLevelUpdate(_) => FriendshipAccountCharacterLevelUpdate::NAME,
@@ -4506,14 +4518,17 @@ impl AnyMessage {
             Self::FriendshipAccountDisplayNameUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInvitesSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInviteRemoved(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountInviteRespond(m) => m.encode(&mut w)?,
             Self::FriendshipAccountFriendsSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountLocationUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPersonalFlagsUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPersonalStatusSnapshot(m) => m.encode(&mut w)?,
+            Self::FriendshipSetAccountPresenceState(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPresenceUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipSetPublicNote(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPublicNoteUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPrivateNoteUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountRemove(m) => m.encode(&mut w)?,
             Self::FriendshipAccountRemoved(m) => m.encode(&mut w)?,
             Self::FriendshipAccountLastOnlineUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountCharacterLevelUpdate(m) => m.encode(&mut w)?,
@@ -9114,6 +9129,12 @@ impl From<FriendshipAccountInviteRemoved> for AnyMessage {
     }
 }
 
+impl From<FriendshipAccountInviteRespond> for AnyMessage {
+    fn from(m: FriendshipAccountInviteRespond) -> Self {
+        Self::FriendshipAccountInviteRespond(m)
+    }
+}
+
 impl From<FriendshipAccountFriendsSnapshot> for AnyMessage {
     fn from(m: FriendshipAccountFriendsSnapshot) -> Self {
         Self::FriendshipAccountFriendsSnapshot(m)
@@ -9138,6 +9159,12 @@ impl From<FriendshipAccountPersonalStatusSnapshot> for AnyMessage {
     }
 }
 
+impl From<FriendshipSetAccountPresenceState> for AnyMessage {
+    fn from(m: FriendshipSetAccountPresenceState) -> Self {
+        Self::FriendshipSetAccountPresenceState(m)
+    }
+}
+
 impl From<FriendshipAccountPresenceUpdate> for AnyMessage {
     fn from(m: FriendshipAccountPresenceUpdate) -> Self {
         Self::FriendshipAccountPresenceUpdate(m)
@@ -9159,6 +9186,12 @@ impl From<FriendshipAccountPublicNoteUpdate> for AnyMessage {
 impl From<FriendshipAccountPrivateNoteUpdate> for AnyMessage {
     fn from(m: FriendshipAccountPrivateNoteUpdate) -> Self {
         Self::FriendshipAccountPrivateNoteUpdate(m)
+    }
+}
+
+impl From<FriendshipAccountRemove> for AnyMessage {
+    fn from(m: FriendshipAccountRemove) -> Self {
+        Self::FriendshipAccountRemove(m)
     }
 }
 

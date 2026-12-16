@@ -1193,6 +1193,14 @@ impl Arb for FriendshipAccountInviteRemoved {
     }
 }
 
+impl Arb for FriendshipAccountInviteRespond {
+    fn arb(g: &mut Gen) -> Self {
+        let f_invite_uuid = g.uint(64);
+        let f_accept = g.bool();
+        Self { invite_uuid: f_invite_uuid, accept: f_accept }
+    }
+}
+
 impl Arb for FriendshipAccountFriendsSnapshot {
     fn arb(g: &mut Gen) -> Self {
         let n_count = g.len(32);
@@ -1226,6 +1234,13 @@ impl Arb for FriendshipAccountPersonalStatusSnapshot {
     }
 }
 
+impl Arb for FriendshipSetAccountPresenceState {
+    fn arb(g: &mut Gen) -> Self {
+        let f_presence_state = g.uint(3) as u8;
+        Self { presence_state: f_presence_state }
+    }
+}
+
 impl Arb for FriendshipAccountPresenceUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_account_key = g.uint(32) as u32;
@@ -1254,6 +1269,13 @@ impl Arb for FriendshipAccountPrivateNoteUpdate {
         let f_friend_uuid = g.uint(64);
         let f_private_note = g.wstring();
         Self { friend_uuid: f_friend_uuid, private_note: f_private_note }
+    }
+}
+
+impl Arb for FriendshipAccountRemove {
+    fn arb(g: &mut Gen) -> Self {
+        let f_friend_uuid = g.uint(64);
+        Self { friend_uuid: f_friend_uuid }
     }
 }
 

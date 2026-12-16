@@ -73,6 +73,37 @@
 //! but the client's enum has `FriendshipResult_InvalidPublicNote` = 32 (33 is `InvalidPublicDisplayName`): the
 //! enum's 32 is used here until the code is re-read.
 //!
+//! `AccountInviteRespond(nId, bAccept)` (`FUN_14070ec40` → `FUN_1405df0e0`) and `AccountRemove(nId)`
+//! (`FUN_14070ecb0` → `FUN_1405def50`) run the same throttle, then send 0x03A1 with the account invite's uuid and
+//! the answer (false only for nil and false) or 0x03AF with the account friend's uuid. **PROVISIONAL:** an unknown
+//! `nId` sends nothing and fires nothing (no event was seen in the decompile); the spec for 0x03A1 reads a number 0
+//! as false too, the notes for `FUN_14070ec40` read only nil and false as false, which is what is done here.
+//!
+//! `InviteMarkSeen(nId)` (`FUN_14070d9d0` → `FUN_1405de890`) marks an unseen character invite seen (`+0x28`, so its
+//! `bIsNew` reads false at once) and links it onto the pending list (`+0x268`); an already-seen invite is not queued
+//! again. If the batch timer (`+0x18`) is idle it starts for 30 s, whether or not anything was queued. When it runs
+//! out, `FUN_1405df820` takes every pending invite off the list and sends 0x03BD with their uuids when there are 1
+//! to 254 of them. **PROVISIONAL:** the timer runs out on the first [`Units::set_clock`] past the 30 s; the uuids go
+//! out in marking order; and the pending list keeps the uuid it was marked with, so an invite 0x03BB drops before
+//! the batch goes is still sent.
+//!
+//! `SetPersonalPresenceState(nState[, strAutoResponse])` (`FUN_14070e4a0`) clamps the state to 4 and calls
+//! `FUN_1405df560`: an empty away message (`+0x2b0`) takes text 0x86e3e and an empty busy message (`+0x2d0`) text
+//! 0x86e40, and if either did, 0x03B7 goes out with both (the client defers it to world entry otherwise, `+0x340`;
+//! the addons only run in world). Then, unless the state is the current one (`+0x2f0`) or the current one is 4, it
+//! stores the state, fires `FriendshipAccountPersonalStatusUpdate()`, and `FUN_1405df720` sends 0x03A7 while the
+//! state differs from the one 0x03A6 gave (`+0x290`) and that one is not 4, through the account throttle, trying
+//! again 800 ms after a refusal. It returns the state, or the current one when nothing changed. If that is the
+//! state asked for and the text is not empty, presence 1 makes it the away message and presence 2 the busy message
+//! (`FUN_1405de2e0`): a text `IsTextValid` rejects as type 7 fires `FriendshipResult(nil, InvalidAutoResponse)`
+//! (37) and changes nothing, else the defaults are applied again and 0x03B7 goes out. **PROVISIONAL:** the system
+//! chat lines for presence 1 and 2 (texts 0x86e37 / 0x86e39, channel 2, `FUN_140003890`) are only logged, there
+//! being no chat log; presence 0's auto-away timer (`FUN_1405df430`, `+0x348`) is not built; a throttle refusal
+//! of 0x03A7 also fires `FriendshipResult(nil, ThrottledRequest)` (it is `FUN_1405df7c0`'s) and the retry runs on
+//! the first clock step past 800 ms; nothing seen in `FUN_1405df720` updates `+0x290` after a send, so it is left
+//! as 0x03A6 gave it; `GetPersonalStatus` reads its away and busy keys at `+0x2b8` / `+0x2d8`, taken to be the
+//! same strings.
+//!
 //! Not yet: 0x03C6 FriendshipCharacterLevelUpdate and 0x03C9 FriendshipNoteUpdated (no codec), 0x03C4
 //! FriendshipResult's event, the account friends' other updates (0x0399, 0x039A, 0x039C, 0x03A4, 0x03AA, 0x03AD,
 //! 0x03AE, 0x03B1, 0x03B2), and the suggested friends (`world + 0x6aa8`: no message that fills it is specced,
@@ -81,8 +112,10 @@
 use mlua::{Lua, LuaString, Table, Value};
 use openstar_wire::{
     AccountFriendCharacter, AccountFriendEntry, AccountFriendInvite, AnyMessage, CharacterFriendEntry,
-    CharacterFriendInvite, FriendshipAddByName, FriendshipGetLocationsRequest, FriendshipInviteRespond,
-    FriendshipRemoveByIdentity, FriendshipSetPublicNote, ItemCharacterIdentity,
+    CharacterFriendInvite, FriendshipAccountInviteRespond, FriendshipAccountRemove, FriendshipAddByName,
+    FriendshipGetLocationsRequest, FriendshipInviteRespond, FriendshipInvitesMarkSeen, FriendshipRemoveByIdentity,
+    FriendshipSetAccountPresenceState, FriendshipSetAutoResponseMessages, FriendshipSetPublicNote,
+    ItemCharacterIdentity,
 };
 
 use crate::module::ApiModule;
@@ -478,6 +511,12 @@ pub struct Friendships {
     pub personal: PersonalStatus,
     /// `+0x00`: the client clock at the last account request the throttle (`FUN_1405df7c0`) let through.
     pub last_account_request: Option<u32>,
+    /// `+0x268`: the uuids of the invites `InviteMarkSeen` marked since the last 0x03BD, in marking order.
+    pub invites_seen: Vec<u64>,
+    /// `+0x18`: the client clock at which the 0x03BD batch goes out (`FUN_1405df820`), `None` while idle.
+    pub invites_seen_due: Option<u32>,
+    /// When `FUN_1405df720` tries 0x03A7 again after the throttle refused it, `None` when it is not waiting.
+    pub presence_retry_due: Option<u32>,
 }
 
 /// The local player's account-friendship status (`+0x290..+0x2f0`), from 0x03A6 and 0x03A5.
@@ -487,10 +526,17 @@ pub struct PersonalStatus {
     pub public_note: Option<String>,
     /// `+0x2a0`.
     pub display_name: Option<String>,
-    /// `+0x2f0` (0x03A6 also copies it to `+0x290`).
+    /// `+0x2f0`: the presence `SetPersonalPresenceState` sets and `GetPersonalStatus` reads.
     pub presence: u32,
+    /// `+0x290`: the presence as 0x03A6 last gave it. 0x03A7 goes out only while [`Self::presence`] differs, and
+    /// neither 0x03A7 nor 0x03AC goes out while this is 4.
+    pub server_presence: u32,
     /// `+0x2a8`.
     pub ignore_stranger_invites: bool,
+    /// `+0x2b0`: the away (AFK) auto-response, empty until set.
+    pub away_message: String,
+    /// `+0x2d0`: the do-not-disturb (busy) auto-response, empty until set.
+    pub busy_message: String,
 }
 
 impl Friendships {
@@ -612,12 +658,12 @@ impl Units {
             }
             // FUN_1405e16c0.
             AnyMessage::FriendshipAccountPersonalStatusSnapshot(m) => {
-                f.personal = PersonalStatus {
-                    public_note: Some(m.public_note.to_string_lossy()),
-                    display_name: Some(m.display_name.to_string_lossy()),
-                    presence: u32::from(m.presence_state),
-                    ignore_stranger_invites: m.ignore_stranger_invites,
-                };
+                let p = &mut f.personal;
+                p.public_note = Some(m.public_note.to_string_lossy());
+                p.display_name = Some(m.display_name.to_string_lossy());
+                p.presence = u32::from(m.presence_state);
+                p.server_presence = p.presence;
+                p.ignore_stranger_invites = m.ignore_stranger_invites;
                 self.fire("FriendshipAccountPersonalStatusUpdate", vec![]);
             }
             // 0x1403f0ac5: only bit 1 is kept.
@@ -754,6 +800,190 @@ fn friendship_result(u: &Units, result: i64) {
     u.fire("FriendshipResult", vec![EventArg::Nil, EventArg::Int(result)]);
 }
 
+/// `FriendshipResult_InvalidAutoResponse`, which `FUN_1405de2e0` fires for an auto-response `IsTextValid` rejects.
+const RESULT_INVALID_AUTO_RESPONSE: i64 = 37;
+/// The `CodeEnumUserText` type `FUN_1405de2e0` checks an auto-response as (`FUN_1403e1170(text, 7)`).
+const AUTO_RESPONSE_TEXT_TYPE: i64 = 7;
+/// How long `FUN_1405de890` lets marked invites gather before `FUN_1405df820` sends them (ms).
+const INVITES_SEEN_DELAY_MS: u32 = 30_000;
+/// The most invites one 0x03BD carries: `FUN_1405df820` sends only when `count - 1 < 0xfe`.
+const INVITES_SEEN_MAX: usize = 0xfe;
+/// The highest presence `SetPersonalPresenceState` takes (`FUN_14070e4a0` clamps to it); a current presence of 4
+/// is never changed (`FUN_1405df560`).
+const PRESENCE_MAX: u32 = 4;
+/// `AccountPresenceState_Away`.
+const PRESENCE_AWAY: u32 = 1;
+/// `AccountPresenceState_Busy`.
+const PRESENCE_BUSY: u32 = 2;
+/// `LocalizedText` the away message takes while it is empty (`FUN_1405df560`).
+pub const DEFAULT_AWAY_TEXT: u32 = 0x86e3e;
+/// `LocalizedText` the busy message takes while it is empty (`FUN_1405df560`).
+pub const DEFAULT_BUSY_TEXT: u32 = 0x86e40;
+/// `LocalizedText` of the system chat line for going away (`FUN_1405df560`, presence 1).
+pub const AWAY_CHAT_TEXT: u32 = 0x86e37;
+/// `LocalizedText` of the system chat line for going busy (`FUN_1405df560`, presence 2).
+pub const BUSY_CHAT_TEXT: u32 = 0x86e39;
+/// Every text id above, for the loader to resolve into `Units::ui_texts`.
+pub const PRESENCE_TEXTS: [u32; 4] = [DEFAULT_AWAY_TEXT, DEFAULT_BUSY_TEXT, AWAY_CHAT_TEXT, BUSY_CHAT_TEXT];
+
+/// Whether the client clock `now` has reached `due`.
+fn reached(now: u32, due: Option<u32>) -> bool {
+    due.is_some_and(|d| now.wrapping_sub(d) as i32 >= 0)
+}
+
+impl Units {
+    /// The friendship manager's timers, run from [`Units::set_clock`]: the 0x03BD batch (`FUN_1405df820`) and the
+    /// 0x03A7 retry (`FUN_1405df720`).
+    pub(crate) fn expire_friendship_timers(&self) {
+        let now = self.clock();
+        let (flush, retry) = {
+            let f = self.friendships.borrow();
+            (reached(now, f.invites_seen_due), reached(now, f.presence_retry_due))
+        };
+        if flush {
+            self.flush_invites_seen();
+        }
+        if retry {
+            self.friendships.borrow_mut().presence_retry_due = None;
+            self.send_presence();
+        }
+    }
+
+    /// `FUN_1405df820`: takes every marked invite off the pending list and sends their uuids when there are 1 to
+    /// 254 of them.
+    fn flush_invites_seen(&self) {
+        let invite_uuids = {
+            let mut f = self.friendships.borrow_mut();
+            f.invites_seen_due = None;
+            std::mem::take(&mut f.invites_seen)
+        };
+        if (1..=INVITES_SEEN_MAX).contains(&invite_uuids.len()) {
+            self.push_request(ClientRequest::FriendshipInvitesMarkSeen(FriendshipInvitesMarkSeen { invite_uuids }));
+        }
+    }
+
+    /// `FUN_1405de890`: marks the character invite with that `nId` seen and queues it for the next 0x03BD, starting
+    /// the 30 s batch timer when it is idle.
+    fn mark_invite_seen(&self, id: u32) {
+        let now = self.clock();
+        let mut f = self.friendships.borrow_mut();
+        let Some(invite) = f.invites.iter_mut().find(|i| i.id == id) else { return };
+        let queued = (invite.seen_state == 0).then(|| {
+            invite.seen_state = 1;
+            invite.uuid
+        });
+        f.invites_seen.extend(queued);
+        if f.invites_seen_due.is_none() {
+            f.invites_seen_due = Some(now.wrapping_add(INVITES_SEEN_DELAY_MS));
+        }
+    }
+
+    /// `FUN_1405df720`: sends the presence (0x03A7) while it differs from the one 0x03A6 gave, unless that one is 4.
+    /// A request the throttle refuses is tried again 800 ms later.
+    fn send_presence(&self) {
+        let (presence, server) = {
+            let p = &self.friendships.borrow().personal;
+            (p.presence, p.server_presence)
+        };
+        if presence == server || server == PRESENCE_NO_PUBLIC_NOTE {
+            return;
+        }
+        // PROVISIONAL: the throttle here is FUN_1405df7c0's, so a refusal also fires FriendshipResult(nil, 30); and
+        // the retry runs on the next clock step past the 800 ms, not on a timer of its own.
+        if account_request_allowed(self) {
+            // The writer keeps 3 bits.
+            let presence_state = (presence & 0x7) as u8;
+            self.push_request(ClientRequest::FriendshipSetAccountPresenceState(FriendshipSetAccountPresenceState {
+                presence_state,
+            }));
+        } else {
+            let due = self.clock().wrapping_add(ACCOUNT_THROTTLE_MS);
+            self.friendships.borrow_mut().presence_retry_due = Some(due);
+        }
+    }
+
+    /// `FUN_1405df560`'s first step: an empty away or busy message takes its default text. Returns whether either
+    /// did.
+    fn default_auto_responses(&self) -> bool {
+        let text = |id: u32| self.ui_texts.get(&id).cloned().unwrap_or_default();
+        let mut f = self.friendships.borrow_mut();
+        let p = &mut f.personal;
+        let mut changed = false;
+        if p.away_message.is_empty() {
+            p.away_message = text(DEFAULT_AWAY_TEXT);
+            changed = true;
+        }
+        if p.busy_message.is_empty() {
+            p.busy_message = text(DEFAULT_BUSY_TEXT);
+            changed = true;
+        }
+        changed
+    }
+
+    /// 0x03B7 with the current away and busy messages. The client sends it only in world (`world + 0x7b48 ==
+    /// 0x7f`), else it sets `+0x340` to send later; the in-game addons only run in world, so it always goes.
+    fn send_auto_responses(&self) {
+        let (away, busy) = {
+            let p = &self.friendships.borrow().personal;
+            (p.away_message.clone(), p.busy_message.clone())
+        };
+        self.push_request(ClientRequest::FriendshipSetAutoResponseMessages(FriendshipSetAutoResponseMessages {
+            away_message: away.as_str().into(),
+            busy_message: busy.as_str().into(),
+        }));
+    }
+
+    /// `FUN_1405df560`: sets the presence; returns the presence now in force.
+    fn set_presence_state(&self, state: u32) -> u32 {
+        if self.default_auto_responses() {
+            self.send_auto_responses();
+        }
+        let current = self.friendships.borrow().personal.presence;
+        if state == current || current == PRESENCE_MAX {
+            return current;
+        }
+        self.friendships.borrow_mut().personal.presence = state;
+        self.fire("FriendshipAccountPersonalStatusUpdate", vec![]);
+        // PROVISIONAL: the client posts these to the system chat channel (2) through FUN_140003890; there is no
+        // chat log to post to yet, so the line is only logged.
+        let line = match state {
+            PRESENCE_AWAY => Some(AWAY_CHAT_TEXT),
+            PRESENCE_BUSY => Some(BUSY_CHAT_TEXT),
+            _ => None,
+        };
+        if let Some(id) = line {
+            let text = self.ui_texts.get(&id).cloned().unwrap_or_default();
+            log::info!(target: "lua", "system chat: {text} (text {id:#x})");
+        }
+        // PROVISIONAL: presence 0 starts the auto-away timer (FUN_1405df430, `+0x348`, from a console variable)
+        // and the others stop it; that timer is not built.
+        self.send_presence();
+        state
+    }
+
+    /// `FUN_1405de2e0(mgr, away, busy)`: checks each given message as text type 7 (else `FriendshipResult(nil,
+    /// InvalidAutoResponse)` and nothing changes), stores them, applies the defaults and sends 0x03B7.
+    fn set_auto_responses(&self, lua: &Lua, away: Option<&str>, busy: Option<&str>) {
+        let valid =
+            |t: Option<&str>| t.is_none_or(|t| crate::user_text::is_valid_text(lua, t, AUTO_RESPONSE_TEXT_TYPE));
+        if !valid(away) || !valid(busy) {
+            friendship_result(self, RESULT_INVALID_AUTO_RESPONSE);
+            return;
+        }
+        {
+            let p = &mut self.friendships.borrow_mut().personal;
+            if let Some(away) = away {
+                p.away_message = away.to_string();
+            }
+            if let Some(busy) = busy {
+                p.busy_message = busy.to_string();
+            }
+        }
+        self.default_auto_responses();
+        self.send_auto_responses();
+    }
+}
+
 fn sequence(lua: &Lua, rows: Vec<Vec<(&'static str, EventArg)>>) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     for r in rows {
@@ -852,8 +1082,10 @@ impl ApiModule for FriendshipLib {
             })?,
         )?;
         // FUN_14070e2a0 -> FUN_1405e2d90: `{ nPresenceState, strDisplayName, strPublicNote, bIgnoreStrangerInvites,
-        // strAwayMsg, strBusyMsg }`; an unset string (a null pointer) leaves its key out. Nothing traced writes the
-        // away and busy messages (`+0x2b8`, `+0x2d8`), so they are left out.
+        // strAwayMsg, strBusyMsg }`; an unset string (a null pointer) leaves its key out. PROVISIONAL: the away and
+        // busy messages are read at `+0x2b8` / `+0x2d8` here and written at `+0x2b0` / `+0x2d0` by FUN_1405df560 /
+        // FUN_1405de2e0; they are taken to be the same two strings (the text pointer 8 bytes into each), empty
+        // meaning unset.
         t.set(
             "GetPersonalStatus",
             lua.create_function(|lua, ()| {
@@ -863,6 +1095,8 @@ impl ApiModule for FriendshipLib {
                 r.set("strDisplayName", p.display_name)?;
                 r.set("strPublicNote", p.public_note)?;
                 r.set("bIgnoreStrangerInvites", p.ignore_stranger_invites)?;
+                r.set("strAwayMsg", (!p.away_message.is_empty()).then_some(p.away_message))?;
+                r.set("strBusyMsg", (!p.busy_message.is_empty()).then_some(p.busy_message))?;
                 Ok(r)
             })?,
         )?;
@@ -1007,12 +1241,76 @@ impl ApiModule for FriendshipLib {
                     friendship_result(&u, RESULT_INVALID_PUBLIC_NOTE);
                     return Ok(());
                 }
-                if u.friendships.borrow().personal.presence == PRESENCE_NO_PUBLIC_NOTE {
+                if u.friendships.borrow().personal.server_presence == PRESENCE_NO_PUBLIC_NOTE {
                     return Ok(());
                 }
                 let public_note = note.as_str().into();
                 u.push_request(ClientRequest::FriendshipSetPublicNote(FriendshipSetPublicNote { public_note }));
                 Ok(())
+            })?,
+        )?;
+        // FUN_14070ec40 -> FUN_1405df0e0: `AccountInviteRespond(nId, bAccept)`, bAccept false only for nil and false.
+        // After the account throttle, 0x03A1 with the account invite's uuid; an unknown nId sends nothing.
+        t.set(
+            "AccountInviteRespond",
+            lua.create_function(|lua, (v, accept): (Value, Value)| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let accept = !matches!(accept, Value::Nil | Value::Boolean(false));
+                if !account_request_allowed(&u) {
+                    return Ok(());
+                }
+                let uuid = u.friendships.borrow().account_invite(id_arg(&v)).map(|i| i.uuid);
+                if let Some(invite_uuid) = uuid {
+                    let m = FriendshipAccountInviteRespond { invite_uuid, accept };
+                    u.push_request(ClientRequest::FriendshipAccountInviteRespond(m));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070ecb0 -> FUN_1405def50: `AccountRemove(nId)`. After the account throttle, 0x03AF with the account
+        // friend's uuid; an unknown nId sends nothing.
+        t.set(
+            "AccountRemove",
+            lua.create_function(|lua, v: Value| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                if !account_request_allowed(&u) {
+                    return Ok(());
+                }
+                let uuid = u.friendships.borrow().account(id_arg(&v)).map(|a| a.uuid);
+                if let Some(friend_uuid) = uuid {
+                    u.push_request(ClientRequest::FriendshipAccountRemove(FriendshipAccountRemove { friend_uuid }));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070d9d0 -> FUN_1405de890: `InviteMarkSeen(nId)` (module docs).
+        t.set(
+            "InviteMarkSeen",
+            lua.create_function(|lua, v: Value| {
+                if let Some(u) = units(lua) {
+                    u.mark_invite_seen(id_arg(&v));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070e4a0: `SetPersonalPresenceState(nState[, strAutoResponse])` (module docs). Returns the presence
+        // in force afterwards.
+        t.set(
+            "SetPersonalPresenceState",
+            lua.create_function(|lua, (state, text): (Value, Value)| {
+                // PROVISIONAL: the clamp is read as unsigned, so a negative state also becomes 4.
+                let state = check_integer(lua, &state, 1)?.min(PRESENCE_MAX);
+                let text = opt_string(lua, text);
+                let Some(u) = units(lua) else { return Ok(i64::from(state)) };
+                let r = u.set_presence_state(state);
+                if r == state && !text.is_empty() {
+                    match state {
+                        PRESENCE_AWAY => u.set_auto_responses(lua, Some(&text), None),
+                        PRESENCE_BUSY => u.set_auto_responses(lua, None, Some(&text)),
+                        _ => {}
+                    }
+                }
+                Ok(i64::from(r))
             })?,
         )?;
         Ok(t)
