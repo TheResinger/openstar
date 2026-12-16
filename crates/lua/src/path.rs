@@ -9,14 +9,24 @@
 //!
 //! The episodes (0x06B5, 0x06BF, `GetCurrentEpisode`, `GetEpisodes`) are in [`crate::path_episode`].
 //!
+//! The Scientist's scanbot (`spec/rules/paths.md` §4.1): the profile it deploys is the console variable
+//! `path.scientistScanbotProfile` ([`crate::cvars`]), a `PathScientistScanBotProfile.tbl` row.
+//! `ScientistToggleScanBot` (`FUN_1406ef1f0` -> `FUN_1405712a0`) sends 0x00F0 to dismiss it or 0x0180 to deploy it,
+//! and `PathAction` (`FUN_1406f0780`) deploys it, then for a Scientist on foot sends 0x015F (scan) or 0x0180
+//! (`FUN_140571200`). The other paths' actions (`FUN_14056f9f0`) are not traced and send nothing.
+//!
 //! Not yet: the Explorer, Scientist, Settler and Soldier state, and the level caps and costs.
 
-use mlua::{Lua, MultiValue, Table, Value};
-use openstar_wire::{PathChangeResult, PathInitialization, PathUnlockResult, PathXp, ScanBotState, UnitPath};
+use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
+use openstar_wire::{
+    PathChangeResult, PathInitialization, PathUnlockResult, PathXp, ScanBotAction, ScanBotDismiss, ScanBotState,
+    ScanBotSummon, UnitPath,
+};
 
+use crate::host::CVar;
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// A unit's path before 0x08B8 sets it (`unit + 0x3700`).
 pub const NO_PATH: u32 = 0x7fff_ffff;
@@ -57,6 +67,24 @@ const PATH_SWAP_FORMULA: u32 = 0x93e;
 /// `AccountCurrencyType` 9, the Service Tokens the bypass costs.
 const SERVICE_TOKENS: i32 = 9;
 
+/// The Scientist path (`mgr + 0x08`).
+const SCIENTIST: u32 = 2;
+
+/// `GameFormula.tbl` 1158: `dataint0` is the prerequisite deploying the scanbot needs (35491 in the shipped table).
+const SCANBOT_DEPLOY_FORMULA: u32 = 1158;
+
+/// What is kept of a `PathScientistScanBotProfile.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanBotProfileRow {
+    /// `scanTimeMS` (`+0x0c`).
+    pub scan_time_ms: u32,
+    /// `processingTimeMS` (`+0x10`).
+    pub processing_time_ms: u32,
+}
+
+/// `PathScientistScanBotProfile.tbl` by `ID`.
+pub type ScanBotProfiles = std::collections::HashMap<u32, ScanBotProfileRow>;
+
 /// `PathLevel.tbl` per path (`pathTypeEnum`): `(pathXP, pathLevel)` in table order, which `FUN_140491d60` searches.
 pub type PathLevels = std::collections::HashMap<u32, Vec<(u32, u32)>>;
 
@@ -88,6 +116,12 @@ impl Units {
     /// The same store with these `PathLevel.tbl` rows.
     pub fn with_path_levels(mut self, levels: PathLevels) -> Units {
         self.path_levels = levels;
+        self
+    }
+
+    /// The same store with these `PathScientistScanBotProfile.tbl` rows.
+    pub fn with_scanbot_profiles(mut self, profiles: ScanBotProfiles) -> Units {
+        self.scanbot_profiles = profiles;
         self
     }
 
@@ -160,6 +194,65 @@ impl Units {
         }
     }
 
+    /// `CanScientistDeployScanBot` (`FUN_140571350`, `spec/rules/paths.md` §4.1): the active path is Scientist, the
+    /// summon cooldown (`+0xc4`) is 0 or has passed (`clock - end >= 0`, signed), and the player meets the
+    /// prerequisite in GameFormula 1158 `dataint0`. **PROVISIONAL**: a prerequisite this crate cannot check yet
+    /// (35491 is type 240) counts as met, leaving the decision to the server; without a local player it is not.
+    pub fn can_deploy_scanbot(&self) -> bool {
+        let Some(p) = self.paths().filter(|p| p.active == SCIENTIST) else { return false };
+        if p.scanbot_cooldown_end != 0 && (self.clock().wrapping_sub(p.scanbot_cooldown_end) as i32) < 0 {
+            return false;
+        }
+        let Some(player) = self.player() else { return false };
+        let id = self.formulas().int(SCANBOT_DEPLOY_FORMULA, 0, 0);
+        self.check_prerequisite(player, id).unwrap_or(true)
+    }
+
+    /// `FUN_1405712a0`, for a Scientist: with the scanbot out (`+0xc0`) 0x00F0 dismisses it, else when it can be
+    /// deployed ([`Units::can_deploy_scanbot`]) 0x0180 deploys `profile` with `from_action` 0.
+    pub fn toggle_scanbot(&self, profile: u32) {
+        let Some(p) = self.paths().filter(|p| p.active == SCIENTIST) else { return };
+        if p.scanbot != 0 {
+            self.push_request(ClientRequest::ScanBotDismiss(ScanBotDismiss {}));
+        } else if self.can_deploy_scanbot() {
+            self.push_request(ClientRequest::ScanBotSummon(ScanBotSummon { profile_id: profile, flag: false }));
+        }
+    }
+
+    /// `PathAction` (`FUN_1406f0780`): with a manager, a Scientist with no scanbot out first toggles it
+    /// (`FUN_1405712a0`); then, when the player can act (`FUN_140398470`), the active path's action
+    /// (`FUN_14056f9f0`).
+    ///
+    /// `FUN_140398470` needs a local player that is not dead (`unit + 0x250`) and is grounded (`unit + 0x1070 &
+    /// 0x100`), swimming (`unit + 0x1088 == 1`) or on a unit of kind 7 or 3 (the unit `player + 0xc0` names).
+    /// **PROVISIONAL**: none of the movement states are kept, so a living player always counts as grounded.
+    ///
+    /// The Scientist's action (`FUN_140571200`) sends 0x015F with the scanbot out, else 0x0180 with
+    /// `from_action` 1. As in the client, a Scientist with no scanbot out sends 0x0180 twice: once from the toggle
+    /// (`from_action` 0) and once from the action (`from_action` 1), since the scanbot only arrives later with
+    /// 0x0669. The Soldier (`FUN_14039b930(world, 1)`), Settler (`FUN_1405700f0`) and Explorer (`FUN_14056fbe0`)
+    /// actions are not traced and do nothing here (**PROVISIONAL**). The UI sound 0x6e the client then plays
+    /// (`FUN_1400518a0`) is not queued: there is no sound system to take it.
+    pub fn path_action(&self, profile: u32) {
+        let Some(p) = self.paths() else { return };
+        if p.active == SCIENTIST && p.scanbot == 0 {
+            self.toggle_scanbot(profile);
+        }
+        let can_act = self.player().and_then(|id| self.get(id)).is_some_and(|u| !u.dead);
+        if !can_act {
+            return;
+        }
+        if p.active == SCIENTIST {
+            // Re-read: the toggle does not change `+0xc0`.
+            let out = self.paths().is_some_and(|p| p.scanbot != 0);
+            self.push_request(if out {
+                ClientRequest::ScanBotAction(ScanBotAction {})
+            } else {
+                ClientRequest::ScanBotSummon(ScanBotSummon { profile_id: profile, flag: true })
+            });
+        }
+    }
+
     /// 0x01AA (`FUN_14056e610`): the active path's new total XP. Fires `UpdatePathXp(nGained, strText)` and, when
     /// the level rose, `PathLevelUp(nLevel, strText)`, with texts 0x26a7a / 0x26a7c and their `xp` / `level`
     /// variable. **PROVISIONAL**: `PathLevelUp` is not gated on `world + 0x6490` nor followed by the reward
@@ -223,6 +316,71 @@ impl Units {
 /// `PlayerPathLib` (preloaded, `FUN_1406f1490`). Natives not listed here raise the catalogue's errors.
 #[derive(Default)]
 pub struct PlayerPathLib;
+
+/// The `path.scientistScanbotProfile` console variable, 1 (its default) when it is not a number.
+fn scanbot_profile(lua: &Lua) -> u32 {
+    match crate::host::host(lua).cvars.borrow().get(crate::cvars::SCANBOT_PROFILE) {
+        Some(CVar::Number(n)) => *n as i64 as u32,
+        _ => 1,
+    }
+}
+
+/// An integer argument as `lua_tointeger` reads it (`FUN_140056e70`): numbers truncate, numeric strings convert,
+/// anything else (none included) is 0.
+fn int_arg(v: Option<&Value>) -> i64 {
+    match v {
+        Some(Value::Integer(i)) => *i,
+        Some(Value::Number(n)) => *n as i64,
+        Some(Value::String(s)) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64),
+        _ => 0,
+    }
+}
+
+/// The units store with a local player whose active path is Scientist: the preconditions of
+/// `ScientistGetScanBotProfile` and `ScientistToggleScanBot` (path manager, world, `world + 0x78`, path type 2).
+fn scientist(lua: &Lua) -> Option<std::rc::Rc<Units>> {
+    units(lua).filter(|u| u.player().is_some() && u.paths().is_some_and(|p| p.active == SCIENTIST))
+}
+
+/// A `Game.ScientistScanBotProfile` (`FUN_1406f1a20`, userdata tag 0x3950) over a
+/// `PathScientistScanBotProfile.tbl` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScientistScanBotProfile {
+    pub id: u32,
+    pub row: ScanBotProfileRow,
+}
+
+/// The `Game.ScientistScanBotProfile` methods not built here.
+const PROFILE_NOT_BUILT: &[(&str, u64)] = &[
+    ("GetName", 0x1406841e0),
+    ("GetMinCooldown", 0x140684350),
+    ("GetMaxCooldown", 0x1406843f0),
+    ("GetSocketCount", 0x140684490),
+    ("GetAOERange", 0x140684530),
+    ("GetMaxSeekDistance", 0x1406845d0),
+    ("GetSpeedMultiplier", 0x140684670),
+    ("GetScanMultiplier", 0x140684710),
+    ("GetHealthMultiplier", 0x1406847b0),
+    ("GetCustomization", 0x140684850),
+];
+
+impl UserData for ScientistScanBotProfile {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_1406842b0: `scanTimeMS + processingTimeMS`.
+        m.add_method("GetScanTime", |_, this, ()| Ok(this.row.scan_time_ms.wrapping_add(this.row.processing_time_ms)));
+        for &(name, addr) in PROFILE_NOT_BUILT {
+            m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
+                Err(mlua::Error::runtime(format!(
+                    "ScientistScanBotProfile:{name} is not implemented (client FUN_{addr:x})"
+                )))
+            });
+        }
+        // FUN_140678f90 is not traced.
+        m.add_meta_function(MetaMethod::Eq, |_, _: MultiValue| -> mlua::Result<()> {
+            Err(mlua::Error::runtime("ScientistScanBotProfile.__eq is not implemented (client FUN_140678f90)"))
+        });
+    }
+}
 
 /// A path index argument the client reads with `FUN_140056d60` when argument 1 is given, else the active path.
 fn path_arg(args: &MultiValue, active: u32) -> i64 {
@@ -311,6 +469,45 @@ impl ApiModule for PlayerPathLib {
                 let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(MultiValue::new()) };
                 let Some(p) = u.paths().filter(|p| p.active == 2) else { return Ok(MultiValue::new()) };
                 Ok(MultiValue::from_vec(vec![Value::Boolean(p.scanbot != 0)]))
+            })?,
+        )?;
+        // FUN_1406ef450: the `PathScientistScanBotProfile.tbl` row of `path.scientistScanbotProfile` (FUN_1402215c0)
+        // for a Scientist; nothing otherwise or without the row.
+        t.set(
+            "ScientistGetScanBotProfile",
+            lua.create_function(|lua, ()| {
+                let Some(u) = scientist(lua) else { return Ok(MultiValue::new()) };
+                let id = scanbot_profile(lua);
+                let Some(row) = u.scanbot_profiles.get(&id).copied() else { return Ok(MultiValue::new()) };
+                let profile = lua.create_userdata(ScientistScanBotProfile { id, row })?;
+                Ok(MultiValue::from_vec(vec![Value::UserData(profile)]))
+            })?,
+        )?;
+        // FUN_1406ef1f0: `ScientistToggleScanBot([nProfileId])`, for a Scientist: a nonzero id becomes
+        // `path.scientistScanbotProfile` (FUN_1405711b0), then FUN_1405712a0 dismisses or deploys the scanbot.
+        // **PROVISIONAL**: the variable's range (1..0x7fffffff) is not enforced on the id.
+        t.set(
+            "ScientistToggleScanBot",
+            lua.create_function(|lua, args: MultiValue| {
+                let Some(u) = scientist(lua) else { return Ok(()) };
+                let id = int_arg(args.front()) as i32;
+                if id != 0 {
+                    let host = crate::host::host(lua);
+                    let value = CVar::Number(f64::from(id));
+                    host.cvars.borrow_mut().insert(crate::cvars::SCANBOT_PROFILE.to_string(), value);
+                }
+                u.toggle_scanbot(scanbot_profile(lua));
+                Ok(())
+            })?,
+        )?;
+        // FUN_1406f0780: with a path manager, the path action (`Units::path_action`).
+        t.set(
+            "PathAction",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.path_action(scanbot_profile(lua));
+                }
+                Ok(())
             })?,
         )?;
         // FUN_1406f0b30: `{ tPaths = { [0..3] = { bUnlocked, bActive } }, fCooldownRemaining,
