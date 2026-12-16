@@ -50,6 +50,8 @@ pub enum EventArg {
     PublicEvent(u32),
     /// A `Game.Quest` (`Quest2.tbl` id), queued only for a quest the client has a record for.
     Quest(u32),
+    /// A `Game.ChatChannel` handle: (type, unique id).
+    ChatChannel(u32, u64),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -83,6 +85,9 @@ impl EventArg {
             EventArg::PublicEvent(id) => Value::UserData(lua.create_userdata(crate::public_event::LuaPublicEvent(id))?),
             EventArg::Quest(id) => Value::UserData(lua.create_userdata(crate::quest::LuaQuest(id))?),
             EventArg::ArchiveEntry(id) => Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveEntry(id))?),
+            EventArg::ChatChannel(kind, unique_id) => {
+                Value::UserData(lua.create_userdata(crate::chat::LuaChatChannel { kind, unique_id })?)
+            }
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;
                 for (k, v) in fields {

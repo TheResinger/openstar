@@ -1,4 +1,4 @@
-//! The chat manager (`DAT_140c658a0`): its channels and emote commands, `ChatSystemLib` (preloaded) and the
+//! The chat manager (`DAT_140c658a0`): its channels, emote commands and posted lines, `ChatSystemLib` (preloaded) and the
 //! `Game.ChatChannel` class.
 //!
 //! ## Channels
@@ -29,10 +29,16 @@
 //!
 //! `GetEmotes` (`FUN_1407312b0`) returns the `+0x38` vector as a Lua sequence, so it holds one entry per row,
 //! empty strings included: the `ChatLog` addon skips the empty ones itself.
+//!
+//! ## Posting
+//!
+//! `PostOnChannel` (`FUN_140730980`) queues `ChatMessage` through the manager's message path (see
+//! [`post_on_channel`]); messages from the server do not reach it yet.
 
 use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::module::ApiModule;
+use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
 
 /// A `ChatChannel.tbl` row with its texts.
@@ -309,6 +315,154 @@ fn emotes(lua: &Lua) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// `ChatChannel_Command`: the type whose text the filter copies as is.
+const COMMAND: u32 = 1;
+/// The type a message goes to when its own has no channel (`FUN_1404045c0`'s caller falls back to `(4, 0)`).
+const FALLBACK: u32 = 4;
+/// The most UTF-16 units the filter keeps (`FUN_1400a7f20(.., 499)` and its `0x1f3` check).
+const MAX_TEXT: usize = 499;
+
+/// `FUN_1403e0ae0`: whether the chat text filter keeps a UTF-16 unit. Control units (below 0x1f, 0x7f..0x9f), the
+/// soft hyphen 0xad, the no-break space 0xa0 (which `FUN_140402720` keeps anyway), the line and paragraph
+/// separators 0x2028/0x2029, 0xd0a, the byte-order mark 0xfeff, 0xfdd0..0xfdef and 0xfffe/0xffff are dropped. 0x1f
+/// itself is kept, as the client's test is `< 0x1f`.
+fn chat_unit_allowed(c: u16) -> bool {
+    let dropped = c < 0x1f
+        || matches!(c, 0x7f | 0xa0 | 0xad)
+        || (0x80..0xa0).contains(&c)
+        || (0x2028..=0x2029).contains(&c)
+        || c == 0xd0a
+        || c > 0xfffd
+        || c == 0xfeff
+        || (0xfdd0..0xfdf0).contains(&c);
+    !dropped
+}
+
+/// `FUN_140402720`: the text a message on a channel of type `kind` carries. The command channel's is the text as
+/// is; any other's keeps the units [`chat_unit_allowed`] passes and 0xa0, up to [`MAX_TEXT`] of them. A `<` followed
+/// by `!`, `#`, `*` (the format codes that reset, toggle alien and toggle role-play text), `@`, `I`, `Q`, `i`, `l`
+/// (links) or `n` starts a tag (the switch at `0x140402838`), which this filter does not parse yet: such text
+/// raises an error. Any other `<` is kept as a character.
+fn chat_text(kind: u32, text: &str) -> mlua::Result<String> {
+    if kind == COMMAND {
+        return Ok(text.to_owned());
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut out = Vec::with_capacity(units.len().min(MAX_TEXT));
+    for (i, &c) in units.iter().enumerate() {
+        if out.len() >= MAX_TEXT {
+            break;
+        }
+        if !chat_unit_allowed(c) && c != 0xa0 {
+            continue;
+        }
+        if c == u16::from(b'<') {
+            if let Some(&n) = units.get(i + 1).filter(|&&n| b"!#*@IQiln".iter().any(|&t| u16::from(t) == n)) {
+                return Err(mlua::Error::runtime(format!(
+                    "chat text tag <{} is not implemented (client FUN_140402720)",
+                    char::from_u32(n.into()).unwrap_or('?')
+                )));
+            }
+        }
+        out.push(c);
+    }
+    Ok(String::from_utf16_lossy(&out))
+}
+
+/// `luaL_checkinteger` (`FUN_140056d60`): a number, or a string that converts to one, truncated.
+fn check_integer(v: &Value, arg: usize) -> mlua::Result<i64> {
+    let n = match v {
+        Value::Integer(i) => return Ok(*i),
+        Value::Number(n) => Some(*n),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
+        _ => None,
+    };
+    n.map(|n| n as i64).ok_or_else(|| {
+        let got = if matches!(v, Value::Nil) { "no value" } else { v.type_name() };
+        mlua::Error::runtime(format!("bad argument #{arg} to 'PostOnChannel' (number expected, got {got})"))
+    })
+}
+
+/// `ChatSystemLib.PostOnChannel(eType, strText[, strSender[, unitSource[, nShowBubble]]])` (`FUN_140730980`): puts a
+/// line on the chat manager's channel of type `eType` (unique id 0), or on type 4's when there is none, through
+/// `FUN_1404045c0`, which fires `ChatMessage(channel, tMessage)` unless the channel's row has flag 0x100. The text
+/// goes through [`chat_text`]; `strSender` defaults to `""`; `unitSource` counts only for a unit the client knows,
+/// and only then is `nShowBubble` read (`luaL_checkinteger`). `tMessage` (field names from the stock `ChatLog`'s
+/// `OnChatMessage`): `bAutoResponse`, `bGM`, `bSelf` false, `strSender`, `strRealmName` `""` (the caller passes a null
+/// realm, which the narrowing `FUN_14018f0e0` turns into an empty string: `ChatLog` calls `strRealmName:len()` on
+/// every line), `nPresenceState` 0,
+/// `arMessageSegments` (one `{ bAlien, bRolePlay, bProfanity = false, strText }`, as the text has no format codes,
+/// `FUN_140408850` / `FUN_140409860`), `unitSource`, `bShowChatBubble`, `bCrossFaction` false and `nPremiumTier` (the
+/// unit's, `unit + 0x1b2`, else 0); no `nReportId`. The client also writes the line to the chat log file when one
+/// is open, and passes type 0x13 lines to a UI object at `manager + 0xd0`: neither is modelled.
+/// **PROVISIONAL**: with no channel of either type the client dereferences null; here nothing happens. The event
+/// is queued with the other UI events rather than fired inside the call.
+fn post_on_channel(lua: &Lua, args: MultiValue) -> mlua::Result<()> {
+    let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Nil);
+    let kind = check_integer(&arg(0), 1)? as u32;
+    let text = match arg(1) {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Integer(i) => i.to_string(),
+        Value::Number(n) => lua.coerce_string(Value::Number(n))?.map(|s| s.to_string_lossy()).unwrap_or_default(),
+        v => {
+            let got = if matches!(v, Value::Nil) { "no value" } else { v.type_name() };
+            return Err(mlua::Error::runtime(format!(
+                "bad argument #2 to 'PostOnChannel' (string expected, got {got})"
+            )));
+        }
+    };
+    let sender = match arg(2) {
+        Value::Nil => String::new(),
+        v => lua.coerce_string(v.clone())?.map(|s| s.to_string_lossy()).ok_or_else(|| {
+            mlua::Error::runtime(format!("bad argument #3 to 'PostOnChannel' (string expected, got {})", v.type_name()))
+        })?,
+    };
+    let Some(u) = units(lua) else { return Ok(()) };
+    let unit = match arg(3) {
+        Value::UserData(ud) => ud.borrow::<crate::unit::LuaUnit>().ok().map(|x| x.0).filter(|&id| u.get(id).is_some()),
+        _ => None,
+    };
+    let bubble = match (unit, arg(4)) {
+        (Some(_), Value::Nil) | (None, _) => false,
+        (Some(_), v) => check_integer(&v, 5)? != 0,
+    };
+    let (channel_kind, flags) = {
+        let cc = u.chat.borrow();
+        let Some(i) = cc.find(kind, 0).or_else(|| cc.find(FALLBACK, 0)) else { return Ok(()) };
+        let c = &cc.channels[i];
+        (cc.row(c).id, cc.row(c).flags)
+    };
+    let text = chat_text(channel_kind, &text)?;
+    if flags & NOT_LISTED != 0 {
+        return Ok(());
+    }
+    let premium = unit.and_then(|id| u.get(id).map(|s| s.premium_tier)).unwrap_or(0);
+    let segment = EventArg::Table(vec![
+        ("bAlien", EventArg::Bool(false)),
+        ("bRolePlay", EventArg::Bool(false)),
+        ("bProfanity", EventArg::Bool(false)),
+        ("strText", EventArg::Str(text)),
+    ]);
+    let mut fields = vec![
+        ("bAutoResponse", EventArg::Bool(false)),
+        ("bGM", EventArg::Bool(false)),
+        ("bSelf", EventArg::Bool(false)),
+        ("strSender", EventArg::Str(sender)),
+        ("strRealmName", EventArg::Str(String::new())),
+        ("nPresenceState", EventArg::Int(0)),
+        ("arMessageSegments", EventArg::List(vec![segment])),
+    ];
+    fields.extend(unit.map(|id| ("unitSource", EventArg::Unit(id))));
+    fields.extend([
+        ("bShowChatBubble", EventArg::Bool(bubble)),
+        ("bCrossFaction", EventArg::Bool(false)),
+        ("nPremiumTier", EventArg::Int(premium.into())),
+    ]);
+    let message = EventArg::Table(fields);
+    u.fire("ChatMessage", vec![EventArg::ChatChannel(channel_kind, 0), message]);
+    Ok(())
+}
+
 /// `ChatSystemLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
 pub struct ChatSystemLib;
@@ -327,6 +481,7 @@ impl ApiModule for ChatSystemLib {
         crate::catalog::set_library_constants(lua, &t, "ChatSystemLib")?;
         t.set("GetEmotes", lua.create_function(|lua, ()| emotes(lua))?)?;
         t.set("GetChannels", lua.create_function(|lua, ()| channels(lua))?)?;
+        t.set("PostOnChannel", lua.create_function(post_on_channel)?)?;
         Ok(t)
     }
 }

@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 397 of 1006 library natives built; 336 of the 730 the stock addons name.
+**Coverage:** 398 of 1006 library natives built; 337 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -20,7 +20,6 @@ The unbuilt natives the stock addons name most often.
 
 | Native | Client | Uses | Addons |
 |---|---|---|---|
-| `ChatSystemLib.PostOnChannel` | `FUN_140730980` | 166 | ChatLog, CombatLog, Death, FriendsList, GroupFrame, GuildAlerts, +13 |
 | `StorefrontLib.OpenLink` | `FUN_1404f16c0` | 45 | BankViewer, Challenges, Character, CharacterCustomization, Circles, Costumes, +17 |
 | `CraftingLib.GetSchematicInfo` | `FUN_140599010` | 30 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, Runecrafting, +1 |
 | `CraftingLib.GetCurrentCraft` | `FUN_14059b2f0` | 29 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, TradeskillTrainer, +1 |
@@ -70,6 +69,7 @@ The unbuilt natives the stock addons name most often.
 | `GuildLib.GetPermissions` | `FUN_14075c980` | 4 | Circles, Communities, GuildContentRoster, Warparty |
 | `HousingLib.GetDecorColorPrice` | `FUN_140732b20` | 4 | Housing |
 | `HousingLib.GetWarplotMaintenanceCost` | `FUN_140737060` | 4 | Housing |
+| `MailSystemLib.GetSendCost` | `FUN_1406b4f70` | 4 | Mail |
 
 ---
 
@@ -346,12 +346,12 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `is` | `FUN_1406914d0` |  |  |
 
-### ChatSystemLib  (2/8 built)
+### ChatSystemLib  (3/8 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `GetChannels` | `FUN_140730890` | 7 | ChatLog |
-| [ ] | `PostOnChannel` | `FUN_140730980` | 166 | ChatLog, CombatLog, Death, FriendsList, GroupFrame, GuildAlerts, +13 |
+| [x] | `PostOnChannel` | `FUN_140730980` | 166 | ChatLog, CombatLog, Death, FriendsList, GroupFrame, GuildAlerts, +13 |
 | [ ] | `JoinChannel` | `FUN_140730c30` | 1 | ChatLog |
 | [ ] | `SplitInput` | `FUN_140730dc0` | 5 | ChatLog |
 | [ ] | `Command` | `FUN_140731240` | 1 | ChatLog |

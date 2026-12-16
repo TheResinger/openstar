@@ -95,3 +95,66 @@ fn channel_state_is_kept_per_channel() {
         "MultiValue([Boolean(true), Boolean(false), Integer(5), Nil, Boolean(true), Boolean(false)])"
     );
 }
+
+#[test]
+fn post_on_channel_queues_a_chat_message() {
+    use openstar_lua::ui_event::EventArg;
+    use openstar_lua::UnitState;
+    let (rt, units) = channel_runtime();
+    units.insert(7, UnitState { premium_tier: 2, ..Default::default() });
+    rt.lua().globals().set("U", openstar_lua::unit::LuaUnit(7)).unwrap();
+    // Combat (24): a line with a sender, a known unit and a bubble.
+    rt.eval("t", "ChatSystemLib.PostOnChannel(24, 'hit\\1 for 5', 'Bob', U, 1)").unwrap();
+    let ev = units.drain_ui_events();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].name, "ChatMessage");
+    assert_eq!(ev[0].args[0], EventArg::ChatChannel(24, 0));
+    let m = &ev[0].args[1];
+    assert_eq!(m.get("strSender"), Some(&EventArg::Str("Bob".into())));
+    assert_eq!(m.get("strRealmName"), Some(&EventArg::Str(String::new())));
+    assert_eq!(m.get("unitSource"), Some(&EventArg::Unit(7)));
+    assert_eq!(m.get("bShowChatBubble"), Some(&EventArg::Bool(true)));
+    assert_eq!(m.get("nPremiumTier"), Some(&EventArg::Int(2)));
+    assert_eq!(m.get("bSelf"), Some(&EventArg::Bool(false)));
+    // The control character is dropped; one plain segment.
+    let segment = EventArg::Table(vec![
+        ("bAlien", EventArg::Bool(false)),
+        ("bRolePlay", EventArg::Bool(false)),
+        ("bProfanity", EventArg::Bool(false)),
+        ("strText", EventArg::Str("hit for 5".into())),
+    ]);
+    assert_eq!(m.get("arMessageSegments"), Some(&EventArg::List(vec![segment])));
+
+    // No sender: ""; no unit, so the bubble argument is not read; an unknown type falls back to Say (4).
+    rt.eval("t", "ChatSystemLib.PostOnChannel(99, 'x', nil, nil, 'not a number')").unwrap();
+    let ev = units.drain_ui_events();
+    assert_eq!(ev[0].args[0], EventArg::ChatChannel(4, 0));
+    assert_eq!(ev[0].args[1].get("strSender"), Some(&EventArg::Str(String::new())));
+    assert_eq!(ev[0].args[1].get("unitSource"), None);
+    assert_eq!(ev[0].args[1].get("nPremiumTier"), Some(&EventArg::Int(0)));
+    // With a unit, the bubble argument must be a number.
+    assert!(rt.eval("t", "ChatSystemLib.PostOnChannel(24, 'x', '', U, true)").is_err());
+    // Support (flag 0x100) fires nothing.
+    rt.eval("t", "ChatSystemLib.PostOnChannel(19, 'x')").unwrap();
+    assert!(units.drain_ui_events().is_empty());
+    // A non-number type is an argument error.
+    assert!(rt.eval("t", "ChatSystemLib.PostOnChannel('Say', 'x')").is_err());
+}
+
+#[test]
+fn chat_text_is_capped_and_tags_are_not_parsed_yet() {
+    use openstar_lua::ui_event::EventArg;
+    let (rt, units) = channel_runtime();
+    rt.eval("t", "ChatSystemLib.PostOnChannel(24, string.rep('a', 600))").unwrap();
+    let ev = units.drain_ui_events();
+    let Some(EventArg::List(segs)) = ev[0].args[1].get("arMessageSegments") else { panic!() };
+    let Some(EventArg::Str(text)) = segs[0].get("strText") else { panic!() };
+    assert_eq!(text.len(), 499);
+    // A `<` that starts no tag is text; `<#` (alien) is not parsed yet.
+    rt.eval("t", "ChatSystemLib.PostOnChannel(24, '1 < 2 <P>')").unwrap();
+    let ev = units.drain_ui_events();
+    let Some(EventArg::List(segs)) = ev[0].args[1].get("arMessageSegments") else { panic!() };
+    assert_eq!(segs[0].get("strText"), Some(&EventArg::Str("1 < 2 <P>".into())));
+    let err = rt.eval("t", "ChatSystemLib.PostOnChannel(24, 'a <#b')").unwrap_err().to_string();
+    assert!(err.contains("FUN_140402720"), "{err}");
+}
