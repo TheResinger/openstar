@@ -30,6 +30,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Readers
 
 - `GameLib.GetPlayerPets` (`FUN_1406f80e0`) walks this map in key order and returns the `Unit` of each pet the client knows (`FUN_1403d90d0`), as a list with no gaps `[code]`.
+- `Pet_GetStance(nPetId)` (`FUN_14050a130`): pet id 0 takes the map's first entry; the stance is `DAT_140b6a860[i]` = `{4, 5, 3, 2, 1}` for `i` the lowest set bit of `entry + 0x08` (no bit in 0..4 set gives `i = 0`, so 4); nothing is returned without the pet. `Pet_GetValidStances(nPetId)` (`FUN_14050a030`) returns `entry + 0x04` as is `[code]`.
 - The event's format is `"U"` (`DAT_140b66548`): the pet's `Unit`, or nil when the client has no such unit `[code]`. The insert (`FUN_140055f80`) keeps an existing entry for the same id, and the event fires either way `[code]`.
 
 ## Confidence and open questions

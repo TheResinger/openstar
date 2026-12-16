@@ -29,6 +29,7 @@ fn tables() -> DatacubeTables {
         unlock_count,
         image: "img".into(),
         faction,
+        ..DatacubeRow::default()
     };
     let mut t = DatacubeTables { locked_text: "Locked".into(), ..DatacubeTables::default() };
     t.datacubes.insert(CUBE, row(0, 1, 0));

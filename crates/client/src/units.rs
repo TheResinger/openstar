@@ -131,6 +131,7 @@ const CHALLENGE_TIER: &str = "ClientData://DB/ChallengeTier.tbl";
 const REWARD_TRACK_REWARDS: &str = "ClientData://DB/RewardTrackRewards.tbl";
 const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
 const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
+const PATH_SCIENTIST_DATACUBE_DISCOVERY: &str = "ClientData://DB/PathScientistDatacubeDiscovery.tbl";
 const PATH_EXPLORER_ACTIVATE: &str = "ClientData://DB/PathExplorerActivate.tbl";
 const FACTION2: &str = "ClientData://DB/Faction2.tbl";
 const FACTION2_RELATIONSHIP: &str = "ClientData://DB/Faction2Relationship.tbl";
@@ -1730,10 +1731,10 @@ fn datacube_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
     if let Some(t) = table(fs, DATACUBE) {
         let cols = [
             "ID", "datacubeTypeEnum", "localizedTextIdTitle", "soundEventId", "worldZoneId", "unlockCount",
-            "assetPathImage", "datacubeFactionEnum",
+            "assetPathImage", "datacubeFactionEnum", "worldLocation2Id", "questDirectionId",
         ];
         let text_names: [String; 6] = std::array::from_fn(|i| format!("localizedTextIdText{i:02}"));
-        if let (Some([id, kind, title, sound, zone, unlock, image, faction]), Some(texts)) =
+        if let (Some([id, kind, title, sound, zone, unlock, image, faction, location, direction]), Some(texts)) =
             (columns(&t, DATACUBE, cols), columns(&t, DATACUBE, text_names.each_ref().map(String::as_str)))
         {
             for r in 0..t.row_count {
@@ -1746,6 +1747,8 @@ fn datacube_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
                     unlock_count: t.u32(r, unlock),
                     image: t.str(r, image),
                     faction: t.u32(r, faction),
+                    world_location: t.u32(r, location),
+                    quest_direction: t.u32(r, direction),
                 };
                 out.datacubes.insert(t.u32(r, id), row);
             }
@@ -2179,6 +2182,11 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
         {
             data.scientist_creature_checklist = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, count))).collect();
             data.scientist_creature_type = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+        }
+    }
+    if let Some(t) = table(fs, PATH_SCIENTIST_DATACUBE_DISCOVERY) {
+        if let Some([id, zone]) = columns(&t, PATH_SCIENTIST_DATACUBE_DISCOVERY, ["ID", "worldZoneId"]) {
+            data.datacube_discovery_zone = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, zone))).collect();
         }
     }
     let soldier_event = "ClientData://DB/PathSoldierEvent.tbl";

@@ -68,6 +68,10 @@ pub struct DatacubeRow {
     pub image: String,
     /// `datacubeFactionEnum`: 0 both, 1 Exile, 2 Dominion.
     pub faction: u32,
+    /// `worldLocation2Id` (`+0x3c`).
+    pub world_location: u32,
+    /// `questDirectionId` (`+0x40`).
+    pub quest_direction: u32,
 }
 
 /// A `DatacubeVolume.tbl` row.
@@ -163,6 +167,12 @@ impl Units {
             .iter()
             .filter(move |(_, r)| r.kind == kind && faction_sees(faction, r.faction))
             .map(|(&id, r)| (id, r))
+    }
+
+    /// `FUN_1404a85e0(zone)`: the faction's per-zone map (`+0xc8` Dominion, `+0xa8` Exile) of type 0 datacubes in
+    /// `zone`, by id; empty with neither faction.
+    pub fn zone_datacubes(&self, zone: u32) -> impl Iterator<Item = (u32, &DatacubeRow)> {
+        self.faction_datacubes(0).filter(move |(_, r)| r.zone == zone)
     }
 
     /// The faction's volumes, by id.
