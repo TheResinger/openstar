@@ -432,6 +432,8 @@ pub struct Units {
     pub(crate) costume_index: Cell<i32>,
     /// The Holo-Wardrobe's unlocked items and change cooldown (`crate::costume`).
     pub(crate) wardrobe: RefCell<crate::costume::Wardrobe>,
+    /// `DyeColorRamp.tbl` and the `ItemDisplay` dye channels `Game.Costume` reads (`crate::costume`).
+    pub(crate) costume_tables: crate::costume::CostumeTables,
     /// The guild list (`DAT_140c7de18`, `crate::guild`).
     pub(crate) guilds: RefCell<crate::guild::Guilds>,
     /// 0x010E's owned residence and privacy flags (`crate::housing`).
@@ -552,6 +554,8 @@ pub enum ClientRequest {
     QuestTrack(openstar_wire::QuestTrack),
     /// 0x0256, from `CostumesLib.SetCostumeIndex` (`FUN_1403b8dc0`).
     SetCostumeIndex(openstar_wire::SetActiveCostumeIndex),
+    /// 0x0255, from `Costume:SaveChanges` (`FUN_140740f60` -> `FUN_14073fe40`).
+    CostumeSave(openstar_wire::CostumeSaveRequest),
     /// 0x0857, from `CraftingLib.LearnTradeskill` (`FUN_140593db0`).
     TradeskillLearn(openstar_wire::TradeskillLearn),
     /// 0x0416, from `GroupLib.Invite` (`FUN_140742950`).
@@ -712,6 +716,7 @@ impl Units {
             static_reward_tables: Default::default(),
             costume_index: Cell::new(-1),
             wardrobe: RefCell::default(),
+            costume_tables: Default::default(),
             guilds: RefCell::default(),
             housing_basics: Cell::default(),
             reward_track_tables: Default::default(),

@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use openstar_lua::{
     AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
-    AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
+    CostumeLib, AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
     FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
     GuildTypeLib, HazardsLib, HousingLib, ItemLib, LeaderboardLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
@@ -195,6 +195,9 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(CostumesLib) {
         log::warn!("CostumesLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(CostumeLib) {
+        log::warn!("Costume unavailable: {e}");
+    }
     if let Err(e) = runtime.register(GuildLib) {
         log::warn!("GuildLib unavailable: {e}");
     }
@@ -344,6 +347,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::ConfirmPartialUnlock(m) => net.send(&m),
         ClientRequest::QuestTrack(m) => net.send(&m),
         ClientRequest::SetCostumeIndex(m) => net.send(&m),
+        ClientRequest::CostumeSave(m) => net.send(&m),
         ClientRequest::TradeskillLearn(m) => net.send(&m),
         ClientRequest::GroupInvite(m) => net.send(&m),
         ClientRequest::GroupSetLootRules(m) => net.send(&m),

@@ -189,7 +189,7 @@ pub use hazard::HazardsLib;
 pub use leaderboard::LeaderboardLib;
 pub use macros::MacrosLib;
 pub use chat::ChatSystemLib;
-pub use costume::CostumesLib;
+pub use costume::{CostumeLib, CostumesLib};
 pub use guild::{GuildLib, GuildTypeLib};
 pub use reward_track::{RewardTrackLib, RewardTrackTypeLib};
 pub use mail::MailSystemLib;
