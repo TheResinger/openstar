@@ -50,10 +50,12 @@
 //! `minLevel` / `maxLevel` against the player's level, `quest00..02` / `state00..02` (`FUN_14043d870`,
 //! [`Units::quest_state_matches`]), `factionId` / `raceId` / `classId`, the reputation range and `prerequisiteId`.
 //!
+//! It then fails a delayed row delivering a quest that is already waiting (code 0xd), and ends with the delivery
+//! check `FUN_14043d650(questIdDelivered, creatureId)` ([`Units::call_gates_pass`]). It does not test flag 1: the
+//! scan indexes leave flag-1 rows out (`FUN_14043add0`), and 0x0757 accepts only flag-1 rows.
+//!
 //! **PROVISIONAL / not built:**
-//! - The evaluator's own return codes are not known; only pass / fail is kept, and the order of the checks is the
-//!   table's column order. Whether it also tests flag 1 is not known: the auto and world-ready scans test it
-//!   themselves, the 0x0757 path does not.
+//! - Only pass / fail is kept, not the return codes (1..0x13).
 //! - `factionId` is compared with the player's registered faction (`unit + 0x110`), 0 and 2 meaning any.
 //! - The player's reputations are not tracked, so a row with `factionIdReputation` fails.
 //! - A prerequisite with a condition `crate::prerequisite` does not build fails.
@@ -61,13 +63,12 @@
 //! - `FUN_140552550` (the accept checks the inactive-quest delivery check runs with mask `0xfffffdff`) is built for
 //!   the player (code 1), already active / completed (bit 0, code 2), `preq_level` (bit 1, code 3, without the
 //!   `preq_flags` OR) and the active-quest cap (bit 13, `GameFormula` 655, code 15); its other checks pass.
-//! - Which rows each auto-scan hook offers is not read: a quest hook offers the rows under the quest in
-//!   `DAT_140c7cd18`, a zone hook the rows whose `worldZoneId` is the zone or one above it, a level hook the rows
-//!   with a level bound.
+//! - The scan indexes (`FUN_14043add0`, flag-1 rows left out): `worldZoneId` (`DAT_140c7ccb0`, the zone hook walks
+//!   the zone and its parents), `minLevel` (`DAT_140c7ccd0`, the level hook looks up the new level),
+//!   `factionIdReputation` (`DAT_140c7ccf0`, the reputation hook `FUN_1403cae70`, not built: reputations are not
+//!   tracked) and `quest00..02` (`DAT_140c7cd10`). `questIdDelivered` (`DAT_140c7cd30`) lists every row.
 //! - The level hook runs when an applied message changes the registered player's level; the zone hook from
 //!   [`Units::set_player_zone`] when the zone changes.
-//! - The auto scan is not gated on the scan-enabled flag (the spec has it ring while the client loads); `QueueNextCall`
-//!   is, as the notes say.
 //! - A row scheduled while it is already waiting is not scheduled again.
 //! - Nothing takes a quest off the pending list (the 0x035C handler's `FUN_14043c490` is not read), and the manager
 //!   reset (`FUN_14043c620` from `FUN_14043af30`) is [`Units::communicator_reset`], which no host calls yet.
@@ -412,7 +413,13 @@ impl Units {
                 return false;
             }
         }
-        true
+        // Code 0xd: a delayed row delivering a quest is already waiting in `DAT_140c7cd58`.
+        if row.delay != 0 && row.quest_delivered != 0 && self.communicator.borrow().delayed.iter().any(|&(_, r)| r == row.id)
+        {
+            return false;
+        }
+        // The tail call `FUN_14043d650(mgr, questIdDelivered, creatureId, 0)`: a row delivering no quest passes.
+        row.quest_delivered == 0 || self.call_gates_pass(row.creature, row.quest_delivered)
     }
 
     /// `FUN_140552550(quest, mask)`: 0 when the player may take the quest, else the first failing check's code
@@ -673,8 +680,13 @@ impl Units {
         self.show_call(record);
     }
 
-    /// `FUN_14043b4e0`: the client rows among `candidates` whose conditions hold are scheduled or shown.
+    /// `FUN_14043b4e0`: while scanning is enabled (`DAT_140c7cd60`), the client rows among `candidates` whose
+    /// conditions hold are scheduled or shown. Its filter (vtable `0x140b66f70`, slot 0 `FUN_14001d310`) passes every
+    /// row; flag-1 rows are kept out of the scan indexes when `FUN_14043add0` builds them.
     fn auto_scan(&self, candidates: Vec<u32>) {
+        if !self.communicator.borrow().scan_enabled {
+            return;
+        }
         for id in candidates {
             let Some(row) = self.communicator_data.rows.get(&id) else { continue };
             if row.flags & FLAG_SERVER_ONLY == 0 && self.row_conditions_hold(row) {
@@ -701,10 +713,12 @@ impl Units {
         self.auto_scan(candidates);
     }
 
-    /// The level hook (`FUN_14043b4a0`): the rows with a level bound.
+    /// The level hook (`FUN_14045edd0` -> `FUN_14043b4e0` on `DAT_140c7ccd0`, keyed by `minLevel`): the rows whose
+    /// `minLevel` is the player's new level (`unit + 0x38`).
     pub(crate) fn communicator_level_changed(&self) {
+        let Some(level) = self.communicator_player_level() else { return };
         let rows = self.communicator_data.rows.values();
-        let candidates = rows.filter(|r| r.min_level != 0 || r.max_level != 0).map(|r| r.id).collect();
+        let candidates = rows.filter(|r| r.min_level == level).map(|r| r.id).collect();
         self.auto_scan(candidates);
     }
 

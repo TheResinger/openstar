@@ -325,6 +325,18 @@ fn delayed_calls_fire_when_due() {
     assert!(units.communicator().delayed.is_empty());
 }
 
+#[test]
+fn a_waiting_quest_row_fails_its_conditions() {
+    let waiting = CommRow { flags: 1, delay: 2000, creature: 500, quest_delivered: OFFER, ..row(42) };
+    let units = world(vec![waiting.clone()]);
+    units.set_clock(1000);
+    assert!(units.row_conditions_hold(&waiting));
+    // 0x0757 schedules a delayed row without checking it; while it waits, FUN_14043d3d0 returns 0xd.
+    units.apply(&message(42, true));
+    assert_eq!(units.communicator().delayed.len(), 1);
+    assert!(!units.row_conditions_hold(&waiting));
+}
+
 fn text_message(text_id: u32) -> AnyMessage {
     let arg = |body| LocalizedArg { body, ..Default::default() };
     AnyMessage::CommunicatorText(CommunicatorText {
@@ -411,10 +423,18 @@ fn auto_scans_on_quest_zone_and_level() {
         CommRow { quests: [PLAIN, 0, 0], states: [1, 0, 0], ..row(50) },
         CommRow { zone: 9, ..row(51) },
         CommRow { min_level: 11, ..row(52) },
+        // The level hook looks the new level up by minLevel: a row with only a maxLevel is not offered.
+        CommRow { max_level: 20, ..row(54) },
         // Server-only rows are never scanned.
         CommRow { flags: 1, quests: [PLAIN, 0, 0], states: [1, 0, 0], ..row(53) },
     ];
     let units = world(rows);
+    // Nothing is scanned before scanning is enabled (DAT_140c7cd60).
+    set_state(&units, PLAIN, 1);
+    assert!(events(&units).is_empty());
+    units.communicator_world_ready();
+    drop(units.drain_ui_events());
+    set_state(&units, PLAIN, 0);
     set_state(&units, PLAIN, 1);
     let ev = events(&units);
     let spam = ev.iter().filter(|(n, _)| n == "Communicator_ShowSpamMsg");
