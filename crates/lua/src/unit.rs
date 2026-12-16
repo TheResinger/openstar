@@ -345,6 +345,8 @@ pub struct Units {
     pub(crate) alternate_target: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
+    /// The local player's spell threshold entries (`world + 0x1588`, `spell_threshold`).
+    pub(crate) thresholds: crate::spell_threshold::ThresholdMap,
     /// The leaderboard manager (`leaderboard`).
     pub(crate) leaderboards: crate::leaderboard::LeaderboardCell,
     /// The player's macros (`world + 0x7350`, `crate::macros`), by id.
@@ -646,6 +648,7 @@ impl Units {
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
             hazards: RefCell::default(),
+            thresholds: RefCell::default(),
             leaderboards: RefCell::default(),
             macros: Vec::new(),
             achievements: RefCell::default(),
@@ -808,6 +811,7 @@ impl Units {
         self.expire_world_removal();
         self.expire_pending_game();
         self.expire_costume_cooldown();
+        self.expire_spell_thresholds();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.

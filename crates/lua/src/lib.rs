@@ -114,6 +114,7 @@ mod runtime;
 pub mod saved_data;
 mod stdlib;
 mod spell_lib;
+pub mod spell_threshold;
 mod stub;
 mod trading;
 pub mod unit;
