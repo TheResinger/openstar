@@ -1,5 +1,5 @@
 //! Riders and vehicles: who rides what (`unit + 0xc0..+0xc8`), a vehicle's seats (`unit + 0x190`), and
-//! `GameLib.GetPlayerTaxiUnit`.
+//! `GameLib.GetPlayerTaxiUnit` / `GetPlayerMountUnit` / `GetPlayerVehicleUnit` / `GetPlayerGenericVehicleUnit`.
 //!
 //! - 0x086F VehiclePassengerAdd (`FUN_14047b820`, `spec/protocol/0x086F-VehiclePassengerAdd.md`): for a known
 //!   vehicle, a seat already held by a rider is left alone; otherwise the seat is set, and a known rider gets its
@@ -90,8 +90,13 @@ impl Units {
 
     /// `FUN_14039def0`: the taxi the player rides.
     pub fn player_taxi(&self) -> Option<u32> {
+        self.player_ridden(&[KIND_TAXI])
+    }
+
+    /// The known unit the player rides (`player + 0xc0`) when its kind is one of `kinds`.
+    pub fn player_ridden(&self, kinds: &[u32]) -> Option<u32> {
         let vehicle = self.get(self.player()?)?.riding.0;
-        self.get(vehicle).filter(|v| v.kind == KIND_TAXI).map(|_| vehicle)
+        self.get(vehicle).filter(|v| kinds.contains(&v.kind)).map(|_| vehicle)
     }
 }
 
@@ -116,17 +121,28 @@ pub(crate) fn add_vehicle_methods<M: mlua::UserDataMethods<crate::unit::LuaUnit>
     });
 }
 
-/// Adds `GetPlayerTaxiUnit` to `GameLib`.
+/// Adds `GetPlayerTaxiUnit`, `GetPlayerMountUnit`, `GetPlayerVehicleUnit` and `GetPlayerGenericVehicleUnit` to
+/// `GameLib` (`spec/protocol/_VEHICLES.md` §1.1): the unit the player rides when its kind is 9 (`FUN_1406f7190` ->
+/// `FUN_14039def0`), 7 (`FUN_1406f7140` -> `FUN_14039de90`), 3 (`FUN_1406f71e0` -> `FUN_14039df50`) or any of them
+/// (`FUN_1406f7230` -> `FUN_14039dfb0`, the vehicle's `vtable + 0x20`; PROVISIONAL, taken as those three kinds).
 pub(crate) fn add_vehicle_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
-    t.set(
-        "GetPlayerTaxiUnit",
-        lua.create_function(|lua, ()| {
-            let Some(u) = units(lua) else { return Ok(mlua::Value::Nil) };
-            match u.player_taxi() {
-                Some(id) => push_unit(lua, &u, id),
-                None => Ok(mlua::Value::Nil),
-            }
-        })?,
-    )?;
+    const NATIVES: [(&str, &[u32]); 4] = [
+        ("GetPlayerTaxiUnit", &[KIND_TAXI]),
+        ("GetPlayerMountUnit", &[KIND_MOUNT]),
+        ("GetPlayerVehicleUnit", &[KIND_VEHICLE]),
+        ("GetPlayerGenericVehicleUnit", &[KIND_VEHICLE, KIND_MOUNT, KIND_TAXI]),
+    ];
+    for (name, kinds) in NATIVES {
+        t.set(
+            name,
+            lua.create_function(move |lua, ()| {
+                let Some(u) = units(lua) else { return Ok(mlua::Value::Nil) };
+                match u.player_ridden(kinds) {
+                    Some(id) => push_unit(lua, &u, id),
+                    None => Ok(mlua::Value::Nil),
+                }
+            })?,
+        )?;
+    }
     Ok(())
 }

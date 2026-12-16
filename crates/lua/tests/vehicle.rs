@@ -98,3 +98,28 @@ fn is_mounted_and_is_in_vehicle_read_the_ridden_units_kind() {
     remove(&units, VEHICLE, OTHER);
     assert_eq!(get(&rt), all_false);
 }
+
+#[test]
+fn the_player_mount_vehicle_and_generic_vehicle_units() {
+    let (rt, units) = runtime();
+    let q = "local function id(u) \
+             for _, n in ipairs({50, 51, 52}) do if u and u == GameLib.GetUnitById(n) then return n end end \
+             return 0 end \
+             return id(GameLib.GetPlayerMountUnit()), id(GameLib.GetPlayerVehicleUnit()), \
+             id(GameLib.GetPlayerTaxiUnit()), id(GameLib.GetPlayerGenericVehicleUnit())";
+    let get = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", q).unwrap());
+    assert_eq!(get(&rt), "MultiValue([Integer(0), Integer(0), Integer(0), Integer(0)])");
+    let ride = |vehicle| {
+        let link = UnitMountLink { unit_id: PLAYER, vehicle_unit_id: vehicle, unknown_8: 0, unknown_c: 0 };
+        units.apply(&AnyMessage::UnitMountLink(link));
+    };
+    ride(MOUNT);
+    assert_eq!(get(&rt), "MultiValue([Integer(51), Integer(0), Integer(0), Integer(51)])");
+    ride(VEHICLE);
+    assert_eq!(get(&rt), "MultiValue([Integer(0), Integer(52), Integer(0), Integer(52)])");
+    ride(TAXI);
+    assert_eq!(get(&rt), "MultiValue([Integer(0), Integer(0), Integer(50), Integer(50)])");
+    // Riding the other player: none of them.
+    ride(OTHER);
+    assert_eq!(get(&rt), "MultiValue([Integer(0), Integer(0), Integer(0), Integer(0)])");
+}
