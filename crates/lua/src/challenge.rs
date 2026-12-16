@@ -260,11 +260,11 @@ fn with_entry<R>(lua: &Lua, this: &Value, f: impl FnOnce(&ChallengeDef, &Challen
 }
 
 /// `FUN_14048d940(mgr, id)`: the `WorldLocation2` id the challenge points at. A running challenge, or a stopped one
-/// with a restriction zone, first tries its active / inactive quest direction; then a challenge with a restriction
-/// zone or trigger volume points at its start location unless it is running (and the start location is set); else
-/// at its indicator. Errors for a quest direction, as the quest direction manager (`FUN_140487750` /
-/// `FUN_140487e40`) is not built.
-fn challenge_location(id: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> mlua::Result<u32> {
+/// with a restriction zone, first tries its active / inactive quest direction: `FUN_140487750(id, 1)`, which gives
+/// the manager's empty id-0 object for an id it lacks, then `FUN_140487e40` with no progress, no candidates and as
+/// active, fallback allowed (`crate::quest_direction`). Then a challenge with a restriction zone or trigger volume
+/// points at its start location unless it is running (and the start location is set); else at its indicator.
+fn challenge_location(u: &Units, world: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> u32 {
     let running = e.is_some_and(|e| e.is_activated);
     let quest_direction = match e {
         Some(_) if running => d.quest_directions[0],
@@ -272,15 +272,16 @@ fn challenge_location(id: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> 
         _ => 0,
     };
     if quest_direction != 0 {
-        return Err(mlua::Error::runtime(format!(
-            "the location of challenge {id} through quest direction {quest_direction} is not implemented \
-             (client FUN_14048d940)"
-        )));
+        let id = if u.quest_directions.directions.contains_key(&quest_direction) { quest_direction } else { 0 };
+        let directed = u.resolve_quest_direction(id, world, 0, false, &[], true).location;
+        if directed != 0 {
+            return directed;
+        }
     }
     if (d.restriction_zone != 0 || d.trigger_volume != 0) && d.start_location != 0 && !running {
-        return Ok(d.start_location);
+        return d.start_location;
     }
-    Ok(d.indicator)
+    d.indicator
 }
 
 /// A `WorldZone.tbl` row's name (`FUN_14024db80`, text at `+0x04`), "" for a zone it lacks.
@@ -425,8 +426,8 @@ impl UserData for LuaChallenge {
             if !entry.as_ref().is_some_and(|e| e.in_start_area) {
                 return Ok(far);
             }
-            let loc = challenge_location(id, &d, entry.as_ref())?;
             let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let loc = challenge_location(&u, world, &d, entry.as_ref());
             let Some(row) = u.path_data.world_locations.get(&loc).filter(|_| u.location_in_world(world, loc)) else {
                 return Ok(far);
             };
