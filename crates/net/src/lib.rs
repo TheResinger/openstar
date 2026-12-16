@@ -134,6 +134,10 @@ pub enum NetEvent {
     /// 0x0117 CharacterList's first field: the server's Win32 `FILETIME` (100 ns ticks since 1601 UTC), from which
     /// the client keeps its server time offset (`FUN_140021540`, `DAT_140c658b8`).
     ServerTime(u64),
+    /// The current realm id (`DAT_140c635f0 + 0x1680`): 0x0003 ServerHello's `realm_id` when the hello comes from
+    /// the realm server (`FUN_140038120`; the login server's is ignored, `FUN_140037b70`), and 0x0117 CharacterList's
+    /// `realm_id`, which the client copies there when a character is selected (`FUN_140023400`).
+    RealmId(u16),
     /// 0x00AD WorldEntryPrepare: load this `World.tbl` world, the player at
     /// this position. Sent at login and on every world change. The net thread
     /// has already answered with 0x00F2 WorldLoaded.
@@ -351,6 +355,9 @@ fn await_hello<S: Read + Write>(
                     anyhow::bail!("expected ServerHello (0x0003), got {} (0x{:04X})", m.name(), m.opcode());
                 };
                 check_hello(h.build, h.message_table_hash)?;
+                if what == "realm" {
+                    emit(tx, NetEvent::RealmId(h.realm_id as u16));
+                }
                 emit(
                     tx,
                     NetEvent::Log(format!(
@@ -664,6 +671,9 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
     match msg {
         AnyMessage::CharacterList(list) => {
             emit(tx, NetEvent::ServerTime(list.unknown_0));
+            // Kept at `character_select + 0x1e0` and made current on select (`FUN_140023400`); the selection that
+            // follows is the only one this client makes, so it is current from here.
+            emit(tx, NetEvent::RealmId(list.realm_id));
             emit_characters(tx, list.characters.iter().map(Character::from).collect());
         }
         AnyMessage::WorldEntryPrepare(m) => {

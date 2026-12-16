@@ -70,9 +70,9 @@
 //! callback `FUN_1404bc210`) are not built, so the neighbors keep the constructor's name, realm, class (0x17), path
 //! (4), level, zone, faction and an unset last-online time (`fLastOnline` 0); the local id counter is taken not to
 //! be reset by the clear; op 0 for a listed pair fires nothing and op 2 fires `HousingNeighborsLoaded` either way;
-//! the player's own character is read from the player unit (`+0x1a8`) rather than `DAT_140c635f0 + 0x16a0`; the
-//! realm id the community requests carry (`DAT_140c635f0 + 0x1680`, [`crate::GameInfo::realm_id`]) is not set by
-//! the hosts yet, so 0; a negative plot index is sign-extended.
+//! the player's own character is read from the player unit (`+0x1a8`) rather than `DAT_140c635f0 + 0x16a0`; a negative
+//! plot index is sign-extended. The realm id the community requests carry (`DAT_140c635f0 + 0x1680`) is
+//! [`crate::GameInfo::realm_id`], which the hosts set from the net thread's `RealmId`.
 //!
 //! Not yet: the plots, residences and the other natives; 0x04DF's removal of the own residence.
 
