@@ -19,6 +19,11 @@
 //! row, its `rewardModifierValueTypeEnum` with the default value (1.0 for 0 and 2, 0 for 1); `{}` for an unknown
 //! property; nothing outside the world.
 //!
+//! `AccountItemLib.GetStaticRewardPropertyForTier(tier = 0, type = 40, data = 0, bNoEntitlements)` (`FUN_1404e7650`)
+//! builds the same table from the static properties of `tier` (unsigned, clamped to the highest tier): from the tree
+//! without entitlement modifiers (`+0x60`, `FUN_140020690`) when the fourth argument is the boolean `true`, else from
+//! the one with them (`+0x38`, `FUN_140436d70`). It answers outside the world too.
+//!
 //! **PROVISIONAL / not modelled:** the modifier breakdowns (so `tModifiers` is always empty; the client lists
 //! `{ eOwnerType, nOwnerId, nValue }` per modifier), the deferred `UpdateRewardProperties(tChanged)` event
 //! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
@@ -198,12 +203,31 @@ impl Units {
     }
 }
 
-/// `FUN_1403abc00` into a new table (module docs).
+/// `FUN_1403abc00` on the character's tree into a new table (module docs).
 pub(crate) fn player_reward_property(lua: &Lua, units: &Units, property: u32, object: u32) -> mlua::Result<Table> {
+    let stored = units.reward_properties.borrow().get(&(property, object)).map(|&(kind, value)| (u32::from(kind), value));
+    reward_property_table(lua, units, property, stored)
+}
+
+/// `FUN_1403abc00` on the static tree of `tier` (`AccountItemLib.GetStaticRewardPropertyForTier`, `FUN_1404e7650`):
+/// the one that counts entitlement modifiers unless `without_entitlements` (module docs).
+pub(crate) fn static_reward_property_table(
+    lua: &Lua,
+    units: &Units,
+    tier: u32,
+    property: u32,
+    object: u32,
+    without_entitlements: bool,
+) -> mlua::Result<Table> {
+    let stored = units.static_reward_property(tier, property, object, !without_entitlements);
+    reward_property_table(lua, units, property, stored)
+}
+
+/// `FUN_1403abc00`: `{ eValueType, nValue, tModifiers }` for a property whose tree entry is `stored`.
+fn reward_property_table(lua: &Lua, units: &Units, property: u32, stored: Option<(u32, u32)>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    let stored = units.reward_properties.borrow().get(&(property, object)).copied();
     let (value_type, value) = match stored {
-        Some((value_type, value)) => (u32::from(value_type), value),
+        Some(entry) => entry,
         None => match units.static_reward_tables.value_types.get(&property) {
             Some(&value_type) => (value_type, if value_type == 1 { 0 } else { 1.0f32.to_bits() }),
             None => return Ok(t),

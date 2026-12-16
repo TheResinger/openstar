@@ -15,7 +15,7 @@
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use openstar_wire::AccountTier;
 
 use crate::module::ApiModule;
@@ -137,6 +137,23 @@ impl ApiModule for AccountItemLib {
                 let property = property.unwrap_or(40) as u32;
                 crate::reward_property::player_reward_property(lua, &u, property, object.unwrap_or(0) as u32).map(Some)
             })?,
+        )?;
+        // FUN_1404e7650: the static property of a tier (`reward_property`); each argument read only when not nil.
+        t.set(
+            "GetStaticRewardPropertyForTier",
+            lua.create_function(
+                |lua, (tier, property, object, no_entitlements): (Option<i64>, Option<i64>, Option<i64>, Value)| {
+                    let Some(u) = units(lua) else { return lua.create_table() };
+                    crate::reward_property::static_reward_property_table(
+                        lua,
+                        &u,
+                        tier.unwrap_or(0) as u32,
+                        property.unwrap_or(40) as u32,
+                        object.unwrap_or(0) as u32,
+                        matches!(no_entitlements, Value::Boolean(true)),
+                    )
+                },
+            )?,
         )?;
         let info = self.info.clone();
         crate::daily_login::add_daily_login_natives(lua, &t, move || {
