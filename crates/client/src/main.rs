@@ -15,6 +15,7 @@ mod collision;
 mod config;
 mod costume;
 mod dye;
+mod entities;
 mod env_map;
 mod frame_profile;
 mod headless;

@@ -290,8 +290,8 @@ What is ours, not the client's (**PROVISIONAL**):
   parallax or the client's land shader, which is stripped).
 - The player's figure turns by yaw + π (the model faces +z; checked on
   screen) and collides with the terrain and the props' collision meshes
-  (below, "What we build"). Other players and creatures
-  (`ServerEntityCreate`) are not drawn.
+  (below, "What we build"). Other units are drawn as "Other units" below
+  says; players and humanoid NPCs are not yet.
 - Movement sequences (below) blend as the client's do, but play at their
   authored speed whatever the walking speed, and the controls that pick
   them are ours.
@@ -305,6 +305,72 @@ What is ours, not the client's (**PROVISIONAL**):
 - Prop models stay uploaded for the world's life (tiles and placements are
   freed as they go out of range). Loading is slow (about a minute on a slow
   laptop), mostly texture decoding, repeated for textures several models share.
+
+### Other units
+
+`entities.rs` keeps the units the server registers (0x0262 RegisterWorldUnit,
+moved and turned by 0x0638 UnitCommands, redisplayed by 0x0905
+UnitModelUpdate, removed by 0x0355 UnitDestroy) and the world view draws each
+with its creature model (`spec/rules/creature-presentation.md` §2): the
+`Creature2DisplayInfo` row the server sent (`display_info_id`, packet
+`+0x118`), its `assetPath` with the submeshes its `modelMeshId00..15` switch
+on (the costume's geoset gating), at `Creature2.modelScale *
+Creature2DisplayInfo.scale`, facing `SetRotation`'s yaw. Each display's model
+streams in once, on the world's loader threads, under the key
+`display:<id>`. `HiddenSpell`, `Trigger` and `Camera` units are not drawn.
+
+Checked live on world 990 (2026-12-16, `OPENSTAR_AUTO_LOGIN`): 145 units
+registered at the Everstar Grove start; the birds, the small critters and the
+Thrasher Ferns of the Scientist mission stand where the server puts them
+(compared against a capture with `OPENSTAR_HIDE_UNITS=1`).
+
+Humanoid units are drawn as costumed figures:
+
+- **Which units.** A unit is humanoid when its display row has no `assetPath`
+  (dressed NPCs: the row's `raceId` and `sex` pick the `Race.tbl` rig), or when
+  it has no display and a race of its own (players: race and sex from 0x0262's
+  player body, or from 0x0905).
+- **Dressing.** The unit is dressed in `FUN_1404674c0`'s order, each step
+  overriding the same item slot:
+  1. the display row's `itemDisplayId00..19`;
+  2. the `Creature2OutfitInfo` row (packet `+0x11c`) with its colour sets;
+  3. the wire visuals: 0x0262 `entries_b8`, 0x0905 `visuals`, and 0x0933
+     slot by slot, where display 0 empties the slot.
+
+  A display's slot is its `ItemDisplay.item2TypeId`'s `Item2Type.itemSlotId`.
+- **Assembly.** `costume::assemble_appearance` builds the figure on a worker
+  thread, once per distinct appearance, under the key `costume:<hash>`. The
+  world view poses it with the 150 `Default_Stand` loop and draws it at every
+  unit with that appearance.
+- **Gear.** Armour pieces are the displays' `skinnedModel`, named per wearer
+  (`AMR_X_Chest.M3` → `AMR_X_Chest_Mordesh_M.m3`). They are textured from an
+  armour atlas composited like the skin one, from the `armorColorMap` region
+  crops (`Armor_*` regions, component map 1) with the three-channel armour
+  dyes (see CHARACTERS.md).
+
+Checked live on world 990 (2026-12-16): 17 distinct humanoid appearances
+(Mordesh and Aurin NPCs) assembled and drawn in their outfits; one stands
+inside a Thrasher Fern.
+
+**PROVISIONAL**, not done yet:
+
+- **Displays.** The display's texture overrides (`assetTexture00..05`) and
+  skin FX.
+- **Creature item visuals.** The item displays of creature (non-humanoid)
+  displays.
+- **Weapons and held items.** `Creature2.itemIdDisplayItemRight` and every
+  other weapon or held item: attached models are not built.
+- **Bodies.** The player bone sliders.
+- **Movement.** Pitch and roll, and motion between commands (a unit jumps to
+  each new position).
+- **Offsets.** The hover and fly offsets.
+- **Animation.** Per-unit animation: every unit of a model or appearance plays
+  the same idle loop, sequence 150.
+- **Culling and fade.** Back-face culling of creature models, a fixed culling
+  sphere for figures, and the AOI fade.
+- **Underwear.** The rule that drops the underwear under chest and legs gear.
+- **Armour layout.** Which component layout the armour regions use (the only
+  one that holds them, layout 10, is taken).
 
 ### Player animation
 
@@ -583,9 +649,10 @@ props' "has collision" answer.
 1. Run the windowed client in the world against the server. So far the
    world was checked offline (`OPENSTAR_WORLD`), and the movement messages
    through the headless client.
-2. Draw the other entities the server creates (0x0262 and their movement,
-   already tracked in the `Units` store), and trace the client's own camera,
-   movement controls and speeds.
+2. Finish the other units ("Other units"): humanoid NPCs and players through
+   the costume route, texture overrides, outfits, their own animation and
+   movement between commands; and trace the client's own camera, movement
+   controls and speeds.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming"), and draw the `_Low` tiles past the view
    distance.

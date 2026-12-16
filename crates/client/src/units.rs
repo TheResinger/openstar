@@ -155,7 +155,7 @@ fn open_tag_creatures(t: &Tbl) -> Vec<u32> {
     (0..t.row_count).filter(|&r| t.u32(r, flags) & OPEN_TAG != 0).map(|r| t.u32(r, id)).collect()
 }
 
-fn table(fs: &FileSystem, path: &str) -> Option<Tbl> {
+pub(crate) fn table(fs: &FileSystem, path: &str) -> Option<Tbl> {
     let bytes = fs.read(path).map_err(|e| log::warn!("{path}: {e}")).ok()?;
     Tbl::parse(bytes).map_err(|e| log::warn!("{path}: {e}")).ok()
 }
@@ -2244,7 +2244,7 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
 }
 
 /// The columns of `t` by name, or `None` (with a warning) if one is missing.
-fn columns<const N: usize>(t: &Tbl, path: &str, names: [&str; N]) -> Option<[usize; N]> {
+pub(crate) fn columns<const N: usize>(t: &Tbl, path: &str, names: [&str; N]) -> Option<[usize; N]> {
     let mut out = [0; N];
     for (o, name) in out.iter_mut().zip(names) {
         match t.column_index(name) {

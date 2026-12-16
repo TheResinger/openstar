@@ -271,7 +271,8 @@ fn owner(body: &RegisterUnitKindBody) -> u32 {
     }
 }
 
-fn creature_id(body: &RegisterUnitKindBody) -> u32 {
+/// The `Creature2` row a 0x0262 kind body names, 0 for a kind without one.
+pub fn creature_id(body: &RegisterUnitKindBody) -> u32 {
     use RegisterUnitKindBody as K;
     match body {
         K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c)

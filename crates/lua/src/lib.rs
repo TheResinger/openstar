@@ -151,6 +151,7 @@ pub use money::{CurrencyData, CurrencyRow, Money, MoneyLib, Wallet};
 pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
 pub use ui_event::{CastResultRow, CcStateNames, EventArg, UiEvent};
 pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
+pub use unit_sync::creature_id as registered_creature_id;
 pub use path_episode::PathEpisodeLib;
 pub use quest_log::{EpisodeLib, QuestCategoryLib, QuestLogLib};
 pub use trading::{P2PTradingLib, PathMissionLib};

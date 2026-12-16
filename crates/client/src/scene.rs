@@ -686,6 +686,22 @@ fn destroy_image(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, image:
     }
 }
 
+/// Write a character's pose for frame `slot`: the body's skinning matrices, and
+/// each costume piece's, driven by the body bone (same id) that drives it.
+fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
+    let stride = c.mesh.skin_stride;
+    if let Some(buf) = &mut c.mesh.skin_buffer {
+        write_skin_buffer(buf, slot, stride, body_skin);
+    }
+    for att in &mut c.attachments {
+        let stride = att.mesh.skin_stride;
+        if let Some(buf) = &mut att.mesh.skin_buffer {
+            let mats = attachment_skin(&att.driver, body_skin);
+            write_skin_buffer(buf, slot, stride, &mats);
+        }
+    }
+}
+
 /// Free a staged character's GPU objects: its meshes, skin atlas, and its own
 /// descriptor pool (which releases every set allocated for it).
 fn destroy_character(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, c: &mut Character) {
@@ -694,6 +710,7 @@ fn destroy_character(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, c:
         att.mesh.destroy(device, allocator);
     }
     destroy_image(device, allocator, c.skin_atlas.take());
+    destroy_image(device, allocator, c.armor_atlas.take());
     unsafe { device.destroy_descriptor_pool(c.descriptor_pool, None) };
 }
 
@@ -862,6 +879,20 @@ fn track_segment<T>(track: &[(u32, T)], t_ms: f32) -> (usize, f32) {
     (i, f)
 }
 
+/// The atlases a character's meshes paint from instead of their embedded
+/// textures (see `costume`).
+#[derive(Clone, Copy)]
+struct CharacterAtlas {
+    /// The skin atlas: substitution slots 1 and 2.
+    skin: Option<vk::DescriptorSet>,
+    /// The armour atlas: substitution slots 5 and 6.
+    armor: Option<vk::DescriptorSet>,
+}
+
+/// The M3 texture substitution slots of the armour atlas's colour and normal maps.
+const ARMOR_COLOUR_SLOT: u16 = 5;
+const ARMOR_NORMAL_SLOT: u16 = 6;
+
 /// A character standing on the character-select stage: its skinned body mesh,
 /// the animator looping its idle, the costume pieces attached to the body
 /// skeleton (head/eyes/hair/…). The stage places its model origin (see
@@ -877,6 +908,8 @@ struct Character {
     /// The composited skin atlas texture, bound by the body and every piece. Owned
     /// here (not by any one mesh) and freed when the character leaves the stage.
     skin_atlas: Option<GpuImage>,
+    /// The composited armour atlas the gear pieces sample, freed with the skin atlas.
+    armor_atlas: Option<GpuImage>,
     /// This character's own descriptor pool (atlas + skin + any embedded-texture
     /// sets). Destroying it frees every set at once when the character leaves the
     /// stage, so switching characters never exhausts the scene's shared pool.
@@ -1565,19 +1598,19 @@ impl Scene {
         // each model's own UVs address the whole atlas (see `costume`). Its colour
         // map goes to the models' substitution slot 1. When the atlas can't be
         // built, pieces fall back to their embedded textures (bare skin).
-        let (atlas_set, skin_atlas) = match &costume.skin {
-            Some(skin) => {
-                let img = GpuImage::upload_rgba(
-                    &self.device, &self.allocator, self.queue, self.command_pool,
-                    skin.width, skin.height, &skin.color, "skin.atlas.color",
-                )?;
-                let set = allocate_texture_set(
-                    &self.device, pool, self.set_layout, self.sampler, img.view,
-                )?;
-                (Some(set), Some(img))
-            }
-            None => (None, None),
+        let upload_atlas = |atlas: Option<&crate::costume::SkinAtlas>, name: &str| -> Result<(Option<vk::DescriptorSet>, Option<GpuImage>)> {
+            let Some(atlas) = atlas else { return Ok((None, None)) };
+            let img = GpuImage::upload_rgba(
+                &self.device, &self.allocator, self.queue, self.command_pool,
+                atlas.width, atlas.height, &atlas.color, name,
+            )?;
+            let set = allocate_texture_set(&self.device, pool, self.set_layout, self.sampler, img.view)?;
+            Ok((Some(set), Some(img)))
         };
+        let (skin_set, skin_atlas) = upload_atlas(costume.skin.as_ref(), "skin.atlas.color")?;
+        let (armor_set, armor_atlas) = upload_atlas(costume.armor.as_ref(), "armor.atlas.color")?;
+        let atlas_set = (skin_set.is_some() || armor_set.is_some())
+            .then_some(CharacterAtlas { skin: skin_set, armor: armor_set });
 
         let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, fs, pool)?;
 
@@ -1639,6 +1672,7 @@ impl Scene {
             body_bones: model.bones.clone(),
             attachments,
             skin_atlas,
+            armor_atlas,
             descriptor_pool: pool,
         })
     }
@@ -1651,7 +1685,7 @@ impl Scene {
         &self,
         model: &Model,
         pose: Option<&[Mat4]>,
-        atlas_set: Option<vk::DescriptorSet>,
+        atlas_set: Option<CharacterAtlas>,
         fs: Option<&FileSystem>,
         pool: vk::DescriptorPool,
     ) -> Result<Mesh> {
@@ -1804,21 +1838,8 @@ impl Scene {
                 }
                 None => None,
             };
-            let slot = self.slot;
             if let Some(body_skin) = body_skin {
-                let stride = c.mesh.skin_stride;
-                if let Some(buf) = &mut c.mesh.skin_buffer {
-                    write_skin_buffer(buf, slot, stride, &body_skin);
-                }
-                // Each costume piece rides the body: its bones are skinned by the
-                // body bone (same id) that drives them.
-                for att in &mut c.attachments {
-                    let stride = att.mesh.skin_stride;
-                    if let Some(buf) = &mut att.mesh.skin_buffer {
-                        let mats = attachment_skin(&att.driver, &body_skin);
-                        write_skin_buffer(buf, slot, stride, &mats);
-                    }
-                }
+                write_character_pose(c, &body_skin, self.slot);
             }
         }
     }
@@ -2302,11 +2323,13 @@ fn build_mesh(
     // Per-bone skinning matrices when this mesh is skinned; `None` renders it
     // static (each vertex bound rigidly to the shared identity skin).
     pose: Option<&[Mat4]>,
-    // When set, every submesh paints from this one descriptor set (the shared skin
-    // atlas) instead of its own material texture, and the dev-placeholder skip is
-    // bypassed. Used for character models, whose embedded textures are placeholders
-    // and whose UVs address the composited atlas. `None` keeps embedded textures.
-    atlas_set: Option<vk::DescriptorSet>,
+    // When set, every submesh paints from a character atlas (the skin atlas, or
+    // the armour atlas for a submesh whose colour map is substitution slot 5 or
+    // 6) instead of its own material texture, and the dev-placeholder skip is
+    // bypassed. Used for character models, whose embedded textures are
+    // placeholders and whose UVs address the composited atlas. `None` keeps
+    // embedded textures.
+    atlas_set: Option<CharacterAtlas>,
     // Which materials are shaded through their layers as the client does.
     layered: LayeredMaterials,
 ) -> Result<Mesh> {
@@ -2487,7 +2510,14 @@ fn build_mesh(
         // Character models paint from the shared skin atlas (their embedded
         // textures are dev placeholders); everything else uses its own embedded
         // texture, skipping dev-placeholder shells.
-        let set = if let Some(s) = atlas_set {
+        let atlas = atlas_set.and_then(|a| {
+            let slot = material.and_then(|m| m.diffuse_texture()).and_then(|ti| model.textures.get(ti)).and_then(|t| t.slot);
+            match slot {
+                Some(ARMOR_COLOUR_SLOT | ARMOR_NORMAL_SLOT) => a.armor.or(a.skin),
+                _ => a.skin.or(a.armor),
+            }
+        });
+        let set = if let Some(s) = atlas {
             s
         } else {
             if path.is_some_and(is_placeholder_texture) {

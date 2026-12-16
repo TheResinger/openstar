@@ -28,6 +28,14 @@
 //! (slot 1) and normal (slot 2) atlases by compositing each body visual's region
 //! crops over the body's own default skin atlas. No per-submesh region guessing
 //! and no texture-name heuristics — the region rectangles are authoritative.
+//!
+//! Gear works the same way on a second atlas: the armour regions
+//! (`ComponentRegion.componentMap` 1, `Armor_Chest`, `Armor_Boots`, …) are laid
+//! out by their own component layout, and each armour display's `armorColorMap`
+//! / `armorNormalMap` ship as `<stem>.<Region>.tex` crops. Armour models address
+//! that atlas through substitution slots 5 (colour) and 6 (normal). Their models
+//! are named without the wearer: `AMR_..._Chest.M3` is stored per race and sex as
+//! `AMR_..._Chest_Mordesh_M.m3`.
 
 use std::collections::HashMap;
 
@@ -39,21 +47,38 @@ use openstar_vfs::FileSystem;
 
 use crate::dye::{self, SkinDyes};
 
-/// One body visual to assemble: the body slot, its `ItemDisplay` id, and the
-/// server's packed dye for it (`ItemVisual.dye_data`; only honoured when its high
-/// bit is set, otherwise the display's own `itemColorSetId` supplies the dye).
-#[derive(Clone, Copy, Debug)]
-struct Visual {
-    slot: u16,
-    display: u32,
-    dye: u32,
+/// One visual to assemble: the item slot, its `ItemDisplay` id, the colour set
+/// that dyes it (0: the display's own `itemColorSetId`) and the packed dye
+/// (`ItemVisual.dye_data` / `Visual16`; only honoured when its high bit is set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Visual {
+    pub slot: u16,
+    pub display: u32,
+    pub color_set: u32,
+    pub dye: u32,
 }
 
 impl Visual {
     fn new(slot: u16, display: u32) -> Visual {
-        Visual { slot, display, dye: 0 }
+        Visual { slot, display, color_set: 0, dye: 0 }
     }
 }
+
+/// What a humanoid unit looks like: its race and sex (the `Race.tbl` rig) and
+/// the visuals layered on it, one per item slot.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Appearance {
+    pub race: u8,
+    pub sex: u8,
+    pub visuals: Vec<Visual>,
+}
+
+/// The armour item slots whose gear hides the race's default underwear
+/// (`ItemSlot.tbl`: 1 `ArmorChest`, 2 `ArmorLegs`).
+const ARMOR_CHEST: u16 = 1;
+const ARMOR_LEGS: u16 = 2;
+/// `ItemSlot.tbl` 3 `ArmorHead`.
+const ARMOR_HEAD: u16 = 3;
 
 /// Body customization slots (`ItemSlot.tbl` EnumName `Body*`).
 mod slot {
@@ -103,30 +128,62 @@ pub struct Costume {
     /// The character skin atlas, or `None` when it can't be built (then the body
     /// and pieces keep their embedded textures — a bare-skin fallback).
     pub skin: Option<SkinAtlas>,
+    /// The armour atlas the gear pieces sample (substitution slot 5), `None`
+    /// without gear.
+    pub armor: Option<SkinAtlas>,
     pub pieces: Vec<Piece>,
 }
 
 /// Assemble `ch`'s visible costume from the mounted game data, or `None` if the
 /// base body can't be resolved. Missing pieces are logged and skipped — the body
-/// still shows.
+/// still shows. Only the body visuals are layered: the character-select figure
+/// shows no gear.
 pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
-    let body_path = resolve_body_path(fs, ch.race, ch.sex)?;
+    assemble_visuals(fs, ch.race, ch.sex, body_visuals(fs, ch))
+}
+
+/// Assemble a world unit's costume: its race's body with every visual of
+/// `appearance` (body visuals and gear) layered on it.
+pub fn assemble_appearance(fs: &FileSystem, appearance: &Appearance) -> Option<Costume> {
+    let mut visuals = appearance.visuals.clone();
+    // A unit that carries no body visuals of its own shows the race's defaults
+    // (**PROVISIONAL**: what the client shows for an unset body slot is not traced).
+    if !visuals.iter().any(|v| v.slot == slot::BODY_SKIN) {
+        let have: Vec<u16> = visuals.iter().map(|v| v.slot).collect();
+        visuals.extend(default_visuals(fs, appearance.race, appearance.sex).into_iter().filter(|v| !have.contains(&v.slot)));
+    }
+    assemble_visuals(fs, appearance.race, appearance.sex, visuals)
+}
+
+fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>) -> Option<Costume> {
+    let body_path = resolve_body_path(fs, race, sex)?;
     let mut body = load_model(fs, &body_path)?;
 
     let item_display = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl");
     let Some(itd) = &item_display else {
         log::warn!("ItemDisplay.tbl unavailable; showing bare body");
-        return Some(Costume { body, skin: None, pieces: Vec::new() });
+        return Some(Costume { body, skin: None, armor: None, pieces: Vec::new() });
     };
 
-    let mut visuals = body_visuals(fs, ch);
-    // Gear isn't layered yet, so the character always shows its race's underwear.
-    visuals.extend(underwear_visuals(fs, ch.race, ch.sex));
-    let skin = build_skin_atlas(fs, ch, &body, itd, &visuals);
+    // The race's underwear shows where no chest or legs gear covers the body.
+    // **PROVISIONAL**: the client's rule for dropping it is not traced.
+    let wears = |slot_id: u16| {
+        visuals.iter().any(|v| v.slot == slot_id && ItemDisplayRow::lookup(itd, v.display).is_some_and(|r| r.is_gear()))
+    };
+    let (chest, legs) = (wears(ARMOR_CHEST), wears(ARMOR_LEGS));
+    let helmet = wears(ARMOR_HEAD);
+    visuals.extend(underwear_visuals(fs, race, sex).into_iter().filter(|v| match v.slot {
+        slot::UNDERWEAR_CHEST => !chest,
+        _ => !legs,
+    }));
+    let skin = build_skin_atlas(fs, race, sex, &body, itd, &visuals);
+    let armor = build_armor_atlas(fs, sex, itd, &visuals);
+    // Gear models carry no wearer in their name; the body's `_{Race}_{M|F}` is added.
+    let wearer = race_sex_token(&body_path);
 
-    // Load the attachment models (face/ears/hair/tail). BodySkin and BodyEye have
-    // no model of their own — they contribute only to the atlas (BodyEye paints
-    // the eye region that the face model's eye submesh samples).
+    // Load the attachment models (face/ears/hair/tail and gear). BodySkin and
+    // BodyEye have no model of their own — they contribute only to the atlas
+    // (BodyEye paints the eye region that the face model's eye submesh samples).
     let mut pieces = Vec::new();
     for v in &visuals {
         let slot_id = v.slot;
@@ -135,7 +192,9 @@ pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
         }
         let Some(d) = ItemDisplayRow::lookup(itd, v.display) else { continue };
         let Some(stem) = d.skinned_model.as_deref() else { continue };
-        let Some(path) = rewrite_skinned_path(stem) else {
+        let Some(path) = rewrite_skinned_path(stem)
+            .or_else(|| wearer.as_deref().and_then(|w| rewrite_gear_path(fs, stem, w)))
+        else {
             log::warn!("costume slot {slot_id}: can't resolve skinned model path {stem:?}");
             continue;
         };
@@ -161,8 +220,10 @@ pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
         .filter(|&k| k != 0)
         .collect();
     // `Hat_Hair*` geosets (ModelMesh 124..) are the parts of a hairstyle that
-    // headgear removes; with no helmet equipped (gear isn't layered yet) they show.
-    active.extend(model_mesh_keys(fs, "Hat_Hair"));
+    // headgear removes; with no helmet equipped they show.
+    if !helmet {
+        active.extend(model_mesh_keys(fs, "Hat_Hair"));
+    }
     apply_geoset_gating(&mut body, &active, "body");
     drop_placeholder_submeshes(&mut body, "body");
     for p in &mut pieces {
@@ -170,7 +231,7 @@ pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
         drop_placeholder_submeshes(&mut p.model, &format!("slot {}", p.slot));
     }
 
-    Some(Costume { body, skin, pieces })
+    Some(Costume { body, skin, armor, pieces })
 }
 
 /// Drop submeshes whose vertices all share one UV. Such a submesh can't show
@@ -211,7 +272,7 @@ fn model_mesh_keys(fs: &FileSystem, prefix: &str) -> Vec<u16> {
 /// ungated (geoset id outside the table), when its key is active, or when it is
 /// flagged on-by-default and none of the model's own keys is active (so a variant
 /// set with a default shows that default until something picks another).
-fn apply_geoset_gating(model: &mut Model, active: &[u16], what: &str) {
+pub(crate) fn apply_geoset_gating(model: &mut Model, active: &[u16], what: &str) {
     let own_keys_active = model
         .submeshes
         .iter()
@@ -262,13 +323,14 @@ impl Rect {
 /// region layout can't be resolved (callers fall back to embedded textures).
 fn build_skin_atlas(
     fs: &FileSystem,
-    ch: &Character,
+    race: u8,
+    sex: u8,
     body: &Model,
     itd: &Tbl,
     visuals: &[Visual],
 ) -> Option<SkinAtlas> {
-    let layout = component_layout_id(fs, ch.race, ch.sex)?;
-    let rects = skin_region_rects(fs, layout)?;
+    let layout = component_layout_id(fs, race, sex)?;
+    let rects = region_rects(fs, SKIN_MAP, Some(layout))?;
     if rects.is_empty() {
         log::warn!("skin atlas: no skin regions for component layout {layout}");
         return None;
@@ -343,8 +405,7 @@ fn build_skin_atlas(
         let dye = match (&dyes, row.skin_dye_map.is_some()) {
             (Some(dyes), true) => match dye_override.get(&slot_id) {
                 Some(&set) => dyes.pack_colour_set(set),
-                None if visual.dye & dye::HAS_DYE != 0 => visual.dye,
-                None => dyes.pack_colour_set(row.color_set_id),
+                None => layer_dye(dyes, visual, row),
             },
             _ => 0,
         };
@@ -379,7 +440,7 @@ fn build_skin_atlas(
             if !is_body_skin && row.skin_mask_map.is_none() && (region == "Skin_Body" || region == "Skin_Arm") {
                 continue;
             }
-            let ctx = CropCtx { fs, aw: width, ah: height, rect: &rect, region, slot_id };
+            let ctx = CropCtx { fs, aw: width, ah: height, rect: &rect, region, slot_id, sex_letter: None };
             let mode = match row.skin_mask_map.as_deref() {
                 None => Coverage::Replace,
                 Some(stem) => match ctx.load(stem, "mask") {
@@ -431,6 +492,93 @@ fn build_skin_atlas(
     Some(SkinAtlas { width, height, color, normal })
 }
 
+/// The packed dye for a layer: the visual's own dye when it carries one, with
+/// any channel left zero taken from its colour set (`FUN_1403dbb70`, see
+/// `spec/rules/creature-presentation.md` §2), else its colour set, else the
+/// display's own `itemColorSetId`.
+fn layer_dye(dyes: &SkinDyes, visual: &Visual, row: &ItemDisplayRow) -> u32 {
+    if visual.dye & dye::HAS_DYE != 0 {
+        let mut packed = visual.dye;
+        if visual.color_set != 0 {
+            let default = dyes.pack_colour_set(visual.color_set);
+            for shift in [0, 10, 20] {
+                if packed >> shift & 0x3FF == 0 {
+                    packed |= default & 0x3FF << shift;
+                }
+            }
+        }
+        return packed;
+    }
+    let set = if visual.color_set != 0 { visual.color_set } else { row.color_set_id };
+    dyes.pack_colour_set(set)
+}
+
+/// Build the armour atlas from the gear visuals' `armorColorMap` /
+/// `armorNormalMap` region crops, in `componentPriority` order, over a flat
+/// fill. `None` when no visual carries armour maps or the armour regions can't
+/// be laid out. **PROVISIONAL**: the armour regions are taken from the one
+/// component layout that holds them (layout 10); how the client picks it is
+/// not traced. The `_{M|F}` token added to stems that lack it is read from the
+/// file names on disk.
+fn build_armor_atlas(fs: &FileSystem, sex: u8, itd: &Tbl, visuals: &[Visual]) -> Option<SkinAtlas> {
+    let mut ordered: Vec<(Visual, ItemDisplayRow)> = visuals
+        .iter()
+        .filter_map(|&v| ItemDisplayRow::lookup(itd, v.display).map(|row| (v, row)))
+        .filter(|(_, row)| row.armor_color_map.is_some())
+        .collect();
+    if ordered.is_empty() {
+        return None;
+    }
+    ordered.sort_by_key(|(v, row)| (row.priority, v.slot));
+    let rects = region_rects(fs, ARMOR_MAP, None)?;
+    let width = rects.values().map(|(_, r)| r.lim_x).max().unwrap_or(0);
+    let height = rects.values().map(|(_, r)| r.lim_y).max().unwrap_or(0);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let fill = |px: [u8; 4]| px.iter().copied().cycle().take((width * height * 4) as usize).collect::<Vec<u8>>();
+    let (mut color, mut normal) = (fill([128, 128, 128, 255]), fill([128, 128, 255, 255]));
+    let sex_letter = if sex == 1 { "F" } else { "M" };
+    let dyes = SkinDyes::load(fs);
+    for (visual, row) in &ordered {
+        let dye = match (&dyes, row.armor_dye_map.is_some()) {
+            (Some(dyes), true) => layer_dye(dyes, visual, row),
+            _ => 0,
+        };
+        for (region, &(region_id, rect)) in &rects {
+            if row.region_flags & (1 << region_id) == 0 {
+                continue;
+            }
+            let ctx = CropCtx {
+                fs, aw: width, ah: height, rect: &rect, region, slot_id: visual.slot, sex_letter: Some(sex_letter),
+            };
+            let mode = match row.armor_mask_map.as_deref() {
+                None => Coverage::Replace,
+                Some(stem) => match ctx.load(stem, "mask") {
+                    Some(mask) => Coverage::Masked(mask),
+                    None => continue,
+                },
+            };
+            let Some(mut crop) = row.armor_color_map.as_deref().and_then(|stem| ctx.load(stem, "color")) else {
+                continue;
+            };
+            if let (Some(dyes), Some(stem)) = (&dyes, row.armor_dye_map.as_deref()) {
+                if dye != 0 {
+                    if let Some(d) = ctx.load(stem, "dye").filter(|d| d.same_rect(&crop)) {
+                        dyes.apply_armor(&mut crop.rgba, &d.rgba, crop.w, crop.h, d.l8, dye);
+                    }
+                }
+            }
+            composite(&mut color, width, &crop, &mode);
+            if let Some(n) = row.armor_normal_map.as_deref().and_then(|stem| ctx.load(stem, "normal")) {
+                composite(&mut normal, width, &n, &mode);
+            }
+        }
+    }
+    log::info!("armour atlas: {width}x{height}, {} layers", ordered.len());
+    Some(SkinAtlas { width, height, color, normal })
+}
+
 /// A decoded region crop and where it lands in the atlas.
 struct Crop {
     rgba: Vec<u8>,
@@ -470,6 +618,9 @@ struct CropCtx<'a> {
     rect: &'a Rect,
     region: &'a str,
     slot_id: u16,
+    /// For armour maps, the wearer's sex letter, added to a stem that has no
+    /// split of its own (`AMR_X_color` → `AMR_X_M_color.Armor_Chest.tex`).
+    sex_letter: Option<&'a str>,
 }
 
 impl CropCtx<'_> {
@@ -478,7 +629,10 @@ impl CropCtx<'_> {
     /// `None` when the stem has no split for the region or it doesn't fit.
     fn load(&self, stem: &str, kind: &str) -> Option<Crop> {
         let (region, rect, slot_id) = (self.region, self.rect, self.slot_id);
-        let path = resolve_region_split(self.fs, stem, region)?;
+        let path = match self.sex_letter {
+            None => resolve_region_split(self.fs, stem, region)?,
+            Some(sex) => resolve_armor_split(self.fs, stem, region, sex)?,
+        };
         let mut l8 = false;
         let tex = match self.fs.read(&path).map(|b| {
             l8 = tex::is_luminance8(&b);
@@ -618,12 +772,18 @@ fn component_layout_id(fs: &FileSystem, race_id: u8, sex: u8) -> Option<u32> {
     Some(race.get_uint(record, field))
 }
 
-/// The skin regions of a component layout: `ComponentRegion` EnumName →
-/// `(regionId, Rect)` from `ComponentRegionRect` for this `componentLayoutId`.
-/// The id is kept so a visual's `componentRegionFlags` can gate which regions it
-/// owns. Only regions whose `componentMap` is 0 (the skin component) are included
-/// — armor, guild and hoverboard regions share the tables but are textured elsewhere.
-fn skin_region_rects(fs: &FileSystem, layout: u32) -> Option<HashMap<String, (u32, Rect)>> {
+/// `ComponentRegion.componentMap` of the skin regions.
+const SKIN_MAP: u32 = 0;
+/// `ComponentRegion.componentMap` of the armour regions.
+const ARMOR_MAP: u32 = 1;
+
+/// The regions of one component map in a component layout: `ComponentRegion`
+/// EnumName → `(regionId, Rect)` from `ComponentRegionRect`. The id is kept so a
+/// visual's `componentRegionFlags` can gate which regions it owns. Only regions
+/// whose `componentMap` is `map` are included (skin 0, armour 1; guild and
+/// hoverboard regions share the tables but are textured elsewhere). With no
+/// `layout`, the first layout that holds regions of `map` is used.
+fn region_rects(fs: &FileSystem, map: u32, layout: Option<u32>) -> Option<HashMap<String, (u32, Rect)>> {
     let region = read_tbl(fs, "ClientData://DB/ComponentRegion.tbl")?;
     let rect = read_tbl(fs, "ClientData://DB/ComponentRegionRect.tbl")?;
 
@@ -637,7 +797,7 @@ fn skin_region_rects(fs: &FileSystem, layout: u32) -> Option<HashMap<String, (u3
     for i in 0..region.record_count() {
         let id = region.get_uint(i, r_id);
         let name = region.get_string(i, r_name);
-        let is_skin = region.get_uint(i, r_map) == 0;
+        let is_skin = region.get_uint(i, r_map) == map;
         if !name.is_empty() {
             region_name.insert(id, (name, is_skin));
         }
@@ -651,6 +811,13 @@ fn skin_region_rects(fs: &FileSystem, layout: u32) -> Option<HashMap<String, (u3
         rect.field_index("rectLimX")?,
         rect.field_index("rectLimY")?,
     );
+    let layout = match layout {
+        Some(l) => l,
+        None => (0..rect.record_count())
+            .filter(|&i| region_name.get(&rect.get_uint(i, f_region)).is_some_and(|(_, ours)| *ours))
+            .map(|i| rect.get_uint(i, f_layout))
+            .min()?,
+    };
     let mut out = HashMap::new();
     for i in 0..rect.record_count() {
         if rect.get_uint(i, f_layout) != layout {
@@ -708,6 +875,28 @@ fn resolve_region_split(fs: &FileSystem, stem: &str, region: &str) -> Option<Str
     None
 }
 
+/// Resolve an armour map stem to its `<stem>.<region>.tex` crop. A stem without
+/// a crop of its own gets the wearer's sex letter before its map-kind suffix
+/// (`AMR_Exile_BlackHood_color` → `AMR_Exile_BlackHood_M_color.Armor_Chest.tex`).
+fn resolve_armor_split(fs: &FileSystem, stem: &str, region: &str, sex: &str) -> Option<String> {
+    let qualified = qualify(stem);
+    let base = &qualified[..qualified.rfind('.')?];
+    let direct = format!("{base}.{region}.tex");
+    if fs.find(&direct).is_some() {
+        return Some(direct);
+    }
+    let lower = base.to_ascii_lowercase();
+    for suffix in ["_color", "_normal", "_mask", "_dye"] {
+        if let Some(pos) = lower.rfind(suffix) {
+            let candidate = format!("{}_{sex}{}.{region}.tex", &base[..pos], &base[pos..]);
+            if fs.find(&candidate).is_some() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 /// Build the `_{Race}_{M|F}` filename token from a `Character/<Race>/<Male|Female>`
 /// path, matching the on-disk texture naming for stems that omit it.
 fn race_sex_token(qualified: &str) -> Option<String> {
@@ -732,7 +921,7 @@ fn body_visuals(fs: &FileSystem, ch: &Character) -> Vec<Visual> {
         .appearance
         .iter()
         .filter(|v| slot::ALL.contains(&v.slot))
-        .map(|v| Visual { slot: v.slot, display: v.display_id, dye: v.dye_data })
+        .map(|v| Visual { slot: v.slot, display: v.display_id, color_set: 0, dye: v.dye_data })
         .collect();
     if !from_appearance.is_empty() {
         return from_appearance;
@@ -790,6 +979,11 @@ struct ItemDisplayRow {
     color_set_id: u32,
     /// `modelMeshId00..03`: geoset keys this visual switches on (0 = unused).
     mesh_ids: [u16; 4],
+    /// The armour maps (`armorColorMap` etc.), composited into the armour atlas.
+    armor_color_map: Option<String>,
+    armor_normal_map: Option<String>,
+    armor_mask_map: Option<String>,
+    armor_dye_map: Option<String>,
     /// `componentPriority`: layer order within the atlas (lower composites first).
     priority: u32,
     /// Which skin regions this display owns, as a bitmask over `ComponentRegion`
@@ -818,6 +1012,10 @@ impl ItemDisplayRow {
             skin_normal_map: get("skinNormalMap"),
             skin_mask_map: get("skinMaskMap"),
             skin_dye_map: get("skinDyeMap"),
+            armor_color_map: get("armorColorMap"),
+            armor_normal_map: get("armorNormalMap"),
+            armor_mask_map: get("armorMaskMap"),
+            armor_dye_map: get("armorDyeMap"),
             color_set_id: itd.field_index("itemColorSetId").map(|f| itd.get_uint(rec, f)).unwrap_or(0),
             mesh_ids: std::array::from_fn(|i| {
                 itd.field_index(&format!("modelMeshId0{i}"))
@@ -830,6 +1028,12 @@ impl ItemDisplayRow {
                 .unwrap_or(0),
             region_flags,
         })
+    }
+
+    /// Whether this display is gear that covers the body: it carries a model or
+    /// armour maps.
+    fn is_gear(&self) -> bool {
+        self.skinned_model.is_some() || self.armor_color_map.is_some()
     }
 }
 
@@ -901,6 +1105,15 @@ fn rewrite_skinned_path(stem: &str) -> Option<String> {
     } else {
         Some(qualify(&format!("{base}{token}.m3")))
     }
+}
+
+/// Resolve a gear `skinnedModel` stem (`Art\Item\Armor\...\AMR_X_Chest.M3`)
+/// to the wearer's file: the stem with the body's `_{Race}_{M|F}` token before
+/// the extension, or the stem itself when that file is missing.
+fn rewrite_gear_path(fs: &FileSystem, stem: &str, wearer: &str) -> Option<String> {
+    let norm = qualify(stem);
+    let base = &norm[..norm.rfind('.')?];
+    [format!("{base}{wearer}.m3"), format!("{base}.m3")].into_iter().find(|p| fs.find(p).is_some())
 }
 
 /// Turn an archive-relative asset path (backslashes, no prefix) into a

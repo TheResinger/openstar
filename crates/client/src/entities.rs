@@ -1,0 +1,598 @@
+//! The other units the server registers around the player, as the world draws them: where each stands and which
+//! creature model it wears (`spec/rules/creature-presentation.md` §2).
+//!
+//! - 0x0262 RegisterWorldUnit carries the unit's `Creature2` row (in its kind body) and the `Creature2DisplayInfo`
+//!   row the server picked (`display_info_id`, packet `+0x118`, stored at unit `+0xd08` by `FUN_14047c210`); its
+//!   entity commands (`entries_98`) place it. 0x0905 UnitModelUpdate changes the display, 0x0638 UnitCommands
+//!   move and turn the unit, and 0x0355 UnitDestroy removes it. A world change forgets every unit.
+//! - The model is the display row's `assetPath` (the `Creature2DisplayInfo` route of `FUN_140466ec0` /
+//!   `FUN_1401dab50`), its submeshes gated by the row's `modelMeshId00..15`, at scale `Creature2.modelScale *
+//!   Creature2DisplayInfo.scale` (`FUN_14047a940`).
+//! - The facing is `SetRotation`'s `x`, the yaw (0 faces −z, `spec/protocol/_STRUCTS.md`), turned like the player's
+//!   figure (the model faces +z).
+//!
+//! - A display row with no `assetPath` (dressed NPCs), or no display at all with a race (players), is a humanoid:
+//!   the `Race.tbl` rig of its race and sex (the row's `raceId` / `sex`, else the unit's own from the 0x0262
+//!   player body or 0x0905), dressed as `FUN_1404674c0` layers it, each step overriding the same item slot:
+//!   the display row's `itemDisplayId00..19` (up to the first 0), the `Creature2OutfitInfo` row's
+//!   `itemDisplayId00..05` with their `itemColorSetId00..05` (0x0262 `+0x11c`, 0x0905 `outfit_info_id`), then
+//!   the wire visuals (0x0262 `entries_b8`, 0x0905, 0x0933; display 0 empties the slot). A display's slot is
+//!   its `ItemDisplay.item2TypeId`'s `Item2Type.itemSlotId`. The figure is assembled by
+//!   [`crate::costume::assemble_appearance`] on a worker thread, one per distinct appearance.
+//!
+//! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
+//! `modelTextureId00..05`) and skin FX; the item displays of creature (non-humanoid) displays;
+//! `Creature2.itemIdDisplayItemRight` and every other weapon or held item (no attached models yet); the player
+//! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; movement between
+//! commands (velocities, position keys, paths), so a unit jumps to each new position; the hover and fly ground
+//! offsets; each unit's own animation (every unit of a model or appearance plays its idle loop together); and the
+//! AOI fade.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec3};
+use openstar_lua::registered_creature_id;
+use openstar_net::NetEvent;
+use openstar_protocol::wire::{AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody};
+use openstar_vfs::FileSystem;
+
+use crate::costume::{self, Appearance, Costume, Visual};
+
+const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
+const DISPLAY_INFO: &str = "ClientData://DB/Creature2DisplayInfo.tbl";
+const OUTFIT_INFO: &str = "ClientData://DB/Creature2OutfitInfo.tbl";
+const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
+const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
+
+/// `unit_kind`s never drawn: `HiddenSpell` (21, an invisible caster), `Trigger` (22, a volume) and `Camera` (28).
+const UNDRAWN_KINDS: [u32; 3] = [21, 22, 28];
+
+/// What the world draws of a `Creature2DisplayInfo` row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayModel {
+    /// `assetPath`.
+    pub path: String,
+    /// `scale`.
+    pub scale: f32,
+    /// `modelMeshId00..15`, the non-zero ones: the geoset keys switched on.
+    pub mesh_keys: Vec<u16>,
+}
+
+/// A `Creature2DisplayInfo` row with no model: a humanoid's race, sex and item displays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HumanoidDisplay {
+    /// `raceId` (0: the unit's own race).
+    pub race: u8,
+    /// `sex`.
+    pub sex: u8,
+    /// `scale`.
+    pub scale: f32,
+    /// `itemDisplayId00..19` up to the first 0.
+    pub items: Vec<u32>,
+}
+
+/// `Creature2DisplayInfo` rows with a model, and `Creature2.modelScale` by id.
+#[derive(Debug, Default)]
+pub struct DisplayTables {
+    pub displays: HashMap<u32, DisplayModel>,
+    pub creature_scales: HashMap<u32, f32>,
+    pub humanoids: HashMap<u32, HumanoidDisplay>,
+    /// `Creature2OutfitInfo`: `(itemDisplayId, itemColorSetId)` up to the first 0 display.
+    pub outfits: HashMap<u32, Vec<(u32, u32)>>,
+    /// `ItemDisplay` id → item slot (`item2TypeId` → `Item2Type.itemSlotId`).
+    pub item_slots: HashMap<u32, u16>,
+}
+
+impl DisplayTables {
+    pub fn load(fs: &FileSystem) -> DisplayTables {
+        let mut out = DisplayTables::default();
+        if let Some(t) = crate::units::table(fs, DISPLAY_INFO) {
+            let mesh: Vec<usize> = (0..16).filter_map(|i| t.column_index(&format!("modelMeshId{i:02}"))).collect();
+            let items: Vec<usize> = (0..20).filter_map(|i| t.column_index(&format!("itemDisplayId{i:02}"))).collect();
+            let rig = crate::units::columns(&t, DISPLAY_INFO, ["raceId", "sex"]);
+            if let Some([id, path, scale]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "assetPath", "scale"]) {
+                for r in 0..t.row_count {
+                    let asset = t.str(r, path);
+                    if asset.is_empty() {
+                        if let Some([race, sex]) = rig {
+                            let items = items.iter().map(|&c| t.u32(r, c)).take_while(|&d| d != 0).collect();
+                            let h = HumanoidDisplay {
+                                race: t.u32(r, race) as u8, sex: t.u32(r, sex) as u8, scale: t.f32(r, scale), items,
+                            };
+                            out.humanoids.insert(t.u32(r, id), h);
+                        }
+                        continue;
+                    }
+                    let mesh_keys = mesh.iter().map(|&c| t.u32(r, c) as u16).filter(|&k| k != 0).collect();
+                    out.displays.insert(t.u32(r, id), DisplayModel { path: asset, scale: t.f32(r, scale), mesh_keys });
+                }
+            }
+        }
+        if let Some(t) = crate::units::table(fs, CREATURE2) {
+            if let Some([id, scale]) = crate::units::columns(&t, CREATURE2, ["ID", "modelScale"]) {
+                out.creature_scales = (0..t.row_count).map(|r| (t.u32(r, id), t.f32(r, scale))).collect();
+            }
+        }
+        if let Some(t) = crate::units::table(fs, OUTFIT_INFO) {
+            let pairs: Vec<(usize, usize)> = (0..6)
+                .filter_map(|i| {
+                    Some((t.column_index(&format!("itemDisplayId{i:02}"))?, t.column_index(&format!("itemColorSetId{i:02}"))?))
+                })
+                .collect();
+            if let Some([id]) = crate::units::columns(&t, OUTFIT_INFO, ["ID"]) {
+                for r in 0..t.row_count {
+                    let row = pairs.iter().map(|&(d, c)| (t.u32(r, d), t.u32(r, c))).take_while(|&(d, _)| d != 0).collect();
+                    out.outfits.insert(t.u32(r, id), row);
+                }
+            }
+        }
+        let type_slots: HashMap<u32, u16> = crate::units::table(fs, ITEM2_TYPE)
+            .and_then(|t| {
+                let [id, slot] = crate::units::columns(&t, ITEM2_TYPE, ["ID", "itemSlotId"])?;
+                Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, slot) as u16)).collect())
+            })
+            .unwrap_or_default();
+        if let Some(t) = crate::units::table(fs, ITEM_DISPLAY) {
+            if let Some([id, kind]) = crate::units::columns(&t, ITEM_DISPLAY, ["ID", "item2TypeId"]) {
+                out.item_slots = (0..t.row_count)
+                    .filter_map(|r| Some((t.u32(r, id), *type_slots.get(&t.u32(r, kind))?)))
+                    .collect();
+            }
+        }
+        log::info!(
+            "entities: {} creature displays with a model, {} humanoid displays, {} outfits",
+            out.displays.len(),
+            out.humanoids.len(),
+            out.outfits.len()
+        );
+        out
+    }
+
+    /// The appearance of a humanoid unit and the scale of its display, or `None` for a unit that is not one.
+    fn appearance(&self, e: &Entity) -> Option<(Appearance, f32)> {
+        if self.displays.contains_key(&e.display_id) {
+            return None;
+        }
+        let display = self.humanoids.get(&e.display_id);
+        let race = display.map(|d| d.race).filter(|&r| r != 0).unwrap_or(e.race);
+        if race == 0 {
+            return None;
+        }
+        let sex = display.filter(|d| d.race != 0).map_or(e.sex, |d| d.sex);
+        // Later steps override the same slot (`FUN_1404674c0`).
+        let mut slots: BTreeMap<u16, Visual> = BTreeMap::new();
+        let mut put = |display: u32, color_set: u32, dye: u32| {
+            if let Some(&slot) = self.item_slots.get(&display) {
+                slots.insert(slot, Visual { slot, display, color_set, dye });
+            }
+        };
+        for &d in display.map(|d| d.items.as_slice()).unwrap_or_default() {
+            put(d, 0, 0);
+        }
+        for &(d, set) in self.outfits.get(&e.outfit_id).map(Vec::as_slice).unwrap_or_default() {
+            put(d, set, 0);
+        }
+        for v in e.visuals.values() {
+            if v.display == 0 {
+                slots.remove(&v.slot);
+            } else {
+                slots.insert(v.slot, *v);
+            }
+        }
+        let scale = display.map_or(1.0, |d| d.scale) * self.creature_scales.get(&e.creature_id).copied().unwrap_or(1.0);
+        Some((Appearance { race, sex, visuals: slots.into_values().collect() }, scale))
+    }
+
+    /// The model key, path, mesh keys and scale a unit of `creature_id` with `display_id` is drawn with.
+    fn resolve(&self, creature_id: u32, display_id: u32) -> Option<(&DisplayModel, f32)> {
+        let display = self.displays.get(&display_id)?;
+        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
+        Some((display, creature * display.scale))
+    }
+}
+
+/// What every display model key starts with.
+pub const MODEL_KEY_PREFIX: &str = "display:";
+
+/// The streamer key a display's model loads under: one per display row, since its mesh keys gate the model.
+pub fn model_key(display_id: u32) -> String {
+    format!("{MODEL_KEY_PREFIX}{display_id}")
+}
+
+/// What every costumed figure's key starts with.
+pub const COSTUME_KEY_PREFIX: &str = "costume:";
+
+/// The key a humanoid appearance's figure is uploaded under.
+pub fn costume_key(appearance: &Appearance) -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    appearance.hash(&mut h);
+    format!("{COSTUME_KEY_PREFIX}{:016x}", h.finish())
+}
+
+/// One registered unit.
+#[derive(Debug, Clone, Default)]
+struct Entity {
+    kind: u32,
+    creature_id: u32,
+    display_id: u32,
+    /// `Creature2OutfitInfo` id.
+    outfit_id: u32,
+    /// `Race.tbl` id and sex of a player (0x0262's player body) or from 0x0905.
+    race: u8,
+    sex: u8,
+    /// The wire visuals by item slot (display 0: emptied).
+    visuals: BTreeMap<u16, Visual>,
+    position: Option<Vec3>,
+    yaw: f32,
+}
+
+/// Assembles costumes off the render thread: appearances in, `(key, costume)` out.
+struct CostumeWorker {
+    jobs: Sender<(String, Appearance)>,
+    done: Receiver<(String, Option<Costume>)>,
+    /// Keys asked for, so each appearance is assembled once.
+    asked: HashSet<String>,
+}
+
+impl CostumeWorker {
+    fn new(fs: Arc<FileSystem>) -> Option<CostumeWorker> {
+        let (jobs, rx) = mpsc::channel::<(String, Appearance)>();
+        let (tx, done) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("unit-costumes".into()).spawn(move || {
+            for (key, appearance) in rx {
+                let costume = costume::assemble_appearance(&fs, &appearance);
+                if costume.is_none() {
+                    log::warn!("entities: no figure for race {} sex {}", appearance.race, appearance.sex);
+                }
+                if tx.send((key, costume)).is_err() {
+                    break;
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => Some(CostumeWorker { jobs, done, asked: HashSet::new() }),
+            Err(e) => {
+                log::warn!("entities: cannot assemble unit costumes: {e}");
+                None
+            }
+        }
+    }
+}
+
+/// The units to draw, kept in step with the server's messages.
+pub struct Entities {
+    player: Option<u32>,
+    units: HashMap<u32, Entity>,
+    tables: Option<DisplayTables>,
+    pending_tables: Option<Receiver<DisplayTables>>,
+    costumes: Option<CostumeWorker>,
+}
+
+impl Entities {
+    /// Reads the display tables on a background thread; units are tracked meanwhile and drawn once they arrive.
+    pub fn new(fs: Arc<FileSystem>) -> Entities {
+        let (tx, rx) = mpsc::channel();
+        let costumes = CostumeWorker::new(fs.clone());
+        let spawned = std::thread::Builder::new().name("display-tables".into()).spawn(move || {
+            let _ = tx.send(DisplayTables::load(&fs));
+        });
+        if let Err(e) = spawned {
+            log::warn!("entities: cannot read the display tables: {e}");
+        }
+        Entities { player: None, units: HashMap::new(), tables: None, pending_tables: Some(rx), costumes }
+    }
+
+    /// With the tables given (tests).
+    #[cfg(test)]
+    pub fn with_tables(tables: DisplayTables) -> Entities {
+        Entities { player: None, units: HashMap::new(), tables: Some(tables), pending_tables: None, costumes: None }
+    }
+
+    pub fn on_net_event(&mut self, ev: &NetEvent) {
+        match ev {
+            NetEvent::ChangeWorld(_) => self.units.clear(),
+            NetEvent::PlayerUnit(u) => {
+                self.player = Some(*u);
+                self.units.remove(u);
+            }
+            NetEvent::EntityCommand(c) => {
+                if let Some(e) = self.units.get_mut(&c.unit_id) {
+                    e.apply(&c.commands);
+                }
+            }
+            NetEvent::Message(m) => self.on_message(m),
+            _ => {}
+        }
+    }
+
+    fn on_message(&mut self, m: &AnyMessage) {
+        match m {
+            AnyMessage::RegisterWorldUnit(r) if Some(r.unit_id) != self.player => {
+                let (race, sex) = match &r.kind_body_08 {
+                    RegisterUnitKindBody::PlayerCandidate(p) => (p.race, p.sex),
+                    _ => (0, 0),
+                };
+                let mut e = Entity {
+                    kind: r.kind_body_08.tag(),
+                    creature_id: registered_creature_id(&r.kind_body_08),
+                    display_id: r.field_118,
+                    outfit_id: r.field_11c as u32,
+                    race,
+                    sex,
+                    ..Default::default()
+                };
+                e.set_visuals(&r.entries_b8);
+                e.apply(&r.entries_98);
+                self.units.insert(r.unit_id, e);
+            }
+            AnyMessage::UnitModelUpdate(u) => {
+                if let Some(e) = self.units.get_mut(&u.unit_id) {
+                    e.display_id = u.display_info_id;
+                    e.outfit_id = u.outfit_info_id as u32;
+                    e.race = u.race_id;
+                    e.sex = u.gender;
+                    if u.creature_id != 0 {
+                        e.creature_id = u.creature_id;
+                    }
+                    e.visuals.clear();
+                    for v in &u.visuals {
+                        let slot = v.unknown_0 as u16;
+                        e.visuals.insert(slot, Visual {
+                            slot, display: v.unknown_4 as u32, color_set: v.unknown_8 as u32, dye: v.unknown_c,
+                        });
+                    }
+                }
+            }
+            AnyMessage::UnitItemVisuals(u) => {
+                if let Some(e) = self.units.get_mut(&u.unit_id) {
+                    for v in &u.visuals {
+                        e.put_visual(v);
+                    }
+                }
+            }
+            AnyMessage::UnitDestroy(d) => {
+                self.units.remove(&d.unit_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Picks up the display tables once they are read; true when they just arrived.
+    pub fn poll_tables(&mut self) -> bool {
+        let Some(rx) = &self.pending_tables else { return false };
+        match rx.try_recv() {
+            Ok(t) => {
+                self.tables = Some(t);
+                self.pending_tables = None;
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending_tables = None;
+                false
+            }
+        }
+    }
+
+    /// The display rows the drawn units use: `(key, path, mesh keys)`, one per display.
+    pub fn models(&self) -> Vec<(String, String, Vec<u16>)> {
+        let Some(tables) = &self.tables else { return Vec::new() };
+        let mut ids: Vec<u32> = self.units.values().filter(|e| e.drawn()).map(|e| e.display_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| tables.displays.get(&id).map(|d| (model_key(id), d.path.clone(), d.mesh_keys.clone())))
+            .collect()
+    }
+
+    /// Each drawn unit's model or figure key and model-to-world transform.
+    pub fn placements(&self) -> Vec<(String, Mat4)> {
+        let Some(tables) = &self.tables else { return Vec::new() };
+        self.units
+            .values()
+            .filter(|e| e.drawn() || e.race != 0)
+            .filter_map(|e| {
+                let position = e.position?;
+                let (key, scale) = match tables.resolve(e.creature_id, e.display_id) {
+                    Some((_, scale)) if e.drawn() => (model_key(e.display_id), scale),
+                    _ if UNDRAWN_KINDS.contains(&e.kind) => return None,
+                    _ => {
+                        let (appearance, scale) = tables.appearance(e)?;
+                        (costume_key(&appearance), scale)
+                    }
+                };
+                let world = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(scale.max(0.001)),
+                    Quat::from_rotation_y(e.yaw + std::f32::consts::PI),
+                    position,
+                );
+                Some((key, world))
+            })
+            .collect()
+    }
+
+    /// The humanoid appearances not yet asked for, each with its figure key.
+    pub fn appearances(&self) -> Vec<(String, Appearance)> {
+        let Some(tables) = &self.tables else { return Vec::new() };
+        let mut out: HashMap<String, Appearance> = HashMap::new();
+        for e in self.units.values().filter(|e| !UNDRAWN_KINDS.contains(&e.kind)) {
+            if let Some((appearance, _)) = tables.appearance(e) {
+                out.entry(costume_key(&appearance)).or_insert(appearance);
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Queue the figures of the humanoid units seen so far for assembly (each appearance once), and hand back the
+    /// ones assembled since the last call.
+    pub fn poll_costumes(&mut self) -> Vec<(String, Costume)> {
+        let wanted = self.appearances();
+        let Some(worker) = &mut self.costumes else { return Vec::new() };
+        for (key, appearance) in wanted {
+            if worker.asked.insert(key.clone()) {
+                log::debug!(
+                    "entities: figure {key}: race {} sex {}, {} visuals",
+                    appearance.race,
+                    appearance.sex,
+                    appearance.visuals.len()
+                );
+                let _ = worker.jobs.send((key, appearance));
+            }
+        }
+        worker.done.try_iter().filter_map(|(key, costume)| Some((key, costume?))).collect()
+    }
+
+    /// Units registered (drawn or not).
+    pub fn len(&self) -> usize {
+        self.units.len()
+    }
+}
+
+impl Entity {
+    /// Whether the unit wears a display (creature or humanoid).
+    fn drawn(&self) -> bool {
+        self.display_id != 0 && !UNDRAWN_KINDS.contains(&self.kind)
+    }
+
+    /// Replace the wire visuals (0x0262 `entries_b8`).
+    fn set_visuals(&mut self, visuals: &[RegisterUnitEntriesB8]) {
+        self.visuals.clear();
+        for v in visuals {
+            self.put_visual(v);
+        }
+    }
+
+    /// Set one wire visual (`FUN_140466d20`): slot, display, colour set, dye.
+    fn put_visual(&mut self, v: &RegisterUnitEntriesB8) {
+        let slot = v.value_0 as u16;
+        self.visuals.insert(slot, Visual { slot, display: v.value_1 as u32, color_set: v.value_2 as u32, dye: v.value_3 });
+    }
+
+    /// The last `SetPosition` and `SetRotation` in `commands`.
+    fn apply(&mut self, commands: &[EntityCommand]) {
+        for c in commands {
+            match &c.body {
+                EntityCommandBody::SetPosition(p) => self.position = Some(Vec3::new(p.x, p.y, p.z)),
+                EntityCommandBody::SetRotation(r) => self.yaw = r.x,
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openstar_protocol::commands::{set_position, set_rotation};
+    use openstar_protocol::wire::{
+        RegisterUnitKind20, RegisterUnitRecordOnly, RegisterWorldUnit, UnitCommands, UnitDestroy,
+    };
+
+    fn tables() -> DisplayTables {
+        let display = DisplayModel { path: "Art\\Creature\\Dagun\\Dagun.m3".into(), scale: 2.0, mesh_keys: vec![74] };
+        DisplayTables {
+            displays: HashMap::from([(21312, display)]),
+            creature_scales: HashMap::from([(500, 1.5)]),
+            humanoids: HashMap::from([(
+                32799,
+                HumanoidDisplay { race: 16, sex: 0, scale: 1.0, items: vec![5205, 5369, 3074] },
+            )]),
+            outfits: HashMap::from([(8991, vec![(3073, 40), (3075, 41)])]),
+            // Skin, face, the display's own legs and the outfit's chest and boots.
+            item_slots: HashMap::from([(5205, 24), (5369, 25), (3074, 2), (3073, 1), (3075, 5), (3080, 5)]),
+        }
+    }
+
+    fn register(unit_id: u32, display: u32, at: [f32; 3]) -> NetEvent {
+        let m = RegisterWorldUnit {
+            unit_id,
+            kind_body_08: RegisterUnitKindBody::Chest(RegisterUnitRecordOnly { creature_record_id: 500 }),
+            entries_98: vec![set_position(at, false), set_rotation([0.5, 0.0, 0.0], false)],
+            field_118: display,
+            ..Default::default()
+        };
+        NetEvent::Message(Box::new(AnyMessage::RegisterWorldUnit(m)))
+    }
+
+    #[test]
+    fn registered_units_are_placed_with_their_display() {
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&register(7, 21312, [1.0, 2.0, 3.0]));
+        // No model for display 9: tracked, not drawn.
+        e.on_net_event(&register(8, 9, [0.0; 3]));
+        assert_eq!(e.len(), 2);
+        assert_eq!(e.models(), [("display:21312".to_string(), "Art\\Creature\\Dagun\\Dagun.m3".to_string(), vec![74])]);
+        let p = e.placements();
+        assert_eq!(p.len(), 1);
+        let (scale, rot, pos) = p[0].1.to_scale_rotation_translation();
+        assert!((scale - Vec3::splat(3.0)).length() < 1e-5, "{scale}");
+        assert!((pos - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
+        assert!((rot.angle_between(Quat::from_rotation_y(0.5 + std::f32::consts::PI))) < 1e-4);
+
+        let cmd = UnitCommands { unit_id: 7, commands: vec![set_position([5.0, 6.0, 7.0], true)], ..Default::default() };
+        e.on_net_event(&NetEvent::EntityCommand(cmd));
+        assert!((e.placements()[0].1.w_axis.truncate() - Vec3::new(5.0, 6.0, 7.0)).length() < 1e-5);
+
+        let destroy = AnyMessage::UnitDestroy(UnitDestroy { unit_id: 7, ..Default::default() });
+        e.on_net_event(&NetEvent::Message(Box::new(destroy)));
+        assert!(e.placements().is_empty());
+    }
+
+    #[test]
+    fn humanoids_are_dressed_in_the_clients_order() {
+        let mut e = Entities::with_tables(tables());
+        let m = RegisterWorldUnit {
+            unit_id: 9,
+            kind_body_08: RegisterUnitKindBody::Chest(RegisterUnitRecordOnly { creature_record_id: 500 }),
+            entries_98: vec![set_position([1.0, 2.0, 3.0], false)],
+            // The wire swaps the boots and empties the legs.
+            entries_b8: vec![
+                RegisterUnitEntriesB8 { value_0: 5, value_1: 3080, value_2: 7, value_3: 0x8000_0001 },
+                RegisterUnitEntriesB8 { value_0: 2, value_1: 0, value_2: 0, value_3: 0 },
+            ],
+            field_118: 32799,
+            field_11c: 8991,
+            ..Default::default()
+        };
+        e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::RegisterWorldUnit(m))));
+        let figures = e.appearances();
+        assert_eq!(figures.len(), 1);
+        let (key, look) = &figures[0];
+        assert_eq!((look.race, look.sex), (16, 0));
+        let slots: Vec<(u16, u32, u32, u32)> = look.visuals.iter().map(|v| (v.slot, v.display, v.color_set, v.dye)).collect();
+        assert_eq!(slots, [(1, 3073, 40, 0), (5, 3080, 7, 0x8000_0001), (24, 5205, 0, 0), (25, 5369, 0, 0)]);
+        let p = e.placements();
+        assert_eq!(p.len(), 1);
+        assert_eq!(&p[0].0, key);
+        assert!((p[0].1.to_scale_rotation_translation().0 - Vec3::splat(1.5)).length() < 1e-5);
+    }
+
+    #[test]
+    fn players_take_their_race_from_the_register_body() {
+        let mut e = Entities::with_tables(tables());
+        let body = RegisterUnitKind20 { race: 4, sex: 1, ..Default::default() };
+        let m = RegisterWorldUnit {
+            unit_id: 10,
+            kind_body_08: RegisterUnitKindBody::PlayerCandidate(body),
+            entries_98: vec![set_position([0.0; 3], false)],
+            entries_b8: vec![RegisterUnitEntriesB8 { value_0: 25, value_1: 5369, value_2: 0, value_3: 0 }],
+            ..Default::default()
+        };
+        e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::RegisterWorldUnit(m))));
+        let figures = e.appearances();
+        assert_eq!(figures.len(), 1);
+        assert_eq!((figures[0].1.race, figures[0].1.sex), (4, 1));
+        assert_eq!(figures[0].1.visuals.len(), 1);
+    }
+
+    #[test]
+    fn the_player_is_not_drawn_here() {
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&NetEvent::PlayerUnit(7));
+        e.on_net_event(&register(7, 21312, [0.0; 3]));
+        assert!(e.placements().is_empty());
+    }
+}
