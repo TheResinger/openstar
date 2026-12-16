@@ -331,6 +331,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::SetKeySet(m) => net.send(&m),
         ClientRequest::ConfirmPartialUnlock(m) => net.send(&m),
         ClientRequest::QuestTrack(m) => net.send(&m),
+        ClientRequest::GroupInvite(m) => net.send(&m),
+        ClientRequest::GroupSetLootRules(m) => net.send(&m),
     }
 }
 

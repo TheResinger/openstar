@@ -259,3 +259,45 @@ fn the_highest_prime_level_of_a_world() {
     let units = Units::new(Formulas::from_rows([])).with_content_finder(d);
     assert_eq!([1, 2, 3, 4].map(|w| units.max_prime_level(w)), [1, 5, 0, 0]);
 }
+
+#[test]
+fn queued_entries_list_each_queue() {
+    use openstar_lua::openstar_wire::{MatchJoined, QueueJoined};
+    let (mut rt, units) = runtime(true);
+    rt.register(openstar_lua::MatchingGameLib).unwrap();
+    let names = |rt: &LuaRuntime, arg: &str| {
+        eval(
+            rt,
+            &format!(
+                "local t = MatchMakingLib.GetQueuedEntries({arg}) local r = {{}} \
+                 for i = 1, 4 do r[i] = t[i] and t[i]:GetInfo().strName or '-' end return table.concat(r, ' ')"
+            ),
+        )
+    };
+    assert_eq!(names(&rt, ""), [r#"String("- - - -")"#]);
+    // Battleground maps 10, an unknown row and 11; an Arena queue by its game type 13.
+    let joined = |match_type, game_type, maps: Vec<u32>| QueueJoined {
+        match_type,
+        unknown_14: game_type,
+        game_map_ids: maps,
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::QueueJoined(joined(0, 0, vec![10, 99, 11])));
+    units.apply(&AnyMessage::QueueJoined(joined(3, 13, vec![])));
+    // The unknown row leaves a hole at its index.
+    assert_eq!(names(&rt, ""), [r#"String("Map10 - Map11 Type13")"#]);
+    assert_eq!(names(&rt, "16"), [r#"String("Map10 - Map11 Type13")"#]);
+    assert_eq!(names(&rt, "3"), [r#"String("Type13 - - -")"#]);
+    assert_eq!(names(&rt, "1"), [r#"String("- - - -")"#]);
+    assert_eq!(eval(&rt, "return MatchMakingLib.GetQueuedEntries(0)[1]:IsPvpGame()"), ["Boolean(true)"]);
+
+    // The current match: a Battleground map is a PvP game, a Dungeon map or an unknown row is not.
+    let pvp = |rt: &LuaRuntime| eval(rt, "return require('MatchingGameLib').IsInPvpGame()");
+    assert_eq!(pvp(&rt), ["Boolean(false)"]);
+    units.apply(&AnyMessage::MatchJoined(MatchJoined { game_map_id: 10 }));
+    assert_eq!(pvp(&rt), ["Boolean(true)"]);
+    units.apply(&AnyMessage::MatchJoined(MatchJoined { game_map_id: 1 }));
+    assert_eq!(pvp(&rt), ["Boolean(false)"]);
+    units.apply(&AnyMessage::MatchJoined(MatchJoined { game_map_id: 99 }));
+    assert_eq!(pvp(&rt), ["Boolean(false)"]);
+}

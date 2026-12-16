@@ -53,6 +53,13 @@
 //! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
 //!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
 //!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet`.
+//! - `ShowNavPointHintArrow` (`FUN_140705590` -> `FUN_1403aa0a0`): with a controlled unit (world `+0x6490`) and the
+//!   nav point set, the arrow effect held at world `+0x7ef8` is replaced: the destination arrow
+//!   ([`DESTINATION_ARROW_MODEL`], on the controlled unit) when the player is within 10 units vertically and 5
+//!   horizontally of the point (`FUN_1404860d0(point, 5.0, 10.0)`, y up), else the explorer arrow
+//!   ([`EXPLORER_ARROW_MODEL`]). Kept as [`WorldState::nav_arrow`] for the host to draw. **PROVISIONAL:** the
+//!   effect's callback (`FUN_1403aa1e0`), which drops the arrow when the nav point is cleared and swaps the explorer
+//!   arrow for the destination arrow once the player arrives, is not modelled; nothing draws the arrow yet.
 //!
 //! PROVISIONAL: whether a world change also stops the removal timer or clears the nav point is not traced; neither
 //! is done. `CanSetNavPoint` and `SetNavPoint` both ask the player's
@@ -102,7 +109,34 @@ pub struct WorldState {
     pub pvp_server: bool,
     /// `+0x7f20 / +0x7f24 / +0x7f28`: the interact hint arrow's type, target id and extra data.
     pub hint_arrow: (u32, u32, i32),
+    /// `+0x7ef8`: the nav point arrow effect `ShowNavPointHintArrow` last made.
+    pub nav_arrow: Option<NavArrow>,
 }
+
+/// The nav point arrow effects `FUN_1403aa0a0` chooses between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavArrow {
+    /// [`EXPLORER_ARROW_MODEL`], pointing the way (`FUN_140486dc0`).
+    Explorer,
+    /// [`DESTINATION_ARROW_MODEL`], attached to the controlled unit (`FUN_140486f10`, its `+0x11b0`).
+    Destination,
+}
+
+impl NavArrow {
+    /// The effect's model.
+    pub fn model(self) -> &'static str {
+        match self {
+            NavArrow::Explorer => EXPLORER_ARROW_MODEL,
+            NavArrow::Destination => DESTINATION_ARROW_MODEL,
+        }
+    }
+}
+
+/// The arrow `ShowNavPointHintArrow` shows while the player is away from the nav point.
+pub const EXPLORER_ARROW_MODEL: &str = "Art\\FX\\Model\\Props\\Explorer_Arrow_01_BLU\\Explorer_Arrow_01_BLU.m3";
+/// The arrow it shows once the player is at the nav point.
+pub const DESTINATION_ARROW_MODEL: &str =
+    "Art\\FX\\Model\\Props\\Destination_Arrow_01_BLU\\Destination_Arrow_01_BLU.m3";
 
 /// `GameLib.CodeEnumHintType.PathMission`.
 pub const HINT_PATH_MISSION: u32 = 0;
@@ -121,11 +155,23 @@ pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0), nav_arrow: None }
     }
 }
 
 impl Units {
+    /// `FUN_1403aa0a0` (module docs): replaces the nav point arrow, when there is a controlled unit and a nav point.
+    pub fn show_nav_point_hint_arrow(&self) {
+        if self.controlled_unit().is_none() || !self.world.borrow().nav_point_set {
+            return;
+        }
+        let ([x, y, z], _) = self.world.borrow().nav_point;
+        let [px, py, pz] = self.player_position.get();
+        // FUN_1404860d0(point, 5.0, 10.0): the vertical gap first, then the horizontal distance.
+        let near = (py - y).abs() <= 10.0 && (x - px) * (x - px) + 0.0 + (z - pz) * (z - pz) <= 5.0 * 5.0;
+        self.world.borrow_mut().nav_arrow = Some(if near { NavArrow::Destination } else { NavArrow::Explorer });
+    }
+
     /// The world settings, removal timer and nav point as they stand.
     pub fn world_state(&self) -> WorldState {
         *self.world.borrow()
@@ -406,6 +452,15 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
             if let Some(u) = units(lua) {
                 let id = std::mem::take(&mut u.world.borrow_mut().city_direction);
                 u.fire("CityDirectionClear", vec![EventArg::Int(i64::from(id))]);
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "ShowNavPointHintArrow",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                u.show_nav_point_hint_arrow();
             }
             Ok(())
         })?,

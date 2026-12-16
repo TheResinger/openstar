@@ -283,3 +283,55 @@ fn target_marks() {
     assert_eq!(log(&rt), r#"String("Group_SetMark:3:0")"#);
     assert_eq!(marker(&rt, 0x11), "Nil");
 }
+
+#[test]
+fn unit_for_group_member_finds_the_members_unit() {
+    use openstar_lua::openstar_wire::{RegisterUnitKind20, RegisterUnitKindBody};
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(1)"), "Nil");
+    join(&units, 7, 0x1);
+    // Bob (character 2) has a unit; Me (1) does not.
+    let name = WString::from("Bob");
+    let body = RegisterUnitKind20 { unknown_10: 1, character_key_08: 2, name_18: name, ..Default::default() };
+    let kind_body_08 = RegisterUnitKindBody::PlayerCandidate(body);
+    let m = RegisterWorldUnit { unit_id: 0x20, kind_body_08, ..Default::default() };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+    // The leader is index 1.
+    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(1):GetName()"), r#"String("Bob")"#);
+    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(2), GroupLib.GetUnitForGroupMember(3)"), "Nil Nil");
+    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(0)"), "Nil");
+}
+
+#[test]
+fn set_loot_rules_asks_for_the_primary_group() {
+    use openstar_lua::openstar_wire::GroupSetLootRules;
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    eval(&rt, "GroupLib.SetLootRules(1, 2, 3, 0)");
+    assert!(units.drain_requests().is_empty());
+    join(&units, 7, 0x1);
+    // Numbers, numeric strings, then anything else as 0; each kept to its field's bits.
+    eval(&rt, "GroupLib.SetLootRules(2.9, '3', 12, {})");
+    let rules = |loot_rule, threshold_rule, threshold_quality, harvest_rule| {
+        let m = GroupSetLootRules { group_id: 7, loot_rule, threshold_rule, threshold_quality, harvest_rule };
+        ClientRequest::GroupSetLootRules(m)
+    };
+    assert_eq!(units.drain_requests(), [rules(2, 3, 12, 0)]);
+    eval(&rt, "GroupLib.SetLootRules(9, 1, 17, 5)");
+    assert_eq!(units.drain_requests(), [rules(1, 1, 1, 1)]);
+}
+
+#[test]
+fn invite_sends_the_name_and_realm() {
+    use openstar_lua::openstar_wire::GroupInvite;
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    // No group needed; an empty or missing name sends nothing.
+    eval(&rt, "GroupLib.Invite('') GroupLib.Invite() GroupLib.Invite(nil, 'Realm')");
+    assert!(units.drain_requests().is_empty());
+    eval(&rt, "GroupLib.Invite('Bob') GroupLib.Invite('Ann', 'Elsewhere')");
+    let invite = |name: &str, realm: &str| {
+        ClientRequest::GroupInvite(GroupInvite { name: WString::from(name), realm: WString::from(realm) })
+    };
+    assert_eq!(units.drain_requests(), [invite("Bob", ""), invite("Ann", "Elsewhere")]);
+}

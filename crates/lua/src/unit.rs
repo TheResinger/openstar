@@ -521,6 +521,10 @@ pub enum ClientRequest {
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
     QuestTrack(openstar_wire::QuestTrack),
+    /// 0x0416, from `GroupLib.Invite` (`FUN_140742950`).
+    GroupInvite(openstar_wire::GroupInvite),
+    /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
+    GroupSetLootRules(openstar_wire::GroupSetLootRules),
 }
 
 impl Units {

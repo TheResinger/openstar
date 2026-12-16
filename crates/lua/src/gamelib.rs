@@ -257,6 +257,18 @@ impl ApiModule for GameLib {
                 Ok(Money { amount: cap, money_type, ..Money::default() })
             })?,
         )?;
+        // FUN_1406f8880: a `Game.Spell` handle on the `Spell4` id (`FUN_1403d3470`, whether or not the tables have
+        // it); nothing at all for id 0.
+        t.set(
+            "GetSpell",
+            lua.create_function(|lua, id: f64| {
+                let id = id as i64 as i32;
+                if id == 0 {
+                    return Ok(mlua::MultiValue::new());
+                }
+                mlua::IntoLuaMulti::into_lua_multi(crate::buff::LuaSpell(id as u32), lua)
+            })?,
+        )?;
         // 0x140701340: the current match's `MatchType` (`DAT_140c65b98 + 0x10c`) is Arena, Warplot or
         // RatedBattleground (3..=5).
         t.set(
