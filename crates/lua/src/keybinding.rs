@@ -18,6 +18,10 @@
 //!
 //! An unknown action (or no manager) gives text 63, "Error !".
 //!
+//! `GetInputKeyNameText`, `GetKeyBindingByEnum`, `GetInputActionNameByEnum` and `CanEditKeySet` are
+//! `spec/rules/key-bindings.md` §4: a key named long (`param_5 = 0`: long key texts, upper-cased long modifiers), and
+//! the actions by their `InputAction.tbl` id.
+//!
 //! PROVISIONAL: keys the client names through `GetKeyNameTextW` follow the player's keyboard layout; Openstar gives
 //! the US layout's names. `Order` is taken as the slot index, and `MetaKeys` as `CTRL` / `ALT` / `SHIFT` words
 //! (only `CTRL` and `ALT` occur in the data). Only the base map is loaded: the keyset file (`FUN_1404db630`) and the
@@ -45,54 +49,59 @@ const UNBOUND_TEXT: u32 = 0x7657a;
 const UNKNOWN_TEXT: u32 = 0x96a6c;
 /// The short modifier names: Ctrl, Alt, Shift (`FUN_1407aa2b0`, `param_4 != 0`).
 const MODIFIER_TEXTS: [(u32, u32); 3] = [(MOD_CTRL, 0xb3d95), (MOD_ALT, 0xb3d97), (MOD_SHIFT, 0xb3d96)];
+/// The long modifier names (`param_4 == 0`), each cut to 9 characters and upper-cased (`_wcsupr`).
+const MODIFIER_LONG_TEXTS: [(u32, u32); 3] = [(MOD_CTRL, 0x6f362), (MOD_ALT, 0x6f363), (MOD_SHIFT, 0x6f360)];
+/// Mouse buttons 0..6 by their long name (`param_5 == 0`): Left / Right / Middle Mouse Button, Mouse Button 4 / 5,
+/// Mouse Wheel Up / Down.
+const MOUSE_LONG_TEXTS: [u32; 7] = [0x95957, 0x9596c, 0x9596f, 0x95a2c, 0x96a6b, 0x95974, 0x9597b];
 /// Mouse buttons 0..6 by their short name (`FUN_1407a9760`, `param_5 != 0`): LMB, RMB, MMB, MB4, MB5, MWUp, MWDn.
 const MOUSE_TEXTS: [u32; 7] = [0x95956, 0x9596d, 0x9596e, 0x95970, 0x96a6a, 0x95971, 0x95975];
 /// The keyboard keys the client names itself (`0x140b52e30`, 0x20 bytes each: code, long text, short text, the
-/// fallbacks): code and short text.
-const SPECIAL_KEYS: [(u32, u32); 43] = [
-    (1, 736673),
-    (15, 736674),
-    (58, 736718),
-    (42, 736676),
-    (29, 736677),
-    (56, 736678),
-    (54, 736676),
-    (285, 736677),
-    (312, 736678),
-    (347, 736679),
-    (348, 736680),
-    (14, 736681),
-    (28, 736682),
-    (349, 736683),
-    (327, 736685),
-    (338, 736686),
-    (339, 736687),
-    (335, 736688),
-    (329, 736689),
-    (337, 736690),
-    (328, 736691),
-    (336, 736692),
-    (331, 736717),
-    (333, 736693),
-    (70, 736694),
-    (69, 736695),
-    (325, 736696),
-    (78, 736697),
-    (309, 736698),
-    (55, 736699),
-    (74, 736701),
-    (82, 736702),
-    (79, 736703),
-    (80, 736704),
-    (81, 736705),
-    (75, 736706),
-    (76, 736707),
-    (77, 736708),
-    (71, 736709),
-    (72, 736710),
-    (73, 736711),
-    (83, 736712),
-    (57, 736713),
+/// fallbacks): code, long text and short text.
+const SPECIAL_KEYS: [(u32, u32, u32); 43] = [
+    (1, 626575, 736673),
+    (15, 626578, 736674),
+    (58, 626579, 736718),
+    (42, 455520, 736676),
+    (29, 455522, 736677),
+    (56, 455523, 736678),
+    (54, 455520, 736676),
+    (285, 455522, 736677),
+    (312, 455523, 736678),
+    (347, 626582, 736679),
+    (348, 626583, 736680),
+    (14, 626584, 736681),
+    (28, 626586, 736682),
+    (349, 626588, 736683),
+    (327, 626589, 736685),
+    (338, 626592, 736686),
+    (339, 626596, 736687),
+    (335, 626597, 736688),
+    (329, 626598, 736689),
+    (337, 626599, 736690),
+    (328, 626601, 736691),
+    (336, 626602, 736692),
+    (331, 626603, 736717),
+    (333, 626604, 736693),
+    (70, 626605, 736694),
+    (69, 626606, 736695),
+    (325, 626607, 736696),
+    (78, 626608, 736697),
+    (309, 626609, 736698),
+    (55, 626610, 736699),
+    (74, 626611, 736701),
+    (82, 626612, 736702),
+    (79, 626614, 736703),
+    (80, 626615, 736704),
+    (81, 626616, 736705),
+    (75, 626617, 736706),
+    (76, 626619, 736707),
+    (77, 626620, 736708),
+    (71, 626621, 736709),
+    (72, 626623, 736710),
+    (73, 626622, 736711),
+    (83, 626624, 736712),
+    (57, 634196, 736713),
 ];
 
 /// One binding slot.
@@ -114,9 +123,9 @@ impl KeyTexts {
     /// Every text id the formatter can use.
     pub fn ids() -> Vec<u32> {
         let mut ids = vec![ERROR_TEXT, UNBOUND_TEXT, UNKNOWN_TEXT];
-        ids.extend(MODIFIER_TEXTS.iter().map(|m| m.1));
-        ids.extend(MOUSE_TEXTS);
-        ids.extend(SPECIAL_KEYS.iter().map(|k| k.1));
+        ids.extend(MODIFIER_TEXTS.iter().chain(&MODIFIER_LONG_TEXTS).map(|m| m.1));
+        ids.extend(MOUSE_TEXTS.iter().chain(&MOUSE_LONG_TEXTS));
+        ids.extend(SPECIAL_KEYS.iter().flat_map(|k| [k.1, k.2]));
         ids
     }
 
@@ -199,12 +208,23 @@ impl KeyBindings {
 
     /// A key named short with its modifiers (`FUN_1407a9760` with `param_5 = 1`).
     pub fn key_text(&self, k: Key) -> String {
+        self.format_key(k, false)
+    }
+
+    /// A key named long with its modifiers (`FUN_1407a9760` with `param_5 = 0`), as `GetInputKeyNameText` gives it:
+    /// "CTRL-Left Mouse Button".
+    pub fn key_long_text(&self, k: Key) -> String {
+        self.format_key(k, true)
+    }
+
+    fn format_key(&self, k: Key, long: bool) -> String {
+        let mouse = if long { &MOUSE_LONG_TEXTS } else { &MOUSE_TEXTS };
         let name = match k.device {
             DEVICE_KEYBOARD => match SPECIAL_KEYS.iter().find(|s| s.0 == k.code) {
-                Some(s) => self.texts.get(s.1),
+                Some(s) => self.texts.get(if long { s.1 } else { s.2 }),
                 None => us_key_name(k.code).map_or_else(|| self.texts.get(UNKNOWN_TEXT), str::to_string),
             },
-            DEVICE_MOUSE => match MOUSE_TEXTS.get(k.code as usize) {
+            DEVICE_MOUSE => match mouse.get(k.code as usize) {
                 Some(&id) => self.texts.get(id),
                 None => self.texts.get(UNKNOWN_TEXT),
             },
@@ -212,14 +232,39 @@ impl KeyBindings {
             _ => return self.texts.get(UNBOUND_TEXT),
         };
         let mut out = String::new();
-        for (bit, id) in MODIFIER_TEXTS {
+        for (bit, id) in if long { MODIFIER_LONG_TEXTS } else { MODIFIER_TEXTS } {
             if k.modifiers & bit != 0 {
-                out.push_str(&self.texts.get(id));
+                let m = self.texts.get(id);
+                match long {
+                    true => out.extend(m.chars().take(9).flat_map(char::to_uppercase)),
+                    false => out.push_str(&m),
+                }
                 out.push('-');
             }
         }
         out.push_str(&name);
         out
+    }
+
+    /// The action whose `InputAction.tbl` `ID` is `id` (`vtable+0x150`, `FUN_1407a8420`: the record's `+0x00`).
+    pub fn action_by_id(&self, id: u32) -> Option<&InputAction> {
+        self.list.iter().find(|a| a.id == id)
+    }
+
+    /// `GetKeyBindingByEnum(id)`: the action's slot 0 named short, or "Error !" for an unknown action.
+    pub fn short_text_by_id(&self, id: u32) -> String {
+        match self.action_by_id(id) {
+            Some(a) => self.key_text(self.key(&a.name, 0).unwrap_or_default()),
+            None => self.texts.get(ERROR_TEXT),
+        }
+    }
+
+    /// `GetInputActionNameByEnum(id)`: the action's localized name, or "Error !" for an unknown action.
+    pub fn action_name_by_id(&self, id: u32) -> String {
+        match self.action_by_id(id) {
+            Some(a) => a.localized.clone(),
+            None => self.texts.get(ERROR_TEXT),
+        }
     }
 }
 
@@ -299,6 +344,28 @@ fn get_key_bindings(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// The client's 64-character buffers keep 63 characters (`FUN_1406f4bd0`, `FUN_1406f5050`).
+fn clip63(s: String) -> String {
+    match s.char_indices().nth(63) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s,
+    }
+}
+
+/// `GameLib.GetInputKeyNameText(tInputKey)` (`FUN_1406f4bd0`): the table read by `FUN_1406f46d0` (`eDevice`, then,
+/// for a device other than 0, `nCode` and `eModifier`; missing fields read as 0) named long (`vtable+0xf8` with
+/// `param_5 = 0`). An empty string without the input manager.
+fn get_input_key_name_text(lua: &Lua, t: Table) -> mlua::Result<String> {
+    let Some(u) = units(lua) else { return Ok(String::new()) };
+    let int = |k: &str| -> mlua::Result<u32> { Ok(t.get::<Option<f64>>(k)?.map_or(0, |v| v as i64 as u32)) };
+    let device = int("eDevice")?;
+    let k = match device {
+        0 => Key::default(),
+        _ => Key { device, code: int("nCode")?, modifiers: int("eModifier")? },
+    };
+    Ok(clip63(u.key_bindings.key_long_text(k)))
+}
+
 /// Adds `GetKeyBinding` and `GetKeyBindings` to `GameLib`.
 pub(crate) fn add_keybinding_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set("GetKeyBindings", lua.create_function(get_key_bindings)?)?;
@@ -306,5 +373,21 @@ pub(crate) fn add_keybinding_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         "GetKeyBinding",
         lua.create_function(|lua, name: String| Ok(units(lua).map(|u| u.key_bindings.short_text(&name))))?,
     )?;
+    t.set("GetInputKeyNameText", lua.create_function(get_input_key_name_text)?)?;
+    // `FUN_1406f5050`: by the action's id, cut to 63 characters.
+    t.set(
+        "GetKeyBindingByEnum",
+        lua.create_function(|lua, id: f64| {
+            Ok(units(lua).map(|u| clip63(u.key_bindings.short_text_by_id(id as i64 as u32))))
+        })?,
+    )?;
+    // `FUN_1406f53a0`: the action record's `+0x04` (its localized name), not cut.
+    t.set(
+        "GetInputActionNameByEnum",
+        lua.create_function(|lua, id: f64| Ok(units(lua).map(|u| u.key_bindings.action_name_by_id(id as i64 as u32))))?,
+    )?;
+    // `FUN_1406f60c0`: keysets 0..2 are the stock `InputMap_Default1..3.xml`; only the account and character sets
+    // (3, 4) can be edited.
+    t.set("CanEditKeySet", lua.create_function(|_, n: f64| Ok(n as i64 > 2))?)?;
     Ok(())
 }

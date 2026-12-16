@@ -37,6 +37,10 @@ fn text(id: u32) -> String {
         0xb3d97 => "A",
         0x9596d => "RMB",
         736673 => "Esc",
+        626575 => "Escape",
+        0x6f362 => "Control",
+        0x6f360 => "Shift",
+        0x9596c => "Right Mouse Button",
         _ => "",
     }
     .into()
@@ -112,5 +116,41 @@ fn get_key_bindings_lists_the_actions_outside_categories_1_and_9() {
     assert_eq!(
         format!("{v:?}"),
         r#"MultiValue([Integer(2), String("Interact"), String("Interact!"), Integer(1), Integer(2), Integer(10), Integer(8), Integer(1), Integer(33), Integer(0), String("Select"), Integer(2), Integer(1), Integer(4)])"#
+    );
+}
+
+#[test]
+fn long_names_upper_case_their_modifiers() {
+    let b = bindings();
+    // The long modifier names are cut to nine characters and upper-cased; keys take their long names.
+    let k = Key { device: DEVICE_KEYBOARD, code: 1, modifiers: MOD_CTRL | MOD_SHIFT };
+    assert_eq!(b.key_long_text(k), "CONTROL-SHIFT-Escape");
+    assert_eq!(b.key_long_text(Key { device: 2, code: 1, modifiers: 0 }), "Right Mouse Button");
+    assert_eq!(b.key_long_text(Key { device: 0, code: 0, modifiers: MOD_CTRL }), "Unbound");
+}
+
+#[test]
+fn key_names_and_action_names_by_enum_from_lua() {
+    let mut b = bindings();
+    let action =
+        |id, name: &str| InputAction { id, name: name.into(), localized: format!("{name}!"), ..Default::default() };
+    b.list = vec![action(7, "ToggleMap"), action(8, "Nothing")];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_key_bindings(b));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let v = rt
+        .eval(
+            "t",
+            "require 'GameLib' return GameLib.GetInputKeyNameText({eDevice = 1, nCode = 50, eModifier = 2}), \
+             GameLib.GetInputKeyNameText({eDevice = 0, nCode = 50}), \
+             GameLib.GetKeyBindingByEnum(7), GameLib.GetKeyBindingByEnum(8), GameLib.GetKeyBindingByEnum(9), \
+             GameLib.GetInputActionNameByEnum(7), GameLib.GetInputActionNameByEnum(9), \
+             GameLib.CanEditKeySet(2), GameLib.CanEditKeySet(3)",
+        )
+        .unwrap();
+    assert_eq!(
+        format!("{v:?}"),
+        r#"MultiValue([String("CONTROL-M"), String("Unbound"), String("C-M"), String("Unbound"), String("Error !"), String("ToggleMap!"), String("Error !"), Boolean(false), Boolean(true)])"#
     );
 }
