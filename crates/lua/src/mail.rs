@@ -13,29 +13,55 @@
 //! - `AtMailbox` (`FUN_1406b4da0` → `FUN_1406b4cf0`): whether the nearest mailbox (`+0x00`) is a known mailbox
 //!   unit in range; see [`at_mailbox`].
 //! - `GetSendCost` (`FUN_1406b4f70` → `FUN_1403e0630`): the credits a mail costs to send; see [`send_cost`].
+//! - `MarkMultipleMessagesAsRead` (`FUN_1406b5a40` → `FUN_14062b0b0`): marks mails read and sends 0x0122; see
+//!   [`Units::mark_mails_read`].
 //!
 //! Not yet: `GetMessageInfo` (`FUN_1406b43c0` → `FUN_1406b33f0`) and the other message methods, the `AvailableMail`
 //! / `UnavailableMail` events, 0x05A2 / 0x05A8, the per-tick nearest-mailbox search (`FUN_14062a160`, which needs
-//! the other units' positions) and the requests.
+//! the other units' positions) and the other requests.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, MailEntry};
 
 use crate::module::ApiModule;
 use crate::money::Money;
-use crate::unit::{units, Units};
+use crate::reward_rotation::SendLimit;
+use crate::ui_event::EventArg;
+use crate::unit::{units, ClientRequest, Units};
 
 /// Mail flag 0x02: read.
 const READ: u32 = 0x02;
 
-/// The mail system (`world + 0x6bc8`): the nearest mailbox and the inbox, in descending mail id order.
-#[derive(Debug, Default)]
+/// `GameLib.CodeEnumGenericError` 64, `Mail_Busy`: what `MailResult` gives when the rate limit drops a request.
+pub const MAIL_BUSY: i64 = 0x40;
+
+/// The mail system (`world + 0x6bc8`): the nearest mailbox, the request rate limit and the inbox, in descending mail
+/// id order.
+#[derive(Debug)]
 pub struct Inbox {
     /// `+0x00` / `+0x04`: the nearest mailbox unit in range and its edge-to-edge distance, `None` when there is none
     /// (`spec/protocol/_MAIL.md` §2.2).
     nearest_mailbox: Option<(u32, f32)>,
+    /// `+0x08..+0x18`: the rate limit the mail requests pass (see [`mail_limit`]).
+    limit: SendLimit,
     /// `+0x20`, count `+0x28`.
     mails: Vec<MailEntry>,
+}
+
+impl Default for Inbox {
+    fn default() -> Inbox {
+        Inbox { nearest_mailbox: None, limit: mail_limit(0), mails: Vec::new() }
+    }
+}
+
+/// The mail system's rate limit as `CWorld::CWorld` (`FUN_1403e1400`, `0x1403e1c2a..0x1403e1c84`) sets it up at
+/// `clock` (`spec/protocol/_MAIL.md` §3.1): the window starts 51000 ms back (`+0x08`), no requests in it (`+0x0c`),
+/// a new window after 51000 ms (`+0x10`), at most 51 requests (`+0x14`) per 1000 ms window (`+0x18`).
+///
+/// **PROVISIONAL:** the check is taken to be the one the reward rotation manager's limit of the same five-field layout
+/// runs ([`SendLimit::allow`], `FUN_140636ba0`); `FUN_14062b0b0`'s own check is not traced separately.
+pub fn mail_limit(clock: u32) -> SendLimit {
+    SendLimit { start: clock.wrapping_sub(51_000), count: 0, reset_ms: 51_000, max: 51, window_ms: 1_000 }
 }
 
 impl Inbox {
@@ -61,6 +87,42 @@ impl Units {
     /// outside tests and `AtMailbox` answers false.
     pub fn set_nearest_mailbox(&self, mailbox: Option<(u32, f32)>) {
         self.mail.borrow_mut().nearest_mailbox = mailbox;
+    }
+
+    /// `FUN_14062b0b0` (`spec/protocol/0x0122-MailMarkReadRequest.md`): marks the mails `ids` names read.
+    ///
+    /// The rate limit is passed first; when it drops the request, `MailResult(64)` (`Mail_Busy`) fires and nothing
+    /// else happens. The ids are then taken once each, in order, keeping only mails in the inbox that are not read yet
+    /// (`mail + 0x4c & 2`). Each kept mail gets the read flag and fires `MailRead` with its id as `%I64u`, and then
+    /// one 0x0122 carries their ids. With none kept nothing is sent.
+    pub fn mark_mails_read(&self, ids: &[u64]) {
+        let now = self.clock();
+        if !self.mail.borrow_mut().limit.allow(now) {
+            self.fire("MailResult", vec![EventArg::Int(MAIL_BUSY)]);
+            return;
+        }
+        let mut read = Vec::new();
+        {
+            let mut inbox = self.mail.borrow_mut();
+            for &id in ids {
+                if read.contains(&id) {
+                    continue;
+                }
+                if let Ok(at) = inbox.position(id) {
+                    let mail = &mut inbox.mails[at];
+                    if mail.flags & READ == 0 {
+                        mail.flags |= READ;
+                        read.push(id);
+                    }
+                }
+            }
+        }
+        for &id in &read {
+            self.fire("MailRead", vec![EventArg::Str(id.to_string())]);
+        }
+        if !read.is_empty() {
+            self.push_request(ClientRequest::MailMarkRead(openstar_wire::MailMarkRead { mail_ids: read }));
+        }
     }
 
     /// 0x05A3 / 0x05A7; returns whether `msg` was one of them.
@@ -128,6 +190,27 @@ fn inbox(lua: &Lua) -> mlua::Result<Table> {
         }
     }
     Ok(out)
+}
+
+/// `MailSystemLib.MarkMultipleMessagesAsRead(tMailSystems)` (`FUN_1406b5a40`): the ids of the `Game.MailSystem`
+/// objects in the table, in `lua_next` order, handed to [`Units::mark_mails_read`].
+///
+/// **PROVISIONAL:** values that are not message objects are skipped, and an argument that is not a table counts as
+/// an empty list (which still passes the rate limit); how `FUN_1406b5a40` treats either is not established.
+fn mark_multiple_read(lua: &Lua, list: &Value) -> mlua::Result<()> {
+    let mut ids = Vec::new();
+    if let Value::Table(t) = list {
+        for pair in t.pairs::<Value, Value>() {
+            let (_, v) = pair?;
+            if let Some(m) = mail_of(&v) {
+                ids.push(m.0);
+            }
+        }
+    }
+    if let Some(u) = units(lua) {
+        u.mark_mails_read(&ids);
+    }
+    Ok(())
 }
 
 /// `unit_kind` 12, a mailbox (`Creature2.CreationTypeEnum` 12, `spec/rules/creature-presentation.md`).
@@ -243,6 +326,7 @@ impl ApiModule for MailSystemLib {
                 send_cost(lua, speed as i64 as u32, &attachments)
             })?,
         )?;
+        t.set("MarkMultipleMessagesAsRead", lua.create_function(|lua, list: Value| mark_multiple_read(lua, &list))?)?;
         t.set(
             "IsThereUnreadMail",
             lua.create_function(|lua, ()| {

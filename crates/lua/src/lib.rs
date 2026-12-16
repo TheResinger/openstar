@@ -160,7 +160,7 @@ pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
 pub use unit_sync::creature_id as registered_creature_id;
 pub use path_episode::PathEpisodeLib;
 pub use quest_log::{EpisodeLib, QuestCategoryLib, QuestLogLib};
-pub use trading::{P2PTradingLib, PathMissionLib};
+pub use trading::{P2PTradingLib, PathMissionLib, Trade};
 pub use spell_lib::SpellLib;
 pub use combat_floater::CombatFloaterLib;
 pub use dialog::DialogSysLib;

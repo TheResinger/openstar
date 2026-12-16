@@ -132,6 +132,8 @@ impl Units {
             AnyMessage::PathChangeResult(m) => self.path_change_result(m),
             AnyMessage::PathRefresh(_) => self.path_refresh(),
             AnyMessage::ScanBotState(m) => self.scan_bot_state(m),
+            AnyMessage::P2PTradeInvite(m) => self.trade_invite(m.initiator_unit_id),
+            AnyMessage::P2PTradeResult(m) => self.trade_result(m.result_code, m.cancel_trade),
             AnyMessage::MailList(_) | AnyMessage::MailRemoved(_) => {
                 self.apply_mail(msg);
             }

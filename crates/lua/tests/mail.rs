@@ -150,3 +150,84 @@ mod costs {
         assert_eq!(cost(&rt, "0, { 0x103 }"), "Integer(100) Integer(1)");
     }
 }
+
+mod mark_read {
+    //! `MailSystemLib.MarkMultipleMessagesAsRead` (`FUN_1406b5a40` -> `FUN_14062b0b0`).
+
+    use std::rc::Rc;
+
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::openstar_wire::{AnyMessage, MailEntry, MailList};
+    use openstar_lua::{ClientRequest, EventArg, LuaRuntime, MailSystemLib, Units};
+
+    fn runtime() -> (LuaRuntime, Rc<Units>) {
+        let units = Rc::new(Units::new(Formulas::from_rows([])));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(MailSystemLib).unwrap();
+        rt.eval("t", "MailSystemLib = require 'MailSystemLib'").unwrap();
+        let mails = [(30, 0), (20, 0x02), (12345678901, 0)]
+            .map(|(mail_id, flags)| MailEntry { mail_id, flags, ..Default::default() })
+            .to_vec();
+        units.apply(&AnyMessage::MailList(MailList { is_new: false, mails }));
+        (rt, units)
+    }
+
+    fn sent(units: &Units) -> Vec<Vec<u64>> {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::MailMarkRead(m) => m.mail_ids,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn fired(units: &Units) -> Vec<(&'static str, Vec<EventArg>)> {
+        units.drain_ui_events().into_iter().map(|e| (e.name, e.args)).collect()
+    }
+
+    #[test]
+    fn unread_mails_are_marked_once() {
+        let (rt, units) = runtime();
+        // The inbox is newest first: 12345678901, 30, 20. Each is listed twice; 20 is read already.
+        rt.eval("t", "local m = MailSystemLib.GetInbox() \
+            MailSystemLib.MarkMultipleMessagesAsRead({ m[2], m[3], m[1], m[2], 'x', m[1] })")
+            .unwrap();
+        assert_eq!(sent(&units), [vec![30, 12345678901]]);
+        assert_eq!(fired(&units), [
+            ("MailRead", vec![EventArg::Str("30".into())]),
+            ("MailRead", vec![EventArg::Str("12345678901".into())]),
+        ]);
+        assert!(units.inbox().mails().iter().all(|m| m.flags & 0x02 != 0));
+        assert_eq!(format!("{:?}", rt.eval("t", "return MailSystemLib.IsThereUnreadMail()").unwrap()),
+            "MultiValue([Boolean(false)])");
+
+        // All read now, or no mail: nothing is sent and nothing fires.
+        rt.eval("t", "MailSystemLib.MarkMultipleMessagesAsRead(MailSystemLib.GetInbox())").unwrap();
+        rt.eval("t", "MailSystemLib.MarkMultipleMessagesAsRead({})").unwrap();
+        assert!(sent(&units).is_empty());
+        assert!(fired(&units).is_empty());
+    }
+
+    #[test]
+    fn the_rate_limit_answers_mail_busy() {
+        let (rt, units) = runtime();
+        units.set_clock(100_000);
+        // 51 calls in one 1000 ms window pass (the first opens it), the 52nd is dropped with `MailResult(64)`.
+        for _ in 0..51 {
+            rt.eval("t", "MailSystemLib.MarkMultipleMessagesAsRead({})").unwrap();
+        }
+        assert!(fired(&units).is_empty());
+        rt.eval("t", "MailSystemLib.MarkMultipleMessagesAsRead(MailSystemLib.GetInbox())").unwrap();
+        assert_eq!(fired(&units), [("MailResult", vec![EventArg::Int(64)])]);
+        assert!(sent(&units).is_empty());
+        assert!(units.inbox().mails().iter().any(|m| m.flags & 0x02 == 0));
+
+        // Past the reset span the limit opens again.
+        units.set_clock(200_000);
+        rt.eval("t", "MailSystemLib.MarkMultipleMessagesAsRead(MailSystemLib.GetInbox())").unwrap();
+        assert_eq!(sent(&units), [vec![12345678901, 30]]);
+    }
+}
