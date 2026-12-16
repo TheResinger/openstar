@@ -444,6 +444,8 @@ pub struct Units {
     pub(crate) guilds: RefCell<crate::guild::Guilds>,
     /// 0x010E's owned residence and privacy flags (`crate::housing`).
     pub(crate) housing_basics: Cell<crate::housing::HousingBasics>,
+    /// The housing neighbors from 0x0507 / 0x0519 (`DAT_140c659f0 + 0x1f0`, `crate::housing`).
+    pub(crate) housing_neighbors: RefCell<crate::housing::Neighbors>,
     /// `ColorShift.tbl` and the housing decor and plug tables (`crate::housing`).
     pub(crate) housing_tables: crate::housing::HousingTables,
     /// `RewardTrack.tbl` types and `RewardTrackRewards.tbl` ids (`crate::reward_track`).
@@ -620,6 +622,18 @@ pub enum ClientRequest {
     /// 0x0531, from `HousingLib.RequestVisitPlayer` / `RequestVisitCommunityByName` (`FUN_1407367d0` /
     /// `FUN_140736890`).
     VisitHousingResidence(openstar_wire::VisitHousingResidence),
+    /// 0x0512, from `HousingLib.NeighborInviteByName` (`FUN_140735eb0`).
+    InviteHousingNeighbor(openstar_wire::InviteHousingNeighbor),
+    /// 0x0518, from `HousingLib.NeighborSetPermission` (`FUN_1407360b0`).
+    SetNeighborPermission(openstar_wire::SetNeighborPermission),
+    /// 0x052D, from `HousingLib.RequestRandomResidenceList` (`FUN_140736410`).
+    RequestRandomResidenceList(openstar_wire::RequestRandomResidenceList),
+    /// 0x052C, from `HousingLib.RequestRandomCommunityList` (`FUN_140736500`).
+    RequestRandomCommunityList(openstar_wire::RequestRandomCommunityList),
+    /// 0x0538, from `HousingLib.SetCommunityPrivacyLevel` (`FUN_1407376f0`).
+    SetCommunityPrivacy(openstar_wire::SetCommunityPrivacy),
+    /// 0x04B1, from `HousingLib.ReserveCommunityPlot` (`FUN_140737350` -> `FUN_14057fe90`, op 0x29).
+    GuildOperation(openstar_wire::GuildOperation),
     /// 0x03AC, from `FriendshipLib.SetPublicNote` (`FUN_14070eee0` -> `FUN_1405df1b0`).
     FriendshipSetPublicNote(openstar_wire::FriendshipSetPublicNote),
     /// 0x0490, from `GuildLib.Accept` / `Decline` (`FUN_14075bcc0` / `FUN_14075bcf0`).
@@ -780,6 +794,7 @@ impl Units {
             costume_tables: Default::default(),
             guilds: RefCell::default(),
             housing_basics: Cell::default(),
+            housing_neighbors: RefCell::default(),
             housing_tables: Default::default(),
             reward_track_tables: Default::default(),
             reward_tracks: RefCell::default(),

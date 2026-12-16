@@ -986,6 +986,11 @@ fn roundtrip_04af_guild_renamed() {
 }
 
 #[test]
+fn roundtrip_04b1_guild_operation() {
+    roundtrip::<GuildOperation>();
+}
+
+#[test]
 fn roundtrip_04b2_guild_activate_perk() {
     roundtrip::<GuildActivatePerk>();
 }

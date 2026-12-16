@@ -132,11 +132,12 @@ fn community_natives_follow_the_guild_list() {
         end
         return s";
     let eval = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", code).unwrap()[0]);
-    assert_eq!(eval(&rt), r#"String("false,nil")"#);
+    // No community: `Public` (0).
+    assert_eq!(eval(&rt), r#"String("false,0")"#);
     let guild = |id, kind, flags| GuildInfo { guild_id: id, guild_type: kind, flags, ..Default::default() };
     let snap = |guilds| AnyMessage::GuildSnapshot(GuildSnapshot { nameplate_index: u32::MAX, guilds, ..Default::default() });
     units.apply(&snap(vec![guild(1, 1, 0x10)]));
-    assert_eq!(eval(&rt), r#"String("false,nil")"#);
+    assert_eq!(eval(&rt), r#"String("false,0")"#);
     units.apply(&snap(vec![guild(1, 1, 0), guild(4, 7, 0)]));
     assert_eq!(eval(&rt), r#"String("true,0,50000/1,600/9")"#);
     units.apply(&snap(vec![guild(4, 7, 0x10)]));
@@ -433,5 +434,249 @@ mod decor {
         totals[0] = 249;
         set_totals(totals);
         assert_eq!(met(), "MultiValue([Boolean(false)])");
+    }
+}
+
+mod neighbors {
+    use std::rc::Rc;
+
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::openstar_wire::{
+        AnyMessage, CharacterIdentity, GuildInfo, GuildSnapshot, HousingNeighborEntry, HousingNeighborRecords,
+        HousingNeighborUpdate,
+    };
+    use openstar_lua::{ClientRequest, GameInfo, GameLib, HousingLib, LuaRuntime, UnitState, Units};
+
+    const PLAYER: u32 = 1;
+    const REALM: u16 = 7;
+    const ME: u64 = 900;
+
+    fn entry(record: u64, character: u64, permission: u32) -> HousingNeighborEntry {
+        HousingNeighborEntry {
+            id_0: record,
+            unknown_8: 0,
+            character: CharacterIdentity { realm_id: REALM, character_id: character },
+            permission,
+        }
+    }
+
+    fn records(entries: Vec<HousingNeighborEntry>) -> AnyMessage {
+        AnyMessage::HousingNeighborRecords(HousingNeighborRecords { entries })
+    }
+
+    fn update(entry: HousingNeighborEntry, op: u8) -> AnyMessage {
+        AnyMessage::HousingNeighborUpdate(HousingNeighborUpdate { entry, op })
+    }
+
+    fn setup() -> (Rc<Units>, Rc<GameInfo>, LuaRuntime) {
+        let units = Rc::new(Units::new(Formulas::from_rows([])));
+        let info = Rc::new(GameInfo::default());
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+        rt.register(HousingLib).unwrap();
+        (units, info, rt)
+    }
+
+    fn with_player(units: &Units) {
+        units.insert(PLAYER, UnitState { kind: 20, character: Some((REALM, ME)), ..Default::default() });
+        units.set_player(Some(PLAYER));
+    }
+
+    fn eval(rt: &LuaRuntime, code: &str) -> String {
+        format!("{:?}", rt.eval("t", code).unwrap())
+    }
+
+    fn events(units: &Units) -> Vec<(&'static str, String)> {
+        units.drain_ui_events().into_iter().map(|e| (e.name, format!("{:?}", e.args))).collect()
+    }
+
+    /// `nId:ePermissionNeighbor` for each listed neighbor.
+    const LIST: &str = "local s = '' for _, n in ipairs(require('HousingLib').GetNeighborList()) do
+            s = s .. n.nId .. ':' .. n.ePermissionNeighbor .. ',' end return s";
+
+    #[test]
+    fn records_skip_the_player_and_duplicates_and_list_newest_first() {
+        let (units, _, rt) = setup();
+        with_player(&units);
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("")])"#);
+        units.apply(&records(vec![entry(10, 100, 0), entry(11, ME, 0), entry(12, 101, 1), entry(13, 100, 2)]));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:1,1:0,")])"#);
+        // The fields the constructor sets; the character details are not built.
+        let fields = "local n = require('HousingLib').GetNeighborList()[2]
+            return n.nId, n.nClassId, n.nPathId, n.fLastOnline, n.strWorldZone, n.strCharacterName, n.strRealmName,
+                n.nLevel, n.nFactionId, n.ePermissionNeighbor";
+        assert_eq!(
+            eval(&rt, fields),
+            "MultiValue([Integer(1), Nil, Nil, Integer(0), Nil, Nil, Nil, Integer(0), Integer(0), Integer(0)])"
+        );
+        // A new list replaces the old one; the local ids keep counting; an empty list still fires.
+        units.apply(&records(vec![entry(20, 102, 0)]));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("3:0,")])"#);
+        units.apply(&records(vec![]));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("")])"#);
+        let names: Vec<_> = events(&units).into_iter().map(|e| e.0).collect();
+        assert_eq!(names, ["HousingNeighborsLoaded"; 3]);
+    }
+
+    #[test]
+    fn updates_add_change_remove_and_refresh() {
+        let (units, _, rt) = setup();
+        units.apply(&records(vec![entry(10, 100, 0)]));
+        units.drain_ui_events();
+        // Op 0 adds a new pair, not one already listed.
+        units.apply(&update(entry(11, 101, 0), 0));
+        units.apply(&update(entry(12, 100, 2), 0));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:0,1:0,")])"#);
+        // Op 1 sets the permission.
+        units.apply(&update(entry(10, 100, 1), 1));
+        units.apply(&update(entry(10, 555, 1), 1));
+        // Op 3 refreshes without a change.
+        units.apply(&update(entry(10, 101, 2), 3));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:0,1:1,")])"#);
+        // Op 2 removes; ops 4..7 are ignored.
+        units.apply(&update(entry(10, 100, 0), 2));
+        units.apply(&update(entry(10, 101, 0), 5));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:0,")])"#);
+        assert_eq!(
+            events(&units),
+            [
+                ("HousingNeighborUpdate", "[Int(2)]".to_string()),
+                ("HousingNeighborUpdate", "[Int(1)]".to_string()),
+                ("HousingNeighborUpdate", "[Int(2)]".to_string()),
+                ("HousingNeighborsLoaded", "[]".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn neighbor_requests() {
+        let (units, _, rt) = setup();
+        units.apply(&records(vec![entry(10, 100, 0)]));
+        units.drain_ui_events();
+        rt.eval(
+            "t",
+            "local H = require('HousingLib')
+             H.NeighborInviteByName('Friend')
+             H.NeighborInviteByName(nil)
+             H.NeighborInviteByName(12)
+             H.NeighborSetPermission(1, 1)
+             H.NeighborSetPermission('1', 3)
+             H.NeighborSetPermission(1, -1)
+             H.NeighborSetPermission(2, 1)",
+        )
+        .unwrap();
+        // Not found: HousingResult("", 3).
+        assert_eq!(events(&units), [("HousingResult", r#"[Str(""), Int(3)]"#.to_string())]);
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                ClientRequest::InviteHousingNeighbor(m) => {
+                    Some(format!("invite {} {}", m.character.character_id, m.name.to_string_lossy()))
+                }
+                ClientRequest::SetNeighborPermission(m) => Some(format!(
+                    "permission {}/{} {} '{}'",
+                    m.character.realm_id,
+                    m.character.character_id,
+                    m.permission,
+                    m.name.to_string_lossy()
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["invite 0 Friend", "invite 0 ", "invite 0 12", "permission 7/100 1 ''"]);
+        // The local permission waits for the server.
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("1:0,")])"#);
+        let err = rt.eval("t", "require('HousingLib').NeighborSetPermission({}, 1)").unwrap_err().to_string();
+        assert!(err.contains("bad argument #1 to 'NeighborSetPermission'"), "{err}");
+    }
+
+    #[test]
+    fn random_lists_are_rate_limited_and_need_a_player() {
+        let (units, _, rt) = setup();
+        let count = |units: &Units| {
+            let mut n = (0, 0);
+            for r in units.drain_requests() {
+                match r {
+                    ClientRequest::RequestRandomResidenceList(_) => n.0 += 1,
+                    ClientRequest::RequestRandomCommunityList(_) => n.1 += 1,
+                    _ => {}
+                }
+            }
+            n
+        };
+        let both = "local H = require('HousingLib') H.RequestRandomResidenceList() H.RequestRandomCommunityList()";
+        // No player: nothing, but the call still starts the window.
+        units.set_clock(5000);
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (0, 0));
+        with_player(&units);
+        units.set_clock(5999);
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (0, 0));
+        units.set_clock(6000);
+        rt.eval("t", both).unwrap();
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (1, 1));
+        // Each native has its own limiter.
+        units.set_clock(7000);
+        rt.eval("t", "require('HousingLib').RequestRandomCommunityList()").unwrap();
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (1, 1));
+        // A player unit of another kind sends nothing.
+        units.insert(PLAYER, UnitState { kind: 21, ..Default::default() });
+        units.set_clock(9000);
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (0, 0));
+    }
+
+    #[test]
+    fn community_requests_need_a_community() {
+        let (units, info, rt) = setup();
+        info.realm_id.set(REALM);
+        let calls = "local H = require('HousingLib')
+            H.ReserveCommunityPlot(2) H.ReserveCommunityPlot('4') H.ReserveCommunityPlot('x')
+            H.SetCommunityPrivacyLevel(0) H.SetCommunityPrivacyLevel(1) H.SetCommunityPrivacyLevel('3')
+            return H.GetCommunityPrivacyLevel(), H.IsMyResidenceOnCommunity()";
+        assert_eq!(eval(&rt, calls), "MultiValue([Integer(0), Boolean(false)])");
+        assert!(units.drain_requests().is_empty());
+        let guild = |id, kind, flags| GuildInfo { guild_id: id, guild_type: kind, flags, ..Default::default() };
+        let snap = AnyMessage::GuildSnapshot(GuildSnapshot {
+            nameplate_index: u32::MAX,
+            guilds: vec![guild(3, 1, 0), guild(44, 7, 0x10)],
+            ..Default::default()
+        });
+        units.apply(&snap);
+        assert_eq!(eval(&rt, calls), "MultiValue([Integer(3), Boolean(false)])");
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                ClientRequest::GuildOperation(m) => Some(format!(
+                    "op {:#x} {}/{} {} {} '{}'",
+                    m.op,
+                    m.guild.realm_id,
+                    m.guild.guild_id,
+                    m.arg_u32,
+                    m.arg_u64,
+                    m.arg_str.to_string_lossy()
+                )),
+                ClientRequest::SetCommunityPrivacy(m) => {
+                    Some(format!("privacy {}/{} {}", m.community.realm_id, m.community.id, m.private))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                "op 0x29 7/44 0 2 ''",
+                "op 0x29 7/44 0 4 ''",
+                "op 0x29 7/44 0 0 ''",
+                "privacy 7/44 false",
+                "privacy 7/44 true",
+            ]
+        );
     }
 }

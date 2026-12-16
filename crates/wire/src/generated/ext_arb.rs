@@ -1819,6 +1819,17 @@ impl Arb for GuildRenamed {
     }
 }
 
+impl Arb for GuildOperation {
+    fn arb(g: &mut Gen) -> Self {
+        let f_guild = GuildIdentity::arb(g);
+        let f_arg_u32 = g.uint(32) as u32;
+        let f_arg_u64 = g.uint(64);
+        let f_arg_str = g.wstring();
+        let f_op = g.uint(6) as u8;
+        Self { guild: f_guild, arg_u32: f_arg_u32, arg_u64: f_arg_u64, arg_str: f_arg_str, op: f_op }
+    }
+}
+
 impl Arb for GuildActivatePerk {
     fn arb(g: &mut Gen) -> Self {
         let f_guild = GuildIdentity::arb(g);

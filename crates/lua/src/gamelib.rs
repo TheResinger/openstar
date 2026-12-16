@@ -34,6 +34,10 @@ pub struct GameInfo {
     pub account_name: RefCell<String>,
     /// `DAT_140c635f0 + 0x1668`: 0x03DB's `realm_token`, which names the account's addon save folder.
     pub realm_token: Cell<u32>,
+    /// `DAT_140c635f0 + 0x1680`: the current realm id, which 0x0003 ServerHello and 0x0117 CharacterList's
+    /// `realm_id` set and the C2S guild and community requests carry. **PROVISIONAL**: the hosts do not set it yet,
+    /// so it stays 0.
+    pub realm_id: Cell<u16>,
     /// `DAT_140c635f0 + 0x16a0`: the selected character's id (0x07DD), 0 before one is chosen.
     pub character_id: Cell<u64>,
     /// The current world's id (`GetCurrentWorldId`: `world + 0x48` vtable + 0x08).

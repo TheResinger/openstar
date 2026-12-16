@@ -1,5 +1,5 @@
 //! `HousingLib` (preloaded, `FUN_140737da0`): so far the decor edit mode, control mode, dyes, decor lists and plug
-//! items, outside any housing plot.
+//! items, outside any housing plot, and the neighbor list and community requests.
 //!
 //! The housing manager at `DAT_140c7dfb0` finds the current plot with `FUN_1405b1510`: its `+0x30`, else the
 //! player's residence by world `+0x6490`'s `+0x17e8` / `+0x17ec`, else `+0x28` unless a residence of type 5 is
@@ -46,6 +46,34 @@
 //! - `GetPlugItem(id)` (`FUN_140736310` -> `FUN_1406a6c80`): a `HousingPlugItem.tbl` row with its costs, repairs,
 //!   prerequisites and warplot info.
 //!
+//! - The neighbor list (`DAT_140c659f0 + 0x1f0`, newest first): 0x0507 HousingNeighborRecords (`FUN_1404ba660`)
+//!   clears it (`FUN_1404b4c40`), adds each record that is not the player's own character and whose
+//!   `(realm, character)` is not listed yet, with local id `++(mgr + 0x170)` (constructor `FUN_1404b4d50`), and
+//!   fires `HousingNeighborsLoaded`, even for an empty list. 0x0519 HousingNeighborUpdate (`FUN_1404bb790`): op 0
+//!   adds, 1 sets the permission, 3 refreshes, each firing `HousingNeighborUpdate(nId)`; op 2 removes and fires
+//!   `HousingNeighborsLoaded` (its residence privilege part, `FUN_1405b1800`, needs a plot); 4..7 are ignored.
+//!   `GetNeighborList()` (`FUN_140735cc0` -> `FUN_1404b4e40`) gives each neighbor's `nId`, `fLastOnline`,
+//!   `strWorldZone` / `strCharacterName` / `strRealmName` when known, `nLevel`, `nFactionId` and
+//!   `ePermissionNeighbor` (`nClassId` / `nPathId` once the class is known).
+//! - `NeighborInviteByName(strName)` (`FUN_140735eb0`): 0x0512 with no character and the name, unchecked.
+//!   `NeighborSetPermission(nId, ePermission)` (`FUN_1407360b0`): an unknown local id fires `HousingResult("", 3)`;
+//!   else 0x0518 for a permission below 3 (the local one waits for 0x0519 op 1).
+//! - `IsMyResidenceOnCommunity()` (`FUN_140731be0`): false, as no residences are listed (see `IsOnMyCommunity`).
+//! - `RequestRandomResidenceList()` / `RequestRandomCommunityList()` (`FUN_140736410` / `FUN_140736500`): each
+//!   lets one call through per 1000 ms of the client clock, and sends 0x052D / 0x052C with a player unit of kind 20.
+//! - `ReserveCommunityPlot(n)` (`FUN_140737350` -> `FUN_14057fe90`): 0x04B1 GuildOperation op 0x29 with the plot
+//!   index; `SetCommunityPrivacyLevel(e)` (`FUN_1407376f0`): 0x0538 for 0 or 3; `GetCommunityPrivacyLevel()`
+//!   (`FUN_140737680`): 3 when the community's flags (`+0x14`) have 0x10, else 0. All for the first guild of type
+//!   7; with none the requests send nothing and the level is 0.
+//!
+//! **PROVISIONAL**: the character details each neighbor handler requests (`FUN_1403f8660` / `FUN_1403ee6c0`,
+//! callback `FUN_1404bc210`) are not built, so the neighbors keep the constructor's name, realm, class (0x17), path
+//! (4), level, zone, faction and an unset last-online time (`fLastOnline` 0); the local id counter is taken not to
+//! be reset by the clear; op 0 for a listed pair fires nothing and op 2 fires `HousingNeighborsLoaded` either way;
+//! the player's own character is read from the player unit (`+0x1a8`) rather than `DAT_140c635f0 + 0x16a0`; the
+//! realm id the community requests carry (`DAT_140c635f0 + 0x1680`, [`crate::GameInfo::realm_id`]) is not set by
+//! the hosts yet, so 0; a negative plot index is sign-extended.
+//!
 //! Not yet: the plots, residences and the other natives; 0x04DF's removal of the own residence.
 
 use std::cell::Cell;
@@ -59,7 +87,7 @@ use crate::item::LuaItem;
 use crate::module::ApiModule;
 use crate::money::Money;
 use crate::ui_event::EventArg;
-use openstar_wire::AnyMessage;
+use openstar_wire::{AnyMessage, HousingNeighborEntry};
 
 use crate::unit::{units, ClientRequest, Units};
 
@@ -90,15 +118,157 @@ impl Units {
         }
     }
 
-    /// Applies 0x010E; returns whether `msg` was it.
+    /// Applies 0x010E, 0x0507 or 0x0519; returns whether `msg` was one of them.
     pub(crate) fn apply_housing(&self, msg: &AnyMessage) -> bool {
-        let AnyMessage::HousingIdentifiers(m) = msg else { return self.apply_reward_track(msg) };
-        let old = self.housing_basics.replace(HousingBasics { owned_residence_id: m.owned_residence_id, flags: m.flags });
-        self.fire("HousingBasicsUpdated", vec![]);
-        if (old.flags ^ m.flags) & 1 != 0 {
-            self.fire("HousingPrivacyUpdated", vec![]);
+        match msg {
+            AnyMessage::HousingIdentifiers(m) => {
+                let basics = HousingBasics { owned_residence_id: m.owned_residence_id, flags: m.flags };
+                let old = self.housing_basics.replace(basics);
+                self.fire("HousingBasicsUpdated", vec![]);
+                if (old.flags ^ m.flags) & 1 != 0 {
+                    self.fire("HousingPrivacyUpdated", vec![]);
+                }
+            }
+            AnyMessage::HousingNeighborRecords(m) => self.neighbor_records(&m.entries),
+            AnyMessage::HousingNeighborUpdate(m) => self.neighbor_update(&m.entry, m.op),
+            other => return self.apply_reward_track(other),
         }
         true
+    }
+
+    /// The player's character id the neighbor handlers skip (`DAT_140c635f0 + 0x16a0`). **PROVISIONAL**: read from
+    /// the player unit's identity (`unit + 0x1a8`), the same character; nothing is skipped with no player unit.
+    fn own_character_id(&self) -> Option<u64> {
+        self.player_character().map(|(_, id)| id)
+    }
+
+    /// 0x0507 (`FUN_1404ba660`): clears the list (`FUN_1404b4c40`), adds each record that is not the player's and
+    /// whose `(realm, character)` is not listed yet, then fires `HousingNeighborsLoaded`, even for an empty list.
+    fn neighbor_records(&self, entries: &[HousingNeighborEntry]) {
+        let me = self.own_character_id();
+        {
+            let mut n = self.housing_neighbors.borrow_mut();
+            n.list.clear();
+            for e in entries {
+                if Some(e.character.character_id) == me || n.find(identity(e)).is_some() {
+                    continue;
+                }
+                n.add(e);
+            }
+        }
+        self.fire("HousingNeighborsLoaded", vec![]);
+    }
+
+    /// 0x0519 (`FUN_1404bb790`): op 0 adds, 1 sets the permission, 2 removes, 3 refreshes; 4..7 are ignored. The
+    /// character details each op requests (`FUN_1403ee6c0`, callback `FUN_1404bc210`) are not built.
+    fn neighbor_update(&self, e: &HousingNeighborEntry, op: u8) {
+        let event = {
+            let mut n = self.housing_neighbors.borrow_mut();
+            match op {
+                // **PROVISIONAL**: a pair already listed is left as it is and nothing fires.
+                0 => (n.find(identity(e)).is_none()).then(|| n.add(e)),
+                1 => n.find(identity(e)).map(|i| {
+                    n.list[i].permission = e.permission;
+                    n.list[i].local_id
+                }),
+                2 => {
+                    // The residence privilege `FUN_1405b1800` sets needs a current plot, which there never is.
+                    // **PROVISIONAL**: `HousingNeighborsLoaded` fires whether or not the pair was listed.
+                    if let Some(i) = n.find(identity(e)) {
+                        n.list.remove(i);
+                    }
+                    drop(n);
+                    self.fire("HousingNeighborsLoaded", vec![]);
+                    return;
+                }
+                3 => n.find(identity(e)).map(|i| n.list[i].local_id),
+                _ => None,
+            }
+        };
+        if let Some(id) = event {
+            self.fire("HousingNeighborUpdate", vec![EventArg::Int(i64::from(id))]);
+        }
+    }
+}
+
+/// A record's `(realm, character)` pair.
+fn identity(e: &HousingNeighborEntry) -> (u16, u64) {
+    (e.character.realm_id, e.character.character_id)
+}
+
+/// One housing neighbor as the constructor `FUN_1404b4d50` builds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Neighbor {
+    /// `+0x00`: the record's `neighbor_record_id`.
+    pub record_id: u64,
+    /// `+0x08`: the local id the Lua natives use.
+    pub local_id: u32,
+    /// `+0xb8` / `+0xc0`: the neighbor's character `(realm, character id)`.
+    pub character: (u16, u64),
+    /// `+0xe4`: `NeighborPermissionLevel` (0 Normal, 1 Roommate, 2 Account).
+    pub permission: u32,
+    /// `+0x0c`: the character's name, empty until the character details arrive.
+    pub name: String,
+    /// `+0x4e`: the realm's name, likewise.
+    pub realm_name: String,
+    /// `+0xd0`: the class, 0x17 until known.
+    pub class: u32,
+    /// `+0xd4`: the path, 4 until known.
+    pub path: u32,
+    /// `+0xd8`.
+    pub level: u32,
+    /// `+0xdc`: a `WorldZone.tbl` id.
+    pub zone: u32,
+    /// `+0xe0`.
+    pub faction: u32,
+    /// `+0xe8`: whether the class and path are known.
+    pub class_known: bool,
+    /// `+0xf0`: set by the handlers once the neighbor is listed.
+    pub loaded: bool,
+}
+
+/// The neighbor list (`DAT_140c659f0 + 0x1f0`), newest first, and the local id counter (`+0x170`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Neighbors {
+    pub list: Vec<Neighbor>,
+    /// **PROVISIONAL**: the clear (`FUN_1404b4c40`) does not reset it as far as read, so ids keep counting up.
+    pub last_local_id: u32,
+}
+
+impl Neighbors {
+    /// The index of the neighbor with that `(realm, character)` pair (the list at `+0x1c8`).
+    fn find(&self, who: (u16, u64)) -> Option<usize> {
+        self.list.iter().position(|n| n.character == who)
+    }
+
+    /// The neighbor with that local id (`FUN_1404b7220`).
+    fn by_local_id(&self, id: u32) -> Option<&Neighbor> {
+        self.list.iter().find(|n| n.local_id == id)
+    }
+
+    /// Adds a neighbor for `e` at the head of the list with the next local id; returns the id.
+    fn add(&mut self, e: &HousingNeighborEntry) -> u32 {
+        self.last_local_id = self.last_local_id.wrapping_add(1);
+        let local_id = self.last_local_id;
+        self.list.insert(
+            0,
+            Neighbor {
+                record_id: e.id_0,
+                local_id,
+                character: identity(e),
+                permission: e.permission,
+                name: String::new(),
+                realm_name: String::new(),
+                class: 0x17,
+                path: 4,
+                level: 0,
+                zone: 0,
+                faction: 0,
+                class_known: false,
+                loaded: true,
+            },
+        );
+        local_id
     }
 }
 
@@ -489,6 +659,191 @@ fn add_decor_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `luaL_checkinteger` (`FUN_140056d60`): a number, or a string that converts to one, truncated; else an error.
+fn check_integer(v: &Value, arg: usize, name: &str) -> mlua::Result<i64> {
+    let n = match v {
+        Value::Integer(i) => return Ok(*i),
+        Value::Number(n) => Some(*n),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
+        _ => None,
+    };
+    n.map(|n| n as i64).ok_or_else(|| {
+        let got = if matches!(v, Value::Nil) { "no value" } else { v.type_name() };
+        mlua::Error::runtime(format!("bad argument #{arg} to '{name}' (number expected, got {got})"))
+    })
+}
+
+/// `FUN_140056bb0`: a string argument, numbers as Lua formats them; anything else reads as `""`.
+fn opt_string(lua: &Lua, v: Value) -> String {
+    match v {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Integer(_) | Value::Number(_) => {
+            lua.coerce_string(v).ok().flatten().map(|s| s.to_string_lossy()).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The current realm id (`DAT_140c635f0 + 0x1680`) the community requests carry; see [`crate::GameInfo::realm_id`].
+fn realm_id(lua: &Lua) -> u16 {
+    crate::gamelib::game_info(lua).map_or(0, |i| i.realm_id.get())
+}
+
+/// `HousingResult`'s `eResult` for a neighbor that is not listed (`NeighborSetPermission`).
+const RESULT_NEIGHBOR_NOT_FOUND: i64 = 3;
+/// `GuildOperation`'s op for `ReserveCommunityPlot` (`FUN_14057fe90`).
+const OP_RESERVE_COMMUNITY_PLOT: u8 = 0x29;
+/// The unit kind the random list requests need the player unit to be (`unit + 0x80`).
+const PLAYER_UNIT_KIND: u32 = 20;
+/// The least time between two sends of one random list request, in client ms.
+const RANDOM_LIST_INTERVAL_MS: u32 = 1000;
+
+/// One neighbor as `FUN_1404b4e40` gives it to `GetNeighborList`.
+fn neighbor_table(lua: &Lua, u: &Units, n: &Neighbor) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("nId", n.local_id)?;
+    if !n.loaded {
+        return Ok(t);
+    }
+    if n.class_known {
+        t.set("nClassId", n.class)?;
+        t.set("nPathId", n.path)?;
+    }
+    // **PROVISIONAL**: the last-online time (`+0xc8`) comes with the character details, which are not built; unset
+    // it reads 0.0 (with a time it would be the days since).
+    t.set("fLastOnline", 0.0)?;
+    if let Some(z) = u.world_zones.get(&n.zone) {
+        t.set("strWorldZone", z.name.as_str())?;
+    }
+    if !n.name.is_empty() {
+        t.set("strCharacterName", n.name.as_str())?;
+    }
+    if !n.realm_name.is_empty() {
+        t.set("strRealmName", n.realm_name.as_str())?;
+    }
+    t.set("nLevel", n.level)?;
+    t.set("nFactionId", n.faction)?;
+    t.set("ePermissionNeighbor", n.permission)?;
+    Ok(t)
+}
+
+/// A random list request (`FUN_140736410` / `FUN_140736500`): its own limiter (statics) lets one call through per
+/// [`RANDOM_LIST_INTERVAL_MS`] on the client clock (`DAT_140c636a8`), the first always, and counts the call even
+/// when the player check then fails; with a player unit of kind 20 the request is queued.
+fn random_list_native(lua: &Lua, request: fn() -> ClientRequest) -> mlua::Result<mlua::Function> {
+    let last: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
+    lua.create_function(move |lua, _: mlua::MultiValue| {
+        let Some(u) = units(lua) else { return Ok(()) };
+        let now = u.clock();
+        if last.get().is_some_and(|t| now.wrapping_sub(t) < RANDOM_LIST_INTERVAL_MS) {
+            return Ok(());
+        }
+        last.set(Some(now));
+        if u.player().and_then(|p| u.get(p)).is_some_and(|p| p.kind == PLAYER_UNIT_KIND) {
+            u.push_request(request());
+        }
+        Ok(())
+    })
+}
+
+/// Adds the neighbor, random list and community natives.
+fn add_community_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // FUN_140735cc0: one table per neighbor, newest first.
+    t.set(
+        "GetNeighborList",
+        lua.create_function(|lua, ()| {
+            let list = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(list) };
+            let neighbors = u.housing_neighbors.borrow();
+            for n in &neighbors.list {
+                list.push(neighbor_table(lua, &u, n)?)?;
+            }
+            Ok(list)
+        })?,
+    )?;
+    // FUN_140735eb0: 0x0512 with no character and the name; no check, no event.
+    t.set(
+        "NeighborInviteByName",
+        lua.create_function(|lua, v: Value| {
+            let name = opt_string(lua, v);
+            if let Some(u) = units(lua) {
+                let name = name.as_str().into();
+                let m = openstar_wire::InviteHousingNeighbor { character: Default::default(), name };
+                u.push_request(ClientRequest::InviteHousingNeighbor(m));
+            }
+            Ok(())
+        })?,
+    )?;
+    // FUN_1407360b0: the neighbor by local id, else `HousingResult("", 3)`; then 0x0518 for a permission below 3
+    // (unsigned). The local permission waits for the server's 0x0519 op 1.
+    t.set(
+        "NeighborSetPermission",
+        lua.create_function(|lua, (id, permission): (Value, Value)| {
+            let id = check_integer(&id, 1, "NeighborSetPermission")? as u32;
+            let Some(u) = units(lua) else { return Ok(()) };
+            let Some(who) = u.housing_neighbors.borrow().by_local_id(id).map(|n| n.character) else {
+                u.fire("HousingResult", vec![EventArg::Str(String::new()), EventArg::Int(RESULT_NEIGHBOR_NOT_FOUND)]);
+                return Ok(());
+            };
+            let permission = check_integer(&permission, 2, "NeighborSetPermission")? as u32;
+            if permission < 3 {
+                u.push_request(ClientRequest::SetNeighborPermission(openstar_wire::SetNeighborPermission {
+                    character: openstar_wire::CharacterIdentity { realm_id: who.0, character_id: who.1 },
+                    name: "".into(),
+                    permission,
+                }));
+            }
+            Ok(())
+        })?,
+    )?;
+    // FUN_140731be0: whether a listed residence (`DAT_140c7dfc0`..`DAT_140c7dfc8`) is the player's (`+0x20`) and a
+    // listed residence (not necessarily the same) is of type 5 (`+0x30`). No residences are ever listed here, so
+    // false.
+    t.set("IsMyResidenceOnCommunity", lua.create_function(|_, ()| Ok(false))?)?;
+    t.set(
+        "RequestRandomResidenceList",
+        random_list_native(lua, || ClientRequest::RequestRandomResidenceList(Default::default()))?,
+    )?;
+    t.set(
+        "RequestRandomCommunityList",
+        random_list_native(lua, || ClientRequest::RequestRandomCommunityList(Default::default()))?,
+    )?;
+    // FUN_140737350 -> FUN_14057fe90: with a community, 0x04B1 op 0x29 with the plot index. **PROVISIONAL**: a
+    // negative index is sign-extended into `arg_u64`.
+    t.set(
+        "ReserveCommunityPlot",
+        lua.create_function(|lua, v: Value| {
+            let index = int_arg(&v) as i32;
+            let (Some(u), Some((id, _))) = (units(lua), community(lua)) else { return Ok(()) };
+            u.push_request(ClientRequest::GuildOperation(openstar_wire::GuildOperation {
+                guild: openstar_wire::GuildIdentity { realm_id: realm_id(lua), guild_id: id },
+                arg_u32: 0,
+                arg_u64: i64::from(index) as u64,
+                arg_str: "".into(),
+                op: OP_RESERVE_COMMUNITY_PLOT,
+            }));
+            Ok(())
+        })?,
+    )?;
+    // FUN_1407376f0: with a community, 0x0538 for `Public` (0) or `Private` (3) only.
+    t.set(
+        "SetCommunityPrivacyLevel",
+        lua.create_function(|lua, v: Value| {
+            let level = int_arg(&v) as i32;
+            if level != 0 && level != 3 {
+                return Ok(());
+            }
+            let (Some(u), Some((id, _))) = (units(lua), community(lua)) else { return Ok(()) };
+            u.push_request(ClientRequest::SetCommunityPrivacy(openstar_wire::SetCommunityPrivacy {
+                community: openstar_wire::HousingIdentity { realm_id: realm_id(lua), id },
+                private: level == 3,
+            }));
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
 /// `HousingLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
 pub struct HousingLib;
@@ -542,10 +897,12 @@ impl ApiModule for HousingLib {
         // 0x140731c90: whether the guild list (`DAT_140c7de18`) has a community (type 7).
         t.set("HasCommunity", lua.create_function(|lua, ()| Ok(community(lua).is_some()))?)?;
         // FUN_140737680: the community's privacy, `Private` (3) when its flag 0x10 (`guild + 0x14`) is set, else
-        // `Public` (0). **PROVISIONAL**: without a community the native is not traced; nil is given.
+        // `Public` (0); `Public` (0) without a community.
         t.set(
             "GetCommunityPrivacyLevel",
-            lua.create_function(|lua, ()| Ok(community(lua).map(|(_, flags)| if flags & 0x10 != 0 { 3 } else { 0 })))?,
+            lua.create_function(|lua, ()| {
+                Ok(community(lua).map_or(0, |(_, flags)| if flags & 0x10 != 0 { 3 } else { 0 }))
+            })?,
         )?;
         // FUN_1407379f0: with a community, `{ monCreditCost, monServiceTokenCost }` from `GameFormula` 0x95b
         // (`dataint0` credits, `dataint01` Service Tokens: money type 15, account currency 9; 0 without the row);
@@ -635,6 +992,7 @@ impl ApiModule for HousingLib {
             })?,
         )?;
         add_decor_natives(lua, &t)?;
+        add_community_natives(lua, &t)?;
         crate::catalog::set_library_constants(lua, &t, "HousingLib")?;
         Ok(t)
     }
