@@ -79,6 +79,8 @@ const ARMOR_CHEST: u16 = 1;
 const ARMOR_LEGS: u16 = 2;
 /// `ItemSlot.tbl` 3 `ArmorHead`.
 const ARMOR_HEAD: u16 = 3;
+/// `ItemSlot.tbl` 20 `WeaponPrimary`.
+const WEAPON_PRIMARY: u16 = 20;
 
 /// Body customization slots (`ItemSlot.tbl` EnumName `Body*`).
 mod slot {
@@ -98,12 +100,15 @@ mod slot {
         [BODY_SKIN, BODY_FACE, BODY_EYE, BODY_EAR, BODY_HAIR, BODY_TAIL, BODY_FACIAL_HAIR];
 }
 
-/// A costume piece: a skinned model that rides the body skeleton. It is textured
-/// from the character-wide [`SkinAtlas`] (its own embedded textures are dev
-/// placeholders), so it carries no texture of its own.
+/// A costume piece. Without an `anchor` it is a skinned model that rides the
+/// body skeleton, textured from the character-wide [`SkinAtlas`] (its own
+/// embedded textures are dev placeholders). With one it is a rigid object
+/// model (a weapon) held at that `ModelAttachment.tbl` point of the body and
+/// drawn with its own textures.
 pub struct Piece {
     pub slot: u16,
     pub model: Model,
+    pub anchor: Option<u16>,
 }
 
 /// The composited character skin, in the layout `ComponentRegionRect` defines for
@@ -207,7 +212,7 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         match load_model(fs, &path) {
             Some(model) => {
                 log::info!("costume slot {slot_id}: model {path}");
-                pieces.push(Piece { slot: slot_id, model });
+                pieces.push(Piece { slot: slot_id, model, anchor: None });
             }
             None => log::warn!("costume slot {slot_id}: model {path} unavailable"),
         }
@@ -236,8 +241,93 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         apply_geoset_gating(&mut p.model, &active, &format!("slot {}", p.slot));
         drop_placeholder_submeshes(&mut p.model, &format!("slot {}", p.slot));
     }
+    // The weapon's object models gate their own geosets, so they join after.
+    if let Some(v) = visuals.iter().find(|v| v.slot == WEAPON_PRIMARY) {
+        pieces.extend(weapon_pieces(fs, itd, v.display));
+    }
 
     Some(Costume { body, skin, armor, pieces })
+}
+
+// --- weapons -----------------------------------------------------------------
+
+/// The primary weapon's object models, as the costume loads them
+/// (`FUN_1401e6bf0`): `objectModel` for the right hand and, when `objectModelL`
+/// is set, the same `objectModel` again for the left (the client loads the
+/// right path into both instances). `objectTexture0/1` replace the model
+/// textures in the substitution slots `modelTextureIdObject00/01` name, and
+/// the geoset keys `0x3d` and `modelMeshId00..03` (those below `0xca`) are
+/// switched on. The client then plays sequence 150 on each instance; here
+/// they stay at their bind pose (**PROVISIONAL**: nothing of the weapons'
+/// animation is drawn yet). The `skinnedModel` weapons (per-race claws) are
+/// loaded as ordinary pieces above.
+fn weapon_pieces(fs: &FileSystem, itd: &Tbl, display: u32) -> Vec<Piece> {
+    let Some(rec) = itd.record_for_id(display) else { return Vec::new() };
+    let get = |name: &str| -> Option<String> {
+        let v = itd.get_string(rec, itd.field_index(name)?);
+        (!v.is_empty()).then_some(v)
+    };
+    let uint = |name: &str| itd.field_index(name).map(|f| itd.get_uint(rec, f)).unwrap_or(0);
+    let Some(object) = get("objectModel") else { return Vec::new() };
+    let path = format!("ClientData://{}", object.replace('\\', "/"));
+    let Some(mut model) = load_model(fs, &path) else { return Vec::new() };
+    for (texture, slot) in [("objectTexture0", "modelTextureIdObject00"), ("objectTexture1", "modelTextureIdObject01")] {
+        let Some(texture) = get(texture) else { continue };
+        let slot = uint(slot) as u16;
+        for t in model.textures.iter_mut().filter(|t| t.slot == Some(slot)) {
+            t.path = texture.clone();
+        }
+    }
+    let mut keys = vec![0x3d];
+    keys.extend((0..4).map(|i| uint(&format!("modelMeshId0{i}"))).filter(|&k| k != 0 && k < 0xca).map(|k| k as u16));
+    apply_geoset_gating(&mut model, &keys, "weapon");
+
+    let (right, left) = sheathed_attachments(weapon_class(uint("item2TypeId")));
+    log::info!("costume weapon: model {path} at attachments {right}/{left}");
+    let mut pieces = Vec::new();
+    if get("objectModelL").is_some() {
+        pieces.push(Piece { slot: WEAPON_PRIMARY, model: model.clone(), anchor: Some(left) });
+    }
+    pieces.push(Piece { slot: WEAPON_PRIMARY, model, anchor: Some(right) });
+    pieces
+}
+
+/// The weapon class of an `Item2Type` id (`FUN_1401e0b40`), the column index
+/// of `ModelSequenceByWeapon.tbl` past `modelSequenceId`: 1 one-handed, 2
+/// two-handed (Greatsword), 3 two-handed L, 4 two-handed gun (Plasma Rifle),
+/// 5 Pistols, 6 Claws, 7 Shock Paddles (Resonators), 9 Psyblade, 10 Heavy Gun;
+/// 0 for none.
+fn weapon_class(item2_type: u32) -> u32 {
+    match item2_type {
+        0x2c | 0x32 | 0x34 | 0x4e => 3,
+        0x2d => 5,
+        0x2e => 9,
+        0x2f | 0x3b => 1,
+        0x30 | 0x15c => 6,
+        0x31 | 0x3c => 4,
+        0x33 | 0x3a => 2,
+        0x4f => 7,
+        0xcc => 10,
+        _ => 0,
+    }
+}
+
+/// The `ModelAttachment.tbl` points a sheathed weapon of `class` hangs from,
+/// right then left. The client reads them from the costume (`+0xc58` /
+/// `+0xc5c`, chosen in `FUN_1401e6820` while the weapon is not drawn), and
+/// what fills those is not traced: **PROVISIONAL**, picked by the
+/// attachment names. Claws are worn on the hands (`CLAW_RT` / `CLAW_LF`).
+fn sheathed_attachments(class: u32) -> (u16, u16) {
+    match class {
+        1 => (33, 32),  // SHEATH_SWORD_RT / LF
+        2 => (36, 36),  // BACK_SWORD
+        3 => (41, 41),  // BACK_STAFF
+        4 | 10 => (37, 37), // BACK_RIFLE
+        5 => (35, 34),  // SHEATH_PISTOL_RT / LF
+        6 => (204, 203), // CLAW_RT / LF
+        7 => (165, 164), // SHEATH_SHOCKPADDLE_RT / LF
+        _ => (4, 4),    // BACK
+    }
 }
 
 /// Drop submeshes whose vertices all share one UV. Such a submesh can't show

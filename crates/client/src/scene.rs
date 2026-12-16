@@ -696,7 +696,10 @@ fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
     for att in &mut c.attachments {
         let stride = att.mesh.skin_stride;
         if let Some(buf) = &mut att.mesh.skin_buffer {
-            let mats = attachment_skin(&att.driver, body_skin);
+            let mats = match att.anchor {
+                Some(anchor) => anchored_skin(anchor, att.driver.len(), body_skin),
+                None => attachment_skin(&att.driver, body_skin),
+            };
             write_skin_buffer(buf, slot, stride, &mats);
         }
     }
@@ -934,6 +937,11 @@ struct Attachment {
     /// the body bone's skinning matrix (`world_pose · body_inverse_bind`) moves the
     /// piece's vertices from bind to posed world exactly as it moves the body.
     driver: Vec<Option<usize>>,
+    /// For a rigid piece held at a body attachment point (a weapon): the body
+    /// bone that carries the point and the point's transform in that bone's
+    /// bind frame (see [`attachment_anchor`]). Every piece bone then takes
+    /// `body_skin[bone] · offset`, and `driver` is unused.
+    anchor: Option<(usize, Mat4)>,
 }
 
 pub struct Scene {
@@ -1632,6 +1640,19 @@ impl Scene {
                 continue;
             }
             let pm = &piece.model;
+            if let Some(id) = piece.anchor {
+                let Some(anchor) = model.attachment(id).and_then(|a| attachment_anchor(&model.bones, a.bone)) else {
+                    log::warn!("costume piece (slot {}): the body has no attachment {id}; skipping", piece.slot);
+                    continue;
+                };
+                let bones = pm.bones.len().max(1);
+                let init = anchored_skin(anchor, bones, &body_skin0);
+                // Its own textures: an object model is not painted from the atlases.
+                let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
+                log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
+                attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
+                continue;
+            }
             let mut driver = piece_driver(pm, &model.bones);
             // Diagnostic: OPENSTAR_ATTACH_WHOLE rigidly binds the entire piece to
             // the body's head bone (id 73), ignoring per-bone drivers.
@@ -1657,7 +1678,7 @@ impl Scene {
                 pm.bones.len(),
                 shared,
             );
-            attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver });
+            attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, anchor: None });
         }
 
         log::info!(
@@ -3258,6 +3279,34 @@ fn attachment_skin(driver: &[Option<usize>], body_skin: &[Mat4]) -> Vec<Mat4> {
             _ => Mat4::IDENTITY,
         })
         .collect()
+}
+
+/// Where a body attachment point (bone `bone`) sits: the nearest ancestor
+/// bone with a bind matrix, and the point's transform relative to that bone's
+/// bind frame. The attachment bones themselves carry all-zero bind matrices
+/// (they skin no vertex), so their skinning matrices hold nothing; the
+/// offset comes from the rest pose (each track's first key) between the
+/// ancestor and the point.
+fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
+    let has_bind = |b: &Bone| Mat4::from_cols_array(&b.inverse_bind).determinant().abs() > 1e-12;
+    let mut ancestor = bones.get(bone)?.parent;
+    while let Some(a) = ancestor {
+        if has_bind(&bones[a]) {
+            break;
+        }
+        ancestor = bones[a].parent;
+    }
+    let a = ancestor?;
+    let rest = world_transforms(bones, None);
+    let bind = Mat4::from_cols_array(&bones[a].inverse_bind).inverse();
+    Some((a, bind * rest[a].inverse() * rest[bone]))
+}
+
+/// The skinning matrices of a rigid piece held at `anchor`: every one of its
+/// `bones` follows the attachment point.
+fn anchored_skin((bone, offset): (usize, Mat4), bones: usize, body_skin: &[Mat4]) -> Vec<Mat4> {
+    let m = body_skin.get(bone).map_or(offset, |s| *s * offset);
+    vec![m; bones]
 }
 
 /// M3 bone inheritance flags (a bone may opt out of inheriting a component).
