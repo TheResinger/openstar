@@ -33,6 +33,9 @@ pub struct Toc {
     /// `OptionsScreen="1"` (FUN_140135ad0). **PROVISIONAL**: presumably the
     /// options screen's own addons.
     pub options_screen: bool,
+    /// `NoDefaultLoad="1"`: an addon left at the default `LoadOnStart="2"` in `Addons.xml` is not loaded
+    /// (FUN_140136b00 compares the root attribute with `"1"`).
+    pub no_default_load: bool,
     pub scripts: Vec<String>,
     pub forms: Vec<String>,
     pub sprites: Vec<String>,
@@ -59,6 +62,7 @@ pub fn parse_toc(bytes: &[u8]) -> Result<Toc> {
         front_end_screen: attr("FrontEndScreen").is_some_and(|v| v.trim() == "1"),
         external_tool: attr("ExternalTool").is_some_and(|v| v.trim() == "1"),
         options_screen: attr("OptionsScreen").is_some_and(|v| v.trim() == "1"),
+        no_default_load: attr("NoDefaultLoad").is_some_and(|v| v == "1"),
         ..Toc::default()
     };
     for child in root.children().filter(roxmltree::Node::is_element) {

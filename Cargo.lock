@@ -1796,6 +1796,7 @@ dependencies = [
  "openstar-tables",
  "openstar-vfs",
  "raw-window-handle",
+ "roxmltree",
  "serde",
  "toml",
  "windows-sys 0.61.2",

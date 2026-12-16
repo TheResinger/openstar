@@ -126,6 +126,9 @@ pub enum Status {
 pub enum NetEvent {
     Status(Status),
     Log(String),
+    /// 0x03DB RealmRedirect: the realm we are sent to, by name, and its `realm_token`. The client keeps both
+    /// (`DAT_140c635f0 + 0x1678` / `+ 0x1668`); with the login account name they name the addon save folders.
+    Realm { account: String, name: String, token: u32 },
     /// 0x0117 CharacterList: the account's characters, for the selection screen.
     Characters(Vec<Character>),
     /// 0x0117 CharacterList's first field: the server's Win32 `FILETIME` (100 ns ticks since 1601 UTC), from which
@@ -521,6 +524,14 @@ fn run_login(
                             redirect_ipv4(&r),
                             r.port
                         )),
+                    );
+                    emit(
+                        tx,
+                        NetEvent::Realm {
+                            account: account.clone().unwrap_or_default(),
+                            name: r.realm_name.to_string_lossy(),
+                            token: r.realm_token,
+                        },
                     );
                     redirect = Some(r);
                 }
