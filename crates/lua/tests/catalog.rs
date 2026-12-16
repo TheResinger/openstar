@@ -164,3 +164,26 @@ fn tooltip_forms_are_nil_until_replaced() {
     let r: Vec<String> = r.iter().map(|v| format!("{v:?}")).collect();
     assert_eq!(r, ["Nil", "Nil", "Integer(0)"]);
 }
+
+#[test]
+fn is_tests_the_value_against_the_class() {
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.register(openstar_lua::MoneyLib).unwrap();
+    rt.register_catalog().unwrap();
+    let out: Vec<String> = rt
+        .eval(
+            "t",
+            "require 'Contract' require 'PublicEventObjective' require 'SoldierEvent' require 'Money' \
+             require 'QuestHub' require 'ChatChannelLib' \
+             return Contract.is({}), PublicEventObjective.is(nil), SoldierEvent.is(Money.new()), \
+             type(QuestHub.is), type(ChatChannelLib.is)",
+        )
+        .unwrap()
+        .iter()
+        .map(|v| format!("{v:?}"))
+        .collect();
+    assert_eq!(
+        out,
+        ["Boolean(false)", "Boolean(false)", "Boolean(false)", r#"String("function")"#, r#"String("function")"#]
+    );
+}

@@ -141,7 +141,7 @@ impl LuaRuntime {
             if self.modules.contains(def.name) {
                 continue;
             }
-            self.register(crate::catalog::CatalogLib::new(def.name))?;
+            self.register(crate::catalog::catalog_lib(def.name))?;
             added.push(def.name);
         }
         Ok(added)
