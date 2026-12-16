@@ -169,6 +169,7 @@ fn zone_info_names_the_zones() {
 #[test]
 fn distance_is_to_the_picked_location_in_the_start_area() {
     use openstar_lua::path_episode::{PathData, WorldLocation};
+    use openstar_lua::quest_direction::{QuestDirectionEntryRow, QuestDirectionRow, QuestDirectionTables};
     use openstar_lua::{GameInfo, GameLib};
     let def = |start, indicator, qd| ChallengeDef {
         restriction_zone: 3,
@@ -179,13 +180,25 @@ fn distance_is_to_the_picked_location_in_the_start_area() {
         ..Default::default()
     };
     let tables = ChallengeTables {
-        defs: [(100, def(501, 502, 0)), (101, def(0, 502, 0)), (102, def(501, 502, 9))].into_iter().collect(),
+        defs: [(100, def(501, 502, 0)), (101, def(0, 502, 0)), (102, def(501, 502, 9)), (103, def(501, 502, 4))]
+            .into_iter()
+            .collect(),
     };
+    // Quest direction 4: one entry with no zone, at 503 (6 m south).
+    let mut directions = QuestDirectionTables::default();
+    directions.entries.insert(1, QuestDirectionEntryRow { location: 503, ..Default::default() });
+    directions.directions.insert(4, QuestDirectionRow { entries: vec![1], ..Default::default() });
     let mut path = PathData::default();
     path.world_locations
         .insert(501, WorldLocation { radius: 2.0, position: [3.0, 0.0, 4.0], world: 7, phases: 1, ..Default::default() });
     path.world_locations.insert(502, WorldLocation { position: [0.0, 0.0, 10.0], world: 7, phases: 1, ..Default::default() });
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_challenge_tables(tables).with_path_data(path));
+    path.world_locations.insert(503, WorldLocation { position: [0.0, 0.0, -6.0], world: 7, phases: 1, ..Default::default() });
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_challenge_tables(tables)
+            .with_path_data(path)
+            .with_quest_directions(directions),
+    );
     units.insert(1, UnitState { kind: 20, ..Default::default() });
     units.set_player(Some(1));
     units.set_player_position([0.0, 0.0, 0.0]);
@@ -197,13 +210,16 @@ fn distance_is_to_the_picked_location_in_the_start_area() {
     rt.register(GameLib::new(Rc::clone(&info))).unwrap();
     let list = |entries| AnyMessage::ChallengeStateList(ChallengeStateList { entries });
     // 100 points at its start location (not less the radius), 101 (no start location) at its indicator; 102's
-    // inactive quest direction is not built.
-    units.apply(&list(vec![entry(100, 0, true, false), entry(101, 1, true, false), entry(102, 2, true, false)]));
+    // inactive quest direction 9 is not in the table, so the empty one's fallback finds nothing and the start
+    // location stands; 103's quest direction 4 points at 503.
+    let entries = vec![entry(100, 0, true, false), entry(101, 1, true, false), entry(102, 2, true, false), entry(103, 3, true, false)];
+    units.apply(&list(entries));
     rt.eval("t", "C = require('ChallengesLib').GetActiveChallengeList()").unwrap();
     let dist = |id: u32| rt.eval("t", &format!("return C[{id}]:GetDistance()"));
     assert_eq!(format!("{:?}", dist(100).unwrap()), "MultiValue([Integer(5)])");
     assert_eq!(format!("{:?}", dist(101).unwrap()), "MultiValue([Integer(10)])");
-    assert!(dist(102).unwrap_err().to_string().contains("FUN_14048d940"));
+    assert_eq!(format!("{:?}", dist(102).unwrap()), "MultiValue([Integer(5)])");
+    assert_eq!(format!("{:?}", dist(103).unwrap()), "MultiValue([Integer(6)])");
     // Running: the indicator; out of the start area: FLT_MAX.
     units.apply(&list(vec![entry(100, 0, true, true), entry(101, 1, false, false)]));
     assert_eq!(format!("{:?}", dist(100).unwrap()), "MultiValue([Integer(10)])");
