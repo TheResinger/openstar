@@ -414,20 +414,23 @@ const MEMBER_FLAG_NAMES: [&str; 15] = [
     "bHasSetReady",
 ];
 
-/// The member at 0-based position `n` in the client's order (`FUN_1406054d0`): the leader first (`group + 0x68`
-/// holds its slot), then the others in slot order. Out of range gives `None`.
-fn member_at(g: &Group, n: i64) -> Option<(&Group, &Member, i64)> {
+/// The member at 0-based position `n` in the client's order (`FUN_1406054d0`): the player's own row first, then
+/// the others in slot order. `group + 0x68` holds the player's slot: 0x0427's handler (`FUN_140602320`) stores
+/// `FUN_14079ee60(group, self identity, group + 0x68)`, the self identity also going to `mgr + 0x50`. With no
+/// self identity (`me`), or one not in the group, the slot is where it would sort (`FUN_14079ee60`'s miss).
+/// Out of range gives `None`.
+///
+/// PROVISIONAL: the client sets `+0x68` when the group is joined; whether member adds and removes later move it
+/// is not traced, so it is found again from `me` on each call.
+fn member_at(g: &Group, me: Option<Identity>, n: i64) -> Option<(&Group, &Member, i64)> {
     let n_u = usize::try_from(n).ok().filter(|&n| n < g.members.len())?;
-    // PROVISIONAL: the leader's slot is taken as the member matching `group.leader`, 0 when none does.
-    // `spec/protocol/_GROUPS.md` names `group + 0x68` the player's own index instead; Kick / Promote / SetRole*
-    // resolve through here too, so they follow whichever this turns out to be.
-    let leader = g.members.iter().position(|m| m.identity == g.leader).unwrap_or(0);
+    let own = me.map_or(0, |me| g.find(me).unwrap_or_else(|i| i));
     let slot = match n_u {
-        0 => leader,
-        n if n <= leader => n - 1,
+        0 => own,
+        n if n <= own => n - 1,
         n => n,
     };
-    Some((g, &g.members[slot], n))
+    g.members.get(slot).map(|m| (g, m, n))
 }
 
 /// The table `FUN_1406054d0` builds for member `m`, shown at 0-based position `n`.
@@ -509,7 +512,7 @@ fn wire_identity(who: Identity) -> CharacterIdentity {
 fn target_member(u: &Units, idx: i64) -> Option<(u64, Member)> {
     let groups = u.groups();
     let g = groups.primary.as_ref()?;
-    let (_, m, _) = member_at(g, idx - 1)?;
+    let (_, m, _) = member_at(g, groups.me, idx - 1)?;
     Some((g.id, m.clone()))
 }
 
@@ -628,7 +631,7 @@ impl ApiModule for GroupLib {
         t.set(
             "GetGroupMember",
             lua.create_function(|lua, idx: f64| {
-                with_primary(lua, |g, _| match g.and_then(|g| member_at(g, idx as i64 - 1)) {
+                with_primary(lua, |g, me| match g.and_then(|g| member_at(g, me, idx as i64 - 1)) {
                     Some((g, m, n)) => member_table(lua, g, m, n).map(mlua::Value::Table),
                     None => Ok(mlua::Value::Nil),
                 })
@@ -641,8 +644,9 @@ impl ApiModule for GroupLib {
             "GetUnitForGroupMember",
             lua.create_function(|lua, idx: f64| {
                 let Some(u) = units(lua) else { return Ok(Value::Nil) };
-                let who =
-                    with_primary(lua, |g, _| g.and_then(|g| member_at(g, idx as i64 - 1)).map(|(_, m, _)| m.identity));
+                let who = with_primary(lua, |g, me| {
+                    g.and_then(|g| member_at(g, me, idx as i64 - 1)).map(|(_, m, _)| m.identity)
+                });
                 let unit = who.filter(|&(realm, id)| realm != 0 && id != 0).and_then(|who| u.unit_of_character(who));
                 match unit {
                     Some(id) => push_unit(lua, &u, id),

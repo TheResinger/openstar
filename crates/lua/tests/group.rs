@@ -232,14 +232,14 @@ fn ready_check_runs_its_cooldown() {
 }
 
 #[test]
-fn group_member_puts_the_leader_first() {
+fn group_member_puts_the_player_first() {
     let (rt, units) = runtime();
     assert_eq!(eval(&rt, "return GroupLib.GetGroupMember(1)"), "Nil");
     join(&units, 7, 0x1);
-    // Members sort as Me (1), Bob (2); Bob leads, so he is index 1 and Me index 2.
+    // 0x0427's self identity (Me) is index 1 (`group + 0x68`); Bob, the leader, is 2.
     let row = "local m = GroupLib.GetGroupMember(%d) return m.strCharacterName, m.nMemberIdx, m.bIsLeader, m.bIsOnline, m.bDisconnected";
-    assert_eq!(eval(&rt, &row.replace("%d", "1")), r#"String("Bob") Integer(1) Boolean(true) Boolean(true) Boolean(false)"#);
-    assert_eq!(eval(&rt, &row.replace("%d", "2")), r#"String("Me") Integer(2) Boolean(false) Boolean(true) Boolean(false)"#);
+    assert_eq!(eval(&rt, &row.replace("%d", "1")), r#"String("Me") Integer(1) Boolean(false) Boolean(true) Boolean(false)"#);
+    assert_eq!(eval(&rt, &row.replace("%d", "2")), r#"String("Bob") Integer(2) Boolean(true) Boolean(true) Boolean(false)"#);
     assert_eq!(eval(&rt, "return GroupLib.GetGroupMember(3), GroupLib.GetGroupMember(0)"), "Nil Nil");
 }
 
@@ -297,9 +297,9 @@ fn unit_for_group_member_finds_the_members_unit() {
     let kind_body_08 = RegisterUnitKindBody::PlayerCandidate(body);
     let m = RegisterWorldUnit { unit_id: 0x20, kind_body_08, ..Default::default() };
     assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
-    // The leader is index 1.
-    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(1):GetName()"), r#"String("Bob")"#);
-    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(2), GroupLib.GetUnitForGroupMember(3)"), "Nil Nil");
+    // Me is index 1 and has no unit; Bob is 2.
+    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(2):GetName()"), r#"String("Bob")"#);
+    assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(1), GroupLib.GetUnitForGroupMember(3)"), "Nil Nil");
     assert_eq!(eval(&rt, "return GroupLib.GetUnitForGroupMember(0)"), "Nil");
 }
 
@@ -338,7 +338,7 @@ fn invite_sends_the_name_and_realm() {
 }
 
 // GroupLib.Kick (FUN_140742b40 -> FUN_140601ad0) and Promote (FUN_140742bd0 -> FUN_140601b80), by GetGroupMember's
-// order: Bob (the leader) is 1, Me 2.
+// order: Me (the player) is 1, Bob 2.
 #[test]
 fn kick_and_promote_name_the_member_at_the_index() {
     use openstar_lua::openstar_wire::{GroupKick, GroupPromote};
@@ -348,9 +348,9 @@ fn kick_and_promote_name_the_member_at_the_index() {
     assert!(units.drain_requests().is_empty());
     join(&units, 7, 0x1);
     // Index 0, past the end, and kicking the player send nothing.
-    eval(&rt, "GroupLib.Kick(0) GroupLib.Kick(3) GroupLib.Kick(2) GroupLib.Promote(0) GroupLib.Promote(3)");
+    eval(&rt, "GroupLib.Kick(0) GroupLib.Kick(3) GroupLib.Kick(1) GroupLib.Promote(0) GroupLib.Promote(3)");
     assert!(units.drain_requests().is_empty());
-    eval(&rt, "GroupLib.Kick('1') GroupLib.Promote(2) GroupLib.Promote(1.5)");
+    eval(&rt, "GroupLib.Kick('2') GroupLib.Promote(1) GroupLib.Promote(2.5)");
     assert_eq!(
         units.drain_requests(),
         [
@@ -391,12 +391,12 @@ fn set_role_sends_the_new_flags_and_the_changed_bits() {
         ClientRequest::GroupSetMemberFlags(GroupSetMemberFlags { group_id: 7, target: who(target), flags, changed })
     };
     // Index 0 and past the end fail; a bit already as asked sends nothing.
-    let none = "return GroupLib.SetRoleTank(0, true), GroupLib.SetRoleTank(3, true), GroupLib.SetRoleDPS(2, true), \
-                GroupLib.SetRoleHealer(1, false), GroupLib.SetRoleHealer(1)";
+    let none = "return GroupLib.SetRoleTank(0, true), GroupLib.SetRoleTank(3, true), GroupLib.SetRoleDPS(1, true), \
+                GroupLib.SetRoleHealer(2, false), GroupLib.SetRoleHealer(2)";
     assert_eq!(eval(&rt, none), "Boolean(false) Boolean(false) Boolean(false) Boolean(false) Boolean(false)");
     assert!(units.drain_requests().is_empty());
     // Anything but nil and false turns the bit on.
-    let sent = "return GroupLib.SetRoleTank(1, 0), GroupLib.SetRoleDPS(2, false), GroupLib.SetRoleHealer(2, 'yes')";
+    let sent = "return GroupLib.SetRoleTank(2, 0), GroupLib.SetRoleDPS(1, false), GroupLib.SetRoleHealer(1, 'yes')";
     assert_eq!(eval(&rt, sent), "Boolean(true) Boolean(true) Boolean(true)");
     assert_eq!(units.drain_requests(), [flags(2, 0x20, 0x20), flags(1, 0x02, 0x80), flags(1, 0xc2, 0x40)]);
 }
