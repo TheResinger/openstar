@@ -1,23 +1,36 @@
 //! The loot manager (`world + 0x7d90`, `spec/protocol/_LOOT-ROLLS.md`) as far as `GameLib.GetLootRolls`
-//! (`FUN_1406ff290`) needs it: the drops map (`+0x20`) and the roll set (`+0x40`).
+//! (`FUN_1406ff290`) and `GameLib.GetMasterLoot` (`FUN_1406ff970`) need it: the drops map (`+0x20`), the roll set
+//! (`+0x40`) and the master-loot map (`+0x60`).
 //!
 //! 0x07F2 LootList (`FUN_1405fe2f0`) upserts each drop with a non-zero `loot_id`: the entry keeps the owner, the
-//! drop's type and static id, and its roll deadline (`entry + 0x54` = receive time + `time_left_ms`); a type-0 drop
-//! resolves its `Item2` row (`entry + 0x10`). The drop's `needs_roll` bit (`LootItem + 0x14`, the wire's
-//! `unknown_14`) adds it to the roll set, or removes it.
+//! drop's type and static id, whether the receiver is its master looter (`entry + 0x50`, the wire's
+//! `unknown_18`) and its roll deadline (`entry + 0x54` = receive time + `time_left_ms`); a type-0 drop resolves
+//! its `Item2` row (`entry + 0x10`). The drop's `needs_roll` bit (`LootItem + 0x14`, the wire's `unknown_14`) adds
+//! it to the roll set, or removes it; a non-empty `eligible` list puts it in the master-loot map with that list of
+//! looters (replacing any earlier one), an empty one removes it. When the message changed the roll set it fires
+//! `LootRollUpdate`, when it changed the master-loot map `MasterLootUpdate` (both with no arguments).
 //!
-//! The roll set loses a drop on 0x08A3 LootRollResult, and on 0x08A2 LootRollChoiceNotice when the roller is the
-//! local player (`FUN_1403db510`: the player unit's `+0x1a0` / `+0x1a8`, then `FUN_1405ff370`). 0x08A1
-//! LootOwnerCleared removes an owner's drops from both; 0x08A5 UnitDestroyedByEvent removes the drop.
+//! The roll set and the master-loot map lose a drop on 0x08A3 LootRollResult, and on 0x08A2 LootRollChoiceNotice
+//! when the roller is the local player (`FUN_1403db510`: the player unit's `+0x1a0` / `+0x1a8`, then
+//! `FUN_1405ff370`, which fires the same events for the map it changed). 0x08A1 LootOwnerCleared removes an
+//! owner's drops from all three; 0x08A5 UnitDestroyedByEvent removes the drop from the drops map.
+//!
+//! **PROVISIONAL**: the client throttles both events (a timer in `world + 0x7340`, `FUN_140195960`), so a burst of
+//! changes raises one; here each message that changes a map raises them at once.
 //!
 //! `RollOnLoot(nLootId, bNeed)` (`FUN_1406ff680`) and `PassOnLoot(nLootId)` (`FUN_1406ff820`) send 0x015D
 //! LootRollChoice for a drop in the roll set that the drops map still has: the drop's owner, the id and the choice
 //! (0 need for a truthy `bNeed`, 1 greed otherwise, 2 pass). The set is left as it is; the server's 0x08A2 /
 //! 0x08A3 take the drop out.
 //!
-//! **Not modelled:** the master-loot map (`+0x60`), the loot units and their vacuum checks (so `CanVacuum` is false), the drops' item
-//! instance data (the `itemDrop` here is the `Item2` row), the `LootRollUpdate` / `MasterLootUpdate` events and
-//! the roll and result events of 0x08A2 / 0x08A3.
+//! `AssignMasterLoot(nLootId, unitLooter)` (`FUN_140700b30`) sends 0x00B5 LootMasterAssign for a drop the drops
+//! map has, to a unit the client knows: the drop's owner, the id and the unit's character (`unit + 0x1a0` /
+//! `+0x1a8`). `IsNeedRollAllowed(nLootId)` (`FUN_1406ff510`) checks a drop in the roll set whose `Item2` row the
+//! client has with `FUN_14070cce0` ([`crate::item::can_need`]).
+//!
+//! **Not modelled:** the loot units and their vacuum checks (so `CanVacuum` is false), the drops' item instance
+//! data (the `itemDrop` here is the `Item2` row), the client's character name cache (so `GetMasterLoot` lists no
+//! `tLootersOutOfRange`) and the roll and result events of 0x08A2 / 0x08A3.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +38,7 @@ use mlua::{Lua, Table};
 use openstar_wire::{AnyMessage, LootList};
 
 use crate::item::LuaItem;
-use crate::unit::{units, Units};
+use crate::unit::{units, LuaUnit, Units};
 
 /// `Item.CodeEnumLootItemType.StaticItem`: the drop is an `Item2` row.
 const STATIC_ITEM: u32 = 0;
@@ -41,13 +54,20 @@ pub struct LootDrop {
     pub static_id: u32,
     /// `entry + 0x54`: the client clock (ms) the roll window ends at.
     pub deadline: u32,
+    /// `entry + 0x50`: `GetMasterLoot`'s `bIsMaster`.
+    pub is_master: bool,
 }
 
-/// The drops and the roll set.
+/// A character identity (`realm`, `character id`).
+pub type Looter = (u16, u64);
+
+/// The drops, the roll set and the master-loot map.
 #[derive(Debug, Default)]
 pub struct LootManager {
     pub drops: BTreeMap<u32, LootDrop>,
     pub rolls: BTreeSet<u32>,
+    /// `+0x60`: the looters each drop may be assigned to.
+    pub master: BTreeMap<u32, Vec<Looter>>,
 }
 
 impl LootManager {
@@ -56,6 +76,7 @@ impl LootManager {
         for id in gone {
             self.drops.remove(&id);
             self.rolls.remove(&id);
+            self.master.remove(&id);
         }
     }
 }
@@ -64,23 +85,55 @@ impl Units {
     /// 0x07F2 (`FUN_1405fe2f0`).
     fn loot_list(&self, m: &LootList) {
         let now = self.clock();
-        let mut loot = self.loot.borrow_mut();
-        for item in m.items.iter().filter(|i| i.loot_id != 0) {
-            loot.drops.insert(
-                item.loot_id,
-                LootDrop {
-                    owner: m.owner_unit_id,
-                    kind: item.r#type,
-                    static_id: item.static_id,
-                    deadline: now.wrapping_add(item.time_left_ms),
-                },
-            );
-            if item.unknown_14 {
-                loot.rolls.insert(item.loot_id);
-            } else {
-                loot.rolls.remove(&item.loot_id);
+        let (mut rolls_changed, mut master_changed) = (false, false);
+        {
+            let mut loot = self.loot.borrow_mut();
+            for item in m.items.iter().filter(|i| i.loot_id != 0) {
+                loot.drops.insert(
+                    item.loot_id,
+                    LootDrop {
+                        owner: m.owner_unit_id,
+                        kind: item.r#type,
+                        static_id: item.static_id,
+                        deadline: now.wrapping_add(item.time_left_ms),
+                        is_master: item.unknown_18,
+                    },
+                );
+                if item.unknown_14 {
+                    loot.rolls.insert(item.loot_id);
+                    rolls_changed = true;
+                } else {
+                    rolls_changed |= loot.rolls.remove(&item.loot_id);
+                }
+                if item.eligible.is_empty() {
+                    master_changed |= loot.master.remove(&item.loot_id).is_some();
+                } else {
+                    let looters = item.eligible.iter().map(|e| (e.realm_id, e.character_id)).collect();
+                    loot.master.insert(item.loot_id, looters);
+                    master_changed = true;
+                }
             }
         }
+        self.loot_updates(rolls_changed, master_changed);
+    }
+
+    /// The events a change to the roll set or the master-loot map raises.
+    fn loot_updates(&self, rolls: bool, master: bool) {
+        if rolls {
+            self.fire("LootRollUpdate", Vec::new());
+        }
+        if master {
+            self.fire("MasterLootUpdate", Vec::new());
+        }
+    }
+
+    /// `FUN_1405ff370`: takes `loot_id` out of the master-loot map and the roll set.
+    fn settle(&self, loot_id: u32) {
+        let (master, rolls) = {
+            let mut loot = self.loot.borrow_mut();
+            (loot.master.remove(&loot_id).is_some(), loot.rolls.remove(&loot_id))
+        };
+        self.loot_updates(rolls, master);
     }
 
     /// The local player's character identity (`unit + 0x1a0`, `+0x1a8`).
@@ -94,12 +147,10 @@ impl Units {
             AnyMessage::LootList(m) => self.loot_list(m),
             AnyMessage::LootRollChoiceNotice(m) => {
                 if self.player_character() == Some((m.roller.realm_id, m.roller.character_id)) {
-                    self.loot.borrow_mut().rolls.remove(&m.loot_id);
+                    self.settle(m.loot_id);
                 }
             }
-            AnyMessage::LootRollResult(m) => {
-                self.loot.borrow_mut().rolls.remove(&m.loot_id);
-            }
+            AnyMessage::LootRollResult(m) => self.settle(m.loot_id),
             AnyMessage::LootOwnerCleared(m) => self.loot.borrow_mut().clear_owner(m.owner_unit_id),
             AnyMessage::UnitDestroyedByEvent(m) => {
                 self.loot.borrow_mut().drops.remove(&m.info.removed_unit_id);
@@ -107,6 +158,23 @@ impl Units {
             other => return self.apply_game_exit(other),
         }
         true
+    }
+
+    /// The drops `GetMasterLoot` lists, in `loot_id` order: `(loot_id, Item2 id, bIsMaster, the looters' units)`
+    /// for each drop in the master-loot map that is still known and is an `Item2` row the client has
+    /// (`FUN_1406fed70` skips the rest). A looter whose unit the client does not know is left out.
+    pub fn master_loot(&self, has_item: impl Fn(u32) -> bool) -> Vec<(u32, u32, bool, Vec<u32>)> {
+        let loot = self.loot.borrow();
+        loot.master
+            .iter()
+            .filter_map(|(&id, looters)| {
+                let d = loot.drops.get(&id)?;
+                (d.kind == STATIC_ITEM && has_item(d.static_id)).then(|| {
+                    let units = looters.iter().filter_map(|&l| self.unit_of_character(l)).collect();
+                    (id, d.static_id, d.is_master, units)
+                })
+            })
+            .collect()
     }
 
     /// The rolls `GetLootRolls` lists, in `loot_id` order: `(loot_id, time left in ms, Item2 id)` for each roll
@@ -151,6 +219,67 @@ pub(crate) fn add_loot_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             let need = !matches!(need, mlua::Value::Nil | mlua::Value::Boolean(false));
             roll_choice(lua, id.unwrap_or(0.0) as i64 as u32, u8::from(!need));
             Ok(())
+        })?,
+    )?;
+    // FUN_1406ff510: false unless the drop is in the roll set and the drops map has it with an `Item2` row
+    // (`entry + 0x10`, a type-0 drop the client has), then FUN_14070cce0 on that row.
+    t.set(
+        "IsNeedRollAllowed",
+        lua.create_function(|lua, id: Option<f64>| {
+            let loot_id = id.unwrap_or(0.0) as i64 as u32;
+            let Some(u) = units(lua) else { return Ok(false) };
+            let item = {
+                let loot = u.loot.borrow();
+                let drop = loot.drops.get(&loot_id).filter(|_| loot.rolls.contains(&loot_id));
+                drop.filter(|d| d.kind == STATIC_ITEM).map(|d| d.static_id)
+            };
+            let data = crate::item::data(lua);
+            Ok(item.and_then(|i| data.items.get(&i)).is_some_and(|def| crate::item::can_need(&u, &data, def)))
+        })?,
+    )?;
+    // FUN_140700b30: for a drop the drops map has and a `Unit` the client knows, 0x00B5 with the drop's owner
+    // (`entry + 0x04`), the id and the unit's character (`unit + 0x1a0` / `+0x1a8`; 0 for a unit with none).
+    // Returns nothing.
+    t.set(
+        "AssignMasterLoot",
+        lua.create_function(|lua, (id, looter): (Option<f64>, mlua::Value)| {
+            let loot_id = id.unwrap_or(0.0) as i64 as u32;
+            let Some(u) = units(lua) else { return Ok(()) };
+            let Some(owner) = u.loot.borrow().drops.get(&loot_id).map(|d| d.owner) else { return Ok(()) };
+            let mlua::Value::UserData(ud) = looter else { return Ok(()) };
+            let Ok(unit) = ud.borrow::<LuaUnit>().map(|l| l.0) else { return Ok(()) };
+            let Some((realm_id, character_id)) = u.get(unit).map(|s| s.character.unwrap_or((0, 0))) else {
+                return Ok(());
+            };
+            let target = openstar_wire::ItemCharacterIdentity { realm_id, character_id };
+            let m = openstar_wire::LootMasterAssign { owner_unit_id: owner, loot_id, target };
+            u.push_request(crate::unit::ClientRequest::LootMasterAssign(m));
+            Ok(())
+        })?,
+    )?;
+    // FUN_1406ff970: always a table, `{ { nLootId, itemDrop, bIsMaster, tLooters } }` in `loot_id` order
+    // (FUN_1406fed70 without the time); `tLooters` lists the looters' units in the order the server sent them. A
+    // looter with no unit goes, by name, to `tLootersOutOfRange` when the client's name cache has it (kind 0x21,
+    // FUN_1403f82f0), which is not kept here.
+    t.set(
+        "GetMasterLoot",
+        lua.create_function(|lua, ()| {
+            let out = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(out) };
+            let items = crate::item::data(lua);
+            for (id, item, is_master, looters) in u.master_loot(|i| items.items.contains_key(&i)) {
+                let row = lua.create_table()?;
+                row.set("nLootId", id)?;
+                row.set("itemDrop", lua.create_userdata(LuaItem::Data(item))?)?;
+                row.set("bIsMaster", is_master)?;
+                let units = lua.create_table()?;
+                for unit in looters {
+                    units.push(LuaUnit(unit))?;
+                }
+                row.set("tLooters", units)?;
+                out.push(row)?;
+            }
+            Ok(out)
         })?,
     )?;
     t.set(

@@ -412,7 +412,7 @@ Durability decay is **100% server-computed** and pushed per affected item via [0
 ### 7.6 Scanned Containers, Vendor Repair (`0x014C` / `0x014D`), & Guild Bank Repair `[code][table][lua]`
 
 1. **The 4 Containers Included in Repair-All (`FUN_1406f8e80`, `FUN_1406f8d90`, `FUN_14065f740`, `FUN_1403c2a20`):**
-   - Scans **`world + 0xa0`** (`location 0` **Equipped**), **`world + 0xb8`** (`location 1` **Inventory**), **`world + 0x118`** (`location 9` **Costumes** wardrobe), and **`world + 0x130`** (`location 5` Aux/Quest items) `[code]`.
+   - Scans **`world + 0xa0`** (`location 0` **Equipped**), **`world + 0xb8`** (`location 1` **Inventory**), **`world + 0x118`** (`location 8`), and **`world + 0x130`** (`location 9`) `[code]` (locations from `FUN_1403ac780`, see [_BANK.md](../protocol/_BANK.md) §3.1; corrected 2026-12-15 from `9` and `5`).
    - **Excludes** `world + 0xd0` (`location 2` **Character Bank**) and `world + 0xe8` (`location 10` **Shared Realm Bank**) — banked gear is never repaired by **Repair All** `[code]`.
 2. **Active Repair Vendor Gate & Strict `<` Cash Quirk (`FUN_14050ce90`, `FUN_1403c28f0`, `FUN_1403c2a20`):**
    - Requires an open vendor interaction (`*(int *)(world + 0x6644) == 0x31`) whose unit has `*(int *)(vendor_unit + 0x36d8) != 0` (`GameLib.IsRepairVendor` `FUN_14050ce90`; includes town repair vendors, dungeon holocrypts `33306`/`36495`/`69024`/`58374`, and Guild Perk `28` `Spell4 52787` *Repair Machine Summon* -> `Creature2 51704` for `600,000 ms` = `10 min`) `[code][table]`.

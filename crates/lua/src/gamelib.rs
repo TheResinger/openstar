@@ -343,6 +343,7 @@ impl ApiModule for GameLib {
         crate::pet::add_pet_natives(lua, &t)?;
         crate::account_inventory::add_account_inventory_natives(lua, &t)?;
         crate::loot::add_loot_natives(lua, &t)?;
+        crate::repair::add_repair_natives(lua, &t)?;
         crate::game_exit::add_game_exit_natives(lua, &t)?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;

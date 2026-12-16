@@ -110,7 +110,7 @@ impl Units {
                 self.init_input_key_set(m.unknown_d0);
                 // `+0xd8`: the active costume slot (`world + 0xa40`, `crate::costume`).
                 self.costume_index.set(m.unknown_d8_to_e0[0] as i32);
-                // `+0x90..+0xa0`: XP, rest XP and Elder Points (`crate::xp`).
+                // `+0x90..+0xa0`: XP, rest XP, the item proficiencies and Elder Points (`crate::xp`).
                 self.set_initial_xp(&m.unknown_90_to_a0);
                 // `+0xa6`: the AMP power bonus (`spec/protocol/0x01A1-AmpPowerUpdate.md`).
                 a.amp_bonus = m.unknown_a6;

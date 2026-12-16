@@ -44,6 +44,8 @@ pub(crate) struct XpTracker {
     pub(crate) state: Experience,
     /// `XpPerLevel.tbl` in row order: (`ID`, `minXpForLevel`).
     pub(crate) levels: Vec<(u32, u32)>,
+    /// `world + 0x1b40`: the character's item proficiencies, 0x025E's `+0x98` (`ItemProficiency.bitMask` bits).
+    pub(crate) proficiencies: u32,
 }
 
 impl XpTracker {
@@ -129,10 +131,17 @@ impl Units {
             let mut x = self.xp.borrow_mut();
             x.state.xp = fields[0];
             x.state.rest_xp = fields[1] as i32;
+            x.proficiencies = fields[2];
             x.state.elder_points = fields[3] as i32;
             x.state.periodic_elder_points = fields[4] as i32;
         }
         self.recompute_xp();
+    }
+
+    /// The character's item proficiency mask (`world + 0x1b40`), which `FUN_1403ca2b0` tests an
+    /// `ItemProficiency` row's `bitMask` against.
+    pub fn item_proficiencies(&self) -> u32 {
+        self.xp.borrow().proficiencies
     }
 
     /// 0x01AC and 0x01A4. **PROVISIONAL**: 0x01AC's `ExperienceGained` events (their texts come from the

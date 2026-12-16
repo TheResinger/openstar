@@ -479,6 +479,8 @@ pub enum ClientRequest {
     IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
     /// 0x015D, from `GameLib.RollOnLoot` / `PassOnLoot` (`FUN_1406ff680` / `FUN_1406ff820`).
     LootRollChoice(openstar_wire::LootRollChoice),
+    /// 0x00B5, from `GameLib.AssignMasterLoot` (`FUN_140700b30`).
+    LootMasterAssign(openstar_wire::LootMasterAssign),
     /// 0x0173, from `GameLib.TogglePvpFlags` (`FUN_140701090`).
     TogglePvpFlags(openstar_wire::TogglePvpFlags),
     /// 0x016F, from `GameLib.SetCurrentClassInnateAbilityIndex` (`FUN_1406f7080`).
@@ -830,6 +832,11 @@ impl Units {
 
     pub fn get(&self, id: u32) -> Option<Ref<'_, UnitState>> {
         Ref::filter_map(self.units.borrow(), |m| m.get(&id)).ok()
+    }
+
+    /// The unit of the player with character `who` (`FUN_1403d9500`, the world's player-unit map).
+    pub(crate) fn unit_of_character(&self, who: (u16, u64)) -> Option<u32> {
+        self.units.borrow().iter().find(|(_, u)| u.character == Some(who)).map(|(&id, _)| id)
     }
 }
 

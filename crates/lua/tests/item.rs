@@ -44,8 +44,8 @@ fn data() -> ItemData {
         },
     ];
     let types = HashMap::from([
-        (100, ItemKindRow { text_id: 600, flags: 0x400, item_slot: 7 }),
-        (200, ItemKindRow { text_id: 601, flags: 4, item_slot: 0 }),
+        (100, ItemKindRow { text_id: 600, flags: 0x400, item_slot: 7, ..Default::default() }),
+        (200, ItemKindRow { text_id: 601, flags: 4, item_slot: 0, ..Default::default() }),
     ]);
     let categories = HashMap::from([(10, ItemKindRow { text_id: 610, ..Default::default() })]);
     let families = HashMap::from([(1, ItemKindRow { text_id: 620, ..Default::default() })]);

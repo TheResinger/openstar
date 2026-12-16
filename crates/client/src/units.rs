@@ -90,6 +90,7 @@ const INPUT_ACTION_CATEGORY: &str = "ClientData://DB/InputActionCategory.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
+const ITEM_PROFICIENCY: &str = "ClientData://DB/ItemProficiency.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
 const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
 const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
@@ -2205,12 +2206,16 @@ fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
         return HashMap::new();
     };
     let slot = t.column_index("itemSlotId");
+    let proficiency = t.column_index("itemProficiencyId");
+    let multiplier = t.column_index("vendorMultiplier");
     (0..t.row_count)
         .map(|r| {
             let row = ItemKindRow {
                 text_id: t.u32(r, text),
                 flags: t.u32(r, flags),
                 item_slot: slot.map_or(0, |c| t.u32(r, c)),
+                proficiency: proficiency.map_or(0, |c| t.u32(r, c)),
+                vendor_multiplier: multiplier.map_or(1.0, |c| t.f32(r, c)),
             };
             (t.u32(r, id), row)
         })
@@ -2238,6 +2243,8 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "quest2IdActivation",
         "classRequired",
         "raceRequired",
+        "faction2IdRequired",
+        "prerequisiteId",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -2259,13 +2266,15 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             quest_activation: t.u32(r, c[14]),
             class_required: t.u32(r, c[15]),
             race_required: t.u32(r, c[16]),
+            faction_required: t.u32(r, c[17]),
+            prerequisite: t.u32(r, c[18]),
         })
         .collect()
 }
 
-/// What the `Item` class reads of the game data: `Item2.tbl` with its type, category, family and slot tables,
-/// `UnitProperty2.tbl`'s names, the durability bonus from `GameFormula.tbl` and the strings they name
-/// (`en-US.bin`). Empty without data.
+/// What the `Item` class reads of the game data: `Item2.tbl` with its type, category, family, slot and
+/// proficiency tables, `UnitProperty2.tbl`'s names, the durability bonus from `GameFormula.tbl` and the strings
+/// they name (`en-US.bin`). Empty without data.
 pub fn items(fs: Option<&FileSystem>) -> ItemData {
     let Some(fs) = fs else { return ItemData::default() };
     let slot_table = table(fs, ITEM_SLOT);
@@ -2303,6 +2312,11 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
         }
     }
     data.slot_weights = slot_weights;
+    if let Some(t) = table(fs, ITEM_PROFICIENCY) {
+        if let Some([id, mask]) = columns(&t, ITEM_PROFICIENCY, ["ID", "bitMask"]) {
+            data.proficiencies = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, mask))).collect();
+        }
+    }
     if let Some(t) = table(fs, VIRTUAL_ITEM) {
         let cols = ["ID", "buttonIcon", "item2TypeId", "localizedTextIdName", "localizedTextIdFlavor"];
         if let Some([id, icon, kind, name, flavor]) = columns(&t, VIRTUAL_ITEM, cols) {

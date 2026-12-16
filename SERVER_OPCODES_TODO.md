@@ -112,7 +112,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [ ] | `0x0094` | CancelItemAuction | `C2S` | `derived` | [`0x0094-CancelItemAuction.md`](spec/protocol/0x0094-CancelItemAuction.md) |
-| [ ] | `0x00B5` | LootMasterAssign | `C2S` | `derived` | [`0x00B5-LootMasterAssign.md`](spec/protocol/0x00B5-LootMasterAssign.md) |
+| [x] | `0x00B5` | LootMasterAssign | `C2S` | `derived` | [`0x00B5-LootMasterAssign.md`](spec/protocol/0x00B5-LootMasterAssign.md) |
 | [ ] | `0x00B6` | BankQuickMoveRequest | `C2S` | `derived` | [`0x00B6-BankQuickMoveRequest.md`](spec/protocol/0x00B6-BankQuickMoveRequest.md) |
 | [ ] | `0x00BB` | VendorBuyback | `C2S` | `verified` | [`0x00BB-VendorBuyback.md`](spec/protocol/0x00BB-VendorBuyback.md) |
 | [ ] | `0x00BE` | VendorBuy | `C2S` | `verified` | [`0x00BE-VendorBuy.md`](spec/protocol/0x00BE-VendorBuy.md) |

@@ -94,3 +94,52 @@ fn rolling_and_passing_send_the_choice_for_an_open_roll() {
     let choice = |choice| ClientRequest::LootRollChoice(LootRollChoice { owner_unit_id: 50, loot_id: 10, choice });
     assert_eq!(units.drain_requests(), [choice(0), choice(1), choice(2)]);
 }
+
+fn master_loot(rt: &LuaRuntime) -> String {
+    let v = rt
+        .eval(
+            "t",
+            "local s = '' for _, r in ipairs(GameLib.GetMasterLoot()) do \
+             s = s .. r.nLootId .. ':' .. r.itemDrop:GetItemId() .. ':' .. tostring(r.bIsMaster) .. ':' \
+             for _, u in ipairs(r.tLooters) do s = s .. u:GetName() .. ',' end \
+             s = s .. tostring(r.tLootersOutOfRange) .. ' ' end return s",
+        )
+        .unwrap();
+    format!("{v:?}")
+}
+
+#[test]
+fn master_loot_lists_the_drops_with_looters_until_assigned() {
+    use openstar_lua::openstar_wire::{ItemCharacterIdentity, LootMasterAssign};
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    units.update(1, |u| u.name = "Me".into());
+    let other = (3, 7);
+    units.insert(2, UnitState { name: "Ally".into(), character: Some(other), ..UnitState::default() });
+    let looter = |(realm_id, character_id): (u16, u64)| ItemCharacterIdentity { realm_id, character_id };
+    let eligible = vec![looter((3, 42)), looter((3, 99)), looter(other)];
+    let items = vec![
+        LootItem { unknown_18: true, eligible: eligible.clone(), ..drop(20, 0, SWORD, false) },
+        drop(21, 0, SWORD, false),
+        LootItem { eligible: eligible.clone(), ..drop(22, 2, 1, false) },
+    ];
+    let _ = units.drain_ui_events();
+    units.apply(&AnyMessage::LootList(LootList { owner_unit_id: 50, items, ..LootList::default() }));
+    let names: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["MasterLootUpdate"]);
+    // Money (22) is not listed; the looter with no unit is left out.
+    assert_eq!(master_loot(&rt), r#"MultiValue([String("20:7001:true:Me,Ally,nil ")])"#);
+
+    // Assigning sends the drop's owner and the unit's character; unknown drops and non-units send nothing.
+    let ally = "GameLib.GetUnitById(2)";
+    rt.eval("t", &format!("GameLib.AssignMasterLoot(20, {ally}) GameLib.AssignMasterLoot(99, {ally})")).unwrap();
+    rt.eval("t", "GameLib.AssignMasterLoot(20, 2)").unwrap();
+    let sent = LootMasterAssign { owner_unit_id: 50, loot_id: 20, target: looter(other) };
+    assert_eq!(units.drain_requests(), [ClientRequest::LootMasterAssign(sent)]);
+
+    // The result settles it.
+    units.apply(&AnyMessage::LootRollResult(LootRollResult { loot_id: 20, ..Default::default() }));
+    assert_eq!(master_loot(&rt), r#"MultiValue([String("")])"#);
+    let names: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["MasterLootUpdate"]);
+}

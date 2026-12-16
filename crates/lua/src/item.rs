@@ -91,10 +91,14 @@ pub struct Item2Row {
     pub class_required: u32,
     /// `raceRequired`: a mask, bit `race - 1`; 0 for any.
     pub race_required: u32,
+    /// `faction2IdRequired`.
+    pub faction_required: u32,
+    /// `prerequisiteId`.
+    pub prerequisite: u32,
 }
 
-/// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, and for a type its
-/// `itemSlotId`.
+/// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
+/// `itemSlotId`, for a category its `itemProficiencyId`, and its `vendorMultiplier`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ItemKindRow {
     /// `localizedTextId`.
@@ -103,6 +107,10 @@ pub struct ItemKindRow {
     pub flags: u32,
     /// `Item2Type.itemSlotId` (0 for the others).
     pub item_slot: u32,
+    /// `Item2Category.itemProficiencyId` (0 for the others).
+    pub proficiency: u32,
+    /// `vendorMultiplier`.
+    pub vendor_multiplier: f32,
 }
 
 /// An item's data, as the record `FUN_1404445d0` builds (offsets in it).
@@ -146,6 +154,15 @@ pub struct ItemDef {
     pub class_required: u32,
     /// `+0x190`: `raceRequired`.
     pub race_required: u32,
+    /// `+0x194`: `faction2IdRequired`.
+    pub faction_required: u32,
+    /// `+0x198`: `prerequisiteId`.
+    pub prerequisite: u32,
+    /// `+0x19c`: the category's `itemProficiencyId`.
+    pub proficiency: u32,
+    /// The levels block's `+0x90` (`FUN_14040d160`): the category's, family's and type's `vendorMultiplier`
+    /// multiplied (1 for a missing row).
+    pub vendor_multiplier: f32,
 }
 
 impl ItemDef {
@@ -193,6 +210,13 @@ impl ItemDef {
             quest_activation: if kind_flags & 0x200 != 0 { row.quest_activation } else { 0 },
             class_required: row.class_required,
             race_required: row.race_required,
+            faction_required: row.faction_required,
+            prerequisite: row.prerequisite,
+            proficiency: category.map_or(0, |c| c.proficiency),
+            vendor_multiplier: [category, family, item_type]
+                .iter()
+                .map(|r| r.map_or(1.0, |r| r.vendor_multiplier))
+                .product(),
         }
     }
 
@@ -245,6 +269,118 @@ pub fn durability(max: i32, fraction: f32) -> i32 {
     }
 }
 
+/// `GameFormula` row of the vendor price curve (`0x436`, `FUN_14041d200`).
+pub const PRICE_CURVE_FORMULA: u32 = 1078;
+/// `GameFormula` row whose `dataint0..02` are the armour weights a need roll is limited to (`0x40c`,
+/// `FUN_14070cce0`): the `ItemProficiency` bits of Heavy, Medium and Light Armor, heaviest first.
+pub const NEED_ROLL_FORMULA: u32 = 1036;
+
+/// `FUN_140569f10`: whether an item with `max` durability and `fraction` of it left needs a repair. A fraction
+/// within 0x54 float steps of 1.0 does not; otherwise one whose durability ([`durability`]) is below its maximum.
+pub fn needs_repair(max: i32, fraction: f32) -> bool {
+    let bits = fraction.to_bits() as i32;
+    let one: i32 = if bits ^ 0x3f80_0000 < 0 { 0x4080_0000 } else { 0x3f80_0000 };
+    if one.wrapping_sub(bits).wrapping_abs() < 0x55 || max == 0 {
+        return false;
+    }
+    (durability(max, fraction) as u32) < max as u32
+}
+
+/// `FUN_14041d200`, the price curve at `level`: with `x = level - dataint0` (unsigned),
+/// `datafloat0 * e^(x * datafloat01) + datafloat02 * x^datafloat03` of `GameFormula` 1078.
+fn price_curve(f: &openstar_rules::Formulas, level: u32) -> f32 {
+    let x = level.wrapping_sub(f.int(PRICE_CURVE_FORMULA, 0, 0)) as f32;
+    let fl = |c| f.float(PRICE_CURVE_FORMULA, c, 0.0);
+    std::f32::consts::E.powf(x * fl(1)) * fl(0) + x.powf(fl(3)) * fl(2)
+}
+
+impl ItemDef {
+    /// The levels block's `+0x88` (`FUN_14040d160` -> `FUN_14040bee0`): the item's base value, the price curve at
+    /// its level times its quality (1 for none) and its kinds' vendor multipliers, truncated to 32 bits, and
+    /// never 0. **PROVISIONAL**: the level and quality are the `Item2` row's; the client takes them from the
+    /// instance when `Item2.flags` bit 20 is set.
+    pub fn base_value(&self, f: &openstar_rules::Formulas) -> u32 {
+        let quality = if self.quality == 0 { 1.0 } else { self.quality as f32 };
+        match (price_curve(f, self.power_level) * quality * self.vendor_multiplier) as u64 as u32 {
+            0 => 1,
+            n => n,
+        }
+    }
+}
+
+/// `FUN_1403b54a0`: the cost to repair an item with `max` durability and `fraction` of it left, `GameFormula` 559
+/// `datafloat03` (`factor`) of its base value for each part of the maximum lost; 0 when it lacks none.
+pub fn repair_cost(max: i32, fraction: f32, base_value: u32, factor: f32) -> u64 {
+    if max == 0 {
+        return 0;
+    }
+    let left = durability(max, fraction);
+    if left == max {
+        return 0;
+    }
+    let lost = (max as u32).wrapping_sub(left as u32) as f32 / max as u32 as f32;
+    (factor * lost * base_value as f32 + 0.5) as u64
+}
+
+/// `FUN_1403b4710(world, item, levels)` for the local player: 0 when it may use the item, else the error. 0x27 its
+/// race is not in `raceRequired`, 0x28 its class not in `classRequired`, 0x90 it fails the item's prerequisite,
+/// 0x29 it lacks the item category's proficiency (`FUN_1403ca2b0`), 0x2a its level is below the required one.
+/// With no player unit the race and class are taken as 0x11 and 0x17, as the client does.
+///
+/// **PROVISIONAL**: the required faction (`+0x194`, against `world + 0x1bf0`'s vtable `+0x18`, error 0x84) and the
+/// levels block's second prerequisite (`+0x110`) pass; a prerequisite needing a condition not built passes; the
+/// required level is the `Item2` row's (the client reads the instance's levels block when there is one).
+pub(crate) fn use_error(u: &Units, data: &ItemData, def: &ItemDef) -> u32 {
+    let player = u.player();
+    let unit = player.and_then(|p| u.get(p).map(|s| (s.race, s.class_id, s.level)));
+    let (race, class, level) = unit.unwrap_or((0x11, 0x17, 0));
+    let lacks = |mask: u32, id: u32| mask != 0 && mask & (1u32 << (id.wrapping_sub(1) & 0x1f)) == 0;
+    if lacks(def.race_required, race) {
+        return 0x27;
+    }
+    if lacks(def.class_required, class) {
+        return 0x28;
+    }
+    if def.prerequisite != 0 && u.check_prerequisite(player.unwrap_or(0), def.prerequisite) == Some(false) {
+        return 0x90;
+    }
+    let mask = data.proficiencies.get(&def.proficiency).copied().unwrap_or(0);
+    if mask != 0 && u.item_proficiencies() & mask == 0 {
+        return 0x29;
+    }
+    if level < def.required_level { 0x2a } else { 0 }
+}
+
+/// `FUN_14070cce0`: whether the local player may roll need on `def`. It must be usable now or at a higher level
+/// ([`use_error`] 0 or 0x2a). Equippable gear (`kind_flags & 0x400` and slot flags) whose proficiency is one of
+/// the armour weights of `GameFormula` 1036 must also be the heaviest of those weights the player has: the weights
+/// are tried heaviest first, and one the player has that the item is not ends the search.
+pub(crate) fn can_need(u: &Units, data: &ItemData, def: &ItemDef) -> bool {
+    let code = use_error(u, data, def);
+    if code != 0 && code != 0x2a {
+        return false;
+    }
+    if def.kind_flags & 0x400 == 0 || def.slot_flags == 0 {
+        return true;
+    }
+    let f = u.formulas();
+    let weights = [0, 1, 2].map(|c| f.int(NEED_ROLL_FORMULA, c, 0));
+    let item = data.proficiencies.get(&def.proficiency).copied().unwrap_or(0);
+    if item & (weights[0] | weights[1] | weights[2]) == 0 {
+        return true;
+    }
+    let player = u.item_proficiencies();
+    for w in weights {
+        if item & w != 0 {
+            return true;
+        }
+        if player & w != 0 {
+            break;
+        }
+    }
+    false
+}
+
 /// What the item getters read of the game data.
 #[derive(Debug, Clone, Default)]
 pub struct ItemData {
@@ -266,6 +402,8 @@ pub struct ItemData {
     pub texts: HashMap<u32, String>,
     /// `VirtualItem.tbl` rows by ID.
     pub virtual_items: HashMap<u32, VirtualItemRow>,
+    /// `ItemProficiency.tbl` `bitMask` by `ID`.
+    pub proficiencies: HashMap<u32, u32>,
 }
 
 /// A `VirtualItem.tbl` row: a quest token shown in the inventory's virtual list.
@@ -580,21 +718,15 @@ impl UserData for LuaItem {
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
-        // FUN_140417fc0: false for no item; error 0x1f unless equippable, else `FUN_1403b4710` for the player: the
-        // race and class masks (errors 0x27 / 0x28), the required faction (0x84), the prerequisites (0x90), the
-        // check at `+0x19c` (0x29) and the required level (0x2a). **PROVISIONAL**: the faction, prerequisite and
-        // `+0x19c` checks pass, and the level compared is the item's `requiredLevel` (the client reads it from the
-        // instance, `+8`, when there is one).
+        // FUN_140417fc0: false for no item; error 0x1f unless equippable, else `FUN_1403b4710` for the player
+        // ([`use_error`], with its PROVISIONAL parts).
         m.add_function("CanEquip", |lua, this: Value| {
-            Ok(with_def(lua, &this, false, |_, i| {
+            Ok(with_def(lua, &this, false, |d, i| {
                 if !i.is_equippable() {
                     return false;
                 }
                 let Some(u) = units(lua) else { return true };
-                let player = u.player().and_then(|p| u.get(p));
-                let (class, race, level) = player.map_or((0, 0, 0), |p| (p.class_id, p.race, p.level));
-                let has = |mask: u32, id: u32| mask == 0 || (1..=32).contains(&id) && mask & (1 << (id - 1)) != 0;
-                has(i.race_required, race) && has(i.class_required, class) && level >= i.required_level
+                use_error(&u, d, i) == 0
             }))
         });
         m.add_function("IsUnique", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.is_unique()))));

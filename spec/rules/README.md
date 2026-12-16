@@ -199,7 +199,7 @@ Below is the master index of `GameFormula.tbl` rows read by the client rules doc
 | `1027` (`0x403`) | Item Stat Budget Curve 1 (mid `50..130`) | `i0=50`, `f0=25.0`, `f1=0.012` | `FUN_14041e670` |
 | `1028` (`0x404`) | Item Stat Budget Curve 1 (low `1..50`) | `f0=7.5`, `f2=0.35`, `f3=1.0` | `FUN_14041e670` |
 | `1035` (`0x40b`) | Housing Max Owned Decor (`House` / `Warplot` / `Community`) | `i0=1000`, `i1=100`, `i2=5000` | `FUN_1406aa5a0`, `FUN_1404b8b40`, `FUN_1404b8f30` |
-| `1036` (`0x40c`) | Need-Roll Armor Weight Tier `ItemProficiency` Masks (`Light/Med/Heavy`) | `i0=2`, `i1=4`, `i2=8` | `FUN_14070cce0` |
+| `1036` (`0x40c`) | Need-Roll Armor Weight Tier `ItemProficiency` Masks (`Heavy/Medium/Light`, heaviest first) | `i0=2`, `i1=4`, `i2=8` | `FUN_14070cce0` |
 | `1039` (`0x40f`) | Path Mission Edge-Arrow Max `WorldLocation2` Radius (m) | `f0=5.0` | `FUN_1406c1040` |
 | `1046` (`0x416`) | Challenge Share Accept Prompt Timeout (ms) | `i0=30000` | `FUN_14048f960` |
 | `1059` (`0x423`) | Player Physics Collision AABB Half-Extents / Height (m) | `f0=0.8`, `f1=2.6`, `f2=0.8` | `FUN_1403e70d0` (`world+0x6ff0..0x7008`) |

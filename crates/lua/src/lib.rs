@@ -44,6 +44,7 @@ mod cvars;
 pub mod player_info;
 pub mod preference;
 pub mod recall;
+pub mod repair;
 pub mod reputation;
 pub mod duel;
 pub mod shortcut;

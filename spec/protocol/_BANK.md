@@ -91,10 +91,12 @@ When the player right-clicks or presses Interact on the banker/depositron (`FUN_
 | **`1`** | `world + 0xb8` | **Inventory** | `16` | `96` | `world + 0xc4 = 16 + sum(slot 17..20 bagSlots)` (`0`-based slots `0 .. active - 1`). |
 | **`2`** | `world + 0xd0` | **Character Bank** | **`32`** | **`232`** | `world + 0xdc = 32 + sum(slot 21..30 bagSlots)` (`0`-based slots `0 .. active - 1`). Read by `Unit:GetBankItems` (`FUN_14065d040`) and `BagWindow` with `IsBank="1"` (`FUN_1406d5a40`). |
 | **`10`** | `world + 0xe8` | **Shared Realm Bank** | **`20`** | **`250`** | `world + 0xf4 = count(Entitlement 74) > 0 ? (20 + 10 * count(Entitlement 75)) : 0` (`0`-based slots `0 .. active - 1`). Read by `BagWindow` with `IsSharedRealmBank="1"` (`FUN_1406d5a40`). |
-| `8` | `world + 0x100` | Housing Mannequin | `85` | `85` | `85` (`5 * 17`, `FUN_1406dd860`). |
-| `9` | `world + 0x118` | Costumes | `204` | `204` | `204` (`12 * 17`, `FUN_1403b11b0`). |
+| `8` | `world + 0x118` | Housing Mannequin | `85` | `85` | `85` (`5 * 17`, `FUN_1406dd860`). |
+| `9` | `world + 0x130` | Costumes | `204` | `204` | `204` (`12 * 17`, `FUN_1403b11b0`). |
 
-*(A separate `0x18`-byte descriptor at `world + 0x130` holds `location = 5` with `base = max = active = 96`.)*
+*(A separate `0x18`-byte descriptor at `world + 0x100` holds `location = 5` with `base = max = active = 96`.)*
+
+The offsets follow `FUN_1403ac780(world + 0xa0, location)` (called so by `Item.GetItemFromInventoryLoc`, `FUN_140416080`), which picks the descriptor at `+0x00` for location 0, `+0x18` for 1, `+0x30` for 2, `+0x48` for 10, `+0x60` for 5, `+0x78` for 8 and `+0x90` for 9. (Corrected 2026-12-15: locations 5, 8 and 9 were listed at `+0x130`, `+0x100` and `+0x118`.)
 
 - **8-bit slot index constraint (`inventory_id` packing):**
   `0x0569 ItemMove` (`FUN_1403b7300`), `0x0568 ItemSwap` (`FUN_1403b74e0`), `Item:GetInventoryId` (`FUN_14041a1d0`), `GameLib.ItemLocationToDragDropData` (`FUN_1406fbbd0`), and `"DDBagItem"` payloads all pack `(location, slot)` into a 16-bit integer:
