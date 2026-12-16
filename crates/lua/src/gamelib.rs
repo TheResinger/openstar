@@ -375,6 +375,7 @@ impl ApiModule for GameLib {
         crate::loot::add_loot_natives(lua, &t)?;
         crate::repair::add_repair_natives(lua, &t)?;
         crate::game_exit::add_game_exit_natives(lua, &t)?;
+        crate::spell_threshold::add_spell_threshold_natives(lua, &t)?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;
