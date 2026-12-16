@@ -140,7 +140,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x03F1` | GiftPendingItemGroupToAccount | `C2S` | `derived` | [`0x03F1-GiftPendingItemGroupToAccount.md`](spec/protocol/0x03F1-GiftPendingItemGroupToAccount.md) |
 | [ ] | `0x03F2` | GiftPendingItemGroupToCharacter | `C2S` | `derived` | [`0x03F2-GiftPendingItemGroupToCharacter.md`](spec/protocol/0x03F2-GiftPendingItemGroupToCharacter.md) |
 | [x] | `0x0400` | ConfirmPartialUnlockRequest | `C2S` | `derived` | [`0x0400-ConfirmPartialUnlockRequest.md`](spec/protocol/0x0400-ConfirmPartialUnlockRequest.md) |
-| [ ] | `0x042E` | GroupSetLootRules | `C2S` | `derived` | [`0x042E-GroupSetLootRules.md`](spec/protocol/0x042E-GroupSetLootRules.md) |
+| [x] | `0x042E` | GroupSetLootRules | `C2S` | `derived` | [`0x042E-GroupSetLootRules.md`](spec/protocol/0x042E-GroupSetLootRules.md) |
 | [ ] | `0x0471` | GuildBankMoveItem | `C2S` | `derived` | [`0x0471-GuildBankMoveItem.md`](spec/protocol/0x0471-GuildBankMoveItem.md) |
 | [ ] | `0x0473` | GuildBankTransferItem | `C2S` | `derived` | [`0x0473-GuildBankTransferItem.md`](spec/protocol/0x0473-GuildBankTransferItem.md) |
 | [ ] | `0x0477` | GuildBankOpenTab | `C2S` | `derived` | [`0x0477-GuildBankOpenTab.md`](spec/protocol/0x0477-GuildBankOpenTab.md) |
@@ -289,7 +289,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0408` | GroupSetMemberFlags | `C2S` | `derived` | [`0x0408-GroupSetMemberFlags.md`](spec/protocol/0x0408-GroupSetMemberFlags.md) |
 | [ ] | `0x0411` | GroupGotoInstance | `C2S` | `derived` | [`0x0411-GroupGotoInstance.md`](spec/protocol/0x0411-GroupGotoInstance.md) |
 | [ ] | `0x0412` | GroupSetInstanceDifficulty | `C2S` | `verified` | [`0x0412-GroupSetInstanceDifficulty.md`](spec/protocol/0x0412-GroupSetInstanceDifficulty.md) |
-| [ ] | `0x0416` | GroupInvite | `C2S` | `verified` | [`0x0416-GroupInvite.md`](spec/protocol/0x0416-GroupInvite.md) |
+| [x] | `0x0416` | GroupInvite | `C2S` | `verified` | [`0x0416-GroupInvite.md`](spec/protocol/0x0416-GroupInvite.md) |
 | [ ] | `0x041A` | GroupInviteResponse | `C2S` | `verified` | [`0x041A-GroupInviteResponse.md`](spec/protocol/0x041A-GroupInviteResponse.md) |
 | [ ] | `0x0422` | GroupJoinRequest | `C2S` | `derived` | [`0x0422-GroupJoinRequest.md`](spec/protocol/0x0422-GroupJoinRequest.md) |
 | [ ] | `0x0428` | GroupKick | `C2S` | `derived` | [`0x0428-GroupKick.md`](spec/protocol/0x0428-GroupKick.md) |

@@ -13,19 +13,22 @@
 //!
 //! 0x045B GroupTargetMarkerSet and 0x0427's marks set the target marks `Unit:GetTargetMarker` reads.
 //!
-//! Not yet: the member tables (`GetGroupMember`, `GetUnitForGroupMember`), member flags and stats (0x0437, 0x0466),
-//! invites, mentoring, and the requests `GroupLib` sends.
+//! `GroupLib.GetUnitForGroupMember` finds a member's unit through the world's player-unit map; `GroupLib.Invite`
+//! sends 0x0416 GroupInvite and `GroupLib.SetLootRules` 0x042E GroupSetLootRules.
+//!
+//! Not yet: member flags and stats (0x0437, 0x0466), received invites, mentoring, and the other requests `GroupLib`
+//! sends.
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use openstar_wire::{
-    CharacterIdentity, GroupFlagsChanged, GroupInstanceDifficultyChanged, GroupJoined, GroupLeaderChanged, GroupLeft,
-    GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberRemoved,
-    GroupReadyCheckStarted, GroupTargetMarkerSet,
+    CharacterIdentity, GroupFlagsChanged, GroupInstanceDifficultyChanged, GroupInvite, GroupJoined,
+    GroupLeaderChanged, GroupLeft, GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded,
+    GroupMemberRemoved, GroupReadyCheckStarted, GroupSetLootRules, GroupTargetMarkerSet, WString,
 };
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{push_unit, units, ClientRequest, Units};
 
 /// A member's key (`member + 0x10` realm, `+ 0x18` character id).
 pub type Identity = (u16, u64);
@@ -469,6 +472,17 @@ fn member_table(lua: &Lua, g: &Group, m: &Member, n: i64) -> mlua::Result<Table>
     Ok(t)
 }
 
+/// A loot rule argument as `FUN_140743ff0` reads it: a number, or a string that converts to one (`FUN_14005ac80`),
+/// truncated to an int; anything else is 0.
+fn rule_arg(v: &Value) -> i32 {
+    match v {
+        Value::Integer(i) => *i as i32,
+        Value::Number(n) => *n as i32,
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i32),
+        _ => 0,
+    }
+}
+
 /// Reads the primary group.
 fn with_primary<R>(lua: &Lua, f: impl FnOnce(Option<&Group>, Option<Identity>) -> R) -> R {
     match units(lua) {
@@ -558,6 +572,54 @@ impl ApiModule for GroupLib {
                     Some((g, m, n)) => member_table(lua, g, m, n).map(mlua::Value::Table),
                     None => Ok(mlua::Value::Nil),
                 })
+            })?,
+        )?;
+        // 0x140742600: the primary group's member at a 1-based index (as `GetGroupMember` orders them), then its unit
+        // by character identity (`FUN_1403d9500`, 0 for a zero realm or id) pushed by `FUN_140649870`: nil without
+        // a group, a member or a known unit.
+        t.set(
+            "GetUnitForGroupMember",
+            lua.create_function(|lua, idx: f64| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let who =
+                    with_primary(lua, |g, _| g.and_then(|g| member_at(g, idx as i64 - 1)).map(|(_, m, _)| m.identity));
+                let unit = who.filter(|&(realm, id)| realm != 0 && id != 0).and_then(|who| u.unit_of_character(who));
+                match unit {
+                    Some(id) => push_unit(lua, &u, id),
+                    None => Ok(Value::Nil),
+                }
+            })?,
+        )?;
+        // 0x140743ff0: `(eNormalRule, eThresholdRule, eThresholdQuality, eHarvestRule)` -> 0x042E for the primary
+        // group's id (`+0x48`); nothing without one. The writer (`FUN_140083580`) keeps each rule's low 3, 3, 4 and
+        // 2 bits.
+        t.set(
+            "SetLootRules",
+            lua.create_function(|lua, (a, b, c, d): (Value, Value, Value, Value)| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let Some(group_id) = u.groups().primary.as_ref().map(|g| g.id) else { return Ok(()) };
+                u.push_request(ClientRequest::GroupSetLootRules(GroupSetLootRules {
+                    group_id,
+                    loot_rule: (rule_arg(&a) & 0x7) as u8,
+                    threshold_rule: (rule_arg(&b) & 0x7) as u8,
+                    threshold_quality: (rule_arg(&c) & 0xf) as u8,
+                    harvest_rule: (rule_arg(&d) & 0x3) as u8,
+                }));
+                Ok(())
+            })?,
+        )?;
+        // 0x140742950: `(strName[, strRealm])`, each "" when nil or missing -> 0x0416, unless the name is empty. No
+        // group is needed.
+        t.set(
+            "Invite",
+            lua.create_function(|lua, (name, realm): (Option<mlua::LuaString>, Option<mlua::LuaString>)| {
+                let text = |s: Option<mlua::LuaString>| s.map(|s| s.to_string_lossy()).unwrap_or_default();
+                let (name, realm) = (text(name), text(realm));
+                if let (false, Some(u)) = (name.is_empty(), units(lua)) {
+                    let (name, realm) = (WString::from(name.as_str()), WString::from(realm.as_str()));
+                    u.push_request(ClientRequest::GroupInvite(GroupInvite { name, realm }));
+                }
+                Ok(())
             })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "GroupLib")?;

@@ -10,7 +10,10 @@
 //! and its ready timer `+0xc0`) from 0x05CA MatchReady, 0x05C4 MatchReadyInProgress, 0x05CC PendingMemberUpdate,
 //! 0x05BC MatchReadyCancel, 0x05C6 and 0x05E1 QueueResult, with `MatchingGameLib.IsPendingGame`.
 //!
-//! Not yet: entries for the queues and the current match (the `Game.MatchMakingEntry` object, `FUN_14073a540`, and
+//! `MatchingGameLib.IsInPvpGame` reads the current match's game type, and `MatchMakingLib.GetQueuedEntries` lists
+//! the queue entries as `Game.MatchMakingEntry` objects.
+//!
+//! Not yet: entries for the current match (the `Game.MatchMakingEntry` object, `FUN_14073a540`, and
 //! its rows are in `content_finder`, built so far for `ContentFinderLib.GetSuggestedContent` and `MatchMakingLib.GetMatchMakingEntries`), `GetPendingInfo` and
 //! the ready response, the PvP match state, vote kicks, surrenders, replacements and penalties, and the requests `MatchingGameLib` / `MatchMakingLib` send. The chat lines of 0x05DF (text 0x57e58),
 //! 0x05BC (0x57e59) and 0x05E1 (`FUN_1405c42c0`), posted through `FUN_140003890`, the flag at `world + 0x558` they
@@ -24,6 +27,7 @@ use openstar_wire::{
     QueueState,
 };
 
+use crate::content_finder::{is_pvp_type, MatchEntry};
 use crate::ui_event::EventArg;
 
 use crate::module::ApiModule;
@@ -163,6 +167,51 @@ impl Units {
     /// The match state.
     pub fn matching(&self) -> std::cell::Ref<'_, Matching> {
         self.matching.borrow()
+    }
+
+    /// `MatchingGameLib.IsInPvpGame` (`FUN_14076a8c0`): the current match's `MatchingGameMap` row (`+0x108`,
+    /// `FUN_140215240`) has a `MatchingGameType` row (`FUN_140214e00`) whose `MatchType` is PvP (0 or 3..7).
+    pub fn is_in_pvp_game(&self) -> bool {
+        let id = self.matching.borrow().game_map_id;
+        let data = &self.content_finder;
+        let Some(map) = data.maps.iter().find(|m| m.id == id) else { return false };
+        data.types.get(&map.game_type_id).is_some_and(|t| is_pvp_type(t.match_type))
+    }
+
+    /// `MatchMakingLib.GetQueuedEntries([eMatchType])` (`FUN_14076c380`): empty unless queued
+    /// ([`Matching::is_queued`]). Else for that `MatchType`, or every one from 0 to 15 when it is missing or 16, its
+    /// queue entry unless it is the current match's: first, when it has a `MatchingGameType` row id (`+0x38`), an
+    /// entry for that game type (`FUN_14073a490`), then one per queued `MatchingGameMap` row (`FUN_14073a540(L, row,
+    /// 0)`). A row the tables lack gives `None`, which the client still stores at its index (`FUN_1400fb470`), so
+    /// the list has a hole there.
+    pub fn queued_entries(&self, only: Option<u32>) -> Vec<Option<MatchEntry>> {
+        let s = self.matching.borrow();
+        let mut out = Vec::new();
+        if !s.is_queued() {
+            return out;
+        }
+        let data = &self.content_finder;
+        let types: Vec<u32> = match only {
+            Some(t) if t != NO_MATCH_TYPE => vec![t],
+            _ => (0..NO_MATCH_TYPE).collect(),
+        };
+        for t in types {
+            let Some(e) = s.queues.get(&t).filter(|e| !e.current) else { continue };
+            if e.game_type_id != 0 {
+                out.push(data.types.get(&e.game_type_id).map(|g| MatchEntry {
+                    match_type: g.match_type,
+                    veteran: 0,
+                    max_prime_level: 0,
+                    map: None,
+                    game_type: Some(g.clone()),
+                }));
+            }
+            for id in &e.game_map_ids {
+                let map = data.maps.iter().find(|m| m.id == *id);
+                out.push(map.and_then(|m| MatchEntry::from_map(m, &data.types, 0)));
+            }
+        }
+        out
     }
 
     /// 0x05C6 (`FUN_1405c4140`): the match's map; clears the role check and pending game, `MatchJoined`.
@@ -437,6 +486,8 @@ impl ApiModule for MatchingGameLib {
         t.set("IsPendingGame", lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_pending_game)))?)?;
         // 0x14076a950: `+0xa4`.
         t.set("IsRoleCheckActive", lua.create_function(|lua, ()| Ok(with_matching(lua, |s| s.role_check_active)))?)?;
+        // FUN_14076a8c0: the current match is a PvP game; false outside a world.
+        t.set("IsInPvpGame", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.is_in_pvp_game())))?)?;
         crate::catalog::set_library_constants(lua, &t, "MatchingGameLib")?;
         Ok(t)
     }
@@ -459,6 +510,21 @@ impl ApiModule for MatchMakingLib {
         let t = lua.create_table()?;
         // 0x14076c300 / 0x14076c340: `FUN_1405bfa40` / `FUN_1405bfac0` on the manager.
         t.set("IsQueuedForMatching", lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_queued)))?)?;
+        // FUN_14076c380: the queued entries, optionally of one `MatchType` (`luaL_checkinteger` when the argument is
+        // given and not nil).
+        t.set(
+            "GetQueuedEntries",
+            lua.create_function(|lua, only: Option<f64>| {
+                let t = lua.create_table()?;
+                if let Some(u) = units(lua) {
+                    let only = only.map(|n| n as i64 as u32);
+                    for (i, e) in u.queued_entries(only).into_iter().enumerate() {
+                        t.raw_set(i + 1, e)?;
+                    }
+                }
+                Ok(t)
+            })?,
+        )?;
         t.set(
             "IsQueuedAsGroupForMatching",
             lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_queued_as_group)))?,

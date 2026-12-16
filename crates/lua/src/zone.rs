@@ -246,6 +246,12 @@ pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         "GetCurrentZonePvpRules",
         lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.zone_pvp_rules())))?,
     )?;
+    // FUN_140700c70: the player (world `+0x78`) is PvP flagged (`FUN_1403b48b0`, `Units::is_pvp_flagged`); false
+    // with no player.
+    t.set(
+        "IsPvpFlagged",
+        lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.player().is_some_and(|p| u.is_pvp_flagged(p)))))?,
+    )?;
     // FUN_140701090: with a player not forced into PvP, 0x0173 asks to unflag (false) when the player is flagged
     // and no unflag countdown runs, and to flag (or cancel the countdown) otherwise.
     // **PROVISIONAL:** two more gates are not modelled and taken as passing: the player unit's `+0x2ac` being 0,

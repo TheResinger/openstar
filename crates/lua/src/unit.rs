@@ -531,6 +531,10 @@ pub enum ClientRequest {
     SetCostumeIndex(openstar_wire::SetActiveCostumeIndex),
     /// 0x0857, from `CraftingLib.LearnTradeskill` (`FUN_140593db0`).
     TradeskillLearn(openstar_wire::TradeskillLearn),
+    /// 0x0416, from `GroupLib.Invite` (`FUN_140742950`).
+    GroupInvite(openstar_wire::GroupInvite),
+    /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
+    GroupSetLootRules(openstar_wire::GroupSetLootRules),
 }
 
 impl Units {

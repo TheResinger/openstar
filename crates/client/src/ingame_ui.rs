@@ -338,6 +338,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::QuestTrack(m) => net.send(&m),
         ClientRequest::SetCostumeIndex(m) => net.send(&m),
         ClientRequest::TradeskillLearn(m) => net.send(&m),
+        ClientRequest::GroupInvite(m) => net.send(&m),
+        ClientRequest::GroupSetLootRules(m) => net.send(&m),
     }
 }
 
