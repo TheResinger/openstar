@@ -661,6 +661,35 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("GetSpell", 0x140680ec0),
 ];
 
+/// Appends to `t` one `{ tHexes = { Vector2, ... }, tIndicator = Vector3 }` per `WorldLocation2` ID with a row, in
+/// order: the hexes within the location's `radius` of its position (`FUN_140449b10`) and the position, leaving out a
+/// location with no hexes. The map-region loop `FUN_14067cfd0` and `FUN_14068a500` share; the callers have
+/// already kept only the locations [`Units::location_in_world`]. PROVISIONAL: the client's `Vector2`
+/// (`FUN_1400fa180`) is userdata; here it is a table `{ x, y }`, as no `Vector2` library is built.
+pub(crate) fn push_map_regions(lua: &Lua, u: &Units, t: &mlua::Table, locations: Vec<u32>) -> mlua::Result<()> {
+    let new_vector3: mlua::Function = lua.globals().get::<mlua::Table>("Vector3")?.get("New")?;
+    for l in locations {
+        let Some(loc) = u.path_data().world_locations.get(&l).copied() else { continue };
+        let hexes = crate::map_zone::hexes_within(loc.position, loc.radius);
+        if hexes.is_empty() {
+            continue;
+        }
+        let list = lua.create_table()?;
+        for (x, y) in hexes {
+            let v = lua.create_table()?;
+            v.set("x", x as f32)?;
+            v.set("y", y as f32)?;
+            list.raw_push(v)?;
+        }
+        let region = lua.create_table()?;
+        region.set("tHexes", list)?;
+        let [px, py, pz] = loc.position;
+        region.set("tIndicator", new_vector3.call::<Value>((px, py, pz))?)?;
+        t.raw_push(region)?;
+    }
+    Ok(())
+}
+
 impl UserData for LuaPathMission {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // FUN_140678590: both missions with the same ID.
@@ -681,26 +710,7 @@ impl UserData for LuaPathMission {
                 return Ok(t);
             }
             let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
-            let new_vector3: mlua::Function = lua.globals().get::<mlua::Table>("Vector3")?.get("New")?;
-            for l in u.mission_locations(id, world, false)? {
-                let Some(loc) = u.path_data().world_locations.get(&l).copied() else { continue };
-                let hexes = crate::map_zone::hexes_within(loc.position, loc.radius);
-                if hexes.is_empty() {
-                    continue;
-                }
-                let list = lua.create_table()?;
-                for (x, y) in hexes {
-                    let v = lua.create_table()?;
-                    v.set("x", x as f32)?;
-                    v.set("y", y as f32)?;
-                    list.raw_push(v)?;
-                }
-                let region = lua.create_table()?;
-                region.set("tHexes", list)?;
-                let [px, py, pz] = loc.position;
-                region.set("tIndicator", new_vector3.call::<Value>((px, py, pz))?)?;
-                t.raw_push(region)?;
-            }
+            push_map_regions(lua, &u, &t, u.mission_locations(id, world, false)?)?;
             Ok(t)
         });
         // FUN_14067b7c0: the ID, 0 for anything else.

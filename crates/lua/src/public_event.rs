@@ -12,7 +12,9 @@
 //! `PublicEvent.tbl` row (`DAT_140c65988 + 0x10`) whose `liveEventIdLifetime` (`+0x24`) is not a `LiveEvent.tbl`
 //! row with flag 0x8 (`+0x0c`). **PROVISIONAL**: the two events fire only for ids with a `PublicEvent.tbl` row.
 //!
-//! Not yet: the `PublicEvent` object's methods (`FUN_140432c80` pushes it), objectives, stats, timers, votes, and the
+//! `PublicEvent:GetObjectives` and `GetMapRegions` serve the events not joined (see each).
+//!
+//! Not yet: the `PublicEvent` object's other methods (`FUN_140432c80` pushes it), objectives, stats, timers, votes, and the
 //! events the client fires (`PublicEventStart`, `PublicEventLeave`, `PublicEventEnd`, ...).
 
 use std::collections::BTreeMap;
@@ -39,6 +41,8 @@ pub struct PublicEventTables {
     /// `PublicEvent.tbl` ids, with whether their `liveEventIdLifetime` is a `LiveEvent.tbl` row with flag 0x8
     /// (left out of `GetActivePublicEventList`).
     pub events: std::collections::HashMap<u32, bool>,
+    /// `PublicEvent.tbl` `worldLocation2Id` (`row + 0x14`) by id, for the rows that have one.
+    pub locations: std::collections::HashMap<u32, u32>,
 }
 
 impl Units {
@@ -120,6 +124,28 @@ impl UserData for LuaPublicEvent {
                 "PublicEvent:GetObjectives is not implemented for a joined event (client FUN_140689a50)",
             ))
         });
+        // FUN_14068a500: `{ { tHexes = { Vector2, ... }, tIndicator = Vector3 }, ... }` over the event's locations
+        // (see `path_episode::push_map_regions`), keeping those in this world that share the player's phases (the
+        // same test as `Units::location_in_world`). Empty without a player. An event the player has not joined
+        // uses its row's `worldLocation2Id`; a joined one reads the client manager's event (`FUN_140498a40`,
+        // vtable `+0x158`), whose location list is not kept yet, so it raises an error.
+        m.add_function("GetMapRegions", |lua, this: Value| {
+            let t = lua.create_table()?;
+            let (Some(e), Some(u)) = (event_of(&this), units(lua)) else { return Ok(t) };
+            if u.player().is_none() {
+                return Ok(t);
+            }
+            if u.public_events().contains_key(&e.0) {
+                return Err(mlua::Error::runtime(
+                    "PublicEvent:GetMapRegions is not implemented for a joined event (client FUN_14068a500)",
+                ));
+            }
+            let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let locations = u.public_event_tables.locations.get(&e.0).copied().into_iter();
+            let locations = locations.filter(|&l| u.location_in_world(world, l)).collect();
+            crate::path_episode::push_map_regions(lua, &u, &t, locations)?;
+            Ok(t)
+        });
         for &(name, addr) in PUBLIC_EVENT_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("PublicEvent:{name} is not implemented (client FUN_{addr:x})")))
@@ -141,7 +167,6 @@ const PUBLIC_EVENT_NOT_BUILT: &[(&str, u64)] = &[
     ("GetTeamCount", 0x140689fd0),
     ("GetMapZone", 0x14068a090),
     ("GetLocations", 0x14068a1a0),
-    ("GetMapRegions", 0x14068a500),
     ("ShowHintArrow", 0x14068ad40),
     ("GetTrackedUnits", 0x14068adb0),
     ("GetLiveStats", 0x14068afb0),
