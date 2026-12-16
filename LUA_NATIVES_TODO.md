@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 477 of 1006 library natives built; 411 of the 730 the stock addons name.
+**Coverage:** 482 of 1006 library natives built; 416 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -31,16 +31,11 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.GetWarplotMaintenanceCost` | `FUN_140737060` | 4 | Housing |
 | `PetCustomizationLib.GetCustomization` | `FUN_1406f3cc0` | 4 | MountCustomization |
 | `PublicEventObjective.is` | `FUN_140687b80` | 4 | ZoneMap |
-| `AccountItemLib.GetMaxEntitlementCount` | `FUN_1404e4fb0` | 3 | Costumes, MarketplaceAuction, MarketplaceCommodity |
-| `AccountItemLib.GetStaticRewardPropertyValueForTier` | `FUN_1404e78d0` | 3 | WelcomeWindow |
 | `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
 | `Contract.is` | `FUN_1406a2d00` | 3 | Contracts |
 | `CraftingLib.GetEngravingInfo` | `FUN_14059d130` | 3 | Runecrafting |
 | `GameLib.GetRewardRotation` | `FUN_140709210` | 3 | MatchMaker |
-| `GameLib.GetSpellThresholdTimePrcntDone` | `FUN_1406fad90` | 3 | CastBar |
-| `GameLib.OpenStore` | `FUN_140708680` | 3 | InterfaceMenuList |
 | `GameLib.SearchRelationshipStatusByCharacterName` | `FUN_1406f9fe0` | 3 | ContextMenuPlayer |
-| `GameLib.SupportStuck` | `FUN_140700450` | 3 | Stuck |
 | `HousingLib.GetCommunityRenameCosts` | `FUN_1407379f0` | 3 | Housing |
 | `HousingLib.GetDecorColorInfo` | `FUN_140732910` | 3 | Housing |
 | `HousingLib.GetRemodelGroundList` | `FUN_1407356f0` | 3 | Housing |
@@ -70,6 +65,11 @@ The unbuilt natives the stock addons name most often.
 | `Apollo.DPF` | `FUN_14011e190` | 2 | GroupFrame |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
 | `Apollo.SuspendAddon` | `FUN_14013ba70` | 2 | ErrorDialog |
+| `ChallengesLib.GetRewardTrackInfo` | `FUN_140711220` | 2 | Challenges |
+| `CommodityOrder.newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
+| `CommodityOrder.newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
+| `CommunicatorLib.CallbackLastContact` | `FUN_140757980` | 2 | Datachron, HUDAlerts |
+| `CommunicatorLib.GetPathMissionDelivered` | `FUN_140757850` | 2 | CommDisplay, Datachron |
 
 ---
 
@@ -104,7 +104,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
 | [ ] | `UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 
-### AccountItemLib  (15/32 built)
+### AccountItemLib  (17/32 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -116,7 +116,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetCharacterEntitlement` | `FUN_1404e4cf0` |  |  |
 | [ ] | `GetCharacterEntitlements` | `FUN_1404e4af0` | 1 | Character |
 | [x] | `GetEntitlementCount` | `FUN_1404e4ea0` | 13 | AccountInventory, Challenges, Character, Costumes, CraftingGrid, MarketplaceAuction, +4 |
-| [ ] | `GetMaxEntitlementCount` | `FUN_1404e4fb0` | 3 | Costumes, MarketplaceAuction, MarketplaceCommodity |
+| [x] | `GetMaxEntitlementCount` | `FUN_1404e4fb0` | 3 | Costumes, MarketplaceAuction, MarketplaceCommodity |
 | [ ] | `GetInstantEventCount` | `FUN_1404e5580` |  |  |
 | [x] | `GetAccountCurrency` | `FUN_1404e5640` | 26 | CharacterCustomization, ChatLog, Costumes, Death, GuildRegistration, InterfaceMenuList, +8 |
 | [x] | `GetLoginDays` | `FUN_1404e62b0` | 1 | WelcomeWindow |
@@ -131,7 +131,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetPlayerRewardProperty` | `FUN_1404e7500` | 12 | Character, ContextMenuPlayer, Mail, MarketplaceAuction, MarketplaceCommodity, MarketplaceListings, +1 |
 | [x] | `GetStaticRewardPropertyForTier` | `FUN_1404e7650` | 9 | MarketplaceAuction, MarketplaceCommodity, MarketplaceListings |
 | [ ] | `GetPlayerRewardPropertyValue` | `FUN_1404e7820` |  |  |
-| [ ] | `GetStaticRewardPropertyValueForTier` | `FUN_1404e78d0` | 3 | WelcomeWindow |
+| [x] | `GetStaticRewardPropertyValueForTier` | `FUN_1404e78d0` | 3 | WelcomeWindow |
 | [ ] | `GetRewardPropertyName` | `FUN_1404e7a00` | 2 | PrimalMatrix |
 | [x] | `GetPremiumSystem` | `FUN_1404e7af0` | 17 | Challenges, ContextMenuPlayer, Crafting, CraftingGrid, GuildBank, GuildRegistration, +10 |
 | [x] | `GetPremiumTier` | `FUN_1404e7b30` | 7 | Inventory, MarketplaceAuction, MarketplaceCommodity, SupplySatchel, WelcomeWindow, XPBar |
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (174/241 built)
+### GameLib  (177/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -746,7 +746,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetInteractiveUnit` | `FUN_1406f8cc0` |  |  |
 | [x] | `GetNumBankBagSlots` | `FUN_1406f8cf0` | 2 | BankViewer, RealmBankViewer |
 | [x] | `GetNumInventoryBagSlots` | `FUN_1406f8d40` |  |  |
-| [ ] | `GetSpellThresholdTimePrcntDone` | `FUN_1406fad90` | 3 | CastBar |
+| [x] | `GetSpellThresholdTimePrcntDone` | `FUN_1406fad90` | 3 | CastBar |
 | [x] | `CanRepairAll` | `FUN_1406f8d90` |  |  |
 | [x] | `GetRepairAllCost` | `FUN_1406f8e80` | 4 | Vendor |
 | [x] | `GetDyeUnlockLevel` | `FUN_1406f9b60` |  |  |
@@ -810,7 +810,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `AssignMasterLoot` | `FUN_140700b30` | 1 | MasterLoot |
 | [x] | `GetErrorCategories` | `FUN_1406ffbf0` | 1 | ErrorDialog |
 | [ ] | `ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
-| [ ] | `SupportStuck` | `FUN_140700450` | 3 | Stuck |
+| [x] | `SupportStuck` | `FUN_140700450` | 3 | Stuck |
 | [x] | `GetStuckCooldowns` | `FUN_140700480` | 2 | Stuck |
 | [ ] | `GetCCStateStunTimeRemaining` | `FUN_140700c30` | 1 | CrowdControlGameplay |
 | [x] | `IsPvpFlagged` | `FUN_140700c70` | 4 | ContextMenuPlayer, Nameplates, TargetFrame, ToolTips |
@@ -885,7 +885,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `InitiatePTRCharacterCopy` | `FUN_140707d80` |  |  |
 | [x] | `SetInteractHintArrowObject` | `FUN_140707eb0` | 14 | Challenges, ContractTracker, ObjectiveTracker, PathTracker, PubliceventTracker, QuestTracker, +1 |
 | [x] | `GetInteractHintArrowObject` | `FUN_140708120` | 7 | Challenges, ContractTracker, PathTracker, PubliceventTracker, QuestTracker |
-| [ ] | `OpenStore` | `FUN_140708680` | 3 | InterfaceMenuList |
+| [x] | `OpenStore` | `FUN_140708680` | 3 | InterfaceMenuList |
 | [ ] | `OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
 | [x] | `OpenAccountInventory` | `FUN_1407086c0` | 1 | AccountInventory |
 | [ ] | `IsPrivilegeRestricted` | `FUN_140708710` | 1 | Mail |
