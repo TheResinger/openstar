@@ -168,7 +168,7 @@ pub use account_item::AccountItemLib;
 pub use account_inventory::{AccountItemRow, AccountItemTables, EntitlementRow};
 pub use path::PlayerPathLib;
 pub use group::GroupLib;
-pub use matching::{MatchMakingLib, MatchingGameLib};
+pub use matching::{MatchMakingLib, MatchingGameLib, PenalizedParty, SurrenderCooldown};
 pub use public_event::{PublicEventLib, PublicEventsLib};
 pub use storefront::StorefrontLib;
 pub use ability_book::AbilityBookLib;

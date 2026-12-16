@@ -578,6 +578,10 @@ pub enum ClientRequest {
     ScanBotAction(openstar_wire::ScanBotAction),
     /// 0x0831, from `GameLib.SupportStuck` (`FUN_140700450` -> `FUN_14053bcc0`).
     SupportStuck(openstar_wire::SupportStuck),
+    /// 0x05DA, from `MatchingGameLib.LeaveGame` (`FUN_14076a9f0`).
+    LeaveGame(openstar_wire::LeaveGame),
+    /// 0x05D3, from `MatchingGameLib.InitiateVoteToSurrender` (`FUN_14076a7a0` -> `FUN_1405c1480`).
+    MatchVoteSurrenderInitiate(openstar_wire::MatchVoteSurrenderInitiate),
 }
 
 impl Units {

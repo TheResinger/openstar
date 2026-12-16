@@ -18,6 +18,9 @@
 //! `SetRoleDPS` / `SetRoleHealer` / `SetRoleTank`, `AcceptMentoring` and `CancelMentoring` send 0x0428, 0x0446,
 //! 0x042B, 0x0408, 0x043E and 0x043B.
 //!
+//! 0x0436 GroupMemberMatchPenalties sets a member's matchmaking penalties, which
+//! `MatchMakingLib.GetPenalizedPartyMembers` (`matching`) reads.
+//!
 //! Not yet: member flags and stats (0x0437, 0x0466), received invites, the mentoring state (0x0441), and the other
 //! requests `GroupLib` sends.
 
@@ -25,8 +28,9 @@ use mlua::{Lua, Table, Value};
 use openstar_wire::{
     CharacterIdentity, GroupAcceptMentoring, GroupCancelMentoring, GroupFlagsChanged, GroupInstanceDifficultyChanged,
     GroupInvite, GroupJoined, GroupKick, GroupLeaderChanged, GroupLeave, GroupLeft, GroupLootRulesChanged,
-    GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberRemoved, GroupPromote, GroupReadyCheckStarted,
-    GroupSetLootRules, GroupSetMemberFlags, GroupTargetMarkerSet, ItemCharacterIdentity, WString,
+    GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberMatchPenalties, GroupMemberRemoved, GroupPromote,
+    GroupReadyCheckStarted, GroupSetLootRules, GroupSetMemberFlags, GroupTargetMarkerSet, ItemCharacterIdentity,
+    WString,
 };
 
 use crate::module::ApiModule;
@@ -76,6 +80,8 @@ pub struct Member {
     pub class_id: u32,
     pub level: u32,
     pub path: u32,
+    /// `member + 0x134..+0x170`: the member's matchmaking penalty per `MatchType` in ms (0x0436), 0 until sent.
+    pub penalties_ms: [u32; 16],
 }
 
 impl Member {
@@ -90,6 +96,7 @@ impl Member {
             class_id: m.info.class_id.into(),
             level: m.info.level.into(),
             path: m.info.path.into(),
+            penalties_ms: [0; 16],
         }
     }
 }
@@ -279,6 +286,18 @@ impl Units {
         if primary {
             self.fire("Group_Add", vec![EventArg::Str(m.member.info.name.to_string_lossy())]);
         }
+    }
+
+    /// 0x0436 (`FUN_1406029b0`): the member's matchmaking penalties (`member + 0x134..+0x170`), in the primary or
+    /// secondary group the id names; `MatchingPenaltyUpdated` when the member was found.
+    pub(crate) fn group_member_match_penalties(&self, m: &GroupMemberMatchPenalties) {
+        {
+            let mut groups = self.groups.borrow_mut();
+            let Some((g, _)) = groups.by_id(m.group_id) else { return };
+            let Ok(i) = g.find((m.member.realm_id, m.member.character_id)) else { return };
+            g.members[i].penalties_ms = m.penalties_ms;
+        }
+        self.fire("MatchingPenaltyUpdated", Vec::new());
     }
 
     /// 0x0450 (`FUN_1406027e0`): removes the member; for the primary, `Group_Remove(strName, eReason)`.
