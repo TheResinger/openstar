@@ -110,9 +110,10 @@ pub struct PathData {
     /// (types 4-7, 0x11), `collectQuantity` (0x12), `missionCount` (0x13, 0x15), the checklist, objective or
     /// slot texts that are not empty (0x14, 0x17, 0x19) or the nonzero sheriff quests (0x1a).
     pub needed: HashMap<(u32, u32), u32>,
-    /// `PathSoldierEvent.tbl`: `pathSoldierEventType` (`+0x04`) by `ID`, through the soldier event manager
-    /// (`DAT_140c65958 + 0x28`, an object per row with the row at `+0x98`, `FUN_140616f80` / `FUN_1406161f0`).
-    pub soldier_event_type: HashMap<u32, u32>,
+    /// `PathSoldierEvent.tbl` rows with their `PathSoldierEventWave.tbl` waves by `ID`, through the soldier event
+    /// manager (`DAT_140c65958 + 0x28`, an object per row with the row at `+0x98`, `FUN_140616f80` /
+    /// `FUN_1406161f0`).
+    pub soldier_events: HashMap<u32, crate::soldier_event::SoldierEventRow>,
     /// `PathScientistCreatureInfo.tbl`: `scientistCreatureTypeEnum` (`+0x34`) by `ID`.
     pub scientist_creature_type: HashMap<u32, u32>,
     /// `WorldLocation2.tbl` by `ID`.
@@ -318,8 +319,9 @@ impl Units {
         self.path_episodes.borrow().episodes.get(&row.episode)?.get(&mission).copied()
     }
 
-    /// `FUN_14056b410` (the mission's vtable `+0xd0`): `None` without a record. Errors for the types whose state
-    /// needs what is not kept (type 0: the manager's set at `+0x68`; 0x12: the mission's `PEMP` component).
+    /// `FUN_14056b410` (the mission's vtable `+0xd0`): `None` without a record. A holdout (type 0, vtable `+0xd8` at
+    /// `0x14056c100`) is 3 while the path manager's active set holds its `objectId`, else 2. Errors for type 0x12,
+    /// whose state needs the mission's `PEMP` component (vtable `+0xe0`, `FUN_14056c170`), not kept.
     fn mission_state(&self, mission: u32) -> mlua::Result<Option<u32>> {
         let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
             return Ok(None);
@@ -328,7 +330,14 @@ impl Units {
             return Ok(Some(STATE_COMPLETE));
         }
         Ok(Some(match row.mission_type {
-            0 | 0x12 => {
+            0 => {
+                if self.is_holdout_active(row.object_id) {
+                    3
+                } else {
+                    2
+                }
+            }
+            0x12 => {
                 return Err(mlua::Error::runtime(format!(
                     "the state of path mission {mission} (type {}) is not implemented (client FUN_14056b410)",
                     row.mission_type
@@ -401,7 +410,7 @@ impl Units {
         let Some(row) = self.path_data.mission(mission) else { return -1 };
         let d = &self.path_data;
         let found = match row.mission_type {
-            0 => d.soldier_event_type.get(&row.object_id),
+            0 => d.soldier_events.get(&row.object_id).map(|e| &e.kind),
             2 | 0xe => d.scientist_creature_type.get(&row.object_id),
             5 | 6 => d.soldier_activate.get(&row.object_id),
             _ => None,
@@ -683,7 +692,7 @@ fn mission_state(lua: &Lua, this: &Value) -> mlua::Result<Option<(std::rc::Rc<Un
 ///
 /// `GetSettlerScoutInfo` adds `strButton`, the node's `localizedTextIdSettlerButton` or text 0x20e19 "Place". The
 /// type is checked before the state here: for any other type the client answers nil whatever the state, and the
-/// state of some types (0, 0x12) is not kept.
+/// state of type 0x12 is not kept.
 fn node_info(lua: &Lua, this: &Value, scout: bool) -> mlua::Result<Value> {
     let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(Value::Nil) };
     let Some(id) = mission_of(this) else { return Ok(Value::Nil) };
@@ -958,22 +967,17 @@ impl UserData for LuaPathMission {
             let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
             Ok(f64::from(u.mission_distance(id, world)?))
         });
-        // FUN_140680e30: nil without a record or for a mission that is not a holdout (type 0); a holdout in state 2
-        // or more gives its `SoldierEvent` (the soldier event manager's object, `FUN_140617410`, its `+0x98`), which
-        // is not built. A holdout's state itself raises an error ([`Units::mission_state`]).
+        // FUN_140680e30: the holdout's `Game.SoldierEvent` (the soldier event manager's object, `FUN_140617410`, its
+        // row `+0x98`) for a held type-0 mission in state 2 or more; nil otherwise.
         m.add_function("GetSoldierHoldout", |lua, this: Value| {
             let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(Value::Nil) };
             let Some(id) = mission_of(&this) else { return Ok(Value::Nil) };
-            let holdout = u.path_data().mission(id).is_some_and(|r| r.mission_type == 0);
-            if u.mission_record(id).is_none() || !holdout {
+            let Some(row) = u.path_data().mission(id).filter(|r| r.mission_type == 0) else { return Ok(Value::Nil) };
+            let event = row.object_id;
+            if u.mission_state(id)?.is_none_or(|s| s < 2) || u.soldier_event(event).is_none() {
                 return Ok(Value::Nil);
             }
-            if u.mission_state(id)?.is_some_and(|s| s >= 2) {
-                return Err(mlua::Error::runtime(
-                    "PathMission:GetSoldierHoldout's SoldierEvent object is not implemented (client FUN_140617410)",
-                ));
-            }
-            Ok(Value::Nil)
+            Ok(Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(event))?))
         });
         // FUN_14067c220: the record's complete flag (vtable `+0x38`), false without a record.
         m.add_function("IsComplete", |lua, this: Value| {

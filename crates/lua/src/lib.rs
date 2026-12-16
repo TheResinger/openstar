@@ -78,6 +78,7 @@ pub mod guild;
 pub mod resource_conversion;
 pub mod reward_track;
 pub mod mail;
+pub mod soldier_event;
 mod stored;
 pub mod live_event;
 pub mod content_finder;

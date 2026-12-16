@@ -408,6 +408,8 @@ pub struct Units {
     pub(crate) class_names: HashMap<u32, crate::player_info::ClassNames>,
     /// The player's path episodes and the current one (`path_episode`).
     pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
+    /// The soldier holdouts' statuses and the active set (`soldier_event`).
+    pub(crate) soldier_events: RefCell<crate::soldier_event::SoldierEvents>,
     /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl` (`quest_log`).
     pub(crate) quest_data: crate::quest_log::QuestData,
     /// The quest log and its episodes (`quest_log`).
@@ -704,6 +706,7 @@ impl Units {
             generic_unlocks: RefCell::default(),
             class_names: HashMap::new(),
             path_episodes: RefCell::default(),
+            soldier_events: RefCell::default(),
             quest_data: Default::default(),
             quest_log: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),

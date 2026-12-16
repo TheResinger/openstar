@@ -54,6 +54,10 @@ pub enum EventArg {
     ChatChannel(u32, u64),
     /// A `Game.PetCustomization`: (pet type, pet id).
     PetCustomization(u32, u32),
+    /// A `Game.PathMission` (`PathMission.tbl` id).
+    PathMission(u32),
+    /// A `Game.SoldierEvent` (`PathSoldierEvent.tbl` id).
+    SoldierEvent(u32),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -92,6 +96,10 @@ impl EventArg {
             }
             EventArg::PetCustomization(pet_type, pet_id) => {
                 Value::UserData(lua.create_userdata(crate::collectibles::LuaPetCustomization { pet_type, pet_id })?)
+            }
+            EventArg::PathMission(id) => Value::UserData(lua.create_userdata(crate::path_episode::LuaPathMission(id))?),
+            EventArg::SoldierEvent(id) => {
+                Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)
             }
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;

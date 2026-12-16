@@ -2005,8 +2005,37 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
     }
     let soldier_event = "ClientData://DB/PathSoldierEvent.tbl";
     if let Some(t) = table(fs, soldier_event) {
-        if let Some([id, kind]) = columns(&t, soldier_event, ["ID", "pathSoldierEventType"]) {
-            data.soldier_event_type = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+        let names = ["ID", "pathSoldierEventType", "maxTimeBetweenWaves", "maxEventTime", "towerDefenseBuildTimeMS",
+            "initialSpawnTime"];
+        if let Some([id, kind, between, event, build, spawn]) = columns(&t, soldier_event, names) {
+            data.soldier_events = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::soldier_event::SoldierEventRow {
+                        kind: t.u32(r, kind),
+                        max_time_between_waves: t.u32(r, between),
+                        max_event_time: t.u32(r, event),
+                        tower_defense_build_time: t.u32(r, build),
+                        initial_spawn_time: t.u32(r, spawn),
+                        waves: Vec::new(),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    // `FUN_140616f80`: each wave row joins its event's wave map, keyed by `waveIndex` (`FUN_140617640`).
+    let soldier_wave = "ClientData://DB/PathSoldierEventWave.tbl";
+    if let Some(t) = table(fs, soldier_wave) {
+        if let Some([event, index]) = columns(&t, soldier_wave, ["pathSoldierEventId", "waveIndex"]) {
+            for r in 0..t.row_count {
+                if let Some(e) = data.soldier_events.get_mut(&t.u32(r, event)) {
+                    e.waves.push(t.u32(r, index));
+                }
+            }
+            for e in data.soldier_events.values_mut() {
+                e.waves.sort_unstable();
+                e.waves.dedup();
+            }
         }
     }
     if let Some(t) = table(fs, PATH_EXPLORER_ACTIVATE) {
