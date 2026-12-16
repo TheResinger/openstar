@@ -378,6 +378,8 @@ impl Session {
             }
             match self.net.events.recv_timeout(Duration::from_millis(200)) {
                 Ok(NetEvent::Status(Status::InWorld)) => {
+                    // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
+                    self.units.communicator_world_ready();
                     println!(
                         "in world {} at {} (unit {})",
                         self.world_id,
@@ -398,6 +400,10 @@ impl Session {
     fn on_event(&mut self, ev: NetEvent) -> anyhow::Result<()> {
         match ev {
             NetEvent::Status(Status::Failed(e)) => anyhow::bail!("session failed: {e}"),
+            NetEvent::Status(Status::InWorld) => {
+                // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
+                self.units.communicator_world_ready();
+            }
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
             NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
@@ -415,6 +421,7 @@ impl Session {
                 );
                 self.world_id = cw.world_id;
                 self.info.world_id.set(cw.world_id);
+                self.units.set_current_world(cw.world_id);
                 self.position = cw.position;
                 self.yaw = cw.yaw;
                 self.sent_yaw = Some(cw.yaw);

@@ -250,6 +250,7 @@ impl App {
                     // No server: the in-game UI starts with the world, with no player unit.
                     let game = ingame_ui::GameState::new(app.vfs.as_ref());
                     game.info.world_id.set(id as u32);
+                    game.units.set_current_world(id as u32);
                     game.info.loaded.set(true);
                     if let Some(ch) = app.login.selected.and_then(|id| app.login.characters.iter().find(|c| c.id == id)) {
                         *game.info.character_name.borrow_mut() = ch.name.clone();

@@ -135,6 +135,7 @@ const PATH_SCIENTIST_DATACUBE_DISCOVERY: &str = "ClientData://DB/PathScientistDa
 const PATH_EXPLORER_ACTIVATE: &str = "ClientData://DB/PathExplorerActivate.tbl";
 const FACTION2: &str = "ClientData://DB/Faction2.tbl";
 const FACTION2_RELATIONSHIP: &str = "ClientData://DB/Faction2Relationship.tbl";
+const COMMUNICATOR_MESSAGES: &str = "ClientData://DB/CommunicatorMessages.tbl";
 
 /// The creature stat tables, or `None` (with a warning) if one does not load.
 fn creature_stats(fs: &FileSystem, creature: &Tbl) -> Option<CreatureStats> {
@@ -250,6 +251,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
     let mut costume_tables = openstar_lua::costume::CostumeTables::default();
+    let mut communicator = openstar_lua::communicator::CommunicatorData::default();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
@@ -309,6 +311,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
                 }
+                communicator = communicator_tables(fs, &text, creature2.as_ref());
                 for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT, openstar_lua::recall::BIND_POINT_TEXT, openstar_lua::path_episode::SCOUT_PLACE_TEXT] {
                     ui_texts.insert(id, text(id));
                 }
@@ -340,6 +343,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in guild_texts.chain(other_texts).chain(presence_texts) {
                     ui_texts.insert(id, text(id));
                 }
+                // 0x073A's texts name any `LocalizedText` id, so the communicator keeps the language file.
+                let lang = std::rc::Rc::new(lang);
+                communicator = communicator.with_text(std::rc::Rc::new(move |id| lang.get(id)));
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
@@ -446,6 +452,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             )
             .with_content_finder(content_finder)
             .with_property_rows(property_rows)
+            .with_communicator(communicator)
     });
     let units = match fs.and_then(factions) {
         Some(f) => units.with_factions(f),
@@ -2178,6 +2185,102 @@ fn level_up_unlock_type_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> O
 fn creature_name_texts(t: &Tbl, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
     let Some([id, name]) = columns(t, CREATURE2, ["ID", "localizedTextIdName"]) else { return HashMap::new() };
     (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `CommunicatorMessages.tbl` with its texts, and each quest's givers and receivers from `Creature2.tbl`
+/// `questIdGiven00..24` / `questIdReceive00..24` (`openstar_lua::communicator`).
+fn communicator_tables(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+    creature2: Option<&Tbl>,
+) -> openstar_lua::communicator::CommunicatorData {
+    use openstar_lua::communicator::{CommRow, CommunicatorData};
+    let mut givers: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut receivers: HashMap<u32, Vec<u32>> = HashMap::new();
+    if let Some(c) = creature2 {
+        let given: Option<[usize; 25]> = numbered_columns(c, CREATURE2, "questIdGiven");
+        let received: Option<[usize; 25]> = numbered_columns(c, CREATURE2, "questIdReceive");
+        if let (Some([id]), Some(given), Some(received)) = (columns(c, CREATURE2, ["ID"]), given, received) {
+            for r in 0..c.row_count {
+                let creature = c.u32(r, id);
+                for (cols, out) in [(&given, &mut givers), (&received, &mut receivers)] {
+                    for &col in cols {
+                        let quest = c.u32(r, col);
+                        if quest != 0 {
+                            out.entry(quest).or_default().push(creature);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let Some(t) = table(fs, COMMUNICATOR_MESSAGES) else { return CommunicatorData::new([], givers, receivers) };
+    let Some(c) = columns(
+        &t,
+        COMMUNICATOR_MESSAGES,
+        [
+            "ID",
+            "localizedTextIdMessage",
+            "delay",
+            "flags",
+            "creatureId",
+            "worldId",
+            "worldZoneId",
+            "minLevel",
+            "maxLevel",
+            "quest00",
+            "quest01",
+            "quest02",
+            "state00",
+            "state01",
+            "state02",
+            "factionId",
+            "raceId",
+            "classId",
+            "factionIdReputation",
+            "reputationMin",
+            "reputationMax",
+            "questIdDelivered",
+            "prerequisiteId",
+            "displayDuration",
+            "communicatorMessagesIdNext",
+            "communicatorPortraitPlacementEnum",
+            "communicatorOverlayEnum",
+            "communicatorBackgroundEnum",
+        ],
+    ) else {
+        return CommunicatorData::new([], givers, receivers);
+    };
+    let rows = (0..t.row_count).map(|r| {
+        let v = |i: usize| t.u32(r, c[i]);
+        CommRow {
+            id: v(0),
+            text: text(v(1)),
+            delay: v(2),
+            flags: v(3),
+            creature: v(4),
+            world: v(5),
+            zone: v(6),
+            min_level: v(7),
+            max_level: v(8),
+            quests: [v(9), v(10), v(11)],
+            states: [v(12), v(13), v(14)],
+            faction: v(15),
+            race: v(16),
+            class: v(17),
+            reputation_faction: v(18),
+            reputation_min: v(19),
+            reputation_max: v(20),
+            quest_delivered: v(21),
+            prerequisite: v(22),
+            display_duration: v(23),
+            next: v(24),
+            portrait: v(25),
+            overlay: v(26),
+            background: v(27),
+        }
+    });
+    CommunicatorData::new(rows, givers, receivers)
 }
 
 /// `PathLevel.tbl` per `pathTypeEnum`: `(pathXP, pathLevel)` in table order (`FUN_140491d60` searches them).
