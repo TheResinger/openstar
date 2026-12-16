@@ -363,6 +363,8 @@ pub struct Units {
     pub(crate) mail: RefCell<crate::mail::Inbox>,
     /// The store manager's flags (`storefront`).
     pub(crate) store: crate::storefront::StoreCell,
+    /// The store link `StorefrontLib.OpenLink` opened (`crate::storefront`), until the host takes it.
+    pub(crate) store_open: Cell<Option<i32>>,
     /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
     pub(crate) daily_login: crate::daily_login::DailyLoginCell,
     pub(crate) daily_login_rewards: Vec<crate::daily_login::DailyLoginRewardRow>,
@@ -422,6 +424,8 @@ pub struct Units {
     pub(crate) static_reward_tables: crate::reward_property::StaticRewardTables,
     /// The active costume slot, 0-based, -1 for none (`world + 0xa40`, `crate::costume`).
     pub(crate) costume_index: Cell<i32>,
+    /// The Holo-Wardrobe's unlocked items and change cooldown (`crate::costume`).
+    pub(crate) wardrobe: RefCell<crate::costume::Wardrobe>,
     /// The guild list (`DAT_140c7de18`, `crate::guild`).
     pub(crate) guilds: RefCell<crate::guild::Guilds>,
     /// 0x010E's owned residence and privacy flags (`crate::housing`).
@@ -521,6 +525,8 @@ pub enum ClientRequest {
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
     QuestTrack(openstar_wire::QuestTrack),
+    /// 0x0256, from `CostumesLib.SetCostumeIndex` (`FUN_1403b8dc0`).
+    SetCostumeIndex(openstar_wire::SetActiveCostumeIndex),
 }
 
 impl Units {
@@ -600,6 +606,7 @@ impl Units {
             chat: RefCell::default(),
             mail: RefCell::default(),
             store: Default::default(),
+            store_open: Cell::new(None),
             daily_login: Cell::default(),
             daily_login_rewards: Vec::new(),
             content_finder: Default::default(),
@@ -631,6 +638,7 @@ impl Units {
             account_item_tables: Default::default(),
             static_reward_tables: Default::default(),
             costume_index: Cell::new(-1),
+            wardrobe: RefCell::default(),
             guilds: RefCell::default(),
             housing_basics: Cell::default(),
             reward_track_tables: Default::default(),
@@ -746,6 +754,7 @@ impl Units {
         self.expire_ready_check();
         self.expire_world_removal();
         self.expire_pending_game();
+        self.expire_costume_cooldown();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.

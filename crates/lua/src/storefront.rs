@@ -13,11 +13,18 @@
 //! handshake and from `RequestCatalog`); Openstar never asks, so the flag stays false unless the server sends
 //! 0x0987 unasked.
 //!
-//! Not yet: the catalog, offers, categories, purchases and the other natives.
+//! `StorefrontLib.OpenLink(link)` (`FUN_1404f16c0`) does nothing outside the world. In it, `FUN_1403fa610` opens
+//! the store for `Signature` (-1): `FUN_1403fa490` switches to the store UI (its own Lua state at `world + 0x7fe0`,
+//! running `ProtectedAddons/Storefront`), fires `OpenStore` there and logs the opening (`FUN_140400a20`), then
+//! `OpenSignature` fires there too. Any other link opens only once the catalog has resolved it (`FUN_14044fac0`,
+//! then `FUN_1403fa580`), so without a catalog it does nothing. Openstar runs no store UI: the opening is recorded
+//! ([`Units::take_store_open`]) for the host and no event reaches the in-game addons, as in the client.
+//!
+//! Not yet: the catalog, offers, categories, purchases, the store UI and the other natives.
 
 use std::cell::Cell;
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use openstar_wire::AnyMessage;
 
 use crate::module::ApiModule;
@@ -33,7 +40,7 @@ pub struct StoreFlags {
 }
 
 impl Units {
-    /// Applies `msg` if it is 0x0987 or 0x0989 (or a friendship message); returns whether it was.
+    /// Applies `msg` if it is 0x0987 or 0x0989 (or a costume or friendship message); returns whether it was.
     pub(crate) fn apply_storefront(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::StoreCatalogReady(_) => {
@@ -45,9 +52,26 @@ impl Units {
                 self.store.set(StoreFlags { dirty: true, ..self.store.get() });
                 self.fire("StoreCatalogUpdated", vec![]);
             }
-            other => return self.apply_friendship(other),
+            other => return self.apply_costume(other),
         }
         true
+    }
+}
+
+impl Units {
+    /// `FUN_1403fa610`: what `StorefrontLib.OpenLink(link)` opens, recorded for the host as
+    /// [`Units::take_store_open`]. `Signature` (-1) always opens the store (`FUN_1403fa490`); any other link only
+    /// once the catalog has resolved it (`FUN_14044fac0` over the manager's `+0x78` list), which without a catalog
+    /// it never is, so it does nothing.
+    pub fn open_store_link(&self, link: i32) {
+        if link == SIGNATURE_LINK {
+            self.store_open.set(Some(link));
+        }
+    }
+
+    /// The link the last `OpenLink` call opened the store at, if any since the last call.
+    pub fn take_store_open(&self) -> Option<i32> {
+        self.store_open.take()
     }
 }
 
@@ -77,6 +101,23 @@ impl ApiModule for StorefrontLib {
         t.set("IsLinkValid", lua.create_function(|_, link: i32| Ok(link == SIGNATURE_LINK))?)?;
         // `FUN_1404eadb0`: the manager's ready flag (`+0x04`).
         t.set("IsStoreReady", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.store.get().ready)))?)?;
+        // FUN_1404f16c0: in the world only, the link (a number floored, 0 when nil, `FUN_1400f26a0`) goes to
+        // `FUN_1403fa610`, which opens the store's own Lua state (module docs); nothing reaches the in-game UI.
+        t.set(
+            "OpenLink",
+            lua.create_function(|lua, link: Value| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let link = match &link {
+                    Value::Nil => 0,
+                    other => match lua.coerce_number(other.clone())? {
+                        Some(n) => n.floor() as i64 as i32,
+                        None => return Err(mlua::Error::runtime("bad argument #1 to 'OpenLink' (number expected)")),
+                    },
+                };
+                u.open_store_link(link);
+                Ok(())
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "StorefrontLib")?;
         Ok(t)
     }
