@@ -224,8 +224,9 @@ impl WorldSession {
         let loading_screen = loading_screen(&fs, def.loading_screen());
         let fs_for_tables = fs.clone();
         let now = Instant::now();
-        // `OPENSTAR_WORLD_CAMERA=<distance> <pitch radians>` sets the starting
-        // camera orbit, for captures.
+        // `OPENSTAR_WORLD_CAMERA=<distance> <pitch radians> [<yaw radians>]`
+        // sets the starting camera orbit, for captures (the yaw turns the
+        // camera from behind the player).
         let orbit: Vec<f32> = std::env::var("OPENSTAR_WORLD_CAMERA")
             .unwrap_or_default()
             .split([' ', ','])
@@ -249,7 +250,7 @@ impl WorldSession {
             loading_screen,
             position,
             yaw,
-            cam_yaw: yaw,
+            cam_yaw: yaw + orbit.get(2).copied().unwrap_or(0.0),
             cam_pitch: orbit.get(1).copied().unwrap_or(0.3),
             cam_distance: orbit.first().copied().unwrap_or(8.0),
             // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d) holds those keys
