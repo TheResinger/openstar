@@ -3851,6 +3851,74 @@ impl Message for GroupMemberMatchPenalties {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x043B GroupCancelMentoring (C2S).
+///
+/// Spec: `spec/protocol/0x043B-GroupCancelMentoring.md` (status derived).
+///
+/// Client functions: write `FUN_14007d840`; sender `FUN_140742fa0 (GroupLib.CancelMentoring) -> FUN_140605210`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupCancelMentoring {
+    /// active primary group ID (`+0x00`, `group + 0x48`)
+    /// Wire: 64 bits.
+    pub group_id: u64,
+}
+
+impl Wire for GroupCancelMentoring {
+    const MIN_BITS: usize = 64;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.group_id, 64);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_bits(64)?;
+        Ok(Self { group_id: f_group_id })
+    }
+}
+
+impl Message for GroupCancelMentoring {
+    const OPCODE: u16 = 0x043B;
+    const NAME: &'static str = "GroupCancelMentoring";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x043E GroupAcceptMentoring (C2S).
+///
+/// Spec: `spec/protocol/0x043E-GroupAcceptMentoring.md` (status derived).
+///
+/// Client functions: write `FUN_140083320`; sender `FUN_140742f20 (GroupLib.AcceptMentoring) -> FUN_1406050e0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupAcceptMentoring {
+    /// active primary group ID (`+0x00`, `group + 0x48`)
+    /// Wire: 64 bits.
+    pub group_id: u64,
+    /// the member to mentor `(realm_id, character_id)` (`+0x08..+0x17`, the unit's `+0x1A0`)
+    pub target: ItemCharacterIdentity,
+}
+
+impl Wire for GroupAcceptMentoring {
+    const MIN_BITS: usize = 64 + <ItemCharacterIdentity as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.group_id, 64);
+        self.target.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_bits(64)?;
+        let f_target = ItemCharacterIdentity::decode(r)?;
+        Ok(Self { group_id: f_group_id, target: f_target })
+    }
+}
+
+impl Message for GroupAcceptMentoring {
+    const OPCODE: u16 = 0x043E;
+    const NAME: &'static str = "GroupAcceptMentoring";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x044F GroupReferral (S2C).
 ///
 /// Spec: `spec/protocol/0x044F-GroupReferral.md` (status derived).

@@ -535,6 +535,18 @@ pub enum ClientRequest {
     GroupInvite(openstar_wire::GroupInvite),
     /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
     GroupSetLootRules(openstar_wire::GroupSetLootRules),
+    /// 0x0428, from `GroupLib.Kick` (`FUN_140742b40`).
+    GroupKick(openstar_wire::GroupKick),
+    /// 0x0446, from `GroupLib.Promote` (`FUN_140742bd0`).
+    GroupPromote(openstar_wire::GroupPromote),
+    /// 0x042B, from `GroupLib.LeaveGroup` (`FUN_140743070`).
+    GroupLeave(openstar_wire::GroupLeave),
+    /// 0x0408, from `GroupLib.SetRoleDPS` / `SetRoleHealer` / `SetRoleTank` (`FUN_140601d20`).
+    GroupSetMemberFlags(openstar_wire::GroupSetMemberFlags),
+    /// 0x043E, from `GroupLib.AcceptMentoring` (`FUN_140742f20`).
+    GroupAcceptMentoring(openstar_wire::GroupAcceptMentoring),
+    /// 0x043B, from `GroupLib.CancelMentoring` (`FUN_140742fa0`).
+    GroupCancelMentoring(openstar_wire::GroupCancelMentoring),
     /// 0x03B4, from `FriendshipLib.AddByName` (`FUN_14070d1f0`).
     FriendshipAddByName(openstar_wire::FriendshipAddByName),
     /// 0x03C1, from `FriendshipLib.Remove` (`FUN_14070da00`).

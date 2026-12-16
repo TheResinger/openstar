@@ -502,8 +502,8 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0438	1080		S2C	unreversed	0	40			FUN_140083990	FUN_140602ed0				protocol/_GROUPS.md	Decompile read=FUN_140083990; inspect handler FUN_140602ed0
 0x0439	1081		C2S	unreversed	0	24	FUN_140083310	FUN_140083320			FUN_1406052d0	CloseMentoringAOIDialog(1)		protocol/_GROUPS.md	Decompile write=FUN_140083320, size=FUN_140083310; caller FUN_1406052d0 (Lua: CloseMentoringAOIDialog(1))
 0x043A	1082		S2C	unreversed	0	8			FUN_14007c340	FUN_1403cc420				protocol/_GROUPS.md	Decompile read=FUN_14007c340; inspect handler FUN_1403cc420
-0x043B	1083		C2S	unreversed	0	8	FUN_14007d830	FUN_14007d840			FUN_140605210	CancelMentoring(1)		protocol/_GROUPS.md	Decompile write=FUN_14007d840, size=FUN_14007d830; caller FUN_140605210 (Lua: CancelMentoring(1))
-0x043E	1086		C2S	unreversed	0	24	FUN_140083310	FUN_140083320			FUN_1406050e0	AcceptMentoring(1)		protocol/_GROUPS.md	Decompile write=FUN_140083320, size=FUN_140083310; caller FUN_1406050e0 (Lua: AcceptMentoring(1))
+0x043B	1083	GroupCancelMentoring	C2S	derived	0	8	FUN_14007d830	FUN_14007d840			FUN_140605210	CancelMentoring(1)	protocol/0x043B-GroupCancelMentoring.md	protocol/_GROUPS.md	Verify against a real-client capture
+0x043E	1086	GroupAcceptMentoring	C2S	derived	0	24	FUN_140083310	FUN_140083320			FUN_1406050e0	AcceptMentoring(1)	protocol/0x043E-GroupAcceptMentoring.md	protocol/_GROUPS.md	Verify against a real-client capture
 0x0441	1089		S2C	unreversed	0	56			FUN_140083c60	FUN_140603a60				protocol/_GROUPS.md	Decompile read=FUN_140083c60; inspect handler FUN_140603a60
 0x0443	1091	GroupActionResult	S2C	verified	0	32			FUN_1400850c0	FUN_140604e20			protocol/0x0443-GroupActionResult.md	protocol/_GROUPS.md	
 0x0446	1094	GroupPromote	C2S	derived	0	24	FUN_140083310	FUN_140083320			FUN_140601b80	Promote(1)	protocol/0x0446-GroupPromote.md	protocol/_GROUPS.md,protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture

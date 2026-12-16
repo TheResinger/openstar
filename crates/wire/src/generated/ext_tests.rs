@@ -676,6 +676,16 @@ fn roundtrip_0436_group_member_match_penalties() {
 }
 
 #[test]
+fn roundtrip_043b_group_cancel_mentoring() {
+    roundtrip::<GroupCancelMentoring>();
+}
+
+#[test]
+fn roundtrip_043e_group_accept_mentoring() {
+    roundtrip::<GroupAcceptMentoring>();
+}
+
+#[test]
 fn roundtrip_044f_group_referral() {
     roundtrip::<GroupReferral>();
 }

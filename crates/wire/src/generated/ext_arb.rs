@@ -1247,6 +1247,21 @@ impl Arb for GroupMemberMatchPenalties {
     }
 }
 
+impl Arb for GroupCancelMentoring {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        Self { group_id: f_group_id }
+    }
+}
+
+impl Arb for GroupAcceptMentoring {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_target = ItemCharacterIdentity::arb(g);
+        Self { group_id: f_group_id, target: f_target }
+    }
+}
+
 impl Arb for GroupReferral {
     fn arb(g: &mut Gen) -> Self {
         let f_group_id = g.uint(64);

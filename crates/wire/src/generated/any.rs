@@ -773,6 +773,8 @@ pub enum AnyMessage {
     GroupJoinRequested(GroupJoinRequested),
     GroupLeaderPhaseChanged(GroupLeaderPhaseChanged),
     GroupMemberMatchPenalties(GroupMemberMatchPenalties),
+    GroupCancelMentoring(GroupCancelMentoring),
+    GroupAcceptMentoring(GroupAcceptMentoring),
     GroupReferral(GroupReferral),
     GroupRequestResponse(GroupRequestResponse),
     GroupRequestResult(GroupRequestResult),
@@ -1705,6 +1707,8 @@ impl AnyMessage {
             GroupJoinRequested::OPCODE => Self::GroupJoinRequested(GroupJoinRequested::decode(&mut r)?),
             GroupLeaderPhaseChanged::OPCODE => Self::GroupLeaderPhaseChanged(GroupLeaderPhaseChanged::decode(&mut r)?),
             GroupMemberMatchPenalties::OPCODE => Self::GroupMemberMatchPenalties(GroupMemberMatchPenalties::decode(&mut r)?),
+            GroupCancelMentoring::OPCODE => Self::GroupCancelMentoring(GroupCancelMentoring::decode(&mut r)?),
+            GroupAcceptMentoring::OPCODE => Self::GroupAcceptMentoring(GroupAcceptMentoring::decode(&mut r)?),
             GroupReferral::OPCODE => Self::GroupReferral(GroupReferral::decode(&mut r)?),
             GroupRequestResponse::OPCODE => Self::GroupRequestResponse(GroupRequestResponse::decode(&mut r)?),
             GroupRequestResult::OPCODE => Self::GroupRequestResult(GroupRequestResult::decode(&mut r)?),
@@ -2638,6 +2642,8 @@ impl AnyMessage {
             Self::GroupJoinRequested(_) => GroupJoinRequested::OPCODE,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::OPCODE,
             Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::OPCODE,
+            Self::GroupCancelMentoring(_) => GroupCancelMentoring::OPCODE,
+            Self::GroupAcceptMentoring(_) => GroupAcceptMentoring::OPCODE,
             Self::GroupReferral(_) => GroupReferral::OPCODE,
             Self::GroupRequestResponse(_) => GroupRequestResponse::OPCODE,
             Self::GroupRequestResult(_) => GroupRequestResult::OPCODE,
@@ -3568,6 +3574,8 @@ impl AnyMessage {
             Self::GroupJoinRequested(_) => GroupJoinRequested::NAME,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::NAME,
             Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::NAME,
+            Self::GroupCancelMentoring(_) => GroupCancelMentoring::NAME,
+            Self::GroupAcceptMentoring(_) => GroupAcceptMentoring::NAME,
             Self::GroupReferral(_) => GroupReferral::NAME,
             Self::GroupRequestResponse(_) => GroupRequestResponse::NAME,
             Self::GroupRequestResult(_) => GroupRequestResult::NAME,
@@ -4499,6 +4507,8 @@ impl AnyMessage {
             Self::GroupJoinRequested(m) => m.encode(&mut w)?,
             Self::GroupLeaderPhaseChanged(m) => m.encode(&mut w)?,
             Self::GroupMemberMatchPenalties(m) => m.encode(&mut w)?,
+            Self::GroupCancelMentoring(m) => m.encode(&mut w)?,
+            Self::GroupAcceptMentoring(m) => m.encode(&mut w)?,
             Self::GroupReferral(m) => m.encode(&mut w)?,
             Self::GroupRequestResponse(m) => m.encode(&mut w)?,
             Self::GroupRequestResult(m) => m.encode(&mut w)?,
@@ -9240,6 +9250,18 @@ impl From<GroupLeaderPhaseChanged> for AnyMessage {
 impl From<GroupMemberMatchPenalties> for AnyMessage {
     fn from(m: GroupMemberMatchPenalties) -> Self {
         Self::GroupMemberMatchPenalties(m)
+    }
+}
+
+impl From<GroupCancelMentoring> for AnyMessage {
+    fn from(m: GroupCancelMentoring) -> Self {
+        Self::GroupCancelMentoring(m)
+    }
+}
+
+impl From<GroupAcceptMentoring> for AnyMessage {
+    fn from(m: GroupAcceptMentoring) -> Self {
+        Self::GroupAcceptMentoring(m)
     }
 }
 

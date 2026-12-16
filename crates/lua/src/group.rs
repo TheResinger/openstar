@@ -14,21 +14,24 @@
 //! 0x045B GroupTargetMarkerSet and 0x0427's marks set the target marks `Unit:GetTargetMarker` reads.
 //!
 //! `GroupLib.GetUnitForGroupMember` finds a member's unit through the world's player-unit map; `GroupLib.Invite`
-//! sends 0x0416 GroupInvite and `GroupLib.SetLootRules` 0x042E GroupSetLootRules.
+//! sends 0x0416 GroupInvite and `GroupLib.SetLootRules` 0x042E GroupSetLootRules. `Kick`, `Promote`, `LeaveGroup`,
+//! `SetRoleDPS` / `SetRoleHealer` / `SetRoleTank`, `AcceptMentoring` and `CancelMentoring` send 0x0428, 0x0446,
+//! 0x042B, 0x0408, 0x043E and 0x043B.
 //!
-//! Not yet: member flags and stats (0x0437, 0x0466), received invites, mentoring, and the other requests `GroupLib`
-//! sends.
+//! Not yet: member flags and stats (0x0437, 0x0466), received invites, the mentoring state (0x0441), and the other
+//! requests `GroupLib` sends.
 
 use mlua::{Lua, Table, Value};
 use openstar_wire::{
-    CharacterIdentity, GroupFlagsChanged, GroupInstanceDifficultyChanged, GroupInvite, GroupJoined,
-    GroupLeaderChanged, GroupLeft, GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded,
-    GroupMemberRemoved, GroupReadyCheckStarted, GroupSetLootRules, GroupTargetMarkerSet, WString,
+    CharacterIdentity, GroupAcceptMentoring, GroupCancelMentoring, GroupFlagsChanged, GroupInstanceDifficultyChanged,
+    GroupInvite, GroupJoined, GroupKick, GroupLeaderChanged, GroupLeave, GroupLeft, GroupLootRulesChanged,
+    GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberRemoved, GroupPromote, GroupReadyCheckStarted,
+    GroupSetLootRules, GroupSetMemberFlags, GroupTargetMarkerSet, ItemCharacterIdentity, WString,
 };
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{push_unit, units, ClientRequest, Units};
+use crate::unit::{push_unit, units, ClientRequest, LuaUnit, Units};
 
 /// A member's key (`member + 0x10` realm, `+ 0x18` character id).
 pub type Identity = (u16, u64);
@@ -416,6 +419,8 @@ const MEMBER_FLAG_NAMES: [&str; 15] = [
 fn member_at(g: &Group, n: i64) -> Option<(&Group, &Member, i64)> {
     let n_u = usize::try_from(n).ok().filter(|&n| n < g.members.len())?;
     // PROVISIONAL: the leader's slot is taken as the member matching `group.leader`, 0 when none does.
+    // `spec/protocol/_GROUPS.md` names `group + 0x68` the player's own index instead; Kick / Promote / SetRole*
+    // resolve through here too, so they follow whichever this turns out to be.
     let leader = g.members.iter().position(|m| m.identity == g.leader).unwrap_or(0);
     let slot = match n_u {
         0 => leader,
@@ -481,6 +486,61 @@ fn rule_arg(v: &Value) -> i32 {
         Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i32),
         _ => 0,
     }
+}
+
+/// A member index as `FUN_1400f26a0` reads it: a number, or a string that converts to one, truncated; anything else
+/// is 0.
+fn index_arg(v: &Value) -> i64 {
+    match v {
+        Value::Integer(i) => *i,
+        Value::Number(n) => *n as i64,
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64),
+        _ => 0,
+    }
+}
+
+fn wire_identity(who: Identity) -> CharacterIdentity {
+    CharacterIdentity { realm_id: who.0, character_id: who.1 }
+}
+
+/// The primary group's id and the identity of the member at a 1-based Lua index, resolved as
+/// `FUN_140601ad0` / `FUN_140601b80` / `FUN_140601d20` do with `nMemberIdx - 1` (an index of 0 wraps and fails their
+/// `< count` check). The slot mapping is [`member_at`]'s, the one `GetGroupMember` uses.
+fn target_member(u: &Units, idx: i64) -> Option<(u64, Member)> {
+    let groups = u.groups();
+    let g = groups.primary.as_ref()?;
+    let (_, m, _) = member_at(g, idx - 1)?;
+    Some((g.id, m.clone()))
+}
+
+/// `FUN_140601d20(mgr, nMemberIdx - 1, bOn, mask)`: the member's flags with `mask` set or cleared, sent as 0x0408
+/// with the changed bits; nothing is sent (false) without a primary group or the member, or when no bit changes
+/// (`spec/protocol/0x0408-GroupSetMemberFlags.md`). `bOn` is anything but nil and false.
+fn set_member_flag(lua: &Lua, idx: &Value, on: &Value, mask: u32) -> bool {
+    let Some(u) = units(lua) else { return false };
+    let Some((group_id, m)) = target_member(&u, index_arg(idx)) else { return false };
+    let on = !matches!(on, Value::Nil | Value::Boolean(false));
+    let flags = if on { m.flags | mask } else { m.flags & !mask };
+    let changed = flags ^ m.flags;
+    if changed == 0 {
+        return false;
+    }
+    let target = wire_identity(m.identity);
+    u.push_request(ClientRequest::GroupSetMemberFlags(GroupSetMemberFlags { group_id, target, flags, changed }));
+    true
+}
+
+/// The mentoring requests' common checks (`FUN_1406050e0` / `FUN_140605210`): a primary group with members and the
+/// player's own member in it (`FUN_14079ee60(group, mgr + 0x50, &idx)`); gives the group id and the player.
+///
+/// **PROVISIONAL**: before that the client fires `Group_Operation_Result(strName, 23)` (MentoringNotAllowed) for the
+/// player and stops when `world + 0x7258` is set with a non-zero `+0x14`; what that state is is not known, so it is
+/// taken as never set here.
+fn mentoring_group(u: &Units) -> Option<(u64, Identity)> {
+    let groups = u.groups();
+    let g = groups.primary.as_ref().filter(|g| !g.members.is_empty())?;
+    let me = groups.me.filter(|&me| g.member(me).is_some())?;
+    Some((g.id, me))
 }
 
 /// Reads the primary group.
@@ -618,6 +678,91 @@ impl ApiModule for GroupLib {
                 if let (false, Some(u)) = (name.is_empty(), units(lua)) {
                     let (name, realm) = (WString::from(name.as_str()), WString::from(realm.as_str()));
                     u.push_request(ClientRequest::GroupInvite(GroupInvite { name, realm }));
+                }
+                Ok(())
+            })?,
+        )?;
+        // 0x140742b40 -> FUN_140601ad0: `(nMemberIdx)` -> 0x0428 for that member, unless the index is 0, there is no
+        // such member, or it is the player.
+        t.set(
+            "Kick",
+            lua.create_function(|lua, idx: Value| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let idx = index_arg(&idx);
+                if idx == 0 {
+                    return Ok(());
+                }
+                let me = u.groups().me;
+                if let Some((group_id, m)) = target_member(&u, idx).filter(|(_, m)| Some(m.identity) != me) {
+                    let target = wire_identity(m.identity);
+                    u.push_request(ClientRequest::GroupKick(GroupKick { group_id, target }));
+                }
+                Ok(())
+            })?,
+        )?;
+        // 0x140742bd0 -> FUN_140601b80: `(nMemberIdx)` -> 0x0446 for that member, unless the index is 0 or there is
+        // no such member. No self check.
+        t.set(
+            "Promote",
+            lua.create_function(|lua, idx: Value| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let idx = index_arg(&idx);
+                if idx == 0 {
+                    return Ok(());
+                }
+                if let Some((group_id, m)) = target_member(&u, idx) {
+                    let target = wire_identity(m.identity);
+                    u.push_request(ClientRequest::GroupPromote(GroupPromote { group_id, target }));
+                }
+                Ok(())
+            })?,
+        )?;
+        // 0x140743070: 0x042B `{group_id, disband = 0}` for the primary group; nothing without one.
+        t.set(
+            "LeaveGroup",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let Some(group_id) = u.groups().primary.as_ref().map(|g| g.id) else { return Ok(()) };
+                u.push_request(ClientRequest::GroupLeave(GroupLeave { group_id, disband: false }));
+                Ok(())
+            })?,
+        )?;
+        // 0x140743420 / 0x140743520 / 0x140743620: `(nMemberIdx, bOn)` -> `FUN_140601d20` with `bDPS` 0x80, `bHealer`
+        // 0x40, `bTank` 0x20; whether 0x0408 was sent.
+        for (name, mask) in [("SetRoleDPS", 0x80u32), ("SetRoleHealer", 0x40), ("SetRoleTank", 0x20)] {
+            t.set(
+                name,
+                lua.create_function(move |lua, (idx, on): (Value, Value)| Ok(set_member_flag(lua, &idx, &on, mask)))?,
+            )?;
+        }
+        // 0x140742f20 -> FUN_1406050e0: `(unit)` -> 0x043E for the unit's character (`unit + 0x1a0`), unless it is the
+        // player or the member the player already mentors (own member `+0x110`). **PROVISIONAL**: the mentoring pairs
+        // (0x0427's `mentor`, 0x0441) are not kept, so the player is taken to mentor no one; a non-unit or unknown
+        // unit, or a unit with no character identity, sends nothing.
+        t.set(
+            "AcceptMentoring",
+            lua.create_function(|lua, unit: Value| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let id = match &unit {
+                    Value::UserData(ud) => ud.borrow::<LuaUnit>().ok().map(|x| x.0),
+                    _ => None,
+                };
+                let Some(who) = id.and_then(|id| u.get(id).and_then(|s| s.character)) else { return Ok(()) };
+                let Some((group_id, me)) = mentoring_group(&u) else { return Ok(()) };
+                if who != me {
+                    let target = ItemCharacterIdentity { realm_id: who.0, character_id: who.1 };
+                    u.push_request(ClientRequest::GroupAcceptMentoring(GroupAcceptMentoring { group_id, target }));
+                }
+                Ok(())
+            })?,
+        )?;
+        // 0x140742fa0 -> FUN_140605210: 0x043B for the primary group (`mentoring_group`'s checks).
+        t.set(
+            "CancelMentoring",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                if let Some((group_id, _)) = mentoring_group(&u) {
+                    u.push_request(ClientRequest::GroupCancelMentoring(GroupCancelMentoring { group_id }));
                 }
                 Ok(())
             })?,

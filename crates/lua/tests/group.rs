@@ -1,4 +1,5 @@
-//! The groups (0x0427, 0x042D, 0x0405, 0x0450, 0x0447, 0x0410, 0x0462, 0x0414, 0x042F, 0x044C) and the `GroupLib` getters.
+//! The groups (0x0427, 0x042D, 0x0405, 0x0450, 0x0447, 0x0410, 0x0462, 0x0414, 0x042F, 0x044C), the `GroupLib` getters
+//! and its requests.
 
 use std::rc::Rc;
 
@@ -334,4 +335,109 @@ fn invite_sends_the_name_and_realm() {
         ClientRequest::GroupInvite(GroupInvite { name: WString::from(name), realm: WString::from(realm) })
     };
     assert_eq!(units.drain_requests(), [invite("Bob", ""), invite("Ann", "Elsewhere")]);
+}
+
+// GroupLib.Kick (FUN_140742b40 -> FUN_140601ad0) and Promote (FUN_140742bd0 -> FUN_140601b80), by GetGroupMember's
+// order: Bob (the leader) is 1, Me 2.
+#[test]
+fn kick_and_promote_name_the_member_at_the_index() {
+    use openstar_lua::openstar_wire::{GroupKick, GroupPromote};
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    eval(&rt, "GroupLib.Kick(1) GroupLib.Promote(1)");
+    assert!(units.drain_requests().is_empty());
+    join(&units, 7, 0x1);
+    // Index 0, past the end, and kicking the player send nothing.
+    eval(&rt, "GroupLib.Kick(0) GroupLib.Kick(3) GroupLib.Kick(2) GroupLib.Promote(0) GroupLib.Promote(3)");
+    assert!(units.drain_requests().is_empty());
+    eval(&rt, "GroupLib.Kick('1') GroupLib.Promote(2) GroupLib.Promote(1.5)");
+    assert_eq!(
+        units.drain_requests(),
+        [
+            ClientRequest::GroupKick(GroupKick { group_id: 7, target: who(2) }),
+            ClientRequest::GroupPromote(GroupPromote { group_id: 7, target: who(1) }),
+            ClientRequest::GroupPromote(GroupPromote { group_id: 7, target: who(2) }),
+        ]
+    );
+}
+
+// GroupLib.LeaveGroup (FUN_140743070).
+#[test]
+fn leave_group_leaves_the_primary() {
+    use openstar_lua::openstar_wire::GroupLeave;
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    eval(&rt, "GroupLib.LeaveGroup()");
+    assert!(units.drain_requests().is_empty());
+    join(&units, 7, 0x1);
+    eval(&rt, "GroupLib.LeaveGroup()");
+    assert_eq!(units.drain_requests(), [ClientRequest::GroupLeave(GroupLeave { group_id: 7, disband: false })]);
+}
+
+// GroupLib.SetRoleDPS / SetRoleHealer / SetRoleTank (FUN_140601d20 with 0x80 / 0x40 / 0x20).
+#[test]
+fn set_role_sends_the_new_flags_and_the_changed_bits() {
+    use openstar_lua::openstar_wire::GroupSetMemberFlags;
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GroupLib.SetRoleTank(1, true)"), "Boolean(false)");
+    // Me (1) is a DPS that can invite (0x80 | 0x2); Bob (2) leads with no flags.
+    let mut me = member(1, "Me", 166);
+    me.flags = 0x82;
+    let members = vec![member(2, "Bob", 166), me];
+    let group = GroupInfo { group_id: 7, max_size: 5, members, leader: who(2), ..Default::default() };
+    units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: who(1), group }));
+    let flags = |target, flags, changed| {
+        ClientRequest::GroupSetMemberFlags(GroupSetMemberFlags { group_id: 7, target: who(target), flags, changed })
+    };
+    // Index 0 and past the end fail; a bit already as asked sends nothing.
+    let none = "return GroupLib.SetRoleTank(0, true), GroupLib.SetRoleTank(3, true), GroupLib.SetRoleDPS(2, true), \
+                GroupLib.SetRoleHealer(1, false), GroupLib.SetRoleHealer(1)";
+    assert_eq!(eval(&rt, none), "Boolean(false) Boolean(false) Boolean(false) Boolean(false) Boolean(false)");
+    assert!(units.drain_requests().is_empty());
+    // Anything but nil and false turns the bit on.
+    let sent = "return GroupLib.SetRoleTank(1, 0), GroupLib.SetRoleDPS(2, false), GroupLib.SetRoleHealer(2, 'yes')";
+    assert_eq!(eval(&rt, sent), "Boolean(true) Boolean(true) Boolean(true)");
+    assert_eq!(units.drain_requests(), [flags(2, 0x20, 0x20), flags(1, 0x02, 0x80), flags(1, 0xc2, 0x40)]);
+}
+
+// GroupLib.AcceptMentoring (FUN_140742f20 -> FUN_1406050e0) and CancelMentoring (FUN_140742fa0 -> FUN_140605210).
+#[test]
+fn mentoring_requests_need_the_players_group() {
+    use openstar_lua::openstar_wire::{
+        GroupAcceptMentoring, GroupCancelMentoring, ItemCharacterIdentity, RegisterUnitKind20, RegisterUnitKindBody,
+    };
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    // Units for Bob (character 2, 0x20) and Me (1, 0x21), and a creature (0x22).
+    for (unit_id, character) in [(0x20, 2), (0x21, 1)] {
+        let body = RegisterUnitKind20 { unknown_10: 1, character_key_08: character, ..Default::default() };
+        let kind_body_08 = RegisterUnitKindBody::PlayerCandidate(body);
+        units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id, kind_body_08, ..Default::default() }));
+    }
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 0x22, ..Default::default() }));
+    let accept = |unit: u32| {
+        rt.lua().globals().set("U", LuaUnit(unit)).unwrap();
+        eval(&rt, "GroupLib.AcceptMentoring(U)");
+    };
+    accept(0x20);
+    eval(&rt, "GroupLib.CancelMentoring()");
+    assert!(units.drain_requests().is_empty());
+    join(&units, 7, 0x1);
+    // The player, a unit with no character, an unknown unit and a non-unit send nothing.
+    accept(0x21);
+    accept(0x22);
+    accept(0x99);
+    eval(&rt, "GroupLib.AcceptMentoring(nil) GroupLib.AcceptMentoring(2)");
+    assert!(units.drain_requests().is_empty());
+    accept(0x20);
+    eval(&rt, "GroupLib.CancelMentoring()");
+    let target = ItemCharacterIdentity { realm_id: 1, character_id: 2 };
+    assert_eq!(
+        units.drain_requests(),
+        [
+            ClientRequest::GroupAcceptMentoring(GroupAcceptMentoring { group_id: 7, target }),
+            ClientRequest::GroupCancelMentoring(GroupCancelMentoring { group_id: 7 }),
+        ]
+    );
 }
