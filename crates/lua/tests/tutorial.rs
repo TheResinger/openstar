@@ -246,3 +246,18 @@ fn tutorial_sounds() {
     eval(&rt, "GameLib.ToggleTutorialVisibilityFlags(4) GameLib.PlayTutorialSound(9, 2)");
     assert_eq!(units.tutorial_sound(), None);
 }
+
+#[test]
+fn disabling_a_tutorials_category() {
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(tutorial_units());
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    // Tutorial 9 is category 4; 0 and an unknown tutorial change nothing; disabling twice keeps the bit clear.
+    eval(&rt, "require 'GameLib' GameLib.DisableTutorialType(0) GameLib.DisableTutorialType(40)");
+    assert_eq!(eval(&rt, "return GameLib.IsTutorialCategoryVisible(4)"), ["Boolean(true)"]);
+    eval(&rt, "GameLib.DisableTutorialType(9) GameLib.DisableTutorialType(9)");
+    assert_eq!(
+        eval(&rt, "return GameLib.IsTutorialCategoryVisible(4), GameLib.IsTutorialCategoryVisible(2)"),
+        ["Boolean(false)", "Boolean(true)"]
+    );
+}

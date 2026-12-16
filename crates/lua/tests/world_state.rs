@@ -18,7 +18,8 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     rt.eval(
         "t",
         "require 'GameLib' Log = {} Obj = {} \
-         for _, e in ipairs({'PendingWorldRemovalWarning', 'PendingWorldRemovalCancel', 'NavPointSet', 'NavPointCleared'}) do \
+         for _, e in ipairs({'PendingWorldRemovalWarning', 'PendingWorldRemovalCancel', 'NavPointSet', 'NavPointCleared', \
+           'CityDirectionClear'}) do \
            Obj['On' .. e] = function(self, ...) local a = {e} for i = 1, select('#', ...) do a[#a + 1] = tostring(select(i, ...)) end \
              Log[#Log + 1] = table.concat(a, ':') end \
            Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
@@ -179,4 +180,11 @@ fn setting_the_interact_hint_arrow() {
     eval(&rt, "GameLib.SetNavPoint({x = 1, y = 0, z = 0}, 7)");
     eval(&rt, "GameLib.SetInteractHintArrowObject({})");
     assert_eq!(eval(&rt, get), "Integer(8) Integer(0)");
+}
+
+#[test]
+fn clearing_the_city_direction_fires_its_id() {
+    let (rt, _) = runtime();
+    eval(&rt, "GameLib.ClearCityDirection()");
+    assert_eq!(log(&rt), r#"String("CityDirectionClear:0")"#);
 }

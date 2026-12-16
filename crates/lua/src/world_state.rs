@@ -42,6 +42,10 @@
 //!   a quest. **PROVISIONAL:** public event objectives have no Lua object here yet and the server point
 //!   (`+0x7f14`) is not modelled, so neither is ever chosen.
 //!
+//! - The city direction (world `+0x7ed0` its `CityDirection.tbl` id, `+0x7ed4` its world location):
+//!   `ClearCityDirection` (`FUN_140704db0`) zeroes both and fires `CityDirectionClear(id)` with the id it held,
+//!   0 included. **PROVISIONAL:** `MarkCityDirection` (`FUN_1403a9f00`, only while the CityDirections interaction,
+//!   0x51, is open) is not built, so the id stays 0.
 //! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
 //!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
 //!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet`.
@@ -85,6 +89,8 @@ pub struct WorldState {
     pub nav_point_set: bool,
     /// `+0x7ee0..+0x7eec`: the nav point's x, y, z, and `+0x7ef0` the map zone id `SetNavPoint` was given.
     pub nav_point: ([f32; 3], u32),
+    /// `+0x7ed0`: the marked `CityDirection.tbl` id, 0 for none.
+    pub city_direction: u32,
     /// `+0x751c`, from 0x025E.
     pub pvp_server: bool,
     /// `+0x7f20 / +0x7f24 / +0x7f28`: the interact hint arrow's type, target id and extra data.
@@ -108,7 +114,7 @@ pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0) }
     }
 }
 
@@ -370,6 +376,16 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
             });
             r.set("strZoneName", name)?;
             Ok(Some(r))
+        })?,
+    )?;
+    t.set(
+        "ClearCityDirection",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                let id = std::mem::take(&mut u.world.borrow_mut().city_direction);
+                u.fire("CityDirectionClear", vec![EventArg::Int(i64::from(id))]);
+            }
+            Ok(())
         })?,
     )?;
     t.set(

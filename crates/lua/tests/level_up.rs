@@ -243,3 +243,20 @@ fn marking_and_resetting_viewed_unlocks() {
     rt.eval("t", "GameLib.MarkLevelUpUnlockViewed(190, true)").unwrap();
     assert_eq!(viewed(&rt), Some(false));
 }
+
+#[test]
+fn unlock_types_in_row_order() {
+    let types = |types| {
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::new(Units::new(Formulas::from_rows([])).with_level_up_unlock_types(types)));
+        rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+        let code = "require 'GameLib' local t = GameLib.GetLevelUpUnlockTypes() if t == nil then return 'nil' end \
+                    local s = {} for i, e in ipairs(t) do s[i] = e.nTypeId .. '=' .. e.strHeader end \
+                    return #t .. ' ' .. table.concat(s, ',')";
+        rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect::<Vec<_>>()
+    };
+    assert_eq!(types(None), [r#"String("nil")"#]);
+    assert_eq!(types(Some(Vec::new())), [r#"String("0 ")"#]);
+    let rows = vec![(3, "New Zone".to_string()), (1, "New Ability".to_string())];
+    assert_eq!(types(Some(rows)), [r#"String("2 3=New Zone,1=New Ability")"#]);
+}

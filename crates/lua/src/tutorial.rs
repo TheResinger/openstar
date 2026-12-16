@@ -40,7 +40,8 @@
 //! (`FUN_1406fd980`) bit `e & 31`, `ToggleTutorialVisibilityFlags(e)` (`FUN_1406fd9e0`) flips that bit, and
 //! `ResetTutorials()` (`FUN_1406fd940`, nothing without the manager) sets every bit and then (`FUN_140437f00`) empties
 //! the viewed set and the characters' pending sets. **PROVISIONAL:** the client then saves the manager; nothing is
-//! saved here.
+//! saved here. `DisableTutorialType(id)` (`FUN_1406fd6b0` -> `FUN_140437fd0`, nothing for id 0) clears the bit of
+//! the tutorial's category (its row's `+0x08`, `tutorialCategoryEnum`, `& 31`); an unknown tutorial changes nothing.
 //!
 //! **The tutorial sound**: the manager's one sound channel (`+0x60`). The page argument of the sound natives is
 //! 1-based (1 when absent, a page below 1 taken as 0, so index -1). `PlayTutorialSound(id, page)` (`FUN_1406fdaf0`
@@ -259,6 +260,17 @@ pub(crate) fn add_tutorial_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         "ToggleTutorialVisibilityFlags",
         lua.create_function(|lua, e: f64| {
             set_visibility_flags(lua, visibility_flags(lua) ^ 1 << (e as i64 as u32 & 31));
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "DisableTutorialType",
+        lua.create_function(|lua, id: f64| {
+            let id = id as i64 as u32;
+            let category = units(lua).and_then(|u| u.tutorials.get(&id).map(|t| t.category));
+            if let (true, Some(category)) = (id != 0, category) {
+                set_visibility_flags(lua, visibility_flags(lua) & !(1 << (category & 31)));
+            }
             Ok(())
         })?,
     )?;

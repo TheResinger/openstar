@@ -293,6 +293,8 @@ pub struct Units {
     pub(crate) property_rows: HashMap<u32, crate::unit_property::PropertyRow>,
     /// The level-up unlocks (`DAT_140c659d8 + 0x48`).
     pub(crate) level_up_unlocks: HashMap<u32, crate::level_up::LevelUpUnlockRow>,
+    /// `LevelUpUnlockType.tbl` in row order (`level_up`), `None` when it is not loaded.
+    pub(crate) level_up_unlock_types: Option<Vec<(u32, String)>>,
     /// The level-up unlocks' viewed set (`DAT_140c659d8 + 0x60`) and this character's pending set (`+0x88`).
     pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
     /// The reward rotation manager's send limits per content type (`DAT_140c65c20 + 0x150`).
@@ -545,6 +547,7 @@ impl Units {
             creature_names: HashMap::new(),
             property_rows: HashMap::new(),
             level_up_unlocks: HashMap::new(),
+            level_up_unlock_types: None,
             level_up_state: RefCell::default(),
             reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
             bind_points: HashMap::new(),

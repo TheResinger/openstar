@@ -192,6 +192,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut ui_texts = HashMap::new();
     let mut creature_names = HashMap::new();
     let mut level_up_unlocks = HashMap::new();
+    let mut level_up_unlock_types = None;
     let mut world_zones = HashMap::new();
     let mut bind_points = HashMap::new();
     let mut account_items = openstar_lua::AccountItemTables::default();
@@ -235,6 +236,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cast_results = cast_result_rows(fs, &text);
                 vitals = vital_names(fs, &text);
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
+                level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
                 bind_points = bind_point_names(fs, &text);
                 account_items = account_item_tables(fs, &text);
@@ -315,6 +317,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_creature_names(creature_names)
         .with_amp_costs(fs.map(amp_costs).unwrap_or_default())
         .with_level_up_unlocks(level_up_unlocks)
+        .with_level_up_unlock_types(level_up_unlock_types)
         .with_world_zones(world_zones)
         .with_bind_points(bind_points)
         .with_account_item_tables(account_items)
@@ -1512,6 +1515,13 @@ fn level_up_unlock_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMa
             (row.id, row)
         })
         .collect()
+}
+
+/// `LevelUpUnlockType.tbl` in row order: (`ID`, `localizedTextId` as text), for `GameLib.GetLevelUpUnlockTypes`.
+fn level_up_unlock_type_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Option<Vec<(u32, String)>> {
+    let t = table(fs, LEVEL_UP_UNLOCK_TYPE)?;
+    let [id, name] = columns(&t, LEVEL_UP_UNLOCK_TYPE, ["ID", "localizedTextId"])?;
+    Some((0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect())
 }
 
 /// `Creature2.localizedTextIdName` by `ID`, as text (what `FUN_14045b030` names a creature).

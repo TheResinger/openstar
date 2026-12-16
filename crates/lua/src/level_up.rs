@@ -43,7 +43,9 @@
 //! `ResetLevelUpUnlocks()` (`FUN_140703b10` -> `FUN_1404b11b0`) empties the viewed set and drops every character's
 //! pending set. Both then save (`FUN_1404b2680`), which is not done here.
 //!
-//! Not yet: `GetLevelUpUnlockTypes`.
+//! `GetLevelUpUnlockTypes()` (`FUN_140702f30`) walks `LevelUpUnlockType.tbl` in row order and gives
+//! `{ [i] = { nTypeId, strHeader } }`: the row's `ID` and its `localizedTextId` as text. Without the table it
+//! returns nothing.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -87,6 +89,12 @@ impl Units {
     /// The level-up unlocks, by `LevelUpUnlock.tbl` id.
     pub fn with_level_up_unlocks(mut self, rows: HashMap<u32, LevelUpUnlockRow>) -> Units {
         self.level_up_unlocks = rows;
+        self
+    }
+
+    /// `LevelUpUnlockType.tbl` in row order: (`ID`, `localizedTextId` as text). `None` leaves the table unloaded.
+    pub fn with_level_up_unlock_types(mut self, types: Option<Vec<(u32, String)>>) -> Units {
+        self.level_up_unlock_types = types;
         self
     }
 
@@ -238,6 +246,21 @@ pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 }
             }
             Ok(args.into_iter().last())
+        })?,
+    )?;
+    t.set(
+        "GetLevelUpUnlockTypes",
+        lua.create_function(|lua, ()| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(types) = u.level_up_unlock_types.as_ref() else { return Ok(None) };
+            let list = lua.create_table()?;
+            for (id, header) in types {
+                let e = lua.create_table()?;
+                e.set("nTypeId", *id)?;
+                e.set("strHeader", header.as_str())?;
+                list.push(e)?;
+            }
+            Ok(Some(list))
         })?,
     )?;
     t.set(
