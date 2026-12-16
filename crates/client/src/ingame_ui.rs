@@ -370,6 +370,14 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::SupportStuck(m) => net.send(&m),
         ClientRequest::LeaveGame(m) => net.send(&m),
         ClientRequest::MatchVoteSurrenderInitiate(m) => net.send(&m),
+        ClientRequest::LeaveAllQueues(m) => net.send(&m),
+        ClientRequest::TransferIntoMatch(m) => net.send(&m),
+        ClientRequest::LookForMatchReplacements(m) => net.send(&m),
+        ClientRequest::StopLookingForMatchReplacements(m) => net.send(&m),
+        ClientRequest::MatchVoteKickInitiate(m) => net.send(&m),
+        ClientRequest::MatchCastVoteKick(m) => net.send(&m),
+        ClientRequest::MatchCastVoteSurrender(m) => net.send(&m),
+        ClientRequest::MatchingRoleCheckResponse(m) => net.send(&m),
     }
 }
 

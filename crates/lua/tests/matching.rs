@@ -60,8 +60,9 @@ fn a_match_runs_its_course() {
     units.apply(&AnyMessage::MatchEntered(MatchEntered { game_map_id: 12 }));
     assert_eq!(log(&rt), r#"String("MatchJoined MatchEntered")"#);
     assert_eq!(eval(&rt, FLAGS), "Boolean(true) Boolean(false)");
-    // The entry object is not built: a current match raises rather than answering nil.
-    assert!(rt.eval("t", "return MatchingGameLib.GetQueueEntry()").is_err());
+    // Map 12 has no `MatchingGameMap` row here, so there is no entry; the PvP match state is not built and raises.
+    assert_eq!(eval(&rt, "return MatchingGameLib.GetQueueEntry()"), "Nil");
+    assert!(rt.eval("t", "return MatchingGameLib.GetPvpMatchState()").is_err());
     units.apply(&AnyMessage::MatchFinished(MatchFinished::default()));
     units.apply(&AnyMessage::MatchExited(MatchExited::default()));
     assert_eq!(log(&rt), r#"String("MatchFinished MatchExited")"#);
