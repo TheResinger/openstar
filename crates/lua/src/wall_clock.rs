@@ -76,6 +76,19 @@ pub fn civil_from_filetime(ft: u64) -> Option<CivilTime> {
     })
 }
 
+impl crate::unit::Units {
+    /// Gives the store the host's wall clock, which the path manager's last change (0x06BC, `mgr + 0x30`) is
+    /// timed by.
+    pub fn set_wall_clock(&self, clock: std::rc::Rc<dyn WallClock>) {
+        *self.wall_clock.borrow_mut() = Some(clock);
+    }
+
+    /// `GetSystemTimeAsFileTime` from the store's wall clock, `None` without one.
+    pub(crate) fn utc_now(&self) -> Option<u64> {
+        self.wall_clock.borrow().as_ref().map(|c| c.utc_now())
+    }
+}
+
 /// `FUN_1406f7570`.
 fn time_table(lua: &Lua, clock: &dyn WallClock, t: &CivilTime) -> mlua::Result<Table> {
     let table = lua.create_table()?;

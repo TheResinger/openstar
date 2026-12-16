@@ -124,6 +124,24 @@ pub struct PathData {
     /// for 0x17; `PathSettlerMayor.tbl` `worldLocation2Id00..07` (`+0x24`) / `questDirectionId00..07` (`+0x44`)
     /// for 0x19.
     pub slot_locations: HashMap<(u32, u32), Vec<(u32, u32)>>,
+    /// The explorer node manager's areas (`DAT_140c65978 + 0x10`): each `PathExplorerArea.tbl` ID with the
+    /// `PathExplorerNode.tbl` rows whose `pathExplorerAreaId` names it, in node `ID` order. A node's index (its
+    /// progress bit, 0x00F3's `node_index`) is its place in that list. **PROVISIONAL**: the manager's builder was
+    /// not read; the grouping by `pathExplorerAreaId` and the order by `ID` are what the columns imply.
+    pub explorer_areas: HashMap<u32, Vec<ExplorerNodeRow>>,
+}
+
+/// A `PathExplorerNode.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExplorerNodeRow {
+    /// `ID` (`+0x00`).
+    pub id: u32,
+    /// `worldLocation2Id` (`+0x08`).
+    pub world_location: u32,
+    /// `questDirectionId`.
+    pub quest_direction: u32,
+    /// `localizedTextIdSettlerButton` as text, `None` when it is 0.
+    pub settler_button: Option<String>,
 }
 
 impl PathData {
@@ -184,6 +202,40 @@ const STATE_COMPLETE: u32 = 4;
 
 /// The world's phase mask (`world + 0x674c`) as `FUN_1403e1400` constructs it.
 const INITIAL_PHASE_MASK: u32 = 1;
+
+/// The mission types of the explorer node engine (`1 << 3 | 1 << 15 | 1 << 27`: Explorer Area, Explorer Vista,
+/// Settler Scout; `spec/rules/paths.md` §3.1).
+const NODE_MISSION_TYPES: u32 = 0x0800_8008;
+
+/// `_DAT_140c4b1e8`: the ratio at which a node can be placed (`FUN_140720b10`), and `_DAT_140c4ac48`, the same
+/// 0.75 the Lua ratio is divided by (`FUN_14067e870`, `FUN_1406805b0`).
+const PLACE_RATIO: f32 = 0.75;
+
+/// Text 0x20e19 "Place", `GetSettlerScoutInfo`'s `strButton` for a node without its own.
+pub const SCOUT_PLACE_TEXT: u32 = 0x20e19;
+
+/// Whether the mission type is one of the explorer node engine's (`0x8008008 >> type & 1`).
+pub fn is_node_mission(mission_type: u32) -> bool {
+    mission_type < 32 && (NODE_MISSION_TYPES >> mission_type) & 1 != 0
+}
+
+/// `FUN_140720b10(node, position, &raw)`: how close `from` is to the node's location, and whether the node can be
+/// placed from there. `raw` starts at 0; with the location's row and `d² < R⁴` it is 1 for `d² < 1e-5` (placeable),
+/// else `1 - d / R`, placeable at 0.75 or more. Computed in `f32` as the client does.
+pub fn node_ratio(location: Option<&WorldLocation>, from: [f32; 3]) -> (bool, f32) {
+    let Some(l) = location else { return (false, 0.0) };
+    let d = [l.position[0] - from[0], l.position[1] - from[1], l.position[2] - from[2]];
+    let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let r2 = l.radius * l.radius;
+    if d2 >= r2 * r2 {
+        return (false, 0.0);
+    }
+    if d2 < 1e-5 {
+        return (true, 1.0);
+    }
+    let raw = 1.0 - d2.sqrt() / l.radius;
+    (raw >= PLACE_RATIO, raw)
+}
 
 impl Units {
     /// The same store with this path data.
@@ -330,7 +382,10 @@ impl Units {
         let Some(row) = self.path_data.mission(mission) else { return Ok(0) };
         Ok(match row.mission_type {
             2 | 0xe | 0x10 => 100,
-            3 | 0xd | 0xf | 0x18 | 0x1b => {
+            // The area's node count (`spec/rules/paths.md` §1.4, `popcount / nodeCount`). PROVISIONAL: 0 for a
+            // mission whose area the node manager does not have.
+            3 | 0xf | 0x1b => self.explorer_area(row).map_or(0, |nodes| nodes.len() as u32),
+            0xd | 0x18 => {
                 return Err(mlua::Error::runtime(format!(
                     "the needed count of path mission {mission} (type {}) is not implemented (client FUN_14056d330)",
                     row.mission_type
@@ -375,6 +430,38 @@ impl Units {
             )));
         }
         Ok(true)
+    }
+
+    /// `FUN_140721ef0(row, row + 0x14)`: the mission's area, its `objectId` looked up in the explorer node manager's
+    /// areas (`DAT_140c65978 + 0x10`), for a mission of the node engine's types.
+    pub(crate) fn explorer_area(&self, row: &PathMissionRow) -> Option<&[ExplorerNodeRow]> {
+        if !is_node_mission(row.mission_type) {
+            return None;
+        }
+        self.path_data.explorer_areas.get(&row.object_id).map(Vec::as_slice)
+    }
+
+    /// `FUN_14077cce0(mission, &index)`: the area's next node for a mission of the node engine's types (with a
+    /// record): of its nodes in order, those whose progress bit is clear (the mission's vtable `+0x50`) and whose
+    /// `WorldLocation2` row exists (`FUN_14024b980`), the one with the smallest `|player - position| - radius` from
+    /// the player (`unit + 0x11e0`), strictly below `FLT_MAX`; with its index.
+    pub(crate) fn next_explorer_node(&self, mission: u32) -> Option<(usize, &ExplorerNodeRow)> {
+        let row = self.path_data.mission(mission)?;
+        let nodes = self.explorer_area(row)?;
+        let r = self.mission_record(mission)?;
+        let from = self.player_position.get();
+        let mut best: Option<(f32, usize)> = None;
+        for (i, node) in nodes.iter().enumerate() {
+            if r.progress & (1 << (i & 0x1f)) != 0 {
+                continue;
+            }
+            let Some(loc) = self.path_data.world_locations.get(&node.world_location) else { continue };
+            let d = loc.distance_from(from);
+            if d < best.map_or(f32::MAX, |b| b.0) {
+                best = Some((d, i));
+            }
+        }
+        best.map(|(_, i)| (i, &nodes[i]))
     }
 
     /// `FUN_1403f8270(world, id, 0)`: the `WorldLocation2` row exists, is in the current world and shares a phase
@@ -496,7 +583,24 @@ impl Units {
                     push(&mut out, l);
                 }
             }
-            3 | 0xf | 0x1b => return not_built("the area's next node (FUN_14077cce0)"),
+            // Explorer area and vista, settler scout: the area's next node (`FUN_14077cce0`) unless the mission is
+            // complete, then as a specimen survey's slot: its quest direction, else its location. Without `nearest`,
+            // every node not yet visited the same way. PROVISIONAL: that the second list also goes through the
+            // nodes' quest directions (`spec/rules/paths.md` §1.5 names only the first).
+            3 | 0xf | 0x1b if nearest => {
+                if let Some((_, node)) = self.next_explorer_node(mission).filter(|_| !r.complete) {
+                    Self::no_quest_direction(mission, node.quest_direction)?;
+                    push(&mut out, node.world_location);
+                }
+            }
+            3 | 0xf | 0x1b => {
+                for (i, node) in self.explorer_area(row).into_iter().flatten().enumerate() {
+                    if open(i) {
+                        Self::no_quest_direction(mission, node.quest_direction)?;
+                        push(&mut out, node.world_location);
+                    }
+                }
+            }
             0xc => return not_built("the door's entrances or goals (FUN_14021d600, DAT_140c65978)"),
             0x10 | 0x18 => return not_built("the zone's datacubes (FUN_1404a85e0)"),
             0x12 => return not_built("the power map's PEMP component"),
@@ -561,6 +665,53 @@ fn mission_state(lua: &Lua, this: &Value) -> mlua::Result<Option<(std::rc::Rc<Un
     let Some(id) = mission_of(this) else { return Ok(None) };
     let state = u.mission_state(id)?;
     Ok(state.map(|s| (u, id, s)))
+}
+
+/// `PathMission:GetExplorerNodeInfo()` (`FUN_14067e870`) and, with `scout`, `GetSettlerScoutInfo()`
+/// (`FUN_1406805b0`; `spec/rules/paths.md` §2 point 4, §3.1).
+///
+/// The mission comes from `FUN_14067b760` (a connection, a local player and the mission's record). It needs the
+/// mission's state (vtable `+0xd0`) at 2 or more, the connection in state 3 and a player; its type one of the node
+/// engine's (3, 15, 27) and its area ([`Units::explorer_area`]). nil when the mission is complete (vtable `+0x38`)
+/// or has no next node ([`Units::next_explorer_node`]). Otherwise a table: `bIsCompleted = true` if the node's
+/// progress bit is set (vtable `+0x50`), else `bCanPlace` and `fRatio`, `FUN_140720b10`'s ratio ([`node_ratio`])
+/// over 0.75 (`_DAT_140c4ac48`), so 1 at the placing threshold. `GetSettlerScoutInfo` adds `strButton`, the node's
+/// `localizedTextIdSettlerButton` or text 0x20e19 "Place".
+///
+/// The type is checked before the state here: for any other type the client answers nil whatever the state, and
+/// the state of some types (0, 0x12) is not kept. **PROVISIONAL**: the connection's state 3 is taken to hold
+/// whenever the store has a local player; `GetSettlerScoutInfo` is taken to share `GetExplorerNodeInfo`'s checks
+/// and table, with `strButton` in every table it returns (the spec names only the ratio and the button). The stock
+/// `PathExplorerMissions.lua` also reads `nMaxStates` for a vista, which no spec names; it is not set.
+fn node_info(lua: &Lua, this: &Value, scout: bool) -> mlua::Result<Value> {
+    let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(Value::Nil) };
+    let Some(id) = mission_of(this) else { return Ok(Value::Nil) };
+    let Some(row) = u.path_data().mission(id) else { return Ok(Value::Nil) };
+    if !is_node_mission(row.mission_type) || u.mission_state(id)?.is_none_or(|s| s < 2) {
+        return Ok(Value::Nil);
+    }
+    let Some(record) = u.mission_record(id).filter(|_| u.explorer_area(row).is_some()) else { return Ok(Value::Nil) };
+    if record.complete {
+        return Ok(Value::Nil);
+    }
+    let Some((index, node)) = u.next_explorer_node(id) else { return Ok(Value::Nil) };
+    let t = lua.create_table()?;
+    if record.progress & (1 << (index & 0x1f)) != 0 {
+        t.set("bIsCompleted", true)?;
+    } else {
+        let location = u.path_data().world_locations.get(&node.world_location);
+        let (can_place, raw) = node_ratio(location, u.player_position.get());
+        t.set("bCanPlace", can_place)?;
+        t.set("fRatio", f64::from(raw / PLACE_RATIO))?;
+    }
+    if scout {
+        let button = match &node.settler_button {
+            Some(text) => text.clone(),
+            None => u.ui_texts.get(&SCOUT_PLACE_TEXT).cloned().unwrap_or_default(),
+        };
+        t.set("strButton", button)?;
+    }
+    Ok(Value::Table(t))
 }
 
 /// A method the client registers that is not built here.
@@ -638,7 +789,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("GetScientistExperimentationCurrentPatterns", 0x14067e2d0),
     ("AttemptScientistExperimentation", 0x14067e670),
     ("RefreshScientistExperimentation", 0x14067e830),
-    ("GetExplorerNodeInfo", 0x14067e870),
     ("GetExplorerNodeCount", 0x14067ed30),
     ("GetExplorerHuntStartCreature", 0x14067edd0),
     ("GetExplorerHuntStartText", 0x14067ee70),
@@ -654,7 +804,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("ShowExplorerClueHintArrow", 0x14067fd70),
     ("GetSettlerMayorInfo", 0x14067fe10),
     ("GetSettlerSheriffInfo", 0x140680180),
-    ("GetSettlerScoutInfo", 0x1406805b0),
     ("GetSettlerResourceRegions", 0x140680ad0),
     ("ShowHintArrow", 0x140680f60),
     ("ShowPathChecklistHintArrow", 0x14067dca0),
@@ -838,6 +987,9 @@ impl UserData for LuaPathMission {
                 _ => "WhiteCircle",
             })
         });
+        // FUN_14067e870 / FUN_1406805b0: the area's next node and how close the player is to it ([`node_info`]).
+        m.add_function("GetExplorerNodeInfo", |lua, this: Value| node_info(lua, &this, false));
+        m.add_function("GetSettlerScoutInfo", |lua, this: Value| node_info(lua, &this, true));
         for &(name, addr) in MISSION_NOT_BUILT {
             m.add_function(name, not_built("PathMission", name, addr));
         }

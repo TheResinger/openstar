@@ -476,6 +476,10 @@ pub struct Units {
     pub(crate) action_slot_prerequisites: Vec<u32>,
     /// The local player's XP and Elder Points (`crate::xp`).
     pub(crate) xp: RefCell<crate::xp::XpTracker>,
+    /// The host's wall clock, for what the store times by it (`crate::wall_clock`).
+    pub(crate) wall_clock: RefCell<Option<std::rc::Rc<dyn crate::wall_clock::WallClock>>>,
+    /// The pet customization records (`world + 0x7e88`) by pet type and id (`crate::collectibles`).
+    pub(crate) pet_customizations: RefCell<crate::collectibles::PetCustomizations>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -720,6 +724,8 @@ impl Units {
             mounts: Default::default(),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),
+            wall_clock: RefCell::new(None),
+            pet_customizations: RefCell::default(),
         }
     }
 

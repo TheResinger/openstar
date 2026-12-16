@@ -381,8 +381,10 @@ impl GameState {
     pub fn new(fs: Option<&Arc<FileSystem>>) -> GameState {
         let info = Rc::new(GameInfo::default());
         *info.wall_clock.borrow_mut() = Some(Rc::new(crate::wall_clock::SystemClock));
+        let units = crate::units::load(fs.map(|f| &**f));
+        units.set_wall_clock(Rc::new(crate::wall_clock::SystemClock));
         GameState {
-            units: Rc::new(crate::units::load(fs.map(|f| &**f))),
+            units: Rc::new(units),
             info,
             zones: fs.cloned().map(ZoneProbe::new),
             started: Instant::now(),

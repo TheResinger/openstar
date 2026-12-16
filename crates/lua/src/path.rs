@@ -9,6 +9,9 @@
 //!
 //! The episodes (0x06B5, 0x06BF, `GetCurrentEpisode`, `GetEpisodes`) are in [`crate::path_episode`].
 //!
+//! `GetPathChangeCooldown` (`FUN_1406f1190`) is the swap cooldown `GetPathStatuses` also gives, timed by the store's
+//! wall clock; `GetScannerName` (`FUN_1406f08c0`) reads pet customization record (0, 0) ([`crate::collectibles`]).
+//!
 //! The Scientist's scanbot (`spec/rules/paths.md` §4.1): the profile it deploys is the console variable
 //! `path.scientistScanbotProfile` ([`crate::cvars`]), a `PathScientistScanBotProfile.tbl` row.
 //! `ScientistToggleScanBot` (`FUN_1406ef1f0` -> `FUN_1405712a0`) sends 0x00F0 to dismiss it or 0x0180 to deploy it,
@@ -57,8 +60,18 @@ pub struct PlayerPaths {
     pub scanbot_cooldown_end: u32,
     /// `+0x120`: the path a `SetPath` asked for, [`NO_PENDING_PATH`] for none.
     pub pending: u32,
-    /// The client clock (ms) when 0x06BC arrived, which with `last_change_days` stands in for `+0x30`.
+    /// The client clock (ms) when 0x06BC arrived, which with `last_change_days` stands in for `+0x30` when the
+    /// store has no wall clock.
     pub arrived_ms: u32,
+    /// `+0x30`: the last change as a Windows `FILETIME`, the wall clock when 0x06BC arrived plus its offset
+    /// (`FUN_1401e82f0`, 864,000,000,000 ticks a day); `None` when the store had no wall clock then.
+    pub last_change: Option<u64>,
+}
+
+/// `FUN_1401e82f0`: `now` moved by `days`, at 864,000,000,000 100 ns ticks a day. PROVISIONAL: the rounding of the
+/// fractional day is taken to truncate toward zero.
+fn filetime_plus_days(now: u64, days: f32) -> u64 {
+    now.wrapping_add((f64::from(days) * 864_000_000_000.0) as i64 as u64)
 }
 
 /// `GameFormula.tbl` 2366: the path swap cooldown in seconds (`dataint0`) and its Service Token bypass cost
@@ -153,18 +166,23 @@ impl Units {
             scanbot_cooldown_end: 0,
             pending: NO_PENDING_PATH,
             arrived_ms: self.clock(),
+            last_change: self.utc_now().map(|now| filetime_plus_days(now, m.last_change_days)),
         });
         self.fire("PlayerPathRefresh", Vec::new());
     }
 
-    /// The path swap cooldown left in seconds (`FUN_140527540`): GameFormula 2366 `dataint0` less the whole
-    /// seconds since the last change (`mgr + 0x30`), 0 once it has passed (or for a change in the future, which
-    /// the client's unsigned division also treats as passed). **PROVISIONAL**: `+0x30` is 0x06BC's offset from
-    /// the wall clock on arrival (`FUN_1401e82f0`); here the time since is measured on the client clock.
+    /// The path swap cooldown left in seconds (`FUN_140527540`): GameFormula 2366 `dataint0` (`0x93e`) less the
+    /// whole seconds since the last change, `(now FILETIME - mgr + 0x30) / 10,000,000`, 0 once it has passed (or
+    /// for a change in the future, which the client's unsigned division also treats as passed). The times are the
+    /// store's wall clock ([`Units::set_wall_clock`]). **PROVISIONAL**: without a wall clock, both when 0x06BC
+    /// arrived and now, the time since is measured on the client clock instead.
     pub fn path_change_cooldown(&self, p: &PlayerPaths) -> u64 {
+        let duration = u64::from(self.formulas().int(PATH_SWAP_FORMULA, 0, 0));
+        if let (Some(last), Some(now)) = (p.last_change, self.utc_now()) {
+            return duration.saturating_sub(now.wrapping_sub(last) / 10_000_000);
+        }
         let since_arrival = f64::from(self.clock().wrapping_sub(p.arrived_ms)) / 1000.0;
         let since_change = since_arrival - f64::from(p.last_change_days) * 86_400.0;
-        let duration = u64::from(self.formulas().int(PATH_SWAP_FORMULA, 0, 0));
         if since_change < 0.0 {
             return 0;
         }
@@ -533,6 +551,23 @@ impl ApiModule for PlayerPathLib {
                 t.set("monCooldownBypassCost", crate::money::Money::account(SERVICE_TOKENS, i64::from(cost)))?;
                 Ok(Value::Table(t))
             })?,
+        )?;
+        // FUN_1406f1190 -> FUN_140527540: the swap cooldown left in seconds (`Units::path_change_cooldown`), nil
+        // with no connection. PROVISIONAL: the connection is taken to be the store, and nil is also given without a
+        // path manager (the client reads `DAT_140c65970 + 0x30` unchecked).
+        t.set(
+            "GetPathChangeCooldown",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(None) };
+                Ok(u.paths().map(|p| u.path_change_cooldown(&p) as f64))
+            })?,
+        )?;
+        // FUN_1406f08c0: the custom name of pet customization record (0, 0) (`FUN_1403a8810(world, 0, 0)`, which
+        // creates an empty record when there is none), "" when it has none; nil unless the connection's state
+        // (`+0x08`) is 2. PROVISIONAL: that state is taken to hold whenever the store exists.
+        t.set(
+            "GetScannerName",
+            lua.create_function(|lua, ()| Ok(units(lua).map(|u| u.pet_customization(0, 0).name)))?,
         )?;
         // FUN_1406eda40: the current episode (`mgr + 0x58`), nil without a world player, manager or episode.
         t.set("GetCurrentEpisode", lua.create_function(|lua, ()| Ok(crate::path_episode::current_episode(lua)))?)?;
