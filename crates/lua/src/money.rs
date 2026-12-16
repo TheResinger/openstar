@@ -389,7 +389,7 @@ fn int_or(v: Option<&Value>, default: i32) -> i32 {
 }
 
 /// The `Game.Money` a value is (`FUN_140056ab0(L, 1, "Game.Money")`).
-fn money_of(v: &Value) -> Option<Money> {
+pub(crate) fn money_of(v: &Value) -> Option<Money> {
     let Value::UserData(ud) = v else { return None };
     ud.borrow::<Money>().ok().map(|m| *m)
 }

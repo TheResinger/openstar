@@ -363,6 +363,8 @@ pub struct Units {
     pub(crate) chat: RefCell<crate::chat::ChatChannels>,
     /// The mail inbox (`mail`).
     pub(crate) mail: RefCell<crate::mail::Inbox>,
+    /// The open player-to-player trade (`world + 0x6718`, `trading`).
+    pub(crate) trade: Cell<Option<crate::trading::Trade>>,
     /// The store manager's flags (`storefront`).
     pub(crate) store: crate::storefront::StoreCell,
     /// The store link `StorefrontLib.OpenLink` opened (`crate::storefront`), until the host takes it.
@@ -521,6 +523,15 @@ pub enum ClientRequest {
     SummonVanityPet(openstar_wire::SummonVanityPet),
     /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
     CancelTrade(openstar_wire::P2PTradeCancel),
+    /// 0x0191, from `P2PTrading.DeclineInvite` (`FUN_14074aed0`), and for an invite the client cannot take
+    /// (`FUN_1403a6e60`).
+    DeclineTrade(openstar_wire::P2PTradeDeclineInvite),
+    /// 0x03E6, from `MarketplaceLib.RequestCommodityInfo` (`FUN_14075f0d0`).
+    RequestCommodityInfo(openstar_wire::RequestCommodityInfo),
+    /// 0x07DC, from `MarketplaceLib.RequestItemAuctionsByItems` (`FUN_140760460` -> `FUN_14075fd90`).
+    RequestItemAuctions(openstar_wire::RequestItemAuctions),
+    /// 0x0122, from `MailSystemLib.MarkMultipleMessagesAsRead` (`FUN_1406b5a40` -> `FUN_14062b0b0`).
+    MailMarkRead(openstar_wire::MailMarkRead),
     /// 0x03ED, from `MarketplaceLib.RequestOwnedItemAuctions` (`FUN_1407607f0`).
     RequestOwnedItemAuctions(openstar_wire::RequestOwnedItemAuctions),
     /// 0x03EC, from `MarketplaceLib.RequestOwnedCommodityOrders` (`FUN_14075f110`).
@@ -665,6 +676,7 @@ impl Units {
             emotes: Vec::new(),
             chat: RefCell::default(),
             mail: RefCell::default(),
+            trade: Cell::new(None),
             store: Default::default(),
             store_open: Cell::new(None),
             daily_login: Cell::default(),

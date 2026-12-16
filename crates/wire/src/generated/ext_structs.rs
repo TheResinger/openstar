@@ -1229,6 +1229,177 @@ impl Wire for PvpLeaderboardEntry {
     }
 }
 
+/// Nested structure PvpKillPlayer.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## PvpKillPlayer`); read FUN_1400993d0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PvpKillPlayer {
+    /// player `(realm_id, character_id)` (`+0x00..+0x0f`)
+    pub character: ItemCharacterIdentity,
+    /// `Class.tbl` row ID (`+0x10`, exposed as Lua `eKillerClass` when `killer` is `Player`)
+    /// Wire: 5 bits.
+    pub class_id: u8,
+}
+
+impl Wire for PvpKillPlayer {
+    const MIN_BITS: usize = <ItemCharacterIdentity as Wire>::MIN_BITS + 5;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.character.encode(w)?;
+        w.write_uint(self.class_id as u64, 5, "PvpKillPlayer.class_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_character = ItemCharacterIdentity::decode(r)?;
+        let f_class_id = r.read_bits(5)? as u8;
+        Ok(Self { character: f_character, class_id: f_class_id })
+    }
+}
+
+/// Nested structure PvpKillCreature.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## PvpKillCreature`); read FUN_140080e80.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PvpKillCreature {
+    /// world unit ID (`+0x00`, queried first via `FUN_1403d90d0`)
+    /// Wire: 32 bits.
+    pub unit_id: u32,
+    /// `Creature2.tbl` row ID fallback when `unit_id` is not in world (`+0x04`, `FUN_1404835c0`)
+    /// Wire: 18 bits.
+    pub creature_id: u32,
+}
+
+impl Wire for PvpKillCreature {
+    const MIN_BITS: usize = 32 + 18;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.unit_id as u64, 32);
+        w.write_uint(self.creature_id as u64, 18, "PvpKillCreature.creature_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_unit_id = r.read_bits(32)? as u32;
+        let f_creature_id = r.read_bits(18)? as u32;
+        Ok(Self { unit_id: f_unit_id, creature_id: f_creature_id })
+    }
+}
+
+/// Nested structure PvpKillEnvironment.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## PvpKillEnvironment`); read FUN_1400807f0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PvpKillEnvironment {
+    /// 1-bit environment/hazard flag (`+0x00`, unread by `FUN_1405c2530`)
+    pub unknown_0: bool,
+}
+
+impl Wire for PvpKillEnvironment {
+    const MIN_BITS: usize = 1;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_bool(self.unknown_0);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_unknown_0 = r.read_bool()?;
+        Ok(Self { unknown_0: f_unknown_0 })
+    }
+}
+
+/// Tagged union `PvpKillParticipant.body`, selected by `PvpKillParticipant.participant_type` (the variant's tag is written in its place).
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## PvpKillParticipant`).
+/// participant-specific identity (`+0x08..+0x1f`)
+#[derive(Debug, Clone, PartialEq)]
+pub enum PvpKillParticipantBody {
+    /// Tag 0.
+    Player(PvpKillPlayer),
+    /// Tag 1.
+    Creature(PvpKillCreature),
+    /// Tag 2.
+    Environment(PvpKillEnvironment),
+}
+
+impl Default for PvpKillParticipantBody {
+    fn default() -> Self {
+        Self::Player(Default::default())
+    }
+}
+
+impl PvpKillParticipantBody {
+    /// Fewest bits of any variant's body (the tag not included).
+    pub const MIN_BITS: usize = crate::min_of(&[<PvpKillPlayer as Wire>::MIN_BITS, <PvpKillCreature as Wire>::MIN_BITS, <PvpKillEnvironment as Wire>::MIN_BITS]);
+    /// Variant names, in tag order.
+    pub const NAMES: [&'static str; 3] = ["Player", "Creature", "Environment"];
+    /// The tag of each variant, in the order of [`Self::NAMES`].
+    pub const TAGS: [u32; 3] = [0, 1, 2];
+
+    /// The tag value of this variant.
+    pub fn tag(&self) -> u32 {
+        match self {
+            Self::Player(_) => 0,
+            Self::Creature(_) => 1,
+            Self::Environment(_) => 2,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Player(_) => "Player",
+            Self::Creature(_) => "Creature",
+            Self::Environment(_) => "Environment",
+        }
+    }
+
+    /// Encode the selected body (the caller has written the tag).
+    pub fn encode_body(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        match self {
+            Self::Player(b) => b.encode(w),
+            Self::Creature(b) => b.encode(w),
+            Self::Environment(b) => b.encode(w),
+        }
+    }
+
+    /// Decode the body `tag` selects; a tag with no variant is an error.
+    pub fn decode_body(tag: u64, r: &mut BitReader<'_>, field: &'static str) -> Result<Self, DecodeError> {
+        Ok(match tag {
+            0 => Self::Player(PvpKillPlayer::decode(r)?),
+            1 => Self::Creature(PvpKillCreature::decode(r)?),
+            2 => Self::Environment(PvpKillEnvironment::decode(r)?),
+            _ => return Err(DecodeError::BadTag { field, value: tag, bit: r.bit_pos() }),
+        })
+    }
+}
+
+/// Nested structure PvpKillParticipant.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## PvpKillParticipant`); read FUN_140099440.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PvpKillParticipant {
+    /// participant-specific identity (`+0x08..+0x1f`)
+    /// Wire: the 2-bit tag `participant_type`, then the body it selects.
+    pub body: PvpKillParticipantBody,
+}
+
+impl Wire for PvpKillParticipant {
+    const MIN_BITS: usize = 2 + PvpKillParticipantBody::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.body.tag() as u64, 2, "PvpKillParticipant.participant_type")?;
+        self.body.encode_body(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let t_participant_type = r.read_bits(2)?;
+        let f_body = PvpKillParticipantBody::decode_body(t_participant_type, r, "PvpKillParticipant.body")?;
+        Ok(Self { body: f_body })
+    }
+}
+
 /// Nested structure RaidLockoutEntry.
 ///
 /// Spec: `spec/protocol/_STRUCTS.md` (`## RaidLockoutEntry`); read FUN_14008bf80.
@@ -1298,6 +1469,300 @@ impl Wire for GenericMapNodeEntry {
         let f_node_id = r.read_bits(14)? as u16;
         let f_enabled = r.read_bool()?;
         Ok(Self { node_id: f_node_id, enabled: f_enabled })
+    }
+}
+
+/// Nested structure AuctionFilterPropertyValue.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionFilterPropertyValue`); write FUN_14009a250.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuctionFilterPropertyValue {
+    /// unit/item stat property enum `0..0xC4` (`+0x00`, Lua `nProperty`)
+    /// Wire: 8 bits.
+    pub property_id: u8,
+    /// minimum (`PropertyMin`) or maximum (`PropertyMax`) property threshold (`+0x04`, `FUN_14006bd80`)
+    /// Wire: 32 bits.
+    pub value: f32,
+}
+
+impl Wire for AuctionFilterPropertyValue {
+    const MIN_BITS: usize = 8 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.property_id as u64, 8);
+        w.write_f32(self.value);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_property_id = r.read_bits(8)? as u8;
+        let f_value = r.read_f32()?;
+        Ok(Self { property_id: f_property_id, value: f_value })
+    }
+}
+
+/// Nested structure AuctionFilterU32Range.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionFilterU32Range`); write FUN_14007ec70.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuctionFilterU32Range {
+    /// inclusive minimum required/item level (`+0x00`, Lua `nMin`)
+    /// Wire: 32 bits.
+    pub min_val: u32,
+    /// inclusive maximum required/item level (`+0x04`, Lua `nMax`)
+    /// Wire: 32 bits.
+    pub max_val: u32,
+}
+
+impl Wire for AuctionFilterU32Range {
+    const MIN_BITS: usize = 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.min_val as u64, 32);
+        w.put(self.max_val as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_min_val = r.read_bits(32)? as u32;
+        let f_max_val = r.read_bits(32)? as u32;
+        Ok(Self { min_val: f_min_val, max_val: f_max_val })
+    }
+}
+
+/// Nested structure AuctionFilterQualityRange.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionFilterQualityRange`); write FUN_14009a310.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuctionFilterQualityRange {
+    /// minimum `Item.CodeEnumItemQuality` (`+0x00`, `0..7`, Lua `nMin`)
+    /// Wire: 4 bits.
+    pub min_quality: u8,
+    /// maximum `Item.CodeEnumItemQuality` (`+0x04`, `0..7`, Lua `nMax`)
+    /// Wire: 4 bits.
+    pub max_quality: u8,
+}
+
+impl Wire for AuctionFilterQualityRange {
+    const MIN_BITS: usize = 4 + 4;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.min_quality as u64, 4, "AuctionFilterQualityRange.min_quality")?;
+        w.write_uint(self.max_quality as u64, 4, "AuctionFilterQualityRange.max_quality")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_min_quality = r.read_bits(4)? as u8;
+        let f_max_quality = r.read_bits(4)? as u8;
+        Ok(Self { min_quality: f_min_quality, max_quality: f_max_quality })
+    }
+}
+
+/// Nested structure AuctionFilterRuneSlot.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionFilterRuneSlot`); write FUN_14009a4a0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuctionFilterRuneSlot {
+    /// rune/sigil element `Item.CodeEnumMicrochipType` (`+0x00`, `0..17`, Lua `eMicrochipType`)
+    /// Wire: 5 bits.
+    pub microchip_type: u8,
+    /// minimum matching rune slots `0..8` (`+0x04`, Lua `nMin`)
+    /// Wire: 32 bits.
+    pub min_slots: u32,
+}
+
+impl Wire for AuctionFilterRuneSlot {
+    const MIN_BITS: usize = 5 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.microchip_type as u64, 5, "AuctionFilterRuneSlot.microchip_type")?;
+        w.put(self.min_slots as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_microchip_type = r.read_bits(5)? as u8;
+        let f_min_slots = r.read_bits(32)? as u32;
+        Ok(Self { microchip_type: f_microchip_type, min_slots: f_min_slots })
+    }
+}
+
+/// Nested structure AuctionFilterBuyoutMax.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionFilterBuyoutMax`); write FUN_14007d840.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuctionFilterBuyoutMax {
+    /// maximum buyout price in Credits (`+0x00`, `> 0`, Lua `monMax`)
+    /// Wire: 64 bits.
+    pub max_buyout: u64,
+}
+
+impl Wire for AuctionFilterBuyoutMax {
+    const MIN_BITS: usize = 64;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.max_buyout, 64);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_max_buyout = r.read_bits(64)?;
+        Ok(Self { max_buyout: f_max_buyout })
+    }
+}
+
+/// Nested structure AuctionFilterEquippableBy.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionFilterEquippableBy`); write FUN_14007c3d0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuctionFilterEquippableBy {
+    /// `Race.tbl` ID, or `0` (`+0x00`, Lua `eRace`)
+    /// Wire: 14 bits.
+    pub race_id: u16,
+    /// `Class.tbl` ID, or `0` (`+0x04`, Lua `eClass`)
+    /// Wire: 14 bits.
+    pub class_id: u16,
+    /// `Faction2.tbl` ID, or `0` (`+0x08`, Lua `eFaction`)
+    /// Wire: 14 bits.
+    pub faction_id: u16,
+    /// character level cap, or `0` (`+0x0c`, Lua `nLevel`)
+    /// Wire: 32 bits.
+    pub max_level: u32,
+}
+
+impl Wire for AuctionFilterEquippableBy {
+    const MIN_BITS: usize = 14 + 14 + 14 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.race_id as u64, 14, "AuctionFilterEquippableBy.race_id")?;
+        w.write_uint(self.class_id as u64, 14, "AuctionFilterEquippableBy.class_id")?;
+        w.write_uint(self.faction_id as u64, 14, "AuctionFilterEquippableBy.faction_id")?;
+        w.put(self.max_level as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_race_id = r.read_bits(14)? as u16;
+        let f_class_id = r.read_bits(14)? as u16;
+        let f_faction_id = r.read_bits(14)? as u16;
+        let f_max_level = r.read_bits(32)? as u32;
+        Ok(Self { race_id: f_race_id, class_id: f_class_id, faction_id: f_faction_id, max_level: f_max_level })
+    }
+}
+
+/// Tagged union `AuctionSearchFilter.body`, selected by `AuctionSearchFilter.filter_type` (the variant's tag is written in its place).
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionSearchFilter`).
+/// filter-specific predicate (`+0x08..+0x17`)
+#[derive(Debug, Clone, PartialEq)]
+pub enum AuctionSearchFilterBody {
+    /// Tag 0.
+    PropertyMin(AuctionFilterPropertyValue),
+    /// Tag 1.
+    PropertyMax(AuctionFilterPropertyValue),
+    /// Tag 2.
+    Level(AuctionFilterU32Range),
+    /// Tag 3.
+    Quality(AuctionFilterQualityRange),
+    /// Tag 4.
+    RuneSlot(AuctionFilterRuneSlot),
+    /// Tag 5.
+    BuyoutMax(AuctionFilterBuyoutMax),
+    /// Tag 6.
+    EquippableBy(AuctionFilterEquippableBy),
+}
+
+impl Default for AuctionSearchFilterBody {
+    fn default() -> Self {
+        Self::PropertyMin(Default::default())
+    }
+}
+
+impl AuctionSearchFilterBody {
+    /// Fewest bits of any variant's body (the tag not included).
+    pub const MIN_BITS: usize = crate::min_of(&[<AuctionFilterPropertyValue as Wire>::MIN_BITS, <AuctionFilterPropertyValue as Wire>::MIN_BITS, <AuctionFilterU32Range as Wire>::MIN_BITS, <AuctionFilterQualityRange as Wire>::MIN_BITS, <AuctionFilterRuneSlot as Wire>::MIN_BITS, <AuctionFilterBuyoutMax as Wire>::MIN_BITS, <AuctionFilterEquippableBy as Wire>::MIN_BITS]);
+    /// Variant names, in tag order.
+    pub const NAMES: [&'static str; 7] = ["PropertyMin", "PropertyMax", "Level", "Quality", "RuneSlot", "BuyoutMax", "EquippableBy"];
+    /// The tag of each variant, in the order of [`Self::NAMES`].
+    pub const TAGS: [u32; 7] = [0, 1, 2, 3, 4, 5, 6];
+
+    /// The tag value of this variant.
+    pub fn tag(&self) -> u32 {
+        match self {
+            Self::PropertyMin(_) => 0,
+            Self::PropertyMax(_) => 1,
+            Self::Level(_) => 2,
+            Self::Quality(_) => 3,
+            Self::RuneSlot(_) => 4,
+            Self::BuyoutMax(_) => 5,
+            Self::EquippableBy(_) => 6,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::PropertyMin(_) => "PropertyMin",
+            Self::PropertyMax(_) => "PropertyMax",
+            Self::Level(_) => "Level",
+            Self::Quality(_) => "Quality",
+            Self::RuneSlot(_) => "RuneSlot",
+            Self::BuyoutMax(_) => "BuyoutMax",
+            Self::EquippableBy(_) => "EquippableBy",
+        }
+    }
+
+    /// Encode the selected body (the caller has written the tag).
+    pub fn encode_body(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        match self {
+            Self::PropertyMin(b) => b.encode(w),
+            Self::PropertyMax(b) => b.encode(w),
+            Self::Level(b) => b.encode(w),
+            Self::Quality(b) => b.encode(w),
+            Self::RuneSlot(b) => b.encode(w),
+            Self::BuyoutMax(b) => b.encode(w),
+            Self::EquippableBy(b) => b.encode(w),
+        }
+    }
+
+    /// Decode the body `tag` selects; a tag with no variant is an error.
+    pub fn decode_body(tag: u64, r: &mut BitReader<'_>, field: &'static str) -> Result<Self, DecodeError> {
+        Ok(match tag {
+            0 => Self::PropertyMin(AuctionFilterPropertyValue::decode(r)?),
+            1 => Self::PropertyMax(AuctionFilterPropertyValue::decode(r)?),
+            2 => Self::Level(AuctionFilterU32Range::decode(r)?),
+            3 => Self::Quality(AuctionFilterQualityRange::decode(r)?),
+            4 => Self::RuneSlot(AuctionFilterRuneSlot::decode(r)?),
+            5 => Self::BuyoutMax(AuctionFilterBuyoutMax::decode(r)?),
+            6 => Self::EquippableBy(AuctionFilterEquippableBy::decode(r)?),
+            _ => return Err(DecodeError::BadTag { field, value: tag, bit: r.bit_pos() }),
+        })
+    }
+}
+
+/// Nested structure AuctionSearchFilter.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionSearchFilter`); write FUN_14009a620.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuctionSearchFilter {
+    /// filter-specific predicate (`+0x08..+0x17`)
+    /// Wire: the 3-bit tag `filter_type`, then the body it selects.
+    pub body: AuctionSearchFilterBody,
+}
+
+impl Wire for AuctionSearchFilter {
+    const MIN_BITS: usize = 3 + AuctionSearchFilterBody::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.body.tag() as u64, 3, "AuctionSearchFilter.filter_type")?;
+        self.body.encode_body(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let t_filter_type = r.read_bits(3)?;
+        let f_body = AuctionSearchFilterBody::decode_body(t_filter_type, r, "AuctionSearchFilter.body")?;
+        Ok(Self { body: f_body })
     }
 }
 
@@ -1554,6 +2019,307 @@ impl Wire for WarplotPlugStateEntry {
         let f_max_health = r.read_bits(32)? as u32;
         let f_upgrade_tier = r.read_bits(2)? as u8;
         Ok(Self { plug_index: f_plug_index, current_health: f_current_health, max_health: f_max_health, upgrade_tier: f_upgrade_tier })
+    }
+}
+
+/// Nested structure WhoFilterLevelRange.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilterLevelRange`); write FUN_14007ec70.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhoFilterLevelRange {
+    /// inclusive minimum character level (`+0x00`)
+    /// Wire: 32 bits.
+    pub min_level: u32,
+    /// exclusive upper level bound (`+0x04`; `FUN_140647740` / `FUN_140647c90` writes `max_level + 1`)
+    /// Wire: 32 bits.
+    pub max_level_exclusive: u32,
+}
+
+impl Wire for WhoFilterLevelRange {
+    const MIN_BITS: usize = 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.min_level as u64, 32);
+        w.put(self.max_level_exclusive as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_min_level = r.read_bits(32)? as u32;
+        let f_max_level_exclusive = r.read_bits(32)? as u32;
+        Ok(Self { min_level: f_min_level, max_level_exclusive: f_max_level_exclusive })
+    }
+}
+
+/// Nested structure WhoFilterId14.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilterId14`); write FUN_14007a610.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhoFilterId14 {
+    /// 14-bit table row ID (`+0x00`, `Race.tbl`, `Class.tbl`, or `Faction2.tbl` depending on `WhoFilter.filter_type`)
+    /// Wire: 14 bits.
+    pub id: u16,
+}
+
+impl Wire for WhoFilterId14 {
+    const MIN_BITS: usize = 14;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.id as u64, 14, "WhoFilterId14.id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_id = r.read_bits(14)? as u16;
+        Ok(Self { id: f_id })
+    }
+}
+
+/// Nested structure WhoFilterPath.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilterPath`); write FUN_14007edf0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhoFilterPath {
+    /// `PlayerPathLib.PlayerPathType` (`+0x00`, `0..3`: Soldier, Settler, Scientist, Explorer; `FUN_1400a7300`)
+    /// Wire: 3 bits.
+    pub path_id: u8,
+}
+
+impl Wire for WhoFilterPath {
+    const MIN_BITS: usize = 3;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.path_id as u64, 3, "WhoFilterPath.path_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_path_id = r.read_bits(3)? as u8;
+        Ok(Self { path_id: f_path_id })
+    }
+}
+
+/// Nested structure WhoFilterZone.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilterZone`); write FUN_14007eea0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhoFilterZone {
+    /// `WorldZone.tbl` row ID (`+0x00`)
+    /// Wire: 15 bits.
+    pub world_zone_id: u16,
+}
+
+impl Wire for WhoFilterZone {
+    const MIN_BITS: usize = 15;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.world_zone_id as u64, 15, "WhoFilterZone.world_zone_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_world_zone_id = r.read_bits(15)? as u16;
+        Ok(Self { world_zone_id: f_world_zone_id })
+    }
+}
+
+/// Nested structure WhoFilterString.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilterString`); write FUN_14007ae80.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhoFilterString {
+    /// case-insensitive guild or player name substring (`+0x00`, `FUN_140336040`)
+    /// Wire: a wide string.
+    pub pattern: WString,
+}
+
+impl Wire for WhoFilterString {
+    const MIN_BITS: usize = 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.pattern, "WhoFilterString.pattern")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_pattern = r.read_wstring("WhoFilterString.pattern")?;
+        Ok(Self { pattern: f_pattern })
+    }
+}
+
+/// Nested structure WhoFilterFreeText.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilterFreeText`); write FUN_14007efa0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhoFilterFreeText {
+    /// raw search token (`+0x00`, `FUN_140336040`)
+    /// Wire: a wide string.
+    pub text: WString,
+    /// matched `Race.tbl` ID from `FUN_140647580`, or `0` (`+0x08`)
+    /// Wire: 14 bits.
+    pub race_id: u16,
+    /// matched path `0..3` from `FUN_1406474c0`, or `4` when unmatched (`+0x0c`, `FUN_1400a7300`)
+    /// Wire: 3 bits.
+    pub path_id: u8,
+    /// matched `Class.tbl` ID from `FUN_140647190`, or `0` (`+0x10`, `FUN_1400a7110`)
+    /// Wire: 14 bits.
+    pub class_id: u16,
+    /// matched `WorldZone.tbl` primary zone ID from `FUN_140647340`, or `0` (`+0x14`)
+    /// Wire: 15 bits.
+    pub world_zone_id: u16,
+    /// matched secondary/parent zone ID from `FUN_140647340`, or `0` (`+0x18`)
+    /// Wire: 14 bits.
+    pub world_zone_alt_id: u16,
+}
+
+impl Wire for WhoFilterFreeText {
+    const MIN_BITS: usize = 8 + 14 + 3 + 14 + 15 + 14;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.text, "WhoFilterFreeText.text")?;
+        w.write_uint(self.race_id as u64, 14, "WhoFilterFreeText.race_id")?;
+        w.write_uint(self.path_id as u64, 3, "WhoFilterFreeText.path_id")?;
+        w.write_uint(self.class_id as u64, 14, "WhoFilterFreeText.class_id")?;
+        w.write_uint(self.world_zone_id as u64, 15, "WhoFilterFreeText.world_zone_id")?;
+        w.write_uint(self.world_zone_alt_id as u64, 14, "WhoFilterFreeText.world_zone_alt_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_text = r.read_wstring("WhoFilterFreeText.text")?;
+        let f_race_id = r.read_bits(14)? as u16;
+        let f_path_id = r.read_bits(3)? as u8;
+        let f_class_id = r.read_bits(14)? as u16;
+        let f_world_zone_id = r.read_bits(15)? as u16;
+        let f_world_zone_alt_id = r.read_bits(14)? as u16;
+        Ok(Self { text: f_text, race_id: f_race_id, path_id: f_path_id, class_id: f_class_id, world_zone_id: f_world_zone_id, world_zone_alt_id: f_world_zone_alt_id })
+    }
+}
+
+/// Tagged union `WhoFilter.body`, selected by `WhoFilter.filter_type` (the variant's tag is written in its place).
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilter`).
+/// filter-specific predicate (`+0x08..+0x27`)
+#[derive(Debug, Clone, PartialEq)]
+pub enum WhoFilterBody {
+    /// Tag 0.
+    Level(WhoFilterLevelRange),
+    /// Tag 1.
+    Race(WhoFilterId14),
+    /// Tag 2.
+    Path(WhoFilterPath),
+    /// Tag 3.
+    Class(WhoFilterId14),
+    /// Tag 4.
+    Zone(WhoFilterZone),
+    /// Tag 5.
+    Guild(WhoFilterString),
+    /// Tag 6.
+    Player(WhoFilterString),
+    /// Tag 7.
+    FreeText(WhoFilterFreeText),
+    /// Tag 8.
+    Faction(WhoFilterId14),
+}
+
+impl Default for WhoFilterBody {
+    fn default() -> Self {
+        Self::Level(Default::default())
+    }
+}
+
+impl WhoFilterBody {
+    /// Fewest bits of any variant's body (the tag not included).
+    pub const MIN_BITS: usize = crate::min_of(&[<WhoFilterLevelRange as Wire>::MIN_BITS, <WhoFilterId14 as Wire>::MIN_BITS, <WhoFilterPath as Wire>::MIN_BITS, <WhoFilterId14 as Wire>::MIN_BITS, <WhoFilterZone as Wire>::MIN_BITS, <WhoFilterString as Wire>::MIN_BITS, <WhoFilterString as Wire>::MIN_BITS, <WhoFilterFreeText as Wire>::MIN_BITS, <WhoFilterId14 as Wire>::MIN_BITS]);
+    /// Variant names, in tag order.
+    pub const NAMES: [&'static str; 9] = ["Level", "Race", "Path", "Class", "Zone", "Guild", "Player", "FreeText", "Faction"];
+    /// The tag of each variant, in the order of [`Self::NAMES`].
+    pub const TAGS: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+    /// The tag value of this variant.
+    pub fn tag(&self) -> u32 {
+        match self {
+            Self::Level(_) => 0,
+            Self::Race(_) => 1,
+            Self::Path(_) => 2,
+            Self::Class(_) => 3,
+            Self::Zone(_) => 4,
+            Self::Guild(_) => 5,
+            Self::Player(_) => 6,
+            Self::FreeText(_) => 7,
+            Self::Faction(_) => 8,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Level(_) => "Level",
+            Self::Race(_) => "Race",
+            Self::Path(_) => "Path",
+            Self::Class(_) => "Class",
+            Self::Zone(_) => "Zone",
+            Self::Guild(_) => "Guild",
+            Self::Player(_) => "Player",
+            Self::FreeText(_) => "FreeText",
+            Self::Faction(_) => "Faction",
+        }
+    }
+
+    /// Encode the selected body (the caller has written the tag).
+    pub fn encode_body(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        match self {
+            Self::Level(b) => b.encode(w),
+            Self::Race(b) => b.encode(w),
+            Self::Path(b) => b.encode(w),
+            Self::Class(b) => b.encode(w),
+            Self::Zone(b) => b.encode(w),
+            Self::Guild(b) => b.encode(w),
+            Self::Player(b) => b.encode(w),
+            Self::FreeText(b) => b.encode(w),
+            Self::Faction(b) => b.encode(w),
+        }
+    }
+
+    /// Decode the body `tag` selects; a tag with no variant is an error.
+    pub fn decode_body(tag: u64, r: &mut BitReader<'_>, field: &'static str) -> Result<Self, DecodeError> {
+        Ok(match tag {
+            0 => Self::Level(WhoFilterLevelRange::decode(r)?),
+            1 => Self::Race(WhoFilterId14::decode(r)?),
+            2 => Self::Path(WhoFilterPath::decode(r)?),
+            3 => Self::Class(WhoFilterId14::decode(r)?),
+            4 => Self::Zone(WhoFilterZone::decode(r)?),
+            5 => Self::Guild(WhoFilterString::decode(r)?),
+            6 => Self::Player(WhoFilterString::decode(r)?),
+            7 => Self::FreeText(WhoFilterFreeText::decode(r)?),
+            8 => Self::Faction(WhoFilterId14::decode(r)?),
+            _ => return Err(DecodeError::BadTag { field, value: tag, bit: r.bit_pos() }),
+        })
+    }
+}
+
+/// Nested structure WhoFilter.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## WhoFilter`); write FUN_14007f0c0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhoFilter {
+    /// filter-specific predicate (`+0x08..+0x27`)
+    /// Wire: the 4-bit tag `filter_type`, then the body it selects.
+    pub body: WhoFilterBody,
+}
+
+impl Wire for WhoFilter {
+    const MIN_BITS: usize = 4 + WhoFilterBody::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.body.tag() as u64, 4, "WhoFilter.filter_type")?;
+        self.body.encode_body(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let t_filter_type = r.read_bits(4)?;
+        let f_body = WhoFilterBody::decode_body(t_filter_type, r, "WhoFilter.body")?;
+        Ok(Self { body: f_body })
     }
 }
 

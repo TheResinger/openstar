@@ -134,6 +134,8 @@ impl Units {
             AnyMessage::ScanBotState(m) => self.scan_bot_state(m),
             AnyMessage::PetCustomizationSnapshot(m) => self.pet_customization_snapshot(m),
             AnyMessage::PetCustomizationUpdate(m) => self.pet_customization_update(m),
+            AnyMessage::P2PTradeInvite(m) => self.trade_invite(m.initiator_unit_id),
+            AnyMessage::P2PTradeResult(m) => self.trade_result(m.result_code, m.cancel_trade),
             AnyMessage::MailList(_) | AnyMessage::MailRemoved(_) => {
                 self.apply_mail(msg);
             }

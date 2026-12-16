@@ -7,172 +7,262 @@ use super::ext_structs::*;
 
 #[test]
 fn roundtrip_struct_pve_rating_entry() {
-    roundtrip_value(|g| PveRatingEntry::arb(g), None, |_: &PveRatingEntry| 0, 0);
+    roundtrip_value(PveRatingEntry::arb, None, |_: &PveRatingEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_pvp_rating_entry() {
-    roundtrip_value(|g| PvpRatingEntry::arb(g), None, |_: &PvpRatingEntry| 0, 0);
+    roundtrip_value(PvpRatingEntry::arb, None, |_: &PvpRatingEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_commodity_order_record() {
-    roundtrip_value(|g| CommodityOrderRecord::arb(g), None, |_: &CommodityOrderRecord| 0, 0);
+    roundtrip_value(CommodityOrderRecord::arb, None, |_: &CommodityOrderRecord| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_identity() {
-    roundtrip_value(|g| GuildIdentity::arb(g), None, |_: &GuildIdentity| 0, 0);
+    roundtrip_value(GuildIdentity::arb, None, |_: &GuildIdentity| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_account_friend_character() {
-    roundtrip_value(|g| AccountFriendCharacter::arb(g), None, |_: &AccountFriendCharacter| 0, 0);
+    roundtrip_value(AccountFriendCharacter::arb, None, |_: &AccountFriendCharacter| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_account_friend_invite() {
-    roundtrip_value(|g| AccountFriendInvite::arb(g), None, |_: &AccountFriendInvite| 0, 0);
+    roundtrip_value(AccountFriendInvite::arb, None, |_: &AccountFriendInvite| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_account_friend_entry() {
-    roundtrip_value(|g| AccountFriendEntry::arb(g), None, |_: &AccountFriendEntry| 0, 0);
+    roundtrip_value(AccountFriendEntry::arb, None, |_: &AccountFriendEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_account_friend_location_entry() {
-    roundtrip_value(|g| AccountFriendLocationEntry::arb(g), None, |_: &AccountFriendLocationEntry| 0, 0);
+    roundtrip_value(AccountFriendLocationEntry::arb, None, |_: &AccountFriendLocationEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_standard_part_group() {
-    roundtrip_value(|g| GuildStandardPartGroup::arb(g), None, |_: &GuildStandardPartGroup| 0, 0);
+    roundtrip_value(GuildStandardPartGroup::arb, None, |_: &GuildStandardPartGroup| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_standard() {
-    roundtrip_value(|g| GuildStandard::arb(g), None, |_: &GuildStandard| 0, 0);
+    roundtrip_value(GuildStandard::arb, None, |_: &GuildStandard| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_charter_data() {
-    roundtrip_value(|g| GuildCharterData::arb(g), None, |_: &GuildCharterData| 0, 0);
+    roundtrip_value(GuildCharterData::arb, None, |_: &GuildCharterData| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_event_log_entry() {
-    roundtrip_value(|g| GuildEventLogEntry::arb(g), None, |_: &GuildEventLogEntry| 0, 0);
+    roundtrip_value(GuildEventLogEntry::arb, None, |_: &GuildEventLogEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_rank_data() {
-    roundtrip_value(|g| GuildRankData::arb(g), None, |_: &GuildRankData| 0, 0);
+    roundtrip_value(GuildRankData::arb, None, |_: &GuildRankData| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_perk_record() {
-    roundtrip_value(|g| GuildPerkRecord::arb(g), None, |_: &GuildPerkRecord| 0, 0);
+    roundtrip_value(GuildPerkRecord::arb, None, |_: &GuildPerkRecord| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_pvp_stats() {
-    roundtrip_value(|g| GuildPvpStats::arb(g), None, |_: &GuildPvpStats| 0, 0);
+    roundtrip_value(GuildPvpStats::arb, None, |_: &GuildPvpStats| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_info() {
-    roundtrip_value(|g| GuildInfo::arb(g), None, |_: &GuildInfo| 0, 0);
+    roundtrip_value(GuildInfo::arb, None, |_: &GuildInfo| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_member_entry() {
-    roundtrip_value(|g| GuildMemberEntry::arb(g), None, |_: &GuildMemberEntry| 0, 0);
+    roundtrip_value(GuildMemberEntry::arb, None, |_: &GuildMemberEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_bank_withdraw_limits() {
-    roundtrip_value(|g| GuildBankWithdrawLimits::arb(g), None, |_: &GuildBankWithdrawLimits| 0, 0);
+    roundtrip_value(GuildBankWithdrawLimits::arb, None, |_: &GuildBankWithdrawLimits| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_guild_id_entry() {
-    roundtrip_value(|g| GuildIdEntry::arb(g), None, |_: &GuildIdEntry| 0, 0);
+    roundtrip_value(GuildIdEntry::arb, None, |_: &GuildIdEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_item_auction_record() {
-    roundtrip_value(|g| ItemAuctionRecord::arb(g), None, |_: &ItemAuctionRecord| 0, 0);
+    roundtrip_value(ItemAuctionRecord::arb, None, |_: &ItemAuctionRecord| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_leaderboard_team_member() {
-    roundtrip_value(|g| LeaderboardTeamMember::arb(g), None, |_: &LeaderboardTeamMember| 0, 0);
+    roundtrip_value(LeaderboardTeamMember::arb, None, |_: &LeaderboardTeamMember| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_pve_leaderboard_entry() {
-    roundtrip_value(|g| PveLeaderboardEntry::arb(g), None, |_: &PveLeaderboardEntry| 0, 0);
+    roundtrip_value(PveLeaderboardEntry::arb, None, |_: &PveLeaderboardEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_pvp_leaderboard_entry() {
-    roundtrip_value(|g| PvpLeaderboardEntry::arb(g), None, |_: &PvpLeaderboardEntry| 0, 0);
+    roundtrip_value(PvpLeaderboardEntry::arb, None, |_: &PvpLeaderboardEntry| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_pvp_kill_player() {
+    roundtrip_value(PvpKillPlayer::arb, None, |_: &PvpKillPlayer| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_pvp_kill_creature() {
+    roundtrip_value(PvpKillCreature::arb, None, |_: &PvpKillCreature| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_pvp_kill_environment() {
+    roundtrip_value(PvpKillEnvironment::arb, None, |_: &PvpKillEnvironment| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_pvp_kill_participant() {
+    roundtrip_value(PvpKillParticipant::arb, None, |_: &PvpKillParticipant| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_raid_lockout_entry() {
-    roundtrip_value(|g| RaidLockoutEntry::arb(g), None, |_: &RaidLockoutEntry| 0, 0);
+    roundtrip_value(RaidLockoutEntry::arb, None, |_: &RaidLockoutEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_generic_map_node_entry() {
-    roundtrip_value(|g| GenericMapNodeEntry::arb(g), None, |_: &GenericMapNodeEntry| 0, 0);
+    roundtrip_value(GenericMapNodeEntry::arb, None, |_: &GenericMapNodeEntry| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_auction_filter_property_value() {
+    roundtrip_value(AuctionFilterPropertyValue::arb, None, |_: &AuctionFilterPropertyValue| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_auction_filter_u32_range() {
+    roundtrip_value(AuctionFilterU32Range::arb, None, |_: &AuctionFilterU32Range| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_auction_filter_quality_range() {
+    roundtrip_value(AuctionFilterQualityRange::arb, None, |_: &AuctionFilterQualityRange| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_auction_filter_rune_slot() {
+    roundtrip_value(AuctionFilterRuneSlot::arb, None, |_: &AuctionFilterRuneSlot| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_auction_filter_buyout_max() {
+    roundtrip_value(AuctionFilterBuyoutMax::arb, None, |_: &AuctionFilterBuyoutMax| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_auction_filter_equippable_by() {
+    roundtrip_value(AuctionFilterEquippableBy::arb, None, |_: &AuctionFilterEquippableBy| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_auction_search_filter() {
+    roundtrip_value(AuctionSearchFilter::arb, None, |_: &AuctionSearchFilter| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_quaternion() {
-    roundtrip_value(|g| Quaternion::arb(g), None, |_: &Quaternion| 0, 0);
+    roundtrip_value(Quaternion::arb, None, |_: &Quaternion| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_spline_node_info() {
-    roundtrip_value(|g| SplineNodeInfo::arb(g), None, |_: &SplineNodeInfo| 0, 0);
+    roundtrip_value(SplineNodeInfo::arb, None, |_: &SplineNodeInfo| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_public_event_unit_ref() {
-    roundtrip_value(|g| PublicEventUnitRef::arb(g), None, |_: &PublicEventUnitRef| 0, 0);
+    roundtrip_value(PublicEventUnitRef::arb, None, |_: &PublicEventUnitRef| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_stat_experience_entry() {
-    roundtrip_value(|g| StatExperienceEntry::arb(g), None, |_: &StatExperienceEntry| 0, 0);
+    roundtrip_value(StatExperienceEntry::arb, None, |_: &StatExperienceEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_war_party_boss_token_entry() {
-    roundtrip_value(|g| WarPartyBossTokenEntry::arb(g), None, |_: &WarPartyBossTokenEntry| 0, 0);
+    roundtrip_value(WarPartyBossTokenEntry::arb, None, |_: &WarPartyBossTokenEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_war_party_team_match_result() {
-    roundtrip_value(|g| WarPartyTeamMatchResult::arb(g), None, |_: &WarPartyTeamMatchResult| 0, 0);
+    roundtrip_value(WarPartyTeamMatchResult::arb, None, |_: &WarPartyTeamMatchResult| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_warplot_plug_state_entry() {
-    roundtrip_value(|g| WarplotPlugStateEntry::arb(g), None, |_: &WarplotPlugStateEntry| 0, 0);
+    roundtrip_value(WarplotPlugStateEntry::arb, None, |_: &WarplotPlugStateEntry| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_who_filter_level_range() {
+    roundtrip_value(WhoFilterLevelRange::arb, None, |_: &WhoFilterLevelRange| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_who_filter_id14() {
+    roundtrip_value(WhoFilterId14::arb, None, |_: &WhoFilterId14| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_who_filter_path() {
+    roundtrip_value(WhoFilterPath::arb, None, |_: &WhoFilterPath| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_who_filter_zone() {
+    roundtrip_value(WhoFilterZone::arb, None, |_: &WhoFilterZone| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_who_filter_string() {
+    roundtrip_value(WhoFilterString::arb, None, |_: &WhoFilterString| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_who_filter_free_text() {
+    roundtrip_value(WhoFilterFreeText::arb, None, |_: &WhoFilterFreeText| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_who_filter() {
+    roundtrip_value(WhoFilter::arb, None, |_: &WhoFilter| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_who_response_entry() {
-    roundtrip_value(|g| WhoResponseEntry::arb(g), None, |_: &WhoResponseEntry| 0, 0);
+    roundtrip_value(WhoResponseEntry::arb, None, |_: &WhoResponseEntry| 0, 0);
 }
 
 #[test]
 fn roundtrip_struct_account_entitlement() {
-    roundtrip_value(|g| AccountEntitlement::arb(g), None, |_: &AccountEntitlement| 0, 0);
+    roundtrip_value(AccountEntitlement::arb, None, |_: &AccountEntitlement| 0, 0);
 }
 
 #[test]
@@ -1086,6 +1176,11 @@ fn roundtrip_05e6_matching_pvp_inactivity_alert() {
 }
 
 #[test]
+fn roundtrip_05e7_pvp_kill_notification() {
+    roundtrip::<PvpKillNotification>();
+}
+
+#[test]
 fn roundtrip_05e8_pvp_match_state_init() {
     roundtrip::<PvpMatchStateInit>();
 }
@@ -1296,6 +1391,11 @@ fn roundtrip_07cc_request_reward_rotation_update() {
 }
 
 #[test]
+fn roundtrip_07dc_request_item_auctions() {
+    roundtrip::<RequestItemAuctions>();
+}
+
+#[test]
 fn roundtrip_07e5_destination_arrow_update() {
     roundtrip::<DestinationArrowUpdate>();
 }
@@ -1448,6 +1548,11 @@ fn roundtrip_0956_war_party_list_boss_tokens_request() {
 #[test]
 fn roundtrip_0958_warplot_battle_state_update() {
     roundtrip::<WarplotBattleStateUpdate>();
+}
+
+#[test]
+fn roundtrip_0959_who_request() {
+    roundtrip::<WhoRequest>();
 }
 
 #[test]
