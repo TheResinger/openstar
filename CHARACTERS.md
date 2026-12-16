@@ -129,6 +129,15 @@ The fields that matter for body pieces:
   and accumulate piece-only bones (facial) down the piece hierarchy from there;
   skin matrix = `world · piece.inverse_bind`, as normal. No special scale fix-up
   needed — the matching bind space absorbs it. (`attachment_skin` in scene.rs.)
+- **Pieces match body bones by name hash, not KeyBoneId.** The u32 at bone
+  record `0x08` is a per-bone name hash (`0` on unnamed helpers), identical in a
+  body and its pieces (Aurin F thigh `0xA6CE75CE` in the body and in
+  `AMR_Medium_Medium_002_Pants_Aurin_F`). `FUN_140300fd0` reads it and
+  binary-searches the parent model's bones for it through the hash-sorted
+  lookup at header slot `0x1A0`, then copies that bone's pose. Armour's thighs,
+  shins and arm chains have KeyBoneId `0xFFFF`, so matching by id left them
+  rigid on the pelvis or shoulder at bind pose (legs not following, arms held
+  out). `piece_drivers` now matches by `Bone::name_hash`.
 - **Skin is a composited atlas, not per-submesh textures (the component system).**
   This replaced an earlier approach that guessed a region per submesh from material
   "region" bytes (actually specular fields) and bound per-region split files with
@@ -203,10 +212,6 @@ The fields that matter for body pieces:
   `m3::Submesh::anatomy_id` is the `ModelMesh` id to gate on — not yet applied.
 - Facial animation: facial bones are static (neutral); only the shared neck/head
   bones follow the body idle.
-- **Gear on the character-select figure.** World units are dressed in their
-  gear (`costume::assemble_appearance`, WORLD_LOADING.md "Other units"), but the
-  character-select figure still shows only its body visuals (`CharacterSummary.gear`
-  is not layered).
 
 ## Dyes (implemented — `crates/client/src/dye.rs`)
 

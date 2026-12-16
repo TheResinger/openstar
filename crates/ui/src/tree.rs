@@ -406,6 +406,10 @@ pub enum EventArg {
 struct Slot {
     generation: u32,
     window: Option<Window>,
+    /// Queued in [`WindowTree::dirty`] for the next layout.
+    layout_dirty: bool,
+    /// The layout pass that last placed this window (see [`WindowTree::layout`]).
+    layout_pass: u32,
 }
 
 pub struct WindowTree {
@@ -422,7 +426,12 @@ pub struct WindowTree {
     pub(crate) mouse: (f32, f32),
     pub(crate) last_click: Option<(WindowId, f64)>,
     pub(crate) time: f64,
-    dirty: bool,
+    /// Lay every window out on the next layout (screen size, explicit marks).
+    dirty_all: bool,
+    /// Windows changed since the last layout: each one's subtree is laid out
+    /// again, and its ancestors' content extents updated.
+    dirty: Vec<WindowId>,
+    layout_pass: u32,
 }
 
 impl Default for WindowTree {
@@ -467,7 +476,9 @@ impl WindowTree {
             mouse: (0.0, 0.0),
             last_click: None,
             time: 0.0,
-            dirty: true,
+            dirty_all: true,
+            dirty: Vec::new(),
+            layout_pass: 0,
         }
     }
 
@@ -483,7 +494,7 @@ impl WindowTree {
         let r = Rect::new(0.0, 0.0, width, height);
         if r != self.screen {
             self.screen = r;
-            self.dirty = true;
+            self.dirty_all = true;
         }
     }
 
@@ -495,8 +506,8 @@ impl WindowTree {
     pub fn advance(&mut self, dt: f64) {
         self.time += dt;
         let now = self.time;
-        let mut moved = false;
-        for slot in &mut self.slots {
+        let mut moved = Vec::new();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(w) = slot.window.as_mut() else { continue };
             let Some(t) = &w.transition else { continue };
             let f = if t.duration <= 0.0 {
@@ -510,10 +521,10 @@ impl WindowTree {
             if f >= 1.0 {
                 w.transition = None;
             }
-            moved = true;
+            moved.push(WindowId { index: index as u32, generation: slot.generation });
         }
-        if moved {
-            self.dirty = true;
+        for id in moved {
+            self.mark(id);
         }
     }
 
@@ -555,14 +566,22 @@ impl WindowTree {
         (s.generation == id.generation).then_some(s.window.as_ref()).flatten()
     }
 
-    /// Mutable access; marks the layout dirty.
+    /// Mutable access; queues the window for the next layout.
     pub fn get_mut(&mut self, id: WindowId) -> Option<&mut Window> {
-        self.dirty = true;
         let s = self.slots.get_mut(id.index as usize)?;
-        if s.generation != id.generation {
+        if s.generation != id.generation || s.window.is_none() {
             return None;
         }
+        if !s.layout_dirty {
+            s.layout_dirty = true;
+            self.dirty.push(id);
+        }
         s.window.as_mut()
+    }
+
+    /// Queue `id` for the next layout.
+    fn mark(&mut self, id: WindowId) {
+        let _ = self.get_mut(id);
     }
 
     pub fn contains(&self, id: WindowId) -> bool {
@@ -619,6 +638,7 @@ impl WindowTree {
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.window = Some(w);
+            slot.layout_dirty = false;
             WindowId {
                 index,
                 generation: slot.generation,
@@ -627,6 +647,8 @@ impl WindowTree {
             self.slots.push(Slot {
                 generation: 1,
                 window: Some(w),
+                layout_dirty: false,
+                layout_pass: 0,
             });
             WindowId {
                 index: self.slots.len() as u32 - 1,
@@ -636,8 +658,13 @@ impl WindowTree {
     }
 
     /// Insert a window under `parent`. Returns its id.
-    pub fn insert(&mut self, mut w: Window, parent: Parent) -> WindowId {
-        self.dirty = true;
+    pub fn insert(&mut self, w: Window, parent: Parent) -> WindowId {
+        let id = self.insert_window(w, parent);
+        self.mark(id);
+        id
+    }
+
+    fn insert_window(&mut self, mut w: Window, parent: Parent) -> WindowId {
         match parent {
             Parent::Window(p) if self.contains(p) => {
                 w.parent = Some(p);
@@ -722,7 +749,6 @@ impl WindowTree {
         if self.pressed.is_some_and(|(p, _)| out.contains(&p)) {
             self.pressed = None;
         }
-        self.dirty = true;
         out
     }
 
@@ -853,20 +879,106 @@ impl WindowTree {
 
     // --- layout ---
 
-    /// Recompute every window's rect if anything changed.
+    /// Recompute the rects of the windows that changed since the last
+    /// layout: each changed window's subtree is placed again from its
+    /// parent's rect (a window's rect depends only on its parent's), then
+    /// each ancestor's content extent is recomputed from its children, and an
+    /// ancestor whose scroll position had to be clamped is placed again with
+    /// its subtree. Everything is placed after a screen resize or
+    /// [`Self::mark_dirty`].
     pub fn layout(&mut self, res: &UiResources) {
-        if !self.dirty {
+        self.layout_pass = self.layout_pass.wrapping_add(1);
+        let dirty = std::mem::take(&mut self.dirty);
+        for id in &dirty {
+            if let Some(s) = self.slots.get_mut(id.index as usize) {
+                s.layout_dirty = false;
+            }
+        }
+        if self.dirty_all {
+            self.dirty_all = false;
+            let screen = self.screen;
+            for r in self.roots() {
+                self.layout_window(r, screen, screen, (0.0, 0.0), res);
+            }
             return;
         }
-        self.dirty = false;
-        let screen = self.screen;
-        for r in self.roots() {
-            self.layout_window(r, screen, screen, (0.0, 0.0), res);
+        // Shallowest first, so a changed window inside a changed subtree is
+        // placed once, by its ancestor's pass.
+        let mut ids: Vec<(usize, WindowId)> =
+            dirty.into_iter().filter(|id| self.contains(*id)).map(|id| (self.depth(id), id)).collect();
+        ids.sort_by_key(|(d, _)| *d);
+        for (_, id) in ids {
+            if self.placed_this_pass(id) {
+                continue;
+            }
+            self.layout_subtree(id, res);
+            let mut child = id;
+            while let Some(p) = self.get(child).and_then(|w| w.parent) {
+                if self.update_extent(p) {
+                    self.layout_subtree(p, res);
+                }
+                child = p;
+            }
         }
     }
 
     pub fn mark_dirty(&mut self) {
-        self.dirty = true;
+        self.dirty_all = true;
+    }
+
+    fn depth(&self, mut id: WindowId) -> usize {
+        let mut d = 0;
+        while let Some(p) = self.get(id).and_then(|w| w.parent) {
+            id = p;
+            d += 1;
+        }
+        d
+    }
+
+    /// Whether `id` or an ancestor was placed in the current layout pass.
+    fn placed_this_pass(&self, mut id: WindowId) -> bool {
+        loop {
+            if self.slots[id.index as usize].layout_pass == self.layout_pass {
+                return true;
+            }
+            match self.get(id).and_then(|w| w.parent) {
+                Some(p) => id = p,
+                None => return false,
+            }
+        }
+    }
+
+    /// Place `id` and its subtree from its parent's rect (the screen for a root).
+    fn layout_subtree(&mut self, id: WindowId, res: &UiResources) {
+        let parent = self.get(id).and_then(|w| w.parent).and_then(|p| self.get(p));
+        let (rect, client, scroll) = match parent {
+            Some(p) => (p.rect, p.client, (p.hscroll, p.vscroll)),
+            None => (self.screen, self.screen, (0.0, 0.0)),
+        };
+        self.layout_window(id, rect, client, scroll, res);
+    }
+
+    /// Recompute `id`'s content extent from its shown children, as
+    /// [`Self::layout_window`] does, and clamp its scroll position. Returns
+    /// whether the scroll position moved (its children must be placed again).
+    fn update_extent(&mut self, id: WindowId) -> bool {
+        let Some(w) = self.get(id) else { return false };
+        let (client, scroll) = (w.client, (w.hscroll, w.vscroll));
+        let mut extent: (f32, f32) = (0.0, 0.0);
+        for c in &w.children {
+            if let Some(cw) = self.get(*c).filter(|cw| cw.shown) {
+                extent.0 = extent.0.max(cw.rect.right + scroll.0 - client.left);
+                extent.1 = extent.1.max(cw.rect.bottom + scroll.1 - client.top);
+            }
+        }
+        let w = self.slot_mut(id);
+        w.content = extent;
+        let max_v = (extent.1 - client.height()).max(0.0);
+        if w.vscroll > max_v {
+            w.vscroll = max_v;
+            return true;
+        }
+        false
     }
 
     fn layout_window(
@@ -895,6 +1007,7 @@ impl WindowTree {
         let client = rect.inset(margins[0], margins[1], margins[2], margins[3]);
         let children = w.children.clone();
         let child_scroll = (w.hscroll, w.vscroll);
+        self.slots[id.index as usize].layout_pass = self.layout_pass;
         let w = self.slot_mut(id);
         w.rect = rect;
         w.client = client;
@@ -909,10 +1022,15 @@ impl WindowTree {
         }
         let w = self.slot_mut(id);
         w.content = extent;
-        // Keep the scroll position in range.
+        // Keep the scroll position in range, and place the children again
+        // at the clamped position (the extent does not depend on it).
         let max_v = (extent.1 - client.height()).max(0.0);
         if w.vscroll > max_v {
             w.vscroll = max_v;
+            let (children, child_scroll) = (w.children.clone(), (w.hscroll, w.vscroll));
+            for c in children {
+                self.layout_window(c, rect, client, child_scroll, res);
+            }
         }
     }
 
@@ -1360,5 +1478,55 @@ mod tests {
         tree.arrange_vert(list, 2, &res);
         let first = tree.get(list).unwrap().children[0];
         assert_eq!(tree.get(first).unwrap().rect.top, 40.0);
+    }
+
+    #[test]
+    fn incremental_layout_matches_a_full_one() {
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(200.0, 100.0);
+        let mut list = Window::new("Window", "List");
+        list.anchor_points = [0.0, 0.0, 0.5, 1.0];
+        let list = tree.insert(list, Parent::Default);
+        let mut other = Window::new("Window", "Other");
+        other.anchor_points = [0.5, 0.0, 1.0, 1.0];
+        let other = tree.insert(other, Parent::Default);
+        let mut items = Vec::new();
+        for _ in 0..4 {
+            let mut item = Window::new("Window", "Item");
+            item.anchor_points = [0.0, 0.0, 1.0, 0.0];
+            item.anchor_offsets = [0.0, 0.0, 0.0, 40.0];
+            let item = tree.insert(item, Parent::Window(list));
+            let mut leaf = Window::new("Window", "Leaf");
+            leaf.anchor_points = [0.0, 0.0, 1.0, 1.0];
+            leaf.anchor_offsets = [2.0, 2.0, -2.0, -2.0];
+            tree.insert(leaf, Parent::Window(item));
+            items.push(item);
+        }
+        tree.arrange_vert(list, 0, &res);
+        tree.get_mut(list).unwrap().vscroll = 60.0;
+        tree.layout(&res);
+        let snapshot = |tree: &WindowTree| -> Vec<(Rect, Rect, (f32, f32), f32)> {
+            tree.slots
+                .iter()
+                .filter_map(|s| s.window.as_ref())
+                .map(|w| (w.rect, w.client, w.content, w.vscroll))
+                .collect()
+        };
+        // Grow an item, hide another, move a leaf, destroy one: the list's
+        // extent shrinks and its scroll position is clamped.
+        tree.get_mut(items[0]).unwrap().anchor_offsets[3] = 10.0;
+        tree.get_mut(items[3]).unwrap().shown = false;
+        let leaf = tree.get(items[1]).unwrap().children[0];
+        tree.get_mut(leaf).unwrap().anchor_offsets = [5.0, 5.0, -5.0, -5.0];
+        tree.destroy(items[2]);
+        tree.get_mut(other).unwrap().anchor_offsets[1] = 7.0;
+        tree.layout(&res);
+        let incremental = snapshot(&tree);
+        tree.mark_dirty();
+        tree.layout(&res);
+        assert_eq!(incremental, snapshot(&tree));
+        assert_eq!(tree.get(list).unwrap().content, (100.0, 80.0));
+        assert_eq!(tree.get(list).unwrap().vscroll, 0.0);
     }
 }

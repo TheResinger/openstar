@@ -363,8 +363,16 @@ fn pose_bones(bones: &[Bone], t_ms: f32, untracked_at_bind: bool) -> Vec<Mat4> {
                 _ => bind,
             }
         } else {
+            // The scale divided per component by the scale-divisor track, as
+            // the bone update does (`m3::Bone::scale_divisor`, and the
+            // character path's `scene::local_pose`). A creature's leg or a
+            // mushroom stalk keyed at 4x with a matching divisor otherwise
+            // drew 4x its size.
+            let divisor = sample_vec3(&bone.scale_divisor, t_ms, Vec3::ONE);
+            let scale = sample_vec3(&bone.scale, t_ms, Vec3::ONE);
+            let scale = Vec3::select(divisor.abs().cmpgt(Vec3::splat(1e-5)), scale / divisor, scale);
             let local = Mat4::from_scale_rotation_translation(
-                sample_vec3(&bone.scale, t_ms, Vec3::ONE),
+                scale,
                 sample_quat(&bone.rotation, t_ms),
                 sample_vec3(&bone.translation, t_ms, Vec3::ZERO),
             );
@@ -509,6 +517,7 @@ mod tests {
     fn bone(parent: Option<usize>) -> Bone {
         Bone {
             id: 0xFFFF,
+            name_hash: 0,
             parent,
             flags: 0,
             scale: Vec::new(),

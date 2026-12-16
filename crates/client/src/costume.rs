@@ -136,10 +136,16 @@ pub struct Costume {
 
 /// Assemble `ch`'s visible costume from the mounted game data, or `None` if the
 /// base body can't be resolved. Missing pieces are logged and skipped — the body
-/// still shows. Only the body visuals are layered: the character-select figure
-/// shows no gear.
+/// still shows. The body visuals come first, then the character list's gear
+/// (`CharacterSummary.gear`), which replaces a body visual in the same slot as
+/// the wire visuals do for world units (`FUN_1404674c0`).
 pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
-    assemble_visuals(fs, ch.race, ch.sex, body_visuals(fs, ch))
+    let mut visuals = body_visuals(fs, ch);
+    for g in &ch.gear {
+        visuals.retain(|v| v.slot != g.slot);
+        visuals.push(Visual { slot: g.slot, display: g.display_id, color_set: g.colour_set_id, dye: g.dye_data });
+    }
+    assemble_visuals(fs, ch.race, ch.sex, visuals)
 }
 
 /// Assemble a world unit's costume: its race's body with every visual of

@@ -3226,15 +3226,19 @@ fn piece_driver(piece: &Model, body_bones: &[Bone]) -> Vec<Option<usize>> {
 /// The head's global KeyBoneId (shared by every race's body and head pieces).
 const HEAD_BONE_ID: u16 = 73;
 
-/// For each piece bone, the body bone index whose skinning matrix drives it: the
-/// bone's own shared id if it has one, else its nearest ancestor's (parents
-/// precede children in these files). `None` if no ancestor shares a body id.
+/// For each piece bone, the body bone index whose skinning matrix drives it:
+/// the body bone with the same name hash, as `FUN_140300fd0` binds a piece's
+/// bones to its parent model's (an armour's thighs and forearms carry no
+/// KeyBoneId, only the hash), else its nearest ancestor's driver (parents
+/// precede children in these files). `None` if no ancestor matches.
 fn piece_drivers(piece_bones: &[Bone], body_bones: &[Bone]) -> Vec<Option<usize>> {
     let mut driver = vec![None; piece_bones.len()];
     for (i, b) in piece_bones.iter().enumerate() {
-        let own = (b.id != u16::MAX)
-            .then(|| body_bones.iter().position(|bb| bb.id == b.id))
-            .flatten();
+        let own = if b.name_hash != 0 {
+            body_bones.iter().position(|bb| bb.name_hash == b.name_hash)
+        } else {
+            (b.id != u16::MAX).then(|| body_bones.iter().position(|bb| bb.id == b.id)).flatten()
+        };
         driver[i] = own.or_else(|| b.parent.filter(|&p| p < i).and_then(|p| driver[p]));
     }
     driver
@@ -4159,6 +4163,7 @@ mod tests {
     fn animator() -> Animator {
         let bone = Bone {
             id: 0,
+            name_hash: 0,
             parent: None,
             flags: 0,
             scale: Vec::new(),

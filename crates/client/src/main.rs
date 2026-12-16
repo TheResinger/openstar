@@ -997,6 +997,8 @@ fn dump_account(
             .collect();
         vis.sort();
         println!("  appearance slots: {vis:?}");
+        let gear: Vec<_> = ch.gear.iter().map(|v| (v.slot, v.display_id, v.colour_set_id, v.dye_data)).collect();
+        println!("  gear (slot, display, colour set, dye): {gear:?}");
         print_costume(&fs, ch);
     }
     Ok(())

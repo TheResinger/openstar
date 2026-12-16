@@ -201,7 +201,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `WORLD_LOADING.md`.
 - `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
-  <pitch>` sets its starting camera orbit. Captures wait for the loading screen
+  <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
+  from behind the player). Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
   character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasd`) holds
   those movement keys from the start, to capture the figure moving.
