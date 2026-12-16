@@ -328,6 +328,8 @@ pub struct Units {
     pub(crate) shortcut_potion: Cell<u32>,
     /// The local player's duel (`world + 0x6ee0`, `duel`).
     pub(crate) duel: Cell<crate::duel::DuelState>,
+    /// The local player's pets (`world + 0x6fa0`) and the pet bars' shortcuts (`pet`).
+    pub(crate) pets: RefCell<crate::pet::PetState>,
     /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
     pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
@@ -489,6 +491,8 @@ pub enum ClientRequest {
     DuelDecline(openstar_wire::DuelDecline),
     /// 0x00EA, from `GameLib.ForfeitDuel` (`FUN_1407011b0`).
     DuelForfeit(openstar_wire::DuelForfeit),
+    /// 0x082F, from `GameLib.SummonVanityPet` (`FUN_140705f90`).
+    SummonVanityPet(openstar_wire::SummonVanityPet),
     /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
     CancelTrade(openstar_wire::P2PTradeCancel),
     /// 0x03ED, from `MarketplaceLib.RequestOwnedItemAuctions` (`FUN_1407607f0`).
@@ -565,6 +569,7 @@ impl Units {
             shortcut_mount: Cell::new(0),
             shortcut_potion: Cell::new(0),
             duel: Cell::new(crate::duel::DuelState { opponent: 0, state: 0 }),
+            pets: RefCell::default(),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),

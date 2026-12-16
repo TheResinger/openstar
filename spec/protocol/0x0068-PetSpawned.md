@@ -27,6 +27,11 @@ Registers a newly spawned combat/class pet in the client's active pet map (`worl
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32-bit IEEE 754 float; `s32` = 32-bit signed integer; `wstring` = length-prefixed UTF-16LE string (`FUN_140336040` / `FUN_140336a40`); nested `struct`s are defined in [_STRUCTS.md](_STRUCTS.md).
 
+## Readers
+
+- `GameLib.GetPlayerPets` (`FUN_1406f80e0`) walks this map in key order and returns the `Unit` of each pet the client knows (`FUN_1403d90d0`), as a list with no gaps `[code]`.
+- The event's format is `"U"` (`DAT_140b66548`): the pet's `Unit`, or nil when the client has no such unit `[code]`. The insert (`FUN_140055f80`) keeps an existing entry for the same id, and the event fires either way `[code]`.
+
 ## Confidence and open questions
 
 - Wire layout (`32 + 18 + 5 + 5 = 60` bits via `FUN_14008ce70` -> `FUN_14008cdf0`), `world + 0x6fa0` insertion (`FUN_1403c08d0`), Lua getters (`Pet_GetValidStances`, `Pet_GetStance`), and `PetSpawned` emission are `[code][lua]`-proven.

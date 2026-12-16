@@ -124,6 +124,8 @@ impl Units {
             AnyMessage::DuelFinished(m) => self.duel_finished(m),
             AnyMessage::DuelLeftArea(_) => self.duel_left_area(),
             AnyMessage::DuelCancelWarning(_) => self.fire("DuelCancelWarning", Vec::new()),
+            AnyMessage::PetSpawned(m) => self.pet_spawned(m),
+            AnyMessage::PetDespawned(m) => self.pet_despawned(m),
             AnyMessage::PathInitialization(m) => self.path_initialized(m),
             AnyMessage::PathXp(m) => self.path_xp(m),
             AnyMessage::PathUnlockResult(m) => self.path_unlock_result(m),

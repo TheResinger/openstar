@@ -183,6 +183,7 @@ impl Units {
             // too when `ActionBarShortcutSet.tbl` has no such row, which is not checked, and `ShowActionBarShortcut`
             // (whose count needs that row) is fired only for the clear.
             AnyMessage::ActionBarShortcutBar(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                self.pet_bar_from_set(m);
                 let shown = m.shortcut_set_id != 0;
                 a.shortcut_bars[usize::from(m.bar_index)] = shown;
                 if !shown {
@@ -191,6 +192,7 @@ impl Units {
             }
             // FUN_1403b9c60: an empty list, or any zero object id, hides the bar.
             AnyMessage::ActionBarShortcutDynamic(m) if usize::from(m.bar_index) < SHORTCUT_BARS => {
+                self.pet_bar_dynamic(m);
                 let count = m.object_ids.len().min(12);
                 if m.object_ids.iter().any(|&id| id == 0) {
                     a.shortcut_bars[usize::from(m.bar_index)] = false;

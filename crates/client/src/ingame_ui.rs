@@ -303,6 +303,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::DuelAccept(m) => net.send(&m),
         ClientRequest::DuelDecline(m) => net.send(&m),
         ClientRequest::DuelForfeit(m) => net.send(&m),
+        ClientRequest::SummonVanityPet(m) => net.send(&m),
         ClientRequest::CancelTrade(m) => net.send(&m),
         ClientRequest::RequestOwnedItemAuctions(m) => net.send(&m),
         ClientRequest::PvpLeaderboard(m) => net.send(&m),

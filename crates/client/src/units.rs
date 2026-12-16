@@ -345,6 +345,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
         .with_tutorials(tutorials)
         .with_hazards(hazards)
+        .with_shortcut_sets(fs.map(shortcut_sets).unwrap_or_default())
         .with_taxi_nodes(taxi_nodes)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
         .with_achievements(achievements)
@@ -838,6 +839,21 @@ fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lu
             hazard_type: t.u32(r, kind),
             thresholds: [t.f32(r, t0), t.f32(r, t1), t.f32(r, t2)],
         })
+        .collect()
+}
+
+/// `ActionBarShortcutSet.tbl`: each row's (`shortcutTypeNN`, `objectIdNN`) slots, which 0x016C fills a shortcut bar
+/// from (`pet`).
+fn shortcut_sets(fs: &FileSystem) -> HashMap<u32, openstar_lua::pet::ShortcutSetRow> {
+    const PATH: &str = "ClientData://DB/ActionBarShortcutSet.tbl";
+    let Some(t) = table(fs, PATH) else { return HashMap::new() };
+    let Some([id]) = columns(&t, PATH, ["ID"]) else { return HashMap::new() };
+    let names = |prefix: &str| std::array::from_fn::<String, 12, _>(|i| format!("{prefix}{i:02}"));
+    let (types, objects) = (names("shortcutType"), names("objectId"));
+    let Some(types) = columns(&t, PATH, types.each_ref().map(String::as_str)) else { return HashMap::new() };
+    let Some(objects) = columns(&t, PATH, objects.each_ref().map(String::as_str)) else { return HashMap::new() };
+    (0..t.row_count)
+        .map(|r| (t.u32(r, id), std::array::from_fn(|i| (t.u32(r, types[i]), t.u32(r, objects[i])))))
         .collect()
 }
 
