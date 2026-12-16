@@ -263,7 +263,7 @@ fn commands_send_on_their_channels() {
     let (rt, units) = send_runtime();
     rt.eval(
         "t",
-        "ChatSystemLib.Command('hello') ChatSystemLib.Command('/S again <+>rp') ChatSystemLib.Command('/say') \
+        "ChatSystemLib.Command('hello') ChatSystemLib.Command('/S again <*>rp') ChatSystemLib.Command('/say') \
          ChatSystemLib.Command('/W Bob Smith-Realm hi there') ChatSystemLib.Command('')",
     )
     .unwrap();

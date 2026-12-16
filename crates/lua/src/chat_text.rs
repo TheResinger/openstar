@@ -10,7 +10,7 @@
 //! is looked up in a jump table (`0x140402b4c` / `0x140402b34`); the tags it knows:
 //!
 //! - `<!>` closes the open alien and role-play ranges;
-//! - `<#>` opens an alien range (format type 1, its value a random seed) or closes the open one; `<+>` the same for
+//! - `<#>` opens an alien range (format type 1, its value a random seed) or closes the open one; `<*>` the same for
 //!   role-play (type 2);
 //! - `<A`*hex*`>`, `<Q`*hex*`>`, `<i`*hex*`>`, `<l`*hex*`>` and `<I`*hex*`>` add a link of type 6 (archive article),
 //!   5 (quest), 4 (item id), 11 (item store key) or 9 (item guid, all 64 bits; the others keep the low 32) over the
@@ -19,10 +19,8 @@
 //! - `<n>` adds a nav point link (type 10) with the player's nav point (world `+0x7ef0` zone, `+0x7ee0` x, `+0x7ee8`
 //!   z) over `[n]`.
 //!
-//! **PROVISIONAL:** two of the tag characters are read differently in two readings of the switch: this one (the
-//! jump tables above) has `+` for role-play and `A` for the archive article; an earlier reading of the same
-//! switch (`0x140402838`) listed `*` and `@` in their place. The jump tables are taken here; one of the two is off
-//! by one character and needs to be read again.
+//! The index table at `0x140402b4c` (one byte per character from `!`) gives handler 0 for `!`, 1 for `#`, 2 for `*`,
+//! 3 for `A` `I` `Q` `i` `l` and 4 for `n`; every other character, `+` and `@` included, is not a tag.
 //!
 //! Any other `<`, or a known tag without its closing `>`, is kept as text. A range left open ends at 0xffff. The
 //! parse reports whether it read the whole input: `ChatChannel:Send` raises `ChatResult` with
@@ -166,8 +164,8 @@ pub fn parse_input(channel: u32, text: &[u16], nav: (u32, f32, f32), mut seed: i
                     i += 3;
                     continue;
                 }
-                0x23 | 0x2b if closed => {
-                    // `<#>` / `<+>`
+                0x23 | 0x2a if closed => {
+                    // `<#>` / `<*>`
                     let (open, kind) = if tag == 0x23 { (&mut alien, ALIEN) } else { (&mut role_play, ROLE_PLAY) };
                     match open.take() {
                         Some(f) => out.formats[f].end = len,
@@ -359,7 +357,7 @@ mod tests {
 
     #[test]
     fn tags_make_formats() {
-        let p = parse(4, "x<#>al<+>rp<!>y<Q1F>z<I0123456789abcdef><n><A>");
+        let p = parse(4, "x<#>al<*>rp<!>y<Q1F>z<I0123456789abcdef><n><A>");
         assert_eq!(p.text_string(), "xalrpy[Q]z[I][n][A]");
         let f = &p.formats;
         assert_eq!((f[0].kind, f[0].start, f[0].end, f[0].value), (ALIEN, 1, 5, 99));
@@ -386,7 +384,7 @@ mod tests {
             segments(&w("plain"), &[]),
             vec![Segment { text: "plain".into(), alien: false, role_play: false, profanity: false }]
         );
-        let p = parse(4, "a<#>bb<+>c<!>d");
+        let p = parse(4, "a<#>bb<*>c<!>d");
         let s = segments(&p.text, &p.formats);
         let flags: Vec<_> = s.iter().map(|s| (s.text.as_str(), s.alien, s.role_play)).collect();
         assert_eq!(flags, [("a", false, false), ("bb", true, false), ("c", true, true), ("d", false, false)]);
