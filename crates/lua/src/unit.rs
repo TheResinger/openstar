@@ -320,6 +320,10 @@ pub struct Units {
     pub(crate) tutorials: std::collections::BTreeMap<u32, crate::tutorial::Tutorial>,
     /// The tutorial sound playing (`DAT_140c658d8 + 0x60`): its `soundEventId` (`tutorial`).
     pub(crate) tutorial_sound: Cell<Option<u32>>,
+    /// The mount shortcut (`world + 0x7f6c`, `shortcut`).
+    pub(crate) shortcut_mount: Cell<u32>,
+    /// The potion shortcut (`world + 0x7f70`, `shortcut`).
+    pub(crate) shortcut_potion: Cell<u32>,
     /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
     pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
@@ -539,6 +543,8 @@ impl Units {
             tutorial_layouts: Vec::new(),
             tutorials: Default::default(),
             tutorial_sound: Cell::new(None),
+            shortcut_mount: Cell::new(0),
+            shortcut_potion: Cell::new(0),
             loot: RefCell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),

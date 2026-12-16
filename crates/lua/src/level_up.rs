@@ -36,7 +36,14 @@
 //! `FUN_1404af7d0` also passes the level it is asked about into the checker's context (`+0x1c`); the checker here
 //! takes the player's own state, so that level is not used.
 //!
-//! Not yet: `GetLevelUpUnlockTypes`, `IsLevelUpUnlockViewed`, `MarkLevelUpUnlockViewed`.
+//! `IsLevelUpUnlockViewed(nId)` (`FUN_140703a00`): a non-zero id in the viewed set.
+//! `MarkLevelUpUnlockViewed(nId, bViewed)` (`FUN_140703aa0` -> `FUN_1404b10f0`), with a player only: a truthy
+//! `bViewed` adds the id to the viewed set and takes it out of this character's pending set, otherwise the id leaves
+//! the viewed set. The native returns one value without pushing one, so Lua gets its last argument back.
+//! `ResetLevelUpUnlocks()` (`FUN_140703b10` -> `FUN_1404b11b0`) empties the viewed set and drops every character's
+//! pending set. Both then save (`FUN_1404b2680`), which is not done here.
+//!
+//! Not yet: `GetLevelUpUnlockTypes`.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -192,6 +199,45 @@ fn unlock_table(lua: &Lua, units: &Units, r: &LevelUpUnlockRow) -> mlua::Result<
 
 /// Adds the level-up natives to `GameLib`.
 pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "IsLevelUpUnlockViewed",
+        lua.create_function(|lua, id: Option<f64>| {
+            let id = id.unwrap_or(0.0) as i64 as u32;
+            Ok(id != 0 && units(lua).is_some_and(|u| u.level_up_state.borrow().viewed.contains(&id)))
+        })?,
+    )?;
+    t.set(
+        "MarkLevelUpUnlockViewed",
+        lua.create_function(|lua, args: MultiValue| {
+            let id = match args.front() {
+                Some(mlua::Value::Integer(n)) => *n as u32,
+                Some(mlua::Value::Number(n)) => *n as i64 as u32,
+                _ => 0,
+            };
+            let viewed = !matches!(args.get(1), None | Some(mlua::Value::Nil) | Some(mlua::Value::Boolean(false)));
+            if let Some(u) = units(lua).filter(|u| u.player().is_some()) {
+                let mut state = u.level_up_state.borrow_mut();
+                if viewed {
+                    state.viewed.insert(id);
+                    if let Some(pending) = state.pending.as_mut() {
+                        pending.remove(&id);
+                    }
+                } else {
+                    state.viewed.remove(&id);
+                }
+            }
+            Ok(args.into_iter().last())
+        })?,
+    )?;
+    t.set(
+        "ResetLevelUpUnlocks",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                *u.level_up_state.borrow_mut() = LevelUpState::default();
+            }
+            Ok(())
+        })?,
+    )?;
     t.set(
         "GetLevelUpUnlock",
         lua.create_function(|lua, id: u32| {

@@ -218,3 +218,28 @@ mod pending {
         assert_eq!(for_level(&rt, "3, 0, true"), r#"MultiValue([String("2 8v ")])"#);
     }
 }
+
+#[test]
+fn marking_and_resetting_viewed_unlocks() {
+    use openstar_lua::level_up::LevelUpState;
+    let (rt, units) = runtime_with(Some(EXILE));
+    units.set_level_up_state(LevelUpState { pending: Some([11, 190].into_iter().collect()), ..Default::default() });
+    let viewed = |rt: &LuaRuntime| {
+        rt.eval("t", "require 'GameLib' return GameLib.IsLevelUpUnlockViewed(190)").unwrap()[0].as_boolean()
+    };
+    assert_eq!(viewed(&rt), Some(false));
+    // The native hands back its last argument.
+    let back = rt.eval("t", "return GameLib.MarkLevelUpUnlockViewed(190, true)").unwrap();
+    assert_eq!(back[0].as_boolean(), Some(true));
+    assert_eq!(viewed(&rt), Some(true));
+    assert_eq!(units.level_up_state().pending, Some([11].into_iter().collect()));
+    rt.eval("t", "GameLib.MarkLevelUpUnlockViewed(190, false)").unwrap();
+    assert_eq!(viewed(&rt), Some(false));
+    rt.eval("t", "GameLib.MarkLevelUpUnlockViewed(11, 1)").unwrap();
+    rt.eval("t", "GameLib.ResetLevelUpUnlocks()").unwrap();
+    assert_eq!(units.level_up_state(), LevelUpState::default());
+    // Without a player nothing is marked.
+    units.set_player(None);
+    rt.eval("t", "GameLib.MarkLevelUpUnlockViewed(190, true)").unwrap();
+    assert_eq!(viewed(&rt), Some(false));
+}

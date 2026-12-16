@@ -23,6 +23,18 @@ use crate::unit::{units, Units};
 
 /// `Spell.CodeEnumSpellTag.DoesNotUseSpecIndex`: such an ability has one spec record, not four (`FUN_1403ba550`).
 const TAG_NO_SPEC: u32 = 6;
+/// `FUN_1403bb170`: whether the Ability Book's record of `base_id` for the current spec (`world + 0x6dec`, at most
+/// the last record) has a non-zero tier. An ability with tag 6 on its first tier has one record.
+pub(crate) fn known_in_current_spec(u: &Units, base_id: u32) -> bool {
+    if base_id == 0 {
+        return false;
+    }
+    let Some((_, tiers)) = u.ability_book().into_iter().find(|(id, _)| *id == base_id) else { return false };
+    let first = u.spells.tiers_of(base_id).first().and_then(|&id| u.spells.get(id));
+    let records = if first.is_some_and(|s| s.tags.contains(&TAG_NO_SPEC)) { 1 } else { crate::ability::SPECS };
+    tiers[usize::from(u.current_spec()).min(records - 1)] != 0
+}
+
 /// Whether a spell may sit on the secondary bars: the spell descriptor's bit `0x40000000` (`desc + 0x108`) clear,
 /// which `FUN_140568540` copies from bit 0 of `Spell4.uiFlags` (row `+0x164`).
 pub(crate) fn on_secondary_bars(s: &openstar_rules::cast::SpellCast) -> bool {
