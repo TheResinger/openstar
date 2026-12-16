@@ -16,7 +16,8 @@
 //! once it has gone. Methods are registered by `FUN_140695c20`, which also registers `GuildTypeLib`.
 //!
 //! `GuildLib` also has `CanCreate` / `CanInvite` (one native, `FUN_14075c2a0`), `Accept` / `Decline` (0x0490),
-//! `GetCreateCost`, `GetPermissions` (`GuildPermission.tbl`) and `Create` (0x0481); see the functions below.
+//! `GetCreateCost`, `GetAlternateCreateCost`, `GetMinimumLevel`, `GetPermissions` (`GuildPermission.tbl`) and
+//! `Create` (0x0481); see the functions below.
 //!
 //! **PROVISIONAL / not built:** the roster, ranks, bank, perks, event log and the other guild messages (they decode
 //! but are not applied), the guild chat channels `FUN_14057b840` joins, and every method not listed in
@@ -345,9 +346,19 @@ fn get_guilds(lua: &Lua) -> mlua::Result<Table> {
 /// `RewardProperty.tbl` row 21, which `GuildLib.CanCreate` reads.
 const GUILD_CREATE: u32 = 21;
 
-/// `GuildLib.GuildType_Guild` / `GuildType_Community`.
+/// `GuildLib.GuildType_Guild` / `GuildType_WarParty` / `GuildType_Community`.
 const TYPE_GUILD: u32 = 1;
+const TYPE_WAR_PARTY: u32 = 3;
 const TYPE_COMMUNITY: u32 = 7;
+/// `GameFormula.tbl` rows whose `dataint0` is the minimum level to create a guild (`0x414`) or a war party
+/// (`0x368`), 0 without the row (`FUN_14075d4f0`).
+const GUILD_LEVEL_FORMULA: u32 = 0x414;
+const WAR_PARTY_LEVEL_FORMULA: u32 = 0x368;
+/// `GameFormula.tbl` row whose `dataint01` is a community's alternate creation cost (`FUN_14075d3f0`), 100 without
+/// the row, in account currency 9.
+const COMMUNITY_ALT_COST_FORMULA: u32 = 0x487;
+const MISSING_ALT_COST: u32 = 100;
+const ALT_COST_ACCOUNT_CURRENCY: i32 = 9;
 /// `GameFormula.tbl` rows whose `dataint0` is the creation cost in copper (`FUN_14075d2a0`): a guild's
 /// (`0x2fc`) and a community's (`0x487`), 1 000 000 without the row.
 const GUILD_COST_FORMULA: u32 = 0x2fc;
@@ -409,6 +420,29 @@ fn create_cost(lua: &Lua, kind: u32) -> Option<Money> {
     };
     let amount = units(lua).map_or(MISSING_COST, |u| u.formulas().int(row, 0, MISSING_COST));
     Some(Money::credits(i64::from(amount as i32)))
+}
+
+/// `GuildLib.GetMinimumLevel(eGuildType)` (`FUN_14075d4f0`): the level a guild or a war party needs, nil for any
+/// other type.
+fn minimum_level(lua: &Lua, kind: u32) -> Option<u32> {
+    let row = match kind {
+        TYPE_GUILD => GUILD_LEVEL_FORMULA,
+        TYPE_WAR_PARTY => WAR_PARTY_LEVEL_FORMULA,
+        _ => return None,
+    };
+    Some(units(lua).map_or(0, |u| u.formulas().int(row, 0, 0)))
+}
+
+/// `GuildLib.GetAlternateCreateCost(eGuildType)` (`FUN_14075d3f0`): for a community, a `Game.Money` of account
+/// currency 9 (the userdata `{ amount, 15, 0, 9 }`: money type 15, the group currency, as `Money:account` builds
+/// it); nil for any other type or an amount of 0.
+fn alternate_create_cost(lua: &Lua, kind: u32) -> Option<Money> {
+    if kind != TYPE_COMMUNITY {
+        return None;
+    }
+    let amount =
+        units(lua).map_or(MISSING_ALT_COST, |u| u.formulas().int(COMMUNITY_ALT_COST_FORMULA, 1, MISSING_ALT_COST));
+    (amount != 0).then(|| Money::account(ALT_COST_ACCOUNT_CURRENCY, i64::from(amount as i32)))
 }
 
 /// A number field of a standard part table as `FUN_14069dd00` reads it: `None` when absent, a number or numeric
@@ -558,6 +592,11 @@ impl ApiModule for GuildLib {
             })?,
         )?;
         t.set("GetCreateCost", lua.create_function(|lua, kind: f64| Ok(create_cost(lua, kind as i64 as u32)))?)?;
+        t.set("GetMinimumLevel", lua.create_function(|lua, kind: f64| Ok(minimum_level(lua, kind as i64 as u32)))?)?;
+        t.set(
+            "GetAlternateCreateCost",
+            lua.create_function(|lua, kind: f64| Ok(alternate_create_cost(lua, kind as i64 as u32)))?,
+        )?;
         t.set("GetPermissions", lua.create_function(|lua, kind: f64| get_permissions(lua, kind as i64 as u32))?)?;
         t.set("Create", lua.create_function(create)?)?;
         Ok(t)

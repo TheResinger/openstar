@@ -58,3 +58,95 @@ fn mail_objects_keep_their_id() {
     units.apply(&AnyMessage::MailRemoved(MailRemoved { mail_id: 12345678901 }));
     assert_eq!(format!("{:?}", rt.eval("t", "return Kept:GetIdStr()").unwrap()), r#"MultiValue([String("12345678901")])"#);
 }
+
+mod costs {
+    //! `MailSystemLib.AtMailbox` and `GetSendCost`.
+
+    use std::rc::Rc;
+
+    use openstar_lua::openstar_rules::{FormulaRow, Formulas};
+    use openstar_lua::openstar_wire::{AnyMessage, ItemAdd, ItemLocation, ItemRecord};
+    use openstar_lua::{LuaRuntime, MailSystemLib, UnitState, Units};
+
+    fn runtime(formulas: Formulas) -> (LuaRuntime, Rc<Units>) {
+        let units = Rc::new(Units::new(formulas));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(MailSystemLib).unwrap();
+        rt.eval("t", "MailSystemLib = require 'MailSystemLib'").unwrap();
+        (rt, units)
+    }
+
+    fn eval(rt: &LuaRuntime, code: &str) -> String {
+        let v = rt.eval("t", code).unwrap();
+        v.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+    }
+
+    fn add_item(units: &Units, guid: u64, location: u16, slot: u32) {
+        let location = ItemLocation { location, slot };
+        let item = ItemRecord { item_guid: guid, item_id: 1, location, ..Default::default() };
+        assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+    }
+
+    #[test]
+    fn at_mailbox_needs_a_mailbox_in_range() {
+        let range = FormulaRow { floats: [20.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
+        let (rt, units) = runtime(Formulas::from_rows([(237, range)]));
+        let at = |rt: &LuaRuntime| eval(rt, "return MailSystemLib.AtMailbox()");
+        units.insert(1, UnitState { kind: 20, ..Default::default() });
+        units.set_player(Some(1));
+        units.insert(50, UnitState { kind: 12, ..Default::default() });
+        units.insert(51, UnitState { kind: 10, ..Default::default() });
+        assert_eq!(at(&rt), "Boolean(false)");
+
+        units.set_nearest_mailbox(Some((50, 19.5)));
+        assert_eq!(at(&rt), "Boolean(true)");
+        units.set_nearest_mailbox(Some((50, 20.5)));
+        assert_eq!(at(&rt), "Boolean(false)");
+        // Not a mailbox, or not known.
+        units.set_nearest_mailbox(Some((51, 1.0)));
+        assert_eq!(at(&rt), "Boolean(false)");
+        units.set_nearest_mailbox(Some((52, 1.0)));
+        assert_eq!(at(&rt), "Boolean(false)");
+
+        // Without the row the range is 50.
+        let (rt, units) = runtime(Formulas::from_rows([]));
+        units.insert(1, UnitState { kind: 20, ..Default::default() });
+        units.set_player(Some(1));
+        units.insert(50, UnitState { kind: 12, ..Default::default() });
+        units.set_nearest_mailbox(Some((50, 49.0)));
+        assert_eq!(at(&rt), "Boolean(true)");
+    }
+
+    #[test]
+    fn send_cost_by_row_and_items() {
+        let row = |base: u32, per_item: u32| FormulaRow { ints: [base, per_item, 0, 0, 0], ..Default::default() };
+        let rows = [(860, row(30, 0)), (861, row(100, 10)), (862, row(200, 20)), (863, row(300, 30))];
+        let (rt, units) = runtime(Formulas::from_rows(rows));
+        add_item(&units, 1, 1, 3);
+        add_item(&units, 2, 1, 4);
+        add_item(&units, 3, 0, 2);
+        let cost = |rt: &LuaRuntime, args: &str| {
+            eval(rt, &format!("local m = MailSystemLib.GetSendCost({args}) return m:GetAmount(), m:GetMoneyType()"))
+        };
+        // No attachments: row 860, whatever the speed.
+        assert_eq!(cost(&rt, "1"), "Integer(30) Integer(1)");
+        assert_eq!(cost(&rt, "2, {}"), "Integer(30) Integer(1)");
+        // Inventory ids 0x103, 0x104 (location 1) and 0x002 (location 0, slot 2).
+        assert_eq!(cost(&rt, "0, { 0x103, 0x104, 0x002 }"), "Integer(130) Integer(1)");
+        assert_eq!(cost(&rt, "1, { 0x103 }"), "Integer(220) Integer(1)");
+        assert_eq!(cost(&rt, "2, { 0x103, 0x104 }"), "Integer(360) Integer(1)");
+        // An id with no item there picks the attachment row but adds nothing; location 0 slot 0x1f and up is
+        // skipped, so only the empty table's row applies.
+        assert_eq!(cost(&rt, "0, { 0x109 }"), "Integer(100) Integer(1)");
+        assert_eq!(cost(&rt, "0, { 0x1f, 0x20 }"), "Integer(30) Integer(1)");
+        // At most ten are read.
+        let eleven = ["0x103"; 11].join(", ");
+        assert_eq!(cost(&rt, &format!("0, {{ {eleven} }}")), "Integer(200) Integer(1)");
+
+        // Without the rows: 50 and 50 per item.
+        let (rt, units) = runtime(Formulas::from_rows([]));
+        add_item(&units, 1, 1, 3);
+        assert_eq!(cost(&rt, "0, { 0x103 }"), "Integer(100) Integer(1)");
+    }
+}
