@@ -265,7 +265,12 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(MoneyLib) {
         log::warn!("Money unavailable: {e}");
     }
-    runtime.attach_items(Rc::new(crate::units::items(Some(fs))));
+    let items = Rc::new(crate::units::items(Some(fs)));
+    // The Holo-Wardrobe sorts its unlocked items by their `Item2` slot (`openstar_lua::costume`).
+    if let Some(units) = runtime.units() {
+        units.set_costume_items(&items);
+    }
+    runtime.attach_items(items);
     if let Err(e) = runtime.register(ItemLib) {
         log::warn!("Item unavailable: {e}");
     }
@@ -323,6 +328,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::KeySetRequest(m) => net.send(&m),
         ClientRequest::SetKeySet(m) => net.send(&m),
         ClientRequest::ConfirmPartialUnlock(m) => net.send(&m),
+        ClientRequest::SetCostumeIndex(m) => net.send(&m),
     }
 }
 
