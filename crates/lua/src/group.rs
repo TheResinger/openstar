@@ -178,6 +178,19 @@ impl Groups {
         }
         self.secondary.as_mut().filter(|g| g.id == id).map(|g| (g, false))
     }
+
+    /// The test the matching natives inline (`FUN_14076b5c0`, `FUN_14076b6e0`, `FUN_14076abb0`): a primary group
+    /// with members whose own member row (`group + 0x58[group + 0x68]`, [`member_at`] position 0) has the leader's
+    /// identity (`group + 0x10` / `+0x18`).
+    pub fn player_is_leader(&self) -> bool {
+        let Some(g) = self.primary.as_ref() else { return false };
+        member_at(g, self.me, 0).is_some_and(|(g, m, _)| m.identity == g.leader)
+    }
+
+    /// The primary group's member at a 1-based Lua index, as `GroupLib.GetGroupMember` orders them ([`member_at`]).
+    pub fn primary_member(&self, idx: i64) -> Option<&Member> {
+        member_at(self.primary.as_ref()?, self.me, idx.saturating_sub(1)).map(|(_, m, _)| m)
+    }
 }
 
 impl Units {

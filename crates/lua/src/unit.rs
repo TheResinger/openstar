@@ -603,6 +603,22 @@ pub enum ClientRequest {
     LeaveGame(openstar_wire::LeaveGame),
     /// 0x05D3, from `MatchingGameLib.InitiateVoteToSurrender` (`FUN_14076a7a0` -> `FUN_1405c1480`).
     MatchVoteSurrenderInitiate(openstar_wire::MatchVoteSurrenderInitiate),
+    /// 0x05B4, from `MatchMakingLib.LeaveAllQueues` (`FUN_14076c730`).
+    LeaveAllQueues(openstar_wire::LeaveAllQueues),
+    /// 0x0606, from `MatchingGameLib.TransferIntoMatch` (`FUN_14076ac30`).
+    TransferIntoMatch(openstar_wire::TransferIntoMatch),
+    /// 0x05D5, from `MatchingGameLib.LookForReplacements` (`FUN_14076aa30`).
+    LookForMatchReplacements(openstar_wire::LookForMatchReplacements),
+    /// 0x0602, from `MatchingGameLib.StopLookingForReplacements` (`FUN_14076abb0`).
+    StopLookingForMatchReplacements(openstar_wire::StopLookingForMatchReplacements),
+    /// 0x05D1, from `MatchingGameLib.InitiateVoteToKick` (`FUN_14076a6e0` -> `FUN_1405c13d0`).
+    MatchVoteKickInitiate(openstar_wire::MatchVoteKickInitiate),
+    /// 0x0617, from `MatchingGameLib.CastVoteKick` (`FUN_140769500`).
+    MatchCastVoteKick(openstar_wire::MatchCastVoteKick),
+    /// 0x0624, from `MatchingGameLib.CastVoteSurrender` (`FUN_1407695b0`).
+    MatchCastVoteSurrender(openstar_wire::MatchCastVoteSurrender),
+    /// 0x05B2, from `MatchingGameLib.ConfirmRole` / `DeclineRoleCheck` (`FUN_1405c36e0` / `FUN_1407697a0`).
+    MatchingRoleCheckResponse(openstar_wire::MatchingRoleCheckResponse),
 }
 
 impl Units {

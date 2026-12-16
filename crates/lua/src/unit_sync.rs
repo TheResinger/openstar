@@ -176,6 +176,13 @@ impl Units {
             AnyMessage::MatchVoteSurrenderBegin(_) => self.vote_surrender_begin(),
             AnyMessage::MatchVoteSurrenderEnd(_) => self.vote_surrender_end(),
             AnyMessage::MatchVoteSurrenderResult(m) => self.vote_surrender_result(m),
+            AnyMessage::MatchLookingForReplacements(_) => self.looking_for_replacements(),
+            AnyMessage::MatchStoppedLookingForReplacements(_) => self.stopped_looking_for_replacements(),
+            AnyMessage::MatchVoteKickBegin(m) => self.vote_kick_begin(m),
+            AnyMessage::MatchVoteKickCanceled(_)
+            | AnyMessage::MatchVoteKickFailed(_)
+            | AnyMessage::MatchVoteKickSucceeded(_) => self.vote_kick_end(),
+            AnyMessage::WarplotBattleStateUpdate(m) => self.warplot_battle_state(m),
             AnyMessage::MatchingPenaltyUpdate(m) => self.matching_penalty_update(m),
             AnyMessage::GroupMemberMatchPenalties(m) => self.group_member_match_penalties(m),
             AnyMessage::PublicEventJoin(m) => self.public_event_join(m),

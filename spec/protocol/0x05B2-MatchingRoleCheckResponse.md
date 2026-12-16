@@ -20,7 +20,9 @@ Submits the player's role selection or decline for an active matchmaking role ch
 | 1 | 32 | u32 | `roles` | Role bitmask (`+0x04`: `0x01` `Tank`, `0x02` `Healer`, `0x04` `DPS`) |
 | 2 | 1 | bool | `accept` | `1` = confirm role, `0` = decline role check (`+0x08`) |
 
-Both senders require an active role check (`*(mgr + 0xa4) != 0`). `ConfirmRole` (`FUN_1405c36e0`) intersects the chosen roles with the local class's eligible role mask (`FUN_14076b770`) and sends `accept = 1`. `DeclineRoleCheck` (`FUN_1407697a0`) sends `match_type` from `mgr+0x110`, `roles = 0`, and `accept = 0`.
+`ConfirmRole` (`FUN_140769620` -> `FUN_1405c36e0`, only with a table argument) intersects the chosen roles with the local class's eligible role mask (`FUN_14076b770`) and sends `accept = 1`. `DeclineRoleCheck` (`FUN_1407697a0`) sends `match_type` from `mgr+0x110`, `roles = 0`, and `accept = 0`.
+
+Corrected 2026-12-16: this said both senders require an active role check (`*(mgr + 0xa4) != 0`). `FUN_1407697a0` sends with no test at all (it loads `mgr + 0x110` and calls `FUN_1403f4900(world, 0x5b2, ...)` directly). Whether `FUN_1405c36e0` tests `+0xa4` is `[unproven]`: its body was not re-read.
 
 ## Second-reading verification
 

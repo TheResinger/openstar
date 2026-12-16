@@ -19,9 +19,15 @@
 //! player's own penalties (`+0x60..+0x9c`) come from 0x05D9 MatchingPenaltyUpdate, and
 //! `MatchMakingLib.GetPenalizedPartyMembers` reads them with the group members' (`group`, 0x0436).
 //!
-//! Not yet: entries for the current match (the `Game.MatchMakingEntry` object, `FUN_14073a540`, and
-//! its rows are in `content_finder`, built so far for `ContentFinderLib.GetSuggestedContent` and `MatchMakingLib.GetMatchMakingEntries`), `GetPendingInfo` and
-//! the ready response, the PvP match state, vote kicks, surrender ballots, replacements, and the other requests `MatchingGameLib` / `MatchMakingLib` send. The chat lines of 0x05DF (text 0x57e58),
+//! The current match's entry (`GetQueueEntry` / `GetSelectedEntry`, `FUN_14076a080`), `GetPendingInfo`, the group
+//! queue checks (`CanQueueAsGroup`, `CanLeaveQueueAsGroup`), `GetEligibleRoles`, the role check's answers (0x05B2),
+//! `LeaveAllQueues` (0x05B4), `TransferIntoMatch` (0x0606), the queue results' texts (`GetMatchQueueResultString`,
+//! `FUN_1405c42c0`), the replacement search (`+0x14c`, 0x05F2 / 0x0604, requests 0x05D5 / 0x0602), the vote kick
+//! (`+0x138` / `+0x140`, 0x0614 and its ends 0x060D / 0x0612 / 0x061A, requests 0x05D1 / 0x0617), the surrender
+//! ballot (0x0624) and the Warplot plugs (`+0x1a0`, 0x0958) are kept here too.
+//!
+//! Not yet: `Queue` / `QueueAsGroup` (`FUN_14076c830`), `GetPvpRatingByType` (`FUN_14076b1c0`) and the PvP match
+//! state. The chat lines of 0x05DF (text 0x57e58),
 //! 0x05BC (0x57e59), 0x05E1 (`FUN_1405c42c0`), 0x0621 (0x6be7b / 0x79241), 0x061F (0x6bd48 / 0x79242) and 0x0623
 //! (`FUN_1405c1fc0`), posted through `FUN_140003890`, the flag at `world + 0x558` they
 //! set, and 0x05DF's unit check against `GameFormula` 0x346 (`FUN_14039cce0`) are not done.
@@ -30,11 +36,14 @@ use std::collections::BTreeMap;
 
 use mlua::{Lua, Table, Value};
 use openstar_wire::{
-    LeaveGame, MatchEntered, MatchJoined, MatchReady, MatchReadyInProgress, MatchVoteSurrenderInitiate,
-    MatchVoteSurrenderResult, MatchingPenaltyUpdate, PendingMemberUpdate, QueueJoined, QueueResult, QueueState,
+    ItemCharacterIdentity, LeaveAllQueues, LeaveGame, LookForMatchReplacements, MatchCastVoteKick,
+    MatchCastVoteSurrender, MatchEntered, MatchJoined, MatchReady, MatchReadyInProgress, MatchVoteKickBegin,
+    MatchVoteKickInitiate, MatchVoteSurrenderInitiate, MatchVoteSurrenderResult, MatchingPenaltyUpdate,
+    MatchingRoleCheckResponse, PendingMemberUpdate, QueueJoined, QueueResult, QueueState,
+    StopLookingForMatchReplacements, TransferIntoMatch, WarplotBattleStateUpdate,
 };
 
-use crate::content_finder::{is_pvp_type, MatchEntry};
+use crate::content_finder::{is_pvp_type, MatchEntry, MatchingGameMapRow, MatchingGameTypeRow};
 use crate::ui_event::EventArg;
 
 use crate::module::ApiModule;
@@ -66,6 +75,51 @@ const PVP_SEASON_FORMULA: u32 = 0x4ba;
 /// The `MatchType`s a surrender (or disband) vote may be started in: 1 Dungeon, 2 Adventure, 4 Warplot and 8
 /// (the mask 0x116 `FUN_1405c1480` and `FUN_1407694b0` test).
 const SURRENDER_TYPES: u32 = 0x116;
+
+/// `behavior_flags` (`+0x0c`) of the per-`MatchType` capability rows at `DAT_140b51560` (spec/rules/group-finder.md
+/// §2.1): 0x001 `TransferIntoMatch`, 0x002 `LookForReplacements`. A type of 16 or more reads the row before the table
+/// (`DAT_140b51550`), whose bytes are not known; [`behavior_flags`] gives 0 for it. **PROVISIONAL**: the spec's table
+/// has no row for `MatchType` 13, taken as 0.
+const BEHAVIOR_FLAGS: [u32; 16] =
+    [0x00a, 0x50b, 0x10b, 0x222, 0x200, 0x200, 0x200, 0x20a, 0x10b, 0x001, 0x50b, 0x10b, 0x000, 0x000, 0x50b, 0x10b];
+
+/// `behavior_flags` bit 0x001: `TransferIntoMatch` sends 0x0606.
+const BEHAVIOR_TRANSFER: u32 = 0x001;
+/// `behavior_flags` bit 0x002: the match may look for replacements.
+const BEHAVIOR_REPLACEMENTS: u32 = 0x002;
+
+/// A `MatchType`'s `behavior_flags`, 0 past the table.
+pub fn behavior_flags(match_type: u32) -> u32 {
+    BEHAVIOR_FLAGS.get(match_type as usize).copied().unwrap_or(0)
+}
+
+/// The class's role mask (`FUN_14076b770`, `FUN_1405c36e0`; bit 0 Tank, 1 Healer, 2 DPS): Warrior, Engineer and
+/// Stalker (1, 2, 5) 0x5; Esper, Medic and Spellslinger (3, 4, 7) 0x6; any other (0x17 with no player) none.
+pub fn class_role_mask(class_id: u32) -> u32 {
+    match class_id {
+        1 | 2 | 5 => 5,
+        3 | 4 | 7 => 6,
+        _ => 0,
+    }
+}
+
+/// Every text id [`Matching::queue_result_text`] can give, for the loader to resolve into `Units::ui_texts`.
+pub const QUEUE_RESULT_TEXTS: &[u32] = &[
+    0x57ba0, 0x57ba6, 0x57ba7, 0x57ba8, 0x57bae, 0x57baf, 0x4b85d, 0x57bb3, 0x57bb4, 0x57ba9, 0x57bbc, 0x57bbd, 0x4b889,
+    0x57bbf, 0x634f2, 0x634f3, 0x6781b, 0x6bf3b, 0x79245, 0x6bd51, 0x79248, 0x6bf2c, 0x7924d, 0x6c575, 0x6d22c, 0x7924e,
+    0x73ae7, 0x73ae8, 0x9830e, 0x9830c, 0x98357, 0x98356, 0x99056, 0x99057, 0x9ad5c, 0xb9ad7, 0xba67a, 0xbb33b, 0xbb713,
+];
+
+/// One Warplot plug record (`mgr + 0x1a0`, 16 bytes, from 0x0958's `WarplotPlugStateEntry`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WarplotPlug {
+    /// `+0x04`.
+    pub current_health: u32,
+    /// `+0x08`: 0 leaves the record out of `GetWarplotBattleState`.
+    pub max_health: u32,
+    /// `+0x0c`.
+    pub upgrade_tier: u32,
+}
 
 /// The `MatchQueueResult` codes of 0x0623 that carry the surrender cooldown (`FUN_1405c1fc0`).
 const SURRENDER_COOLDOWN_RESULTS: [u32; 2] = [30, 31];
@@ -163,6 +217,12 @@ pub struct Matching {
     pub surrender_cooldown: SurrenderCooldown,
     /// `+0x60..+0x9c`: the player's penalty per `MatchType` in ms, as 0x05D9 sent it (no client countdown).
     pub penalties_ms: [u32; 16],
+    /// `+0x138` / `+0x140`: the vote kick's target (realm, character id); a vote runs while both are non-zero.
+    pub vote_kick_target: (u16, u64),
+    /// `+0x14c`: the match looks for replacements.
+    pub looking_for_replacements: bool,
+    /// `+0x1a0` / `+0x1a8`: the Warplot plugs by plug index.
+    pub warplot_plugs: BTreeMap<u8, WarplotPlug>,
 }
 
 impl Default for Matching {
@@ -180,6 +240,9 @@ impl Default for Matching {
             vote_surrender_active: false,
             surrender_cooldown: SurrenderCooldown::default(),
             penalties_ms: [0; 16],
+            vote_kick_target: (0, 0),
+            looking_for_replacements: false,
+            warplot_plugs: BTreeMap::new(),
         }
     }
 }
@@ -188,7 +251,8 @@ impl Matching {
     /// `FUN_1405c1850`: forgets the match (`+0x108` .. `+0x154`), keeping the role check, queues and pending game.
     /// That range holds the surrender vote flag (`+0x148`, which spec/rules/group-finder.md §1.1 names 0x05DC as
     /// clearing) and the surrender cooldown (`+0x128..+0x130`). PROVISIONAL: that the cooldown is reset with the
-    /// rest rests on the spec's "resets `+0x108..+0x154`" (§9), not on a field-by-field reading.
+    /// rest rests on the spec's "resets `+0x108..+0x154`" (§9), not on a field-by-field reading; so does the vote
+    /// kick's target (`+0x138` / `+0x140`). The replacement search (`+0x14c`) is named in §1.1.
     fn leave(&mut self) {
         let d = Matching::default();
         self.game_map_id = d.game_map_id;
@@ -198,6 +262,8 @@ impl Matching {
         self.finished = d.finished;
         self.vote_surrender_active = d.vote_surrender_active;
         self.surrender_cooldown = d.surrender_cooldown;
+        self.vote_kick_target = d.vote_kick_target;
+        self.looking_for_replacements = d.looking_for_replacements;
     }
 
     /// `FUN_1405c4260` and its inline copies: ends the role check and the pending game (`+0xa4..+0xb8`) and stops
@@ -221,6 +287,74 @@ impl Matching {
     /// `FUN_1405bfac0`: such an entry queued as a group.
     pub fn is_queued_as_group(&self) -> bool {
         self.queues.values().any(|e| !e.current && e.options & QUEUED_AS_GROUP != 0)
+    }
+
+    /// `FUN_1405bed30(mgr, type)`: the type's entry exists and was queued as a group.
+    pub fn is_type_queued_as_group(&self, match_type: u32) -> bool {
+        self.queues.get(&match_type).is_some_and(|e| e.options & QUEUED_AS_GROUP != 0)
+    }
+
+    /// `0x14076a980`: a vote kick runs (`+0x138` and `+0x140` both non-zero).
+    pub fn is_vote_kick_active(&self) -> bool {
+        self.vote_kick_target.0 != 0 && self.vote_kick_target.1 != 0
+    }
+
+    /// `0x1407694b0`: no surrender vote runs and the current match's type is one a vote may be started in (mask
+    /// 0x116, types up to 8).
+    pub fn can_vote_surrender(&self) -> bool {
+        !self.vote_surrender_active && self.match_type <= 8 && SURRENDER_TYPES >> self.match_type & 1 != 0
+    }
+
+    /// `FUN_1405c42c0(result)`: the `LocalizedText` id of a `MatchQueueResult`, 0 for a code with none. 11 and 12
+    /// (and 38's second text) depend on whether the `MatchType` 16 entry was queued as a group (`FUN_1405bed30(mgr,
+    /// 16)`), 29, 32, 33 and 35 on whether the current match (`+0x10c`) is PvP (0 or 3..7). For 12 the client also
+    /// posts a system chat line when grouped; that is not done here.
+    pub fn queue_result_text(&self, result: i64) -> u32 {
+        let grouped = self.is_type_queued_as_group(NO_MATCH_TYPE);
+        let pvp = self.match_type == 0 || self.match_type.wrapping_sub(3) < 5;
+        let by_kind = |pvp_text, pve_text| if pvp { pvp_text } else { pve_text };
+        match result {
+            0 => 0x57ba0,
+            1 => 0x57ba6,
+            2 => 0x57ba7,
+            3 => 0x57ba8,
+            4 => 0x57bae,
+            5 => 0x57baf,
+            6 => 0x4b85d,
+            7 => 0x57bb3,
+            8 => 0x57bb4,
+            9 | 14 => 0x57ba9,
+            10 => 0x57bbc,
+            11 | 12 => {
+                if grouped {
+                    0x4b889
+                } else {
+                    0x57bbd
+                }
+            }
+            15 => 0x57bbf,
+            18 => 0x634f2,
+            19 => 0x634f3,
+            25 => 0x6781b,
+            29 => by_kind(0x6bf3b, 0x79245),
+            32 => by_kind(0x6bd51, 0x79248),
+            33 => by_kind(0x6bf2c, 0x7924d),
+            34 => 0x6c575,
+            35 => by_kind(0x6d22c, 0x7924e),
+            38 => 0x73ae7 + u32::from(grouped),
+            40 => 0x9830e,
+            41 => 0x9830c,
+            42 => 0x98357,
+            43 => 0x98356,
+            44 => 0x99056,
+            45 => 0x99057,
+            46 => 0x9ad5c,
+            47 => 0xb9ad7,
+            48 => 0xba67a,
+            49 => 0xbb33b,
+            51 => 0xbb713,
+            _ => 0,
+        }
     }
 }
 
@@ -514,6 +648,255 @@ impl Units {
         }
     }
 
+    /// The current match's `MatchingGameMap` row (`FUN_140215240(+0x108)`) and its `MatchingGameType` row
+    /// (`FUN_140214e00(map + 0x10)`), when both exist.
+    fn current_rows(&self) -> Option<(&MatchingGameMapRow, &MatchingGameTypeRow)> {
+        let id = self.matching.borrow().game_map_id;
+        let data = &self.content_finder;
+        let map = data.maps.iter().find(|m| m.id == id)?;
+        Some((map, data.types.get(&map.game_type_id)?))
+    }
+
+    /// `FUN_14076a080` (`GetQueueEntry` / `GetSelectedEntry`): the current match's map as a `Game.MatchMakingEntry`
+    /// (`FUN_14073a540(L, row, 0)`); none without the map row, or without its game type row (the object pushes nil).
+    pub fn selected_entry(&self) -> Option<MatchEntry> {
+        let id = self.matching.borrow().game_map_id;
+        let data = &self.content_finder;
+        let map = data.maps.iter().find(|m| m.id == id)?;
+        MatchEntry::from_map(map, &data.types, 0)
+    }
+
+    /// `MatchingGameLib.GetPendingInfo` (`FUN_1407697f0`): `(eMatchType, accepted allies, total allies, accepted
+    /// enemies, total enemies)`, the totals being waiting plus accepted (spec/protocol/0x05CA).
+    pub fn pending_info(&self) -> (u32, u32, u32, u32, u32) {
+        let p = self.matching.borrow().pending.clone();
+        (
+            p.match_type,
+            p.accepted_allies,
+            p.waiting_allies.wrapping_add(p.accepted_allies),
+            p.accepted_enemies,
+            p.waiting_enemies.wrapping_add(p.accepted_enemies),
+        )
+    }
+
+    /// The player's class role mask ([`class_role_mask`] of `player + 0xdc`, class 0x17 with no player).
+    pub fn eligible_role_mask(&self) -> u32 {
+        class_role_mask(self.player().and_then(|p| self.get(p).map(|u| u.class_id)).unwrap_or(0x17))
+    }
+
+    /// `MatchMakingLib.CanQueueAsGroup` (`0x14076b6e0`): no current match (`+0x10c` 16) or it finished (`+0x154`),
+    /// and the player leads the primary group.
+    pub fn can_queue_as_group(&self) -> bool {
+        let free = {
+            let s = self.matching.borrow();
+            s.match_type == NO_MATCH_TYPE || s.finished
+        };
+        free && self.groups().player_is_leader()
+    }
+
+    /// `MatchMakingLib.CanLeaveQueueAsGroup(eMatchType)` (`FUN_14076b5c0`): the player leads the primary group, the
+    /// type's entry was queued as a group (`FUN_1405bed30`), the ready timer does not run (`+0xd0`) and no ally or
+    /// enemy is still to accept (`+0xac`, `+0xb4`).
+    pub fn can_leave_queue_as_group(&self, match_type: i64) -> bool {
+        if !self.groups().player_is_leader() {
+            return false;
+        }
+        let s = self.matching.borrow();
+        u32::try_from(match_type).is_ok_and(|t| s.is_type_queued_as_group(t))
+            && s.ready_timer.is_none()
+            && s.pending.waiting_allies == 0
+            && s.pending.waiting_enemies == 0
+    }
+
+    /// `MatchMakingLib.LeaveAllQueues` (`FUN_14076c730`): 0x05B4 when queued ([`Matching::is_queued`]).
+    pub fn leave_all_queues(&self) {
+        if self.matching.borrow().is_queued() {
+            self.push_request(ClientRequest::LeaveAllQueues(LeaveAllQueues {}));
+        }
+    }
+
+    /// `MatchingGameLib.TransferIntoMatch` (`FUN_14076ac30`): 0x0606 when the current match's game type has a
+    /// `MatchType` whose `behavior_flags` has 0x001.
+    pub fn transfer_into_match(&self) {
+        let allowed = self.current_rows().is_some_and(|(_, t)| behavior_flags(t.match_type) & BEHAVIOR_TRANSFER != 0);
+        if allowed {
+            self.push_request(ClientRequest::TransferIntoMatch(TransferIntoMatch {}));
+        }
+    }
+
+    /// `MatchingGameLib.CanLookForReplacements` (`FUN_1405c1510(mgr + 0x108)`): no search runs (`+0x14c`), the
+    /// primary group is not an open-world one (flag 0x1 clear) and the player leads it (`FUN_140605490`, read as
+    /// leadership per spec/protocol/0x05D5), the current `MatchType`'s `behavior_flags` has 0x002, and the current
+    /// match's game type has a `teamSize` above the group's member count (`group + 0x60`).
+    ///
+    /// **PROVISIONAL**: `FUN_1405c1510` and `FUN_140605490` were read only as summarised in this crate's notes; the
+    /// order of the tests is not kept (they have no side effects).
+    pub fn can_look_for_replacements(&self) -> bool {
+        let match_type = {
+            let s = self.matching.borrow();
+            if s.looking_for_replacements {
+                return false;
+            }
+            s.match_type
+        };
+        let members = {
+            let groups = self.groups();
+            let Some(g) = groups.primary.as_ref().filter(|g| g.flags & crate::group::FLAG_OPEN_WORLD == 0) else {
+                return false;
+            };
+            if !groups.player_is_leader() {
+                return false;
+            }
+            g.members.len() as u64
+        };
+        behavior_flags(match_type) & BEHAVIOR_REPLACEMENTS != 0
+            && self.current_rows().is_some_and(|(_, t)| u64::from(t.team_size) > members)
+    }
+
+    /// `MatchingGameLib.LookForReplacements(tRoles)` (`FUN_14076aa30`): 0x05D5 with `roles` when
+    /// [`Units::can_look_for_replacements`].
+    pub fn look_for_replacements(&self, roles: u32) {
+        if self.can_look_for_replacements() {
+            self.push_request(ClientRequest::LookForMatchReplacements(LookForMatchReplacements { roles }));
+        }
+    }
+
+    /// `MatchingGameLib.StopLookingForReplacements` (`FUN_14076abb0`): 0x0602 while a search runs (`+0x14c`) and
+    /// the player leads the primary group.
+    pub fn stop_looking_for_replacements(&self) {
+        if self.matching.borrow().looking_for_replacements && self.groups().player_is_leader() {
+            self.push_request(ClientRequest::StopLookingForMatchReplacements(StopLookingForMatchReplacements {}));
+        }
+    }
+
+    /// 0x05F2 (`FUN_1405c2440`): a replacement search runs (`+0x14c`); `MatchLookingForReplacements`. Its chat line
+    /// (0x4b85b) is not posted.
+    pub(crate) fn looking_for_replacements(&self) {
+        self.matching.borrow_mut().looking_for_replacements = true;
+        self.fire("MatchLookingForReplacements", Vec::new());
+    }
+
+    /// 0x0604 (`FUN_1405c24a0`): the search and the role check end (`+0x14c`, `+0xa4`);
+    /// `MatchStoppedLookingForReplacements`. Its chat line is not posted.
+    pub(crate) fn stopped_looking_for_replacements(&self) {
+        {
+            let mut s = self.matching.borrow_mut();
+            s.looking_for_replacements = false;
+            s.role_check_active = false;
+        }
+        self.fire("MatchStoppedLookingForReplacements", Vec::new());
+    }
+
+    /// `MatchingGameLib.CanVoteKick` (`0x140769450`): no vote kick runs and the primary group has flag 0x8.
+    pub fn can_vote_kick(&self) -> bool {
+        let active = self.matching.borrow().is_vote_kick_active();
+        !active && self.groups().primary.as_ref().is_some_and(|g| g.flags & 8 != 0)
+    }
+
+    /// `MatchingGameLib.InitiateVoteToKick(nMemberIdx)` (`FUN_14076a6e0` -> `FUN_1405c13d0`): with
+    /// [`Units::can_vote_kick`], the primary group's member at the 1-based index (as `GroupLib.GetGroupMember`
+    /// orders them; 0 or out of range does nothing), then 0x05D1 for it unless it is the player's own character
+    /// (`player + 0x1a0` / `+0x1a8`).
+    ///
+    /// **PROVISIONAL**: for the player's own character the client posts system text 0x634f2 instead; no chat log is
+    /// kept, so it is only logged. With no player unit the target is taken as not the player.
+    pub fn initiate_vote_to_kick(&self, idx: i64) {
+        if !self.can_vote_kick() {
+            return;
+        }
+        let Some(target) = self.groups().primary_member(idx).map(|m| m.identity) else { return };
+        if self.player_character() == Some(target) {
+            log::info!("system chat: text {:#x} (vote kick on yourself)", 0x634f2);
+            return;
+        }
+        let target = ItemCharacterIdentity { realm_id: target.0, character_id: target.1 };
+        self.push_request(ClientRequest::MatchVoteKickInitiate(MatchVoteKickInitiate { target }));
+    }
+
+    /// `MatchingGameLib.CastVoteKick(bYes)` (`FUN_140769500`): while a vote kick runs, 0x0617 with its target, then
+    /// the target is cleared.
+    pub fn cast_vote_kick(&self, yes: bool) {
+        let target = {
+            let mut s = self.matching.borrow_mut();
+            if !s.is_vote_kick_active() {
+                return;
+            }
+            std::mem::take(&mut s.vote_kick_target)
+        };
+        let target = ItemCharacterIdentity { realm_id: target.0, character_id: target.1 };
+        self.push_request(ClientRequest::MatchCastVoteKick(MatchCastVoteKick { target, vote_yes: yes }));
+    }
+
+    /// `MatchingGameLib.CastVoteSurrender(bYes)` (`FUN_1407695b0`): while a surrender vote runs (`+0x148`), 0x0624,
+    /// then the flag is cleared.
+    pub fn cast_vote_surrender(&self, yes: bool) {
+        if std::mem::take(&mut self.matching.borrow_mut().vote_surrender_active) {
+            self.push_request(ClientRequest::MatchCastVoteSurrender(MatchCastVoteSurrender { vote_yes: yes }));
+        }
+    }
+
+    /// 0x0614 (`FUN_1405c1cb0`): unless the player started it, the target becomes the vote kick's (`+0x138` /
+    /// `+0x140`) and `MatchVoteKickBegin` fires.
+    ///
+    /// **PROVISIONAL**: the event's argument is pushed with format `y` (`0x1404210f0`), whose Lua value is not known,
+    /// so the event is not fired; the chat line (0x6034e) is not posted.
+    pub(crate) fn vote_kick_begin(&self, m: &MatchVoteKickBegin) {
+        let initiator = (m.initiator.realm_id, m.initiator.character_id);
+        if self.player_character() == Some(initiator) {
+            return;
+        }
+        self.matching.borrow_mut().vote_kick_target = (m.target.realm_id, m.target.character_id);
+        log::debug!("MatchVoteKickBegin not fired: its `y` argument is not known");
+    }
+
+    /// 0x060D / 0x0612 / 0x061A (`FUN_1405c1ea0` / `FUN_1405c1f00` / `FUN_1405c1f60`): the vote kick ends (`+0x138` /
+    /// `+0x140` cleared); `MatchVoteKickEnd`. Their chat lines (0x60350 / 0x6034f / 0x60351) are not posted.
+    pub(crate) fn vote_kick_end(&self) {
+        self.matching.borrow_mut().vote_kick_target = (0, 0);
+        self.fire("MatchVoteKickEnd", Vec::new());
+    }
+
+    /// `MatchingGameLib.ConfirmRole(tRoles)` (`FUN_140769620` -> `FUN_1405c36e0`): 0x05B2 with the role check's
+    /// type (`+0x110`), `roles` within the player's [`Units::eligible_role_mask`], accepted.
+    ///
+    /// **PROVISIONAL**: `FUN_1405c36e0`'s body was not read here; spec/protocol/0x05B2 says it also needs a role check
+    /// to run (`+0xa4`), but the same spec says so of `DeclineRoleCheck`, which sends without that test
+    /// (`FUN_1407697a0`), so no test is made.
+    pub fn confirm_role(&self, roles: u32) {
+        let role_check_type = self.matching.borrow().role_check_type as u8;
+        let roles = roles & self.eligible_role_mask();
+        let m = MatchingRoleCheckResponse { role_check_type, roles, accept: true };
+        self.push_request(ClientRequest::MatchingRoleCheckResponse(m));
+    }
+
+    /// `MatchingGameLib.DeclineRoleCheck` (`FUN_1407697a0`): 0x05B2 with the role check's type, no roles, declined;
+    /// sent with no test.
+    pub fn decline_role_check(&self) {
+        let role_check_type = self.matching.borrow().role_check_type as u8;
+        let m = MatchingRoleCheckResponse { role_check_type, roles: 0, accept: false };
+        self.push_request(ClientRequest::MatchingRoleCheckResponse(m));
+    }
+
+    /// 0x0958 (inline at `0x1403f01a7` -> `FUN_1405c16d0`): each plug record at its index; `WarplotBattleStateChanged`.
+    ///
+    /// **PROVISIONAL**: `FUN_1405c16d0` was not read; the records are kept by plug index as the spec describes
+    /// (records a message leaves out stay), the header counters (`+0x190..+0x198`) are not kept, and the event, which
+    /// the client throttles (`FUN_14042ff30`), fires on every message.
+    pub(crate) fn warplot_battle_state(&self, m: &WarplotBattleStateUpdate) {
+        {
+            let mut s = self.matching.borrow_mut();
+            for p in &m.plugs {
+                let plug = WarplotPlug {
+                    current_health: p.current_health,
+                    max_health: p.max_health,
+                    upgrade_tier: p.upgrade_tier.into(),
+                };
+                s.warplot_plugs.insert(p.plug_index, plug);
+            }
+        }
+        self.fire("WarplotBattleStateChanged", Vec::new());
+    }
+
     /// 0x05D9 (`FUN_1405c0ad0`): the player's penalties, copied as sent (`+0x60..+0x9c`); `MatchingPenaltyUpdated`.
     pub(crate) fn matching_penalty_update(&self, m: &MatchingPenaltyUpdate) {
         self.matching.borrow_mut().penalties_ms = m.penalty_durations_ms;
@@ -610,14 +993,14 @@ fn with_matching<R>(lua: &Lua, f: impl FnOnce(&Matching) -> R) -> R {
     }
 }
 
-/// `GetQueueEntry` / `GetPvpMatchState` with no current match give nil, as the client's row lookup
-/// (`FUN_140215240`) fails for row 0; with one they need the `MatchingGameMap` row and the entry object.
+/// `GetPvpMatchState` with no current match gives nil, as the client's row lookup (`FUN_140215240`) fails for row
+/// 0; with one it needs the PvP match state, which is not kept.
 fn no_match_or_unbuilt(lua: &Lua, name: &str) -> mlua::Result<Value> {
     if with_matching(lua, |s| s.game_map_id) == 0 {
         Ok(Value::Nil)
     } else {
         Err(mlua::Error::runtime(format!(
-            "MatchingGameLib.{name} is not implemented for a current match (Game.MatchMakingEntry)"
+            "MatchingGameLib.{name} is not implemented for a current match (the PvP match state)"
         )))
     }
 }
@@ -634,7 +1017,7 @@ impl ApiModule for MatchingGameLib {
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
         // `FUN_14076a080`: the current match's entry (`FUN_14073a540`), nil without a `MatchingGameMap` row.
-        t.set("GetQueueEntry", lua.create_function(|lua, ()| no_match_or_unbuilt(lua, "GetQueueEntry"))?)?;
+        t.set("GetQueueEntry", lua.create_function(|lua, ()| Ok(units(lua).and_then(|u| u.selected_entry())))?)?;
         // `FUN_140769a00`: the PvP match state table, nil without a row.
         t.set("GetPvpMatchState", lua.create_function(|lua, ()| no_match_or_unbuilt(lua, "GetPvpMatchState"))?)?;
         // 0x14076a800 / 0x14076a7c0: `+0x150` / `+0x154` (false outside a world).
@@ -671,8 +1054,178 @@ impl ApiModule for MatchingGameLib {
                 Ok(())
             })?,
         )?;
+        // 0x14076a840 / 0x14076a980: `+0x14c` / the vote kick's target is set.
+        t.set(
+            "IsLookingForReplacements",
+            lua.create_function(|lua, ()| Ok(with_matching(lua, |s| s.looking_for_replacements)))?,
+        )?;
+        t.set(
+            "IsVoteKickActive",
+            lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::is_vote_kick_active)))?,
+        )?;
+        // 0x1407694b0.
+        t.set(
+            "CanVoteSurrender",
+            lua.create_function(|lua, ()| Ok(with_matching(lua, Matching::can_vote_surrender)))?,
+        )?;
+        // 0x140769450 / FUN_140769400 (-> FUN_1405c1510); false outside a world.
+        t.set("CanVoteKick", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.can_vote_kick())))?)?;
+        t.set(
+            "CanLookForReplacements",
+            lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.can_look_for_replacements())))?,
+        )?;
+        // FUN_1407697f0: `{eMatchType, nAcceptedAllies, nTotalAllies, nAcceptedEnemies, nTotalEnemies}`. The client
+        // passes the last four keys in registers the decompilation lost; `nAcceptedAllies`, `nTotalAllies` and
+        // `nTotalEnemies` are named by spec/protocol/0x05C4 / 0x05CA. **PROVISIONAL**: `nAcceptedEnemies` is named by
+        // symmetry.
+        t.set(
+            "GetPendingInfo",
+            lua.create_function(|lua, ()| {
+                let (kind, accepted_allies, allies, accepted_enemies, enemies) =
+                    units(lua).map_or((NO_MATCH_TYPE, 0, 0, 0, 0), |u| u.pending_info());
+                let t = lua.create_table()?;
+                t.set("eMatchType", kind)?;
+                t.set("nAcceptedAllies", accepted_allies)?;
+                t.set("nTotalAllies", allies)?;
+                t.set("nAcceptedEnemies", accepted_enemies)?;
+                t.set("nTotalEnemies", enemies)?;
+                Ok(t)
+            })?,
+        )?;
+        // FUN_14076a0e0: `{nPlugIndex, nMaxHealth, nCurrentHealth, nUpgradeTier}` per plug record with a non-zero
+        // maximum health, in record order.
+        t.set(
+            "GetWarplotBattleState",
+            lua.create_function(|lua, ()| {
+                let list = lua.create_table()?;
+                let plugs: Vec<(u8, WarplotPlug)> =
+                    with_matching(lua, |s| s.warplot_plugs.iter().map(|(&i, &p)| (i, p)).collect());
+                for (index, p) in plugs.into_iter().filter(|(_, p)| p.max_health != 0) {
+                    let r = lua.create_table()?;
+                    r.set("nPlugIndex", index)?;
+                    r.set("nMaxHealth", p.max_health)?;
+                    r.set("nCurrentHealth", p.current_health)?;
+                    r.set("nUpgradeTier", p.upgrade_tier)?;
+                    list.raw_push(r)?;
+                }
+                Ok(list)
+            })?,
+        )?;
+        // FUN_14076a6e0: the optional member index (0 when missing or nil); returns nothing.
+        t.set(
+            "InitiateVoteToKick",
+            lua.create_function(|lua, idx: Option<f64>| {
+                if let Some(u) = units(lua) {
+                    u.initiate_vote_to_kick(idx.map_or(0, |i| i as i64));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_140769500 / FUN_1407695b0: `bYes` is anything but nil and false; return nothing.
+        t.set(
+            "CastVoteKick",
+            lua.create_function(|lua, yes: Value| {
+                if let Some(u) = units(lua) {
+                    u.cast_vote_kick(truthy(&yes));
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "CastVoteSurrender",
+            lua.create_function(|lua, yes: Value| {
+                if let Some(u) = units(lua) {
+                    u.cast_vote_surrender(truthy(&yes));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14076aa30: the role mask from the table's values below 3 (none without a table); returns nothing.
+        t.set(
+            "LookForReplacements",
+            lua.create_function(|lua, roles: Value| {
+                let mask = role_mask(&roles)?;
+                if let Some(u) = units(lua) {
+                    u.look_for_replacements(mask);
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "StopLookingForReplacements",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.stop_looking_for_replacements();
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_140769620: only with a table argument. **PROVISIONAL**: the decompilation loses how the loop builds the
+        // mask; it is read as `LookForReplacements`' (values below 3).
+        t.set(
+            "ConfirmRole",
+            lua.create_function(|lua, roles: Value| {
+                if let (Value::Table(_), Some(u)) = (&roles, units(lua)) {
+                    u.confirm_role(role_mask(&roles)?);
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "DeclineRoleCheck",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.decline_role_check();
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "TransferIntoMatch",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.transfer_into_match();
+                }
+                Ok(())
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "MatchingGameLib")?;
         Ok(t)
+    }
+}
+
+/// Anything but nil and false.
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
+/// The role mask `FUN_14076aa30` builds from a table: bit `n` for each value `n` below 3 (`FUN_1400fc8e0` reads the
+/// value as an integer; a value that is not a number is skipped). 0 for anything but a table.
+fn role_mask(v: &Value) -> mlua::Result<u32> {
+    let Value::Table(t) = v else { return Ok(0) };
+    let mut mask = 0;
+    for pair in t.clone().pairs::<Value, Value>() {
+        let (_, value) = pair?;
+        let n = match value {
+            Value::Integer(i) => i,
+            Value::Number(n) => n as i64,
+            _ => continue,
+        };
+        if (0..3).contains(&n) {
+            mask |= 1 << n;
+        }
+    }
+    Ok(mask)
+}
+
+/// A number argument as `FUN_14076b5c0` reads it: a number, or a string that converts to one, truncated to an int;
+/// anything else is 0.
+fn int_arg(v: &Value) -> i64 {
+    match v {
+        Value::Integer(i) => *i as i32 as i64,
+        Value::Number(n) => *n as i32 as i64,
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i32 as i64),
+        _ => 0,
     }
 }
 
@@ -761,6 +1314,49 @@ impl ApiModule for MatchMakingLib {
                 t.set("arPenalized", lua.create_sequence_from(p.names)?)?;
                 t.set("fPenaltyDuration", f64::from(p.max_ms as f32 * 0.001))?;
                 Ok(Value::Table(t))
+            })?,
+        )?;
+        // FUN_14076a080, shared with `MatchingGameLib.GetQueueEntry`.
+        t.set("GetSelectedEntry", lua.create_function(|lua, ()| Ok(units(lua).and_then(|u| u.selected_entry())))?)?;
+        // 0x14076b6e0 / FUN_14076b5c0; false outside a world.
+        t.set(
+            "CanQueueAsGroup",
+            lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.can_queue_as_group())))?,
+        )?;
+        t.set(
+            "CanLeaveQueueAsGroup",
+            lua.create_function(|lua, kind: Value| {
+                Ok(units(lua).is_some_and(|u| u.can_leave_queue_as_group(int_arg(&kind))))
+            })?,
+        )?;
+        // FUN_14076b770: the role indices (0 Tank, 1 Healer, 2 DPS) of the player's class mask, as a list.
+        t.set(
+            "GetEligibleRoles",
+            lua.create_function(|lua, ()| {
+                let mask = units(lua).map_or(0, |u| u.eligible_role_mask());
+                lua.create_sequence_from((0..3u32).filter(|i| mask >> i & 1 != 0))
+            })?,
+        )?;
+        // FUN_14076c730: 0x05B4 when queued; returns nothing.
+        t.set(
+            "LeaveAllQueues",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.leave_all_queues();
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14076d2c0: the result's text (`FUN_1405c42c0`). The native looks a text up only for a non-zero result
+        // and reads `FUN_14034bdd0()` after it, so result 0 gives text 0. **PROVISIONAL**: text 0 (and a text the
+        // loader did not resolve) is taken as the empty string; the client pushes nil when the converted text has no
+        // buffer, which is not known to happen for an empty one.
+        t.set(
+            "GetMatchQueueResultString",
+            lua.create_function(|lua, result: i64| {
+                let Some(u) = units(lua) else { return Ok(String::new()) };
+                let id = if result == 0 { 0 } else { u.matching().queue_result_text(result) };
+                Ok(u.ui_texts.get(&id).cloned().unwrap_or_default())
             })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "MatchMakingLib")?;
