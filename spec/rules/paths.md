@@ -323,7 +323,7 @@ This document specifies the **client-side rules, mission state machines, distanc
 ### 1.3 Path Communicator Contacts (`GF 454..461`) & Movement Gate `[code][table]`
 
 - **Communicator Contact Resolution (`FUN_14056f210`, `FUN_140757850`):**
-  - Mission unlock (`state == 1`, `PathMission.communicatorMessageIdUnlocked` at `+0x44`) and mission completion (`state == 6`, `communicatorMessageIdCompleted` at `+0x40`) play a Datachron communicator call `[code][table]`.
+  - Mission unlock (`state == 1`, gated on `PathMission.localizedTextIdUnlock` at `+0x44` being non-zero) and mission completion (`state == 6`, gated on `localizedTextIdCommunicator` at `+0x40`) play a Datachron communicator call (`FUN_14056f210` -> `FUN_14043bbc0`). The caller is `creature2IdContactOverride` (`+0x4c`) when set, else the path's contact from `GameFormula.tbl` by player faction (`world + 0x1bf0` faction `0xa6`: rows `0x1c7` / `0x1c9` / `0x1cb` / `0x1cd` for path types 0..3; `0xa7`: `0x1c6` / `0x1c8` / `0x1ca` / `0x1cc`; `dataint0`), and no call when that is 0. Earlier revisions named these columns `communicatorMessageIdUnlocked` / `Completed`; `PathMission.tbl` has no such columns `[code][table]`.
   - If `PathMission.creature2IdContactOverride` (`+0x4C`) is non-zero, that `Creature2` portrait/voice is used; otherwise `FUN_14056f210` selects the faction's default Path Contact by player faction (`0xA7 = 167` Exile vs `0xA6 = 166` Dominion) `[code][table]`:
 
   | Path (`0..3`) | Exile (`167`) `GameFormula` -> `Creature2` | Dominion (`166`) `GameFormula` -> `Creature2` |
