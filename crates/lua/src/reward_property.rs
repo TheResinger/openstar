@@ -32,6 +32,8 @@ use openstar_wire::{AnyMessage, RewardProperties};
 
 use crate::unit::{units, Units};
 
+/// `RewardProperty.tbl` 13, `BankSlots`: the bank bag slots bought (`GameLib.GetNumBankBagSlots`).
+pub const BANK_SLOTS: u32 = 13;
 /// `RewardProperty.tbl` 14, `Trading`.
 pub const TRADING: u32 = 14;
 /// `RewardProperty.tbl` 20, `MoneyTradeLimit`: `GameLib.GetMoneyTradeLimit` answers only while it is set.
@@ -217,6 +219,12 @@ pub(crate) fn player_reward_property(lua: &Lua, units: &Units, property: u32, ob
 
 /// Adds `GetOmnibitsBonusInfo` to `GameLib`.
 pub(crate) fn add_reward_property_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // FUN_1406f8cf0 -> FUN_1403b4d60: property 13 object 0 in the tree at world `+0x1c00` when its value type is 1
+    // (an integer), else 0.
+    t.set(
+        "GetNumBankBagSlots",
+        lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.reward_property_int(BANK_SLOTS, 0))))?,
+    )?;
     // FUN_1407087c0: `{ nWeeklyBonusMax, nWeeklyBonusEarned }`. With no world `FUN_140006ac0` gives the formula's
     // value alone; with no store attached here, 0.
     t.set(

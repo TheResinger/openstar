@@ -139,3 +139,18 @@ fn zones_lie_in_their_ancestors() {
     assert_eq!(inside("9", "1"), "Boolean(false)");
     assert_eq!(inside("2", "0"), "Boolean(false)");
 }
+
+#[test]
+fn the_current_zone_lies_in_a_world_zone() {
+    let (rt, units) = runtime();
+    let inside = |z: &str| {
+        format!("{:?}", rt.eval("t", &format!("require 'GameLib' return GameLib.IsInWorldZone({z})")).unwrap()[0])
+    };
+    // Before any zone the current zone is 0, which only 0 matches.
+    assert_eq!(inside("0"), "Boolean(true)");
+    assert_eq!(inside("1"), "Boolean(false)");
+    units.set_player_zone(2);
+    assert_eq!(inside("2"), "Boolean(true)");
+    assert_eq!(inside("'1'"), "Boolean(true)");
+    assert_eq!(inside("4"), "Boolean(false)");
+}

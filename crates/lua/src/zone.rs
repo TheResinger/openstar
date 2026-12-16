@@ -211,6 +211,15 @@ pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(units(lua).is_some_and(|u| u.is_zone_in_zone(zone, outer)))
         })?,
     )?;
+    // `FUN_1406fae20` -> `FUN_1403c92e0`: whether the current zone (world `+0x74ec`) is the argument or lies in it,
+    // walking `parentZoneId` from the current zone's row; the argument read as a number (0 otherwise).
+    t.set(
+        "IsInWorldZone",
+        lua.create_function(|lua, zone: mlua::Value| {
+            let zone = crate::quest_log::number_arg(&zone);
+            Ok(units(lua).is_some_and(|u| u.is_zone_in_zone(u.zone_state().current, zone)))
+        })?,
+    )?;
     // `0x1406fb0c0`: world `+0x74ec`, the zone the frame update last took from the player (0 before any).
     t.set(
         "GetCurrentZoneId",

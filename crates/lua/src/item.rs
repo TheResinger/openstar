@@ -758,6 +758,16 @@ pub(crate) fn active_slots(lua: &Lua, location: u16) -> u32 {
     }
 }
 
+/// The active slots of `location`'s container that hold no item (`FUN_1406d6a40`).
+pub(crate) fn empty_slots(lua: &Lua, location: u16) -> u32 {
+    let active = active_slots(lua, location);
+    let Some(u) = units(lua) else { return active };
+    let mut used: Vec<u32> =
+        u.items().iter().filter(|i| i.location == location && i.slot < active).map(|i| i.slot).collect();
+    used.dedup();
+    active - used.len() as u32
+}
+
 /// `Item.GetVirtualItems` (`FUN_1404165e0`): one table per virtual item the managers hold with a count, as
 /// `FUN_140416130` fills it from its `VirtualItem` row (an unknown row is left out): `strName`, `strFlavor`,
 /// `nCount`, `strIcon`, and `eType` (the name of its `Item2Type`, when that has a row), with its owner.

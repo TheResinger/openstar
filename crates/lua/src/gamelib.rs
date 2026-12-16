@@ -276,6 +276,12 @@ impl ApiModule for GameLib {
             "GetTotalInventorySlots",
             lua.create_function(|lua, _wnd: Value| Ok(crate::item::active_slots(lua, crate::item::INVENTORY_LOCATION)))?,
         )?;
+        // FUN_1406d6a40: the empty slots (null entries among the descriptor's `+0x0c` active ones) of the same
+        // container `GetTotalInventorySlots` reads; PROVISIONAL, the window argument read as none, so the inventory.
+        t.set(
+            "GetEmptyInventorySlots",
+            lua.create_function(|lua, _wnd: Value| Ok(crate::item::empty_slots(lua, crate::item::INVENTORY_LOCATION)))?,
+        )?;
         // FUN_1406d6f10 -> FUN_1406d2cb0: the same window argument as `GetTotalInventorySlots`; PROVISIONAL, read as
         // none, so the inventory.
         t.set(

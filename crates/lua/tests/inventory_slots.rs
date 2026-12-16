@@ -81,3 +81,18 @@ fn an_item_in_the_inventory_begins_a_quest_not_taken() {
     units.apply(&AnyMessage::QuestState(QuestState { quest_id: QUEST as u16, state: 3, dynamic_objective_id: 0 }));
     assert_eq!(begins(&rt), "MultiValue([Boolean(true)])");
 }
+
+#[test]
+fn the_empty_slots_are_the_active_slots_without_an_item() {
+    let (rt, units) = runtime();
+    let empty = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", "return GameLib.GetEmptyInventorySlots()").unwrap());
+    assert_eq!(empty(&rt), "MultiValue([Integer(16)])");
+    // Two items in the inventory; one in the bank does not count.
+    add(&units, 1, POTION, 1, 0);
+    add(&units, 2, POTION, 1, 15);
+    add(&units, 3, POTION, 2, 3);
+    assert_eq!(empty(&rt), "MultiValue([Integer(14)])");
+    // A bag adds its six slots.
+    add(&units, 4, BAG, 0, 17);
+    assert_eq!(empty(&rt), "MultiValue([Integer(20)])");
+}

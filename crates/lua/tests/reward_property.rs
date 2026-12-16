@@ -62,3 +62,19 @@ fn a_player_reward_property_is_its_stored_value_or_its_rows_default() {
     assert_eq!(read("33"), r#"Integer(2) Number(1.5) String("table") Nil"#);
     assert_eq!(read("14"), r#"Integer(1) Integer(3) String("table") Nil"#);
 }
+
+#[test]
+fn the_bank_bag_slots_are_the_integer_bank_slots_property() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let slots =
+        |rt: &LuaRuntime| format!("{:?}", rt.eval("t", "return require('GameLib').GetNumBankBagSlots()").unwrap());
+    assert_eq!(slots(&rt), "MultiValue([Integer(0)])");
+    units.apply(&AnyMessage::RewardProperties(RewardProperties { entries: vec![entry(13, 1, 4)] }));
+    assert_eq!(slots(&rt), "MultiValue([Integer(4)])");
+    // Not an integer: 0.
+    units.apply(&AnyMessage::RewardProperties(RewardProperties { entries: vec![entry(13, 0, 4)] }));
+    assert_eq!(slots(&rt), "MultiValue([Integer(0)])");
+}
