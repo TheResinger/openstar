@@ -157,7 +157,7 @@ impl Units {
                 }
                 true
             }
-            _ => false,
+            other => self.apply_tradeskill(other),
         }
     }
 }

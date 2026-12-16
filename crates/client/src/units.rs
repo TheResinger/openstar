@@ -79,6 +79,11 @@ const MAP_ZONE_HEX: &str = "ClientData://DB/MapZoneHex.tbl";
 const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
+const TRADESKILL: &str = "ClientData://DB/Tradeskill.tbl";
+const TRADESKILL_TIER: &str = "ClientData://DB/TradeskillTier.tbl";
+const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
+const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
+const TRADESKILL_ACHIEVEMENT_REWARD: &str = "ClientData://DB/TradeskillAchievementReward.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
@@ -221,6 +226,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut property_rows = HashMap::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
+    let mut crafting = None;
     let mut achievement_categories = Vec::new();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
@@ -266,6 +272,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 property_rows = unit_property_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
+                crafting = Some(crafting_tables(fs, &text));
                 achievement_categories = achievement_category_rows(fs, &text);
                 for id in achievements.iter().flat_map(|(_, r)| r.texts).filter(|&id| id != 0) {
                     achievement_texts.entry(id).or_insert_with(|| text(id));
@@ -332,7 +339,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
         .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
         .with_challenge_tables(challenges)
-        .with_crafting_tables(fs.map(crafting_tables).unwrap_or_default())
+        .with_crafting_tables(crafting.or_else(|| fs.map(|fs| crafting_tables(fs, &|_| String::new()))).unwrap_or_default())
         .with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
         .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
         .with_archive_tables(archive)
@@ -1277,7 +1284,7 @@ fn resource_conversions(fs: &FileSystem) -> openstar_lua::resource_conversion::R
     ResourceConversions::new(rows, groups)
 }
 
-fn crafting_tables(fs: &FileSystem) -> openstar_lua::crafting::CraftingTables {
+fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::crafting::CraftingTables {
     let mut out = openstar_lua::crafting::CraftingTables::default();
     let off_credits: std::collections::HashSet<u32> = table(fs, ITEM2)
         .and_then(|t| {
@@ -1293,23 +1300,148 @@ fn crafting_tables(fs: &FileSystem) -> openstar_lua::crafting::CraftingTables {
             )
         })
         .unwrap_or_default();
+    tradeskill_defs(fs, text, &mut out.tradeskill);
     let Some(t) = table(fs, TRADESKILL_SCHEMATIC2) else { return out };
-    let Some([output, crit, tier, flags, material]) = columns(
+    let Some([id, tradeskill, output, count, crit, tier, flags, parent, max_additives, quadrant]) = columns(
         &t,
         TRADESKILL_SCHEMATIC2,
-        ["item2IdOutput", "item2IdOutputCrit", "tier", "flags", "item2IdMaterial00"],
+        [
+            "ID", "tradeSkillId", "item2IdOutput", "outputCount", "item2IdOutputCrit", "tier", "flags",
+            "tradeskillSchematic2IdParent", "maxAdditives", "discoverableQuadrant",
+        ],
     ) else {
         return out;
     };
+    let Some([vector_x, vector_y, radius, angle]) =
+        columns(&t, TRADESKILL_SCHEMATIC2, ["vectorX", "vectorY", "radius", "discoverableAngle"])
+    else {
+        return out;
+    };
+    let material_names: [String; 5] = std::array::from_fn(|i| format!("item2IdMaterial{i:02}"));
+    let cost_names: [String; 5] = std::array::from_fn(|i| format!("materialCost{i:02}"));
+    let (Some(materials), Some(costs)) = (
+        columns(&t, TRADESKILL_SCHEMATIC2, material_names.each_ref().map(String::as_str)),
+        columns(&t, TRADESKILL_SCHEMATIC2, cost_names.each_ref().map(String::as_str)),
+    ) else {
+        return out;
+    };
+    let mut rows = Vec::new();
     for r in 0..t.row_count {
         if off_credits.contains(&t.u32(r, output)) || off_credits.contains(&t.u32(r, crit)) {
             continue;
         }
-        if t.u32(r, flags) & 4 != 0 && t.u32(r, material) != 0 && t.u32(r, tier) == 0 {
-            out.universal_materials.insert(t.u32(r, material));
+        let row = openstar_lua::tradeskill::SchematicRow {
+            tradeskill: t.u32(r, tradeskill),
+            output: t.u32(r, output),
+            output_count: t.u32(r, count),
+            tier: t.u32(r, tier),
+            flags: t.u32(r, flags),
+            materials: materials.map(|c| t.u32(r, c)),
+            costs: costs.map(|c| t.u32(r, c)),
+            parent: t.u32(r, parent),
+            vector_x: t.f32(r, vector_x),
+            vector_y: t.f32(r, vector_y),
+            radius: t.f32(r, radius),
+            max_additives: t.u32(r, max_additives),
+            discoverable_quadrant: t.u32(r, quadrant),
+            discoverable_angle: t.f32(r, angle),
+        };
+        if row.flags & 4 != 0 && row.materials[0] != 0 && row.tier == 0 {
+            out.universal_materials.insert(row.materials[0]);
+        }
+        rows.push((t.u32(r, id), row));
+    }
+    out.tradeskill.index_schematics(rows);
+    out
+}
+
+/// `Tradeskill.tbl` with its `TradeskillTier.tbl` and `TradeskillTalentTier.tbl` rows, the `TradeskillBonus.tbl`
+/// ids and `TradeskillAchievementReward.tbl` (`FUN_1405bcf90`, `openstar_lua::tradeskill`).
+fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut openstar_lua::tradeskill::TradeskillTables) {
+    use openstar_lua::tradeskill::{TalentTierRow, TierRow, TradeskillDef};
+    if let Some(t) = table(fs, TRADESKILL) {
+        let axis: [String; 4] = std::array::from_fn(|i| format!("localizedTextIdAxisName{i:02}"));
+        if let (Some([id, name, desc, flags, additives]), Some(axis)) = (
+            columns(&t, TRADESKILL, ["ID", "localizedTextIdName", "localizedTextIdDescription", "flags", "maxAdditives"]),
+            columns(&t, TRADESKILL, axis.each_ref().map(String::as_str)),
+        ) {
+            for r in 0..t.row_count {
+                let def = TradeskillDef {
+                    name: text(t.u32(r, name)),
+                    description: text(t.u32(r, desc)),
+                    flags: t.u32(r, flags),
+                    max_additives: t.u32(r, additives),
+                    axis_names: axis.map(|c| text(t.u32(r, c))),
+                    ..TradeskillDef::default()
+                };
+                out.tradeskills.insert(t.u32(r, id), def);
+            }
         }
     }
-    out
+    if let Some(t) = table(fs, TRADESKILL_TIER) {
+        let cols = [
+            "tradeSkillId", "tier", "requiredXp", "learnXp", "craftXp", "failXp", "maxAdditives", "relearnCost",
+        ];
+        if let Some([skill, tier, required, learn, craft, fail, additives, relearn]) = columns(&t, TRADESKILL_TIER, cols) {
+            for r in 0..t.row_count {
+                let tier = t.u32(r, tier) as usize;
+                let Some(def) = out.tradeskills.get_mut(&t.u32(r, skill)) else { continue };
+                if tier == 0 || tier > 10 {
+                    continue;
+                }
+                if def.tiers.len() < tier {
+                    def.tiers.resize(tier, TierRow::default());
+                }
+                def.tiers[tier - 1] = TierRow {
+                    required_xp: t.u32(r, required),
+                    learn_xp: t.u32(r, learn),
+                    craft_xp: t.u32(r, craft),
+                    fail_xp: t.u32(r, fail),
+                    max_additives: t.u32(r, additives),
+                    relearn_cost: t.u64(r, relearn),
+                };
+            }
+        }
+    }
+    if let Some(t) = table(fs, TRADESKILL_TALENT_TIER) {
+        let bonus_names: [String; 5] = std::array::from_fn(|i| format!("tradeSkillBonusId{i:02}"));
+        if let (Some([id, skill, points]), Some(bonuses)) = (
+            columns(&t, TRADESKILL_TALENT_TIER, ["ID", "tradeSkillId", "pointsToUnlock"]),
+            columns(&t, TRADESKILL_TALENT_TIER, bonus_names.each_ref().map(String::as_str)),
+        ) {
+            for r in 0..t.row_count {
+                let id = t.u32(r, id);
+                out.talent_tiers
+                    .insert(id, TalentTierRow { points_to_unlock: t.u32(r, points), bonuses: bonuses.map(|c| t.u32(r, c)) });
+                if let Some(def) = out.tradeskills.get_mut(&t.u32(r, skill)) {
+                    if def.talent_tiers.len() < 10 {
+                        def.talent_tiers.push(id);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(t) = table(fs, TRADESKILL_BONUS) {
+        if let Some([id]) = columns(&t, TRADESKILL_BONUS, ["ID"]) {
+            out.bonuses = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        }
+    }
+    if let Some(t) = table(fs, TRADESKILL_ACHIEVEMENT_REWARD) {
+        let names: [String; 8] = std::array::from_fn(|i| format!("tradeSkillSchematicId{i:02}"));
+        if let (Some([achievement]), Some(schematics)) = (
+            columns(&t, TRADESKILL_ACHIEVEMENT_REWARD, ["achievementId"]),
+            columns(&t, TRADESKILL_ACHIEVEMENT_REWARD, names.each_ref().map(String::as_str)),
+        ) {
+            for r in 0..t.row_count {
+                for c in schematics {
+                    let s = t.u32(r, c);
+                    if s != 0 {
+                        out.achievement_rewards.entry(s).or_insert(t.u32(r, achievement));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `RewardTrack.tbl`'s types and milestone costs (the templates `FUN_1404d25c0` keeps) and `RewardTrackRewards.tbl`'s

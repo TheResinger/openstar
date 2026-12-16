@@ -434,6 +434,8 @@ pub struct Units {
     pub(crate) challenge_tables: crate::challenge::ChallengeTables,
     /// The universal schematics' materials (`DAT_140c65b90 + 0xB0`, `crate::crafting`).
     pub(crate) crafting_tables: crate::crafting::CraftingTables,
+    /// The profession manager (world `+0x1698`) and the current craft (`crate::tradeskill`).
+    pub(crate) professions: RefCell<crate::tradeskill::Professions>,
     /// The resource conversions (`DAT_140c659c8`, `crate::resource_conversion`).
     pub(crate) resource_conversions: crate::resource_conversion::ResourceConversions,
     /// The Primal Matrix node store (`DAT_140c65a50`) and reward rows (`crate::primal_matrix`).
@@ -521,6 +523,8 @@ pub enum ClientRequest {
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
     QuestTrack(openstar_wire::QuestTrack),
+    /// 0x0857, from `CraftingLib.LearnTradeskill` (`FUN_140593db0`).
+    TradeskillLearn(openstar_wire::TradeskillLearn),
 }
 
 impl Units {
@@ -637,6 +641,7 @@ impl Units {
             reward_tracks: RefCell::default(),
             challenge_tables: Default::default(),
             crafting_tables: Default::default(),
+            professions: RefCell::default(),
             resource_conversions: Default::default(),
             primal_matrix: Default::default(),
             primal_matrix_ranks: RefCell::default(),
