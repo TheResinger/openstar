@@ -1599,6 +1599,21 @@ impl ApiModule for QuestLogLib {
     fn build(&self, lua: &Lua) -> mlua::Result<mlua::Table> {
         let t = lua.create_table()?;
         t.set("GetTrackedEpisodes", lua.create_function(get_tracked_episodes)?)?;
+        // FUN_140749e10: the episode with that `Episode.tbl` ID (`FUN_1407242b0`, the manager's map by ID) when its
+        // state (vtable `+0xc0`) is not 0; otherwise the client returns no value, given here as nil.
+        t.set(
+            "GetEpisode",
+            lua.create_function(|lua, id: Value| {
+                let id = match id {
+                    Value::Integer(i) => i as u32,
+                    Value::Number(n) => n as i64 as u32,
+                    _ => 0,
+                };
+                let found = units(lua)
+                    .is_some_and(|u| u.quest_data.episodes.contains(&id) && u.episode_state(id) != 0);
+                Ok(found.then_some(LuaEpisode(id)))
+            })?,
+        )?;
         // FUN_140749e70 (module docs).
         t.set(
             "GetAllEpisodes",
