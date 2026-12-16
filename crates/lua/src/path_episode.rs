@@ -501,28 +501,55 @@ impl Units {
             .is_some_and(|l| l.world == world && l.phases & INITIAL_PHASE_MASK != 0)
     }
 
-    /// `FUN_14056cff0`'s quest direction: none (0) passes; any other raises an error, as the quest direction
-    /// manager (`DAT_140c65928`, `FUN_140487e40`) is not built.
-    fn no_quest_direction(mission: u32, quest_direction: u32) -> mlua::Result<()> {
-        if quest_direction == 0 {
-            return Ok(());
+    /// `FUN_14056cff0(mission, quest_direction, candidates)`: the quest direction manager's answer
+    /// ([`Units::resolve_quest_direction`]) for the mission, with its record's progress (vtable `+0x40`) and inactive
+    /// unless its state is 3 (vtable `+0xd0`).
+    fn mission_direction(
+        &self,
+        mission: u32,
+        world: u32,
+        quest_direction: u32,
+        candidates: &[u32],
+    ) -> mlua::Result<crate::quest_direction::Direction> {
+        let progress = self.mission_record(mission).map_or(0, |r| r.progress);
+        let inactive = self.mission_state(mission)? != Some(3);
+        Ok(self.resolve_quest_direction(quest_direction, world, progress, inactive, candidates, true))
+    }
+
+    /// The client's pattern around `FUN_14056cff0` in `FUN_14056c320`: the location counts when it is in the world
+    /// (`FUN_1403f8270`); the quest direction's answer with that as its candidate is added as is (`FUN_140003460`,
+    /// no world check), else the location when it counts.
+    fn push_directed(&self, out: &mut Vec<u32>, mission: u32, world: u32, quest_direction: u32, location: u32) -> mlua::Result<()> {
+        let location = if self.location_in_world(world, location) { location } else { 0 };
+        let directed = self.mission_direction(mission, world, quest_direction, &[location])?.location;
+        if directed != 0 {
+            out.push(directed);
+        } else if location != 0 {
+            out.push(location);
         }
-        Err(mlua::Error::runtime(format!(
-            "the locations of path mission {mission} through quest direction {quest_direction} are not implemented \
-             (client FUN_14056cff0)"
-        )))
+        Ok(())
     }
 
     /// `FUN_14056c320(mission, list, nearest)`: the mission's `WorldLocation2` IDs the map points at, by its type,
     /// for a mission with a record. `FUN_14056c1a0` adds an ID that is nonzero and [`Units::location_in_world`].
     /// With `nearest` the client then sorts them nearest first (`FUN_1401c3280` with `FUN_14056c1e0`), which the
     /// callers here do, and a mayor mission gives only its nearest open slot; without it, every open slot.
-    /// Errors for the types that need what is not kept (see the match), and for a quest direction.
+    /// Nothing without the player's unit. A mission whose own `questDirectionId` (`+0x50`) gives a location
+    /// (`FUN_14056cff0` with no candidates) points there alone. Errors for the types that need what is not kept
+    /// (see the match).
     fn mission_locations(&self, mission: u32, world: u32, nearest: bool) -> mlua::Result<Vec<u32>> {
         let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
             return Ok(Vec::new());
         };
-        Self::no_quest_direction(mission, row.quest_direction)?;
+        if self.player().is_none() {
+            return Ok(Vec::new());
+        }
+        if row.quest_direction != 0 {
+            let directed = self.mission_direction(mission, world, row.quest_direction, &[])?.location;
+            if directed != 0 {
+                return Ok(vec![directed]);
+            }
+        }
         let mut out = Vec::new();
         let push = |out: &mut Vec<u32>, id: u32| {
             if id != 0 && self.location_in_world(world, id) {
@@ -576,8 +603,7 @@ impl Units {
             0x17 => {
                 for (i, &(l, qd)) in slots.into_iter().flatten().enumerate() {
                     if open(i) {
-                        Self::no_quest_direction(mission, qd)?;
-                        push(&mut out, l);
+                        self.push_directed(&mut out, mission, world, qd, l)?;
                     }
                 }
             }
@@ -585,8 +611,7 @@ impl Units {
             0x19 if !nearest => {
                 for (i, &(l, qd)) in slots.into_iter().flatten().enumerate() {
                     if open(i) && l != 0 && self.path_data.world_locations.contains_key(&l) {
-                        Self::no_quest_direction(mission, qd)?;
-                        push(&mut out, l);
+                        self.push_directed(&mut out, mission, world, qd, l)?;
                     }
                 }
             }
@@ -604,35 +629,32 @@ impl Units {
                     }
                 }
                 if let Some((_, l, qd)) = best {
-                    Self::no_quest_direction(mission, qd)?;
-                    push(&mut out, l);
+                    self.push_directed(&mut out, mission, world, qd, l)?;
                 }
             }
             // Explorer area and vista, settler scout: the area's next node (`FUN_14077cce0`) unless the mission is
             // complete, then as a specimen survey's slot: its quest direction, else its location. Without `nearest`,
-            // every node not yet visited the same way. PROVISIONAL: that the second list also goes through the
-            // nodes' quest directions (`spec/rules/paths.md` §1.5 names only the first).
+            // every node not yet visited the same way (`FUN_14056c320`'s second loop over the area's nodes).
             3 | 0xf | 0x1b if nearest => {
                 if let Some((_, node)) = self.next_explorer_node(mission).filter(|_| !r.complete) {
-                    Self::no_quest_direction(mission, node.quest_direction)?;
-                    push(&mut out, node.world_location);
+                    self.push_directed(&mut out, mission, world, node.quest_direction, node.world_location)?;
                 }
             }
             3 | 0xf | 0x1b => {
                 for (i, node) in self.explorer_area(row).into_iter().flatten().enumerate() {
                     if open(i) {
-                        Self::no_quest_direction(mission, node.quest_direction)?;
-                        push(&mut out, node.world_location);
+                        self.push_directed(&mut out, mission, world, node.quest_direction, node.world_location)?;
                     }
                 }
             }
             0xc => return not_built("the door's entrances or goals (FUN_14021d600, DAT_140c65978)"),
             // The zone of `PathScientistDatacubeDiscovery` row `objectId` (`FUN_140220080`): with a player, each of
             // the faction's datacubes there (`FUN_1404a85e0`) not yet complete (`FUN_1404a7f50`), by its quest
-            // direction, else its location. With `nearest` and the player inside a region (`world + 0x7248`,
-            // vtable `+0x1c8` then `+0x18`), the client holds the locations back and adds them only when no quest
-            // direction gave one, which without quest directions is the same list. PROVISIONAL: that the region
-            // object at `world + 0x7248` is always there (the client returns nothing without it).
+            // direction, else its location. With `nearest` and the scene (`world + 0x7248`, the `CScene`) giving
+            // an object at the player's position (vtable `+0x1c8`) whose `+0x18` is 0, the client adds the quest
+            // directions that are not zone exits at once and holds the rest back, adding those only when nothing
+            // else was. PROVISIONAL: that test is not traced and taken to fail, so every datacube is added in turn;
+            // the client returns nothing at all without a scene.
             0x10 | 0x18 => {
                 let zone = self.path_data.datacube_discovery_zone.get(&row.object_id).copied();
                 if let Some(zone) = zone.filter(|_| self.player().is_some()) {
@@ -642,8 +664,7 @@ impl Units {
                         .map(|(_, c)| (c.world_location, c.quest_direction))
                         .collect();
                     for (l, qd) in open {
-                        Self::no_quest_direction(mission, qd)?;
-                        push(&mut out, l);
+                        self.push_directed(&mut out, mission, world, qd, l)?;
                     }
                 }
             }

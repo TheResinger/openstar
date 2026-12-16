@@ -695,3 +695,49 @@ When the call fires (`FUN_14043c1a0`) `[code][lua]`:
 2. **Party / raid kill & interact credit-sharing radius and rules**, and exact server semantics of `QuestObjective.flags` bits `0x004`, `0x010`, and `0x040` `[unproven]`.
 3. **Server-only `data` IDs on scripted/volume objectives** (`Type 5` when `data != 0`, `Type 22` trigger volume geometries, and `Type 11` server spell/event hooks) `[unproven]`.
 4. **Escort AI splines, ambush spawns, leash radii, and `questShareEnum` values `1` vs `4` vs `6` server distance/auto-share rules** (e.g. what distance triggers `0x0461` `kind=1, code=31` `"too far away"`, and when `kind=3` auto-share is used) `[unproven]`.
+
+## 11. The Quest Direction Manager (`DAT_140c65928`) `[code][table]`
+
+Where a `questDirectionId` points the map and the hint arrow. Quests, challenges, public events, datacubes and path missions all hold such ids; path missions resolve them through `FUN_14056cff0`.
+
+**Build (`FUN_1404873e0` -> `FUN_140487570`, at startup).** A map keyed by `QuestDirection.tbl` `ID`. Key 0 is inserted first, holding an empty object (no row). Each row's object (`FUN_140487c50`) is `{ row, vector<entry*> }`. The entries are `questDirectionEntryId00..15` in column order, up to the first id `QuestDirectionEntry.tbl` lacks. Each entry (`FUN_140487800`) is `{ +0x08 set<zone>, +0x10 set size, +0x20 QuestDirectionEntry row }`. The set holds the entry's `worldZoneId` and every zone below it in the world's zone tree; it is empty when the zone has no node. The zone tree (`world + 0x7158`, map at `+0x7160`) is built by `FUN_1403fc4a0` from every `WorldZone.tbl` row. Each node is `{ +0x08 row, +0x10 parent node, +0x18 children }`, linked under the node of its `parentZoneId`.
+
+Row offsets:
+- `QuestDirection`: `+0x04` `questDirectionFlags`, `+0x08..+0x44` the entry ids, `+0x48` `worldZoneIdExcludedZone`.
+- `QuestDirectionEntry`: `+0x04` `worldLocation2Id`, `+0x08` `worldLocation2IdInactive`, `+0x0c` `worldZoneId`, `+0x10` `questDirectionEntryFlags`, `+0x14` `questDirectionFactionEnum`.
+- `WorldZone`: `+0x18` `worldLocation2IdExit`, `+0x1c` `flags`.
+
+**Lookup (`FUN_14056cff0(mission, id, candidates, count, &exit)`).** Finds the id's object, or returns 0 when the map has no such key. It then calls `FUN_140487e40(object, progress, candidates, count, inactive, no_fallback = 0, &exit)`. Here `progress` is the mission record's progress (vtable `+0x40`), and `inactive` is true unless the mission's state (vtable `+0xd0`) is 3.
+
+**`FUN_140487e40`.** It first clears `exit`. If the object has a row:
+1. **Excluded zone.** If `+0x48` is nonzero and is `world + 0x7150` or a zone above it (`FUN_1403c9450`, which walks `parentZoneId`), the result is the nearest candidate (`FUN_1403f7e50`), or 0 without the player (`world + 0x78`). Nothing else runs.
+2. **Route or goals.** If flags bit 0 is clear, run the route (`FUN_140487f50`); if set, run the goals (`FUN_1404880f0`). A nonzero result is returned.
+3. **Fallback.** If there is no row, or step 2 gave 0, and `no_fallback` is 0, run the fallback (`FUN_1404883b0`).
+
+**Shared rules for route and goals.** Both need the player's unit (`world + 0x6490`).
+- An entry counts only if `questDirectionFactionEnum` passes (`FUN_140487bc0`): 0 any faction, 1 the Exile (167), 2 the Dominion (166), anything else none. The faction is from `world + 0x1bf0`.
+- An entry gives `+0x04`, or `+0x08` when `inactive`.
+- **Next holds the player:** there is a next entry, its flags bit 0 is clear, and the player (`+0x11e0`) is strictly inside its `worldLocation2Id`'s radius (`FUN_140487b40`, squared distances).
+
+**Route (`FUN_140487f50`).** The player's zone is `unit + 0x17e8`. It returns the first entry that:
+- has an empty zone set, or
+- whose set holds the player's zone (`FUN_140487390`), or
+- whose next entry holds the player.
+
+Exception: when the last entry has an empty set and the player's zone (`world + 0x74ec`, `FUN_14043ed60`) has a `worldLocation2IdExit` with a row (`FUN_14024b980`), it gives that exit instead and sets `exit`.
+
+**Goals (`FUN_1404880f0`).** The player's zone is `world + 0x74ec`. It goes through the entries whose bit `i` of `progress` is clear:
+- If the next entry holds the player, that entry is returned at once.
+- Otherwise the entry's location goes on a zoned list (its set holds the player's zone) or an unzoned list (its set is empty).
+
+The result is the nearest of the zoned list, or of the unzoned list when the zoned one is empty.
+
+**Fallback (`FUN_1404883b0`).** It needs the player's unit and the zone node of `world + 0x74ec`. It goes up the zone tree. For each zone whose `worldLocation2IdExit` is nonzero and has a row, it sets `exit`. It returns that exit if the zone's `flags` bit 0 is set, or if the player is not inside its radius; otherwise it remembers the exit and goes on. At the top it returns the nearest candidate if there is one, else the last exit remembered.
+
+**Nearest (`FUN_1403f7e50`).** Only candidates whose `WorldLocation2` row is in the current world (`+0x28`) and phase mask (`+0x30 & world + 0x674c`) count. It takes the smallest `|p - player|² - r²`; strictly less wins, so the first one wins a tie.
+
+**`FUN_14056c320` (path mission locations) around it.**
+- A mission's own `questDirectionId` (`+0x50`), when nonzero, is resolved with no candidates; a nonzero answer is the only location.
+- For each slot, node or datacube: the location becomes the candidate when it is in the world (`FUN_1403f8270`). A nonzero answer is added as is (`FUN_140003460`, no world check); otherwise the location is added when it counted.
+- The function returns nothing without `world + 0x6490`.
+- **[unproven]** The datacube types' `nearest` branch also asks the `CScene` (`world + 0x7248`, vtable `+0x1c8` at the player's position, then `+0x18`). That test decides whether answers that are not exits go out at once and the rest are held back until nothing else was added.

@@ -406,6 +406,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_guild_tables(guild_tables)
             .with_housing_tables(housing_tables)
     });
+    let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
         u.with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
             .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
@@ -606,8 +607,8 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
 /// walks for the zone's name.
 fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::zone::ZoneRow> {
     let Some(t) = table(fs, WORLD_ZONE) else { return HashMap::new() };
-    let Some([id, name, parent, pvp]) =
-        columns(&t, WORLD_ZONE, ["ID", "localizedTextIdName", "parentZoneId", "zonePvpRulesEnum"])
+    let cols = ["ID", "localizedTextIdName", "parentZoneId", "zonePvpRulesEnum", "worldLocation2IdExit", "flags"];
+    let Some([id, name, parent, pvp, exit, flags]) = columns(&t, WORLD_ZONE, cols)
     else {
         return HashMap::new();
     };
@@ -617,10 +618,52 @@ fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32
                 name: text(t.u32(r, name)),
                 parent: t.u32(r, parent),
                 pvp_rules: t.u32(r, pvp),
+                exit: t.u32(r, exit),
+                flags: t.u32(r, flags),
             };
             (t.u32(r, id), row)
         })
         .collect()
+}
+
+/// `QuestDirection.tbl` and `QuestDirectionEntry.tbl` (`FUN_140487570`, `openstar_lua::quest_direction`).
+fn quest_direction_tables(fs: &FileSystem) -> openstar_lua::quest_direction::QuestDirectionTables {
+    use openstar_lua::quest_direction::{QuestDirectionEntryRow, QuestDirectionRow, QuestDirectionTables};
+    let mut out = QuestDirectionTables::default();
+    let entry_table = "ClientData://DB/QuestDirectionEntry.tbl";
+    if let Some(t) = table(fs, entry_table) {
+        let cols = ["ID", "worldLocation2Id", "worldLocation2IdInactive", "worldZoneId", "questDirectionEntryFlags", "questDirectionFactionEnum"];
+        if let Some([id, location, inactive, zone, flags, faction]) = columns(&t, entry_table, cols) {
+            for r in 0..t.row_count {
+                let row = QuestDirectionEntryRow {
+                    location: t.u32(r, location),
+                    inactive_location: t.u32(r, inactive),
+                    zone: t.u32(r, zone),
+                    flags: t.u32(r, flags),
+                    faction: t.u32(r, faction),
+                };
+                out.entries.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    let direction_table = "ClientData://DB/QuestDirection.tbl";
+    if let Some(t) = table(fs, direction_table) {
+        let names: [String; 16] = std::array::from_fn(|i| format!("questDirectionEntryId{i:02}"));
+        if let (Some([id, flags, excluded]), Some(entries)) = (
+            columns(&t, direction_table, ["ID", "questDirectionFlags", "worldZoneIdExcludedZone"]),
+            columns(&t, direction_table, names.each_ref().map(String::as_str)),
+        ) {
+            for r in 0..t.row_count {
+                let row = QuestDirectionRow {
+                    flags: t.u32(r, flags),
+                    entries: out.entry_list(entries.map(|c| t.u32(r, c))),
+                    excluded_zone: t.u32(r, excluded),
+                };
+                out.directions.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    out
 }
 
 /// `EldanAugmentation.tbl` (each AMP's `powerCost`, category and required AMP by `ID`) and the

@@ -50,6 +50,10 @@ pub struct ZoneRow {
     pub parent: u32,
     /// `zonePvpRulesEnum` (`+0x20`, `GameLib.CodeEnumZonePvpRules`).
     pub pvp_rules: u32,
+    /// `worldLocation2IdExit` (`+0x18`), where a quest direction leads out of the zone (`crate::quest_direction`).
+    pub exit: u32,
+    /// `flags` (`+0x1c`).
+    pub flags: u32,
 }
 
 /// The world's zone fields.
