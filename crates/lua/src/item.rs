@@ -602,7 +602,7 @@ fn item_of(v: &Value) -> Option<LuaItem> {
 }
 
 /// The instance a value names, if it still exists.
-fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
+pub(crate) fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
     match item_of(v)? {
         LuaItem::Instance(guid) => units(lua)?.item(guid),
         LuaItem::Data(_) => None,

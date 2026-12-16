@@ -1,9 +1,10 @@
-//! `GameLib.GetRapidTransportDestinationsForWorld` (`FUN_140707640`).
+//! `GameLib.GetRapidTransportDestinationsForWorld` (`FUN_140707640`), `GetTaxisForWorld` (`FUN_140706f90`),
+//! `GetNearestRapidTransportNodeForWorldLocation` (`FUN_140707020`) and the unlocked taxi nodes.
 
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{FormulaRow, Formulas};
-use openstar_lua::openstar_wire::{AnyMessage, SpellCooldown};
+use openstar_lua::openstar_wire::{AnyMessage, SpellCooldown, TaxiNodeList, TaxiNodeUnlocked, TaxiNodesCleared};
 use openstar_lua::path_episode::{PathData, WorldLocation};
 use openstar_lua::taxi::TaxiNodeRow;
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, UnitState, Units};
@@ -137,4 +138,58 @@ fn the_rapid_transport_cooldown_in_seconds() {
     assert_eq!(cooldown(&rt), "MultiValue([Number(90.00000762939453)])");
     units.set_clock(units.clock() + 30_000);
     assert_eq!(cooldown(&rt), "MultiValue([Number(60.000003814697266)])");
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> String {
+    format!("{:?}", rt.eval("t", code).unwrap())
+}
+
+const TAXIS: &str = "local l = require('GameLib').GetTaxisForWorld(...) if l == nil then return 'nil' end \
+    local out = {} for _, e in ipairs(l) do out[#out + 1] = e.idNode .. '=' .. tostring(e.bUnlocked) end \
+    return table.concat(out, ' ')";
+
+#[test]
+fn taxis_and_their_unlocked_set() {
+    let (rt, units) = runtime(true);
+    let taxis = |world: &str| eval(&rt, &format!("return (function(...) {TAXIS} end)({world})"));
+    // The taxi list keeps type 1 but not type 2; flag 0x2 and the Dominion node are left out. Node 2 by level, node 5
+    // by flag.
+    assert_eq!(taxis(""), r#"MultiValue([String("2=true 4=false 5=true 8=false")])"#);
+    assert_eq!(taxis("22"), taxis(""));
+    assert_eq!(taxis("51"), r#"MultiValue([String("3=false")])"#);
+    assert_eq!(taxis("99"), r#"MultiValue([String("nil")])"#);
+    // The list drops the other faction's node (7) and ids with no taxi entry (99); it replaces the set.
+    units.apply(&AnyMessage::TaxiNodeUnlocked(TaxiNodeUnlocked { taxi_node_id: 8 }));
+    units.apply(&AnyMessage::TaxiNodeList(TaxiNodeList { taxi_node_ids: vec![4, 7, 3, 99, 6] }));
+    assert_eq!(units.unlocked_taxi_nodes(), [3, 4, 6]);
+    assert_eq!(taxis(""), r#"MultiValue([String("2=true 4=true 5=true 8=false")])"#);
+    units.apply(&AnyMessage::TaxiNodeUnlocked(TaxiNodeUnlocked { taxi_node_id: 8 }));
+    assert_eq!(taxis(""), r#"MultiValue([String("2=true 4=true 5=true 8=true")])"#);
+    units.apply(&AnyMessage::TaxiNodesCleared(TaxiNodesCleared {}));
+    assert!(units.unlocked_taxi_nodes().is_empty());
+}
+
+#[test]
+fn the_nearest_rapid_transport_node() {
+    let (rt, _) = runtime(true);
+    let nearest = |args: &str| {
+        eval(
+            &rt,
+            &format!(
+                "local e = require('GameLib').GetNearestRapidTransportNodeForWorldLocation({args}) \
+                 return e and e.idNode or 'nil'"
+            ),
+        )
+    };
+    // Nodes 2 (x 1000), 5 (x 100) and 8 (x 0) are listed in world 22; only x and z count.
+    assert_eq!(nearest("22, {x = 900, y = 1e9, z = 0}"), "MultiValue([Integer(2)])");
+    assert_eq!(nearest("22, {x = 60, z = 0}"), "MultiValue([Integer(5)])");
+    assert_eq!(nearest("22, {x = 10, z = 30}"), "MultiValue([Integer(8)])");
+    assert_eq!(nearest("51, {x = 10, z = 30}"), "MultiValue([Integer(3)])");
+    assert_eq!(nearest("99, {x = 10, z = 30}"), r#"MultiValue([String("nil")])"#);
+    for bad in ["22, 5", "22, {x = '1', z = 0}", "22, {x = 1}"] {
+        let code = format!("return require('GameLib').GetNearestRapidTransportNodeForWorldLocation({bad})");
+        let err = rt.eval("t", &code);
+        assert!(format!("{:?}", err.unwrap_err()).contains("Invalid position table"), "{bad}");
+    }
 }

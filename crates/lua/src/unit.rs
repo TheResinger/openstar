@@ -390,6 +390,12 @@ pub struct Units {
     pub(crate) path_data: crate::path_episode::PathData,
     /// `TaxiNode.tbl` by `ID` (`taxi`).
     pub(crate) taxi_nodes: std::collections::BTreeMap<u32, crate::taxi::TaxiNodeRow>,
+    /// The unlocked taxi nodes (`DAT_140c659d0 + 0x108`) from 0x0188 / 0x0186 / 0x0187 (`taxi`).
+    pub(crate) taxi_unlocked: RefCell<std::collections::BTreeSet<u32>>,
+    /// 0x01B4's explored hexes per map zone (`map_zone`).
+    pub(crate) zone_exploration: RefCell<HashMap<u32, crate::map_zone::ZoneExploration>>,
+    /// The generic unlock manager (`DAT_140c65910`, `generic_unlock`).
+    pub(crate) generic_unlocks: RefCell<crate::generic_unlock::GenericUnlocks>,
     /// `Class.tbl` name text ids by `ID` (`player_info`).
     pub(crate) class_names: HashMap<u32, crate::player_info::ClassNames>,
     /// The player's path episodes and the current one (`path_episode`).
@@ -511,6 +517,8 @@ pub enum ClientRequest {
     KeySetRequest(openstar_wire::InputKeySetRequest),
     /// 0x0571, from `GameLib.SetCurrInputKeySet` (`FUN_1406f5fe0`).
     SetKeySet(openstar_wire::SetCurrentInputKeySet),
+    /// 0x0400, from `GameLib.ConfirmPartialUnlock` (`FUN_1404528b0`).
+    ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
 }
 
 impl Units {
@@ -605,6 +613,9 @@ impl Units {
             path_levels: HashMap::new(),
             path_data: Default::default(),
             taxi_nodes: Default::default(),
+            taxi_unlocked: RefCell::default(),
+            zone_exploration: RefCell::default(),
+            generic_unlocks: RefCell::default(),
             class_names: HashMap::new(),
             path_episodes: RefCell::default(),
             quest_data: Default::default(),

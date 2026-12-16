@@ -1,5 +1,5 @@
 ---
-title: Map Zones and GetCurrentZoneMap
+title: Map Zones, GetCurrentZoneMap, GetZoneMap, Exploration and IsInLocation
 status: derived
 date: 2026-12-14
 client_functions:
@@ -18,6 +18,14 @@ client_functions:
   - FUN_14044a2d0
   - FUN_14044a3b0
   - FUN_140703ce0
+  - FUN_1406fb2e0
+  - FUN_1407055f0
+  - FUN_140712ef0
+  - FUN_1407130c0
+  - FUN_1407131b0
+  - FUN_140713400
+  - FUN_1406faec0
+  - FUN_1403c93a0
 tables:
   - MapZone.tbl
   - MapContinent.tbl
@@ -25,6 +33,7 @@ tables:
   - MapZoneWorldJoin.tbl
   - World.tbl
   - WorldZone.tbl
+  - WorldLocation2.tbl
 ---
 
 # Map Zones and GetCurrentZoneMap
@@ -178,10 +187,48 @@ bit are the Arkship and new-player tutorial zones: `ExileArkShipTutorial` (31), 
 their sub-zones, `PreTutorialExile` / `PreTutorialDominion` (480, 481) and `NPEUMain` (542) and its sub-zones
 `[data]`.
 
-## 6. Openstar
+## 6. GetZoneMap
+
+`GameLib.GetZoneMap(idWorld, idWorldZone, tPosition)` (`0x1406fb2e0`) reads its first two arguments as numbers or
+numeric strings (anything else is 0) and indexes the third for `x`, `y` and `z` (`0x1409f82cc`, `0x1409f8264`,
+`0x1409f81f4`), each a number or numeric string or else 0; a third argument that is not a table is a Lua error
+from the index. It runs the search of section 3 (`FUN_140448be0(world, zone, position, hint 0, 1)`) and returns
+the table of section 4, or nothing. It does not read the player `[code]`.
+
+## 7. Exploration
+
+The map zone record (vtable `0x140b739d0`) keeps an explored-hex bitmap (`+0x48`), the explored count (`+0x30`) and
+the counted hexes (`+0x34`) `[code]`:
+
+- The bit of a hex (slot `0x60`, `FUN_140712ef0`) is `(y - y0) * (x1 - x0) + (x - x0)` over the bounds of slot
+  `0x58` (`[x0, y0, x1, y1)`, the limits exclusive).
+- A hex is explored (slot `0x88`, `FUN_1407130c0`) when the zone has a parent (`mapZoneIdParent`, slot `0x20`);
+  otherwise not when it is outside the bounds; else when its `MapZoneHex` flags (slot `0x68`) have bit 1; else
+  when its bit is set.
+- 0x01B4 MapZoneExploreBitmap (slot `0x90`, `FUN_1407131b0`) checks that the bitmap is `ceil(w * h / 8)` bytes
+  (else it logs and keeps the old one), copies it, bumps a version (`+0x38`) and recounts (`FUN_140713400`, called
+  only from there): both counts are cleared, then every hex of the bounds whose flags lack bit 0 adds 1 to `+0x34`,
+  and 1 to `+0x30` when explored.
+- `GameLib.GetZoneExplorationPercent(idZone)` (`0x1407055f0`) checks a number argument, finds the zone and reads the
+  two counts `(a, b)` (slot `0xa8`): 0 when either is 0, 100 when they are equal, else `a / b * 100` truncated and
+  clamped to 1..99.
+
+The zone completion window's explored fraction (`spec/rules/lore.md` §3.3) reads the same counts.
+
+## 8. IsInLocation
+
+`GameLib.IsInLocation(idLocation)` (`0x1406faec0`) reads a number or numeric string (else 0), truncates it and
+calls `FUN_1403c93a0`: the `WorldLocation2` row (`radius` `+0x04`, `position0..2` `+0x0c..+0x14`, `worldId`
+`+0x28`) must exist and be in the current world; then it returns whether the squared 3D distance from the player
+(world `+0x78`, position `+0x11e0`) is below `radius^2`. The player is read without a null check `[code]`.
+
+## 9. Openstar
 
 - The client loads the tables in `crates/client/src/units.rs` (`map_zone_tables`). The headless host passes
   the player's position each frame (`Units::set_player_position`).
+- `GetZoneMap`, `GetZoneExplorationPercent` and `IsInLocation` are in the same module; 0x01B4 is applied by
+  `Units::apply_zone_exploration`. **PROVISIONAL:** `IsInLocation` answers false without a player, where the
+  client would read through a null player.
 - **PROVISIONAL:** the order of a world's zones in the shared index is taken as `ID` order. `rtZoneRewardTrack`
   is not set, because there is no `RewardTrackLib` yet. The native returns nothing without a player unit.
 - Checked against the live server (2026-12-14): world 1387 at `(-3573, -985, -6072)` gives map zone 22 "Levian

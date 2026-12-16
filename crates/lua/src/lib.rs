@@ -81,6 +81,7 @@ pub mod live_event;
 pub mod content_finder;
 pub mod tutorial;
 mod gamelib;
+pub mod generic_unlock;
 pub mod item;
 pub mod money;
 mod ccolor;

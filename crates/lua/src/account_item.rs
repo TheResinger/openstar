@@ -63,7 +63,11 @@ impl Units {
                 self.premium_tier.set(m.tier);
                 true
             }
-            other => self.apply_account_inventory(other, false) || self.apply_entitlement(other, false),
+            other => {
+                self.apply_account_inventory(other, false)
+                    || self.apply_entitlement(other, false)
+                    || self.apply_generic_unlock(other, false)
+            }
         }
     }
 }

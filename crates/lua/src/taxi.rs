@@ -1,12 +1,32 @@
-//! `GameLib.GetRapidTransportDestinationsForWorld`: the taxi nodes of a world that rapid transport can list.
+//! `GameLib.GetRapidTransportDestinationsForWorld`, `GetTaxisForWorld` and
+//! `GetNearestRapidTransportNodeForWorldLocation`: the taxi nodes of a world, and the nodes the player has unlocked.
 //!
-//! **Nodes.** The taxi manager (`DAT_140c659d0`, set up by `FUN_1404ae270` / `FUN_1404ac000`) keeps every
-//! `TaxiNode.tbl` row with a nonzero `ID`, a `WorldLocation2` row and a `taxiNodeTypeEnum` other than 1 in a map by
-//! `ID` (`+0x30`), and groups those by the location's `worldId` (`+0x150`), each world's list in `ID` order
-//! (`FUN_1404acb30` looks one up).
+//! **Nodes.** The taxi manager (`DAT_140c659d0`, vtable `0x140b687d0`, set up by `FUN_1404ae270` /
+//! `FUN_1404ac000`) keeps the `TaxiNode.tbl` rows with a nonzero `ID` and a `WorldLocation2` row in two maps by
+//! `ID`: the taxi map (`+0x10`) those whose `taxiNodeTypeEnum` is not 2 (the vtable `+0x18` check,
+//! `0x1404adc40`, only asks that the world exists), the rapid transport map (`+0x30`) those whose type is not 1.
+//! Each is grouped by the location's `worldId`, each world's list in `ID` order: `+0x130` (`FUN_1404acac0`) and
+//! `+0x150` (`FUN_1404acb30`).
 //!
-//! **Native** (`FUN_140707640`): the optional argument is the world id; nil when the world has no list. Otherwise
-//! (`FUN_140706ce0`) a sequence of the nodes whose `flags` has neither bit 1 nor bit 2 set, whose
+//! **Unlocked nodes** (`+0x108`). 0x0188 TaxiNodeList (`FUN_1404accf0`) clears the set and adds each id that is in
+//! the taxi map with the player's faction (below); 0x0186 TaxiNodeUnlocked (`FUN_1404aceb0`) adds one the same way;
+//! 0x0187 TaxiNodesCleared clears it. Each fires `FlightPathUpdate`. A node counts as known (`FUN_1404ad9b0`) when it
+//! is in the set, when its row has a type below 2 and `flags` bit 0, or (`FUN_1404af6b0` with type 1) when its
+//! nonzero `autoUnlockLevel` is at most the player's level on a node of type 0 or 1.
+//!
+//! **`GetTaxisForWorld([idWorld])`** (`FUN_140706f90`): the world is the argument when there is one (a number,
+//! `FUN_140056d60`), else the current world; nil when the taxi map has no list for it, else `FUN_140706ce0` over
+//! that list with `param_3 = 1`: the entries below, with `bUnlocked` the known check above.
+//!
+//! **`GetNearestRapidTransportNodeForWorldLocation(idWorld, tPosition)`** (`FUN_140707020`): argument 2 must be a
+//! table whose `x` and `z` are numbers (else the argument error "Invalid position table"). Over the world's rapid
+//! transport list, the nodes `FUN_140706ce0` would list (below) whose location exists, the first with the
+//! smallest `(x - x0)^2 + (z - z0)^2` to the location's `position0` / `position2`; its entry (`param_4 = 0`), or
+//! nil.
+//!
+//! **`GetRapidTransportDestinationsForWorld([idWorld])`** (`FUN_140707640`): the optional argument is the world
+//! id; nil when the world has no rapid transport list. Otherwise (`FUN_140706ce0`) a sequence of the nodes whose
+//! `flags` has neither bit 1 nor bit 2 set, whose
 //! `taxiNodeFactionEnum` is 0, or 1 for an Exile (167) or 2 for a Dominion (166) player, and whose location
 //! exists. Each entry (`FUN_140706140` with `param_4 = 0`):
 //! - `idNode`, `eType` (`flightPathTypeEnum`), `strName` (`localizedTextId`);
@@ -35,10 +55,13 @@
 //! `monCostRapidTransport`, the credits price is `monAltCostRapidTransport`. So on cooldown the node costs account
 //! currency with credits as the alternative.
 //!
+//! Not yet: the kiosk refresh the unlock messages ask for (`world + 0x6F98`).
+//!
 //! **PROVISIONAL**: the player's faction (`world + 0x1bf0`, vtable `+0x18`) is taken to be the player's initial
 //! faction, as `quest_log` does.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
+use openstar_wire::AnyMessage;
 
 use crate::money::Money;
 use crate::path_episode::WorldLocation;
@@ -94,13 +117,75 @@ impl Units {
         self.path_data().world_locations.get(&node.world_location)
     }
 
-    /// The manager's list for `world` (`FUN_1404acb30`), in `ID` order; empty when it has none.
+    /// The manager's rapid transport list for `world` (`FUN_1404acb30`), in `ID` order; empty when it has none.
     fn taxi_nodes_in(&self, world: u32) -> Vec<&TaxiNodeRow> {
         self.taxi_nodes
             .values()
             .filter(|n| n.node_type != 1)
             .filter(|n| self.taxi_location(n).is_some_and(|l| l.world == world))
             .collect()
+    }
+
+    /// Whether `id` is in the taxi map (`+0x10`): a row whose type is not 2, with a location.
+    fn in_taxi_map(&self, id: u32) -> Option<&TaxiNodeRow> {
+        self.taxi_nodes.get(&id).filter(|n| n.node_type != 2 && self.taxi_location(n).is_some())
+    }
+
+    /// The manager's taxi list for `world` (`FUN_1404acac0`), in `ID` order; empty when it has none.
+    fn taxi_route_nodes_in(&self, world: u32) -> Vec<&TaxiNodeRow> {
+        if world == 0 {
+            return Vec::new();
+        }
+        self.taxi_nodes
+            .values()
+            .filter(|n| n.node_type != 2)
+            .filter(|n| self.taxi_location(n).is_some_and(|l| l.world == world))
+            .collect()
+    }
+
+    /// The unlocked taxi node ids (`DAT_140c659d0 + 0x108`).
+    pub fn unlocked_taxi_nodes(&self) -> Vec<u32> {
+        self.taxi_unlocked.borrow().iter().copied().collect()
+    }
+
+    /// 0x0188 / 0x0186 / 0x0187 (module docs). Returns whether the message was one of them.
+    pub(crate) fn apply_taxi_unlocks(&self, msg: &AnyMessage) -> bool {
+        let add = |id: u32| {
+            if self.in_taxi_map(id).is_some_and(|n| self.taxi_faction_ok(n)) {
+                self.taxi_unlocked.borrow_mut().insert(id);
+            }
+        };
+        match msg {
+            AnyMessage::TaxiNodeList(m) => {
+                self.taxi_unlocked.borrow_mut().clear();
+                m.taxi_node_ids.iter().for_each(|&id| add(id));
+            }
+            AnyMessage::TaxiNodeUnlocked(m) => add(u32::from(m.taxi_node_id)),
+            AnyMessage::TaxiNodesCleared(_) => self.taxi_unlocked.borrow_mut().clear(),
+            _ => return false,
+        }
+        self.fire("FlightPathUpdate", Vec::new());
+        true
+    }
+
+    /// `FUN_1404ad9b0`: whether the player knows the taxi node (module docs).
+    fn taxi_known(&self, node: &TaxiNodeRow) -> bool {
+        if node.id == 0 {
+            return false;
+        }
+        if self.taxi_unlocked.borrow().contains(&node.id) || (node.node_type < 2 && node.flags & 1 != 0) {
+            return true;
+        }
+        let level = self.player().and_then(|id| self.get(id)).map_or(0, |p| p.level);
+        node.node_type < 2 && node.auto_unlock_level != 0 && node.auto_unlock_level <= level
+    }
+
+    /// `FUN_140706ce0`'s filter: `flags` bits 1 and 2 clear, the player's faction, and a location.
+    fn taxi_listed(&self, node: &TaxiNodeRow) -> Option<&WorldLocation> {
+        if node.flags & 0x6 != 0 || !self.taxi_faction_ok(node) {
+            return None;
+        }
+        self.taxi_location(node)
     }
 
     fn player_faction(&self) -> u32 {
@@ -184,13 +269,21 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-/// `FUN_140706140` with `param_4 = 0`.
-fn node_table(lua: &Lua, u: &Units, node: &TaxiNodeRow, loc: &WorldLocation, world: u32) -> mlua::Result<Table> {
+/// `FUN_140706140`; `taxi` is `param_4`, which picks `bUnlocked`: the taxi check (`FUN_1404ad9b0`) or the rapid
+/// transport one (`FUN_1404ada70`).
+fn node_table(
+    lua: &Lua,
+    u: &Units,
+    node: &TaxiNodeRow,
+    loc: &WorldLocation,
+    world: u32,
+    taxi: bool,
+) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("idNode", node.id)?;
     t.set("eType", node.flight_path_type)?;
     t.set("strName", node.name.as_str())?;
-    t.set("bUnlocked", u.taxi_unlocked(node))?;
+    t.set("bUnlocked", if taxi { u.taxi_known(node) } else { u.taxi_unlocked(node) })?;
     t.set("nRecommendedMinLevel", node.min_level)?;
     t.set("nRecommendedMaxLevel", node.max_level)?;
     if node.auto_unlock_level != 0 {
@@ -226,8 +319,67 @@ fn node_table(lua: &Lua, u: &Units, node: &TaxiNodeRow, loc: &WorldLocation, wor
     Ok(t)
 }
 
-/// Adds `GetRapidTransportDestinationsForWorld` and `GetRapidTransportCooldown` to `GameLib`.
+/// Adds `GetRapidTransportDestinationsForWorld`, `GetRapidTransportCooldown`, `GetTaxisForWorld` and
+/// `GetNearestRapidTransportNodeForWorldLocation` to `GameLib`.
 pub(crate) fn add_taxi_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    // FUN_140706f90.
+    t.set(
+        "GetTaxisForWorld",
+        lua.create_function(|lua, args: MultiValue| {
+            let current = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let world = match args.front() {
+                None | Some(Value::Nil) => current,
+                Some(v) => match lua.coerce_number(v.clone())? {
+                    Some(n) => n as i64 as u32,
+                    None => {
+                        let got = v.type_name();
+                        let msg = format!("bad argument #1 to 'GetTaxisForWorld' (number expected, got {got})");
+                        return Err(mlua::Error::runtime(msg));
+                    }
+                },
+            };
+            let Some(u) = units(lua) else { return Ok(Value::Nil) };
+            let nodes = u.taxi_route_nodes_in(world);
+            if nodes.is_empty() {
+                return Ok(Value::Nil);
+            }
+            let out = lua.create_table()?;
+            for node in nodes {
+                let Some(loc) = u.taxi_listed(node) else { continue };
+                out.raw_push(node_table(lua, &u, node, loc, current, true)?)?;
+            }
+            Ok(Value::Table(out))
+        })?,
+    )?;
+    // FUN_140707020.
+    t.set(
+        "GetNearestRapidTransportNodeForWorldLocation",
+        lua.create_function(|lua, (world, pos): (f64, Value)| {
+            let bad = || mlua::Error::runtime("bad argument #2 (Invalid position table)");
+            let Value::Table(pos) = pos else { return Err(bad()) };
+            let coord = |key: &str| -> mlua::Result<f32> {
+                match pos.get::<Value>(key)? {
+                    Value::Integer(i) => Ok(i as f32),
+                    Value::Number(n) => Ok(n as f32),
+                    _ => Err(bad()),
+                }
+            };
+            let (x, z) = (coord("x")?, coord("z")?);
+            let Some(u) = units(lua) else { return Ok(Value::Nil) };
+            let mut best: Option<(&TaxiNodeRow, &WorldLocation, f32)> = None;
+            for node in u.taxi_nodes_in(world as i64 as u32) {
+                let Some(loc) = u.taxi_listed(node) else { continue };
+                let (dx, dz) = (x - loc.position[0], z - loc.position[2]);
+                let d = dz * dz + dx * dx;
+                if best.is_none_or(|(_, _, b)| d < b) {
+                    best = Some((node, loc, d));
+                }
+            }
+            let Some((node, loc, _)) = best else { return Ok(Value::Nil) };
+            let current = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            Ok(Value::Table(node_table(lua, &u, node, loc, current, false)?))
+        })?,
+    )?;
     // FUN_1407076d0: the seconds left on the player's kind-1 cooldown whose id is `GameFormula` 1307 (0x51b)
     // `dataint0`, the rapid transport spell (0 without the row), 0 without one or a player.
     t.set(
@@ -253,11 +405,8 @@ pub(crate) fn add_taxi_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             let current = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
             let out = lua.create_table()?;
             for node in nodes {
-                let Some(loc) = u.taxi_location(node) else { continue };
-                if node.flags & 0x6 != 0 || !u.taxi_faction_ok(node) {
-                    continue;
-                }
-                out.raw_push(node_table(lua, &u, node, loc, current)?)?;
+                let Some(loc) = u.taxi_listed(node) else { continue };
+                out.raw_push(node_table(lua, &u, node, loc, current, false)?)?;
             }
             Ok(Value::Table(out))
         })?,

@@ -224,3 +224,56 @@ fn zone_completion_types_name_the_seven_categories() {
         r#"Integer(7) Integer(0) String("Type 0") Integer(6) String("Type 6")"#
     );
 }
+
+#[test]
+fn get_zone_map_finds_the_zone_at_a_position() {
+    let (rt, _) = runtime(units(0));
+    let (x, z) = centre(106, 106);
+    let call = |args: String| eval(&rt, &format!("local t = GameLib.GetZoneMap({args}) return t and t.id or 'none'"));
+    assert_eq!(call(format!("{WORLD}, 101, {{x = {x}, y = 0, z = {z}}}")), "Integer(2)");
+    assert_eq!(call(format!("'{WORLD}', '101', {{x = '{x}', z = {z}}}")), "Integer(2)");
+    assert_eq!(call(format!("{WORLD}, 100, {{x = {x}, z = {z}}}")), "Integer(1)");
+    assert_eq!(call(format!("99, 101, {{x = {x}, z = {z}}}")), r#"String("none")"#);
+    assert!(rt.eval("t", "return GameLib.GetZoneMap(10, 101)").is_err());
+}
+
+#[test]
+fn exploration_counts_the_bitmap() {
+    use openstar_lua::openstar_wire::{AnyMessage, MapZoneExploreBitmap};
+    let (rt, units) = runtime(units(0));
+    let percent = |id: u32| eval(&rt, &format!("return GameLib.GetZoneExplorationPercent({id})"));
+    let bitmap = |map_zone_id, explored_hex_bitmap| {
+        units.apply(&AnyMessage::MapZoneExploreBitmap(MapZoneExploreBitmap { map_zone_id, explored_hex_bitmap }))
+    };
+    assert_eq!(percent(1), "Integer(0)");
+    // Zone 1 is 21 x 21 hexes: 441 bits in 56 bytes; another length is ignored.
+    bitmap(1, vec![0xff; 10]);
+    assert_eq!(units.zone_explored(1), (0, 0));
+    let mut bits = vec![0; 56];
+    bits[0] = 0xff;
+    bitmap(1, bits);
+    assert_eq!(units.zone_explored(1), (8, 441));
+    assert_eq!(percent(1), "Integer(1)");
+    bitmap(1, vec![0xff; 56]);
+    assert_eq!(percent(1), "Integer(100)");
+    // A child zone's hexes all count as explored.
+    bitmap(3, vec![0; 16]);
+    assert_eq!(units.zone_explored(3), (121, 121));
+    assert_eq!(percent(99), "Integer(0)");
+}
+
+#[test]
+fn is_in_location_measures_from_the_player() {
+    use openstar_lua::path_episode::{PathData, WorldLocation};
+    let mut data = PathData::default();
+    let loc = |world| WorldLocation { radius: 10.0, position: [100.0, 0.0, 100.0], world, ..Default::default() };
+    data.world_locations = [(1, loc(WORLD)), (2, loc(WORLD + 1))].into();
+    let (rt, units) = runtime(units(0).with_path_data(data));
+    units.set_player_position([106.0, 6.0, 105.0]);
+    let inside = || eval(&rt, "return GameLib.IsInLocation(1), GameLib.IsInLocation('1'), GameLib.IsInLocation(2), \
+        GameLib.IsInLocation(3), GameLib.IsInLocation({})");
+    assert_eq!(inside(), "Boolean(true) Boolean(true) Boolean(false) Boolean(false) Boolean(false)");
+    // 3D distance: 6^2 + 8^2 + 6^2 > 10^2.
+    units.set_player_position([106.0, 8.0, 106.0]);
+    assert_eq!(inside(), "Boolean(false) Boolean(false) Boolean(false) Boolean(false) Boolean(false)");
+}

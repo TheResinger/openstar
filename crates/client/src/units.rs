@@ -206,6 +206,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut hazards = Vec::new();
     let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
+    let mut generic_unlocks = openstar_lua::generic_unlock::GenericUnlocks::default();
     let mut archive = openstar_lua::galactic_archive::ArchiveTables::default();
     let mut titles = (HashMap::new(), HashMap::new());
     let mut emotes = Vec::new();
@@ -250,6 +251,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 hazards = hazard_rows(fs, &text);
                 tutorials = tutorial_rows(fs, &text);
                 taxi_nodes = taxi_node_rows(fs, &text);
+                generic_unlocks = generic_unlock_tables(fs, &text);
                 archive = archive_tables(fs, &text);
                 quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
@@ -287,6 +289,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::map_zone::ZONE_COMPLETION_TYPE_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
+                for id in openstar_lua::generic_unlock::RESULT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
             }
@@ -349,6 +354,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .with_hazards(hazards)
         .with_shortcut_sets(fs.map(shortcut_sets).unwrap_or_default())
         .with_taxi_nodes(taxi_nodes)
+        .with_generic_unlocks(generic_unlocks)
         .with_customer_survey_types(fs.map(customer_survey_types).unwrap_or_default())
         .with_achievements(achievements)
         .with_achievement_texts(achievement_texts)
@@ -893,6 +899,59 @@ fn taxi_node_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar
             max_level: t.u32(r, max),
         })
         .collect()
+}
+
+/// `GenericUnlockEntry.tbl`, `GenericUnlockSet.tbl` and `Item2.tbl`'s `genericUnlockSetId`, which the generic
+/// unlock manager (`generic_unlock`) is built from.
+fn generic_unlock_tables(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> openstar_lua::generic_unlock::GenericUnlocks {
+    use openstar_lua::generic_unlock::{GenericUnlockEntryRow, GenericUnlockSetRow, GenericUnlocks};
+    const ENTRY: &str = "ClientData://DB/GenericUnlockEntry.tbl";
+    const SET: &str = "ClientData://DB/GenericUnlockSet.tbl";
+    let mut entries = Vec::new();
+    if let Some(t) = table(fs, ENTRY) {
+        let cols = [
+            "ID", "localizedTextIdDescription", "spriteIcon", "spritePreview", "genericUnlockTypeEnum",
+            "unlockObject",
+        ];
+        if let Some([id, desc, icon, preview, kind, object]) = columns(&t, ENTRY, cols) {
+            entries = (0..t.row_count)
+                .map(|r| GenericUnlockEntryRow {
+                    id: t.u32(r, id),
+                    description: text(t.u32(r, desc)),
+                    sprite_icon: t.str(r, icon),
+                    sprite_preview: t.str(r, preview),
+                    unlock_type: t.u32(r, kind) as i32,
+                    unlock_object: t.u32(r, object),
+                })
+                .collect();
+        }
+    }
+    let mut sets = Vec::new();
+    if let Some(t) = table(fs, SET) {
+        let cols = [
+            "ID", "genericUnlockScopeEnum", "genericUnlockEntryId00", "genericUnlockEntryId01",
+            "genericUnlockEntryId02", "genericUnlockEntryId03", "genericUnlockEntryId04", "genericUnlockEntryId05",
+        ];
+        if let Some(c) = columns(&t, SET, cols) {
+            sets = (0..t.row_count)
+                .map(|r| GenericUnlockSetRow {
+                    id: t.u32(r, c[0]),
+                    scope: t.u32(r, c[1]),
+                    entries: std::array::from_fn(|i| t.u32(r, c[2 + i])),
+                })
+                .collect();
+        }
+    }
+    let mut item_sets = HashMap::new();
+    if let Some(t) = table(fs, ITEM2) {
+        if let Some([id, set]) = columns(&t, ITEM2, ["ID", "genericUnlockSetId"]) {
+            item_sets = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, set))).filter(|&(_, s)| s != 0).collect();
+        }
+    }
+    GenericUnlocks::new(entries, sets, item_sets)
 }
 
 /// `CharacterTitle.tbl` and `CharacterTitleCategory.tbl`'s name texts, which the player's titles

@@ -36,6 +36,26 @@
 //! map zone's `flags` (slot `0x40`, row `+0x34`), false for an unknown id. The zones with it are the Arkship and
 //! new-player tutorial zones (`ExileArkShipTutorial`, `NPEUMain`, ...).
 //!
+//! **`GetZoneMap(idWorld, idWorldZone, tPosition)`** (`FUN_1406fb2e0`): the same table for the zone the search
+//! (`FUN_140448be0`, no hint, `param_6 = 1`) finds at `tPosition`'s `x`, `y`, `z` in that world and `WorldZone`;
+//! no player is needed. The ids and the coordinates are numbers or numeric strings (0 otherwise).
+//!
+//! **Exploration** (0x01B4 MapZoneExploreBitmap, `FUN_1407131b0`). The zone record keeps a bitmap of its hexes,
+//! one bit per hex of its bounds, row by row (`slot 0x60`, `FUN_140712ef0`: `(y - y0) * (x1 - x0) + (x - x0)`).
+//! The message's bitmap replaces it when its length is `ceil(w * h / 8)` (else the client reports it and keeps
+//! the old one), and the counts are rebuilt (`FUN_140713400`): over the bounds, each hex whose `MapZoneHex`
+//! `flags` bit 0 is clear adds 1 to the total (`+0x34`) and, when explored (`slot 0x88`, `FUN_1407130c0`), 1 to
+//! the explored count (`+0x30`). A hex is explored when the zone has a `mapZoneIdParent` (`slot 0x20`), when its
+//! `MapZoneHex` `flags` bit 1 is set, or when its bit is. Nothing else changes the counts, which start at 0.
+//!
+//! **`GetZoneExplorationPercent(idMapZone)`** (`FUN_1407055f0`): a number argument (`FUN_140056d60`); 0 for an
+//! unknown zone or a count of 0, 100 when all are explored, else `explored / total * 100` truncated within 1..99.
+//!
+//! **`IsInLocation(idLocation)`** (`FUN_1406faec0`, `FUN_1403c93a0`): a number or numeric string (0 otherwise);
+//! true when the `WorldLocation2` row exists, its `worldId` is the current world and the player (`world + 0x78`)
+//! is strictly within its `radius` of `position0..2` (3D). The client reads the player without a check; here no
+//! player gives false.
+//!
 //! **PROVISIONAL / not modelled:** `rtZoneRewardTrack` (the zone's `rewardTrackId`, else its parents',
 //! `FUN_140449570`, as a `RewardTrack` object, `FUN_1406b9790`), since `RewardTrackLib` is not built; the order
 //! of a world's zones in the shared index (taken as `ID` order).
@@ -362,6 +382,111 @@ impl Units {
     }
 }
 
+/// A zone's exploration (the record's bitmap `+0x48` and counts `+0x30` / `+0x34`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ZoneExploration {
+    pub bitmap: Vec<u8>,
+    /// `+0x30`: the explored hexes.
+    pub explored: u32,
+    /// `+0x34`: the hexes that count (`MapZoneHex` `flags` bit 0 clear).
+    pub total: u32,
+}
+
+/// `FUN_1407130c0` (slot `0x88`): whether `hex` of `zone` is explored with `bitmap`.
+fn hex_explored(zone: &MapZoneRow, bitmap: &[u8], hex: (i32, i32)) -> bool {
+    if zone.parent != 0 {
+        return true;
+    }
+    if !zone.holds(hex) {
+        return false;
+    }
+    if zone.hex_flags(hex) & 2 != 0 {
+        return true;
+    }
+    let [x0, y0, x1, _] = zone.bounds();
+    let bit = ((hex.1 - y0) * (x1 - x0) + (hex.0 - x0)) as usize;
+    bitmap.get(bit >> 3).is_some_and(|b| b & (1 << (bit & 7)) != 0)
+}
+
+/// `FUN_140713400`: the explored and total counts of `zone` with `bitmap`.
+pub fn exploration_counts(zone: &MapZoneRow, bitmap: &[u8]) -> (u32, u32) {
+    let [x0, y0, x1, y1] = zone.bounds();
+    let (mut explored, mut total) = (0, 0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if zone.hex_flags((x, y)) & 1 == 0 {
+                total += 1;
+                if hex_explored(zone, bitmap, (x, y)) {
+                    explored += 1;
+                }
+            }
+        }
+    }
+    (explored, total)
+}
+
+/// The share as `GetZoneExplorationPercent` gives it: 0 when either count is 0, 100 when equal, else truncated
+/// within 1..99.
+pub fn explored_percent(explored: u32, total: u32) -> u32 {
+    if explored == 0 || total == 0 {
+        0
+    } else if explored == total {
+        100
+    } else {
+        ((explored as f32 / total as f32 * 100.0) as i64 as u32).clamp(1, 99)
+    }
+}
+
+impl Units {
+    /// 0x01B4 MapZoneExploreBitmap (`FUN_1407131b0`, module docs). Returns whether the message was one.
+    pub(crate) fn apply_zone_exploration(&self, msg: &openstar_wire::AnyMessage) -> bool {
+        let openstar_wire::AnyMessage::MapZoneExploreBitmap(m) = msg else { return false };
+        let Some(zone) = self.map_zones.get(m.map_zone_id) else { return true };
+        let [x0, y0, x1, y1] = zone.bounds();
+        let cells = ((x1 - x0).max(0) as usize) * ((y1 - y0).max(0) as usize);
+        if m.explored_hex_bitmap.len() != cells.div_ceil(8) {
+            log::warn!(
+                "0x01B4: map zone {} has {cells} hexes, the bitmap {} bytes; ignored",
+                m.map_zone_id,
+                m.explored_hex_bitmap.len()
+            );
+            return true;
+        }
+        let (explored, total) = exploration_counts(zone, &m.explored_hex_bitmap);
+        self.zone_exploration.borrow_mut().insert(
+            m.map_zone_id,
+            ZoneExploration { bitmap: m.explored_hex_bitmap.clone(), explored, total },
+        );
+        true
+    }
+
+    /// A map zone's `(explored, total)` hex counts (the record's `+0x30`, slot `0xa8`); `(0, 0)` before 0x01B4.
+    pub fn zone_explored(&self, map_zone: u32) -> (u32, u32) {
+        self.zone_exploration.borrow().get(&map_zone).map_or((0, 0), |e| (e.explored, e.total))
+    }
+}
+
+/// A number or a string Lua converts to one (`FUN_14005ac80`), truncated to an `i32`; 0 for anything else.
+fn int_arg(lua: &Lua, v: Option<&Value>) -> i32 {
+    match v {
+        Some(Value::Integer(i)) => *i as i32,
+        Some(Value::Number(n)) => *n as i32,
+        Some(s @ Value::String(_)) => lua.coerce_number(s.clone()).ok().flatten().map_or(0, |n| n as i32),
+        _ => 0,
+    }
+}
+
+/// A table field read as `int_arg` reads its value, as an `f32`: 0 when it is no number.
+fn field_number(lua: &Lua, t: &Table, key: &str) -> mlua::Result<f32> {
+    let v: Value = t.get(key)?;
+    Ok(match v {
+        Value::Integer(i) => i as f32,
+        Value::Number(n) => n as f32,
+        s @ Value::String(_) => lua.coerce_number(s).ok().flatten().map_or(0.0, |n| n as f32),
+        _ => 0.0,
+    })
+}
+
 /// The table `FUN_14052ed60` builds for a zone.
 fn zone_table(lua: &Lua, zones: &MapZones, z: &MapZoneRow) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -392,8 +517,26 @@ pub(crate) fn continent_zone_tables(lua: &Lua, continent: u32) -> mlua::Result<T
     Ok(out)
 }
 
-/// Adds `GetCurrentZoneMap` to `GameLib`; `world` gives the current world id.
+/// Adds `GetCurrentZoneMap`, `GetZoneMap`, `GetZoneExplorationPercent`, `IsInLocation` and the zone completion
+/// lists to `GameLib`; `world` gives the current world id.
 pub(crate) fn add_map_zone_natives(lua: &Lua, t: &Table, world: impl Fn() -> u32 + 'static) -> mlua::Result<()> {
+    let world = std::rc::Rc::new(world);
+    let current = std::rc::Rc::clone(&world);
+    // 0x1406faec0: whether the player is within the `WorldLocation2` row's radius in the current world.
+    t.set(
+        "IsInLocation",
+        lua.create_function(move |lua, args: MultiValue| {
+            let id = int_arg(lua, args.front()) as u32;
+            let Some(u) = units(lua) else { return Ok(false) };
+            let Some(loc) = u.path_data.world_locations.get(&id) else { return Ok(false) };
+            if loc.world != current() || u.player().is_none() {
+                return Ok(false);
+            }
+            let p = u.player_position.get();
+            let d = [p[0] - loc.position[0], p[1] - loc.position[1], p[2] - loc.position[2]];
+            Ok(d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < loc.radius * loc.radius)
+        })?,
+    )?;
     // 0x1406fb130: the zone table, or nothing without a player, a zone or a shown continent.
     t.set(
         "GetCurrentZoneMap",
@@ -407,6 +550,44 @@ pub(crate) fn add_map_zone_natives(lua: &Lua, t: &Table, world: impl Fn() -> u32
                 Some(z) if u.map_zones().shown(z) => Ok(MultiValue::from_vec(vec![Value::Table(zone_table(lua, u.map_zones(), z)?)])),
                 _ => Ok(MultiValue::new()),
             }
+        })?,
+    )?;
+    // 0x1406fb2e0: the zone table for a world, `WorldZone` and position, or nothing.
+    t.set(
+        "GetZoneMap",
+        lua.create_function(|lua, args: MultiValue| {
+            let world = int_arg(lua, args.front()) as u32;
+            let zone = int_arg(lua, args.get(1)) as u32;
+            let [x, _, z] = match args.get(2) {
+                Some(Value::Table(p)) => {
+                    [field_number(lua, p, "x")?, field_number(lua, p, "y")?, field_number(lua, p, "z")?]
+                }
+                other => {
+                    let name = other.map_or("no value", |v| v.type_name());
+                    return Err(mlua::Error::runtime(format!("GameLib.GetZoneMap: attempt to index a {name} value")));
+                }
+            };
+            let Some(u) = units(lua) else { return Ok(MultiValue::new()) };
+            let zones = u.map_zones();
+            match zones.find(world, zone, hex_at(x, z), None, |a, b| u.zone_within(a, b)) {
+                Some(m) if zones.shown(m) => {
+                    Ok(MultiValue::from_vec(vec![Value::Table(zone_table(lua, zones, m)?)]))
+                }
+                _ => Ok(MultiValue::new()),
+            }
+        })?,
+    )?;
+    // 0x1407055f0: the zone's explored share in percent (module docs).
+    t.set(
+        "GetZoneExplorationPercent",
+        lua.create_function(|lua, id: f64| {
+            let Some(u) = units(lua) else { return Ok(0) };
+            let id = id as i64 as u32;
+            if u.map_zones().get(id).is_none() {
+                return Ok(0);
+            }
+            let (explored, total) = u.zone_explored(id);
+            Ok(explored_percent(explored, total))
         })?,
     )?;
     // FUN_140703d60: the seven categories and the manager's texts for them.

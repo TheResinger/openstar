@@ -37,6 +37,13 @@ client_functions:
   - FUN_1404ad310
   - FUN_1404ad660
   - FUN_1404ad9b0
+  - FUN_1404ae270
+  - FUN_1404ac000
+  - FUN_1404acac0
+  - FUN_1404acb30
+  - FUN_140706ce0
+  - FUN_140706f90
+  - FUN_140707020
   - FUN_1404ada70
   - FUN_1404adb70
   - FUN_1404adf20
@@ -381,12 +388,33 @@ Beyond explicit `Dismount` (`InputAction 0x25` / `GCBar 8`), `Mount` toggle (`In
 1. **Table Schemas (`[code][table]`):** see [../protocol/_TAXI.md](../protocol/_TAXI.md) §2.1 for the verified 11-column `TaxiNode.tbl` (`261` rows) and 4-column `TaxiRoute.tbl` (`238` rows) schemas.
 2. **World-Entry Ordering Invariant (`world + 0x1BF0`, `[code]`):** `0x0188 TaxiNodeList` (`FUN_1404accf0`) and `0x0186 TaxiNodeUnlocked` (`FUN_1404aceb0`) validate node faction against `*(world + 0x1BF0)`, which is populated **only** when [0x019B AssignLocalPlayer](../protocol/0x019B-AssignLocalPlayer.md) copies `player_unit + 0x110` (`initial_faction_id` from `0x0262`: `167` Exile, `166` Dominion). **Always send `0x0262` -> `0x019B` before `0x0188`**, or every faction-specific node is silently discarded!
 3. **Node Usability Predicates (`FUN_1404ad9b0` vs. `FUN_1404ada70`, `[code][table]`):**
-   - **Flight Path / Shuttle (`FUN_1404ad9b0`):** usable when faction matches (`FUN_1404adb70`) and **any** of:
+   - **Flight Path / Shuttle (`FUN_1404ad9b0`):** usable when **any** of the following holds. *(Correction,
+     2026-12-15: `FUN_1404ad9b0` itself makes no faction check; it returns 0 for id 0, then 1 when the id is in
+     `T + 0x108` or the raw `TaxiNode` row (`FUN_1402413c0`) has type below 2 and `flags & 0x1`, else
+     `FUN_1404af6b0(player, id, player + 0x38 or 0, 1)`. The faction filter is the caller's: `FUN_140706ce0`
+     drops other-faction nodes before listing, and the unlock messages only admit own-faction ids.)*
      1. `(flags & 0x1) != 0` and `taxiNodeTypeEnum` in `{0, 1}` (e.g. `Thayd` `6`, `Illium` `69`, `Skymap` `35/56`, `Neighborhood` `37/57`),
      2. `node.ID` is in `T + 0x108` (`0x0188` / `0x0186`),
      3. `taxiNodeTypeEnum` in `{0, 1}`, `autoUnlockLevel != 0`, and **`player_unmentored_level (+0x38) >= autoUnlockLevel`** (`FUN_1404af6b0(..., 1)` — note starter-zone standard kiosks have `autoUnlockLevel = 3` and Galeras/Auroria kiosks have `autoUnlockLevel = 11`, so players at or above zone level automatically have them unlocked even before first visit!), or
      4. **Settler Taxi Network (`(origin.flags & 0x4) != 0 && (dest.flags & 0x4) != 0`):** forced `bUnlocked = true` in `Unit:GetFlightPaths` (`FUN_14065d8f0`) and allowed in `PurchaseFlightPath` (`FUN_1404acfa0`) without `T + 0x108`.
    - **Rapid Transport (`FUN_1404ada70`):** ignores `T + 0x108`; usable when `taxiNodeTypeEnum` in `{0, 2}` (`T + 0x30`), faction matches, and either `(flags & 0x1) != 0` or `player_unmentored_level (+0x38) >= autoUnlockLevel`.
+
+4. **The manager's lists (`FUN_1404ae270`, `FUN_1404ac000`, `[code]`):** every `TaxiNode` row with a nonzero `ID`
+   and a `WorldLocation2` row goes into the taxi map (`T + 0x10`) unless its type is 2, and into the rapid
+   transport map (`T + 0x30`) unless its type is 1. Each map is grouped by the location's `worldId` in `ID` order:
+   `T + 0x130` (`FUN_1404acac0`) and `T + 0x150` (`FUN_1404acb30`). `0x0188` (`FUN_1404accf0`) clears `T + 0x108`
+   and adds the ids that are in the taxi map with a matching faction; `0x0186` (`FUN_1404aceb0`) adds one the same
+   way; `0x0187` clears the set. Each fires `FlightPathUpdate` and asks for a kiosk refresh (`world + 0x6F98`).
+5. **`GameLib.GetTaxisForWorld([idWorld])` (`FUN_140706f90`, `[code]`):** the argument's world (`FUN_140056d60`)
+   or the current one; nil when `T + 0x130` has no list or it is empty; else `FUN_140706ce0(L, list, 1)`: the
+   nodes without `flags & 0x2` / `0x4`, of the player's faction (`taxiNodeFactionEnum` 0, 1 with faction 167, 2
+   with 166) and with a location, each `FUN_140706140(..., 1)`, whose `bUnlocked` is `FUN_1404ad9b0` (with 0 it is
+   `FUN_1404ada70`; the other fields are those of `GetRapidTransportDestinationsForWorld`).
+6. **`GameLib.GetNearestRapidTransportNodeForWorldLocation(idWorld, tPosition)` (`FUN_140707020`, `[code]`):** the
+   world is a checked number; argument 2 must be a table whose `x` and `z` (`0x1409f86c4`, `0x1409f881c`) are Lua
+   numbers (type 3), else `luaL_argerror(2, "Invalid position table")`. Over the `T + 0x150` list, the nodes that
+   pass the filter of item 5, it keeps the first with the smallest `(x - position0)^2 + (z - position2)^2` (strict
+   `<`) and returns its `FUN_140706140(..., 0)` table, or nil.
 
 ### 6.2 `TaxiMap.lua` Modes, Routing, Pricing & Close Quirk `[code][table][lua]`
 

@@ -32,8 +32,10 @@
 //! Then 100 when done equals the total, 0 when nothing is done, else `done / total * 100` truncated to a byte,
 //! raised to 1 and capped at 99.
 //!
-//! **PROVISIONAL / not built:** the explored fraction, as 0x01B4 MapZoneExploreBitmap is not applied (every
-//! zone counts as unexplored); the other counting callers (0x00E0..0x00E2 datacubes, quest completion in
+//! The explored fraction is the map zone record's from 0x01B4 MapZoneExploreBitmap (`map_zone`); a zone with no
+//! bitmap yet counts as unexplored (**PROVISIONAL**: `a / b` with `b = 0` is taken as 0).
+//!
+//! **PROVISIONAL / not built:** the other counting callers (0x00E0..0x00E2 datacubes, quest completion in
 //! `FUN_1405fbdc0`); `FUN_140491a20`'s world check when the zone shows no world (the static data's vtable
 //! `+0x10`), taken as no match; the manager's reset on logout (`FUN_1404ced10`).
 
@@ -238,8 +240,9 @@ impl Units {
         for (&key, entry) in &zc.zones {
             let Some(zone) = self.map_zones.get(entry.map_zone) else { continue };
             if zone.flags & 1 == 0 {
-                // The explored fraction is not tracked (0x01B4): 0, which adds nothing to the done count.
-                let explored = 0.0f32;
+                // The record's `(a, b)` (`map_zone`, 0x01B4): `a / b` within `[0, 1]`, 0 before any bitmap.
+                let (a, b) = self.zone_explored(entry.map_zone);
+                let explored = if b == 0 { 0.0 } else { (a as f32 / b as f32).clamp(0.0, 1.0) };
                 let part = weight as f32 * explored;
                 done = done.wrapping_add(if part > 0.0 { part as u32 } else { 0 });
                 total = total.wrapping_add(weight);
@@ -328,8 +331,9 @@ fn zone_completion(lua: &Lua, arg: Value) -> mlua::Result<Value> {
         if z.flags & 1 != 0 {
             hide = true;
         } else {
-            // The explored fraction is not tracked (0x01B4): nothing explored.
-            percent = part_percent(0, 0);
+            // The record's explored and total hexes (`map_zone`, 0x01B4).
+            let (a, b) = u.zone_explored(entry.map_zone);
+            percent = part_percent(a, b);
             weight = u.explore_weight();
             explore_done = weight.wrapping_mul(percent) / 100;
             done = done.wrapping_add(explore_done);
