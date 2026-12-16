@@ -113,3 +113,67 @@ fn is_housing_world_by_world_type() {
         assert_eq!(format!("{r:?}"), format!("MultiValue([Boolean({expect})])"), "world {world}");
     }
 }
+
+#[test]
+fn community_natives_follow_the_guild_list() {
+    use openstar_lua::openstar_rules::FormulaRow;
+    use openstar_lua::openstar_wire::{AnyMessage, GuildInfo, GuildSnapshot};
+    let formulas = Formulas::from_rows([(0x95b, FormulaRow { ints: [50000, 600, 0, 0, 0], ..Default::default() })]);
+    let units = Rc::new(Units::new(formulas));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    let code = "local H = require('HousingLib')
+        local c = H.GetCommunityRenameCosts()
+        local s = tostring(H.HasCommunity()) .. ',' .. tostring(H.GetCommunityPrivacyLevel())
+        if c then
+            s = s .. ',' .. c.monCreditCost:GetAmount() .. '/' .. c.monCreditCost:GetMoneyType()
+                .. ',' .. c.monServiceTokenCost:GetAmount() .. '/' .. c.monServiceTokenCost:GetAccountCurrencyType()
+        end
+        return s";
+    let eval = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", code).unwrap()[0]);
+    assert_eq!(eval(&rt), r#"String("false,nil")"#);
+    let guild = |id, kind, flags| GuildInfo { guild_id: id, guild_type: kind, flags, ..Default::default() };
+    let snap = |guilds| AnyMessage::GuildSnapshot(GuildSnapshot { nameplate_index: u32::MAX, guilds, ..Default::default() });
+    units.apply(&snap(vec![guild(1, 1, 0x10)]));
+    assert_eq!(eval(&rt), r#"String("false,nil")"#);
+    units.apply(&snap(vec![guild(1, 1, 0), guild(4, 7, 0)]));
+    assert_eq!(eval(&rt), r#"String("true,0,50000/1,600/9")"#);
+    units.apply(&snap(vec![guild(4, 7, 0x10)]));
+    assert_eq!(eval(&rt), r#"String("true,3,50000/1,600/9")"#);
+}
+
+#[test]
+fn visit_requests_need_a_name() {
+    use openstar_lua::ClientRequest;
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    rt.eval(
+        "t",
+        "local H = require('HousingLib')
+         H.RequestVisitPlayer('')
+         H.RequestVisitCommunityByName(nil)
+         H.RequestVisitPlayer('Somebody')
+         H.RequestVisitCommunityByName('Hilltop')",
+    )
+    .unwrap();
+    let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| (e.name, format!("{:?}", e.args))).collect();
+    assert_eq!(
+        events,
+        [
+            ("HousingResult", r#"[Str(""), Int(3)]"#.to_string()),
+            ("HousingResult", r#"[Str(""), Int(62)]"#.to_string()),
+        ]
+    );
+    let visits: Vec<_> = units
+        .drain_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            ClientRequest::VisitHousingResidence(m) => Some((m.character_name.to_string_lossy(), m.community_name.to_string_lossy())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(visits, [("Somebody".to_string(), String::new()), (String::new(), "Hilltop".to_string())]);
+}

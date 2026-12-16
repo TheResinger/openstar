@@ -606,6 +606,9 @@ pub enum ClientRequest {
     FriendshipRemove(openstar_wire::FriendshipRemoveByIdentity),
     /// 0x03BC, from `FriendshipLib.RespondToInvite` (`FUN_1405de7a0`).
     FriendshipInviteRespond(openstar_wire::FriendshipInviteRespond),
+    /// 0x0531, from `HousingLib.RequestVisitPlayer` / `RequestVisitCommunityByName` (`FUN_1407367d0` /
+    /// `FUN_140736890`).
+    VisitHousingResidence(openstar_wire::VisitHousingResidence),
     /// 0x0490, from `GuildLib.Accept` / `Decline` (`FUN_14075bcc0` / `FUN_14075bcf0`).
     GuildInviteRespond(openstar_wire::GuildInviteRespond),
     /// 0x0481, from `GuildLib.Create` (`FUN_14075bd20` -> `FUN_140584490`).
