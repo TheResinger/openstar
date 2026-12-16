@@ -3,7 +3,8 @@
 //! So far `GetAbilitiesList` (`FUN_1407478d0` -> `FUN_1403bb990`): nil with no player (world `+0x78`), else one
 //! entry per Ability Book ability (`world + 0xAA8`, in `Spell4Base` id order) that the tag filter keeps. Tags 3, 4,
 //! 5 and 10 (`Path`, `Misc`, `Mount`, `VanityPet`) build their entries with `FUN_1403bc9a0`, the others with
-//! `FUN_1403bbb90`; the two differ in a few keys (see [`entry`]).
+//! `FUN_1403bbb90`; the two differ in a few keys (see [`entry`]). `GetAbilityInfo` (`FUN_140747990`) builds the
+//! same entry for one ability, from any of its Spell4 ids.
 //!
 //! **PROVISIONAL**, not modelled yet:
 //! - `nLevelReq` and `bCanPurchase` need the class spell levels (`FUN_1407a1630`, likely `SpellLevel.tbl`), the
@@ -76,6 +77,30 @@ impl ApiModule for AbilityBookLib {
                     }
                 }
                 Ok(Value::Table(list))
+            })?,
+        )?;
+        // FUN_140747990: the Spell4 row of the id (`FUN_1403acd90`, none for 0), then `FUN_1403bbb90` on its base
+        // id (`row + 0x70`, `+4`) and the tag: the same entry `GetAbilitiesList` lists, nil when the ability is not
+        // in the book or the tag drops it. Both arguments are read as integers, so a non-number counts as 0.
+        t.set(
+            "GetAbilityInfo",
+            lua.create_function(|lua, (id, tag): (Value, Value)| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else {
+                    return Ok(Value::Nil);
+                };
+                let int = |v: &Value| match *v {
+                    Value::Integer(n) => n,
+                    Value::Number(n) => n.floor() as i64,
+                    _ => 0,
+                };
+                let spell = u32::try_from(int(&id)).ok().filter(|&id| id != 0).and_then(|id| u.spells.get(id));
+                let Some(base_id) = spell.map(|s| s.base_id) else {
+                    return Ok(Value::Nil);
+                };
+                let Some((_, tiers)) = u.ability_book().into_iter().find(|&(b, _)| b == base_id) else {
+                    return Ok(Value::Nil);
+                };
+                Ok(entry(lua, &u, base_id, &tiers, int(&tag))?.map_or(Value::Nil, Value::Table))
             })?,
         )?;
         // `0x140748e60`: the current spec (`world + 0x6DEC`, from 0x025E and 0x0175) plus one.

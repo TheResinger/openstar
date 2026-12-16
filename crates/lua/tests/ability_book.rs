@@ -123,3 +123,27 @@ fn current_spec_is_one_based_from_0x025e_and_0x0175() {
     units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 1, result: 0 }));
     assert_eq!(ask(&rt, "A.GetCurrentSpec()"), "MultiValue([Integer(2)])");
 }
+
+#[test]
+fn ability_info_from_any_tier_spell() {
+    let (rt, _units) = runtime(true);
+    // Either tier's Spell4 id names the ability; the entry is the one GetAbilitiesList lists.
+    assert_eq!(
+        ask(&rt, "A.GetAbilityInfo(5002, 0).nId, A.GetAbilityInfo(5001, 1).nCurrentTier"),
+        "MultiValue([Integer(500), Integer(2)])"
+    );
+    // A tag the ability lacks, an unknown or zero id, a Spell object: nil.
+    assert_eq!(
+        ask(&rt, "A.GetAbilityInfo(5001, 4), A.GetAbilityInfo(9999, 0), A.GetAbilityInfo(0, 0)"),
+        "MultiValue([Nil, Nil, Nil])"
+    );
+    assert_eq!(ask(&rt, "A.GetAbilityInfo({}, 0)"), "MultiValue([Nil])");
+    // A non-combat ability under its own tag; the laser is kept off the combat list here too.
+    assert_eq!(ask(&rt, "A.GetAbilityInfo(6001, 4).nId, A.GetAbilityInfo(7001, 0)"), "MultiValue([Integer(600), Nil])");
+}
+
+#[test]
+fn ability_info_is_nil_with_no_player() {
+    let (rt, _units) = runtime(false);
+    assert_eq!(ask(&rt, "A.GetAbilityInfo(5001, 0)"), "MultiValue([Nil])");
+}

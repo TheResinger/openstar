@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 435 of 1006 library natives built; 373 of the 730 the stock addons name.
+**Coverage:** 436 of 1006 library natives built; 374 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -25,7 +25,6 @@ The unbuilt natives the stock addons name most often.
 | `PlayerPathLib.PathAction` | `FUN_1406f0780` | 8 | PathExplorerContent, PathSettlerContent, PathTracker |
 | `CostumesLib.GetCostume` | `FUN_1407633f0` | 6 | Character, CharacterCustomization, Costumes |
 | `HousingLib.GetRemodelWallpaperInteriorList` | `FUN_1407350c0` | 6 | Housing |
-| `AbilityBook.GetAbilityInfo` | `FUN_140747990` | 5 | Abilities, PrimalMatrix, ToolTips |
 | `AbilityBook.GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
 | `ChallengesLib.ShowHintArrow` | `FUN_140710ec0` | 5 | Challenges |
 | `ChatSystemLib.SplitInput` | `FUN_140730dc0` | 5 | ChatLog |
@@ -70,17 +69,18 @@ The unbuilt natives the stock addons name most often.
 | `GroupLib.SetRoleHealer` | `FUN_140743520` | 3 | RaidFrameBase, RaidFrameLeaderOptions |
 | `GroupLib.SetRoleTank` | `FUN_140743620` | 3 | RaidFrameBase, RaidFrameLeaderOptions |
 | `GuildLib.GetAlternateCreateCost` | `FUN_14075d3f0` | 3 | GuildRegistration |
+| `GuildLib.GetMinimumLevel` | `FUN_14075d4f0` | 3 | GuildAlerts, GuildRegistration |
 
 ---
 
 ## By library
 
-### AbilityBook  (6/24 built)
+### AbilityBook  (7/24 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `GetAbilitiesList` | `FUN_1407478d0` | 13 | Abilities, AbilityVendor, NonCombatSpellbook, PathFrame, RecallFrame |
-| [ ] | `GetAbilityInfo` | `FUN_140747990` | 5 | Abilities, PrimalMatrix, ToolTips |
+| [x] | `GetAbilityInfo` | `FUN_140747990` | 5 | Abilities, PrimalMatrix, ToolTips |
 | [ ] | `CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
 | [ ] | `ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | [ ] | `UpdateSpellTier` | `FUN_140748390` | 4 | Abilities |
