@@ -113,6 +113,12 @@ pub struct Bone {
     /// this id even though their local bone *indices* differ. Used to drive an
     /// attachment with the body's animated pose (see the costume assembly).
     pub id: u16,
+    /// The bone's name hash (record `0x08`; `0` for an unnamed helper). A
+    /// costume piece's bone takes its pose from the body bone with the same
+    /// hash: `FUN_140300fd0` reads this word and binary-searches the parent
+    /// model's bones for it through the hash-sorted bone lookup (header slot
+    /// `0x1A0`). Unlike [`Self::id`], every skeleton bone has one.
+    pub name_hash: u32,
     /// Parent bone index, or `None` for a root (stored as `0xFFFF` on disk).
     pub parent: Option<usize>,
     /// Bone behaviour flags (billboard / inheritance; see the M3 bone flags).
@@ -564,6 +570,7 @@ const ANIMATION_RECORD_SIZE: usize = 112;
 const BONE_ID: usize = 0x00;
 const BONE_FLAGS: usize = 0x02;
 const BONE_PARENT: usize = 0x04;
+const BONE_NAME_HASH: usize = 0x08;
 const BONE_SCALE_TRACK: usize = 0x10;
 const BONE_SCALE_DIVISOR_TRACK: usize = 0x40;
 const BONE_ROTATION_TRACK: usize = 0x70;
@@ -995,6 +1002,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
         ];
         bones.push(Bone {
             id,
+            name_hash: u32_at(bytes, r + BONE_NAME_HASH)?,
             parent,
             flags,
             scale,

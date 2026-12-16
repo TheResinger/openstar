@@ -509,6 +509,7 @@ mod tests {
     fn bone(parent: Option<usize>) -> Bone {
         Bone {
             id: 0xFFFF,
+            name_hash: 0,
             parent,
             flags: 0,
             scale: Vec::new(),
