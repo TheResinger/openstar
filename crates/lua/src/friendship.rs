@@ -76,8 +76,8 @@
 //! `AccountInviteRespond(nId, bAccept)` (`FUN_14070ec40` → `FUN_1405df0e0`) and `AccountRemove(nId)`
 //! (`FUN_14070ecb0` → `FUN_1405def50`) run the same throttle, then send 0x03A1 with the account invite's uuid and
 //! the answer (false only for nil and false) or 0x03AF with the account friend's uuid. **PROVISIONAL:** an unknown
-//! `nId` sends nothing and fires nothing (no event was seen in the decompile); the spec for 0x03A1 reads a number 0
-//! as false too, the notes for `FUN_14070ec40` read only nil and false as false, which is what is done here.
+//! `nId` sends nothing and fires nothing (no event was seen in the decompile). `FUN_14070ec40` reads the answer
+//! as false only for none/nil (Lua type 0) and a false boolean (type 1, value 0): a number 0 accepts.
 //!
 //! `InviteMarkSeen(nId)` (`FUN_14070d9d0` → `FUN_1405de890`) marks an unseen character invite seen (`+0x28`, so its
 //! `bIsNew` reads false at once) and links it onto the pending list (`+0x268`); an already-seen invite is not queued

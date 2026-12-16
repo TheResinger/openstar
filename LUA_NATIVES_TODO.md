@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 609 of 1006 library natives built; 517 of the 730 the stock addons name.
+**Coverage:** 625 of 1006 library natives built; 533 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -22,20 +22,15 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|
 | `Apollo.BeginDragDrop` | `FUN_14011d310` | 8 | GuildBank, Macros, MountCustomization, NonCombatSpellbook, SupplySatchel, VanityPets, +1 |
 | `CommunicatorLib.CallContact` | `FUN_140757950` | 5 | Datachron, HUDAlerts, QuestLog, QuestTracker |
-| `AbilityBook.UpdateSpellTier` | `FUN_140748390` | 4 | Abilities |
 | `PetCustomizationLib.GetCustomization` | `FUN_1406f3cc0` | 4 | MountCustomization |
 | `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
 | `CraftingLib.GetEngravingInfo` | `FUN_14059d130` | 3 | Runecrafting |
 | `GameLib.GetRewardRotation` | `FUN_140709210` | 3 | MatchMaker |
 | `GameLib.SearchRelationshipStatusByCharacterName` | `FUN_1406f9fe0` | 3 | ContextMenuPlayer |
-| `HousingLib.RequestRandomResidenceList` | `FUN_140736410` | 3 | Housing |
 | `PetCustomizationLib.GetUnlockedPetFlairByType` | `FUN_1406f3b00` | 3 | MountCustomization, PathScientistContent |
 | `PlayerPathLib.GetInfrastructureStatusForMission` | `FUN_1406f0270` | 3 | PathSettlerContent, PathTracker |
-| `AbilityBook.ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
-| `AbilityBook.UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 | `AccountItemLib.GetRewardPropertyName` | `FUN_1404e7a00` | 2 | PrimalMatrix |
 | `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
-| `ActionSetLib.RequestActionSetChanges` | `FUN_1407580e0` | 2 | Abilities, PathFrame |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.DPF` | `FUN_14011e190` | 2 | GroupFrame |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
@@ -54,28 +49,33 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.GetRunecraftingSchematicFilters` | `FUN_140594980` | 2 | Runecrafting |
 | `CraftingLib.GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
 | `DialogSys.GetNPCText` | `FUN_14050f8f0` | 2 | CommDisplay, Dialog |
-| `FriendshipLib.AccountInviteRespond` | `FUN_14070ec40` | 2 | FriendsList |
-| `FriendshipLib.AccountRemove` | `FUN_14070ecb0` | 2 | FriendsList |
-| `FriendshipLib.InviteMarkSeen` | `FUN_14070d9d0` | 2 | FriendsList |
-| `FriendshipLib.SetPersonalPresenceState` | `FUN_14070e4a0` | 2 | FriendsList |
 | `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
-| `HousingLib.GetNeighborList` | `FUN_140735cc0` | 2 | NeighborList, SuggestedMenu |
 | `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
-| `HousingLib.IsMyResidenceOnCommunity` | `FUN_140731be0` | 2 | Housing |
-| `HousingLib.NeighborInviteByName` | `FUN_140735eb0` | 2 | ContextMenuPlayer, NeighborList |
-| `HousingLib.NeighborSetPermission` | `FUN_1407360b0` | 2 | NeighborList |
 | `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
 | `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
-| `HousingLib.RequestRandomCommunityList` | `FUN_140736500` | 2 | Housing |
-| `HousingLib.ReserveCommunityPlot` | `FUN_140737350` | 2 | Housing |
-| `HousingLib.SetCommunityPrivacyLevel` | `FUN_1407376f0` | 2 | Housing |
 | `HousingLib.ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
+| `HousingLib.ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
+| `MarketplaceLib.GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
+| `MarketplaceLib.GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
+| `P2PTrading.AddItem` | `FUN_14074af50` | 2 | Trading |
+| `P2PTrading.SetMoney` | `FUN_14074b0c0` | 2 | Trading |
+| `PlayerPathLib.ExplorerShowHint` | `FUN_1406ef710` | 2 | PathExplorerContent, PathSettlerContent |
+| `PlayerPathLib.GetCurrentSettlerHubMission` | `FUN_1406eff70` | 2 | BuildMap |
+| `PlayerPathLib.GetSettlerHubValues` | `FUN_1406ef8d0` | 2 | BuildMap, PathSettlerContent |
+| `PublicEvent.GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
+| `AbilityBook.ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
+| `AbilityBook.CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
+| `AbilityBook.CommitEldanAugmentationSpec` | `FUN_1407492b0` | 1 | AbilityVendor |
+| `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
+| `AbilityBook.NextSpec` | `FUN_140748d40` | 1 | Abilities |
+| `AbilityBook.PrevSpec` | `FUN_140748dd0` | 1 | Abilities |
+| `AccountItemLib.GetAccountEntitlements` | `FUN_1404e4700` | 1 | Character |
 
 ---
 
 ## By library
 
-### AbilityBook  (10/24 built)
+### AbilityBook  (13/24 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -83,8 +83,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetAbilityInfo` | `FUN_140747990` | 5 | Abilities, PrimalMatrix, ToolTips |
 | [ ] | `CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
 | [ ] | `ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
-| [ ] | `UpdateSpellTier` | `FUN_140748390` | 4 | Abilities |
-| [ ] | `ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
+| [x] | `UpdateSpellTier` | `FUN_140748390` | 4 | Abilities |
+| [x] | `ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
 | [ ] | `IsLASChangeActive` | `FUN_1407486a0` |  |  |
 | [ ] | `GetTagsForSpell` | `FUN_1407486e0` |  |  |
 | [ ] | `GetSpellTierLevelRequirements` | `FUN_1407489d0` |  |  |
@@ -102,7 +102,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RespecEldanAugmentations` | `FUN_140749330` | 4 | AbilityAMPs |
 | [x] | `GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
 | [x] | `ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
-| [ ] | `UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
+| [x] | `UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 
 ### AccountItemLib  (17/32 built)
 
@@ -165,12 +165,12 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |
 | [ ] | `GetCategoriesForZone` | `FUN_14074d930` |  |  |
 
-### ActionSetLib  (2/3 built)
+### ActionSetLib  (3/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `IsSlotUnlocked` | `FUN_140758020` | 3 | Abilities, ActionBarFrame |
-| [ ] | `RequestActionSetChanges` | `FUN_1407580e0` | 2 | Abilities, PathFrame |
+| [x] | `RequestActionSetChanges` | `FUN_1407580e0` | 2 | Abilities, PathFrame |
 | [x] | `GetCurrentActionSet` | `FUN_140758510` | 3 | Abilities, PathFrame |
 
 ### AlienFxLib  (2/11 built)
@@ -600,7 +600,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `GetFortunesLootList` | `FUN_140766370` |  |  |
 
-### FriendshipLib  (19/41 built)
+### FriendshipLib  (23/41 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -611,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `AddBySuggested` | `FUN_14070d5c0` |  |  |
 | [x] | `GetInviteList` | `FUN_14070d6e0` | 2 | FriendsList, SocialPanel |
 | [x] | `GetInviteById` | `FUN_14070d8d0` | 5 | FriendsList |
-| [ ] | `InviteMarkSeen` | `FUN_14070d9d0` | 2 | FriendsList |
+| [x] | `InviteMarkSeen` | `FUN_14070d9d0` | 2 | FriendsList |
 | [x] | `Remove` | `FUN_14070da00` | 4 | ContextMenuPlayer, FriendsList |
 | [ ] | `SetNote` | `FUN_14070dad0` | 1 | FriendsList |
 | [ ] | `SetType` | `FUN_14070db90` |  |  |
@@ -625,15 +625,15 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `SetAwayFromKeyboardMessage` | `FUN_14070e400` |  |  |
 | [ ] | `SetDoNotDisturbMessage` | `FUN_14070e450` |  |  |
 | [x] | `GetPersonalStatus` | `FUN_14070e2a0` | 9 | FriendsList |
-| [ ] | `SetPersonalPresenceState` | `FUN_14070e4a0` | 2 | FriendsList |
+| [x] | `SetPersonalPresenceState` | `FUN_14070e4a0` | 2 | FriendsList |
 | [ ] | `SetPersonalIgnoreStrangersState` | `FUN_14070e5d0` | 1 | FriendsList |
 | [x] | `GetAccountInviteList` | `FUN_14070e690` | 2 | FriendsList, SocialPanel |
 | [x] | `GetAccountList` | `FUN_14070e880` | 5 | ChatLog, FriendsList, SocialPanel, SuggestedMenu |
 | [ ] | `AccountAddByEmail` | `FUN_14070ea70` | 1 | FriendsList |
 | [ ] | `AccountAddByUpgrade` | `FUN_14070eb50` | 1 | ContextMenuPlayer |
 | [ ] | `AccountInviteMarkSeen` | `FUN_14070ec10` | 1 | FriendsList |
-| [ ] | `AccountInviteRespond` | `FUN_14070ec40` | 2 | FriendsList |
-| [ ] | `AccountRemove` | `FUN_14070ecb0` | 2 | FriendsList |
+| [x] | `AccountInviteRespond` | `FUN_14070ec40` | 2 | FriendsList |
+| [x] | `AccountRemove` | `FUN_14070ecb0` | 2 | FriendsList |
 | [x] | `GetAccountById` | `FUN_14070ece0` | 17 | ContextMenuPlayer, FriendsList, SuggestedMenu |
 | [x] | `GetAccountInviteById` | `FUN_14070ede0` | 4 | FriendsList |
 | [x] | `SetPublicNote` | `FUN_14070eee0` | 2 | FriendsList |
@@ -1028,7 +1028,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14069f710` | 1 | ZoneMap |
 
-### HousingLib  (29/76 built)
+### HousingLib  (37/76 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1036,7 +1036,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsResidenceOwner` | `FUN_140731aa0` | 6 | RecallFrame, SocialPanel, Stuck |
 | [x] | `IsOnMyResidence` | `FUN_140731ad0` | 8 | Housing |
 | [x] | `IsOnMyCommunity` | `FUN_140731b30` | 2 | Housing |
-| [ ] | `IsMyResidenceOnCommunity` | `FUN_140731be0` | 2 | Housing |
+| [x] | `IsMyResidenceOnCommunity` | `FUN_140731be0` | 2 | Housing |
 | [x] | `HasCommunity` | `FUN_140731c90` | 3 | Housing |
 | [ ] | `RequestTakeMeHome` | `FUN_140736370` | 1 | Housing |
 | [ ] | `GetResidenceCount` | `FUN_140731cf0` |  |  |
@@ -1044,8 +1044,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetPlot` | `FUN_140736270` | 25 | Housing |
 | [x] | `GetPlugItem` | `FUN_140736310` | 11 | Housing |
 | [x] | `RequestVendorList` | `FUN_1407363b0` | 2 | Housing |
-| [ ] | `RequestRandomResidenceList` | `FUN_140736410` | 3 | Housing |
-| [ ] | `RequestRandomCommunityList` | `FUN_140736500` | 2 | Housing |
+| [x] | `RequestRandomResidenceList` | `FUN_140736410` | 3 | Housing |
+| [x] | `RequestRandomCommunityList` | `FUN_140736500` | 2 | Housing |
 | [ ] | `RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
 | [ ] | `RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
 | [ ] | `RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
@@ -1068,12 +1068,12 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetRemodelGroundList` | `FUN_1407356f0` | 3 | Housing |
 | [ ] | `GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
 | [ ] | `GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
-| [ ] | `GetNeighborList` | `FUN_140735cc0` | 2 | NeighborList, SuggestedMenu |
-| [ ] | `NeighborInviteByName` | `FUN_140735eb0` | 2 | ContextMenuPlayer, NeighborList |
+| [x] | `GetNeighborList` | `FUN_140735cc0` | 2 | NeighborList, SuggestedMenu |
+| [x] | `NeighborInviteByName` | `FUN_140735eb0` | 2 | ContextMenuPlayer, NeighborList |
 | [ ] | `NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
 | [ ] | `NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
 | [ ] | `NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
-| [ ] | `NeighborSetPermission` | `FUN_1407360b0` | 2 | NeighborList |
+| [x] | `NeighborSetPermission` | `FUN_1407360b0` | 2 | NeighborList |
 | [ ] | `VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
 | [ ] | `PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
 | [ ] | `PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
@@ -1095,14 +1095,14 @@ The unbuilt natives the stock addons name most often.
 | [x] | `SetControlMode` | `FUN_140736d30` | 2 | Housing |
 | [ ] | `GetWarplotValue` | `FUN_140736de0` |  |  |
 | [x] | `GetWarplotMaintenanceCost` | `FUN_140737060` | 4 | Housing |
-| [ ] | `ReserveCommunityPlot` | `FUN_140737350` | 2 | Housing |
+| [x] | `ReserveCommunityPlot` | `FUN_140737350` | 2 | Housing |
 | [ ] | `RemoveCommunityPlotReservation` | `FUN_140737400` | 1 | Housing |
 | [ ] | `GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
 | [x] | `GetDecorColorOptions` | `FUN_1407324b0` | 2 | Housing |
 | [x] | `GetDecorColorInfo` | `FUN_140732910` | 3 | Housing |
 | [x] | `GetDecorColorPrice` | `FUN_140732b20` | 4 | Housing |
 | [x] | `GetCommunityPrivacyLevel` | `FUN_140737680` | 1 | Housing |
-| [ ] | `SetCommunityPrivacyLevel` | `FUN_1407376f0` | 2 | Housing |
+| [x] | `SetCommunityPrivacyLevel` | `FUN_1407376f0` | 2 | Housing |
 | [ ] | `CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
 | [ ] | `CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
 | [ ] | `CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
