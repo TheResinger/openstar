@@ -356,6 +356,24 @@ impl Host {
         out
     }
 
+    /// Whether `event` has a handler registered.
+    pub fn has_handlers(&self, event: &str) -> bool {
+        self.events.borrow().get(event).is_some_and(|l| !l.is_empty())
+    }
+
+    /// The events with a handler registered whose name starts with `prefix`, in name order.
+    pub fn events_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .events
+            .borrow()
+            .iter()
+            .filter(|(name, l)| name.starts_with(prefix) && !l.is_empty())
+            .map(|(name, _)| name.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
     pub fn register_handler(&self, event: &str, handler: Handler) {
         let mut events = self.events.borrow_mut();
         let list = events.entry(event.to_owned()).or_default();

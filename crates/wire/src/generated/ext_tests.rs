@@ -646,6 +646,11 @@ fn roundtrip_03aa_friendship_account_presence_update() {
 }
 
 #[test]
+fn roundtrip_03ac_friendship_set_public_note() {
+    roundtrip::<FriendshipSetPublicNote>();
+}
+
+#[test]
 fn roundtrip_03ad_friendship_account_public_note_update() {
     roundtrip::<FriendshipAccountPublicNoteUpdate>();
 }

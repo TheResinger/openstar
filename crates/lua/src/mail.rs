@@ -15,6 +15,8 @@
 //! - `GetSendCost` (`FUN_1406b4f70` → `FUN_1403e0630`): the credits a mail costs to send; see [`send_cost`].
 //! - `MarkMultipleMessagesAsRead` (`FUN_1406b5a40` → `FUN_14062b0b0`): marks mails read and sends 0x0122; see
 //!   [`Units::mark_mails_read`].
+//! - `TakeAllAttachmentsFromMultipleMessages` (`FUN_1406b56f0` → `FUN_14062aa70`): sends 0x0125 for the listed
+//!   mails; see [`Units::take_all_attachments`].
 //!
 //! - `GetSubjectCharacterLimit` (`0x1406b4f10`) 49, `GetRealmCharacterLimit` (`0x1406b4eb0`) 50,
 //!   `GetNameCharacterLimit` (`0x1406b4e80`) 32 and `GetMessageCharacterLimit` (`0x1406b4ee0`) 499: constants.
@@ -37,6 +39,12 @@ const READ: u32 = 0x02;
 
 /// `GameLib.CodeEnumGenericError` 64, `Mail_Busy`: what `MailResult` gives when the rate limit drops a request.
 pub const MAIL_BUSY: i64 = 0x40;
+/// `GameLib.CodeEnumGenericError` 161, `Mail_LevelRequirement`: the player is below the level taking all needs.
+pub const MAIL_LEVEL_REQUIREMENT: i64 = 0xa1;
+/// `GameFormula.tbl` row whose `dataint0` is the level `FUN_14062aa70` asks for (`FUN_140200220(0x939)`), 3 without
+/// the row.
+const TAKE_ALL_LEVEL_FORMULA: u32 = 0x939;
+const MISSING_TAKE_ALL_LEVEL: u32 = 3;
 
 /// The mail system (`world + 0x6bc8`): the nearest mailbox, the request rate limit and the inbox, in descending mail
 /// id order.
@@ -128,6 +136,48 @@ impl Units {
         }
     }
 
+    /// `FUN_14062aa70` (`spec/protocol/0x0125-MailTakeAllRequest.md`): takes the attachments and gifts of the mails
+    /// `ids` names.
+    ///
+    /// The rate limit is passed first (`MailResult(64)`, `Mail_Busy`, when it drops the request), then the player's
+    /// level must reach `GameFormula` 2361's `dataint0` (`MailResult(161)`, `Mail_LevelRequirement`, else). The ids
+    /// are taken once each, keeping those in the inbox, sorted when there is more than one (`FUN_14062b4f0` with
+    /// `FUN_14062aa20`, which compares the mails' deadlines at `mail + 0x70`), and one 0x0125 carries them with the
+    /// nearest mailbox's unit id (0 for none).
+    ///
+    /// **PROVISIONAL:** the deadline (`mail + 0x70`, a `FILETIME` the client sets from `expiration_days` when the mail
+    /// arrives) is stood in for by the days left as received, and the comparator (`mail2 - mail1`) is read as latest
+    /// deadline first; without a player the level is taken as 0; with no mail kept nothing is sent.
+    pub fn take_all_attachments(&self, ids: &[u64]) {
+        let now = self.clock();
+        if !self.mail.borrow_mut().limit.allow(now) {
+            self.fire("MailResult", vec![EventArg::Int(MAIL_BUSY)]);
+            return;
+        }
+        let level = self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0);
+        if level < self.formulas().int(TAKE_ALL_LEVEL_FORMULA, 0, MISSING_TAKE_ALL_LEVEL) {
+            self.fire("MailResult", vec![EventArg::Int(MAIL_LEVEL_REQUIREMENT)]);
+            return;
+        }
+        let inbox = self.mail.borrow();
+        let mut taken: Vec<u64> = Vec::new();
+        for &id in ids {
+            if !taken.contains(&id) && inbox.position(id).is_ok() {
+                taken.push(id);
+            }
+        }
+        if taken.is_empty() {
+            return;
+        }
+        let expiry = |id: &u64| inbox.position(*id).map_or(0.0, |at| inbox.mails[at].expiry_days);
+        if taken.len() > 1 {
+            taken.sort_by(|a, b| expiry(b).total_cmp(&expiry(a)));
+        }
+        let mailbox_unit_id = inbox.nearest_mailbox.map_or(0, |(id, _)| id);
+        drop(inbox);
+        self.push_request(ClientRequest::MailTakeAll(openstar_wire::MailTakeAll { mail_ids: taken, mailbox_unit_id }));
+    }
+
     /// 0x05A3 / 0x05A7; returns whether `msg` was one of them.
     pub(crate) fn apply_mail(&self, msg: &AnyMessage) -> bool {
         let mut inbox = self.mail.borrow_mut();
@@ -201,6 +251,16 @@ fn inbox(lua: &Lua) -> mlua::Result<Table> {
 /// **PROVISIONAL:** values that are not message objects are skipped, and an argument that is not a table counts as
 /// an empty list (which still passes the rate limit); how `FUN_1406b5a40` treats either is not established.
 fn mark_multiple_read(lua: &Lua, list: &Value) -> mlua::Result<()> {
+    let ids = listed_mails(list)?;
+    if let Some(u) = units(lua) {
+        u.mark_mails_read(&ids);
+    }
+    Ok(())
+}
+
+/// The ids of the `Game.MailSystem` objects in a table, in `lua_next` order (values that are not message objects are
+/// skipped, and a value that is not a table lists none: see [`mark_multiple_read`]).
+fn listed_mails(list: &Value) -> mlua::Result<Vec<u64>> {
     let mut ids = Vec::new();
     if let Value::Table(t) = list {
         for pair in t.pairs::<Value, Value>() {
@@ -210,8 +270,15 @@ fn mark_multiple_read(lua: &Lua, list: &Value) -> mlua::Result<()> {
             }
         }
     }
+    Ok(ids)
+}
+
+/// `MailSystemLib.TakeAllAttachmentsFromMultipleMessages(tMailSystems)` (`FUN_1406b56f0`): the listed mails' ids
+/// handed to [`Units::take_all_attachments`]. **PROVISIONAL:** the table is read as `MarkMultipleMessagesAsRead`'s is.
+fn take_all_multiple(lua: &Lua, list: &Value) -> mlua::Result<()> {
+    let ids = listed_mails(list)?;
     if let Some(u) = units(lua) {
-        u.mark_mails_read(&ids);
+        u.take_all_attachments(&ids);
     }
     Ok(())
 }
@@ -339,6 +406,10 @@ impl ApiModule for MailSystemLib {
             })?,
         )?;
         t.set("MarkMultipleMessagesAsRead", lua.create_function(|lua, list: Value| mark_multiple_read(lua, &list))?)?;
+        t.set(
+            "TakeAllAttachmentsFromMultipleMessages",
+            lua.create_function(|lua, list: Value| take_all_multiple(lua, &list))?,
+        )?;
         t.set(
             "IsThereUnreadMail",
             lua.create_function(|lua, ()| {
