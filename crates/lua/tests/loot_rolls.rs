@@ -80,3 +80,17 @@ fn can_vacuum_is_false_without_loot_units() {
     let v = rt.eval("t", "return GameLib.CanVacuum()").unwrap();
     assert_eq!(format!("{v:?}"), "MultiValue([Boolean(false)])");
 }
+
+#[test]
+fn rolling_and_passing_send_the_choice_for_an_open_roll() {
+    use openstar_lua::openstar_wire::LootRollChoice;
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    let items = vec![drop(10, 0, SWORD, true), drop(11, 0, SWORD, false)];
+    assert!(units.apply(&AnyMessage::LootList(LootList { owner_unit_id: 50, items, ..LootList::default() })));
+    rt.eval("t", "GameLib.RollOnLoot(10, true) GameLib.RollOnLoot(10) GameLib.PassOnLoot(10)").unwrap();
+    // Drop 11 needs no roll and 12 is unknown: nothing is sent for them.
+    rt.eval("t", "GameLib.RollOnLoot(11, true) GameLib.PassOnLoot(12)").unwrap();
+    let choice = |choice| ClientRequest::LootRollChoice(LootRollChoice { owner_unit_id: 50, loot_id: 10, choice });
+    assert_eq!(units.drain_requests(), [choice(0), choice(1), choice(2)]);
+}

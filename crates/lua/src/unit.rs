@@ -473,6 +473,10 @@ pub enum ClientRequest {
     PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
     /// 0x0170, from `GameLib.SetIgnoreDuelRequests` (`FUN_140701290`).
     IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
+    /// 0x015D, from `GameLib.RollOnLoot` / `PassOnLoot` (`FUN_1406ff680` / `FUN_1406ff820`).
+    LootRollChoice(openstar_wire::LootRollChoice),
+    /// 0x0173, from `GameLib.TogglePvpFlags` (`FUN_140701090`).
+    TogglePvpFlags(openstar_wire::TogglePvpFlags),
     /// 0x00EC, from `GameLib.InitiateDuel` (`FUN_140701120`).
     DuelInitiate(openstar_wire::DuelInitiate),
     /// 0x00E8, from `GameLib.AcceptDuel` (`FUN_140701150`).

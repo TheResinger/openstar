@@ -10,6 +10,11 @@
 //! local player (`FUN_1403db510`: the player unit's `+0x1a0` / `+0x1a8`, then `FUN_1405ff370`). 0x08A1
 //! LootOwnerCleared removes an owner's drops from both; 0x08A5 UnitDestroyedByEvent removes the drop.
 //!
+//! `RollOnLoot(nLootId, bNeed)` (`FUN_1406ff680`) and `PassOnLoot(nLootId)` (`FUN_1406ff820`) send 0x015D
+//! LootRollChoice for a drop in the roll set that the drops map still has: the drop's owner, the id and the choice
+//! (0 need for a truthy `bNeed`, 1 greed otherwise, 2 pass). The set is left as it is; the server's 0x08A2 /
+//! 0x08A3 take the drop out.
+//!
 //! **Not modelled:** the master-loot map (`+0x60`), the loot units and their vacuum checks (so `CanVacuum` is false), the drops' item
 //! instance data (the `itemDrop` here is the `Item2` row), the `LootRollUpdate` / `MasterLootUpdate` events and
 //! the roll and result events of 0x08A2 / 0x08A3.
@@ -120,8 +125,41 @@ impl Units {
     }
 }
 
-/// Adds `GetLootRolls` and `CanVacuum` to `GameLib`.
+/// `LootRollChoice.choice` of a pass.
+const CHOICE_PASS: u8 = 2;
+
+/// 0x015D for `loot_id` with `choice`, if it is an open roll.
+fn roll_choice(lua: &Lua, loot_id: u32, choice: u8) {
+    let Some(u) = units(lua) else { return };
+    let owner = {
+        let loot = u.loot.borrow();
+        if !loot.rolls.contains(&loot_id) {
+            return;
+        }
+        let Some(drop) = loot.drops.get(&loot_id) else { return };
+        drop.owner
+    };
+    let m = openstar_wire::LootRollChoice { owner_unit_id: owner, loot_id, choice };
+    u.push_request(crate::unit::ClientRequest::LootRollChoice(m));
+}
+
+/// Adds the loot natives to `GameLib`.
 pub(crate) fn add_loot_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "RollOnLoot",
+        lua.create_function(|lua, (id, need): (Option<f64>, mlua::Value)| {
+            let need = !matches!(need, mlua::Value::Nil | mlua::Value::Boolean(false));
+            roll_choice(lua, id.unwrap_or(0.0) as i64 as u32, u8::from(!need));
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "PassOnLoot",
+        lua.create_function(|lua, id: Option<f64>| {
+            roll_choice(lua, id.unwrap_or(0.0) as i64 as u32, CHOICE_PASS);
+            Ok(())
+        })?,
+    )?;
     // FUN_1406f8850: whether `world + 0x66e0` is not 0. The world update (FUN_1403e85d0) recomputes that flag every
     // frame: it starts as FUN_1405fdfd0 over the loot manager's drops (a drop whose owner unit passes the
     // `GameFormula` 0x453 check, gated by `world + 0x7258`, and whose `entry + 0x30` lacks flag bit 0), then each

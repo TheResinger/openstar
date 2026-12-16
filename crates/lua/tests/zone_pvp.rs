@@ -124,3 +124,29 @@ fn pvp_flag_info_and_the_unflag_countdown() {
     units.set_player(None);
     assert_eq!(info(&rt), "Boolean(false) Boolean(true) Integer(0) Boolean(false)");
 }
+
+#[test]
+fn toggling_the_pvp_flag() {
+    use openstar_lua::ClientRequest;
+    use openstar_wire::TogglePvpFlags;
+    let (rt, units) = runtime();
+    let toggle = |rt: &LuaRuntime| {
+        rt.eval("t", "GameLib.TogglePvpFlags()").unwrap();
+        units.drain_requests()
+    };
+    let send = |enable_pvp| vec![ClientRequest::TogglePvpFlags(TogglePvpFlags { enable_pvp })];
+    // Unflagged: flag.
+    assert_eq!(toggle(&rt), send(true));
+    // Flagged with no countdown: start unflagging.
+    flags(&units, PVP_FLAGGED);
+    assert_eq!(toggle(&rt), send(false));
+    // While the countdown runs: cancel it (flag).
+    units.set_clock(1000);
+    units.apply(&AnyMessage::PvpFlagCooldownSet(PvpFlagCooldownSet { cooldown_ms: 60_000 }));
+    assert_eq!(toggle(&rt), send(true));
+    // Forced, or no player: nothing.
+    flags(&units, PVP_FLAGGED | PVP_FORCED);
+    assert!(toggle(&rt).is_empty());
+    units.set_player(None);
+    assert!(toggle(&rt).is_empty());
+}

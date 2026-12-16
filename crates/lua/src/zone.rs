@@ -146,6 +146,22 @@ impl Units {
         0
     }
 
+    /// `FUN_1403b5ea0`: the ms left of the unflag countdown while the player is flagged and it has not passed;
+    /// otherwise 0, and a countdown that was set is cleared.
+    fn pvp_cooldown_remaining_ms(&self) -> u32 {
+        let until = self.pvp_cooldown_until.get();
+        if until == 0 {
+            return 0;
+        }
+        let now = self.clock();
+        let flagged = self.player().and_then(|id| self.get(id)).is_some_and(|u| u.pvp_flags & PVP_FLAGGED != 0);
+        if flagged && now <= until {
+            return until - now;
+        }
+        self.pvp_cooldown_until.set(0);
+        0
+    }
+
     /// The frame update's zone part (`FUN_14053a990`, module docs) with the controlled unit's zone `zone`.
     pub fn set_player_zone(&self, zone: u32) {
         let clock = self.clock();
@@ -229,6 +245,24 @@ pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "GetCurrentZonePvpRules",
         lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.zone_pvp_rules())))?,
+    )?;
+    // FUN_140701090: with a player not forced into PvP, 0x0173 asks to unflag (false) when the player is flagged
+    // and no unflag countdown runs, and to flag (or cancel the countdown) otherwise.
+    // **PROVISIONAL:** two more gates are not modelled and taken as passing: the player unit's `+0x2ac` being 0,
+    // and `FUN_1405fd420` (a count over `DAT_140c65b80`'s entries) being 0.
+    t.set(
+        "TogglePvpFlags",
+        lua.create_function(|lua, ()| {
+            let Some(u) = units(lua) else { return Ok(()) };
+            let Some(flags) = u.player().and_then(|id| u.get(id)).map(|p| p.pvp_flags) else { return Ok(()) };
+            if flags & PVP_FORCED != 0 {
+                return Ok(());
+            }
+            let unflag = flags & PVP_FLAGGED != 0 && u.pvp_cooldown_remaining_ms() == 0;
+            let m = openstar_wire::TogglePvpFlags { enable_pvp: !unflag };
+            u.push_request(crate::unit::ClientRequest::TogglePvpFlags(m));
+            Ok(())
+        })?,
     )?;
     // `FUN_140700cc0`: see the module docs.
     t.set(

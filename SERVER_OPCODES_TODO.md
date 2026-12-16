@@ -89,7 +89,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x016A` | ActionBarShortcutSet | `C2S` | `verified` | [`0x016A-ActionBarShortcutSet.md`](spec/protocol/0x016A-ActionBarShortcutSet.md) |
 | [ ] | `0x016F` | SetClassInnateAbilityIndex | `C2S` | `derived` | [`0x016F-SetClassInnateAbilityIndex.md`](spec/protocol/0x016F-SetClassInnateAbilityIndex.md) |
 | [x] | `0x0170` | SetIgnoreDuelRequests | `C2S` | `derived` | [`0x0170-SetIgnoreDuelRequests.md`](spec/protocol/0x0170-SetIgnoreDuelRequests.md) |
-| [ ] | `0x0173` | TogglePvpFlags | `C2S` | `derived` | [`0x0173-TogglePvpFlags.md`](spec/protocol/0x0173-TogglePvpFlags.md) |
+| [x] | `0x0173` | TogglePvpFlags | `C2S` | `derived` | [`0x0173-TogglePvpFlags.md`](spec/protocol/0x0173-TogglePvpFlags.md) |
 | [ ] | `0x0174` | SetSpec | `C2S` | `verified` | [`0x0174-SetSpec.md`](spec/protocol/0x0174-SetSpec.md) |
 | [ ] | `0x017A` | ActivateToggledSpell | `C2S` | `derived` | [`0x017A-ActivateToggledSpell.md`](spec/protocol/0x017A-ActivateToggledSpell.md) |
 | [x] | `0x0185` | TargetUnitChanged | `C2S` | `verified` | [`0x0185-TargetUnitChanged.md`](spec/protocol/0x0185-TargetUnitChanged.md) |
@@ -122,7 +122,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x014C` | VendorRepair | `C2S` | `derived` | [`0x014C-VendorRepair.md`](spec/protocol/0x014C-VendorRepair.md) |
 | [ ] | `0x014E` | CorpseLootInteractRequest | `C2S` | `derived` | [`0x014E-CorpseLootInteractRequest.md`](spec/protocol/0x014E-CorpseLootInteractRequest.md) |
 | [ ] | `0x014F` | LootRequest | `C2S` | `verified` | [`0x014F-LootRequest.md`](spec/protocol/0x014F-LootRequest.md) |
-| [ ] | `0x015D` | LootRollChoice | `C2S` | `verified` | [`0x015D-LootRollChoice.md`](spec/protocol/0x015D-LootRollChoice.md) |
+| [x] | `0x015D` | LootRollChoice | `C2S` | `verified` | [`0x015D-LootRollChoice.md`](spec/protocol/0x015D-LootRollChoice.md) |
 | [ ] | `0x015E` | ItemSalvageRequest | `C2S` | `verified` | [`0x015E-ItemSalvageRequest.md`](spec/protocol/0x015E-ItemSalvageRequest.md) |
 | [ ] | `0x0166` | VendorSell | `C2S` | `verified` | [`0x0166-VendorSell.md`](spec/protocol/0x0166-VendorSell.md) |
 | [ ] | `0x0167` | VendorSellJunk | `C2S` | `verified` | [`0x0167-VendorSellJunk.md`](spec/protocol/0x0167-VendorSellJunk.md) |
