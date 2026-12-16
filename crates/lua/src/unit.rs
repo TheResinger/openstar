@@ -560,6 +560,10 @@ pub enum ClientRequest {
     RequestCreddExchangeInfo(openstar_wire::RequestCREDDExchangeInfo),
     /// 0x0799, from `LeaderboardLib.GetLeaderboard` for a stale PvP board (`FUN_1404d3b40`).
     PvpLeaderboard(openstar_wire::PvpLeaderboardRequest),
+    /// 0x078F, from `AccountItemLib.RequestDailyLoginRewards` (`FUN_1404e6a80` -> `FUN_1400070f0`).
+    ClaimDailyLoginRewards(openstar_wire::ClaimDailyLoginRewards),
+    /// 0x079E, from `AccountItemLib.RequestPremiumLockboxKey` (`FUN_1404e6aa0`).
+    ClaimPremiumLockboxKey(openstar_wire::ClaimPremiumLockboxKey),
     /// 0x0105, from `GalacticArchiveArticle:SetViewed` (`FUN_14066c1a0`).
     ArchiveSetViewed(openstar_wire::GalacticArchiveSetViewed),
     /// 0x0570, for a keyset the server has not sent yet (`FUN_1404d7330`; `keybinding`).

@@ -78,3 +78,48 @@ fn the_bank_bag_slots_are_the_integer_bank_slots_property() {
     units.apply(&AnyMessage::RewardProperties(RewardProperties { entries: vec![entry(13, 0, 4)] }));
     assert_eq!(slots(&rt), "MultiValue([Integer(0)])");
 }
+
+#[test]
+fn the_reward_property_lists_values_and_names() {
+    use openstar_lua::reward_property::{PremiumModifierRow, StaticRewardTables};
+    use openstar_lua::AccountItemLib;
+    let statics = StaticRewardTables {
+        value_types: [(14, 1), (33, 0), (40, 1)].into_iter().collect(),
+        names: [(33, "Omnibit Cap".to_string())].into_iter().collect(),
+        modifiers: vec![
+            PremiumModifierRow { system: 1, tier: 1, property: 33, value_float: 0.5, ..Default::default() },
+            PremiumModifierRow { system: 1, tier: 1, property: 14, object: 2, value_int: 3, ..Default::default() },
+            PremiumModifierRow { system: 2, tier: 1, property: 40, value_int: 3, ..Default::default() },
+        ],
+    };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_static_reward_tables(statics));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AccountItemLib::default()).unwrap();
+    let eval = |code: &str| {
+        let code = format!("local A = require('AccountItemLib') {code}");
+        rt.eval("t", &code).unwrap().iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(eval("return A.GetRewardPropertyName(33)"), r#"String("Omnibit Cap")"#);
+    assert_eq!(eval("return A.GetRewardPropertyName(14)"), r#"String("")"#);
+    assert_eq!(eval("return A.GetRewardPropertyName(99)"), "Nil");
+
+    // The character's tree: 0x092C's entries in key order.
+    assert_eq!(eval("return #A.GetPlayerRewardProperties()"), "Integer(0)");
+    let m = RewardProperties { entries: vec![entry(33, 2, 1.5f32.to_bits()), entry(14, 1, 3)] };
+    assert!(units.apply(&AnyMessage::RewardProperties(m)));
+    assert_eq!(
+        eval("local l = A.GetPlayerRewardProperties() return #l, l[1].eRewardProperty, l[1].nValue, l[2].nObjectId, l[2].nValue"),
+        "Integer(2) Integer(14) Integer(3) Integer(0) Number(1.5)"
+    );
+    assert_eq!(eval("return A.GetPlayerRewardPropertyValue(33)"), "Number(1.5)");
+    assert_eq!(eval("return A.GetPlayerRewardPropertyValue(14, 5)"), "Integer(0)");
+    assert_eq!(eval("return A.GetPlayerRewardPropertyValue(99)"), "");
+
+    // A tier's static tree: the premium system's modifiers only.
+    assert_eq!(
+        eval("local l = A.GetStaticRewardPropertiesForTier(1) return #l, l[1].eRewardProperty, l[1].nObjectId, l[1].nValue, l[2].nValue"),
+        "Integer(2) Integer(14) Integer(2) Integer(3) Number(1.5)"
+    );
+    assert_eq!(eval("return #A.GetStaticRewardPropertiesForTier(0)"), "Integer(0)");
+}

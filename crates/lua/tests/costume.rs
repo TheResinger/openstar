@@ -30,6 +30,7 @@ fn tables() -> (StaticRewardTables, AccountItemTables) {
     let statics = StaticRewardTables {
         modifiers: vec![row(1, 4, 0), row(1, 0, 3), row(2, 12, 0)],
         value_types: [(11, 1)].into_iter().collect(),
+        ..Default::default()
     };
     let mut accounts = AccountItemTables::default();
     accounts.entitlements.insert(3, EntitlementRow { max_count: 8, ..Default::default() });
@@ -109,6 +110,7 @@ fn float_properties_combine_by_their_value_type() {
             // The tier-0 row is not carried (no flag 1); a neutral modifier (0 or 1) is dropped.
             modifiers: vec![row(0, 3.0, 0), row(1, 0.5, 0), row(1, 0.25, 0), row(1, if kind == 0 { 0.0 } else { 1.0 }, 0)],
             value_types: [(5, kind)].into_iter().collect(),
+            ..Default::default()
         };
         let units = Units::new(Formulas::from_rows([])).with_static_reward_tables(statics);
         let (k, v) = units.static_reward_property(1, 5, 0, true).unwrap();

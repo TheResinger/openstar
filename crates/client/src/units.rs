@@ -218,6 +218,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut level_up_unlock_types = None;
     let mut world_zones = HashMap::new();
     let mut bind_points = HashMap::new();
+    let mut reward_property_names = HashMap::new();
     let mut account_items = openstar_lua::AccountItemTables::default();
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
@@ -270,6 +271,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
                 bind_points = bind_point_names(fs, &text);
+                reward_property_names = reward_property_name_rows(fs, &text);
                 account_items = account_item_tables(fs, &text);
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
@@ -377,7 +379,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_world_zones(world_zones)
             .with_bind_points(bind_points)
             .with_account_item_tables(account_items)
-            .with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
+            .with_static_reward_tables(openstar_lua::reward_property::StaticRewardTables {
+                names: reward_property_names,
+                ..fs.map(static_reward_tables).unwrap_or_default()
+            })
             .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
             .with_challenge_tables(challenges)
             .with_crafting_tables(crafting.or_else(|| fs.map(|fs| crafting_tables(fs, &|_| String::new()))).unwrap_or_default())
@@ -1431,6 +1436,13 @@ fn emote_universal_commands(fs: &FileSystem) -> Vec<[String; 2]> {
     let Some(t) = table(fs, EMOTES) else { return Vec::new() };
     let cols = ["universalCommand00", "universalCommand01"].map(|c| t.column_index(c));
     (0..t.row_count).map(|r| cols.map(|c| c.map(|c| t.str(r, c)).unwrap_or_default())).collect()
+}
+
+/// `RewardProperty.tbl`: each row's `localizedTextId` text by `ID`, for `AccountItemLib.GetRewardPropertyName`.
+fn reward_property_name_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
+    let Some(t) = table(fs, REWARD_PROPERTY) else { return HashMap::new() };
+    let Some([id, name]) = columns(&t, REWARD_PROPERTY, ["ID", "localizedTextId"]) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
 }
 
 /// `RewardPropertyPremiumModifier.tbl` and `RewardProperty.tbl`'s value types, which the static per-tier reward
