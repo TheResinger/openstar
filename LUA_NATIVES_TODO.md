@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 658 of 1006 library natives built; 555 of the 730 the stock addons name.
+**Coverage:** 659 of 1006 library natives built; 556 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -40,7 +40,6 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
 | `CraftingLib.GetRunecraftingSchematicFilters` | `FUN_140594980` | 2 | Runecrafting |
 | `CraftingLib.GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
-| `DialogSys.GetNPCText` | `FUN_14050f8f0` | 2 | CommDisplay, Dialog |
 | `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
 | `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
 | `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
@@ -70,6 +69,7 @@ The unbuilt natives the stock addons name most often.
 | `ChallengesLib.RejectSharedChallenge` | `FUN_140711f10` | 1 | Challenges |
 | `ChatSystemLib.PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
 | `CollectiblesLib.GetVanityPetList` | `FUN_140767e50` | 1 | VanityPets |
+| `CollectiblesLib.HasPurchasedAllStorePets` | `FUN_140768b80` | 1 | VanityPets |
 
 ---
 
@@ -574,7 +574,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14072f620` |  |  |
 
-### DialogSys  (8/9 built)
+### DialogSys  (9/9 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -584,7 +584,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetViewableQuest` | `FUN_14050f800` | 6 | CommDisplay, Dialog |
 | [x] | `GetCommCreatureId` | `FUN_14050f8a0` | 7 | CommDisplay, Datachron, Dialog |
 | [x] | `GetNPC` | `FUN_14050f8d0` | 2 | Dialog |
-| [ ] | `GetNPCText` | `FUN_14050f8f0` | 2 | CommDisplay, Dialog |
+| [x] | `GetNPCText` | `FUN_14050f8f0` | 2 | CommDisplay, Dialog |
 | [x] | `GetResponseText` | `FUN_14050fa10` | 1 | Dialog |
 | [x] | `IsItemQuestGiver` | `FUN_14050fa60` | 1 | Dialog |
 
