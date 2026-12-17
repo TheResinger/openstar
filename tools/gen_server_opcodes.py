@@ -63,6 +63,12 @@ DONE = {
     0x0416,  # GroupInvite
     0x0570,  # KeyBindingSetRequest
     0x0571,  # SetCurrentInputKeySet
+    0x0192,  # P2PTradeInitiate (P2PTrading.InitiateTrade)
+    0x018C,  # P2PTradeAcceptInvite (P2PTrading.AcceptInvite)
+    0x018D,  # P2PTradeAddItem (P2PTrading.AddItem)
+    0x0194,  # P2PTradeRemoveItem (P2PTrading.RemoveItem)
+    0x0197,  # P2PTradeSetMoney (P2PTrading.SetMoney)
+    0x0190,  # P2PTradeCommitToggle (P2PTrading.UnCommit)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive

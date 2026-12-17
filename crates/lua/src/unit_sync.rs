@@ -144,6 +144,9 @@ impl Units {
             AnyMessage::PetCustomizationUpdate(m) => self.pet_customization_update(m),
             AnyMessage::P2PTradeInvite(m) => self.trade_invite(m.initiator_unit_id),
             AnyMessage::P2PTradeResult(m) => self.trade_result(m.result_code, m.cancel_trade),
+            AnyMessage::P2PTradeItemAdded(m) => self.trade_item_added(m),
+            AnyMessage::P2PTradeItemRemoved(m) => self.trade_item_removed(m.item_unique_id),
+            AnyMessage::P2PTradeMoneyChange(m) => self.trade_money_change(m.unit_id, m.amount),
             AnyMessage::MailList(_) | AnyMessage::MailRemoved(_) => {
                 self.apply_mail(msg);
             }

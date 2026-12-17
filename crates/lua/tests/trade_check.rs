@@ -76,7 +76,7 @@ fn an_invite_opens_the_trade_and_a_cancelling_result_closes_it() {
     let (rt, units) = runtime();
     assert_eq!(eval(&rt, "return P2PTrading.IsTrading()"), "Boolean(false)");
     invite(&units, OTHER);
-    assert_eq!(units.trade(), Some(Trade { initiator: OTHER }));
+    assert_eq!(units.trade(), Some(Trade { initiator: OTHER, ..Trade::default() }));
     assert_eq!(eval(&rt, "return P2PTrading.IsTrading()"), "Boolean(true)");
     let fired = units.drain_ui_events();
     assert_eq!(fired.iter().map(|e| (e.name, e.args.clone())).collect::<Vec<_>>(), [(
@@ -88,7 +88,7 @@ fn an_invite_opens_the_trade_and_a_cancelling_result_closes_it() {
     // A second invite while one is open, or one from an unknown unit, is declined at once.
     invite(&units, OTHER);
     assert!(matches!(units.drain_requests().as_slice(), [ClientRequest::DeclineTrade(_)]));
-    assert_eq!(units.trade(), Some(Trade { initiator: OTHER }));
+    assert_eq!(units.trade(), Some(Trade { initiator: OTHER, ..Trade::default() }));
 
     // With a trade open, CanInitiateTrade gives 4.
     let trading = RewardPropertyEntry { property_id: 14, object_id: 0, value_type: 1, value: 1, ..Default::default() };
@@ -130,5 +130,5 @@ fn decline_invite_needs_someone_elses_trade() {
     invite(&units, OTHER);
     assert_eq!(eval(&rt, "return P2PTrading.DeclineInvite()"), "Boolean(true)");
     assert!(matches!(units.drain_requests().as_slice(), [ClientRequest::DeclineTrade(_)]));
-    assert_eq!(units.trade(), Some(Trade { initiator: OTHER }));
+    assert_eq!(units.trade(), Some(Trade { initiator: OTHER, ..Trade::default() }));
 }
