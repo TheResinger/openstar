@@ -111,7 +111,7 @@ All callers of the CUIMgr constructor:
 | Console | FUN_14002a3d0 | console callbacks (OnConsoleInputReturn ...) |
 | ErrorScreen | FUN_140033780 | stratum ErrorScreen |
 | **PreGame** | FUN_14003e2c0 (singleton DAT_140c63618), FUN_140040310 | see section 5 |
-| Options | FUN_140042520 | 35 globals @0x140c567e0 (CallConfigure..DoAddonsHaveErrors), OptionsScreen lib, DemoSummary (preload), AlienFxLib, AccountItemLib; addon `ProtectedAddons\Options` |
+| Options | FUN_140042520 | 35 globals @0x140c567e0 (CallConfigure..DoAddonsHaveErrors), OptionsScreen lib, DemoSummary (preload), AlienFxLib, AccountItemLib; addon `ProtectedAddons\Options` (section 3, item 8) |
 | In-game (GameMgr) | FUN_1404218a0 | 68 globals @0x140c59af0 (Print, ...), 38 `Event_*` globals @0x140c59100 (callback FUN_140422f30), class preloads FUN_14050a3c0, lib preloads FUN_14050b520 (GameLib, ...) |
 | Storefront | FUN_140434a00 | 7 globals @0x140c59360 |
 | Gacha | FUN_140727a70 | 5 globals @0x140c5ebf0 |
@@ -210,12 +210,21 @@ All of it is listed in `docs/lua_api_catalogue.md`.
    loads at once loads each dependent it was the last dependency of, in name
    order (FUN_140185040 -> FUN_140185160). A second walk calls `OnRestore`
    (FUN_140185b10). `GetAsyncLoadStatus` is polled when present.
-   `Apollo.GetAddonInfo` exposes
-   the record fields `arErrors`, `arReplacedAddons`, `bCarbine`,
-   `bHasConfigure`, `bIgnoreVersion`, `bLoadOnStart`, `bRunning`, `eStatus`,
-   `fCallTimePerFrame`, `fCallTimePerSecond`, `fLastModified`,
-   `fLongestCall`, `fTotalTime`, `nAPIVersion`, `nMemoryUsage` and
-   `nTotalCalls` (FUN_14013bd30). `eStatus` is the record's `+0x218`,
+   `Apollo.GetAddonInfo` (FUN_14013c8b0) and the Options screen build the same
+   table (FUN_14013bd30): `strName`, `strFolder`, `strAuthor` (`"Carbine"` for
+   a Carbine addon), `bCarbine`, `strConfigureButtonText`, `bLoadOnStart` (the
+   addon's own rule FUN_140136b00 at API version 0, so without the version
+   check), `nMemoryUsage`, `nTotalCalls`, `fTotalTime` and `fLongestCall` in
+   seconds, `fCallTimePerSecond` (FUN_140136e20), `fCallTimePerFrame`,
+   `bRunning` (a number: 1 above status 5, else 0), `eStatus`,
+   `fLastModified` (folder time / 1e7), `bIgnoreVersion`, `nAPIVersion` (16 for
+   a Carbine addon, else its toc.xml's), `bHasConfigure` (its first
+   registration has a configure function and its status is at least 6),
+   `arErrors`, `strLastModified` (`%d/%d/%d %d:%02d`, month first),
+   `strLastModifiedSort` (`%02d%02d%4d%02d%02d`) and `arReplacedAddons`.
+   **PROVISIONAL**: no folder times are kept, so `fLastModified` is 0 and both
+   texts are empty; `fCallTimePerSecond` is the total time over the session's
+   seconds. `eStatus` is the record's `+0x218`,
    `OptionsScreen.CodeEnumAddonStatus`: Invalid 1, NotLoaded 2, ParsingError 3,
    Loaded 4, Suspended 5, RunningWithError 6, RunningWithDeprecation 7,
    RunningOk 8. The client skips the event handlers of addons at 5 or below.
@@ -265,10 +274,68 @@ All of it is listed in `docs/lua_api_catalogue.md`.
    `ShowActionBarShortcut` for the bars (`+0x732c`). Openstar keeps the flag
    in `Host::reload_ui` and reads it with `LuaRuntime::take_reload_request`.
    The window client (`LuaHost::frame`) and headless rebuild the Lua state and
-   window tree, carrying the console variables over, since the client keeps
-   them outside the UI. **Not yet**: the `+0x732c` re-fire of
+   window tree. The console variables live outside every UI environment, so
+   all the runtimes of a session share one store (`ConsoleVariables`,
+   `LuaRuntime::with_console_variables`). **Not yet**: the `+0x732c` re-fire of
    `ShowActionBarShortcut`, and the other systems FUN_14053b4a0 resets
    (FUN_1403fa730, FUN_140434900, the Storefront environment).
+
+8. **The Options screen** (FUN_140042520, `openstar_lua::options`,
+   `crates/client/src/options_ui.rs`). It is its own environment, built once
+   at startup (FUN_14000b690 at `0x14000d1a1`) with the strata
+   `OptionsDialogs` and `DefaultStratum`, one addon
+   (`ProtectedAddons\Options`, `FUN_1401395d0(mgr, L"ProtectedAddons",
+   L"Options", 1, 2)`) under a manager of API version 0, and the 35 globals of
+   `PTR_s_CallConfigure_140c567e0`. Most of them act on the in-game addon
+   manager (world `+0x7340`, `+0x9c0`; addons found by toc.xml `Name`,
+   FUN_14013a630):
+   - `GetAddons` (0x140043370): the info table of every addon but the
+     options-screen, front-end and external-tool ones, plus
+     `arLoadConditions` (FUN_1400430b0): [1] Machine, whether the addon's own
+     rule loads it (0/1); [2..4] the condition under the Account, Realm and
+     Character key, Default (2) when unset. `GetAddonInfo` (0x1400445e0) is
+     one of these.
+   - `SetAddonLoadOnStart` (0x140043da0: `+0x10c` Yes/No),
+     `SetAddonLoadCondition` (0x1400435d0: level 1 the `LoadOnStart`, 2..4 the
+     condition under that level's key), `SetAddonIgnoreVersion` (0x140043ec0:
+     `+0x110`). Each rebuilds the replaced set (FUN_1400437c0: the
+     `ReplaceAddon`s of every user addon whose condition is Yes, or not No
+     with its own rule loading it at the manager's version).
+   - `WillAddonLoad` (FUN_140043a20): condition Yes, or not No and its own
+     rule at version 16; then false for a Carbine addon in the replaced set.
+   - `SetGlobalAddonIgnoreVersion` / `GetGlobalAddonIgnoreVersion`
+     (FUN_140043fd0 / 0x140044060): the cvar
+     `ui.ignoreAPIVersionMismatchThreshold` set to the current version or 0;
+     whether it reaches the current version.
+   - `ResetToDefaultAddons` (FUN_1400440c0): renames the user `Addons` folder
+     to `Addons.disabled.%4d_%02d_%2d` (with `_%04d` when taken), sets every
+     user addon to No at the Character level and to heed its version, every
+     Carbine addon to Default there, then writes `Addons.xml` and reloads
+     (FUN_1400446d0, as `ReloadUI` does); returns whether the rename worked.
+   - `DoAddonsHaveErrors` (0x140044a70): a listed addon at status 3 or 5..7.
+     `GetAccountRealmCharacter` (0x1400434f0): `strAccount`, `strRealm`,
+     `strCharacter`. `CallConfigure` (0x140043c90): stores the name at the
+     manager's `+0xe60` and closes the screen.
+   - The screen: `OpenOptions` / `OpenAddons` link it and fire the event of
+     that name in the Options environment (FUN_140016560 / FUN_1400166a0);
+     `Close` / `CloseOptions` unlink it (FUN_140016480); `IsScreenVisible`
+     (`DAT_140c63620 + 0x18`); `IsInGame` (0x140044a40, a world exists);
+     `Is64BitClient` (true). `RequestCamp` / `ExitGame` quit with no world,
+     else close and ask the exit manager; `ShowStuckUI` fires
+     `ToggleStuckWindow` in game; `OpenStore` / `OpenFortunes` close first.
+   - In game, `InvokeOptionsScreen` (0x140511f40) opens it; the stock
+     `InterfaceMenuList` calls it.
+
+   The host draws the Options tree over the screen's and gives it all input
+   while it is open, Escape and Enter also as `SystemKeyDown` (27, 13).
+   **PROVISIONAL**: that it is modal; `CallConfigure`'s consumer is not
+   traced, so the host calls the addon's `OnConfigure`; one display mode
+   (1920x1080@60) is listed; the `DemoSummary` window class, the two unnamed
+   libraries (FUN_1405271c0, FUN_1405379e0) and `AccountItemLib`'s extra enums
+   are not built. **Not yet**: the video, sound and control console variables
+   Options.lua reads, so its `OnDocumentReady` stops at the first one it sets
+   (`player.doubleTapToDash`) and those panels do not fill in; the exit
+   manager (camp, exit), the store and Fortunes.
 
 ## 4. Event dispatch
 
@@ -756,7 +823,7 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | `Item.GetVirtualItems` (`FUN_1404165e0`) | Partial (`item.rs`, `quest_log.rs`): one `{strName, strFlavor, nCount, strIcon, eType, queOwner}` per `VirtualItem.tbl` token the quest manager holds (`FUN_1405fcd70`). These are each active quest's `virtualItemIdPushed00..03` with a count: while Achieved when its `virtualItemPushedObjectiveFlagsEnum` has 0x40, else when a flagged objective is incomplete and open (`FUN_140553790`). Then its type-32 objectives (from the last back, a completed 0x800 one ends the scan) that can be worked on (`FUN_140550f70`), with the objective's `data` and progress. **PROVISIONAL**: the progress is 0x035F's (0x0361 is not handled), and the path missions', challenges' and public events' tokens (`pmOwner`, `clgOwner`, `peoOwner`) are not built |
 | `RealmSelectScreenLib`, the other window classes (TreeControl, ComboBox, ModelWindow, ...) | Not started |
 | Saved variables (`OnSave` / `OnRestore`) | Done for the in-game addons (`saved_data.rs`, `crates/client/src/user_data.rs`), in the real client's files so both clients share them. Restore (FUN_140185b10 / FUN_140134e60, from the load-all FUN_140139ae0 after the `OnLoad` pass): per level General=1, Account=2, Realm=3, Character=4 (`CodeEnumAddonSaveLevel`), the file at the current path, else at the legacy one, is read and passed as `OnRestore(self, level, t)`. Save (FUN_140135120 / FUN_140185f30, all addons from FUN_14013a1d0 when the in-game UI is torn down, FUN_140539640): `OnSave(self, level)`, written only when it returns a table. Path (FUN_1404240b0, legacy FUN_140423060): `<user dir>/AddonSaveData/[account]/[realm]/[character]/<toc Name>_<registration index>` (`%s_%d`, FUN_140137c20) + `_Gen` / `_Acct` / `_Rlm` / `_Char` `.xml`. The account folder is the account name up to `min(3, index of '@')` characters plus `%08x` of the realm token (0x03DB) in letters; the character folder is `<name>_` plus `%016llx` of the character id (legacy: the name alone). Each 8-digit half is reordered c7 c0 c2 c1 c6 c3 c5 c4 (c6 and c7 swapped in both halves when the first half's c7 is '0') and mapped by FUN_140011b20 (`0-9` -> `bdfcbajlq7`, `a-f` -> `123456`). XML (writer FUN_14012e780 / FUN_14012e140, reader FUN_14012e920): `<Document>` of `<N K=|F= T=b|n|s|t V=>`, booleans `+` / `-`, numbers `%.0f` when whole else `%.13f` with trailing zeros trimmed (FUN_14012ce60), other types skipped. Deviations: the save skips the files of an addon that raised an error this session, and `OPENSTAR_NO_ADDON_SAVE=1` turns saving off, as an addon whose natives are missing can also drop settings without an error (Interface forgets the positions of windows not registered this session). **PROVISIONAL**: the nesting limit (0x1f41 stack slots taken as 3998 levels) and the escapes of control characters. Not yet: the PreGame addons' data, the `.ini` files and `LevelUpUnlocks.xml` |
-| User addons and `Addons.xml` | Done for loading (`crates/client/src/user_data.rs`, `openstar_lua::addon`): the user dir is `%APPDATA%\NCSOFT\WildStar` on Windows (`%s\%s\%s\%s` with the product name `WildStar`), `$XDG_DATA_HOME/Wildstar` or `~/.local/share/Wildstar` elsewhere, `OPENSTAR_USER_DIR` overrides it. Its `Addons` folders are listed after the stock ones (files are read from disk, names matched case-insensitively). `Addons.xml` is parsed whole (`AddonsXml`), and each addon loads by the client's rules (section 3: load conditions per account, realm and character, `LoadOnStart`, the API version 16 check with `IgnoreVersionForceLoad` and `ui.ignoreAPIVersionMismatchThreshold`, `NoDefaultLoad`, `<ReplaceAddon>`); the others stay as NotLoaded records. A file older than API version 16 is not read. When the in-game UI closes (leaving the world, quitting, `RequestReloadUI`), `Addons.xml` is written back (FUN_140138940, section 3), unless `OPENSTAR_NO_ADDON_SAVE=1`. **PROVISIONAL**: folders match `Addons.xml` entries ignoring case. Not yet: `.tga` textures of user addons |
+| User addons and `Addons.xml` | Done for loading (`crates/client/src/user_data.rs`, `openstar_lua::addon`): the user dir is `%APPDATA%\NCSOFT\WildStar` on Windows (`%s\%s\%s\%s` with the product name `WildStar`), `$XDG_DATA_HOME/Wildstar` or `~/.local/share/Wildstar` elsewhere, `OPENSTAR_USER_DIR` overrides it. Its `Addons` folders are listed after the stock ones (files are read from disk, names matched case-insensitively). `Addons.xml` is parsed whole (`AddonsXml`), and each addon loads by the client's rules (section 3: load conditions per account, realm and character, `LoadOnStart`, the API version 16 check with `IgnoreVersionForceLoad` and `ui.ignoreAPIVersionMismatchThreshold`, `NoDefaultLoad`, `<ReplaceAddon>`); the others stay as NotLoaded records. A file older than API version 16 is not read. When the in-game UI closes (leaving the world, quitting, `RequestReloadUI`), `Addons.xml` is written back (FUN_140138940, section 3), unless `OPENSTAR_NO_ADDON_SAVE=1`. The Options screen (section 3, item 8) changes the settings, and its `ResetToDefaultAddons` renames the `Addons` folder aside. **PROVISIONAL**: folders match `Addons.xml` entries ignoring case. Not yet: `.tga` textures of user addons |
 | In-game addons | Loaded by the window client on entering the world and drawn over it, and by `openstar --headless` (both through `crates/client/src/ingame_ui.rs` and `LuaRuntime::add_addons`): each folder directly under `UI` or `UI/Addons` with a `toc.xml` (Carbine), then the user's, `UI/Util` first. The in-game setup (FUN_140538fd0) reads the per-user `Addons.xml` (FUN_1401380c0), then lists `UI\Addons\*`, `UI\*` and the user's `Addons` folder one level deep (FUN_1401396e0), so `UI/PreGame/*` and `UI/ProtectedAddons/*` are never in-game addons; PreGame, external-tool and options-screen addons found there are recorded but never load. `OnLoad` runs in name order, dependents depth first (section 3). **PROVISIONAL** script order. 147 records, 146 running and HoustonSprEd (an external tool) not loaded; `addons` prints the missing natives, most hit first |
 
 The client runs the PreGame addons from the game data

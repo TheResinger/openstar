@@ -28,7 +28,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openstar_lua::openstar_ui::{UiFiles, WindowTree};
+use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_lua::openstar_rules::CombatUnit;
 use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
@@ -178,6 +178,8 @@ commands:
   addons                in-game addon report
   unbuilt               the library natives not implemented yet
   lua <code>            run Lua in the in-game UI state
+  options               open the Options screen (as InvokeOptionsScreen does)
+  olua <code>           run Lua in the Options screen's state
   help                  this text
   quit                  log out and exit";
 
@@ -240,7 +242,19 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     info.loaded.set(true);
 
     let mut ui = match (&fs, opts.ui) {
-        (Some(fs), true) => load_ingame_ui(fs, units, info, Vec::new()),
+        (Some(fs), true) => {
+            let res = Rc::new(RefCell::new(load_ui_resources(fs, &mut |line| log::info!("{line}"))));
+            let cvars = openstar_lua::new_console_variables();
+            // The Options screen's environment, built once (FUN_140042520), over the same console variables.
+            let options = crate::options_ui::OptionsUi::new(
+                fs,
+                Rc::clone(&res),
+                Rc::clone(&cvars),
+                vec![openstar_lua::options::DisplayMode { width: 1920, height: 1080, refresh: 60, current: true }],
+                &mut |line| println!("{line}"),
+            );
+            load_ingame_ui(fs, units, info, res, cvars, options)
+        }
         _ => None,
     };
     if let Some(ui) = &ui {
@@ -509,7 +523,7 @@ impl Session {
         let mut last_frame = Instant::now();
         loop {
             // FUN_14053a990 checks `RequestReloadUI`'s flag before the frame's other UI work.
-            if ui_slot.as_ref().is_some_and(|ui| ui.runtime.take_reload_request()) {
+            if ui_slot.as_ref().is_some_and(|ui| ui.runtime.take_reload_request() || ui.options_reload) {
                 *ui_slot = ui_slot.take().and_then(IngameUi::reload);
                 last_frame = Instant::now();
             }
@@ -585,9 +599,19 @@ impl Session {
                 self.last_step = Instant::now();
                 self.step(dt);
             }
-            if let Some(ui) = ui {
-                ui.runtime.update(last_frame.elapsed().as_secs_f64());
+            if let Some(ui) = ui_slot.as_mut() {
+                let dt = last_frame.elapsed().as_secs_f64();
+                ui.runtime.update(dt);
                 ui.runtime.dispatch_ui_events();
+                if let Some(options) = &ui.options {
+                    options.update(dt);
+                    let outcome = options.handle_requests(Some(&ui.runtime));
+                    if outcome.quit {
+                        return self.finish();
+                    }
+                    // `ReloadUI` (FUN_1400446d0): the reload at the top of the next pass.
+                    ui.options_reload = outcome.reload;
+                }
                 last_frame = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -828,6 +852,25 @@ impl Session {
             "unbuilt" => match ui {
                 Some(ui) => ui.runtime.unbuilt_natives().iter().for_each(|n| println!("unbuilt {n}")),
                 None => println!("the in-game UI is not loaded"),
+            },
+            "options" => match ui.and_then(|ui| ui.options.as_ref()) {
+                Some(options) => {
+                    options.open();
+                    println!("Options screen open: {}", options.visible());
+                }
+                None => println!("the Options screen is not loaded"),
+            },
+            "olua" => match ui.and_then(|ui| ui.options.as_ref()) {
+                Some(options) => match options.runtime.eval("headless", rest) {
+                    Ok(values) => {
+                        let out: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+                        if !out.is_empty() {
+                            println!("{}", out.join(", "));
+                        }
+                    }
+                    Err(e) => println!("lua error: {e}"),
+                },
+                None => println!("the Options screen is not loaded"),
             },
             "lua" => match ui {
                 Some(ui) => match ui.runtime.eval("headless", rest) {
@@ -1309,6 +1352,11 @@ fn parse_where(text: &str) -> Option<[f32; 3]> {
 /// The in-game UI: a Lua state with the in-game addons and their window tree.
 struct IngameUi {
     runtime: LuaRuntime,
+    /// The Options screen, which outlives the in-game UI's reloads, and whether it asked for one.
+    options: Option<crate::options_ui::OptionsUi>,
+    options_reload: bool,
+    res: Rc<RefCell<UiResources>>,
+    cvars: openstar_lua::ConsoleVariables,
     fs: Arc<FileSystem>,
     units: Rc<Units>,
     /// `Sound`'s requests, logged as they come (there is no audio).
@@ -1319,36 +1367,49 @@ struct IngameUi {
     info: Rc<GameInfo>,
 }
 
-/// Loads the in-game addons with `units` and `GameLib` attached, so their `OnLoad` already sees the player.
-/// `cvars` are console variables to carry in from an earlier UI (a reload).
+/// Loads the in-game addons with `units` and `GameLib` attached, so their `OnLoad` already sees the player, over
+/// the session's UI data `res` and console variables `cvars`, and points the Options screen `options` at them.
 fn load_ingame_ui(
     fs: &Arc<FileSystem>,
     units: Rc<Units>,
     info: Rc<GameInfo>,
-    cvars: Vec<(String, openstar_lua::CVar)>,
+    res: Rc<RefCell<UiResources>>,
+    cvars: openstar_lua::ConsoleVariables,
+    options: Option<crate::options_ui::OptionsUi>,
 ) -> Option<IngameUi> {
     let t = Instant::now();
-    let res = load_ui_resources(fs, &mut |line| log::info!("{line}"));
-    let mut runtime = match LuaRuntime::new() {
+    let mut runtime = match LuaRuntime::with_console_variables(Rc::clone(&cvars)) {
         Ok(rt) => rt,
         Err(e) => {
             println!("Lua runtime unavailable: {e}");
             return None;
         }
     };
-    for (name, value) in cvars {
-        runtime.set_console_variable(&name, value);
-    }
     let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
-    runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
+    runtime.attach_ui(Rc::clone(&tree), Rc::clone(&res), files);
     let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();
     // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.
     crate::user_data::restore(&runtime, &info);
-    Some(IngameUi { runtime, fs: Arc::clone(fs), units, sound, tree, load_time: t.elapsed(), info })
+    if let Some(options) = &options {
+        options.attach_world(Some(&runtime));
+    }
+    Some(IngameUi {
+        runtime,
+        options,
+        options_reload: false,
+        res,
+        cvars,
+        fs: Arc::clone(fs),
+        units,
+        sound,
+        tree,
+        load_time: t.elapsed(),
+        info,
+    })
 }
 
 impl IngameUi {
@@ -1359,14 +1420,13 @@ impl IngameUi {
     }
 
     /// `RequestReloadUI` (FUN_14053b4a0): close this UI, then load the in-game addons again into a new Lua state
-    /// and window tree, with the console variables carried over.
+    /// and window tree, over the same console variables and Options screen.
     fn reload(self) -> Option<IngameUi> {
         println!("reloading the UI");
         self.close();
-        let cvars = self.runtime.console_variables();
-        let IngameUi { runtime, fs, units, info, .. } = self;
+        let IngameUi { runtime, fs, units, info, res, cvars, options, .. } = self;
         drop(runtime);
-        let ui = load_ingame_ui(&fs, units, info, cvars)?;
+        let ui = load_ingame_ui(&fs, units, info, res, cvars, options)?;
         ui.print_report(false);
         Some(ui)
     }

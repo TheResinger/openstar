@@ -10,7 +10,7 @@ use mlua::{
 use crate::addon::{self, normalize, parse_toc, AddonSource, AddonsXml, LoadContext, LoadFacts, Toc};
 use crate::apollo::{Apollo, ApolloTimerLib};
 use crate::color::ApolloColorLib;
-use crate::host::{AddonId, AddonRecord, AddonStatus, CVar, Host, KeyMods};
+use crate::host::{AddonId, AddonRecord, AddonStatus, CVar, ConsoleVariables, Host, KeyMods};
 use crate::profiler::{FrameSample, Profiler, ProfilerConfig, Runaway};
 use crate::saved_data::{self, SaveLevel};
 use crate::window::{UiHost, WindowLib, WindowLocationLib, XmlDocLib};
@@ -58,6 +58,17 @@ impl LuaRuntime {
     }
 
     pub fn with_profiler(config: ProfilerConfig) -> Result<Self> {
+        Self::with_parts(config, crate::host::new_console_variables())
+    }
+
+    /// A runtime that reads and writes the console variables of `cvars`, a store other runtimes of the session
+    /// share ([`console_variables_store`](Self::console_variables_store)), as the client's environments share its
+    /// one set.
+    pub fn with_console_variables(cvars: ConsoleVariables) -> Result<Self> {
+        Self::with_parts(ProfilerConfig::from_env(), cvars)
+    }
+
+    fn with_parts(config: ProfilerConfig, cvars: ConsoleVariables) -> Result<Self> {
         let lua = stdlib::new_state()?;
         install_print(&lua)?;
 
@@ -67,7 +78,7 @@ impl LuaRuntime {
             install_watchdog(&lua, watchdog_interval, Rc::clone(&profiler))?;
         }
 
-        let host = Rc::new(Host::new(Rc::clone(&profiler)));
+        let host = Rc::new(Host::new(Rc::clone(&profiler), cvars));
         lua.set_app_data(Rc::clone(&host));
 
         let mut rt = Self {
@@ -226,6 +237,7 @@ impl LuaRuntime {
         settings: &AddonsXml,
         ctx: &LoadContext,
     ) -> Vec<AddonId> {
+        *self.host.load_context.borrow_mut() = Some(ctx.clone());
         let mut added: Vec<(AddonId, Toc, bool)> = Vec::new();
         for entry in entries {
             let (folder, toc) = match read_toc(source, &entry.folder) {
@@ -636,10 +648,16 @@ impl LuaRuntime {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
     }
 
-    /// Every console variable and its value. The client keeps them outside the Lua state, so a host rebuilding
-    /// the UI ([`take_reload_request`](Self::take_reload_request)) carries them into the new runtime.
-    pub fn console_variables(&self) -> Vec<(String, CVar)> {
-        self.host.cvars.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    /// The console variable store this runtime uses, to share with the session's other runtimes
+    /// ([`with_console_variables`](Self::with_console_variables)).
+    pub fn console_variables_store(&self) -> ConsoleVariables {
+        Rc::clone(&self.host.cvars)
+    }
+
+    /// This environment's addon manager, for the Options screen's natives to act on
+    /// ([`crate::options::OptionsLink`]).
+    pub fn addon_manager(&self) -> crate::options::AddonManager {
+        crate::options::AddonManager::new(Rc::clone(&self.host), self.units())
     }
 
     /// Whether `RequestReloadUI` was called since the last call, clearing the request. The client checks its flag
@@ -649,6 +667,25 @@ impl LuaRuntime {
     /// that frame's UI work. The host does the reload; this runtime is the one it replaces.
     pub fn take_reload_request(&self) -> bool {
         self.host.reload_ui.replace(false)
+    }
+
+    /// The Options screen's `CallConfigure(name)` carried out: the addon's first registration's `OnConfigure(self)`,
+    /// the callback `Apollo.RegisterAddon` names for a configurable addon (FUN_140134800). Returns whether there
+    /// was one to call. **PROVISIONAL**: the client stores the name at the manager's `+0xe60` and its consumer is
+    /// not traced; this calls the callback directly.
+    pub fn configure_addon(&self, name: &str) -> bool {
+        let found = {
+            let addons = self.host.addons.borrow();
+            addons.iter().position(|a| a.name == name).and_then(|id| {
+                addons[id].registrations.first().map(|r| (id, r.table.clone()))
+            })
+        };
+        let Some((id, table)) = found else { return false };
+        if !has_function(&table, "OnConfigure") {
+            return false;
+        }
+        self.host.invoke(&self.lua, Some(id), "OnConfigure", Some(&table), "OnConfigure", &MultiValue::new());
+        true
     }
 
     /// The addon manager's `Addons.xml` (FUN_140138940): `APIVersion` the manager's (`+0x48`, the current

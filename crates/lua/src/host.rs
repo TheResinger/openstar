@@ -116,6 +116,17 @@ pub struct AddonRecord {
     pub conditions: Vec<(String, i32)>,
     /// `+0x1f4`: errors recorded (FUN_140137120); past [`MAX_ADDON_ERRORS`] the addon is suspended.
     pub error_count: u32,
+    /// The parsed toc.xml, whose attributes the load rules read (FUN_140137390 looks them up on the record).
+    pub toc: Rc<crate::addon::Toc>,
+}
+
+/// The console variables of a session: one store the runtimes share (`Apollo.GetConsoleVariable` /
+/// `SetConsoleVariable`, [`crate::LuaRuntime::with_console_variables`]).
+pub type ConsoleVariables = Rc<RefCell<HashMap<String, CVar>>>;
+
+/// A new store with the client's built-in console variables ([`crate::cvars::builtin`]).
+pub fn new_console_variables() -> ConsoleVariables {
+    Rc::new(RefCell::new(crate::cvars::builtin()))
 }
 
 impl AddonRecord {
@@ -131,6 +142,7 @@ impl AddonRecord {
             author: toc.author.clone(),
             api_version: toc.api_version,
             replaces: toc.replaces.clone(),
+            toc: Rc::new(toc.clone()),
             load_on_start: crate::addon::load_type::DEFAULT,
             carbine: false,
             ignore_version: false,
@@ -219,7 +231,12 @@ pub struct Host {
     pub events: RefCell<HashMap<String, Vec<Handler>>>,
     pub named_timers: RefCell<BTreeMap<String, NamedTimer>>,
     pub object_timers: RefCell<Vec<Weak<RefCell<ObjectTimer>>>>,
-    pub cvars: RefCell<HashMap<String, CVar>>,
+    /// The console variables. The client keeps them outside every UI environment, so the runtimes of one session
+    /// share this store ([`ConsoleVariables`]): what the Options screen sets, the game reads.
+    pub cvars: ConsoleVariables,
+    /// The context the addons were loaded for ([`crate::LuaRuntime::add_addons`]), which the Options screen's
+    /// `WillAddonLoad` and `GetAddonInfo` judge them by; `None` for an environment that loaded none that way.
+    pub load_context: RefCell<Option<crate::addon::LoadContext>>,
     /// `Apollo.RegisterWindowSubclass` registrations by name (the addon
     /// manager's subclass map, CUIMgr +0xa18).
     pub window_subclasses: RefCell<HashMap<String, WindowSubclass>>,
@@ -250,7 +267,7 @@ pub struct Host {
 const MAX_FIRE_DEPTH: u32 = 24;
 
 impl Host {
-    pub fn new(profiler: Rc<RefCell<Profiler>>) -> Self {
+    pub fn new(profiler: Rc<RefCell<Profiler>>, cvars: ConsoleVariables) -> Self {
         Self {
             profiler,
             addons: RefCell::default(),
@@ -258,7 +275,8 @@ impl Host {
             events: RefCell::default(),
             named_timers: RefCell::default(),
             object_timers: RefCell::default(),
-            cvars: RefCell::new(crate::cvars::builtin()),
+            cvars,
+            load_context: RefCell::new(None),
             window_subclasses: RefCell::default(),
             strings: RefCell::default(),
             colors: RefCell::default(),

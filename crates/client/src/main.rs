@@ -23,6 +23,7 @@ mod ingame_ui;
 mod loader;
 mod lua_host;
 mod natives_todo;
+mod options_ui;
 mod play;
 mod post;
 mod renderer;

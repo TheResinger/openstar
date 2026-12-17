@@ -7,8 +7,10 @@
 //! What lives there and what Openstar does with it:
 //! - `Addons/<folder>`: downloaded addons. They load in game with the stock ones, through the data path
 //!   [`USER_ADDONS`]`/<folder>` that [`read_user_addon_file`] maps onto the folder.
-//! - `Addons.xml`: which addons load (`LoadOnStart`, FUN_1401380c0 reads it). Read, not written: Openstar has no
-//!   addon manager to change it with, and the real client rewrites it on leaving the world (`FUN_140539640`).
+//! - `Addons.xml`: which addons load (`LoadOnStart` and the load conditions, FUN_1401380c0 reads it). Written back
+//!   as the in-game UI closes or reloads (`FUN_140539640`, [`save_addons_xml`]), with what the Options screen set.
+//! - `Addons.disabled.<date>`: the Options screen's `ResetToDefaultAddons` renames `Addons` to this
+//!   ([`disable_user_addons`]).
 //! - `AddonSaveData`: what addons keep between sessions (`OnSave` / `OnRestore`), laid out as
 //!   [`openstar_lua::saved_data`] describes.
 //! - The `.ini` files (`Account.*.ini`, `Character.*.ini`, ...) and `LevelUpUnlocks.xml` are left alone for now.
@@ -131,6 +133,45 @@ pub(crate) fn save_addons_xml(runtime: &LuaRuntime) {
         log::warn!("writing {}: {e}", path.display());
     } else {
         log::info!("wrote {} ({} addon(s))", path.display(), xml.entries.len());
+    }
+}
+
+/// The Options screen's `ResetToDefaultAddons` (FUN_1400440c0): renames the user `Addons` folder, when there is
+/// one, to `Addons.disabled.%4d_%02d_%2d` from the local date (the day space-padded, as the client's format has it),
+/// or with `_%04d` and a counter from 1 when that name is taken, up to 10000 (`MoveFileExW` with
+/// `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`, which does not replace a folder). Returns whether it
+/// renamed it. `OPENSTAR_NO_ADDON_SAVE=1` leaves the folder as it is.
+pub(crate) fn disable_user_addons() -> bool {
+    use openstar_lua::wall_clock::WallClock;
+    if std::env::var_os("OPENSTAR_NO_ADDON_SAVE").is_some_and(|v| v == "1") {
+        log::info!("OPENSTAR_NO_ADDON_SAVE=1: user addons not renamed");
+        return false;
+    }
+    let Some(dir) = user_dir() else { return false };
+    let from = dir.join("Addons");
+    if !from.is_dir() {
+        return false;
+    }
+    let t = crate::wall_clock::SystemClock.local_now();
+    let base = format!("Addons.disabled.{:4}_{:02}_{:2}", t.year, t.month, t.day);
+    let mut to = dir.join(&base);
+    let mut n = 1;
+    while to.exists() {
+        if n >= 10000 {
+            return false;
+        }
+        to = dir.join(format!("{base}_{n:04}"));
+        n += 1;
+    }
+    match std::fs::rename(&from, &to) {
+        Ok(()) => {
+            log::info!("user addons moved to {}", to.display());
+            true
+        }
+        Err(e) => {
+            log::warn!("renaming {}: {e}", from.display());
+            false
+        }
     }
 }
 
