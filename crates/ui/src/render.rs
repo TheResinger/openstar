@@ -34,6 +34,7 @@ impl WindowTree {
                 self.draw_window(r, res, out, screen, 1.0);
             }
         }
+        self.draw_drag(res, out);
     }
 
     fn draw_window(

@@ -11,12 +11,13 @@
 //! - [`form`]: `<Forms>` documents.
 //! - [`sprite`], [`color`], [`font`], [`template`]: the shared UI data,
 //!   bundled in [`UiResources`].
-//! - [`tree`]: windows, strata, layout; [`input`]: events; [`render`]: drawing.
+//! - [`tree`]: windows, strata, layout; [`input`]: events; [`drag`]: drag and drop; [`render`]: drawing.
 
 pub mod aml;
 mod builtin_colors;
 pub mod color;
 pub mod draw;
+pub mod drag;
 pub mod font;
 pub mod form;
 pub mod geom;
@@ -28,6 +29,7 @@ pub mod template;
 pub mod tree;
 
 pub use color::{Color, ColorTable};
+pub use drag::{DragAction, DragDrop, DragResult};
 pub use draw::{DrawList, Quad, TexRef};
 pub use form::{FormDoc, FormNode};
 pub use geom::Rect;

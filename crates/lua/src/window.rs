@@ -16,6 +16,12 @@
 //! `tHandler` is the table given to `Apollo.LoadForm` (docs/LUA_API.md section 3.5,
 //! FUN_14011cf30).
 //!
+//! A drag (`Apollo.BeginDragDrop` / `BeginClickStick`) is kept in the tree
+//! ([`openstar_ui::drag`]); [`dispatch`] asks the hovered windows'
+//! `QueryDragDrop` handlers for the target and delivers the drops and cancels
+//! the mouse queued, with the handlers' return values deciding whether the
+//! drag ends (`DragDropClear`, then the Apollo event `DragDropSysEnd`).
+//!
 //! Methods of the other window classes (`CostumeWindow`, `ComboBox`, ...) are
 //! not modelled yet: calling one logs once and returns nil
 //! ([`WINDOW_CLASS_METHODS`]). Behaviour not confirmed by decompilation is
@@ -33,7 +39,7 @@ use mlua::{
 use openstar_ui::aml::{self, Paragraph, Run};
 use openstar_ui::tree::{Pixie, TextFlags};
 use openstar_ui::{
-    Color, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
+    Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
     WindowTree,
 };
 
@@ -834,6 +840,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
     let h = host(lua);
     let mut calls = 0;
     for _ in 0..8 {
+        calls += drag_update(lua)?;
         let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
         let events = ui.tree.borrow_mut().take_events();
         if callbacks.is_empty() && events.is_empty() {
@@ -845,41 +852,176 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
             calls += 1;
         }
         for ev in events {
-            let found = {
-                let tree = ui.tree.borrow();
-                let mut cur = Some(ev.target);
-                let mut found = None;
-                while let Some(c) = cur {
-                    let Some(w) = tree.get(c) else { break };
-                    if let (Some(f), Some(k)) = (w.event_function(&ev.name), w.handler) {
-                        found = Some((c, f.to_owned(), k));
-                        break;
-                    }
-                    cur = w.parent();
-                }
-                found
-            };
-            // PROVISIONAL: a subclassed target's own handler for the event
-            // runs before the form's handler; the order is not confirmed.
-            if let Some(function) = subclass_handler(lua, ev.target, &ev.name)? {
-                let mut args = vec![wnd_value(lua, ev.target)?, wnd_value(lua, ev.target)?];
-                for a in &ev.args {
-                    args.push(arg_value(lua, a)?);
-                }
-                call_subclass(lua, ev.target, &function, args)?;
-                calls += 1;
+            let extra = ev.args.iter().map(|a| arg_value(lua, a)).collect::<mlua::Result<Vec<_>>>()?;
+            calls += deliver(lua, ev.target, &ev.name, extra)?.0;
+        }
+    }
+    Ok(calls)
+}
+
+/// Deliver window event `name` on `target` with `extra` after `wndHandler, wndControl`: the target's subclass
+/// handler, then the form handler of the first window from the target up that binds it. Returns the number of
+/// handler calls and what the form handler returned.
+fn deliver(lua: &Lua, target: WindowId, name: &str, extra: Vec<Value>) -> mlua::Result<(usize, Option<MultiValue>)> {
+    let ui = ui(lua)?;
+    let h = host(lua);
+    let mut calls = 0;
+    let found = {
+        let tree = ui.tree.borrow();
+        let mut cur = Some(target);
+        let mut found = None;
+        while let Some(c) = cur {
+            let Some(w) = tree.get(c) else { break };
+            if let (Some(f), Some(k)) = (w.event_function(name), w.handler) {
+                found = Some((c, f.to_owned(), k));
+                break;
             }
-            let Some((handler_wnd, function, key)) = found else { continue };
-            let Some((table, addon)) = ui.handlers.borrow().get(key as usize - 1).cloned() else {
-                continue;
+            cur = w.parent();
+        }
+        found
+    };
+    // PROVISIONAL: a subclassed target's own handler for the event
+    // runs before the form's handler; the order is not confirmed.
+    if let Some(function) = subclass_handler(lua, target, name)? {
+        let mut args = vec![wnd_value(lua, target)?, wnd_value(lua, target)?];
+        args.extend(extra.iter().cloned());
+        call_subclass(lua, target, &function, args)?;
+        calls += 1;
+    }
+    let Some((handler_wnd, function, key)) = found else { return Ok((calls, None)) };
+    let Some((table, addon)) = ui.handlers.borrow().get(key as usize - 1).cloned() else {
+        return Ok((calls, None));
+    };
+    let mut args = vec![wnd_value(lua, handler_wnd)?, wnd_value(lua, target)?];
+    args.extend(extra);
+    let label = format!("{name}:{function}");
+    let out = h.invoke(lua, addon, &label, Some(&table), &function, &MultiValue::from_vec(args));
+    Ok((calls + 1, out))
+}
+
+// --- drag and drop (`openstar_ui::drag`) ---
+
+/// A string argument as the client reads it (`lua_tolstring`): a string or a number, else "".
+fn string_arg(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.to_string_lossy(),
+        Some(Value::Integer(n)) => n.to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `Apollo.BeginDragDrop` (`FUN_14011d310` -> `FUN_1400e9500`) and `BeginClickStick` (`FUN_14011d590` ->
+/// `FUN_1400e9780`): `(wndSource, strType, strSprite, iData[, strText])`. With no window nothing happens (the
+/// client only asserts). Any current drag ends first; then `DragDropSysBegin(wndSource, strType, iData)` fires.
+fn begin_drag(lua: &Lua, args: MultiValue, click_stick: bool) -> mlua::Result<()> {
+    let args: Vec<Value> = args.into_iter().collect();
+    let Some(source) = args.first().and_then(wnd_arg) else { return Ok(()) };
+    if !ui(lua)?.tree.borrow().contains(source) {
+        return Ok(());
+    }
+    let kind = string_arg(args.get(1));
+    let sprite = string_arg(args.get(2));
+    // lua_tointeger: a table (MountCustomization passes its data table) is 0.
+    let data = args.get(3).map_or(0, |v| crate::costume::to_integer(lua, v));
+    let text = string_arg(args.get(4));
+    end_drag(lua)?;
+    if !ui(lua)?.tree.borrow_mut().begin_drag(source, &kind, &sprite, data, &text, click_stick) {
+        return Ok(());
+    }
+    let sys = vec![wnd_value(lua, source)?, Value::String(lua.create_string(&kind)?), Value::Integer(data)];
+    host(lua).fire(lua, "DragDropSysBegin", &MultiValue::from_vec(sys));
+    Ok(())
+}
+
+/// `(strType, iData)` of the drag in progress.
+fn drag_args(lua: &Lua, d: &openstar_ui::DragDrop) -> mlua::Result<Vec<Value>> {
+    Ok(vec![Value::String(lua.create_string(&d.kind)?), Value::Integer(d.data)])
+}
+
+/// Whether a handler's first return value is true.
+fn returned_true(out: &Option<MultiValue>) -> bool {
+    out.as_ref().and_then(|m| m.front()).is_some_and(|v| !matches!(v, Value::Nil | Value::Boolean(false)))
+}
+
+/// `FUN_1400e9a00`: the source's `DragDropClear(strType, iData)`, then the state cleared and
+/// `DragDropSysEnd(strType, iData)` fired. Nothing without a drag.
+fn end_drag(lua: &Lua) -> mlua::Result<usize> {
+    let Some(d) = ui(lua)?.tree.borrow().drag().cloned() else { return Ok(0) };
+    let (calls, _) = deliver(lua, d.source, "DragDropClear", drag_args(lua, &d)?)?;
+    ui(lua)?.tree.borrow_mut().end_drag();
+    host(lua).fire(lua, "DragDropSysEnd", &MultiValue::from_vec(drag_args(lua, &d)?));
+    Ok(calls)
+}
+
+/// `FUN_1400e9b10`: the source's `DragDropEnd(strType, iData)`; unless it returns true, the drag ends.
+fn drag_end_or_keep(lua: &Lua, d: &openstar_ui::DragDrop) -> mlua::Result<usize> {
+    let (calls, out) = deliver(lua, d.source, "DragDropEnd", drag_args(lua, d)?)?;
+    Ok(calls + if returned_true(&out) { 0 } else { end_drag(lua)? })
+}
+
+/// The drag's target (`FUN_1400d0f30`, when the mouse or the hovered window changed), then the drops and
+/// cancels the mouse queued (`FUN_1400e67a0`).
+fn drag_update(lua: &Lua) -> mlua::Result<usize> {
+    let ui = ui(lua)?;
+    let mut calls = 0;
+    let chain = ui.tree.borrow_mut().drag_query_chain();
+    let mut decided = chain.is_empty();
+    for id in chain {
+        let Some(d) = ui.tree.borrow().drag().cloned() else { return Ok(calls) };
+        let (inside, ignore_mouse, (x, y)) = {
+            let t = ui.tree.borrow();
+            (t.mouse_over(id), t.get(id).is_some_and(|w| w.ignore_mouse), t.mouse_in(id))
+        };
+        // FUN_1400d27a0: Ignore, or PassOn for a window that takes no mouse (PROVISIONAL: `+0x290` bit 14 read as
+        // IgnoreMouse); a handler's number replaces it. Outside its rect a window ignores the drag.
+        let result = if inside {
+            let mut extra = vec![Value::Integer(x as i64), Value::Integer(y as i64), wnd_value(lua, d.source)?];
+            extra.extend(drag_args(lua, &d)?);
+            let (n, out) = deliver(lua, id, "QueryDragDrop", extra)?;
+            calls += n;
+            let returned = match out.as_ref().and_then(|m| m.front()) {
+                Some(Value::Integer(i)) => DragResult::from_i64(*i),
+                Some(Value::Number(f)) => DragResult::from_i64(*f as i64),
+                _ => None,
             };
-            let mut args = vec![wnd_value(lua, handler_wnd)?, wnd_value(lua, ev.target)?];
-            for a in &ev.args {
-                args.push(arg_value(lua, a)?);
+            returned.unwrap_or(if ignore_mouse { DragResult::PassOn } else { DragResult::Ignore })
+        } else {
+            DragResult::Ignore
+        };
+        if result != DragResult::PassOn {
+            ui.tree.borrow_mut().set_drag_target(Some(id), result);
+            decided = true;
+            break;
+        }
+    }
+    if !decided {
+        ui.tree.borrow_mut().set_drag_target(None, DragResult::Invalid);
+    }
+    let actions = ui.tree.borrow_mut().take_drag_actions();
+    for action in actions {
+        let Some(d) = ui.tree.borrow().drag().cloned() else { break };
+        match action {
+            // The target's DragDrop(nX, nY, wndSource, strType, iData); unless it returns true, FUN_1400e9b10.
+            DragAction::Drop { target, x, y } => {
+                let mut extra = vec![Value::Integer(x as i64), Value::Integer(y as i64), wnd_value(lua, d.source)?];
+                extra.extend(drag_args(lua, &d)?);
+                let (n, out) = deliver(lua, target, "DragDrop", extra)?;
+                calls += n;
+                if !returned_true(&out) {
+                    calls += drag_end_or_keep(lua, &d)?;
+                }
             }
-            let label = format!("{}:{function}", ev.name);
-            h.invoke(lua, addon, &label, Some(&table), &function, &MultiValue::from_vec(args));
-            calls += 1;
+            // The source's DragDropCancel(strType, iData, eReason); unless it returns true, the drag ends.
+            DragAction::Cancel { reason } => {
+                let mut extra = drag_args(lua, &d)?;
+                extra.push(Value::Integer(reason));
+                let (n, out) = deliver(lua, d.source, "DragDropCancel", extra)?;
+                calls += n;
+                if !returned_true(&out) {
+                    calls += end_drag(lua)?;
+                }
+            }
         }
     }
     Ok(calls)
@@ -887,6 +1029,8 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
 
 /// The `Apollo` functions that need the window system.
 pub(crate) fn install_apollo(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set("BeginDragDrop", lua.create_function(|lua, args: MultiValue| begin_drag(lua, args, false))?)?;
+    t.set("BeginClickStick", lua.create_function(|lua, args: MultiValue| begin_drag(lua, args, true))?)?;
     t.set(
         "LoadForm",
         lua.create_function(
