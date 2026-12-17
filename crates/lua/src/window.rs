@@ -151,6 +151,28 @@ impl UiHost {
     }
 }
 
+/// FUN_1400ed370: destroys each top-level window (every stratum's roots) whose `LoadForm` handler table is one of
+/// `tables` (FUN_140134c00 compares the window's handler with the addon instance's table). Nothing without a UI.
+pub(crate) fn destroy_windows_of(lua: &Lua, tables: &[Table]) {
+    let Ok(ui) = ui(lua) else { return };
+    let owned: Vec<u32> = {
+        let handlers = ui.handlers.borrow();
+        handlers.iter().enumerate().filter(|(_, (t, _))| tables.contains(t)).map(|(i, _)| i as u32 + 1).collect()
+    };
+    if owned.is_empty() {
+        return;
+    }
+    let roots = ui.tree.borrow().roots();
+    let mut gone = Vec::new();
+    for root in roots {
+        let mine = ui.tree.borrow().get(root).and_then(|w| w.handler).is_some_and(|k| owned.contains(&k));
+        if mine {
+            gone.extend(ui.tree.borrow_mut().destroy(root));
+        }
+    }
+    ui.forget(&gone);
+}
+
 pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
     lua.app_data_ref::<Rc<UiHost>>()
         .map(|r| Rc::clone(&r))

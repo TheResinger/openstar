@@ -222,6 +222,7 @@ impl LuaRuntime {
                 author: toc.author.clone(),
                 api_version: toc.api_version,
                 replaces: toc.replaces.clone(),
+                load_on_start: true,
             });
             addons.len() - 1
         };

@@ -44,6 +44,8 @@ pub enum AddonStatus {
     Registered,
     /// OnLoad ran (and GetAsyncLoadStatus, if any, is still being polled).
     Running,
+    /// `Apollo.SuspendAddon` (the record's `+0x218` set to 5, FUN_14013ba70): its handlers no longer run.
+    Suspended,
 }
 
 /// One `Apollo.RegisterAddon` call. A folder may register several (Util does).
@@ -84,6 +86,9 @@ pub struct AddonRecord {
     pub author: String,
     pub api_version: Option<i64>,
     pub replaces: Vec<String>,
+    /// Cleared by `Apollo.DisableAddon` (the record's `+0x10c`, FUN_14013bbb0). **PROVISIONAL:** taken to be the
+    /// `Addons.xml` `LoadOnStart` choice; Openstar does not write `Addons.xml`, so it lasts the session.
+    pub load_on_start: bool,
 }
 
 impl AddonRecord {
