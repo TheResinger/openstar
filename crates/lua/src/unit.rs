@@ -364,7 +364,7 @@ pub struct Units {
     /// The mail inbox (`mail`).
     pub(crate) mail: RefCell<crate::mail::Inbox>,
     /// The open player-to-player trade (`world + 0x6718`, `trading`).
-    pub(crate) trade: Cell<Option<crate::trading::Trade>>,
+    pub(crate) trade: RefCell<Option<crate::trading::Trade>>,
     /// The store manager's flags (`storefront`).
     pub(crate) store: crate::storefront::StoreCell,
     /// The store link `StorefrontLib.OpenLink` opened (`crate::storefront`), until the host takes it.
@@ -544,6 +544,18 @@ pub enum ClientRequest {
     /// 0x0191, from `P2PTrading.DeclineInvite` (`FUN_14074aed0`), and for an invite the client cannot take
     /// (`FUN_1403a6e60`).
     DeclineTrade(openstar_wire::P2PTradeDeclineInvite),
+    /// 0x0192, from `P2PTrading.InitiateTrade` (`FUN_14074ada0` -> `FUN_1403a6a40`).
+    InitiateTrade(openstar_wire::P2PTradeInitiate),
+    /// 0x018C, from `P2PTrading.AcceptInvite` (`FUN_14074ae30`).
+    AcceptTrade(openstar_wire::P2PTradeAcceptInvite),
+    /// 0x018D, from `P2PTrading.AddItem` (`FUN_14074af50`).
+    AddTradeItem(openstar_wire::P2PTradeAddItem),
+    /// 0x0194, from `P2PTrading.RemoveItem` (`FUN_14074b020` -> `FUN_1403a6c50`).
+    RemoveTradeItem(openstar_wire::P2PTradeRemoveItem),
+    /// 0x0197, from `P2PTrading.SetMoney` (`FUN_14074b0c0` -> `FUN_1403a6ce0`).
+    SetTradeMoney(openstar_wire::P2PTradeSetMoney),
+    /// 0x0190, from `P2PTrading.UnCommit` (`FUN_14074b160`) and the trade window's commit (`FUN_1403a6e00`).
+    CommitTrade(openstar_wire::P2PTradeCommitToggle),
     /// 0x03E6, from `MarketplaceLib.RequestCommodityInfo` (`FUN_14075f0d0`).
     RequestCommodityInfo(openstar_wire::RequestCommodityInfo),
     /// 0x07DC, from `MarketplaceLib.RequestItemAuctionsByItems` (`FUN_140760460` -> `FUN_14075fd90`).
@@ -788,7 +800,7 @@ impl Units {
             emotes: Vec::new(),
             chat: RefCell::default(),
             mail: RefCell::default(),
-            trade: Cell::new(None),
+            trade: RefCell::new(None),
             store: Default::default(),
             store_open: Cell::new(None),
             daily_login: Cell::default(),

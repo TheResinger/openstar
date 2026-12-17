@@ -371,7 +371,7 @@ fn data(lua: &Lua) -> Rc<CurrencyData> {
 
 /// A Lua integer argument (`FUN_140056d60`, `lua_tointeger`): numbers truncate, numeric strings convert, anything
 /// else is 0.
-fn to_int(v: &Value) -> i32 {
+pub(crate) fn to_int(v: &Value) -> i32 {
     match v {
         Value::Integer(i) => *i as i32,
         Value::Number(n) => *n as i64 as i32,
