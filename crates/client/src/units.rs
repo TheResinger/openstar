@@ -98,6 +98,7 @@ const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
+const PUBLIC_EVENT_VOTE: &str = "ClientData://DB/PublicEventVote.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
@@ -268,6 +269,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut crafting = None;
     let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
+    let mut public_event_votes = HashMap::new();
     let mut costume_tables = openstar_lua::costume::CostumeTables::default();
     let mut communicator = openstar_lua::communicator::CommunicatorData::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
@@ -307,6 +309,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 taxi_nodes = taxi_node_rows(fs, &text);
                 generic_unlocks = generic_unlock_tables(fs, &text);
                 archive = archive_tables(fs, &text);
+                public_event_votes = public_event_vote_rows(fs, &text);
                 quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
@@ -432,7 +435,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         u.with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
             .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
             .with_archive_tables(archive)
-            .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
+            .with_public_event_tables(openstar_lua::public_event::PublicEventTables {
+                votes: public_event_votes,
+                ..fs.map(public_event_tables).unwrap_or_default()
+            })
             .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
             .with_class_innates(fs.map(class_innates).unwrap_or_default())
             .with_costume_tables(costume_tables)
@@ -1603,6 +1609,39 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
     out.locations =
         (0..t.row_count).filter(|&r| t.u32(r, loc) != 0).map(|r| (t.u32(r, id), t.u32(r, loc))).collect();
     out
+}
+
+/// `PublicEventVote.tbl` by id, with its texts, for the public event votes (`FUN_1405f5170` looks a row up).
+fn public_event_vote_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> HashMap<u32, openstar_lua::public_event::VoteRow> {
+    let Some(t) = table(fs, PUBLIC_EVENT_VOTE) else { return HashMap::new() };
+    let option_names: [String; 5] = std::array::from_fn(|i| format!("localizedTextIdOption{i:02}"));
+    let label_names: [String; 5] = std::array::from_fn(|i| format!("localizedTextIdLabel{i:02}"));
+    let names = ["ID", "localizedTextIdTitle", "localizedTextIdDescription", "durationMS", "assetPathSprite"];
+    let Some([id, title, description, duration, sprite]) = columns(&t, PUBLIC_EVENT_VOTE, names) else {
+        return HashMap::new();
+    };
+    let Some(options) = columns(&t, PUBLIC_EVENT_VOTE, option_names.each_ref().map(String::as_str)) else {
+        return HashMap::new();
+    };
+    let Some(labels) = columns(&t, PUBLIC_EVENT_VOTE, label_names.each_ref().map(String::as_str)) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::public_event::VoteRow {
+                title: text(t.u32(r, title)),
+                description: text(t.u32(r, description)),
+                options: options.map(|c| text(t.u32(r, c))),
+                labels: labels.map(|c| Some(t.u32(r, c)).filter(|&id| id != 0).map(text)),
+                duration_ms: t.u32(r, duration),
+                sprite: t.str(r, sprite),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
 }
 
 /// The texts of `ids` up to the first id with none, as the archive's text getters join them (`FUN_14066a9b0`).

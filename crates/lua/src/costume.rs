@@ -52,9 +52,13 @@
 //!
 //! **PROVISIONAL**: the slot before 0x025E is taken as none (-1); `SetCostumeIndex` and `GetCostume` without a
 //! number argument take 0 (`FUN_1400f26a0`'s default); `wardrobe_error` inherits `item::use_error`'s provisional
-//! parts (the required faction, error 0x84, passes); the parts of `Game.Costume` marked so below. Not yet: the
-//! mannequin natives (`GetActiveMannequinCostume`) and the paid save through the `ActionConfirmButton`
-//! (`FUN_14051fe90`).
+//! parts (the required faction, error 0x84, passes); the parts of `Game.Costume` marked so below.
+//!
+//! `GetActiveMannequinCostume` (`0x140763b90`) is nil unless a housing mannequin is being dressed
+//! (`DAT_140c4df28`, whose costume index at `+0x64` is not 0xffff); then it pushes that mannequin's costume
+//! (`FUN_1407402b0(L, index, 1, mannequin + 0x58)`). Only the housing code sets the mannequin
+//! (`0x1403a78c8`), and housing decor is not built, so it is always nil here. Not yet: the paid save through the
+//! `ActionConfirmButton` (`FUN_14051fe90`).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -764,6 +768,8 @@ impl ApiModule for CostumesLib {
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "CostumesLib")?;
+        // 0x140763b90: no housing mannequin is ever being dressed (see the module docs).
+        t.set("GetActiveMannequinCostume", lua.create_function(|_, ()| Ok(Value::Nil))?)?;
         t.set(
             "GetCostumeIndex",
             lua.create_function(|lua, ()| {

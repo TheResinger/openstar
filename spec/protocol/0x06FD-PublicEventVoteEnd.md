@@ -28,3 +28,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`14 + 14 + 32 = 60` bits) and queue removal + `PublicEventVoteEnded` emission in `FUN_1405f53f0` are `[code][table]`-proven.
+- 2026-12-17: the event fires when the matching vote was the front one or the list was empty; not for a later vote or a vote not listed (`FUN_1405f53f0` counts the votes it passes).

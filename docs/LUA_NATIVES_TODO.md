@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 782 of 1006 library natives built; 651 of the 730 the stock addons name.
+**Coverage:** 786 of 1006 library natives built; 655 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -22,14 +22,12 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
-| `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 | `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
 | `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
 | `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
 | `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | `HousingLib.ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
 | `HousingLib.ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
-| `PublicEvent.GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
 | `AbilityBook.ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | `AbilityBook.CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
@@ -70,6 +68,8 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
 | `HousingLib.NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
 | `HousingLib.NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
+| `HousingLib.PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
+| `HousingLib.PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
 
 ---
 
@@ -451,7 +451,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14073f300` |  |  |
 
-### CostumesLib  (8/9 built)
+### CostumesLib  (9/9 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -463,7 +463,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetCostume` | `FUN_1407633f0` | 6 | Character, CharacterCustomization, Costumes |
 | [x] | `GetUnlockedSlotItems` | `FUN_140763490` | 4 | Costumes |
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
-| [ ] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
+| [x] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 
 ### CraftingLib  (28/39 built)
 
@@ -1388,15 +1388,15 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetPathUnlockCost` | `FUN_1406f1310` | 1 | PlayerPath |
 | [x] | `IsPathUnlocked` | `FUN_1406f1430` | 1 | PlayerPath |
 
-### PublicEvent  (2/5 built)
+### PublicEvent  (5/5 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140687900` | 3 | ZoneMap |
 | [x] | `GetActiveEvents` | `FUN_140688c50` | 18 | AdventureClueTracker, AdventureMalgrave, AdventureNorthernWilds, AdventureWhitevale, DungeonMedals, MatchTracker, +6 |
-| [ ] | `GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
-| [ ] | `CastVote` | `FUN_140689480` | 1 | PublicEventVote |
-| [ ] | `CanVote` | `FUN_140689520` | 1 | PublicEventVote |
+| [x] | `GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
+| [x] | `CastVote` | `FUN_140689480` | 1 | PublicEventVote |
+| [x] | `CanVote` | `FUN_140689520` | 1 | PublicEventVote |
 
 ### PublicEventObjective  (1/1 built)
 

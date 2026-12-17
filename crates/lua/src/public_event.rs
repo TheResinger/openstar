@@ -14,17 +14,30 @@
 //!
 //! `PublicEvent:IsActive` reads the joined events; `GetObjectives` and `GetMapRegions` serve the events not joined (see each).
 //!
-//! Not yet: the `PublicEvent` object's other methods (`FUN_140432c80` pushes it), objectives, stats, timers, votes, and the
-//! events the client fires (`PublicEventStart`, `PublicEventLeave`, `PublicEventEnd`, ...).
+//! The votes (`DAT_140c65980 + 0x30`) are a list in arrival order; the front one is the active vote the UI shows.
+//! 0x06F1 PublicEventVoteStart (`FUN_1405f5170`) and 0x06FE PublicEventVoteSync (`FUN_1405f54c0`) append one unless
+//! a vote with the same row, context and event is already listed, and only for a `PublicEventVote.tbl` row; each
+//! fires `PublicEventInitiateVote` when the list was empty. Start opens it votable at the current clock; Sync takes
+//! the tallies (the first per choice), whether the player can still vote and the elapsed time. 0x06FF
+//! PublicEventVoteTallied (`FUN_1405f5300`) adds one to a choice's tally of the vote with that event and row, and
+//! 0x06FD PublicEventVoteEnd (`FUN_1405f53f0`) removes it; each fires its event (`PublicEventVoteTallied(nChoice)`,
+//! `PublicEventVoteEnded(nWinner)`) when that vote was the front one or the list was empty, not for a later vote or
+//! a vote not listed. `PublicEvent.GetActiveVote`, `CanVote` and `CastVote` read the front vote.
+//!
+//! Not yet: the `PublicEvent` object's other methods (`FUN_140432c80` pushes it), objectives, stats, timers, and
+//! the events the client fires (`PublicEventStart`, `PublicEventLeave`, `PublicEventEnd`, ...).
 
 use std::collections::BTreeMap;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use openstar_wire::{ActivePublicEventState, PublicEventEnd, PublicEventJoin, PublicEventLeave};
+use openstar_wire::{
+    ActivePublicEventState, PublicEventCastVote, PublicEventEnd, PublicEventJoin, PublicEventLeave, PublicEventVoteEnd,
+    PublicEventVoteStart, PublicEventVoteSync, PublicEventVoteTallied,
+};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// A joined event.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -43,6 +56,43 @@ pub struct PublicEventTables {
     pub events: std::collections::HashMap<u32, bool>,
     /// `PublicEvent.tbl` `worldLocation2Id` (`row + 0x14`) by id, for the rows that have one.
     pub locations: std::collections::HashMap<u32, u32>,
+    /// `PublicEventVote.tbl` rows by id.
+    pub votes: std::collections::HashMap<u32, VoteRow>,
+}
+
+/// A `PublicEventVote.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VoteRow {
+    /// `localizedTextIdTitle` (`+0x04`)'s text.
+    pub title: String,
+    /// `localizedTextIdDescription` (`+0x08`)'s text.
+    pub description: String,
+    /// `localizedTextIdOption00..04` (`+0x0c`)'s texts: each choice's description; a choice exists when its text
+    /// is not empty.
+    pub options: [String; 5],
+    /// `localizedTextIdLabel00..04` (`+0x20`)'s texts, `None` for id 0 (the client pushes nil).
+    pub labels: [Option<String>; 5],
+    /// `durationMS` (`+0x34`).
+    pub duration_ms: u32,
+    /// `assetPathSprite` (`+0x38`).
+    pub sprite: String,
+}
+
+/// A vote in the client manager's list (`FUN_1405f4b60` builds one, 0x38 bytes).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PublicEventVote {
+    /// `+0x00`: the `PublicEventVote.tbl` row.
+    pub vote: u32,
+    /// `+0x08`: the public event id.
+    pub event: u32,
+    /// `+0x0c`: the vote's context id.
+    pub context: u32,
+    /// `+0x10`: whether the player can still vote.
+    pub can_vote: bool,
+    /// `+0x14`: when it started on the client clock (`DAT_140c636a8`).
+    pub start: u32,
+    /// `+0x18`: the tally per choice.
+    pub tallies: BTreeMap<u32, u32>,
 }
 
 impl Units {
@@ -85,6 +135,106 @@ impl Units {
     /// 0x0113 (`vtable + 0xe0`, `FUN_1405f2e90`): leaves the event.
     pub(crate) fn public_event_leave(&self, m: &PublicEventLeave) {
         self.public_events.borrow_mut().remove(&u32::from(m.public_event_id));
+    }
+
+    /// The votes, the active one first (`DAT_140c65980 + 0x30`).
+    pub fn public_event_votes(&self) -> std::cell::Ref<'_, Vec<PublicEventVote>> {
+        self.public_event_votes.borrow()
+    }
+
+    /// Appends a vote for 0x06F1 / 0x06FE unless it is listed, for a `PublicEventVote.tbl` row; fires
+    /// `PublicEventInitiateVote` when the list was empty.
+    fn add_public_event_vote(&self, vote: PublicEventVote) {
+        let mut votes = self.public_event_votes.borrow_mut();
+        let listed = |v: &PublicEventVote| v.vote == vote.vote && v.context == vote.context && v.event == vote.event;
+        if votes.iter().any(listed) || !self.public_event_tables.votes.contains_key(&vote.vote) {
+            return;
+        }
+        let first = votes.is_empty();
+        votes.push(vote);
+        drop(votes);
+        if first {
+            self.fire("PublicEventInitiateVote", Vec::new());
+        }
+    }
+
+    /// 0x06F1 (`FUN_1405f5170`): a new vote, votable, started now.
+    pub(crate) fn public_event_vote_start(&self, m: &PublicEventVoteStart) {
+        self.add_public_event_vote(PublicEventVote {
+            vote: m.vote_id.into(),
+            event: m.public_event_id.into(),
+            context: m.vote_context_id.into(),
+            can_vote: true,
+            start: self.clock(),
+            tallies: BTreeMap::new(),
+        });
+    }
+
+    /// 0x06FE (`FUN_1405f54c0`, `FUN_1405f4b60`): a vote under way, with its tallies (the first per choice).
+    pub(crate) fn public_event_vote_sync(&self, m: &PublicEventVoteSync) {
+        let mut tallies = BTreeMap::new();
+        for t in &m.tallies {
+            tallies.entry(t.choice_index).or_insert(t.vote_count);
+        }
+        self.add_public_event_vote(PublicEventVote {
+            vote: m.vote_id.into(),
+            event: m.public_event_id.into(),
+            context: m.vote_context_id.into(),
+            can_vote: m.can_vote,
+            start: self.clock().wrapping_sub(m.elapsed_time_ms),
+            tallies,
+        });
+    }
+
+    /// The index of the vote with this event and row (0x06FF and 0x06FD match on those two only).
+    fn public_event_vote_index(&self, event: u16, vote: u16) -> Option<usize> {
+        let votes = self.public_event_votes.borrow();
+        votes.iter().position(|v| v.event == u32::from(event) && v.vote == u32::from(vote))
+    }
+
+    /// 0x06FF (`FUN_1405f5300`): one more vote for a choice; the event fires for the front vote or an empty list.
+    pub(crate) fn public_event_vote_tallied(&self, m: &PublicEventVoteTallied) {
+        let index = self.public_event_vote_index(m.public_event_id, m.vote_id);
+        if let Some(i) = index {
+            let mut votes = self.public_event_votes.borrow_mut();
+            *votes[i].tallies.entry(m.choice_index).or_insert(0) += 1;
+        }
+        if index == Some(0) || self.public_event_votes.borrow().is_empty() {
+            self.fire("PublicEventVoteTallied", vec![EventArg::Int(m.choice_index.into())]);
+        }
+    }
+
+    /// 0x06FD (`FUN_1405f53f0`): the vote ends; the event fires for the front vote or an empty list.
+    pub(crate) fn public_event_vote_end(&self, m: &PublicEventVoteEnd) {
+        let index = self.public_event_vote_index(m.public_event_id, m.vote_id);
+        let was_empty = self.public_event_votes.borrow().is_empty();
+        if let Some(i) = index {
+            self.public_event_votes.borrow_mut().remove(i);
+        }
+        if index == Some(0) || was_empty {
+            self.fire("PublicEventVoteEnded", vec![EventArg::Int(m.winning_choice.into())]);
+        }
+    }
+
+    /// `FUN_1405f4d60`: votes for a choice of the front vote, when the choice has a description; the vote is no
+    /// longer votable (`+0x10`) and 0x06EE goes out. **PROVISIONAL**: a choice past the fifth reads past the row
+    /// in the client; here it has no description, so nothing is sent.
+    pub fn cast_public_event_vote(&self, choice: u32) {
+        let mut votes = self.public_event_votes.borrow_mut();
+        let Some(v) = votes.first_mut() else { return };
+        let Some(row) = self.public_event_tables.votes.get(&v.vote) else { return };
+        if row.options.get(choice as usize).is_none_or(|t| t.is_empty()) {
+            return;
+        }
+        v.can_vote = false;
+        let request = PublicEventCastVote {
+            public_event_id: v.event as u16,
+            vote_id: v.vote as u16,
+            vote_context_id: v.context as u16,
+            choice_index: choice,
+        };
+        drop(votes);
+        self.push_request(ClientRequest::PublicEventCastVote(request));
     }
 
     /// 0x00D6 (`FUN_1405f3b60`): the event's result.
@@ -256,6 +406,66 @@ impl ApiModule for PublicEventLib {
                     ));
                 }
                 Ok(Value::Table(lua.create_table()?))
+            })?,
+        )?;
+        // FUN_140688eb0: the front vote as `{ strSprite, fTimeRemaining, strTitle, strDescription, arOptions }`, or
+        // nil without one. `fTimeRemaining` is the row's duration less the time since the vote started, an unsigned
+        // millisecond count (so past the end it wraps to a large value), in seconds. `arOptions` lists the choices
+        // whose description (`Option0n`) has text, each `{ nChoice, strChoiceDescription, strLabel, nTally }`, with
+        // the 0-based choice, its label (nil without one) and its tally (0 when none came).
+        t.set(
+            "GetActiveVote",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                let votes = u.public_event_votes();
+                let Some(v) = votes.first() else { return Ok(Value::Nil) };
+                let Some(row) = u.public_event_tables.votes.get(&v.vote) else { return Ok(Value::Nil) };
+                let t = lua.create_table()?;
+                t.set("strSprite", row.sprite.as_str())?;
+                let remaining = row.duration_ms.wrapping_add(v.start).wrapping_sub(u.clock());
+                t.set("fTimeRemaining", f64::from(remaining as f32 * 0.001f32))?;
+                t.set("strTitle", row.title.as_str())?;
+                t.set("strDescription", row.description.as_str())?;
+                let options = lua.create_table()?;
+                for (i, (description, label)) in row.options.iter().zip(&row.labels).enumerate() {
+                    if description.is_empty() {
+                        continue;
+                    }
+                    let choice = i as u32;
+                    let o = lua.create_table()?;
+                    o.set("nChoice", choice)?;
+                    o.set("strChoiceDescription", description.as_str())?;
+                    o.set("strLabel", label.as_deref())?;
+                    o.set("nTally", v.tallies.get(&choice).copied().unwrap_or(0))?;
+                    options.raw_set(options.raw_len() + 1, o)?;
+                }
+                t.set("arOptions", options)?;
+                Ok(Value::Table(t))
+            })?,
+        )?;
+        // 0x140689520: whether the front vote is still votable; false without one.
+        t.set(
+            "CanVote",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).is_some_and(|u| u.public_event_votes().first().is_some_and(|v| v.can_vote)))
+            })?,
+        )?;
+        // FUN_140689480: votes the 0-based choice (a non-number is 0) of the front vote (`FUN_1405f4d60`).
+        t.set(
+            "CastVote",
+            lua.create_function(|lua, choice: Value| {
+                let Some(u) = units(lua) else { return Ok(()) };
+                let choice = match choice {
+                    Value::Integer(i) => i as u32,
+                    Value::Number(n) => n as i32 as u32,
+                    Value::String(ref s) => {
+                        let n = s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok());
+                        n.map_or(0, |n| n as i32 as u32)
+                    }
+                    _ => 0,
+                };
+                u.cast_public_event_vote(choice);
+                Ok(())
             })?,
         )?;
         // FUN_140687900: whether the value's metatable is `Game.PublicEvent`'s.

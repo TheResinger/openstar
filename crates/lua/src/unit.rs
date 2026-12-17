@@ -441,6 +441,8 @@ pub struct Units {
     pub(crate) active_public_events: RefCell<std::collections::BTreeSet<u32>>,
     /// `PublicEvent.tbl` ids and their live events' flag 0x8 (`crate::public_event`).
     pub(crate) public_event_tables: crate::public_event::PublicEventTables,
+    /// The public event votes in arrival order (`DAT_140c65980 + 0x30`, `crate::public_event`).
+    pub(crate) public_event_votes: RefCell<Vec<crate::public_event::PublicEventVote>>,
     /// The match state (`DAT_140c65b98`).
     pub(crate) matching: RefCell<crate::matching::Matching>,
     /// The groups (`world + 0x6c10`).
@@ -781,6 +783,8 @@ pub enum ClientRequest {
     QuestRetry(openstar_wire::QuestRetry),
     /// 0x035D, from `DialogResponse:Select` on a QuestComplete response (`FUN_140557000`).
     QuestComplete(openstar_wire::QuestComplete),
+    /// 0x06EE, from `PublicEvent.CastVote` (`FUN_140689480`).
+    PublicEventCastVote(openstar_wire::PublicEventCastVote),
 }
 
 impl Units {
@@ -904,6 +908,7 @@ impl Units {
             public_events: RefCell::new(std::collections::BTreeMap::new()),
             active_public_events: RefCell::default(),
             public_event_tables: Default::default(),
+            public_event_votes: RefCell::default(),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
             account_item_tables: Default::default(),
             static_reward_tables: Default::default(),

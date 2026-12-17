@@ -28,3 +28,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`14 + 14 + 14 = 42` bits) and `FUN_1405f5170` (`PublicEventInitiateVote`) are `[code][table]`-proven.
+- 2026-12-17: ignored when a vote with the same row, context and event is listed (`FUN_1405f5170`), or without a `PublicEventVote.tbl` row; the vote's start time (`vote + 0x14`) is the clock `DAT_140c636a8`, and `PublicEventInitiateVote` fires only when the list was empty.
