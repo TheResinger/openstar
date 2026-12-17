@@ -133,7 +133,7 @@ fn visibility_flags(lua: &Lua) -> u32 {
 
 fn set_visibility_flags(lua: &Lua, flags: u32) {
     let v = crate::host::CVar::Number(f64::from(flags as i32));
-    crate::host::host(lua).cvars.borrow_mut().insert(VISIBILITY_FLAGS.into(), v);
+    crate::host::host(lua).cvars.borrow_mut().set(VISIBILITY_FLAGS, v);
 }
 
 /// `FUN_140438080`: the listable tutorials of `category` (31 for all).

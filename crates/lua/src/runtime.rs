@@ -645,7 +645,7 @@ impl LuaRuntime {
     }
 
     pub fn set_console_variable(&self, name: &str, value: CVar) {
-        self.host.cvars.borrow_mut().insert(name.to_owned(), value);
+        self.host.cvars.borrow_mut().set(name, value);
     }
 
     /// The console variable store this runtime uses, to share with the session's other runtimes

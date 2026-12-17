@@ -266,16 +266,24 @@ impl ApiModule for Apollo {
             })?,
         )?;
 
-        // --- console variables (FUN_14011eb60 / FUN_14011e290) ---
+        // --- console variables (FUN_14011eb60 / FUN_14011e290 / FUN_14011ee70, `crate::cvars`) ---
+        // An unknown name answers nothing and changes nothing.
         t.set(
             "GetConsoleVariable",
             lua.create_function(|lua, name: String| {
-                Ok(match host(lua).cvars.borrow().get(&name) {
-                    Some(CVar::Bool(b)) => Value::Boolean(*b),
-                    Some(CVar::Number(n)) => Value::Number(*n),
-                    Some(CVar::String(s)) => Value::String(lua.create_string(s)?),
-                    None => Value::Nil,
-                })
+                let value = host(lua).cvars.borrow().get(&name).cloned();
+                let v = match value {
+                    Some(CVar::Bool(b)) => Value::Boolean(b),
+                    Some(CVar::Number(n)) => Value::Number(n),
+                    Some(CVar::String(s)) => Value::String(lua.create_string(&s)?),
+                    // A `Vector3` (`FUN_140058900`).
+                    Some(CVar::Vector([x, y, z])) => {
+                        let new: mlua::Function = lua.globals().get::<Table>("Vector3")?.get("New")?;
+                        new.call::<Value>((x, y, z))?
+                    }
+                    None => return Ok(mlua::MultiValue::new()),
+                };
+                Ok(mlua::MultiValue::from_vec(vec![v]))
             })?,
         )?;
         t.set(
@@ -286,14 +294,22 @@ impl ApiModule for Apollo {
                     Value::Integer(i) => CVar::Number(i as f64),
                     Value::Number(n) => CVar::Number(n),
                     Value::String(s) => CVar::String(s.to_str()?.to_owned()),
-                    other => {
-                        return Err(mlua::Error::runtime(format!(
-                            "SetConsoleVariable: unsupported value type {}",
-                            other.type_name()
-                        )))
+                    // A table's `x`, `y`, `z` for a vector variable.
+                    Value::Table(t) => {
+                        let c = |k: &str| t.get::<Option<f64>>(k).ok().flatten().unwrap_or(0.0);
+                        CVar::Vector([c("x"), c("y"), c("z")])
                     }
+                    // PROVISIONAL: the client hands anything else to the type's string parser (see `crate::cvars`).
+                    _ => return Ok(()),
                 };
-                host(lua).cvars.borrow_mut().insert(name, v);
+                host(lua).cvars.borrow_mut().set(&name, v);
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "ResetConsoleVariable",
+            lua.create_function(|lua, name: String| {
+                host(lua).cvars.borrow_mut().reset(&name);
                 Ok(())
             })?,
         )?;

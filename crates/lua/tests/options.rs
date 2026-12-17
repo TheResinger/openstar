@@ -128,7 +128,7 @@ fn global_ignore_version_sets_the_threshold_cvar() {
     rt.eval("t", "SetGlobalAddonIgnoreVersion(true)").unwrap();
     assert!(eval::<bool>(&rt, "return GetGlobalAddonIgnoreVersion()"));
     // The store is the game's too.
-    assert_eq!(eval::<f64>(&game, "return Apollo.GetConsoleVariable('ui.ignoreAPIVersionMismatchThreshold')"), 16.0);
+    assert_eq!(eval::<f64>(&game, "return Apollo.GetConsoleVariable('ui.ignoreAPIVersionMismatchThresh')"), 16.0);
     rt.eval("t", "SetGlobalAddonIgnoreVersion(false)").unwrap();
     assert!(!eval::<bool>(&rt, "return GetGlobalAddonIgnoreVersion()"));
 }

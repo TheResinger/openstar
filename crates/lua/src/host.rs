@@ -122,11 +122,11 @@ pub struct AddonRecord {
 
 /// The console variables of a session: one store the runtimes share (`Apollo.GetConsoleVariable` /
 /// `SetConsoleVariable`, [`crate::LuaRuntime::with_console_variables`]).
-pub type ConsoleVariables = Rc<RefCell<HashMap<String, CVar>>>;
+pub type ConsoleVariables = Rc<RefCell<crate::cvars::ConsoleVars>>;
 
-/// A new store with the client's built-in console variables ([`crate::cvars::builtin`]).
+/// A new store with the client's built-in console variables ([`crate::cvars::ConsoleVars::builtin`]).
 pub fn new_console_variables() -> ConsoleVariables {
-    Rc::new(RefCell::new(crate::cvars::builtin()))
+    Rc::new(RefCell::new(crate::cvars::ConsoleVars::builtin()))
 }
 
 impl AddonRecord {
@@ -213,6 +213,8 @@ pub enum CVar {
     Bool(bool),
     Number(f64),
     String(String),
+    /// A vector variable's `(x, y, z)` (`video.exclusiveDisplayMode`).
+    Vector([f64; 3]),
 }
 
 /// Modifier keys reported by `Apollo.Is*KeyDown`.

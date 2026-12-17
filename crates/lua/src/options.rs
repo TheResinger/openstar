@@ -187,7 +187,7 @@ impl AddonManager {
     }
 
     fn set_threshold(&self, value: i64) {
-        self.host.cvars.borrow_mut().insert(crate::addon::IGNORE_API_VERSION_CVAR.to_owned(), CVar::Number(value as f64));
+        self.host.cvars.borrow_mut().set(crate::addon::IGNORE_API_VERSION_CVAR, CVar::Number(value as f64));
     }
 }
 

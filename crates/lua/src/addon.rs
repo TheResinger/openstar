@@ -94,7 +94,7 @@ pub const INGAME_API_VERSION: i64 = 16;
 /// The console variable `GetGlobalAddonIgnoreVersion` / `SetGlobalAddonIgnoreVersion` (FUN_140044060,
 /// FUN_140043fd0) read and write (`DAT_140c3da60`, slots `DAT_140c3da80`, default 0): out-of-date addons load while
 /// the current API version is at most its value. Setting it on stores the current version, off stores 0.
-pub const IGNORE_API_VERSION_CVAR: &str = "ui.ignoreAPIVersionMismatchThreshold";
+pub const IGNORE_API_VERSION_CVAR: &str = "ui.ignoreAPIVersionMismatchThresh";
 
 /// `OptionsScreen.CodeEnumLoadType` (FUN_140042520): an addon's `LoadOnStart` and each load condition's value.
 pub mod load_type {
