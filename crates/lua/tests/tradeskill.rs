@@ -44,8 +44,8 @@ fn tables() -> TradeskillTables {
             talent_tiers: vec![16],
         },
     );
-    t.talent_tiers.insert(16, TalentTierRow { points_to_unlock: 1, bonuses: [115, 999, 0, 0, 0] });
-    t.bonuses.insert(115);
+    t.talent_tiers.insert(16, TalentTierRow { points_to_unlock: 1, bonuses: [115, 999, 0, 0, 0], ..Default::default() });
+    t.bonuses.insert(115, Default::default());
     let row = |output, tier, flags, parent, vector: (f32, f32), radius| SchematicRow {
         tradeskill: COOKING,
         output,

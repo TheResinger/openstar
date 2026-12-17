@@ -31,7 +31,7 @@
 //! is fired for every 0x085F (the learn path's own checks are not traced); `CraftingDiscoveryHotCold` is not
 //! fired.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use openstar_wire::AnyMessage;
 
@@ -135,8 +135,21 @@ pub struct SchematicRow {
 pub struct TalentTierRow {
     /// `pointsToUnlock` (`+0x08`).
     pub points_to_unlock: u32,
+    /// `respecCost` (`+0x0c`).
+    pub respec_cost: u32,
     /// `tradeSkillBonusId00..04` (`+0x10`).
     pub bonuses: [u32; 5],
+}
+
+/// What `CraftingLib.GetTradeskillTalents` reads of a `TradeskillBonus.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BonusRow {
+    /// `iconPath` (`+0x10`).
+    pub icon: String,
+    /// `localizedTextIdName` (`+0x18`)'s text.
+    pub name: String,
+    /// `localizedTextIdTooltip` (`+0x1c`)'s text.
+    pub tooltip: String,
 }
 
 /// The static tradeskill database.
@@ -149,8 +162,8 @@ pub struct TradeskillTables {
     /// The auto-learn schematics (`flags & 1`) of each tradeskill, in table order.
     pub auto_learn: HashMap<u32, Vec<u32>>,
     pub talent_tiers: HashMap<u32, TalentTierRow>,
-    /// The `TradeskillBonus.tbl` ids.
-    pub bonuses: HashSet<u32>,
+    /// `TradeskillBonus.tbl` by id.
+    pub bonuses: HashMap<u32, BonusRow>,
     /// `TradeskillAchievementReward.tbl`: schematic id -> `achievementId`.
     pub achievement_rewards: HashMap<u32, u32>,
     /// `TradeskillMaterial.tbl` in table order: `(ID, item2IdStatRevolution)`.

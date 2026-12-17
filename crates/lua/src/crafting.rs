@@ -57,7 +57,7 @@
 use std::collections::BTreeSet;
 
 use mlua::{Lua, MultiValue, Table, Value};
-use openstar_wire::TradeskillLearn;
+use openstar_wire::{TradeskillLearn, TradeskillPickTalent, TradeskillResetTalents};
 
 use crate::achievement::Achievement;
 use crate::item::{LuaItem, INVENTORY_LOCATION};
@@ -127,6 +127,31 @@ impl ApiModule for CraftingLib {
             })?,
         )?;
         t.set("GetKnownTradeskills", lua.create_function(|lua, ()| known_tradeskills(lua))?)?;
+        t.set("GetTradeskillTalents", lua.create_function(|lua, id: Value| tradeskill_talents(lua, to_u32(&id)))?)?;
+        t.set(
+            "GetTradeskillTalentRespecCost",
+            lua.create_function(|lua, id: Value| Ok(talent_respec_cost(lua, to_u32(&id))))?,
+        )?;
+        t.set(
+            "PickTradeskillTalent",
+            lua.create_function(|lua, (id, level, talent): (Value, Value, Value)| {
+                pick_talent(lua, to_u32(&id), to_u32(&level).wrapping_sub(1), to_u32(&talent));
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "ResetTradeskillTalents",
+            lua.create_function(|lua, id: Value| {
+                // FUN_14059acb0: 0x0858 for an active profession with a talent picked. The client checks no
+                // balance here; the stock UI compares the respec cost with the player's money before asking.
+                let Some(u) = units(lua) else { return Ok(()) };
+                let id = to_u32(&id);
+                if u.profession(id).is_some_and(|p| p.active && p.talent_ids.iter().any(|&t| t != 0)) {
+                    u.push_request(ClientRequest::TradeskillResetTalents(TradeskillResetTalents { tradeskill_id: id }));
+                }
+                Ok(())
+            })?,
+        )?;
         t.set("GetTradeskillInfo", lua.create_function(|lua, id: Value| tradeskill_info(lua, to_u32(&id)))?)?;
         t.set(
             "GetTradeskillTierXp",
@@ -232,6 +257,82 @@ pub(crate) fn at_station(_key: i32) -> bool {
 }
 
 /// A Lua number argument as the client reads it (`lua_tointeger`): 0 for anything else.
+/// `CraftingLib.GetTradeskillTalents(eTradeskill)` (`FUN_14059a060`): nothing without the tradeskill's static
+/// entry, else a list of its talent tiers (`def + 0x210`, up to the first id that is 0 or has no
+/// `TradeskillTalentTier.tbl` row), each `{ nPointsRequired, tTalents = { { nTalentId, bActive, strIcon, strName,
+/// strTooltip }, ... } }` for the tier's bonuses `TradeskillBonus.tbl` has. `bActive` is whether the profession
+/// (active or not) picked that bonus in the tier. The client's second argument only logs the tiers to its console.
+fn tradeskill_talents(lua: &Lua, id: u32) -> mlua::Result<MultiValue> {
+    let Some(u) = units(lua) else { return Ok(MultiValue::new()) };
+    let tables = u.tradeskill_tables();
+    let Some(d) = tables.tradeskills.get(&id) else { return Ok(MultiValue::new()) };
+    let prof = u.profession(id);
+    let list = lua.create_table()?;
+    for (i, tier_id) in d.talent_tiers.iter().enumerate().take(10) {
+        let Some(row) = tables.talent_tiers.get(tier_id).filter(|_| *tier_id != 0) else { break };
+        let picked = prof.as_ref().map(|p| p.talent_ids[i]);
+        let tier = lua.create_table()?;
+        tier.set("nPointsRequired", row.points_to_unlock)?;
+        let talents = lua.create_table()?;
+        for &bonus in row.bonuses.iter().filter(|&&b| b != 0) {
+            let Some(b) = tables.bonuses.get(&bonus) else { continue };
+            let t = lua.create_table()?;
+            t.set("nTalentId", bonus)?;
+            t.set("bActive", picked == Some(bonus))?;
+            t.set("strIcon", b.icon.as_str())?;
+            t.set("strName", b.name.as_str())?;
+            t.set("strTooltip", b.tooltip.as_str())?;
+            talents.raw_push(t)?;
+        }
+        tier.set("tTalents", talents)?;
+        list.raw_push(tier)?;
+    }
+    Ok(MultiValue::from_vec(vec![Value::Table(list)]))
+}
+
+/// `CraftingLib.GetTradeskillTalentRespecCost(eTradeskill)` (`FUN_14059aaa0`): the `respecCost` of the last talent
+/// tier the profession has a pick in (0 with none), as credits when the tradeskill's flags have bit 0, else as
+/// crafting vouchers (also without a static entry).
+fn talent_respec_cost(lua: &Lua, id: u32) -> Money {
+    const CRAFTING_VOUCHERS: i32 = 4;
+    let Some(u) = units(lua) else { return Money::new(CRAFTING_VOUCHERS) };
+    let tables = u.tradeskill_tables();
+    let Some(d) = tables.tradeskills.get(&id) else { return Money::new(CRAFTING_VOUCHERS) };
+    let mut cost = 0;
+    if let Some(p) = u.profession(id) {
+        for (i, tier) in d.talent_tiers.iter().enumerate().take(10) {
+            if p.talent_ids[i] != 0 {
+                if let Some(row) = tables.talent_tiers.get(tier) {
+                    cost = row.respec_cost;
+                }
+            }
+        }
+    }
+    let money_type = if d.flags & 1 != 0 { crate::money::currency_type::CREDITS } else { CRAFTING_VOUCHERS };
+    Money { amount: cost.into(), ..Money::new(money_type) }
+}
+
+/// `CraftingLib.PickTradeskillTalent(eTradeskill, nLevel, nTalentId)` (`FUN_14059a900`): 0x084E for tier
+/// `nLevel - 1` when the profession is active, the tier is one of the tradeskill's with no pick yet, the
+/// profession has the tier's `pointsToUnlock` (a threshold, not spent) and the talent is one of the tier's bonuses.
+fn pick_talent(lua: &Lua, id: u32, tier: u32, talent: u32) {
+    let Some(u) = units(lua) else { return };
+    let tables = u.tradeskill_tables();
+    let (Some(d), Some(p)) = (tables.tradeskills.get(&id), u.profession(id)) else { return };
+    if !p.active || tier >= 10 {
+        return;
+    }
+    let tier_id = d.talent_tiers.get(tier as usize).copied().unwrap_or(0);
+    if tier_id == 0 || p.talent_ids[tier as usize] != 0 {
+        return;
+    }
+    let Some(row) = tables.talent_tiers.get(&tier_id) else { return };
+    if row.points_to_unlock <= p.talent_points && row.bonuses.contains(&talent) {
+        let m = TradeskillPickTalent { tradeskill_id: id, tier_index: tier, talent_id: talent };
+        u.push_request(ClientRequest::TradeskillPickTalent(m));
+    }
+}
+
 fn to_u32(v: &Value) -> u32 {
     match v {
         Value::Integer(i) => *i as u32,
@@ -383,7 +484,7 @@ fn talent_tiers(lua: &Lua, u: &Units, d: &TradeskillDef, prof: Option<&Professio
         tier.set("nId", *id)?;
         tier.set("nPointsNeeded", row.points_to_unlock)?;
         for (i, &bonus) in row.bonuses.iter().enumerate() {
-            if bonus == 0 || !tables.bonuses.contains(&bonus) {
+            if bonus == 0 || !tables.bonuses.contains_key(&bonus) {
                 continue;
             }
             let b = lua.create_table()?;

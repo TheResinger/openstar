@@ -2027,14 +2027,18 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
     }
     if let Some(t) = table(fs, TRADESKILL_TALENT_TIER) {
         let bonus_names: [String; 5] = std::array::from_fn(|i| format!("tradeSkillBonusId{i:02}"));
-        if let (Some([id, skill, points]), Some(bonuses)) = (
-            columns(&t, TRADESKILL_TALENT_TIER, ["ID", "tradeSkillId", "pointsToUnlock"]),
+        if let (Some([id, skill, points, respec]), Some(bonuses)) = (
+            columns(&t, TRADESKILL_TALENT_TIER, ["ID", "tradeSkillId", "pointsToUnlock", "respecCost"]),
             columns(&t, TRADESKILL_TALENT_TIER, bonus_names.each_ref().map(String::as_str)),
         ) {
             for r in 0..t.row_count {
                 let id = t.u32(r, id);
-                out.talent_tiers
-                    .insert(id, TalentTierRow { points_to_unlock: t.u32(r, points), bonuses: bonuses.map(|c| t.u32(r, c)) });
+                let row = TalentTierRow {
+                    points_to_unlock: t.u32(r, points),
+                    respec_cost: t.u32(r, respec),
+                    bonuses: bonuses.map(|c| t.u32(r, c)),
+                };
+                out.talent_tiers.insert(id, row);
                 if let Some(def) = out.tradeskills.get_mut(&t.u32(r, skill)) {
                     if def.talent_tiers.len() < 10 {
                         def.talent_tiers.push(id);
@@ -2044,8 +2048,14 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
         }
     }
     if let Some(t) = table(fs, TRADESKILL_BONUS) {
-        if let Some([id]) = columns(&t, TRADESKILL_BONUS, ["ID"]) {
-            out.bonuses = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        let names = ["ID", "iconPath", "localizedTextIdName", "localizedTextIdTooltip"];
+        if let Some([id, icon, name, tooltip]) = columns(&t, TRADESKILL_BONUS, names) {
+            let row = |r| openstar_lua::tradeskill::BonusRow {
+                icon: t.str(r, icon),
+                name: text(t.u32(r, name)),
+                tooltip: text(t.u32(r, tooltip)),
+            };
+            out.bonuses = (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect();
         }
     }
     if let Some(t) = table(fs, TRADESKILL_ACHIEVEMENT_REWARD) {

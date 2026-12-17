@@ -626,6 +626,10 @@ pub enum ClientRequest {
     CostumeSave(openstar_wire::CostumeSaveRequest),
     /// 0x0857, from `CraftingLib.LearnTradeskill` (`FUN_140593db0`).
     TradeskillLearn(openstar_wire::TradeskillLearn),
+    /// 0x084E, from `CraftingLib.PickTradeskillTalent` (`FUN_14059a900`).
+    TradeskillPickTalent(openstar_wire::TradeskillPickTalent),
+    /// 0x0858, from `CraftingLib.ResetTradeskillTalents` (`FUN_14059acb0`).
+    TradeskillResetTalents(openstar_wire::TradeskillResetTalents),
     /// 0x0416, from `GroupLib.Invite` (`FUN_140742950`).
     GroupInvite(openstar_wire::GroupInvite),
     /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
