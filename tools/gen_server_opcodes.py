@@ -97,6 +97,10 @@ DONE = {
     0x052C,  # RequestRandomCommunityList (HousingLib.RequestRandomCommunityList)
     0x052D,  # RequestRandomResidenceList (HousingLib.RequestRandomResidenceList)
     0x011E,  # MailDelete (MailSystemLib.DeleteMultipleMessages)
+    0x05EF,  # QueueForMatch (MatchMakingLib.Queue)
+    0x05F3,  # QueuePartyForMatch (MatchMakingLib.QueueAsGroup)
+    0x05F8,  # QueueRandomMatch (MatchMakingLib.Queue)
+    0x05F9,  # QueueRandomPartyMatch (MatchMakingLib.QueueAsGroup)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
