@@ -18,7 +18,7 @@ date: 2026-11-18
 | 0 | 32 | u32 | `tradeskill_id` | `Tradeskill.tbl` row ID (`+0x00`) `[code][table]` |
 | 1 | 32 | u32 | `xp` | Total profession XP used to select the tier (`+0x04` -> `prof+0x50`) `[code]` |
 | 2 | 32 | u32 | `flags` | Profession flags; bit `0` is active (`+0x08` -> `prof+0x0C`) `[code]` |
-| 3 | 32 | u32 | `unknown_0c` | Copied to `prof+0x10`, unread by client (`+0x0C`) `[code]` |
+| 3 | 32 | u32 | `unknown_0c` | Copied to `prof+0x10` (`+0x0C`); `CraftingLib.GetAvailableProperties` (`FUN_14059c210`) reads it as flags: a `UnitProperty2.profiencyFlagEnum` (`+0x2c`) must be all in it (every row has 0 in the shipped data) `[code]` |
 | 4 | 32 | u32 | `talent_points` | Available/earned talent points (`+0x10` -> `prof+0x14`) `[code]` |
 | 5 | 10 x 32 | u32[10] | `talent_ids` | Raw 40 bytes (`FUN_140337160(..., 0x28)`) of ten selected `TradeskillBonus.tbl` row IDs (`TradeskillTalentTier.tradeSkillBonusId00..04`), one per tier; `0` means no selection (`+0x14..+0x3B` -> `prof+0x18..+0x3F`) `[code][table]` |
 
@@ -73,4 +73,4 @@ unread in the client `[code]`.
 
 ## Second-reading verification
 
-Independent binary re-derivation (`FUN_14006c290` at `0x140078e27`, `FUN_1400a3850`, `FUN_1405e52f0`) matched the fixed 480-bit (`5 x 32 + 10 x 32`) layout and delta handler field-for-field. Promoted `status` from `partial` to `derived`; `unknown_0c` (`prof+0x10`) is unread in the client.
+Independent binary re-derivation (`FUN_14006c290` at `0x140078e27`, `FUN_1400a3850`, `FUN_1405e52f0`) matched the fixed 480-bit (`5 x 32 + 10 x 32`) layout and delta handler field-for-field. Promoted `status` from `partial` to `derived`; `unknown_0c` (`prof+0x10`) was then thought unread; 2026-12-17: `CraftingLib.GetAvailableProperties` (`FUN_14059c210`) reads it as flags: a `UnitProperty2.profiencyFlagEnum` (`+0x2c`) must be all in it (every row has 0 in the shipped data).

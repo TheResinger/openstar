@@ -297,6 +297,12 @@ pub struct Units {
     pub(crate) level_up_unlock_types: Option<Vec<(u32, String)>>,
     /// The level-up unlocks' viewed set (`DAT_140c659d8 + 0x60`) and this character's pending set (`+0x88`).
     pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
+    /// `GameLib.ReplayLevelUp`'s send limit (statics at `DAT_140dc4c28..`), made on its first use.
+    pub(crate) level_up_replay_limit: Cell<Option<crate::reward_rotation::SendLimit>>,
+    /// The C.R.E.D.D. exchange manager's send limit (`+0x16c`), shared by `GetCREDDHistory` and `CancelOrder`.
+    pub(crate) credd_send_limit: Cell<Option<crate::reward_rotation::SendLimit>>,
+    /// The frame rate `GameLib.GetFrameRate` reads, as the host measures it.
+    pub(crate) frame_rate: Cell<f32>,
     /// The reward rotation manager's send limits per content type (`DAT_140c65c20 + 0x150`).
     pub(crate) reward_send_limits: RefCell<[crate::reward_rotation::SendLimit; crate::reward_rotation::CONTENT_TYPES]>,
     /// The reward rotation tables and content index (`crate::reward_rotation`).
@@ -310,6 +316,8 @@ pub struct Units {
     pub(crate) character_flags: Cell<u32>,
     /// `WorldZone.tbl` rows for zone names (`zone`).
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
+    /// `CityDirection.tbl`, for `GameLib.MarkCityDirection`.
+    pub(crate) city_directions: HashMap<u32, crate::world_state::CityDirectionRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
     pub(crate) zone: RefCell<crate::zone::ZoneState>,
     /// `world + 0x6de8`: the client tick the local player's PvP unflag countdown ends at, 0 for none.
@@ -328,6 +336,8 @@ pub struct Units {
     pub(crate) ticket_tables: crate::bug_report::TicketTables,
     /// `GetTutorialLayouts`'s rows (`tutorial`).
     pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
+    /// `TutorialAnchor.tbl` by `ID` (`tutorial`).
+    pub(crate) tutorial_anchors: std::collections::HashMap<u32, crate::tutorial::TutorialAnchor>,
     /// The tutorial manager's tutorials (`DAT_140c658d8 + 0x08`) by id (`tutorial`).
     pub(crate) tutorials: std::collections::BTreeMap<u32, crate::tutorial::Tutorial>,
     /// The tutorial sound playing (`DAT_140c658d8 + 0x60`): its `soundEventId` (`tutorial`).
@@ -360,7 +370,7 @@ pub struct Units {
     /// The leaderboard manager (`leaderboard`).
     pub(crate) leaderboards: crate::leaderboard::LeaderboardCell,
     /// The player's macros (`world + 0x7350`, `crate::macros`), by id.
-    pub(crate) macros: Vec<crate::macros::Macro>,
+    pub(crate) macros: crate::macros::MacroCell,
     /// The achievement manager (`achievement`).
     pub(crate) achievements: crate::achievement::AchievementCell,
     /// The player's titles (`character_title`).
@@ -431,14 +441,22 @@ pub struct Units {
     pub(crate) quest_data: crate::quest_log::QuestData,
     /// The quest log and its episodes (`quest_log`).
     pub(crate) quest_log: RefCell<crate::quest_log::QuestLog>,
+    /// The local player's reputation per `Faction2` id (`world + 0x1b90`, `crate::reputation`).
+    pub(crate) reputations: RefCell<std::collections::BTreeMap<u32, f32>>,
+    /// The reputations `GetReputationInfo` lists, by `Faction2` id (`world + 0x1bd0`, `crate::reputation`).
+    pub(crate) reputation_list: RefCell<std::collections::BTreeMap<u32, f32>>,
     /// The joined public events (`DAT_140c65980`).
     pub(crate) public_events: RefCell<std::collections::BTreeMap<u32, crate::public_event::PublicEventState>>,
     /// The zone's active public events (`DAT_140c65988 + 0xd0`, `crate::public_event`).
     pub(crate) active_public_events: RefCell<std::collections::BTreeSet<u32>>,
     /// `PublicEvent.tbl` ids and their live events' flag 0x8 (`crate::public_event`).
     pub(crate) public_event_tables: crate::public_event::PublicEventTables,
+    /// The public event votes in arrival order (`DAT_140c65980 + 0x30`, `crate::public_event`).
+    pub(crate) public_event_votes: RefCell<Vec<crate::public_event::PublicEventVote>>,
     /// The match state (`DAT_140c65b98`).
     pub(crate) matching: RefCell<crate::matching::Matching>,
+    /// `PvPRatingFloor.tbl` in row order (`crate::pvp_rating`).
+    pub(crate) pvp_rating_floors: Vec<crate::pvp_rating::PvpRatingFloorRow>,
     /// The groups (`world + 0x6c10`).
     pub(crate) groups: RefCell<crate::group::Groups>,
     /// The player's phase masks from 0x0171 as (occupied `world + 0x674c`, visible `world + 0x6750`); both 1 as
@@ -462,6 +480,12 @@ pub struct Units {
     pub(crate) housing_basics: Cell<crate::housing::HousingBasics>,
     /// The housing neighbors from 0x0507 / 0x0519 (`DAT_140c659f0 + 0x1f0`, `crate::housing`).
     pub(crate) housing_neighbors: RefCell<crate::housing::Neighbors>,
+    /// The random residence list from 0x0527 (`DAT_140c659f0 + 0x200`).
+    pub(crate) housing_random_residences: RefCell<Vec<openstar_wire::HousingSearchRecord>>,
+    /// The random community list from 0x0526 (`DAT_140c659f0 + 0x220`).
+    pub(crate) housing_random_communities: RefCell<Vec<openstar_wire::HousingSearchRecord>>,
+    /// The plug vendor list from 0x0508 (`DAT_140c659f0 + 0xf0`): its `HousingPlugItem.tbl` ids in message order.
+    pub(crate) housing_vendor_list: RefCell<Vec<u32>>,
     /// `ColorShift.tbl` and the housing decor and plug tables (`crate::housing`).
     pub(crate) housing_tables: crate::housing::HousingTables,
     /// `RewardTrack.tbl` types and `RewardTrackRewards.tbl` ids (`crate::reward_track`).
@@ -498,6 +522,8 @@ pub struct Units {
     pub(crate) entitlements: RefCell<crate::entitlement::Entitlements>,
     /// `Prerequisite.tbl` (`prerequisite`).
     pub(crate) prerequisites: crate::prerequisite::Prerequisites,
+    /// `Prerequisite.localizedTextIdFailure`'s text by prerequisite id, where it is not empty (`prerequisite`).
+    pub(crate) prerequisite_failures: HashMap<u32, String>,
     /// Each class's innate tiers from `Class.tbl` (`innate`).
     pub(crate) class_innates: HashMap<u32, crate::innate::ClassInnate>,
     /// The innate record's current index (`world + 0x6d90` `+0x30`), [`crate::innate::UNSELECTED`] until 0x019F.
@@ -584,6 +610,8 @@ pub enum ClientRequest {
     MailMarkRead(openstar_wire::MailMarkRead),
     /// 0x0125, from `MailSystemLib.TakeAllAttachmentsFromMultipleMessages` (`FUN_1406b56f0` -> `FUN_14062aa70`).
     MailTakeAll(openstar_wire::MailTakeAll),
+    /// 0x011E, from `MailSystemLib.DeleteMultipleMessages` (`FUN_1406b53a0` -> `FUN_14062ad80`).
+    MailDelete(openstar_wire::MailDelete),
     /// 0x01C3, from `ChatChannel:Send` and the channel slash commands (`FUN_140401e40`; `chat`).
     ChatSend(openstar_wire::ChatSend),
     /// 0x01D4, the same on the Whisper channel (`FUN_140401e40`; `chat`).
@@ -612,6 +640,8 @@ pub enum ClientRequest {
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
     QuestTrack(openstar_wire::QuestTrack),
+    /// 0x035A, from `Quest:Abandon` (`FUN_140665210`) and `QuestLib.AbandonAllPvPQuests` (`FUN_1405fd320`).
+    QuestAbandon(openstar_wire::QuestAbandon),
     /// 0x07ED, from `PetCustomization:SetFlairInSlot` / `ClearFlairInSlot` (`FUN_1403a9940`).
     PetSetFlairInSlot(openstar_wire::PetSetFlairInSlot),
     /// 0x0256, from `CostumesLib.SetCostumeIndex` (`FUN_1403b8dc0`).
@@ -620,6 +650,26 @@ pub enum ClientRequest {
     CostumeSave(openstar_wire::CostumeSaveRequest),
     /// 0x0857, from `CraftingLib.LearnTradeskill` (`FUN_140593db0`).
     TradeskillLearn(openstar_wire::TradeskillLearn),
+    /// 0x084E, from `CraftingLib.PickTradeskillTalent` (`FUN_14059a900`).
+    TradeskillPickTalent(openstar_wire::TradeskillPickTalent),
+    /// 0x0858, from `CraftingLib.ResetTradeskillTalents` (`FUN_14059acb0`).
+    TradeskillResetTalents(openstar_wire::TradeskillResetTalents),
+    /// 0x052A, from `HousingLib.RequestCommunityPlacedResidencesList` (`FUN_1407365f0`).
+    RequestHousingPlacedResidences(openstar_wire::RequestHousingPlacedResidences),
+    /// 0x052E, from `HousingLib.RequestTakeMeHome` (`FUN_140736370`).
+    RequestReturnHome(openstar_wire::RequestReturnHome),
+    /// 0x0513, from `HousingLib.NeighborInviteAccept` / `NeighborInviteDecline` (`FUN_140736050` / `FUN_140736080`).
+    AnswerNeighborInvite(openstar_wire::AnswerNeighborInvite),
+    /// 0x0515, from `HousingLib.NeighborEvict` (`FUN_140735fb0`).
+    EvictHousingNeighbor(openstar_wire::EvictHousingNeighbor),
+    /// 0x010C, from `GameLib.ShowGuildHolomark` (`FUN_1406f9c40` -> `FUN_1403cc480`).
+    ShowGuildHolomark(openstar_wire::ShowGuildHolomark),
+    /// 0x07A5, from `GameLib.ReplayLevelUp` (`FUN_140703b30` -> `FUN_1403c9e60` -> `FUN_1403c9df0`).
+    PlayerLevelUpBroadcast(openstar_wire::PlayerLevelUpBroadcastRequest),
+    /// 0x03E7, from `CREDDExchangeLib.GetCREDDHistory` (`FUN_140712490`).
+    RequestCreddHistory(openstar_wire::RequestCREDDHistory),
+    /// 0x0267, from `CREDDExchangeLib.CancelOrder` (`FUN_140712400`).
+    CancelCreddOrder(openstar_wire::CancelCREDDOrder),
     /// 0x0416, from `GroupLib.Invite` (`FUN_140742950`).
     GroupInvite(openstar_wire::GroupInvite),
     /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
@@ -666,8 +716,10 @@ pub enum ClientRequest {
     /// 0x03BC, from `FriendshipLib.RespondToInvite` (`FUN_1405de7a0`).
     FriendshipInviteRespond(openstar_wire::FriendshipInviteRespond),
     /// 0x0531, from `HousingLib.RequestVisitPlayer` / `RequestVisitCommunityByName` (`FUN_1407367d0` /
-    /// `FUN_140736890`).
+    /// `FUN_140736890`), `VisitNeighborResidence`, `RequestRandomVisit` and `RequestRandomCommunityVisit`.
     VisitHousingResidence(openstar_wire::VisitHousingResidence),
+    /// 0x04E7, from `HousingLib.AddItemToCrate` (`FUN_140733280` -> `FUN_1404b99b0`).
+    DepositDecorItem(openstar_wire::DepositDecorItem),
     /// 0x0512, from `HousingLib.NeighborInviteByName` (`FUN_140735eb0`).
     InviteHousingNeighbor(openstar_wire::InviteHousingNeighbor),
     /// 0x0518, from `HousingLib.NeighborSetPermission` (`FUN_1407360b0`).
@@ -734,6 +786,8 @@ pub enum ClientRequest {
     SetSpec(openstar_wire::SetSpec),
     /// C2S 0x01A2 (`AbilityBook.CommitEldanAugmentationSpec`).
     CommitAmpSpec(openstar_wire::CommitAmpSpec),
+    /// 0x017A, from `AbilityBook.ActivateSpell` (`FUN_140748190`).
+    ActivateToggledSpell(openstar_wire::ActivateToggledSpell),
     /// 0x00B1, from `ActionSetLib.RequestActionSetChanges` (`FUN_1407580e0` -> `FUN_1403bb480`).
     RequestActionSetChanges(openstar_wire::RequestActionSetChanges),
     /// 0x00F0, from `PlayerPathLib.ScientistToggleScanBot` with the scanbot out (`FUN_1405712a0`).
@@ -753,6 +807,14 @@ pub enum ClientRequest {
     MatchVoteSurrenderInitiate(openstar_wire::MatchVoteSurrenderInitiate),
     /// 0x05B4, from `MatchMakingLib.LeaveAllQueues` (`FUN_14076c730`).
     LeaveAllQueues(openstar_wire::LeaveAllQueues),
+    /// 0x05EF, from `MatchMakingLib.Queue` (`FUN_14076c830(L, 0)`): maps or a game type.
+    QueueForMatch(openstar_wire::QueueForMatch),
+    /// 0x05F3, from `MatchMakingLib.QueueAsGroup` (`FUN_14076c830(L, 1)`): maps or a game type.
+    QueuePartyForMatch(openstar_wire::QueuePartyForMatch),
+    /// 0x05F8, from `MatchMakingLib.Queue`: a random entry.
+    QueueRandomMatch(openstar_wire::QueueRandomMatch),
+    /// 0x05F9, from `MatchMakingLib.QueueAsGroup`: a random entry.
+    QueueRandomPartyMatch(openstar_wire::QueueRandomPartyMatch),
     /// 0x0606, from `MatchingGameLib.TransferIntoMatch` (`FUN_14076ac30`).
     TransferIntoMatch(openstar_wire::TransferIntoMatch),
     /// 0x05D5, from `MatchingGameLib.LookForReplacements` (`FUN_14076aa30`).
@@ -777,6 +839,10 @@ pub enum ClientRequest {
     QuestRetry(openstar_wire::QuestRetry),
     /// 0x035D, from `DialogResponse:Select` on a QuestComplete response (`FUN_140557000`).
     QuestComplete(openstar_wire::QuestComplete),
+    /// 0x06EE, from `PublicEvent.CastVote` (`FUN_140689480`).
+    PublicEventCastVote(openstar_wire::PublicEventCastVote),
+    /// 0x0830, from `GameLib.ReportBug` (`FUN_140700340`).
+    ReportBug(openstar_wire::ReportBug),
 }
 
 impl Units {
@@ -825,6 +891,9 @@ impl Units {
             level_up_unlocks: HashMap::new(),
             level_up_unlock_types: None,
             level_up_state: RefCell::default(),
+            level_up_replay_limit: Cell::new(None),
+            credd_send_limit: Cell::new(None),
+            frame_rate: Cell::new(0.0),
             reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
             reward_rotation_tables: Default::default(),
             reward_rotations: RefCell::default(),
@@ -832,6 +901,7 @@ impl Units {
             bind_point: Cell::new(0),
             character_flags: Cell::new(0),
             world_zones: HashMap::new(),
+            city_directions: HashMap::new(),
             zone: RefCell::default(),
             pvp_cooldown_until: Cell::new(0),
             reward_properties: RefCell::default(),
@@ -841,6 +911,7 @@ impl Units {
             bug_categories: Vec::new(),
             ticket_tables: Default::default(),
             tutorial_layouts: Vec::new(),
+            tutorial_anchors: Default::default(),
             tutorials: Default::default(),
             tutorial_sound: Cell::new(None),
             shortcut_mount: Cell::new(0),
@@ -854,7 +925,7 @@ impl Units {
             hazards: RefCell::default(),
             thresholds: RefCell::default(),
             leaderboards: RefCell::default(),
-            macros: Vec::new(),
+            macros: Default::default(),
             achievements: RefCell::default(),
             titles: RefCell::default(),
             friendships: RefCell::default(),
@@ -892,12 +963,16 @@ impl Units {
             settler: RefCell::default(),
             quest_data: Default::default(),
             quest_log: RefCell::default(),
+            reputations: RefCell::default(),
+            reputation_list: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
             phase_masks: Cell::new((1, 1)),
             matching: RefCell::new(crate::matching::Matching::default()),
+            pvp_rating_floors: Vec::new(),
             public_events: RefCell::new(std::collections::BTreeMap::new()),
             active_public_events: RefCell::default(),
             public_event_tables: Default::default(),
+            public_event_votes: RefCell::default(),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
             account_item_tables: Default::default(),
             static_reward_tables: Default::default(),
@@ -907,6 +982,9 @@ impl Units {
             guilds: RefCell::default(),
             housing_basics: Cell::default(),
             housing_neighbors: RefCell::default(),
+            housing_random_residences: RefCell::default(),
+            housing_random_communities: RefCell::default(),
+            housing_vendor_list: RefCell::default(),
             housing_tables: Default::default(),
             reward_track_tables: Default::default(),
             reward_tracks: RefCell::default(),
@@ -925,6 +1003,7 @@ impl Units {
             account_inventory: RefCell::default(),
             entitlements: RefCell::default(),
             prerequisites: Default::default(),
+            prerequisite_failures: HashMap::new(),
             class_innates: HashMap::new(),
             innate_index: Cell::new(crate::innate::UNSELECTED),
             mounts: Default::default(),
@@ -1019,6 +1098,11 @@ impl Units {
         }
     }
 
+    /// Sets the frame rate `GameLib.GetFrameRate` gives.
+    pub fn set_frame_rate(&self, fps: f32) {
+        self.frame_rate.set(fps);
+    }
+
     /// The client clock in ms (`DAT_140c636a8`).
     pub fn clock(&self) -> u32 {
         self.clock.get()
@@ -1083,6 +1167,9 @@ impl Units {
         if let Some(faction) = id.and_then(|p| self.get(p)).map(|u| u.initial_faction) {
             self.build_zone_completion(faction);
         }
+        // 0x019B gives the player's faction object the reputation callback and rebuilds the reputation list
+        // (`FUN_1403cacd0`, `crate::reputation`).
+        self.rebuild_reputations();
     }
 
     /// How many units are known.

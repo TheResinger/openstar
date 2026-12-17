@@ -28,3 +28,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`14 + 14 + 32 = 60` bits) and `FUN_1405f5300` (`PublicEventVoteTallied`) are `[code][table]`-proven.
+- 2026-12-17: the event fires when the matching vote is the front one or the list is empty, not for a later vote or a vote not listed (`FUN_1405f5300` counts the votes it passes).

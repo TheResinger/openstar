@@ -479,13 +479,13 @@ impl Message for GalacticArchiveSetViewed {
 /// Client functions: write `FUN_140089710`; sender `FUN_1403cc480 (GameLib.ShowGuildHolomark)`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShowGuildHolomark {
-    /// `1` to display the left-shoulder guild holomark (`+0x00`, `GameLib.GuildHolomark.Left`)
-    pub visible_left: bool,
-    /// `1` to display the right-shoulder guild holomark (`+0x04`, `GameLib.GuildHolomark.Right`)
-    pub visible_right: bool,
-    /// `1` to display the back/center guild holomark (`+0x08`, `GameLib.GuildHolomark.Back`)
-    pub visible_back: bool,
-    /// `1` to display holomarks at close camera distance (`+0x0c`, `GameLib.GetGuildHolomarkDistance`)
+    /// `1` to hide the left-shoulder guild holomark (`+0x00`, `GameLib.GuildHolomark.Left`; character flag bit 5)
+    pub hide_left: bool,
+    /// `1` to hide the right-shoulder guild holomark (`+0x04`, `GameLib.GuildHolomark.Right`; character flag bit 6)
+    pub hide_right: bool,
+    /// `1` to hide the back/center guild holomark (`+0x08`, `GameLib.GuildHolomark.Back`; character flag bit 7)
+    pub hide_back: bool,
+    /// `1` to display holomarks at close camera distance (`+0x0c`, `GameLib.GetGuildHolomarkDistance`; character flag bit 9)
     pub display_near: bool,
 }
 
@@ -493,19 +493,19 @@ impl Wire for ShowGuildHolomark {
     const MIN_BITS: usize = 1 + 1 + 1 + 1;
 
     fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
-        w.write_bool(self.visible_left);
-        w.write_bool(self.visible_right);
-        w.write_bool(self.visible_back);
+        w.write_bool(self.hide_left);
+        w.write_bool(self.hide_right);
+        w.write_bool(self.hide_back);
         w.write_bool(self.display_near);
         Ok(())
     }
 
     fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
-        let f_visible_left = r.read_bool()?;
-        let f_visible_right = r.read_bool()?;
-        let f_visible_back = r.read_bool()?;
+        let f_hide_left = r.read_bool()?;
+        let f_hide_right = r.read_bool()?;
+        let f_hide_back = r.read_bool()?;
         let f_display_near = r.read_bool()?;
-        Ok(Self { visible_left: f_visible_left, visible_right: f_visible_right, visible_back: f_visible_back, display_near: f_display_near })
+        Ok(Self { hide_left: f_hide_left, hide_right: f_hide_right, hide_back: f_hide_back, display_near: f_display_near })
     }
 }
 
@@ -2421,6 +2421,48 @@ impl Message for CostumeItemUnlockBatchResult {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0267 CancelCREDDOrder (C2S).
+///
+/// Spec: `spec/protocol/0x0267-CancelCREDDOrder.md` (status derived).
+///
+/// Client functions: write `FUN_1400919b0`; sender `FUN_140712400 (CREDDExchangeLib.CancelOrder)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CancelCREDDOrder {
+    /// `+0x00`, written by `FUN_140085170` with the next field; `CancelOrder` always sends 0. The same `(14, 64)` pair codec carries `ChatChannelId` and the character identity (`realm_id`, `character_id`) elsewhere `[unproven]`
+    /// Wire: 14 bits.
+    pub unknown_0: u16,
+    /// `+0x08`; `CancelOrder` always sends 0 `[unproven]`
+    /// Wire: 64 bits.
+    pub unknown_8: u64,
+    /// `+0x10`: the order's 64-bit id, `*(u64 *)(order + 8)` of the `Game.CREDDExchangeOrder` userdata's object
+    /// Wire: 64 bits.
+    pub order_id: u64,
+}
+
+impl Wire for CancelCREDDOrder {
+    const MIN_BITS: usize = 14 + 64 + 64;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.unknown_0 as u64, 14, "CancelCREDDOrder.unknown_0")?;
+        w.put(self.unknown_8, 64);
+        w.put(self.order_id, 64);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_unknown_0 = r.read_bits(14)? as u16;
+        let f_unknown_8 = r.read_bits(64)?;
+        let f_order_id = r.read_bits(64)?;
+        Ok(Self { unknown_0: f_unknown_0, unknown_8: f_unknown_8, order_id: f_order_id })
+    }
+}
+
+impl Message for CancelCREDDOrder {
+    const OPCODE: u16 = 0x0267;
+    const NAME: &'static str = "CancelCREDDOrder";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x0269 RequestCREDDExchangeInfo (C2S).
 ///
 /// Spec: `spec/protocol/0x0269-RequestCREDDExchangeInfo.md` (status derived).
@@ -3829,6 +3871,35 @@ impl Wire for RequestCommodityInfo {
 impl Message for RequestCommodityInfo {
     const OPCODE: u16 = 0x03E6;
     const NAME: &'static str = "RequestCommodityInfo";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x03E7 RequestCREDDHistory (C2S).
+///
+/// Spec: `spec/protocol/0x03E7-RequestCREDDHistory.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_140712490 (CREDDExchangeLib.GetCREDDHistory)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestCREDDHistory {
+}
+
+impl Wire for RequestCREDDHistory {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RequestCREDDHistory {
+    const OPCODE: u16 = 0x03E7;
+    const NAME: &'static str = "RequestCREDDHistory";
     const DIRECTION: Direction = Direction::C2s;
 }
 
@@ -5265,7 +5336,7 @@ impl Message for GuildInfoMessageUpdate {
 /// Client functions: write `FUN_14007e610`; sender `FUN_140584ba0 / FUN_14075bcc0 (GuildLib.Accept), FUN_140584bd0 / FUN_14075bcf0 (GuildLib.Decline)`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GuildInviteRespond {
-    /// `1` to accept the pending guild invitation (`DAT_140c7de28`), `0` to decline (`+0x00`)
+    /// `1` to accept the pending guild invitation, `0` to decline (`+0x00`)
     pub accepted: bool,
 }
 
@@ -5296,19 +5367,19 @@ impl Message for GuildInviteRespond {
 /// Client functions: read `FUN_1400922d0`; handler `FUN_140583a20 (world dispatcher case 0x1403f004a)`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GuildInviteNotify {
-    /// inviting organization's display name (`+0x00`, `FUN_140336a40`, 1st arg to `GuildInvite`)
-    /// Wire: a wide string.
-    pub guild_name: WString,
-    /// inviter's character name (`+0x08`, `FUN_140336a40`, 2nd arg to `GuildInvite`)
+    /// inviter's character name (`+0x00`, `FUN_140336a40`, 2nd arg to `GuildInvite`; the name `GuildLib.PrepareInfractionReportInvite` reports)
     /// Wire: a wide string.
     pub inviter_name: WString,
-    /// inviting guild's flags bitmask (`+0x10`, unpacked into Lua `tFlags` 4th arg to `GuildInvite`, e.g. `bTax`)
+    /// inviting organization's display name (`+0x08`, `FUN_140336a40`, 1st arg to `GuildInvite`; the report's text)
+    /// Wire: a wide string.
+    pub guild_name: WString,
+    /// inviting guild's flags (`+0x10`), unpacked into the 4th `GuildInvite` arg `tFlags` by `FUN_1400fafe0(t, flags, 0x140c39558, 4)`: bit 0 `bTax`, 1 `bRecruiting`, 2 `bMercenary`, 3 `bRename`, each a boolean
     /// Wire: 32 bits.
     pub guild_flags: u32,
     /// `GuildLib.GuildType_*` (`+0x14`: `1` `Guild`, `2` `Circle`, `3` `WarParty`, `4..6` `ArenaTeam_*`, `7` `Community`; 3rd arg to `GuildInvite`)
     /// Wire: 4 bits.
     pub guild_type: u8,
-    /// inviting organization's 64-bit ID (`+0x18`, stored at `DAT_140c7de28` while pending)
+    /// inviting organization's 64-bit ID (`+0x18`, stored at `DAT_140c7de48` as the pending invite)
     /// Wire: 64 bits.
     pub guild_id: u64,
 }
@@ -5317,8 +5388,8 @@ impl Wire for GuildInviteNotify {
     const MIN_BITS: usize = 8 + 8 + 32 + 4 + 64;
 
     fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
-        w.write_wstring(&self.guild_name, "GuildInviteNotify.guild_name")?;
         w.write_wstring(&self.inviter_name, "GuildInviteNotify.inviter_name")?;
+        w.write_wstring(&self.guild_name, "GuildInviteNotify.guild_name")?;
         w.put(self.guild_flags as u64, 32);
         w.write_uint(self.guild_type as u64, 4, "GuildInviteNotify.guild_type")?;
         w.put(self.guild_id, 64);
@@ -5326,12 +5397,12 @@ impl Wire for GuildInviteNotify {
     }
 
     fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
-        let f_guild_name = r.read_wstring("GuildInviteNotify.guild_name")?;
         let f_inviter_name = r.read_wstring("GuildInviteNotify.inviter_name")?;
+        let f_guild_name = r.read_wstring("GuildInviteNotify.guild_name")?;
         let f_guild_flags = r.read_bits(32)? as u32;
         let f_guild_type = r.read_bits(4)? as u8;
         let f_guild_id = r.read_bits(64)?;
-        Ok(Self { guild_name: f_guild_name, inviter_name: f_inviter_name, guild_flags: f_guild_flags, guild_type: f_guild_type, guild_id: f_guild_id })
+        Ok(Self { inviter_name: f_inviter_name, guild_name: f_guild_name, guild_flags: f_guild_flags, guild_type: f_guild_type, guild_id: f_guild_id })
     }
 }
 

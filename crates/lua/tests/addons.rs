@@ -438,6 +438,22 @@ fn global_anchors() {
     assert_eq!(rt.global_anchor(""), None);
 }
 
+/// `Apollo.SetNavTextAnchor` (`FUN_14011be80`): zero points, `{x, y, x, y}` offsets, flag 0x100 / 0x200 for the
+/// truthy flags; numeric strings convert and anything else is 0.
+#[test]
+fn nav_text_anchor() {
+    use openstar_lua::NavTextAnchor;
+    let rt = runtime();
+    assert_eq!(rt.nav_text_anchor(), None);
+    rt.lua().load("Apollo.SetNavTextAnchor(12.7, true, -30, nil)").exec().unwrap();
+    assert_eq!(
+        rt.nav_text_anchor(),
+        Some(NavTextAnchor { points: [0.0; 4], offsets: [12, -30, 12, -30], flags: 0x100 })
+    );
+    rt.lua().load("Apollo.SetNavTextAnchor('7', false, {}, 0)").exec().unwrap();
+    assert_eq!(rt.nav_text_anchor(), Some(NavTextAnchor { points: [0.0; 4], offsets: [7, 0, 7, 0], flags: 0x200 }));
+}
+
 #[test]
 fn strings_cvars_and_keys() {
     let rt = runtime();

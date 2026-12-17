@@ -97,6 +97,7 @@ fn map_regions_are_the_hexes_around_the_events_location() {
     let tables = PublicEventTables {
         events: [(10, false), (11, false), (12, false), (13, false)].into(),
         locations: [(10, 501), (11, 502), (12, 503)].into(),
+        ..Default::default()
     };
     let units =
         Rc::new(Units::new(Formulas::from_rows([])).with_path_data(data).with_public_event_tables(tables));
@@ -149,4 +150,106 @@ fn an_event_is_active_while_joined() {
     assert_eq!(active(), "MultiValue([Boolean(true)])");
     units.apply(&AnyMessage::PublicEventLeave(PublicEventLeave { public_event_id: 667, reason: 0 }));
     assert_eq!(active(), "MultiValue([Boolean(false)])");
+}
+
+mod votes {
+    use super::*;
+    use openstar_lua::openstar_wire::{
+        PublicEventVoteEnd, PublicEventVoteStart, PublicEventVoteSync, PublicEventVoteTallied, PublicEventVoteTally,
+    };
+    use openstar_lua::public_event::{PublicEventTables, VoteRow};
+    use openstar_lua::ClientRequest;
+
+    fn runtime() -> (LuaRuntime, Rc<Units>) {
+        let row = VoteRow {
+            title: "Pick".into(),
+            description: "Which way".into(),
+            options: ["Go left".into(), "".into(), "Go right".into(), "".into(), "".into()],
+            labels: [Some("Left".into()), None, None, None, None],
+            duration_ms: 30000,
+            sprite: String::new(),
+        };
+        let tables = PublicEventTables { votes: [(7, row)].into(), ..Default::default() };
+        let units = Rc::new(Units::new(Formulas::from_rows([])).with_public_event_tables(tables));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(PublicEventLib).unwrap();
+        (rt, units)
+    }
+
+    fn names(units: &Units) -> Vec<String> {
+        units.drain_ui_events().into_iter().map(|e| e.name.to_string()).collect()
+    }
+
+    const ACTIVE: &str = "require 'PublicEvent' local v = PublicEvent.GetActiveVote() if not v then return nil end \
+        local o = {} for _, x in ipairs(v.arOptions) do \
+        o[#o + 1] = x.nChoice .. ':' .. x.strChoiceDescription .. ':' .. tostring(x.strLabel) .. ':' .. x.nTally end \
+        return v.strTitle, v.strDescription, v.fTimeRemaining, table.concat(o, ',')";
+
+    #[test]
+    fn a_started_vote_is_active_and_votable() {
+        let (rt, units) = runtime();
+        assert_eq!(format!("{:?}", rt.eval("t", ACTIVE).unwrap()), "MultiValue([Nil])");
+        units.set_clock(1000);
+        let start = PublicEventVoteStart { public_event_id: 3, vote_id: 7, vote_context_id: 9 };
+        units.apply(&AnyMessage::PublicEventVoteStart(start.clone()));
+        // A second start for the same vote is ignored; a row the table lacks adds nothing.
+        units.apply(&AnyMessage::PublicEventVoteStart(start));
+        units.apply(&AnyMessage::PublicEventVoteStart(PublicEventVoteStart { vote_id: 8, ..Default::default() }));
+        assert_eq!(names(&units), ["PublicEventInitiateVote"]);
+        units.set_clock(11000);
+        let r = rt.eval("t", ACTIVE).unwrap();
+        assert_eq!(
+            format!("{r:?}"),
+            "MultiValue([String(\"Pick\"), String(\"Which way\"), Integer(20), \
+             String(\"0:Go left:Left:0,2:Go right:nil:0\")])"
+        );
+        assert_eq!(format!("{:?}", rt.eval("t", "return PublicEvent.CanVote()").unwrap()), "MultiValue([Boolean(true)])");
+
+        // Choice 1 has no description: nothing is sent and the vote stays votable.
+        rt.eval("t", "PublicEvent.CastVote(1)").unwrap();
+        assert!(units.drain_requests().is_empty());
+        rt.eval("t", "PublicEvent.CastVote(2)").unwrap();
+        let sent = units.drain_requests();
+        assert!(matches!(
+            sent.as_slice(),
+            [ClientRequest::PublicEventCastVote(m)]
+                if (m.public_event_id, m.vote_id, m.vote_context_id, m.choice_index) == (3, 7, 9, 2)
+        ));
+        assert_eq!(format!("{:?}", rt.eval("t", "return PublicEvent.CanVote()").unwrap()), "MultiValue([Boolean(false)])");
+    }
+
+    #[test]
+    fn tallies_and_the_end_fire_for_the_front_vote() {
+        let (rt, units) = runtime();
+        units.set_clock(50000);
+        let sync = PublicEventVoteSync {
+            public_event_id: 3,
+            vote_id: 7,
+            vote_context_id: 9,
+            tallies: vec![
+                PublicEventVoteTally { choice_index: 2, vote_count: 4 },
+                PublicEventVoteTally { choice_index: 2, vote_count: 9 },
+            ],
+            can_vote: false,
+            elapsed_time_ms: 25000,
+        };
+        units.apply(&AnyMessage::PublicEventVoteSync(sync));
+        assert_eq!(names(&units), ["PublicEventInitiateVote"]);
+        assert!(!units.public_event_votes()[0].can_vote);
+        let tallied = PublicEventVoteTallied { public_event_id: 3, vote_id: 7, choice_index: 2 };
+        units.apply(&AnyMessage::PublicEventVoteTallied(tallied.clone()));
+        // A tally for a vote not listed changes nothing and fires nothing.
+        units.apply(&AnyMessage::PublicEventVoteTallied(PublicEventVoteTallied { public_event_id: 4, ..tallied }));
+        assert_eq!(names(&units), ["PublicEventVoteTallied"]);
+        let r = rt.eval("t", ACTIVE).unwrap();
+        assert!(format!("{r:?}").contains("Integer(5), String(\"0:Go left:Left:0,2:Go right:nil:5\")"), "{r:?}");
+
+        units.apply(&AnyMessage::PublicEventVoteEnd(PublicEventVoteEnd { public_event_id: 3, vote_id: 7, winning_choice: 2 }));
+        let events = units.drain_ui_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name, "PublicEventVoteEnded");
+        assert!(units.public_event_votes().is_empty());
+        assert_eq!(format!("{:?}", rt.eval("t", ACTIVE).unwrap()), "MultiValue([Nil])");
+    }
 }

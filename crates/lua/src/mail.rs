@@ -17,9 +17,13 @@
 //!   [`Units::mark_mails_read`].
 //! - `TakeAllAttachmentsFromMultipleMessages` (`FUN_1406b56f0` → `FUN_14062aa70`): sends 0x0125 for the listed
 //!   mails; see [`Units::take_all_attachments`].
+//! - `DeleteMultipleMessages` (`FUN_1406b53a0` → `FUN_14062ad80`): sends 0x011E for the listed mails; see
+//!   [`delete_multiple`] and [`Units::delete_mails`].
+//! - `GetItemFromInventoryId` (`FUN_1406b46d0`): the player's item at an inventory id; see [`item_from_inventory_id`].
 //!
 //! - `GetSubjectCharacterLimit` (`0x1406b4f10`) 49, `GetRealmCharacterLimit` (`0x1406b4eb0`) 50,
-//!   `GetNameCharacterLimit` (`0x1406b4e80`) 32 and `GetMessageCharacterLimit` (`0x1406b4ee0`) 499: constants.
+//!   `GetNameCharacterLimit` (`0x1406b4e80`) 32, `GetMessageCharacterLimit` (`0x1406b4ee0`) 499 and
+//!   `GetAttachmentMaxCount` (`0x1406b4f40`) 10: constants.
 //!
 //! Not yet: `GetMessageInfo` (`FUN_1406b43c0` → `FUN_1406b33f0`) and the other message methods, the `AvailableMail`
 //! / `UnavailableMail` events, 0x05A2 / 0x05A8, the per-tick nearest-mailbox search (`FUN_14062a160`, which needs
@@ -28,6 +32,7 @@
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, MailEntry};
 
+use crate::item::{LuaItem, LOOKUP_LOCATIONS};
 use crate::module::ApiModule;
 use crate::money::Money;
 use crate::reward_rotation::SendLimit;
@@ -178,6 +183,31 @@ impl Units {
         self.push_request(ClientRequest::MailTakeAll(openstar_wire::MailTakeAll { mail_ids: taken, mailbox_unit_id }));
     }
 
+    /// `FUN_14062ad80` (`spec/protocol/0x011E-MailDeleteRequest.md`): asks the server to delete the mails `ids` names.
+    ///
+    /// The rate limit is passed first (`MailResult(64)`, `Mail_Busy`, when it drops the request, and nothing else
+    /// happens). The ids are then taken once each, in order, keeping those in the inbox (`FUN_140629af0`), and one
+    /// 0x011E carries them; with none kept nothing is sent. The inbox is not changed: 0x05A7 MailRemoved takes the
+    /// mails out when the server answers.
+    pub fn delete_mails(&self, ids: &[u64]) {
+        let now = self.clock();
+        if !self.mail.borrow_mut().limit.allow(now) {
+            self.fire("MailResult", vec![EventArg::Int(MAIL_BUSY)]);
+            return;
+        }
+        let inbox = self.mail.borrow();
+        let mut kept: Vec<u64> = Vec::new();
+        for &id in ids {
+            if !kept.contains(&id) && inbox.position(id).is_ok() {
+                kept.push(id);
+            }
+        }
+        drop(inbox);
+        if !kept.is_empty() {
+            self.push_request(ClientRequest::MailDelete(openstar_wire::MailDelete { mail_ids: kept }));
+        }
+    }
+
     /// 0x05A3 / 0x05A7; returns whether `msg` was one of them.
     pub(crate) fn apply_mail(&self, msg: &AnyMessage) -> bool {
         let mut inbox = self.mail.borrow_mut();
@@ -283,6 +313,58 @@ fn take_all_multiple(lua: &Lua, list: &Value) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `MailSystemLib.DeleteMultipleMessages(arMail)` (`FUN_1406b53a0`): the ids of the `Game.MailSystem` objects in the
+/// table's array part (keys 1, 2, ... until nil, `FUN_1400fa090` / `FUN_1400fcba0` / `FUN_1400fb8d0`), handed to
+/// [`Units::delete_mails`].
+///
+/// An element that is not a message object (`FUN_140056ab0(L, -1, "Game.MailSystem")`) or holds mail id 0 aborts the
+/// whole call: nothing is sent, no event fires and the rate limit is not consumed. An argument that is not a table,
+/// or an empty list, never reaches `FUN_14062ad80` either.
+fn delete_multiple(lua: &Lua, list: &Value) -> mlua::Result<()> {
+    let Value::Table(t) = list else { return Ok(()) };
+    let mut ids = Vec::new();
+    for v in t.clone().sequence_values::<Value>() {
+        match mail_of(&v?) {
+            Some(LuaMail(id)) if id != 0 => ids.push(id),
+            _ => return Ok(()),
+        }
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    if let Some(u) = units(lua) {
+        u.delete_mails(&ids);
+    }
+    Ok(())
+}
+
+/// `MailSystemLib.GetItemFromInventoryId(nInventoryId)` (`FUN_1406b46d0`): the player's item at an inventory id
+/// (`location << 8 | slot`).
+///
+/// Any non-nil argument is read as an integer (`FUN_140056d60`; what is not a number reads 0), no argument as
+/// 0xffffffff. Unless the id is 0xffffffff, or the location is 0 and the slot is 0x1f or more, the item there in the
+/// world's containers (`FUN_1403ac780(world + 0xa0, ...)`, locations 0, 1, 2, 10, 5, 8, 9) is pushed as a
+/// `Game.ItemData` (`FUN_140415d60`), nil when there is none; otherwise nothing is returned.
+///
+/// **PROVISIONAL:** with no item `FUN_140415d60` is taken to push nil, as `Item.GetItemFromInventoryLoc` does here.
+fn item_from_inventory_id(lua: &Lua, arg: Option<Value>) -> mlua::Result<MultiValue> {
+    let id = match arg {
+        Some(Value::Nil) | None => u32::MAX,
+        Some(v) => number(lua, &v) as i64 as u32,
+    };
+    let (location, slot) = ((id >> 8) & 0xff, id & 0xff);
+    if id == u32::MAX || (location == 0 && slot >= 0x1f) {
+        return Ok(MultiValue::new());
+    }
+    let location = location as u16;
+    let item = LOOKUP_LOCATIONS
+        .contains(&location)
+        .then(|| units(lua).and_then(|u| u.item_at(location, slot)))
+        .flatten()
+        .map(|i| LuaItem::Instance(i.guid));
+    Ok(MultiValue::from_vec(vec![lua.pack(item)?]))
+}
+
 /// `unit_kind` 12, a mailbox (`Creature2.CreationTypeEnum` 12, `spec/rules/creature-presentation.md`).
 const MAILBOX_KIND: u32 = 12;
 /// `GameFormula.tbl` row whose `datafloat0` is the mailbox range (`+0x18`), 50 without the row.
@@ -312,7 +394,7 @@ const SEND_COST_ATTACHMENTS_SPEED_1: u32 = 0x35e;
 const SEND_COST_ATTACHMENTS_SPEED_2: u32 = 0x35f;
 /// `dataint0` (base) and `dataint01` (per item) without the row.
 const MISSING_SEND_COST: u32 = 50;
-/// At most this many attachments are read from the table.
+/// At most this many attachments are read from the table; also `GetAttachmentMaxCount` (`0x1406b4f40`, 10.0).
 const MAX_ATTACHMENTS: usize = 10;
 
 /// `FUN_1403e0370`: the row a mail's cost comes from.
@@ -395,6 +477,7 @@ impl ApiModule for MailSystemLib {
             ("GetRealmCharacterLimit", 50),
             ("GetNameCharacterLimit", 32),
             ("GetMessageCharacterLimit", 499),
+            ("GetAttachmentMaxCount", MAX_ATTACHMENTS as i64),
         ] {
             t.set(name, lua.create_function(move |_, ()| Ok(limit))?)?;
         }
@@ -409,6 +492,11 @@ impl ApiModule for MailSystemLib {
         t.set(
             "TakeAllAttachmentsFromMultipleMessages",
             lua.create_function(|lua, list: Value| take_all_multiple(lua, &list))?,
+        )?;
+        t.set("DeleteMultipleMessages", lua.create_function(|lua, list: Value| delete_multiple(lua, &list))?)?;
+        t.set(
+            "GetItemFromInventoryId",
+            lua.create_function(|lua, arg: Option<Value>| item_from_inventory_id(lua, arg))?,
         )?;
         t.set(
             "IsThereUnreadMail",

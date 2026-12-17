@@ -131,3 +131,15 @@ fn session_info() {
         ["Boolean(true)", "String(\"Stab\")", "String(\"Bezgelor\")", "Integer(990)"]
     );
 }
+
+#[test]
+fn the_frame_rate_is_the_hosts() {
+    let units = std::rc::Rc::new(openstar_lua::Units::new(openstar_lua::openstar_rules::Formulas::from_rows([])));
+    let mut rt = openstar_lua::LuaRuntime::new().unwrap();
+    rt.attach_units(std::rc::Rc::clone(&units));
+    rt.register(openstar_lua::GameLib::new(std::rc::Rc::new(openstar_lua::GameInfo::default()))).unwrap();
+    let fps = |rt: &openstar_lua::LuaRuntime| format!("{:?}", rt.eval("t", "return require('GameLib').GetFrameRate()").unwrap());
+    assert_eq!(fps(&rt), "MultiValue([Integer(0)])");
+    units.set_frame_rate(59.5);
+    assert_eq!(fps(&rt), "MultiValue([Number(59.5)])");
+}

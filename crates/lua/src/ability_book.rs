@@ -15,6 +15,25 @@
 //!   (`FUN_1403acd90` -> `FUN_1405a5b90`) are not applied.
 //! - The texts are given raw; the client passes the descriptions through `FUN_1400b7660`.
 //!
+//! `GetEldanAugmentationData(eSpec)` (`FUN_1407490e0` -> `FUN_1403ce4a0`): nil with no player or `eSpec` outside
+//! 1..4, else `{tCategories, tAugments}` for that spec ([`Units::eldan_augmentation_data`]):
+//! - `tAugments`, the player class's `EldanAugmentation` rows in id order (0x17 with no player unit): `nId`,
+//!   `eEldanAvailability`, `bIsCached` (staged, `world + 0x6EB0`, and not committed in the spec), `nPowerCost`,
+//!   `nItemIdUnlock`, `bUnlocked` (no `item2IdUnlock`, or among 0x025E's unlocked AMPs), `nEldanAugmentationIdRequired`,
+//!   `bRequiredOkay` (none, or the required AMP in the spec), `nDisplayRow`, `nDisplayColumn`, `nCategoryId`,
+//!   `nCategoryTier` (`categoryTier` + 1), `nSpellIdAugment`, `strTitle`, `strDescription`. An AMP in the spec
+//!   (committed in it, or staged when it is the current spec) is `Activated` (3), else an unlocked one is
+//!   `Inactivated` (2) when its tier is open in its category and `Inaccessible` (1) when not, a locked one
+//!   `Unavailable` (0).
+//! - `tCategories`, the categories 4, 2, 6, 1, 5, 3 in that order: `nId`, `strName`, `fPowerInCategory` (the
+//!   `powerCost` of the spec's AMPs in it; a hybrid category's AMPs put `GameFormula` 942 `datafloat01` of it in each
+//!   of its two), `nHighestTierUnlocked` (1 to 3: 3 when the tier-3 power of each of its tier-2 categories reaches
+//!   its `tier3CostAmount`, 2 when the tier-2 power reaches `tier2CostAmount`, else 1), `nCategoriesToUnlock` (1, 2
+//!   for a hybrid) and `tUnlockedCategories` (`nUnlockCategoryId`, `nTier2Amount`, `nTier3Amount` each). A plain
+//!   category's AMPs of every tier count toward both gates; a hybrid one's from their tier on.
+//! **PROVISIONAL**: the client falls back to the `spell4IdAugment` spell's name and description for an empty title
+//! or tooltip; every row of build 16042 has both, so that is not modelled.
+//!
 //! The AMP respec natives (state and cost in `crate::ability`):
 //! - `GetEldanAugmentationRespecCost(eType, nId)` (`FUN_140749450`): `false` with no player or `eType >= 3`, else
 //!   the cost `FUN_1403d16c0` (`GameFormula` 1118 and 1190 over the current spec's committed AMPs).
@@ -41,9 +60,23 @@
 //!   `CodeEnumLimitedActionSetResult` (`FUN_1403d1b10` / `FUN_1403d02a0`): `Ok` (1) keeps it and fires
 //!   `CharacterEldanAugmentationsUpdated`, anything else unstages it.
 //!
+//! Turning abilities on and off:
+//! - `ActivateSpell(nBaseId, bActive)` (`FUN_140748190`): `false` with no player or the controlled unit (`world +
+//!   0x6490`) in combat (none passes); then [`activate_spell`]: the tier-1 spell must have one of the tags 1, 2, 7.
+//!   Off (`bActive` nil or false) needs the ability active in the current spec, on needs it not active there, the
+//!   tier's level requirement and the training cost within the credits; either sends 0x017A ActivateToggledSpell
+//!   and returns nothing. Anything else is `false`.
+//! - `CheckSpellActivateRequirements(nBaseId, nTier)` (`FUN_140747a80`): see [`activate_requirements`]. The class
+//!   spell level is `SpellLevel.tbl` (`characterLevel`, `prerequisiteId`), its prerequisite goes through
+//!   [`Units::check_prerequisite`] (a condition not built there fails) and its failure text is
+//!   `Prerequisite.localizedTextIdFailure`'s.
+//!
 //! **PROVISIONAL**: `FUN_1403bb8d0` (`GameFormula` 1054 `dataint0` non-zero and found among the player's
-//! `+0x15C0` entries, likely an active spell or buff) is taken as false. In `UpdateSpellTier`, the tier's level
-//! requirement (`FUN_1403bb040`) is taken as met and the player's override spells (`FUN_1403acd90`) are not applied.
+//! `+0x15C0` entries, likely an active spell or buff) is taken as false. In `UpdateSpellTier` and `ActivateSpell`,
+//! the tier's level requirement (`FUN_1403bb040`) is taken as met and the player's override spells (`FUN_1403acd90`)
+//! are not applied. In `CheckSpellActivateRequirements`, the level per tier index (`DAT_140c65b70 + 0x4f0`) is
+//! untraced and taken as 0 for the eleven tiers, the path level a tier needs (`FUN_140491e90`) is not modelled and
+//! taken as 0, and the Prerequisite row's `+0x38` is taken to be `localizedTextIdFailure`.
 
 use mlua::{IntoLuaMulti, Lua, MultiValue, Table, Value};
 
@@ -135,6 +168,18 @@ impl ApiModule for AbilityBookLib {
                     return Ok(Value::Nil);
                 };
                 Ok(entry(lua, &u, base_id, &tiers, int(&tag))?.map_or(Value::Nil, Value::Table))
+            })?,
+        )?;
+        // FUN_1407490e0: nil with no player or a spec outside 1..4, else FUN_1403ce4a0's tables for it.
+        t.set(
+            "GetEldanAugmentationData",
+            lua.create_function(|lua, spec: Value| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(Value::Nil) };
+                let spec = int_arg(lua, spec, 0, "GetEldanAugmentationData")?;
+                if !(1..=SPECS as i32).contains(&spec) {
+                    return Ok(Value::Nil);
+                }
+                Ok(Value::Table(eldan_augmentation_data(lua, &u, (spec - 1) as u8)?))
             })?,
         )?;
         // `0x140748e60`: the current spec (`world + 0x6DEC`, from 0x025E and 0x0175) plus one.
@@ -270,9 +315,104 @@ impl ApiModule for AbilityBookLib {
                 Ok(Value::Integer(i64::from(u.update_amp_spec(id))))
             })?,
         )?;
+        // FUN_140748190: the guard first (no controlled unit passes), then the arguments; see [`activate_spell`].
+        t.set(
+            "ActivateSpell",
+            lua.create_function(|lua, (base, active): (Value, Value)| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return false.into_lua_multi(lua) };
+                if u.controlled_unit().and_then(|c| u.get(c)).is_some_and(|c| c.in_combat) {
+                    return false.into_lua_multi(lua);
+                }
+                let base = int_arg(lua, base, 0, "ActivateSpell")? as u32;
+                let active = !matches!(active, Value::Nil | Value::Boolean(false));
+                if activate_spell(&u, base, active) { Ok(MultiValue::new()) } else { false.into_lua_multi(lua) }
+            })?,
+        )?;
+        // FUN_140747a80: both arguments read as integers; see [`activate_requirements`].
+        t.set(
+            "CheckSpellActivateRequirements",
+            lua.create_function(|lua, (base, tier): (Value, Value)| {
+                let base = int_arg(lua, base, 0, "CheckSpellActivateRequirements")? as u32;
+                let tier = int_arg(lua, tier, 0, "CheckSpellActivateRequirements")?;
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                activate_requirements(lua, &u, base, tier)
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "AbilityBook")?;
         Ok(t)
     }
+}
+
+/// `Spell.CodeEnumSpellTag.Path`: a path ability, which `CheckSpellActivateRequirements` checks the path level of.
+const TAG_PATH: u32 = 3;
+
+/// `ActivateSpell`'s body after its guard (`FUN_140748190`): whether it sent 0x017A. The tier-1 spell
+/// (`FUN_1407a1440(base, 1)`, then `FUN_1403acd90`) must have one of the tags 1, 2, 7 (`FUN_1404823c0`). Turning an
+/// ability off needs it active in the current spec (`FUN_1403bb170`); turning it on needs it not active there, the
+/// tier's level requirement (`FUN_1403bb040`, **PROVISIONAL**: taken as met, as in `UpdateSpellTier`) and the
+/// spell's training cost (descriptor `+0x190`, `Spell4.trainingCost`) within the credits (`world + 0x15F8`).
+fn activate_spell(u: &Units, base: u32, active: bool) -> bool {
+    let Some(spell) = u.spells.spell4_for(base, 1).and_then(|id| u.spells.get(id)) else { return false };
+    if !spell.cooldown_reducible() {
+        return false;
+    }
+    let in_spec = known_in_current_spec(u, base);
+    let send = if active {
+        !in_spec && u64::from(spell.training_cost) <= u.wallet().currency(1)
+    } else {
+        in_spec
+    };
+    if send {
+        u.push_request(crate::unit::ClientRequest::ActivateToggledSpell(openstar_wire::ActivateToggledSpell {
+            spell_or_slot_id: base,
+            activate: active,
+        }));
+    }
+    send
+}
+
+/// `DAT_140c65b70 + 0x4f0`: the character level each spell tier index (descriptor byte `+8`) needs; an index of 11
+/// or more needs `0xffffffff`. **PROVISIONAL**: the table's source is not traced, so the eleven entries are taken as
+/// 0, matching the tier level requirement `UpdateSpellTier` / `ActivateSpell` take as met.
+fn tier_level(tier: u8) -> u32 {
+    if tier < 11 { 0 } else { u32::MAX }
+}
+
+/// `CheckSpellActivateRequirements(nBaseId, nTier)` (`FUN_140747a80`): nil for base 0, with no player unit, or when
+/// the ability has no spell at the tier (`FUN_1407a1440`, `FUN_1403acd90`); else a table of `strPrereqFailure` (only
+/// when the prerequisite fails), `bPrereq`, `bLevelReq`, `bTierLevelReq` and `bPathLevelReq`.
+fn activate_requirements(lua: &Lua, u: &Units, base: u32, tier: i32) -> mlua::Result<Value> {
+    let Some((player, unit)) = u.player().and_then(|p| u.get(p).map(|unit| (p, unit))).filter(|_| base != 0) else {
+        return Ok(Value::Nil);
+    };
+    let Some(spell4) = u8::try_from(tier).ok().and_then(|t| u.spells.spell4_for(base, t)) else {
+        return Ok(Value::Nil);
+    };
+    let Some(spell) = u.spells.get(spell4) else { return Ok(Value::Nil) };
+    let level = unit.level;
+    // FUN_1407a1630: the player's class's `SpellLevel` row for the spell (classes below 0x17).
+    let entry = (unit.class_id < 23).then(|| u.spells.spell_level(unit.class_id, spell4)).flatten();
+    let t = lua.create_table()?;
+    let prereq = entry.map_or(0, |(_, p)| p);
+    // The prerequisite checker (`DAT_140c659a0` vtable `+0x18`, [`Units::check_prerequisite`]); a condition not
+    // built here fails.
+    let prereq_ok = prereq == 0 || u.check_prerequisite(player, prereq) == Some(true);
+    if !prereq_ok {
+        t.set("strPrereqFailure", u.prerequisite_failure_text(prereq))?;
+    }
+    t.set("bPrereq", prereq_ok)?;
+    t.set("bLevelReq", entry.is_none_or(|(l, _)| l <= level))?;
+    t.set("bTierLevelReq", tier_level(spell.tier) <= level)?;
+    // A path ability: the path level the tier needs against the player's path level (`FUN_14047c450`).
+    let path_ok = !spell.tags.contains(&TAG_PATH) || path_level_required(spell4, tier) <= u.unit_path_level(player);
+    t.set("bPathLevelReq", path_ok)?;
+    Ok(Value::Table(t))
+}
+
+/// `FUN_140491e90(desc, tier)`: the path level a path ability's tier needs, from a map at `DAT_140c65968 + 0x170`
+/// (the entry's `+0x24`, 0 when absent). **PROVISIONAL**: the map is not modelled, so every tier needs 0.
+fn path_level_required(_spell4: u32, _tier: i32) -> u32 {
+    0
 }
 
 /// A player unit (world `+0x78`) out of combat (unit `+0x2ac`), and `FUN_1403bb8d0` false (**PROVISIONAL**, see
@@ -284,6 +424,54 @@ fn player_may_respec(u: &Units) -> bool {
 /// Whether the controlled unit (`world + 0x6490`) is in combat; with none, it counts as in combat.
 fn controlled_in_combat(u: &Units) -> bool {
     u.controlled_unit().and_then(|c| u.get(c).map(|c| c.in_combat)).unwrap_or(true)
+}
+
+/// `FUN_1403ce4a0`'s table: `tCategories` and `tAugments`, both arrays.
+fn eldan_augmentation_data(lua: &Lua, u: &Units, spec: u8) -> mlua::Result<Table> {
+    let (categories, amps) = u.eldan_augmentation_data(spec);
+    let out = lua.create_table()?;
+    let list = lua.create_table()?;
+    for c in categories {
+        let e = lua.create_table()?;
+        e.set("nId", c.id)?;
+        e.set("strName", c.name)?;
+        e.set("fPowerInCategory", f64::from(c.power))?;
+        e.set("nHighestTierUnlocked", c.highest_tier)?;
+        e.set("nCategoriesToUnlock", c.unlocks.len())?;
+        let unlocks = lua.create_table()?;
+        for (category, tier2, tier3) in c.unlocks {
+            let x = lua.create_table()?;
+            x.set("nUnlockCategoryId", category)?;
+            x.set("nTier2Amount", tier2)?;
+            x.set("nTier3Amount", tier3)?;
+            unlocks.raw_push(x)?;
+        }
+        e.set("tUnlockedCategories", unlocks)?;
+        list.raw_push(e)?;
+    }
+    out.set("tCategories", list)?;
+    let list = lua.create_table()?;
+    for a in amps {
+        let e = lua.create_table()?;
+        e.set("nId", a.id)?;
+        e.set("eEldanAvailability", a.availability)?;
+        e.set("bIsCached", a.cached)?;
+        e.set("nPowerCost", a.power_cost)?;
+        e.set("nItemIdUnlock", a.item_id_unlock)?;
+        e.set("bUnlocked", a.unlocked)?;
+        e.set("nEldanAugmentationIdRequired", a.required_id)?;
+        e.set("bRequiredOkay", a.required_ok)?;
+        e.set("nDisplayRow", a.display_row)?;
+        e.set("nDisplayColumn", a.display_column)?;
+        e.set("nCategoryId", a.category_id)?;
+        e.set("nCategoryTier", a.category_tier)?;
+        e.set("nSpellIdAugment", a.spell4_id)?;
+        e.set("strTitle", a.title)?;
+        e.set("strDescription", a.description)?;
+        list.raw_push(e)?;
+    }
+    out.set("tAugments", list)?;
+    Ok(out)
 }
 
 /// The LAS guard of `UpdateSpellTier` / `UpdateEldanAugmentationSpec`: a player unit (world `+0x78`), the controlled

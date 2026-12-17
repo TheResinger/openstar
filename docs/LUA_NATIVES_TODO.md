@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 775 of 1006 library natives built; 644 of the 730 the stock addons name.
+**Coverage:** 863 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -20,69 +20,19 @@ The unbuilt natives the stock addons name most often.
 
 | Native | Client | Uses | Addons |
 |---|---|---|---|
-| `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
-| `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
-| `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
-| `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
-| `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
-| `CraftingLib.CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
-| `CraftingLib.GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
-| `CraftingLib.GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
-| `CraftingLib.GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
-| `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
-| `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
-| `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
-| `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
-| `HousingLib.ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
-| `HousingLib.ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
-| `PublicEvent.GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
-| `AbilityBook.ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
-| `AbilityBook.CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
-| `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
-| `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
-| `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
-| `CREDDExchangeLib.GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
-| `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
-| `CraftingLib.GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
-| `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
-| `CraftingLib.GetTradeskillTalentRespecCost` | `FUN_14059aaa0` | 1 | Tradeskills |
-| `CraftingLib.GetTradeskillTalents` | `FUN_14059a060` | 1 | Tradeskills |
-| `CraftingLib.IsAtMasterCraftsman` | `FUN_14059b230` | 1 | Crafting |
-| `CraftingLib.PickTradeskillTalent` | `FUN_14059a900` | 1 | Tradeskills |
-| `CraftingLib.ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
-| `CraftingLib.ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
-| `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
-| `GameLib.GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
-| `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
-| `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
-| `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
-| `GameLib.ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
-| `GameLib.ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
-| `GameLib.ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
-| `GuildLib.PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
-| `HazardsLib.GetHazardDisplayString` | `FUN_140754ce0` | 1 | Hazards |
-| `HousingLib.AddItemToCrate` | `FUN_140733280` | 1 | Housing |
-| `HousingLib.CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
-| `HousingLib.CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
-| `HousingLib.CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
-| `HousingLib.CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
-| `HousingLib.CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
-| `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
-| `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
-| `HousingLib.GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
 
 ---
 
 ## By library
 
-### AbilityBook  (18/24 built)
+### AbilityBook  (21/24 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `GetAbilitiesList` | `FUN_1407478d0` | 13 | Abilities, AbilityVendor, NonCombatSpellbook, PathFrame, RecallFrame |
 | [x] | `GetAbilityInfo` | `FUN_140747990` | 5 | Abilities, PrimalMatrix, ToolTips |
-| [ ] | `CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
-| [ ] | `ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
+| [x] | `CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
+| [x] | `ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | [x] | `UpdateSpellTier` | `FUN_140748390` | 4 | Abilities |
 | [x] | `ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
 | [x] | `IsLASChangeActive` | `FUN_1407486a0` |  |  |
@@ -97,7 +47,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetAvailablePower` | `FUN_140748f40` | 5 | Abilities, AbilityAMPs, AbilityVendor |
 | [x] | `GetAvailableLockedInPower` | `FUN_140748f80` | 1 | AbilityAMPs |
 | [ ] | `GetEldanAugmentationResetData` | `FUN_140748fc0` |  |  |
-| [ ] | `GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
+| [x] | `GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | [x] | `CommitEldanAugmentationSpec` | `FUN_1407492b0` | 1 | AbilityVendor |
 | [x] | `RespecEldanAugmentations` | `FUN_140749330` | 4 | AbilityAMPs |
 | [x] | `GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
@@ -147,7 +97,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140693150` |  |  |
 
-### AchievementsLib  (7/13 built)
+### AchievementsLib  (9/13 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -158,8 +108,8 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetAchievementZones` | `FUN_14074d6e0` |  |  |
 | [ ] | `GetTradeskillAchievements` | `FUN_14074e150` |  |  |
 | [x] | `GetAchievementCategoryTree` | `FUN_14074e4f0` | 2 | Achievements |
-| [ ] | `GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
-| [ ] | `GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
+| [x] | `GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
+| [x] | `GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | [x] | `GetAchievementPoints` | `FUN_14074fe60` | 3 | Achievements |
 | [x] | `GetGuildAchievementPoints` | `FUN_14074feb0` | 1 | Achievements |
 | [x] | `GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |
@@ -173,7 +123,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RequestActionSetChanges` | `FUN_1407580e0` | 2 | Abilities, PathFrame |
 | [x] | `GetCurrentActionSet` | `FUN_140758510` | 3 | Abilities, PathFrame |
 
-### AlienFxLib  (2/11 built)
+### AlienFxLib  (3/11 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -187,9 +137,9 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetLightLocation` | `FUN_1404e9a00` |  |  |
 | [ ] | `GetLightColor` | `FUN_1404e9c70` |  |  |
 | [ ] | `SetLightColor` | `FUN_1404e9dd0` |  |  |
-| [ ] | `SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
+| [x] | `SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 
-### Apollo  (46/70 built)
+### Apollo  (48/70 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -206,7 +156,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `StartTimer` | `FUN_14011b4f0` | 66 | Communities, GroupFrame, Housing, Inventory, Macros, MarketplaceCREDD, +24 |
 | [x] | `StopTimer` | `FUN_14011b450` | 127 | Communities, GroupFrame, GuildRegistration, HUDAlerts, Housing, InstanceSettings, +32 |
 | [x] | `RegisterTimerHandler` | `FUN_14011b160` | 91 | ClassResources, Communities, FloatText, GroupFrame, GuildRegistration, HUDAlerts, +39 |
-| [ ] | `ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
+| [x] | `ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
 | [x] | `LoadSprites` | `FUN_14011c970` | 4 | Dialog, FloatText, NCCB |
 | [ ] | `LoadTemplates` | `FUN_14011cba0` |  |  |
 | [ ] | `LoadAnimations` | `FUN_14011cd50` |  |  |
@@ -229,7 +179,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetMouse` | `FUN_14011c6b0` | 13 | Challenges, ContextMenuItem, ContextMenuPlayer, Costumes, Inventory, ObjectiveTracker, +4 |
 | [x] | `GetDisplaySize` | `FUN_14011c3f0` | 14 | ActionBarShortcut, ContextMenuPlayer, Dialog, ErrorDialog, Mail, MatchMaker, +3 |
 | [x] | `GetScreenSize` | `FUN_14011bd90` |  |  |
-| [ ] | `SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
+| [x] | `SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
 | [x] | `CloseEscapableWindows` | `FUN_14011c830` |  |  |
 | [x] | `FindWindowByName` | `FUN_14011c8c0` |  |  |
 | [x] | `SetGlobalAnchor` | `FUN_14011f020` | 8 | CastBar, ClassResources |
@@ -278,21 +228,21 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `GetAttributeMilestoneInfo` | `FUN_140758ce0` |  |  |
 
-### CREDDExchangeLib  (1/3 built)
+### CREDDExchangeLib  (3/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `RequestExchangeInfo` | `FUN_1407123c0` | 5 | MarketplaceCREDD, MarketplaceListings |
-| [ ] | `CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
-| [ ] | `GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
+| [x] | `CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
+| [x] | `GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
 
-### CREDDExchangeOrder  (1/3 built)
+### CREDDExchangeOrder  (3/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406f2430` |  |  |
-| [ ] | `newBuyOrder` | `FUN_1406f1e00` |  |  |
-| [ ] | `newSellOrder` | `FUN_1406f1e50` |  |  |
+| [x] | `newBuyOrder` | `FUN_1406f1e00` |  |  |
+| [x] | `newSellOrder` | `FUN_1406f1e50` |  |  |
 
 ### CSIsLib  (7/7 built)
 
@@ -451,7 +401,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14073f300` |  |  |
 
-### CostumesLib  (8/9 built)
+### CostumesLib  (9/9 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -463,9 +413,9 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetCostume` | `FUN_1407633f0` | 6 | Character, CharacterCustomization, Costumes |
 | [x] | `GetUnlockedSlotItems` | `FUN_140763490` | 4 | Costumes |
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
-| [ ] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
+| [x] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 
-### CraftingLib  (24/39 built)
+### CraftingLib  (37/39 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -473,7 +423,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetTradeskillInfo` | `FUN_140592910` | 17 | CraftingGrid, CraftingResume, CraftingSummaryScreen, MiniMap, TradeskillTrainer, Tradeskills |
 | [x] | `GetTradeskillTierXp` | `FUN_140593cb0` |  |  |
 | [x] | `LearnTradeskill` | `FUN_140593db0` | 2 | TradeskillTrainer |
-| [ ] | `GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
+| [x] | `GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
 | [x] | `GetRunecraftingSchematicFilters` | `FUN_140594980` | 2 | Runecrafting |
 | [x] | `GetRuneSetSchematicFilters` | `FUN_140595cb0` | 1 | Runecrafting |
 | [x] | `GetRunecraftingSchematicList` | `FUN_140596fb0` | 1 | Runecrafting |
@@ -485,25 +435,25 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetSchematicInfo` | `FUN_140599010` | 30 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, Runecrafting, +1 |
 | [x] | `GetValidRuneItems` | `FUN_14059ccb0` | 1 | Runecrafting |
 | [x] | `GetItemsWithRuneSlots` | `FUN_14059c9e0` |  |  |
-| [ ] | `GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
+| [x] | `GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
 | [x] | `GetAvailablePowerCores` | `FUN_14059c630` | 5 | Crafting, Tradeskills |
 | [x] | `CraftItem` | `FUN_14059bb20` | 5 | Crafting, CraftingGrid, MasterCraftsman, Runecrafting, Tradeskills |
-| [ ] | `GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
+| [x] | `GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
 | [x] | `GetCurrentCraft` | `FUN_14059b2f0` | 29 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, TradeskillTrainer, +1 |
-| [ ] | `AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
-| [ ] | `CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
-| [ ] | `ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
+| [x] | `AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
+| [x] | `CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
+| [x] | `ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
 | [ ] | `GetAchievementCategoryForTier` | `FUN_140599e60` |  |  |
 | [ ] | `GetTierForAchievementCategory` | `FUN_140599f50` |  |  |
-| [ ] | `IsAtMasterCraftsman` | `FUN_14059b230` | 1 | Crafting |
+| [x] | `IsAtMasterCraftsman` | `FUN_14059b230` | 1 | Crafting |
 | [x] | `IsAtCraftingStation` | `FUN_14059b270` | 5 | Crafting, CraftingGrid, CraftingSummaryScreen, Tradeskills |
 | [x] | `IsAtEngravingStation` | `FUN_14059b2b0` | 1 | Runecrafting |
-| [ ] | `GetTradeskillTalents` | `FUN_14059a060` | 1 | Tradeskills |
-| [ ] | `PickTradeskillTalent` | `FUN_14059a900` | 1 | Tradeskills |
-| [ ] | `GetTradeskillTalentRespecCost` | `FUN_14059aaa0` | 1 | Tradeskills |
-| [ ] | `ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
-| [ ] | `GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
-| [ ] | `GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
+| [x] | `GetTradeskillTalents` | `FUN_14059a060` | 1 | Tradeskills |
+| [x] | `PickTradeskillTalent` | `FUN_14059a900` | 1 | Tradeskills |
+| [x] | `GetTradeskillTalentRespecCost` | `FUN_14059aaa0` | 1 | Tradeskills |
+| [x] | `ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
+| [x] | `GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
+| [x] | `GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
 | [x] | `GetRelearnCooldown` | `FUN_140593ec0` | 1 | TradeskillTrainer |
 | [x] | `GetRelearnCost` | `FUN_140593f30` | 1 | TradeskillTrainer |
 | [x] | `InstallRuneIntoSlot` | `FUN_14059d250` | 1 | Runecrafting |
@@ -661,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (199/241 built)
+### GameLib  (207/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -729,7 +679,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetInputActionNameByEnum` | `FUN_1406f53a0` | 1 | LevelUpUnlocks |
 | [x] | `GetPendingRemovalWarningRemaining` | `FUN_1406f5690` | 1 | InstanceSettings |
 | [x] | `LeavePendingRemovalInstance` | `FUN_1406f56f0` | 1 | InstanceSettings |
-| [ ] | `GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
+| [x] | `GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
 | [ ] | `GetLatency` | `FUN_1406f6150` |  |  |
 | [ ] | `GetPingTime` | `FUN_1406f61c0` |  |  |
 | [x] | `ToggleQuestUnitCallouts` | `FUN_1406f6230` | 3 | OptionsInterface |
@@ -755,7 +705,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetUnknownDyes` | `FUN_1406f9320` |  |  |
 | [x] | `GetDyeCost` | `FUN_1406f96c0` |  |  |
 | [x] | `GetGearScore` | `FUN_1406f9c10` |  |  |
-| [ ] | `ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
+| [x] | `ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
 | [x] | `CanShowGuildHolomark` | `FUN_1406f9db0` | 1 | Character |
 | [x] | `GetGuildHolomarkVisible` | `FUN_1406f9e90` | 3 | Character |
 | [x] | `GetGuildHolomarkDistance` | `FUN_1406f9fb0` | 1 | Character |
@@ -794,8 +744,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `PlayTutorialSound` | `FUN_1406fdaf0` | 2 | Tutorial |
 | [x] | `StopTutorialSound` | `FUN_1406fdb80` | 4 | Tutorial |
 | [x] | `HasTutorialSound` | `FUN_1406fdbb0` | 2 | Tutorial |
-| [ ] | `GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
-| [ ] | `GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
+| [x] | `GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
+| [x] | `GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
 | [x] | `GetReputationLevels` | `FUN_1406fe760` | 1 | Reputation |
 | [x] | `GetAbilityPoints` | `FUN_1406feb50` | 2 | Abilities |
 | [x] | `GetTotalAbilityPoints` | `FUN_1406feb90` | 1 | Abilities |
@@ -809,7 +759,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetMasterLoot` | `FUN_1406ff970` | 4 | GroupFrame, MasterLoot, RaidFrameBase |
 | [x] | `AssignMasterLoot` | `FUN_140700b30` | 1 | MasterLoot |
 | [x] | `GetErrorCategories` | `FUN_1406ffbf0` | 1 | ErrorDialog |
-| [ ] | `ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
+| [x] | `ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
 | [x] | `SupportStuck` | `FUN_140700450` | 3 | Stuck |
 | [x] | `GetStuckCooldowns` | `FUN_140700480` | 2 | Stuck |
 | [x] | `GetCCStateStunTimeRemaining` | `FUN_140700c30` | 1 | CrowdControlGameplay |
@@ -847,7 +797,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsLevelUpUnlockViewed` | `FUN_140703a00` |  |  |
 | [x] | `MarkLevelUpUnlockViewed` | `FUN_140703aa0` | 2 | LevelUpUnlocks |
 | [x] | `ResetLevelUpUnlocks` | `FUN_140703b10` |  |  |
-| [ ] | `ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
+| [x] | `ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
 | [x] | `GetLevelUpFanfareDuration` | `FUN_140703c60` |  |  |
 | [x] | `GetZoneCompletionTypes` | `FUN_140703d60` | 1 | ZoneCompletion |
 | [x] | `GetZoneCompletion` | `FUN_140704190` | 1 | ZoneCompletion |
@@ -855,7 +805,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetZoneExplorationPercent` | `FUN_1407055f0` |  |  |
 | [x] | `SetWorldTooltipContainer` | `FUN_140704c00` | 1 | ToolTips |
 | [x] | `GetWorldTooltipContainer` | `FUN_140704ce0` | 2 | ToolTips |
-| [ ] | `MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
+| [x] | `MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | [x] | `ClearCityDirection` | `FUN_140704db0` |  |  |
 | [x] | `IsNavPointSet` | `FUN_140704df0` | 3 | MiniMap, ObjectiveTracker, ZoneMap |
 | [x] | `CanSetNavPoint` | `FUN_140704e20` | 1 | ZoneMap |
@@ -886,7 +836,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `SetInteractHintArrowObject` | `FUN_140707eb0` | 14 | Challenges, ContractTracker, ObjectiveTracker, PathTracker, PubliceventTracker, QuestTracker, +1 |
 | [x] | `GetInteractHintArrowObject` | `FUN_140708120` | 7 | Challenges, ContractTracker, PathTracker, PubliceventTracker, QuestTracker |
 | [x] | `OpenStore` | `FUN_140708680` | 3 | InterfaceMenuList |
-| [ ] | `OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
+| [x] | `OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
 | [x] | `OpenAccountInventory` | `FUN_1407086c0` | 1 | AccountInventory |
 | [x] | `IsPrivilegeRestricted` | `FUN_140708710` | 1 | Mail |
 | [x] | `GetTaxisForWorld` | `FUN_140706f90` |  |  |
@@ -987,7 +937,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
 | [x] | `GetPrimeLevelAchieved` | `FUN_140744d00` | 2 | MatchMaker |
 
-### GuildLib  (18/23 built)
+### GuildLib  (19/23 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1010,17 +960,17 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetMinimumLevel` | `FUN_14075d4f0` | 3 | GuildAlerts, GuildRegistration |
 | [x] | `GetGuildInfluenceLimit` | `FUN_14075d5a0` | 1 | GuildContentPerks |
 | [x] | `GetGuildInfluenceDailyBonus` | `FUN_14075d5f0` | 1 | GuildContentPerks |
-| [ ] | `PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
 | [ ] | `RecruitmentGetActiveGuilds` | `FUN_14075d6f0` |  |  |
 | [ ] | `RecruitmentSubscribe` | `FUN_14075dab0` |  |  |
 | [ ] | `RecruitmentUnsubscribe` | `FUN_14075db20` |  |  |
 
-### HazardsLib  (1/2 built)
+### HazardsLib  (2/2 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `GetHazardActiveList` | `FUN_140754600` | 2 | Hazards |
-| [ ] | `GetHazardDisplayString` | `FUN_140754ce0` | 1 | Hazards |
+| [x] | `GetHazardDisplayString` | `FUN_140754ce0` | 1 | Hazards |
 
 ### HexGroups  (1/1 built)
 
@@ -1028,7 +978,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14069f710` | 1 | ZoneMap |
 
-### HousingLib  (37/76 built)
+### HousingLib  (71/76 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1038,7 +988,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsOnMyCommunity` | `FUN_140731b30` | 2 | Housing |
 | [x] | `IsMyResidenceOnCommunity` | `FUN_140731be0` | 2 | Housing |
 | [x] | `HasCommunity` | `FUN_140731c90` | 3 | Housing |
-| [ ] | `RequestTakeMeHome` | `FUN_140736370` | 1 | Housing |
+| [x] | `RequestTakeMeHome` | `FUN_140736370` | 1 | Housing |
 | [ ] | `GetResidenceCount` | `FUN_140731cf0` |  |  |
 | [x] | `GetResidence` | `FUN_140736230` | 77 | Housing, HousingAlerts |
 | [x] | `GetPlot` | `FUN_140736270` | 25 | Housing |
@@ -1046,18 +996,18 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RequestVendorList` | `FUN_1407363b0` | 2 | Housing |
 | [x] | `RequestRandomResidenceList` | `FUN_140736410` | 3 | Housing |
 | [x] | `RequestRandomCommunityList` | `FUN_140736500` | 2 | Housing |
-| [ ] | `RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
-| [ ] | `RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
-| [ ] | `RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
+| [x] | `RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
+| [x] | `RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
+| [x] | `RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
 | [x] | `RequestVisitPlayer` | `FUN_1407367d0` | 2 | ContextMenuPlayer, Housing |
 | [x] | `RequestVisitCommunityByName` | `FUN_140736890` | 1 | Housing |
-| [ ] | `RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
-| [ ] | `RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
-| [ ] | `RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
-| [ ] | `GetVendorList` | `FUN_1407333a0` | 2 | Housing |
-| [ ] | `GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
-| [ ] | `GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
-| [ ] | `GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
+| [x] | `RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
+| [x] | `RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
+| [x] | `RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
+| [x] | `GetVendorList` | `FUN_1407333a0` | 2 | Housing |
+| [x] | `GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
+| [x] | `GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
+| [x] | `GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
 | [x] | `GetRemodelRoofList` | `FUN_140734ec0` | 2 | Housing |
 | [x] | `GetRemodelEntryList` | `FUN_140734fc0` | 2 | Housing |
 | [x] | `GetRemodelWallpaperInteriorList` | `FUN_1407350c0` | 6 | Housing |
@@ -1066,47 +1016,47 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetRemodelMusicExteriorList` | `FUN_140735460` | 3 | Housing |
 | [x] | `GetRemodelDoorList` | `FUN_1407355f0` | 2 | Housing |
 | [x] | `GetRemodelGroundList` | `FUN_1407356f0` | 3 | Housing |
-| [ ] | `GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
-| [ ] | `GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
+| [x] | `GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
+| [x] | `GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
 | [x] | `GetNeighborList` | `FUN_140735cc0` | 2 | NeighborList, SuggestedMenu |
 | [x] | `NeighborInviteByName` | `FUN_140735eb0` | 2 | ContextMenuPlayer, NeighborList |
-| [ ] | `NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
-| [ ] | `NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
-| [ ] | `NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
+| [x] | `NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
+| [x] | `NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
+| [x] | `NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
 | [x] | `NeighborSetPermission` | `FUN_1407360b0` | 2 | NeighborList |
-| [ ] | `VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
-| [ ] | `PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
-| [ ] | `PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
+| [x] | `VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
+| [x] | `PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
+| [x] | `PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | [ ] | `PreviewVendorDecorAtLocation` | `FUN_140731f40` |  |  |
-| [ ] | `PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
+| [x] | `PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
 | [ ] | `PreviewCrateDecorAtLocation` | `FUN_140732e20` |  |  |
-| [ ] | `PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
-| [ ] | `CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
-| [ ] | `CrateAllDecor` | `FUN_140732450` | 1 | Housing |
-| [ ] | `AddItemToCrate` | `FUN_140733280` | 1 | Housing |
+| [x] | `PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
+| [x] | `CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
+| [x] | `CrateAllDecor` | `FUN_140732450` | 1 | Housing |
+| [x] | `AddItemToCrate` | `FUN_140733280` | 1 | Housing |
 | [x] | `RefreshUI` | `FUN_140733330` | 4 | Housing |
 | [x] | `SetEditMode` | `FUN_140736a50` | 9 | Housing, Warparty |
 | [ ] | `IsInEditMode` | `FUN_140736ad0` |  |  |
-| [ ] | `GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
-| [ ] | `SetMannequinPose` | `FUN_140736b40` | 1 | Costumes |
-| [ ] | `ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
-| [ ] | `ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
+| [x] | `GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
+| [x] | `SetMannequinPose` | `FUN_140736b40` | 1 | Costumes |
+| [x] | `ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
+| [x] | `ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
 | [x] | `GetControlMode` | `FUN_140736cb0` | 3 | Housing |
 | [x] | `SetControlMode` | `FUN_140736d30` | 2 | Housing |
 | [ ] | `GetWarplotValue` | `FUN_140736de0` |  |  |
 | [x] | `GetWarplotMaintenanceCost` | `FUN_140737060` | 4 | Housing |
 | [x] | `ReserveCommunityPlot` | `FUN_140737350` | 2 | Housing |
-| [ ] | `RemoveCommunityPlotReservation` | `FUN_140737400` | 1 | Housing |
-| [ ] | `GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
+| [x] | `RemoveCommunityPlotReservation` | `FUN_140737400` | 1 | Housing |
+| [x] | `GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
 | [x] | `GetDecorColorOptions` | `FUN_1407324b0` | 2 | Housing |
 | [x] | `GetDecorColorInfo` | `FUN_140732910` | 3 | Housing |
 | [x] | `GetDecorColorPrice` | `FUN_140732b20` | 4 | Housing |
 | [x] | `GetCommunityPrivacyLevel` | `FUN_140737680` | 1 | Housing |
 | [x] | `SetCommunityPrivacyLevel` | `FUN_1407376f0` | 2 | Housing |
-| [ ] | `CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
-| [ ] | `CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
-| [ ] | `CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
-| [ ] | `CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
+| [x] | `CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
+| [x] | `CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
+| [x] | `CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
+| [x] | `CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
 | [x] | `GetCommunityRenameCosts` | `FUN_1407379f0` | 3 | Housing |
 
 ### HousingPlot  (1/1 built)
@@ -1163,35 +1113,35 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetBonusLiveEventList` | `FUN_1406f37f0` | 1 | WelcomeWindow |
 | [ ] | `GetLiveEvent` | `FUN_1406f3a90` |  |  |
 
-### MacrosLib  (2/8 built)
+### MacrosLib  (7/8 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `GetMacrosList` | `FUN_140746ce0` | 1 | Macros |
-| [ ] | `GetMacroIconList` | `FUN_140746e90` | 1 | Macros |
-| [ ] | `CreateMacro` | `FUN_140747210` | 1 | Macros |
-| [ ] | `SetMacroData` | `FUN_140747380` | 1 | Macros |
+| [x] | `GetMacroIconList` | `FUN_140746e90` | 1 | Macros |
+| [x] | `CreateMacro` | `FUN_140747210` | 1 | Macros |
+| [x] | `SetMacroData` | `FUN_140747380` | 1 | Macros |
 | [x] | `GetMacro` | `FUN_140746de0` | 2 | Macros |
-| [ ] | `DoMacro` | `FUN_1407476f0` | 1 | Macros |
-| [ ] | `DeleteMacro` | `FUN_1407476c0` | 1 | Macros |
+| [x] | `DoMacro` | `FUN_1407476f0` | 1 | Macros |
+| [x] | `DeleteMacro` | `FUN_1407476c0` | 1 | Macros |
 | [ ] | `SaveMacros` | `FUN_140747720` |  |  |
 
-### MailSystemLib  (11/14 built)
+### MailSystemLib  (14/14 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406b5d90` | 1 | ReportPlayer |
 | [x] | `GetInbox` | `FUN_1406b45e0` | 2 | Mail |
-| [ ] | `GetItemFromInventoryId` | `FUN_1406b46d0` | 1 | Mail |
+| [x] | `GetItemFromInventoryId` | `FUN_1406b46d0` | 1 | Mail |
 | [x] | `IsThereUnreadMail` | `FUN_1406b4c70` |  |  |
 | [x] | `AtMailbox` | `FUN_1406b4da0` | 5 | Mail |
 | [x] | `GetMessageCharacterLimit` | `FUN_1406b4ee0` | 2 | Mail |
 | [x] | `GetSubjectCharacterLimit` | `FUN_1406b4f10` | 2 | Mail |
 | [x] | `GetNameCharacterLimit` | `FUN_1406b4e80` | 2 | Mail |
 | [x] | `GetRealmCharacterLimit` | `FUN_1406b4eb0` | 2 | Mail |
-| [ ] | `GetAttachmentMaxCount` | `FUN_1406b4f40` | 1 | Mail |
+| [x] | `GetAttachmentMaxCount` | `FUN_1406b4f40` | 1 | Mail |
 | [x] | `GetSendCost` | `FUN_1406b4f70` | 4 | Mail |
-| [ ] | `DeleteMultipleMessages` | `FUN_1406b53a0` | 1 | Mail |
+| [x] | `DeleteMultipleMessages` | `FUN_1406b53a0` | 1 | Mail |
 | [x] | `TakeAllAttachmentsFromMultipleMessages` | `FUN_1406b56f0` | 1 | Mail |
 | [x] | `MarkMultipleMessagesAsRead` | `FUN_1406b5a40` | 3 | Mail |
 
@@ -1231,7 +1181,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14073a110` | 3 | WelcomeWindow |
 
-### MatchMakingLib  (12/15 built)
+### MatchMakingLib  (15/15 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1240,15 +1190,15 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetEligibleRoles` | `FUN_14076b770` | 2 | MatchMaker |
 | [x] | `GetMatchMakingEntries` | `FUN_14076b940` | 6 | Leaderboards, MatchMaker |
 | [x] | `GetPenalizedPartyMembers` | `FUN_14076bd30` | 3 | MatchMaker |
-| [ ] | `GetPvpRatingByType` | `FUN_14076c1b0` | 1 | MatchMaker |
+| [x] | `GetPvpRatingByType` | `FUN_14076c1b0` | 1 | MatchMaker |
 | [x] | `GetPvpSeason` | `FUN_14076c1e0` | 2 | Leaderboards, MatchMaker |
 | [x] | `IsQueuedForMatching` | `FUN_14076c300` | 5 | MatchMaker, MiniMap |
 | [x] | `IsQueuedAsGroupForMatching` | `FUN_14076c340` | 1 | MatchMaker |
 | [x] | `GetQueuedEntries` | `FUN_14076c380` | 6 | MatchMaker |
 | [x] | `GetSelectedEntry` | `FUN_14076a080` |  |  |
 | [x] | `LeaveAllQueues` | `FUN_14076c730` | 1 | MatchMaker |
-| [ ] | `Queue` | `FUN_14076c770` | 1 | MatchMaker |
-| [ ] | `QueueAsGroup` | `FUN_14076c7d0` | 1 | MatchMaker |
+| [x] | `Queue` | `FUN_14076c770` | 1 | MatchMaker |
+| [x] | `QueueAsGroup` | `FUN_14076c7d0` | 1 | MatchMaker |
 | [x] | `GetMatchQueueResultString` | `FUN_14076d2c0` | 2 | MatchMaker |
 
 ### MatchingGameLib  (25/25 built)
@@ -1388,15 +1338,15 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetPathUnlockCost` | `FUN_1406f1310` | 1 | PlayerPath |
 | [x] | `IsPathUnlocked` | `FUN_1406f1430` | 1 | PlayerPath |
 
-### PublicEvent  (2/5 built)
+### PublicEvent  (5/5 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140687900` | 3 | ZoneMap |
 | [x] | `GetActiveEvents` | `FUN_140688c50` | 18 | AdventureClueTracker, AdventureMalgrave, AdventureNorthernWilds, AdventureWhitevale, DungeonMedals, MatchTracker, +6 |
-| [ ] | `GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
-| [ ] | `CastVote` | `FUN_140689480` | 1 | PublicEventVote |
-| [ ] | `CanVote` | `FUN_140689520` | 1 | PublicEventVote |
+| [x] | `GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
+| [x] | `CastVote` | `FUN_140689480` | 1 | PublicEventVote |
+| [x] | `CanVote` | `FUN_140689520` | 1 | PublicEventVote |
 
 ### PublicEventObjective  (1/1 built)
 
@@ -1430,7 +1380,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140741400` | 1 | WelcomeWindow |
 
-### QuestLib  (7/10 built)
+### QuestLib  (9/10 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1441,8 +1391,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetMaxCount` | `FUN_14074a700` | 1 | QuestLog |
 | [ ] | `GetQuest` | `FUN_14074a750` |  |  |
 | [x] | `GetKnownCategories` | `FUN_14074a7e0` | 5 | QuestLog |
-| [ ] | `AbandonAllPvPQuests` | `FUN_14074a960` | 1 | ContextMenuPlayer |
-| [ ] | `GetActivePvPQuestCount` | `FUN_14074a980` | 1 | ContextMenuPlayer |
+| [x] | `AbandonAllPvPQuests` | `FUN_14074a960` | 1 | ContextMenuPlayer |
+| [x] | `GetActivePvPQuestCount` | `FUN_14074a980` | 1 | ContextMenuPlayer |
 | [x] | `IsInitialized` | `FUN_140749de0` | 1 | QuestTracker |
 
 ### Residence  (1/1 built)
@@ -1504,14 +1454,14 @@ The unbuilt natives the stock addons name most often.
 | [x] | `is` | `FUN_1405e8070` |  |  |
 | [x] | `ShowFloater` | `FUN_1405e9470` |  |  |
 
-### StorefrontLib  (3/5 built)
+### StorefrontLib  (5/5 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `IsLinkValid` | `FUN_1404f1560` | 38 | BankViewer, Challenges, Character, CharacterCustomization, Circles, Costumes, +17 |
 | [x] | `OpenLink` | `FUN_1404f16c0` | 45 | BankViewer, Challenges, Character, CharacterCustomization, Circles, Costumes, +17 |
-| [ ] | `GetBanners` | `FUN_1404f0db0` | 1 | WelcomeWindow |
-| [ ] | `OpenStoreFromBannerLink` | `FUN_1404f1650` | 1 | WelcomeWindow |
+| [x] | `GetBanners` | `FUN_1404f0db0` | 1 | WelcomeWindow |
+| [x] | `OpenStoreFromBannerLink` | `FUN_1404f1650` | 1 | WelcomeWindow |
 | [x] | `IsStoreReady` | `FUN_1404eadb0` | 1 | WelcomeWindow |
 
 ### Tooltip  (4/4 built)

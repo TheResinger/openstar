@@ -187,9 +187,11 @@ mod decor {
         ColorShiftRow, ContributionInfoRow, DecorInfoRow, HousingTables, PlugItemRow, WarplotPlugInfoRow,
     };
     use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
-    use openstar_lua::openstar_wire::{AnyMessage, CharacterInitialize, ItemAdd, ItemLocation, ItemRecord};
+    use openstar_lua::openstar_wire::{
+        AnyMessage, CharacterInitialize, HousingPlugCatalog, HousingPlugCatalogEntry, ItemAdd, ItemLocation, ItemRecord,
+    };
     use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
-    use openstar_lua::{HousingLib, Item2Row, ItemData, LuaRuntime, UnitState, Units};
+    use openstar_lua::{ClientRequest, HousingLib, Item2Row, ItemData, LuaRuntime, UnitState, Units};
 
     const PLAYER: u32 = 1;
     /// Passes at level 10 or more.
@@ -227,6 +229,8 @@ mod decor {
             decor(13, 22, "Red Door", 0),
             DecorInfoRow { prerequisite_unlock: LEVEL_50, ..decor(14, 63, "Locked Roof", 0) },
             DecorInfoRow { prerequisite_unlock: LEVEL_10, interior_buff: 901, ..decor(15, 63, "Blue Roof", 0) },
+            decor(16, 12, "Red Chair", 0),
+            decor(17, 54, "Lamp", 0),
         ];
         let plug = PlugItemRow {
             plot_type: 2,
@@ -239,6 +243,7 @@ mod decor {
             upkeep_contributions: [44, 0, 0, 0, 0],
             prerequisites: [LEVEL_10, 0, LEVEL_50],
             prerequisite_tooltips: ["Be level 10".into(), String::new(), "Be level 50".into()],
+            ..Default::default()
         };
         let contributions = HashMap::from([
             // Credits: 1000 / 4 with upkeep type 5.
@@ -256,14 +261,22 @@ mod decor {
             WarplotPlugInfoRow { plug_item: 30, maintenance_cost: 250, upgrade_costs: [1, 2, 3], abilities: [4, 5, 6] },
             WarplotPlugInfoRow { plug_item: 30, maintenance_cost: 999, ..Default::default() },
         ];
-        let plug_items = HashMap::from([(30, plug), (31, PlugItemRow { name: "Bare".into(), ..Default::default() })]);
-        HousingTables { color_shifts, decor, plug_items, contributions, warplot_plugs }
+        let plug_items = HashMap::from([
+            (30, plug),
+            (31, PlugItemRow { name: "Bare".into(), ..Default::default() }),
+            (33, PlugItemRow { name: "Locked".into(), prerequisite_unlock: LEVEL_50, ..Default::default() }),
+        ]);
+        HousingTables { color_shifts, decor, plug_items, contributions, warplot_plugs, ..Default::default() }
     }
 
     fn runtime(units: &Rc<Units>) -> LuaRuntime {
         let mut rt = LuaRuntime::new().unwrap();
         rt.attach_units(Rc::clone(units));
-        let rows = [Item2Row { id: 700, ..Default::default() }];
+        let rows = [
+            Item2Row { id: 700, ..Default::default() },
+            Item2Row { id: 701, housing_decor: 16, ..Default::default() },
+            Item2Row { id: 702, housing_decor: 99, ..Default::default() },
+        ];
         let data = ItemData::from_rows(&rows, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         rt.attach_items(Rc::new(data));
         rt.register(HousingLib).unwrap();
@@ -434,6 +447,92 @@ mod decor {
         totals[0] = 249;
         set_totals(totals);
         assert_eq!(met(), "MultiValue([Boolean(false)])");
+    }
+
+    #[test]
+    fn decor_catalog_and_type_lists() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        units.insert(PLAYER, UnitState { kind: 20, level: 12, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        let ids = |filter: &str| {
+            let code = "local s = '' for _, e in ipairs(require('HousingLib').GetDecorCatalogList(F)) do
+                s = s .. e.nId .. ',' end return s";
+            eval(&rt, &code.replace('F', filter))
+        };
+        // Hook type 0xc, then 0x36, then 0x16.
+        assert_eq!(ids("nil"), r#"MultiValue([String("16,17,13,")])"#);
+        assert_eq!(ids("'Red'"), r#"MultiValue([String("16,13,")])"#);
+        // No residence: no value at all.
+        assert_eq!(eval(&rt, "return select('#', require('HousingLib').GetDecorTypeList())"), "MultiValue([Integer(0)])");
+    }
+
+    #[test]
+    fn vendor_list_comes_from_the_plug_catalog() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        let ids = || {
+            let code = "local s = '' for _, p in ipairs(require('HousingLib').GetVendorList()) do
+                s = s .. p.nId .. ':' .. p.kUpsellLink .. ',' end return s";
+            eval(&rt, code)
+        };
+        assert_eq!(ids(), r#"MultiValue([String("")])"#);
+        let catalog = |ids: &[u32], selector| {
+            let entries = ids.iter().map(|&plug_item_id| HousingPlugCatalogEntry { plug_item_id, ..Default::default() });
+            AnyMessage::HousingPlugCatalog(HousingPlugCatalog { entries: entries.collect(), selector })
+        };
+        assert!(units.apply(&catalog(&[30, 31, 33, 99], 0)));
+        let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+        assert_eq!(events, ["HousingVendorListRecieved"]);
+        // 30 is hidden (flag 2), 33 needs level 50 and has no store offer, 99 has no row.
+        assert_eq!(ids(), r#"MultiValue([String("31:0,")])"#);
+        units.insert(PLAYER, UnitState { kind: 20, level: 50, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        assert_eq!(ids(), r#"MultiValue([String("31:0,33:0,")])"#);
+        // Only selector 0 is handled.
+        assert!(units.apply(&catalog(&[], 1)));
+        assert!(units.drain_ui_events().is_empty());
+        assert_eq!(ids(), r#"MultiValue([String("31:0,33:0,")])"#);
+        assert!(units.apply(&catalog(&[], 0)));
+        assert_eq!(ids(), r#"MultiValue([String("")])"#);
+    }
+
+    #[test]
+    fn crate_natives_without_a_residence() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        let add = |guid, item_id, slot| {
+            let item = ItemRecord {
+                item_guid: guid,
+                item_id,
+                location: ItemLocation { location: 1, slot },
+                stack_count: 1,
+                ..ItemRecord::default()
+            };
+            assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+        };
+        add(5, 701, 3);
+        add(6, 702, 4);
+        add(7, 700, 5);
+        // Location 1 slot 3 holds a decor item: 0x04E7 with its guid. Slot 4's decor id has no row, slot 5's item
+        // places none, slot 9 is empty and 0 does nothing.
+        rt.eval("t", "local H = require('HousingLib')
+            H.AddItemToCrate(0x103) H.AddItemToCrate(0x104) H.AddItemToCrate(0x105) H.AddItemToCrate(0x109)
+            H.AddItemToCrate(0) H.AddItemToCrate('x')").unwrap();
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::DepositDecorItem(m) => m.item_location,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, [5]);
+        let r = eval(&rt, "local H = require('HousingLib')
+            H.ShowMoveControls(true) H.ShowRotateControls(false) H.CrateAllDecor() H.PurchaseDecorIntoCrate(16, 1)
+            return H.CanCrateAllDecor()");
+        assert_eq!(r, "MultiValue([Boolean(false)])");
+        assert!(units.drain_requests().is_empty());
     }
 }
 
@@ -679,4 +778,183 @@ mod neighbors {
             ]
         );
     }
+
+    #[test]
+    fn community_permissions_reservation_and_visits() {
+        use openstar_lua::openstar_wire::{GuildJoined, GuildMemberEntry, GuildRankData};
+        let (units, info, rt) = setup();
+        info.realm_id.set(REALM);
+        const CHECKS: &str = "local H = require('HousingLib') local r = H.GetReservedCommunityPlotIndex()
+            return H.CanRenameCommunity(), H.CanReserveCommunityPlot(), H.CanRevokeCommunityPlotReservations(),
+                H.CanSetCommunityPrivacyLevel(), r.bHasReservation, r.nPlotIndex";
+        assert_eq!(
+            eval(&rt, CHECKS),
+            "MultiValue([Boolean(false), Boolean(false), Boolean(false), Boolean(false), Boolean(false), Nil])"
+        );
+        const REQUESTS: &str = "local H = require('HousingLib') H.RequestCommunityVisit()
+            H.RemoveCommunityPlotReservation('Ann') H.RequestCommunityPlacedResidencesList()
+            H.RequestCommunityPlacement(1) H.RequestCommunityRemoveResidence()";
+        rt.eval("t", REQUESTS).unwrap();
+        assert!(units.drain_requests().is_empty());
+        // Rank 1 has bits 1 and 31; rank 0 (the leader) all three.
+        let joined = |rank, plot| {
+            let mut info = GuildInfo { guild_id: 44, guild_type: 7, ..Default::default() };
+            info.ranks = std::array::from_fn(|i| GuildRankData {
+                permissions: [0xffff_ffff, 1 << 1 | 1 << 31][..].get(i).copied().unwrap_or(0),
+                ..Default::default()
+            });
+            let self_member =
+                GuildMemberEntry { rank_index: rank, community_reserved_plot_index: plot, ..Default::default() };
+            AnyMessage::GuildJoined(GuildJoined { info, self_member, ..Default::default() })
+        };
+        units.apply(&joined(1, u32::MAX));
+        assert_eq!(
+            eval(&rt, CHECKS),
+            "MultiValue([Boolean(false), Boolean(true), Boolean(false), Boolean(true), Boolean(false), Nil])"
+        );
+        units.apply(&joined(0, 3));
+        assert_eq!(
+            eval(&rt, CHECKS),
+            "MultiValue([Boolean(true), Boolean(true), Boolean(true), Boolean(true), Boolean(true), Integer(3)])"
+        );
+        // A rank past the tenth has no permissions.
+        units.apply(&joined(12, 3));
+        assert_eq!(
+            eval(&rt, "return require('HousingLib').CanReserveCommunityPlot()"),
+            "MultiValue([Boolean(false)])"
+        );
+        rt.eval("t", REQUESTS).unwrap();
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::VisitHousingResidence(m) => format!("visit {}/{}", m.community.realm_id, m.community.id),
+                ClientRequest::GuildOperation(m) => {
+                    format!("op {:#x} {}/{} '{}'", m.op, m.guild.realm_id, m.guild.guild_id, m.arg_str.to_string_lossy())
+                }
+                other => panic!("unexpected request {other:?}"),
+            })
+            .collect();
+        // The placed residences list needs a player unit of kind 20.
+        assert_eq!(sent, ["visit 7/44", "op 0x2a 7/44 'Ann'"]);
+        with_player(&units);
+        rt.eval("t", "require('HousingLib').RequestCommunityPlacedResidencesList()").unwrap();
+        assert!(matches!(units.drain_requests()[..], [ClientRequest::RequestHousingPlacedResidences(_)]));
+    }
+
+    fn visits(units: &Units) -> Vec<String> {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::VisitHousingResidence(m) => format!(
+                    "visit {}/{} {}/{}",
+                    m.character.realm_id, m.character.character_id, m.community.realm_id, m.community.id
+                ),
+                ClientRequest::EvictHousingNeighbor(m) => {
+                    format!("evict {}/{} '{}'", m.character.realm_id, m.character.character_id, m.name.to_string_lossy())
+                }
+                ClientRequest::AnswerNeighborInvite(m) => format!("answer {}", m.accept),
+                ClientRequest::RequestReturnHome(_) => "home".to_string(),
+                other => panic!("unexpected request {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn random_visits_take_the_listed_entry() {
+        use openstar_lua::openstar_wire::{
+            HousingCommunitySearchRecords, HousingIdentity, HousingResidenceSearchRecords, HousingSearchRecord,
+        };
+        let (units, _, rt) = setup();
+        let rec = |realm, id, name: &str, owner: &str| HousingSearchRecord {
+            ident: HousingIdentity { realm_id: realm, id },
+            name: name.into(),
+            owner_name: owner.into(),
+        };
+        const LISTS: &str = "local H = require('HousingLib') local s = {} \
+            for _, e in ipairs(H.GetRandomResidenceList()) do s[#s + 1] = e.nId .. e.strCharacterName .. '/' .. e.strResidenceName end \
+            for _, e in ipairs(H.GetRandomCommunityList()) do s[#s + 1] = e.nId .. e.strResidenceName .. '/' .. e.strCommunityLeader end \
+            return table.concat(s, ',')";
+        assert_eq!(eval(&rt, LISTS), r#"MultiValue([String("")])"#);
+        // Not listed: HousingResult("", 3) and nothing sent.
+        rt.eval("t", "local H = require('HousingLib') H.RequestRandomVisit(1) H.RequestRandomCommunityVisit(0)").unwrap();
+        let not_found = ("HousingResult", r#"[Str(""), Int(3)]"#.to_string());
+        assert_eq!(events(&units), [not_found.clone(), not_found]);
+        assert!(visits(&units).is_empty());
+        let residences = vec![rec(7, 100, "Ann", "Ann's Place"), rec(7, 101, "Bob", "Bobville")];
+        units.apply(&AnyMessage::HousingResidenceSearchRecords(HousingResidenceSearchRecords { records: residences }));
+        let communities = vec![rec(7, 55, "Hilltop", "Cleo")];
+        units.apply(&AnyMessage::HousingCommunitySearchRecords(HousingCommunitySearchRecords { records: communities }));
+        let names: Vec<_> = events(&units).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["HousingRandomResidenceListRecieved", "HousingRandomCommunityListReceived"]);
+        assert_eq!(eval(&rt, LISTS), r#"MultiValue([String("1Ann/Ann's Place,2Bob/Bobville,1Hilltop/Cleo")])"#);
+        rt.eval("t", "local H = require('HousingLib') H.RequestRandomVisit(2) H.RequestRandomCommunityVisit(1)").unwrap();
+        assert_eq!(visits(&units), ["visit 7/101 0/0", "visit 0/0 7/55"]);
+    }
+
+    #[test]
+    fn neighbor_visits_evictions_and_invite_answers() {
+        let (units, _, rt) = setup();
+        units.apply(&records(vec![entry(10, 100, 0)]));
+        units.drain_ui_events();
+        rt.eval(
+            "t",
+            "local H = require('HousingLib')
+             H.VisitNeighborResidence(1) H.NeighborEvict(1) H.NeighborEvict(2)
+             H.NeighborInviteAccept() H.NeighborInviteDecline() H.RequestTakeMeHome()",
+        )
+        .unwrap();
+        assert_eq!(events(&units), [("HousingResult", r#"[Str(""), Int(3)]"#.to_string())]);
+        // Going home needs a player unit of kind 20.
+        assert_eq!(visits(&units), ["visit 7/100 0/0", "evict 7/100 ''", "answer true", "answer false"]);
+        units.insert(PLAYER, UnitState { kind: 20, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        rt.eval("t", "require('HousingLib').RequestTakeMeHome()").unwrap();
+        assert_eq!(visits(&units), ["home"]);
+    }
+
+    #[test]
+    fn mannequin_poses_come_from_the_table() {
+        use openstar_lua::housing::HousingTables;
+        let tables = HousingTables { mannequin_poses: vec![(1, "Stand".into(), 7740), (2, "Flex".into(), 7741)], ..Default::default() };
+        let units = Rc::new(Units::new(Formulas::from_rows([])).with_housing_tables(tables));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(HousingLib).unwrap();
+        let got = eval(
+            &rt,
+            "local H = require('HousingLib') H.SetMannequinPose(2) local l = H.GetMannequinPoseList() \
+             return #l, l[2].nId, l[2].strPoseName, l[2].nModelSequence, H.GetMannequinPose()",
+        );
+        assert_eq!(got, r#"MultiValue([Integer(2), Integer(2), String("Flex"), Integer(7741), Integer(0)])"#);
+        assert!(units.drain_requests().is_empty());
+    }
+}
+
+#[test]
+fn previews_are_decor_no_method_finds_without_a_plot() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    rt.register_catalog().unwrap();
+    let r = rt
+        .eval(
+            "t",
+            "local H, Decor = require('HousingLib'), require('Decor')
+             local v, c = H.PreviewVendorDecor(12), H.PreviewCrateDecor(3, 0)
+             local lo, hi = v:GetId()
+             return Decor.is(v), Decor.is({}), v == c, v:GetHandle(), v:GetName(), lo, hi, v:GetDecorInfoId(),
+                 v:GetHookType(), v:GetDecorIconInfo() == nil, v:GetParent() == nil, v:IsPreview(), v:IsChair(),
+                 v:ValidatePlacement(), v:IsChild(), select('#', v:Place()), select('#', v:SetColor(4))",
+        )
+        .unwrap();
+    assert_eq!(
+        format!("{r:?}"),
+        "MultiValue([Boolean(true), Boolean(false), Boolean(true), Integer(0), String(\"\"), Integer(0), \
+         Integer(0), Integer(0), Integer(0), Boolean(true), Boolean(true), Boolean(true), Boolean(false), \
+         Boolean(false), Boolean(false), Integer(0), Integer(0)])"
+    );
+    assert!(units.drain_requests().is_empty());
 }

@@ -12,9 +12,9 @@ date: 2026-11-18
 
 # 0x06EE PublicEventCastVote (C2S)
 
-Submits the local player's vote choice (`0..4`, 1-based `1..5` in Lua) for the active `PublicEventVote.tbl` poll in `DAT_140c65980 + 0x30`. Sent through `FUN_1403f4900`: `0x0244{0x038C{frame}}` with `0x038C` selector `3`.
+Submits the local player's vote choice (`0..4`, the same 0-based `nChoice` Lua gets from `PublicEvent.GetActiveVote`) for the active `PublicEventVote.tbl` poll in `DAT_140c65980 + 0x30`. Sent through `FUN_1403f4900`: `0x0244{0x038C{frame}}` with `0x038C` selector `3`.
 
-**Where in the flow:** in world (Level 1+ Public Events / Adventures): sent when UI Lua calls `PublicEventsLib.CastVote(nChoice)` (`FUN_140689480`, `nChoice - 1` passed to `FUN_1405f4d60`).
+**Where in the flow:** in world (Level 1+ Public Events / Adventures): sent when UI Lua calls `PublicEvent.CastVote(nChoice)` (`FUN_140689480`, `nChoice` passed as is to `FUN_1405f4d60`, 0 for a non-number). `FUN_1405f4d60` sends only when the choice's `localizedTextIdOption0n` has text, and first clears the vote's `can_vote` (`vote + 0x10`).
 
 ## Fields in wire order
 
@@ -29,4 +29,5 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 
 ## Confidence and open questions
 
-- Wire layout (`14 + 14 + 14 + 32 = 74` bits `0x4a`) and `PublicEventsLib.CastVote` (`FUN_140689480` -> `FUN_1405f4d60`) are `[code][table][lua]`-proven.
+- Wire layout (`14 + 14 + 14 + 32 = 74` bits `0x4a`) and `PublicEvent.CastVote` (`FUN_140689480` -> `FUN_1405f4d60`) are `[code][table][lua]`-proven.
+- 2026-12-17: the choice was described as `nChoice - 1` before; `FUN_140689480` passes the number unchanged, and `GetActiveVote` (`FUN_140688eb0`) gives `nChoice` as the 0-based option index. The library is `PublicEvent`, not `PublicEventsLib`.

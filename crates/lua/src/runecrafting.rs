@@ -114,7 +114,7 @@ pub struct SetBonusRow {
     pub spell: u32,
 }
 
-/// A `UnitProperty2.tbl` row as the runecrafting natives read it.
+/// A `UnitProperty2.tbl` row as the runecrafting natives and the item database's crafting groups read it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuneProperty {
     pub id: u32,
@@ -126,6 +126,10 @@ pub struct RuneProperty {
     pub name: String,
     /// `tooltipDisplayOrder` (`+0x28`).
     pub tooltip_order: u32,
+    /// `profiencyFlagEnum` (`+0x2c`): the profession flags (`+0x10`) a circuit board needs for it.
+    pub proficiency_flags: u32,
+    /// `equippedSlotFlags` (`+0x34`).
+    pub slot_flags: u32,
 }
 
 /// The runecrafting part of the static tradeskill database and the rows its natives read.
@@ -468,24 +472,44 @@ fn schematic_list(lua: &Lua, args: &MultiValue, keep: impl Fn(&RuneItem) -> bool
                 && row.tier != 0
         })
         .collect();
-    // LAB_14059df50.
-    rows.sort_by(|a, b| {
-        b.2.set
-            .cmp(&a.2.set)
-            .then(b.3.power_level.cmp(&a.3.power_level))
-            .then(b.3.quality.cmp(&a.3.quality))
-            .then(a.3.item_type.cmp(&b.3.item_type))
-            .then(b.3.slot_flags.cmp(&a.3.slot_flags))
-    });
+    rows.sort_by(|a, b| schematic_order(&u, (a.1, &a.3), (b.1, &b.3)));
     for (id, row, _, item) in rows {
-        list.raw_push(schematic_entry(lua, &u, id, row, &item)?)?;
+        list.raw_push(schematic_entry(lua, &u, id, row, &item, false)?)?;
     }
     Ok(list)
 }
 
-/// `FUN_14059e000(p, t, 0)`: `{ nSchematicId, strName, eItemType, eTier, bIsKnown, bIsOneUse, bIsUniversal,
-/// strItemTypeName, tSubRecipes }`, the sub-recipes being the known children whose output exists.
-fn schematic_entry(lua: &Lua, u: &Units, id: u32, row: &SchematicRow, item: &crate::item::ItemDef) -> mlua::Result<Table> {
+/// `LAB_14059df50`, the schematic lists' order: for a runecrafting schematic (the first one's tradeskill 22) the
+/// higher rune set (record `+0x124`) first; then the higher `powerLevel` (`+0x160`), the higher quality (`+0x158`),
+/// the lower item type (`+0x144`), and for runecrafting the higher slot flags (`+0x180`).
+pub(crate) fn schematic_order(
+    u: &Units,
+    a: (&SchematicRow, &crate::item::ItemDef),
+    b: (&SchematicRow, &crate::item::ItemDef),
+) -> std::cmp::Ordering {
+    let runes = a.0.tradeskill == TRADESKILL_RUNECRAFTING;
+    let set = |item: &crate::item::ItemDef| u.rune_tables().runes.get(&item.id).map_or(0, |r| r.set);
+    let (a, b) = (a.1, b.1);
+    let by_set = if runes { set(b).cmp(&set(a)) } else { std::cmp::Ordering::Equal };
+    let by_slot = if runes { b.slot_flags.cmp(&a.slot_flags) } else { std::cmp::Ordering::Equal };
+    by_set
+        .then(b.power_level.cmp(&a.power_level))
+        .then(b.quality.cmp(&a.quality))
+        .then(a.item_type.cmp(&b.item_type))
+        .then(by_slot)
+}
+
+/// `FUN_14059e000(p, t, all)`: `{ nSchematicId, strName, eItemType, eTier, bIsKnown, bIsOneUse, bIsUniversal,
+/// strItemTypeName, tSubRecipes }`, the sub-recipes being the children whose output exists that are known, or with
+/// `all` every one, each `{ nSchematicId, strName, bIsKnown }`.
+pub(crate) fn schematic_entry(
+    lua: &Lua,
+    u: &Units,
+    id: u32,
+    row: &SchematicRow,
+    item: &crate::item::ItemDef,
+    all: bool,
+) -> mlua::Result<Table> {
     let d = crate::item::data(lua);
     let prof = u.profession(row.tradeskill);
     let known = |s: u32| prof.as_ref().is_some_and(|p| p.known.contains(&s));
@@ -505,13 +529,13 @@ fn schematic_entry(lua: &Lua, u: &Units, id: u32, row: &SchematicRow, item: &cra
     for &child in tables.children.get(&id).into_iter().flatten() {
         let Some(c) = tables.schematics.get(&child) else { continue };
         let Some(out) = d.items.get(&c.output) else { continue };
-        if !known(child) {
+        if !all && !known(child) {
             continue;
         }
         let s = lua.create_table()?;
         s.set("nSchematicId", child)?;
         s.set("strName", d.text(out.name_text))?;
-        s.set("bIsKnown", true)?;
+        s.set("bIsKnown", known(child))?;
         subs.raw_push(s)?;
     }
     t.set("tSubRecipes", subs)?;

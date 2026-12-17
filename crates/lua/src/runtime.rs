@@ -500,7 +500,7 @@ impl LuaRuntime {
         self.frames.set(frame);
         let none = MultiValue::new();
         self.host.fire(&self.lua, "NextFrame", &none);
-        if frame % FRAME_COUNT_PERIOD == 0 {
+        if frame.is_multiple_of(FRAME_COUNT_PERIOD) {
             match (frame as i64).into_lua_multi(&self.lua) {
                 Ok(args) => drop(self.host.fire(&self.lua, "FrameCount", &args)),
                 Err(e) => log::warn!(target: "lua", "FrameCount: {e}"),
@@ -566,6 +566,11 @@ impl LuaRuntime {
     /// A global anchor `Apollo.SetGlobalAnchor` set: (x, y).
     pub fn global_anchor(&self, name: &str) -> Option<(f32, i32)> {
         self.host.global_anchors.borrow().get(name).copied()
+    }
+
+    /// The nav text anchor `Apollo.SetNavTextAnchor` set last, if any.
+    pub fn nav_text_anchor(&self) -> Option<crate::NavTextAnchor> {
+        self.host.nav_text_anchor.get()
     }
 
     // --- units ---

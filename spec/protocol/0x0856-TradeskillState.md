@@ -65,4 +65,4 @@ individual learn notifications `[code]`.
 
 ## Second-reading verification
 
-Independent binary re-derivation (`FUN_14006c290` at `0x140078e89`, `FUN_1400a3900`, `FUN_1400a3850`, `FUN_140081df0`, `FUN_1405e4cd0`) matched all 9 fields and snapshot replacement logic field-for-field. Promoted `status` from `partial` to `derived`; `TradeskillRecordEntry.unknown_0c` (`prof+0x10`) is unread in the client.
+Independent binary re-derivation (`FUN_14006c290` at `0x140078e89`, `FUN_1400a3900`, `FUN_1400a3850`, `FUN_140081df0`, `FUN_1405e4cd0`) matched all 9 fields and snapshot replacement logic field-for-field. Promoted `status` from `partial` to `derived`; `TradeskillRecordEntry.unknown_0c` (`prof+0x10`) was then thought unread; 2026-12-17: `CraftingLib.GetAvailableProperties` (`FUN_14059c210`) reads it as flags: a `UnitProperty2.profiencyFlagEnum` (`+0x2c`) must be all in it (every row has 0 in the shipped data).

@@ -301,3 +301,13 @@ fn a_static_reward_property_value_for_a_tier() {
     assert_eq!(read(""), "Integer(1) Nil");
     assert_eq!(read("0, 14"), "Integer(1) Nil");
 }
+
+#[test]
+fn no_mannequin_costume_without_housing() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(CostumesLib).unwrap();
+    let r = rt.eval("t", "return require('CostumesLib').GetActiveMannequinCostume()").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Nil])");
+}

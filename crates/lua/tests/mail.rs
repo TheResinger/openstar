@@ -323,3 +323,134 @@ mod take_all {
         assert_eq!(taken(&units), [(vec![5], 0)]);
     }
 }
+
+#[test]
+fn attachment_max_count_is_the_clients_constant() {
+    let (rt, _units) = runtime();
+    let r = rt.eval("t", "return MailSystemLib.GetAttachmentMaxCount()").unwrap();
+    assert_eq!(format!("{r:?}"), "MultiValue([Integer(10)])");
+}
+
+/// `DeleteMultipleMessages` (`FUN_1406b53a0` → `FUN_14062ad80`): 0x011E behind the rate limit.
+mod delete {
+    use super::*;
+    use openstar_lua::ui_event::EventArg;
+    use openstar_lua::ClientRequest;
+
+    fn fired(units: &Units) -> Vec<(&'static str, Vec<EventArg>)> {
+        units.drain_ui_events().into_iter().map(|e| (e.name, e.args)).collect()
+    }
+
+    fn deleted(units: &Units) -> Vec<Vec<u64>> {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::MailDelete(m) => m.mail_ids,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn with_mails() -> (LuaRuntime, Rc<Units>) {
+        let (rt, units) = runtime();
+        units.apply(&AnyMessage::MailList(MailList { is_new: false, mails: vec![mail(5, 0), mail(6, 0), mail(7, 0)] }));
+        let _ = units.drain_ui_events();
+        (rt, units)
+    }
+
+    #[test]
+    fn listed_mails_are_deleted_once_in_order() {
+        let (rt, units) = with_mails();
+        // The inbox is 7, 6, 5. Each listed once, in list order; a mail no longer in the inbox is left out.
+        rt.eval("t", "Gone = MailSystemLib.GetInbox()[1]").unwrap();
+        units.apply(&AnyMessage::MailRemoved(MailRemoved { mail_id: 7 }));
+        rt.eval("t", "local m = MailSystemLib.GetInbox() \
+            MailSystemLib.DeleteMultipleMessages({ m[2], Gone, m[1], m[2] })")
+            .unwrap();
+        assert_eq!(deleted(&units), [vec![5, 6]]);
+        assert!(fired(&units).is_empty());
+        // The inbox waits for 0x05A7.
+        assert_eq!(units.inbox().mails().len(), 2);
+
+        // Only mails no longer there: nothing is sent.
+        rt.eval("t", "MailSystemLib.DeleteMultipleMessages({ Gone })").unwrap();
+        assert!(deleted(&units).is_empty());
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_mail_aborts_the_call() {
+        let (rt, units) = with_mails();
+        units.set_clock(100_000);
+        for list in ["{ MailSystemLib.GetInbox()[1], 'x' }", "{ 1 }", "{}", "'x'", "nil"] {
+            rt.eval("t", &format!("MailSystemLib.DeleteMultipleMessages({list})")).unwrap();
+        }
+        assert!(deleted(&units).is_empty());
+        assert!(fired(&units).is_empty());
+        // None of those took from the rate limit: 51 deletes still pass in the window.
+        for _ in 0..51 {
+            rt.eval("t", "MailSystemLib.DeleteMultipleMessages({ MailSystemLib.GetInbox()[1] })").unwrap();
+        }
+        assert_eq!(deleted(&units).len(), 51);
+        assert!(fired(&units).is_empty());
+    }
+
+    #[test]
+    fn the_rate_limit_answers_mail_busy() {
+        let (rt, units) = with_mails();
+        units.set_clock(100_000);
+        // The limit is shared with the other mail requests.
+        for _ in 0..51 {
+            rt.eval("t", "MailSystemLib.MarkMultipleMessagesAsRead({})").unwrap();
+        }
+        let _ = units.drain_requests();
+        rt.eval("t", "MailSystemLib.DeleteMultipleMessages(MailSystemLib.GetInbox())").unwrap();
+        assert!(deleted(&units).is_empty());
+        assert_eq!(fired(&units), [("MailResult", vec![EventArg::Int(64)])]);
+
+        units.set_clock(200_000);
+        rt.eval("t", "MailSystemLib.DeleteMultipleMessages(MailSystemLib.GetInbox())").unwrap();
+        assert_eq!(deleted(&units), [vec![7, 6, 5]]);
+    }
+}
+
+/// `GetItemFromInventoryId` (`FUN_1406b46d0`): the item at `location << 8 | slot`.
+mod inventory_item {
+    use super::*;
+    use openstar_lua::openstar_wire::{ItemAdd, ItemLocation, ItemRecord};
+
+    fn add_item(units: &Units, guid: u64, item_id: u32, location: u16, slot: u32) {
+        let location = ItemLocation { location, slot };
+        let item = ItemRecord { item_guid: guid, item_id, location, ..Default::default() };
+        assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+    }
+
+    fn get(rt: &LuaRuntime, args: &str) -> String {
+        let code = format!(
+            "local function f(...) local i = ... return select('#', ...), i and i:GetItemId() or tostring(i) end \
+             return f(MailSystemLib.GetItemFromInventoryId({args}))"
+        );
+        format!("{:?}", rt.eval("t", &code).unwrap())
+    }
+
+    #[test]
+    fn items_by_inventory_id() {
+        let (rt, units) = runtime();
+        add_item(&units, 1, 111, 1, 3);
+        add_item(&units, 2, 222, 0, 2);
+        add_item(&units, 3, 333, 3, 1);
+        // Location 1 slot 3, location 0 slot 2.
+        assert_eq!(get(&rt, "0x103"), "MultiValue([Integer(1), Integer(111)])");
+        assert_eq!(get(&rt, "2"), "MultiValue([Integer(1), Integer(222)])");
+        // Nothing there, or a location the lookup does not search: nil.
+        assert_eq!(get(&rt, "0x109"), r#"MultiValue([Integer(1), String("nil")])"#);
+        assert_eq!(get(&rt, "0x301"), r#"MultiValue([Integer(1), String("nil")])"#);
+        // A string or other value reads as id 0 (location 0, slot 0).
+        assert_eq!(get(&rt, "'x'"), r#"MultiValue([Integer(1), String("nil")])"#);
+        // No argument, -1 (0xffffffff), or location 0 with slot 0x1f and up: nothing is returned.
+        assert_eq!(get(&rt, ""), r#"MultiValue([Integer(0), String("nil")])"#);
+        assert_eq!(get(&rt, "nil"), r#"MultiValue([Integer(0), String("nil")])"#);
+        assert_eq!(get(&rt, "-1"), r#"MultiValue([Integer(0), String("nil")])"#);
+        assert_eq!(get(&rt, "0x1f"), r#"MultiValue([Integer(0), String("nil")])"#);
+    }
+}

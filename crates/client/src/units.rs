@@ -38,6 +38,7 @@ const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
+const ICON_SPRITES: &str = "ClientData://UI/Assets/Docs/Sprites/IconSprites.xml";
 const PET_FLAIR: &str = "ClientData://DB/PetFlair.tbl";
 const SCANBOT_PROFILE: &str = "ClientData://DB/PathScientistScanBotProfile.tbl";
 const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
@@ -63,6 +64,7 @@ const PRIMAL_MATRIX_NODE: &str = "ClientData://DB/PrimalMatrixNode.tbl";
 const PRIMAL_MATRIX_REWARD: &str = "ClientData://DB/PrimalMatrixReward.tbl";
 const RESOURCE_CONVERSION_GROUP: &str = "ClientData://DB/ResourceConversionGroup.tbl";
 const ACHIEVEMENT_CATEGORY: &str = "ClientData://DB/AchievementCategory.tbl";
+const TRADESKILL_ACHIEVEMENT_LAYOUT: &str = "ClientData://DB/TradeskillAchievementLayout.tbl";
 const CHARACTER_TITLE: &str = "ClientData://DB/CharacterTitle.tbl";
 const CHARACTER_TITLE_CATEGORY: &str = "ClientData://DB/CharacterTitleCategory.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
@@ -71,6 +73,7 @@ const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
 const DYE_COLOR_RAMP: &str = "ClientData://DB/DyeColorRamp.tbl";
 const TARGET_MARKER: &str = "ClientData://DB/TargetMarker.tbl";
+const PVP_RATING_FLOOR: &str = "ClientData://DB/PvPRatingFloor.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const PREREQUISITE: &str = "ClientData://DB/Prerequisite.tbl";
 const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
@@ -91,12 +94,15 @@ const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
 const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
 const TRADESKILL_ACHIEVEMENT_REWARD: &str = "ClientData://DB/TradeskillAchievementReward.tbl";
 const TRADESKILL_MATERIAL: &str = "ClientData://DB/TradeskillMaterial.tbl";
+const TRADESKILL_ADDITIVE: &str = "ClientData://DB/TradeskillAdditive.tbl";
+const TRADESKILL_CATALYST: &str = "ClientData://DB/TradeskillCatalyst.tbl";
 const DATACUBE: &str = "ClientData://DB/Datacube.tbl";
 const DATACUBE_VOLUME: &str = "ClientData://DB/DatacubeVolume.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
+const PUBLIC_EVENT_VOTE: &str = "ClientData://DB/PublicEventVote.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
@@ -123,11 +129,13 @@ const TICKET_SUBCATEGORY: &str = "ClientData://DB/TicketSubCategory.tbl";
 const GUILD_PERMISSION: &str = "ClientData://DB/GuildPermission.tbl";
 const GUILD_STANDARD_PART: &str = "ClientData://DB/GuildStandardPart.tbl";
 const COLOR_SHIFT: &str = "ClientData://DB/ColorShift.tbl";
+const HOUSING_MANNEQUIN_POSE: &str = "ClientData://DB/HousingMannequinPose.tbl";
 const HOUSING_DECOR_INFO: &str = "ClientData://DB/HousingDecorInfo.tbl";
 const HOUSING_PLUG_ITEM: &str = "ClientData://DB/HousingPlugItem.tbl";
 const HOUSING_CONTRIBUTION_INFO: &str = "ClientData://DB/HousingContributionInfo.tbl";
 const HOUSING_WARPLOT_PLUG_INFO: &str = "ClientData://DB/HousingWarplotPlugInfo.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
+const TUTORIAL_ANCHOR: &str = "ClientData://DB/TutorialAnchor.tbl";
 const TUTORIAL: &str = "ClientData://DB/Tutorial.tbl";
 const TUTORIAL_PAGE: &str = "ClientData://DB/TutorialPage.tbl";
 const EMOTES: &str = "ClientData://DB/Emotes.tbl";
@@ -233,6 +241,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut level_up_unlocks = HashMap::new();
     let mut level_up_unlock_types = None;
     let mut world_zones = HashMap::new();
+    let mut city_directions = HashMap::new();
+    let mut amp_texts = (HashMap::new(), HashMap::new());
     let mut bind_points = HashMap::new();
     let mut reward_property_names = HashMap::new();
     let mut account_items = openstar_lua::AccountItemTables::default();
@@ -267,8 +277,11 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut crafting = None;
     let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
+    let mut public_event_votes = HashMap::new();
     let mut costume_tables = openstar_lua::costume::CostumeTables::default();
+    let mut pvp_rating_floors = fs.map(|fs| pvp_rating_floor_rows(fs, &|_| String::new())).unwrap_or_default();
     let mut communicator = openstar_lua::communicator::CommunicatorData::default();
+    let mut prerequisite_failures = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let mut dialog = fs.map(|fs| dialog_tables(fs, creature2.as_ref())).unwrap_or_default();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
@@ -290,6 +303,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
                 level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
+                city_directions = city_direction_rows(fs, &text);
+                amp_texts = amp_text_rows(fs, &text);
                 bind_points = bind_point_names(fs, &text);
                 reward_property_names = reward_property_name_rows(fs, &text);
                 account_items = account_item_tables(fs, &text);
@@ -306,6 +321,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 taxi_nodes = taxi_node_rows(fs, &text);
                 generic_unlocks = generic_unlock_tables(fs, &text);
                 archive = archive_tables(fs, &text);
+                public_event_votes = public_event_vote_rows(fs, &text);
                 quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
@@ -325,6 +341,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
                 costume_tables = costume_table_rows(fs, &text);
+                pvp_rating_floors = pvp_rating_floor_rows(fs, &text);
+                prerequisite_failures = prerequisite_failure_texts(fs, &text);
                 for id in achievements.iter().flat_map(|(_, r)| r.texts).filter(|&id| id != 0) {
                     achievement_texts.entry(id).or_insert_with(|| text(id));
                 }
@@ -342,10 +360,15 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in class_texts.chain([openstar_lua::player_info::UNKNOWN_CLASS_TEXT]).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
                 }
+                let unknown_command = openstar_lua::chat::UNKNOWN_COMMAND_TEXT;
+                ui_texts.insert(unknown_command, text(unknown_command));
                 for id in openstar_lua::incident_report::REPORT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
-                for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS {
+                for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS
+                    .into_iter()
+                    .chain([openstar_lua::reputation::FACTION_FLOATER_TEXT])
+                {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::leaderboard::LEADERBOARD_TEXTS {
@@ -360,6 +383,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for &id in openstar_lua::matching::QUEUE_RESULT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
+                ui_texts.insert(openstar_lua::matching::QUEUE_ROLE_ERROR.1, text(openstar_lua::matching::QUEUE_ROLE_ERROR.1));
+                ui_texts.insert(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1, text(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1));
                 for (_, id) in openstar_lua::runecrafting::RUNE_ERROR_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
@@ -406,12 +431,13 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_open_tag_creatures(open_tag)
             .with_ui_texts(ui_texts)
             .with_creature_names(creature_names)
-            .with_amp_table(fs.map(amp_table).unwrap_or_default())
+            .with_amp_table(fs.map(amp_table).unwrap_or_default().with_texts(amp_texts.0, amp_texts.1))
     });
     let units = stage(units, move |u| {
         u.with_level_up_unlocks(level_up_unlocks)
             .with_level_up_unlock_types(level_up_unlock_types)
             .with_world_zones(world_zones)
+            .with_city_directions(city_directions)
             .with_bind_points(bind_points)
             .with_account_item_tables(account_items)
             .with_static_reward_tables(openstar_lua::reward_property::StaticRewardTables {
@@ -428,8 +454,12 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         u.with_resource_conversions(fs.map(resource_conversions).unwrap_or_default())
             .with_primal_matrix(fs.map(primal_matrix).unwrap_or_default())
             .with_archive_tables(archive)
-            .with_public_event_tables(fs.map(public_event_tables).unwrap_or_default())
+            .with_public_event_tables(openstar_lua::public_event::PublicEventTables {
+                votes: public_event_votes,
+                ..fs.map(public_event_tables).unwrap_or_default()
+            })
             .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
+            .with_prerequisite_failure_texts(prerequisite_failures)
             .with_class_innates(fs.map(class_innates).unwrap_or_default())
             .with_costume_tables(costume_tables)
             .with_class_names(class_names)
@@ -450,11 +480,13 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_guild_tables(guild_tables)
             .with_housing_tables(housing_tables)
             .with_target_markers(fs.map(target_markers).unwrap_or_default())
+            .with_pvp_rating_floors(pvp_rating_floors)
     });
     let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
         u.with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
             .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
+            .with_tutorial_anchors(fs.map(tutorial_anchors).unwrap_or_default())
             .with_tutorials(tutorials)
             .with_hazards(hazards)
             .with_shortcut_sets(fs.map(shortcut_sets).unwrap_or_default())
@@ -466,6 +498,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     });
     let units = stage(units, move |u| {
         u.with_achievement_categories(achievement_categories)
+            .with_tradeskill_layouts(fs.map(tradeskill_achievement_layouts).unwrap_or_default())
             .with_titles(titles.0, titles.1)
             .with_emotes(emotes)
             .with_chat_channels(chat_channels)
@@ -487,6 +520,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_property_rows(property_rows)
             .with_communicator(communicator)
             .with_dialog_data(dialog)
+            .with_macro_icon_groups(fs.map(macro_icon_groups).unwrap_or_default())
     });
     let units = match fs.and_then(factions) {
         Some(f) => units.with_factions(f),
@@ -496,6 +530,41 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// The `IconSprites` sprite document's `<Folder Name Path>` groups `MacrosLib.GetMacroIconList` takes
+/// (`openstar_lua::macros`), in document order: each `.tex` file directly in `Path`, in the archive's order, is
+/// a sprite named `Name` followed by the file's stem (`IconSprites:Icon_ItemMisc_grass` is
+/// `ui\icon\Item\Misc\grass.tex`).
+fn macro_icon_groups(fs: &FileSystem) -> Vec<openstar_lua::macros::IconGroup> {
+    let Ok(bytes) = fs.read(ICON_SPRITES).map_err(|e| log::warn!("{ICON_SPRITES}: {e}")) else { return Vec::new() };
+    let text = String::from_utf8_lossy(&bytes);
+    let doc = match roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("{ICON_SPRITES}: {e}");
+            return Vec::new();
+        }
+    };
+    let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
+    let mut groups = Vec::new();
+    for folder in doc.root_element().children().filter(|n| n.has_tag_name("Folder")) {
+        let (Some(name), Some(path)) = (folder.attribute("Name"), folder.attribute("Path")) else { continue };
+        if !openstar_lua::macros::is_macro_icon_group(name) {
+            continue;
+        }
+        let sprites = archive
+            .list_dir(path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| {
+                let (stem, ext) = f.name.rsplit_once('.')?;
+                ext.eq_ignore_ascii_case("tex").then(|| format!("{name}{stem}"))
+            })
+            .collect();
+        groups.push(openstar_lua::macros::IconGroup { name: name.to_string(), sprites });
+    }
+    groups
 }
 
 /// Run one stage of [`load`]'s builder chain in a frame of its own.
@@ -652,6 +721,28 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
 
 /// `WorldZone.tbl` by `ID`: the name (`localizedTextIdName`) as text and `parentZoneId`, which `FUN_14053b190`
 /// walks for the zone's name.
+/// `CityDirection.tbl`, for `GameLib.MarkCityDirection`.
+fn city_direction_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> HashMap<u32, openstar_lua::world_state::CityDirectionRow> {
+    const CITY_DIRECTION: &str = "ClientData://DB/CityDirection.tbl";
+    let Some(t) = table(fs, CITY_DIRECTION) else { return HashMap::new() };
+    let cols = ["ID", "localizedTextIdName", "worldZoneId"];
+    let Some([id, name, zone]) = columns(&t, CITY_DIRECTION, cols) else { return HashMap::new() };
+    let Some(locs) = numbered_columns::<4>(&t, CITY_DIRECTION, "worldLocation2Id") else { return HashMap::new() };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::world_state::CityDirectionRow {
+                name: text(t.u32(r, name)),
+                zone: t.u32(r, zone),
+                locations: locs.map(|c| t.u32(r, c)),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
 fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::zone::ZoneRow> {
     let Some(t) = table(fs, WORLD_ZONE) else { return HashMap::new() };
     let cols = ["ID", "localizedTextIdName", "parentZoneId", "zonePvpRulesEnum", "worldLocation2IdExit", "flags"];
@@ -719,7 +810,7 @@ fn quest_direction_tables(fs: &FileSystem) -> openstar_lua::quest_direction::Que
 fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
     use openstar_lua::{AmpCategory, AmpRow, AmpTable};
     let Some(t) = table(fs, ELDAN_AUGMENTATION) else { return AmpTable::default() };
-    let Some([id, cost, category, required, class, unlock, tier]) = columns(
+    let Some([id, cost, category, required, class, unlock, tier, row_, column, spell]) = columns(
         &t,
         ELDAN_AUGMENTATION,
         [
@@ -730,6 +821,9 @@ fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
             "classId",
             "item2IdUnlock",
             "categoryTier",
+            "displayRow",
+            "displayColumn",
+            "spell4IdAugment",
         ],
     ) else {
         return AmpTable::default();
@@ -742,6 +836,9 @@ fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
             class_id: t.u32(r, class),
             unlock_item_id: t.u32(r, unlock),
             category_tier: t.u32(r, tier),
+            display_row: t.u32(r, row_),
+            display_column: t.u32(r, column),
+            spell4_id: t.u32(r, spell),
         };
         (t.u32(r, id), row)
     });
@@ -772,6 +869,42 @@ fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
         })
         .unwrap_or_default();
     AmpTable::with_categories(rows, categories)
+}
+
+/// `EldanAugmentation.tbl`'s title and tooltip texts and `EldanAugmentationCategory.tbl`'s names, by `ID`, for
+/// `AbilityBook.GetEldanAugmentationData`.
+#[allow(clippy::type_complexity)]
+fn amp_text_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> (HashMap<u32, (String, String)>, HashMap<u32, String>) {
+    let amps = table(fs, ELDAN_AUGMENTATION)
+        .and_then(|t| {
+            let cols = ["ID", "localizedTextIdTitle", "localizedTextIdTooltip"];
+            let [id, title, tooltip] = columns(&t, ELDAN_AUGMENTATION, cols)?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), (text(t.u32(r, title)), text(t.u32(r, tooltip))))).collect())
+        })
+        .unwrap_or_default();
+    let categories = table(fs, ELDAN_AUGMENTATION_CATEGORY)
+        .and_then(|t| {
+            let [id, name] = columns(&t, ELDAN_AUGMENTATION_CATEGORY, ["ID", "localizedTextIdName"])?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect())
+        })
+        .unwrap_or_default();
+    (amps, categories)
+}
+
+/// `Prerequisite.localizedTextIdFailure`'s text by `ID`, for the rows that have one (`strPrereqFailure`).
+fn prerequisite_failure_texts(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
+    let Some(t) = table(fs, PREREQUISITE) else { return HashMap::new() };
+    let Some([id, failure]) = columns(&t, PREREQUISITE, ["ID", "localizedTextIdFailure"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .filter(|&r| t.u32(r, failure) != 0)
+        .map(|r| (t.u32(r, id), text(t.u32(r, failure))))
+        .filter(|(_, s)| !s.is_empty())
+        .collect()
 }
 
 /// `Prerequisite.tbl` by `ID`, for the prerequisite checker (`openstar_lua::prerequisite`).
@@ -857,6 +990,25 @@ fn costume_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
 
 /// `Class.tbl`'s innate ability tiers and `mechanic` by `ID`, for `GameLib.GetClassInnateAbilitySpells`,
 /// `IsSpellSurgeActive` and `IsOverdriveActive`.
+/// `PvPRatingFloor.tbl` in table order, with the labels' texts, for `MatchMakingLib.GetPvpRatingByType`.
+fn pvp_rating_floor_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> Vec<openstar_lua::pvp_rating::PvpRatingFloorRow> {
+    let Some(t) = table(fs, PVP_RATING_FLOOR) else { return Vec::new() };
+    let cols = ["ID", "flags", "pvpRatingTypeEnum", "floorValue", "localizedTextIdLabel"];
+    let Some([id, flags, kind, floor, label]) = columns(&t, PVP_RATING_FLOOR, cols) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| openstar_lua::pvp_rating::PvpRatingFloorRow {
+            id: t.u32(r, id),
+            flags: t.u32(r, flags),
+            rating_type: t.u32(r, kind),
+            floor_value: t.u32(r, floor),
+            label: text(t.u32(r, label)),
+        })
+        .collect()
+}
+
 /// `TargetMarker.tbl`'s ids and icons, in table order, for `GameLib`'s target marker natives.
 fn target_markers(fs: &FileSystem) -> Vec<openstar_lua::target_marker::TargetMarkerRow> {
     let Some(t) = table(fs, TARGET_MARKER) else { return Vec::new() };
@@ -1172,7 +1324,7 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
     if let Some(t) = table(fs, HOUSING_PLUG_ITEM) {
         let names = [
             "ID", "housingPlotTypeId", "localizedTextIdName", "localizedTextIdTooltip", "flags",
-            "housingUpkeepTypeEnum",
+            "housingUpkeepTypeEnum", "prerequisiteIdUnlock", "accountItemIdUpsell",
         ];
         let p = HOUSING_PLUG_ITEM;
         let shots = numbered_columns::<5>(&t, p, "screenshotSprite");
@@ -1181,7 +1333,7 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
         let prereqs = numbered_columns::<3>(&t, p, "prerequisiteId");
         let tips = numbered_columns::<3>(&t, p, "localizedTextIdPrereqTooltip");
         let numbered = shots.zip(contrib).zip(upkeep).zip(prereqs).zip(tips);
-        if let (Some([id, plot, name, tip, flags, upkeep_type]), Some(((((shots, contrib), upkeep), prereqs), tips))) =
+        if let (Some([id, plot, name, tip, flags, upkeep_type, unlock, upsell]), Some(((((shots, contrib), upkeep), prereqs), tips))) =
             (columns(&t, p, names), numbered)
         {
             out.plug_items = (0..t.row_count)
@@ -1197,6 +1349,8 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
                         upkeep_contributions: upkeep.map(|c| t.u32(r, c)),
                         prerequisites: prereqs.map(|c| t.u32(r, c)),
                         prerequisite_tooltips: tips.map(|c| text(t.u32(r, c))),
+                        prerequisite_unlock: t.u32(r, unlock),
+                        upsell: t.u32(r, upsell),
                     };
                     (t.u32(r, id), row)
                 })
@@ -1239,6 +1393,13 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
                 .collect();
         }
     }
+    if let Some(t) = table(fs, HOUSING_MANNEQUIN_POSE) {
+        let p = HOUSING_MANNEQUIN_POSE;
+        if let Some([id, name, sequence]) = columns(&t, p, ["ID", "localizedTextId", "modelSequenceId"]) {
+            out.mannequin_poses =
+                (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)), t.u32(r, sequence))).collect();
+        }
+    }
     log::info!(
         "housing: {} colour shifts, {} decor rows, {} plug items, {} contributions, {} warplot plugs",
         out.color_shifts.len(),
@@ -1268,19 +1429,30 @@ fn ticket_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> open
     out
 }
 
-/// `Hazard.tbl`, the fields the hazard manager's records (`FUN_1404a5620`) and `HazardsLib.GetHazardActiveList` read.
+/// `Hazard.tbl`, the fields the hazard manager's records (`FUN_1404a5620`), its name map (`FUN_1404a5bc0`) and
+/// `HazardsLib.GetHazardActiveList` / `GetHazardDisplayString` read.
 fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lua::hazard::HazardRow> {
     let Some(t) = table(fs, HAZARD) else { return Vec::new() };
-    let Some([id, tooltip, flags, kind, t0, t1, t2]) = columns(
+    let Some([id, name, tooltip, flags, kind, t0, t1, t2]) = columns(
         &t,
         HAZARD,
-        ["ID", "localizedTextIdTooltip", "flags", "hazardTypeEnum", "meterThreshold00", "meterThreshold01", "meterThreshold02"],
+        [
+            "ID",
+            "localizedTextIdName",
+            "localizedTextIdTooltip",
+            "flags",
+            "hazardTypeEnum",
+            "meterThreshold00",
+            "meterThreshold01",
+            "meterThreshold02",
+        ],
     ) else {
         return Vec::new();
     };
     (0..t.row_count)
         .map(|r| openstar_lua::hazard::HazardRow {
             id: t.u32(r, id),
+            name: text(t.u32(r, name)),
             tooltip: text(t.u32(r, tooltip)),
             flags: t.u32(r, flags),
             hazard_type: t.u32(r, kind),
@@ -1486,6 +1658,26 @@ fn achievement_category_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> V
         .collect()
 }
 
+/// `TradeskillAchievementLayout.tbl` in table order, the tradeskill trees' positions (`FUN_1406431b0`).
+fn tradeskill_achievement_layouts(fs: &FileSystem) -> Vec<openstar_lua::achievement::TradeskillLayout> {
+    let Some(t) = table(fs, TRADESKILL_ACHIEVEMENT_LAYOUT) else { return Vec::new() };
+    let parents: [String; 5] = std::array::from_fn(|i| format!("achievementIdParent{i:02}"));
+    let (Some([achievement, x, y]), Some(parents)) = (
+        columns(&t, TRADESKILL_ACHIEVEMENT_LAYOUT, ["achievementId", "gridX", "gridY"]),
+        columns(&t, TRADESKILL_ACHIEVEMENT_LAYOUT, parents.each_ref().map(String::as_str)),
+    ) else {
+        return Vec::new();
+    };
+    (0..t.row_count)
+        .map(|r| openstar_lua::achievement::TradeskillLayout {
+            achievement: t.u32(r, achievement),
+            parents: parents.map(|c| t.u32(r, c)),
+            x: t.u32(r, x),
+            y: t.u32(r, y),
+        })
+        .collect()
+}
+
 /// `CustomerSurvey.tbl`'s `customerSurveyTypeEnum` by `ID`, which `Game.CustomerSurvey:GetSurveyType`
 /// (`FUN_14073d1c0`) reads.
 fn customer_survey_types(fs: &FileSystem) -> HashMap<u32, u32> {
@@ -1578,6 +1770,39 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
     out.locations =
         (0..t.row_count).filter(|&r| t.u32(r, loc) != 0).map(|r| (t.u32(r, id), t.u32(r, loc))).collect();
     out
+}
+
+/// `PublicEventVote.tbl` by id, with its texts, for the public event votes (`FUN_1405f5170` looks a row up).
+fn public_event_vote_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> HashMap<u32, openstar_lua::public_event::VoteRow> {
+    let Some(t) = table(fs, PUBLIC_EVENT_VOTE) else { return HashMap::new() };
+    let option_names: [String; 5] = std::array::from_fn(|i| format!("localizedTextIdOption{i:02}"));
+    let label_names: [String; 5] = std::array::from_fn(|i| format!("localizedTextIdLabel{i:02}"));
+    let names = ["ID", "localizedTextIdTitle", "localizedTextIdDescription", "durationMS", "assetPathSprite"];
+    let Some([id, title, description, duration, sprite]) = columns(&t, PUBLIC_EVENT_VOTE, names) else {
+        return HashMap::new();
+    };
+    let Some(options) = columns(&t, PUBLIC_EVENT_VOTE, option_names.each_ref().map(String::as_str)) else {
+        return HashMap::new();
+    };
+    let Some(labels) = columns(&t, PUBLIC_EVENT_VOTE, label_names.each_ref().map(String::as_str)) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::public_event::VoteRow {
+                title: text(t.u32(r, title)),
+                description: text(t.u32(r, description)),
+                options: options.map(|c| text(t.u32(r, c))),
+                labels: labels.map(|c| Some(t.u32(r, c)).filter(|&id| id != 0).map(text)),
+                duration_ms: t.u32(r, duration),
+                sprite: t.str(r, sprite),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
 }
 
 /// The texts of `ids` up to the first id with none, as the archive's text getters join them (`FUN_14066a9b0`).
@@ -1806,8 +2031,16 @@ fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::r
     use openstar_lua::runecrafting::{element_mask, ItemSetRow, RuneItem, RuneProperty, SetBonusRow, FAMILY_RUNE};
     let mut out = openstar_lua::runecrafting::RuneTables::default();
     if let Some(t) = table(fs, UNIT_PROPERTY) {
-        let cols = ["ID", "flags", "itemCraftingGroupFlagBitMask", "localizedTextId", "tooltipDisplayOrder"];
-        if let Some([id, flags, group, name, order]) = columns(&t, UNIT_PROPERTY, cols) {
+        let cols = [
+            "ID",
+            "flags",
+            "itemCraftingGroupFlagBitMask",
+            "localizedTextId",
+            "tooltipDisplayOrder",
+            "profiencyFlagEnum",
+            "equippedSlotFlags",
+        ];
+        if let Some([id, flags, group, name, order, proficiency, slots]) = columns(&t, UNIT_PROPERTY, cols) {
             out.properties = (0..t.row_count)
                 .map(|r| RuneProperty {
                     id: t.u32(r, id),
@@ -1815,6 +2048,8 @@ fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::r
                     group_mask: t.u32(r, group),
                     name: text(t.u32(r, name)),
                     tooltip_order: t.u32(r, order),
+                    proficiency_flags: t.u32(r, proficiency),
+                    slot_flags: t.u32(r, slots),
                 })
                 .collect();
         }
@@ -1898,7 +2133,36 @@ fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::r
 /// `Tradeskill.tbl` with its `TradeskillTier.tbl` and `TradeskillTalentTier.tbl` rows, the `TradeskillBonus.tbl`
 /// ids and `TradeskillAchievementReward.tbl` (`FUN_1405bcf90`, `openstar_lua::tradeskill`).
 fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut openstar_lua::tradeskill::TradeskillTables) {
-    use openstar_lua::tradeskill::{TalentTierRow, TierRow, TradeskillDef};
+    use openstar_lua::tradeskill::{AdditiveRow, CatalystRow, TalentTierRow, TierRow, TradeskillDef};
+    if let Some(t) = table(fs, TRADESKILL_ADDITIVE) {
+        let cols = ["ID", "tradeSkillId", "tier", "vectorX", "vectorY", "radius"];
+        if let Some([id, skill, tier, x, y, radius]) = columns(&t, TRADESKILL_ADDITIVE, cols) {
+            out.additives = (0..t.row_count)
+                .map(|r| {
+                    let row = AdditiveRow {
+                        tradeskill: t.u32(r, skill),
+                        tier: t.u32(r, tier),
+                        vector: (t.f32(r, x), t.f32(r, y)),
+                        radius: t.f32(r, radius),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, TRADESKILL_CATALYST) {
+        let kinds = numbered_columns::<5>(&t, TRADESKILL_CATALYST, "tradeskillCatalystEnum");
+        if let (Some([id, skill, tier]), Some(kinds)) =
+            (columns(&t, TRADESKILL_CATALYST, ["ID", "tradeSkillId", "tier"]), kinds)
+        {
+            out.catalysts = (0..t.row_count)
+                .map(|r| {
+                    let row = CatalystRow { tradeskill: t.u32(r, skill), tier: t.u32(r, tier), kinds: kinds.map(|c| t.u32(r, c)) };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
     // TradeskillMaterial.tbl in table order: the supply satchel's materials (`FUN_14059c630`).
     if let Some(t) = table(fs, TRADESKILL_MATERIAL) {
         if let Some([id, item]) = columns(&t, TRADESKILL_MATERIAL, ["ID", "item2IdStatRevolution"]) {
@@ -1907,8 +2171,9 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
     }
     if let Some(t) = table(fs, TRADESKILL) {
         let axis: [String; 4] = std::array::from_fn(|i| format!("localizedTextIdAxisName{i:02}"));
-        if let (Some([id, name, desc, flags, additives]), Some(axis)) = (
-            columns(&t, TRADESKILL, ["ID", "localizedTextIdName", "localizedTextIdDescription", "flags", "maxAdditives"]),
+        let cols = ["ID", "localizedTextIdName", "localizedTextIdDescription", "flags", "achievementCategoryId", "maxAdditives"];
+        if let (Some([id, name, desc, flags, category, additives]), Some(axis)) = (
+            columns(&t, TRADESKILL, cols),
             columns(&t, TRADESKILL, axis.each_ref().map(String::as_str)),
         ) {
             for r in 0..t.row_count {
@@ -1916,6 +2181,7 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
                     name: text(t.u32(r, name)),
                     description: text(t.u32(r, desc)),
                     flags: t.u32(r, flags),
+                    achievement_category: t.u32(r, category),
                     max_additives: t.u32(r, additives),
                     axis_names: axis.map(|c| text(t.u32(r, c))),
                     ..TradeskillDef::default()
@@ -1951,14 +2217,18 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
     }
     if let Some(t) = table(fs, TRADESKILL_TALENT_TIER) {
         let bonus_names: [String; 5] = std::array::from_fn(|i| format!("tradeSkillBonusId{i:02}"));
-        if let (Some([id, skill, points]), Some(bonuses)) = (
-            columns(&t, TRADESKILL_TALENT_TIER, ["ID", "tradeSkillId", "pointsToUnlock"]),
+        if let (Some([id, skill, points, respec]), Some(bonuses)) = (
+            columns(&t, TRADESKILL_TALENT_TIER, ["ID", "tradeSkillId", "pointsToUnlock", "respecCost"]),
             columns(&t, TRADESKILL_TALENT_TIER, bonus_names.each_ref().map(String::as_str)),
         ) {
             for r in 0..t.row_count {
                 let id = t.u32(r, id);
-                out.talent_tiers
-                    .insert(id, TalentTierRow { points_to_unlock: t.u32(r, points), bonuses: bonuses.map(|c| t.u32(r, c)) });
+                let row = TalentTierRow {
+                    points_to_unlock: t.u32(r, points),
+                    respec_cost: t.u32(r, respec),
+                    bonuses: bonuses.map(|c| t.u32(r, c)),
+                };
+                out.talent_tiers.insert(id, row);
                 if let Some(def) = out.tradeskills.get_mut(&t.u32(r, skill)) {
                     if def.talent_tiers.len() < 10 {
                         def.talent_tiers.push(id);
@@ -1968,8 +2238,14 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
         }
     }
     if let Some(t) = table(fs, TRADESKILL_BONUS) {
-        if let Some([id]) = columns(&t, TRADESKILL_BONUS, ["ID"]) {
-            out.bonuses = (0..t.row_count).map(|r| t.u32(r, id)).collect();
+        let names = ["ID", "iconPath", "localizedTextIdName", "localizedTextIdTooltip"];
+        if let Some([id, icon, name, tooltip]) = columns(&t, TRADESKILL_BONUS, names) {
+            let row = |r| openstar_lua::tradeskill::BonusRow {
+                icon: t.str(r, icon),
+                name: text(t.u32(r, name)),
+                tooltip: text(t.u32(r, tooltip)),
+            };
+            out.bonuses = (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect();
         }
     }
     if let Some(t) = table(fs, TRADESKILL_ACHIEVEMENT_REWARD) {
@@ -2372,6 +2648,25 @@ fn tutorial_layouts(fs: &FileSystem) -> Vec<openstar_lua::tutorial::TutorialLayo
     let Some([id, form, flags]) = columns(&t, TUTORIAL_LAYOUT, ["ID", "form", "flags"]) else { return Vec::new() };
     (0..t.row_count)
         .map(|r| openstar_lua::tutorial::TutorialLayout { id: t.u32(r, id), form: t.str(r, form), flags: t.u32(r, flags) })
+        .collect()
+}
+
+/// `TutorialAnchor.tbl` by `ID` (`FUN_140246d00` looks a row up); the offsets are `UInt` columns the client reads
+/// as signed.
+fn tutorial_anchors(fs: &FileSystem) -> HashMap<u32, openstar_lua::tutorial::TutorialAnchor> {
+    let Some(t) = table(fs, TUTORIAL_ANCHOR) else { return HashMap::new() };
+    let names = ["ID", "tutorialAnchorOrientationEnum", "hOffset", "vOffset", "flags"];
+    let Some([id, orientation, h, v, flags]) = columns(&t, TUTORIAL_ANCHOR, names) else { return HashMap::new() };
+    (0..t.row_count)
+        .map(|r| {
+            let anchor = openstar_lua::tutorial::TutorialAnchor {
+                orientation: t.u32(r, orientation),
+                h_offset: t.u32(r, h) as i32,
+                v_offset: t.u32(r, v) as i32,
+                flags: t.u32(r, flags),
+            };
+            (t.u32(r, id), anchor)
+        })
         .collect()
 }
 
@@ -3287,18 +3582,24 @@ fn quest_text_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32
         .collect()
 }
 
-/// `Faction2.tbl`: `flags` and `localizedTextIdName` as text by `ID`, for the quests' reputation rewards.
+/// `Faction2.tbl`: `flags`, `localizedTextIdName` (as text), `orderIndex` and `archiveArticleId` by `ID`, for the
+/// quests' reputation rewards and the reputations.
 fn reward_faction_rows(
     fs: &FileSystem,
     text: &dyn Fn(u32) -> String,
 ) -> HashMap<u32, openstar_lua::quest_log::RewardFaction> {
     let Some(t) = table(fs, FACTION2) else { return HashMap::new() };
-    let Some([id, flags, name]) = columns(&t, FACTION2, ["ID", "flags", "localizedTextIdName"]) else {
-        return HashMap::new();
-    };
+    let cols = ["ID", "flags", "localizedTextIdName", "orderIndex", "archiveArticleId"];
+    let Some([id, flags, name, order, article]) = columns(&t, FACTION2, cols) else { return HashMap::new() };
     (0..t.row_count)
         .map(|r| {
-            let row = openstar_lua::quest_log::RewardFaction { flags: t.u32(r, flags), name: text(t.u32(r, name)) };
+            let row = openstar_lua::quest_log::RewardFaction {
+                flags: t.u32(r, flags),
+                name: text(t.u32(r, name)),
+                name_id: t.u32(r, name),
+                order: t.u32(r, order),
+                archive_article: t.u32(r, article),
+            };
             (t.u32(r, id), row)
         })
         .collect()
@@ -3603,6 +3904,9 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "currencyTypeId1SellToVendor",
         "currencyAmount0SellToVendor",
         "currencyAmount1SellToVendor",
+        "tradeskillAdditiveId",
+        "tradeskillCatalystId",
+        "housingDecorInfoId",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -3633,6 +3937,9 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             expiration_minutes: t.u32(r, c[23]),
             sell_currency: [t.u32(r, c[24]), t.u32(r, c[25])],
             sell_amount: [t.u32(r, c[26]), t.u32(r, c[27])],
+            tradeskill_additive: t.u32(r, c[28]),
+            tradeskill_catalyst: t.u32(r, c[29]),
+            housing_decor: t.u32(r, c[30]),
         })
         .collect()
 }

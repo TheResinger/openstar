@@ -21,13 +21,15 @@
 //! **PROVISIONAL:** the scale/offset arrays' contents before any 0x010B (the manager's constructor was not
 //! read): taken as scale 1, offset 0, so that `fMaxValue` is the entry's max.
 //!
-//! Not yet: `GetHazardDisplayString` (`FUN_140754ce0`, a name map at `+0x68` not traced), the `HazardEnabled`,
-//! `HazardRemoved` and minimap events of 0x0109, and the countdown of `FUN_1404a6190`.
+//! Not yet: the `HazardEnabled`, `HazardRemoved` and minimap events of 0x0109, the countdown of `FUN_1404a6190`, and
+//! `GetHazardDisplayString` (`FUN_140754ce0`). That native reads a map at `+0x68`, which the constructor
+//! (`FUN_1404a5a30`) makes empty and `FUN_1404a6340` reads for `HazardEnabled`'s text. Its writer is not among the
+//! manager's global references, so it is likely a virtual method.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use openstar_wire::{AnyMessage, HazardStateEntry};
 
 use crate::module::ApiModule;
@@ -38,6 +40,8 @@ use crate::unit::{units, Units};
 pub struct HazardRow {
     /// `ID`.
     pub id: u32,
+    /// `localizedTextIdName`, as text (empty for 0).
+    pub name: String,
     /// `localizedTextIdTooltip`, as text (empty for 0).
     pub tooltip: String,
     /// `flags`.
@@ -137,6 +141,21 @@ fn active_list(lua: &Lua) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// `GetHazardDisplayString(nId)` (`FUN_140754ce0`): the hazard's name from the manager's `+0x60` map, which its
+/// init (`FUN_1404a5bc0`) fills with the `localizedTextIdName` text of each `Hazard.tbl` row whose
+/// `localizedTextIdName` is not 0; "" for any other id. The id is read as an integer (`FUN_1400f26a0`): 0 for a
+/// non-number.
+fn display_string(lua: &Lua, id: Value) -> String {
+    let id = match id {
+        Value::Integer(i) => i as u32,
+        Value::Number(n) => n as i64 as u32,
+        _ => 0,
+    };
+    let Some(u) = units(lua) else { return String::new() };
+    let h = u.hazards.borrow();
+    h.rows.get(&id).map(|r| r.name.clone()).unwrap_or_default()
+}
+
 /// `HazardsLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
 pub struct HazardsLib;
@@ -154,6 +173,7 @@ impl ApiModule for HazardsLib {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "HazardsLib")?;
         t.set("GetHazardActiveList", lua.create_function(|lua, ()| active_list(lua))?)?;
+        t.set("GetHazardDisplayString", lua.create_function(|lua, id: Value| Ok(display_string(lua, id)))?)?;
         Ok(t)
     }
 }

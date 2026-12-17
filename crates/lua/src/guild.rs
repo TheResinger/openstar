@@ -11,6 +11,11 @@
 //!   when its message of the day is not empty.
 //! - 0x0495 GuildLeft (`FUN_140584b00`): removes the guild by `guild_id` (the realm is not compared), then
 //!   `GuildChange`.
+//! - 0x0491 GuildInviteNotify (`FUN_140583a20`): keeps the invite as the pending one (inviter name `DAT_140c7de38`,
+//!   guild name `DAT_140c7de40`, guild id `DAT_140c7de48`) and fires `GuildInvite(strGuildName, strInvitorName,
+//!   eGuildType, tFlags)` (`spec/protocol/0x0491-GuildInviteNotify.md`). Only the static setup `FUN_140581260`
+//!   clears it: accepting or declining leaves it until the next invite. `PrepareInfractionReportInvite`
+//!   (`FUN_14075d640`) reports it.
 //!
 //! A `Game.Guild` (`FUN_140433470`) holds a guild id; its getters look the guild up each call and return nothing
 //! once it has gone. Methods are registered by `FUN_140695c20`, which also registers `GuildTypeLib`.
@@ -21,13 +26,18 @@
 //! `GetHolomarkModifyCost`, `GetGuildInfluenceLimit`, `GetGuildInfluenceDailyBonus` and `GetBankWithdrawLimits`
 //! (`GameFormula.tbl`) and `Create` (0x0481); see the functions below.
 //!
-//! **PROVISIONAL / not built:** the roster, ranks, bank, perks, event log and the other guild messages (they decode
+//! Each guild keeps its ranks' permission masks and, from the own member entry the list messages carry (0x0497's
+//! `self_members`, 0x0493's `self_member`; `FUN_140580d70` copies `rank_index` to `+0x304`), the player's rank and
+//! reserved community plot, for the community natives in `HousingLib`.
+//!
+//! **PROVISIONAL / not built:** the roster, the rank names, bank, perks, event log and the other guild messages (they decode
 //! but are not applied), the guild chat channels `FUN_14057b840` joins, and every method not listed in
 //! `GUILD_NOT_BUILT`'s complement.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{
-    AnyMessage, GuildCharterData, GuildCreate, GuildInfo, GuildInviteRespond, GuildStandard, GuildStandardPartGroup,
+    AnyMessage, GuildCharterData, GuildCreate, GuildInfo, GuildInviteRespond, GuildMemberEntry, GuildStandard,
+    GuildStandardPartGroup,
 };
 
 use crate::module::ApiModule;
@@ -54,11 +64,26 @@ pub struct Guild {
     pub message_of_the_day: String,
     /// `+0x300`: shown on the player's nameplate.
     pub is_nameplate: bool,
+    /// The ranks' `GuildPermission.tbl` masks (`+0x20 + rank * 0x28`).
+    pub rank_permissions: [u32; 10],
+    /// `+0x304`: the player's 0-based rank, the own member entry's `rank_index` (`FUN_140580d70`).
+    pub my_rank: u32,
+    /// The own roster entry's `community_reserved_plot_index` (`member + 0x50`), `u32::MAX` for none.
+    /// **PROVISIONAL**: kept from the own member entry the list messages carry, as the roster is not built.
+    pub my_reserved_plot: u32,
 }
 
 impl Guild {
-    fn from_info(info: &GuildInfo, is_nameplate: bool) -> Guild {
+    /// Whether the player's rank has permission bit `bit` (`FUN_1407378a0`): false past the tenth rank.
+    pub fn my_rank_has(&self, bit: u32) -> bool {
+        self.rank_permissions.get(self.my_rank as usize).is_some_and(|p| p & (1 << bit) != 0)
+    }
+
+    fn from_info(info: &GuildInfo, me: Option<&GuildMemberEntry>, is_nameplate: bool) -> Guild {
         Guild {
+            rank_permissions: std::array::from_fn(|i| info.ranks[i].permissions),
+            my_rank: me.map_or(0, |m| m.rank_index),
+            my_reserved_plot: me.map_or(u32::MAX, |m| m.community_reserved_plot_index),
             id: info.guild_id,
             name: info.name.to_string_lossy(),
             kind: u32::from(info.guild_type),
@@ -108,17 +133,43 @@ pub struct GuildStandardPartRow {
     pub name: String,
 }
 
+/// The pending guild invite 0x0491 keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuildInvite {
+    /// `DAT_140c7de38`: the message's string at `+0x00`, the inviter's name.
+    pub inviter_name: String,
+    /// `DAT_140c7de40`: the string at `+0x08`, the guild's name.
+    pub guild_name: String,
+    /// `DAT_140c7de48`: the inviting guild's id, 0 for none.
+    pub guild_id: u64,
+}
+
+/// The names `FUN_1400fafe0` gives a guild's flag bits 0..3 (`PTR_u_bTax_140c39558`, 4 UTF-16 names).
+pub const GUILD_FLAG_NAMES: [&str; 4] = ["bTax", "bRecruiting", "bMercenary", "bRename"];
+
+/// `FUN_1400fafe0(t, flags, names, 4)`: each name set to whether its bit is set.
+fn flags_arg(flags: u32) -> EventArg {
+    let bit = |b: usize| EventArg::Bool(flags >> b & 1 != 0);
+    EventArg::Table(GUILD_FLAG_NAMES.iter().enumerate().map(|(b, &n)| (n, bit(b))).collect())
+}
+
 /// The guild list, in descending id order.
 #[derive(Debug, Clone, Default)]
 pub struct Guilds {
     list: Vec<Guild>,
     tables: GuildTables,
+    invite: GuildInvite,
 }
 
 impl Guilds {
     /// The guilds in the client's order.
     pub fn list(&self) -> &[Guild] {
         &self.list
+    }
+
+    /// The pending invite, `None` until 0x0491 sets one (`DAT_140c7de48` not 0).
+    pub fn invite(&self) -> Option<&GuildInvite> {
+        (self.invite.guild_id != 0).then_some(&self.invite)
     }
 
     /// `FUN_1405845f0`.
@@ -185,7 +236,7 @@ impl Units {
                     for (i, info) in m.guilds.iter().enumerate() {
                         let nameplate = u32::try_from(i).is_ok_and(|i| i == m.nameplate_index);
                         let was = g.get(info.guild_id).is_some();
-                        g.upsert(Guild::from_info(info, nameplate));
+                        g.upsert(Guild::from_info(info, m.self_members.get(i), nameplate));
                         if !was && !added.contains(&info.guild_id) {
                             added.push(info.guild_id);
                         }
@@ -201,13 +252,26 @@ impl Units {
             }
             AnyMessage::GuildJoined(m) => {
                 let id = m.info.guild_id;
-                self.guilds.borrow_mut().upsert(Guild::from_info(&m.info, m.is_nameplate));
+                self.guilds.borrow_mut().upsert(Guild::from_info(&m.info, Some(&m.self_member), m.is_nameplate));
                 self.fire("GuildChange", vec![]);
                 self.motd_events(&[id]);
             }
             AnyMessage::GuildLeft(m) => {
                 self.guilds.borrow_mut().remove(m.guild.guild_id);
                 self.fire("GuildChange", vec![]);
+            }
+            // FUN_140583a20: the event passes the string at +0x08 (the guild's name) before the one at +0x00.
+            AnyMessage::GuildInviteNotify(m) => {
+                let (inviter, guild) = (m.inviter_name.to_string_lossy(), m.guild_name.to_string_lossy());
+                self.guilds.borrow_mut().invite =
+                    GuildInvite { inviter_name: inviter.clone(), guild_name: guild.clone(), guild_id: m.guild_id };
+                let args = vec![
+                    EventArg::Str(guild),
+                    EventArg::Str(inviter),
+                    EventArg::Int(i64::from(m.guild_type)),
+                    flags_arg(m.guild_flags),
+                ];
+                self.fire("GuildInvite", args);
             }
             other => return self.apply_housing(other),
         }
@@ -580,8 +644,8 @@ impl ApiModule for GuildLib {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "GuildLib")?;
         t.set("GetGuilds", lua.create_function(|lua, ()| get_guilds(lua))?)?;
-        // `0x14075c270`: whether a guild invite is pending (`DAT_140c7de28`, the inviting guild's id, which 0x0491
-        // GuildInviteNotify sets and the static setup `FUN_140581260` zeroes). 0x0491 is not handled yet, so none is.
+        // `0x14075c270`: whether `DAT_140c7de28` (a 32-bit compare) is not 0. 0x0491 does not set it (its guild id
+        // goes to `DAT_140c7de48`); **PROVISIONAL**: what sets it is not traced, so it stays false.
         t.set("IsLoading", lua.create_function(|_, ()| Ok(false))?)?;
         // FUN_14075c2a0 is registered as both `CanCreate` and `CanInvite` (the catalogue's function table).
         t.set("CanCreate", lua.create_function(|lua, kind: Option<f64>| Ok(can_create(lua, kind)))?)?;
@@ -630,6 +694,10 @@ impl ApiModule for GuildLib {
             lua.create_function(|lua, ()| Ok(formula_int(lua, INFLUENCE_DAILY_BONUS_FORMULA)))?,
         )?;
         t.set("GetBankWithdrawLimits", lua.create_function(|lua, ()| bank_withdraw_limits(lua))?)?;
+        t.set(
+            "PrepareInfractionReportInvite",
+            lua.create_function(|lua, ()| Ok(crate::incident_report::prepare_for_guild_invite(lua)))?,
+        )?;
         Ok(t)
     }
 }

@@ -48,8 +48,24 @@
 //!
 //! - The city direction (world `+0x7ed0` its `CityDirection.tbl` id, `+0x7ed4` its world location):
 //!   `ClearCityDirection` (`FUN_140704db0`) zeroes both and fires `CityDirectionClear(id)` with the id it held,
-//!   0 included. **PROVISIONAL:** `MarkCityDirection` (`FUN_1403a9f00`, only while the CityDirections interaction,
-//!   0x51, is open) is not built, so the id stays 0.
+//!   0 included. `MarkCityDirection(idDestination)` (`FUN_140704d70` -> `FUN_1403a9f00`; the argument an integer,
+//!   `FUN_140056d60`) returns false unless the player's interaction (world `+0x6640` its unit, `+0x6644` its type) is
+//!   the CityDirections one (0x51) with a unit, the `CityDirection.tbl` row exists and the current zone (world
+//!   `+0x7150`) is the row's `worldZoneId` or lies in it (`FUN_1403c9450`). Of the row's four `worldLocation2Id`s it
+//!   takes the `WorldLocation2` row nearest the player (squared 3D distance from world `+0x78`'s `+0x11e0`, the
+//!   first of equals), false when none exists. A city direction already marked is cleared first, firing
+//!   `CityDirectionClear(id)` with it; then the id and location are stored, `CityDirectionMarked(tLocInfo)` fires
+//!   (`FUN_14042f9d0`: `idDestination`, `strName` the row's `localizedTextIdName`, `tLoc` the location's position)
+//!   and the interaction ends (`FUN_1403a71f0(world, 0, 0x65, 1)`: `CityDirectionsClose`, then 0x07EA SetInteraction
+//!   `{0, 0x65}`); it returns true. **PROVISIONAL:** nothing opens an interaction yet (the CityDirections list,
+//!   `FUN_1403a9da0` / `CityDirectionsList`, comes from `FUN_1403a71f0` opening type 0x51), so it returns false in
+//!   play.
+//! - `OpenFortunes` (`FUN_1407086a0` -> `FUN_1403fa280`, the same routine interaction type 0x58 runs) returns
+//!   nothing. It fires `StoreClosed` (`FUN_1404351e0`) when the store's screen state machine (world `+0x7fe0`) is
+//!   not in state 4 and none of its child states is anything but 4, then, when the controlled unit's `+0x2ac` is 0
+//!   (or there is none) and the Fortunes manager (`DAT_140c65a48`) exists with nothing at `+0x18`, switches the
+//!   screen to the Fortunes one (0xcd) and starts it (`FUN_1404d6290`). **PROVISIONAL:** neither the store screen
+//!   nor the Fortunes manager exists here, so it does nothing; what state 4 means is not known.
 //! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
 //!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
 //!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet`.
@@ -89,6 +105,8 @@
 //! `GetInteractHintArrowObject`'s targets other than a unit (path missions, quests, public events and objectives,
 //! challenges, the nav and server points), which read as not found.
 
+use std::collections::HashMap;
+
 use mlua::{Lua, Table, Value};
 use openstar_wire::{
     CloseInstanceSettings, InstanceSettingsDialog, LeavePendingRemovalInstance, PendingWorldRemovalWarning,
@@ -125,6 +143,10 @@ pub struct WorldState {
     pub attribute_points: i32,
     /// `+0x7ed0`: the marked `CityDirection.tbl` id, 0 for none.
     pub city_direction: u32,
+    /// `+0x7ed4`: the marked city direction's `WorldLocation2` id.
+    pub city_direction_location: u32,
+    /// `+0x6640` / `+0x6644`: the player's interaction, its unit and its type (`0x65` for none).
+    pub interaction: (u32, u32),
     /// `+0x751c`, from 0x025E.
     pub pvp_server: bool,
     /// `+0x7f20 / +0x7f24 / +0x7f28`: the interact hint arrow's type, target id and extra data.
@@ -177,11 +199,101 @@ pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0), nav_arrow: None, portal_unit: 0 }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, city_direction_location: 0, interaction: (0, END_INTERACTION as u32), pvp_server: false, hint_arrow: (HINT_NONE, 0, 0), nav_arrow: None, portal_unit: 0 }
     }
 }
 
+/// `CityDirection.tbl`, as `MarkCityDirection` reads it (`FUN_1401f2da0`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CityDirectionRow {
+    /// `localizedTextIdName` (`+0x08`), resolved.
+    pub name: String,
+    /// `worldZoneId` (`+0x0c`).
+    pub zone: u32,
+    /// `worldLocation2Id00..03` (`+0x10..+0x1c`).
+    pub locations: [u32; 4],
+}
+
+/// The CityDirections interaction type (`0x140c48150` entry 0x51).
+pub const CITY_DIRECTIONS_INTERACTION: u32 = 0x51;
+
 impl Units {
+    /// The `CityDirection.tbl` rows.
+    pub fn with_city_directions(mut self, rows: HashMap<u32, CityDirectionRow>) -> Units {
+        self.city_directions = rows;
+        self
+    }
+
+    /// `FUN_1403a9f00` (module docs): marks city direction `id`, true when it was marked.
+    pub fn mark_city_direction(&self, id: u32) -> bool {
+        let (unit, kind) = self.world.borrow().interaction;
+        if unit == 0 || kind != CITY_DIRECTIONS_INTERACTION {
+            return false;
+        }
+        let Some(row) = self.city_directions.get(&id) else { return false };
+        if !self.is_zone_in_zone(self.zone_state().current, row.zone) {
+            return false;
+        }
+        let p = self.player_position.get();
+        let mut best: Option<(u32, [f32; 3], f32)> = None;
+        for &loc in &row.locations {
+            let Some(l) = self.path_data.world_locations.get(&loc) else { continue };
+            let d = [p[0] - l.position[0], p[1] - l.position[1], p[2] - l.position[2]];
+            let d = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if best.is_none_or(|(_, _, b)| d < b) {
+                best = Some((loc, l.position, d));
+            }
+        }
+        let Some((loc, position, _)) = best else { return false };
+        let old = self.world.borrow().city_direction;
+        if old != 0 {
+            let mut w = self.world.borrow_mut();
+            w.city_direction = 0;
+            w.city_direction_location = 0;
+            drop(w);
+            self.fire("CityDirectionClear", vec![EventArg::Int(i64::from(old))]);
+        }
+        {
+            let mut w = self.world.borrow_mut();
+            w.city_direction = id;
+            w.city_direction_location = loc;
+        }
+        self.fire(
+            "CityDirectionMarked",
+            vec![EventArg::Table(vec![
+                ("idDestination", EventArg::Int(i64::from(id))),
+                ("strName", EventArg::Str(row.name.clone())),
+                // FUN_1400fa3c0: a table of the position's x, y and z.
+                (
+                    "tLoc",
+                    EventArg::Table(vec![
+                        ("x", EventArg::Float(f64::from(position[0]))),
+                        ("y", EventArg::Float(f64::from(position[1]))),
+                        ("z", EventArg::Float(f64::from(position[2]))),
+                    ]),
+                ),
+            ])],
+        );
+        self.end_interaction();
+        true
+    }
+
+    /// `FUN_1403a71f0(world, 0, 0x65, 1)`: ends the player's interaction, firing the window's close event (only
+    /// `CityDirectionsClose` is modelled), and sends 0x07EA `{0, 0x65}`.
+    pub(crate) fn end_interaction(&self) {
+        let (unit, kind) = std::mem::replace(&mut self.world.borrow_mut().interaction, (0, u32::from(END_INTERACTION)));
+        if unit != 0 && kind == CITY_DIRECTIONS_INTERACTION {
+            self.fire("CityDirectionsClose", vec![]);
+        }
+        self.push_request(ClientRequest::SetInteraction(SetInteraction { unit_id: 0, interaction_type: END_INTERACTION }));
+    }
+
+    /// Opens interaction `kind` with `unit` without its open event (for tests until the interaction messages are
+    /// handled).
+    pub fn set_interaction(&self, unit: u32, kind: u32) {
+        self.world.borrow_mut().interaction = (unit, kind);
+    }
+
     /// `FUN_1403aa0a0` (module docs): replaces the nav point arrow, when there is a controlled unit and a nav point.
     pub fn show_nav_point_hint_arrow(&self) {
         if self.controlled_unit().is_none() || !self.world.borrow().nav_point_set {
@@ -526,12 +638,28 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
         "ClearCityDirection",
         lua.create_function(|lua, ()| {
             if let Some(u) = units(lua) {
-                let id = std::mem::take(&mut u.world.borrow_mut().city_direction);
+                let id = {
+                    let mut w = u.world.borrow_mut();
+                    w.city_direction_location = 0;
+                    std::mem::take(&mut w.city_direction)
+                };
                 u.fire("CityDirectionClear", vec![EventArg::Int(i64::from(id))]);
             }
             Ok(())
         })?,
     )?;
+    t.set(
+        "MarkCityDirection",
+        lua.create_function(|lua, id: Value| {
+            let id = crate::chat::check_integer(&id, 1, "MarkCityDirection")? as u32;
+            Ok(units(lua).is_some_and(|u| u.mark_city_direction(id)))
+        })?,
+    )?;
+    // FUN_1407086a0 -> FUN_1403fa280: closes the store screen (`StoreClosed`, FUN_1404351e0) when its state machine
+    // (world +0x7fe0) is in a state other than 4 with no child state but 4, then opens the Fortunes screen (0xcd)
+    // when the player controls no vehicle-like unit (+0x6490 +0x2ac) and the Fortunes manager (DAT_140c65a48)
+    // exists and is idle. Neither the store screen nor the Fortunes manager exists here, so it does nothing.
+    t.set("OpenFortunes", lua.create_function(|_, ()| Ok(()))?)?;
     t.set(
         "ShowNavPointHintArrow",
         lua.create_function(|lua, ()| {

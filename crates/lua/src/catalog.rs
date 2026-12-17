@@ -241,8 +241,10 @@ fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
         "PetFlair" => Some(|ud: &AnyUserData| ud.is::<crate::collectibles::LuaPetFlair>()),
         "IncidentReportLib" => Some(|ud: &AnyUserData| ud.is::<crate::incident_report::LuaIncidentReport>()),
         "CommodityOrder" => Some(|ud: &AnyUserData| ud.is::<crate::commodity_order::LuaCommodityOrder>()),
-        "Achievement" | "ApolloCursor" | "CREDDExchangeOrder" | "Contract"
-        | "Decor" | "GenericMapNode" | "HexGroups" | "HousingPlot" | "ICComm"
+        "CREDDExchangeOrder" => Some(|ud: &AnyUserData| ud.is::<crate::credd::LuaCreddOrder>()),
+        "Decor" => Some(|ud: &AnyUserData| ud.is::<crate::decor::LuaDecor>()),
+        "Achievement" | "ApolloCursor" | "Contract"
+        | "GenericMapNode" | "HexGroups" | "HousingPlot" | "ICComm"
         | "ItemAuction" | "LiveEvent" | "PublicEventObjective" | "Residence"
         | "ScientistScanBotProfile" | "SettlerImprovement" | "SoldierImprovement" => None,
         _ => return None,
@@ -254,6 +256,7 @@ pub fn catalog_lib(name: &str) -> CatalogLib {
     let lib = CatalogLib::new(name);
     let lib = match name {
         "CommodityOrder" => crate::commodity_order::add_natives(lib),
+        "CREDDExchangeOrder" => crate::credd::add_order_natives(lib),
         _ => lib,
     };
     match class_is(name) {

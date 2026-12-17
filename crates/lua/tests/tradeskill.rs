@@ -1,6 +1,6 @@
 //! The profession manager (0x0856, 0x0860, 0x085F, 0x085E, 0x0861, 0x0854, 0x0853) and the `CraftingLib` natives
-//! built on it: `GetKnownTradeskills`, `GetTradeskillInfo`, `GetSchematicInfo`, `GetCurrentCraft`,
-//! `LearnTradeskill`, `CraftItem`.
+//! built on it: `GetKnownTradeskills`, `GetTradeskillInfo`, `GetSchematicInfo`, `GetSchematicList`,
+//! `GetCurrentCraft`, `LearnTradeskill`, `CraftItem`.
 
 use std::rc::Rc;
 
@@ -37,14 +37,15 @@ fn tables() -> TradeskillTables {
             name: "Cooking".into(),
             description: "Cook".into(),
             flags: 9,
+            achievement_category: 0,
             max_additives: 3,
             axis_names: ["N".into(), "E".into(), "S".into(), "W".into()],
             tiers: vec![tier(0, 0), tier(270, 10000), tier(1710, 50000)],
             talent_tiers: vec![16],
         },
     );
-    t.talent_tiers.insert(16, TalentTierRow { points_to_unlock: 1, bonuses: [115, 999, 0, 0, 0] });
-    t.bonuses.insert(115);
+    t.talent_tiers.insert(16, TalentTierRow { points_to_unlock: 1, bonuses: [115, 999, 0, 0, 0], ..Default::default() });
+    t.bonuses.insert(115, Default::default());
     let row = |output, tier, flags, parent, vector: (f32, f32), radius| SchematicRow {
         tradeskill: COOKING,
         output,
@@ -399,4 +400,306 @@ fn a_schematic_argument_may_be_its_item() {
     assert_eq!(eval(&rt, "return CraftingLib.GetSchematicInfo(Item.GetDataFromId(800))"), "MultiValue([Nil])");
     assert!(rt.eval("t", "require('CraftingLib').GetSchematicInfo({})").is_err());
     drop(units);
+}
+
+/// A one-use schematic taught by item 700, and the Stew (503) at a higher power level than the Soup.
+fn list_setup() -> (Rc<Units>, LuaRuntime) {
+    let mut t = tables();
+    let one_use = SchematicRow {
+        tradeskill: COOKING,
+        output: 502,
+        tier: 1,
+        flags: 4,
+        materials: [700, 0, 0, 0, 0],
+        costs: [1, 0, 0, 0, 0],
+        ..SchematicRow::default()
+    };
+    t.index_schematics([(ONE_USE, one_use)]);
+    let mut d = items();
+    d.items.get_mut(&503).unwrap().power_level = 50;
+    d.items.get_mut(&500).unwrap().category = 7;
+    let tables = CraftingTables { tradeskill: t, ..Default::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_crafting_tables(tables));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(d));
+    rt.register(CraftingLib).unwrap();
+    rt.register(openstar_lua::ItemLib).unwrap();
+    (units, rt)
+}
+
+const ONE_USE: u32 = 104;
+
+#[test]
+fn the_schematic_list_is_the_professions_top_level_schematics_sorted() {
+    let (units, rt) = list_setup();
+    // No profession: an empty list.
+    assert_eq!(eval(&rt, &format!("return #CraftingLib.GetSchematicList({COOKING})")), "MultiValue([Integer(0)])");
+    load(&units, 300);
+    // Known: Root and Tier2 (Hidden is a child). The higher power level first.
+    let r = eval(
+        &rt,
+        &format!(
+            "local l = CraftingLib.GetSchematicList({COOKING}) \
+             return #l, l[1].nSchematicId, l[1].strName, l[1].eTier, l[1].bIsKnown, l[2].nSchematicId, \
+             #l[2].tSubRecipes, l[2].tSubRecipes[1].nSchematicId, l[2].tSubRecipes[1].bIsKnown, l[2].bIsOneUse, l[2].bIsUniversal"
+        ),
+    );
+    assert_eq!(
+        r,
+        format!(
+            "MultiValue([Integer(2), Integer({TIER2}), String(\"Stew\"), Integer(2), Boolean(true), Integer({ROOT}), \
+             Integer(1), Integer({HIDDEN}), Boolean(true), Boolean(false), Boolean(false)])"
+        )
+    );
+    // The tier and category filters.
+    let ids = |args: &str| {
+        let list = format!("CraftingLib.GetSchematicList({args})");
+        eval(&rt, &format!("local r = {{}} for _, e in ipairs({list}) do r[#r + 1] = e.nSchematicId end return table.concat(r, ',')"))
+    };
+    assert_eq!(ids(&format!("{COOKING}, nil, 1")), format!("MultiValue([String(\"{ROOT}\")])"));
+    assert_eq!(ids(&format!("{COOKING}, 7")), format!("MultiValue([String(\"{ROOT}\")])"));
+    // Holding the one-use schematic's item adds it.
+    add_item(&units, 1, 700, 1, 1);
+    assert_eq!(ids(&format!("{COOKING}")), format!("MultiValue([String(\"{TIER2},{ROOT},{ONE_USE}\")])"));
+}
+
+#[test]
+fn the_whole_schematic_list_takes_every_top_level_schematic_and_sub_recipe() {
+    let (units, rt) = list_setup();
+    // Tier 1 only: Tier2 stays out of the known list, but the whole list has it.
+    load(&units, 10);
+    let r = eval(
+        &rt,
+        &format!(
+            "local l = CraftingLib.GetSchematicList({COOKING}, nil, nil, true) \
+             local root = l[2] \
+             return #l, l[1].nSchematicId, root.nSchematicId, #root.tSubRecipes, root.tSubRecipes[2].nSchematicId, \
+             root.tSubRecipes[2].strName, root.tSubRecipes[2].bIsKnown, l[3].nSchematicId, l[3].bIsKnown"
+        ),
+    );
+    assert_eq!(
+        r,
+        format!(
+            "MultiValue([Integer(3), Integer({TIER2}), Integer({ROOT}), Integer(2), Integer({OPEN}), \
+             String(\"Cold Soup\"), Boolean(false), Integer({ONE_USE}), Boolean(false)])"
+        )
+    );
+    assert_eq!(eval(&rt, &format!("return #CraftingLib.GetSchematicList({COOKING})")), "MultiValue([Integer(1)])");
+}
+
+#[test]
+fn available_properties_group_the_crafting_properties_for_a_circuit_board() {
+    use openstar_lua::runecrafting::RuneProperty;
+    let mut t = tables();
+    t.tradeskills.insert(CIRCUIT, TradeskillDef { flags: 4, ..TradeskillDef::default() });
+    let board = SchematicRow { tradeskill: CIRCUIT, output: OUTPUT, tier: 1, ..SchematicRow::default() };
+    t.index_schematics([(BOARD, board)]);
+    let prop = |id, flags, group_mask, proficiency_flags, slot_flags| RuneProperty {
+        id,
+        flags,
+        group_mask,
+        proficiency_flags,
+        slot_flags,
+        ..RuneProperty::default()
+    };
+    let mut crafting = CraftingTables { tradeskill: t, ..CraftingTables::default() };
+    crafting.runes.properties = vec![
+        prop(29, 0x254, 2, 0, 0),
+        // No 0x200 flag: in no group.
+        prop(42, 0x54, 4, 0, 0),
+        prop(32, 0x254, 1, 0, 0),
+        prop(33, 0x254, 1, 0, 0),
+        // A slot the output does not take, and a proficiency the profession lacks: in the groups, filtered out.
+        prop(34, 0x254, 8, 0, 4),
+        prop(37, 0x254, 0x10, 1, 0),
+    ];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_crafting_tables(crafting));
+    let mut d = items();
+    d.items.insert(OUTPUT, ItemDef { id: OUTPUT, slot_flags: 2, ..ItemDef::default() });
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(d));
+    rt.register(CraftingLib).unwrap();
+    rt.register(openstar_lua::ItemLib).unwrap();
+
+    let groups = |e: &str| {
+        let code = format!(
+            "local r = {{}} for _, g in ipairs(CraftingLib.GetAvailableProperties({e})) do \
+             r[#r + 1] = g.eCraftingGroup .. '=' .. table.concat(g.arProperties, ',') end return table.concat(r, ' ')"
+        );
+        eval(&rt, &code)
+    };
+    // Groups 1, 2, 8, 16 and Fusion (64, every bit); 4 and 32 have no property and are left out.
+    assert_eq!(groups(&BOARD.to_string()), "MultiValue([String(\"1=32,33 2=29 8= 16= 64=29,32,33\")])");
+    // A coordinate schematic, or none: nil.
+    assert_eq!(eval(&rt, &format!("return CraftingLib.GetAvailableProperties({ROOT})")), "MultiValue([Nil])");
+    assert_eq!(eval(&rt, "return CraftingLib.GetAvailableProperties(0)"), "MultiValue([Nil])");
+}
+
+#[test]
+fn complete_craft_needs_a_craft_and_a_station() {
+    let (units, rt) = setup();
+    assert_eq!(eval(&rt, "return CraftingLib.CompleteCraft()"), "MultiValue([Boolean(false)])");
+    assert!(units.apply(&AnyMessage::CraftingCurrentCraft(CraftingCurrentCraft {
+        schematic_id: ROOT as u16,
+        schematic_count: 1,
+        ..CraftingCurrentCraft::default()
+    })));
+    // A craft runs, but no crafting station is in range.
+    assert_eq!(eval(&rt, "return CraftingLib.CompleteCraft()"), "MultiValue([Boolean(false)])");
+}
+
+#[test]
+fn the_preview_is_the_output_item_short_of_a_circuit_board() {
+    let (_units, rt) = power_core_setup();
+    assert_eq!(eval(&rt, &format!("return CraftingLib.GetPreviewInfo({ROOT}):GetName()")), "MultiValue([String(\"Soup\")])");
+    // A circuit board's stat simulation is not built: nil, as when it fails.
+    assert_eq!(eval(&rt, &format!("return CraftingLib.GetPreviewInfo({BOARD})")), "MultiValue([Nil])");
+    assert_eq!(eval(&rt, "return CraftingLib.GetPreviewInfo(999)"), "MultiValue([Nil])");
+}
+
+#[test]
+fn no_master_craftsman_station_and_a_silent_tutorial() {
+    let (units, rt) = setup();
+    load(&units, 0);
+    let r = rt.eval("t", "local c = require('CraftingLib') c.ShowTradeskillTutorial() return c.IsAtMasterCraftsman()");
+    assert_eq!(format!("{:?}", r.unwrap()), "MultiValue([Boolean(false)])");
+}
+
+mod additives_and_catalysts {
+    use super::*;
+    use openstar_lua::tradeskill::{AdditiveRow, CatalystRow};
+
+    const COORD: u32 = 3;
+    /// A tier 2 schematic of the coordinate tradeskill.
+    const SCHEMATIC: u32 = 200;
+
+    fn setup() -> (Rc<Units>, LuaRuntime) {
+        let mut t = tables();
+        t.tradeskills.insert(COORD, TradeskillDef { name: "Armor".into(), flags: 8, ..TradeskillDef::default() });
+        t.index_schematics([(SCHEMATIC, SchematicRow { tradeskill: COORD, output: 500, tier: 2, ..SchematicRow::default() })]);
+        let additive = |tradeskill, tier, y: f32, radius| AdditiveRow { tradeskill, tier, vector: (1.0, y), radius };
+        t.additives = [
+            (1, additive(COORD, 1, 1.0, 1.0)),
+            (2, additive(COORD, 2, 2.0, 1.0)),
+            (3, additive(COORD, 3, 1.0, 1.0)),
+            (4, additive(COORD, 1, 1.0, 1.0)),
+            (5, additive(COOKING, 1, 1.0, 1.0)),
+            (6, additive(COOKING, 2, 1.0, 1.0)),
+            (7, additive(COORD, 1, 3.0, 1.0)),
+        ]
+        .into();
+        let catalyst = |tier| CatalystRow { tradeskill: COORD, tier, kinds: [0; 5] };
+        t.catalysts = [(1, catalyst(2)), (2, catalyst(1))].into();
+        let mut d = items();
+        let mut add = |id: u32, additive, catalyst, power_level| {
+            d.items.insert(
+                id,
+                ItemDef {
+                    id,
+                    tradeskill_additive: additive,
+                    tradeskill_catalyst: catalyst,
+                    power_level,
+                    ..ItemDef::default()
+                },
+            );
+        };
+        add(800, 1, 0, 5);
+        add(801, 2, 0, 5);
+        add(802, 3, 0, 5);
+        add(803, 4, 0, 9);
+        add(805, 5, 0, 1);
+        add(806, 6, 0, 1);
+        // Same tier and power as 800, a larger vectorY: first of the two (the client's length, x_a² + y_b², only
+        // weighs the second item's y).
+        add(807, 7, 0, 5);
+        add(900, 0, 1, 1);
+        add(901, 0, 1, 1);
+        add(902, 0, 2, 1);
+        add(903, 0, 1, 1);
+        let units = Rc::new(
+            Units::new(Formulas::from_rows([]))
+                .with_crafting_tables(CraftingTables { tradeskill: t, ..CraftingTables::default() }),
+        );
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.attach_items(Rc::new(d));
+        rt.register(CraftingLib).unwrap();
+        rt.register(openstar_lua::ItemLib).unwrap();
+        (units, rt)
+    }
+
+    fn hold(units: &Units, guid: u64, item_id: u32, slot: u32, stack_count: u32) {
+        let item = ItemRecord {
+            item_guid: guid,
+            item_id,
+            location: ItemLocation { location: 1, slot },
+            stack_count,
+            ..ItemRecord::default()
+        };
+        assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+    }
+
+    #[test]
+    fn additives_by_tradeskill_and_tier_in_the_clients_order() {
+        let (_units, rt) = setup();
+        let ids = |args: &str| {
+            eval(&rt, &format!("local s = '' for _, i in ipairs(CraftingLib.GetAvailableAdditives({args})) do
+                s = s .. i:GetItemId() .. ',' end return s"))
+        };
+        // Tier at most 2; tier first, then power level, then vector length.
+        assert_eq!(ids(&format!("{COORD}, {SCHEMATIC}")), r#"MultiValue([String("801,803,807,800,")])"#);
+        // A hobby tradeskill (flags 1): tier 1 only.
+        assert_eq!(ids(&format!("{COOKING}, {TIER2}")), r#"MultiValue([String("805,")])"#);
+        // No static entry or no schematic row: empty.
+        assert_eq!(ids(&format!("9, {SCHEMATIC}")), r#"MultiValue([String("")])"#);
+        assert_eq!(ids(&format!("{COORD}, 999")), r#"MultiValue([String("")])"#);
+    }
+
+    #[test]
+    fn catalysts_held_of_the_schematics_tier_without_the_crafts_used_ones() {
+        let (units, rt) = setup();
+        hold(&units, 1, 900, 0, 3);
+        hold(&units, 2, 902, 1, 1);
+        hold(&units, 3, 903, 2, 1);
+        let list = || {
+            eval(&rt, &format!("local s = '' for _, e in ipairs(CraftingLib.GetAvailableCatalysts({COORD}, {SCHEMATIC})) do
+                s = s .. e.itemCatalyst:GetItemId() .. 'x' .. e.nCount .. ',' end return s"))
+        };
+        // 901 is not held, 902 is tier 1.
+        assert_eq!(list(), r#"MultiValue([String("900x3,903x1,")])"#);
+        let craft = |schematic: u32, additive_list_count| {
+            AnyMessage::CraftingCurrentCraft(CraftingCurrentCraft {
+                schematic_id: schematic as u16,
+                schematic_count: 1,
+                additive_list_count,
+                additive_ids: [0, 903, 0, 0, 0],
+                ..CraftingCurrentCraft::default()
+            })
+        };
+        // The first two used ids of the current craft are left out.
+        assert!(units.apply(&craft(SCHEMATIC, 2)));
+        assert_eq!(list(), r#"MultiValue([String("900x3,")])"#);
+        // Only the first one counted.
+        assert!(units.apply(&craft(SCHEMATIC, 1)));
+        assert_eq!(list(), r#"MultiValue([String("900x3,903x1,")])"#);
+        // Another schematic's craft excludes nothing.
+        assert!(units.apply(&craft(ROOT, 2)));
+        assert_eq!(list(), r#"MultiValue([String("900x3,903x1,")])"#);
+    }
+
+    #[test]
+    fn add_additive_stops_short_of_a_station() {
+        let (units, rt) = setup();
+        assert!(units.apply(&AnyMessage::CraftingCurrentCraft(CraftingCurrentCraft {
+            schematic_id: SCHEMATIC as u16,
+            schematic_count: 1,
+            ..CraftingCurrentCraft::default()
+        })));
+        let r = eval(&rt, "return select('#', CraftingLib.AddAdditive(Item.GetDataFromId(801)))");
+        assert_eq!(r, "MultiValue([Integer(0)])");
+        run(&rt, "CraftingLib.AddAdditive() CraftingLib.AddAdditive(Item.GetDataFromId(900)) CraftingLib.AddAdditive(5)");
+        assert!(units.drain_requests().is_empty());
+    }
 }

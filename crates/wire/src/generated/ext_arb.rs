@@ -717,11 +717,11 @@ impl Arb for GalacticArchiveSetViewed {
 
 impl Arb for ShowGuildHolomark {
     fn arb(g: &mut Gen) -> Self {
-        let f_visible_left = g.bool();
-        let f_visible_right = g.bool();
-        let f_visible_back = g.bool();
+        let f_hide_left = g.bool();
+        let f_hide_right = g.bool();
+        let f_hide_back = g.bool();
         let f_display_near = g.bool();
-        Self { visible_left: f_visible_left, visible_right: f_visible_right, visible_back: f_visible_back, display_near: f_display_near }
+        Self { hide_left: f_hide_left, hide_right: f_hide_right, hide_back: f_hide_back, display_near: f_display_near }
     }
 }
 
@@ -1139,6 +1139,15 @@ impl Arb for CostumeItemUnlockBatchResult {
     }
 }
 
+impl Arb for CancelCREDDOrder {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unknown_0 = g.uint(14) as u16;
+        let f_unknown_8 = g.uint(64);
+        let f_order_id = g.uint(64);
+        Self { unknown_0: f_unknown_0, unknown_8: f_unknown_8, order_id: f_order_id }
+    }
+}
+
 impl Arb for RequestCREDDExchangeInfo {
     fn arb(g: &mut Gen) -> Self {
         let _ = g;
@@ -1442,6 +1451,13 @@ impl Arb for RequestCommodityInfo {
     fn arb(g: &mut Gen) -> Self {
         let f_item_id = g.uint(18) as u32;
         Self { item_id: f_item_id }
+    }
+}
+
+impl Arb for RequestCREDDHistory {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
     }
 }
 
@@ -1769,12 +1785,12 @@ impl Arb for GuildInviteRespond {
 
 impl Arb for GuildInviteNotify {
     fn arb(g: &mut Gen) -> Self {
-        let f_guild_name = g.wstring();
         let f_inviter_name = g.wstring();
+        let f_guild_name = g.wstring();
         let f_guild_flags = g.uint(32) as u32;
         let f_guild_type = g.uint(4) as u8;
         let f_guild_id = g.uint(64);
-        Self { guild_name: f_guild_name, inviter_name: f_inviter_name, guild_flags: f_guild_flags, guild_type: f_guild_type, guild_id: f_guild_id }
+        Self { inviter_name: f_inviter_name, guild_name: f_guild_name, guild_flags: f_guild_flags, guild_type: f_guild_type, guild_id: f_guild_id }
     }
 }
 

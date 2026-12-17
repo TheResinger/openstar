@@ -31,7 +31,7 @@
 //! is fired for every 0x085F (the learn path's own checks are not traced); `CraftingDiscoveryHotCold` is not
 //! fired.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use openstar_wire::AnyMessage;
 
@@ -64,6 +64,8 @@ pub struct TradeskillDef {
     pub description: String,
     /// `flags` (`+0x10`): 1 hobby, 2 harvesting, 4 circuit board, 8 coordinate, 0x10 auto-learn.
     pub flags: u32,
+    /// `achievementCategoryId` (`+0x14`): the tradeskill's group under the tradeskill achievement roots (5, 46).
+    pub achievement_category: u32,
     /// `maxAdditives` (`+0x18`).
     pub max_additives: u32,
     /// `localizedTextIdAxisName00..03` (`+0x200`) as texts.
@@ -133,8 +135,21 @@ pub struct SchematicRow {
 pub struct TalentTierRow {
     /// `pointsToUnlock` (`+0x08`).
     pub points_to_unlock: u32,
+    /// `respecCost` (`+0x0c`).
+    pub respec_cost: u32,
     /// `tradeSkillBonusId00..04` (`+0x10`).
     pub bonuses: [u32; 5],
+}
+
+/// What `CraftingLib.GetTradeskillTalents` reads of a `TradeskillBonus.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BonusRow {
+    /// `iconPath` (`+0x10`).
+    pub icon: String,
+    /// `localizedTextIdName` (`+0x18`)'s text.
+    pub name: String,
+    /// `localizedTextIdTooltip` (`+0x1c`)'s text.
+    pub tooltip: String,
 }
 
 /// The static tradeskill database.
@@ -147,8 +162,8 @@ pub struct TradeskillTables {
     /// The auto-learn schematics (`flags & 1`) of each tradeskill, in table order.
     pub auto_learn: HashMap<u32, Vec<u32>>,
     pub talent_tiers: HashMap<u32, TalentTierRow>,
-    /// The `TradeskillBonus.tbl` ids.
-    pub bonuses: HashSet<u32>,
+    /// `TradeskillBonus.tbl` by id.
+    pub bonuses: HashMap<u32, BonusRow>,
     /// `TradeskillAchievementReward.tbl`: schematic id -> `achievementId`.
     pub achievement_rewards: HashMap<u32, u32>,
     /// `TradeskillMaterial.tbl` in table order: `(ID, item2IdStatRevolution)`.
@@ -156,6 +171,34 @@ pub struct TradeskillTables {
     /// The one-use schematics (`flags & 4`) by their `item2IdMaterial00`, each list in table order (`+0xB0`,
     /// read by `FUN_1405be2c0`).
     pub one_use: HashMap<u32, Vec<u32>>,
+    /// `TradeskillAdditive.tbl` by id (`FUN_140243a00`).
+    pub additives: HashMap<u32, AdditiveRow>,
+    /// `TradeskillCatalyst.tbl` by id (`FUN_140244280`).
+    pub catalysts: HashMap<u32, CatalystRow>,
+}
+
+/// A `TradeskillAdditive.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AdditiveRow {
+    /// `tradeSkillId` (`+0x04`).
+    pub tradeskill: u32,
+    /// `tier` (`+0x08`).
+    pub tier: u32,
+    /// `vectorX` / `vectorY` (`+0x0c` / `+0x10`).
+    pub vector: (f32, f32),
+    /// `radius` (`+0x14`).
+    pub radius: f32,
+}
+
+/// A `TradeskillCatalyst.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CatalystRow {
+    /// `tradeSkillId` (`+0x04`).
+    pub tradeskill: u32,
+    /// `tier` (`+0x08`).
+    pub tier: u32,
+    /// `tradeskillCatalystEnum00..04` (`+0x0c`).
+    pub kinds: [u32; 5],
 }
 
 impl TradeskillTables {
@@ -192,6 +235,8 @@ pub struct Profession {
     pub tradeskill: u32,
     /// `+0x0c`: the active bit.
     pub active: bool,
+    /// `+0x10`: the record's `word3`, read as flags by `CraftingLib.GetAvailableProperties` (`FUN_14059c210`).
+    pub flags: u32,
     pub xp: u32,
     pub tier: u32,
     pub talent_points: u32,
@@ -211,8 +256,12 @@ pub struct CurrentCraft {
     pub count: u32,
     /// `+0x1b00`.
     pub global_catalyst: u32,
+    /// `+0x1b04..+0x1b18`: 0x0854's five `additive_ids`.
+    pub used: [u32; 5],
     /// `+0x1b18`.
     pub additive_count: u32,
+    /// `+0x1b1c`: 0x0854's `additive_list_count`, how many of `used` the catalyst picker reads.
+    pub used_count: u32,
     /// `+0x1b20`, `+0x1b24`.
     pub vector: (f32, f32),
     /// `+0x1b28`.
@@ -229,7 +278,9 @@ impl Default for CurrentCraft {
             schematic: 0,
             count: 0,
             global_catalyst: 0,
+            used: [0; 5],
             additive_count: 0,
+            used_count: 0,
             vector: (0.0, 0.0),
             radius_multiplier: 1.0,
             discovery_multiplier: 1.0,
@@ -292,6 +343,7 @@ impl Units {
     fn take_record(&self, p: &mut Profession, r: &openstar_wire::TradeskillRecord) {
         p.xp = r.xp;
         p.active = r.flags & 1 != 0;
+        p.flags = r.word3;
         p.talent_points = r.talent_points;
         p.talent_ids = r.talent_ids;
         p.tier = self.tradeskill_tables().tradeskills.get(&r.tradeskill_id).map_or(0, |d| d.tier_for_xp(r.xp));
@@ -426,7 +478,9 @@ impl Units {
                     schematic: m.schematic_id.into(),
                     count: m.schematic_count,
                     global_catalyst: m.catalyst_item_id,
+                    used: m.additive_ids,
                     additive_count: m.additive_count,
+                    used_count: m.additive_list_count,
                     vector: (m.vector_x, m.vector_y),
                     radius_multiplier: m.radius_multiplier,
                     discovery_multiplier: m.discovery_multiplier,

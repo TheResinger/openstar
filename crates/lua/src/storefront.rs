@@ -1,5 +1,5 @@
-//! `StorefrontLib` (preloaded, `FUN_1404f25a0`): so far the store-link check, without a store catalog
-//! (`spec/protocol/_STORE.md`).
+//! `StorefrontLib` (preloaded, `FUN_1404f25a0`): so far the store-link check and the (empty) banners, without a store
+//! catalog (`spec/protocol/_STORE.md`).
 //!
 //! The store manager (`DAT_140c65908`) resolves its links (`FUN_14044d450`: every `StoreLink.tbl` row to a live
 //! category or offer) only when the catalog has arrived, after 0x0987 StoreCatalogReady; the client asks for the
@@ -19,6 +19,17 @@
 //! `OpenSignature` fires there too. Any other link opens only once the catalog has resolved it (`FUN_14044fac0`,
 //! then `FUN_1403fa580`), so without a catalog it does nothing. Openstar runs no store UI: the opening is recorded
 //! ([`Units::take_store_open`]) for the host and no event reaches the in-game addons, as in the client.
+//!
+//! **Banners**: the manager's banner list (`+0x178`) is filled only from the optional HTTP `data.json` the client
+//! may fetch (`FUN_14044e4b0`, `spec/protocol/_STORE.md`), which Openstar does not fetch, so the list is empty.
+//! - `GetBanners()` (`FUN_1404f0db0`) gives a table with one entry per banner that passes `FUN_1404ea830` (an
+//!   availability check by banner type), so here an empty table. An entry (`FUN_1404ea950`) would hold
+//!   `nStoreBannerId`, `strBannerAsset`, `eLocation`, `eBannerProductType`, `nBannerProduct` / `strBannerProduct`,
+//!   `strTitle`, `strBody` and `nOrder`; none is built.
+//! - `OpenStoreFromBannerLink(nBannerId)` (`FUN_1404f1650`): in the world only, argument 1 as an integer goes to
+//!   `FUN_1403fa680`, which finds the banner with that id in the list and does nothing without one. With one it
+//!   would leave the current UI (`FUN_1403fa490(world, 0)`), fire `OpenStoreFromBanner(id)` and open the banner's
+//!   store link; with the empty list it never does. Returns nothing.
 //!
 //! Not yet: the catalog, offers, categories, purchases, the store UI and the other natives.
 
@@ -115,6 +126,19 @@ impl ApiModule for StorefrontLib {
                     },
                 };
                 u.open_store_link(link);
+                Ok(())
+            })?,
+        )?;
+        // FUN_1404f0db0: one entry per banner `FUN_1404ea830` lets through; the list is empty (module docs).
+        t.set("GetBanners", lua.create_function(|lua, ()| lua.create_table())?)?;
+        // FUN_1404f1650: in the world only, argument 1 as an integer to `FUN_1403fa680`, which finds no banner in
+        // the empty list and does nothing (module docs).
+        t.set(
+            "OpenStoreFromBannerLink",
+            lua.create_function(|lua, id: Value| {
+                if units(lua).is_some() {
+                    let _banner_id = crate::chat::check_integer(&id, 1, "OpenStoreFromBannerLink")?;
+                }
                 Ok(())
             })?,
         )?;

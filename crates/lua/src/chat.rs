@@ -55,7 +55,10 @@
 //!   Without `/` the whole line is `strMessage`.
 //! - `Command(strText)` (`FUN_140731240` -> `FUN_14011b780`): `/name rest` runs `name`'s handler with `rest`, a line
 //!   without `/` runs the command named by text 0x65 (`say`) with the whole line; a name the map does not have
-//!   fires `SlashCmd_<name>(name, rest)` there and then.
+//!   fires `SlashCmd_<name>(name, rest)` there and then. `FUN_14011b780` answers `""`, or text 0x16 when the name is
+//!   not in the map and no `SlashCmd_<name>` handler ran (`FUN_1400ea3e0`'s result); `Command` drops the answer,
+//!   `Apollo.ParseInput` (`FUN_14011b630`) returns it. An empty line, or a `/` with no command after it, runs
+//!   nothing.
 //! - `GetCommands` (`FUN_140731510`) lists the map's names, then the Lua slash commands (`FUN_1400ecab0`), sorted
 //!   when there is more than one.
 //!
@@ -621,17 +624,22 @@ pub fn whisper_target(text: &str) -> (String, String, String) {
     (name, realm, work)
 }
 
-/// `FUN_14011b780`: runs a line as a slash command (module docs).
-pub(crate) fn run_command(lua: &Lua, text: &str) {
+/// The text `FUN_14011b780` answers a command nothing handled with (`FUN_14034bdd0(…, 0x16)`), resolved into
+/// `Units::ui_texts` by the loader.
+pub const UNKNOWN_COMMAND_TEXT: u32 = 0x16;
+
+/// `FUN_14011b780`: runs a line as a slash command (module docs) and returns what it answers: `""`, or the text
+/// [`UNKNOWN_COMMAND_TEXT`] when the command is neither in the map nor handled by a `SlashCmd_<command>` handler.
+pub(crate) fn run_command(lua: &Lua, text: &str) -> String {
     if text.is_empty() {
-        return;
+        return String::new();
     }
-    let Some(u) = units(lua) else { return };
+    let Some(u) = units(lua) else { return String::new() };
     let say = u.chat.borrow().say_command.clone();
     let (command, rest) = match text.strip_prefix('/') {
         Some(line) => match split_first(line, WHITESPACE) {
             Some((c, r)) => (c.to_string(), r.to_string()),
-            None => return,
+            None => return String::new(),
         },
         None => (say, text.to_string()),
     };
@@ -639,13 +647,22 @@ pub(crate) fn run_command(lua: &Lua, text: &str) {
         Some(SlashTarget::Channel { kind, unique_id }) => channel_send(lua, kind, unique_id, &rest),
         Some(SlashTarget::Emote(row)) => log::debug!(target: "lua", "emote command /{command} (row {row}): not built"),
         None => {
+            let unknown = u.ui_texts.get(&UNKNOWN_COMMAND_TEXT).cloned().unwrap_or_default();
             drop(u);
             let args = [command.as_str(), rest.as_str()].map(|s| lua.create_string(s).map(Value::String));
-            if let [Ok(a), Ok(b)] = args {
-                crate::host::host(lua).fire(lua, &format!("SlashCmd_{command}"), &MultiValue::from_vec(vec![a, b]));
+            let ran = match args {
+                [Ok(a), Ok(b)] => {
+                    let args = MultiValue::from_vec(vec![a, b]);
+                    crate::host::host(lua).fire_ran(lua, &format!("SlashCmd_{command}"), &args).1
+                }
+                _ => false,
+            };
+            if !ran {
+                return unknown;
             }
         }
     }
+    String::new()
 }
 
 /// `FUN_140730dc0`: `ChatSystemLib.SplitInput`.

@@ -735,6 +735,7 @@ pub enum AnyMessage {
     CommunityRenameResult(CommunityRenameResult),
     ContractGoodQualityChanged(ContractGoodQualityChanged),
     CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult),
+    CancelCREDDOrder(CancelCREDDOrder),
     RequestCREDDExchangeInfo(RequestCREDDExchangeInfo),
     CustomerSurveyRequest(CustomerSurveyRequest),
     CustomerSurveySendResult(CustomerSurveySendResult),
@@ -773,6 +774,7 @@ pub enum AnyMessage {
     FriendshipTypeUpdated(FriendshipTypeUpdated),
     ServerConsoleCommand(ServerConsoleCommand),
     RequestCommodityInfo(RequestCommodityInfo),
+    RequestCREDDHistory(RequestCREDDHistory),
     RequestOwnedCommodityOrders(RequestOwnedCommodityOrders),
     RequestOwnedItemAuctions(RequestOwnedItemAuctions),
     ConfirmPartialUnlockRequest(ConfirmPartialUnlockRequest),
@@ -1691,6 +1693,7 @@ impl AnyMessage {
             CommunityRenameResult::OPCODE => Self::CommunityRenameResult(CommunityRenameResult::decode(&mut r)?),
             ContractGoodQualityChanged::OPCODE => Self::ContractGoodQualityChanged(ContractGoodQualityChanged::decode(&mut r)?),
             CostumeItemUnlockBatchResult::OPCODE => Self::CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult::decode(&mut r)?),
+            CancelCREDDOrder::OPCODE => Self::CancelCREDDOrder(CancelCREDDOrder::decode(&mut r)?),
             RequestCREDDExchangeInfo::OPCODE => Self::RequestCREDDExchangeInfo(RequestCREDDExchangeInfo::decode(&mut r)?),
             CustomerSurveyRequest::OPCODE => Self::CustomerSurveyRequest(CustomerSurveyRequest::decode(&mut r)?),
             CustomerSurveySendResult::OPCODE => Self::CustomerSurveySendResult(CustomerSurveySendResult::decode(&mut r)?),
@@ -1729,6 +1732,7 @@ impl AnyMessage {
             FriendshipTypeUpdated::OPCODE => Self::FriendshipTypeUpdated(FriendshipTypeUpdated::decode(&mut r)?),
             ServerConsoleCommand::OPCODE => Self::ServerConsoleCommand(ServerConsoleCommand::decode(&mut r)?),
             RequestCommodityInfo::OPCODE => Self::RequestCommodityInfo(RequestCommodityInfo::decode(&mut r)?),
+            RequestCREDDHistory::OPCODE => Self::RequestCREDDHistory(RequestCREDDHistory::decode(&mut r)?),
             RequestOwnedCommodityOrders::OPCODE => Self::RequestOwnedCommodityOrders(RequestOwnedCommodityOrders::decode(&mut r)?),
             RequestOwnedItemAuctions::OPCODE => Self::RequestOwnedItemAuctions(RequestOwnedItemAuctions::decode(&mut r)?),
             ConfirmPartialUnlockRequest::OPCODE => Self::ConfirmPartialUnlockRequest(ConfirmPartialUnlockRequest::decode(&mut r)?),
@@ -2648,6 +2652,7 @@ impl AnyMessage {
             Self::CommunityRenameResult(_) => CommunityRenameResult::OPCODE,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::OPCODE,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::OPCODE,
+            Self::CancelCREDDOrder(_) => CancelCREDDOrder::OPCODE,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::OPCODE,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::OPCODE,
             Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::OPCODE,
@@ -2686,6 +2691,7 @@ impl AnyMessage {
             Self::FriendshipTypeUpdated(_) => FriendshipTypeUpdated::OPCODE,
             Self::ServerConsoleCommand(_) => ServerConsoleCommand::OPCODE,
             Self::RequestCommodityInfo(_) => RequestCommodityInfo::OPCODE,
+            Self::RequestCREDDHistory(_) => RequestCREDDHistory::OPCODE,
             Self::RequestOwnedCommodityOrders(_) => RequestOwnedCommodityOrders::OPCODE,
             Self::RequestOwnedItemAuctions(_) => RequestOwnedItemAuctions::OPCODE,
             Self::ConfirmPartialUnlockRequest(_) => ConfirmPartialUnlockRequest::OPCODE,
@@ -3602,6 +3608,7 @@ impl AnyMessage {
             Self::CommunityRenameResult(_) => CommunityRenameResult::NAME,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::NAME,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::NAME,
+            Self::CancelCREDDOrder(_) => CancelCREDDOrder::NAME,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::NAME,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::NAME,
             Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::NAME,
@@ -3640,6 +3647,7 @@ impl AnyMessage {
             Self::FriendshipTypeUpdated(_) => FriendshipTypeUpdated::NAME,
             Self::ServerConsoleCommand(_) => ServerConsoleCommand::NAME,
             Self::RequestCommodityInfo(_) => RequestCommodityInfo::NAME,
+            Self::RequestCREDDHistory(_) => RequestCREDDHistory::NAME,
             Self::RequestOwnedCommodityOrders(_) => RequestOwnedCommodityOrders::NAME,
             Self::RequestOwnedItemAuctions(_) => RequestOwnedItemAuctions::NAME,
             Self::ConfirmPartialUnlockRequest(_) => ConfirmPartialUnlockRequest::NAME,
@@ -4557,6 +4565,7 @@ impl AnyMessage {
             Self::CommunityRenameResult(m) => m.encode(&mut w)?,
             Self::ContractGoodQualityChanged(m) => m.encode(&mut w)?,
             Self::CostumeItemUnlockBatchResult(m) => m.encode(&mut w)?,
+            Self::CancelCREDDOrder(m) => m.encode(&mut w)?,
             Self::RequestCREDDExchangeInfo(m) => m.encode(&mut w)?,
             Self::CustomerSurveyRequest(m) => m.encode(&mut w)?,
             Self::CustomerSurveySendResult(m) => m.encode(&mut w)?,
@@ -4595,6 +4604,7 @@ impl AnyMessage {
             Self::FriendshipTypeUpdated(m) => m.encode(&mut w)?,
             Self::ServerConsoleCommand(m) => m.encode(&mut w)?,
             Self::RequestCommodityInfo(m) => m.encode(&mut w)?,
+            Self::RequestCREDDHistory(m) => m.encode(&mut w)?,
             Self::RequestOwnedCommodityOrders(m) => m.encode(&mut w)?,
             Self::RequestOwnedItemAuctions(m) => m.encode(&mut w)?,
             Self::ConfirmPartialUnlockRequest(m) => m.encode(&mut w)?,
@@ -9135,6 +9145,12 @@ impl From<CostumeItemUnlockBatchResult> for AnyMessage {
     }
 }
 
+impl From<CancelCREDDOrder> for AnyMessage {
+    fn from(m: CancelCREDDOrder) -> Self {
+        Self::CancelCREDDOrder(m)
+    }
+}
+
 impl From<RequestCREDDExchangeInfo> for AnyMessage {
     fn from(m: RequestCREDDExchangeInfo) -> Self {
         Self::RequestCREDDExchangeInfo(m)
@@ -9360,6 +9376,12 @@ impl From<ServerConsoleCommand> for AnyMessage {
 impl From<RequestCommodityInfo> for AnyMessage {
     fn from(m: RequestCommodityInfo) -> Self {
         Self::RequestCommodityInfo(m)
+    }
+}
+
+impl From<RequestCREDDHistory> for AnyMessage {
+    fn from(m: RequestCREDDHistory) -> Self {
+        Self::RequestCREDDHistory(m)
     }
 }
 

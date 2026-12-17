@@ -27,3 +27,7 @@ Shares codec `FUN_140098c00` and `options` assembly with [0x05F8](0x05F8-QueueRa
 ## Second-reading verification
 
 Independent binary re-derivation (`FUN_14006c290` at `0x140075692`, `FUN_140098bf0`, `FUN_140098c00`, `FUN_14076c830`, `FUN_1405bf1d0`) confirmed the `5 + 32 + 32` bit layout and updated the shared `options` bit provenance (`0x80` = `bFindOthers == false`; `0x100` from `MatchMakingEntry+0x04`) alongside [0x05F8](0x05F8-QueueRandomMatch.md). Kept `status: derived`.
+
+## Sender
+
+Built by `MatchMakingLib.Queue` / `QueueAsGroup` in `crates/lua/src/matching.rs`, following [group-finder.md](../rules/group-finder.md) §4.1 (the checks, the entry order and the result codes). `DAT_140b51560`'s `option_mask` per `MatchType` is in §2.1 (read from `.rdata` 2026-12-17; the earlier copy there was wrong for every type but `1`).

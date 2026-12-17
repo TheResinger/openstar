@@ -347,6 +347,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::RequestItemAuctions(m) => net.send(&m),
         ClientRequest::MailMarkRead(m) => net.send(&m),
         ClientRequest::MailTakeAll(m) => net.send(&m),
+        ClientRequest::MailDelete(m) => net.send(&m),
         ClientRequest::ChatSend(m) => net.send(&m),
         ClientRequest::ChatWhisperSend(m) => net.send(&m),
         ClientRequest::ChatChannelJoin(m) => net.send(&m),
@@ -361,10 +362,21 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::SetKeySet(m) => net.send(&m),
         ClientRequest::ConfirmPartialUnlock(m) => net.send(&m),
         ClientRequest::QuestTrack(m) => net.send(&m),
+        ClientRequest::QuestAbandon(m) => net.send(&m),
         ClientRequest::SetCostumeIndex(m) => net.send(&m),
         ClientRequest::PetSetFlairInSlot(m) => net.send(&m),
         ClientRequest::CostumeSave(m) => net.send(&m),
         ClientRequest::TradeskillLearn(m) => net.send(&m),
+        ClientRequest::TradeskillPickTalent(m) => net.send(&m),
+        ClientRequest::TradeskillResetTalents(m) => net.send(&m),
+        ClientRequest::ShowGuildHolomark(m) => net.send(&m),
+        ClientRequest::RequestReturnHome(m) => net.send(&m),
+        ClientRequest::RequestHousingPlacedResidences(m) => net.send(&m),
+        ClientRequest::AnswerNeighborInvite(m) => net.send(&m),
+        ClientRequest::EvictHousingNeighbor(m) => net.send(&m),
+        ClientRequest::PlayerLevelUpBroadcast(m) => net.send(&m),
+        ClientRequest::RequestCreddHistory(m) => net.send(&m),
+        ClientRequest::CancelCreddOrder(m) => net.send(&m),
         ClientRequest::GroupInvite(m) => net.send(&m),
         ClientRequest::GroupSetLootRules(m) => net.send(&m),
         ClientRequest::GroupKick(m) => net.send(&m),
@@ -409,6 +421,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::SetInteraction(m) => net.send(&m),
         ClientRequest::GuildInviteRespond(m) => net.send(&m),
         ClientRequest::VisitHousingResidence(m) => net.send(&m),
+        ClientRequest::DepositDecorItem(m) => net.send(&m),
         ClientRequest::InviteHousingNeighbor(m) => net.send(&m),
         ClientRequest::SetNeighborPermission(m) => net.send(&m),
         ClientRequest::RequestRandomResidenceList(m) => net.send(&m),
@@ -421,6 +434,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::RespecAmps(m) => net.send(&m),
         ClientRequest::SetSpec(m) => net.send(&m),
         ClientRequest::CommitAmpSpec(m) => net.send(&m),
+        ClientRequest::ActivateToggledSpell(m) => net.send(&m),
         ClientRequest::RequestActionSetChanges(m) => net.send(&m),
         ClientRequest::ScanBotDismiss(m) => net.send(&m),
         ClientRequest::ScanBotSummon(m) => net.send(&m),
@@ -430,6 +444,10 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::LeaveGame(m) => net.send(&m),
         ClientRequest::MatchVoteSurrenderInitiate(m) => net.send(&m),
         ClientRequest::LeaveAllQueues(m) => net.send(&m),
+        ClientRequest::QueueForMatch(m) => net.send(&m),
+        ClientRequest::QueuePartyForMatch(m) => net.send(&m),
+        ClientRequest::QueueRandomMatch(m) => net.send(&m),
+        ClientRequest::QueueRandomPartyMatch(m) => net.send(&m),
         ClientRequest::TransferIntoMatch(m) => net.send(&m),
         ClientRequest::LookForMatchReplacements(m) => net.send(&m),
         ClientRequest::StopLookingForMatchReplacements(m) => net.send(&m),
@@ -442,6 +460,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::QuestAccept(m) => net.send(&m),
         ClientRequest::QuestRetry(m) => net.send(&m),
         ClientRequest::QuestComplete(m) => net.send(&m),
+        ClientRequest::PublicEventCastVote(m) => net.send(&m),
+        ClientRequest::ReportBug(m) => net.send(&m),
     }
 }
 
@@ -452,6 +472,8 @@ pub(crate) struct GameState {
     pub info: Rc<GameInfo>,
     zones: Option<ZoneProbe>,
     started: Instant,
+    /// The frame rate's measuring window: when it began (on the clock) and the frames since.
+    fps_window: (u32, u32),
     /// Until the character list: the messages that arrive are the account's, kept as the headless client keeps them
     /// (`Units::apply_pregame`).
     pregame: bool,
@@ -468,6 +490,7 @@ impl GameState {
             info,
             zones: fs.cloned().map(ZoneProbe::new),
             started: Instant::now(),
+            fps_window: (0, 0),
             pregame: true,
         }
     }
@@ -513,7 +536,16 @@ impl GameState {
     /// Each frame in the world: the clock, and the player's position and the zone under it (FUN_14053a990 compares
     /// the unit's zone with the world's every frame, `SubZoneChanged`).
     pub fn tick(&mut self, position: [f32; 3]) {
-        self.units.set_clock(self.started.elapsed().as_millis() as u32);
+        let now = self.started.elapsed().as_millis() as u32;
+        self.units.set_clock(now);
+        // GameLib.GetFrameRate: the frames of the last second or so, refreshed once a second.
+        let (since, frames) = &mut self.fps_window;
+        *frames += 1;
+        let elapsed = now.wrapping_sub(*since);
+        if elapsed >= 1000 {
+            self.units.set_frame_rate(*frames as f32 * 1000.0 / elapsed as f32);
+            self.fps_window = (now, 0);
+        }
         self.units.set_player_position(position);
         if let Some(zones) = &mut self.zones {
             self.units.set_player_zone(zones.zone(self.info.world_id.get(), position[0], position[2]));

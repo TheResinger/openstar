@@ -363,7 +363,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0263	611		S2C	unreversed	0	36			FUN_1400959c0	FUN_140577660					Decompile read=FUN_1400959c0; inspect handler FUN_140577660
 0x0264	612		S2C	unreversed	0	24			FUN_140095b40	FUN_140577d20					Decompile read=FUN_140095b40; inspect handler FUN_140577d20
 0x0265	613		C2S	unreversed	0	16	FUN_140082c00	FUN_140082c10							Decompile write=FUN_140082c10, size=FUN_140082c00
-0x0267	615		C2S	unreversed	0	24	FUN_140083310	FUN_1400919b0			FUN_140712400	CancelOrder(0)			Decompile write=FUN_1400919b0, size=FUN_140083310; caller FUN_140712400 (Lua: CancelOrder(0))
+0x0267	615	CancelCREDDOrder	C2S	derived	2	24	FUN_140083310	FUN_1400919b0			FUN_140712400	CancelOrder(0)	protocol/0x0267-CancelCREDDOrder.md		Verify against a real-client capture
 0x0269	617	RequestCREDDExchangeInfo	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_1407123c0	RequestExchangeInfo(0)	protocol/0x0269-RequestCREDDExchangeInfo.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x026A	618		S2C	unreversed	0	80			FUN_14009ff80	FUN_14042b9a0					Decompile read=FUN_14009ff80; inspect handler FUN_14042b9a0
 0x026B	619		C2S	unreversed	0	32	FUN_14009fb40	FUN_14009fb50			FUN_1405194b0				Decompile write=FUN_14009fb50, size=FUN_14009fb40; caller FUN_1405194b0
@@ -465,7 +465,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x03E0	992	ServerConsoleCommand	C2S	derived	0	8	FUN_14007ae30	FUN_14007ae80			FUN_14063fb10		protocol/0x03E0-ServerConsoleCommand.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x03E1	993	RealmBroadcast	S2C	verified	0	16			FUN_1400a3760	FUN_1400ea3e0,FUN_140003890			protocol/0x03E1-RealmBroadcast.md	protocol/_QUESTING.md	
 0x03E6	998	RequestCommodityInfo	C2S	derived	0	4	FUN_140085410	FUN_140085420			FUN_14075f0d0	RequestCommodityInfo(0)	protocol/0x03E6-RequestCommodityInfo.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
-0x03E7	999		C2S	unreversed	0	1	FUN_140001b70	FUN_140001ba0							Decompile write=FUN_140001ba0, size=FUN_140001b70
+0x03E7	999	RequestCREDDHistory	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_140712490	GetCREDDHistory(0)	protocol/0x03E7-RequestCREDDHistory.md		Verify against a real-client capture
 0x03E8	1000		C2S	unreversed	0	1	FUN_140001b70	FUN_140001ba0							Decompile write=FUN_140001ba0, size=FUN_140001b70
 0x03EC	1004	RequestOwnedCommodityOrders	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_14075f110	RequestOwnedCommodityOrders(0)	protocol/0x03EC-RequestOwnedCommodityOrders.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x03ED	1005	RequestOwnedItemAuctions	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_1407607f0	RequestOwnedItemAuctions(0)	protocol/0x03ED-RequestOwnedItemAuctions.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture

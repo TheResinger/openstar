@@ -152,6 +152,8 @@ impl Units {
                 a.spec = m.unknown_a4;
                 // `+0xe4` / `+0xe8`: the unlocked AMPs (`world + 0x6DF0` / `+0x6DF4`).
                 a.unlocked_amps = m.words_e8.clone();
+                // `+0xb0`: the reputations (`FUN_1403cab70`, `crate::reputation`).
+                self.load_reputations(&m.record_b0.pairs);
                 // `+0x500`: the character's entitlements (`crate::entitlement`).
                 self.load_character_entitlements(&m.records_500);
                 // `+0xf0`: the supply satchel (world `+0x148`, `crate::tradeskill`).
@@ -453,6 +455,12 @@ pub struct AmpRow {
     pub unlock_item_id: u32,
     /// `categoryTier` (row `+0x24`): 0, 1 or 2.
     pub category_tier: u32,
+    /// `displayRow` (row `+0x04`).
+    pub display_row: u32,
+    /// `displayColumn` (row `+0x08`).
+    pub display_column: u32,
+    /// `spell4IdAugment` (row `+0x18`).
+    pub spell4_id: u32,
 }
 
 /// One `EldanAugmentationCategory.tbl` row: the categories a tier-0 AMP's power counts toward and the power a
@@ -481,6 +489,10 @@ pub struct AmpTable {
     rows: HashMap<u32, AmpRow>,
     categories: HashMap<u32, AmpCategory>,
     dependents: HashMap<u32, Vec<u32>>,
+    /// Each AMP's `localizedTextIdTitle` and `localizedTextIdTooltip` text.
+    texts: HashMap<u32, (String, String)>,
+    /// Each category's `localizedTextIdName` text.
+    category_names: HashMap<u32, String>,
 }
 
 impl AmpTable {
@@ -508,7 +520,18 @@ impl AmpTable {
         for list in dependents.values_mut() {
             list.sort_unstable();
         }
-        AmpTable { rows, categories: categories.into_iter().collect(), dependents }
+        AmpTable { rows, categories: categories.into_iter().collect(), dependents, ..Default::default() }
+    }
+
+    /// The AMPs' title and tooltip texts and the categories' names, by id.
+    pub fn with_texts(
+        mut self,
+        texts: impl IntoIterator<Item = (u32, (String, String))>,
+        category_names: impl IntoIterator<Item = (u32, String)>,
+    ) -> AmpTable {
+        self.texts = texts.into_iter().collect();
+        self.category_names = category_names.into_iter().collect();
+        self
     }
 
     /// Whether the table has AMP `id`.
@@ -530,6 +553,70 @@ impl AmpTable {
             }
         }
     }
+}
+
+/// One category of `AbilityBook.GetEldanAugmentationData`'s `tCategories`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AmpCategoryData {
+    /// `nId`.
+    pub id: u32,
+    /// `strName`.
+    pub name: String,
+    /// `fPowerInCategory`: the power the spec's AMPs put in the category.
+    pub power: f32,
+    /// `nHighestTierUnlocked` (1 to 3).
+    pub highest_tier: u32,
+    /// `tUnlockedCategories`: `nUnlockCategoryId`, `nTier2Amount`, `nTier3Amount` per tier-2 category.
+    pub unlocks: Vec<(u32, u32, u32)>,
+}
+
+/// One AMP of `AbilityBook.GetEldanAugmentationData`'s `tAugments`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AmpData {
+    /// `nId`.
+    pub id: u32,
+    /// `eEldanAvailability` (`AbilityBook.CodeEnumEldanAvailability`).
+    pub availability: u32,
+    /// `bIsCached`: staged and not committed in the spec.
+    pub cached: bool,
+    pub power_cost: u32,
+    pub item_id_unlock: u32,
+    /// `bUnlocked`: no unlock item, or the player has unlocked it.
+    pub unlocked: bool,
+    pub required_id: u32,
+    /// `bRequiredOkay`: no required AMP, or it is in the spec.
+    pub required_ok: bool,
+    pub display_row: u32,
+    pub display_column: u32,
+    pub category_id: u32,
+    /// `nCategoryTier`: the row's `categoryTier` plus one.
+    pub category_tier: u32,
+    pub spell4_id: u32,
+    pub title: String,
+    pub description: String,
+}
+
+/// `AbilityBook.CodeEnumEldanAvailability`.
+pub mod eldan_availability {
+    pub const UNAVAILABLE: u32 = 0;
+    pub const INACCESSIBLE: u32 = 1;
+    pub const INACTIVATED: u32 = 2;
+    pub const ACTIVATED: u32 = 3;
+}
+
+/// The order `FUN_1403ce4a0` lists the categories in (its `{4, 2, 6, 1, 5, 3}`).
+const AMP_CATEGORY_ORDER: [u32; 6] = [4, 2, 6, 1, 5, 3];
+
+/// A category's running totals in `FUN_1403ce4a0` (its 0x30-byte record).
+#[derive(Debug, Clone, Copy, Default)]
+struct AmpCategoryTotals {
+    /// `+0x08` / `+0x0c`: the power toward the tier 2 and tier 3 gates.
+    tier_power: [f32; 2],
+    /// `+0x10`: `fPowerInCategory`.
+    power: f32,
+    row: AmpCategory,
+    /// `+0x2c`: the highest tier open (0 to 3).
+    highest: u32,
 }
 
 /// `GameFormula` 1118 (0x45E): the respec cost multiplier's curve.
@@ -831,6 +918,113 @@ impl Units {
 
     /// `FUN_1403d02a0`: the AMP spec validation over the current spec's committed AMPs followed by the pending ones,
     /// as a `CodeEnumLimitedActionSetResult`.
+    /// `FUN_1403ce4a0(spec, out)`, `AbilityBook.GetEldanAugmentationData`'s tables for `spec` (0 to 3): the six
+    /// categories in [`AMP_CATEGORY_ORDER`] and the player class's AMPs by id.
+    pub(crate) fn eldan_augmentation_data(&self, spec: u8) -> (Vec<AmpCategoryData>, Vec<AmpData>) {
+        use eldan_availability::*;
+        let class = self.player().and_then(|p| self.get(p).map(|u| u.class_id)).unwrap_or(NO_PLAYER_CLASS);
+        let f = self.formulas().float(AMP_FORMULA, 1, 0.5);
+        let a = self.abilities.borrow();
+        let table = &a.amp_table;
+        let committed = a.amps.get(usize::from(spec)).map_or(&[][..], Vec::as_slice);
+        let has = |list: &[u16], id: u32| list.iter().any(|&x| u32::from(x) == id);
+        // In the spec: committed there, or staged when it is the current spec.
+        let in_spec = |id: u32| has(committed, id) || (spec == a.spec && has(&a.pending_amps, id));
+        let mut totals: BTreeMap<u32, AmpCategoryTotals> =
+            table.categories.iter().map(|(&id, &row)| (id, AmpCategoryTotals { row, ..Default::default() })).collect();
+        let mut ids: Vec<u32> = table.rows.iter().filter(|(_, r)| r.class_id == class).map(|(&id, _)| id).collect();
+        ids.sort_unstable();
+        let mut amps = Vec::with_capacity(ids.len());
+        for id in ids {
+            let row = table.rows[&id];
+            let unlocked = row.unlock_item_id == 0 || has(&a.unlocked_amps, id);
+            let active = in_spec(id);
+            if active {
+                // The AMP's power goes to its category's power categories: whole to a plain one, times
+                // `GameFormula` 942 `datafloat01` to each of a hybrid one's, and to the tier gates from its tier on.
+                if let Some(cat) = table.categories.get(&row.category_id) {
+                    let cost = row.power_cost as f32;
+                    let [c0, c1] = cat.categories;
+                    let (targets, share, from): (&[u32], f32, u32) = if c1 == 0 {
+                        (&[c0][..], cost, 1)
+                    } else {
+                        (&[c0, c1][..], cost * f, row.category_tier.max(1))
+                    };
+                    for &c in targets {
+                        let t = totals.entry(c).or_default();
+                        t.power += share;
+                        for tier in from..3 {
+                            t.tier_power[(tier - 1) as usize] += share;
+                        }
+                    }
+                }
+            }
+            let (title, description) = table.texts.get(&id).cloned().unwrap_or_default();
+            amps.push(AmpData {
+                id,
+                availability: if active { ACTIVATED } else if unlocked { INACCESSIBLE } else { UNAVAILABLE },
+                cached: has(&a.pending_amps, id) && !has(committed, id),
+                power_cost: row.power_cost,
+                item_id_unlock: row.unlock_item_id,
+                unlocked,
+                required_id: row.required_id,
+                required_ok: row.required_id == 0 || in_spec(row.required_id),
+                display_row: row.display_row,
+                display_column: row.display_column,
+                category_id: row.category_id,
+                category_tier: row.category_tier + 1,
+                spell4_id: row.spell4_id,
+                title,
+                description,
+            });
+        }
+        // Each category's highest open tier: 3, lowered for each of its tier-2 categories to 2 when that one's tier 3
+        // power reaches the cost, 1 when its tier 2 power does, else 0 (and 0 for a category with no totals).
+        let snapshot = totals.clone();
+        for t in totals.values_mut() {
+            let mut tier = 3;
+            for i in 0..2 {
+                if tier == 0 {
+                    break;
+                }
+                let c = t.row.categories[i];
+                if c == 0 {
+                    continue;
+                }
+                tier = match snapshot.get(&c) {
+                    None => 0,
+                    Some(s) if (s.tier_power[1] as i64 as u32) >= t.row.tier3_costs[i] => tier.min(2),
+                    Some(s) if (s.tier_power[0] as i64 as u32) >= t.row.tier2_costs[i] => tier.min(1),
+                    Some(_) => 0,
+                };
+            }
+            t.highest = tier;
+        }
+        // An unlocked AMP whose tier is open in its category can be activated.
+        for amp in &mut amps {
+            let highest = totals.get(&amp.category_id).map_or(0, |t| t.highest);
+            if amp.availability == INACCESSIBLE && amp.category_tier - 1 <= highest {
+                amp.availability = INACTIVATED;
+            }
+        }
+        let categories = AMP_CATEGORY_ORDER
+            .iter()
+            .map(|&id| {
+                let t = totals.get(&id).copied();
+                let Some(t) = t else { return AmpCategoryData { highest_tier: 1, unlocks: vec![(0, 0, 0)], ..Default::default() } };
+                let n = if t.row.categories[1] != 0 { 2 } else { 1 };
+                AmpCategoryData {
+                    id,
+                    name: table.category_names.get(&id).cloned().unwrap_or_default(),
+                    power: t.power,
+                    highest_tier: t.highest + 1,
+                    unlocks: (0..n).map(|i| (t.row.categories[i], t.row.tier2_costs[i], t.row.tier3_costs[i])).collect(),
+                }
+            })
+            .collect();
+        (categories, amps)
+    }
+
     pub(crate) fn validate_amp_spec(&self) -> u32 {
         use amp_result::*;
         let total = i64::from(self.total_amp_power());

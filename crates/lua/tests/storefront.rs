@@ -73,3 +73,30 @@ fn open_link_opens_the_store_for_signature_only() {
     assert_eq!(rt.fire_unit_events(), 0);
     assert!(rt.eval("t", "S.OpenLink('x')").is_err());
 }
+
+/// `GetBanners` (`FUN_1404f0db0`) lists no banner without the store's `data.json`, and `OpenStoreFromBannerLink`
+/// (`FUN_1404f1650`) finds none to open.
+#[test]
+fn no_banners_without_the_store_data() {
+    use std::rc::Rc;
+
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::Units;
+
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(StorefrontLib).unwrap();
+    rt.eval(
+        "t",
+        "S = require 'StorefrontLib' fired = false \
+         H = { On = function() fired = true end } \
+         Apollo.RegisterEventHandler('OpenStoreFromBanner', 'On', H)",
+    )
+    .unwrap();
+    let got = rt.eval("t", "local b = S.GetBanners() S.OpenStoreFromBannerLink(3) return type(b), #b, fired").unwrap();
+    rt.fire_unit_events();
+    assert_eq!(format!("{got:?}"), r#"MultiValue([String("table"), Integer(0), Boolean(false)])"#);
+    assert_eq!(units.take_store_open(), None);
+    assert!(rt.eval("t", "S.OpenStoreFromBannerLink({})").is_err());
+}

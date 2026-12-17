@@ -345,3 +345,45 @@ fn request_action_set_changes_sends_0x00b1() {
     assert!(units.pending_amps().is_empty());
     assert_eq!(units.staged_tier(STRIKE), Some(3));
 }
+
+/// `GetEldanAugmentationData(eSpec)` as `id:availability:cached:unlocked:requiredOkay` per AMP, then
+/// `id:power:highest:unlockIds` per category.
+const AMP_DATA: &str = "local d = A.GetEldanAugmentationData(...) \
+    local a, c = {}, {} \
+    for _, x in ipairs(d.tAugments) do a[#a + 1] = table.concat({x.nId, x.eEldanAvailability, tostring(x.bIsCached), \
+      tostring(x.bUnlocked), tostring(x.bRequiredOkay)}, ':') end \
+    for _, x in ipairs(d.tCategories) do local u = {} \
+      for _, y in ipairs(x.tUnlockedCategories) do u[#u + 1] = y.nUnlockCategoryId .. '/' .. y.nTier2Amount .. '/' .. y.nTier3Amount end \
+      c[#c + 1] = table.concat({x.nId, x.fPowerInCategory, x.nHighestTierUnlocked, x.nCategoriesToUnlock, table.concat(u, ',')}, ':') end \
+    return table.concat(a, ' '), table.concat(c, ' ')";
+
+fn amp_data(rt: &LuaRuntime, spec: u32) -> (String, String) {
+    let v = rt.eval("t", &format!("local function f(...) {AMP_DATA} end return f({spec})")).unwrap();
+    let s = |i: usize| v.get(i).and_then(|x| x.as_string()).map(|x| x.to_string_lossy()).unwrap_or_default();
+    (s(0), s(1))
+}
+
+#[test]
+fn eldan_augmentation_data_lists_the_class_amps_and_the_categories_tiers() {
+    let (rt, units) = runtime();
+    assert_eq!(ask(&rt, "A.GetEldanAugmentationData(0), A.GetEldanAugmentationData(5)"), "MultiValue([Nil, Nil])");
+    units.apply(&AnyMessage::AmpList(AmpList { spec_index: 0, amp_ids: vec![10, 11] }));
+    // Category 1 has 4 power: its tier 2 (3) is open, its tier 3 (7) not.
+    let (amps, cats) = amp_data(&rt, 1);
+    assert_eq!(
+        amps,
+        "10:3:false:true:true 11:3:false:true:true 12:2:false:true:true 13:1:false:true:true \
+         21:2:false:true:true 22:2:false:true:true 23:1:false:true:true 24:2:false:true:false \
+         25:2:false:true:true 26:0:false:false:true 30:2:false:true:true 40:2:false:true:true \
+         41:2:false:true:true 42:2:false:true:true"
+    );
+    assert_eq!(cats, "0:0:1:1:0/0/0 2:0:3:1:2/0/0 0:0:1:1:0/0/0 1:4:2:1:1/3/7 0:0:1:1:0/0/0 3:0:3:2:1/1/0,2/1/0");
+    // Staging 12 activates it in the current spec only; in spec 2 it is cached but not active.
+    assert_eq!(ask(&rt, "A.UpdateEldanAugmentationSpec(12)"), "MultiValue([Integer(1)])");
+    let (amps, cats) = amp_data(&rt, 1);
+    assert!(amps.contains("12:3:true:true:true"), "{amps}");
+    assert!(cats.contains("1:6:2:1:1/3/7"), "{cats}");
+    let (amps, cats) = amp_data(&rt, 2);
+    assert!(amps.starts_with("10:2:false:true:true 11:2:false:true:true 12:1:true:true:true 13:1:"), "{amps}");
+    assert!(cats.contains("1:0:1:1:1/3/7"), "{cats}");
+}

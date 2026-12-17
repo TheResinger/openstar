@@ -31,6 +31,13 @@
 //!   `PartyRequest`).
 //! - `P2PTrading.PrepareInfractionReport()` (`FUN_14074bc70`): the other side of a trade the player did not start
 //!   (source 8, `TradeRequest`).
+//! - `GuildLib.PrepareInfractionReportInvite()` (`FUN_14075d640`): the pending guild invite 0x0491 keeps (source 6,
+//!   `GuildRequest`).
+//! - `HousingLib.PrepareInfractionReport()` (`FUN_140737ce0`): the inviter of the last neighbor invite 0x0514 kept
+//!   (source 10, `NeighborRequest`).
+//!
+//! The sources' names are the enum table at `0x140c34b50` (`{ name, value }` pairs, 0 `Default` to 11 `Overturn`)
+//! that `FUN_14073e860` registers.
 //!
 //! Not yet: sending the report (0x06C5, from the `ReportPlayer` action-confirm button, `FUN_14051c9d0` ->
 //! `FUN_14073e640`), which needs action-confirm buttons, and the chat ring's lines, which come from received chat
@@ -54,10 +61,14 @@ pub const SOURCE_PARTY_REQUEST: u32 = 3;
 pub const SOURCE_IN_WORLD: u32 = 4;
 /// `CodeEnumReportPlayerSource.Chat`.
 pub const SOURCE_CHAT: u32 = 5;
+/// `CodeEnumReportPlayerSource.GuildRequest`.
+pub const SOURCE_GUILD_REQUEST: u32 = 6;
 /// `CodeEnumReportPlayerSource.TradeRequest`.
 pub const SOURCE_TRADE_REQUEST: u32 = 8;
 /// `CodeEnumReportPlayerSource.AccountFriendRequest`.
 pub const SOURCE_ACCOUNT_FRIEND_REQUEST: u32 = 9;
+/// `CodeEnumReportPlayerSource.NeighborRequest`.
+pub const SOURCE_NEIGHBOR_REQUEST: u32 = 10;
 
 /// `CodeEnumReportPlayerReason.Bot`: `GameLib.PrepareInfractionReport`'s reason when none is given.
 const REASON_BOT: u32 = 1;
@@ -404,4 +415,24 @@ pub(crate) fn prepare_for_trade(lua: &Lua) -> Option<LuaIncidentReport> {
     let name = u.get(trade.initiator).map(|s| s.name.clone());
     let t = texts(lua);
     push(Some(IncidentReport::new(&t, name, None, 0, SOURCE_TRADE_REQUEST, trade.initiator.into(), (0, 0))))
+}
+
+/// `GuildLib.PrepareInfractionReportInvite()` (`FUN_14075d640`): nil until 0x0491 has kept an invite (`DAT_140c7de48`
+/// 0); else the inviter's name (`DAT_140c7de38`) with the guild's name (`DAT_140c7de40`) as the text, reason 0, the
+/// guild id as the context and no character.
+pub(crate) fn prepare_for_guild_invite(lua: &Lua) -> Option<LuaIncidentReport> {
+    let u = units(lua)?;
+    let inv = u.guilds().invite().cloned()?;
+    let t = texts(lua);
+    let (name, text) = (Some(inv.inviter_name), Some(inv.guild_name));
+    push(Some(IncidentReport::new(&t, name, text, 0, SOURCE_GUILD_REQUEST, inv.guild_id, (0, 0))))
+}
+
+/// `HousingLib.PrepareInfractionReport()` (`FUN_140737ce0`): nil unless the kept inviter's realm (`mgr + 0x158`) and
+/// character id (`+0x160`) are both not 0; else its name (`+0x168`), no text, reason 0, context 0 and its character.
+pub(crate) fn prepare_for_neighbor_invite(lua: &Lua) -> Option<LuaIncidentReport> {
+    let u = units(lua)?;
+    let inv = u.housing_neighbor_inviter()?;
+    let t = texts(lua);
+    push(Some(IncidentReport::new(&t, Some(inv.name), None, 0, SOURCE_NEIGHBOR_REQUEST, 0, inv.character)))
 }

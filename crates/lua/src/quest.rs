@@ -4,8 +4,9 @@
 //!
 //! The quest log is kept (`quest_log`), with the highlighted ("active") quest the `Quest` natives set
 //! (`GetActiveQuest`, `IsActiveQuest`, `SetActiveQuest`, `ToggleActiveQuest`) and the tracked flag they change
-//! (`SetTracked`, `ToggleTracked`, which send 0x0364). The communicator's callback map is not kept, so
-//! `GetCallbackList` returns an empty table as the client does with none. **PROVISIONAL**: the class's `__gc`
+//! (`SetTracked`, `ToggleTracked`, which send 0x0364); `Abandon` sends 0x035A when `CanAbandon` holds. The
+//! communicator's callback map is not kept, so `GetCallbackList` returns an empty table as the client does with none.
+//! **PROVISIONAL**: the class's `__gc`
 //! (`FUN_1406630c0`), which clears the highlight when its quest is collected untracked, done or without a visible
 //! objective, is not modelled.
 //! [`LuaQuest`] is the class's handle, with the getters the quest log window reads.
@@ -19,7 +20,7 @@ use crate::unit::units;
 /// `Quest2.flags` 0x800000: hidden from the quest log (`Quest:ShouldHideFromQuestLog`).
 const QUEST_HIDE_FROM_LOG: u32 = 0x80_0000;
 /// `Quest2.type` 3: PvP (`Quest:GetTitle`, `Quest:IsPvPQuest`).
-const QUEST_TYPE_PVP: u32 = 3;
+pub(crate) const QUEST_TYPE_PVP: u32 = 3;
 /// `Quest2.type` 6: a breadcrumb (`Quest:IsBreadcrumb`).
 const QUEST_TYPE_BREADCRUMB: u32 = 6;
 
@@ -76,16 +77,15 @@ impl UserData for LuaQuest {
         m.add_method("IsMentioned", |lua, q, ()| Ok(inactive(lua, q.0).is_some_and(|s| s != 7)));
         // FUN_140664560 -> FUN_140552fd0: whether the inactive map holds it.
         m.add_method("IsInactive", |lua, q, ()| Ok(inactive(lua, q.0).is_some()));
-        // FUN_140665060 -> FUN_140552930: in the log (1, 2, 4), unless not Botched and `Quest2.flags` has 0x4000,
-        // or Achieved with 0x8000.
-        m.add_method("CanAbandon", |lua, q, ()| {
-            let Some(u) = units(lua) else { return Ok(false) };
-            let state = u.quest_state(q.0);
-            let flags = u.quest_data.quests.get(&q.0).map_or(0, |r| r.flags);
-            if state != 4 && (flags & 0x4000 != 0 || (state == 2 && flags & 0x8000 != 0)) {
-                return Ok(false);
+        // FUN_140665060 -> FUN_140552930 (`Units::quest_can_abandon`).
+        m.add_method("CanAbandon", |lua, q, ()| Ok(units(lua).is_some_and(|u| u.quest_can_abandon(q.0))));
+        // FUN_140665210: nothing for anything but a `Game.Quest` (`FUN_140056ab0(L, 1, "Game.Quest")`); else 0x035A
+        // with the quest's ID when `FUN_140552930` holds. No results.
+        m.add_function("Abandon", |lua, this: Value| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                u.abandon_quest(q);
             }
-            Ok(matches!(state, 1 | 2 | 4))
+            Ok(())
         });
         // FUN_140664370 -> FUN_14054f480: whether its active entry is tracked.
         m.add_method("IsTracked", |lua, q, ()| Ok(units(lua).is_some_and(|u| u.quest_tracked(q.0))));
@@ -268,7 +268,7 @@ fn reward_offered(lua: &Lua, units: &crate::unit::Units, r: &QuestRewardRow) -> 
     let Some(def) = items.items.get(&r.object) else { return false };
     let player = units.player().and_then(|p| units.get(p));
     let (class, race) = player.map_or((0, 0), |p| (p.class_id, p.race));
-    let has = |mask: u32, id: u32| mask == 0 || (id >= 1 && id <= 32 && mask & (1 << (id - 1)) != 0);
+    let has = |mask: u32, id: u32| mask == 0 || ((1..=32).contains(&id) && mask & (1 << (id - 1)) != 0);
     has(def.class_required, class) && has(def.race_required, race)
 }
 
@@ -388,7 +388,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetColoredDifficulty", 0x140665be0),
     ("GetQuestItemCount", 0x140668570),
     ("GetQuestItemData", 0x140668600),
-    ("Abandon", 0x140665210),
     ("SetSelectedInLog", 0x1406681b0),
     ("IsPathQuest", 0x140668200),
     ("GetPathQuestType", 0x140668270),

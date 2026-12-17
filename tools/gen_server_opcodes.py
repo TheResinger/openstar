@@ -40,6 +40,7 @@ DONE = {
     0x07CC,  # RequestRewardRotationUpdate (GameLib.RequestRewardUpdate)
     0x0170,  # SetIgnoreDuelRequests (GameLib.SetIgnoreDuelRequests)
     0x0174,  # SetSpec (AbilityBook.SetCurrentSpec / NextSpec / PrevSpec)
+    0x017A,  # ActivateToggledSpell (AbilityBook.ActivateSpell)
     0x01A2,  # CommitAmpSpec (AbilityBook.CommitEldanAugmentationSpec)
     0x00E8,  # DuelAccept
     0x00E9,  # DuelDecline
@@ -53,8 +54,10 @@ DONE = {
     0x0400,  # ConfirmPartialUnlockRequest
     0x042E,  # GroupSetLootRules
     0x082F,  # SummonVanityPet
+    0x0830,  # ReportBug (GameLib.ReportBug)
     0x0105,  # GalacticArchiveSetViewed
     0x0364,  # QuestTrack
+    0x035A,  # QuestAbandon (Quest:Abandon, QuestLib.AbandonAllPvPQuests)
     0x03B4,  # FriendshipAddByName
     0x03BC,  # FriendshipInviteRespond
     0x03C1,  # FriendshipRemoveByIdentity
@@ -82,6 +85,24 @@ DONE = {
     0x0153,  # ResetSingleInstance (GameLib.ResetSingleInstance)
     0x00D2,  # CloseInstanceSettings (GameLib.OnClosedInstanceSettings)
     0x0093,  # CancelCommodityOrder (CommodityOrder:Cancel)
+    0x010C,  # ShowGuildHolomark (GameLib.ShowGuildHolomark)
+    0x07A5,  # PlayerLevelUpBroadcastRequest (GameLib.ReplayLevelUp)
+    0x03E7,  # RequestCREDDHistory (CREDDExchangeLib.GetCREDDHistory)
+    0x0267,  # CancelCREDDOrder (CREDDExchangeLib.CancelOrder)
+    0x052E,  # RequestReturnHome (HousingLib.RequestTakeMeHome)
+    0x0513,  # AnswerNeighborInvite (HousingLib.NeighborInviteAccept / NeighborInviteDecline)
+    0x0515,  # EvictHousingNeighbor (HousingLib.NeighborEvict)
+    0x04B1,  # GuildOperation (HousingLib.ReserveCommunityPlot / RemoveCommunityPlotReservation)
+    0x052A,  # RequestHousingPlacedResidences (HousingLib.RequestCommunityPlacedResidencesList)
+    0x0531,  # VisitHousingResidence (HousingLib.RequestVisitPlayer and the other visits)
+    0x04E7,  # DepositDecorItem (HousingLib.AddItemToCrate)
+    0x052C,  # RequestRandomCommunityList (HousingLib.RequestRandomCommunityList)
+    0x052D,  # RequestRandomResidenceList (HousingLib.RequestRandomResidenceList)
+    0x011E,  # MailDelete (MailSystemLib.DeleteMultipleMessages)
+    0x05EF,  # QueueForMatch (MatchMakingLib.Queue)
+    0x05F3,  # QueuePartyForMatch (MatchMakingLib.QueueAsGroup)
+    0x05F8,  # QueueRandomMatch (MatchMakingLib.Queue)
+    0x05F9,  # QueueRandomPartyMatch (MatchMakingLib.QueueAsGroup)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
