@@ -7,6 +7,8 @@
 //!   has `Border="1"`.
 //! - `UseMargins` + `Left/Top/Right/BottomMargin`: the client rect inset.
 //!
+//! - `HScroll`'s `Thumb`, `DecButton` and `IncButton`: a SliderBar's skins.
+//!
 //! **PROVISIONAL**: the legacy piecewise borders (`BorderTop`, `BorderLeft`,
 //! ...), `ClientFrame`, adornments and scroll-bar skins are not drawn.
 
@@ -20,6 +22,12 @@ pub struct WindowTemplate {
     pub margins: Option<[f32; 4]>,
     /// `<VScroll><Thumb Auto=...>`: the scroll thumb button skin.
     pub vscroll_thumb: Option<String>,
+    /// `<HScroll>`'s `Thumb`, `DecButton` and `IncButton` skins, which a
+    /// SliderBar starts with (FUN_140174660 copies the template's +0x238,
+    /// +0x1a8 and +0x1f0 buttons; **PROVISIONAL** that those are HScroll's).
+    pub hscroll_thumb: Option<String>,
+    pub hscroll_dec: Option<String>,
+    pub hscroll_inc: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -49,13 +57,14 @@ impl Templates {
                     num("BottomMargin"),
                 ]
             });
-            let vscroll_thumb = node
-                .children()
-                .find(|c| c.has_tag_name("VScroll"))
-                .and_then(|v| v.children().find(|c| c.has_tag_name("Thumb")))
-                .and_then(|t| t.attribute("Auto"))
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+            let skin = |bar: &str, button: &str| {
+                node.children()
+                    .find(|c| c.has_tag_name(bar))
+                    .and_then(|v| v.children().find(|c| c.has_tag_name(button)))
+                    .and_then(|t| t.attribute("Auto"))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
             self.map.insert(
                 name.to_ascii_lowercase(),
                 WindowTemplate {
@@ -65,7 +74,10 @@ impl Templates {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
                     margins,
-                    vscroll_thumb,
+                    vscroll_thumb: skin("VScroll", "Thumb"),
+                    hscroll_thumb: skin("HScroll", "Thumb"),
+                    hscroll_dec: skin("HScroll", "DecButton"),
+                    hscroll_inc: skin("HScroll", "IncButton"),
                 },
             );
             n += 1;
@@ -91,6 +103,11 @@ mod tests {
         <VScroll Internal="BK3:UI_BK3_Holo_InsetSimple">
             <Thumb Auto="CRB_Basekit:kitBtn_ScrollHolo_VertBarSmall"/>
         </VScroll>
+        <HScroll>
+            <Thumb Auto="CRB_CharacterCreateSprites:btnCharC_ScrollkitScroller"/>
+            <IncButton Auto="BK3:btnHolo_Options_DragRight"/>
+            <DecButton Auto="BK3:btnHolo_Options_DragLeft"/>
+        </HScroll>
     </WindowTemplate>
     <WindowTemplate Name="Default" BorderTop="DefaultBorderTop" ClientFrame="SunkenBorder"/>
 </WindowTemplates>"#).unwrap();
@@ -98,6 +115,9 @@ mod tests {
         assert_eq!(h.single_border_frame.as_deref(), Some("BK3:UI_BK3_Holo_Snippet"));
         assert_eq!(h.margins, Some([10.0, 9.0, 10.0, 8.0]));
         assert_eq!(h.vscroll_thumb.as_deref(), Some("CRB_Basekit:kitBtn_ScrollHolo_VertBarSmall"));
+        assert_eq!(h.hscroll_thumb.as_deref(), Some("CRB_CharacterCreateSprites:btnCharC_ScrollkitScroller"));
+        assert_eq!(h.hscroll_dec.as_deref(), Some("BK3:btnHolo_Options_DragLeft"));
+        assert_eq!(h.hscroll_inc.as_deref(), Some("BK3:btnHolo_Options_DragRight"));
         let d = t.get("Default").unwrap();
         assert_eq!((d.single_border_frame.as_ref(), d.margins), (None, None));
     }

@@ -5,7 +5,7 @@
 //! 1. the template's `SingleBorderFrame`, when `Border="1"`;
 //! 2. the window sprite (`Sprite`, when `Picture="1"`), tinted by `BGColor`;
 //! 3. a button's `Base` AutoButton skin in its current state;
-//! 4. pixies, in order;
+//! 4. pixies, in order, then a progress bar's fill or a slider's parts;
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
 //! 6. children, clipped to the window unless they have `NoClip="1"`.
 //!
@@ -17,6 +17,7 @@ use crate::draw::{DrawList, Quad, TexRef};
 use crate::font::{Layout, TextStyle};
 use crate::geom::Rect;
 use crate::resources::UiResources;
+use crate::slider::{sprite_size, SliderPart};
 use crate::sprite::{slice, ButtonState};
 use crate::tree::{anchor_rect, TextFlags, Window, WindowId, WindowTree};
 
@@ -143,6 +144,10 @@ impl WindowTree {
             }
         }
 
+        if let Some(s) = &w.slider {
+            self.draw_slider(id, w, s, res, bg_alpha, t, &own_clip, out);
+        }
+
         // 5. Text.
         let text_color = match (&w.button, state) {
             (Some(b), Some(s)) => b.text_colors[s as usize].unwrap_or(w.text_color),
@@ -182,6 +187,62 @@ impl WindowTree {
             (false, true) => ButtonState::Flyby,
             (false, false) => ButtonState::Normal,
         })
+    }
+
+    /// A SliderBar's caps or buttons, middle, ticks and thumb (FUN_1401752f0,
+    /// see [`crate::slider`]). Keeps where the parts went for input.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_slider(
+        &self,
+        id: WindowId,
+        w: &Window,
+        s: &crate::slider::SliderData,
+        res: &mut UiResources,
+        alpha: f32,
+        t: f32,
+        clip: &Rect,
+        out: &mut DrawList,
+    ) {
+        let client = w.client;
+        if client.width() < 1.0 {
+            s.geometry.set(None);
+            return;
+        }
+        let g = s.geometry(res, client);
+        s.geometry.set(Some(g));
+        let enabled = self.enabled_in_tree(id);
+        let over = |r: &Rect| self.hover == Some(id) && r.contains(self.mouse.0, self.mouse.1);
+        let state = |part: SliderPart, r: &Rect| {
+            let held = s.held == Some(part);
+            Some(match (enabled, held, over(r)) {
+                (false, _, _) => ButtonState::Disabled,
+                (true, true, true) => ButtonState::PressedFlyby,
+                (true, true, false) => ButtonState::Pressed,
+                (true, false, true) => ButtonState::Flyby,
+                (true, false, false) => ButtonState::Normal,
+            })
+        };
+        let white = Color::WHITE;
+        if let (Some(dec), Some(inc)) = (g.dec, g.inc) {
+            draw_sprite(res, &s.dec_button, dec, white, alpha, t, state(SliderPart::Dec, &dec), clip, out);
+            draw_sprite(res, &s.inc_button, inc, white, alpha, t, state(SliderPart::Inc, &inc), clip, out);
+        } else {
+            let lw = sprite_size(res, &s.left_cap).0;
+            let rw = sprite_size(res, &s.right_cap).0;
+            let l = Rect::new(client.left, client.top, client.left + lw, client.bottom);
+            let r = Rect::new(client.right - rw, client.top, client.right, client.bottom);
+            draw_sprite(res, &s.left_cap, l, white, alpha, t, None, clip, out);
+            draw_sprite(res, &s.right_cap, r, white, alpha, t, None, clip, out);
+        }
+        draw_sprite(res, &s.middle, g.track, white, alpha, t, None, clip, out);
+        let Some(thumb) = s.thumb_rect(&g) else { return };
+        if s.draw_ticks {
+            for r in s.tick_rects(&g) {
+                draw_sprite(res, &s.tick_sprite, r, s.tick_color, alpha, t, None, clip, out);
+            }
+        }
+        let st = if s.grab.is_some() { Some(ButtonState::Pressed) } else { state(SliderPart::Thumb, &thumb) };
+        draw_sprite(res, &s.thumb, thumb, white, alpha, t, st, clip, out);
     }
 
     #[allow(clippy::too_many_arguments)]

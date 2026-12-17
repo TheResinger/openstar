@@ -11,7 +11,8 @@
 //! - [`form`]: `<Forms>` documents.
 //! - [`sprite`], [`color`], [`font`], [`template`]: the shared UI data,
 //!   bundled in [`UiResources`].
-//! - [`tree`]: windows, strata, layout; [`input`]: events; [`drag`]: drag and drop; [`render`]: drawing.
+//! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
+//!   [`input`]: events; [`drag`]: drag and drop; [`render`]: drawing.
 
 pub mod aml;
 mod builtin_colors;
@@ -24,6 +25,7 @@ pub mod geom;
 pub mod input;
 pub mod render;
 pub mod resources;
+pub mod slider;
 pub mod sprite;
 pub mod template;
 pub mod tree;

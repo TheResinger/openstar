@@ -177,13 +177,7 @@ pub struct GridData {
     pub row_height: f32,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SliderData {
-    pub min: f64,
-    pub max: f64,
-    pub value: f64,
-    pub tick: f64,
-}
+pub use crate::slider::SliderData;
 
 #[derive(Debug, Clone)]
 pub struct Window {
@@ -1503,12 +1497,37 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
             });
         }
         "SliderBar" => {
-            w.slider = Some(SliderData {
-                min: a("Min").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                max: a("Max").and_then(|v| v.parse().ok()).unwrap_or(100.0),
-                value: a("InitialValue").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                tick: a("TickAmount").and_then(|v| v.parse().ok()).unwrap_or(1.0),
-            });
+            // FUN_140175fc0: the skins start from the template's HScroll
+            // buttons (FUN_140174660), and an attribute, even an empty one,
+            // replaces them.
+            let tpl = res.templates.get(a("Template").unwrap_or(""));
+            let skin = |k: &str, from: Option<&String>| {
+                a(k).map(str::to_owned).or(from.cloned()).unwrap_or_default()
+            };
+            let mut s = SliderData {
+                min: a("Min").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0),
+                max: a("Max").and_then(|v| v.trim().parse().ok()).unwrap_or(100.0),
+                discrete_ticks: flag("DiscreteTicks"),
+                draw_ticks: flag("DrawTicks"),
+                instant_mouse_react: flag("InstantMouseReact"),
+                use_buttons: flag("UseButtons"),
+                left_cap: skin("LeftCap", None),
+                right_cap: skin("RightCap", None),
+                middle: skin("Middle", None),
+                thumb: skin("Thumb", tpl.and_then(|t| t.hscroll_thumb.as_ref())),
+                dec_button: skin("DecButton", tpl.and_then(|t| t.hscroll_dec.as_ref())),
+                inc_button: skin("IncButton", tpl.and_then(|t| t.hscroll_inc.as_ref())),
+                ..SliderData::default()
+            };
+            if let Some(t) = a("Tick") {
+                s.tick_sprite = t.to_owned();
+            }
+            if let Some(t) = a("TickAmount").and_then(|v| v.trim().parse::<f64>().ok()) {
+                // A TickAmount of 0 or less warns and becomes 1.
+                s.tick = if t > 0.0 { t } else { 1.0 };
+            }
+            s.set_value(a("InitialValue").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0));
+            w.slider = Some(s);
         }
         _ => {}
     }

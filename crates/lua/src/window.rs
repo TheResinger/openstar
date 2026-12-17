@@ -853,7 +853,11 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
         }
         for ev in events {
             let extra = ev.args.iter().map(|a| arg_value(lua, a)).collect::<mlua::Result<Vec<_>>>()?;
-            calls += deliver(lua, ev.target, &ev.name, extra)?.0;
+            let (n, out) = deliver(lua, ev.target, &ev.name, extra)?;
+            calls += n;
+            if ev.name == "SliderBarChanging" {
+                slider_changing_done(lua, &ev, out)?;
+            }
         }
     }
     Ok(calls)
@@ -897,6 +901,24 @@ fn deliver(lua: &Lua, target: WindowId, name: &str, extra: Vec<Value>) -> mlua::
     let label = format!("{name}:{function}");
     let out = h.invoke(lua, addon, &label, Some(&table), &function, &MultiValue::from_vec(args));
     Ok((calls + 1, out))
+}
+
+/// After `SliderBarChanging` (FUN_1401749f0, arguments `ff>b`): the handler's return is `bOkToChange`, true
+/// with no handler; an allowed change is stored and `SliderBarChanged` queued. **PROVISIONAL**: a handler that
+/// returns nothing refuses, as `lua_toboolean(nil)` would (the stock handler returns true).
+fn slider_changing_done(lua: &Lua, ev: &openstar_ui::UiEvent, out: Option<MultiValue>) -> mlua::Result<()> {
+    let ok = match &out {
+        None => true,
+        Some(_) => returned_true(&out),
+    };
+    let num = |i: usize| match ev.args.get(i) {
+        Some(EventArg::Num(n)) => *n,
+        _ => 0.0,
+    };
+    if ok {
+        ui(lua)?.tree.borrow_mut().apply_slider_change(ev.target, num(0), num(1));
+    }
+    Ok(())
 }
 
 // --- drag and drop (`openstar_ui::drag`) ---
@@ -2560,11 +2582,14 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetValue", |lua, this, v: f64| {
         write(lua, this.0, |w| {
             if let Some(s) = &mut w.slider {
-                s.value = v.clamp(s.min.min(s.max), s.max.max(s.min));
+                // FUN_140174900: clamped, then snapped with DiscreteTicks.
+                s.set_value(v);
             }
         })
     });
-    m.add_method("IsThumbDragging", |_, _, ()| Ok(false));
+    m.add_method("IsThumbDragging", |lua, this, ()| {
+        read(lua, this.0, |w| w.slider.as_ref().is_some_and(|s| s.is_thumb_dragging()))
+    });
 }
 
 // --- CashWindow ---

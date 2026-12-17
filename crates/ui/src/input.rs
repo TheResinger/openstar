@@ -13,11 +13,13 @@
 //! | `MouseWheel` | `nX, nY, fDelta` |
 //! | `EditBoxChanged`, `EditBoxReturn` | `strText` |
 //! | `EditBoxTab`, `EditBoxEscape`, `WindowKeyEscape`, `WindowKeyReturn` | none |
+//! | `SliderBarChanging`, `SliderBarChanged` | `fNewValue, fOldValue` (stored if Changing allows it) |
 //!
 //! Coordinates are relative to the target window. **PROVISIONAL**: mouse
 //! button numbers (left 0, right 1, middle 2), the double-click time, and
 //! which window radio groups are scoped to (the form's top-level window).
 
+use crate::slider::SliderPart;
 use crate::tree::{EventArg, UiEvent, WindowId, WindowTree};
 
 /// Seconds between two clicks on one window that count as a double click.
@@ -123,6 +125,7 @@ impl WindowTree {
                 self.push_event("MouseEnter", new, args);
             }
         }
+        self.slider_drag();
         if let Some(h) = hit.filter(|h| self.handles(*h, "MouseMove")) {
             let args = self.xy_args(h);
             self.push_event("MouseMove", h, args);
@@ -161,6 +164,9 @@ impl WindowTree {
                 }
             }
             self.pressed = Some((target, button as u8));
+            if enabled {
+                self.slider_press(target, button);
+            }
             let (x, y) = self.local(target);
             self.push_event(
                 "MouseButtonDown",
@@ -180,6 +186,10 @@ impl WindowTree {
             let Some((target, pb)) = self.pressed.take() else {
                 return false;
             };
+            if let Some(sl) = self.get_mut(target).and_then(|w| w.slider.as_mut()) {
+                sl.grab = None;
+                sl.held = None;
+            }
             if pb != button as u8 || !self.contains(target) {
                 return false;
             }
@@ -204,6 +214,75 @@ impl WindowTree {
             }
             true
         }
+    }
+
+    /// A press on a slider (FUN_140175a00): a left press on a button steps the
+    /// value by its tick, and a press on the thumb grabs it.
+    fn slider_press(&mut self, id: WindowId, button: MouseButton) {
+        let (mx, my) = self.mouse;
+        let Some(s) = self.get(id).and_then(|w| w.slider.as_ref()) else { return };
+        let Some(g) = s.geometry.get() else { return };
+        let on = |r: Option<crate::geom::Rect>| r.is_some_and(|r| r.contains(mx, my));
+        let step = if !s.use_buttons || button != MouseButton::Left {
+            None
+        } else if on(g.dec) {
+            Some((SliderPart::Dec, -s.tick))
+        } else if on(g.inc) {
+            Some((SliderPart::Inc, s.tick))
+        } else {
+            None
+        };
+        let thumb = s.thumb_rect(&g).filter(|r| r.contains(mx, my));
+        let value = s.value;
+        if let Some((part, d)) = step {
+            self.slider_change(id, value + d);
+            if let Some(s) = self.get_mut(id).and_then(|w| w.slider.as_mut()) {
+                s.held = Some(part);
+            }
+        }
+        if let Some(r) = thumb {
+            if let Some(s) = self.get_mut(id).and_then(|w| w.slider.as_mut()) {
+                s.grab = Some(mx - r.left);
+                s.held = Some(SliderPart::Thumb);
+            }
+        }
+    }
+
+    /// Drag a grabbed slider thumb to the mouse (FUN_140175bb0).
+    fn slider_drag(&mut self) {
+        let Some((id, _)) = self.pressed else { return };
+        let mx = self.mouse.0;
+        let Some(s) = self.get(id).and_then(|w| w.slider.as_ref()) else { return };
+        let (Some(grab), Some(g)) = (s.grab, s.geometry.get()) else { return };
+        let Some(thumb) = s.thumb_rect(&g) else { return };
+        let span = g.track.width() - g.thumb_w;
+        let range = s.max - s.min;
+        if span <= 0.0 || range <= 0.0 {
+            return;
+        }
+        let d = (mx - grab - thumb.left) as f64 * range / span as f64;
+        if d != 0.0 {
+            let v = s.value + d;
+            self.slider_change(id, v);
+        }
+    }
+
+    /// A user change of a slider's value (FUN_1401749f0): queues
+    /// `SliderBarChanging(fNewValue, fOldValue)`. Its handler may refuse the
+    /// change; the script host then calls [`WindowTree::apply_slider_change`],
+    /// unless it was refused.
+    pub fn slider_change(&mut self, id: WindowId, v: f64) {
+        let Some(s) = self.get(id).and_then(|w| w.slider.as_ref()) else { return };
+        let (new, old) = (s.user_value(v), s.value);
+        self.push_event("SliderBarChanging", id, vec![EventArg::Num(new), EventArg::Num(old)]);
+    }
+
+    /// Store an allowed change (FUN_140174900) and queue
+    /// `SliderBarChanged(fNewValue, fOldValue)`.
+    pub fn apply_slider_change(&mut self, id: WindowId, new: f64, old: f64) {
+        let Some(s) = self.get_mut(id).and_then(|w| w.slider.as_mut()) else { return };
+        s.set_value(new);
+        self.push_event("SliderBarChanged", id, vec![EventArg::Num(new), EventArg::Num(old)]);
     }
 
     /// Click a button: push buttons signal, check buttons toggle, radio
@@ -462,6 +541,9 @@ mod tests {
     <Control Class="Button" Name="A" ButtonType="Check" RadioGroup="G" LAnchorOffset="10" TAnchorOffset="50" RAnchorOffset="50" BAnchorOffset="70"/>
     <Control Class="Button" Name="B" ButtonType="Check" RadioGroup="G" LAnchorOffset="60" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="70"/>
     <Control Class="EditBox" Name="Name" MaxTextLength="5" LAnchorOffset="10" TAnchorOffset="80" RAnchorOffset="200" BAnchorOffset="100"/>
+    <Control Class="SliderBar" Name="S" Min="0" Max="10" TickAmount="1" DiscreteTicks="1" UseButtons="1" LAnchorOffset="100" TAnchorOffset="200" RAnchorOffset="200" BAnchorOffset="220">
+      <Event Name="SliderBarChanged" Function="OnS"/>
+    </Control>
     <Control Class="Window" Name="Deco" IgnoreMouse="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="500" BAnchorOffset="500"/>
   </Form>
 </Forms>"#;
@@ -487,6 +569,53 @@ mod tests {
         tree.mouse_move(x, y);
         tree.mouse_button(MouseButton::Left, true);
         tree.mouse_button(MouseButton::Left, false);
+    }
+
+    #[test]
+    fn slider_thumb_drags_and_buttons_step() {
+        use crate::geom::Rect;
+        use crate::slider::SliderGeometry;
+        let (mut tree, root, _) = setup();
+        let s = tree.find_child(root, "S").unwrap();
+        // The parts as drawn with a 10px thumb and 10px buttons.
+        tree.get(s).unwrap().slider.as_ref().unwrap().geometry.set(Some(SliderGeometry {
+            track: Rect::new(110.0, 200.0, 190.0, 220.0),
+            dec: Some(Rect::new(100.0, 200.0, 110.0, 220.0)),
+            inc: Some(Rect::new(190.0, 200.0, 200.0, 220.0)),
+            thumb_w: 10.0,
+        }));
+        let value = |tree: &WindowTree| tree.get(s).unwrap().slider.as_ref().unwrap().value;
+        tree.mouse_move(115.0, 210.0);
+        tree.mouse_button(MouseButton::Left, true);
+        assert!(tree.get(s).unwrap().slider.as_ref().unwrap().is_thumb_dragging());
+        tree.take_events();
+        // 35px of the 70px the thumb can travel: half the range.
+        tree.mouse_move(150.0, 210.0);
+        let slider_events = |tree: &mut WindowTree| -> Vec<(String, Vec<EventArg>)> {
+            let ev = tree.take_events().into_iter();
+            ev.filter(|e| e.name.starts_with("SliderBar")).map(|e| (e.name, e.args)).collect()
+        };
+        let ev = slider_events(&mut tree);
+        assert_eq!(ev, vec![("SliderBarChanging".into(), vec![EventArg::Num(5.0), EventArg::Num(0.0)])]);
+        // Nothing changes until the host allows it.
+        assert_eq!(value(&tree), 0.0);
+        tree.apply_slider_change(s, 5.0, 0.0);
+        assert_eq!(value(&tree), 5.0);
+        let ev: Vec<_> = slider_events(&mut tree).into_iter().map(|e| e.0).collect();
+        assert_eq!(ev, vec!["SliderBarChanged".to_string()]);
+        tree.mouse_button(MouseButton::Left, false);
+        assert!(!tree.get(s).unwrap().slider.as_ref().unwrap().is_thumb_dragging());
+        let mut step = |tree: &mut WindowTree, x: f32| {
+            click(tree, x, 210.0);
+            let e = tree.take_events().into_iter().find(|e| e.name == "SliderBarChanging").unwrap();
+            let num = |a: &EventArg| if let EventArg::Num(n) = a { *n } else { panic!() };
+            tree.apply_slider_change(s, num(&e.args[0]), num(&e.args[1]));
+        };
+        step(&mut tree, 195.0);
+        assert_eq!(value(&tree), 6.0);
+        step(&mut tree, 105.0);
+        step(&mut tree, 105.0);
+        assert_eq!(value(&tree), 4.0);
     }
 
     #[test]

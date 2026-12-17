@@ -961,7 +961,7 @@ the documentation says. The right column is what `openstar-ui`
 | `EditBoxTab` | `strText` | **sent with no argument** |
 | `EditBoxEscape`, `EditBoxTextTooLarge` | none | Escape only |
 | `EditBoxChanging` | `strNewText, strOldText, bAllowed` | not sent |
-| `SliderBarChanged` / `SliderBarChanging` | `fNewValue, fOldValue` / `+ bOkToChange` | not sent |
+| `SliderBarChanged` / `SliderBarChanging` | `fNewValue, fOldValue` / `+ bOkToChange` | Both (`openstar_ui::slider`, FUN_1401749f0). Changing is sent with `fNewValue, fOldValue` (format `ff>b`): its handler's return is `bOkToChange`, and with no handler the change is allowed. An allowed change is stored, then Changed is sent. They fire when the thumb is dragged and when the Dec/Inc buttons are pressed. **PROVISIONAL**: a handler that returns nothing refuses the change; the buttons do not auto-repeat |
 | `WindowKeyDown` | `strKeyName, nScanCode, nMetakeys` | not sent |
 | `WindowKeyReturn`, `WindowKeyTab`, `WindowKeyEscape` | none | Return and Escape |
 | `WindowMove` | `nOldLeft, nOldTop, nOldRight, nOldBottom` | not sent |
