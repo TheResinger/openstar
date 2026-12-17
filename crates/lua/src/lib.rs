@@ -202,7 +202,10 @@ pub use live_event::LiveEventsLib;
 pub use content_finder::{ContentFinderLib, MatchMakingEntryLib};
 pub use tooltip::TooltipLib;
 pub use housing::HousingLib;
-pub use collectibles::{CollectiblesLib, MountData, MountEffect, PetCustomizationLib};
+pub use collectibles::{
+    CollectiblesLib, LuaPetCustomization, LuaPetFlair, MountData, MountEffect, PetCustomizationLib, PetFlairRow,
+    PetFlairs,
+};
 pub use alienfx::AlienFxLib;
 pub use sound::{SoundLib, SoundRequest};
 pub use unit_identity::UNKNOWN_NAME_TEXT;

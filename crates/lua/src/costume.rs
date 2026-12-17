@@ -537,7 +537,7 @@ fn slot_arg(v: &Value) -> Option<usize> {
 }
 
 /// `lua_tointeger`: a number (or numeric string) truncated, else 0.
-fn to_integer(lua: &Lua, v: &Value) -> i64 {
+pub(crate) fn to_integer(lua: &Lua, v: &Value) -> i64 {
     match v {
         Value::Integer(n) => *n,
         Value::Number(n) => *n as i64,
