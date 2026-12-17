@@ -1288,19 +1288,30 @@ fn ticket_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> open
     out
 }
 
-/// `Hazard.tbl`, the fields the hazard manager's records (`FUN_1404a5620`) and `HazardsLib.GetHazardActiveList` read.
+/// `Hazard.tbl`, the fields the hazard manager's records (`FUN_1404a5620`), its name map (`FUN_1404a5bc0`) and
+/// `HazardsLib.GetHazardActiveList` / `GetHazardDisplayString` read.
 fn hazard_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<openstar_lua::hazard::HazardRow> {
     let Some(t) = table(fs, HAZARD) else { return Vec::new() };
-    let Some([id, tooltip, flags, kind, t0, t1, t2]) = columns(
+    let Some([id, name, tooltip, flags, kind, t0, t1, t2]) = columns(
         &t,
         HAZARD,
-        ["ID", "localizedTextIdTooltip", "flags", "hazardTypeEnum", "meterThreshold00", "meterThreshold01", "meterThreshold02"],
+        [
+            "ID",
+            "localizedTextIdName",
+            "localizedTextIdTooltip",
+            "flags",
+            "hazardTypeEnum",
+            "meterThreshold00",
+            "meterThreshold01",
+            "meterThreshold02",
+        ],
     ) else {
         return Vec::new();
     };
     (0..t.row_count)
         .map(|r| openstar_lua::hazard::HazardRow {
             id: t.u32(r, id),
+            name: text(t.u32(r, name)),
             tooltip: text(t.u32(r, tooltip)),
             flags: t.u32(r, flags),
             hazard_type: t.u32(r, kind),

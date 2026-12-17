@@ -12,8 +12,8 @@ use openstar_lua::{HazardsLib, LuaRuntime, Units};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     let rows = vec![
-        HazardRow { id: 3, tooltip: "Holding breath".into(), flags: 0, hazard_type: 0, thresholds: [0.0; 3] },
-        HazardRow { id: 7, tooltip: String::new(), flags: 0x80, hazard_type: 1, thresholds: [25.0, 50.0, 75.0] },
+        HazardRow { id: 3, name: "Breath".into(), tooltip: "Holding breath".into(), flags: 0, hazard_type: 0, thresholds: [0.0; 3] },
+        HazardRow { id: 7, name: String::new(), tooltip: String::new(), flags: 0x80, hazard_type: 1, thresholds: [25.0, 50.0, 75.0] },
     ];
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_hazards(rows));
     let mut rt = LuaRuntime::new().unwrap();
@@ -66,4 +66,17 @@ fn active_hazards_follow_the_messages() {
     assert_eq!(show(&rt), r#"MultiValue([String("3/0 4.0/10.0 [Holding breath]; ")])"#);
     assert!(units.apply(&AnyMessage::HazardNotify(HazardNotify { hazard_id: 0, action: 3 })));
     assert_eq!(show(&rt), r#"MultiValue([String("")])"#);
+}
+
+#[test]
+fn display_string_is_the_rows_name() {
+    let (rt, _) = runtime();
+    let s = rt
+        .eval(
+            "t",
+            "return HazardsLib.GetHazardDisplayString(3) .. '|' .. HazardsLib.GetHazardDisplayString(7) .. '|' .. \
+             HazardsLib.GetHazardDisplayString(99) .. '|' .. HazardsLib.GetHazardDisplayString('x')",
+        )
+        .unwrap();
+    assert_eq!(format!("{s:?}"), format!("{:?}", rt.eval("t", "return 'Breath|||'").unwrap()));
 }
