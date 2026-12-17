@@ -229,11 +229,13 @@ impl Units {
     }
 
     /// The local player picks a target (`FUN_14055b0e0`): it becomes the player's `unit + 0x108` and the threat
-    /// list is emptied until the server sends the new target's. The host also sends 0x0185 TargetUnitChanged.
+    /// list is emptied until the server sends the new target's, and a player target joins the last targeted players
+    /// (`incident_report`). The host also sends 0x0185 TargetUnitChanged.
     pub fn set_player_target(&self, target: u32) {
         if let Some(player) = self.player() {
             self.update(player, |u| u.target = target);
         }
+        self.note_targeted_player(target);
         self.threat.borrow_mut().clear();
         self.events.borrow_mut().push(CombatEvent::ThreatList { unit: target, entries: Vec::new() });
     }

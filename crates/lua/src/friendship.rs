@@ -118,8 +118,9 @@
 //! **PROVISIONAL:** the word filter the account natives also run (`DAT_140c65890`, `ContainsProfanity` /
 //! `NameUnavailable`) is not loaded, so nothing fails it.
 //!
-//! Not yet: `PrepareInfractionReportInvite` (it builds the report object `ChatSystemLib.PrepareInfractionReport`
-//! also needs), 0x03C6 FriendshipCharacterLevelUpdate and 0x03C9 FriendshipNoteUpdated (no codec), 0x03C4
+//! `PrepareInfractionReportInvite` (`FUN_14070f5d0`) builds a report from an invite (`incident_report`).
+//!
+//! Not yet: 0x03C6 FriendshipCharacterLevelUpdate and 0x03C9 FriendshipNoteUpdated (no codec), 0x03C4
 //! FriendshipResult's event, the account friends' other updates (0x0399, 0x039A, 0x039C, 0x03A4, 0x03AA, 0x03AD,
 //! 0x03AE, 0x03B1, 0x03B2), and the suggested friends (`world + 0x6aa8`: no message that fills it is specced,
 //! so `GetSuggestedList` is empty and `GetSuggestedById` finds nothing).
@@ -1711,6 +1712,10 @@ impl ApiModule for FriendshipLib {
                 u.push_request(ClientRequest::InviteHousingNeighbor(m));
                 Ok(mlua::Variadic::from_iter([v]))
             })?,
+        )?;
+        t.set(
+            "PrepareInfractionReportInvite",
+            lua.create_function(|lua, id: Value| Ok(crate::incident_report::prepare_for_friend_invite(lua, id)))?,
         )?;
         Ok(t)
     }

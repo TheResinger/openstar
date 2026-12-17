@@ -876,6 +876,10 @@ impl ApiModule for ChatSystemLib {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "ChatSystemLib")?;
         t.set("GetEmotes", lua.create_function(|lua, ()| emotes(lua))?)?;
+        t.set(
+            "PrepareInfractionReport",
+            lua.create_function(|lua, id: Value| Ok(crate::incident_report::prepare_for_chat(lua, id)))?,
+        )?;
         t.set("GetChannels", lua.create_function(|lua, ()| channels(lua))?)?;
         t.set("PostOnChannel", lua.create_function(post_on_channel)?)?;
         t.set("JoinChannel", lua.create_function(join_channel)?)?;

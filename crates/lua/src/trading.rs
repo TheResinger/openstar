@@ -70,8 +70,7 @@
 //! - `AmICommitted()` / `IsPartnerCommitted()` (`0x14074bc10` / `0x14074bbb0`): the side's commit flag, false with no
 //!   trade or no player.
 //!
-//! **Not built:** `PrepareInfractionReport` (`FUN_14074bc70`) builds the client's infraction report object (vtable
-//! `PTR_FUN_140b74c90`), which no native here builds yet (see `group`), so a call to it fails loudly.
+//! `PrepareInfractionReport` (`FUN_14074bc70`) builds a report on the trade's initiator (`incident_report`).
 
 use mlua::{Lua, Table, Value};
 
@@ -465,6 +464,10 @@ impl ApiModule for P2PTradingLib {
         // FUN_14074be30: 1, or `GameFormula` row 0x532's first value when `*DAT_140c658c8 == 2`.
         // PROVISIONAL: what that state is is not known; the default branch is taken.
         t.set("GetMinimumTradeLevel", lua.create_function(|_, ()| Ok(1))?)?;
+        t.set(
+            "PrepareInfractionReport",
+            lua.create_function(|lua, _: mlua::MultiValue| Ok(crate::incident_report::prepare_for_trade(lua)))?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "P2PTrading")?;
         Ok(t)
     }

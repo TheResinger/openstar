@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 759 of 1006 library natives built; 628 of the 730 the stock addons name.
+**Coverage:** 765 of 1006 library natives built; 634 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -44,7 +44,6 @@ The unbuilt natives the stock addons name most often.
 | `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
 | `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
 | `CREDDExchangeLib.GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
-| `ChatSystemLib.PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
 | `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
@@ -54,22 +53,23 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.PickTradeskillTalent` | `FUN_14059a900` | 1 | Tradeskills |
 | `CraftingLib.ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
 | `CraftingLib.ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
-| `FriendshipLib.PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
 | `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
-| `GameLib.GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
 | `GameLib.GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
 | `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | `GameLib.OnClosedInstanceSettings` | `FUN_140701800` | 1 | InstanceSettings |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
-| `GameLib.PrepareInfractionReport` | `FUN_1407058b0` | 1 | ReportPlayer |
 | `GameLib.ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
 | `GameLib.ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
 | `GameLib.ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
 | `GameLib.SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
 | `GameLib.ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
-| `GroupLib.PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
 | `GuildLib.GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
+| `GuildLib.GetBannerScanLines` | `FUN_14075c950` | 1 | GuildDesigner |
+| `GuildLib.GetGuildInfluenceDailyBonus` | `FUN_14075d5f0` | 1 | GuildContentPerks |
+| `GuildLib.GetGuildInfluenceLimit` | `FUN_14075d5a0` | 1 | GuildContentPerks |
+| `GuildLib.GetHolomarkModifyCost` | `FUN_14075d250` | 1 | GuildDesigner |
+| `GuildLib.PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
 
 ---
 
@@ -346,7 +346,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406914d0` |  |  |
 
-### ChatSystemLib  (7/8 built)
+### ChatSystemLib  (8/8 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -357,7 +357,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `Command` | `FUN_140731240` | 1 | ChatLog |
 | [x] | `GetEmotes` | `FUN_1407312b0` | 2 | ChatLog |
 | [x] | `GetCommands` | `FUN_140731510` | 1 | ChatLog |
-| [ ] | `PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
 
 ### CollectiblesLib  (3/3 built)
 
@@ -600,7 +600,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `GetFortunesLootList` | `FUN_140766370` |  |  |
 
-### FriendshipLib  (40/41 built)
+### FriendshipLib  (41/41 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -644,7 +644,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetSuggestedById` | `FUN_14070f370` | 4 | ContextMenuPlayer, FriendsList |
 | [x] | `VisitResidence` | `FUN_14070f470` |  |  |
 | [x] | `NeighborInvite` | `FUN_14070f530` |  |  |
-| [ ] | `PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
 
 ### GalacticArchiveArticle  (3/4 built)
 
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (194/241 built)
+### GameLib  (196/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -871,8 +871,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetShortcutPotion` | `FUN_1407057b0` |  |  |
 | [x] | `GetLevelCap` | `FUN_1407057e0` | 4 | MatchMaker |
 | [x] | `GetUnlockedLevelCap` | `FUN_140705830` |  |  |
-| [ ] | `PrepareInfractionReport` | `FUN_1407058b0` | 1 | ReportPlayer |
-| [ ] | `GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReport` | `FUN_1407058b0` | 1 | ReportPlayer |
+| [x] | `GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
 | [ ] | `GetBagItem` | `FUN_140705c70` |  |  |
 | [ ] | `EquipBagItem` | `FUN_140705e20` |  |  |
 | [ ] | `CanEquipBagItem` | `FUN_140705e10` |  |  |
@@ -927,7 +927,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406a2290` |  |  |
 
-### GroupLib  (54/55 built)
+### GroupLib  (55/55 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -984,7 +984,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsMemberInGroupInstance` | `FUN_140744680` | 1 | AdventureNorthernWilds |
 | [x] | `InInstanceWithMember` | `FUN_140744720` |  |  |
 | [x] | `GetMemberVisibility` | `FUN_140744860` | 1 | GroupFrame |
-| [ ] | `PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
 | [x] | `GetPrimeLevelAchieved` | `FUN_140744d00` | 2 | MatchMaker |
 
 ### GuildLib  (13/23 built)
@@ -1295,7 +1295,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `is` | `FUN_140503260` |  |  |
 | [x] | `new` | `FUN_1405012a0` | 24 | AbilityAMPs, AccountInventory, ChatLog, Contracts, Costumes, Dialog, +4 |
 
-### P2PTrading  (16/17 built)
+### P2PTrading  (17/17 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1314,7 +1314,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `CancelTrade` | `FUN_14074bb60` | 3 | Trading |
 | [x] | `IsPartnerCommitted` | `FUN_14074bbb0` | 3 | Trading |
 | [x] | `AmICommitted` | `FUN_14074bc10` | 3 | Trading |
-| [ ] | `PrepareInfractionReport` | `FUN_14074bc70` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReport` | `FUN_14074bc70` | 1 | ReportPlayer |
 | [x] | `GetMinimumTradeLevel` | `FUN_14074be30` | 2 | ContextMenuPlayer, Mail |
 
 ### PathEpisode  (1/1 built)

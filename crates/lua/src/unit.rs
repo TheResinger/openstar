@@ -367,6 +367,8 @@ pub struct Units {
     pub(crate) titles: crate::character_title::TitleCell,
     /// The friendship manager's character lists (`friendship`).
     pub(crate) friendships: crate::friendship::FriendshipCell,
+    /// The last targeted players and the chat report ring (`incident_report`).
+    pub(crate) incidents: RefCell<crate::incident_report::IncidentState>,
     /// The chat manager's emote commands, one per `Emotes.tbl` row (`chat`).
     pub(crate) emotes: Vec<String>,
     /// The chat manager's channels (`chat`).
@@ -846,6 +848,7 @@ impl Units {
             achievements: RefCell::default(),
             titles: RefCell::default(),
             friendships: RefCell::default(),
+            incidents: RefCell::default(),
             emotes: Vec::new(),
             chat: RefCell::default(),
             mail: RefCell::default(),

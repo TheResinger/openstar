@@ -2442,13 +2442,13 @@ impl Arb for PetCustomizationFailed {
 impl Arb for ReportPlayerSpamOrAbuse {
     fn arb(g: &mut Gen) -> Self {
         let f_reported_player = ItemCharacterIdentity::arb(g);
-        let f_report_source_type = g.uint(3) as u8;
-        let f_report_reason = g.uint(4) as u8;
+        let f_report_reason = g.uint(3) as u8;
+        let f_report_source = g.uint(4) as u8;
         let f_comment = g.wstring();
         let f_context_id = g.uint(64);
         let f_context_timestamp_or_value = g.f32();
-        let f_also_ignore_or_flag = g.bool();
-        Self { reported_player: f_reported_player, report_source_type: f_report_source_type, report_reason: f_report_reason, comment: f_comment, context_id: f_context_id, context_timestamp_or_value: f_context_timestamp_or_value, also_ignore_or_flag: f_also_ignore_or_flag }
+        let f_permanent_ignore = g.bool();
+        Self { reported_player: f_reported_player, report_reason: f_report_reason, report_source: f_report_source, comment: f_comment, context_id: f_context_id, context_timestamp_or_value: f_context_timestamp_or_value, permanent_ignore: f_permanent_ignore }
     }
 }
 

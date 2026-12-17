@@ -342,6 +342,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in class_texts.chain([openstar_lua::player_info::UNKNOWN_CLASS_TEXT]).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
                 }
+                for id in openstar_lua::incident_report::REPORT_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
                 for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS {
                     ui_texts.insert(id, text(id));
                 }

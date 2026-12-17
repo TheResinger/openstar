@@ -239,9 +239,10 @@ fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
         "DialogResponse" => Some(|ud: &AnyUserData| ud.is::<crate::dialog::LuaDialogResponse>()),
         "PetCustomization" => Some(|ud: &AnyUserData| ud.is::<crate::collectibles::LuaPetCustomization>()),
         "PetFlair" => Some(|ud: &AnyUserData| ud.is::<crate::collectibles::LuaPetFlair>()),
+        "IncidentReportLib" => Some(|ud: &AnyUserData| ud.is::<crate::incident_report::LuaIncidentReport>()),
         "Achievement" | "ApolloCursor" | "CREDDExchangeOrder" | "CommodityOrder" | "Contract"
         | "Decor" | "GenericMapNode" | "HexGroups" | "HousingPlot" | "ICComm"
-        | "IncidentReportLib" | "ItemAuction" | "LiveEvent" | "PublicEventObjective" | "Residence"
+        | "ItemAuction" | "LiveEvent" | "PublicEventObjective" | "Residence"
         | "ScientistScanBotProfile" | "SettlerImprovement" | "SoldierImprovement" => None,
         _ => return None,
     })

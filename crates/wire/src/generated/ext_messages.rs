@@ -8368,12 +8368,12 @@ impl Message for PetCustomizationFailed {
 pub struct ReportPlayerSpamOrAbuse {
     /// target `(14-bit realm_id, u64 character_id)` (`+0x00..+0x0f`, `78` bits via `FUN_140085170`, copied from `report + 0x38..+0x47`)
     pub reported_player: ItemCharacterIdentity,
-    /// 3-bit report origin/context category (`+0x10`, `*(report + 0x48)`)
+    /// the report's reason, `IncidentReportLib.CodeEnumReportPlayerReason` (`+0x10`, `*(report + 0x48)`: the field `GetReason` `FUN_14073ed30` reads, nil above 3)
     /// Wire: 3 bits.
-    pub report_source_type: u8,
-    /// 4-bit report reason/infringement enum (`+0x14`, `*(report + 0x4c)`)
-    /// Wire: 4 bits.
     pub report_reason: u8,
+    /// where the report was made, `CodeEnumReportPlayerSource` 0..12 (`+0x14`, `*(report + 0x4c)`: the field `GetSource` `FUN_14073ecb0` reads, nil above 11)
+    /// Wire: 4 bits.
+    pub report_source: u8,
     /// player-entered report comment or captured chat excerpt (`+0x18`, `FUN_140336040`, `*(report + 0x30)`)
     /// Wire: a wide string.
     pub comment: WString,
@@ -8383,8 +8383,8 @@ pub struct ReportPlayerSpamOrAbuse {
     /// 32-bit float computed from `*(report + 0x58)` via `FUN_1401e83a0` (`+0x28`, written via `FUN_14006bd80`)
     /// Wire: 32 bits.
     pub context_timestamp_or_value: f32,
-    /// 1-bit boolean flag (`+0x2c`, `*(report + 0x64) != 0`, written via `FUN_1400a7250`)
-    pub also_ignore_or_flag: bool,
+    /// also ignore the player (`+0x2c`, `*(report + 0x64) != 0`, set by `SetPermanentIgnore` `FUN_14073f1c0`; written via `FUN_1400a7250`)
+    pub permanent_ignore: bool,
 }
 
 impl Wire for ReportPlayerSpamOrAbuse {
@@ -8392,24 +8392,24 @@ impl Wire for ReportPlayerSpamOrAbuse {
 
     fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
         self.reported_player.encode(w)?;
-        w.write_uint(self.report_source_type as u64, 3, "ReportPlayerSpamOrAbuse.report_source_type")?;
-        w.write_uint(self.report_reason as u64, 4, "ReportPlayerSpamOrAbuse.report_reason")?;
+        w.write_uint(self.report_reason as u64, 3, "ReportPlayerSpamOrAbuse.report_reason")?;
+        w.write_uint(self.report_source as u64, 4, "ReportPlayerSpamOrAbuse.report_source")?;
         w.write_wstring(&self.comment, "ReportPlayerSpamOrAbuse.comment")?;
         w.put(self.context_id, 64);
         w.write_f32(self.context_timestamp_or_value);
-        w.write_bool(self.also_ignore_or_flag);
+        w.write_bool(self.permanent_ignore);
         Ok(())
     }
 
     fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
         let f_reported_player = ItemCharacterIdentity::decode(r)?;
-        let f_report_source_type = r.read_bits(3)? as u8;
-        let f_report_reason = r.read_bits(4)? as u8;
+        let f_report_reason = r.read_bits(3)? as u8;
+        let f_report_source = r.read_bits(4)? as u8;
         let f_comment = r.read_wstring("ReportPlayerSpamOrAbuse.comment")?;
         let f_context_id = r.read_bits(64)?;
         let f_context_timestamp_or_value = r.read_f32()?;
-        let f_also_ignore_or_flag = r.read_bool()?;
-        Ok(Self { reported_player: f_reported_player, report_source_type: f_report_source_type, report_reason: f_report_reason, comment: f_comment, context_id: f_context_id, context_timestamp_or_value: f_context_timestamp_or_value, also_ignore_or_flag: f_also_ignore_or_flag })
+        let f_permanent_ignore = r.read_bool()?;
+        Ok(Self { reported_player: f_reported_player, report_reason: f_report_reason, report_source: f_report_source, comment: f_comment, context_id: f_context_id, context_timestamp_or_value: f_context_timestamp_or_value, permanent_ignore: f_permanent_ignore })
     }
 }
 
