@@ -902,6 +902,14 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   groups. ObjectiveTracker relies on this. It attaches its NoClip settings
   menu, which the form marks `Visible="1"`, then calls `SetCheck(false)` to
   hide it.
+- **Template skins.** A button with an empty `Base` takes its template's
+  `BlankButton`. A `Check` button with `DrawAsCheckbox` (the button class's
+  flag bit 0) takes `RadioButton` when it has a `RadioGroup`, else
+  `CheckButton` (around `0x14012fb70`; template `+0x288` / `+0x2d0` /
+  `+0x318`). A sprite named `Sheet:Name` that is not found is looked up by
+  its bare name (`FUN_140108e80`). The templates name the sheet
+  `Basekit3:`, which does not exist, so this fallback finds those skins (the
+  Sound page's "Mute All" box).
 - **MLWindow `SetText`** parses markup: CharacterSelect.lua:306 passes
   `<P Align="Center"><T ...>` to `RealmLabel:SetText`.
 - Not done: grids, tooltips, easing curves for `TransitionMove`

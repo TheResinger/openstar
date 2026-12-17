@@ -1375,6 +1375,24 @@ pub fn lua_class(xml_class: &str) -> &str {
     }
 }
 
+/// A button's skin (the XML load around 0x14012fb70): its `Base`, or with
+/// none and a template, the template's BlankButton; a `Check` button drawn as
+/// a checkbox takes the RadioButton when it has a `RadioGroup`, else the
+/// CheckButton (`DrawAsCheckbox` is the button class's flag bit 0).
+fn button_base(node: &FormNode, res: &UiResources) -> String {
+    let a = |k: &str| node.attr(k);
+    let base = a("Base").unwrap_or("");
+    let template = a("Template").and_then(|t| res.templates.get(t));
+    let Some(t) = template.filter(|_| base.is_empty()) else { return base.to_owned() };
+    let checkbox = a("ButtonType") == Some("Check") && a("DrawAsCheckbox").is_some_and(|v| v.trim() == "1");
+    let skin = match (checkbox, a("RadioGroup").is_some_and(|g| !g.is_empty())) {
+        (true, true) => &t.radio_button,
+        (true, false) => &t.check_button,
+        (false, _) => &t.blank_button,
+    };
+    skin.clone().unwrap_or_default()
+}
+
 fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, time: f64) -> Window {
     let a = |k: &str| node.attr(k);
     let flag = |k: &str| a(k).is_some_and(|v| v.trim() == "1");
@@ -1433,7 +1451,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
         "Button" => {
             let tc = |k: &str| color(k);
             w.button = Some(ButtonData {
-                base: a("Base").unwrap_or("").to_owned(),
+                base: button_base(node, res),
                 check: a("ButtonType") == Some("Check"),
                 checked: false,
                 radio_group: a("RadioGroup").unwrap_or("").to_owned(),
