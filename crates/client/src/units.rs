@@ -103,6 +103,11 @@ const INPUT_ACTION_CATEGORY: &str = "ClientData://DB/InputActionCategory.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
+const ITEM_RUNE_INSTANCE: &str = "ClientData://DB/ItemRuneInstance.tbl";
+const ITEM_STAT: &str = "ClientData://DB/ItemStat.tbl";
+const ITEM_BUDGET: &str = "ClientData://DB/ItemBudget.tbl";
+const ITEM_SET: &str = "ClientData://DB/ItemSet.tbl";
+const ITEM_SET_BONUS: &str = "ClientData://DB/ItemSetBonus.tbl";
 const ITEM_PROFICIENCY: &str = "ClientData://DB/ItemProficiency.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
 const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
@@ -1705,10 +1710,8 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
         return out;
     };
     let mut rows = Vec::new();
+    let mut all_rows = Vec::new();
     for r in 0..t.row_count {
-        if off_credits.contains(&t.u32(r, output)) || off_credits.contains(&t.u32(r, crit)) {
-            continue;
-        }
         let row = openstar_lua::tradeskill::SchematicRow {
             tradeskill: t.u32(r, tradeskill),
             output: t.u32(r, output),
@@ -1725,12 +1728,115 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
             discoverable_quadrant: t.u32(r, quadrant),
             discoverable_angle: t.f32(r, angle),
         };
+        all_rows.push((t.u32(r, id), row));
+        if off_credits.contains(&t.u32(r, output)) || off_credits.contains(&t.u32(r, crit)) {
+            continue;
+        }
         if row.flags & 4 != 0 && row.materials[0] != 0 && row.tier == 0 {
             out.universal_materials.insert(row.materials[0]);
         }
         rows.push((t.u32(r, id), row));
     }
     out.tradeskill.index_schematics(rows);
+    // FUN_1405be7d0 reads TradeskillSchematic2.tbl again, every row in table order.
+    out.runes = rune_tables(fs, text);
+    out.runes.index_schematics(all_rows);
+    out
+}
+
+/// The rune items (`Item2.tbl` family 33) with their set from `ItemRuneInstance.tbl` and their element mask from
+/// `ItemStat.tbl`, `ItemBudget.tbl` and `UnitProperty2.tbl` (`FUN_14040e460`), `ItemSet.tbl`, `ItemSetBonus.tbl`,
+/// `UnitProperty2.tbl` and `ItemSlot.tbl` in table order (`openstar_lua::runecrafting`).
+fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::runecrafting::RuneTables {
+    use openstar_lua::runecrafting::{element_mask, ItemSetRow, RuneItem, RuneProperty, SetBonusRow, FAMILY_RUNE};
+    let mut out = openstar_lua::runecrafting::RuneTables::default();
+    if let Some(t) = table(fs, UNIT_PROPERTY) {
+        let cols = ["ID", "flags", "itemCraftingGroupFlagBitMask", "localizedTextId", "tooltipDisplayOrder"];
+        if let Some([id, flags, group, name, order]) = columns(&t, UNIT_PROPERTY, cols) {
+            out.properties = (0..t.row_count)
+                .map(|r| RuneProperty {
+                    id: t.u32(r, id),
+                    flags: t.u32(r, flags),
+                    group_mask: t.u32(r, group),
+                    name: text(t.u32(r, name)),
+                    tooltip_order: t.u32(r, order),
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SLOT) {
+        if let Some([id, flags]) = columns(&t, ITEM_SLOT, ["ID", "equippedSlotFlags"]) {
+            out.slots = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SET) {
+        let names: [String; 12] = std::array::from_fn(|i| format!("itemSetBonusId{i:02}"));
+        if let (Some([id, name]), Some(bonuses)) = (
+            columns(&t, ITEM_SET, ["ID", "localizedTextId"]),
+            columns(&t, ITEM_SET, names.each_ref().map(String::as_str)),
+        ) {
+            out.item_sets = (0..t.row_count)
+                .map(|r| (t.u32(r, id), ItemSetRow { name: text(t.u32(r, name)), bonuses: bonuses.map(|c| t.u32(r, c)) }))
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SET_BONUS) {
+        let cols = ["ID", "requiredPower", "unitProperty2Id", "scalar", "offset", "spell4Id"];
+        if let Some([id, power, property, scalar, offset, spell]) = columns(&t, ITEM_SET_BONUS, cols) {
+            out.set_bonuses = (0..t.row_count)
+                .map(|r| {
+                    let row = SetBonusRow {
+                        required_power: t.u32(r, power),
+                        property: t.u32(r, property),
+                        scalar: t.f32(r, scalar),
+                        offset: t.f32(r, offset),
+                        spell: t.u32(r, spell),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    let rune_sets: HashMap<u32, (u32, u32)> = table(fs, ITEM_RUNE_INSTANCE)
+        .and_then(|t| {
+            let [id, set, power] = columns(&t, ITEM_RUNE_INSTANCE, ["ID", "itemSetId", "itemSetPower"])?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), (t.u32(r, set), t.u32(r, power)))).collect())
+        })
+        .unwrap_or_default();
+    let stats: HashMap<u32, ([u32; 5], [u32; 5])> = table(fs, ITEM_STAT)
+        .and_then(|t| {
+            let types: [String; 5] = std::array::from_fn(|i| format!("itemStatTypeEnum{i:02}"));
+            let data: [String; 5] = std::array::from_fn(|i| format!("itemStatData{i:02}"));
+            let [id] = columns(&t, ITEM_STAT, ["ID"])?;
+            let types = columns(&t, ITEM_STAT, types.each_ref().map(String::as_str))?;
+            let data = columns(&t, ITEM_STAT, data.each_ref().map(String::as_str))?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), (types.map(|c| t.u32(r, c)), data.map(|c| t.u32(r, c))))).collect())
+        })
+        .unwrap_or_default();
+    let budgets: HashMap<u32, [f32; 5]> = table(fs, ITEM_BUDGET)
+        .and_then(|t| {
+            let names: [String; 5] = std::array::from_fn(|i| format!("budget{i:02}"));
+            let [id] = columns(&t, ITEM_BUDGET, ["ID"])?;
+            let budget = columns(&t, ITEM_BUDGET, names.each_ref().map(String::as_str))?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), budget.map(|c| t.f32(r, c)))).collect())
+        })
+        .unwrap_or_default();
+    let property = |id: u32| out.properties.iter().find(|p| p.id == id).map(|p| (p.flags, p.group_mask));
+    let mut runes = HashMap::new();
+    if let Some(t) = table(fs, ITEM2) {
+        let cols = ["ID", "item2FamilyId", "powerLevel", "itemRuneInstanceId", "itemStatId", "itemBudgetId"];
+        if let Some([id, family, power, rune, stat, budget]) = columns(&t, ITEM2, cols) {
+            for r in (0..t.row_count).filter(|&r| t.u32(r, family) == FAMILY_RUNE) {
+                let (set, set_power) = rune_sets.get(&t.u32(r, rune)).copied().unwrap_or_default();
+                let (set, set_power) = if set != 0 && set_power != 0 { (set, set_power) } else { (0, 0) };
+                let mask =
+                    element_mask(stats.get(&t.u32(r, stat)).copied(), budgets.get(&t.u32(r, budget)).copied(), property);
+                let item = RuneItem { power_level: t.u32(r, power), set, set_power, element_mask: mask };
+                runes.insert(t.u32(r, id), item);
+            }
+        }
+    }
+    out.runes = runes;
     out
 }
 
