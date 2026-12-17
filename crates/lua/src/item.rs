@@ -105,6 +105,12 @@ pub struct Item2Row {
     pub rune_instance: u32,
     /// `itemSpecialId00`: the `ItemSpecial.tbl` row (record `+0x1bc`).
     pub special: u32,
+    /// `expirationTimeMinutes` (row `+0x58`, record `+0x1a8`).
+    pub expiration_minutes: u32,
+    /// `currencyTypeId0SellToVendor` / `currencyTypeId1SellToVendor` (row `+0x98` / `+0x9c`).
+    pub sell_currency: [u32; 2],
+    /// `currencyAmount0SellToVendor` / `currencyAmount1SellToVendor` (row `+0xa0` / `+0xa4`).
+    pub sell_amount: [u32; 2],
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
@@ -121,6 +127,9 @@ pub struct ItemKindRow {
     pub proficiency: u32,
     /// `vendorMultiplier`.
     pub vendor_multiplier: f32,
+    /// The kind above: `Item2Type.Item2CategoryId` (row `+0x20`), `Item2Category.item2FamilyId` (row `+0x30`);
+    /// 0 for a family.
+    pub parent: u32,
 }
 
 /// An item's data, as the record `FUN_1404445d0` builds (offsets in it).
@@ -183,6 +192,12 @@ pub struct ItemDef {
     pub rune_instance: u32,
     /// `+0x1bc`: `Item2.itemSpecialId00`.
     pub special: u32,
+    /// `+0x1a8`: `Item2.expirationTimeMinutes`.
+    pub expiration_minutes: u32,
+    /// `Item2.currencyTypeId0SellToVendor` / `1`, read from the row by `FUN_14040d160`.
+    pub sell_currency: [u32; 2],
+    /// `Item2.currencyAmount0SellToVendor` / `1`.
+    pub sell_amount: [u32; 2],
 }
 
 impl ItemDef {
@@ -241,6 +256,9 @@ impl ItemDef {
                 .product(),
             rune_instance: row.rune_instance,
             special: row.special,
+            expiration_minutes: row.expiration_minutes,
+            sell_currency: row.sell_currency,
+            sell_amount: row.sell_amount,
         }
     }
 
@@ -330,7 +348,31 @@ impl ItemDef {
             n => n,
         }
     }
+
+    /// The levels block's first sell price (`+0x58` amount, `+0x60` currency type; `FUN_14040d160`), as
+    /// `(currency type, amount)`. A row with no sell currencies sells for credits (type 1): its base value times
+    /// `GameFormula` 1026 `datafloat0` (`FUN_14040bfb0`), truncated, never 0. Otherwise the row's first sell
+    /// currency and amount. Either is dropped (amount 0, type 15) when the item cannot be sold (`kind_flags & 0x20`
+    /// clear, or family 24) and the price is a nonzero amount of a currency type below 15.
+    ///
+    /// **PROVISIONAL**: `FUN_14040bfb0`'s arguments are taken as the base value's (Ghidra shows none); the
+    /// type-15 exceptions (`+0x64..+0x6c`) and the second sell price are not modelled.
+    pub fn sell_price(&self, f: &openstar_rules::Formulas) -> (u32, u64) {
+        let (currency, amount) = if self.sell_currency == [0, 0] {
+            let price = (self.base_value(f) as f32 * f.float(SELL_PRICE_FORMULA, 0, 0.0)) as i64 as i32;
+            (1, if price == 0 { 1 } else { price as u32 as u64 })
+        } else {
+            (self.sell_currency[0], u64::from(self.sell_amount[0]))
+        };
+        let unsellable = self.kind_flags & 0x20 == 0 || self.family == UNSELLABLE_FAMILY;
+        if unsellable && amount != 0 && currency < 15 { (15, 0) } else { (currency, amount) }
+    }
 }
+
+/// `GameFormula` row whose `datafloat0` scales an item's base value to its default sell price (`FUN_14040bfb0`).
+pub const SELL_PRICE_FORMULA: u32 = 1026;
+/// The family whose items never sell to a vendor (`FUN_14040d160`).
+const UNSELLABLE_FAMILY: u32 = 24;
 
 /// `FUN_1403b54a0`: the cost to repair an item with `max` durability and `fraction` of it left, `GameFormula` 559
 /// `datafloat03` (`factor`) of its base value for each part of the maximum lost; 0 when it lacks none.

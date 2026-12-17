@@ -37,4 +37,5 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`FUN_14009a710` / `FUN_14009a7d0`), all 7 `AuctionSearchFilter` union arms (`FUN_14075f140` / `FUN_14009a620`), `AuctionSort` (`0..3`), and all four `MarketplaceLib.RequestItemAuctionsBy*` entry points (`FUN_140760340..140760460` -> `FUN_14075fd90`) are `[code][lua]`-proven.
+- Senders' own checks: `ByFamily` / `ByCategory` / `ByType` read their id with `FUN_140056d60` and send nothing for 0; `ByItems` takes up to 10 ids, each of which must name an `Item2` record (`FUN_1400b5df0`) that the auctionable tree `DAT_140c65bc0` accepts (its vtable `+8`, `0x1406198c0`: the same test as `FUN_14041fb40`), else "invalid item id: %d".
 - Exact server semantics of `search_flags` bits `1` (`0x02`, Lua arg 6) and `2` (`0x04`, Lua arg 7) are `[inferred]` because stock `MarketplaceAuction.lua` always passes `nil, nil` for args 6 and 7.

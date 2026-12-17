@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 738 of 1006 library natives built; 612 of the 730 the stock addons name.
+**Coverage:** 759 of 1006 library natives built; 628 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -37,8 +37,6 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | `HousingLib.ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
 | `HousingLib.ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
-| `MarketplaceLib.GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
-| `MarketplaceLib.GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
 | `PublicEvent.GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
 | `AbilityBook.ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | `AbilityBook.CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
@@ -70,6 +68,8 @@ The unbuilt natives the stock addons name most often.
 | `GameLib.ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
 | `GameLib.SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
 | `GameLib.ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
+| `GroupLib.PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
+| `GuildLib.GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
 
 ---
 
@@ -1195,35 +1195,35 @@ The unbuilt natives the stock addons name most often.
 | [x] | `TakeAllAttachmentsFromMultipleMessages` | `FUN_1406b56f0` | 1 | Mail |
 | [x] | `MarkMultipleMessagesAsRead` | `FUN_1406b5a40` | 3 | Mail |
 
-### MarketplaceLib  (4/25 built)
+### MarketplaceLib  (25/25 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `GetCommodityFamilies` | `FUN_14075de40` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityCategories` | `FUN_14075e0e0` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityTypes` | `FUN_14075e380` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityItems` | `FUN_14075e7b0` |  |  |
-| [ ] | `SearchCommodityItems` | `FUN_14075f090` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityFamilies` | `FUN_14075de40` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityCategories` | `FUN_14075e0e0` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityTypes` | `FUN_14075e380` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityItems` | `FUN_14075e7b0` |  |  |
+| [x] | `SearchCommodityItems` | `FUN_14075f090` | 1 | MarketplaceCommodity |
 | [x] | `RequestCommodityInfo` | `FUN_14075f0d0` | 3 | MarketplaceCommodity |
 | [x] | `RequestOwnedCommodityOrders` | `FUN_14075f110` | 5 | MarketplaceCommodity, MarketplaceListings |
-| [ ] | `GetAuctionableFamilies` | `FUN_14075de50` | 1 | MarketplaceAuction |
-| [ ] | `GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
-| [ ] | `GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
-| [ ] | `GetAuctionableItems` | `FUN_14075e7c0` |  |  |
-| [ ] | `SearchAuctionableItems` | `FUN_14075f0b0` | 1 | MarketplaceAuction |
-| [ ] | `RequestItemAuctionsByFamily` | `FUN_140760340` | 1 | MarketplaceAuction |
-| [ ] | `RequestItemAuctionsByCategory` | `FUN_1407603a0` | 1 | MarketplaceAuction |
-| [ ] | `RequestItemAuctionsByType` | `FUN_140760400` | 1 | MarketplaceAuction |
+| [x] | `GetAuctionableFamilies` | `FUN_14075de50` | 1 | MarketplaceAuction |
+| [x] | `GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
+| [x] | `GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
+| [x] | `GetAuctionableItems` | `FUN_14075e7c0` |  |  |
+| [x] | `SearchAuctionableItems` | `FUN_14075f0b0` | 1 | MarketplaceAuction |
+| [x] | `RequestItemAuctionsByFamily` | `FUN_140760340` | 1 | MarketplaceAuction |
+| [x] | `RequestItemAuctionsByCategory` | `FUN_1407603a0` | 1 | MarketplaceAuction |
+| [x] | `RequestItemAuctionsByType` | `FUN_140760400` | 1 | MarketplaceAuction |
 | [x] | `RequestItemAuctionsByItems` | `FUN_140760460` | 3 | MarketplaceAuction |
 | [x] | `RequestOwnedItemAuctions` | `FUN_1407607f0` | 3 | MarketplaceAuction, MarketplaceListings |
-| [ ] | `GetItemAuctionCost` | `FUN_140760820` | 1 | MarketplaceAuction |
-| [ ] | `GetItemProperties` | `FUN_140760970` | 1 | MarketplaceAuction |
-| [ ] | `GetMaxAuctions` | `FUN_140760cf0` | 1 | MarketplaceAuction |
-| [ ] | `GetAuctionsLimit` | `FUN_140760d90` |  |  |
-| [ ] | `GetMaxBids` | `FUN_140760e70` | 1 | MarketplaceAuction |
-| [ ] | `GetBidsLimit` | `FUN_140760f10` |  |  |
-| [ ] | `GetMaxCommodityOrders` | `FUN_140760ff0` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityLimit` | `FUN_140761090` |  |  |
+| [x] | `GetItemAuctionCost` | `FUN_140760820` | 1 | MarketplaceAuction |
+| [x] | `GetItemProperties` | `FUN_140760970` | 1 | MarketplaceAuction |
+| [x] | `GetMaxAuctions` | `FUN_140760cf0` | 1 | MarketplaceAuction |
+| [x] | `GetAuctionsLimit` | `FUN_140760d90` |  |  |
+| [x] | `GetMaxBids` | `FUN_140760e70` | 1 | MarketplaceAuction |
+| [x] | `GetBidsLimit` | `FUN_140760f10` |  |  |
+| [x] | `GetMaxCommodityOrders` | `FUN_140760ff0` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityLimit` | `FUN_140761090` |  |  |
 
 ### MatchMakingEntry  (1/1 built)
 
