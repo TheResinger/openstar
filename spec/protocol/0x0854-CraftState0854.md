@@ -20,7 +20,7 @@ date: 2026-11-18
 | 2 | 32 | u32 | `packed_group_settings` | Low byte and five 3-bit group selectors (`+0x10`) `[code]` |
 | 3 | 32 | u32 | `schematic_count` | `GetCurrentCraft().nSchematicCount` (`+0x14`) `[code]` |
 | 4 | 32 | u32 | `additive_count` | Coordinate craft `nAdditiveCount` (`+0x18`) `[code]` |
-| 5 | 32 | u32 | `additive_list_count` | Scan length `0..5` used by the available-additives picker (`+0x1C`) `[code]` |
+| 5 | 32 | u32 | `additive_list_count` | Scan length `0..5` used by the available-catalysts picker (`+0x1C`, world `+0x1b1c`) `[code]` |
 | 6 | 5 x 32 | u32[5] | `additive_ids` | Raw 20 bytes (`FUN_140337160(..., 0x14)`) of used additive `Item2.tbl` IDs (`+0x20..+0x33`) `[code][table]` |
 | 7 | 18 | bits | `global_catalyst_item_id` | Coordinate craft `itemGlobalCatalyst` `Item2.tbl` ID; `0` omits (`+0x34`) `[code][table]` |
 | 8 | 32 | f32 | `vector_x` | Coordinate craft `fVectorX` (`+0x38`, `FUN_14006c1c0`) `[code]` |
@@ -45,7 +45,7 @@ The calculation receives the masks in their original order (`0x14059b683` → `0
 
 ## Evidence and limits
 
-- `GetCurrentCraft` (`FUN_14059b2f0`) reads the schematic ID and count at `0x14059b3f3` and `0x14059b43d`. For a schematic with the 0x08 flag it calls `FUN_1405a0050`, which exports the coordinates and additive count at `0x1405a00eb`, `0x1405a01f2`, and `0x1405a0518`. For the active schematic, the available-additives picker reads the list count into both R8D and R10D at `0x14059c074–0x14059c082`, then excludes a matching item ID at `0x14059c089–0x14059c0b7`. Neither comparison clamps the count to the five decoded entries; larger counts make the picker read into the fields that follow the list. The catalyst lookup at `0x1405a0621` is assigned to the Lua key `itemGlobalCatalyst` at `0x1405a0635`.
+- `GetCurrentCraft` (`FUN_14059b2f0`) reads the schematic ID and count at `0x14059b3f3` and `0x14059b43d`. For a schematic with the 0x08 flag it calls `FUN_1405a0050`, which exports the coordinates and additive count at `0x1405a00eb`, `0x1405a01f2`, and `0x1405a0518`. For the active schematic, the available-catalysts picker (`GetAvailableCatalysts`, `FUN_14059be70`) reads the list count into both R8D and R10D at `0x14059c074–0x14059c082`, then excludes a matching item ID at `0x14059c089–0x14059c0b7`. Neither comparison clamps the count to the five decoded entries; larger counts make the picker read into the fields that follow the list. The catalyst lookup at `0x1405a0621` is assigned to the Lua key `itemGlobalCatalyst` at `0x1405a0635`.
 - For a discovery preview, the radius is the schematic float at +0x58 times the profession modifier for selector 0x11 times the packet float at +0x40. The variant preview repeats the same calculation at `0x14059f34c–0x14059f36d`. The multiply at `0x14059ea14` is assigned to `fRadius` (key at `0x140b20030`).
 - The discovery extent is the same schematic float times the profession modifier for selector 0x14 times the packet float at +0x48. The client writes `schematic[+0x50] - extent` as `fDiscoveryDistanceMin` at `0x14059f546` and `schematic[+0x54] + extent` as `fDiscoveryDistanceMax` at `0x14059f602`. The UTF-16 keys are at `0x140b20230` and `0x140b202a0`. CraftingGrid.lua uses both to size the discovery area.
 - The installer stores packet +0x44 at profession manager +0x494 (world +0x1B2C) at `0x1405e69b6`. Neither offset has a direct load in the crafting code examined here. This does not rule out an indirect use.

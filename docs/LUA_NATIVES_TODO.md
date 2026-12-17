@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 851 of 1006 library natives built; 720 of the 730 the stock addons name.
+**Coverage:** 854 of 1006 library natives built; 723 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -25,9 +25,6 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
-| `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
-| `CraftingLib.GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
-| `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
 
@@ -425,7 +422,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
 | [x] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 
-### CraftingLib  (34/39 built)
+### CraftingLib  (37/39 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -450,7 +447,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `CraftItem` | `FUN_14059bb20` | 5 | Crafting, CraftingGrid, MasterCraftsman, Runecrafting, Tradeskills |
 | [x] | `GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
 | [x] | `GetCurrentCraft` | `FUN_14059b2f0` | 29 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, TradeskillTrainer, +1 |
-| [ ] | `AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
+| [x] | `AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
 | [x] | `CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
 | [x] | `ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
 | [ ] | `GetAchievementCategoryForTier` | `FUN_140599e60` |  |  |
@@ -462,8 +459,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `PickTradeskillTalent` | `FUN_14059a900` | 1 | Tradeskills |
 | [x] | `GetTradeskillTalentRespecCost` | `FUN_14059aaa0` | 1 | Tradeskills |
 | [x] | `ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
-| [ ] | `GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
-| [ ] | `GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
+| [x] | `GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
+| [x] | `GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
 | [x] | `GetRelearnCooldown` | `FUN_140593ec0` | 1 | TradeskillTrainer |
 | [x] | `GetRelearnCost` | `FUN_140593f30` | 1 | TradeskillTrainer |
 | [x] | `InstallRuneIntoSlot` | `FUN_14059d250` | 1 | Runecrafting |

@@ -94,6 +94,8 @@ const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
 const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
 const TRADESKILL_ACHIEVEMENT_REWARD: &str = "ClientData://DB/TradeskillAchievementReward.tbl";
 const TRADESKILL_MATERIAL: &str = "ClientData://DB/TradeskillMaterial.tbl";
+const TRADESKILL_ADDITIVE: &str = "ClientData://DB/TradeskillAdditive.tbl";
+const TRADESKILL_CATALYST: &str = "ClientData://DB/TradeskillCatalyst.tbl";
 const DATACUBE: &str = "ClientData://DB/Datacube.tbl";
 const DATACUBE_VOLUME: &str = "ClientData://DB/DatacubeVolume.tbl";
 const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
@@ -2075,7 +2077,36 @@ fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::r
 /// `Tradeskill.tbl` with its `TradeskillTier.tbl` and `TradeskillTalentTier.tbl` rows, the `TradeskillBonus.tbl`
 /// ids and `TradeskillAchievementReward.tbl` (`FUN_1405bcf90`, `openstar_lua::tradeskill`).
 fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut openstar_lua::tradeskill::TradeskillTables) {
-    use openstar_lua::tradeskill::{TalentTierRow, TierRow, TradeskillDef};
+    use openstar_lua::tradeskill::{AdditiveRow, CatalystRow, TalentTierRow, TierRow, TradeskillDef};
+    if let Some(t) = table(fs, TRADESKILL_ADDITIVE) {
+        let cols = ["ID", "tradeSkillId", "tier", "vectorX", "vectorY", "radius"];
+        if let Some([id, skill, tier, x, y, radius]) = columns(&t, TRADESKILL_ADDITIVE, cols) {
+            out.additives = (0..t.row_count)
+                .map(|r| {
+                    let row = AdditiveRow {
+                        tradeskill: t.u32(r, skill),
+                        tier: t.u32(r, tier),
+                        vector: (t.f32(r, x), t.f32(r, y)),
+                        radius: t.f32(r, radius),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, TRADESKILL_CATALYST) {
+        let kinds = numbered_columns::<5>(&t, TRADESKILL_CATALYST, "tradeskillCatalystEnum");
+        if let (Some([id, skill, tier]), Some(kinds)) =
+            (columns(&t, TRADESKILL_CATALYST, ["ID", "tradeSkillId", "tier"]), kinds)
+        {
+            out.catalysts = (0..t.row_count)
+                .map(|r| {
+                    let row = CatalystRow { tradeskill: t.u32(r, skill), tier: t.u32(r, tier), kinds: kinds.map(|c| t.u32(r, c)) };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
     // TradeskillMaterial.tbl in table order: the supply satchel's materials (`FUN_14059c630`).
     if let Some(t) = table(fs, TRADESKILL_MATERIAL) {
         if let Some([id, item]) = columns(&t, TRADESKILL_MATERIAL, ["ID", "item2IdStatRevolution"]) {

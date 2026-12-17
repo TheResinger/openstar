@@ -171,6 +171,34 @@ pub struct TradeskillTables {
     /// The one-use schematics (`flags & 4`) by their `item2IdMaterial00`, each list in table order (`+0xB0`,
     /// read by `FUN_1405be2c0`).
     pub one_use: HashMap<u32, Vec<u32>>,
+    /// `TradeskillAdditive.tbl` by id (`FUN_140243a00`).
+    pub additives: HashMap<u32, AdditiveRow>,
+    /// `TradeskillCatalyst.tbl` by id (`FUN_140244280`).
+    pub catalysts: HashMap<u32, CatalystRow>,
+}
+
+/// A `TradeskillAdditive.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AdditiveRow {
+    /// `tradeSkillId` (`+0x04`).
+    pub tradeskill: u32,
+    /// `tier` (`+0x08`).
+    pub tier: u32,
+    /// `vectorX` / `vectorY` (`+0x0c` / `+0x10`).
+    pub vector: (f32, f32),
+    /// `radius` (`+0x14`).
+    pub radius: f32,
+}
+
+/// A `TradeskillCatalyst.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CatalystRow {
+    /// `tradeSkillId` (`+0x04`).
+    pub tradeskill: u32,
+    /// `tier` (`+0x08`).
+    pub tier: u32,
+    /// `tradeskillCatalystEnum00..04` (`+0x0c`).
+    pub kinds: [u32; 5],
 }
 
 impl TradeskillTables {
@@ -228,8 +256,12 @@ pub struct CurrentCraft {
     pub count: u32,
     /// `+0x1b00`.
     pub global_catalyst: u32,
+    /// `+0x1b04..+0x1b18`: 0x0854's five `additive_ids`.
+    pub used: [u32; 5],
     /// `+0x1b18`.
     pub additive_count: u32,
+    /// `+0x1b1c`: 0x0854's `additive_list_count`, how many of `used` the catalyst picker reads.
+    pub used_count: u32,
     /// `+0x1b20`, `+0x1b24`.
     pub vector: (f32, f32),
     /// `+0x1b28`.
@@ -246,7 +278,9 @@ impl Default for CurrentCraft {
             schematic: 0,
             count: 0,
             global_catalyst: 0,
+            used: [0; 5],
             additive_count: 0,
+            used_count: 0,
             vector: (0.0, 0.0),
             radius_multiplier: 1.0,
             discovery_multiplier: 1.0,
@@ -444,7 +478,9 @@ impl Units {
                     schematic: m.schematic_id.into(),
                     count: m.schematic_count,
                     global_catalyst: m.catalyst_item_id,
+                    used: m.additive_ids,
                     additive_count: m.additive_count,
+                    used_count: m.additive_list_count,
                     vector: (m.vector_x, m.vector_y),
                     radius_multiplier: m.radius_multiplier,
                     discovery_multiplier: m.discovery_multiplier,

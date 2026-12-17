@@ -48,6 +48,9 @@
 //!   `CraftingInterrupted` when the craft cannot start; the station check always fails here (see `at_station`),
 //!   so it never sends.
 //!
+//! - `GetAvailableAdditives(eTradeskill, schematic)` / `GetAvailableCatalysts(eTradeskill, schematic)`
+//!   (`FUN_14059bc00` / `FUN_14059be70`): the tradeskill's additive or catalyst items (`spec/rules/tradeskills.md`
+//!   §5.1a) up to or at the schematic's tier; `AddAdditive` (`FUN_14059b7c0`) stops at the station check.
 //! - The runecrafting natives are in [`crate::runecrafting`].
 //!
 //! **PROVISIONAL / not built:** `GetSchematicInfo`'s runecrafting (`FUN_14059ff20`) and circuit board
@@ -241,6 +244,27 @@ impl ApiModule for CraftingLib {
                 Ok(())
             })?,
         )?;
+        t.set(
+            "GetAvailableAdditives",
+            lua.create_function(|lua, args: MultiValue| {
+                let tradeskill = args.front().map_or(0, to_u32);
+                available_additives(lua, tradeskill, schematic_arg(lua, args.get(1))?)
+            })?,
+        )?;
+        t.set(
+            "GetAvailableCatalysts",
+            lua.create_function(|lua, args: MultiValue| {
+                let tradeskill = args.front().map_or(0, to_u32);
+                available_catalysts(lua, tradeskill, schematic_arg(lua, args.get(1))?)
+            })?,
+        )?;
+        t.set(
+            "AddAdditive",
+            lua.create_function(|lua, args: MultiValue| {
+                add_additive(lua, args.front());
+                Ok(())
+            })?,
+        )?;
         // FUN_14059b270 / FUN_14059b2b0: the station map's entries for 0x2c and 0x4f; it is never filled here.
         t.set("IsAtCraftingStation", lua.create_function(|_, _: mlua::MultiValue| Ok(at_station(STATION_CRAFTING)))?)?;
         t.set("IsAtEngravingStation", lua.create_function(|_, _: mlua::MultiValue| Ok(at_station(STATION_ENGRAVING)))?)?;
@@ -365,6 +389,158 @@ fn schematic_arg(lua: &Lua, v: Option<&Value>) -> mlua::Result<u32> {
         },
         other => Err(mlua::Error::runtime(format!("bad argument #1 (number expected, got {})", other.type_name()))),
     }
+}
+
+/// The item database's per-tradeskill additive (`+0x188`) or catalyst (`+0x1a8`) list, built by `FUN_1404422f0`:
+/// every item whose `tradeskillAdditiveId` / `tradeskillCatalystId` names a row, under that row's `tradeSkillId`,
+/// then each list sorted with `FUN_1404420b0` / `FUN_140442220` ([`additive_order`], [`catalyst_order`]). Items
+/// with `Item2.flags & 0x4000` are not listed (`spec/rules/tradeskills.md` §5.1a).
+/// **PROVISIONAL**: the sort (`FUN_140029250`) is taken to put an item first when the comparator returns -1, and
+/// items the comparator ties keep their id order.
+fn tradeskill_items(lua: &Lua, u: &Units, tradeskill: u32, catalysts: bool) -> Vec<u32> {
+    let d = crate::item::data(lua);
+    let tables = u.tradeskill_tables();
+    let mut ids: Vec<u32> = d
+        .items
+        .values()
+        .filter(|i| i.flags & 0x4000 == 0)
+        .filter(|i| {
+            if catalysts {
+                tables.catalysts.get(&i.tradeskill_catalyst).is_some_and(|c| c.tradeskill == tradeskill)
+            } else {
+                tables.additives.get(&i.tradeskill_additive).is_some_and(|a| a.tradeskill == tradeskill)
+            }
+        })
+        .map(|i| i.id)
+        .collect();
+    ids.sort_unstable();
+    let key = |id: &u32| d.items.get(id);
+    ids.sort_by(|a, b| {
+        let (Some(a), Some(b)) = (key(a), key(b)) else { return std::cmp::Ordering::Equal };
+        if catalysts {
+            catalyst_order(tables, a, b)
+        } else {
+            additive_order(tables, a, b)
+        }
+    });
+    ids
+}
+
+/// `FUN_1404420b0`: the higher additive `tier` first, then the higher `powerLevel` (`Item2` row `+0x3c`), then the
+/// longer vector, then the larger `radius`. The client's vector length for the second item mixes in the first's
+/// `vectorX` (`x_a² + y_b²`), kept here.
+pub(crate) fn additive_order(
+    tables: &crate::tradeskill::TradeskillTables,
+    a: &crate::item::ItemDef,
+    b: &crate::item::ItemDef,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (Some(ra), Some(rb)) = (tables.additives.get(&a.tradeskill_additive), tables.additives.get(&b.tradeskill_additive))
+    else {
+        return Ordering::Equal;
+    };
+    let la = ra.vector.0 * ra.vector.0 + ra.vector.1 * ra.vector.1;
+    let lb = ra.vector.0 * ra.vector.0 + rb.vector.1 * rb.vector.1;
+    rb.tier
+        .cmp(&ra.tier)
+        .then(b.power_level.cmp(&a.power_level))
+        .then(lb.partial_cmp(&la).unwrap_or(Ordering::Equal))
+        .then(rb.radius.partial_cmp(&ra.radius).unwrap_or(Ordering::Equal))
+}
+
+/// `FUN_140442220`: the higher catalyst `tier` first, then the higher `powerLevel`.
+pub(crate) fn catalyst_order(
+    tables: &crate::tradeskill::TradeskillTables,
+    a: &crate::item::ItemDef,
+    b: &crate::item::ItemDef,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (Some(ra), Some(rb)) = (tables.catalysts.get(&a.tradeskill_catalyst), tables.catalysts.get(&b.tradeskill_catalyst))
+    else {
+        return Ordering::Equal;
+    };
+    rb.tier.cmp(&ra.tier).then(b.power_level.cmp(&a.power_level))
+}
+
+/// `FUN_14059bc00`: `CraftingLib.GetAvailableAdditives(eTradeskill, schematic)`, always a list. With a static entry
+/// for `eTradeskill` (`FUN_1405be150`) and a row for the schematic (`FUN_140245c00`), the `Game.ItemData` of each
+/// item of the tradeskill's additive list ([`tradeskill_items`]) whose additive `tier` is at most the schematic's
+/// `tier` (`+0x1c`); for a hobby tradeskill (`flags & 1`) at most the talent bonus 0x1b plus 1, so 1 here (the
+/// talent bonuses are none, see [`crate::tradeskill`]).
+fn available_additives(lua: &Lua, tradeskill: u32, schematic: u32) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(list) };
+    let tables = u.tradeskill_tables();
+    let (Some(def), Some(row)) = (tables.tradeskills.get(&tradeskill), tables.schematics.get(&schematic)) else {
+        return Ok(list);
+    };
+    let max_tier = if def.flags & 1 != 0 { 1 } else { row.tier };
+    let d = crate::item::data(lua);
+    for id in tradeskill_items(lua, &u, tradeskill, false) {
+        let tier = d.items.get(&id).and_then(|i| tables.additives.get(&i.tradeskill_additive)).map(|a| a.tier);
+        if tier.is_some_and(|t| t <= max_tier) {
+            list.raw_push(LuaItem::Data(id))?;
+        }
+    }
+    Ok(list)
+}
+
+/// `FUN_14059be70`: `CraftingLib.GetAvailableCatalysts(eTradeskill, schematic)`, always a list. With a static entry
+/// and a schematic row as for the additives, one `{ nCount, itemCatalyst }` per item of the tradeskill's catalyst
+/// list the player holds (`FUN_1403ac840` with scan mask 2, the count) whose catalyst `tier` equals the
+/// schematic's. When the schematic is the current craft's (world `+0x1ad0`), the items among the craft's used ids
+/// (`+0x1b04`, the first `+0x1b1c` of them) are left out. **PROVISIONAL**: the client does not clamp that count to
+/// the five ids (past them it reads the fields that follow); here it is clamped. The `nCount` key is the stock
+/// `CraftingGrid` addon's.
+fn available_catalysts(lua: &Lua, tradeskill: u32, schematic: u32) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(list) };
+    let tables = u.tradeskill_tables();
+    let (Some(_), Some(row)) = (tables.tradeskills.get(&tradeskill), tables.schematics.get(&schematic)) else {
+        return Ok(list);
+    };
+    let craft = u.current_craft();
+    let used: &[u32] =
+        if craft.schematic == schematic { &craft.used[..(craft.used_count as usize).min(5)] } else { &[] };
+    let d = crate::item::data(lua);
+    for id in tradeskill_items(lua, &u, tradeskill, true) {
+        let count = u.item_count(2, id);
+        let tier = d.items.get(&id).and_then(|i| tables.catalysts.get(&i.tradeskill_catalyst)).map(|c| c.tier);
+        if count == 0 || tier != Some(row.tier) || used.contains(&id) {
+            continue;
+        }
+        let e = lua.create_table()?;
+        e.set("nCount", count)?;
+        e.set("itemCatalyst", LuaItem::Data(id))?;
+        list.raw_push(e)?;
+    }
+    Ok(list)
+}
+
+/// `FUN_14059b7c0`: `CraftingLib.AddAdditive(itemAdditive[, itemCatalyst])`, no results. It needs an item with a
+/// `tradeskillAdditiveId` (record `+0x1c0`), its `TradeskillAdditive` row, the current craft's schematic (world
+/// `+0x1ad0`) and its tradeskill's static entry with `flags & 8` (coordinate crafting), then the schematic's
+/// station in range (`FUN_1403a0d20`), which never is here (see [`at_station`]), so it stops there. **Not built**:
+/// what follows (`spec/protocol/0x084A-AddCraftingAdditive.md`): the additive's tradeskill against the schematic's,
+/// the additive limit (`Craft_TooManyAdditives` 0x55 past it), the price (record `+0x30`, the base value for an
+/// item without buy currencies) against the credits, the tier, the optional catalyst's checks, then 0x084A.
+fn add_additive(lua: &Lua, item: Option<&Value>) {
+    let Some(u) = units(lua) else { return };
+    let Some(id) = item.and_then(|v| crate::item::data_id(lua, v)) else { return };
+    let d = crate::item::data(lua);
+    let Some(def) = d.items.get(&id) else { return };
+    let tables = u.tradeskill_tables();
+    if def.tradeskill_additive == 0 || !tables.additives.contains_key(&def.tradeskill_additive) {
+        return;
+    }
+    let Some(row) = tables.schematics.get(&u.current_craft().schematic) else { return };
+    if !tables.tradeskills.get(&row.tradeskill).is_some_and(|t| t.flags & TRADESKILL_COORDINATE != 0) {
+        return;
+    }
+    if !at_station(station_for(row)) {
+        return;
+    }
+    // Past the station: the checks and 0x084A (not built).
 }
 
 /// `Item2.tbl` `item2CategoryId` 143, the power cores (`FUN_14059c630`).

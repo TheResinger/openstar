@@ -566,3 +566,140 @@ fn no_master_craftsman_station_and_a_silent_tutorial() {
     let r = rt.eval("t", "local c = require('CraftingLib') c.ShowTradeskillTutorial() return c.IsAtMasterCraftsman()");
     assert_eq!(format!("{:?}", r.unwrap()), "MultiValue([Boolean(false)])");
 }
+
+mod additives_and_catalysts {
+    use super::*;
+    use openstar_lua::tradeskill::{AdditiveRow, CatalystRow};
+
+    const COORD: u32 = 3;
+    /// A tier 2 schematic of the coordinate tradeskill.
+    const SCHEMATIC: u32 = 200;
+
+    fn setup() -> (Rc<Units>, LuaRuntime) {
+        let mut t = tables();
+        t.tradeskills.insert(COORD, TradeskillDef { name: "Armor".into(), flags: 8, ..TradeskillDef::default() });
+        t.index_schematics([(SCHEMATIC, SchematicRow { tradeskill: COORD, output: 500, tier: 2, ..SchematicRow::default() })]);
+        let additive = |tradeskill, tier, y: f32, radius| AdditiveRow { tradeskill, tier, vector: (1.0, y), radius };
+        t.additives = [
+            (1, additive(COORD, 1, 1.0, 1.0)),
+            (2, additive(COORD, 2, 2.0, 1.0)),
+            (3, additive(COORD, 3, 1.0, 1.0)),
+            (4, additive(COORD, 1, 1.0, 1.0)),
+            (5, additive(COOKING, 1, 1.0, 1.0)),
+            (6, additive(COOKING, 2, 1.0, 1.0)),
+            (7, additive(COORD, 1, 3.0, 1.0)),
+        ]
+        .into();
+        let catalyst = |tier| CatalystRow { tradeskill: COORD, tier, kinds: [0; 5] };
+        t.catalysts = [(1, catalyst(2)), (2, catalyst(1))].into();
+        let mut d = items();
+        let mut add = |id: u32, additive, catalyst, power_level| {
+            d.items.insert(
+                id,
+                ItemDef {
+                    id,
+                    tradeskill_additive: additive,
+                    tradeskill_catalyst: catalyst,
+                    power_level,
+                    ..ItemDef::default()
+                },
+            );
+        };
+        add(800, 1, 0, 5);
+        add(801, 2, 0, 5);
+        add(802, 3, 0, 5);
+        add(803, 4, 0, 9);
+        add(805, 5, 0, 1);
+        add(806, 6, 0, 1);
+        // Same tier and power as 800, a larger vectorY: first of the two (the client's length, x_a² + y_b², only
+        // weighs the second item's y).
+        add(807, 7, 0, 5);
+        add(900, 0, 1, 1);
+        add(901, 0, 1, 1);
+        add(902, 0, 2, 1);
+        add(903, 0, 1, 1);
+        let units = Rc::new(
+            Units::new(Formulas::from_rows([]))
+                .with_crafting_tables(CraftingTables { tradeskill: t, ..CraftingTables::default() }),
+        );
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.attach_items(Rc::new(d));
+        rt.register(CraftingLib).unwrap();
+        rt.register(openstar_lua::ItemLib).unwrap();
+        (units, rt)
+    }
+
+    fn hold(units: &Units, guid: u64, item_id: u32, slot: u32, stack_count: u32) {
+        let item = ItemRecord {
+            item_guid: guid,
+            item_id,
+            location: ItemLocation { location: 1, slot },
+            stack_count,
+            ..ItemRecord::default()
+        };
+        assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+    }
+
+    #[test]
+    fn additives_by_tradeskill_and_tier_in_the_clients_order() {
+        let (_units, rt) = setup();
+        let ids = |args: &str| {
+            eval(&rt, &format!("local s = '' for _, i in ipairs(CraftingLib.GetAvailableAdditives({args})) do
+                s = s .. i:GetItemId() .. ',' end return s"))
+        };
+        // Tier at most 2; tier first, then power level, then vector length.
+        assert_eq!(ids(&format!("{COORD}, {SCHEMATIC}")), r#"MultiValue([String("801,803,807,800,")])"#);
+        // A hobby tradeskill (flags 1): tier 1 only.
+        assert_eq!(ids(&format!("{COOKING}, {TIER2}")), r#"MultiValue([String("805,")])"#);
+        // No static entry or no schematic row: empty.
+        assert_eq!(ids(&format!("9, {SCHEMATIC}")), r#"MultiValue([String("")])"#);
+        assert_eq!(ids(&format!("{COORD}, 999")), r#"MultiValue([String("")])"#);
+    }
+
+    #[test]
+    fn catalysts_held_of_the_schematics_tier_without_the_crafts_used_ones() {
+        let (units, rt) = setup();
+        hold(&units, 1, 900, 0, 3);
+        hold(&units, 2, 902, 1, 1);
+        hold(&units, 3, 903, 2, 1);
+        let list = || {
+            eval(&rt, &format!("local s = '' for _, e in ipairs(CraftingLib.GetAvailableCatalysts({COORD}, {SCHEMATIC})) do
+                s = s .. e.itemCatalyst:GetItemId() .. 'x' .. e.nCount .. ',' end return s"))
+        };
+        // 901 is not held, 902 is tier 1.
+        assert_eq!(list(), r#"MultiValue([String("900x3,903x1,")])"#);
+        let craft = |schematic: u32, additive_list_count| {
+            AnyMessage::CraftingCurrentCraft(CraftingCurrentCraft {
+                schematic_id: schematic as u16,
+                schematic_count: 1,
+                additive_list_count,
+                additive_ids: [0, 903, 0, 0, 0],
+                ..CraftingCurrentCraft::default()
+            })
+        };
+        // The first two used ids of the current craft are left out.
+        assert!(units.apply(&craft(SCHEMATIC, 2)));
+        assert_eq!(list(), r#"MultiValue([String("900x3,")])"#);
+        // Only the first one counted.
+        assert!(units.apply(&craft(SCHEMATIC, 1)));
+        assert_eq!(list(), r#"MultiValue([String("900x3,903x1,")])"#);
+        // Another schematic's craft excludes nothing.
+        assert!(units.apply(&craft(ROOT, 2)));
+        assert_eq!(list(), r#"MultiValue([String("900x3,903x1,")])"#);
+    }
+
+    #[test]
+    fn add_additive_stops_short_of_a_station() {
+        let (units, rt) = setup();
+        assert!(units.apply(&AnyMessage::CraftingCurrentCraft(CraftingCurrentCraft {
+            schematic_id: SCHEMATIC as u16,
+            schematic_count: 1,
+            ..CraftingCurrentCraft::default()
+        })));
+        let r = eval(&rt, "return select('#', CraftingLib.AddAdditive(Item.GetDataFromId(801)))");
+        assert_eq!(r, "MultiValue([Integer(0)])");
+        run(&rt, "CraftingLib.AddAdditive() CraftingLib.AddAdditive(Item.GetDataFromId(900)) CraftingLib.AddAdditive(5)");
+        assert!(units.drain_requests().is_empty());
+    }
+}
