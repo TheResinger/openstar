@@ -1164,6 +1164,14 @@ impl Arb for CustomerSurveySendResult {
     }
 }
 
+impl Arb for FriendshipAccountAddByEmail {
+    fn arb(g: &mut Gen) -> Self {
+        let f_email = g.wstring();
+        let f_note = g.wstring();
+        Self { email: f_email, note: f_note }
+    }
+}
+
 impl Arb for FriendshipAccountAddByUpgrade {
     fn arb(g: &mut Gen) -> Self {
         let f_target = ItemCharacterIdentity::arb(g);
@@ -1190,11 +1198,34 @@ impl Arb for FriendshipAccountCharacterOffline {
     }
 }
 
+impl Arb for FriendshipSetPublicDisplayName {
+    fn arb(g: &mut Gen) -> Self {
+        let f_display_name = g.wstring();
+        Self { display_name: f_display_name }
+    }
+}
+
 impl Arb for FriendshipAccountDisplayNameUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_account_key = g.uint(32) as u32;
         let f_display_name = g.wstring();
         Self { account_key: f_account_key, display_name: f_display_name }
+    }
+}
+
+impl Arb for FriendshipAccountSetPrivateData {
+    fn arb(g: &mut Gen) -> Self {
+        let f_friend_uuid = g.uint(64);
+        let f_data_type = g.uint(32) as u32;
+        let f_private_note = g.wstring();
+        Self { friend_uuid: f_friend_uuid, data_type: f_data_type, private_note: f_private_note }
+    }
+}
+
+impl Arb for FriendshipSetIgnoreStrangerInvites {
+    fn arb(g: &mut Gen) -> Self {
+        let f_ignore_strangers = g.bool();
+        Self { ignore_strangers: f_ignore_strangers }
     }
 }
 
@@ -1220,6 +1251,13 @@ impl Arb for FriendshipAccountInviteRespond {
         let f_invite_uuid = g.uint(64);
         let f_accept = g.bool();
         Self { invite_uuid: f_invite_uuid, accept: f_accept }
+    }
+}
+
+impl Arb for FriendshipAccountInviteMarkSeen {
+    fn arb(g: &mut Gen) -> Self {
+        let f_invite_uuid = g.uint(64);
+        Self { invite_uuid: f_invite_uuid }
     }
 }
 
@@ -2404,13 +2442,13 @@ impl Arb for PetCustomizationFailed {
 impl Arb for ReportPlayerSpamOrAbuse {
     fn arb(g: &mut Gen) -> Self {
         let f_reported_player = ItemCharacterIdentity::arb(g);
-        let f_report_source_type = g.uint(3) as u8;
-        let f_report_reason = g.uint(4) as u8;
+        let f_report_reason = g.uint(3) as u8;
+        let f_report_source = g.uint(4) as u8;
         let f_comment = g.wstring();
         let f_context_id = g.uint(64);
         let f_context_timestamp_or_value = g.f32();
-        let f_also_ignore_or_flag = g.bool();
-        Self { reported_player: f_reported_player, report_source_type: f_report_source_type, report_reason: f_report_reason, comment: f_comment, context_id: f_context_id, context_timestamp_or_value: f_context_timestamp_or_value, also_ignore_or_flag: f_also_ignore_or_flag }
+        let f_permanent_ignore = g.bool();
+        Self { reported_player: f_reported_player, report_reason: f_report_reason, report_source: f_report_source, comment: f_comment, context_id: f_context_id, context_timestamp_or_value: f_context_timestamp_or_value, permanent_ignore: f_permanent_ignore }
     }
 }
 

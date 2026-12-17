@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 721 of 1006 library natives built; 604 of the 730 the stock addons name.
+**Coverage:** 775 of 1006 library natives built; 644 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -24,8 +24,6 @@ The unbuilt natives the stock addons name most often.
 | `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
-| `CommodityOrder.newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
-| `CommodityOrder.newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
 | `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 | `CraftingLib.CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
 | `CraftingLib.GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
@@ -37,8 +35,6 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | `HousingLib.ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
 | `HousingLib.ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
-| `MarketplaceLib.GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
-| `MarketplaceLib.GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
 | `PublicEvent.GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
 | `AbilityBook.ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | `AbilityBook.CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
@@ -46,7 +42,6 @@ The unbuilt natives the stock addons name most often.
 | `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
 | `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
 | `CREDDExchangeLib.GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
-| `ChatSystemLib.PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
 | `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
@@ -56,20 +51,25 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.PickTradeskillTalent` | `FUN_14059a900` | 1 | Tradeskills |
 | `CraftingLib.ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
 | `CraftingLib.ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
-| `FriendshipLib.AccountAddByEmail` | `FUN_14070ea70` | 1 | FriendsList |
-| `FriendshipLib.AccountAddByUpgrade` | `FUN_14070eb50` | 1 | ContextMenuPlayer |
-| `FriendshipLib.AccountInviteMarkSeen` | `FUN_14070ec10` | 1 | FriendsList |
-| `FriendshipLib.PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
-| `FriendshipLib.SetFriendPrivateData` | `FUN_14070ef80` | 1 | FriendsList |
-| `FriendshipLib.SetLock` | `FUN_14070e010` | 1 | FriendsList |
-| `FriendshipLib.SetNote` | `FUN_14070dad0` | 1 | FriendsList |
-| `FriendshipLib.SetPersonalIgnoreStrangersState` | `FUN_14070e5d0` | 1 | FriendsList |
-| `FriendshipLib.SetPublicDisplayName` | `FUN_14070ef30` | 1 | FriendsList |
 | `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
-| `GameLib.GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
 | `GameLib.GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
 | `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
+| `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
+| `GameLib.ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
+| `GameLib.ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
+| `GameLib.ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
+| `GuildLib.PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
+| `HazardsLib.GetHazardDisplayString` | `FUN_140754ce0` | 1 | Hazards |
+| `HousingLib.AddItemToCrate` | `FUN_140733280` | 1 | Housing |
+| `HousingLib.CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
+| `HousingLib.CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
+| `HousingLib.CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
+| `HousingLib.CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
+| `HousingLib.CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
+| `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
+| `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
+| `HousingLib.GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
 
 ---
 
@@ -346,7 +346,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406914d0` |  |  |
 
-### ChatSystemLib  (7/8 built)
+### ChatSystemLib  (8/8 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -357,7 +357,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `Command` | `FUN_140731240` | 1 | ChatLog |
 | [x] | `GetEmotes` | `FUN_1407312b0` | 2 | ChatLog |
 | [x] | `GetCommands` | `FUN_140731510` | 1 | ChatLog |
-| [ ] | `PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
 
 ### CollectiblesLib  (3/3 built)
 
@@ -399,13 +399,13 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140741dd0` |  |  |
 
-### CommodityOrder  (1/3 built)
+### CommodityOrder  (3/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406a00b0` |  |  |
-| [ ] | `newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
-| [ ] | `newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
+| [x] | `newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
+| [x] | `newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
 
 ### CommunicatorLib  (11/11 built)
 
@@ -600,51 +600,51 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `GetFortunesLootList` | `FUN_140766370` |  |  |
 
-### FriendshipLib  (23/41 built)
+### FriendshipLib  (41/41 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `RespondToInvite` | `FUN_14070d1a0` | 4 | FriendsList |
 | [x] | `AddByName` | `FUN_14070d1f0` | 6 | ContextMenuPlayer, FriendsList, PlayerTicket, PublicEventStats |
-| [ ] | `AddByUnit` | `FUN_14070d360` |  |  |
-| [ ] | `AddByGroupIndex` | `FUN_14070d480` |  |  |
-| [ ] | `AddBySuggested` | `FUN_14070d5c0` |  |  |
+| [x] | `AddByUnit` | `FUN_14070d360` |  |  |
+| [x] | `AddByGroupIndex` | `FUN_14070d480` |  |  |
+| [x] | `AddBySuggested` | `FUN_14070d5c0` |  |  |
 | [x] | `GetInviteList` | `FUN_14070d6e0` | 2 | FriendsList, SocialPanel |
 | [x] | `GetInviteById` | `FUN_14070d8d0` | 5 | FriendsList |
 | [x] | `InviteMarkSeen` | `FUN_14070d9d0` | 2 | FriendsList |
 | [x] | `Remove` | `FUN_14070da00` | 4 | ContextMenuPlayer, FriendsList |
-| [ ] | `SetNote` | `FUN_14070dad0` | 1 | FriendsList |
-| [ ] | `SetType` | `FUN_14070db90` |  |  |
+| [x] | `SetNote` | `FUN_14070dad0` | 1 | FriendsList |
+| [x] | `SetType` | `FUN_14070db90` |  |  |
 | [x] | `GetById` | `FUN_14070dcc0` | 21 | ContextMenuPlayer, FriendsList, SuggestedMenu |
 | [x] | `GetList` | `FUN_14070ddc0` | 3 | FriendsList, SocialPanel, SuggestedMenu |
 | [x] | `IsLoaded` | `FUN_14070dfb0` | 3 | FriendsList, SuggestedMenu |
 | [x] | `IsLocked` | `FUN_14070dfe0` | 1 | FriendsList |
-| [ ] | `SetLock` | `FUN_14070e010` | 1 | FriendsList |
+| [x] | `SetLock` | `FUN_14070e010` | 1 | FriendsList |
 | [x] | `GetLocations` | `FUN_14070e070` | 1 | FriendsList |
-| [ ] | `SetAutoResponseMessages` | `FUN_14070e370` |  |  |
-| [ ] | `SetAwayFromKeyboardMessage` | `FUN_14070e400` |  |  |
-| [ ] | `SetDoNotDisturbMessage` | `FUN_14070e450` |  |  |
+| [x] | `SetAutoResponseMessages` | `FUN_14070e370` |  |  |
+| [x] | `SetAwayFromKeyboardMessage` | `FUN_14070e400` |  |  |
+| [x] | `SetDoNotDisturbMessage` | `FUN_14070e450` |  |  |
 | [x] | `GetPersonalStatus` | `FUN_14070e2a0` | 9 | FriendsList |
 | [x] | `SetPersonalPresenceState` | `FUN_14070e4a0` | 2 | FriendsList |
-| [ ] | `SetPersonalIgnoreStrangersState` | `FUN_14070e5d0` | 1 | FriendsList |
+| [x] | `SetPersonalIgnoreStrangersState` | `FUN_14070e5d0` | 1 | FriendsList |
 | [x] | `GetAccountInviteList` | `FUN_14070e690` | 2 | FriendsList, SocialPanel |
 | [x] | `GetAccountList` | `FUN_14070e880` | 5 | ChatLog, FriendsList, SocialPanel, SuggestedMenu |
-| [ ] | `AccountAddByEmail` | `FUN_14070ea70` | 1 | FriendsList |
-| [ ] | `AccountAddByUpgrade` | `FUN_14070eb50` | 1 | ContextMenuPlayer |
-| [ ] | `AccountInviteMarkSeen` | `FUN_14070ec10` | 1 | FriendsList |
+| [x] | `AccountAddByEmail` | `FUN_14070ea70` | 1 | FriendsList |
+| [x] | `AccountAddByUpgrade` | `FUN_14070eb50` | 1 | ContextMenuPlayer |
+| [x] | `AccountInviteMarkSeen` | `FUN_14070ec10` | 1 | FriendsList |
 | [x] | `AccountInviteRespond` | `FUN_14070ec40` | 2 | FriendsList |
 | [x] | `AccountRemove` | `FUN_14070ecb0` | 2 | FriendsList |
 | [x] | `GetAccountById` | `FUN_14070ece0` | 17 | ContextMenuPlayer, FriendsList, SuggestedMenu |
 | [x] | `GetAccountInviteById` | `FUN_14070ede0` | 4 | FriendsList |
 | [x] | `SetPublicNote` | `FUN_14070eee0` | 2 | FriendsList |
-| [ ] | `SetPublicDisplayName` | `FUN_14070ef30` | 1 | FriendsList |
-| [ ] | `SetFriendPrivateData` | `FUN_14070ef80` | 1 | FriendsList |
+| [x] | `SetPublicDisplayName` | `FUN_14070ef30` | 1 | FriendsList |
+| [x] | `SetFriendPrivateData` | `FUN_14070ef80` | 1 | FriendsList |
 | [x] | `GetUnitById` | `FUN_14070f070` | 4 | ContextMenuPlayer, MiniMap |
 | [x] | `GetSuggestedList` | `FUN_14070f180` | 1 | FriendsList |
 | [x] | `GetSuggestedById` | `FUN_14070f370` | 4 | ContextMenuPlayer, FriendsList |
-| [ ] | `VisitResidence` | `FUN_14070f470` |  |  |
-| [ ] | `NeighborInvite` | `FUN_14070f530` |  |  |
-| [ ] | `PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
+| [x] | `VisitResidence` | `FUN_14070f470` |  |  |
+| [x] | `NeighborInvite` | `FUN_14070f530` |  |  |
+| [x] | `PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
 
 ### GalacticArchiveArticle  (3/4 built)
 
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (194/241 built)
+### GameLib  (199/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -831,9 +831,9 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsTextValid` | `FUN_1407013d0` | 35 | ArenaTeam, ChatLog, Circles, Communities, FriendsList, GuildBank, +8 |
 | [x] | `GetTextTypeMaxLength` | `FUN_1407014c0` | 30 | ArenaTeam, Circles, Communities, FriendsList, GuildContentRoster, GuildRegistration, +3 |
 | [x] | `GetInstanceSettings` | `FUN_140701530` | 1 | MiniMap |
-| [ ] | `SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
-| [ ] | `ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
-| [ ] | `OnClosedInstanceSettings` | `FUN_140701800` | 1 | InstanceSettings |
+| [x] | `SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
+| [x] | `ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
+| [x] | `OnClosedInstanceSettings` | `FUN_140701800` | 1 | InstanceSettings |
 | [x] | `GetTargetMarkerIcon` | `FUN_140701880` |  |  |
 | [x] | `ClearAllTargetMarkers` | `FUN_140701950` |  |  |
 | [x] | `GetAvailableTargetMarkers` | `FUN_140701a20` | 1 | ContextMenuPlayer |
@@ -871,8 +871,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetShortcutPotion` | `FUN_1407057b0` |  |  |
 | [x] | `GetLevelCap` | `FUN_1407057e0` | 4 | MatchMaker |
 | [x] | `GetUnlockedLevelCap` | `FUN_140705830` |  |  |
-| [ ] | `PrepareInfractionReport` | `FUN_1407058b0` | 1 | ReportPlayer |
-| [ ] | `GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReport` | `FUN_1407058b0` | 1 | ReportPlayer |
+| [x] | `GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
 | [ ] | `GetBagItem` | `FUN_140705c70` |  |  |
 | [ ] | `EquipBagItem` | `FUN_140705e20` |  |  |
 | [ ] | `CanEquipBagItem` | `FUN_140705e10` |  |  |
@@ -927,7 +927,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406a2290` |  |  |
 
-### GroupLib  (54/55 built)
+### GroupLib  (55/55 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -984,10 +984,10 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsMemberInGroupInstance` | `FUN_140744680` | 1 | AdventureNorthernWilds |
 | [x] | `InInstanceWithMember` | `FUN_140744720` |  |  |
 | [x] | `GetMemberVisibility` | `FUN_140744860` | 1 | GroupFrame |
-| [ ] | `PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
 | [x] | `GetPrimeLevelAchieved` | `FUN_140744d00` | 2 | MatchMaker |
 
-### GuildLib  (13/23 built)
+### GuildLib  (18/23 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -999,17 +999,17 @@ The unbuilt natives the stock addons name most often.
 | [x] | `CanCreate` | `FUN_14075c2a0` | 8 | Circles, GuildRegistration, MatchMaker, SocialPanel |
 | [x] | `CanInvite` | `FUN_14075c2a0` | 7 | Circles, Communities, GuildContentRoster, Warparty |
 | [ ] | `GetDyes` | `FUN_14075c370` |  |  |
-| [ ] | `GetBannerScanLines` | `FUN_14075c950` | 1 | GuildDesigner |
+| [x] | `GetBannerScanLines` | `FUN_14075c950` | 1 | GuildDesigner |
 | [x] | `GetBannerBackgroundIcons` | `FUN_14075c960` | 2 | GuildDesigner, GuildRegistration |
 | [x] | `GetBannerForegroundIcons` | `FUN_14075c970` | 2 | GuildDesigner, GuildRegistration |
 | [x] | `GetPermissions` | `FUN_14075c980` | 4 | Circles, Communities, GuildContentRoster, Warparty |
-| [ ] | `GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
-| [ ] | `GetHolomarkModifyCost` | `FUN_14075d250` | 1 | GuildDesigner |
+| [x] | `GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
+| [x] | `GetHolomarkModifyCost` | `FUN_14075d250` | 1 | GuildDesigner |
 | [x] | `GetCreateCost` | `FUN_14075d2a0` | 5 | GuildRegistration |
 | [x] | `GetAlternateCreateCost` | `FUN_14075d3f0` | 3 | GuildRegistration |
 | [x] | `GetMinimumLevel` | `FUN_14075d4f0` | 3 | GuildAlerts, GuildRegistration |
-| [ ] | `GetGuildInfluenceLimit` | `FUN_14075d5a0` | 1 | GuildContentPerks |
-| [ ] | `GetGuildInfluenceDailyBonus` | `FUN_14075d5f0` | 1 | GuildContentPerks |
+| [x] | `GetGuildInfluenceLimit` | `FUN_14075d5a0` | 1 | GuildContentPerks |
+| [x] | `GetGuildInfluenceDailyBonus` | `FUN_14075d5f0` | 1 | GuildContentPerks |
 | [ ] | `PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
 | [ ] | `RecruitmentGetActiveGuilds` | `FUN_14075d6f0` |  |  |
 | [ ] | `RecruitmentSubscribe` | `FUN_14075dab0` |  |  |
@@ -1195,35 +1195,35 @@ The unbuilt natives the stock addons name most often.
 | [x] | `TakeAllAttachmentsFromMultipleMessages` | `FUN_1406b56f0` | 1 | Mail |
 | [x] | `MarkMultipleMessagesAsRead` | `FUN_1406b5a40` | 3 | Mail |
 
-### MarketplaceLib  (4/25 built)
+### MarketplaceLib  (25/25 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
-| [ ] | `GetCommodityFamilies` | `FUN_14075de40` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityCategories` | `FUN_14075e0e0` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityTypes` | `FUN_14075e380` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityItems` | `FUN_14075e7b0` |  |  |
-| [ ] | `SearchCommodityItems` | `FUN_14075f090` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityFamilies` | `FUN_14075de40` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityCategories` | `FUN_14075e0e0` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityTypes` | `FUN_14075e380` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityItems` | `FUN_14075e7b0` |  |  |
+| [x] | `SearchCommodityItems` | `FUN_14075f090` | 1 | MarketplaceCommodity |
 | [x] | `RequestCommodityInfo` | `FUN_14075f0d0` | 3 | MarketplaceCommodity |
 | [x] | `RequestOwnedCommodityOrders` | `FUN_14075f110` | 5 | MarketplaceCommodity, MarketplaceListings |
-| [ ] | `GetAuctionableFamilies` | `FUN_14075de50` | 1 | MarketplaceAuction |
-| [ ] | `GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
-| [ ] | `GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
-| [ ] | `GetAuctionableItems` | `FUN_14075e7c0` |  |  |
-| [ ] | `SearchAuctionableItems` | `FUN_14075f0b0` | 1 | MarketplaceAuction |
-| [ ] | `RequestItemAuctionsByFamily` | `FUN_140760340` | 1 | MarketplaceAuction |
-| [ ] | `RequestItemAuctionsByCategory` | `FUN_1407603a0` | 1 | MarketplaceAuction |
-| [ ] | `RequestItemAuctionsByType` | `FUN_140760400` | 1 | MarketplaceAuction |
+| [x] | `GetAuctionableFamilies` | `FUN_14075de50` | 1 | MarketplaceAuction |
+| [x] | `GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
+| [x] | `GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
+| [x] | `GetAuctionableItems` | `FUN_14075e7c0` |  |  |
+| [x] | `SearchAuctionableItems` | `FUN_14075f0b0` | 1 | MarketplaceAuction |
+| [x] | `RequestItemAuctionsByFamily` | `FUN_140760340` | 1 | MarketplaceAuction |
+| [x] | `RequestItemAuctionsByCategory` | `FUN_1407603a0` | 1 | MarketplaceAuction |
+| [x] | `RequestItemAuctionsByType` | `FUN_140760400` | 1 | MarketplaceAuction |
 | [x] | `RequestItemAuctionsByItems` | `FUN_140760460` | 3 | MarketplaceAuction |
 | [x] | `RequestOwnedItemAuctions` | `FUN_1407607f0` | 3 | MarketplaceAuction, MarketplaceListings |
-| [ ] | `GetItemAuctionCost` | `FUN_140760820` | 1 | MarketplaceAuction |
-| [ ] | `GetItemProperties` | `FUN_140760970` | 1 | MarketplaceAuction |
-| [ ] | `GetMaxAuctions` | `FUN_140760cf0` | 1 | MarketplaceAuction |
-| [ ] | `GetAuctionsLimit` | `FUN_140760d90` |  |  |
-| [ ] | `GetMaxBids` | `FUN_140760e70` | 1 | MarketplaceAuction |
-| [ ] | `GetBidsLimit` | `FUN_140760f10` |  |  |
-| [ ] | `GetMaxCommodityOrders` | `FUN_140760ff0` | 1 | MarketplaceCommodity |
-| [ ] | `GetCommodityLimit` | `FUN_140761090` |  |  |
+| [x] | `GetItemAuctionCost` | `FUN_140760820` | 1 | MarketplaceAuction |
+| [x] | `GetItemProperties` | `FUN_140760970` | 1 | MarketplaceAuction |
+| [x] | `GetMaxAuctions` | `FUN_140760cf0` | 1 | MarketplaceAuction |
+| [x] | `GetAuctionsLimit` | `FUN_140760d90` |  |  |
+| [x] | `GetMaxBids` | `FUN_140760e70` | 1 | MarketplaceAuction |
+| [x] | `GetBidsLimit` | `FUN_140760f10` |  |  |
+| [x] | `GetMaxCommodityOrders` | `FUN_140760ff0` | 1 | MarketplaceCommodity |
+| [x] | `GetCommodityLimit` | `FUN_140761090` |  |  |
 
 ### MatchMakingEntry  (1/1 built)
 
@@ -1295,7 +1295,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `is` | `FUN_140503260` |  |  |
 | [x] | `new` | `FUN_1405012a0` | 24 | AbilityAMPs, AccountInventory, ChatLog, Contracts, Costumes, Dialog, +4 |
 
-### P2PTrading  (16/17 built)
+### P2PTrading  (17/17 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1314,7 +1314,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `CancelTrade` | `FUN_14074bb60` | 3 | Trading |
 | [x] | `IsPartnerCommitted` | `FUN_14074bbb0` | 3 | Trading |
 | [x] | `AmICommitted` | `FUN_14074bc10` | 3 | Trading |
-| [ ] | `PrepareInfractionReport` | `FUN_14074bc70` | 1 | ReportPlayer |
+| [x] | `PrepareInfractionReport` | `FUN_14074bc70` | 1 | ReportPlayer |
 | [x] | `GetMinimumTradeLevel` | `FUN_14074be30` | 2 | ContextMenuPlayer, Mail |
 
 ### PathEpisode  (1/1 built)

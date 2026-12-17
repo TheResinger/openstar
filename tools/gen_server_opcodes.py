@@ -58,6 +58,15 @@ DONE = {
     0x03B4,  # FriendshipAddByName
     0x03BC,  # FriendshipInviteRespond
     0x03C1,  # FriendshipRemoveByIdentity
+    0x03B3,  # FriendshipAddByIdentity (FriendshipLib.SetType / AddByUnit / AddByGroupIndex)
+    0x03C7,  # FriendshipSetNoteByIdentity (FriendshipLib.SetNote)
+    0x00B8,  # FriendshipSetLock (FriendshipLib.SetLock)
+    0x039E,  # FriendshipSetIgnoreStrangerInvites (FriendshipLib.SetPersonalIgnoreStrangersState)
+    0x0397,  # FriendshipAccountAddByEmail (FriendshipLib.AccountAddByEmail)
+    0x0398,  # FriendshipAccountAddByUpgrade (FriendshipLib.AccountAddByUpgrade)
+    0x03A2,  # FriendshipAccountInviteMarkSeen (FriendshipLib.AccountInviteMarkSeen)
+    0x039B,  # FriendshipSetPublicDisplayName (FriendshipLib.SetPublicDisplayName)
+    0x039D,  # FriendshipAccountSetPrivateData (FriendshipLib.SetFriendPrivateData)
     0x0481,  # GuildCreate
     0x0490,  # GuildInviteRespond
     0x0416,  # GroupInvite
@@ -69,11 +78,16 @@ DONE = {
     0x0194,  # P2PTradeRemoveItem (P2PTrading.RemoveItem)
     0x0197,  # P2PTradeSetMoney (P2PTrading.SetMoney)
     0x0190,  # P2PTradeCommitToggle (P2PTrading.UnCommit)
+    0x0163,  # SelectInstanceSettings (GameLib.SetInstanceSettings)
+    0x0153,  # ResetSingleInstance (GameLib.ResetSingleInstance)
+    0x00D2,  # CloseInstanceSettings (GameLib.OnClosedInstanceSettings)
+    0x0093,  # CancelCommodityOrder (CommodityOrder:Cancel)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
     0x01C3,  # ChatSend: Say lines without item/quest link formats
     0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
+    0x07EA,  # SetInteraction: only {0, 0x65} from GameLib.OnClosedInstanceSettings
 }
 
 # Topic groups, first match wins: (title, regex on the spec name).

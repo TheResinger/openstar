@@ -363,6 +363,16 @@ impl ApiModule for GameLib {
         crate::taxi::add_taxi_natives(lua, &t)?;
         crate::generic_unlock::add_generic_unlock_natives(lua, &t)?;
         crate::player_info::add_player_info_natives(lua, &t)?;
+        t.set(
+            "PrepareInfractionReport",
+            lua.create_function(|lua, (input, reason): (Value, Value)| {
+                crate::incident_report::prepare_from_input(lua, input, reason)
+            })?,
+        )?;
+        t.set(
+            "GetLastTargetedPlayerName",
+            lua.create_function(|lua, index: Value| Ok(crate::incident_report::last_targeted_name(lua, index)))?,
+        )?;
         crate::game_command::add_game_command_natives(lua, &t)?;
         crate::ability_book::add_ability_point_natives(lua, &t)?;
         crate::window::add_world_tooltip_natives(lua, &t)?;

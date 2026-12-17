@@ -27,3 +27,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`1`-bit `bool` via `FUN_14007e600` / `FUN_14007e610`) and sender `FUN_14070e5d0` (`FUN_1400161d0` selector `19`) are `[code][lua]`-proven.
+- `FUN_14070e5d0` reads argument 1 as a Lua truth value, sends only when it differs from the stored flag (`mgr + 0x2a8`) and the account throttle `FUN_1405df7c0` lets it through, stores it then, and returns the flag in force as a boolean.

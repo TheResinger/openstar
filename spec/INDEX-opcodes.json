@@ -9576,8 +9576,12 @@
       "write_fn": "FUN_14007e4b0",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405ded30"
+      ],
+      "lua_bindings": [
+        "AccountAddByEmail(1)"
+      ],
       "spec_file": "protocol/0x0397-FriendshipAccountAddByEmail.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
@@ -9670,8 +9674,12 @@
       "write_fn": "FUN_14007ae80",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405df280"
+      ],
+      "lua_bindings": [
+        "SetPublicDisplayName(1)"
+      ],
       "spec_file": "protocol/0x039B-FriendshipSetPublicDisplayName.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
@@ -9715,8 +9723,12 @@
       "write_fn": "FUN_14009bc00",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405df990"
+      ],
+      "lua_bindings": [
+        "SetFriendPrivateData(1)"
+      ],
       "spec_file": "protocol/0x039D-FriendshipAccountSetPrivateData.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md",
@@ -9737,8 +9749,12 @@
       "write_fn": "FUN_14007e610",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_14070e5d0"
+      ],
+      "lua_bindings": [
+        "SetPersonalIgnoreStrangersState(1)"
+      ],
       "spec_file": "protocol/0x039E-FriendshipSetIgnoreStrangerInvites.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
@@ -9830,8 +9846,12 @@
       "write_fn": "FUN_14007d840",
       "read_fn": "",
       "world_handlers": [],
-      "world_senders": [],
-      "lua_bindings": [],
+      "world_senders": [
+        "FUN_1405df020"
+      ],
+      "lua_bindings": [
+        "AccountInviteMarkSeen(1)"
+      ],
       "spec_file": "protocol/0x03A2-FriendshipAccountInviteMarkSeen.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"

@@ -239,9 +239,11 @@ fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
         "DialogResponse" => Some(|ud: &AnyUserData| ud.is::<crate::dialog::LuaDialogResponse>()),
         "PetCustomization" => Some(|ud: &AnyUserData| ud.is::<crate::collectibles::LuaPetCustomization>()),
         "PetFlair" => Some(|ud: &AnyUserData| ud.is::<crate::collectibles::LuaPetFlair>()),
-        "Achievement" | "ApolloCursor" | "CREDDExchangeOrder" | "CommodityOrder" | "Contract"
+        "IncidentReportLib" => Some(|ud: &AnyUserData| ud.is::<crate::incident_report::LuaIncidentReport>()),
+        "CommodityOrder" => Some(|ud: &AnyUserData| ud.is::<crate::commodity_order::LuaCommodityOrder>()),
+        "Achievement" | "ApolloCursor" | "CREDDExchangeOrder" | "Contract"
         | "Decor" | "GenericMapNode" | "HexGroups" | "HousingPlot" | "ICComm"
-        | "IncidentReportLib" | "ItemAuction" | "LiveEvent" | "PublicEventObjective" | "Residence"
+        | "ItemAuction" | "LiveEvent" | "PublicEventObjective" | "Residence"
         | "ScientistScanBotProfile" | "SettlerImprovement" | "SoldierImprovement" => None,
         _ => return None,
     })
@@ -250,6 +252,10 @@ fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
 /// [`CatalogLib::new`] with the library's `is` built when [`class_is`] knows its class.
 pub fn catalog_lib(name: &str) -> CatalogLib {
     let lib = CatalogLib::new(name);
+    let lib = match name {
+        "CommodityOrder" => crate::commodity_order::add_natives(lib),
+        _ => lib,
+    };
     match class_is(name) {
         Some(check) => lib.native("is", move |lua| {
             lua.create_function(move |_, v: Value| {

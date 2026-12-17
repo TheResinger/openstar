@@ -342,6 +342,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in class_texts.chain([openstar_lua::player_info::UNKNOWN_CLASS_TEXT]).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
                 }
+                for id in openstar_lua::incident_report::REPORT_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
                 for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
@@ -3551,6 +3554,8 @@ fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
     let slot = t.column_index("itemSlotId");
     let proficiency = t.column_index("itemProficiencyId");
     let multiplier = t.column_index("vendorMultiplier");
+    // Item2Type's `Item2CategoryId`, Item2Category's `item2FamilyId`.
+    let parent = t.column_index("Item2CategoryId").or_else(|| t.column_index("item2FamilyId"));
     (0..t.row_count)
         .map(|r| {
             let row = ItemKindRow {
@@ -3559,6 +3564,7 @@ fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
                 item_slot: slot.map_or(0, |c| t.u32(r, c)),
                 proficiency: proficiency.map_or(0, |c| t.u32(r, c)),
                 vendor_multiplier: multiplier.map_or(1.0, |c| t.f32(r, c)),
+                parent: parent.map_or(0, |c| t.u32(r, c)),
             };
             (t.u32(r, id), row)
         })
@@ -3592,6 +3598,11 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "itemDisplayId",
         "itemRuneInstanceId",
         "itemSpecialId00",
+        "expirationTimeMinutes",
+        "currencyTypeId0SellToVendor",
+        "currencyTypeId1SellToVendor",
+        "currencyAmount0SellToVendor",
+        "currencyAmount1SellToVendor",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -3619,6 +3630,9 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             item_display: t.u32(r, c[20]),
             rune_instance: t.u32(r, c[21]),
             special: t.u32(r, c[22]),
+            expiration_minutes: t.u32(r, c[23]),
+            sell_currency: [t.u32(r, c[24]), t.u32(r, c[25])],
+            sell_amount: [t.u32(r, c[26]), t.u32(r, c[27])],
         })
         .collect()
 }

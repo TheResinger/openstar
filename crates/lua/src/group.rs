@@ -27,8 +27,9 @@
 //! `DenyRequest` answer. A member keeps its location (0x0467), prime levels (0x0468), phase masks (0x0466) and the
 //! member it mentors (0x0427's `mentor`).
 //!
-//! Not yet: member flags and stats (0x0437, the rest of 0x0466), the mentoring changes (0x0441),
-//! and `PrepareInfractionReportInvite`, which needs the infraction report object no native builds yet.
+//! `PrepareInfractionReportInvite` (`FUN_140744b40`) builds a report from the pending invite (`incident_report`).
+//!
+//! Not yet: member flags and stats (0x0437, the rest of 0x0466) and the mentoring changes (0x0441).
 
 use mlua::{Lua, Table, Value};
 use openstar_wire::{
@@ -1516,6 +1517,10 @@ impl ApiModule for GroupLib {
                 let groups = u.groups();
                 Ok(groups.primary.as_ref().map_or(0, |g| prime_level_achieved(&u, g, world)))
             })?,
+        )?;
+        t.set(
+            "PrepareInfractionReportInvite",
+            lua.create_function(|lua, _: mlua::MultiValue| Ok(crate::incident_report::prepare_for_group_invite(lua)))?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "GroupLib")?;
         Ok(t)

@@ -610,3 +610,268 @@ mod account_requests {
         assert_eq!(log(&rt), "status");
     }
 }
+
+mod setters {
+    //! `SetNote`, `SetType`, the `AddBy*` natives (0x03C7 / 0x03B3), `SetLock` (0x00B8), the account requests
+    //! (0x0397, 0x0398, 0x03A2, 0x039B, 0x039D, 0x039E), the auto-response setters and the housing pair.
+
+    use openstar_lua::openstar_wire::{
+        AccountFriendEntry, AccountFriendInvite, AnyMessage, CharacterIdentity, FriendshipAccountFriendsSnapshot,
+        FriendshipAccountInvitesSnapshot, FriendshipSnapshot, GroupInfo, GroupJoined, GroupMember, GroupMemberInfo,
+        ItemCharacterIdentity, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, WString,
+    };
+    use openstar_lua::{ClientRequest, GroupLib};
+
+    use super::{entry, eval, runtime};
+
+    const RESULTS: &str = "Results = {} Res = { On = function(_, n, r) Results[#Results + 1] = tostring(n) .. ':' .. r end } \
+                           Apollo.RegisterEventHandler('FriendshipResult', 'On', Res)";
+
+    fn results(rt: &openstar_lua::LuaRuntime) -> String {
+        rt.fire_unit_events();
+        eval(rt, "local s = table.concat(Results, ';') Results = {} return s")
+    }
+
+    fn ident(character_id: u64) -> ItemCharacterIdentity {
+        ItemCharacterIdentity { realm_id: 1, character_id }
+    }
+
+    #[test]
+    fn set_note_and_set_type_need_a_known_entry() {
+        let (rt, units) = runtime();
+        eval(&rt, RESULTS);
+        units.apply(&AnyMessage::FriendshipSnapshot(FriendshipSnapshot { entries: vec![entry(5, 10, 0, "old")] }));
+        eval(&rt, "FriendshipLib.SetNote(1, 'new') FriendshipLib.SetNote(9, 'x')");
+        eval(&rt, "FriendshipLib.SetNote(1, string.rep('x', 40))");
+        // SetType keeps the entry's note unless one is given.
+        eval(&rt, "FriendshipLib.SetType(1, 3) FriendshipLib.SetType(1, 1, 'mine') FriendshipLib.SetType(9, 1)");
+        let sent = units.drain_requests();
+        assert_eq!(sent.len(), 3);
+        match &sent[0] {
+            ClientRequest::FriendshipSetNote(m) => assert_eq!((m.target.clone(), m.note.to_string_lossy()), (ident(10), "new".into())),
+            other => panic!("{other:?}"),
+        }
+        let adds: Vec<_> = sent[1..]
+            .iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipAddByIdentity(m) => (m.target.character_id, m.friendship_type, m.note.to_string_lossy()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(adds, [(10, 3, "old".to_string()), (10, 1, "mine".to_string())]);
+        assert_eq!(results(&rt), r#"MultiValue([String("nil:0;nil:10;nil:0")])"#);
+    }
+
+    #[test]
+    fn add_by_unit_group_index_and_suggested() {
+        let (mut rt, units) = runtime();
+        rt.register(GroupLib).unwrap();
+        eval(&rt, RESULTS);
+        // A player unit (character 2) and a group of Me (1) and Bob (2).
+        let body = RegisterUnitKind20 { unknown_10: 1, character_key_08: 2, name_18: "Bob".into(), ..Default::default() };
+        let m = RegisterWorldUnit { unit_id: 0x20, kind_body_08: RegisterUnitKindBody::PlayerCandidate(body), ..Default::default() };
+        assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+        let member = |id: u64, name: &str| GroupMember {
+            identity: CharacterIdentity { realm_id: 1, character_id: id },
+            info: GroupMemberInfo { name: WString::from(name), ..Default::default() },
+            ..Default::default()
+        };
+        let group = GroupInfo {
+            group_id: 7,
+            flags: 1,
+            max_size: 5,
+            members: vec![member(2, "Bob"), member(1, "Me")],
+            leader: CharacterIdentity { realm_id: 1, character_id: 2 },
+            ..Default::default()
+        };
+        let me = CharacterIdentity { realm_id: 1, character_id: 1 };
+        assert!(units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: me, group })));
+        units.drain_requests();
+
+        eval(&rt, "require 'GroupLib' FriendshipLib.AddByUnit(0, nil) FriendshipLib.AddByUnit(3, 'x')");
+        assert_eq!(results(&rt), r#"MultiValue([String("nil:0;nil:0")])"#);
+        // Position nIndex + 1: -1 is the player's own row, 0 the first other member, 1 past the end.
+        eval(&rt, "FriendshipLib.AddByGroupIndex(0, -1, 'hi') FriendshipLib.AddByGroupIndex(1, 0) FriendshipLib.AddByGroupIndex(0, 1)");
+        eval(&rt, "FriendshipLib.AddBySuggested(0, 1)");
+        let adds: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipAddByIdentity(m) => (m.target.character_id, m.friendship_type, m.note.to_string_lossy()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(adds, [(1, 0, "hi".to_string()), (2, 1, String::new())]);
+        assert_eq!(results(&rt), r#"MultiValue([String("nil:0;nil:0")])"#);
+    }
+
+    #[test]
+    fn add_by_unit_sends_the_units_character() {
+        let (rt, units) = runtime();
+        let body = RegisterUnitKind20 { unknown_10: 1, character_key_08: 2, name_18: "Bob".into(), ..Default::default() };
+        let m = RegisterWorldUnit { unit_id: 0x20, kind_body_08: RegisterUnitKindBody::PlayerCandidate(body), ..Default::default() };
+        assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
+        units.drain_requests();
+        rt.eval("t", "return function(u) FriendshipLib.AddByUnit(3, u, 'n') end")
+            .unwrap()
+            .into_iter()
+            .next()
+            .and_then(|f| match f {
+                mlua::Value::Function(f) => Some(f),
+                _ => None,
+            })
+            .unwrap()
+            .call::<()>(openstar_lua::LuaUnit(0x20))
+            .unwrap();
+        match units.drain_requests().as_slice() {
+            [ClientRequest::FriendshipAddByIdentity(m)] => {
+                assert_eq!((m.target.clone(), m.friendship_type, m.note.to_string_lossy()), (ident(2), 3, "n".into()))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn lock_and_ignore_strangers() {
+        let (rt, units) = runtime();
+        eval(&rt, "FriendshipLib.SetLock(true) FriendshipLib.SetLock(0) FriendshipLib.SetLock()");
+        let locks: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipSetLock(m) => m.locked,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        // A number 0 is true in Lua.
+        assert_eq!(locks, [true, true, false]);
+
+        // Unchanged: nothing sent. Changed: sent through the throttle.
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalIgnoreStrangersState(false)"), "MultiValue([Boolean(false)])");
+        assert!(units.drain_requests().is_empty());
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalIgnoreStrangersState(1)"), "MultiValue([Boolean(true)])");
+        units.set_clock(100);
+        // Throttled: the flag stays.
+        assert_eq!(eval(&rt, "return FriendshipLib.SetPersonalIgnoreStrangersState(nil)"), "MultiValue([Boolean(true)])");
+        match units.drain_requests().as_slice() {
+            [ClientRequest::FriendshipSetIgnoreStrangerInvites(m)] => assert!(m.ignore_strangers),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(eval(&rt, "return FriendshipLib.GetPersonalStatus().bIgnoreStrangerInvites"), "MultiValue([Boolean(true)])");
+    }
+
+    #[test]
+    fn account_add_by_email_and_upgrade() {
+        let (rt, units) = runtime();
+        eval(&rt, RESULTS);
+        units.apply(&AnyMessage::FriendshipSnapshot(FriendshipSnapshot { entries: vec![entry(5, 10, 0, "")] }));
+        eval(&rt, "FriendshipLib.AccountAddByEmail('a@b.cd', 'hey')");
+        units.set_clock(1000);
+        // Too short for type 21 (at least 5 characters).
+        eval(&rt, "FriendshipLib.AccountAddByEmail('a@b')");
+        units.set_clock(2000);
+        eval(&rt, "FriendshipLib.AccountAddByEmail('x@y.zz', string.rep('n', 200))");
+        units.set_clock(2500);
+        // Throttled.
+        eval(&rt, "FriendshipLib.AccountAddByEmail('x@y.zz')");
+        units.set_clock(3000);
+        eval(&rt, "FriendshipLib.AccountAddByUpgrade(1)");
+        units.set_clock(4000);
+        eval(&rt, "FriendshipLib.AccountAddByUpgrade(9, 'x')");
+        let sent = units.drain_requests();
+        assert_eq!(sent.len(), 2);
+        match &sent[0] {
+            ClientRequest::FriendshipAccountAddByEmail(m) => {
+                assert_eq!((m.email.to_string_lossy(), m.note.to_string_lossy()), ("a@b.cd".into(), "hey".into()))
+            }
+            other => panic!("{other:?}"),
+        }
+        match &sent[1] {
+            ClientRequest::FriendshipAccountAddByUpgrade(m) => {
+                assert_eq!((m.target.clone(), m.note.to_string_lossy()), (ident(10), String::new()))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(results(&rt), r#"MultiValue([String("nil:34;nil:10;nil:30")])"#);
+    }
+
+    #[test]
+    fn account_invite_seen_display_name_and_private_data() {
+        let (rt, units) = runtime();
+        eval(&rt, RESULTS);
+        let invite = AccountFriendInvite { invite_uuid: 500, ..Default::default() };
+        units.apply(&AnyMessage::FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot {
+            unknown_0: 0,
+            invites: vec![invite],
+        }));
+        let friend = AccountFriendEntry { account_key: 9, friend_uuid: 600, ..Default::default() };
+        units.apply(&AnyMessage::FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot { friends: vec![friend] }));
+        // Invite nId 1, friend nId 2. A second mark sends nothing.
+        eval(&rt, "FriendshipLib.AccountInviteMarkSeen(1) FriendshipLib.AccountInviteMarkSeen(1) FriendshipLib.AccountInviteMarkSeen(2)");
+        assert_eq!(eval(&rt, "return FriendshipLib.GetAccountInviteById(1).bIsNew"), "MultiValue([Boolean(false)])");
+        eval(&rt, "FriendshipLib.SetFriendPrivateData(2, 'secret') FriendshipLib.SetFriendPrivateData(2, nil) \
+                   FriendshipLib.SetFriendPrivateData(2) FriendshipLib.SetFriendPrivateData(1, 'x')");
+        eval(&rt, "FriendshipLib.SetPublicDisplayName('Nova')");
+        units.set_clock(1000);
+        eval(&rt, "FriendshipLib.SetPublicDisplayName('No')");
+        let sent: Vec<String> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipAccountInviteMarkSeen(m) => format!("seen {}", m.invite_uuid),
+                ClientRequest::FriendshipAccountSetPrivateData(m) => {
+                    format!("private {} {} {}", m.friend_uuid, m.data_type, m.private_note.to_string_lossy())
+                }
+                ClientRequest::FriendshipSetPublicDisplayName(m) => format!("name {}", m.display_name.to_string_lossy()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, ["seen 500", "private 600 2 secret", "private 600 2 ", "name Nova"]);
+        // Type 18 needs at least 3 characters.
+        assert_eq!(results(&rt), r#"MultiValue([String("nil:33")])"#);
+    }
+
+    #[test]
+    fn auto_response_setters() {
+        let (rt, units) = runtime();
+        eval(&rt, "FriendshipLib.SetAwayFromKeyboardMessage('afk') FriendshipLib.SetDoNotDisturbMessage('dnd')");
+        eval(&rt, "FriendshipLib.SetAutoResponseMessages('a2', 'b2')");
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::FriendshipSetAutoResponseMessages(m) => {
+                    (m.away_message.to_string_lossy(), m.busy_message.to_string_lossy())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        // This runtime has no default texts, so an unset message stays "".
+        let pairs: Vec<(&str, &str)> = sent.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(pairs, [("afk", ""), ("afk", "dnd"), ("a2", "b2")]);
+    }
+
+    #[test]
+    fn visit_residence_and_neighbor_invite() {
+        let (rt, units) = runtime();
+        eval(&rt, RESULTS);
+        units.apply(&AnyMessage::FriendshipSnapshot(FriendshipSnapshot { entries: vec![entry(5, 10, 0, "")] }));
+        eval(&rt, "FriendshipLib.VisitResidence(1) FriendshipLib.VisitResidence(9)");
+        assert_eq!(eval(&rt, "return FriendshipLib.NeighborInvite(1)"), "MultiValue([Integer(1)])");
+        assert_eq!(eval(&rt, "return select('#', FriendshipLib.NeighborInvite(9))"), "MultiValue([Integer(0)])");
+        let sent = units.drain_requests();
+        assert_eq!(sent.len(), 2);
+        match &sent[0] {
+            ClientRequest::VisitHousingResidence(m) => {
+                assert_eq!((m.character.realm_id, m.character.character_id, m.unknown_0), (1, 10, 0));
+                assert!(m.character_name.to_string_lossy().is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        match &sent[1] {
+            ClientRequest::InviteHousingNeighbor(m) => assert_eq!(m.character.character_id, 10),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(results(&rt), r#"MultiValue([String("nil:0;nil:0")])"#);
+    }
+}

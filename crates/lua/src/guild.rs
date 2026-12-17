@@ -17,8 +17,9 @@
 //!
 //! `GuildLib` also has `CanCreate` / `CanInvite` (one native, `FUN_14075c2a0`), `Accept` / `Decline` (0x0490),
 //! `GetCreateCost`, `GetAlternateCreateCost`, `GetMinimumLevel`, `GetPermissions` (`GuildPermission.tbl`),
-//! `GetBannerBackgroundIcons` / `GetBannerForegroundIcons` (`GuildStandardPart.tbl`) and `Create` (0x0481); see the
-//! functions below.
+//! `GetBannerBackgroundIcons` / `GetBannerForegroundIcons` / `GetBannerScanLines` (`GuildStandardPart.tbl`),
+//! `GetHolomarkModifyCost`, `GetGuildInfluenceLimit`, `GetGuildInfluenceDailyBonus` and `GetBankWithdrawLimits`
+//! (`GameFormula.tbl`) and `Create` (0x0481); see the functions below.
 //!
 //! **PROVISIONAL / not built:** the roster, ranks, bank, perks, event log and the other guild messages (they decode
 //! but are not applied), the guild chat channels `FUN_14057b840` joins, and every method not listed in
@@ -616,8 +617,47 @@ impl ApiModule for GuildLib {
         // 0x14075c960 / 0x14075c970 -> FUN_14075c660(L, 3 / 4).
         t.set("GetBannerBackgroundIcons", lua.create_function(|lua, ()| banner_parts(lua, 3))?)?;
         t.set("GetBannerForegroundIcons", lua.create_function(|lua, ()| banner_parts(lua, 4))?)?;
+        // 0x14075c950 -> FUN_14075c660(L, 5).
+        t.set("GetBannerScanLines", lua.create_function(|lua, ()| banner_parts(lua, 5))?)?;
+        // FUN_14075d250 / FUN_14075d5a0 / FUN_14075d5f0: a `GameFormula.tbl` row's `dataint0`, 0 without the row.
+        t.set(
+            "GetHolomarkModifyCost",
+            lua.create_function(|lua, ()| Ok(formula_int(lua, HOLOMARK_MODIFY_COST_FORMULA)))?,
+        )?;
+        t.set("GetGuildInfluenceLimit", lua.create_function(|lua, ()| Ok(formula_int(lua, INFLUENCE_LIMIT_FORMULA)))?)?;
+        t.set(
+            "GetGuildInfluenceDailyBonus",
+            lua.create_function(|lua, ()| Ok(formula_int(lua, INFLUENCE_DAILY_BONUS_FORMULA)))?,
+        )?;
+        t.set("GetBankWithdrawLimits", lua.create_function(|lua, ()| bank_withdraw_limits(lua))?)?;
         Ok(t)
     }
+}
+
+/// `GameFormula.tbl` row of `GuildLib.GetHolomarkModifyCost` (`FUN_14075d250`, `FUN_140200220(0x3b1)`).
+pub const HOLOMARK_MODIFY_COST_FORMULA: u32 = 0x3b1;
+/// `GameFormula.tbl` row of `GuildLib.GetGuildInfluenceLimit` (`FUN_14075d5a0`, `FUN_140200220(0x2e8)`).
+pub const INFLUENCE_LIMIT_FORMULA: u32 = 0x2e8;
+/// `GameFormula.tbl` row of `GuildLib.GetGuildInfluenceDailyBonus` (`FUN_14075d5f0`, `FUN_140200220(0x3fc)`).
+pub const INFLUENCE_DAILY_BONUS_FORMULA: u32 = 0x3fc;
+/// The `GameFormula.tbl` rows of the guild bank's withdraw limits 2..7 (`FUN_1405814b0`: 0x2f5..0x2fa).
+pub const BANK_WITHDRAW_LIMIT_FORMULAS: std::ops::RangeInclusive<u32> = 0x2f5..=0x2fa;
+
+/// A `GameFormula.tbl` row's `dataint0`, 0 without the row (as `FUN_140200220`'s callers read a missing one).
+fn formula_int(lua: &Lua, id: u32) -> i64 {
+    units(lua).map_or(0, |u| u.formulas().int(id, 0, 0) as i64)
+}
+
+/// `FUN_14075cfe0`: the guild bank's withdraw limits as a sequence of 8 (`DAT_140c7de30`, which the guild system's
+/// start `FUN_1405814b0` fills): 0, the `dataint0` of `GameFormula.tbl` rows 0x2f5..0x2fa, then -1 (no limit).
+fn bank_withdraw_limits(lua: &Lua) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.raw_push(0)?;
+    for id in BANK_WITHDRAW_LIMIT_FORMULAS {
+        t.raw_push(formula_int(lua, id))?;
+    }
+    t.raw_push(-1)?;
+    Ok(t)
 }
 
 /// `FUN_14075c660`: `{ idBannerPart, strName }` for each `GuildStandardPart.tbl` row of `part_type`, in row order.
