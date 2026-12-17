@@ -106,8 +106,7 @@ pub struct AddonRecord {
     pub api_version: Option<i64>,
     pub replaces: Vec<String>,
     /// `+0x10c`, a [`crate::addon::load_type`] (`Addons.xml` `LoadOnStart`, Default for an addon it does not list).
-    /// `Apollo.DisableAddon` sets it to No (FUN_14013bbb0). Openstar does not write `Addons.xml` yet, so a change
-    /// lasts the session.
+    /// `Apollo.DisableAddon` sets it to No (FUN_14013bbb0); `Addons.xml` keeps it ([`crate::LuaRuntime::addons_xml`]).
     pub load_on_start: i32,
     /// `+0x108`: a stock (Carbine) addon, one the client finds under `UI` rather than the user's `Addons` folder.
     pub carbine: bool,
@@ -239,6 +238,9 @@ pub struct Host {
     /// `+0x68`: set while `LuaError` is being fired, so an error in its handlers does not fire it again
     /// (FUN_1400ea7b0).
     in_lua_error: Cell<bool>,
+    /// World `+0x7328`: `RequestReloadUI` (0x14050bd50) sets it; the host reloads the UI at the start of its next
+    /// UI update (FUN_14053a990) and clears it ([`crate::LuaRuntime::take_reload_request`]).
+    pub reload_ui: Cell<bool>,
 }
 
 /// The deepest [`Host::fire`] nesting dispatched. A handler that fires its own event (the stock `AccountInventory`
@@ -266,6 +268,7 @@ impl Host {
             start: Instant::now(),
             fire_depth: Cell::new(0),
             in_lua_error: Cell::new(false),
+            reload_ui: Cell::new(false),
         }
     }
 

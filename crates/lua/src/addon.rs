@@ -130,8 +130,9 @@ pub struct AddonsXml {
 
 impl AddonsXml {
     /// Parse `Addons.xml` (FUN_1401380c0). Numbers are read as `swscanf("%d")` reads them: a value that is not a
-    /// number keeps the default. **PROVISIONAL**: the client skips the file when its `APIVersion` is below the
-    /// addon manager's `+0x48`, whose value is not traced; every file is read here.
+    /// number keeps the default. The client skips a file whose `APIVersion` is below the addon manager's `+0x48`,
+    /// the current API version ([`INGAME_API_VERSION`] in game: the manager sits at `+0x9c0` of the object whose
+    /// `+0xa08` FUN_1404218a0 sets); [`is_current`](Self::is_current) is that check, left to the caller.
     pub fn parse(text: &str) -> Result<AddonsXml> {
         let doc = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
             .map_err(|e| Error::Toc(format!("Addons.xml: {e}")))?;
@@ -161,12 +162,63 @@ impl AddonsXml {
         Ok(out)
     }
 
+    /// Whether the addon manager of API version `api_version` reads this file (FUN_1401380c0).
+    pub fn is_current(&self, api_version: i64) -> bool {
+        self.api_version >= api_version
+    }
+
+    /// The file FUN_140138940 writes: no XML declaration, the root's `APIVersion`, one self-closing `<Addon>` per
+    /// entry indented by four spaces with its attributes in this order (numbers as `%d`, flags as 0 / 1), and its
+    /// `<LoadCondition Condition LoadOnStart>` children inside it; `\n` line ends. Checked against a file the
+    /// real client wrote.
+    pub fn to_xml(&self) -> String {
+        use std::fmt::Write;
+        let mut out = format!("<Addons APIVersion=\"{}\">\n", self.api_version);
+        for e in &self.entries {
+            let _ = write!(
+                out,
+                "    <Addon Folder=\"{}\" SubLoc=\"{}\" Carbine=\"{}\" LoadOnStart=\"{}\" IgnoreVersionForceLoad=\"{}\"",
+                xml_attr(&e.folder),
+                xml_attr(&e.sub_loc),
+                u8::from(e.carbine),
+                e.load_on_start,
+                u8::from(e.ignore_version),
+            );
+            if e.conditions.is_empty() {
+                out.push_str("/>\n");
+                continue;
+            }
+            out.push_str(">\n");
+            for (key, load) in &e.conditions {
+                let _ = writeln!(out, "        <LoadCondition Condition=\"{}\" LoadOnStart=\"{load}\"/>", xml_attr(key));
+            }
+            out.push_str("    </Addon>\n");
+        }
+        out.push_str("</Addons>\n");
+        out
+    }
+
     /// The entry for the addon in `folder` (a data path such as `UI/Abilities`, or its last component), matched by
     /// folder name. **PROVISIONAL**: matched ignoring case, as Windows folder names are.
     pub fn entry(&self, folder: &str) -> Option<&AddonsXmlEntry> {
         let name = folder.trim_end_matches('/').rsplit('/').next().unwrap_or(folder);
         self.entries.iter().find(|e| e.folder.eq_ignore_ascii_case(name))
     }
+}
+
+/// `text` escaped for a double-quoted XML attribute.
+fn xml_attr(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `OptionsScreen.CodeEnumLoadLevel` (FUN_140042520): the levels a load condition can be set at. `Machine` is the
@@ -333,6 +385,37 @@ mod tests {
         assert_eq!(forge.conditions, [("a@b.c::Realm".to_string(), 1), ("a@b.c".to_string(), 2)]);
         assert!(xml.entry("UI/Abilities").unwrap().carbine);
         assert!(xml.entry("Nope").is_none());
+    }
+
+    #[test]
+    fn addons_xml_writes_the_clients_layout() {
+        let entry = |folder: &str, carbine, load_on_start, conditions: Vec<(String, i32)>| AddonsXmlEntry {
+            folder: folder.into(),
+            sub_loc: String::new(),
+            carbine,
+            load_on_start,
+            ignore_version: !carbine,
+            conditions,
+        };
+        let xml = AddonsXml {
+            api_version: 16,
+            entries: vec![
+                entry("Abilities", true, 2, Vec::new()),
+                entry("A&\"B", false, 0, vec![("a@b.c::Realm".into(), 1)]),
+            ],
+        };
+        let text = xml.to_xml();
+        assert_eq!(
+            text,
+            "<Addons APIVersion=\"16\">\n\
+             \x20   <Addon Folder=\"Abilities\" SubLoc=\"\" Carbine=\"1\" LoadOnStart=\"2\" IgnoreVersionForceLoad=\"0\"/>\n\
+             \x20   <Addon Folder=\"A&amp;&quot;B\" SubLoc=\"\" Carbine=\"0\" LoadOnStart=\"0\" IgnoreVersionForceLoad=\"1\">\n\
+             \x20       <LoadCondition Condition=\"a@b.c::Realm\" LoadOnStart=\"1\"/>\n\
+             \x20   </Addon>\n\
+             </Addons>\n"
+        );
+        assert_eq!(AddonsXml::parse(&text).unwrap(), xml);
+        assert!(xml.is_current(16) && !xml.is_current(17));
     }
 
     #[test]

@@ -682,3 +682,50 @@ fn add_addons_applies_settings_and_replacements() {
         .unwrap();
     assert_eq!(codes, (2, 8, true));
 }
+
+#[test]
+fn addons_xml_keeps_the_files_order_and_drops_default_conditions() {
+    use openstar_lua::{AddonEntry, AddonsXml, LoadContext};
+    let files = Files::new(&[
+        ("UI/Bag/toc.xml", &toc("Bag", &[])),
+        ("UI/Map/toc.xml", &toc("Map", &[])),
+        ("User/Addons/Mine/toc.xml", &toc("Mine", &[])),
+    ]);
+    let old = AddonsXml::parse(
+        r#"<Addons APIVersion="16">
+    <Addon Folder="Gone" Carbine="0"/>
+    <Addon Folder="Mine" SubLoc="s" Carbine="0" LoadOnStart="0">
+        <LoadCondition Condition="z" LoadOnStart="1"/>
+        <LoadCondition Condition="y" LoadOnStart="2"/>
+        <LoadCondition Condition="x" LoadOnStart="0"/>
+    </Addon>
+</Addons>"#,
+    )
+    .unwrap();
+    let entry = |folder: &str, carbine| AddonEntry { folder: folder.into(), carbine };
+    let rt = runtime();
+    rt.add_addons(
+        &files.source(),
+        &[entry("UI/Bag", true), entry("UI/Map", true), entry("User/Addons/Mine", false)],
+        &old,
+        &LoadContext { api_version: 16, ..Default::default() },
+    );
+    let xml = rt.addons_xml(16, &old);
+    let names: Vec<_> = xml.entries.iter().map(|e| e.folder.as_str()).collect();
+    // The file's own entries first (an addon no longer found is dropped), then the rest in record order.
+    assert_eq!(names, ["Mine", "Bag", "Map"]);
+    let mine = &xml.entries[0];
+    assert_eq!((mine.sub_loc.as_str(), mine.carbine, mine.load_on_start), ("s", false, 0));
+    assert_eq!(mine.conditions, [("x".to_string(), 0), ("z".to_string(), 1)]);
+    assert!(xml.entries[1].carbine && xml.entries[1].load_on_start == 2);
+}
+
+#[test]
+fn request_reload_ui_raises_the_hosts_flag_once() {
+    let rt = runtime();
+    openstar_lua::ingame::install_ingame_globals(rt.lua()).unwrap();
+    assert!(!rt.take_reload_request());
+    rt.eval("t", "RequestReloadUI()").unwrap();
+    assert!(rt.take_reload_request());
+    assert!(!rt.take_reload_request());
+}

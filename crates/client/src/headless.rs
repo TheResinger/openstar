@@ -239,8 +239,8 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     session.wait_in_world()?;
     info.loaded.set(true);
 
-    let ui = match (&fs, opts.ui) {
-        (Some(fs), true) => load_ingame_ui(fs, units, info),
+    let mut ui = match (&fs, opts.ui) {
+        (Some(fs), true) => load_ingame_ui(fs, units, info, Vec::new()),
         _ => None,
     };
     if let Some(ui) = &ui {
@@ -251,10 +251,10 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if opts.interactive {
         println!("type `help` for commands");
     }
-    let result = session.run(opts.commands, stdin, ui.as_ref());
+    let result = session.run(opts.commands, stdin, &mut ui);
     // Leaving the world closes the in-game UI, whose addons save their data (FUN_140539640).
     if let Some(ui) = &ui {
-        crate::user_data::save(&ui.runtime, &ui.info);
+        ui.close();
     }
     result
 }
@@ -501,13 +501,19 @@ impl Session {
         &mut self,
         script: Vec<String>,
         stdin: Option<Receiver<String>>,
-        ui: Option<&IngameUi>,
+        ui_slot: &mut Option<IngameUi>,
     ) -> anyhow::Result<()> {
         let mut queue: VecDeque<String> = script.into();
         let mut block = Block::None;
         let mut stdin_open = stdin.is_some();
         let mut last_frame = Instant::now();
         loop {
+            // FUN_14053a990 checks `RequestReloadUI`'s flag before the frame's other UI work.
+            if ui_slot.as_ref().is_some_and(|ui| ui.runtime.take_reload_request()) {
+                *ui_slot = ui_slot.take().and_then(IngameUi::reload);
+                last_frame = Instant::now();
+            }
+            let ui = ui_slot.as_ref();
             self.units.set_clock(self.started.elapsed().as_millis() as u32);
             // FUN_14053a990 compares the unit's zone with the world's every frame (`SubZoneChanged`).
             self.units.set_player_position(self.position);
@@ -1303,6 +1309,8 @@ fn parse_where(text: &str) -> Option<[f32; 3]> {
 /// The in-game UI: a Lua state with the in-game addons and their window tree.
 struct IngameUi {
     runtime: LuaRuntime,
+    fs: Arc<FileSystem>,
+    units: Rc<Units>,
     /// `Sound`'s requests, logged as they come (there is no audio).
     sound: openstar_lua::SoundLib,
     tree: Rc<RefCell<WindowTree>>,
@@ -1312,7 +1320,13 @@ struct IngameUi {
 }
 
 /// Loads the in-game addons with `units` and `GameLib` attached, so their `OnLoad` already sees the player.
-fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) -> Option<IngameUi> {
+/// `cvars` are console variables to carry in from an earlier UI (a reload).
+fn load_ingame_ui(
+    fs: &Arc<FileSystem>,
+    units: Rc<Units>,
+    info: Rc<GameInfo>,
+    cvars: Vec<(String, openstar_lua::CVar)>,
+) -> Option<IngameUi> {
     let t = Instant::now();
     let res = load_ui_resources(fs, &mut |line| log::info!("{line}"));
     let mut runtime = match LuaRuntime::new() {
@@ -1322,19 +1336,41 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
             return None;
         }
     };
+    for (name, value) in cvars {
+        runtime.set_console_variable(&name, value);
+    }
     let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
-    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, units, Rc::clone(&info));
+    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();
     // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.
     crate::user_data::restore(&runtime, &info);
-    Some(IngameUi { runtime, sound, tree, load_time: t.elapsed(), info })
+    Some(IngameUi { runtime, fs: Arc::clone(fs), units, sound, tree, load_time: t.elapsed(), info })
 }
 
 impl IngameUi {
+    /// The in-game UI closing (FUN_140539640): the addons save their data and `Addons.xml` is written.
+    fn close(&self) {
+        crate::user_data::save(&self.runtime, &self.info);
+        crate::user_data::save_addons_xml(&self.runtime);
+    }
+
+    /// `RequestReloadUI` (FUN_14053b4a0): close this UI, then load the in-game addons again into a new Lua state
+    /// and window tree, with the console variables carried over.
+    fn reload(self) -> Option<IngameUi> {
+        println!("reloading the UI");
+        self.close();
+        let cvars = self.runtime.console_variables();
+        let IngameUi { runtime, fs, units, info, .. } = self;
+        drop(runtime);
+        let ui = load_ingame_ui(&fs, units, info, cvars)?;
+        ui.print_report(false);
+        Some(ui)
+    }
+
     /// Addon load results: totals, the natives addons missed most (the API
     /// roadmap), and with `detail` every addon's status and first error.
     fn print_report(&self, detail: bool) {

@@ -188,6 +188,8 @@ pub struct LuaHost {
     sound: Option<SoundLib>,
     /// In game: the session the addons save their data for when the in-game UI closes.
     ingame_info: Option<Rc<GameInfo>>,
+    /// In game: the unit store the in-game UI was built over, for `RequestReloadUI` to build it again.
+    ingame_units: Option<Rc<Units>>,
 }
 
 /// Quitting from the world closes the in-game UI too, so its addons save.
@@ -223,6 +225,7 @@ impl LuaHost {
             version: format!("Openstar {}", env!("CARGO_PKG_VERSION")),
             sound: None,
             ingame_info: None,
+            ingame_units: None,
         }
     }
 
@@ -379,6 +382,29 @@ impl LuaHost {
     /// The in-game UI: the in-game addons over the session's `units` and
     /// `info` (FUN_140538fd0 loads them on entering the world).
     pub fn enter_world(&mut self, units: Rc<Units>, info: Rc<GameInfo>, mut log_line: impl FnMut(String)) {
+        self.start_world(units, info, Vec::new(), &mut log_line);
+    }
+
+    /// `RequestReloadUI` (FUN_14053b4a0): close the in-game UI (its addons save their data and `Addons.xml` is
+    /// written) and build it again, with the console variables carried over (the client keeps them outside the
+    /// UI).
+    fn reload_ingame_ui(&mut self) {
+        let (Some(units), Some(info), Some(rt)) = (self.ingame_units.clone(), self.ingame_info.clone(), &self.runtime)
+        else {
+            return;
+        };
+        log::info!(target: "lua", "reloading the UI");
+        let cvars = rt.console_variables();
+        self.start_world(units, info, cvars, &mut |line| log::info!(target: "lua", "{line}"));
+    }
+
+    fn start_world(
+        &mut self,
+        units: Rc<Units>,
+        info: Rc<GameInfo>,
+        cvars: Vec<(String, openstar_lua::CVar)>,
+        log_line: &mut dyn FnMut(String),
+    ) {
         let Some(fs) = self.fs.clone() else {
             log_line("in-game UI: no game data mounted".to_owned());
             return;
@@ -386,15 +412,19 @@ impl LuaHost {
         let sound = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&sound);
         let session = Rc::clone(&info);
+        let unit_store = Rc::clone(&units);
         self.start_screen(
             Screen::InGame,
             crate::ingame_ui::INGAME_STRATA,
             ScreenAddons::InGame(&session),
             move |rt, _| {
+                for (name, value) in cvars {
+                    rt.set_console_variable(&name, value);
+                }
                 *slot.borrow_mut() = Some(crate::ingame_ui::register_ingame_libs(rt, &fs, units, info));
                 Ok(())
             },
-            &mut log_line,
+            log_line,
         );
         self.sound = sound.take();
         // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.
@@ -402,14 +432,17 @@ impl LuaHost {
             crate::user_data::restore(rt, &session);
         }
         self.ingame_info = Some(session);
+        self.ingame_units = Some(unit_store);
     }
 
-    /// The in-game addons' `OnSave`, written to the user's `AddonSaveData` (FUN_140539640, as the in-game UI
-    /// closes). Nothing outside the world.
+    /// The in-game addons' `OnSave`, written to the user's `AddonSaveData`, and the addon settings to its
+    /// `Addons.xml` (FUN_140539640, as the in-game UI closes). Nothing outside the world.
     fn save_ingame_data(&mut self) {
+        self.ingame_units = None;
         let Some(info) = self.ingame_info.take() else { return };
         if let (Some(rt), Screen::InGame) = (&self.runtime, self.screen) {
             crate::user_data::save(rt, &info);
+            crate::user_data::save_addons_xml(rt);
         }
     }
 
@@ -509,6 +542,13 @@ impl LuaHost {
     /// Run the frame's UI work: Lua timers, window animations, event
     /// dispatch, layout, and the draw list for a `width`×`height` screen.
     pub fn frame(&mut self, width: f32, height: f32) {
+        // FUN_14053a990 checks `RequestReloadUI`'s flag first: it reloads the UI and skips the frame's other UI
+        // work (the draw list keeps the last frame's quads for this one frame).
+        if self.screen == Screen::InGame && self.runtime.as_ref().is_some_and(|rt| rt.take_reload_request()) {
+            self.reload_ingame_ui();
+            self.last_update = Instant::now();
+            return;
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_update).as_secs_f64();
         self.last_update = now;

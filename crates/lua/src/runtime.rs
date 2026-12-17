@@ -636,6 +636,54 @@ impl LuaRuntime {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
     }
 
+    /// Every console variable and its value. The client keeps them outside the Lua state, so a host rebuilding
+    /// the UI ([`take_reload_request`](Self::take_reload_request)) carries them into the new runtime.
+    pub fn console_variables(&self) -> Vec<(String, CVar)> {
+        self.host.cvars.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// Whether `RequestReloadUI` was called since the last call, clearing the request. The client checks its flag
+    /// (world `+0x7328`) first in its per-frame UI update (FUN_14053a990): when set it reloads the UI
+    /// (FUN_14053b4a0: the teardown FUN_140539640 saves the addons' data and writes `Addons.xml`, then
+    /// FUN_140538fd0 builds the in-game UI and loads the addons again), clears the flag and skips the rest of
+    /// that frame's UI work. The host does the reload; this runtime is the one it replaces.
+    pub fn take_reload_request(&self) -> bool {
+        self.host.reload_ui.replace(false)
+    }
+
+    /// The addon manager's `Addons.xml` (FUN_140138940): `APIVersion` the manager's (`+0x48`, the current
+    /// version, [`addon::INGAME_API_VERSION`] in game), then an `<Addon>` for every addon record with its
+    /// settings. `previous` is the file the addons were loaded with: its entries' `SubLoc` is kept, and the
+    /// records it lists come first in its order, as the client creates the records of `Addons.xml`'s entries
+    /// (FUN_1401380c0) before the ones its folder scan adds (FUN_1401396e0); the others follow in record order.
+    /// FUN_140138940 writes the load conditions in its map's (key) order and leaves out those set to Default.
+    pub fn addons_xml(&self, api_version: i64, previous: &AddonsXml) -> AddonsXml {
+        let addons = self.host.addons.borrow();
+        let mut entries: Vec<(usize, addon::AddonsXmlEntry)> = addons
+            .iter()
+            .filter(|a| !a.folder.is_empty())
+            .enumerate()
+            .map(|(i, a)| {
+                let name = a.folder.rsplit('/').next().unwrap_or(&a.folder).to_owned();
+                let old = previous.entries.iter().position(|e| e.folder.eq_ignore_ascii_case(&name));
+                let mut conditions: Vec<(String, i32)> =
+                    a.conditions.iter().filter(|(_, t)| *t != addon::load_type::DEFAULT).cloned().collect();
+                conditions.sort();
+                let entry = addon::AddonsXmlEntry {
+                    sub_loc: old.map(|o| previous.entries[o].sub_loc.clone()).unwrap_or_default(),
+                    folder: name,
+                    carbine: a.carbine,
+                    load_on_start: a.load_on_start,
+                    ignore_version: a.ignore_version,
+                    conditions,
+                };
+                (old.unwrap_or(previous.entries.len() + i), entry)
+            })
+            .collect();
+        entries.sort_by_key(|(order, _)| *order);
+        AddonsXml { api_version, entries: entries.into_iter().map(|(_, e)| e).collect() }
+    }
+
     /// A global anchor `Apollo.SetGlobalAnchor` set: (x, y).
     pub fn global_anchor(&self, name: &str) -> Option<(f32, i32)> {
         self.host.global_anchors.borrow().get(name).copied()

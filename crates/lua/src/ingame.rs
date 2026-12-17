@@ -96,6 +96,12 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         // met. PROVISIONAL: the manager is not modelled, so every tutorial takes the path for one it does not hold,
         // which raises nothing.
         "Event_ShowTutorial" => lua.create_function(|_, _: MultiValue| Ok(()))?,
+        // 0x14050bd50: sets the world's reload flag (`+0x7328`) and nothing else; the reload runs at the start of
+        // the next frame's UI update ([`crate::LuaRuntime::take_reload_request`]).
+        "RequestReloadUI" => lua.create_function(|lua, _: MultiValue| {
+            host(lua).reload_ui.set(true);
+            Ok(())
+        })?,
         // 0x1400448e0: always true here (the in-game environment).
         "IsInGame" => lua.create_function(|_, ()| Ok(true))?,
         // 0x140044a40: whether the world (`DAT_140c65898`) exists: the in-game Lua state has one when it carries

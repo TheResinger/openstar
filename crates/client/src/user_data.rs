@@ -96,14 +96,42 @@ pub(crate) fn user_addon_folders() -> Vec<String> {
     out
 }
 
-/// The user's `Addons.xml` ([`openstar_lua::AddonsXml`]), or no settings when there is none or it does not parse.
+/// The user's `Addons.xml` ([`openstar_lua::AddonsXml`]), or no settings when there is none, it does not parse or
+/// it is older than the current API version (FUN_1401380c0 skips such a file).
 pub(crate) fn load_addons_xml() -> openstar_lua::AddonsXml {
-    let Some(path) = user_dir().map(|d| d.join("Addons.xml")) else { return Default::default() };
+    let Some(path) = user_dir().map(|d| d.join(ADDONS_XML)) else { return Default::default() };
     let Ok(text) = std::fs::read_to_string(&path) else { return Default::default() };
-    openstar_lua::AddonsXml::parse(&text).unwrap_or_else(|e| {
-        log::warn!("{}: {e}", path.display());
-        Default::default()
-    })
+    match openstar_lua::AddonsXml::parse(&text) {
+        Ok(xml) if xml.is_current(openstar_lua::addon::INGAME_API_VERSION) => xml,
+        Ok(xml) => {
+            log::info!("{}: APIVersion {} is out of date, not read", path.display(), xml.api_version);
+            Default::default()
+        }
+        Err(e) => {
+            log::warn!("{}: {e}", path.display());
+            Default::default()
+        }
+    }
+}
+
+/// The addon settings file in the user folder.
+const ADDONS_XML: &str = "Addons.xml";
+
+/// Writes the in-game addon manager's settings to the user's `Addons.xml` (FUN_140138940), as the client does when
+/// the in-game UI closes (FUN_140539640) and before the Options screen's `ReloadUI` (FUN_1400446d0). The path is
+/// the client's `%APPDATA%\NCSOFT\<product>\Addons.xml`, the user folder here. `OPENSTAR_NO_ADDON_SAVE=1` leaves
+/// it as it is, as it does the addons' data.
+pub(crate) fn save_addons_xml(runtime: &LuaRuntime) {
+    if std::env::var_os("OPENSTAR_NO_ADDON_SAVE").is_some_and(|v| v == "1") {
+        return;
+    }
+    let Some(path) = user_dir().map(|d| d.join(ADDONS_XML)) else { return };
+    let xml = runtime.addons_xml(openstar_lua::addon::INGAME_API_VERSION, &load_addons_xml());
+    if let Err(e) = std::fs::write(&path, xml.to_xml()) {
+        log::warn!("writing {}: {e}", path.display());
+    } else {
+        log::info!("wrote {} ({} addon(s))", path.display(), xml.entries.len());
+    }
 }
 
 /// The addon save files under `AddonSaveData` for one session's names.
