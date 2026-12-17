@@ -30,7 +30,7 @@ fn loc(position: [f32; 3], radius: f32, world: u32) -> WorldLocation {
 }
 
 fn node(id: u32, world_location: u32, button: Option<&str>) -> ExplorerNodeRow {
-    ExplorerNodeRow { id, world_location, quest_direction: 0, settler_button: button.map(String::from) }
+    ExplorerNodeRow { id, world_location, spline: 0, quest_direction: 0, settler_button: button.map(String::from) }
 }
 
 /// Episode 8 (Explorer) with mission 61 (Area, type 3, area 30), 62 (Vista, type 15, area 150), 63 (Settler Scout,
@@ -67,8 +67,12 @@ fn data() -> PathData {
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
+    runtime_with(Formulas::from_rows([]), data())
+}
+
+fn runtime_with(formulas: Formulas, data: PathData) -> (LuaRuntime, Rc<Units>) {
     let texts = HashMap::from([(SCOUT_PLACE_TEXT, "Place".to_string())]);
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_path_data(data()).with_ui_texts(texts));
+    let units = Rc::new(Units::new(formulas).with_path_data(data).with_ui_texts(texts));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     let info = Rc::new(GameInfo::default());
@@ -290,4 +294,42 @@ fn the_scanner_name_is_pet_customization_zero() {
     rt.fire_unit_events();
     assert_eq!(eval(&rt, "return PlayerPathLib.GetScannerName(), table.concat(Log, ' ')"), ["String(\"Zap\")", "String(\"userdata:nil\")"]);
     assert_eq!(units.pet_customization(0, 0).flair, [4, 0, 0, 0]);
+}
+
+/// `CanExplorerShowHint` (`FUN_1406ef590`) and `ExplorerShowHint` (`FUN_1406ef710`): the next node's hint shows
+/// when the node has a spline and the player is within GameFormula 474 `datafloat0` of its location.
+#[test]
+fn the_explorer_hint_needs_a_spline_and_the_player_near() {
+    let mut d = data();
+    // Node 5 (10 m east) has a spline, node 7 (40 m north) none.
+    d.explorer_areas.get_mut(&30).unwrap()[0].spline = 88;
+    let range = FormulaRow { floats: [20.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
+    let formulas = Formulas::from_rows([(474, range)]);
+    let (rt, units) = runtime_with(formulas, d);
+    let hint = |id: u32| {
+        let p = "PlayerPathLib";
+        eval(&rt, &format!("{MISSIONS} return {p}.CanExplorerShowHint(m[{id}]), {p}.ExplorerShowHint(m[{id}])"))
+    };
+    assert_eq!(hint(61), ["Boolean(true)", "Boolean(true)"]);
+    // 30 m off: out of range.
+    units.set_player_position([-20.0, 0.0, 0.0]);
+    assert_eq!(hint(61), ["Boolean(false)", "Boolean(false)"]);
+    // Node 5 placed: node 7 is next, with no spline.
+    units.set_player_position([0.0, 0.0, 38.0]);
+    records(&units, &[(61, false, 0b1)]);
+    assert_eq!(hint(61), ["Boolean(false)", "Boolean(false)"]);
+    // No next node, or complete: nil and false.
+    records(&units, &[(61, false, 0b11)]);
+    assert_eq!(hint(61), ["Nil", "Boolean(false)"]);
+    records(&units, &[(61, true, 0)]);
+    assert_eq!(hint(61), ["Nil", "Boolean(false)"]);
+    // Not a node mission: nil and false.
+    assert_eq!(hint(64), ["Nil", "Boolean(false)"]);
+    let odd = "return PlayerPathLib.CanExplorerShowHint(5), PlayerPathLib.ExplorerShowHint()";
+    assert_eq!(eval(&rt, odd), ["Nil", "Boolean(false)"]);
+    // Another path: false.
+    let m = PathInitialization { active_path: 2, path_xp: [0; 4], unlocked_paths: 0b1111, last_change_days: -1.0 };
+    units.apply(&AnyMessage::PathInitialization(m));
+    let none = "return PlayerPathLib.CanExplorerShowHint(), PlayerPathLib.ExplorerShowHint()";
+    assert_eq!(eval(&rt, none), ["Boolean(false)", "Boolean(false)"]);
 }

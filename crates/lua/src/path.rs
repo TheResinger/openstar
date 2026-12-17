@@ -18,12 +18,20 @@
 //! and `PathAction` (`FUN_1406f0780`) deploys it, then for a Scientist on foot sends 0x015F (scan) or 0x0180
 //! (`FUN_140571200`). The other paths' actions (`FUN_14056f9f0`) are not traced and send nothing.
 //!
-//! Not yet: the Explorer, Scientist, Settler and Soldier state, and the level caps and costs.
+//! The level natives (`GetPathLevelCap`, `GetUnlockedPathLevelCap`, `GetPathXPForLevel`, `GetPathXPForNextLevel`,
+//! `GetPathLevelData`) read `PathLevel.tbl` per path and the level rewards of `PathReward.tbl`; the Scientist's
+//! profiles (`ScientistAllGetScanBotProfiles`, `ScientistSetScanBotProfile`) are those the player has unlocked
+//! through those rewards (`FUN_1406f1910`); `SetScannerName` sends 0x068C.
+//!
+//! Not yet: `ExplorerApplyRelicSpell` (the explorer manager's relic spells, `DAT_140c65978 + 0xd0`) and the Settler
+//! hub natives (`GetSettlerHubValues`, `GetCurrentSettlerHubMission`, `GetCurrentSettlerInfrastructure`,
+//! `GetInfrastructureStatusForMission`), which need the settler hub manager (`DAT_140c65960`) and the world's
+//! settler regions (`FUN_1405744f0`, `world + 0x7150`).
 
 use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{
-    PathChangeResult, PathInitialization, PathUnlockResult, PathXp, ScanBotAction, ScanBotDismiss, ScanBotState,
-    ScanBotSummon, UnitPath,
+    PathChangeResult, PathInitialization, PathUnlockResult, PathXp, ScanBotAction, ScanBotDismiss, ScanBotName,
+    ScanBotState, ScanBotSummon, UnitPath,
 };
 
 use crate::host::CVar;
@@ -101,9 +109,54 @@ pub type ScanBotProfiles = std::collections::HashMap<u32, ScanBotProfileRow>;
 /// `PathLevel.tbl` per path (`pathTypeEnum`): `(pathXP, pathLevel)` in table order, which `FUN_140491d60` searches.
 pub type PathLevels = std::collections::HashMap<u32, Vec<(u32, u32)>>;
 
+/// A `PathReward.tbl` row, as the static path data (`DAT_140c65968`, built by `FUN_140490ae0`) keeps it: a path
+/// level's (type 0, under its `PathLevel.tbl` row's level), a mission's (1) or an episode's (2) rewards, and, for a
+/// nonzero `pathScientistScanBotProfileId`, the rewards that unlock that scanbot profile (`DAT_140c65968 + 0x130`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PathRewardRow {
+    /// `ID`.
+    pub id: u32,
+    /// `pathRewardTypeEnum` (`+0x04`): 0 a path level's, 1 a mission's, 2 an episode's.
+    pub reward_type: u32,
+    /// `objectId` (`+0x08`): the `PathLevel.tbl`, `PathMission.tbl` or `PathEpisode.tbl` row.
+    pub object_id: u32,
+    /// `spell4Id` (`+0x0c`).
+    pub spell: u32,
+    /// `item2Id` (`+0x10`).
+    pub item: u32,
+    /// `quest2Id` (`+0x14`).
+    pub quest: u32,
+    /// `characterTitleId` (`+0x18`).
+    pub title: u32,
+    /// `prerequisiteId` (`+0x1c`).
+    pub prerequisite: u32,
+    /// `count` (`+0x20`).
+    pub count: u32,
+    /// `pathScientistScanBotProfileId` (`+0x28`).
+    pub scanbot_profile: u32,
+    /// For a level reward, the `(pathTypeEnum, pathLevel)` of the `PathLevel.tbl` row `objectId` names; `None`
+    /// without the row.
+    pub level: Option<(u32, u32)>,
+}
+
+/// `PathReward.tbl` in table order.
+pub type PathRewards = Vec<PathRewardRow>;
+
+/// `GameFormula.tbl` 1114 (`0x45a`): `dataint0` is the path level cap without entitlement 10.
+const LOCKED_PATH_LEVEL_CAP_FORMULA: u32 = 0x45a;
+/// `GameFormula.tbl` 2365 (`0x93d`): `dataint0` is the Service Token cost of unlocking a path.
+const PATH_UNLOCK_COST_FORMULA: u32 = 0x93d;
+/// The `PathScientistScanBotProfile.tbl` row every Scientist has (`FUN_1406f1910`).
+const DEFAULT_SCANBOT_PROFILE: u32 = 1;
+
 /// `FUN_140491d60(path, xp)`: the row a binary search over the path's rows ends on, the last whose `pathXP` is at
-/// most `xp`; the first row when `xp` is below them all, none for a path with no rows.
+/// most `xp`; the first row when `xp` is below them all, none for a path with no rows. Its `pathLevel`.
 fn level_row(rows: &[(u32, u32)], xp: u32) -> Option<u32> {
+    level_entry(rows, xp).map(|r| r.1)
+}
+
+/// [`level_row`]'s row, `(pathXP, pathLevel)`.
+fn level_entry(rows: &[(u32, u32)], xp: u32) -> Option<(u32, u32)> {
     let n = rows.len();
     if n == 0 {
         return None;
@@ -122,7 +175,7 @@ fn level_row(rows: &[(u32, u32)], xp: u32) -> Option<u32> {
         hi = next_hi;
         span = next_hi - lo;
     }
-    Some(rows[lo.min(n - 1)].1)
+    Some(rows[lo.min(n - 1)])
 }
 
 impl Units {
@@ -136,6 +189,73 @@ impl Units {
     pub fn with_scanbot_profiles(mut self, profiles: ScanBotProfiles) -> Units {
         self.scanbot_profiles = profiles;
         self
+    }
+
+    /// The same store with these `PathReward.tbl` rows.
+    pub fn with_path_rewards(mut self, rewards: PathRewards) -> Units {
+        self.path_rewards = rewards;
+        self
+    }
+
+    /// `FUN_140491e30(path)`: the number of `PathLevel.tbl` rows the path has (the static data's per-path list at
+    /// `DAT_140c65968 + 0x50`), 0 for a path without rows.
+    pub fn path_level_cap(&self, path: u32) -> u32 {
+        self.path_levels.get(&path).map_or(0, |rows| rows.len() as u32)
+    }
+
+    /// `FUN_140491d60(path, xp)`: the path's `(pathXP, pathLevel)` row the XP lands on.
+    fn path_level_entry(&self, path: u32, xp: u32) -> Option<(u32, u32)> {
+        self.path_levels.get(&path).and_then(|rows| level_entry(rows, xp))
+    }
+
+    /// `FUN_140491cf0(levels, path, level)`: the path's row `level - 1` in table order, none for level 0.
+    fn path_level_at(&self, path: u32, level: u32) -> Option<(u32, u32)> {
+        let i = level.checked_sub(1)?;
+        self.path_levels.get(&path)?.get(i as usize).copied()
+    }
+
+    /// `FUN_14047c450(unit)` for the local player: the level of the active path's XP (`FUN_140491d60`), 1 without a
+    /// row; 1 for any other unit or without a manager.
+    fn unit_path_level(&self, unit: u32) -> u32 {
+        if self.player() != Some(unit) {
+            return 1;
+        }
+        let Some(p) = self.paths() else { return 1 };
+        let xp = p.xp.get(p.active as usize).copied().unwrap_or(0);
+        self.path_level_entry(p.active, xp).map_or(1, |r| r.1)
+    }
+
+    /// `FUN_1406f1b00(reward, unit)`: whether `unit` has earned the reward. A level reward (type 0) needs its
+    /// `PathLevel.tbl` row, the path's row at that level (`FUN_140491cf0`) of the unit's path (`unit + 0x3700`) and
+    /// the unit's level ([`Units::unit_path_level`]) at least the row's; a mission (1) or episode (2) reward needs the
+    /// local player and is [`Units::mission_reward_earned`] / [`Units::episode_reward_earned`].
+    fn path_reward_earned(&self, reward: &PathRewardRow, unit: u32) -> bool {
+        let unit_path = self.get(unit).map_or(NO_PATH, |u| u.path);
+        match reward.reward_type {
+            0 => {
+                let Some((path, level)) = reward.level else { return false };
+                let Some((_, at)) = self.path_level_at(path, level) else { return false };
+                path == unit_path && at <= self.unit_path_level(unit)
+            }
+            1 | 2 if self.player() != Some(unit) || self.paths().is_none() => false,
+            1 => self.mission_reward_earned(reward.object_id, unit_path),
+            2 => self.episode_reward_earned(reward.object_id, unit_path),
+            _ => false,
+        }
+    }
+
+    /// `FUN_1406f1910(profile)`: whether the local player has the `PathScientistScanBotProfile.tbl` row: it exists,
+    /// and is row 1 or has a `PathReward.tbl` row naming it (`DAT_140c65968 + 0x130`) that the player earned
+    /// ([`Units::path_reward_earned`] with the path manager's unit, vtable `+8`, taken to be the local player).
+    pub fn scanbot_profile_unlocked(&self, profile: u32) -> bool {
+        if !self.scanbot_profiles.contains_key(&profile) {
+            return false;
+        }
+        if profile == DEFAULT_SCANBOT_PROFILE {
+            return true;
+        }
+        let Some(player) = self.player() else { return false };
+        self.path_rewards.iter().filter(|r| r.scanbot_profile == profile).any(|r| self.path_reward_earned(r, player))
     }
 
     /// The path manager, `None` before 0x06BC.
@@ -269,6 +389,29 @@ impl Units {
                 ClientRequest::ScanBotSummon(ScanBotSummon { profile_id: profile, flag: true })
             });
         }
+    }
+
+    /// `PathAction2` (`FUN_1406f07c0`): with a path manager, a Scientist with no scanbot out toggles it
+    /// (`FUN_1405712a0`). The client then calls `FUN_1403984e0`, which only tests the player (living, not grounded,
+    /// not swimming, not on a unit of kind 7, then whether it is on one of kind 3: `FUN_14039e060`) and discards the
+    /// answer, so nothing else happens.
+    pub fn path_action2(&self, profile: u32) {
+        let Some(p) = self.paths() else { return };
+        if p.active == SCIENTIST && p.scanbot == 0 {
+            self.toggle_scanbot(profile);
+        }
+    }
+
+    /// `FUN_140398540(name)`, with a path manager: 0x068C with kind 0, the scanbot profile
+    /// (`path.scientistScanbotProfile`, `spec/protocol/0x068C-SetScannerName.md`) and the name's first 16 UTF-16
+    /// units.
+    pub fn set_scanner_name(&self, profile: u32, name: &str) {
+        if self.paths().is_none() {
+            return;
+        }
+        let units: Vec<u16> = name.encode_utf16().take(16).collect();
+        let m = ScanBotName { unknown_0: 0, profile_id: profile, name: openstar_wire::WString(units) };
+        self.push_request(ClientRequest::ScanBotName(m));
     }
 
     /// 0x01AA (`FUN_14056e610`): the active path's new total XP. Fires `UpdatePathXp(nGained, strText)` and, when
@@ -407,6 +550,94 @@ fn path_arg(args: &MultiValue, active: u32) -> i64 {
         Some(Value::Number(n)) => *n as i64,
         _ => i64::from(active),
     }
+}
+
+/// A path argument read as the client reads an optional one: `lua_tointeger` of argument 1 when it is given and not
+/// nil (numbers truncate, numeric strings convert, anything else is 0), else `active`.
+fn opt_path_arg(args: &MultiValue, active: u32) -> i64 {
+    match args.front() {
+        None | Some(Value::Nil) => i64::from(active),
+        v => i64::from(int_arg(v) as i32),
+    }
+}
+
+/// `PlayerPathLib.GetPathLevelData(nLevel[, ePath])` (`FUN_1406ee2c0`): the path's level row (`FUN_140491cf0`, the
+/// path's `PathLevel.tbl` row `nLevel - 1`; the path is argument 2, else the active one) as `{ nPathType, nLevel =
+/// pathLevel, nXp = pathXP, tRewards }`, with the rewards [`level_rewards`] lists; nil without a world, a local
+/// player, a manager or the row.
+fn path_level_data(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
+    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+    let Some(p) = u.paths().filter(|_| u.player().is_some()) else { return Ok(Value::Nil) };
+    let level = int_arg(args.front()) as i32 as u32;
+    let path = match args.get(1) {
+        None | Some(Value::Nil) => p.active,
+        v => int_arg(v) as i32 as u32,
+    };
+    let Some((xp, row_level)) = u.path_level_at(path, level) else { return Ok(Value::Nil) };
+    let t = lua.create_table()?;
+    t.set("nPathType", path as i32)?;
+    t.set("nLevel", row_level)?;
+    t.set("nXp", xp)?;
+    t.set("tRewards", level_rewards(lua, &u, path, level)?)?;
+    Ok(Value::Table(t))
+}
+
+/// `FUN_1406ee640(L, element + 8)`: the level's `PathReward.tbl` rows (type 0 whose `PathLevel.tbl` row is this
+/// path's at this level, in table order) as an array, empty without a world or a local player. A row whose
+/// prerequisite the player does not meet (`DAT_140c659a0` vtable `+0x18`) is left out; each other row adds, in
+/// this order:
+/// - for an item: `{ eType = 0, itemReward = Item, nCount = count or 1 }`;
+/// - for a spell: `{ eType = 1, splReward = Spell }` (`FUN_1403d3470`);
+/// - for a quest the client knows (`FUN_1405a8a40`): `{ eType = 3, queReward = Quest }` (`FUN_140663030`);
+/// - for a `CharacterTitle.tbl` row (`FUN_1401f1860`): `{ eType = 2, strTitleName }`, its text with the player as
+///   `self` (`FUN_1403ca5f0`);
+/// - for a `PathScientistScanBotProfile.tbl` row (`FUN_1402215c0`): `{ eType = 4, sbpReward }`, a
+///   `Game.ScientistScanBotProfile`.
+///
+/// **PROVISIONAL**: a prerequisite this crate cannot check counts as met; `itemReward` is left out for an item
+/// without an `Item2.tbl` row (what `FUN_140415c70` pushes for none is not traced).
+fn level_rewards(lua: &Lua, u: &Units, path: u32, level: u32) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(player) = u.player() else { return Ok(out) };
+    for r in u.path_rewards.iter().filter(|r| r.reward_type == 0 && r.level == Some((path, level))) {
+        if r.prerequisite != 0 && !u.check_prerequisite(player, r.prerequisite).unwrap_or(true) {
+            continue;
+        }
+        if r.item != 0 {
+            let e = lua.create_table()?;
+            e.set("eType", 0)?;
+            if crate::item::data(lua).items.contains_key(&r.item) {
+                e.set("itemReward", crate::item::LuaItem::Data(r.item))?;
+            }
+            e.set("nCount", if r.count != 0 { r.count } else { 1 })?;
+            out.raw_push(e)?;
+        }
+        if r.spell != 0 {
+            let e = lua.create_table()?;
+            e.set("eType", 1)?;
+            e.set("splReward", crate::buff::LuaSpell(r.spell))?;
+            out.raw_push(e)?;
+        }
+        if u.quest_known(r.quest) {
+            let e = lua.create_table()?;
+            e.set("eType", 3)?;
+            e.set("queReward", crate::quest::LuaQuest(r.quest))?;
+            out.raw_push(e)?;
+        }
+        if u.titles.borrow().rows.contains_key(&r.title) {
+            let e = lua.create_table()?;
+            e.set("eType", 2)?;
+            e.set("strTitleName", crate::character_title::title_text(lua, r.title))?;
+            out.raw_push(e)?;
+        }
+        if let Some(&row) = u.scanbot_profiles.get(&r.scanbot_profile) {
+            let e = lua.create_table()?;
+            e.set("eType", 4)?;
+            e.set("sbpReward", ScientistScanBotProfile { id: r.scanbot_profile, row })?;
+            out.raw_push(e)?;
+        }
+    }
+    Ok(out)
 }
 
 impl ApiModule for PlayerPathLib {
@@ -596,6 +827,134 @@ impl ApiModule for PlayerPathLib {
                 Ok(Some(u.pet_customization(0, 0).name))
             })?,
         )?;
+        // FUN_1406f09a0: `GetPathLevelCap([ePath])`, the path's number of `PathLevel.tbl` rows (FUN_140491e30; the
+        // path is argument 1 through `lua_tointeger`, else the active one); nil without a manager.
+        t.set(
+            "GetPathLevelCap",
+            lua.create_function(|lua, args: MultiValue| {
+                let Some(u) = units(lua) else { return Ok(None) };
+                let Some(p) = u.paths() else { return Ok(None) };
+                Ok(Some(u.path_level_cap(opt_path_arg(&args, p.active) as u32) as i32))
+            })?,
+        )?;
+        // FUN_1406f0a40: `GetUnlockedPathLevelCap([ePath])`: without entitlement 10 (FUN_1403d2140(world, 10)),
+        // GameFormula 1114 `dataint0` (1 without the row); with it, the path's cap (FUN_140491e30). nil without a
+        // manager or a world.
+        t.set(
+            "GetUnlockedPathLevelCap",
+            lua.create_function(|lua, args: MultiValue| {
+                let Some(u) = units(lua) else { return Ok(None) };
+                let Some(p) = u.paths() else { return Ok(None) };
+                let path = opt_path_arg(&args, p.active) as u32;
+                if u.entitlement_count(crate::player_info::LEVEL_CAP_ENTITLEMENT) == 0 {
+                    return Ok(Some(u.formulas().row(LOCKED_PATH_LEVEL_CAP_FORMULA).map_or(1, |r| r.ints[0] as i32)));
+                }
+                Ok(Some(u.path_level_cap(path) as i32))
+            })?,
+        )?;
+        // FUN_1406ee080 / FUN_1406ee180: `GetPathXPForLevel([ePath])`, the XP into the current level (the XP less
+        // the `pathXP` of the row it lands on, FUN_140491d60), and `GetPathXPForNextLevel([ePath])`, that level's span
+        // (the next row's `pathXP`, FUN_140491cf0 at `pathLevel + 1`, less the row's; 0 without a next row). The XP
+        // is 0 for a path outside 0..3; 1 without a world, a local player, a manager or a row.
+        for (name, next) in [("GetPathXPForLevel", false), ("GetPathXPForNextLevel", true)] {
+            t.set(
+                name,
+                lua.create_function(move |lua, args: MultiValue| {
+                    let Some(u) = units(lua) else { return Ok(1) };
+                    let Some(p) = u.paths().filter(|_| u.player().is_some()) else { return Ok(1) };
+                    let path = opt_path_arg(&args, p.active) as i32;
+                    let xp = usize::try_from(path).ok().and_then(|i| p.xp.get(i).copied()).unwrap_or(0);
+                    let Some((row_xp, level)) = u.path_level_entry(path as u32, xp) else { return Ok(1) };
+                    if !next {
+                        return Ok(i64::from(xp as i32 - row_xp as i32));
+                    }
+                    Ok(u.path_level_at(path as u32, level.wrapping_add(1))
+                        .map_or(0, |(next_xp, _)| i64::from(next_xp as i32 - row_xp as i32)))
+                })?,
+            )?;
+        }
+        // FUN_1406ee2c0: `GetPathLevelData(nLevel[, ePath])`.
+        t.set("GetPathLevelData", lua.create_function(path_level_data)?)?;
+        // FUN_1406f1310: a `Game.Money` of GameFormula 2365 `dataint0` (0 without the row) Service Tokens (money
+        // type 15, account currency 9); no value without a manager. The client reads the row once and keeps it.
+        t.set(
+            "GetPathUnlockCost",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|u| u.paths().is_some()) else { return Ok(MultiValue::new()) };
+                let cost = u.formulas().row(PATH_UNLOCK_COST_FORMULA).map_or(0, |r| r.ints[0] as i32);
+                let money = crate::money::Money::account(SERVICE_TOKENS, i64::from(cost));
+                Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(money)?)]))
+            })?,
+        )?;
+        // FUN_1406ef2b0: for a Scientist with a world player, a `Game.ScientistScanBotProfile` of each
+        // `PathScientistScanBotProfile.tbl` row the player has (FUN_1406f1910), in table order; an empty table
+        // otherwise. PROVISIONAL: table order is taken to be `ID` order.
+        t.set(
+            "ScientistAllGetScanBotProfiles",
+            lua.create_function(|lua, ()| {
+                let t = lua.create_table()?;
+                let Some(u) = scientist(lua) else { return Ok(t) };
+                let mut ids: Vec<u32> = u.scanbot_profiles.keys().copied().collect();
+                ids.sort_unstable();
+                for id in ids {
+                    if u.scanbot_profile_unlocked(id) {
+                        let row = u.scanbot_profiles[&id];
+                        t.raw_push(lua.create_userdata(ScientistScanBotProfile { id, row })?)?;
+                    }
+                }
+                Ok(t)
+            })?,
+        )?;
+        // FUN_1406ef4d0: `ScientistSetScanBotProfile(sbpProfile)`, for a Scientist with a world player: a profile the
+        // player has (FUN_1406f1910) becomes `path.scientistScanbotProfile` (FUN_1405711b0).
+        t.set(
+            "ScientistSetScanBotProfile",
+            lua.create_function(|lua, args: MultiValue| {
+                let Some(u) = scientist(lua) else { return Ok(()) };
+                let Some(Value::UserData(ud)) = args.front() else { return Ok(()) };
+                let Ok(profile) = ud.borrow::<ScientistScanBotProfile>().map(|p| p.id) else { return Ok(()) };
+                if u.scanbot_profile_unlocked(profile) {
+                    let value = CVar::Number(f64::from(profile));
+                    crate::host::host(lua).cvars.borrow_mut().insert(crate::cvars::SCANBOT_PROFILE.to_string(), value);
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_1406f0800: `SetScannerName(strName)`, with a manager, a world and the Scientist path: argument 1 as
+        // `lua_tostring` reads it, sent with 0x068C (FUN_140398540). PROVISIONAL: an argument that is neither a string
+        // nor a number (no name) sends nothing.
+        t.set(
+            "SetScannerName",
+            lua.create_function(|lua, args: MultiValue| {
+                let Some(u) = units(lua).filter(|u| u.paths().is_some_and(|p| p.active == SCIENTIST)) else {
+                    return Ok(());
+                };
+                let name = match args.front() {
+                    Some(Value::String(s)) => s.to_string_lossy().to_string(),
+                    Some(v @ (Value::Integer(_) | Value::Number(_))) => {
+                        lua.coerce_string(v.clone())?.map_or_else(String::new, |s| s.to_string_lossy().to_string())
+                    }
+                    _ => return Ok(()),
+                };
+                u.set_scanner_name(scanbot_profile(lua), &name);
+                Ok(())
+            })?,
+        )?;
+        // FUN_1406f07c0: with a path manager and a world, `Units::path_action2`.
+        t.set(
+            "PathAction2",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.path_action2(scanbot_profile(lua));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_1406ee560: `GetPathEpisodeForZone([ePath])`.
+        t.set("GetPathEpisodeForZone", lua.create_function(crate::path_episode::path_episode_for_zone)?)?;
+        // FUN_1406ef590 / FUN_1406ef710: the explorer's node hint.
+        t.set("CanExplorerShowHint", lua.create_function(crate::path_episode::can_explorer_show_hint)?)?;
+        t.set("ExplorerShowHint", lua.create_function(crate::path_episode::explorer_show_hint)?)?;
         // FUN_1406eda40: the current episode (`mgr + 0x58`), nil without a world player, manager or episode.
         t.set("GetCurrentEpisode", lua.create_function(|lua, ()| Ok(crate::path_episode::current_episode(lua)))?)?;
         // FUN_1406edaa0: `GetEpisodes([ePath])`, the path's episodes the player has under way.

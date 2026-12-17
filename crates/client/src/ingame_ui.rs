@@ -409,6 +409,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::ScanBotDismiss(m) => net.send(&m),
         ClientRequest::ScanBotSummon(m) => net.send(&m),
         ClientRequest::ScanBotAction(m) => net.send(&m),
+        ClientRequest::ScanBotName(m) => net.send(&m),
         ClientRequest::SupportStuck(m) => net.send(&m),
         ClientRequest::LeaveGame(m) => net.send(&m),
         ClientRequest::MatchVoteSurrenderInitiate(m) => net.send(&m),
