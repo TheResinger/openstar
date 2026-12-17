@@ -39,8 +39,11 @@
 //! chosen, what happens when the target lookup finds nothing, and the arrow's later updates are not modelled;
 //! nothing draws it yet.
 //!
+//! `GetTimeRemaining`, `AcceptSharedChallenge` / `RejectSharedChallenge` (0x00C5 actions 14 / 15) and
+//! `GetRewardTrackInfo` are documented on their functions below.
+//!
 //! **PROVISIONAL / not built:** the display tier's later changes
-//! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge messages, the other `ChallengesLib`
+//! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge offers, the other `ChallengesLib`
 //! natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +59,10 @@ use crate::unit::{units, ClientRequest, Units};
 pub const ACTION_ACTIVATE: u8 = 1;
 /// 0x00C5's `action` for `AbandonChallenge`.
 pub const ACTION_ABANDON: u8 = 2;
+/// 0x00C5's `action` for `AcceptSharedChallenge` (`FUN_140711ea0`).
+pub const ACTION_ACCEPT_SHARED: u8 = 14;
+/// 0x00C5's `action` for `RejectSharedChallenge` (`FUN_140711f10`).
+pub const ACTION_REJECT_SHARED: u8 = 15;
 
 /// `GameLib.CodeEnumGenericError` 0x39, raised by `ActivateChallenge` with no living player (`FUN_140710c10`).
 pub const ACTIVATE_DEAD_ERROR: i64 = 0x39;
@@ -509,6 +516,16 @@ impl ApiModule for ChallengesLib {
             })?,
         )?;
         t.set(
+            "GetTimeRemaining",
+            lua.create_function(|lua, (id, flags): (Value, Value)| {
+                let (id, flags) = (crate::quest_log::number_arg(&id), crate::quest_log::number_arg(&flags) as u8);
+                Ok(units(lua).map_or(0.0, |u| time_remaining(&u, id, flags)))
+            })?,
+        )?;
+        t.set("AcceptSharedChallenge", lua.create_function(|lua, args: MultiValue| shared_answer(lua, args, ACTION_ACCEPT_SHARED))?)?;
+        t.set("RejectSharedChallenge", lua.create_function(|lua, args: MultiValue| shared_answer(lua, args, ACTION_REJECT_SHARED))?)?;
+        t.set("GetRewardTrackInfo", lua.create_function(|lua, ()| reward_track_info(lua))?)?;
+        t.set(
             "ShowHintArrow",
             lua.create_function(|lua, id: Value| {
                 let id = crate::costume::int_arg(lua, id, 0, "ShowHintArrow")? as u32;
@@ -544,6 +561,85 @@ fn reward_track_points(u: &Units, kind: i32) -> u32 {
     };
     let (property, object) = REWARD_TRACK_POINTS_PROPERTY;
     (u.reward_property_float(property, object) * points as f32) as i64 as u32
+}
+
+/// `GetTimeRemaining(nId, eTimerFlags)` (`FUN_140710e00` -> `FUN_14048dd20`): the seconds left of the first of the
+/// entry's timers that is both running and asked for: the run (`is_activated`, flag 2, `+0x3c`), the cooldown
+/// (`is_in_cooldown`, flag 4, `+0x44`), the out-of-area grace (`left_area_flag`, flag 8, `+0x4c`); 0 for none and for
+/// an id without an entry. The flags are read as a byte.
+fn time_remaining(u: &Units, id: u32, flags: u8) -> f32 {
+    let c = u.challenges();
+    let Some(e) = c.get(id) else { return 0.0 };
+    let deadline = if e.is_activated && flags & 2 != 0 {
+        e.active_time_remaining_ms
+    } else if e.is_in_cooldown && flags & 4 != 0 {
+        e.cooldown_remaining_ms
+    } else if e.left_area_flag && flags & 8 != 0 {
+        e.left_area_remaining_ms
+    } else {
+        return 0.0;
+    };
+    seconds_left(deadline, u.clock())
+}
+
+/// `AcceptSharedChallenge(nId)` / `RejectSharedChallenge(nId)` (`FUN_140711ea0` / `FUN_140711f10`): with a first
+/// argument that is not nil and a non-zero integer value (`lua_tointeger`, `FUN_140056d60`), 0x00C5 `{ id, action,
+/// aux_param: 0 }` with action 14 / 15. Nothing is checked and nothing returned.
+fn shared_answer(lua: &Lua, args: MultiValue, action: u8) -> mlua::Result<()> {
+    let id = match args.into_iter().next() {
+        Some(Value::Nil) | None => return Ok(()),
+        Some(v) => crate::quest_log::number_arg(&v),
+    };
+    if id == 0 {
+        return Ok(());
+    }
+    if let Some(u) = units(lua) {
+        // The id goes out in 14 bits, as `challenge_action`'s does.
+        u.push_request(ClientRequest::ChallengeAction(ChallengeActionRequest {
+            challenge_id: (id & 0x3fff) as u16,
+            action,
+            aux_param: 0,
+        }));
+    }
+    Ok(())
+}
+
+/// `GetRewardTrackInfo()` (`FUN_140711220`): `{ tBase, tFinal, tBonuses }` for the Bronze, Silver and Gold tiers.
+/// `tBase.nBronze/nSilver/nGold` are the running sums of the points of types 0, 1 and 2 (`FUN_14079d2f0`, as
+/// `GetRewardTrackPoints`); `tFinal`'s are the running sums of each type's points times the `(4, 3)` reward property,
+/// each truncated on its own. `tBonuses` (`fSignature`, the property's modifiers of owner type 6; `fLoyalty`, those of
+/// owner type 5 and id 0x2c) is set only when one of the two is not about 0 (`FUN_1403abb90`'s modifier list).
+/// **PROVISIONAL:** the modifier breakdowns are not modelled (`reward_property`), so `tBonuses` is never set.
+fn reward_track_info(lua: &Lua) -> mlua::Result<Table> {
+    let (base, scaled) = match units(lua) {
+        Some(u) => {
+            let (property, object) = REWARD_TRACK_POINTS_PROPERTY;
+            let m = u.reward_property_float(property, object);
+            let mut base = [0u32; 3];
+            let mut scaled = [0u32; 3];
+            let (mut b, mut f) = (0u32, 0u32);
+            for kind in 0..3 {
+                let points = u.formulas().int(REWARD_TRACK_POINTS_FORMULA, kind, 0);
+                b = b.wrapping_add(points);
+                f = f.wrapping_add((points as f32 * m) as i64 as u32);
+                base[kind] = b;
+                scaled[kind] = f;
+            }
+            (base, scaled)
+        }
+        None => ([0; 3], [0; 3]),
+    };
+    let tiers = |v: [u32; 3]| -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("nBronze", v[0])?;
+        t.set("nSilver", v[1])?;
+        t.set("nGold", v[2])?;
+        Ok(t)
+    };
+    let t = lua.create_table()?;
+    t.set("tFinal", tiers(scaled)?)?;
+    t.set("tBase", tiers(base)?)?;
+    Ok(t)
 }
 
 /// `ActivateChallenge` / `AbandonChallenge` (`FUN_140710c10` / `FUN_140710d60`): 0x00C5 with `action` for the id on
