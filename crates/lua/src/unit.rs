@@ -312,6 +312,12 @@ pub struct Units {
     pub(crate) pvp_cooldown_until: Cell<u32>,
     /// `world + 0x1c00`: the reward properties (`reward_property`).
     pub(crate) reward_properties: RefCell<crate::reward_property::RewardPropertyMap>,
+    /// The reward properties' modifier lists (`node + 0x38`, `reward_property`).
+    pub(crate) reward_modifiers: RefCell<crate::reward_property::RewardModifierMap>,
+    /// The account's privilege restriction end times (`mgr + 0x1e8`, 0x0971, `privilege`).
+    pub(crate) privilege_restrictions: Cell<[Option<crate::privilege::Restriction>; crate::privilege::PRIVILEGES]>,
+    /// `TargetMarker.tbl` in row order (`group`).
+    pub(crate) target_markers: Vec<crate::target_marker::TargetMarkerRow>,
     /// `GetErrorCategories`'s categories (`bug_report`).
     pub(crate) bug_categories: Vec<crate::bug_report::BugCategory>,
     /// `TicketCategory.tbl` / `TicketSubCategory.tbl` (`bug_report`).
@@ -604,6 +610,8 @@ pub enum ClientRequest {
     GroupSetLootRules(openstar_wire::GroupSetLootRules),
     /// 0x0428, from `GroupLib.Kick` (`FUN_140742b40`).
     GroupKick(openstar_wire::GroupKick),
+    /// 0x0432, from `GameLib.ClearAllTargetMarkers` (`FUN_140701950` -> `FUN_1406020b0`).
+    GroupSetTargetMarker(openstar_wire::GroupSetTargetMarker),
     /// 0x0446, from `GroupLib.Promote` (`FUN_140742bd0`).
     GroupPromote(openstar_wire::GroupPromote),
     /// 0x042B, from `GroupLib.LeaveGroup` (`FUN_140743070`).
@@ -777,6 +785,9 @@ impl Units {
             zone: RefCell::default(),
             pvp_cooldown_until: Cell::new(0),
             reward_properties: RefCell::default(),
+            reward_modifiers: RefCell::default(),
+            privilege_restrictions: Cell::new([None; crate::privilege::PRIVILEGES]),
+            target_markers: Vec::new(),
             bug_categories: Vec::new(),
             ticket_tables: Default::default(),
             tutorial_layouts: Vec::new(),

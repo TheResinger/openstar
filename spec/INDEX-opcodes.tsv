@@ -1088,7 +1088,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x096E	2414	DailyLoginRewardState	S2C	derived	2	28			FUN_140080810	FUN_140005540		GetDailyLoginRewardsAvailable(0),GetPremiumLockboxKeyInfo(0)	protocol/0x096E-DailyLoginRewardState.md	protocol/_STORE.md	Resolve 2 unproven/unknown field(s) via FUN_140005540
 0x096F	2415		S2C	unreversed	0	4			FUN_14007ab50					protocol/_STORE.md	Decompile read=FUN_14007ab50
 0x0970	2416	AccountOperationResults	S2C	derived	0	8			FUN_14007a040				protocol/0x0970-AccountOperationResults.md	protocol/_STORE.md	Verify against a real-client capture
-0x0971	2417		S2C	unreversed	0	8			FUN_1400808d0					protocol/_STORE.md	Decompile read=FUN_1400808d0
+0x0971	2417	AccountPrivilegeRestrictionUpdate	S2C	derived	0	8			FUN_1400808d0	FUN_140007180		IsPrivilegeRestricted(1)	protocol/0x0971-AccountPrivilegeRestrictionUpdate.md	protocol/_STORE.md	Verify against a real-client capture
 0x0972	2418	AccountSupportTicketResult	S2C	derived	0	4			FUN_1400807f0	FUN_140402ec0			protocol/0x0972-AccountSupportTicketResult.md	protocol/_LEVEL-1-20-MISSING.md,protocol/_STORE.md	Verify against a real-client capture
 0x0973	2419	AccountEntitlementUpdate	S2C	derived	0	8			FUN_14007a040				protocol/0x0973-AccountEntitlementUpdate.md	protocol/_BANK.md,protocol/_STORE.md	Verify against a real-client capture
 0x0974	2420	AccountItemCooldownUpdate	S2C	derived	0	8			FUN_14007a040				protocol/0x0974-AccountItemCooldownUpdate.md	protocol/_STORE.md,protocol/_STRUCTS.md	Verify against a real-client capture

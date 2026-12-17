@@ -519,7 +519,39 @@ impl ItemInstance {
     }
 }
 
+/// The scan mask bits of `FUN_1403ac840(world + 0xa0, mask, item)` and the container each counts: the world's
+/// containers are 0x18 bytes apart from `+0xa0` in the order of [`LOOKUP_LOCATIONS`] (locations 0, 1, 2, 10, 5, 8,
+/// 9; the inventory at `+0xb8` and the realm bank at `+0xe8` agree).
+const SCAN_MASK_LOCATIONS: [(u32, u16); 7] =
+    [(0x1, 0), (0x2, 1), (0x4, 2), (0x400, 10), (0x20, 5), (0x100, 8), (0x200, 9)];
+/// The mask bits that also add the supply satchel's count of the item's material.
+const SCAN_MASK_SATCHEL: u32 = 0x42;
+
 impl Units {
+    /// `FUN_1403ac840`: the count of item `item_id` in the containers `mask` names ([`SCAN_MASK_LOCATIONS`]), an
+    /// item counting its stack (1 when that is 0), plus, for any of the bits 0x42, the supply satchel's count of
+    /// the item's tradeskill material (its record's `+0x1c8`, [`Units::material_of`]; none adds 0).
+    pub fn item_count(&self, mask: u32, item_id: u32) -> u32 {
+        let locations: Vec<u16> =
+            SCAN_MASK_LOCATIONS.iter().filter(|&&(bit, _)| mask & bit != 0).map(|&(_, l)| l).collect();
+        let held: u32 = self
+            .inventory
+            .borrow()
+            .values()
+            .filter(|i| i.item_id == item_id && locations.contains(&i.location))
+            .map(|i| i.stack_count.max(1))
+            .sum();
+        let satchel = if mask & SCAN_MASK_SATCHEL != 0 {
+            match self.material_of(item_id) {
+                0 => 0,
+                material => self.satchel_count(material),
+            }
+        } else {
+            0
+        };
+        held.wrapping_add(satchel)
+    }
+
     /// The local player's items, by guid order.
     pub fn items(&self) -> Vec<ItemInstance> {
         let mut v: Vec<ItemInstance> = self.inventory.borrow().values().copied().collect();

@@ -9,11 +9,11 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **955** | **84.1%** (`verified`: 260, `derived`: 690, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 331, `S2C`: 624 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **861** | 90.2% of specs fully named |
+| Specified (`spec/protocol/0x*.md`) | **956** | **84.2%** (`verified`: 260, `derived`: 691, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 331, `S2C`: 625 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **862** | 90.2% of specs fully named |
 | Specs with remaining `[unproven]` / `unknown_` fields | **94** | listed below |
-| **Not yet specified** | **180** | **82** with a known world handler, sender or Lua binding; 98 other |
+| **Not yet specified** | **179** | **82** with a known world handler, sender or Lua binding; 97 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **36** | |
 
@@ -282,7 +282,7 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x0932` | `S2C` | 8 | `FUN_14007a040` | `FUN_1403d90d0`, `FUN_14045ad90` | - | - |
 | `0x0939` | `S2C` | 24 | `FUN_140097ee0` | `FUN_1403d90d0`, `FUN_1404835c0`, `FUN_14034bdd0`, `FUN_14045b030`, `FUN_14045b790` | - | - |
 
-### B. Other Registered Opcodes (98)
+### B. Other Registered Opcodes (97)
 
 Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; each has its codec entry points from the registry.
 
@@ -367,7 +367,6 @@ Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; ea
 | `0x096B` | `S2C` | 16 | - | - | `FUN_1400a0350` | Decompile read=FUN_1400a0350 |
 | `0x096C` | `S2C` | 16 | - | - | `FUN_140098280` | Decompile read=FUN_140098280 |
 | `0x096F` | `S2C` | 4 | - | - | `FUN_14007ab50` | Decompile read=FUN_14007ab50 |
-| `0x0971` | `S2C` | 8 | - | - | `FUN_1400808d0` | Decompile read=FUN_1400808d0 |
 | `0x0978` | `S2C` | 16 | - | - | `FUN_1400a0160` | Decompile read=FUN_1400a0160 |
 | `0x097A` | `S2C` | 16 | - | - | `FUN_1400a0210` | Decompile read=FUN_1400a0210 |
 | `0x097B` | `S2C` | 4 | - | - | `FUN_1400804e0` | Decompile read=FUN_1400804e0 |

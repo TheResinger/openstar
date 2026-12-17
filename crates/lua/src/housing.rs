@@ -419,12 +419,11 @@ pub fn decor_hook_type(hook_type: u32) -> u32 {
     }
 }
 
-/// `FUN_1403ac840(inventory, 2, item)`: the stack counts of the items with that id in the inventory (location 1),
-/// each at least 1. **PROVISIONAL**: flag 2 also adds the item's virtual count (item def `+0x1c8`), which is not
-/// kept.
+/// `FUN_1403ac840(inventory, 2, item)` ([`Units::item_count`]): the stack counts of the items with that id in the
+/// inventory (location 1), each at least 1, and the supply satchel's count of the item's material (bit 2 is one of
+/// the satchel bits 0x42).
 fn inventory_count(u: &Units, item: u32) -> u32 {
-    let held = u.items().into_iter().filter(|i| i.location == crate::item::INVENTORY_LOCATION && i.item_id == item);
-    held.map(|i| i.stack_count.max(1)).sum()
+    u.item_count(2, item)
 }
 
 /// The prerequisite check on the player. **PROVISIONAL**: with no player, or a condition `crate::prerequisite`
@@ -699,7 +698,7 @@ const PLAYER_UNIT_KIND: u32 = 20;
 const RANDOM_LIST_INTERVAL_MS: u32 = 1000;
 
 /// One neighbor as `FUN_1404b4e40` gives it to `GetNeighborList`.
-fn neighbor_table(lua: &Lua, u: &Units, n: &Neighbor) -> mlua::Result<Table> {
+pub(crate) fn neighbor_table(lua: &Lua, u: &Units, n: &Neighbor) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("nId", n.local_id)?;
     if !n.loaded {

@@ -25479,23 +25479,27 @@
     {
       "opcode": 2417,
       "opcode_hex": "0x0971",
-      "spec_name": "",
+      "spec_name": "AccountPrivilegeRestrictionUpdate",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 8,
       "size_fn": "",
       "write_fn": "",
       "read_fn": "FUN_1400808d0",
-      "world_handlers": [],
+      "world_handlers": [
+        "FUN_140007180"
+      ],
       "world_senders": [],
-      "lua_bindings": [],
-      "spec_file": "",
+      "lua_bindings": [
+        "IsPrivilegeRestricted(1)"
+      ],
+      "spec_file": "protocol/0x0971-AccountPrivilegeRestrictionUpdate.md",
       "topic_docs": [
         "protocol/_STORE.md"
       ],
-      "provenance_next_step": "Decompile read=FUN_1400808d0"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 2418,

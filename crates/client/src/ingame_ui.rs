@@ -367,6 +367,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::GroupInvite(m) => net.send(&m),
         ClientRequest::GroupSetLootRules(m) => net.send(&m),
         ClientRequest::GroupKick(m) => net.send(&m),
+        ClientRequest::GroupSetTargetMarker(m) => net.send(&m),
         ClientRequest::GroupPromote(m) => net.send(&m),
         ClientRequest::GroupLeave(m) => net.send(&m),
         ClientRequest::GroupSetMemberFlags(m) => net.send(&m),

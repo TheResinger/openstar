@@ -662,7 +662,7 @@ const MEMBER_FLAG_NAMES: [&str; 15] = [
 ///
 /// PROVISIONAL: the client sets `+0x68` when the group is joined; whether member adds and removes later move it
 /// is not traced, so it is found again from `me` on each call.
-fn member_at(g: &Group, me: Option<Identity>, n: i64) -> Option<(&Group, &Member, i64)> {
+pub(crate) fn member_at(g: &Group, me: Option<Identity>, n: i64) -> Option<(&Group, &Member, i64)> {
     let n_u = usize::try_from(n).ok().filter(|&n| n < g.members.len())?;
     let own = me.map_or(0, |me| g.find(me).unwrap_or_else(|i| i));
     let slot = match n_u {

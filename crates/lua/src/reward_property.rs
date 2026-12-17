@@ -40,7 +40,20 @@
 //! `nObjectId` added. `GetRewardPropertyName(type = 40)` (`FUN_1404e7a00`) is the `RewardProperty.tbl` row's
 //! `localizedTextId` text, nil without a row.
 //!
-//! **PROVISIONAL / not modelled:** the modifier breakdowns (so `tModifiers` is always empty; the client lists
+//! `GameLib.HasXPBonus()` (`FUN_1407088f0`) is true when the stored property `(1, 0)` (`FUN_1403abb90`, the node's
+//! value at `+0x28`) has a modifier (16-byte records at `+0x10`, count `+0x18`) whose owner type (first u32) is 3;
+//! 0x092C replaces a property's modifier list with each upsert, and they are kept for this
+//! ([`Units::reward_property_modifiers`]).
+//!
+//! `GameLib.GetXpBonusData(eType)` (`FUN_1406f88c0`) looks the argument up in a static table of 32 records of
+//! 0x4c bytes (`DAT_140c65c50`, key at `+0x00`, then six `{ eType, nXp, fBonus }` triples from `+0x04`), and for a
+//! match returns `{ [1..6] = { eType, nXp, fBonus } }` (`fBonus` the stored integer as a float). Without an argument,
+//! for 0, and when no record matches it returns `{ [0] = {} }`. Nothing in the binary writes the table (Ghidra finds
+//! only this function's reads of `0x140c65c50` / `0x140c65c54`, and the `.bss` is zero), so every key is 0 and the
+//! answer is always `{ [0] = {} }`. **PROVISIONAL**: a writer through a computed address would not show as a
+//! reference.
+//!
+//! **PROVISIONAL / not modelled:** the modifier breakdowns in `tModifiers` (always empty; the client lists
 //! `{ eOwnerType, nOwnerId, nValue }` per modifier), the deferred `UpdateRewardProperties(tChanged)` event
 //! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
 //! (`*(DAT_140c635f0 + 0x15d0)`), which 0x096F sets (`spec/protocol/_STORE.md`); that message has no spec yet, so
@@ -49,7 +62,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, Table};
-use openstar_wire::{AnyMessage, RewardProperties};
+use openstar_wire::{AnyMessage, RewardProperties, RewardPropertyModifier};
 
 use crate::unit::{units, Units};
 
@@ -68,6 +81,14 @@ const OMNIBIT_CAP_FORMULA: u32 = 0x4e3;
 
 /// The stored properties: `(property_id, object_id)` to `(value_type, value)`.
 pub type RewardPropertyMap = BTreeMap<(u32, u32), (u8, u32)>;
+
+/// The stored properties' modifier lists (`node + 0x38`, count `+0x40`), by `(property_id, object_id)`.
+pub type RewardModifierMap = BTreeMap<(u32, u32), Vec<RewardPropertyModifier>>;
+
+/// `RewardProperty.tbl` 1, the XP multiplier `HasXPBonus` reads.
+pub const XP_MULTIPLIER: u32 = 1;
+/// The modifier owner type `HasXPBonus` looks for (`FUN_1407088f0`).
+const XP_BONUS_OWNER_TYPE: u8 = 3;
 
 /// A `RewardPropertyPremiumModifier.tbl` row.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -198,9 +219,25 @@ impl Units {
     /// 0x092C (`FUN_1403ab820`): upserts every entry.
     fn reward_properties_update(&self, m: &RewardProperties) {
         let mut props = self.reward_properties.borrow_mut();
+        let mut modifiers = self.reward_modifiers.borrow_mut();
         for e in &m.entries {
-            props.insert((u32::from(e.property_id), e.object_id), (e.value_type, e.value));
+            let key = (u32::from(e.property_id), e.object_id);
+            props.insert(key, (e.value_type, e.value));
+            modifiers.insert(key, e.modifiers.clone());
         }
+    }
+
+    /// A stored property's modifier list (`FUN_1403abb90`'s node `+0x10` / `+0x18`); empty when not stored.
+    pub fn reward_property_modifiers(&self, property: u32, object: u32) -> Vec<RewardPropertyModifier> {
+        self.reward_modifiers.borrow().get(&(property, object)).cloned().unwrap_or_default()
+    }
+
+    /// `FUN_1407088f0`: property `(1, 0)` has a modifier of owner type 3.
+    pub fn has_xp_bonus(&self) -> bool {
+        self.reward_modifiers
+            .borrow()
+            .get(&(XP_MULTIPLIER, 0))
+            .is_some_and(|m| m.iter().any(|m| m.owner_type == XP_BONUS_OWNER_TYPE))
     }
 
     /// `FUN_1403ac060`: the property as a float, 1.0 when absent or not of a float type.
@@ -374,6 +411,21 @@ pub(crate) fn add_reward_property_natives(lua: &Lua, t: &Table) -> mlua::Result<
             let t = lua.create_table()?;
             t.set("nWeeklyBonusMax", units(lua).map_or(0, |u| u.omnibit_weekly_max()))?;
             t.set("nWeeklyBonusEarned", 0)?;
+            Ok(t)
+        })?,
+    )?;
+    // FUN_1407088f0 (module docs); false with no store attached.
+    t.set("HasXPBonus", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.has_xp_bonus())))?)?;
+    // FUN_1406f88c0 (module docs): the static table is never filled, so every call gives `{ [0] = {} }`. The
+    // argument is still read as an integer when given (`FUN_140056d60`).
+    t.set(
+        "GetXpBonusData",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            if let Some(v) = args.into_iter().next().filter(|v| !v.is_nil()) {
+                crate::chat::check_integer(&v, 1, "GetXpBonusData")?;
+            }
+            let t = lua.create_table()?;
+            t.raw_set(0, lua.create_table()?)?;
             Ok(t)
         })?,
     )?;
