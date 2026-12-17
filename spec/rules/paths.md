@@ -452,13 +452,18 @@ With `nearest` set the list is then sorted (`FUN_1401c3280`) by `FUN_14056c1e0`,
 ### 2.1 Settler Hubs, Avenues & Supply Satchel Resources `[code][table][lua]`
 
 - **`PathSettlerHub.tbl` (`96` rows) & Avenue Totals (`0x08B7`, `FUN_1406ef8d0`):**
-  - Every Settler Hub defines three avenues (`arAvenues[1..3]` in `PlayerPathLib.GetSettlerHubValues(pmMission)` `FUN_1406ef8d0`):
-    - Index `0`: **Economy** (default localized label `0x20928` if `localizedTextIdAvenueName00 == 0`, max `maxAvenueValue00`).
-    - Index `1`: **Security** (`0x20929`, max `maxAvenueValue01`).
-    - Index `2`: **Quality of Life** (`0x2092a`, max `maxAvenueValue02`) `[code][table][lua]`.
-  - S2C [0x08B7-PathMessage08B7.md](../protocol/0x08B7-PathMessage08B7.md) (`FUN_140611eb0`) updates the hub's current `u32[3]` avenue totals (`hub + 0x60..0x68`), clamped to `maxAvenueValue00..02` in `GetSettlerHubValues`, and fires `SettlerHubUpdated()` (rendered in `BuildMap.lua`) `[code][lua]`.
+  - Columns (offsets in the row, `hub + 0x08`): `ID` `+0x00`, `maxAvenueEconomy/Security/QualityOfLife` `+0x04/+0x08/+0x0C`, `localizedTextIdEconomy/Security/QualityOfLife` `+0x10/+0x14/+0x18`, `worldZoneId` `+0x1C`, `missionCount` `+0x20`, `flags` `+0x24`, `item2IdResource00..02` `+0x28..+0x30`, `publicEventObjectiveIdResource00..02` `+0x34..+0x3C`, then the map-resource locations and `localizedTextIdRewardNotify` (column names verified against the shipped table) `[code][table]`.
+  - The settler hub manager (`DAT_140c65960`, `FUN_1404931c0`) keeps a hub per row, by ID (`+0x30`, `FUN_140432960`) and by `worldZoneId` (`+0x50`). A hub's missions (`hub + 0x70`, `FUN_140494f70`) are the `PathMission.tbl` rows whose `objectId` is the hub ID, of type `0x13` (Settler Hub), then `0x1B`, then `0x15`, from the static path data's `(missionType, objectId)` multimap (`DAT_140c65968 + 0x110`); within a type the order is **PROVISIONAL** (ID order). Its infrastructures (`hub + 0x38`) are the `PathSettlerInfrastructure.tbl` objects naming it as `pathSettlerHubId00` or `01`, in table order `[code][table]`.
+  - Every hub has three avenues (`arAvenues[1..3]` in `PlayerPathLib.GetSettlerHubValues([pmMission])`, `FUN_1406ef8d0`): `strName` is always the static text `0x20928` / `0x20929` / `0x2092A` (**Economy**, **Security**, **Quality of Life**; table `0x140b72540`), with no fallback; `strImprovement` is the row's `localizedTextIdEconomy/Security/QualityOfLife` text; `nMax` the row's `maxAvenue*`; `nValue = min(hub + 0x60 + 4i, nMax)` (unsigned) `[code][table][lua]`.
+  - S2C [0x08B7-PathMessage08B7.md](../protocol/0x08B7-PathMessage08B7.md) (`FUN_140611eb0`) writes the hub's current `u32[3]` avenue totals (`hub + 0x60..0x68`, 0 until then; an unknown hub is ignored) and fires `SettlerHubUpdated()` (rendered in `BuildMap.lua`) `[code][lua]`.
+  - `GetSettlerHubValues`' other keys: `arResources`, one `{ itemResource, nCount }` per `item2IdResource0i` whose `Item2.tbl` row exists (packed), `nCount` being `FUN_1403ac840(world + 0xA0, 2, id)` (scan mask 2: inventory location 1 plus the supply satchel's count of the item's material); `pmHubMission`, the mission (`FUN_140491c60`); `pmInfrastructure`, the player's mission (`FUN_1404804a0(mgr, infra.ID, 0x15)`) of the hub's first infrastructure whose `worldZoneId` holds the current zone (`FUN_140618780` → `FUN_1403c92e0`), when there is one. The mission is the argument's record (`FUN_1403d7bc0`) or, with none, the current hub mission (below); any mission type is accepted, and the hub is the mission's `objectId` `[code][lua]`.
+- **Live hubs and the current hub mission (`FUN_1405746c0`, `FUN_1405744f0`, `FUN_1403d3950`, `FUN_1405721c0`):**
+  - `FUN_1405746c0(hub, unit)`: with `flags & 1`, any of `publicEventObjectiveIdResource00..02` active in the public event manager (`FUN_1403d6400`; no shipped row sets the flag). Otherwise the unit is the local player, the active path (`DAT_140c65970 + 0x08`) is Settler `1`, the hub's vtable `+8` returns 0 (**PROVISIONAL**: not traced), and one of the hub's missions passes `FUN_1403d7c30(mission, player, 0)` `[code]`.
+  - `FUN_1405744f0(zone, player)`: from `WorldZone` row `zone` (`world + 0x7150`) up its `parentZoneId` chain, the first live hub whose `worldZoneId` is that zone (order within a zone **PROVISIONAL**) `[code]`.
+  - The depot route `FUN_1403d3950(_, creatureId, player)`: the `Creature2` row must exist; `PathSettlerImprovementGroup.tbl` rows with a `creature2IdDepot` and without `pathSettlerImprovementGroupFlags & 1` map the depot to their `pathSettlerHubId` (manager `+0x88`); the hub must pass `FUN_1403d6310`, which is `FUN_1405746c0` without the vtable call, a mission also needing the player's record of it (`FUN_14047c430` → `FUN_1403d7bc0`) `[code][table]`.
+  - `FUN_1405721c0()` (`PlayerPathLib.GetCurrentSettlerHubMission`, `FUN_1406eff70`): the hub of the depot the controlled unit (`world + 0x6490`) targets (`+0x108`, its creature id), else `FUN_1405744f0`; then the hub's first mission whose episode (`FUN_1403d83c0`) is the current one (`mgr + 0x58`), held there, and passing `FUN_1403d7c30(.., 0)`. The mission type is not checked `[code]`.
 - **Supply Satchel Resource Slots (`hubRow->item2IdResource00..02`):**
-  - When `(hubRow->settlerHubFlags & 1) == 0` (true for **all 96** shipped `PathSettlerHub.tbl` rows), `SettlerImprovement:GetImprovements` (`FUN_140681700`) counts each required `Item2.tbl` resource (`item2IdResource00..02`) inside the player's **Supply Satchel** (`player + 0xA0`, bag type `2`) `[code][table]`. (If `settlerHubFlags & 1 != 0`, it instead queries `publicEventObjectiveIdResource00..02` counts `[code]`.)
+  - When `(hubRow->flags & 1) == 0` (true for **all 96** shipped `PathSettlerHub.tbl` rows), `SettlerImprovement:GetImprovements` (`FUN_140681700`) counts each required `Item2.tbl` resource (`item2IdResource00..02`) inside the player's **Supply Satchel** (`player + 0xA0`, bag type `2`) `[code][table]`. (If `flags & 1 != 0`, it instead queries `publicEventObjectiveIdResource00..02` counts `[code]`.)
 
 ### 2.2 Settler Depots, Improvement Groups, Tiers & Contribution Math `[code][table][lua]`
 
@@ -495,9 +500,26 @@ With `nearest` set the list is then sorted (`FUN_1401c3280`) by `FUN_14056c1e0`,
 ### 2.4 Infrastructure (`21`), Mayor (`25`), Sheriff (`26`) & Settler Scout (`27`) `[code][table][lua]`
 
 1. **Infrastructure Projects (`type 21`, `PathSettlerInfrastructure.tbl`, `42` missions):**
-   - Links two hubs (`settlerHubId00`, `settlerHubId01`, or single-hub local project when `settlerHubId01 == 0`) with a world builder depot (`creature2IdDepot`, activation `0x4A` `SettlerMinfrastructure`) and up to 3 carryable resource spells/props (`spell4IdResource00..02`, `maxStackCount00..02`) `[code][table]`.
-   - S2C [0x0674-PathMessage0674.md](../protocol/0x0674-PathMessage0674.md) updates `{ infrastructureId, state, currentCount, remainingMs }`, and S2C [0x0675-PathMessage0675.md](../protocol/0x0675-PathMessage0675.md) fires `SettlerInfrastructureStarted` `[code]`.
-   - `PlayerPathLib.GetCurrentSettlerInfrastructure()` (`FUN_1406effe0`) walks the current zone's `WorldZone.parentZoneId` chain (`FUN_1405744f0`), and `GetInfrastructureStatusForMission` (`FUN_1406f0270`) reads **`GameFormula 514.datafloat0 = 0.1`** (`10%` hub time/bonus factor) when `eState == 2` (`Built`) `[code][table]`.
+   - Links two hubs (`pathSettlerHubId00`, `pathSettlerHubId01`, or a single-hub local project when `pathSettlerHubId01 == 0`) with a world builder depot (`creature2IdDepot`, activation `0x4A` `SettlerMinfrastructure`) and up to 3 carryable resource spells/props (`spell4IdResource00..02`, `maxStackCountResource00..02`) `[code][table]`.
+   - Columns: `ID` `+0x00`, `pathSettlerHubId00/01` `+0x04/+0x08`, `localizedTextIdObjective` `+0x0C`, `missionCount` `+0x10`, `worldZoneId` `+0x14`, `count` `+0x18`, `maxTime` `+0x1C` (ms), `creature2IdDepot` `+0x20`, then the resources. Only rows with `count` and `creature2IdDepot` nonzero get an object (`infra + 0x08` the row, manager `+0xA8`, `FUN_1403d2d60`) `[code][table]`.
+   - S2C [0x0674-PathMessage0674.md](../protocol/0x0674-PathMessage0674.md) (`0x1403ed09d`, with a local player) writes `{ infrastructure_id, state, percent }`: `infra + 0x10` `eState` (0 Inactive, 1 Building, 2 Built; through the object's vtable `+8` when it changes) and `infra + 0x14` the f32 percent, then fires `SettlerInfrastructureUpdated` with no arguments (empty format string). S2C [0x0675-PathMessage0675.md](../protocol/0x0675-PathMessage0675.md) only fires `SettlerInfrastructureStarted` `[code]`.
+   - The mission's map locations (`FUN_14056c320` case `0x15`): with its infrastructure, the first `worldLocation2Id` while `eState == 0`, else the last three `[code]`.
+   - `PlayerPathLib.GetCurrentSettlerInfrastructure()` (`FUN_1406effe0`): the hub from `FUN_1405744f0` (no depot route), its infrastructure (`FUN_140618780`) and the player's mission of it (`FUN_1404804a0(.., 0x15)`: in the player's Settler episodes, the type-`0x15` mission whose `objectId` is the infrastructure), as `{ eState, nPercent = (int)percent, strObjective, pmInfrastructure }`; nil if any is missing. The stock UI has it commented out (`PathSettlerMissions.lua:219`) `[code][lua]`.
+   - `PlayerPathLib.GetInfrastructureStatusForMission(pmMission)` (`FUN_1406f0270`): the mission's record must exist and its row be type `0x15`; the infrastructure is its `objectId`. With `pct = infra + 0x14`, every product in f32 truncated toward zero (`0.01` at `0x140b79d3c`), a field its state does not set being 0 `[code][table][lua]`:
+
+     | key | Building (1) | Built (2) |
+     |---|---|---|
+     | `eState` | 1 | 2 |
+     | `nCurrentCount` | `count * pct * 0.01` | 0 |
+     | `nMaxCount` | `count` | 0 |
+     | `nRemainingTime` | 0 | `maxTime * pct * 0.01` |
+     | `nMaxTime` | 0 | `maxTime` |
+     | `nTimePerContribution` | 0 | `maxTime * GF514` |
+     | `nPercent` | `(int)pct` | `(int)pct` |
+     | `strObjective` | text(`localizedTextIdObjective`) | same |
+     | `pmInfrastructure` | the mission | same |
+
+     In state 0 every number is 0 but `nPercent`. `GF514` is **`GameFormula 514.datafloat0 = 0.1`** (cached once, 0 without the row). `PathTracker.lua` reads `nRemainingTime`, `nMaxTime`, `nPercent`, `nCurrentCount` and `nMaxCount`; `PathSettlerMissions.lua` compares `eState` with `PlayerPathLib.SettlerInfrastructureState_*`.
 2. **Civil Service / Mayor (`type 25`, `PathSettlerMayor.tbl`, `47` missions):**
    - Up to 8 checklist locations/NPCs (`worldLocation2Id00..07`, `localizedTextId00..07`) plus optional `characterTitleIdReward` (`+0x64`, exposed by `PathMission:GetSettlerMayorInfo` `FUN_14067fe10`). When `param_3 != 0` (single-arrow locate), `FUN_14056c320` case `0x19` picks the uncompleted slot minimizing `dist3D(player, wl2.pos) - wl2.radius` `[code][table]`.
 3. **Public Safety / Sheriff (`type 26`, `PathSettlerSheriff.tbl`, `44` missions):**

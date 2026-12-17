@@ -419,6 +419,8 @@ pub struct Units {
     pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
     /// The soldier holdouts' statuses and the active set (`soldier_event`).
     pub(crate) soldier_events: RefCell<crate::soldier_event::SoldierEvents>,
+    /// The Settler hubs' avenue totals and the infrastructures' states (`settler_hub`).
+    pub(crate) settler: RefCell<crate::settler_hub::SettlerState>,
     /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl` (`quest_log`).
     pub(crate) quest_data: crate::quest_log::QuestData,
     /// The quest log and its episodes (`quest_log`).
@@ -848,6 +850,7 @@ impl Units {
             class_names: HashMap::new(),
             path_episodes: RefCell::default(),
             soldier_events: RefCell::default(),
+            settler: RefCell::default(),
             quest_data: Default::default(),
             quest_log: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
