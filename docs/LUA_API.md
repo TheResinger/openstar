@@ -886,6 +886,22 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   OnCharacterDeleteYes/No. We implement Return (log in with the Account and
   Password edit boxes), Tab and Escape; the others log. `CapsLockIndicator`
   is shown while Caps Lock is on.
+- **Clipping and the mouse.** A window, its children included, is drawn
+  clipped to its rect and to its ancestors' clip. A `NoClip="1"` window
+  (window flag bit 16 at `+0x290`) replaces that clip with its own rect
+  (`FUN_1400d0a00`: renderer `+0x60` rather than `+0x68`'s intersection),
+  but its children are still clipped to it. The Video page's `ScrollPanel`
+  is NoClip and clips its 1160-pixel control list to itself. The hit test
+  (`FUN_1400d0f30`) matches the drawing: a window has the mouse only when it
+  is inside its rect and its parent has the mouse, unless the window is
+  NoClip.
+- **Attached windows.** `Button:AttachWindow(wnd)` (`FUN_140131e90`) only
+  records the window (`+0x618`). Every write of the check state then calls
+  `Show(bChecked)` on it, even when the state does not change: `SetCheck`
+  (`FUN_140131880`), the ButtonCheck / ButtonUncheck toggle and the radio
+  groups. ObjectiveTracker relies on this. It attaches its NoClip settings
+  menu, which the form marks `Visible="1"`, then calls `SetCheck(false)` to
+  hide it.
 - **MLWindow `SetText`** parses markup: CharacterSelect.lua:306 passes
   `<P Align="Center"><T ...>` to `RealmLabel:SetText`.
 - Not done: grids, tooltips, easing curves for `TransitionMove`

@@ -88,6 +88,9 @@ pub struct ButtonData {
     pub text_colors: [Option<Color>; 5],
     pub text_margin: (f32, f32),
     pub process_right_click: bool,
+    /// `AttachWindow`'s window (button + 0x618, FUN_140131e90), shown and
+    /// hidden with the check state by [`WindowTree::set_checked`].
+    pub attached: Option<WindowId>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -599,6 +602,20 @@ impl WindowTree {
     /// Queue `id` for the next layout.
     fn mark(&mut self, id: WindowId) {
         let _ = self.get_mut(id);
+    }
+
+    /// Set a button's check state, and show or hide its attached window to
+    /// match. The client does both wherever it writes the state (SetCheck
+    /// FUN_140131880, the ButtonCheck / ButtonUncheck toggle, radio groups),
+    /// even when the state does not change.
+    pub fn set_checked(&mut self, id: WindowId, on: bool) {
+        let Some(b) = self.get_mut(id).and_then(|w| w.button.as_mut()) else { return };
+        b.checked = on;
+        if let Some(a) = b.attached {
+            if let Some(aw) = self.get_mut(a) {
+                aw.shown = on;
+            }
+        }
     }
 
     pub fn contains(&self, id: WindowId) -> bool {
@@ -1433,6 +1450,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
                 ],
                 text_margin: (num("ButtonTextXMargin"), num("ButtonTextYMargin")),
                 process_right_click: flag("ProcessRightClick"),
+                attached: None,
             });
         }
         "EditBox" => {

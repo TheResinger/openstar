@@ -7,7 +7,11 @@
 //! 3. a button's `Base` AutoButton skin in its current state;
 //! 4. pixies, in order, then a progress bar's fill or a slider's parts;
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
-//! 6. children, clipped to the window unless they have `NoClip="1"`.
+//! 6. children.
+//!
+//! Everything a window draws, its children included, is clipped to its rect
+//! and its ancestors' clip; a `NoClip="1"` window only to its own rect
+//! (FUN_1400d0a00).
 //!
 //! `Opacity` multiplies down the tree; `BGOpacity` applies to 1–4.
 
@@ -55,10 +59,12 @@ impl WindowTree {
             return;
         }
         let rect = w.rect;
-        // A window's own content is clipped by what its parent allows (the
-        // parent's rect unless this window is NoClip, decided by the caller).
-        let own_clip = clip;
-        if rect.intersect(&own_clip).is_empty() && !w.no_clip && w.children().is_empty() {
+        // FUN_1400d0a00: a window and its children are clipped to its rect,
+        // within what its ancestors allow; a NoClip window (flag bit 16) only
+        // to its own rect, whatever its ancestors' (renderer +0x60 against
+        // +0x68's intersection).
+        let own_clip = if w.no_clip { rect } else { clip.intersect(&rect) };
+        if own_clip.is_empty() {
             return;
         }
         let bg_alpha = opacity * w.bg_opacity;
@@ -166,10 +172,8 @@ impl WindowTree {
         }
 
         // 6. Children.
-        let child_clip = if w.no_clip { clip } else { clip.intersect(&rect) };
         for &c in w.children() {
-            let no_clip = self.get(c).is_some_and(|cw| cw.no_clip);
-            self.draw_window(c, res, out, if no_clip { clip } else { child_clip }, opacity);
+            self.draw_window(c, res, out, own_clip, opacity);
         }
     }
 
@@ -523,5 +527,34 @@ mod tests {
         assert_eq!(list.quads[1].src, Rect::new(0.0, 0.0, 5.0, 5.0));
         // Disabled state is the fifth cell.
         assert_eq!(list.quads[2].src.left, 40.0);
+    }
+
+    #[test]
+    fn no_clip_frees_a_window_from_its_ancestors_but_not_its_children() {
+        let mut res = UiResources::empty();
+        res.sprites
+            .load_sheet(
+                "S",
+                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#,
+                &res.colors.clone(),
+            )
+            .unwrap();
+        // Shaped like the Video page: a NoClip scroll panel whose list is
+        // taller than it, inside a dialog it pokes out of.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="Dialog" RAnchorOffset="100" BAnchorOffset="100">
+                <Control Name="Panel" NoClip="1" LAnchorOffset="0" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="150">
+                    <Control Name="List" Sprite="S:Box" Picture="1" RAnchorOffset="100" BAnchorOffset="300"/>
+                </Control>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        // Clipped to the panel (past the dialog's bottom at 100), not beyond it.
+        assert_eq!(list.quads.len(), 1, "{:#?}", list.quads);
+        assert_eq!(list.quads[0].dst, Rect::new(0.0, 50.0, 100.0, 150.0));
     }
 }

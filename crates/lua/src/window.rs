@@ -1314,9 +1314,7 @@ fn radio_sel(t: &WindowTree, buttons: &[WindowId]) -> Option<(usize, WindowId)> 
 
 fn radio_set(t: &mut WindowTree, buttons: &[WindowId], sel: Option<WindowId>) {
     for id in buttons {
-        if let Some(b) = t.get_mut(*id).and_then(|w| w.button.as_mut()) {
-            b.checked = Some(*id) == sel;
-        }
+        t.set_checked(*id, Some(*id) == sel);
     }
 }
 
@@ -2124,10 +2122,15 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             }
         })
     });
-    m.add_method("SetCheck", |lua, this, on: bool| {
+    // FUN_140131880: the state, then the attached window shown to match.
+    m.add_method("SetCheck", |lua, this, on: bool| with_tree(lua, |t, _| t.set_checked(this.0, on)));
+    // FUN_140131e90: a different window replaces the attached one; nothing
+    // else changes until the check state is next set.
+    m.add_method("AttachWindow", |lua, this, wnd: Value| {
+        let Some(other) = wnd_arg(&wnd).filter(|o| *o != this.0) else { return Ok(()) };
         write(lua, this.0, |w| {
             if let Some(b) = &mut w.button {
-                b.checked = on;
+                b.attached = Some(other);
             }
         })
     });
@@ -2169,7 +2172,6 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         t.set("bReady", false)?;
         Ok(t)
     });
-    stub(m, "Button", "AttachWindow");
     stub(m, "Button", "SetInnerMargin");
 }
 

@@ -53,7 +53,7 @@ impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
-            if let Some(hit) = self.hit_window(id, x, y) {
+            if let Some(hit) = self.hit_window(id, x, y, true) {
                 return Some(hit);
             }
         }
@@ -69,17 +69,17 @@ impl WindowTree {
         out
     }
 
-    fn hit_window(&self, id: WindowId, x: f32, y: f32) -> Option<WindowId> {
+    /// FUN_1400d0f30: the mouse is inside a window when it is inside its rect
+    /// and inside its parent, unless the window is NoClip; children are
+    /// tried, topmost first, whether or not the parent has the mouse.
+    fn hit_window(&self, id: WindowId, x: f32, y: f32, parent_inside: bool) -> Option<WindowId> {
         let w = self.get(id)?;
         if !w.shown {
             return None;
         }
-        let inside = w.rect.contains(x, y);
-        if !inside && !w.no_clip {
-            return None;
-        }
+        let inside = w.rect.contains(x, y) && (parent_inside || w.no_clip);
         for &c in w.children().iter().rev() {
-            if let Some(hit) = self.hit_window(c, x, y) {
+            if let Some(hit) = self.hit_window(c, x, y, inside) {
                 return Some(hit);
             }
         }
@@ -307,9 +307,7 @@ impl WindowTree {
         if now && radio {
             self.uncheck_radio_group(id);
         }
-        if let Some(btn) = self.get_mut(id).and_then(|w| w.button.as_mut()) {
-            btn.checked = now;
-        }
+        self.set_checked(id, now);
         let name = if now { "ButtonCheck" } else { "ButtonUncheck" };
         self.push_event(name, id, vec![EventArg::Int(b)]);
     }
@@ -341,9 +339,7 @@ impl WindowTree {
                 .collect()
         };
         for m in members.into_iter().filter(|m| *m != id) {
-            if let Some(btn) = self.get_mut(m).and_then(|w| w.button.as_mut()) {
-                btn.checked = false;
-            }
+            self.set_checked(m, false);
         }
     }
 
@@ -616,6 +612,26 @@ mod tests {
         step(&mut tree, 105.0);
         step(&mut tree, 105.0);
         assert_eq!(value(&tree), 4.0);
+    }
+
+    #[test]
+    fn only_no_clip_windows_take_the_mouse_outside_their_parent() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" NoClip="1" RAnchorOffset="100" BAnchorOffset="100">
+                <Control Name="Inner" LAnchorOffset="0" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="200"/>
+                <Control Name="Free" NoClip="1" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let name = |tree: &WindowTree, x, y| tree.hit_test(x, y).map(|h| tree.get(h).unwrap().name.clone());
+        assert_eq!(name(&tree, 50.0, 75.0).as_deref(), Some("Inner"));
+        // Inner reaches below P, but P does not have the mouse there.
+        assert_eq!(name(&tree, 50.0, 150.0), None);
+        assert_eq!(name(&tree, 150.0, 50.0).as_deref(), Some("Free"));
     }
 
     #[test]
