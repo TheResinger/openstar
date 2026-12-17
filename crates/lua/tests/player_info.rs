@@ -99,3 +99,17 @@ fn the_nav_point() {
     eval(&rt, "GameLib.ClearNavPoint()");
     assert_eq!(eval(&rt, "return GameLib.GetNavPoint()"), "Nil");
 }
+
+#[test]
+fn get_spell_wraps_any_id_but_zero() {
+    use openstar_lua::openstar_rules::{SpellCast, SpellCasts};
+    let spells = SpellCasts::from_spells([(4321, SpellCast { spell_class: 36, ..Default::default() })]);
+    let (rt, _) = runtime(Units::new(Formulas::from_rows([])).with_spells(spells));
+    // FUN_1406f8880: nothing at all for 0.
+    assert_eq!(eval(&rt, "return select('#', GameLib.GetSpell(0))"), "Integer(0)");
+    let read = "local s = GameLib.GetSpell(4321) return s:GetId(), s:GetClass()";
+    assert_eq!(eval(&rt, read), "Integer(4321) Integer(36)");
+    // An id the tables lack is still a `Game.Spell`, whose getters answer nil.
+    assert_eq!(eval(&rt, "local s = GameLib.GetSpell(99) return type(s), s:GetId()"), r#"String("userdata") Nil"#);
+    assert_eq!(eval(&rt, "return GameLib.GetSpell(4321) == GameLib.GetSpell(4321.7)"), "Boolean(true)");
+}

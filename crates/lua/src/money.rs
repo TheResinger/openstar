@@ -371,7 +371,7 @@ fn data(lua: &Lua) -> Rc<CurrencyData> {
 
 /// A Lua integer argument (`FUN_140056d60`, `lua_tointeger`): numbers truncate, numeric strings convert, anything
 /// else is 0.
-fn to_int(v: &Value) -> i32 {
+pub(crate) fn to_int(v: &Value) -> i32 {
     match v {
         Value::Integer(i) => *i as i32,
         Value::Number(n) => *n as i64 as i32,
@@ -389,7 +389,7 @@ fn int_or(v: Option<&Value>, default: i32) -> i32 {
 }
 
 /// The `Game.Money` a value is (`FUN_140056ab0(L, 1, "Game.Money")`).
-fn money_of(v: &Value) -> Option<Money> {
+pub(crate) fn money_of(v: &Value) -> Option<Money> {
     let Value::UserData(ud) = v else { return None };
     ud.borrow::<Money>().ok().map(|m| *m)
 }

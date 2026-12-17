@@ -66,6 +66,27 @@ impl ApiModule for Apollo {
                 Ok(())
             })?,
         )?;
+        // FUN_14013b810 / FUN_14013b940: tie a table to the addon that owns another (Mail's compose and read windows,
+        // SuggestedMenu), so lookups of the addon by table (`AddAddonErrorText`) find it. Non-table arguments do
+        // nothing; neither returns a value.
+        t.set(
+            "LinkAddon",
+            lua.create_function(|lua, (owner, linked): (Value, Value)| {
+                if let (Value::Table(owner), Value::Table(linked)) = (owner, linked) {
+                    host(lua).link_addon(&owner, linked);
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "UnlinkAddon",
+            lua.create_function(|lua, (owner, linked): (Value, Value)| {
+                if let (Value::Table(owner), Value::Table(linked)) = (owner, linked) {
+                    host(lua).unlink_addon(&owner, &linked);
+                }
+                Ok(())
+            })?,
+        )?;
         t.set(
             "GetAddonInfo",
             lua.create_function(|lua, name: String| addon_info(lua, &name))?,
@@ -88,6 +109,25 @@ impl ApiModule for Apollo {
                     .find(|a| a.name == *name)
                     .and_then(|a| a.registrations.first())
                     .map_or(Value::Nil, |r| Value::Table(r.table.clone())))
+            })?,
+        )?;
+
+        // FUN_14013ba70: the named addon (exact name, FUN_14013a630), when it registered something, is suspended
+        // (`+0x218` = 5: its handlers stop) and its top-level windows destroyed (FUN_1400ed370).
+        t.set(
+            "SuspendAddon",
+            lua.create_function(|lua, name: Value| {
+                addon_control(lua, &name, |a| a.status = crate::host::AddonStatus::Suspended);
+                Ok(())
+            })?,
+        )?;
+        // FUN_14013bbb0: likewise, clearing the addon's `+0x10c` (`load_on_start`) and its `+0x118` set (PROVISIONAL:
+        // not modelled, its contents are not known) instead; ErrorDialog suspends first. Its status is unchanged.
+        t.set(
+            "DisableAddon",
+            lua.create_function(|lua, name: Value| {
+                addon_control(lua, &name, |a| a.load_on_start = false);
+                Ok(())
             })?,
         )?;
 
@@ -286,6 +326,32 @@ impl ApiModule for Apollo {
             "IsAltKeyDown",
             lua.create_function(|lua, ()| Ok(host(lua).keys.get().alt))?,
         )?;
+        // FUN_14011de30: the UI's `+0xb3c`, which each window message rebuilds from GetAsyncKeyState
+        // (FUN_1400e67a0): `CodeEnumInputModifier` Shift 1 | Control 2 | Alt 4.
+        t.set(
+            "GetMetaKeysDown",
+            lua.create_function(|lua, ()| {
+                let k = host(lua).keys.get();
+                Ok(u32::from(k.shift) | u32::from(k.control) << 1 | u32::from(k.alt) << 2)
+            })?,
+        )?;
+        // FUN_14011e190: when the log level (`DAT_140c675dc`) is above 1, every argument as a string, joined with
+        // nothing between, goes to the log (FUN_140059390). Returns nothing. PROVISIONAL: logged at debug level, and
+        // an argument with no string form is written as Lua's `tostring` of it.
+        t.set(
+            "DPF",
+            lua.create_function(|lua, args: Variadic<Value>| {
+                if log::log_enabled!(target: "lua", log::Level::Debug) {
+                    let tostring: mlua::Function = lua.globals().get("tostring")?;
+                    let mut out = String::new();
+                    for a in args.iter() {
+                        out.push_str(&tostring.call::<String>(a.clone())?);
+                    }
+                    log::debug!(target: "lua", "DPF: {out}");
+                }
+                Ok(())
+            })?,
+        )?;
         t.set(
             "GetTickCount",
             lua.create_function(|lua, ()| Ok(host(lua).start.elapsed().as_millis() as f64))?,
@@ -361,6 +427,25 @@ impl ApiModule for Apollo {
         )?;
         Ok(t)
     }
+}
+
+/// `SuspendAddon` / `DisableAddon`: the addon named by a string (or a number, as `lua_tolstring` converts it; other
+/// values name none), if it registered something, gets `change`, then its windows are destroyed.
+fn addon_control(lua: &Lua, name: &Value, change: impl FnOnce(&mut crate::host::AddonRecord)) {
+    let name = match name {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Integer(i) => i.to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return,
+    };
+    let h = host(lua);
+    let tables: Vec<Table> = {
+        let mut addons = h.addons.borrow_mut();
+        let Some(a) = addons.iter_mut().find(|a| a.name == name && !a.registrations.is_empty()) else { return };
+        change(a);
+        a.registrations.iter().map(|r| r.table.clone()).chain(a.links.iter().map(|l| l.table.clone())).collect()
+    };
+    crate::window::destroy_windows_of(lua, &tables);
 }
 
 /// `Apollo.GetAddonInfo` (FUN_14013c8b0): the addon record plus its profile.

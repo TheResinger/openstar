@@ -21,7 +21,13 @@ impl Units {
     /// client fires for it are queued for [`Units::drain_ui_events`].
     pub fn apply(&self, msg: &AnyMessage) -> bool {
         let first = self.events.borrow().len();
+        let level = self.communicator_player_level();
         let handled = self.apply_message(msg);
+        // FUN_14043b4a0: the communicator's level scan, when the message changed the player's level.
+        let new_level = self.communicator_player_level();
+        if level.is_some() && new_level.is_some() && level != new_level {
+            self.communicator_level_changed();
+        }
         let new: Vec<CombatEvent> = self.events.borrow().get(first..).map(<[_]>::to_vec).unwrap_or_default();
         self.queue_for(&new);
         handled
@@ -117,6 +123,7 @@ impl Units {
             }
             AnyMessage::PvpFlagCooldownSet(m) => self.pvp_cooldown_set(Some(m.cooldown_ms)),
             AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
+            AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),
             AnyMessage::DuelAccepted(m) => self.duel_accepted(m),
@@ -126,12 +133,20 @@ impl Units {
             AnyMessage::DuelCancelWarning(_) => self.fire("DuelCancelWarning", Vec::new()),
             AnyMessage::PetSpawned(m) => self.pet_spawned(m),
             AnyMessage::PetDespawned(m) => self.pet_despawned(m),
+            AnyMessage::PetStanceChanged(m) => self.pet_stance_changed(m),
             AnyMessage::PathInitialization(m) => self.path_initialized(m),
             AnyMessage::PathXp(m) => self.path_xp(m),
             AnyMessage::PathUnlockResult(m) => self.path_unlock_result(m),
             AnyMessage::PathChangeResult(m) => self.path_change_result(m),
             AnyMessage::PathRefresh(_) => self.path_refresh(),
             AnyMessage::ScanBotState(m) => self.scan_bot_state(m),
+            AnyMessage::PetCustomizationSnapshot(m) => self.pet_customization_snapshot(m),
+            AnyMessage::PetCustomizationUpdate(m) => self.pet_customization_update(m),
+            AnyMessage::P2PTradeInvite(m) => self.trade_invite(m.initiator_unit_id),
+            AnyMessage::P2PTradeResult(m) => self.trade_result(m.result_code, m.cancel_trade),
+            AnyMessage::P2PTradeItemAdded(m) => self.trade_item_added(m),
+            AnyMessage::P2PTradeItemRemoved(m) => self.trade_item_removed(m.item_unique_id),
+            AnyMessage::P2PTradeMoneyChange(m) => self.trade_money_change(m.unit_id, m.amount),
             AnyMessage::MailList(_) | AnyMessage::MailRemoved(_) => {
                 self.apply_mail(msg);
             }
@@ -140,8 +155,27 @@ impl Units {
             }
             AnyMessage::PathEpisodeSnapshot(m) => self.path_episode_snapshot(m),
             AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
+            AnyMessage::SoldierHoldoutStatus(m) => self.soldier_holdout_status(m),
+            AnyMessage::SoldierHoldoutNextWave(m) => self.soldier_holdout_next_wave(m),
+            AnyMessage::SoldierHoldoutEnd(m) => self.soldier_holdout_end(m),
+            AnyMessage::SoldierHoldoutUnitAdd(m) => self.soldier_holdout_unit_add(m),
+            AnyMessage::SoldierHoldoutUnitRemove(m) => self.soldier_holdout_unit_remove(m),
+            AnyMessage::SoldierBuildCredits(m) => self.soldier_build_credits(m),
+            AnyMessage::SoldierTowerBuilt(m) => self.soldier_tower_built(m),
+            AnyMessage::SoldierHoldoutDeath(m) => self.soldier_holdout_death(m),
             AnyMessage::QuestInit(m) => self.quest_init(m),
-            AnyMessage::QuestState(m) => self.quest_state_message(m),
+            AnyMessage::QuestState(m) => {
+                self.quest_state_message(m);
+                // FUN_1405fb670 -> FUN_14043b4e0 over the rows of the quest.
+                self.communicator_quest_changed(u32::from(m.quest_id));
+                // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
+                self.dialog_quest_changed();
+            }
+            // FUN_1405fb830 -> FUN_14043b4e0. PROVISIONAL: the objective counters and completion bits
+            // (`FUN_1406115a0`) are not kept (`crate::quest_log`); only the communicator scan runs.
+            AnyMessage::QuestObjectiveProgress(m) => self.communicator_quest_changed(u32::from(m.quest_id)),
+            AnyMessage::CommunicatorMessage(m) => self.communicator_message(m),
+            AnyMessage::CommunicatorText(m) => self.communicator_text(m),
             AnyMessage::ContextSpellShortcut(m) => self.context_spell_shortcut(m),
             AnyMessage::UnitPath(m) => self.unit_path(m),
             AnyMessage::AccountTier(m) => self.account_tier(m),
@@ -161,6 +195,18 @@ impl Units {
             AnyMessage::MatchReadyInProgress(m) => self.match_ready_in_progress(m),
             AnyMessage::PendingMemberUpdate(m) => self.pending_member_update(m),
             AnyMessage::MatchReadyCancel(_) => self.match_ready_cancel(),
+            AnyMessage::MatchVoteSurrenderBegin(_) => self.vote_surrender_begin(),
+            AnyMessage::MatchVoteSurrenderEnd(_) => self.vote_surrender_end(),
+            AnyMessage::MatchVoteSurrenderResult(m) => self.vote_surrender_result(m),
+            AnyMessage::MatchLookingForReplacements(_) => self.looking_for_replacements(),
+            AnyMessage::MatchStoppedLookingForReplacements(_) => self.stopped_looking_for_replacements(),
+            AnyMessage::MatchVoteKickBegin(m) => self.vote_kick_begin(m),
+            AnyMessage::MatchVoteKickCanceled(_)
+            | AnyMessage::MatchVoteKickFailed(_)
+            | AnyMessage::MatchVoteKickSucceeded(_) => self.vote_kick_end(),
+            AnyMessage::WarplotBattleStateUpdate(m) => self.warplot_battle_state(m),
+            AnyMessage::MatchingPenaltyUpdate(m) => self.matching_penalty_update(m),
+            AnyMessage::GroupMemberMatchPenalties(m) => self.group_member_match_penalties(m),
             AnyMessage::PublicEventJoin(m) => self.public_event_join(m),
             AnyMessage::PublicEventLeave(m) => self.public_event_leave(m),
             AnyMessage::PublicEventEnd(m) => self.public_event_end(m),
@@ -175,6 +221,15 @@ impl Units {
             AnyMessage::GroupLootRulesChanged(m) => self.group_loot_rules_changed(m),
             AnyMessage::GroupReadyCheckStarted(m) => self.group_ready_check_started(m),
             AnyMessage::GroupTargetMarkerSet(m) => self.group_target_marker_set(m),
+            AnyMessage::GroupInvited(m) => self.group_invited(m),
+            AnyMessage::GroupInviteResult(m) => self.group_invite_result(m),
+            AnyMessage::GroupJoinRequested(m) => self.group_join_requested(m),
+            AnyMessage::GroupRequestResult(m) => self.group_request_result(m),
+            AnyMessage::GroupMemberStats(m) => self.group_member_stats(m),
+            AnyMessage::GroupMemberPlace(m) => self.group_member_place(m),
+            AnyMessage::GroupMemberPrimeLevels(m) => self.group_member_prime_levels(m),
+            // 0x0171 (dispatcher 0x1403ef129): `world + 0x674c` / `+ 0x6750`.
+            AnyMessage::PlayerPhaseMasks(m) => self.phase_masks.set((m.player_phase_mask, m.visible_phase_mask)),
             AnyMessage::WorldSettings(m) => self.world_settings(m),
             AnyMessage::PlayerPrimeLevels(m) => self.set_prime_levels(m),
             AnyMessage::StanceChanged(m) => self.stance_changed(m.stance_index),
@@ -185,6 +240,7 @@ impl Units {
             other if self.apply_account_inventory(other, true) => {}
             other if self.apply_entitlement(other, true) => {}
             other if self.apply_unlocks(other) => {}
+            other if self.apply_spell_threshold(other) => {}
             other => return self.apply_spell(other),
         }
         true

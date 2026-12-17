@@ -25,7 +25,7 @@ fn add(units: &Units, guid: u64, item_id: u32, location: u16, slot: u32) {
 
 #[test]
 fn lists_the_owned_universal_schematics_in_container_order() {
-    let tables = CraftingTables { universal_materials: [BLUEPRINT].into() };
+    let tables = CraftingTables { universal_materials: [BLUEPRINT].into(), ..CraftingTables::default() };
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_crafting_tables(tables));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));

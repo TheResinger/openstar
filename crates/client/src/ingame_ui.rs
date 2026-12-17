@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use openstar_lua::{
     AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
-    AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
-    FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
+    CostumeLib, AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
+    CommunicatorLib, FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
     GuildTypeLib, HazardsLib, HousingLib, ItemLib, LeaderboardLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
     PlayerPathLib, PublicEventLib, PublicEventsLib, QuestCategoryLib, QuestLib, QuestLogLib, RewardTrackLib, RewardTrackTypeLib,
@@ -36,6 +36,33 @@ const BASE_ADDONS: &[&str] = &["UI/Util"];
 /// ([`crate::user_data::USER_ADDONS`]), minus PreGame, external-tool and options-screen addons and those `Addons.xml`
 /// turns off, `UI/Util` first, then the stock ones by path. **PROVISIONAL** order (module docs).
 pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
+    let mut found = stock_addon_folders(fs);
+    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
+    found.extend(crate::user_data::user_addon_folders());
+    let addons_xml = crate::user_data::AddonsXml::load();
+    found.retain(|folder| {
+        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
+        match openstar_lua::addon::parse_toc(&bytes) {
+            Ok(toc) if toc.front_end_screen || toc.external_tool || toc.options_screen => false,
+            Ok(toc) => {
+                let on = addons_xml.loads(folder, &toc);
+                if !on {
+                    log::info!("{folder}: off in Addons.xml");
+                }
+                on
+            }
+            Err(e) => {
+                log::warn!("{folder}/toc.xml: {e}");
+                false
+            }
+        }
+    });
+    found
+}
+
+/// The game's own addon folders with a `toc.xml`, in archive order: `UI/*` and `UI/Addons/*`, one level each. The
+/// PreGame, external-tool and options addons are still among them (see [`ingame_addon_folders`]).
+pub(crate) fn stock_addon_folders(fs: &FileSystem) -> Vec<String> {
     let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
     let mut block = archive.root_block();
     let (dirs, _) = archive.read_dir(block);
@@ -62,26 +89,6 @@ pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
             }
         }
     }
-    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
-    found.extend(crate::user_data::user_addon_folders());
-    let addons_xml = crate::user_data::AddonsXml::load();
-    found.retain(|folder| {
-        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
-        match openstar_lua::addon::parse_toc(&bytes) {
-            Ok(toc) if toc.front_end_screen || toc.external_tool || toc.options_screen => false,
-            Ok(toc) => {
-                let on = addons_xml.loads(folder, &toc);
-                if !on {
-                    log::info!("{folder}: off in Addons.xml");
-                }
-                on
-            }
-            Err(e) => {
-                log::warn!("{folder}/toc.xml: {e}");
-                false
-            }
-        }
-    });
     found
 }
 
@@ -149,6 +156,9 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(CraftingLib) {
         log::warn!("CraftingLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(openstar_lua::DatacubeLib) {
+        log::warn!("DatacubeLib unavailable: {e}");
+    }
     if let Err(e) = runtime.register(openstar_lua::MacrosLib) {
         log::warn!("MacrosLib unavailable: {e}");
     }
@@ -179,11 +189,17 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(FriendshipLib) {
         log::warn!("FriendshipLib unavailable: {e}");
     }
+    if let Err(e) = runtime.register(CommunicatorLib) {
+        log::warn!("CommunicatorLib unavailable: {e}");
+    }
     if let Err(e) = runtime.register(ChatSystemLib) {
         log::warn!("ChatSystemLib unavailable: {e}");
     }
     if let Err(e) = runtime.register(CostumesLib) {
         log::warn!("CostumesLib unavailable: {e}");
+    }
+    if let Err(e) = runtime.register(CostumeLib) {
+        log::warn!("Costume unavailable: {e}");
     }
     if let Err(e) = runtime.register(GuildLib) {
         log::warn!("GuildLib unavailable: {e}");
@@ -265,7 +281,12 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(MoneyLib) {
         log::warn!("Money unavailable: {e}");
     }
-    runtime.attach_items(Rc::new(crate::units::items(Some(fs))));
+    let items = Rc::new(crate::units::items(Some(fs)));
+    // The Holo-Wardrobe sorts its unlocked items by their `Item2` slot (`openstar_lua::costume`).
+    if let Some(units) = runtime.units() {
+        units.set_costume_items(&items);
+    }
+    runtime.attach_items(items);
     if let Err(e) = runtime.register(ItemLib) {
         log::warn!("Item unavailable: {e}");
     }
@@ -315,14 +336,94 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::DuelForfeit(m) => net.send(&m),
         ClientRequest::SummonVanityPet(m) => net.send(&m),
         ClientRequest::CancelTrade(m) => net.send(&m),
+        ClientRequest::DeclineTrade(m) => net.send(&m),
+        ClientRequest::InitiateTrade(m) => net.send(&m),
+        ClientRequest::AcceptTrade(m) => net.send(&m),
+        ClientRequest::AddTradeItem(m) => net.send(&m),
+        ClientRequest::RemoveTradeItem(m) => net.send(&m),
+        ClientRequest::SetTradeMoney(m) => net.send(&m),
+        ClientRequest::CommitTrade(m) => net.send(&m),
+        ClientRequest::RequestCommodityInfo(m) => net.send(&m),
+        ClientRequest::RequestItemAuctions(m) => net.send(&m),
+        ClientRequest::MailMarkRead(m) => net.send(&m),
+        ClientRequest::MailTakeAll(m) => net.send(&m),
+        ClientRequest::ChatSend(m) => net.send(&m),
+        ClientRequest::ChatWhisperSend(m) => net.send(&m),
+        ClientRequest::ChatChannelJoin(m) => net.send(&m),
         ClientRequest::RequestOwnedItemAuctions(m) => net.send(&m),
         ClientRequest::PvpLeaderboard(m) => net.send(&m),
+        ClientRequest::ClaimDailyLoginRewards(m) => net.send(&m),
+        ClientRequest::ClaimPremiumLockboxKey(m) => net.send(&m),
         ClientRequest::ArchiveSetViewed(m) => net.send(&m),
         ClientRequest::RequestOwnedCommodityOrders(m) => net.send(&m),
         ClientRequest::RequestCreddExchangeInfo(m) => net.send(&m),
         ClientRequest::KeySetRequest(m) => net.send(&m),
         ClientRequest::SetKeySet(m) => net.send(&m),
         ClientRequest::ConfirmPartialUnlock(m) => net.send(&m),
+        ClientRequest::QuestTrack(m) => net.send(&m),
+        ClientRequest::SetCostumeIndex(m) => net.send(&m),
+        ClientRequest::CostumeSave(m) => net.send(&m),
+        ClientRequest::TradeskillLearn(m) => net.send(&m),
+        ClientRequest::GroupInvite(m) => net.send(&m),
+        ClientRequest::GroupSetLootRules(m) => net.send(&m),
+        ClientRequest::GroupKick(m) => net.send(&m),
+        ClientRequest::GroupPromote(m) => net.send(&m),
+        ClientRequest::GroupLeave(m) => net.send(&m),
+        ClientRequest::GroupSetMemberFlags(m) => net.send(&m),
+        ClientRequest::GroupAcceptMentoring(m) => net.send(&m),
+        ClientRequest::GroupCancelMentoring(m) => net.send(&m),
+        ClientRequest::GroupInviteResponse(m) => net.send(&m),
+        ClientRequest::GroupJoinRequest(m) => net.send(&m),
+        ClientRequest::GroupRequestResponse(m) => net.send(&m),
+        ClientRequest::GroupSetFlags(m) => net.send(&m),
+        ClientRequest::GroupReadyCheckStart(m) => net.send(&m),
+        ClientRequest::GroupSetInstanceDifficulty(m) => net.send(&m),
+        ClientRequest::GroupGotoInstance(m) => net.send(&m),
+        ClientRequest::GroupSetMemberOrder(m) => net.send(&m),
+        ClientRequest::GroupSwapMemberOrder(m) => net.send(&m),
+        ClientRequest::GroupMentorAreaDialogClosed(m) => net.send(&m),
+        ClientRequest::FriendshipAddByName(m) => net.send(&m),
+        ClientRequest::FriendshipRemove(m) => net.send(&m),
+        ClientRequest::FriendshipInviteRespond(m) => net.send(&m),
+        ClientRequest::FriendshipSetPublicNote(m) => net.send(&m),
+        ClientRequest::FriendshipAccountInviteRespond(m) => net.send(&m),
+        ClientRequest::FriendshipAccountRemove(m) => net.send(&m),
+        ClientRequest::FriendshipInvitesMarkSeen(m) => net.send(&m),
+        ClientRequest::FriendshipSetAccountPresenceState(m) => net.send(&m),
+        ClientRequest::FriendshipSetAutoResponseMessages(m) => net.send(&m),
+        ClientRequest::GuildInviteRespond(m) => net.send(&m),
+        ClientRequest::VisitHousingResidence(m) => net.send(&m),
+        ClientRequest::InviteHousingNeighbor(m) => net.send(&m),
+        ClientRequest::SetNeighborPermission(m) => net.send(&m),
+        ClientRequest::RequestRandomResidenceList(m) => net.send(&m),
+        ClientRequest::RequestRandomCommunityList(m) => net.send(&m),
+        ClientRequest::SetCommunityPrivacy(m) => net.send(&m),
+        ClientRequest::GuildOperation(m) => net.send(&m),
+        ClientRequest::GuildCreate(m) => net.send(&m),
+        ClientRequest::ChallengeAction(m) => net.send(&m),
+        ClientRequest::RespecAmps(m) => net.send(&m),
+        ClientRequest::SetSpec(m) => net.send(&m),
+        ClientRequest::CommitAmpSpec(m) => net.send(&m),
+        ClientRequest::RequestActionSetChanges(m) => net.send(&m),
+        ClientRequest::ScanBotDismiss(m) => net.send(&m),
+        ClientRequest::ScanBotSummon(m) => net.send(&m),
+        ClientRequest::ScanBotAction(m) => net.send(&m),
+        ClientRequest::SupportStuck(m) => net.send(&m),
+        ClientRequest::LeaveGame(m) => net.send(&m),
+        ClientRequest::MatchVoteSurrenderInitiate(m) => net.send(&m),
+        ClientRequest::LeaveAllQueues(m) => net.send(&m),
+        ClientRequest::TransferIntoMatch(m) => net.send(&m),
+        ClientRequest::LookForMatchReplacements(m) => net.send(&m),
+        ClientRequest::StopLookingForMatchReplacements(m) => net.send(&m),
+        ClientRequest::MatchVoteKickInitiate(m) => net.send(&m),
+        ClientRequest::MatchCastVoteKick(m) => net.send(&m),
+        ClientRequest::MatchCastVoteSurrender(m) => net.send(&m),
+        ClientRequest::MatchingRoleCheckResponse(m) => net.send(&m),
+        ClientRequest::QuestMentioned(m) => net.send(&m),
+        ClientRequest::DialogOpened(m) => net.send(&m),
+        ClientRequest::QuestAccept(m) => net.send(&m),
+        ClientRequest::QuestRetry(m) => net.send(&m),
+        ClientRequest::QuestComplete(m) => net.send(&m),
     }
 }
 
@@ -342,8 +443,10 @@ impl GameState {
     pub fn new(fs: Option<&Arc<FileSystem>>) -> GameState {
         let info = Rc::new(GameInfo::default());
         *info.wall_clock.borrow_mut() = Some(Rc::new(crate::wall_clock::SystemClock));
+        let units = crate::units::load(fs.map(|f| &**f));
+        units.set_wall_clock(Rc::new(crate::wall_clock::SystemClock));
         GameState {
-            units: Rc::new(crate::units::load(fs.map(|f| &**f))),
+            units: Rc::new(units),
             info,
             zones: fs.cloned().map(ZoneProbe::new),
             started: Instant::now(),
@@ -364,12 +467,19 @@ impl GameState {
                 let (server, client) = crate::wall_clock::server_time_sample(*t);
                 self.info.set_server_filetime(server, client);
             }
+            NetEvent::RealmId(id) => self.info.realm_id.set(*id),
             NetEvent::ChangeWorld(cw) => {
                 self.info.world_id.set(cw.world_id);
+                self.units.set_current_world(cw.world_id);
                 // A new world registers its units afresh.
                 self.units.clear();
             }
-            NetEvent::Status(Status::InWorld) => self.info.loaded.set(true),
+            NetEvent::Status(Status::InWorld) => {
+                self.info.loaded.set(true);
+                // FUN_14043aff0 runs from the world-ready check (FUN_1403e8000). PROVISIONAL: the net thread sends
+                // 0x00F2 as soon as 0x00AD arrives, before the player and quest log; 0x0061 is taken instead.
+                self.units.communicator_world_ready();
+            }
             NetEvent::PlayerUnit(u) => self.units.set_player(Some(*u)),
             NetEvent::InstanceSettings(s) => self.units.world_settings(s),
             NetEvent::Message(m) if self.pregame => {

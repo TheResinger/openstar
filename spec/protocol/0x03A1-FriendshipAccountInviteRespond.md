@@ -14,7 +14,7 @@ date: 2026-11-18
 
 Accepts or declines an incoming account-friend invitation (`invite_uuid`). Sent through `FUN_1400161d0`: `0x0244{0x038C{frame}}` with `0x038C` selector `19` (`0x13`).
 
-**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.AccountInviteRespond(nInviteId, bAccept)` (`FUN_14070e050` -> `FUN_1405df0e0`), `/friendAccountInviteAccept` (`FUN_1405e3a70`, `0xbba6e`), or `/friendAccountInviteDecline` (`FUN_1405e3c10`, `0xbba6f`).
+**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.AccountInviteRespond(nInviteId, bAccept)` (`FUN_14070ec40` -> `FUN_1405df0e0`; `bAccept` is false only for none/nil and boolean `false` (Lua type 0, or type 1 with value 0); any other value, number `0` included, accepts), `/friendAccountInviteAccept` (`FUN_1405e3a70`, `0xbba6e`), or `/friendAccountInviteDecline` (`FUN_1405e3c10`, `0xbba6f`).
 
 ## Fields in wire order
 

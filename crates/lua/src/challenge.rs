@@ -20,18 +20,59 @@
 //! count a challenge in its zone (`FUN_1404cf010(2, def worldZoneId, fire)`, `zone_completion`; the event only for
 //! the second).
 //!
+//! The requests: `ActivateChallenge(nId)` (`FUN_140710c10`) and `AbandonChallenge(nId)` (`FUN_140710d60`) read the
+//! id as an integer from the top of the stack (`FUN_1400f26a0(L, -1, 0)`, 0 when absent) and send 0x00C5
+//! ChallengeActionRequest `{ challenge_id, action, aux_param: 0 }` (`FUN_1403f4900`, 0x038C selector 3,
+//! `spec/protocol/0x00C5-ChallengeActionRequest.md`) with action 1 / 2. Activating first needs a player unit that is
+//! not dead (`unit + 0x250` / `+0x254`, both set together by `FUN_14045ec90`, kept as `UnitState::dead`); otherwise
+//! it raises generic error 0x39 (`FUN_1403cc530(world, 0x39)`): `GenericError(57, text 0x7F1F8)`, sending nothing.
+//! Abandoning checks nothing. Neither returns anything.
+//!
+//! `GetRewardTrackPoints(eType)` (`FUN_140711110`): `FUN_14079d2f0(type)`, `GameFormula` row 1268's `dataint0` ..
+//! `dataint04` for types 0..4 (0 for any other type or a missing row), times the `(4, 3)` reward property
+//! (`FUN_1403ac060`, 1.0 when absent), in f32 and truncated (`cvttss2si`) to an unsigned integer.
+//!
+//! `ShowHintArrow(nId)` (`FUN_140710ec0` -> `FUN_14048d680`): with a controlled unit (world `+0x6490`) it clears the
+//! current arrow (`FUN_14048d7a0`), looks up the challenge's target (`FUN_14048d940`) and spawns
+//! [`crate::world_state::EXPLORER_ARROW_MODEL`] or [`crate::world_state::DESTINATION_ARROW_MODEL`] there. Kept as
+//! [`Challenges::hint_arrow`], the challenge id, for the host to draw. **PROVISIONAL:** which of the two arrows is
+//! chosen, what happens when the target lookup finds nothing, and the arrow's later updates are not modelled;
+//! nothing draws it yet.
+//!
+//! `GetTimeRemaining`, `AcceptSharedChallenge` / `RejectSharedChallenge` (0x00C5 actions 14 / 15) and
+//! `GetRewardTrackInfo` are documented on their functions below.
+//!
 //! **PROVISIONAL / not built:** the display tier's later changes
-//! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge messages, the other `ChallengesLib`
+//! (`FUN_14048d200` and the other `FUN_14048dde0` callers), 0x00C6 and the shared-challenge offers, the other `ChallengesLib`
 //! natives and the `Game.Challenges` methods in `CHALLENGE_NOT_BUILT`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use openstar_wire::{AnyMessage, ChallengeEntry};
+use openstar_wire::{AnyMessage, ChallengeActionRequest, ChallengeEntry};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
+
+/// 0x00C5's `action` for `ActivateChallenge`.
+pub const ACTION_ACTIVATE: u8 = 1;
+/// 0x00C5's `action` for `AbandonChallenge`.
+pub const ACTION_ABANDON: u8 = 2;
+/// 0x00C5's `action` for `AcceptSharedChallenge` (`FUN_140711ea0`).
+pub const ACTION_ACCEPT_SHARED: u8 = 14;
+/// 0x00C5's `action` for `RejectSharedChallenge` (`FUN_140711f10`).
+pub const ACTION_REJECT_SHARED: u8 = 15;
+
+/// `GameLib.CodeEnumGenericError` 0x39, raised by `ActivateChallenge` with no living player (`FUN_140710c10`).
+pub const ACTIVATE_DEAD_ERROR: i64 = 0x39;
+/// The localized text `FUN_1403cc530` gives generic error 0x39.
+pub const ACTIVATE_DEAD_ERROR_TEXT: u32 = 0x7F1F8;
+
+/// The `GameFormula.tbl` row whose `dataint0` .. `dataint04` are the reward track points per type (`FUN_14079d2f0`).
+pub const REWARD_TRACK_POINTS_FORMULA: u32 = 1268;
+/// The reward property `(property_id, object_id)` that scales them (`FUN_140711110`).
+pub const REWARD_TRACK_POINTS_PROPERTY: (u32, u32) = (4, 3);
 
 /// A challenge definition (`CChallengeDef`, built from a `Challenge.tbl` row by `FUN_14048cb50`), the fields the
 /// built natives read.
@@ -82,6 +123,8 @@ pub struct Challenges {
     tier_goals: BTreeMap<u32, Vec<u32>>,
     /// By wire `challenge_type` (4 bits).
     active: [Option<u32>; 16],
+    /// The challenge whose hint arrow `ShowHintArrow` last showed.
+    hint_arrow: Option<u32>,
 }
 
 impl Challenges {
@@ -93,6 +136,11 @@ impl Challenges {
     /// The running challenge in slot `kind`.
     pub fn active(&self, kind: usize) -> Option<u32> {
         self.active.get(kind).copied().flatten()
+    }
+
+    /// The challenge `ShowHintArrow` last showed the hint arrow of (`FUN_14048d680`), for the host to draw.
+    pub fn hint_arrow(&self) -> Option<u32> {
+        self.hint_arrow
     }
 
     /// The display tier of challenge `id` (`mgr + 0xd0`), 0 when none is recorded.
@@ -219,11 +267,11 @@ fn with_entry<R>(lua: &Lua, this: &Value, f: impl FnOnce(&ChallengeDef, &Challen
 }
 
 /// `FUN_14048d940(mgr, id)`: the `WorldLocation2` id the challenge points at. A running challenge, or a stopped one
-/// with a restriction zone, first tries its active / inactive quest direction; then a challenge with a restriction
-/// zone or trigger volume points at its start location unless it is running (and the start location is set); else
-/// at its indicator. Errors for a quest direction, as the quest direction manager (`FUN_140487750` /
-/// `FUN_140487e40`) is not built.
-fn challenge_location(id: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> mlua::Result<u32> {
+/// with a restriction zone, first tries its active / inactive quest direction: `FUN_140487750(id, 1)`, which gives
+/// the manager's empty id-0 object for an id it lacks, then `FUN_140487e40` with no progress, no candidates and as
+/// active, fallback allowed (`crate::quest_direction`). Then a challenge with a restriction zone or trigger volume
+/// points at its start location unless it is running (and the start location is set); else at its indicator.
+fn challenge_location(u: &Units, world: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> u32 {
     let running = e.is_some_and(|e| e.is_activated);
     let quest_direction = match e {
         Some(_) if running => d.quest_directions[0],
@@ -231,15 +279,16 @@ fn challenge_location(id: u32, d: &ChallengeDef, e: Option<&ChallengeEntry>) -> 
         _ => 0,
     };
     if quest_direction != 0 {
-        return Err(mlua::Error::runtime(format!(
-            "the location of challenge {id} through quest direction {quest_direction} is not implemented \
-             (client FUN_14048d940)"
-        )));
+        let id = if u.quest_directions.directions.contains_key(&quest_direction) { quest_direction } else { 0 };
+        let directed = u.resolve_quest_direction(id, world, 0, false, &[], true).location;
+        if directed != 0 {
+            return directed;
+        }
     }
     if (d.restriction_zone != 0 || d.trigger_volume != 0) && d.start_location != 0 && !running {
-        return Ok(d.start_location);
+        return d.start_location;
     }
-    Ok(d.indicator)
+    d.indicator
 }
 
 /// A `WorldZone.tbl` row's name (`FUN_14024db80`, text at `+0x04`), "" for a zone it lacks.
@@ -384,8 +433,8 @@ impl UserData for LuaChallenge {
             if !entry.as_ref().is_some_and(|e| e.in_start_area) {
                 return Ok(far);
             }
-            let loc = challenge_location(id, &d, entry.as_ref())?;
             let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+            let loc = challenge_location(&u, world, &d, entry.as_ref());
             let Some(row) = u.path_data.world_locations.get(&loc).filter(|_| u.location_in_world(world, loc)) else {
                 return Ok(far);
             };
@@ -451,8 +500,170 @@ impl ApiModule for ChallengesLib {
         crate::catalog::set_library_constants(lua, &t, "ChallengesLib")?;
         t.set("GetActiveChallengeList", lua.create_function(|lua, ()| active_challenge_list(lua))?)?;
         t.set("GetRewardTrackByZone", lua.create_function(|_, zone: Value| reward_track_by_zone(&zone))?)?;
+        t.set(
+            "ActivateChallenge",
+            lua.create_function(|lua, args: MultiValue| challenge_action(lua, args, ACTION_ACTIVATE, "ActivateChallenge"))?,
+        )?;
+        t.set(
+            "AbandonChallenge",
+            lua.create_function(|lua, args: MultiValue| challenge_action(lua, args, ACTION_ABANDON, "AbandonChallenge"))?,
+        )?;
+        t.set(
+            "GetRewardTrackPoints",
+            lua.create_function(|lua, kind: Value| {
+                let kind = crate::costume::int_arg(lua, kind, 0, "GetRewardTrackPoints")?;
+                Ok(units(lua).map_or(0, |u| reward_track_points(&u, kind)))
+            })?,
+        )?;
+        t.set(
+            "GetTimeRemaining",
+            lua.create_function(|lua, (id, flags): (Value, Value)| {
+                let (id, flags) = (crate::quest_log::number_arg(&id), crate::quest_log::number_arg(&flags) as u8);
+                Ok(units(lua).map_or(0.0, |u| time_remaining(&u, id, flags)))
+            })?,
+        )?;
+        t.set("AcceptSharedChallenge", lua.create_function(|lua, args: MultiValue| shared_answer(lua, args, ACTION_ACCEPT_SHARED))?)?;
+        t.set("RejectSharedChallenge", lua.create_function(|lua, args: MultiValue| shared_answer(lua, args, ACTION_REJECT_SHARED))?)?;
+        t.set("GetRewardTrackInfo", lua.create_function(|lua, ()| reward_track_info(lua))?)?;
+        t.set(
+            "ShowHintArrow",
+            lua.create_function(|lua, id: Value| {
+                let id = crate::costume::int_arg(lua, id, 0, "ShowHintArrow")? as u32;
+                if let Some(u) = units(lua) {
+                    u.show_challenge_hint_arrow(id);
+                }
+                Ok(())
+            })?,
+        )?;
         Ok(t)
     }
+}
+
+impl Units {
+    /// `FUN_14048d680(hint_mgr, id)`: with a controlled unit, the current arrow is cleared and challenge `id`'s
+    /// shown. PROVISIONAL: the arrow is kept even when the challenge has no definition or target, as what
+    /// `FUN_14048d940` finding nothing does to it is not traced.
+    pub fn show_challenge_hint_arrow(&self, id: u32) {
+        if self.controlled_unit().is_none() {
+            return;
+        }
+        // FUN_14048d7a0 clears the old arrow; the new one replaces it.
+        self.challenges.borrow_mut().hint_arrow = Some(id);
+    }
+}
+
+/// `FUN_140711110`: the type's points from `GameFormula` row 1268 (`FUN_14079d2f0`), times the `(4, 3)` reward
+/// property, in f32 and truncated to an unsigned integer.
+fn reward_track_points(u: &Units, kind: i32) -> u32 {
+    let points = match kind {
+        0..=4 => u.formulas().int(REWARD_TRACK_POINTS_FORMULA, kind as usize, 0),
+        _ => 0,
+    };
+    let (property, object) = REWARD_TRACK_POINTS_PROPERTY;
+    (u.reward_property_float(property, object) * points as f32) as i64 as u32
+}
+
+/// `GetTimeRemaining(nId, eTimerFlags)` (`FUN_140710e00` -> `FUN_14048dd20`): the seconds left of the first of the
+/// entry's timers that is both running and asked for: the run (`is_activated`, flag 2, `+0x3c`), the cooldown
+/// (`is_in_cooldown`, flag 4, `+0x44`), the out-of-area grace (`left_area_flag`, flag 8, `+0x4c`); 0 for none and for
+/// an id without an entry. The flags are read as a byte.
+fn time_remaining(u: &Units, id: u32, flags: u8) -> f32 {
+    let c = u.challenges();
+    let Some(e) = c.get(id) else { return 0.0 };
+    let deadline = if e.is_activated && flags & 2 != 0 {
+        e.active_time_remaining_ms
+    } else if e.is_in_cooldown && flags & 4 != 0 {
+        e.cooldown_remaining_ms
+    } else if e.left_area_flag && flags & 8 != 0 {
+        e.left_area_remaining_ms
+    } else {
+        return 0.0;
+    };
+    seconds_left(deadline, u.clock())
+}
+
+/// `AcceptSharedChallenge(nId)` / `RejectSharedChallenge(nId)` (`FUN_140711ea0` / `FUN_140711f10`): with a first
+/// argument that is not nil and a non-zero integer value (`lua_tointeger`, `FUN_140056d60`), 0x00C5 `{ id, action,
+/// aux_param: 0 }` with action 14 / 15. Nothing is checked and nothing returned.
+fn shared_answer(lua: &Lua, args: MultiValue, action: u8) -> mlua::Result<()> {
+    let id = match args.into_iter().next() {
+        Some(Value::Nil) | None => return Ok(()),
+        Some(v) => crate::quest_log::number_arg(&v),
+    };
+    if id == 0 {
+        return Ok(());
+    }
+    if let Some(u) = units(lua) {
+        // The id goes out in 14 bits, as `challenge_action`'s does.
+        u.push_request(ClientRequest::ChallengeAction(ChallengeActionRequest {
+            challenge_id: (id & 0x3fff) as u16,
+            action,
+            aux_param: 0,
+        }));
+    }
+    Ok(())
+}
+
+/// `GetRewardTrackInfo()` (`FUN_140711220`): `{ tBase, tFinal, tBonuses }` for the Bronze, Silver and Gold tiers.
+/// `tBase.nBronze/nSilver/nGold` are the running sums of the points of types 0, 1 and 2 (`FUN_14079d2f0`, as
+/// `GetRewardTrackPoints`); `tFinal`'s are the running sums of each type's points times the `(4, 3)` reward property,
+/// each truncated on its own. `tBonuses` (`fSignature`, the property's modifiers of owner type 6; `fLoyalty`, those of
+/// owner type 5 and id 0x2c) is set only when one of the two is not about 0 (`FUN_1403abb90`'s modifier list).
+/// **PROVISIONAL:** the modifier breakdowns are not modelled (`reward_property`), so `tBonuses` is never set.
+fn reward_track_info(lua: &Lua) -> mlua::Result<Table> {
+    let (base, scaled) = match units(lua) {
+        Some(u) => {
+            let (property, object) = REWARD_TRACK_POINTS_PROPERTY;
+            let m = u.reward_property_float(property, object);
+            let mut base = [0u32; 3];
+            let mut scaled = [0u32; 3];
+            let (mut b, mut f) = (0u32, 0u32);
+            for kind in 0..3 {
+                let points = u.formulas().int(REWARD_TRACK_POINTS_FORMULA, kind, 0);
+                b = b.wrapping_add(points);
+                f = f.wrapping_add((points as f32 * m) as i64 as u32);
+                base[kind] = b;
+                scaled[kind] = f;
+            }
+            (base, scaled)
+        }
+        None => ([0; 3], [0; 3]),
+    };
+    let tiers = |v: [u32; 3]| -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("nBronze", v[0])?;
+        t.set("nSilver", v[1])?;
+        t.set("nGold", v[2])?;
+        Ok(t)
+    };
+    let t = lua.create_table()?;
+    t.set("tFinal", tiers(scaled)?)?;
+    t.set("tBase", tiers(base)?)?;
+    Ok(t)
+}
+
+/// `ActivateChallenge` / `AbandonChallenge` (`FUN_140710c10` / `FUN_140710d60`): 0x00C5 with `action` for the id on
+/// the top of the stack. Activating needs a living player, else generic error 0x39 is raised and nothing is sent.
+fn challenge_action(lua: &Lua, args: MultiValue, action: u8, native: &str) -> mlua::Result<()> {
+    let id = crate::costume::int_arg(lua, args.into_iter().last().unwrap_or(Value::Nil), 0, native)? as u32;
+    let Some(u) = units(lua) else { return Ok(()) };
+    if action == ACTION_ACTIVATE {
+        let alive = u.player().and_then(|p| u.get(p).map(|s| !s.dead)).unwrap_or(false);
+        if !alive {
+            // FUN_1403cc530(world, 0x39): the error's text through the Apollo event.
+            let text = u.ui_texts.get(&ACTIVATE_DEAD_ERROR_TEXT).cloned().unwrap_or_default();
+            u.fire("GenericError", vec![EventArg::Int(ACTIVATE_DEAD_ERROR), EventArg::Str(text)]);
+            return Ok(());
+        }
+    }
+    // The id goes out in 14 bits (`FUN_14008a210`); the bits above are dropped as the bit writer drops them.
+    // PROVISIONAL: the writer's handling of a wider id is taken from the field width, not traced.
+    u.push_request(ClientRequest::ChallengeAction(ChallengeActionRequest {
+        challenge_id: (id & 0x3fff) as u16,
+        action,
+        aux_param: 0,
+    }));
+    Ok(())
 }
 
 /// `ChallengesLib.GetRewardTrackByZone(idZone)` (`FUN_140711010`): nil for zone 0, else the

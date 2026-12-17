@@ -13,7 +13,7 @@ use openstar_wire::{AnyMessage, PvpFlagCooldownClear, PvpFlagCooldownSet, UnitPv
 const PLAYER: u32 = 7;
 
 fn row(parent: u32, pvp_rules: u32) -> ZoneRow {
-    ZoneRow { name: String::new(), parent, pvp_rules }
+    ZoneRow { name: String::new(), parent, pvp_rules, ..Default::default() }
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
@@ -149,4 +149,15 @@ fn toggling_the_pvp_flag() {
     assert!(toggle(&rt).is_empty());
     units.set_player(None);
     assert!(toggle(&rt).is_empty());
+}
+
+#[test]
+fn gamelib_reads_the_players_pvp_flag() {
+    let (rt, units) = runtime();
+    let read = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", "return GameLib.IsPvpFlagged()").unwrap()[0]);
+    assert_eq!(read(&rt), "Boolean(false)");
+    flags(&units, PVP_FLAGGED);
+    assert_eq!(read(&rt), "Boolean(true)");
+    units.set_player(None);
+    assert_eq!(read(&rt), "Boolean(false)");
 }

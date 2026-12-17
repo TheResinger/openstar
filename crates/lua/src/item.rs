@@ -71,6 +71,8 @@ pub struct Item2Row {
     pub power_level: u32,
     /// `requiredLevel`.
     pub required_level: u32,
+    /// `requiredItemLevel`.
+    pub required_item_level: u32,
     /// `equippedSlotFlags`.
     pub equipped_slot_flags: u32,
     /// `maxStackCount`.
@@ -95,6 +97,8 @@ pub struct Item2Row {
     pub faction_required: u32,
     /// `prerequisiteId`.
     pub prerequisite: u32,
+    /// `itemDisplayId`.
+    pub item_display: u32,
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
@@ -136,6 +140,9 @@ pub struct ItemDef {
     pub required_level: u32,
     /// `+0x160`.
     pub power_level: u32,
+    /// `+0x164`: `Item2.requiredItemLevel` (for a crafted item, the highest power core level it takes,
+    /// `FUN_14059c630`).
+    pub required_item_level: u32,
     /// `+0x17c`: the type's `ItemSlot` when `kind_flags & 0x400`, else 0.
     pub item_slot: u32,
     /// `+0x180`: the `ItemSlot`'s `equippedSlotFlags` and the item's own.
@@ -160,6 +167,9 @@ pub struct ItemDef {
     pub prerequisite: u32,
     /// `+0x19c`: the category's `itemProficiencyId`.
     pub proficiency: u32,
+    /// `+0x184`: the `ItemDisplay` row `Costume:GetCostOfChanges` reads the dye channels of (`FUN_14073faf0`).
+    /// **PROVISIONAL**: taken as `Item2.itemDisplayId`.
+    pub item_display: u32,
     /// The levels block's `+0x90` (`FUN_14040d160`): the category's, family's and type's `vendorMultiplier`
     /// multiplied (1 for a missing row).
     pub vendor_multiplier: f32,
@@ -201,6 +211,7 @@ impl ItemDef {
             quality: row.quality,
             required_level,
             power_level: row.power_level,
+            required_item_level: row.required_item_level,
             item_slot,
             slot_flags,
             max_stack,
@@ -213,6 +224,7 @@ impl ItemDef {
             faction_required: row.faction_required,
             prerequisite: row.prerequisite,
             proficiency: category.map_or(0, |c| c.proficiency),
+            item_display: row.item_display,
             vendor_multiplier: [category, family, item_type]
                 .iter()
                 .map(|r| r.map_or(1.0, |r| r.vendor_multiplier))
@@ -477,6 +489,9 @@ pub struct ItemInstance {
     pub durability: f32,
     /// Bit 0: soulbound.
     pub flags: u8,
+    /// `item+0x88`: the packed dye word (`ItemRecord.unknown_44`). With bit 31 set, bits 0-9, 10-19 and 20-29 are
+    /// the three channels' `DyeColorRamp.rampIndex` (`FUN_14073f5c0` reads it for `Game.Costume`).
+    pub dyes: u32,
 }
 
 impl ItemInstance {
@@ -490,6 +505,7 @@ impl ItemInstance {
             charges: r.charges,
             durability: r.durability,
             flags: r.flags,
+            dyes: r.unknown_44,
         }
     }
 
@@ -575,6 +591,8 @@ impl Units {
 pub enum LuaItem {
     Instance(u64),
     Data(u32),
+    /// An `Item2` row with a stack count, as `FUN_140415e70` builds one (the supply satchel's entries).
+    Stack(u32, u32),
 }
 
 /// `FUN_1403a7c50`: the local player's average item level from its equipped items
@@ -605,18 +623,18 @@ fn item_of(v: &Value) -> Option<LuaItem> {
 pub(crate) fn instance_of(lua: &Lua, v: &Value) -> Option<ItemInstance> {
     match item_of(v)? {
         LuaItem::Instance(guid) => units(lua)?.item(guid),
-        LuaItem::Data(_) => None,
+        LuaItem::Data(_) | LuaItem::Stack(..) => None,
     }
 }
 
 /// The item id a value names: a `Game.ItemData`, or a number (`FUN_140417bf0`).
-fn item_id_of(lua: &Lua, v: &Value) -> Option<u32> {
+pub(crate) fn item_id_of(lua: &Lua, v: &Value) -> Option<u32> {
     match v {
         Value::Integer(i) => u32::try_from(*i).ok(),
         Value::Number(n) => Some(*n as i64 as u32),
         _ => match item_of(v)? {
             LuaItem::Instance(_) => instance_of(lua, v).map(|i| i.item_id),
-            LuaItem::Data(id) => Some(id),
+            LuaItem::Data(id) | LuaItem::Stack(id, _) => Some(id),
         },
     }
 }
@@ -748,6 +766,9 @@ impl UserData for LuaItem {
         });
         // FUN_14041bbb0: a count of 0 is shown as 1.
         m.add_function("GetStackCount", |lua, this: Value| {
+            if let Some(LuaItem::Stack(_, count)) = item_of(&this) {
+                return Ok(count);
+            }
             Ok(instance_of(lua, &this).map_or(0, |i| i.stack_count.max(1)))
         });
         m.add_function("GetCharges", |lua, this: Value| Ok(instance_of(lua, &this).map_or(0, |i| i.charges)));

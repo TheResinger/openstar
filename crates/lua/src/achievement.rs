@@ -367,6 +367,20 @@ impl ApiModule for AchievementsLib {
             "GetAchievementPoints",
             lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.achievement_points().0)))?,
         )?;
+        // `0x14074feb0`: world `+0x7f78` (the guild points 0x00AE / 0x00AF accumulate), 0 with no world.
+        t.set(
+            "GetGuildAchievementPoints",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.achievement_points().1)))?,
+        )?;
+        // FUN_14074d350: the category's `achievementCategoryIdParent` (`+0x0c`), nil for an id without a row.
+        t.set(
+            "GetCategoryParent",
+            lua.create_function(|lua, id: Value| {
+                let id = crate::quest_log::number_arg(&id);
+                Ok(units(lua).and_then(|u| u.achievements.borrow().categories.get(&id).map(|r| r.parent)))
+            })?,
+        )?;
+        t.set("GetCategoryForMatchingGame", lua.create_function(category_for_matching_game)?)?;
         t.set("GetAchievementCategoryTree", lua.create_function(category_tree)?)?;
         t.set("GetRecentCompletedAchievements", lua.create_function(recent_completed)?)?;
         // FUN_14074d400: (nCategoryId, bIncludeSubcategories, bGuild).
@@ -386,13 +400,58 @@ impl ApiModule for AchievementsLib {
     }
 }
 
-/// `AchievementsLib.GetAchievementCategoryTree(bGuild)` (`FUN_14074e4f0`): the tree's first three levels, each node
-/// in the set as `{nCategoryId, strCategoryName, tGroups = {{nGroupId, strGroupName, tSubGroups = {{nSubGroupId,
-/// strSubGroupName}}}}}`. A node out of the set is left out with everything under it.
 fn truthy(v: &Value) -> bool {
     !matches!(v, Value::Nil | Value::Boolean(false))
 }
 
+/// The category a random queue of `match_type` names (`FUN_14074dd70`'s switch): Battleground and Open Arena 70,
+/// Dungeon, Prime Dungeon and Prime Expedition 65, Adventure 78, Expedition and its kin 162, any other 363.
+pub fn random_match_category(match_type: u32) -> u32 {
+    match match_type {
+        0 | 5 => 0x46,
+        1 | 10 | 14 => 0x41,
+        2 => 0x4e,
+        8 | 11 | 15 => 0xa2,
+        _ => 0x16b,
+    }
+}
+
+/// `AchievementsLib.GetCategoryForMatchingGame(matchingGame)` (`FUN_14074dd70`): nil unless the argument is a
+/// `Game.MatchMakingEntry`; else `{ nCategoryId, strCategoryName }` of
+/// - a random entry (no game type, `+0x18`): the category of its `MatchType` ([`random_match_category`]);
+/// - an entry with a map (`+0x10`): the map's `achievementCategoryId` (`MatchingGameMap` `+0x1c`); a map with none
+///   gives an empty table;
+/// - an entry with a game type but no map: the first `MatchingGameMap` row, in table order, of the same game type
+///   with a category that has a row.
+///
+/// A category id without an `AchievementCategory.tbl` row gives nil.
+fn category_for_matching_game(lua: &Lua, entry: Value) -> mlua::Result<Value> {
+    let Some(e) = crate::content_finder::entry_of(&entry) else { return Ok(Value::Nil) };
+    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+    let a = u.achievements.borrow();
+    let row = |id: u32| a.categories.get(&id);
+    let found = match (&e.game_type, &e.map) {
+        (None, _) => row(random_match_category(e.match_type)),
+        (Some(_), Some(m)) if m.achievement_category == 0 => return Ok(Value::Table(lua.create_table()?)),
+        (Some(_), Some(m)) => row(m.achievement_category),
+        (Some(t), None) => u
+            .content_finder
+            .maps
+            .iter()
+            .filter(|m| m.achievement_category != 0)
+            .filter(|m| u.content_finder.types.get(&m.game_type_id).is_some_and(|mt| mt.id == t.id))
+            .find_map(|m| row(m.achievement_category)),
+    };
+    let Some(r) = found else { return Ok(Value::Nil) };
+    let t = lua.create_table()?;
+    t.set("nCategoryId", r.id)?;
+    t.set("strCategoryName", r.name.as_str())?;
+    Ok(Value::Table(t))
+}
+
+/// `AchievementsLib.GetAchievementCategoryTree(bGuild)` (`FUN_14074e4f0`): the tree's first three levels, each node
+/// in the set as `{nCategoryId, strCategoryName, tGroups = {{nGroupId, strGroupName, tSubGroups = {{nSubGroupId,
+/// strSubGroupName}}}}}`. A node out of the set is left out with everything under it.
 fn category_tree(lua: &Lua, guild: Value) -> mlua::Result<Table> {
     let guild = truthy(&guild);
     let out = lua.create_table()?;

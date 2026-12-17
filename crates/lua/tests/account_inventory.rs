@@ -204,3 +204,23 @@ fn open_account_inventory_fires_the_store_and_window_events() {
     let n = rt.eval("t", "GameLib.OpenAccountInventory() return #Log > 1 and #Log < 100").unwrap();
     assert_eq!(format!("{:?}", n.front()), "Some(Boolean(true))");
 }
+
+#[test]
+fn open_store_fires_the_store_event_in_the_world_only() {
+    let setup = "require 'GameLib' Log = {} \
+                 Obj = { Store = function(self, ...) Log[#Log + 1] = 'store' .. select('#', ...) end } \
+                 Apollo.RegisterEventHandler('OpenStore', 'Store', Obj)";
+    let get = "local n = select('#', GameLib.OpenStore()) return n, table.concat(Log, ',')";
+    let (mut rt, _units) = runtime();
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval("t", setup).unwrap();
+    let out: Vec<String> = rt.eval("t", get).unwrap().iter().map(|v| format!("{v:?}")).collect();
+    assert_eq!(out, ["Integer(0)", "String(\"store0\")"]);
+
+    // No world (no store attached): nothing fires.
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval("t", setup).unwrap();
+    let out: Vec<String> = rt.eval("t", get).unwrap().iter().map(|v| format!("{v:?}")).collect();
+    assert_eq!(out, ["Integer(0)", "String(\"\")"]);
+}

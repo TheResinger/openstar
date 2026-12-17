@@ -44,6 +44,8 @@ pub enum AddonStatus {
     Registered,
     /// OnLoad ran (and GetAsyncLoadStatus, if any, is still being polled).
     Running,
+    /// `Apollo.SuspendAddon` (the record's `+0x218` set to 5, FUN_14013ba70): its handlers no longer run.
+    Suspended,
 }
 
 /// One `Apollo.RegisterAddon` call. A folder may register several (Util does).
@@ -58,6 +60,16 @@ pub struct Registration {
     pub async_pending: bool,
 }
 
+/// A table `Apollo.LinkAddon` tied to an addon (`FUN_14013b810` -> `FUN_140137c20`): an entry of the addon's
+/// instance list (`addon + 0x1c8`) after its registrations, holding a reference to the table and no callbacks, so
+/// `OnLoad`, `OnSave` and the rest are never called on it.
+#[derive(Debug, Clone)]
+pub struct LinkedTable {
+    /// `"<addon name>_<n>"`, `n` the addon's instance count (registrations and links) when it was linked.
+    pub name: String,
+    pub table: Table,
+}
+
 #[derive(Debug, Clone)]
 pub struct AddonRecord {
     /// toc.xml `Name`.
@@ -66,11 +78,17 @@ pub struct AddonRecord {
     pub folder: String,
     pub status: AddonStatus,
     pub registrations: Vec<Registration>,
+    /// `Apollo.LinkAddon` tables, in link order. The client keeps these in the same instance list as the
+    /// registrations; we keep them apart since only registrations get callbacks.
+    pub links: Vec<LinkedTable>,
     /// `arErrors` in `GetAddonInfo`.
     pub errors: Vec<String>,
     pub author: String,
     pub api_version: Option<i64>,
     pub replaces: Vec<String>,
+    /// Cleared by `Apollo.DisableAddon` (the record's `+0x10c`, FUN_14013bbb0). **PROVISIONAL:** taken to be the
+    /// `Addons.xml` `LoadOnStart` choice; Openstar does not write `Addons.xml`, so it lasts the session.
+    pub load_on_start: bool,
 }
 
 impl AddonRecord {
@@ -189,12 +207,39 @@ impl Host {
             .unwrap_or_else(|| "<global>".to_owned())
     }
 
-    /// The addon whose registration owns `table`.
+    /// The addon one of whose instances is `table` (`FUN_14013a580`, raw equality through `FUN_140134c00`): a
+    /// table it registered with `Apollo.RegisterAddon` or one linked to it with `Apollo.LinkAddon`.
     pub fn addon_of_table(&self, table: &Table) -> Option<AddonId> {
-        self.addons
-            .borrow()
-            .iter()
-            .position(|a| a.registrations.iter().any(|r| &r.table == table))
+        self.addons.borrow().iter().position(|a| {
+            a.registrations.iter().any(|r| &r.table == table) || a.links.iter().any(|l| &l.table == table)
+        })
+    }
+
+    /// `Apollo.LinkAddon` (`FUN_14013b810`): append `linked` to `owner`'s addon as a callback-less instance
+    /// (`FUN_140137c20`). Nothing happens when `owner` belongs to no addon. Linking a table twice adds it twice.
+    pub fn link_addon(&self, owner: &Table, linked: Table) {
+        let Some(id) = self.addon_of_table(owner) else {
+            return;
+        };
+        let mut addons = self.addons.borrow_mut();
+        let a = &mut addons[id];
+        let name = format!("{}_{}", a.name, a.registrations.len() + a.links.len());
+        a.links.push(LinkedTable { name, table: linked });
+    }
+
+    /// `Apollo.UnlinkAddon` (`FUN_14013b940` -> `FUN_140137d70`): remove the first instance of `owner`'s addon equal
+    /// to `linked`, never the first instance (the addon's first registration). The client does not check that
+    /// `owner` belongs to an addon; here that is a no-op. **PROVISIONAL**: the client's walk could also remove a
+    /// second `RegisterAddon` registration of the same table; ours only removes links.
+    pub fn unlink_addon(&self, owner: &Table, linked: &Table) {
+        let Some(id) = self.addon_of_table(owner) else {
+            return;
+        };
+        let mut addons = self.addons.borrow_mut();
+        let links = &mut addons[id].links;
+        if let Some(i) = links.iter().position(|l| &l.table == linked) {
+            links.remove(i);
+        }
     }
 
     pub fn push_error(&self, addon: Option<AddonId>, message: String) {
@@ -313,6 +358,24 @@ impl Host {
                 out.push(v);
             }
         }
+        out
+    }
+
+    /// Whether `event` has a handler registered.
+    pub fn has_handlers(&self, event: &str) -> bool {
+        self.events.borrow().get(event).is_some_and(|l| !l.is_empty())
+    }
+
+    /// The events with a handler registered whose name starts with `prefix`, in name order.
+    pub fn events_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .events
+            .borrow()
+            .iter()
+            .filter(|(name, l)| name.starts_with(prefix) && !l.is_empty())
+            .map(|(name, _)| name.clone())
+            .collect();
+        out.sort();
         out
     }
 

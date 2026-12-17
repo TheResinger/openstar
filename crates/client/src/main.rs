@@ -22,6 +22,7 @@ mod headless;
 mod ingame_ui;
 mod loader;
 mod lua_host;
+mod natives_todo;
 mod play;
 mod post;
 mod renderer;
@@ -31,6 +32,8 @@ mod units;
 mod user_data;
 mod wall_clock;
 mod world;
+mod world_input;
+mod scancode;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
@@ -177,6 +180,8 @@ struct App {
     /// The session's units and `GameLib` state the in-game UI reads, from the
     /// login on (or an offline world's start).
     game: Option<ingame_ui::GameState>,
+    /// The window's keys and buttons as the input manager sees them.
+    world_input: world_input::WorldInput,
     /// `OPENSTAR_AUTO_LOGIN=<character index or name>`: log in with
     /// `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` at startup and enter the world
     /// with that character, for captures of the live in-game UI.
@@ -215,6 +220,7 @@ impl App {
             lua,
             world: None,
             game: None,
+            world_input: world_input::WorldInput::new(),
             auto_login: None,
             auto_enter: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
@@ -244,6 +250,7 @@ impl App {
                     // No server: the in-game UI starts with the world, with no player unit.
                     let game = ingame_ui::GameState::new(app.vfs.as_ref());
                     game.info.world_id.set(id as u32);
+                    game.units.set_current_world(id as u32);
                     game.info.loaded.set(true);
                     if let Some(ch) = app.login.selected.and_then(|id| app.login.characters.iter().find(|c| c.id == id)) {
                         *game.info.character_name.borrow_mut() = ch.name.clone();
@@ -414,7 +421,7 @@ impl App {
         frame_profile::frame_start();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
             let _t = frame_profile::span("world tick");
-            session.tick(gfx, self.net.as_ref());
+            session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| g.units.key_bindings()));
             if let Some(game) = &mut self.game {
                 game.tick(session.position());
             }
@@ -595,7 +602,7 @@ impl App {
             }
             NetEvent::Log(l) => self.login.push_log(l),
             // Taken by the game state above.
-            NetEvent::ServerTime(_) | NetEvent::Realm { .. } => {}
+            NetEvent::ServerTime(_) | NetEvent::RealmId(_) | NetEvent::Realm { .. } => {}
             NetEvent::Characters(chars) => {
                 self.login.selected = chars.first().map(|c| c.id);
                 self.login.characters = chars;
@@ -733,6 +740,16 @@ impl ApplicationHandler for App {
                 if !ui_took || always {
                     session.window_event(&event);
                 }
+                // Keys and buttons through the bindings to the game's input actions.
+                if let Some(game) = &self.game {
+                    let input = game.units.key_bindings();
+                    for ev in self.world_input.route(&event, ui_took, input) {
+                        session.input_action(&ev, input);
+                        if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
+                            self.lua.fire(name, ());
+                        }
+                    }
+                }
             }
             Some(_) => {}
             None => {
@@ -851,6 +868,12 @@ fn main() -> anyhow::Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--dump-backdrop") {
         let arg = |k: usize, default: u32| args.get(i + k).and_then(|s| s.parse().ok()).unwrap_or(default);
         return dump_backdrop(&data_cfg, arg(1, 1), arg(2, 0), arg(3, 167));
+    }
+    // Dev tool: `--gen-natives-todo <out.md>` writes the library natives roadmap (`natives_todo.rs`), offline.
+    if let Some(i) = args.iter().position(|a| a == "--gen-natives-todo") {
+        let out = args.get(i + 1).map_or("LUA_NATIVES_TODO.md", String::as_str);
+        let fs = std::sync::Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?);
+        return natives_todo::generate(fs, std::path::Path::new(out));
     }
 
     log::info!("server target {}:{}", cfg.host, cfg.port);

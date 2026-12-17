@@ -744,13 +744,17 @@ pub enum AnyMessage {
     FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate),
     FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot),
     FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved),
+    FriendshipAccountInviteRespond(FriendshipAccountInviteRespond),
     FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot),
     FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate),
     FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate),
     FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot),
+    FriendshipSetAccountPresenceState(FriendshipSetAccountPresenceState),
     FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate),
+    FriendshipSetPublicNote(FriendshipSetPublicNote),
     FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate),
     FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate),
+    FriendshipAccountRemove(FriendshipAccountRemove),
     FriendshipAccountRemoved(FriendshipAccountRemoved),
     FriendshipAccountLastOnlineUpdate(FriendshipAccountLastOnlineUpdate),
     FriendshipAccountCharacterLevelUpdate(FriendshipAccountCharacterLevelUpdate),
@@ -773,10 +777,15 @@ pub enum AnyMessage {
     GroupJoinRequested(GroupJoinRequested),
     GroupLeaderPhaseChanged(GroupLeaderPhaseChanged),
     GroupMemberMatchPenalties(GroupMemberMatchPenalties),
+    GroupMentorAreaDialogClosed(GroupMentorAreaDialogClosed),
+    GroupCancelMentoring(GroupCancelMentoring),
+    GroupAcceptMentoring(GroupAcceptMentoring),
     GroupReferral(GroupReferral),
     GroupRequestResponse(GroupRequestResponse),
     GroupRequestResult(GroupRequestResult),
+    GroupSetMemberOrder(GroupSetMemberOrder),
     GroupMaxSizeChanged(GroupMaxSizeChanged),
+    GroupSwapMemberOrder(GroupSwapMemberOrder),
     GroupMemberPrimeLevels(GroupMemberPrimeLevels),
     GuildBankItemAdded(GuildBankItemAdded),
     GuildBankItemRemoved(GuildBankItemRemoved),
@@ -811,6 +820,7 @@ pub enum AnyMessage {
     GuildNameplateChange(GuildNameplateChange),
     UnitGuildNameplateChanged(UnitGuildNameplateChanged),
     GuildRenamed(GuildRenamed),
+    GuildOperation(GuildOperation),
     GuildActivatePerk(GuildActivatePerk),
     GuildRenameBankTab(GuildRenameBankTab),
     GuildPerkActivated(GuildPerkActivated),
@@ -853,6 +863,7 @@ pub enum AnyMessage {
     MatchingPenaltyUpdate(MatchingPenaltyUpdate),
     PvpDeathmatchPoolUpdate(PvpDeathmatchPoolUpdate),
     MatchingPvpInactivityAlert(MatchingPvpInactivityAlert),
+    PvpKillNotification(PvpKillNotification),
     PvpMatchStateInit(PvpMatchStateInit),
     PvpMatchFinished(PvpMatchFinished),
     PvpMatchStateUpdate(PvpMatchStateUpdate),
@@ -895,6 +906,7 @@ pub enum AnyMessage {
     PveLeaderboardRequest(PveLeaderboardRequest),
     PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest),
     RequestRewardRotationUpdate(RequestRewardRotationUpdate),
+    RequestItemAuctions(RequestItemAuctions),
     DestinationArrowUpdate(DestinationArrowUpdate),
     SplineCreate(SplineCreate),
     SplineCloneOffset(SplineCloneOffset),
@@ -926,6 +938,7 @@ pub enum AnyMessage {
     WarPartyMatchResults(WarPartyMatchResults),
     WarPartyListBossTokensRequest(WarPartyListBossTokensRequest),
     WarplotBattleStateUpdate(WarplotBattleStateUpdate),
+    WhoRequest(WhoRequest),
     WhoResponse(WhoResponse),
     ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup),
     AccountEntitlements(AccountEntitlements),
@@ -1676,13 +1689,17 @@ impl AnyMessage {
             FriendshipAccountDisplayNameUpdate::OPCODE => Self::FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate::decode(&mut r)?),
             FriendshipAccountInvitesSnapshot::OPCODE => Self::FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot::decode(&mut r)?),
             FriendshipAccountInviteRemoved::OPCODE => Self::FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved::decode(&mut r)?),
+            FriendshipAccountInviteRespond::OPCODE => Self::FriendshipAccountInviteRespond(FriendshipAccountInviteRespond::decode(&mut r)?),
             FriendshipAccountFriendsSnapshot::OPCODE => Self::FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot::decode(&mut r)?),
             FriendshipAccountLocationUpdate::OPCODE => Self::FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate::decode(&mut r)?),
             FriendshipAccountPersonalFlagsUpdate::OPCODE => Self::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate::decode(&mut r)?),
             FriendshipAccountPersonalStatusSnapshot::OPCODE => Self::FriendshipAccountPersonalStatusSnapshot(FriendshipAccountPersonalStatusSnapshot::decode(&mut r)?),
+            FriendshipSetAccountPresenceState::OPCODE => Self::FriendshipSetAccountPresenceState(FriendshipSetAccountPresenceState::decode(&mut r)?),
             FriendshipAccountPresenceUpdate::OPCODE => Self::FriendshipAccountPresenceUpdate(FriendshipAccountPresenceUpdate::decode(&mut r)?),
+            FriendshipSetPublicNote::OPCODE => Self::FriendshipSetPublicNote(FriendshipSetPublicNote::decode(&mut r)?),
             FriendshipAccountPublicNoteUpdate::OPCODE => Self::FriendshipAccountPublicNoteUpdate(FriendshipAccountPublicNoteUpdate::decode(&mut r)?),
             FriendshipAccountPrivateNoteUpdate::OPCODE => Self::FriendshipAccountPrivateNoteUpdate(FriendshipAccountPrivateNoteUpdate::decode(&mut r)?),
+            FriendshipAccountRemove::OPCODE => Self::FriendshipAccountRemove(FriendshipAccountRemove::decode(&mut r)?),
             FriendshipAccountRemoved::OPCODE => Self::FriendshipAccountRemoved(FriendshipAccountRemoved::decode(&mut r)?),
             FriendshipAccountLastOnlineUpdate::OPCODE => Self::FriendshipAccountLastOnlineUpdate(FriendshipAccountLastOnlineUpdate::decode(&mut r)?),
             FriendshipAccountCharacterLevelUpdate::OPCODE => Self::FriendshipAccountCharacterLevelUpdate(FriendshipAccountCharacterLevelUpdate::decode(&mut r)?),
@@ -1705,10 +1722,15 @@ impl AnyMessage {
             GroupJoinRequested::OPCODE => Self::GroupJoinRequested(GroupJoinRequested::decode(&mut r)?),
             GroupLeaderPhaseChanged::OPCODE => Self::GroupLeaderPhaseChanged(GroupLeaderPhaseChanged::decode(&mut r)?),
             GroupMemberMatchPenalties::OPCODE => Self::GroupMemberMatchPenalties(GroupMemberMatchPenalties::decode(&mut r)?),
+            GroupMentorAreaDialogClosed::OPCODE => Self::GroupMentorAreaDialogClosed(GroupMentorAreaDialogClosed::decode(&mut r)?),
+            GroupCancelMentoring::OPCODE => Self::GroupCancelMentoring(GroupCancelMentoring::decode(&mut r)?),
+            GroupAcceptMentoring::OPCODE => Self::GroupAcceptMentoring(GroupAcceptMentoring::decode(&mut r)?),
             GroupReferral::OPCODE => Self::GroupReferral(GroupReferral::decode(&mut r)?),
             GroupRequestResponse::OPCODE => Self::GroupRequestResponse(GroupRequestResponse::decode(&mut r)?),
             GroupRequestResult::OPCODE => Self::GroupRequestResult(GroupRequestResult::decode(&mut r)?),
+            GroupSetMemberOrder::OPCODE => Self::GroupSetMemberOrder(GroupSetMemberOrder::decode(&mut r)?),
             GroupMaxSizeChanged::OPCODE => Self::GroupMaxSizeChanged(GroupMaxSizeChanged::decode(&mut r)?),
+            GroupSwapMemberOrder::OPCODE => Self::GroupSwapMemberOrder(GroupSwapMemberOrder::decode(&mut r)?),
             GroupMemberPrimeLevels::OPCODE => Self::GroupMemberPrimeLevels(GroupMemberPrimeLevels::decode(&mut r)?),
             GuildBankItemAdded::OPCODE => Self::GuildBankItemAdded(GuildBankItemAdded::decode(&mut r)?),
             GuildBankItemRemoved::OPCODE => Self::GuildBankItemRemoved(GuildBankItemRemoved::decode(&mut r)?),
@@ -1743,6 +1765,7 @@ impl AnyMessage {
             GuildNameplateChange::OPCODE => Self::GuildNameplateChange(GuildNameplateChange::decode(&mut r)?),
             UnitGuildNameplateChanged::OPCODE => Self::UnitGuildNameplateChanged(UnitGuildNameplateChanged::decode(&mut r)?),
             GuildRenamed::OPCODE => Self::GuildRenamed(GuildRenamed::decode(&mut r)?),
+            GuildOperation::OPCODE => Self::GuildOperation(GuildOperation::decode(&mut r)?),
             GuildActivatePerk::OPCODE => Self::GuildActivatePerk(GuildActivatePerk::decode(&mut r)?),
             GuildRenameBankTab::OPCODE => Self::GuildRenameBankTab(GuildRenameBankTab::decode(&mut r)?),
             GuildPerkActivated::OPCODE => Self::GuildPerkActivated(GuildPerkActivated::decode(&mut r)?),
@@ -1785,6 +1808,7 @@ impl AnyMessage {
             MatchingPenaltyUpdate::OPCODE => Self::MatchingPenaltyUpdate(MatchingPenaltyUpdate::decode(&mut r)?),
             PvpDeathmatchPoolUpdate::OPCODE => Self::PvpDeathmatchPoolUpdate(PvpDeathmatchPoolUpdate::decode(&mut r)?),
             MatchingPvpInactivityAlert::OPCODE => Self::MatchingPvpInactivityAlert(MatchingPvpInactivityAlert::decode(&mut r)?),
+            PvpKillNotification::OPCODE => Self::PvpKillNotification(PvpKillNotification::decode(&mut r)?),
             PvpMatchStateInit::OPCODE => Self::PvpMatchStateInit(PvpMatchStateInit::decode(&mut r)?),
             PvpMatchFinished::OPCODE => Self::PvpMatchFinished(PvpMatchFinished::decode(&mut r)?),
             PvpMatchStateUpdate::OPCODE => Self::PvpMatchStateUpdate(PvpMatchStateUpdate::decode(&mut r)?),
@@ -1827,6 +1851,7 @@ impl AnyMessage {
             PveLeaderboardRequest::OPCODE => Self::PveLeaderboardRequest(PveLeaderboardRequest::decode(&mut r)?),
             PlayerLevelUpBroadcastRequest::OPCODE => Self::PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest::decode(&mut r)?),
             RequestRewardRotationUpdate::OPCODE => Self::RequestRewardRotationUpdate(RequestRewardRotationUpdate::decode(&mut r)?),
+            RequestItemAuctions::OPCODE => Self::RequestItemAuctions(RequestItemAuctions::decode(&mut r)?),
             DestinationArrowUpdate::OPCODE => Self::DestinationArrowUpdate(DestinationArrowUpdate::decode(&mut r)?),
             SplineCreate::OPCODE => Self::SplineCreate(SplineCreate::decode(&mut r)?),
             SplineCloneOffset::OPCODE => Self::SplineCloneOffset(SplineCloneOffset::decode(&mut r)?),
@@ -1858,6 +1883,7 @@ impl AnyMessage {
             WarPartyMatchResults::OPCODE => Self::WarPartyMatchResults(WarPartyMatchResults::decode(&mut r)?),
             WarPartyListBossTokensRequest::OPCODE => Self::WarPartyListBossTokensRequest(WarPartyListBossTokensRequest::decode(&mut r)?),
             WarplotBattleStateUpdate::OPCODE => Self::WarplotBattleStateUpdate(WarplotBattleStateUpdate::decode(&mut r)?),
+            WhoRequest::OPCODE => Self::WhoRequest(WhoRequest::decode(&mut r)?),
             WhoResponse::OPCODE => Self::WhoResponse(WhoResponse::decode(&mut r)?),
             ZoneMapUpdateHexGroup::OPCODE => Self::ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup::decode(&mut r)?),
             AccountEntitlements::OPCODE => Self::AccountEntitlements(AccountEntitlements::decode(&mut r)?),
@@ -2609,13 +2635,17 @@ impl AnyMessage {
             Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::OPCODE,
             Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::OPCODE,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::OPCODE,
+            Self::FriendshipAccountInviteRespond(_) => FriendshipAccountInviteRespond::OPCODE,
             Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::OPCODE,
             Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::OPCODE,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::OPCODE,
             Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::OPCODE,
+            Self::FriendshipSetAccountPresenceState(_) => FriendshipSetAccountPresenceState::OPCODE,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::OPCODE,
+            Self::FriendshipSetPublicNote(_) => FriendshipSetPublicNote::OPCODE,
             Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::OPCODE,
             Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::OPCODE,
+            Self::FriendshipAccountRemove(_) => FriendshipAccountRemove::OPCODE,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::OPCODE,
             Self::FriendshipAccountLastOnlineUpdate(_) => FriendshipAccountLastOnlineUpdate::OPCODE,
             Self::FriendshipAccountCharacterLevelUpdate(_) => FriendshipAccountCharacterLevelUpdate::OPCODE,
@@ -2638,10 +2668,15 @@ impl AnyMessage {
             Self::GroupJoinRequested(_) => GroupJoinRequested::OPCODE,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::OPCODE,
             Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::OPCODE,
+            Self::GroupMentorAreaDialogClosed(_) => GroupMentorAreaDialogClosed::OPCODE,
+            Self::GroupCancelMentoring(_) => GroupCancelMentoring::OPCODE,
+            Self::GroupAcceptMentoring(_) => GroupAcceptMentoring::OPCODE,
             Self::GroupReferral(_) => GroupReferral::OPCODE,
             Self::GroupRequestResponse(_) => GroupRequestResponse::OPCODE,
             Self::GroupRequestResult(_) => GroupRequestResult::OPCODE,
+            Self::GroupSetMemberOrder(_) => GroupSetMemberOrder::OPCODE,
             Self::GroupMaxSizeChanged(_) => GroupMaxSizeChanged::OPCODE,
+            Self::GroupSwapMemberOrder(_) => GroupSwapMemberOrder::OPCODE,
             Self::GroupMemberPrimeLevels(_) => GroupMemberPrimeLevels::OPCODE,
             Self::GuildBankItemAdded(_) => GuildBankItemAdded::OPCODE,
             Self::GuildBankItemRemoved(_) => GuildBankItemRemoved::OPCODE,
@@ -2676,6 +2711,7 @@ impl AnyMessage {
             Self::GuildNameplateChange(_) => GuildNameplateChange::OPCODE,
             Self::UnitGuildNameplateChanged(_) => UnitGuildNameplateChanged::OPCODE,
             Self::GuildRenamed(_) => GuildRenamed::OPCODE,
+            Self::GuildOperation(_) => GuildOperation::OPCODE,
             Self::GuildActivatePerk(_) => GuildActivatePerk::OPCODE,
             Self::GuildRenameBankTab(_) => GuildRenameBankTab::OPCODE,
             Self::GuildPerkActivated(_) => GuildPerkActivated::OPCODE,
@@ -2718,6 +2754,7 @@ impl AnyMessage {
             Self::MatchingPenaltyUpdate(_) => MatchingPenaltyUpdate::OPCODE,
             Self::PvpDeathmatchPoolUpdate(_) => PvpDeathmatchPoolUpdate::OPCODE,
             Self::MatchingPvpInactivityAlert(_) => MatchingPvpInactivityAlert::OPCODE,
+            Self::PvpKillNotification(_) => PvpKillNotification::OPCODE,
             Self::PvpMatchStateInit(_) => PvpMatchStateInit::OPCODE,
             Self::PvpMatchFinished(_) => PvpMatchFinished::OPCODE,
             Self::PvpMatchStateUpdate(_) => PvpMatchStateUpdate::OPCODE,
@@ -2760,6 +2797,7 @@ impl AnyMessage {
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::OPCODE,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::OPCODE,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::OPCODE,
+            Self::RequestItemAuctions(_) => RequestItemAuctions::OPCODE,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::OPCODE,
             Self::SplineCreate(_) => SplineCreate::OPCODE,
             Self::SplineCloneOffset(_) => SplineCloneOffset::OPCODE,
@@ -2791,6 +2829,7 @@ impl AnyMessage {
             Self::WarPartyMatchResults(_) => WarPartyMatchResults::OPCODE,
             Self::WarPartyListBossTokensRequest(_) => WarPartyListBossTokensRequest::OPCODE,
             Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::OPCODE,
+            Self::WhoRequest(_) => WhoRequest::OPCODE,
             Self::WhoResponse(_) => WhoResponse::OPCODE,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::OPCODE,
             Self::AccountEntitlements(_) => AccountEntitlements::OPCODE,
@@ -3539,13 +3578,17 @@ impl AnyMessage {
             Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::NAME,
             Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::NAME,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::NAME,
+            Self::FriendshipAccountInviteRespond(_) => FriendshipAccountInviteRespond::NAME,
             Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::NAME,
             Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::NAME,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::NAME,
             Self::FriendshipAccountPersonalStatusSnapshot(_) => FriendshipAccountPersonalStatusSnapshot::NAME,
+            Self::FriendshipSetAccountPresenceState(_) => FriendshipSetAccountPresenceState::NAME,
             Self::FriendshipAccountPresenceUpdate(_) => FriendshipAccountPresenceUpdate::NAME,
+            Self::FriendshipSetPublicNote(_) => FriendshipSetPublicNote::NAME,
             Self::FriendshipAccountPublicNoteUpdate(_) => FriendshipAccountPublicNoteUpdate::NAME,
             Self::FriendshipAccountPrivateNoteUpdate(_) => FriendshipAccountPrivateNoteUpdate::NAME,
+            Self::FriendshipAccountRemove(_) => FriendshipAccountRemove::NAME,
             Self::FriendshipAccountRemoved(_) => FriendshipAccountRemoved::NAME,
             Self::FriendshipAccountLastOnlineUpdate(_) => FriendshipAccountLastOnlineUpdate::NAME,
             Self::FriendshipAccountCharacterLevelUpdate(_) => FriendshipAccountCharacterLevelUpdate::NAME,
@@ -3568,10 +3611,15 @@ impl AnyMessage {
             Self::GroupJoinRequested(_) => GroupJoinRequested::NAME,
             Self::GroupLeaderPhaseChanged(_) => GroupLeaderPhaseChanged::NAME,
             Self::GroupMemberMatchPenalties(_) => GroupMemberMatchPenalties::NAME,
+            Self::GroupMentorAreaDialogClosed(_) => GroupMentorAreaDialogClosed::NAME,
+            Self::GroupCancelMentoring(_) => GroupCancelMentoring::NAME,
+            Self::GroupAcceptMentoring(_) => GroupAcceptMentoring::NAME,
             Self::GroupReferral(_) => GroupReferral::NAME,
             Self::GroupRequestResponse(_) => GroupRequestResponse::NAME,
             Self::GroupRequestResult(_) => GroupRequestResult::NAME,
+            Self::GroupSetMemberOrder(_) => GroupSetMemberOrder::NAME,
             Self::GroupMaxSizeChanged(_) => GroupMaxSizeChanged::NAME,
+            Self::GroupSwapMemberOrder(_) => GroupSwapMemberOrder::NAME,
             Self::GroupMemberPrimeLevels(_) => GroupMemberPrimeLevels::NAME,
             Self::GuildBankItemAdded(_) => GuildBankItemAdded::NAME,
             Self::GuildBankItemRemoved(_) => GuildBankItemRemoved::NAME,
@@ -3606,6 +3654,7 @@ impl AnyMessage {
             Self::GuildNameplateChange(_) => GuildNameplateChange::NAME,
             Self::UnitGuildNameplateChanged(_) => UnitGuildNameplateChanged::NAME,
             Self::GuildRenamed(_) => GuildRenamed::NAME,
+            Self::GuildOperation(_) => GuildOperation::NAME,
             Self::GuildActivatePerk(_) => GuildActivatePerk::NAME,
             Self::GuildRenameBankTab(_) => GuildRenameBankTab::NAME,
             Self::GuildPerkActivated(_) => GuildPerkActivated::NAME,
@@ -3648,6 +3697,7 @@ impl AnyMessage {
             Self::MatchingPenaltyUpdate(_) => MatchingPenaltyUpdate::NAME,
             Self::PvpDeathmatchPoolUpdate(_) => PvpDeathmatchPoolUpdate::NAME,
             Self::MatchingPvpInactivityAlert(_) => MatchingPvpInactivityAlert::NAME,
+            Self::PvpKillNotification(_) => PvpKillNotification::NAME,
             Self::PvpMatchStateInit(_) => PvpMatchStateInit::NAME,
             Self::PvpMatchFinished(_) => PvpMatchFinished::NAME,
             Self::PvpMatchStateUpdate(_) => PvpMatchStateUpdate::NAME,
@@ -3690,6 +3740,7 @@ impl AnyMessage {
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::NAME,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::NAME,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::NAME,
+            Self::RequestItemAuctions(_) => RequestItemAuctions::NAME,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::NAME,
             Self::SplineCreate(_) => SplineCreate::NAME,
             Self::SplineCloneOffset(_) => SplineCloneOffset::NAME,
@@ -3721,6 +3772,7 @@ impl AnyMessage {
             Self::WarPartyMatchResults(_) => WarPartyMatchResults::NAME,
             Self::WarPartyListBossTokensRequest(_) => WarPartyListBossTokensRequest::NAME,
             Self::WarplotBattleStateUpdate(_) => WarplotBattleStateUpdate::NAME,
+            Self::WhoRequest(_) => WhoRequest::NAME,
             Self::WhoResponse(_) => WhoResponse::NAME,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::NAME,
             Self::AccountEntitlements(_) => AccountEntitlements::NAME,
@@ -4470,13 +4522,17 @@ impl AnyMessage {
             Self::FriendshipAccountDisplayNameUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInvitesSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInviteRemoved(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountInviteRespond(m) => m.encode(&mut w)?,
             Self::FriendshipAccountFriendsSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountLocationUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPersonalFlagsUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPersonalStatusSnapshot(m) => m.encode(&mut w)?,
+            Self::FriendshipSetAccountPresenceState(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPresenceUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipSetPublicNote(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPublicNoteUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPrivateNoteUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountRemove(m) => m.encode(&mut w)?,
             Self::FriendshipAccountRemoved(m) => m.encode(&mut w)?,
             Self::FriendshipAccountLastOnlineUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountCharacterLevelUpdate(m) => m.encode(&mut w)?,
@@ -4499,10 +4555,15 @@ impl AnyMessage {
             Self::GroupJoinRequested(m) => m.encode(&mut w)?,
             Self::GroupLeaderPhaseChanged(m) => m.encode(&mut w)?,
             Self::GroupMemberMatchPenalties(m) => m.encode(&mut w)?,
+            Self::GroupMentorAreaDialogClosed(m) => m.encode(&mut w)?,
+            Self::GroupCancelMentoring(m) => m.encode(&mut w)?,
+            Self::GroupAcceptMentoring(m) => m.encode(&mut w)?,
             Self::GroupReferral(m) => m.encode(&mut w)?,
             Self::GroupRequestResponse(m) => m.encode(&mut w)?,
             Self::GroupRequestResult(m) => m.encode(&mut w)?,
+            Self::GroupSetMemberOrder(m) => m.encode(&mut w)?,
             Self::GroupMaxSizeChanged(m) => m.encode(&mut w)?,
+            Self::GroupSwapMemberOrder(m) => m.encode(&mut w)?,
             Self::GroupMemberPrimeLevels(m) => m.encode(&mut w)?,
             Self::GuildBankItemAdded(m) => m.encode(&mut w)?,
             Self::GuildBankItemRemoved(m) => m.encode(&mut w)?,
@@ -4537,6 +4598,7 @@ impl AnyMessage {
             Self::GuildNameplateChange(m) => m.encode(&mut w)?,
             Self::UnitGuildNameplateChanged(m) => m.encode(&mut w)?,
             Self::GuildRenamed(m) => m.encode(&mut w)?,
+            Self::GuildOperation(m) => m.encode(&mut w)?,
             Self::GuildActivatePerk(m) => m.encode(&mut w)?,
             Self::GuildRenameBankTab(m) => m.encode(&mut w)?,
             Self::GuildPerkActivated(m) => m.encode(&mut w)?,
@@ -4579,6 +4641,7 @@ impl AnyMessage {
             Self::MatchingPenaltyUpdate(m) => m.encode(&mut w)?,
             Self::PvpDeathmatchPoolUpdate(m) => m.encode(&mut w)?,
             Self::MatchingPvpInactivityAlert(m) => m.encode(&mut w)?,
+            Self::PvpKillNotification(m) => m.encode(&mut w)?,
             Self::PvpMatchStateInit(m) => m.encode(&mut w)?,
             Self::PvpMatchFinished(m) => m.encode(&mut w)?,
             Self::PvpMatchStateUpdate(m) => m.encode(&mut w)?,
@@ -4621,6 +4684,7 @@ impl AnyMessage {
             Self::PveLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PlayerLevelUpBroadcastRequest(m) => m.encode(&mut w)?,
             Self::RequestRewardRotationUpdate(m) => m.encode(&mut w)?,
+            Self::RequestItemAuctions(m) => m.encode(&mut w)?,
             Self::DestinationArrowUpdate(m) => m.encode(&mut w)?,
             Self::SplineCreate(m) => m.encode(&mut w)?,
             Self::SplineCloneOffset(m) => m.encode(&mut w)?,
@@ -4652,6 +4716,7 @@ impl AnyMessage {
             Self::WarPartyMatchResults(m) => m.encode(&mut w)?,
             Self::WarPartyListBossTokensRequest(m) => m.encode(&mut w)?,
             Self::WarplotBattleStateUpdate(m) => m.encode(&mut w)?,
+            Self::WhoRequest(m) => m.encode(&mut w)?,
             Self::WhoResponse(m) => m.encode(&mut w)?,
             Self::ZoneMapUpdateHexGroup(m) => m.encode(&mut w)?,
             Self::AccountEntitlements(m) => m.encode(&mut w)?,
@@ -9069,6 +9134,12 @@ impl From<FriendshipAccountInviteRemoved> for AnyMessage {
     }
 }
 
+impl From<FriendshipAccountInviteRespond> for AnyMessage {
+    fn from(m: FriendshipAccountInviteRespond) -> Self {
+        Self::FriendshipAccountInviteRespond(m)
+    }
+}
+
 impl From<FriendshipAccountFriendsSnapshot> for AnyMessage {
     fn from(m: FriendshipAccountFriendsSnapshot) -> Self {
         Self::FriendshipAccountFriendsSnapshot(m)
@@ -9093,9 +9164,21 @@ impl From<FriendshipAccountPersonalStatusSnapshot> for AnyMessage {
     }
 }
 
+impl From<FriendshipSetAccountPresenceState> for AnyMessage {
+    fn from(m: FriendshipSetAccountPresenceState) -> Self {
+        Self::FriendshipSetAccountPresenceState(m)
+    }
+}
+
 impl From<FriendshipAccountPresenceUpdate> for AnyMessage {
     fn from(m: FriendshipAccountPresenceUpdate) -> Self {
         Self::FriendshipAccountPresenceUpdate(m)
+    }
+}
+
+impl From<FriendshipSetPublicNote> for AnyMessage {
+    fn from(m: FriendshipSetPublicNote) -> Self {
+        Self::FriendshipSetPublicNote(m)
     }
 }
 
@@ -9108,6 +9191,12 @@ impl From<FriendshipAccountPublicNoteUpdate> for AnyMessage {
 impl From<FriendshipAccountPrivateNoteUpdate> for AnyMessage {
     fn from(m: FriendshipAccountPrivateNoteUpdate) -> Self {
         Self::FriendshipAccountPrivateNoteUpdate(m)
+    }
+}
+
+impl From<FriendshipAccountRemove> for AnyMessage {
+    fn from(m: FriendshipAccountRemove) -> Self {
+        Self::FriendshipAccountRemove(m)
     }
 }
 
@@ -9243,6 +9332,24 @@ impl From<GroupMemberMatchPenalties> for AnyMessage {
     }
 }
 
+impl From<GroupMentorAreaDialogClosed> for AnyMessage {
+    fn from(m: GroupMentorAreaDialogClosed) -> Self {
+        Self::GroupMentorAreaDialogClosed(m)
+    }
+}
+
+impl From<GroupCancelMentoring> for AnyMessage {
+    fn from(m: GroupCancelMentoring) -> Self {
+        Self::GroupCancelMentoring(m)
+    }
+}
+
+impl From<GroupAcceptMentoring> for AnyMessage {
+    fn from(m: GroupAcceptMentoring) -> Self {
+        Self::GroupAcceptMentoring(m)
+    }
+}
+
 impl From<GroupReferral> for AnyMessage {
     fn from(m: GroupReferral) -> Self {
         Self::GroupReferral(m)
@@ -9261,9 +9368,21 @@ impl From<GroupRequestResult> for AnyMessage {
     }
 }
 
+impl From<GroupSetMemberOrder> for AnyMessage {
+    fn from(m: GroupSetMemberOrder) -> Self {
+        Self::GroupSetMemberOrder(m)
+    }
+}
+
 impl From<GroupMaxSizeChanged> for AnyMessage {
     fn from(m: GroupMaxSizeChanged) -> Self {
         Self::GroupMaxSizeChanged(m)
+    }
+}
+
+impl From<GroupSwapMemberOrder> for AnyMessage {
+    fn from(m: GroupSwapMemberOrder) -> Self {
+        Self::GroupSwapMemberOrder(m)
     }
 }
 
@@ -9468,6 +9587,12 @@ impl From<UnitGuildNameplateChanged> for AnyMessage {
 impl From<GuildRenamed> for AnyMessage {
     fn from(m: GuildRenamed) -> Self {
         Self::GuildRenamed(m)
+    }
+}
+
+impl From<GuildOperation> for AnyMessage {
+    fn from(m: GuildOperation) -> Self {
+        Self::GuildOperation(m)
     }
 }
 
@@ -9723,6 +9848,12 @@ impl From<MatchingPvpInactivityAlert> for AnyMessage {
     }
 }
 
+impl From<PvpKillNotification> for AnyMessage {
+    fn from(m: PvpKillNotification) -> Self {
+        Self::PvpKillNotification(m)
+    }
+}
+
 impl From<PvpMatchStateInit> for AnyMessage {
     fn from(m: PvpMatchStateInit) -> Self {
         Self::PvpMatchStateInit(m)
@@ -9975,6 +10106,12 @@ impl From<RequestRewardRotationUpdate> for AnyMessage {
     }
 }
 
+impl From<RequestItemAuctions> for AnyMessage {
+    fn from(m: RequestItemAuctions) -> Self {
+        Self::RequestItemAuctions(m)
+    }
+}
+
 impl From<DestinationArrowUpdate> for AnyMessage {
     fn from(m: DestinationArrowUpdate) -> Self {
         Self::DestinationArrowUpdate(m)
@@ -10158,6 +10295,12 @@ impl From<WarPartyListBossTokensRequest> for AnyMessage {
 impl From<WarplotBattleStateUpdate> for AnyMessage {
     fn from(m: WarplotBattleStateUpdate) -> Self {
         Self::WarplotBattleStateUpdate(m)
+    }
+}
+
+impl From<WhoRequest> for AnyMessage {
+    fn from(m: WhoRequest) -> Self {
+        Self::WhoRequest(m)
     }
 }
 

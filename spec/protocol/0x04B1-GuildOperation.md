@@ -13,7 +13,9 @@ date: 2026-11-18
 
 # 0x04B1 GuildOperation (C2S)
 
-Multiplexed guild, circle, warparty, arena-team, and housing-community management command sent via world selector `11` (`FUN_1403f4740`).
+Multiplexed guild, circle, warparty, arena-team, and housing-community management command sent via world `0x038C` selector `11` (`FUN_1403f4740`).
+
+## Fields in wire order
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|

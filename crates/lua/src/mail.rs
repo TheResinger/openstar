@@ -10,23 +10,69 @@
 //! - `IsThereUnreadMail` (`FUN_1406b4c70`): whether any mail lacks flag 0x02.
 //! - `is` (`FUN_1406b5d90`): whether a value is a message object.
 //! - `Game.MailSystem:GetIdStr` (`FUN_1406b4420`): the held id as `%I64u`, whether or not the mail is still there.
+//! - `AtMailbox` (`FUN_1406b4da0` → `FUN_1406b4cf0`): whether the nearest mailbox (`+0x00`) is a known mailbox
+//!   unit in range; see [`at_mailbox`].
+//! - `GetSendCost` (`FUN_1406b4f70` → `FUN_1403e0630`): the credits a mail costs to send; see [`send_cost`].
+//! - `MarkMultipleMessagesAsRead` (`FUN_1406b5a40` → `FUN_14062b0b0`): marks mails read and sends 0x0122; see
+//!   [`Units::mark_mails_read`].
+//! - `TakeAllAttachmentsFromMultipleMessages` (`FUN_1406b56f0` → `FUN_14062aa70`): sends 0x0125 for the listed
+//!   mails; see [`Units::take_all_attachments`].
+//!
+//! - `GetSubjectCharacterLimit` (`0x1406b4f10`) 49, `GetRealmCharacterLimit` (`0x1406b4eb0`) 50,
+//!   `GetNameCharacterLimit` (`0x1406b4e80`) 32 and `GetMessageCharacterLimit` (`0x1406b4ee0`) 499: constants.
 //!
 //! Not yet: `GetMessageInfo` (`FUN_1406b43c0` → `FUN_1406b33f0`) and the other message methods, the `AvailableMail`
-//! / `UnavailableMail` events, 0x05A2 / 0x05A8, the mailbox range and the requests.
+//! / `UnavailableMail` events, 0x05A2 / 0x05A8, the per-tick nearest-mailbox search (`FUN_14062a160`, which needs
+//! the other units' positions) and the other requests.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, MailEntry};
 
 use crate::module::ApiModule;
-use crate::unit::{units, Units};
+use crate::money::Money;
+use crate::reward_rotation::SendLimit;
+use crate::ui_event::EventArg;
+use crate::unit::{units, ClientRequest, Units};
 
 /// Mail flag 0x02: read.
 const READ: u32 = 0x02;
 
-/// The inbox, in descending mail id order.
-#[derive(Debug, Default)]
+/// `GameLib.CodeEnumGenericError` 64, `Mail_Busy`: what `MailResult` gives when the rate limit drops a request.
+pub const MAIL_BUSY: i64 = 0x40;
+/// `GameLib.CodeEnumGenericError` 161, `Mail_LevelRequirement`: the player is below the level taking all needs.
+pub const MAIL_LEVEL_REQUIREMENT: i64 = 0xa1;
+/// `GameFormula.tbl` row whose `dataint0` is the level `FUN_14062aa70` asks for (`FUN_140200220(0x939)`), 3 without
+/// the row.
+const TAKE_ALL_LEVEL_FORMULA: u32 = 0x939;
+const MISSING_TAKE_ALL_LEVEL: u32 = 3;
+
+/// The mail system (`world + 0x6bc8`): the nearest mailbox, the request rate limit and the inbox, in descending mail
+/// id order.
+#[derive(Debug)]
 pub struct Inbox {
+    /// `+0x00` / `+0x04`: the nearest mailbox unit in range and its edge-to-edge distance, `None` when there is none
+    /// (`spec/protocol/_MAIL.md` §2.2).
+    nearest_mailbox: Option<(u32, f32)>,
+    /// `+0x08..+0x18`: the rate limit the mail requests pass (see [`mail_limit`]).
+    limit: SendLimit,
+    /// `+0x20`, count `+0x28`.
     mails: Vec<MailEntry>,
+}
+
+impl Default for Inbox {
+    fn default() -> Inbox {
+        Inbox { nearest_mailbox: None, limit: mail_limit(0), mails: Vec::new() }
+    }
+}
+
+/// The mail system's rate limit as `CWorld::CWorld` (`FUN_1403e1400`, `0x1403e1c2a..0x1403e1c84`) sets it up at
+/// `clock` (`spec/protocol/_MAIL.md` §3.1): the window starts 51000 ms back (`+0x08`), no requests in it (`+0x0c`),
+/// a new window after 51000 ms (`+0x10`), at most 51 requests (`+0x14`) per 1000 ms window (`+0x18`).
+///
+/// **PROVISIONAL:** the check is taken to be the one the reward rotation manager's limit of the same five-field layout
+/// runs ([`SendLimit::allow`], `FUN_140636ba0`); `FUN_14062b0b0`'s own check is not traced separately.
+pub fn mail_limit(clock: u32) -> SendLimit {
+    SendLimit { start: clock.wrapping_sub(51_000), count: 0, reset_ms: 51_000, max: 51, window_ms: 1_000 }
 }
 
 impl Inbox {
@@ -44,6 +90,92 @@ impl Units {
     /// The inbox.
     pub fn inbox(&self) -> std::cell::Ref<'_, Inbox> {
         self.mail.borrow()
+    }
+
+    /// Sets the nearest mailbox (`world + 0x6bc8`) and its edge-to-edge distance, which the client finds each world
+    /// tick (`FUN_1403e85d0` resets it, `FUN_14062a160` keeps the closest non-hostile kind-12 unit within range).
+    /// **PROVISIONAL:** the host does not search for it yet (the store has no unit positions), so nothing calls this
+    /// outside tests and `AtMailbox` answers false.
+    pub fn set_nearest_mailbox(&self, mailbox: Option<(u32, f32)>) {
+        self.mail.borrow_mut().nearest_mailbox = mailbox;
+    }
+
+    /// `FUN_14062b0b0` (`spec/protocol/0x0122-MailMarkReadRequest.md`): marks the mails `ids` names read.
+    ///
+    /// The rate limit is passed first; when it drops the request, `MailResult(64)` (`Mail_Busy`) fires and nothing
+    /// else happens. The ids are then taken once each, in order, keeping only mails in the inbox that are not read yet
+    /// (`mail + 0x4c & 2`). Each kept mail gets the read flag and fires `MailRead` with its id as `%I64u`, and then
+    /// one 0x0122 carries their ids. With none kept nothing is sent.
+    pub fn mark_mails_read(&self, ids: &[u64]) {
+        let now = self.clock();
+        if !self.mail.borrow_mut().limit.allow(now) {
+            self.fire("MailResult", vec![EventArg::Int(MAIL_BUSY)]);
+            return;
+        }
+        let mut read = Vec::new();
+        {
+            let mut inbox = self.mail.borrow_mut();
+            for &id in ids {
+                if read.contains(&id) {
+                    continue;
+                }
+                if let Ok(at) = inbox.position(id) {
+                    let mail = &mut inbox.mails[at];
+                    if mail.flags & READ == 0 {
+                        mail.flags |= READ;
+                        read.push(id);
+                    }
+                }
+            }
+        }
+        for &id in &read {
+            self.fire("MailRead", vec![EventArg::Str(id.to_string())]);
+        }
+        if !read.is_empty() {
+            self.push_request(ClientRequest::MailMarkRead(openstar_wire::MailMarkRead { mail_ids: read }));
+        }
+    }
+
+    /// `FUN_14062aa70` (`spec/protocol/0x0125-MailTakeAllRequest.md`): takes the attachments and gifts of the mails
+    /// `ids` names.
+    ///
+    /// The rate limit is passed first (`MailResult(64)`, `Mail_Busy`, when it drops the request), then the player's
+    /// level must reach `GameFormula` 2361's `dataint0` (`MailResult(161)`, `Mail_LevelRequirement`, else). The ids
+    /// are taken once each, keeping those in the inbox, sorted when there is more than one (`FUN_14062b4f0` with
+    /// `FUN_14062aa20`, which compares the mails' deadlines at `mail + 0x70`), and one 0x0125 carries them with the
+    /// nearest mailbox's unit id (0 for none).
+    ///
+    /// **PROVISIONAL:** the deadline (`mail + 0x70`, a `FILETIME` the client sets from `expiration_days` when the mail
+    /// arrives) is stood in for by the days left as received, and the comparator (`mail2 - mail1`) is read as latest
+    /// deadline first; without a player the level is taken as 0; with no mail kept nothing is sent.
+    pub fn take_all_attachments(&self, ids: &[u64]) {
+        let now = self.clock();
+        if !self.mail.borrow_mut().limit.allow(now) {
+            self.fire("MailResult", vec![EventArg::Int(MAIL_BUSY)]);
+            return;
+        }
+        let level = self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0);
+        if level < self.formulas().int(TAKE_ALL_LEVEL_FORMULA, 0, MISSING_TAKE_ALL_LEVEL) {
+            self.fire("MailResult", vec![EventArg::Int(MAIL_LEVEL_REQUIREMENT)]);
+            return;
+        }
+        let inbox = self.mail.borrow();
+        let mut taken: Vec<u64> = Vec::new();
+        for &id in ids {
+            if !taken.contains(&id) && inbox.position(id).is_ok() {
+                taken.push(id);
+            }
+        }
+        if taken.is_empty() {
+            return;
+        }
+        let expiry = |id: &u64| inbox.position(*id).map_or(0.0, |at| inbox.mails[at].expiry_days);
+        if taken.len() > 1 {
+            taken.sort_by(|a, b| expiry(b).total_cmp(&expiry(a)));
+        }
+        let mailbox_unit_id = inbox.nearest_mailbox.map_or(0, |(id, _)| id);
+        drop(inbox);
+        self.push_request(ClientRequest::MailTakeAll(openstar_wire::MailTakeAll { mail_ids: taken, mailbox_unit_id }));
     }
 
     /// 0x05A3 / 0x05A7; returns whether `msg` was one of them.
@@ -113,6 +245,132 @@ fn inbox(lua: &Lua) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// `MailSystemLib.MarkMultipleMessagesAsRead(tMailSystems)` (`FUN_1406b5a40`): the ids of the `Game.MailSystem`
+/// objects in the table, in `lua_next` order, handed to [`Units::mark_mails_read`].
+///
+/// **PROVISIONAL:** values that are not message objects are skipped, and an argument that is not a table counts as
+/// an empty list (which still passes the rate limit); how `FUN_1406b5a40` treats either is not established.
+fn mark_multiple_read(lua: &Lua, list: &Value) -> mlua::Result<()> {
+    let ids = listed_mails(list)?;
+    if let Some(u) = units(lua) {
+        u.mark_mails_read(&ids);
+    }
+    Ok(())
+}
+
+/// The ids of the `Game.MailSystem` objects in a table, in `lua_next` order (values that are not message objects are
+/// skipped, and a value that is not a table lists none: see [`mark_multiple_read`]).
+fn listed_mails(list: &Value) -> mlua::Result<Vec<u64>> {
+    let mut ids = Vec::new();
+    if let Value::Table(t) = list {
+        for pair in t.pairs::<Value, Value>() {
+            let (_, v) = pair?;
+            if let Some(m) = mail_of(&v) {
+                ids.push(m.0);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// `MailSystemLib.TakeAllAttachmentsFromMultipleMessages(tMailSystems)` (`FUN_1406b56f0`): the listed mails' ids
+/// handed to [`Units::take_all_attachments`]. **PROVISIONAL:** the table is read as `MarkMultipleMessagesAsRead`'s is.
+fn take_all_multiple(lua: &Lua, list: &Value) -> mlua::Result<()> {
+    let ids = listed_mails(list)?;
+    if let Some(u) = units(lua) {
+        u.take_all_attachments(&ids);
+    }
+    Ok(())
+}
+
+/// `unit_kind` 12, a mailbox (`Creature2.CreationTypeEnum` 12, `spec/rules/creature-presentation.md`).
+const MAILBOX_KIND: u32 = 12;
+/// `GameFormula.tbl` row whose `datafloat0` is the mailbox range (`+0x18`), 50 without the row.
+const MAILBOX_RANGE_FORMULA: u32 = 237;
+const MISSING_MAILBOX_RANGE: f32 = 50.0;
+
+/// `MailSystemLib.AtMailbox()` (`FUN_1406b4da0` → `FUN_1406b4cf0`): whether the unit at `world + 0x6bc8` exists, is a
+/// mailbox (`unit + 0x80 == 12`) and is within `GameFormula` 237's range of the player (`FUN_14062b670`).
+///
+/// **PROVISIONAL:** `FUN_14062b670` is read as the edge-to-edge distance `_MAIL.md` §2.2 describes (3D distance less
+/// both bounding radii, at least 0) compared `<=` the range; the client measures it again here, while this uses the
+/// distance stored with the nearest mailbox. Without a player unit it answers false. Nothing sets the nearest
+/// mailbox yet ([`Units::set_nearest_mailbox`]), so in a session this is false.
+pub fn at_mailbox(units: &Units) -> bool {
+    let Some((id, distance)) = units.mail.borrow().nearest_mailbox else { return false };
+    if id == 0 || units.player().is_none() || !units.get(id).is_some_and(|u| u.kind == MAILBOX_KIND) {
+        return false;
+    }
+    distance <= units.formulas().float(MAILBOX_RANGE_FORMULA, 0, MISSING_MAILBOX_RANGE)
+}
+
+/// `GameFormula.tbl` rows `FUN_1403e0370` picks the send cost from: no attachments, and with attachments by delivery
+/// speed (1, 2, any other).
+const SEND_COST_NO_ATTACHMENTS: u32 = 0x35c;
+const SEND_COST_ATTACHMENTS: u32 = 0x35d;
+const SEND_COST_ATTACHMENTS_SPEED_1: u32 = 0x35e;
+const SEND_COST_ATTACHMENTS_SPEED_2: u32 = 0x35f;
+/// `dataint0` (base) and `dataint01` (per item) without the row.
+const MISSING_SEND_COST: u32 = 50;
+/// At most this many attachments are read from the table.
+const MAX_ATTACHMENTS: usize = 10;
+
+/// `FUN_1403e0370`: the row a mail's cost comes from.
+fn send_cost_row(has_attachments: bool, speed: u32) -> u32 {
+    match (has_attachments, speed) {
+        (false, _) => SEND_COST_NO_ATTACHMENTS,
+        (true, 1) => SEND_COST_ATTACHMENTS_SPEED_1,
+        (true, 2) => SEND_COST_ATTACHMENTS_SPEED_2,
+        (true, _) => SEND_COST_ATTACHMENTS,
+    }
+}
+
+/// A table value as `FUN_14005ac80` (`lua_tonumber`) reads it: a number, a string Lua converts to one, else 0.
+fn number(lua: &Lua, v: &Value) -> f64 {
+    match v {
+        Value::Integer(i) => *i as f64,
+        Value::Number(n) => *n,
+        Value::String(_) => lua.coerce_number(v.clone()).ok().flatten().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// `MailSystemLib.GetSendCost(eDeliverySpeed, arAttachments)` (`FUN_1406b4f70`): a `Game.Money` of credits.
+///
+/// The attachments are inventory ids (`location << 8 | slot`), read in `lua_next` order; one is kept when its location
+/// is not 0 or its slot is below 0x1f, up to 10. Each kept id names the player's item there (`FUN_1403d6540` on the
+/// containers at `world + 0xa0`). The cost (`FUN_1403e0630`) is the row's `dataint0` plus its `dataint01` for each
+/// item found; the row is picked by whether any id was kept (found or not) and the speed.
+///
+/// The client then adds, when the row's factor is not 0, the factor times each of two credit amounts on each item
+/// (`item + 0x58` when `item + 0x60 == 1`, and `item + 0x70` when `item + 0x78 == 1`), truncated. **PROVISIONAL /
+/// left out:** those two amounts are not modelled (`spec/protocol/_ITEM-USE-ACTION-BARS.md` puts the stack count at
+/// `item + 0x78`, so which item fields they are is unproven), so those terms are 0 here. The factor would be
+/// `datafloat01`: `FUN_1403e0370` copies row `+0x1c` (`datafloat01`) to the cost struct's `+0x10` and `+0x18`
+/// (`datafloat0`) to `+0x14`, and `FUN_1403e0630` multiplies by `+0x10` (**PROVISIONAL** reading of that mapping).
+pub fn send_cost(lua: &Lua, speed: u32, attachments: &Value) -> mlua::Result<Money> {
+    let mut slots: Vec<(u16, u32)> = Vec::new();
+    if let Value::Table(t) = attachments {
+        for pair in t.pairs::<Value, Value>() {
+            if slots.len() == MAX_ATTACHMENTS {
+                break;
+            }
+            let (_, v) = pair?;
+            let id = number(lua, &v) as i64 as u32;
+            let (location, slot) = ((id >> 8) & 0xff, id & 0xff);
+            if location != 0 || slot < 0x1f {
+                slots.push((location as u16, slot));
+            }
+        }
+    }
+    let row = send_cost_row(!slots.is_empty(), speed);
+    let Some(u) = units(lua) else { return Ok(Money::credits(i64::from(MISSING_SEND_COST))) };
+    let f = u.formulas();
+    let (base, per_item) = (f.int(row, 0, MISSING_SEND_COST), f.int(row, 1, MISSING_SEND_COST));
+    let found = slots.iter().filter(|&&(location, slot)| u.item_at(location, slot).is_some()).count() as i64;
+    Ok(Money::credits(i64::from(base) + i64::from(per_item) * found))
+}
+
 /// `MailSystemLib`. Natives not built here raise the catalogue's errors.
 #[derive(Default)]
 pub struct MailSystemLib;
@@ -131,6 +389,27 @@ impl ApiModule for MailSystemLib {
         crate::catalog::set_library_constants(lua, &t, "MailSystemLib")?;
         t.set("is", lua.create_function(|_, v: Value| Ok(mail_of(&v).is_some()))?)?;
         t.set("GetInbox", lua.create_function(|lua, ()| inbox(lua))?)?;
+        // The limits are constants in the natives.
+        for (name, limit) in [
+            ("GetSubjectCharacterLimit", 49),
+            ("GetRealmCharacterLimit", 50),
+            ("GetNameCharacterLimit", 32),
+            ("GetMessageCharacterLimit", 499),
+        ] {
+            t.set(name, lua.create_function(move |_, ()| Ok(limit))?)?;
+        }
+        t.set("AtMailbox", lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| at_mailbox(&u))))?)?;
+        t.set(
+            "GetSendCost",
+            lua.create_function(|lua, (speed, attachments): (f64, Value)| {
+                send_cost(lua, speed as i64 as u32, &attachments)
+            })?,
+        )?;
+        t.set("MarkMultipleMessagesAsRead", lua.create_function(|lua, list: Value| mark_multiple_read(lua, &list))?)?;
+        t.set(
+            "TakeAllAttachmentsFromMultipleMessages",
+            lua.create_function(|lua, list: Value| take_all_multiple(lua, &list))?,
+        )?;
         t.set(
             "IsThereUnreadMail",
             lua.create_function(|lua, ()| {

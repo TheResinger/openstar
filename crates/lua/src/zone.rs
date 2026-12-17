@@ -50,6 +50,10 @@ pub struct ZoneRow {
     pub parent: u32,
     /// `zonePvpRulesEnum` (`+0x20`, `GameLib.CodeEnumZonePvpRules`).
     pub pvp_rules: u32,
+    /// `worldLocation2IdExit` (`+0x18`), where a quest direction leads out of the zone (`crate::quest_direction`).
+    pub exit: u32,
+    /// `flags` (`+0x1c`).
+    pub flags: u32,
 }
 
 /// The world's zone fields.
@@ -166,6 +170,7 @@ impl Units {
     pub fn set_player_zone(&self, zone: u32) {
         let clock = self.clock();
         let mut events = Vec::new();
+        let changed = zone != self.zone.borrow().current;
         {
             let mut st = self.zone.borrow_mut();
             if zone != st.current {
@@ -187,6 +192,10 @@ impl Units {
         }
         for (id, name) in events {
             self.fire("SubZoneChanged", vec![EventArg::Int(id.into()), EventArg::Str(name)]);
+        }
+        // FUN_14043b3f0: the communicator's zone scan.
+        if changed {
+            self.communicator_zone_changed(zone);
         }
     }
 }
@@ -245,6 +254,12 @@ pub(crate) fn add_zone_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "GetCurrentZonePvpRules",
         lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.zone_pvp_rules())))?,
+    )?;
+    // FUN_140700c70: the player (world `+0x78`) is PvP flagged (`FUN_1403b48b0`, `Units::is_pvp_flagged`); false
+    // with no player.
+    t.set(
+        "IsPvpFlagged",
+        lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.player().is_some_and(|p| u.is_pvp_flagged(p)))))?,
     )?;
     // FUN_140701090: with a player not forced into PvP, 0x0173 asks to unflag (false) when the player is flagged
     // and no unflag countdown runs, and to flag (or cancel the countdown) otherwise.

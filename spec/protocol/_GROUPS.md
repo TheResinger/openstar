@@ -34,7 +34,7 @@ reads this struct directly.
 | 1 | 14 | bits | `faction_id` | +0x08. Lua `nFactionId` (GetInvite). Member+0x64. The client sets group flag 0x100 itself when members' values differ (FUN_14079ec20) |
 | 2 | 14 | bits | `race_id` | +0x0C. Lua `eRaceId`. Member+0x68 |
 | 3 | 14 | bits | `class_id` | +0x10. Lua `eClassId`. Member+0x6C |
-| 4 | 2 | bits | `name_variant` | +0x14. `== 1` selects the alternate race/class name string in GetInvite (candidate: sex, 1 = female). Not copied into the member record by the add path |
+| 4 | 2 | bits | `name_variant` | +0x14. `== 1` selects the alternate race/class name string in GetInvite (candidate: sex, 1 = female): `strClassName` is the text of `Class.tbl` `localizedTextIdNameFemale` (row +0x14) for 1, else `localizedTextId` (row +0x10), text 0x3cd01 without the row (FUN_140606150). Not copied into the member record by the add path |
 | 5 | 7 | u8 | `level` | +0x18. Lua `nLevel`. Member+0x78 |
 | 6 | 7 | u8 | `effective_level` | +0x19. Lua `nEffectiveLevel` (member+0x7C). **Not copied on add** (only 0x0466 sets it) |
 | 7 | 3 | bits | `path` | +0x1C. Lua `ePathType`. Member+0x70 (constructor default 4) |
@@ -112,12 +112,16 @@ Client defaults for a new group object (FUN_140602320): loot_rule 1, threshold_r
 - After sending the client fires `Group_AcceptInvite` (plus `HideInstanceGameModeDialog`) or `Group_DeclineInvite` and forgets the invite.
 - Status: derived.
 
+- **The stored invite** (manager+0x00..+0x18, FUN_140606d90 stores it, FUN_1406070a0 forgets it): +0x00 u64 group id (0 = no invite), +0x08 u32 leader row, +0x0C u32 inviter row, +0x10 count, +0x18 the GroupMemberInfo rows (0xA8 each). `GroupLib.GetInvite()` (0x140742770 -> FUN_140606150) returns nil for group id 0, else an array of one table per row in the member order rule with the leader row in place of the player's: position 0 is row +0x08, positions 1..n are the other rows in order (n <= leader: row n-1; else row n). `bIsLeader` = row == +0x08.
+- `AcceptInvite` / `DeclineInvite` return nothing to Lua (the wrappers return 0); FUN_1406019a0 / FUN_140601a50 return false and send nothing when the stored group id is 0. `AcceptInvite`'s wrapper only builds a role mask when argument 1 is a table (type 5), iterating its values.
+- `PrepareInfractionReportInvite()` (0x140744b40) pushes nil without an invite (manager+0x00 == 0); else it builds an infraction report object (0x68 bytes, vtable `PTR_FUN_140b74c90`, `FUN_14073e320`) holding a copy of the inviter row's name (row manager+0x0C, nothing when that index is past the count at manager+0x10), the invite's group id at +0x50, the kind 3 at +0x4C and the current FILETIME, and pushes it with `FUN_14073eb30`. Status: derived from the native; the report object's other fields are not traced.
+
 ### 0x0422 GroupJoinRequest (C2S)
 - write FUN_14007e4b0, selector 3. Senders: `GroupLib.Join(strName[, strRealm])` FUN_1407427b0; slash command FUN_14063bdc0 (no argument = the current target if it is a player).
 - Fields: `name` wstring, `realm` wstring (as 0x0416). Asks to join the group that character is in. Status: derived.
 
 ### 0x0453 GroupRequestResponse (C2S)
-- write FUN_140084a10, selector 3. Senders: `GroupLib.AcceptRequest()` FUN_140742e10, `GroupLib.DenyRequest()` FUN_140742ea0. The message is the client's pending-request record (manager+0x20..+0x38) sent as it is.
+- write FUN_140084a10, selector 3. Senders: `GroupLib.AcceptRequest()` FUN_140742e10, `GroupLib.DenyRequest()` FUN_140742ea0. The message is the client's pending-request record (manager+0x20..+0x38, world+0x6c30..+0x6c48) sent as it is: the native writes `accept` (manager+0x28) as 1 / 0, sends when the record's group id is not 0, then zeroes the record, and returns (a boolean) whether it sent.
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
@@ -173,13 +177,14 @@ Client defaults for a new group object (FUN_140602320): loot_rule 1, threshold_r
 | 2 | 32 | u32 | `flags` | the member's whole new flag word |
 | 3 | 32 | u32 | `changed` | `old ^ new` |
 
-- **This is the ready-check answer**: SetReady sets or clears 0x800 (bReady) and always sets 0x4000 (bHasSetReady).
+- **This is the ready-check answer**: SetReady sets or clears 0x800 (bReady) and always sets 0x4000 (bHasSetReady). `SetReady` (FUN_1407432c0) builds the message itself, not through FUN_140601d20: with a primary group with members it takes the player's own row (`group + 0x68`), `flags = (old | 0x800 or old & ~0x800) | 0x4000`, `changed = old ^ flags`, and sends even when nothing changes, returning true; false without a group.
+- The other wrappers pass these masks to FUN_140601d20 (read from each wrapper): `SetKickPermission` 0x4, `SetInvitePermission` 0x2, `SetRaidAssistant` 0x400, `SetMainTank` 0x100, `SetMainAssist` 0x200, `SetRoleLocked` 0x1000, `SetCanMark` 0x2000; each returns FUN_140601d20's result as a boolean. Argument 2 counts as false only when nil or `false`.
 - Status: derived.
 
 ### 0x044A GroupReadyCheckStart (C2S)
 - write FUN_14007e540, selector 11. Sender: `GroupLib.ReadyCheck(strMessage)` FUN_140743c20 -> FUN_140602020.
 - Fields: `group_id` u64, `message` wstring.
-- Not sent when the text fails the client's text check (FUN_1403e1170 class 0xB) or while the client's ready-check timer runs (manager+0x70). Status: derived.
+- Not sent when the text fails the client's text check (FUN_1403e1170 class 0xB) or while the client's ready-check timer runs (manager+0x70), or without a primary group. The text is argument 1 converted with `lua_tolstring` (FUN_140056bb0), "" when missing. `GroupLib.ReadyCheck` returns whether it sent. Status: derived.
 
 ### 0x0432 GroupSetTargetMarker (C2S)
 - write FUN_14007ec70, selector 3. Senders: FUN_1406020b0 (`SetTargetMarker`, `ClearAllTargetMarkers`), `Unit:ClearTargetMarker()` FUN_140661770.
@@ -189,13 +194,13 @@ Client defaults for a new group object (FUN_140602320): loot_rule 1, threshold_r
 
 | opcode | name | sel | fields | sender | status |
 |---|---|---|---|---|---|
-| 0x0412 | GroupSetInstanceDifficulty | 11 | u64 group_id, 2 bits difficulty (`GroupLib.Difficulty`) | `SetInstanceDifficulty` FUN_140743f30 | derived |
-| 0x0411 | GroupGotoInstance | 11 | u64 group_id | `GotoGroupInstance` FUN_140744610 (only when `CanGotoGroupInstance`) | derived |
-| 0x045C | GroupSetMemberOrder | 11 | u64 group_id, CharacterIdentity target, u32 order | `SetOrder(idx, n)` FUN_140601f00 | derived |
-| 0x0463 | GroupSwapMemberOrder | 11 | u64 group_id, CharacterIdentity a, CharacterIdentity b | `SwapOrder(idx, idx)` FUN_140601df0 | derived |
+| 0x0412 | GroupSetInstanceDifficulty | 11 | u64 group_id, 2 bits difficulty (`GroupLib.Difficulty`) | `SetInstanceDifficulty` FUN_140743f30 (argument a number, or a string `FUN_14005ac80` converts, else 0; nothing without a primary) | derived |
+| 0x0411 | GroupGotoInstance | 11 | u64 group_id | `GotoGroupInstance` FUN_140744610 (only when `CanGotoGroupInstance`, FUN_140601fb0: a primary group with members whose player's own row has `in_group_instance` 0 and a world id whose `World.tbl` row exists with `type` (+0x14) above 8 or not 2, 5, 7, 8: mask 0x1a4) | derived |
+| [0x045C](0x045C-GroupSetMemberOrder.md) | GroupSetMemberOrder | 11 | u64 group_id, CharacterIdentity target, u32 order | `SetOrder(idx, n)` FUN_140744550 -> FUN_140601f00 (member by the member order rule; returns whether sent) | derived |
+| [0x0463](0x0463-GroupSwapMemberOrder.md) | GroupSwapMemberOrder | 11 | u64 group_id, CharacterIdentity a, CharacterIdentity b | `SwapOrder(idx, idx)` FUN_1407444e0 -> FUN_140601df0 (both members found and distinct; returns whether sent) | derived |
 | 0x043E | GroupMentorStart | 3 | u64 group_id, CharacterIdentity mentee | `AcceptMentoring(unit)` FUN_1406050e0 | derived |
 | 0x043B | GroupMentorCancel | 3 | u64 group_id | `CancelMentoring()` FUN_140605210 | derived |
-| 0x0439 | GroupMentorAreaDialogClosed | 3 | u64 group_id, CharacterIdentity self | `CloseMentoringAOIDialog()` FUN_1406052d0 | derived |
+| [0x0439](0x0439-GroupMentorAreaDialogClosed.md) | GroupMentorAreaDialogClosed | 3 | u64 group_id, CharacterIdentity self (manager+0x50 / +0x58, the self identity of 0x0427) | `CloseMentoringAOIDialog()` FUN_1406052d0: a primary group with members and `world + 0x7258` absent or with `+0x14` 0 | derived |
 | 0x0459 | ZoneMapPing | 3 | CharacterIdentity self, f32 x, f32 y, f32 z | zone map click FUN_1406bfa00 | derived |
 
 ---
@@ -364,6 +369,7 @@ Many messages carry a u32 right after `group_id` that **no handler reads** (`unk
 - read FUN_1400841d0 (FUN_1400a8bf0); handler FUN_140603450 (case 0x1403f0691).
 - Fields: `group_id` u64, `member` CharacterIdentity, then the location block of GroupMemberInfo fields 14..17 (14, 15, 32, 32 bits), `in_group_instance` 1 bit.
 - Sets member+0xD0/+0xD4/+0xD8/+0xE0/+0xE8; throttled `Group_Updated()`. Used by `InInstanceWithMember`, `IsMemberInGroupInstance`, `CanGotoGroupInstance`. Status: derived (two u32 not named).
+- `IsMemberInGroupInstance(idx)` (0x140744680): the member (by the member order rule) has +0xE8 != 0; false when not found. `InInstanceWithMember(a, b)` (0x140744720): with both members found, the **number** 1 when their +0xD0, +0xD4, +0xD8 and +0xE0 are all equal, else 0; the boolean false when either is missing.
 
 ### 0x0469 GroupMemberPositions (S2C)
 - read FUN_140084030; handler FUN_140426bc0 (case 0x1403f0723). Primary group only.
@@ -391,6 +397,7 @@ Many messages carry a u32 right after `group_id` that **no handler reads** (`unk
 - read FUN_1400850c0; dispatcher case 0x1403f0646 -> FUN_140604e20. Primary group only.
 - Fields: `group_id` u64, `member` CharacterIdentity, `result` 6 bits (`GroupLib.ActionResult`).
 - `Group_Operation_Result(strMemberName, eResult)` (`Si`). **Nothing fires unless `member` is a current member** (the name comes from the member row). Status: derived.
+- The same FUN_140604e20 raises client-side results for the player (manager+0x50): 23 MentoringNotAllowed from `AcceptMentoring` / `CancelMentoring` (FUN_1406050e0 / FUN_140605210) when `world + 0x7258` is set with a non-zero `+0x14`, and 29 MentoringNoAction from `CloseMentoringDialog()` (0x140742fc0, with a primary group with members and that state absent or 0). `world + 0x7258` is the current world's `World.tbl` row (FUN_1403e70d0) and `+0x14` its `type`, so the refusal applies in any world whose type is not 0.
 
 ### Other S2C in the range (short)
 
@@ -399,7 +406,7 @@ Many messages carry a u32 right after `group_id` that **no handler reads** (`unk
 | 0x0438 | GroupMemberOrder | FUN_140083990 / FUN_140602ed0 | u64 group_id, u32 unknown_8, u32 count, CharacterIdentity[count], u32[count] order (raw) | member+0x0C; `Group_MemberOrderChanged(t)` | derived |
 | 0x0462 | GroupMaxSizeChanged | FUN_140083850 / FUN_140602c30 | u64 group_id, u32 unknown_8, u32 max_size | reallocates the member array; `Group_Updated` | derived |
 | 0x0414 | GroupInstanceDifficultyChanged | FUN_140083b40 / inline 0x1403f06a7 | u64 group_id, u32 unknown_8, 2 bits difficulty | group+0x24 (`GetInstanceDifficulty`); `Group_Updated` | derived |
-| 0x0468 | GroupMemberPrimeLevels | FUN_140084280 / FUN_140604b70 | u64 group_id, CharacterIdentity member, u32 count, {15 bits world id, u16 level}[count] | replaces member+0x100 list; `Group_Updated` | derived |
+| 0x0468 | GroupMemberPrimeLevels | FUN_140084280 / FUN_140604b70 | u64 group_id, CharacterIdentity member, u32 count, {15 bits world id, u16 level}[count] | replaces member+0x100 list; `Group_Updated`. `GroupLib.GetPrimeLevelAchieved(idWorld)` (0x140744d00): 0 without a primary, else FUN_14079ef50: per member the highest level its list has for the world, starting at 1; the lowest over the members. With no members (the minimum stays 0xffffffff) it falls back to the world's highest prime level (`DAT_140c7e6a4[veteranTierScalingType (row+0x50)] - primeLevelOffset (row+0x48)`, capped at `primeLevelMax` (row+0x4c)) and returns it when below 1, else 1 (reading not re-checked) | derived |
 | 0x0431 | GroupTargetMarkerList | FUN_140084740 / FUN_140607310 | u64 group_id, u32 count, {u32 marker_id, u32 unit_id}[count] | `Group_SetMark(eMarker, unit)` each | derived |
 | 0x045B | GroupTargetMarkerSet | FUN_1400846d0 / FUN_1406014b0 | u64 group_id, u32 marker_id, u32 unit_id | `Group_SetMark(eMarker, unit)` (`iU`) | derived |
 | 0x0441 | GroupMentorChanged | FUN_140083c60 / FUN_140603a60 | u64 group_id, u32 unknown_8, CharacterIdentity member, CharacterIdentity mentee, 1 bit stop | links or unlinks the pair, system chat line, `Group_Mentor...` events | derived |
@@ -464,8 +471,8 @@ Stock 5-player party UI (`GroupDisplay.lua` / `GroupDisplay.xml`, used for both 
 | 0x0001 | ordinary (open world) group. `GroupLib.InInstance()` = in a group and this bit clear; GroupDisplay then uses the Instance chat channel, does not send disband, and GroupDisplayOptions disables the loot options. Also decides primary / secondary in 0x0427 | FUN_1407424d0, FUN_140602320 |
 | 0x0002 | raid (`InRaid`, `ConvertToRaid` sets it) | FUN_140742480, FUN_140743d70 |
 | 0x0008 | **vote-kick enabled (`CanVoteKick`)**: required by `MatchingGameLib.CanVoteKick` and `MatchingGameLib.InitiateVoteToKick` (`(*(uint *)(primary_group + 8) >> 3 & 1) != 0`). Matchmade instance groups must send `flags = 0x0008` (bit `0x0001` clear, bit `0x0008` set) in `0x0427` | FUN_140769450, FUN_14076a6e0, FUN_1405c13d0 |
-| 0x0010 / 0x0020 | join requests: 0x10 = Open (0), neither = Neutral (1), 0x20 = Closed (2) | FUN_140601c10, FUN_140743df0 |
-| 0x0040 / 0x0080 | referrals: 0x40 = Open, neither = Neutral, 0x80 = Closed | FUN_140601c90, FUN_140743e80 |
+| 0x0010 / 0x0020 | join requests: 0x10 = Open (0), neither = Neutral (1), 0x20 = Closed (2). `SetJoinRequestMethod(e)` (FUN_140601c10): 0 -> `(f & ~0x20) \| 0x10`, 1 -> `f & ~0x30`, 2 -> `(f & ~0x10) \| 0x20`, other values nothing; 0x0406 only when the flags change. `GetJoinRequestMethod()` (0x140743df0): 3 without a primary group, else 0 with 0x10, 2 with 0x20, else 1 | FUN_140601c10, FUN_140743df0 |
+| 0x0040 / 0x0080 | referrals: 0x40 = Open, neither = Neutral, 0x80 = Closed, set and read the same way with 0x40 / 0x80 | FUN_140601c90, FUN_140743e80 |
 | 0x0100 | set and cleared by the client itself: members have different `faction_id`; checked by `DoesGroupMeetRequirements` (`Result = 50` `CannotQueueCrossFaction` unless `MatchingGameType.flags & 0x80` and `matchType != 2`) | FUN_14079ec20, FUN_1405c2fd0 |
 
 Other bits: not traced. See standalone specs [0x0411](0x0411-GroupGotoInstance.md), [0x0414](0x0414-GroupInstanceDifficultyChanged.md), [0x0436](0x0436-GroupMemberMatchPenalties.md), and [0x0468](0x0468-GroupMemberPrimeLevels.md), plus [../rules/group-finder.md](../rules/group-finder.md).
@@ -485,7 +492,7 @@ Other bits: not traced. See standalone specs [0x0411](0x0411-GroupGotoInstance.m
 9. **Action results** (0x0443) need a current member's identity or nothing is shown; use the acting player's own.
 10. **Rolls.** A roll exists only as a LootItem with `needs_roll` set, so the drop must first be sent in 0x07F2 to every roller (with `time_left_ms` = the window). The window closes for a player on 0x08A2 naming that player, on 0x08A3, or on 0x08A1. Need rolls are sent as roll + 100.
 11. **Names in roll messages** come from the client's name cache (world+0x67E8); see the open question.
-12. Group object layout (for reading further dumps): group +0x08 flags, +0x10 leader, +0x24 difficulty, +0x28..+0x34 loot rules, +0x38/+0x3C min / max member level, +0x48 id, +0x50 max size, +0x58 member array, +0x60 count, +0x68 own index, +0x70/+0x78 marks. Member +0x08 flags, +0x0C order, +0x10 identity, +0x20 name, +0x64 faction, +0x68 race, +0x6C class, +0x70 path, +0x78 level, +0x7C effective level, +0xA0..+0xC4 and +0xF4/+0xF8 stats, +0xD0..+0xE8 location, +0xEC/+0xF0 phases, +0x100 prime levels, +0x110 mentor, +0x130 is leader.
+12. Group object layout (for reading further dumps): group +0x08 flags, +0x10 leader, +0x24 difficulty, +0x28..+0x34 loot rules, +0x38/+0x3C min / max member level, +0x48 id, +0x50 max size, +0x58 member array, +0x60 count, +0x68 own index (0x0427's handler `FUN_140602320` stores `FUN_14079ee60(group, self identity, group + 0x68)` and copies the self identity to `mgr + 0x50`; `GroupLib.GetGroupMember(1)` is this row), +0x70/+0x78 marks. Member +0x08 flags, +0x0C order, +0x10 identity, +0x20 name, +0x64 faction, +0x68 race, +0x6C class, +0x70 path, +0x78 level, +0x7C effective level, +0xA0..+0xC4 and +0xF4/+0xF8 stats, +0xD0..+0xE8 location, +0xEC/+0xF0 phases, +0x100 prime levels, +0x110 mentor, +0x130 is leader.
 
 ---
 

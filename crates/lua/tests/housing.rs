@@ -1,4 +1,4 @@
-//! `HousingLib`'s edit and control modes with no housing plot (`housing.rs`).
+//! `HousingLib`'s edit and control modes, dyes, decor lists and plug items with no housing plot (`housing.rs`).
 
 use std::rc::Rc;
 
@@ -111,5 +111,572 @@ fn is_housing_world_by_world_type() {
         info.world_id.set(world);
         let r = rt.eval("t", "return require('HousingLib').IsHousingWorld()").unwrap();
         assert_eq!(format!("{r:?}"), format!("MultiValue([Boolean({expect})])"), "world {world}");
+    }
+}
+
+#[test]
+fn community_natives_follow_the_guild_list() {
+    use openstar_lua::openstar_rules::FormulaRow;
+    use openstar_lua::openstar_wire::{AnyMessage, GuildInfo, GuildSnapshot};
+    let formulas = Formulas::from_rows([(0x95b, FormulaRow { ints: [50000, 600, 0, 0, 0], ..Default::default() })]);
+    let units = Rc::new(Units::new(formulas));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    let code = "local H = require('HousingLib')
+        local c = H.GetCommunityRenameCosts()
+        local s = tostring(H.HasCommunity()) .. ',' .. tostring(H.GetCommunityPrivacyLevel())
+        if c then
+            s = s .. ',' .. c.monCreditCost:GetAmount() .. '/' .. c.monCreditCost:GetMoneyType()
+                .. ',' .. c.monServiceTokenCost:GetAmount() .. '/' .. c.monServiceTokenCost:GetAccountCurrencyType()
+        end
+        return s";
+    let eval = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", code).unwrap()[0]);
+    // No community: `Public` (0).
+    assert_eq!(eval(&rt), r#"String("false,0")"#);
+    let guild = |id, kind, flags| GuildInfo { guild_id: id, guild_type: kind, flags, ..Default::default() };
+    let snap = |guilds| AnyMessage::GuildSnapshot(GuildSnapshot { nameplate_index: u32::MAX, guilds, ..Default::default() });
+    units.apply(&snap(vec![guild(1, 1, 0x10)]));
+    assert_eq!(eval(&rt), r#"String("false,0")"#);
+    units.apply(&snap(vec![guild(1, 1, 0), guild(4, 7, 0)]));
+    assert_eq!(eval(&rt), r#"String("true,0,50000/1,600/9")"#);
+    units.apply(&snap(vec![guild(4, 7, 0x10)]));
+    assert_eq!(eval(&rt), r#"String("true,3,50000/1,600/9")"#);
+}
+
+#[test]
+fn visit_requests_need_a_name() {
+    use openstar_lua::ClientRequest;
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    rt.eval(
+        "t",
+        "local H = require('HousingLib')
+         H.RequestVisitPlayer('')
+         H.RequestVisitCommunityByName(nil)
+         H.RequestVisitPlayer('Somebody')
+         H.RequestVisitCommunityByName('Hilltop')",
+    )
+    .unwrap();
+    let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| (e.name, format!("{:?}", e.args))).collect();
+    assert_eq!(
+        events,
+        [
+            ("HousingResult", r#"[Str(""), Int(3)]"#.to_string()),
+            ("HousingResult", r#"[Str(""), Int(62)]"#.to_string()),
+        ]
+    );
+    let visits: Vec<_> = units
+        .drain_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            ClientRequest::VisitHousingResidence(m) => Some((m.character_name.to_string_lossy(), m.community_name.to_string_lossy())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(visits, [("Somebody".to_string(), String::new()), (String::new(), "Hilltop".to_string())]);
+}
+
+mod decor {
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use openstar_lua::housing::{
+        ColorShiftRow, ContributionInfoRow, DecorInfoRow, HousingTables, PlugItemRow, WarplotPlugInfoRow,
+    };
+    use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
+    use openstar_lua::openstar_wire::{AnyMessage, CharacterInitialize, ItemAdd, ItemLocation, ItemRecord};
+    use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
+    use openstar_lua::{HousingLib, Item2Row, ItemData, LuaRuntime, UnitState, Units};
+
+    const PLAYER: u32 = 1;
+    /// Passes at level 10 or more.
+    const LEVEL_10: u32 = 500;
+    /// Passes at level 50 or more.
+    const LEVEL_50: u32 = 501;
+
+    fn level_at_least(value: u32) -> PrerequisiteRow {
+        let e = PrerequisiteEntry { kind: 1, comparison: 4, object: 0, value };
+        PrerequisiteRow { flags: 0, entries: [e, PrerequisiteEntry::default(), PrerequisiteEntry::default()] }
+    }
+
+    fn decor(id: u32, hook_type: u32, name: &str, flags: u32) -> DecorInfoRow {
+        DecorInfoRow { id, hook_type, name: name.into(), flags, ..Default::default() }
+    }
+
+    fn tables() -> HousingTables {
+        let swatch = ColorShiftRow { name: "Rust".into(), preview_swatch: "Swatch3".into() };
+        let color_shifts = HashMap::from([(3, swatch)]);
+        let decor = vec![
+            DecorInfoRow {
+                id: 10,
+                decor_type: 4,
+                hook_type: 63,
+                name: "Red Roof".into(),
+                flags: 0x40,
+                hook_asset_id: 77,
+                cost: 1200,
+                currency_type: 1,
+                prerequisite_unlock: 0,
+                interior_buff: 900,
+            },
+            decor(11, 63, "Hidden Roof", 1),
+            decor(12, 63, "Warplot Roof", 8),
+            decor(13, 22, "Red Door", 0),
+            DecorInfoRow { prerequisite_unlock: LEVEL_50, ..decor(14, 63, "Locked Roof", 0) },
+            DecorInfoRow { prerequisite_unlock: LEVEL_10, interior_buff: 901, ..decor(15, 63, "Blue Roof", 0) },
+        ];
+        let plug = PlugItemRow {
+            plot_type: 2,
+            name: "Garden".into(),
+            tooltip: "Grows things".into(),
+            flags: 0x4 | 0x10 | 0x2,
+            screenshots: ["Shot0".into(), String::new(), "Shot2".into(), String::new(), String::new()],
+            upkeep_type: 5,
+            contributions: [40, 41, 42, 99, 43],
+            upkeep_contributions: [44, 0, 0, 0, 0],
+            prerequisites: [LEVEL_10, 0, LEVEL_50],
+            prerequisite_tooltips: ["Be level 10".into(), String::new(), "Be level 50".into()],
+        };
+        let contributions = HashMap::from([
+            // Credits: 1000 / 4 with upkeep type 5.
+            (40, ContributionInfoRow { kind: 1, point_requirement: 1000, item: 0, point_value: 4 }),
+            // An item the player holds 3 of; needs 6 / 2 = 3.
+            (41, ContributionInfoRow { kind: 2, point_requirement: 6, item: 700, point_value: 2 }),
+            // An item that does not exist: left out.
+            (42, ContributionInfoRow { kind: 2, point_requirement: 1, item: 999, point_value: 0 }),
+            // Currency type 2; no point value, so the cost is unchanged.
+            (43, ContributionInfoRow { kind: 3, point_requirement: 50, item: 0, point_value: 0 }),
+            (44, ContributionInfoRow { kind: 1, point_requirement: 7, item: 0, point_value: 0 }),
+        ]);
+        let warplot_plugs = vec![
+            WarplotPlugInfoRow { plug_item: 8, maintenance_cost: 1, ..Default::default() },
+            WarplotPlugInfoRow { plug_item: 30, maintenance_cost: 250, upgrade_costs: [1, 2, 3], abilities: [4, 5, 6] },
+            WarplotPlugInfoRow { plug_item: 30, maintenance_cost: 999, ..Default::default() },
+        ];
+        let plug_items = HashMap::from([(30, plug), (31, PlugItemRow { name: "Bare".into(), ..Default::default() })]);
+        HousingTables { color_shifts, decor, plug_items, contributions, warplot_plugs }
+    }
+
+    fn runtime(units: &Rc<Units>) -> LuaRuntime {
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(units));
+        let rows = [Item2Row { id: 700, ..Default::default() }];
+        let data = ItemData::from_rows(&rows, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        rt.attach_items(Rc::new(data));
+        rt.register(HousingLib).unwrap();
+        rt.register(openstar_lua::ItemLib).unwrap();
+        rt
+    }
+
+    fn units(formulas: Formulas) -> Rc<Units> {
+        let spells = SpellCasts::from_spells([(900, SpellCast::default())]);
+        let prereqs = HashMap::from([(LEVEL_10, level_at_least(10)), (LEVEL_50, level_at_least(50))]);
+        Rc::new(
+            Units::new(formulas).with_spells(spells).with_prerequisites(prereqs).with_housing_tables(tables()),
+        )
+    }
+
+    fn eval(rt: &LuaRuntime, code: &str) -> String {
+        format!("{:?}", rt.eval("t", code).unwrap())
+    }
+
+    #[test]
+    fn decor_color_info_and_price() {
+        let row = FormulaRow { ints: [25000, 15, 0, 0, 0], ..Default::default() };
+        let rt = runtime(&units(Formulas::from_rows([(0x941, row)])));
+        let info = "local i = require('HousingLib').GetDecorColorInfo(3)
+            return i.id, i.strName, i.strPreviewSwatch, select('#', require('HousingLib').GetDecorColorInfo(4))";
+        assert_eq!(eval(&rt, info), r#"MultiValue([Integer(3), String("Rust"), String("Swatch3"), Integer(0)])"#);
+        let price = "local H = require('HousingLib')
+            local function f(p) return p.monPrice1:GetAmount() .. '/' .. p.monPrice1:GetMoneyType() .. '/'
+                .. p.monPrice1:GetAccountCurrencyType() .. '/' .. tostring(p.monPrice2) end
+            return f(H.GetDecorColorPrice(3)), f(H.GetDecorColorPrice(3, false)), f(H.GetDecorColorPrice(3, true)),
+                f(H.GetDecorColorPrice(3, 0))";
+        assert_eq!(
+            eval(&rt, price),
+            r#"MultiValue([String("25000/1/0/nil"), String("25000/1/0/nil"), String("15/15/9/nil"), String("15/15/9/nil")])"#
+        );
+        // No formula row: 10000 credits or 1 Service Token.
+        let rt = runtime(&units(Formulas::from_rows([])));
+        let price = "local H = require('HousingLib')
+            return H.GetDecorColorPrice(3).monPrice1:GetAmount(), H.GetDecorColorPrice(3, 1).monPrice1:GetAmount()";
+        assert_eq!(eval(&rt, price), "MultiValue([Integer(10000), Integer(1)])");
+        let err = rt.eval("t", "return require('HousingLib').GetDecorColorPrice(4)").unwrap_err().to_string();
+        assert!(err.contains("bad argument #1 to 'GetDecorColorPrice' (Not a valid color shift)"), "{err}");
+    }
+
+    #[test]
+    fn remodel_lists_without_a_residence() {
+        let rt = runtime(&units(Formulas::from_rows([])));
+        for name in [
+            "GetRemodelWallpaperInteriorList(1)",
+            "GetRemodelWallpaperExteriorList()",
+            "GetRemodelSkyExteriorList()",
+            "GetRemodelMusicExteriorList('x')",
+            "GetRemodelGroundList()",
+        ] {
+            let n = eval(&rt, &format!("return select('#', require('HousingLib').{name})"));
+            assert_eq!(n, "MultiValue([Integer(0)])", "{name}");
+        }
+        assert_eq!(eval(&rt, "return require('HousingLib').GetWarplotMaintenanceCost()"), "MultiValue([Integer(0)])");
+    }
+
+    #[test]
+    fn decor_lists_filter_by_hook_type_flags_name_and_prerequisite() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        let ids = |list: &str| {
+            let code = "local s = '' for _, e in ipairs(require('HousingLib').LIST) do s = s .. e.nId .. ',' end return s";
+            eval(&rt, &code.replace("LIST", list))
+        };
+        // No player: the rows with an unlock prerequisite are skipped; flags 1 and 8 and other hook types too.
+        for list in ["GetRemodelRoofList()", "GetRemodelEntryList('')", "GetRemodelDoorList(nil)"] {
+            assert_eq!(ids(list), r#"MultiValue([String("10,")])"#, "{list}");
+        }
+        units.insert(PLAYER, UnitState { kind: 20, level: 12, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        assert_eq!(ids("GetRemodelRoofList()"), r#"MultiValue([String("10,15,")])"#);
+        // The name filter is a case-sensitive substring.
+        assert_eq!(ids("GetRemodelDoorList('Blue')"), r#"MultiValue([String("15,")])"#);
+        assert_eq!(ids("GetRemodelDoorList('roof')"), r#"MultiValue([String("")])"#);
+        assert_eq!(ids("GetRemodelEntryList('Door')"), r#"MultiValue([String("")])"#);
+        let entry = "local e = require('HousingLib').GetRemodelRoofList('Red')[1]
+            return e.nId, e.nCost, e.eCurrencyType, e.eGroupCurrencyType, e.nHookAssetId, e.nFlags, e.strName,
+                e.eHookType, e.eDecorType, e.splBuff:GetId()";
+        assert_eq!(
+            eval(&rt, entry),
+            r#"MultiValue([Integer(10), Integer(1200), Integer(1), Integer(0), Integer(77), Integer(64), String("Red Roof"), Integer(5), Integer(4), Integer(900)])"#
+        );
+        // A spell that does not exist leaves `splBuff` out.
+        let buff = eval(&rt, "return require('HousingLib').GetRemodelRoofList('Blue')[1].splBuff");
+        assert_eq!(buff, "MultiValue([Nil])");
+    }
+
+    #[test]
+    fn decor_hook_types() {
+        use openstar_lua::housing::decor_hook_type;
+        let got: Vec<u32> = [2, 3, 4, 9, 13, 14, 22, 53, 54, 62, 63, 0].into_iter().map(decor_hook_type).collect();
+        assert_eq!(got, [2, 7, 1, 1, 1, 3, 9, 6, 10, 2, 5, 5]);
+    }
+
+    #[test]
+    fn plug_item_fields() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        assert_eq!(eval(&rt, "return select('#', require('HousingLib').GetPlugItem(32))"), "MultiValue([Integer(0)])");
+        let top = "local p = require('HousingLib').GetPlugItem(30)
+            local f = p.tFlags
+            return p.nId, p.nCost, p.eType, p.strName, p.strTooltip, p.kUpsellLink, f.bIsUnique, f.bIsUniqueHarvest,
+                f.bIsUniqueGarden, f.bIsRotatable, #p.tScreenshots, p.tScreenshots[1].strSprite,
+                p.tScreenshots[2].strSprite, p.bAreRepairRequirementsMet";
+        assert_eq!(
+            eval(&rt, top),
+            r#"MultiValue([Integer(30), Integer(0), Integer(2), String("Garden"), String("Grows things"), Integer(0), Boolean(true), Boolean(false), Boolean(false), Boolean(true), Integer(2), String("Shot0"), String("Shot2"), Boolean(true)])"#
+        );
+        let warplot = "local w = require('HousingLib').GetPlugItem(30).tWarplotPlugInfo
+            return w.nMaintenanceCost, table.concat(w.tUpgradeCost, ','), table.concat(w.tSpell4IdAbility, ','),
+                require('HousingLib').GetPlugItem(31).tWarplotPlugInfo";
+        assert_eq!(eval(&rt, warplot), r#"MultiValue([Integer(250), String("1,2,3"), String("4,5,6"), Nil])"#);
+
+        let costs = "local p = require('HousingLib').GetPlugItem(30)
+            local s = ''
+            for _, c in ipairs(p.tCostRequirements) do
+                s = s .. c.eType .. ':' .. c.strName .. ':' .. c.nRequiredCost
+                if c.itemCostReq then s = s .. ':' .. c.itemCostReq:GetItemId() .. 'x' .. c.nAvailableCount end
+                s = s .. ';'
+            end
+            s = s .. '|'
+            for _, c in ipairs(p.tRepairRequirements) do
+                s = s .. c.eType .. ':' .. c.nRequiredCost
+                if c.itemRepairReq then s = s .. ':' .. c.itemRepairReq:GetItemId() .. 'x' .. c.nAvailableCount end
+                s = s .. ';'
+            end
+            s = s .. '|'
+            for _, r in ipairs(p.tPrerequisites) do
+                s = s .. tostring(r.bPrerequisiteMet) .. ':' .. r.strTooltip .. ';'
+            end
+            return s, p.bAreCostRequirementsMet";
+        // No player, no credits, no items: nothing is met.
+        assert_eq!(
+            eval(&rt, costs),
+            r#"MultiValue([String("1:Garden:250;2:Garden:3:700x0;3:Garden:50;|1:1000;2:6:700x0;3:50;|false:Be level 10;false:Be level 50;"), Boolean(false)])"#
+        );
+        // A level 12 player with 3 of the item, 250 credits and 50 of currency 2 meets all but the level 50
+        // prerequisite.
+        units.insert(PLAYER, UnitState { kind: 20, level: 12, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        let set_totals = |currency_totals| {
+            units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize { currency_totals, ..Default::default() }));
+        };
+        let met = || eval(&rt, "return require('HousingLib').GetPlugItem(30).bAreCostRequirementsMet");
+        let mut totals = [0u64; 15];
+        totals[0] = 250;
+        totals[1] = 50;
+        set_totals(totals);
+        let item = ItemRecord {
+            item_guid: 5,
+            item_id: 700,
+            location: ItemLocation { location: 1, slot: 0 },
+            stack_count: 3,
+            ..ItemRecord::default()
+        };
+        assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+        assert_eq!(
+            eval(&rt, costs),
+            r#"MultiValue([String("1:Garden:250;2:Garden:3:700x3;3:Garden:50;|1:1000;2:6:700x3;3:50;|true:Be level 10;false:Be level 50;"), Boolean(false)])"#
+        );
+        units.insert(PLAYER, UnitState { kind: 20, level: 50, ..Default::default() });
+        assert_eq!(met(), "MultiValue([Boolean(true)])");
+        // One credit short.
+        totals[0] = 249;
+        set_totals(totals);
+        assert_eq!(met(), "MultiValue([Boolean(false)])");
+    }
+}
+
+mod neighbors {
+    use std::rc::Rc;
+
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::openstar_wire::{
+        AnyMessage, CharacterIdentity, GuildInfo, GuildSnapshot, HousingNeighborEntry, HousingNeighborRecords,
+        HousingNeighborUpdate,
+    };
+    use openstar_lua::{ClientRequest, GameInfo, GameLib, HousingLib, LuaRuntime, UnitState, Units};
+
+    const PLAYER: u32 = 1;
+    const REALM: u16 = 7;
+    const ME: u64 = 900;
+
+    fn entry(record: u64, character: u64, permission: u32) -> HousingNeighborEntry {
+        HousingNeighborEntry {
+            id_0: record,
+            unknown_8: 0,
+            character: CharacterIdentity { realm_id: REALM, character_id: character },
+            permission,
+        }
+    }
+
+    fn records(entries: Vec<HousingNeighborEntry>) -> AnyMessage {
+        AnyMessage::HousingNeighborRecords(HousingNeighborRecords { entries })
+    }
+
+    fn update(entry: HousingNeighborEntry, op: u8) -> AnyMessage {
+        AnyMessage::HousingNeighborUpdate(HousingNeighborUpdate { entry, op })
+    }
+
+    fn setup() -> (Rc<Units>, Rc<GameInfo>, LuaRuntime) {
+        let units = Rc::new(Units::new(Formulas::from_rows([])));
+        let info = Rc::new(GameInfo::default());
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+        rt.register(HousingLib).unwrap();
+        (units, info, rt)
+    }
+
+    fn with_player(units: &Units) {
+        units.insert(PLAYER, UnitState { kind: 20, character: Some((REALM, ME)), ..Default::default() });
+        units.set_player(Some(PLAYER));
+    }
+
+    fn eval(rt: &LuaRuntime, code: &str) -> String {
+        format!("{:?}", rt.eval("t", code).unwrap())
+    }
+
+    fn events(units: &Units) -> Vec<(&'static str, String)> {
+        units.drain_ui_events().into_iter().map(|e| (e.name, format!("{:?}", e.args))).collect()
+    }
+
+    /// `nId:ePermissionNeighbor` for each listed neighbor.
+    const LIST: &str = "local s = '' for _, n in ipairs(require('HousingLib').GetNeighborList()) do
+            s = s .. n.nId .. ':' .. n.ePermissionNeighbor .. ',' end return s";
+
+    #[test]
+    fn records_skip_the_player_and_duplicates_and_list_newest_first() {
+        let (units, _, rt) = setup();
+        with_player(&units);
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("")])"#);
+        units.apply(&records(vec![entry(10, 100, 0), entry(11, ME, 0), entry(12, 101, 1), entry(13, 100, 2)]));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:1,1:0,")])"#);
+        // The fields the constructor sets; the character details are not built.
+        let fields = "local n = require('HousingLib').GetNeighborList()[2]
+            return n.nId, n.nClassId, n.nPathId, n.fLastOnline, n.strWorldZone, n.strCharacterName, n.strRealmName,
+                n.nLevel, n.nFactionId, n.ePermissionNeighbor";
+        assert_eq!(
+            eval(&rt, fields),
+            "MultiValue([Integer(1), Nil, Nil, Integer(0), Nil, Nil, Nil, Integer(0), Integer(0), Integer(0)])"
+        );
+        // A new list replaces the old one; the local ids keep counting; an empty list still fires.
+        units.apply(&records(vec![entry(20, 102, 0)]));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("3:0,")])"#);
+        units.apply(&records(vec![]));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("")])"#);
+        let names: Vec<_> = events(&units).into_iter().map(|e| e.0).collect();
+        assert_eq!(names, ["HousingNeighborsLoaded"; 3]);
+    }
+
+    #[test]
+    fn updates_add_change_remove_and_refresh() {
+        let (units, _, rt) = setup();
+        units.apply(&records(vec![entry(10, 100, 0)]));
+        units.drain_ui_events();
+        // Op 0 adds a new pair, not one already listed.
+        units.apply(&update(entry(11, 101, 0), 0));
+        units.apply(&update(entry(12, 100, 2), 0));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:0,1:0,")])"#);
+        // Op 1 sets the permission.
+        units.apply(&update(entry(10, 100, 1), 1));
+        units.apply(&update(entry(10, 555, 1), 1));
+        // Op 3 refreshes without a change.
+        units.apply(&update(entry(10, 101, 2), 3));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:0,1:1,")])"#);
+        // Op 2 removes; ops 4..7 are ignored.
+        units.apply(&update(entry(10, 100, 0), 2));
+        units.apply(&update(entry(10, 101, 0), 5));
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("2:0,")])"#);
+        assert_eq!(
+            events(&units),
+            [
+                ("HousingNeighborUpdate", "[Int(2)]".to_string()),
+                ("HousingNeighborUpdate", "[Int(1)]".to_string()),
+                ("HousingNeighborUpdate", "[Int(2)]".to_string()),
+                ("HousingNeighborsLoaded", "[]".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn neighbor_requests() {
+        let (units, _, rt) = setup();
+        units.apply(&records(vec![entry(10, 100, 0)]));
+        units.drain_ui_events();
+        rt.eval(
+            "t",
+            "local H = require('HousingLib')
+             H.NeighborInviteByName('Friend')
+             H.NeighborInviteByName(nil)
+             H.NeighborInviteByName(12)
+             H.NeighborSetPermission(1, 1)
+             H.NeighborSetPermission('1', 3)
+             H.NeighborSetPermission(1, -1)
+             H.NeighborSetPermission(2, 1)",
+        )
+        .unwrap();
+        // Not found: HousingResult("", 3).
+        assert_eq!(events(&units), [("HousingResult", r#"[Str(""), Int(3)]"#.to_string())]);
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                ClientRequest::InviteHousingNeighbor(m) => {
+                    Some(format!("invite {} {}", m.character.character_id, m.name.to_string_lossy()))
+                }
+                ClientRequest::SetNeighborPermission(m) => Some(format!(
+                    "permission {}/{} {} '{}'",
+                    m.character.realm_id,
+                    m.character.character_id,
+                    m.permission,
+                    m.name.to_string_lossy()
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["invite 0 Friend", "invite 0 ", "invite 0 12", "permission 7/100 1 ''"]);
+        // The local permission waits for the server.
+        assert_eq!(eval(&rt, LIST), r#"MultiValue([String("1:0,")])"#);
+        let err = rt.eval("t", "require('HousingLib').NeighborSetPermission({}, 1)").unwrap_err().to_string();
+        assert!(err.contains("bad argument #1 to 'NeighborSetPermission'"), "{err}");
+    }
+
+    #[test]
+    fn random_lists_are_rate_limited_and_need_a_player() {
+        let (units, _, rt) = setup();
+        let count = |units: &Units| {
+            let mut n = (0, 0);
+            for r in units.drain_requests() {
+                match r {
+                    ClientRequest::RequestRandomResidenceList(_) => n.0 += 1,
+                    ClientRequest::RequestRandomCommunityList(_) => n.1 += 1,
+                    _ => {}
+                }
+            }
+            n
+        };
+        let both = "local H = require('HousingLib') H.RequestRandomResidenceList() H.RequestRandomCommunityList()";
+        // No player: nothing, but the call still starts the window.
+        units.set_clock(5000);
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (0, 0));
+        with_player(&units);
+        units.set_clock(5999);
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (0, 0));
+        units.set_clock(6000);
+        rt.eval("t", both).unwrap();
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (1, 1));
+        // Each native has its own limiter.
+        units.set_clock(7000);
+        rt.eval("t", "require('HousingLib').RequestRandomCommunityList()").unwrap();
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (1, 1));
+        // A player unit of another kind sends nothing.
+        units.insert(PLAYER, UnitState { kind: 21, ..Default::default() });
+        units.set_clock(9000);
+        rt.eval("t", both).unwrap();
+        assert_eq!(count(&units), (0, 0));
+    }
+
+    #[test]
+    fn community_requests_need_a_community() {
+        let (units, info, rt) = setup();
+        info.realm_id.set(REALM);
+        let calls = "local H = require('HousingLib')
+            H.ReserveCommunityPlot(2) H.ReserveCommunityPlot('4') H.ReserveCommunityPlot('x')
+            H.SetCommunityPrivacyLevel(0) H.SetCommunityPrivacyLevel(1) H.SetCommunityPrivacyLevel('3')
+            return H.GetCommunityPrivacyLevel(), H.IsMyResidenceOnCommunity()";
+        assert_eq!(eval(&rt, calls), "MultiValue([Integer(0), Boolean(false)])");
+        assert!(units.drain_requests().is_empty());
+        let guild = |id, kind, flags| GuildInfo { guild_id: id, guild_type: kind, flags, ..Default::default() };
+        let snap = AnyMessage::GuildSnapshot(GuildSnapshot {
+            nameplate_index: u32::MAX,
+            guilds: vec![guild(3, 1, 0), guild(44, 7, 0x10)],
+            ..Default::default()
+        });
+        units.apply(&snap);
+        assert_eq!(eval(&rt, calls), "MultiValue([Integer(3), Boolean(false)])");
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                ClientRequest::GuildOperation(m) => Some(format!(
+                    "op {:#x} {}/{} {} {} '{}'",
+                    m.op,
+                    m.guild.realm_id,
+                    m.guild.guild_id,
+                    m.arg_u32,
+                    m.arg_u64,
+                    m.arg_str.to_string_lossy()
+                )),
+                ClientRequest::SetCommunityPrivacy(m) => {
+                    Some(format!("privacy {}/{} {}", m.community.realm_id, m.community.id, m.private))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                "op 0x29 7/44 0 2 ''",
+                "op 0x29 7/44 0 4 ''",
+                "op 0x29 7/44 0 0 ''",
+                "privacy 7/44 false",
+                "privacy 7/44 true",
+            ]
+        );
     }
 }

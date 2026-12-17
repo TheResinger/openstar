@@ -26,6 +26,11 @@ pub fn install_ingame_globals(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// One integer, or no value at all (the client pushes nothing).
+fn some_or_nothing(v: Option<u32>) -> MultiValue {
+    v.map_or_else(MultiValue::new, |v| MultiValue::from_vec(vec![Value::Integer(i64::from(v))]))
+}
+
 /// The globals implemented here.
 fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
     let f = match name {
@@ -51,6 +56,16 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
         "PlayerTicket_GetErrorTypeList" => lua.create_function(|lua, ()| crate::bug_report::ticket_categories(lua))?,
         "PlayerTicket_GetSubtype" => lua.create_function(|lua, category: Option<f64>| {
             crate::bug_report::ticket_subcategories(lua, category)
+        })?,
+        // FUN_14050a030 / FUN_14050a130: a pet's valid stance mask and stance, the pet id read as an integer
+        // (`FUN_1400f26a0`, 0 for nil); nothing without the pet (`crate::pet`).
+        "Pet_GetValidStances" => lua.create_function(|lua, v: Value| {
+            let id = crate::costume::int_arg(lua, v, 0, "Pet_GetValidStances")? as u32;
+            Ok(some_or_nothing(units(lua).and_then(|u| u.pet_valid_stances(id))))
+        })?,
+        "Pet_GetStance" => lua.create_function(|lua, v: Value| {
+            let id = crate::costume::int_arg(lua, v, 0, "Pet_GetStance")? as u32;
+            Ok(some_or_nothing(units(lua).and_then(|u| u.pet_stance(id))))
         })?,
         // FUN_14050bcd0, both names: the current zone's name (`crate::zone`).
         "GetCurrentZoneName" | "GetCurrentSubZoneName" => {

@@ -8,14 +8,15 @@
 //!
 //! `GetPendingAccountItemGroups` reads the pending items `account_inventory` keeps.
 //!
-//! `GetEntitlementCount` reads the entitlements `entitlement` keeps.
+//! `GetEntitlementCount` reads the entitlements `entitlement` keeps; `GetMaxEntitlementCount` the `Entitlement.tbl`
+//! rows.
 //!
 //! Not yet: the other entitlement natives (`GetAccountEntitlement(s)`, `GetCharacterEntitlement(s)`,
 //! `GetEntitlementInfo`).
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use openstar_wire::AccountTier;
 
 use crate::module::ApiModule;
@@ -138,11 +139,109 @@ impl ApiModule for AccountItemLib {
                 crate::reward_property::player_reward_property(lua, &u, property, object.unwrap_or(0) as u32).map(Some)
             })?,
         )?;
+        // FUN_1404e7650: the static property of a tier (`reward_property`); each argument read only when not nil.
+        t.set(
+            "GetStaticRewardPropertyForTier",
+            lua.create_function(
+                |lua, (tier, property, object, no_entitlements): (Option<i64>, Option<i64>, Option<i64>, Value)| {
+                    let Some(u) = units(lua) else { return lua.create_table() };
+                    crate::reward_property::static_reward_property_table(
+                        lua,
+                        &u,
+                        tier.unwrap_or(0) as u32,
+                        property.unwrap_or(40) as u32,
+                        object.unwrap_or(0) as u32,
+                        matches!(no_entitlements, Value::Boolean(true)),
+                    )
+                },
+            )?,
+        )?;
+        // FUN_1404e78d0: the static property's value alone (`reward_property`), the arguments read as for
+        // `GetStaticRewardPropertyForTier`; nil with no store.
+        t.set(
+            "GetStaticRewardPropertyValueForTier",
+            lua.create_function(
+                |lua, (tier, property, object, no_entitlements): (Option<i64>, Option<i64>, Option<i64>, Value)| {
+                    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                    Ok(crate::reward_property::static_reward_property_value(
+                        &u,
+                        tier.unwrap_or(0) as u32,
+                        property.unwrap_or(40) as u32,
+                        object.unwrap_or(0) as u32,
+                        matches!(no_entitlements, Value::Boolean(true)),
+                    )
+                    .unwrap_or(Value::Nil))
+                },
+            )?,
+        )?;
+        // FUN_1404e7820: the character's property value (`reward_property`); each argument read only when given
+        // (types 40 and 0 otherwise), nothing outside the world.
+        t.set(
+            "GetPlayerRewardPropertyValue",
+            lua.create_function(|lua, (property, object): (Option<i64>, Option<i64>)| {
+                let Some(u) = units(lua) else { return Ok(mlua::MultiValue::new()) };
+                let value = crate::reward_property::player_reward_property_value(
+                    &u,
+                    property.unwrap_or(40) as u32,
+                    object.unwrap_or(0) as u32,
+                );
+                Ok(value.into_iter().collect())
+            })?,
+        )?;
+        // FUN_1404e6b30: every property of the character's tree, nothing outside the world.
+        t.set(
+            "GetPlayerRewardProperties",
+            lua.create_function(|lua, ()| match units(lua) {
+                Some(u) => crate::reward_property::player_reward_properties(lua, &u).map(Some),
+                None => Ok(None),
+            })?,
+        )?;
+        // FUN_1404e6f40: every property of a tier's static tree; it answers outside the world too.
+        t.set(
+            "GetStaticRewardPropertiesForTier",
+            lua.create_function(|lua, (tier, no_entitlements): (Option<i64>, Value)| {
+                let Some(u) = units(lua) else { return lua.create_table() };
+                let without = matches!(no_entitlements, Value::Boolean(true));
+                crate::reward_property::static_reward_properties(lua, &u, tier.unwrap_or(0) as u32, without)
+            })?,
+        )?;
+        // FUN_1404e7a00: the `RewardProperty.tbl` row's name (`FUN_14022f2c0`), nil without a row; the second
+        // argument is read and ignored.
+        t.set(
+            "GetRewardPropertyName",
+            lua.create_function(|lua, property: Option<i64>| {
+                let property = property.unwrap_or(40) as u32;
+                Ok(units(lua).and_then(|u| {
+                    let tables = &u.static_reward_tables;
+                    tables.value_types.contains_key(&property).then(|| tables.names.get(&property).cloned().unwrap_or_default())
+                }))
+            })?,
+        )?;
         let info = self.info.clone();
         crate::daily_login::add_daily_login_natives(lua, &t, move || {
             info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()))
         })?;
         crate::entitlement::add_entitlement_natives(lua, &t)?;
+        // FUN_1404e6ad0 / FUN_1404e6b00: clear the bound items' (`mgr + 0x48`) / the pending items' (`mgr + 0x08`)
+        // new-this-session sets (`FUN_140008410`), so `bIsNew` reads false; no event fires and nothing is sent.
+        t.set(
+            "MarkAllInventoryItemsAsSeen",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.account_inventory.borrow_mut().bound_new.clear();
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "MarkAllPendingItemsAsSeen",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.account_inventory.borrow_mut().new.clear();
+                }
+                Ok(())
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "AccountItemLib")?;
         Ok(t)
     }

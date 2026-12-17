@@ -14,7 +14,7 @@ date: 2026-11-18
 
 # 0x018E P2PTradeItemAdded (S2C)
 
-Adds an offered item record (`516` bits) to the active P2P trade session (`trade + 0x18`), resets both players' commit flags, and fires `P2PTradeChange()`.
+Adds an offered item record (`516` bits) to the active P2P trade session (`trade + 0x18`) and resets both players' commit flags, but only while the trade has been accepted (`trade + 0x10`, set by [0x0196](0x0196-P2PTradeResult.md) result 3) and the two sides are not both committed (`trade + 0x04` and `+0x0c`); otherwise the record is dropped. Whenever a trade exists, it then fires `P2PTradeChange()`, applied or not.
 
 **Where in the flow:** in world (active P2P trade): sent to both trade partners after [0x018D P2PTradeAddItem](0x018D-P2PTradeAddItem.md); exposed to UI via `P2PTrading.GetTradeItems()` (`FUN_14074b8d0 -> FUN_14074b1d0`, `trading.lua`).
 
@@ -37,4 +37,5 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 
 ## Confidence and open questions
 
+- Handler (inline at `0x1403eca70`, read by hand from the bytes; the decompiler does not cover that case): `if trade: { if trade.accepted && !(trade.init_committed && trade.target_committed) { clear both flags; FUN_140718bd0(push entry) } fire P2PTradeChange() }` (`[code]`, 2026-12-16).
 - Wire layout (fixed `0x204` = `516` bits via `FUN_1400aa3b0` / `FUN_1400aa2b0`), inline handler `0x1403eca70` (`P2PTradeChange`), and every field's consumption in `P2PTrading.GetTradeItems` (`FUN_14074b1d0`) are `[code][lua][table]`-proven.

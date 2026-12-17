@@ -48,6 +48,16 @@ pub enum EventArg {
     ArchiveEntry(u32),
     /// A `Game.PublicEvent` (`PublicEvent.tbl` id).
     PublicEvent(u32),
+    /// A `Game.Quest` (`Quest2.tbl` id), queued only for a quest the client has a record for.
+    Quest(u32),
+    /// A `Game.ChatChannel` handle: (type, unique id).
+    ChatChannel(u32, u64),
+    /// A `Game.PetCustomization`: (pet type, pet id).
+    PetCustomization(u32, u32),
+    /// A `Game.PathMission` (`PathMission.tbl` id).
+    PathMission(u32),
+    /// A `Game.SoldierEvent` (`PathSoldierEvent.tbl` id).
+    SoldierEvent(u32),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -79,7 +89,18 @@ impl EventArg {
                 Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveArticle(id))?)
             }
             EventArg::PublicEvent(id) => Value::UserData(lua.create_userdata(crate::public_event::LuaPublicEvent(id))?),
+            EventArg::Quest(id) => Value::UserData(lua.create_userdata(crate::quest::LuaQuest(id))?),
             EventArg::ArchiveEntry(id) => Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveEntry(id))?),
+            EventArg::ChatChannel(kind, unique_id) => {
+                Value::UserData(lua.create_userdata(crate::chat::LuaChatChannel { kind, unique_id })?)
+            }
+            EventArg::PetCustomization(pet_type, pet_id) => {
+                Value::UserData(lua.create_userdata(crate::collectibles::LuaPetCustomization { pet_type, pet_id })?)
+            }
+            EventArg::PathMission(id) => Value::UserData(lua.create_userdata(crate::path_episode::LuaPathMission(id))?),
+            EventArg::SoldierEvent(id) => {
+                Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)
+            }
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;
                 for (k, v) in fields {
@@ -98,6 +119,40 @@ impl EventArg {
             }
         })
     }
+}
+
+/// Runs `f`, then fires at once the events it queued (and those their handlers queue), as the client fires them
+/// from inside a native before it returns. Buff window events stay queued for the host, which gates them.
+pub(crate) fn fire_now<R>(lua: &Lua, units: &Units, f: impl FnOnce() -> R) -> R {
+    let mark = units.ui_events.borrow().len();
+    let out = f();
+    // Handlers that keep queuing are cut off; what is left fires with the host's next round.
+    for _ in 0..16 {
+        let tail = {
+            let mut q = units.ui_events.borrow_mut();
+            if q.len() <= mark {
+                break;
+            }
+            let tail = q.split_off(mark);
+            let (now, later): (Vec<UiEvent>, Vec<UiEvent>) =
+                tail.into_iter().partition(|e| e.buff_window_unit.is_none());
+            q.extend(later);
+            now
+        };
+        if tail.is_empty() {
+            break;
+        }
+        for e in tail {
+            let name = e.name;
+            match e.lua_args(lua) {
+                Ok(args) => {
+                    crate::host::host(lua).fire(lua, name, &args);
+                }
+                Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
+            }
+        }
+    }
+    out
 }
 
 /// One Apollo event to fire, with its arguments.

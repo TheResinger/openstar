@@ -81,7 +81,7 @@ pub(crate) struct AccountInventory {
     pub groups: Vec<PendingGroup>,
     /// `mgr + 0x28`: the items with no group.
     pub singles: Vec<AccountPendingItemRecord>,
-    /// `mgr + 0x10`: the guids 0x0976 added this session (`bIsNew`).
+    /// `mgr + 0x08` (a set; its tree at `+0x10`): the guids 0x0976 added this session (`bIsNew`).
     pub new: HashSet<u64>,
     /// `mgr + 0x68`: the bound items, in arrival order.
     pub bound: Vec<AccountItemRecord>,
@@ -421,6 +421,20 @@ pub(crate) fn add_account_inventory_natives(lua: &Lua, t: &Table) -> mlua::Resul
                 let host = crate::host::host(lua);
                 host.fire(lua, "OpenStore", &mlua::MultiValue::new());
                 host.fire(lua, "AccountInventoryWindowShow", &mlua::MultiValue::new());
+            }
+            Ok(())
+        })?,
+    )?;
+    // GameLib.OpenStore (FUN_140708680 -> FUN_1403fa490): with a world, `OpenStore` fires with no arguments through
+    // the client's Lua event dispatch (FUN_1400ea3e0), at once; it returns nothing. PROVISIONAL / left out: the UI
+    // sound 0xcd it plays, the telemetry record (FUN_140400a20, type 0x23 id 499) and the UI state change
+    // (FUN_140048100(world, *(world + 0x7fe0), 3)). `storefront` reads FUN_1403fa490 as firing the event in the
+    // store's own Lua state (`world + 0x7fe0`); here it reaches the in-game addons, as for OpenAccountInventory.
+    t.set(
+        "OpenStore",
+        lua.create_function(|lua, ()| {
+            if crate::unit::units(lua).is_some() {
+                crate::host::host(lua).fire(lua, "OpenStore", &mlua::MultiValue::new());
             }
             Ok(())
         })?,

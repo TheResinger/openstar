@@ -141,7 +141,7 @@ impl LuaRuntime {
             if self.modules.contains(def.name) {
                 continue;
             }
-            self.register(crate::catalog::CatalogLib::new(def.name))?;
+            self.register(crate::catalog::catalog_lib(def.name))?;
             added.push(def.name);
         }
         Ok(added)
@@ -167,6 +167,19 @@ impl LuaRuntime {
         self.call_as(addon, chunk_name, |lua| {
             lua.load(source).set_name(chunk_name).exec()
         })
+    }
+
+    /// The `Lib.Name` of each native registered as not implemented (`catalog::unimplemented`), sorted, for the
+    /// headless `unbuilt` report. Methods of the object classes are not included.
+    pub fn unbuilt_natives(&self) -> Vec<String> {
+        let mut out = self
+            .lua
+            .app_data_ref::<crate::catalog::UnbuiltNatives>()
+            .map(|u| u.0.borrow().clone())
+            .unwrap_or_default();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Evaluate a chunk and return its values (tests and a future debug
@@ -204,10 +217,12 @@ impl LuaRuntime {
                 folder: folder.clone(),
                 status: AddonStatus::Added,
                 registrations: Vec::new(),
+                links: Vec::new(),
                 errors: Vec::new(),
                 author: toc.author.clone(),
                 api_version: toc.api_version,
                 replaces: toc.replaces.clone(),
+                load_on_start: true,
             });
             addons.len() - 1
         };

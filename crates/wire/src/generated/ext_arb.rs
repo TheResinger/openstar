@@ -302,6 +302,46 @@ impl Arb for PvpLeaderboardEntry {
     }
 }
 
+impl Arb for PvpKillPlayer {
+    fn arb(g: &mut Gen) -> Self {
+        let f_character = ItemCharacterIdentity::arb(g);
+        let f_class_id = g.uint(5) as u8;
+        Self { character: f_character, class_id: f_class_id }
+    }
+}
+
+impl Arb for PvpKillCreature {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unit_id = g.uint(32) as u32;
+        let f_creature_id = g.uint(18) as u32;
+        Self { unit_id: f_unit_id, creature_id: f_creature_id }
+    }
+}
+
+impl Arb for PvpKillEnvironment {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unknown_0 = g.bool();
+        Self { unknown_0: f_unknown_0 }
+    }
+}
+
+impl Arb for PvpKillParticipantBody {
+    fn arb(g: &mut Gen) -> Self {
+        match g.pick(3) {
+            0 => Self::Player(PvpKillPlayer::arb(g)),
+            1 => Self::Creature(PvpKillCreature::arb(g)),
+            _ => Self::Environment(PvpKillEnvironment::arb(g)),
+        }
+    }
+}
+
+impl Arb for PvpKillParticipant {
+    fn arb(g: &mut Gen) -> Self {
+        let f_body = PvpKillParticipantBody::arb(g);
+        Self { body: f_body }
+    }
+}
+
 impl Arb for RaidLockoutEntry {
     fn arb(g: &mut Gen) -> Self {
         let f_saved_instance_id = g.uint(64);
@@ -318,6 +358,76 @@ impl Arb for GenericMapNodeEntry {
         let f_node_id = g.uint(14) as u16;
         let f_enabled = g.bool();
         Self { node_id: f_node_id, enabled: f_enabled }
+    }
+}
+
+impl Arb for AuctionFilterPropertyValue {
+    fn arb(g: &mut Gen) -> Self {
+        let f_property_id = g.uint(8) as u8;
+        let f_value = g.f32();
+        Self { property_id: f_property_id, value: f_value }
+    }
+}
+
+impl Arb for AuctionFilterU32Range {
+    fn arb(g: &mut Gen) -> Self {
+        let f_min_val = g.uint(32) as u32;
+        let f_max_val = g.uint(32) as u32;
+        Self { min_val: f_min_val, max_val: f_max_val }
+    }
+}
+
+impl Arb for AuctionFilterQualityRange {
+    fn arb(g: &mut Gen) -> Self {
+        let f_min_quality = g.uint(4) as u8;
+        let f_max_quality = g.uint(4) as u8;
+        Self { min_quality: f_min_quality, max_quality: f_max_quality }
+    }
+}
+
+impl Arb for AuctionFilterRuneSlot {
+    fn arb(g: &mut Gen) -> Self {
+        let f_microchip_type = g.uint(5) as u8;
+        let f_min_slots = g.uint(32) as u32;
+        Self { microchip_type: f_microchip_type, min_slots: f_min_slots }
+    }
+}
+
+impl Arb for AuctionFilterBuyoutMax {
+    fn arb(g: &mut Gen) -> Self {
+        let f_max_buyout = g.uint(64);
+        Self { max_buyout: f_max_buyout }
+    }
+}
+
+impl Arb for AuctionFilterEquippableBy {
+    fn arb(g: &mut Gen) -> Self {
+        let f_race_id = g.uint(14) as u16;
+        let f_class_id = g.uint(14) as u16;
+        let f_faction_id = g.uint(14) as u16;
+        let f_max_level = g.uint(32) as u32;
+        Self { race_id: f_race_id, class_id: f_class_id, faction_id: f_faction_id, max_level: f_max_level }
+    }
+}
+
+impl Arb for AuctionSearchFilterBody {
+    fn arb(g: &mut Gen) -> Self {
+        match g.pick(7) {
+            0 => Self::PropertyMin(AuctionFilterPropertyValue::arb(g)),
+            1 => Self::PropertyMax(AuctionFilterPropertyValue::arb(g)),
+            2 => Self::Level(AuctionFilterU32Range::arb(g)),
+            3 => Self::Quality(AuctionFilterQualityRange::arb(g)),
+            4 => Self::RuneSlot(AuctionFilterRuneSlot::arb(g)),
+            5 => Self::BuyoutMax(AuctionFilterBuyoutMax::arb(g)),
+            _ => Self::EquippableBy(AuctionFilterEquippableBy::arb(g)),
+        }
+    }
+}
+
+impl Arb for AuctionSearchFilter {
+    fn arb(g: &mut Gen) -> Self {
+        let f_body = AuctionSearchFilterBody::arb(g);
+        Self { body: f_body }
     }
 }
 
@@ -385,6 +495,77 @@ impl Arb for WarplotPlugStateEntry {
         let f_max_health = g.uint(32) as u32;
         let f_upgrade_tier = g.uint(2) as u8;
         Self { plug_index: f_plug_index, current_health: f_current_health, max_health: f_max_health, upgrade_tier: f_upgrade_tier }
+    }
+}
+
+impl Arb for WhoFilterLevelRange {
+    fn arb(g: &mut Gen) -> Self {
+        let f_min_level = g.uint(32) as u32;
+        let f_max_level_exclusive = g.uint(32) as u32;
+        Self { min_level: f_min_level, max_level_exclusive: f_max_level_exclusive }
+    }
+}
+
+impl Arb for WhoFilterId14 {
+    fn arb(g: &mut Gen) -> Self {
+        let f_id = g.uint(14) as u16;
+        Self { id: f_id }
+    }
+}
+
+impl Arb for WhoFilterPath {
+    fn arb(g: &mut Gen) -> Self {
+        let f_path_id = g.uint(3) as u8;
+        Self { path_id: f_path_id }
+    }
+}
+
+impl Arb for WhoFilterZone {
+    fn arb(g: &mut Gen) -> Self {
+        let f_world_zone_id = g.uint(15) as u16;
+        Self { world_zone_id: f_world_zone_id }
+    }
+}
+
+impl Arb for WhoFilterString {
+    fn arb(g: &mut Gen) -> Self {
+        let f_pattern = g.wstring();
+        Self { pattern: f_pattern }
+    }
+}
+
+impl Arb for WhoFilterFreeText {
+    fn arb(g: &mut Gen) -> Self {
+        let f_text = g.wstring();
+        let f_race_id = g.uint(14) as u16;
+        let f_path_id = g.uint(3) as u8;
+        let f_class_id = g.uint(14) as u16;
+        let f_world_zone_id = g.uint(15) as u16;
+        let f_world_zone_alt_id = g.uint(14) as u16;
+        Self { text: f_text, race_id: f_race_id, path_id: f_path_id, class_id: f_class_id, world_zone_id: f_world_zone_id, world_zone_alt_id: f_world_zone_alt_id }
+    }
+}
+
+impl Arb for WhoFilterBody {
+    fn arb(g: &mut Gen) -> Self {
+        match g.pick(9) {
+            0 => Self::Level(WhoFilterLevelRange::arb(g)),
+            1 => Self::Race(WhoFilterId14::arb(g)),
+            2 => Self::Path(WhoFilterPath::arb(g)),
+            3 => Self::Class(WhoFilterId14::arb(g)),
+            4 => Self::Zone(WhoFilterZone::arb(g)),
+            5 => Self::Guild(WhoFilterString::arb(g)),
+            6 => Self::Player(WhoFilterString::arb(g)),
+            7 => Self::FreeText(WhoFilterFreeText::arb(g)),
+            _ => Self::Faction(WhoFilterId14::arb(g)),
+        }
+    }
+}
+
+impl Arb for WhoFilter {
+    fn arb(g: &mut Gen) -> Self {
+        let f_body = WhoFilterBody::arb(g);
+        Self { body: f_body }
     }
 }
 
@@ -1012,6 +1193,14 @@ impl Arb for FriendshipAccountInviteRemoved {
     }
 }
 
+impl Arb for FriendshipAccountInviteRespond {
+    fn arb(g: &mut Gen) -> Self {
+        let f_invite_uuid = g.uint(64);
+        let f_accept = g.bool();
+        Self { invite_uuid: f_invite_uuid, accept: f_accept }
+    }
+}
+
 impl Arb for FriendshipAccountFriendsSnapshot {
     fn arb(g: &mut Gen) -> Self {
         let n_count = g.len(32);
@@ -1045,11 +1234,25 @@ impl Arb for FriendshipAccountPersonalStatusSnapshot {
     }
 }
 
+impl Arb for FriendshipSetAccountPresenceState {
+    fn arb(g: &mut Gen) -> Self {
+        let f_presence_state = g.uint(3) as u8;
+        Self { presence_state: f_presence_state }
+    }
+}
+
 impl Arb for FriendshipAccountPresenceUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_account_key = g.uint(32) as u32;
         let f_presence_state = g.uint(3) as u8;
         Self { account_key: f_account_key, presence_state: f_presence_state }
+    }
+}
+
+impl Arb for FriendshipSetPublicNote {
+    fn arb(g: &mut Gen) -> Self {
+        let f_public_note = g.wstring();
+        Self { public_note: f_public_note }
     }
 }
 
@@ -1066,6 +1269,13 @@ impl Arb for FriendshipAccountPrivateNoteUpdate {
         let f_friend_uuid = g.uint(64);
         let f_private_note = g.wstring();
         Self { friend_uuid: f_friend_uuid, private_note: f_private_note }
+    }
+}
+
+impl Arb for FriendshipAccountRemove {
+    fn arb(g: &mut Gen) -> Self {
+        let f_friend_uuid = g.uint(64);
+        Self { friend_uuid: f_friend_uuid }
     }
 }
 
@@ -1247,6 +1457,29 @@ impl Arb for GroupMemberMatchPenalties {
     }
 }
 
+impl Arb for GroupMentorAreaDialogClosed {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_self_identity = ItemCharacterIdentity::arb(g);
+        Self { group_id: f_group_id, self_identity: f_self_identity }
+    }
+}
+
+impl Arb for GroupCancelMentoring {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        Self { group_id: f_group_id }
+    }
+}
+
+impl Arb for GroupAcceptMentoring {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_target = ItemCharacterIdentity::arb(g);
+        Self { group_id: f_group_id, target: f_target }
+    }
+}
+
 impl Arb for GroupReferral {
     fn arb(g: &mut Gen) -> Self {
         let f_group_id = g.uint(64);
@@ -1276,12 +1509,30 @@ impl Arb for GroupRequestResult {
     }
 }
 
+impl Arb for GroupSetMemberOrder {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_target = ItemCharacterIdentity::arb(g);
+        let f_order = g.uint(32) as u32;
+        Self { group_id: f_group_id, target: f_target, order: f_order }
+    }
+}
+
 impl Arb for GroupMaxSizeChanged {
     fn arb(g: &mut Gen) -> Self {
         let f_group_id = g.uint(64);
         let f_unknown_8 = g.uint(32) as u32;
         let f_max_size = g.uint(32) as u32;
         Self { group_id: f_group_id, unknown_8: f_unknown_8, max_size: f_max_size }
+    }
+}
+
+impl Arb for GroupSwapMemberOrder {
+    fn arb(g: &mut Gen) -> Self {
+        let f_group_id = g.uint(64);
+        let f_first = ItemCharacterIdentity::arb(g);
+        let f_second = ItemCharacterIdentity::arb(g);
+        Self { group_id: f_group_id, first: f_first, second: f_second }
     }
 }
 
@@ -1587,6 +1838,17 @@ impl Arb for GuildRenamed {
         let f_guild = GuildIdentity::arb(g);
         let f_new_name = g.wstring();
         Self { guild: f_guild, new_name: f_new_name }
+    }
+}
+
+impl Arb for GuildOperation {
+    fn arb(g: &mut Gen) -> Self {
+        let f_guild = GuildIdentity::arb(g);
+        let f_arg_u32 = g.uint(32) as u32;
+        let f_arg_u64 = g.uint(64);
+        let f_arg_str = g.wstring();
+        let f_op = g.uint(6) as u8;
+        Self { guild: f_guild, arg_u32: f_arg_u32, arg_u64: f_arg_u64, arg_str: f_arg_str, op: f_op }
     }
 }
 
@@ -1944,6 +2206,16 @@ impl Arb for MatchingPvpInactivityAlert {
     }
 }
 
+impl Arb for PvpKillNotification {
+    fn arb(g: &mut Gen) -> Self {
+        let f_killer = PvpKillParticipant::arb(g);
+        let f_victim = PvpKillParticipant::arb(g);
+        let f_victim_team = g.uint(2) as u8;
+        let f_death_reason = g.uint(3) as u8;
+        Self { killer: f_killer, victim: f_victim, victim_team: f_victim_team, death_reason: f_death_reason }
+    }
+}
+
 impl Arb for PvpMatchStateInit {
     fn arb(g: &mut Gen) -> Self {
         let f_my_team = g.uint(2) as u8;
@@ -2295,6 +2567,23 @@ impl Arb for RequestRewardRotationUpdate {
     }
 }
 
+impl Arb for RequestItemAuctions {
+    fn arb(g: &mut Gen) -> Self {
+        let f_family_id = g.uint(14) as u16;
+        let f_category_id = g.uint(14) as u16;
+        let f_type_id = g.uint(14) as u16;
+        let n_item_id_count = g.len(32);
+        let f_item_ids = (0..n_item_id_count).map(|_| g.uint(32) as u32).collect();
+        let n_filter_count = g.len(32);
+        let f_filters = (0..n_filter_count).map(|_| AuctionSearchFilter::arb(g)).collect();
+        let f_search_flags = g.uint(32) as u32;
+        let f_sort_type = g.uint(3) as u8;
+        let f_sort_property = g.uint(8) as u8;
+        let f_page = g.uint(32) as u32;
+        Self { family_id: f_family_id, category_id: f_category_id, type_id: f_type_id, item_ids: f_item_ids, filters: f_filters, search_flags: f_search_flags, sort_type: f_sort_type, sort_property: f_sort_property, page: f_page }
+    }
+}
+
 impl Arb for DestinationArrowUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_pos_x = g.f32();
@@ -2553,6 +2842,16 @@ impl Arb for WarplotBattleStateUpdate {
         let n_plug_count = g.len(8);
         let f_plugs = (0..n_plug_count).map(|_| WarplotPlugStateEntry::arb(g)).collect();
         Self { unknown_0: f_unknown_0, unknown_4: f_unknown_4, unknown_6: f_unknown_6, plugs: f_plugs }
+    }
+}
+
+impl Arb for WhoRequest {
+    fn arb(g: &mut Gen) -> Self {
+        let n_filter_count = g.len(32);
+        let f_filters = (0..n_filter_count).map(|_| WhoFilter::arb(g)).collect();
+        let n_or_split_count = g.len(32);
+        let f_or_split_indices = (0..n_or_split_count).map(|_| g.uint(32) as u32).collect();
+        Self { filters: f_filters, or_split_indices: f_or_split_indices }
     }
 }
 

@@ -130,3 +130,24 @@ fn the_lockbox_key_counts_down_from_0x096e_and_the_update_event_fires() {
         .unwrap();
     assert_eq!(format!("{v:?}"), "MultiValue([Integer(8800), Integer(2), Integer(129599)])");
 }
+
+#[test]
+fn claiming_sends_only_with_something_to_claim() {
+    use openstar_lua::ClientRequest;
+    let (rt, units) = runtime();
+    let claim = |rt: &LuaRuntime| rt.eval("t", "AccountItemLib.RequestDailyLoginRewards()").unwrap();
+    // Nothing available and no key: nothing is sent.
+    claim(&rt);
+    assert!(units.drain_requests().is_empty());
+    let m = DailyLoginRewardState { login_days: 2, claimed_days: 1, rollover_ms: 60_000, ..Default::default() };
+    units.apply(&AnyMessage::DailyLoginRewardState(m));
+    claim(&rt);
+    assert!(matches!(units.drain_requests()[..], [ClientRequest::ClaimDailyLoginRewards(_)]));
+    // All claimed, but the key status is 4.
+    let m = DailyLoginRewardState { login_days: 2, claimed_days: 2, premium_key_status: 4, rollover_ms: 60_000, ..Default::default() };
+    units.apply(&AnyMessage::DailyLoginRewardState(m));
+    claim(&rt);
+    assert!(matches!(units.drain_requests()[..], [ClientRequest::ClaimDailyLoginRewards(_)]));
+    rt.eval("t", "AccountItemLib.RequestPremiumLockboxKey()").unwrap();
+    assert!(matches!(units.drain_requests()[..], [ClientRequest::ClaimPremiumLockboxKey(_)]));
+}

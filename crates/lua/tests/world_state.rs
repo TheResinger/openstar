@@ -202,3 +202,28 @@ fn gear_score_and_attribute_points_come_from_character_initialize() {
     units.apply(&AnyMessage::CharacterInitialize(m));
     assert_eq!(eval(&rt, GET), "Number(123.25) Integer(-3)");
 }
+
+#[test]
+fn the_nav_point_arrow_follows_the_distance() {
+    use openstar_lua::world_state::NavArrow;
+    let (rt, units) = runtime();
+    // Nothing without a player, then nothing without a nav point.
+    eval(&rt, "GameLib.ShowNavPointHintArrow()");
+    assert_eq!(units.world_state().nav_arrow, None);
+    units.set_player(Some(1));
+    eval(&rt, "GameLib.ShowNavPointHintArrow()");
+    assert_eq!(units.world_state().nav_arrow, None);
+    // Far away: the explorer arrow.
+    eval(&rt, "GameLib.SetNavPoint({x = 100, y = 0, z = 0}, 7)");
+    eval(&rt, "GameLib.ShowNavPointHintArrow()");
+    assert_eq!(units.world_state().nav_arrow, Some(NavArrow::Explorer));
+    // Within 5 horizontally and 10 vertically: the destination arrow.
+    units.set_player_position([97.0, 9.5, 4.0]);
+    eval(&rt, "GameLib.ShowNavPointHintArrow()");
+    assert_eq!(units.world_state().nav_arrow, Some(NavArrow::Destination));
+    // Close horizontally but over 10 below.
+    units.set_player_position([100.0, -10.5, 0.0]);
+    eval(&rt, "GameLib.ShowNavPointHintArrow()");
+    let model = units.world_state().nav_arrow.map(NavArrow::model);
+    assert_eq!(model, Some(openstar_lua::world_state::EXPLORER_ARROW_MODEL));
+}

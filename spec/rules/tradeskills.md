@@ -395,11 +395,8 @@ All remaining `TradeskillBonusEnum` IDs present in `TradeskillBonus.tbl` (such a
    - Withdrawing via `Item:TakeFromSupplySatchel` (`FUN_14041a050`, double-click / Take button in `SupplySatchel.lua`) sends **C2S [0x0184 ItemFromSupplySatchel](../protocol/0x0184-ItemFromSupplySatchel.md)** with the full 14-bit `material_id` (`1..378`) and `destination = {300, 0xFFFFFFFF}`.
    - **Client Bug (`FUN_14065d2f0` -> `FUN_1406d50f0`, `[code]`):** `GetSupplySatchelItems` packs `idLocation = (count << 16) | 0x0600 | (material_id & 0xFF)`, and `DDSupplySatchelItem` (`FUN_1406d50f0`) masks `material_id = idLocation & 0xFF` (`0..255`). Dragging any of the 39 materials with `ID >= 256` onto a bag slot sends a truncated `material_id` modulo 256!
 4. **Container Scan Masks During Crafting (`FUN_1403ac840`, `[code]`):**
-   - **Schematic Materials** (`FUN_140599010`, `FUN_1405e5b90`, `FUN_1405a1970`) and **Power Cores** (`FUN_14059c630`) scan mask **`0x406`**:
-     - `0x002`: Player Inventory Bags (`location = 1`)
-     - `0x042`: **Supply Satchel** (`world + 0x148`)
-     - `0x004`: **Character Bank** (`location = 2`) — players can craft using materials stored in their personal bank without withdrawing them!
-     - `0x400`: Tradeskill overflow container (`location = 5`)
+   - `FUN_1403ac840(world + 0xa0, mask, item_id)` sums the stacks (`item + 0x78`, `0` counted as `1`) of the item in each container whose bit is set: `0x001` equipped (`+0x00`, location 0), `0x002` inventory (`+0x18`, location 1), `0x004` bank (`+0x30`, location 2), `0x400` shared realm bank (`+0x48`, location 10), `0x020` location 5 (`+0x60`), `0x100` location 8 (`+0x78`), `0x200` location 9 (`+0x90`); and when `mask & 0x42` the Supply Satchel count of the item's tradeskill material (`Item + 0x1c8`, `world + 0x148`). (Corrected 2026-12-16 from the decompilation: `0x400` is the shared realm bank, not location 5, and the satchel is counted for bit `0x02` too.)
+   - **Schematic Materials** (`FUN_140599010`, `FUN_1405e5b90`, `FUN_1405a1970`) scan mask **`0x406`**: the inventory, the Supply Satchel, the character bank — players can craft using materials stored in their personal bank without withdrawing them — and the shared realm bank.
    - **Coordinate Catalysts** (`GetAvailableCatalysts` `FUN_14059be70` and `CraftItem` `FUN_1405a1970`) pass mask **`0x002`** (**Player Inventory Bags ONLY** — Catalysts in the Bank are not usable!).
 
 ---
@@ -552,7 +549,8 @@ sequenceDiagram
 
 #### B. Power Cores, Microchip Sockets, AP/SP Split & Charge Sliders `[code][table]`
 1. **Power Cores (`CraftingLib.GetAvailablePowerCores`, `FUN_14059c630`):**
-   - Scans Inventory Bags, Character Bank, Tradeskill Bag, **and** Supply Satchel for items with `item2CategoryId == 143` (`item2TypeId = 527`), `core.powerLevel <= outputItem.maxPowerCoreLevel` (`CItem + 0x164`), and compatible `craftingGroupMask`.
+   - The schematic argument goes through `FUN_1405925d0` (an id, or a `Game.ItemData` naming its first one-use schematic); `0` means the current craft's (`world + 0x1ad0`). Returns nil unless the schematic's tradeskill entry has `flags & 4` (circuit board) and its output item exists.
+   - Lists the inventory, character bank and shared realm bank items (`world + 0xb8`, `+0xd0`, `+0xe8`, `FUN_1403d6710`), then each `TradeskillMaterial.tbl` row (`id < 512`) with a Supply Satchel count as a `Game.ItemData` of that stack (`FUN_140415e70`), that have `item2CategoryId == 143` (`+0x148`), `core.powerLevel` (`+0x160`) `<= outputItem.requiredItemLevel` (`+0x164`, `Item2.tbl` column 17), and slot flags (`+0x180`) `0` or sharing a bit with the output's.
    - **Tiers 1–2 F2P Power Core Catalog (`Item2.tbl`, `[table]`):**
      - **Tier 1 (*Ferrocite*)**: `84106` *Weak Ferrocite* (`q=2` White, `ilvl=8`, vendor `10c`), `82641` *Novice's Training* / `82659` *Basic Ferrocite* (`q=3` Green, `ilvl=10`), `82642` *Novice's Prototype* / `82660` *Advanced Ferrocite* (`q=4` Blue, `ilvl=12`), `82643` *Novice's Capstone* (`q=5` Purple, `ilvl=14`, crafted via Tech `SCH 2991`).
      - **Tier 2 (*Coranium*)**: `84107` *Weak Coranium* (`q=2` White, `ilvl=18`, vendor `50c`), `82644` *Apprentice's Training* / `82661` *Basic Coranium* (`q=3` Green, `ilvl=20`), `82645` *Apprentice's Prototype* / `82662` *Advanced Coranium* (`q=4` Blue, `ilvl=22`), `82646` *Apprentice's Capstone* (`q=5` Purple, `ilvl=24`, crafted via Tech `SCH 2982`).

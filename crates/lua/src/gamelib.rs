@@ -34,6 +34,10 @@ pub struct GameInfo {
     pub account_name: RefCell<String>,
     /// `DAT_140c635f0 + 0x1668`: 0x03DB's `realm_token`, which names the account's addon save folder.
     pub realm_token: Cell<u32>,
+    /// `DAT_140c635f0 + 0x1680`: the current realm id, which 0x0003 ServerHello and 0x0117 CharacterList's
+    /// `realm_id` set and the C2S guild and community requests carry; the hosts set it from `NetEvent::RealmId`. 0
+    /// before either arrives.
+    pub realm_id: Cell<u16>,
     /// `DAT_140c635f0 + 0x16a0`: the selected character's id (0x07DD), 0 before one is chosen.
     pub character_id: Cell<u64>,
     /// The current world's id (`GetCurrentWorldId`: `world + 0x48` vtable + 0x08).
@@ -257,6 +261,18 @@ impl ApiModule for GameLib {
                 Ok(Money { amount: cap, money_type, ..Money::default() })
             })?,
         )?;
+        // FUN_1406f8880: a `Game.Spell` handle on the `Spell4` id (`FUN_1403d3470`, whether or not the tables have
+        // it); nothing at all for id 0.
+        t.set(
+            "GetSpell",
+            lua.create_function(|lua, id: f64| {
+                let id = id as i64 as i32;
+                if id == 0 {
+                    return Ok(mlua::MultiValue::new());
+                }
+                mlua::IntoLuaMulti::into_lua_multi(crate::buff::LuaSpell(id as u32), lua)
+            })?,
+        )?;
         // 0x140701340: the current match's `MatchType` (`DAT_140c65b98 + 0x10c`) is Arena, Warplot or
         // RatedBattleground (3..=5).
         t.set(
@@ -363,6 +379,7 @@ impl ApiModule for GameLib {
         crate::loot::add_loot_natives(lua, &t)?;
         crate::repair::add_repair_natives(lua, &t)?;
         crate::game_exit::add_game_exit_natives(lua, &t)?;
+        crate::spell_threshold::add_spell_threshold_natives(lua, &t)?;
         crate::callouts::add_callout_natives(lua, &t)?;
         crate::preference::add_preference_natives(lua, &t)?;
         crate::character_flags::add_character_flag_natives(lua, &t)?;

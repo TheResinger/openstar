@@ -176,6 +176,7 @@ commands:
   money                 what the character and the account hold of each currency
   items                 the character's items: location, slot, item id, stack, charges
   addons                in-game addon report
+  unbuilt               the library natives not implemented yet
   lua <code>            run Lua in the in-game UI state
   help                  this text
   quit                  log out and exit";
@@ -217,6 +218,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     handle.select_character(ch.id);
 
     let units = Rc::new(crate::units::load(fs.as_deref()));
+    units.set_wall_clock(Rc::new(crate::wall_clock::SystemClock));
     for m in &pregame {
         units.apply_pregame(m);
     }
@@ -376,6 +378,8 @@ impl Session {
             }
             match self.net.events.recv_timeout(Duration::from_millis(200)) {
                 Ok(NetEvent::Status(Status::InWorld)) => {
+                    // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
+                    self.units.communicator_world_ready();
                     println!(
                         "in world {} at {} (unit {})",
                         self.world_id,
@@ -396,6 +400,10 @@ impl Session {
     fn on_event(&mut self, ev: NetEvent) -> anyhow::Result<()> {
         match ev {
             NetEvent::Status(Status::Failed(e)) => anyhow::bail!("session failed: {e}"),
+            NetEvent::Status(Status::InWorld) => {
+                // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
+                self.units.communicator_world_ready();
+            }
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
             NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
@@ -403,6 +411,7 @@ impl Session {
                 let (server, client) = crate::wall_clock::server_time_sample(t);
                 self.info.set_server_filetime(server, client);
             }
+            NetEvent::RealmId(id) => self.info.realm_id.set(id),
             NetEvent::ChangeWorld(cw) => {
                 println!(
                     "ServerChangeWorld: world {} at {} yaw {:.3}",
@@ -412,6 +421,7 @@ impl Session {
                 );
                 self.world_id = cw.world_id;
                 self.info.world_id.set(cw.world_id);
+                self.units.set_current_world(cw.world_id);
                 self.position = cw.position;
                 self.yaw = cw.yaw;
                 self.sent_yaw = Some(cw.yaw);
@@ -807,6 +817,10 @@ impl Session {
             }
             "addons" => match ui {
                 Some(ui) => ui.print_report(true),
+                None => println!("the in-game UI is not loaded"),
+            },
+            "unbuilt" => match ui {
+                Some(ui) => ui.runtime.unbuilt_natives().iter().for_each(|n| println!("unbuilt {n}")),
                 None => println!("the in-game UI is not loaded"),
             },
             "lua" => match ui {

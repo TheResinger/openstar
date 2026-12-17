@@ -7,7 +7,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
     AbilityBook, AbilityBookEntry, ActionBarShortcutBar, ActionBarShortcutDynamic, AnyMessage, PetDespawned,
-    PetSpawned, SummonVanityPet,
+    PetSpawned, PetStanceChanged, SummonVanityPet,
 };
 use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, UnitState, Units};
 
@@ -31,7 +31,7 @@ fn runtime(units: Units) -> (LuaRuntime, Rc<Units>) {
          function Id(u) for _, id in ipairs({ 1, 5, 10 }) do \
            if u == GameLib.GetUnitById(id) then return tostring(id) end end return 'nil' end \
          local function rec(name) return function(self, u) Log[#Log + 1] = name .. ' ' .. Id(u) end end \
-         for _, e in ipairs({ 'PetSpawned', 'PetDespawned' }) do \
+         for _, e in ipairs({ 'PetSpawned', 'PetDespawned', 'PetStanceChanged' }) do \
            Obj['On' .. e] = rec(e) Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
     )
     .unwrap();
@@ -158,4 +158,27 @@ fn summon_vanity_pet_is_checked_and_limited() {
     assert_eq!(ask(&rt, "GameLib.SummonVanityPet('500')"), "MultiValue([Boolean(true)])");
     let sent = ClientRequest::SummonVanityPet(SummonVanityPet { pet_spell4_base_id: 500 });
     assert_eq!(units.drain_requests(), [sent.clone(), sent]);
+}
+
+#[test]
+fn stances_come_from_spawn_and_change() {
+    let (rt, units) = runtime(Units::new(Formulas::from_rows([])));
+    openstar_lua::ingame::install_ingame_globals(rt.lua()).unwrap();
+    // No pet: nothing at all.
+    assert_eq!(ask(&rt, "select('#', Pet_GetStance(0)), select('#', Pet_GetValidStances(10))"), "MultiValue([Integer(0), Integer(0)])");
+    // BOT spawns with valid mask 3 and stance bit 0 (stance 4); OTHER_BOT with stance bits 1 and 2 (bit 1: 5).
+    units.apply(&spawned(BOT));
+    let m = PetSpawned { pet_unit_id: OTHER_BOT, pet_spell_or_object_id: 8, valid_stances_mask: 0b110, stance_mask: 0b110 };
+    units.apply(&AnyMessage::PetSpawned(m));
+    log(&rt);
+    assert_eq!(
+        ask(&rt, "Pet_GetStance(10), Pet_GetStance(5), Pet_GetStance(0), Pet_GetValidStances(5), Pet_GetStance(99)"),
+        "MultiValue([Integer(4), Integer(5), Integer(5), Integer(6)])"
+    );
+    // 0x068F sets the stance; bit 4 is stance 1, a mask of 0 reads as bit 0's. An unknown pet still fires.
+    units.apply(&AnyMessage::PetStanceChanged(PetStanceChanged { pet_unit_id: BOT, stance_mask: 0b10000 }));
+    units.apply(&AnyMessage::PetStanceChanged(PetStanceChanged { pet_unit_id: OTHER_BOT, stance_mask: 0 }));
+    units.apply(&AnyMessage::PetStanceChanged(PetStanceChanged { pet_unit_id: GONE, stance_mask: 1 }));
+    assert_eq!(log(&rt), "PetStanceChanged 10; PetStanceChanged 5; PetStanceChanged nil");
+    assert_eq!(ask(&rt, "Pet_GetStance(10), Pet_GetStance(5)"), "MultiValue([Integer(1), Integer(4)])");
 }

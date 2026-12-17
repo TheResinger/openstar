@@ -1,10 +1,20 @@
 //! The class innate abilities (`world + 0x6d90`), `GameLib.GetClassInnateAbilitySpells` (`FUN_1406f69e0`), the
-//! current index 0x019F StanceChanged selects and `GameLib.IsCurrentInnateAbilityActive` (`FUN_1406f6f00`).
+//! current index 0x019F StanceChanged selects, `GameLib.IsCurrentInnateAbilityActive` (`FUN_1406f6f00`),
+//! `GameLib.IsSpellSurgeActive` (`FUN_1406f6f70`) and `GameLib.IsOverdriveActive` (`FUN_1406f6fd0`).
 //!
 //! When the player's class is set (`FUN_1403c9f30`), `FUN_1405e7330` copies its `Class.tbl` row's tiers into a
 //! record: up to three `spell4IdInnateAbilityActive`s, stopping at the first 0, each with its
-//! `spell4IdInnateAbilityPassive` and `prerequisiteIdInnateAbility`. The record's vtable depends on the class's
-//! `mechanic`, which nothing here reads.
+//! `spell4IdInnateAbilityPassive` and `prerequisiteIdInnateAbility`. `FUN_1403c9f30` picks the record's vtable by
+//! the row's `mechanic` (row `+0x18`); the two natives call its `+0x20` and `+0x28`:
+//! - `IsSpellSurgeActive` (`+0x20`): for mechanic 4 `FUN_1405e7d10`, whether the player holds the spell
+//!   `GameFormula` 0x391 `dataint0` ([`SPELL_SURGE_FORMULA`], 0x863f without the row).
+//! - `IsOverdriveActive` (`+0x28`): for mechanic 5 `FUN_1405e7f60`, whether the player holds the spell
+//!   `GameFormula` 0x2a0 `dataint02` ([`OVERDRIVE_FORMULA`], 0xb4c9 without the row).
+//! - Every other mechanic (1, 2, 6 and the base vtable) answers false in both slots. Both natives answer false
+//!   with no record.
+//!
+//! "Holds the spell" is `FUN_140469920(unit, spell)`, the check `IsCurrentInnateAbilityActive` makes
+//! ([`Units::player_holds_spell`]).
 //!
 //! The record's natives read the world without checking it; outside one they answer as with no record:
 //! - `GetNumClassInnateAbilitySpells` (`FUN_1406f6e60`): the tier count (`FUN_1405e73e0`), 0 with no record.
@@ -28,15 +38,30 @@ use crate::unit::{units, ClientRequest, Units};
 pub struct ClassInnate {
     /// `(active, passive, prerequisite)` per tier, the actives non-zero (`+0x38` is the count).
     pub tiers: Vec<(u32, u32, u32)>,
+    /// `Class.mechanic` (row `+0x18`), which picks the record's vtable (`FUN_1403c9f30`).
+    pub mechanic: u32,
 }
 
 impl ClassInnate {
     /// From a `Class.tbl` row's three columns of each: the tiers up to the first active of 0.
     pub fn from_row(active: [u32; 3], passive: [u32; 3], prerequisite: [u32; 3]) -> ClassInnate {
         let tiers = (0..3).take_while(|&i| active[i] != 0).map(|i| (active[i], passive[i], prerequisite[i])).collect();
-        ClassInnate { tiers }
+        ClassInnate { tiers, mechanic: 0 }
+    }
+
+    /// The same record with the class's `mechanic`.
+    pub fn with_mechanic(self, mechanic: u32) -> ClassInnate {
+        ClassInnate { mechanic, ..self }
     }
 }
+
+/// `GameFormula` row whose `dataint0` is the Spell Surge spell (`FUN_1405e7d10`), and its value without the row.
+pub const SPELL_SURGE_FORMULA: u32 = 0x391;
+pub const SPELL_SURGE_DEFAULT: u32 = 0x863f;
+/// `GameFormula` row whose `dataint02` (`+0xc`) is the Overdrive spell (`FUN_1405e7f60`), and its value without
+/// the row.
+pub const OVERDRIVE_FORMULA: u32 = 0x2a0;
+pub const OVERDRIVE_DEFAULT: u32 = 0xb4c9;
 
 /// The record's index before any 0x019F: `FUN_1403c9f30` sets `+0x30` to 4 (`spec/protocol/0x019F-StanceChanged.md`).
 pub const UNSELECTED: usize = 4;
@@ -85,11 +110,35 @@ impl Units {
     /// past the actives (a passive). False without a record or a player. **PROVISIONAL**: the cast's vtable `+0x08`
     /// is read as its `Spell4` id.
     pub fn is_current_innate_active(&self) -> bool {
-        let (Some(innate), Some(player)) = (self.player_innate(), self.player()) else { return false };
-        let spell = innate.slot(self.innate_index.get());
+        let Some(innate) = self.player_innate() else { return false };
+        self.player_holds_spell(innate.slot(self.innate_index.get()))
+    }
+
+    /// `FUN_140469920(player, spell)`: whether the player holds a target node of a cast whose spell or root spell
+    /// is `spell` (see [`Units::is_current_innate_active`]); false without a player.
+    pub(crate) fn player_holds_spell(&self, spell: u32) -> bool {
+        let Some(player) = self.player() else { return false };
         self.casts.borrow().values().any(|c| {
             (c.spell4_id == spell || c.root_spell4_id == spell) && c.targets.iter().any(|t| t.unit == player)
         })
+    }
+
+    /// `FUN_1406f6f70`: the record's vtable `+0x20`, true only for mechanic 4 (`FUN_1405e7d10`) while the player
+    /// holds the Spell Surge spell.
+    pub fn is_spell_surge_active(&self) -> bool {
+        if self.player_innate().is_none_or(|i| i.mechanic != 4) {
+            return false;
+        }
+        self.player_holds_spell(self.formulas().int(SPELL_SURGE_FORMULA, 0, SPELL_SURGE_DEFAULT))
+    }
+
+    /// `FUN_1406f6fd0`: the record's vtable `+0x28`, true only for mechanic 5 (`FUN_1405e7f60`) while the player
+    /// holds the Overdrive spell.
+    pub fn is_overdrive_active(&self) -> bool {
+        if self.player_innate().is_none_or(|i| i.mechanic != 5) {
+            return false;
+        }
+        self.player_holds_spell(self.formulas().int(OVERDRIVE_FORMULA, 2, OVERDRIVE_DEFAULT))
     }
 
     /// `FUN_1405e7490` with its send flag set: selects tier `index` and sends 0x016F
@@ -187,6 +236,15 @@ pub(crate) fn add_innate_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             let u = units(lua);
             Ok(u.as_deref().and_then(|u| u.player_innate().map(|_| u.innate_index.get() + 1)).unwrap_or(1))
         })?,
+    )?;
+    // FUN_1406f6f70 / FUN_1406f6fd0: false outside the world, as with no record.
+    t.set(
+        "IsSpellSurgeActive",
+        lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.is_spell_surge_active())))?,
+    )?;
+    t.set(
+        "IsOverdriveActive",
+        lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.is_overdrive_active())))?,
     )?;
     t.set(
         "SetCurrentClassInnateAbilityIndex",

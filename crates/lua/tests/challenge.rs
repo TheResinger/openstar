@@ -4,9 +4,11 @@
 use std::rc::Rc;
 
 use openstar_lua::challenge::{ChallengeDef, ChallengeTables};
-use openstar_lua::openstar_rules::Formulas;
-use openstar_lua::openstar_wire::{AnyMessage, ChallengeEntry, ChallengeStateList};
-use openstar_lua::{ChallengesLib, ChallengesTypeLib, LuaRuntime, UnitState, Units};
+use openstar_lua::openstar_rules::{FormulaRow, Formulas};
+use openstar_lua::openstar_wire::{
+    AnyMessage, ChallengeActionRequest, ChallengeEntry, ChallengeStateList, RewardProperties, RewardPropertyEntry,
+};
+use openstar_lua::{ChallengesLib, ChallengesTypeLib, ClientRequest, LuaRuntime, UnitState, Units};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     let def = |kind, flags, name: &str| ChallengeDef {
@@ -167,6 +169,7 @@ fn zone_info_names_the_zones() {
 #[test]
 fn distance_is_to_the_picked_location_in_the_start_area() {
     use openstar_lua::path_episode::{PathData, WorldLocation};
+    use openstar_lua::quest_direction::{QuestDirectionEntryRow, QuestDirectionRow, QuestDirectionTables};
     use openstar_lua::{GameInfo, GameLib};
     let def = |start, indicator, qd| ChallengeDef {
         restriction_zone: 3,
@@ -177,13 +180,25 @@ fn distance_is_to_the_picked_location_in_the_start_area() {
         ..Default::default()
     };
     let tables = ChallengeTables {
-        defs: [(100, def(501, 502, 0)), (101, def(0, 502, 0)), (102, def(501, 502, 9))].into_iter().collect(),
+        defs: [(100, def(501, 502, 0)), (101, def(0, 502, 0)), (102, def(501, 502, 9)), (103, def(501, 502, 4))]
+            .into_iter()
+            .collect(),
     };
+    // Quest direction 4: one entry with no zone, at 503 (6 m south).
+    let mut directions = QuestDirectionTables::default();
+    directions.entries.insert(1, QuestDirectionEntryRow { location: 503, ..Default::default() });
+    directions.directions.insert(4, QuestDirectionRow { entries: vec![1], ..Default::default() });
     let mut path = PathData::default();
     path.world_locations
         .insert(501, WorldLocation { radius: 2.0, position: [3.0, 0.0, 4.0], world: 7, phases: 1, ..Default::default() });
     path.world_locations.insert(502, WorldLocation { position: [0.0, 0.0, 10.0], world: 7, phases: 1, ..Default::default() });
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_challenge_tables(tables).with_path_data(path));
+    path.world_locations.insert(503, WorldLocation { position: [0.0, 0.0, -6.0], world: 7, phases: 1, ..Default::default() });
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_challenge_tables(tables)
+            .with_path_data(path)
+            .with_quest_directions(directions),
+    );
     units.insert(1, UnitState { kind: 20, ..Default::default() });
     units.set_player(Some(1));
     units.set_player_position([0.0, 0.0, 0.0]);
@@ -195,13 +210,16 @@ fn distance_is_to_the_picked_location_in_the_start_area() {
     rt.register(GameLib::new(Rc::clone(&info))).unwrap();
     let list = |entries| AnyMessage::ChallengeStateList(ChallengeStateList { entries });
     // 100 points at its start location (not less the radius), 101 (no start location) at its indicator; 102's
-    // inactive quest direction is not built.
-    units.apply(&list(vec![entry(100, 0, true, false), entry(101, 1, true, false), entry(102, 2, true, false)]));
+    // inactive quest direction 9 is not in the table, so the empty one's fallback finds nothing and the start
+    // location stands; 103's quest direction 4 points at 503.
+    let entries = vec![entry(100, 0, true, false), entry(101, 1, true, false), entry(102, 2, true, false), entry(103, 3, true, false)];
+    units.apply(&list(entries));
     rt.eval("t", "C = require('ChallengesLib').GetActiveChallengeList()").unwrap();
     let dist = |id: u32| rt.eval("t", &format!("return C[{id}]:GetDistance()"));
     assert_eq!(format!("{:?}", dist(100).unwrap()), "MultiValue([Integer(5)])");
     assert_eq!(format!("{:?}", dist(101).unwrap()), "MultiValue([Integer(10)])");
-    assert!(dist(102).unwrap_err().to_string().contains("FUN_14048d940"));
+    assert_eq!(format!("{:?}", dist(102).unwrap()), "MultiValue([Integer(5)])");
+    assert_eq!(format!("{:?}", dist(103).unwrap()), "MultiValue([Integer(6)])");
     // Running: the indicator; out of the start area: FLT_MAX.
     units.apply(&list(vec![entry(100, 0, true, true), entry(101, 1, false, false)]));
     assert_eq!(format!("{:?}", dist(100).unwrap()), "MultiValue([Integer(10)])");
@@ -257,4 +275,151 @@ fn no_zone_names_a_reward_track() {
     let (rt, _units) = runtime();
     assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(0))"), "String(\"nil\")");
     assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(17))"), "String(\"nil\")");
+}
+
+/// A runtime over `units` with `ChallengesLib` loaded and the `GenericError` events logged.
+fn lib(units: Units) -> (LuaRuntime, Rc<Units>) {
+    let units = Rc::new(units);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(ChallengesLib).unwrap();
+    rt.eval(
+        "t",
+        "ChallengesLib = require 'ChallengesLib' Log = {} \
+         Obj = { Err = function(_, e, s) Log[#Log + 1] = e .. ':' .. s end } \
+         Apollo.RegisterEventHandler('GenericError', 'Err', Obj)",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn actions(units: &Units) -> Vec<(u16, u8)> {
+    units
+        .drain_requests()
+        .into_iter()
+        .map(|r| match r {
+            ClientRequest::ChallengeAction(ChallengeActionRequest { challenge_id, action, aux_param: 0 }) => {
+                (challenge_id, action)
+            }
+            other => panic!("unexpected request {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn activate_and_abandon_send_the_challenge_action() {
+    let texts = [(0x7F1F8, "You cannot do that while dead.".to_string())].into_iter().collect();
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])).with_ui_texts(texts));
+    // No player: activating raises generic error 0x39 and sends nothing; abandoning still sends.
+    assert_eq!(eval(&rt, "return select('#', ChallengesLib.ActivateChallenge(100))"), "Integer(0)");
+    assert_eq!(eval(&rt, "ChallengesLib.AbandonChallenge(100)"), "");
+    assert_eq!(actions(&units), [(100, 2)]);
+    assert_eq!(log(&rt), r#"String("57:You cannot do that while dead.")"#);
+    // A living player.
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    eval(&rt, "ChallengesLib.ActivateChallenge(101) ChallengesLib.ActivateChallenge(7.9)");
+    assert_eq!(actions(&units), [(101, 1), (7, 1)]);
+    assert_eq!(log(&rt), r#"String("")"#);
+    // A dead one.
+    units.update(1, |u| u.dead = true);
+    eval(&rt, "ChallengesLib.ActivateChallenge(102) ChallengesLib.AbandonChallenge(102)");
+    assert_eq!(actions(&units), [(102, 2)]);
+    assert_eq!(log(&rt), r#"String("57:You cannot do that while dead.")"#);
+}
+
+#[test]
+fn reward_track_points_are_the_formula_times_the_property() {
+    let row = FormulaRow { ints: [10, 20, 30, 40, 55], ..Default::default() };
+    let (rt, units) = lib(Units::new(Formulas::from_rows([(1268, row)])));
+    let points = |rt: &LuaRuntime| {
+        eval(
+            rt,
+            "local t = {} for e = -1, 5 do t[#t + 1] = ChallengesLib.GetRewardTrackPoints(e) end \
+             t[#t + 1] = ChallengesLib.GetRewardTrackPoints() return table.concat(t, ',')",
+        )
+    };
+    assert_eq!(points(&rt), r#"String("0,10,20,30,40,55,0,10")"#);
+    let entry = |property_id, object_id, value_type, value| RewardPropertyEntry {
+        property_id,
+        object_id,
+        value_type,
+        value,
+        ..Default::default()
+    };
+    // Only the (4, 3) float property scales them, truncated.
+    let m = RewardProperties { entries: vec![entry(4, 3, 0, 1.5f32.to_bits()), entry(4, 0, 0, 9.0f32.to_bits())] };
+    assert!(units.apply(&AnyMessage::RewardProperties(m)));
+    assert_eq!(points(&rt), r#"String("0,15,30,45,60,82,0,15")"#);
+    // No row: nothing.
+    let (rt, _units) = lib(Units::new(Formulas::from_rows([])));
+    assert_eq!(points(&rt), r#"String("0,0,0,0,0,0,0,0")"#);
+}
+
+#[test]
+fn the_hint_arrow_needs_a_player() {
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])));
+    assert_eq!(eval(&rt, "return select('#', ChallengesLib.ShowHintArrow(100))"), "Integer(0)");
+    assert_eq!(units.challenges().hint_arrow(), None);
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    eval(&rt, "ChallengesLib.ShowHintArrow(100) ChallengesLib.ShowHintArrow(101)");
+    assert_eq!(units.challenges().hint_arrow(), Some(101));
+}
+
+#[test]
+fn time_remaining_reads_the_first_running_timer_asked_for() {
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])));
+    units.set_clock(1000);
+    let e = ChallengeEntry {
+        is_activated: true,
+        is_in_cooldown: true,
+        left_area_flag: true,
+        active_time_remaining_ms: 5000,
+        cooldown_remaining_ms: 9000,
+        left_area_remaining_ms: 2500,
+        ..entry(100, 0, false, true)
+    };
+    let stopped = ChallengeEntry { is_activated: false, active_time_remaining_ms: 5000, ..entry(101, 1, false, false) };
+    assert!(units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![e, stopped] })));
+    units.set_clock(2000);
+    // Flags 2 / 4 / 8 pick the run, cooldown and out-of-area timers, first match wins; 0 for none or no entry.
+    assert_eq!(
+        eval(
+            &rt,
+            "local t = {} for _, f in ipairs({2, 4, 8, 14, 12, 1, 0}) do t[#t + 1] = ChallengesLib.GetTimeRemaining(100, f) end \
+             t[#t + 1] = ChallengesLib.GetTimeRemaining(101, 2) t[#t + 1] = ChallengesLib.GetTimeRemaining(5, 2) \
+             return table.concat(t, ',')"
+        ),
+        // The client multiplies by 0.001 in f32.
+        r#"String("4,8,1.5000001192093,4,8,0,0,0,0")"#
+    );
+}
+
+#[test]
+fn shared_challenges_are_answered_with_actions_14_and_15() {
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])));
+    eval(
+        &rt,
+        "ChallengesLib.AcceptSharedChallenge(100) ChallengesLib.RejectSharedChallenge(101) \
+         ChallengesLib.AcceptSharedChallenge() ChallengesLib.RejectSharedChallenge(0) \
+         ChallengesLib.AcceptSharedChallenge('x')",
+    );
+    assert_eq!(actions(&units), [(100, 14), (101, 15)]);
+}
+
+#[test]
+fn reward_track_info_sums_the_tiers() {
+    let row = FormulaRow { ints: [10, 25, 33, 40, 55], ..Default::default() };
+    let (rt, units) = lib(Units::new(Formulas::from_rows([(1268, row)])));
+    const INFO: &str = "local t = ChallengesLib.GetRewardTrackInfo() \
+        return table.concat({t.tBase.nBronze, t.tBase.nSilver, t.tBase.nGold, \
+                             t.tFinal.nBronze, t.tFinal.nSilver, t.tFinal.nGold, tostring(t.tBonuses)}, ',')";
+    assert_eq!(eval(&rt, INFO), r#"String("10,35,68,10,35,68,nil")"#);
+    // Each type is scaled and truncated on its own: 15 + 37 + 49.
+    let m = RewardProperties {
+        entries: vec![RewardPropertyEntry { property_id: 4, object_id: 3, value: 1.5f32.to_bits(), ..Default::default() }],
+    };
+    assert!(units.apply(&AnyMessage::RewardProperties(m)));
+    assert_eq!(eval(&rt, INFO), r#"String("10,35,68,15,52,101,nil")"#);
 }

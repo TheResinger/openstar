@@ -193,3 +193,72 @@ fn current_innate_index_and_selecting_a_tier() {
     // Tier 1's active, 46074, is not in the store: its id is nil.
     assert_eq!(eval(&rt, GET)[1..], ["Integer(2)", "Nil"]);
 }
+
+/// A player of `class` (mechanic `mechanic`, one innate tier) with the surge and overdrive rows as `formulas`.
+fn mechanic_runtime(mechanic: u32, formulas: Formulas) -> (LuaRuntime, Rc<Units>) {
+    let innate = ClassInnate::from_row([100, 0, 0], [101, 0, 0], [0; 3]).with_mechanic(mechanic);
+    let units = Rc::new(Units::new(formulas).with_class_innates(HashMap::from([(7, innate)])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let m = RegisterWorldUnit {
+        unit_id: PLAYER,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::RegisterWorldUnit(m));
+    units.set_player(Some(PLAYER));
+    units.update(PLAYER, |u| u.class_id = 7);
+    (rt, units)
+}
+
+const SURGE_OVERDRIVE: &str = "require 'GameLib' return GameLib.IsSpellSurgeActive(), GameLib.IsOverdriveActive()";
+
+#[test]
+fn spell_surge_is_mechanic_4_holding_the_formula_spell() {
+    // Without GameFormula 0x391 the spell is 0x863f.
+    let (rt, units) = mechanic_runtime(4, Formulas::from_rows([]));
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(false)", "Boolean(false)"]);
+    cast_on_player(&units, 1, 0x863f);
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(true)", "Boolean(false)"]);
+
+    let mut row = openstar_lua::openstar_rules::FormulaRow::default();
+    row.ints[0] = 4000;
+    let (rt, units) = mechanic_runtime(4, Formulas::from_rows([(0x391, row)]));
+    cast_on_player(&units, 1, 0x863f);
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(false)", "Boolean(false)"], "the row names another spell");
+    cast_on_player(&units, 2, 4000);
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(true)", "Boolean(false)"]);
+}
+
+#[test]
+fn overdrive_is_mechanic_5_holding_the_formula_spell() {
+    let (rt, units) = mechanic_runtime(5, Formulas::from_rows([]));
+    cast_on_player(&units, 1, 0xb4c9);
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(false)", "Boolean(true)"]);
+
+    // The row's dataint02 (`+0xc`), not its dataint0.
+    let mut row = openstar_lua::openstar_rules::FormulaRow::default();
+    row.ints[0] = 5000;
+    row.ints[2] = 5002;
+    let (rt, units) = mechanic_runtime(5, Formulas::from_rows([(0x2a0, row)]));
+    cast_on_player(&units, 1, 5000);
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(false)", "Boolean(false)"]);
+    cast_on_player(&units, 2, 5002);
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(false)", "Boolean(true)"]);
+}
+
+#[test]
+fn other_mechanics_and_no_record_answer_false() {
+    for mechanic in [0, 1, 2, 6] {
+        let (rt, units) = mechanic_runtime(mechanic, Formulas::from_rows([]));
+        cast_on_player(&units, 1, 0x863f);
+        cast_on_player(&units, 2, 0xb4c9);
+        assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(false)", "Boolean(false)"], "mechanic {mechanic}");
+    }
+    // A class with no innate record.
+    let (rt, units) = mechanic_runtime(5, Formulas::from_rows([]));
+    units.update(PLAYER, |u| u.class_id = 8);
+    cast_on_player(&units, 1, 0xb4c9);
+    assert_eq!(eval(&rt, SURGE_OVERDRIVE), ["Boolean(false)", "Boolean(false)"]);
+}

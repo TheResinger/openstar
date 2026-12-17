@@ -85,3 +85,36 @@ fn stuck_cooldowns_of_the_recall_spells() {
     // A quarter gone, 30 seconds left (in the client's float arithmetic).
     assert_eq!(dump(&rt), r#"String("0.25/30.000001907349 0/0 0.25/30.000001907349")"#);
 }
+
+#[test]
+fn support_stuck_casts_the_recall_spell_and_sends_its_cast_id() {
+    use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
+    use openstar_lua::{UnitState, Units};
+    // RecallBind's spell comes from its formula row (500); RecallHouse falls back to 49882; RecallDeath's fallback
+    // (52577) has no Spell4 row here.
+    let row = FormulaRow { ints: [500, 0, 0, 0, 0], ..Default::default() };
+    let spells = SpellCasts::from_spells([(500, SpellCast::default()), (49882, SpellCast::default())]);
+    let units = Rc::new(Units::new(Formulas::from_rows([(971, row)])).with_spells(spells));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let stuck = |rt: &LuaRuntime, action: &str| {
+        let v = rt.eval("t", &format!("return select('#', require('GameLib').SupportStuck({action}))")).unwrap();
+        assert_eq!(format!("{:?}", v[0]), "Integer(0)");
+        units.drain_requests().iter().map(|r| format!("{r:?}")).collect::<Vec<_>>()
+    };
+    // No player: nothing.
+    assert!(stuck(&rt, "1").is_empty());
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let sent = |action, id| format!("SupportStuck(SupportStuck {{ action: {action}, client_cast_id: {id} }})");
+    assert_eq!(stuck(&rt, "GameLib.SupportStuckAction and GameLib.SupportStuckAction.RecallBind or 1"), [sent(1, 1)]);
+    assert_eq!(stuck(&rt, "2"), [sent(2, 2)]);
+    // No spell, or an action outside 1..3: nothing, and no cast id used.
+    assert!(stuck(&rt, "3").is_empty());
+    assert!(stuck(&rt, "0").is_empty());
+    assert!(stuck(&rt, "4").is_empty());
+    assert_eq!(stuck(&rt, "2"), [sent(2, 3)]);
+    // luaL_checkinteger: a non-number raises.
+    assert!(rt.eval("t", "require('GameLib').SupportStuck('x')").is_err());
+}

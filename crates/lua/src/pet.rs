@@ -26,15 +26,24 @@
 //! Then a send limit of one per 3000 ms (statics `DAT_140dc4c50..60`, set up on the first such call with the window
 //! starting 3000 ms before) passes or drops the 0x082F request. Returns whether it was sent.
 //!
-//! **PROVISIONAL / not modelled**: the pet map's spell id and stances (`Pet_GetStance`, `Pet_GetValidStances`); the
-//! shortcuts' other state (icons, spells); a unit spell slot (type 10) is kept whether or not its spell resolves,
+//! The stances (`spec/protocol/0x0068-PetSpawned.md`, `0x068F-PetStanceChanged.md`): each pet entry keeps 0x0068's
+//! valid stance mask (`entry + 0x04`) and stance mask (`entry + 0x08`); 0x068F PetStanceChanged (`FUN_1403c0a80`)
+//! sets the stance mask of a pet the map holds, then fires `PetStanceChanged(unit)` either way (format `"U"`).
+//! - `Pet_GetValidStances(nPetId)` (`FUN_14050a030`): the pet's valid stance mask, nothing when the map lacks it.
+//! - `Pet_GetStance(nPetId)` (`FUN_14050a130`): pet 0 is the map's first entry, else the pet with that id; nothing
+//!   without one. Its stance is `DAT_140b6a860[i]` (`{4, 5, 3, 2, 1}`) for `i` the lowest set bit of the stance
+//!   mask; a mask with none of bits 0..4 set gives index 0, so 4.
+//!
+//! **PROVISIONAL / not modelled**: the pet map's spell id; the shortcuts' other state (icons, spells); a unit spell slot (type 10) is kept whether or not its spell resolves,
 //! which cannot change `GetPetDismissCommand` (the bar's command slots carry the same unit id); the player's own
 //! spell copies (`FUN_1405a5b90`), the static spell is used.
 
 use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, MultiValue, Table, Value};
-use openstar_wire::{ActionBarShortcutBar, ActionBarShortcutDynamic, PetDespawned, PetSpawned, SummonVanityPet};
+use openstar_wire::{
+    ActionBarShortcutBar, ActionBarShortcutDynamic, PetDespawned, PetSpawned, PetStanceChanged, SummonVanityPet,
+};
 
 use crate::reward_rotation::SendLimit;
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
@@ -56,6 +65,20 @@ pub const TAG_VANITY_PET: u32 = 10;
 /// `SummonVanityPet`'s send window.
 const SUMMON_WINDOW_MS: u32 = 3000;
 
+/// An entry of the pet map.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PetEntry {
+    /// `+0x00`: 0x0068's 18-bit id.
+    id: u32,
+    /// `+0x04`: the valid stance mask.
+    valid_stances: u32,
+    /// `+0x08`: the stance mask.
+    stance: u32,
+}
+
+/// `DAT_140b6a860`: the stance `Pet_GetStance` gives for each bit of the stance mask.
+const STANCES: [u32; 5] = [4, 5, 3, 2, 1];
+
 /// A shortcut in a bar slot: its type, object id and the unit id at `+0x200`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Slot {
@@ -67,8 +90,8 @@ struct Slot {
 /// The pet state on [`Units`].
 #[derive(Debug, Default)]
 pub struct PetState {
-    /// `world + 0x6fa0`: pet unit id to its 18-bit id.
-    pets: BTreeMap<u32, u32>,
+    /// `world + 0x6fa0`: each pet by unit id.
+    pets: BTreeMap<u32, PetEntry>,
     /// `world + 0x10e8`.
     bars: [[Option<Slot>; SLOTS]; BARS],
     /// `ActionBarShortcutSet.tbl` by `ID`.
@@ -100,7 +123,12 @@ impl Units {
     }
 
     pub(crate) fn pet_spawned(&self, m: &PetSpawned) {
-        self.pets.borrow_mut().pets.entry(m.pet_unit_id).or_insert(m.pet_spell_or_object_id);
+        let entry = PetEntry {
+            id: m.pet_spell_or_object_id,
+            valid_stances: u32::from(m.valid_stances_mask),
+            stance: u32::from(m.stance_mask),
+        };
+        self.pets.borrow_mut().pets.entry(m.pet_unit_id).or_insert(entry);
         let arg = self.unit_arg(m.pet_unit_id);
         self.fire("PetSpawned", vec![arg]);
     }
@@ -110,6 +138,28 @@ impl Units {
             let arg = self.unit_arg(m.pet_unit_id);
             self.fire("PetDespawned", vec![arg]);
         }
+    }
+
+    /// `FUN_1403c0a80`.
+    pub(crate) fn pet_stance_changed(&self, m: &PetStanceChanged) {
+        if let Some(e) = self.pets.borrow_mut().pets.get_mut(&m.pet_unit_id) {
+            e.stance = u32::from(m.stance_mask);
+        }
+        let arg = self.unit_arg(m.pet_unit_id);
+        self.fire("PetStanceChanged", vec![arg]);
+    }
+
+    /// `FUN_14050a030`: pet `unit`'s valid stance mask.
+    pub fn pet_valid_stances(&self, unit: u32) -> Option<u32> {
+        self.pets.borrow().pets.get(&unit).map(|e| e.valid_stances)
+    }
+
+    /// `FUN_14050a130`: pet `unit`'s stance (the first pet's for 0).
+    pub fn pet_stance(&self, unit: u32) -> Option<u32> {
+        let p = self.pets.borrow();
+        let e = if unit == 0 { p.pets.values().next() } else { p.pets.get(&unit) }?;
+        let i = (0..5).find(|i| e.stance >> i & 1 != 0).unwrap_or(0);
+        Some(STANCES[i])
     }
 
     /// `FUN_1403b9920`'s slots.

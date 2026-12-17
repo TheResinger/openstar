@@ -296,7 +296,7 @@ This document specifies the **client-side rules, mission state machines, distanc
 | `+0x30` | `u64` | `lastPathSwapFileTime` | Windows `FILETIME` (100-ns intervals) of last path change, used for swap cooldown calculation `[code]`. |
 | `+0x38` | `map<u32, CPathEpisode*>` | `episodesById` | Populated by [0x06B5-PathEpisodeSnapshot.md](../protocol/0x06B5-PathEpisodeSnapshot.md) `[code]`. |
 | `+0x58` | `CPathEpisode*` | `currentEpisode` | Active zone episode set by [0x06BF-PathCurrentEpisode.md](../protocol/0x06BF-PathCurrentEpisode.md) (`PlayerPathLib.GetCurrentEpisode`) `[code]`. |
-| `+0x60` | `set<u32>` | `activeSoldierEvents` | Active `PathSoldierEvent.tbl` holdout IDs (`[0x067B]`, `[0x067C]`) `[code]`. |
+| `+0x60` | `set<u32>` | `activeSoldierEvents` | Active `PathSoldierEvent.tbl` holdout IDs, its head node at `+0x68`. [0x067B] (`FUN_140570b90`) and [0x0679] (`FUN_140570c10`) insert (`FUN_1400293c0`), [0x067C] erases (`FUN_1400ee810`) `[code]`. |
 | `+0x80` | `multimap<u32, u32>` | `clueUnits` | Explorer `CreatureDrop` (`type 1`) `clueId -> unitId` (`[0x06B6]`, `[0x06B7]`) `[code]`. |
 | `+0xA0` | `map<u32, u32>` | `clueLocations` | Explorer `ActivateCreature`/`Dig` (`type 0/2`) `clueId -> worldLocation2Id` (`[0x06B8]`) `[code]`. |
 | `+0xC0` | `u32` | `scanbotUnitId` | Active Scientist Scanbot world `unitId` (`0` = dismissed; `[0x0669]`) `[code]`. |
@@ -323,7 +323,7 @@ This document specifies the **client-side rules, mission state machines, distanc
 ### 1.3 Path Communicator Contacts (`GF 454..461`) & Movement Gate `[code][table]`
 
 - **Communicator Contact Resolution (`FUN_14056f210`, `FUN_140757850`):**
-  - Mission unlock (`state == 1`, `PathMission.communicatorMessageIdUnlocked` at `+0x44`) and mission completion (`state == 6`, `communicatorMessageIdCompleted` at `+0x40`) play a Datachron communicator call `[code][table]`.
+  - Mission unlock (`state == 1`, gated on `PathMission.localizedTextIdUnlock` at `+0x44` being non-zero) and mission completion (`state == 6`, gated on `localizedTextIdCommunicator` at `+0x40`) play a Datachron communicator call (`FUN_14056f210` -> `FUN_14043bbc0`). The caller is `creature2IdContactOverride` (`+0x4c`) when set, else the path's contact from `GameFormula.tbl` by player faction (`world + 0x1bf0` faction `0xa6`: rows `0x1c7` / `0x1c9` / `0x1cb` / `0x1cd` for path types 0..3; `0xa7`: `0x1c6` / `0x1c8` / `0x1ca` / `0x1cc`; `dataint0`), and no call when that is 0. Earlier revisions named these columns `communicatorMessageIdUnlocked` / `Completed`; `PathMission.tbl` has no such columns `[code][table]`.
   - If `PathMission.creature2IdContactOverride` (`+0x4C`) is non-zero, that `Creature2` portrait/voice is used; otherwise `FUN_14056f210` selects the faction's default Path Contact by player faction (`0xA7 = 167` Exile vs `0xA6 = 166` Dominion) `[code][table]`:
 
   | Path (`0..3`) | Exile (`167`) `GameFormula` -> `Creature2` | Dominion (`166`) `GameFormula` -> `Creature2` |
@@ -388,11 +388,11 @@ Two layers hold episodes `[code]`:
 | Condition | State |
 |---|---|
 | complete (`+0x24`, vtable `+0x38`) | `4` |
-| type `0` | `3` if the manager's set at `+0x68` has the row's `objectId`, else `2` |
+| type `0` | `3` if the manager's active-holdout set (`+0x60`, head at `+0x68`) has the row's `objectId`, else `2` (vtable `+0xd8`, `0x14056c100`) |
 | types `2`, `14` | `3` if `state & 1`, else `1` |
 | types `4..7` | `3` if `state & 1`, else `2` |
 | type `13` | `3` if `state & 0x40000000`, else `2` |
-| type `18` | `3` if the mission's `PEMP` component has `+0x18` set, else `2` |
+| type `18` | `3` if the mission's `PEMP` component has `+0x18` set, else `2` (vtable `+0xe0`, `FUN_14056c170`; `FUN_140572360` sets `+0x18`) |
 | any other | `3` |
 
 **Lua objects** `[code]`. `PlayerPathLib.GetCurrentEpisode` (`FUN_1406eda40`) returns nil without a world player, a manager or a current episode. Otherwise `FUN_140432ba0` pushes a `Game.PathEpisode` over the static episode (`episode + 0x48`). `FUN_140432ac0` pushes a `Game.PathMission` over a static mission. Both `__eq` compare row IDs. A mission's record is looked up by `FUN_1403d7bc0` (its episode in `+0x38`, then the mission ID).
@@ -503,7 +503,7 @@ With `nearest` set the list is then sorted (`FUN_1401c3280`) by `FUN_14056c1e0`,
 3. **Public Safety / Sheriff (`type 26`, `PathSettlerSheriff.tbl`, `44` missions):**
    - Up to 8 bounty/wanted-poster sub-quests (`quest2Id00..07`, `localizedTextIdDescription00..07`, `characterTitleId00..07`), exposed by `PathMission:GetSettlerSheriffInfo` (`FUN_140680180`) `[code][table]`.
 4. **Cache / Settler Scout (`type 27`, `PathExplorerArea.tbl` + `PathExplorerNode.tbl`, `45` missions):**
-   - Shares the exact `0x8008008` node-proximity engine with Explorer `Area`/`Vista` (§3.1), exposed via `PathMission:GetSettlerScoutInfo` (`FUN_1406805b0`, adding `strButton` from `PathExplorerNode.localizedTextIdButton` or fallback `0x20e19` `"Place"`), and triggered by Settler `PathAction` (`FUN_1405700f0`) sending C2S [0x00F3-PlacePathBeacon.md](../protocol/0x00F3-PlacePathBeacon.md) `[code][table][lua]`.
+   - Shares the exact `0x8008008` node-proximity engine with Explorer `Area`/`Vista` (§3.1), exposed via `PathMission:GetSettlerScoutInfo` (`FUN_1406805b0`, adding `strButton` from `PathExplorerNode.localizedTextIdSettlerButton` or fallback `0x20e19` `"Place"`; it answers only while the active path (`DAT_140c65970 + 0x08`) is Settler `1` and only for type `27`, where `GetExplorerNodeInfo` needs Explorer `3`), and triggered by Settler `PathAction` (`FUN_1405700f0`) sending C2S [0x00F3-PlacePathBeacon.md](../protocol/0x00F3-PlacePathBeacon.md) `[code][table][lua]`.
 
 ---
 
@@ -526,6 +526,7 @@ Missions matching bitmask `0x8008008` (`1<<3 | 1<<15 | 1<<27`) evaluate `PathExp
    - `PathMission:GetExplorerNodeInfo()` and `GetSettlerScoutInfo()` divide `rawRatio` by `0.75f` (`_DAT_140c4ac48 = 0.75f`):
      $$\text{fRatio}_{\text{UI}} = \frac{\text{rawRatio}}{0.75}$$
      so `PathExplorerMissions.lua` reaches `fRatio == 1.0` (`100%`) **at the exact `0.75` placement boundary** `[code][lua]`.
+   - Both tables always carry `bCanPlace`, `bIsCompleted`, `fRatio` and a signal-bar count, `nMaxStates` (`GetExplorerNodeInfo`) or `eState` (`GetSettlerScoutInfo`): `4` for a node whose progress bit is set (then `bCanPlace = false`, `fRatio = 0`), else `trunc(rawRatio * 4.0) + 1` when `rawRatio > 1e-5` (`_DAT_140c4abe8`, `DAT_140b79fe8 = 4.0`), else `0` (`FUN_14067e870` at `0x14067e99e`, `FUN_1406805b0` at `0x1406806e1`) `[code]`.
    - Overhead/ground 3D Explorer hint arrows (`FUN_14077cf00` / `FUN_14056f850` / `FUN_1403aa0a0`) switch models by `rawRatio`: `<= 0.0` `RED`, `0.0 < r < 0.50` `YLW`, `0.50 <= r < 0.75` `GRN`, and `>= 0.75` `BLU` (`Destination_Arrow_01_BLU.m3` / `Explorer_Arrow_01_BLU.m3`) `[code]`.
 
 ### 3.2 Cartography (`16 ExploreZone`), Checklist Activate (`17`) & Surveillance / Tracking (`18 PowerMap`) `[code][table][lua]`
@@ -645,10 +646,10 @@ When creatures enter view, S2C [0x08B2-PathMessage08B2.md](../protocol/0x08B2-Pa
 
 ### 5.1 Soldier Holdout Event Types, Bitmasks, Tracked Units & Wave Music `[code][table][lua]`
 
-Soldier `Holdout` missions (`type 0`, `98` missions -> `PathSoldierEvent.tbl` + `PathSoldierEventWave.tbl`) are driven by S2C [0x067B-PathMessage067B.md](../protocol/0x067B-PathMessage067B.md) (`FUN_140612180`, full status snapshot), [0x066F-PathMessage066F.md](../protocol/0x066F-PathMessage066F.md) / [0x0672-PathMessage0672.md](../protocol/0x0672-PathMessage0672.md) (unit add/remove), [0x067A-PathMessage067A.md](../protocol/0x067A-PathMessage067A.md) / [0x067F-PathMessage067F.md](../protocol/0x067F-PathMessage067F.md) / [0x0680-PathMessage0680.md](../protocol/0x0680-PathMessage0680.md) (wave/timer/health updates), and [0x067C-PathMessage067C.md](../protocol/0x067C-PathMessage067C.md) (`SoldierHoldoutEnd`) `[code]`:
+Soldier `Holdout` missions (`type 0`, `98` missions -> `PathSoldierEvent.tbl` + `PathSoldierEventWave.tbl`) are driven by S2C [0x067B-PathMessage067B.md](../protocol/0x067B-PathMessage067B.md) (`FUN_140612180`, full status snapshot), [0x0678-PathMessage0678.md](../protocol/0x0678-PathMessage0678.md) / [0x067A-PathMessage067A.md](../protocol/0x067A-PathMessage067A.md) (tracked unit add/remove), [0x0679-PathMessage0679.md](../protocol/0x0679-PathMessage0679.md) (next wave), [0x0680-PathMessage0680.md](../protocol/0x0680-PathMessage0680.md) / [0x0681-PathMessage0681.md](../protocol/0x0681-PathMessage0681.md) (build credits, built towers), [0x067F-PathMessage067F.md](../protocol/0x067F-PathMessage067F.md) (`SoldierHoldoutDeath`) and [0x067C-PathMessage067C.md](../protocol/0x067C-PathMessage067C.md) (`SoldierHoldoutEnd`) `[code]`. (Earlier revisions named 0x066F / 0x0672 here; those are Settler messages.)
 
 1. **All 9 `PlayerPathSoldierEventType` Values & Client Classification Bitmasks (`FUN_140683110`, `FUN_1406831d0`) `[code][table][lua]`:**
-   - `SoldierEvent:GetState()` (`+0x00`): `0 = None`, `1 = Setup` (pre-wave countdown / build phase), `2 = Active` (wave in progress), `3 = Paused` `[code][lua]`.
+   - `SoldierEvent:GetState()` (`FUN_140682e00`, status `+0x00`) is the `PlayerPathSoldierEventMode`: `0 = Inactive`, `1 = Setup` (build phase), `2 = InitialDelay`, `3 = Active` (the `PathMission` enum globals) `[code][lua]`.
    - `SoldierEvent:IsDefendType()` (`FUN_140683110`) tests **`(0x19AU >> type) & 1`**; `SoldierEvent:IsTimedType()` (`FUN_1406831d0`) tests **`(0x14CU >> type) & 1`** `[code]`:
 
    | `type` | `PathSoldierEvent` Enum Name | Shipped Rows (`113` total) | `IsDefendType` (`0x19A`) | `IsTimedType` (`0x14C`) | UI & Victory / Failure Mechanics (`PathSoldierMissions.lua`, `PathTracker.lua`) |
@@ -664,13 +665,22 @@ Soldier `Holdout` missions (`type 0`, `98` missions -> `PathSoldierEvent.tbl` + 
    | `8` | `StopTheThievesTimed` | `2` | **`true`** | **`true`** | Timed `StopTheThieves` variant `[code][table][lua]`. |
 
 2. **Tracked Unit Kinds (`ev + 0x30`) & Health Aggregation (`FUN_140616c10`, `FUN_140683340..0x140683b30`) `[code][lua]`:**
-   - Each `SoldierHoldoutUnit` pair `(unit_id, kind)` in `0x067B` / `0x066F` / `0x0672` tags a world unit with `kind` $\in \{0, 1, 2\}$:
+   - Each `SoldierHoldoutUnit` pair `(unit_id, kind)` in `0x067B` / `0x0678` / `0x067A` tags a world unit with `kind` $\in \{0, 1, 2\}$:
      - **`kind == 0` (`DefendUnits`, `GetDefendUnits` `FUN_140683930`)**: `GetDefendHealth()` (`FUN_140616c10(ev, 0)`) **sums the current HP (`unit->GetHealth()`, vtable `+0x40`)** of all live `kind == 0` units (`GetMaxDefendHealth` reads `float` at `ev + 0x1C`) `[code]`.
      - **`kind == 1` (`AuxiliaryUnits`, `GetAuxiliaryUnits` `FUN_140683b30`)**: `GetAuxiliaryHealth()` (`FUN_140616c10(ev, 1)` / `FUN_140683340`) **counts the number of live `kind == 1` units (`+1` per unit)** — used for remaining supply crates/thief lives in `StopTheThieves` (`GetMaxAuxiliaryHealth` reads `float` at `ev + 0x20`) `[code]`.
      - **`kind == 2` (`EscapingUnits`, `GetEscapingUnits` `FUN_1406835d0`)**: units actively fleeing with stolen resources, highlighted by `PathSoldierMissions.lua` `[code][lua]`.
-3. **Wave Audio Selection (`FUN_140616b80`, `FUN_140616cf0`) & Commander Barks (`0x0677`, `0x067C`) `[code][table]`:**
-   - `FUN_140616b80` picks the active `PathSoldierEvent.tbl` sound cue: `soundTowerDefenseBuild` (`+0x14`) when `type == 4 && state == 1`; `soundTimed` (`+0x0C`) when `IsTimedType` (`0x14C`) **or** on the final wave (`FUN_140616cf0 == totalWaves`) of `Holdout (0)` / `Defend (1)` / `WhackAMole (5)`; `soundWaveActive` (`+0x18`) when `state == 2`; else `soundCombatLoop` (`+0x08`) `[code][table]`.
+3. **Wave Clocks (`FUN_140616b80`, `FUN_140616cf0`, `FUN_140682f40`) & Commander Barks (`0x0677`, `0x067C`) `[code][table]`:**
+   - `PathSoldierEvent.tbl` columns by offset: `ID` `+0x00`, `pathSoldierEventType` `+0x04`, `maxTimeBetweenWaves` `+0x08`, `maxEventTime` `+0x0C`, `towerDefenseAllowance` `+0x10`, `towerDefenseBuildTimeMS` `+0x14`, `initialSpawnTime` `+0x18` (the table's own header) `[table]`.
+   - `FUN_140616b80` is `SoldierEvent:GetMaxTime` (`FUN_140683060`), not a sound-cue picker as earlier revisions said: `towerDefenseBuildTimeMS` when `type == 4 && mode == 1`; `maxEventTime` when `IsTimedType` (`0x14C`) **or** on the final wave (`FUN_140616cf0 == ev+0x90`) of `Holdout (0)` / `Defend (1)` / `WhackAMole (5)` (`(type & ~5) == 0 && type != 4`); `initialSpawnTime` when `mode == 2`; else `maxTimeBetweenWaves` `[code][table]`.
+   - `SoldierEvent:GetElapsedTime` (`FUN_140682f40`), with the client clock `now` (`DAT_140c636a8`): on the final wave of types 0, 1, 5 `now - ev+0x0C`, else `now + ev+0x04 - ev+0x08`; at most `GetMaxTime` (unsigned compare) `[code]`.
+   - The wave map (`ev + 0x78`, `FUN_140617640`) keys each `PathSoldierEventWave.tbl` row of the event (`pathSoldierEventId` `+0x04`) by `waveIndex` (`+0x08`); `ev + 0x90` (`GetWaveCount`, `FUN_1406837d0`) counts its distinct keys. `FUN_140616cf0` (`GetWavesReleased`, `FUN_140683880`) counts the distinct keys up to and including the released key (`ev + 0x10`) `[code][table]`.
    - S2C [0x0677-PathMessage0677.md](../protocol/0x0677-PathMessage0677.md) plays commander speech/text barks during waves, and S2C [0x067C-PathMessage067C.md](../protocol/0x067C-PathMessage067C.md) (`FUN_140612740`) ends the holdout with `PlayerPathSoldierResult` (`0..8` failure reasons, `9 = Success` playing a victory bark via `FUN_1406168f0`; actual mission completion still arrives separately via `[0x06BB]`) `[code]`.
+
+4. **The `Game.SoldierEvent` object (method table `0x140c5c130`) & its status `[code][table][lua]`:**
+   - `FUN_140616f80` builds one event object per `PathSoldierEvent.tbl` row at startup (`DAT_140c65958 + 0x28`, `FUN_1406161f0`: `0xb8` bytes, zeroed status, the row at `+0x98`, `+0xa0` whether `PathSoldierTowerDefense` rows name it). `FUN_140617410(_, id)` finds it. `PathMission:GetSoldierHoldout` (`FUN_140680e30`) gives, for a held type-0 mission in state 2 or more, `Game.SoldierEvent` over the object's row (`FUN_1404331c0`); otherwise nil. `__eq` (`FUN_140678d10`) compares the rows' IDs.
+   - Status: `+0x00` mode, `+0x04` wave elapsed ms, `+0x08` wave clock anchor, `+0x0C` event clock anchor (set once, while 0), `+0x10` released wave key, `+0x14` boss, `+0x18` anchor unit, `+0x1C` / `+0x20` max defend / auxiliary health, `+0x28` the `(unit, kind)` pairs, `+0x48` built towers, `+0x68` build credits.
+   - [0x067B] (`FUN_1406163a0`) replaces the status: the message's anchor, maxima, boss, wave key and mode; credits 0; the unit and tower sets cleared and the units added; `+0x0C = now - total_elapsed_ms` if still 0; for a timed type in mode 3 `+0x04 = 0`, `+0x08 = now - elapsed_ms`, else `+0x08 = now`, `+0x04 = elapsed_ms`. [0x0679] (`FUN_1406167b0`) sets the wave key and boss, `+0x04 = 0`, and for an untimed type `+0x08 = now`. Both then insert the event into the manager's active set and fire `PlayerPathMissionUpdate` for the matching mission of the current episode (`FUN_140572e80(mgr + 0x58, id, 0)`, `FUN_14056b530`); [0x067C] erases it and does the same.
+   - Methods, each answering a default unless `DAT_140c65970`, the player (`world + 0x78`) and the object exist: `GetType` (`FUN_140682d60`, row `+0x04`; nil), `IsBoss` (`FUN_140682ea0`; false), `GetState` (`FUN_140682e00`; the default is the boolean false), `GetElapsedTime`, `GetMaxTime`, `IsDefendType`, `IsTimedType`, `GetDefendHealth` (`FUN_140683290`), `GetAuxiliaryHealth` (`FUN_140683340`), `GetMaxDefendHealth` (`FUN_140683490`), `GetMaxAuxiliaryHealth` (`FUN_140683530`), `GetWaveCount`, `GetWavesReleased`, `GetBuildCredits` (`FUN_140683d30`), `GetDefendUnits` (`FUN_140683930`, a list of the live kind-0 units), `GetAuxiliaryUnits` (`FUN_140683b30`), `GetEscapingUnits` (`FUN_1406835d0`), `GetImprovements` (`FUN_140683dd0`: `SoldierImprovement` objects for the `PathSoldierTowerDefense` rows keyed by the event in `DAT_140c65958 + 0x08`) `[code]`.
 
 ### 5.2 Tower Defense Improvements (`4 TowerDefense`, `0x0676`, `0x067D`, `0x0681`) `[code][table][lua]`
 

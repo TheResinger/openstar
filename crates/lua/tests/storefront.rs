@@ -51,3 +51,25 @@ fn the_catalog_ready_message_makes_the_store_ready() {
     rt.fire_unit_events();
     assert_eq!(ready(&rt), r#"MultiValue([Boolean(true), String("ready links updated ")])"#);
 }
+
+/// `StorefrontLib.OpenLink` (`FUN_1404f16c0`) opens the store for `Signature` only, without a catalog, and fires
+/// nothing in the in-game UI (the store's events go to its own Lua state).
+#[test]
+fn open_link_opens_the_store_for_signature_only() {
+    use std::rc::Rc;
+
+    use openstar_lua::openstar_rules::Formulas;
+    use openstar_lua::Units;
+
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(StorefrontLib).unwrap();
+    rt.eval("t", "S = require 'StorefrontLib' S.OpenLink(5) S.OpenLink()").unwrap();
+    assert_eq!(units.take_store_open(), None);
+    rt.eval("t", "S.OpenLink(S.CodeEnumStoreLink and S.CodeEnumStoreLink.Signature or -1)").unwrap();
+    assert_eq!(units.take_store_open(), Some(-1));
+    assert_eq!(units.take_store_open(), None);
+    assert_eq!(rt.fire_unit_events(), 0);
+    assert!(rt.eval("t", "S.OpenLink('x')").is_err());
+}

@@ -124,10 +124,76 @@ fn a_tracked_quest_lists_its_episode() {
                    return e[1]:GetState(), Episode.is(e[1]), Episode.is({}), e[1] == e[1], e[1] == e[2]"),
         ["Integer(2)", "Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)"]
     );
-    let err = rt.eval("t", "return QuestLib.GetTrackedEpisodes()[1]:GetTrackedQuests()").unwrap_err().to_string();
-    assert!(err.contains("Episode:GetTrackedQuests is not implemented (client FUN_14072e210)"), "{err}");
-    let err = rt.eval("t", "return QuestLib.GetTrackedEpisodes(true)").unwrap_err().to_string();
-    assert!(err.contains("by distance is not implemented"), "{err}");
+    // By distance: no quest has a position yet, so every episode is as far as can be and the order stays.
+    assert_eq!(rt.lua().load("return Tracked(true)").eval::<String>().unwrap(), "5 6");
+}
+
+/// The quests of an episode as their IDs, space-separated.
+fn quest_ids(rt: &LuaRuntime, call: &str) -> String {
+    rt.lua()
+        .load(format!("local t = {{}} for _, q in ipairs({call}) do t[#t + 1] = q:GetId() end return table.concat(t, ' ')"))
+        .eval()
+        .unwrap()
+}
+
+#[test]
+fn tracked_quests_are_the_stated_ones_that_count_as_tracked() {
+    let (rt, units) = runtime();
+    units.set_clock(1000);
+    // Episode 6 (list order 102 103 107 106: 107 goes before 106 at the same order): 102 tracked, 103 not, 106
+    // untracked but accepted again by 0x035C (its 10 s deadline), 107 botched.
+    init(&units, &[], &[], vec![active(102, 1, 0x2), active(103, 2, 0), active(106, 1, 0)]);
+    state(&units, 106, 2);
+    state(&units, 106, 1);
+    state(&units, 107, 4);
+    rt.eval("t", "E = QuestLib.GetTrackedEpisodes()[1]").unwrap();
+    assert_eq!(eval(&rt, "return E:GetId()"), ["Integer(6)"]);
+    assert_eq!(quest_ids(&rt, "E:GetTrackedQuests()"), "102 107 106");
+    assert_eq!(quest_ids(&rt, "E:GetTrackedQuests(0, true)"), "102 107 106");
+    // A category filters; a numeric string converts.
+    assert_eq!(quest_ids(&rt, "E:GetTrackedQuests(2)"), "");
+    assert_eq!(quest_ids(&rt, "E:GetTrackedQuests('1')"), "102 107 106");
+    units.set_clock(1000 + 10_000);
+    assert_eq!(quest_ids(&rt, "E:GetTrackedQuests()"), "102 107");
+    assert_eq!(units.quest_state(103), 2);
+}
+
+#[test]
+fn visible_quests_of_a_story_episode_are_its_stated_ones_not_inactive() {
+    let (rt, units) = runtime();
+    // Episode 6: 102 active, 103 completed, 106 abandoned (inactive 6), 107 botched (inactive, but listed).
+    init(&units, &[(103, false)], &[(106, 6), (107, 4)], vec![active(102, 1, 0)]);
+    let e = "Episode6():GetVisibleQuests";
+    rt.eval("t", "function Episode6() for _, e in ipairs(QuestLib.GetAllEpisodes(true)) do                   if e:GetId() == 6 then return e end end end").unwrap();
+    assert_eq!(quest_ids(&rt, &format!("{e}()")), "102 103 107");
+    assert_eq!(quest_ids(&rt, &format!("{e}(false, false, true, 2)")), "");
+}
+
+#[test]
+fn visible_quests_of_a_task_episode_are_filtered_and_sorted() {
+    let mut d = QuestData::default();
+    d.episodes = [2].into_iter().collect();
+    d.episode_flags.insert(2, 0x10);
+    for (id, con, title) in [(200u32, 9u32, "Beta"), (201, 3, "alpha"), (202, 6, ""), (203, 1, "Alpha"), (204, 6, "Gamma")] {
+        d.quests.insert(id, QuestRow { con_level: con, ..quest(&[], 0) });
+        d.texts.insert(id, QuestText { title: title.into(), ..QuestText::default() });
+        d.episode_quests.push(link(2, id, id - 199, 0));
+    }
+    let (rt, units) = runtime_with(d);
+    use openstar_lua::UnitState;
+    let player = UnitState { level: 14, ..UnitState::default() };
+    units.insert(1, player);
+    units.set_player(Some(1));
+    // Quest 203 is completed; the rest are active.
+    init(&units, &[(203, false)], &[], vec![active(200, 1, 0), active(201, 1, 0), active(202, 1, 0), active(204, 1, 0)]);
+    rt.eval("t", "E = QuestLib.GetAllEpisodes(true)[1]").unwrap();
+    assert_eq!(eval(&rt, "return E:GetId(), E:IsTaskOnly()"), ["Integer(2)", "Boolean(true)"]);
+    // Floor 14 - 10 = 4: 201 (3) and 203 (1) are out-levelled, 203 also completed. By con level, stable.
+    assert_eq!(quest_ids(&rt, "E:GetVisibleQuests()"), "202 204 200");
+    // Every level and the completed one; by con level.
+    assert_eq!(quest_ids(&rt, "E:GetVisibleQuests(true, true)"), "203 201 202 204 200");
+    // By title in UTF-16 order (upper case first); the untitled quest goes first.
+    assert_eq!(quest_ids(&rt, "E:GetVisibleQuests(true, true, true)"), "202 203 200 204 201");
 }
 
 #[test]
@@ -774,4 +840,108 @@ fn an_episodes_colored_difficulty_is_its_level_differential_row() {
     // A value between the rows (+1 at level 6) names none: ID 1.
     units.update(1, |u| u.scaled_level = 6);
     assert_eq!(eval(&rt, "return E6:GetColoredDifficulty()"), ["Integer(1)"]);
+}
+
+/// The events queued since the last call, as `name(args)`.
+fn events(units: &Units) -> Vec<String> {
+    units.drain_ui_events().into_iter().map(|e| format!("{}{:?}", e.name, e.args)).collect()
+}
+
+#[test]
+fn the_highlight_and_the_tracked_flag() {
+    use openstar_lua::openstar_wire::QuestTrack;
+    use openstar_lua::unit::ClientRequest;
+    use openstar_lua::{GameInfo, GameLib, LuaQuest, QuestLib};
+    let mut d = data();
+    d.quests.get_mut(&102).unwrap().sub_mission_path_type = 4;
+    let (mut rt, units) = runtime_with(d);
+    let info = Rc::new(GameInfo::default());
+    *info.character_name.borrow_mut() = "Aurin".into();
+    rt.register(GameLib::new(Rc::clone(&info))).unwrap();
+    rt.register(QuestLib).unwrap();
+    let g = rt.lua().globals();
+    g.set("Q100", LuaQuest(100)).unwrap();
+    g.set("Q102", LuaQuest(102)).unwrap();
+    // 100 tracked, 102 not; 105 has no entry.
+    init(&units, &[], &[], vec![active(100, 1, 0x2), active(102, 1, 0)]);
+    events(&units);
+    rt.eval("t", "require 'Quest'").unwrap();
+    assert_eq!(eval(&rt, "return Quest.GetActiveQuest(), Q100:IsActiveQuest(), Q100.IsActiveQuest({})"), ["Nil", "Boolean(false)", "Boolean(false)"]);
+
+    rt.eval("t", "Q100:SetActiveQuest(true)").unwrap();
+    assert_eq!(events(&units), ["QuestHighlightChanged[Quest(100), Bool(true)]"]);
+    assert_eq!(eval(&rt, "return Q100:IsActiveQuest(), Quest.GetActiveQuest() == Q100"), ["Boolean(true)", "Boolean(true)"]);
+    // Another character does not own it.
+    *info.character_name.borrow_mut() = "Other".into();
+    assert_eq!(eval(&rt, "return Q100:IsActiveQuest()"), ["Boolean(false)"]);
+    rt.eval("t", "Q100:SetActiveQuest(false)").unwrap();
+    assert_eq!(units.active_quest(), 100);
+    *info.character_name.borrow_mut() = "Aurin".into();
+    // Switching fires for the new quest, then the old; an untracked quest is highlighted but not "active".
+    rt.eval("t", "Q102:SetActiveQuest(true)").unwrap();
+    assert_eq!(
+        events(&units),
+        ["QuestHighlightChanged[Quest(102), Bool(true)]", "QuestHighlightChanged[Quest(100), Bool(false)]"]
+    );
+    assert_eq!(eval(&rt, "return Q102:IsActiveQuest()"), ["Boolean(false)"]);
+    // Toggling off clears without an event; toggling on fires.
+    rt.eval("t", "Q102:ToggleActiveQuest()").unwrap();
+    assert_eq!(units.active_quest(), 0);
+    assert!(events(&units).is_empty());
+    rt.eval("t", "Q100:ToggleActiveQuest()").unwrap();
+    assert_eq!(events(&units), ["QuestHighlightChanged[Quest(100), Bool(true)]"]);
+
+    // Tracking 102 sends 0x0364 and fires; its third argument is subMissionPathType < 4.
+    units.drain_requests();
+    rt.eval("t", "Q102:SetTracked(true)").unwrap();
+    assert!(units.quest_tracked(102));
+    assert_eq!(units.drain_requests(), [ClientRequest::QuestTrack(QuestTrack { quest_id: 102, tracked: true })]);
+    assert_eq!(events(&units), ["QuestTrackedChanged[Quest(102), Bool(true), Bool(false)]"]);
+    // Untracking the highlighted quest clears the highlight.
+    rt.eval("t", "Q100:SetTracked(false)").unwrap();
+    assert!(!units.quest_tracked(100));
+    assert_eq!(units.active_quest(), 0);
+    assert_eq!(events(&units), ["QuestTrackedChanged[Quest(100), Bool(false), Bool(true)]"]);
+    assert_eq!(units.drain_requests(), [ClientRequest::QuestTrack(QuestTrack { quest_id: 100, tracked: false })]);
+    // Untracking an untracked quest does nothing; a quest with no entry does nothing.
+    rt.eval("t", "Q100:SetTracked(false) Q100.SetTracked(LuaQuestNone)").unwrap();
+    rt.lua().globals().set("Q105", LuaQuest(105)).unwrap();
+    rt.eval("t", "Q105:SetTracked(true) Q105:ToggleTracked()").unwrap();
+    assert!(units.drain_requests().is_empty());
+    assert!(events(&units).is_empty());
+    // Toggling flips; once untracked the highlight is cleared, whichever quest it names.
+    rt.eval("t", "Q102:SetActiveQuest(true) Q100:ToggleTracked()").unwrap();
+    assert!(units.quest_tracked(100));
+    assert_eq!(units.active_quest(), 102);
+    rt.eval("t", "Q100:ToggleTracked()").unwrap();
+    assert_eq!(units.active_quest(), 0);
+    assert_eq!(units.drain_requests().len(), 2);
+}
+
+#[test]
+fn imbuement_quests_come_from_the_imbuement_table() {
+    use openstar_lua::LuaQuest;
+    let mut d = data();
+    d.imbuement_quests = [101, 106].into_iter().collect();
+    let (rt, _units) = runtime_with(d);
+    rt.lua().globals().set("Q101", LuaQuest(101)).unwrap();
+    rt.lua().globals().set("Q102", LuaQuest(102)).unwrap();
+    assert_eq!(
+        eval(&rt, "return Q101:IsImbuementQuest(), Q102:IsImbuementQuest(), Q101.IsImbuementQuest(1)"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+}
+
+/// `QuestLib.GetEpisode` (`FUN_140749e10`): a known episode whose state is not 0, nil otherwise.
+#[test]
+fn get_episode_by_id() {
+    let (rt, units) = runtime();
+    // Quest 100 (category 1) complete, 101 (category 2) unknown: episode 5's state is 0.
+    init(&units, &[(100, false)], &[], vec![]);
+    let get = |id: u32| eval(&rt, &format!("local e = QuestLib.GetEpisode({id}) return e and e:GetId() or false"));
+    // Episode 1 has no quests (state 3); 9 is not in Episode.tbl.
+    assert_eq!(get(1), ["Integer(1)"]);
+    assert_eq!(get(9), ["Boolean(false)"]);
+    assert_eq!(units.episode_state(5), 0);
+    assert_eq!(get(5), ["Boolean(false)"]);
 }

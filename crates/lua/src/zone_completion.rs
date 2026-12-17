@@ -15,7 +15,8 @@
 //! **Counting** (`FUN_1404cf010(category, zone, fire)`). The entry keyed by `zone`, else the first entry (in key
 //! order) whose key `zone` lies in (`FUN_1403c9450`). Below the category's goal its counter rises by one, the total
 //! completed (`+0x88`) too, and with `fire` the `ZoneCompletionUpdated(mapZoneId)` event goes out. At the goal
-//! nothing changes. The callers built here: 0x00C7 ChallengeStateList (category 2, `FUN_14048ded0`).
+//! nothing changes. The callers built here: 0x00C7 ChallengeStateList (category 2, `FUN_14048ded0`) and the
+//! datacube messages 0x00E0..0x00E2 (categories 4, 5 and 6, `crate::datacube`).
 //!
 //! **The percentage** (`FUN_1404cf1a0`). 0 without the path manager (`DAT_140c65970`) or with a faction other
 //! than 166 / 167 or a total of 0. Starting from the faction's total and the completed count, each per-zone entry
@@ -35,9 +36,8 @@
 //! The explored fraction is the map zone record's from 0x01B4 MapZoneExploreBitmap (`map_zone`); a zone with no
 //! bitmap yet counts as unexplored (**PROVISIONAL**: `a / b` with `b = 0` is taken as 0).
 //!
-//! **PROVISIONAL / not built:** the other counting callers (0x00E0..0x00E2 datacubes, quest completion in
-//! `FUN_1405fbdc0`); `FUN_140491a20`'s world check when the zone shows no world (the static data's vtable
-//! `+0x10`), taken as no match; the manager's reset on logout (`FUN_1404ced10`).
+//! **PROVISIONAL / not built:** the other counting caller (quest completion in `FUN_1405fbdc0`);
+//! `FUN_140491a20`'s world check when the zone shows no world (the static data's vtable `+0x10`), taken as no match; the manager's reset on logout (`FUN_1404ced10`).
 
 use std::collections::BTreeMap;
 

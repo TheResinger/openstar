@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{AbilityBook, AbilityBookEntry, AnyMessage, CharacterInitialize, SpecChanged};
-use openstar_lua::{AbilityBookLib, LuaRuntime, Units};
+use openstar_lua::{AbilityBookLib, AmpRow, AmpTable, ClientRequest, LuaRuntime, Units};
 
 const STRIKE: u32 = 500; // Assault, two tiers
 const RECALL: u32 = 600; // Misc, one tier
@@ -97,7 +97,10 @@ fn amp_power() {
     use openstar_lua::openstar_wire::{AmpList, AmpPowerUpdate, RegisterWorldUnit};
     // A fresh store with AMP costs, a level 15 player and two AMPs committed in spec 0.
     let units = Rc::new(
-        Units::new(Formulas::from_rows([])).with_amp_costs([(10u16, 2u32), (11, 3)].into_iter().collect()),
+        Units::new(Formulas::from_rows([])).with_amp_table(AmpTable::new(
+            [(10, AmpRow { power_cost: 2, ..Default::default() }), (11, AmpRow { power_cost: 3, ..Default::default() })],
+            [],
+        )),
     );
     units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
     units.set_player(Some(1));
@@ -122,4 +125,216 @@ fn current_spec_is_one_based_from_0x025e_and_0x0175() {
     assert_eq!(ask(&rt, "A.GetCurrentSpec()"), "MultiValue([Integer(3)])");
     units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 1, result: 0 }));
     assert_eq!(ask(&rt, "A.GetCurrentSpec()"), "MultiValue([Integer(2)])");
+}
+
+#[test]
+fn ability_info_from_any_tier_spell() {
+    let (rt, _units) = runtime(true);
+    // Either tier's Spell4 id names the ability; the entry is the one GetAbilitiesList lists.
+    assert_eq!(
+        ask(&rt, "A.GetAbilityInfo(5002, 0).nId, A.GetAbilityInfo(5001, 1).nCurrentTier"),
+        "MultiValue([Integer(500), Integer(2)])"
+    );
+    // A tag the ability lacks, an unknown or zero id, a Spell object: nil.
+    assert_eq!(
+        ask(&rt, "A.GetAbilityInfo(5001, 4), A.GetAbilityInfo(9999, 0), A.GetAbilityInfo(0, 0)"),
+        "MultiValue([Nil, Nil, Nil])"
+    );
+    assert_eq!(ask(&rt, "A.GetAbilityInfo({}, 0)"), "MultiValue([Nil])");
+    // A non-combat ability under its own tag; the laser is kept off the combat list here too.
+    assert_eq!(ask(&rt, "A.GetAbilityInfo(6001, 4).nId, A.GetAbilityInfo(7001, 0)"), "MultiValue([Integer(600), Nil])");
+}
+
+#[test]
+fn ability_info_is_nil_with_no_player() {
+    let (rt, _units) = runtime(false);
+    assert_eq!(ask(&rt, "A.GetAbilityInfo(5001, 0)"), "MultiValue([Nil])");
+}
+
+/// AMPs 10 <- 11 <- 12 (each requires the one before) in category 1, 1, 2, and 13 in category 2, all committed in
+/// spec 0, for a level `level` player.
+fn respec_runtime(level: u32) -> (LuaRuntime, Rc<Units>) {
+    use openstar_lua::openstar_wire::{AmpList, RegisterWorldUnit};
+    let row =
+        |power_cost, category_id, required_id| AmpRow { power_cost, category_id, required_id, ..Default::default() };
+    let table = AmpTable::new([(10, row(2, 1, 0)), (11, row(3, 1, 10)), (12, row(4, 2, 11)), (13, row(5, 2, 0))], [1, 2]);
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_amp_table(table));
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+    units.set_player(Some(1));
+    units.update(1, |u| u.level = level);
+    units.apply(&AnyMessage::AmpList(AmpList { spec_index: 0, amp_ids: vec![10, 11, 12, 13] }));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AbilityBookLib).unwrap();
+    rt.eval("t", "A = require 'AbilityBook'").unwrap();
+    (rt, units)
+}
+
+#[test]
+fn amp_respec_costs() {
+    let (rt, _units) = respec_runtime(50);
+    // GameFormula 1118's defaults at level 50.
+    let mult = ((50.0f32 - 4.6).powf(4.0) * 0.117_692 / 45.0) as i64;
+    let cost = |e: &str| ask(&rt, &format!("A.GetEldanAugmentationRespecCost({e})"));
+    let num = |n: i64| format!("MultiValue([Integer({n})])");
+    assert_eq!(cost("0, 0"), num(14 * mult));
+    assert_eq!(cost("1, 1"), num(5 * mult));
+    assert_eq!(cost("1, 2"), num(9 * mult));
+    // An unknown category or AMP, or an AMP not committed: 0.
+    assert_eq!(cost("1, 3"), num(0));
+    assert_eq!(cost("2, 99"), num(0));
+    // Single: the AMP and its dependents 11 and 12, scaled by GameFormula 1190 (1.1).
+    assert_eq!(cost("2, 10"), num((mult as f32 * 1.1 * 9.0) as i64));
+    assert_eq!(cost("2, 12"), num((mult as f32 * 1.1 * 4.0) as i64));
+    // A type past 2: false.
+    assert_eq!(cost("3, 0"), "MultiValue([Boolean(false)])");
+}
+
+#[test]
+fn amp_respec_cost_multiplier_is_at_least_one() {
+    let (rt, _units) = respec_runtime(1);
+    assert_eq!(ask(&rt, "A.GetEldanAugmentationRespecCost(0, 0)"), "MultiValue([Integer(14)])");
+}
+
+#[test]
+fn amp_respec_natives_need_a_player() {
+    let (rt, units) = respec_runtime(50);
+    units.set_player(None);
+    assert_eq!(
+        ask(&rt, "A.GetEldanAugmentationRespecCost(0, 0), A.RespecEldanAugmentations(0, 0), A.ClearCachedEldanAugmentationSpec()"),
+        "MultiValue([Boolean(false), Boolean(false), Boolean(false)])"
+    );
+    assert!(units.drain_requests().is_empty());
+}
+
+#[test]
+fn paid_respec_sends_0x0151() {
+    use openstar_lua::openstar_wire::RespecAmps;
+    let (rt, units) = respec_runtime(50);
+    // An unknown category or AMP, a type past 2: refused.
+    assert_eq!(
+        ask(&rt, "A.RespecEldanAugmentations(1, 3), A.RespecEldanAugmentations(2, 99), A.RespecEldanAugmentations(3, 0)"),
+        "MultiValue([Boolean(false), Boolean(false), Boolean(false)])"
+    );
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(ask(&rt, "A.RespecEldanAugmentations(1, 2)"), "MultiValue([Boolean(true)])");
+    assert_eq!(
+        units.drain_requests(),
+        vec![ClientRequest::RespecAmps(RespecAmps { spec_index: 0, respec_type: 1, id: 2 })]
+    );
+    assert!(units.drain_ui_events().is_empty());
+    // In combat: refused.
+    units.update(1, |u| u.in_combat = true);
+    assert_eq!(
+        ask(&rt, "A.RespecEldanAugmentations(0, 0), A.ClearCachedEldanAugmentationSpec()"),
+        "MultiValue([Boolean(false), Boolean(false)])"
+    );
+    assert!(units.drain_requests().is_empty());
+}
+
+#[test]
+fn free_respec_undoes_pending_amps() {
+    let (rt, units) = respec_runtime(50);
+    // Spec 1 has nothing committed, so every respec there is free.
+    units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 1, result: 0 }));
+    let fired = |units: &Units| units.drain_ui_events().iter().map(|e| e.name).collect::<Vec<_>>();
+    units.set_pending_amps(vec![10, 11, 12, 13]);
+    assert_eq!(ask(&rt, "A.RespecEldanAugmentations(1, 1)"), "MultiValue([Boolean(true)])");
+    assert_eq!(units.pending_amps(), vec![12, 13]);
+    assert_eq!(fired(&units), vec!["CharacterEldanAugmentationsUpdated"]);
+    units.set_pending_amps(vec![10, 11, 12, 13]);
+    // Single on a pending AMP: it and its dependents.
+    assert_eq!(ask(&rt, "A.RespecEldanAugmentations(2, 10)"), "MultiValue([Boolean(true)])");
+    assert_eq!(units.pending_amps(), vec![13]);
+    assert_eq!(ask(&rt, "A.RespecEldanAugmentations(0, 0)"), "MultiValue([Boolean(true)])");
+    assert!(units.pending_amps().is_empty());
+    assert!(units.drain_requests().is_empty());
+    // ClearCachedEldanAugmentationSpec empties the pending list too.
+    units.set_pending_amps(vec![13]);
+    assert_eq!(ask(&rt, "A.ClearCachedEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
+    assert!(units.pending_amps().is_empty());
+}
+
+/// Unlocks the action sets in `sets` (0x019D with `set_flags` bit 0).
+fn unlock(units: &Units, sets: &[u8]) {
+    use openstar_lua::openstar_wire::ActionSet;
+    for &action_set_index in sets {
+        let m = ActionSet { action_set_index, set_flags: 1, result: 1, entries: Vec::new() };
+        units.apply(&AnyMessage::ActionSet(m));
+    }
+}
+
+fn spec_events(units: &Units) -> Vec<String> {
+    units.drain_ui_events().iter().map(|e| format!("{} {:?}", e.name, e.args)).collect()
+}
+
+#[test]
+fn set_current_spec_sends_0x0174_or_refuses() {
+    use openstar_lua::openstar_wire::SetSpec;
+    let (rt, units) = runtime(false);
+    // No player: false.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(2), A.NextSpec(), A.PrevSpec()"), "MultiValue([Boolean(false), Boolean(false), Boolean(false)])");
+    units.set_player(Some(1));
+    unlock(&units, &[0, 2]);
+    // A locked or out-of-range spec: false, nothing sent.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(2), A.SetCurrentSpec(5), A.SetCurrentSpec(-1)"), "MultiValue([Boolean(false), Boolean(false), Boolean(false)])");
+    assert!(units.drain_requests().is_empty());
+    // Spec 3 (index 2): sent, nothing returned.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(3)"), "MultiValue([])");
+    assert_eq!(units.drain_requests(), vec![ClientRequest::SetSpec(SetSpec { spec_index: 2 })]);
+    // The current spec (0 reads as the first): SpecChanged(1, NoChange) locally.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(0)"), "MultiValue([])");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(spec_events(&units), ["SpecChanged [Int(1), Int(2)]"]);
+    // The controlled unit in combat: SpecChanged(3, InCombat).
+    use openstar_lua::openstar_wire::RegisterWorldUnit;
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+    units.update(1, |u| u.in_combat = true);
+    ask(&rt, "A.SetCurrentSpec(3)");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(spec_events(&units), ["SpecChanged [Int(3), Int(3)]"]);
+}
+
+#[test]
+fn next_and_prev_spec_skip_locked_sets_and_wrap() {
+    use openstar_lua::openstar_wire::SetSpec;
+    let (rt, units) = runtime(true);
+    unlock(&units, &[0, 2]);
+    let sent = |units: &Units| units.drain_requests();
+    assert_eq!(ask(&rt, "A.NextSpec()"), "MultiValue([])");
+    assert_eq!(sent(&units), vec![ClientRequest::SetSpec(SetSpec { spec_index: 2 })]);
+    // Back from spec 0 wraps to 3, which is locked, then 2.
+    ask(&rt, "A.PrevSpec()");
+    assert_eq!(sent(&units), vec![ClientRequest::SetSpec(SetSpec { spec_index: 2 })]);
+    units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 2, result: 0 }));
+    ask(&rt, "A.NextSpec()");
+    assert_eq!(sent(&units), vec![ClientRequest::SetSpec(SetSpec { spec_index: 0 })]);
+    // Only the current set unlocked: it comes back to itself, NoChange.
+    let (rt, units) = runtime(true);
+    unlock(&units, &[0]);
+    ask(&rt, "A.NextSpec()");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(spec_events(&units), ["SpecChanged [Int(1), Int(2)]"]);
+}
+
+#[test]
+fn commit_sends_the_committed_and_staged_amps() {
+    use openstar_lua::openstar_wire::CommitAmpSpec;
+    let (rt, units) = respec_runtime(50);
+    assert_eq!(ask(&rt, "A.IsLASChangeActive()"), "MultiValue([Boolean(false)])");
+    // Nothing staged: true, nothing sent.
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
+    assert!(units.drain_requests().is_empty());
+    units.set_pending_amps(vec![14]);
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
+    assert_eq!(
+        units.drain_requests(),
+        vec![ClientRequest::CommitAmpSpec(CommitAmpSpec { amp_ids: vec![10, 11, 12, 13, 14] })]
+    );
+    assert!(units.pending_amps().is_empty());
+    // In combat: false, the staged AMPs stay.
+    units.set_pending_amps(vec![13]);
+    units.update(1, |u| u.in_combat = true);
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(false)])");
+    assert_eq!(units.pending_amps(), vec![13]);
 }

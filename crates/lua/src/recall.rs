@@ -1,4 +1,5 @@
-//! `GameLib.GetDefaultRecallCommand` / `SetDefaultRecallCommand`: the recall the Recall button uses.
+//! `GameLib.GetDefaultRecallCommand` / `SetDefaultRecallCommand`: the recall the Recall button uses, and the stuck
+//! dialog's recalls (`GetStuckCooldowns`, `SupportStuck`).
 //!
 //! The game object keeps it at `+0x7548`, 18 (`CodeEnumRecallCommand.BindPoint`) from its set-up
 //! (`FUN_1403e1400`, `0x1403e3248`). `SetDefaultRecallCommand(e)` (`FUN_1406fbed0`) stores a value only if it is
@@ -21,7 +22,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, Table};
 
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// The text `GetBindPoint` renders.
 pub const BIND_POINT_TEXT: u32 = 173_882;
@@ -39,6 +40,36 @@ pub fn is_recall_command(command: u32) -> bool {
 }
 
 impl Units {
+    /// `GameLib.SupportStuck(eAction)` (`FUN_140700450` -> `FUN_14053bcc0`, `spec/protocol/0x0831-SupportStuck.md`):
+    /// for actions 1..3, the action's recall spell (`FUN_14053bfc0`: [`STUCK_SPELLS`]), a local cast begun with the
+    /// next client cast id (as [`Units::request_cast`]), and 0x0831 `{ support_action, client_cast_id }` queued.
+    /// Returns whether it was queued.
+    ///
+    /// **PROVISIONAL**: the local cast check (`FUN_1403988d0`) is taken to pass whenever there is a player and the
+    /// spell has a `Spell4` row; its failures (the `FUN_1403a12a0` error, the confirm dialog at `world + 0x6648`
+    /// = 10) are not modelled. For action 3 the client first looks for a death-recall override in the player's
+    /// `+0x1608` list (`GameFormula` 0x3e2); not modelled.
+    pub fn support_stuck(&self, action: i64) -> bool {
+        let Some(&(row, fallback)) = usize::try_from(action - 1).ok().and_then(|i| STUCK_SPELLS.get(i)) else {
+            return false;
+        };
+        if self.player().is_none() {
+            return false;
+        }
+        let spell = self.formulas().int(row, 0, fallback);
+        if spell == 0 || self.spells().get(spell).is_none() {
+            return false;
+        }
+        let client_cast_id = self.next_cast_id.get().wrapping_add(1);
+        self.next_cast_id.set(client_cast_id);
+        self.begin_own_cast(client_cast_id, spell, 0);
+        self.push_request(ClientRequest::SupportStuck(openstar_wire::SupportStuck {
+            action: action as u8,
+            client_cast_id,
+        }));
+        true
+    }
+
     /// `BindPoint.tbl`: each row's name (`localizedTextId`) by `ID`.
     pub fn with_bind_points(mut self, rows: HashMap<u32, String>) -> Units {
         self.bind_points = rows;
@@ -109,6 +140,16 @@ pub(crate) fn add_recall_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 out.raw_set(action, t)?;
             }
             Ok(out)
+        })?,
+    )?;
+    // FUN_140700450: `luaL_checkinteger`, then `Units::support_stuck`; returns nothing.
+    t.set(
+        "SupportStuck",
+        lua.create_function(|lua, action: f64| {
+            if let Some(u) = units(lua) {
+                u.support_stuck(action as i64);
+            }
+            Ok(())
         })?,
     )?;
     t.set(

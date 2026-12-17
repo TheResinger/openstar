@@ -21,7 +21,7 @@ Plays one row of `CommunicatorMessages.tbl` on the player's communicator (Datach
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 15 | bits | `communicator_message_id` | `CommunicatorMessages.tbl` row ID (`+0x00`, `FUN_1401f4fa0`; ignored unless `row->flags & 1` is set) `[code][table]` |
-| 1 | 1 | bool | `skip_if_shown` | when `1` and `row->delay == 0` (`+0x04`), skips the message if `FUN_14043d3d0` reports the row was already shown or queued `[code][table]` |
+| 1 | 1 | bool | `skip_if_shown` | when `1` and `row->delay == 0` (`+0x08`), skips the message if `FUN_14043d3d0` returns non-zero: any of the row's conditions fails (world, zone, class, race, faction, reputation, level, quest states, prerequisite, an identical delayed row already waiting, or the delivery check; `quests.md` §8.2). A row with a `delay` is scheduled (`FUN_14043bd20`) without any check `[code][table]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32 bits read with the
 32-bit primitive and used as an IEEE float; nested `struct`s are in `_STRUCTS.md`. Offsets in the `unknown_<hex>` names are
@@ -31,7 +31,8 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 - Rows with `delay != 0` enter `FUN_14043bd20`; immediate rows run `FUN_14043bf30` `[code]`.
 - In world (`[0x140c7cd64] != 0`), a row whose delivered quest is already in the inactive tree (`Mentioned 5` included; `FUN_140552fd0`) is dropped silently at `0x14043bfd7`: send it while the quest is still `Unknown` (see [quests.md §8.3](../rules/quests.md)) `[code]`.
-- Rows with `quest00 != 0` fire `Communicator_ShowQuestMsg(idMsg, idCreature, queSource, strText)` (and send C2S [0x0360 QuestMentioned](0x0360-QuestMentioned.md) if the quest was `Unknown`); rows without `quest00` fire `Communicator_ShowSpamMsg(idMsg, idCreature, strText, nDuration)` `[code][table]`.
+- Rows with `questIdDelivered != 0` (row `+0x54`, copied to the call record's `+0x30` by `FUN_14043cc10`) fire `Communicator_ShowQuestMsg(idMsg, idCreature, queSource, strText)` (and send C2S [0x0360 QuestMentioned](0x0360-QuestMentioned.md) if the quest was `Unknown`); rows without it fire `Communicator_ShowSpamMsg(idMsg, idCreature, strText, bPriority)` with `bPriority = 0` (`FUN_14043cc10` clears `+0x3c`) `[code][table]`.
+- `idMsg` is not the row ID: `FUN_14043c1a0` numbers each shown call from its own counter (`++DAT_140c658e0` for spam, `++DAT_140c658e4` for quest calls). A non-repeatable row (`flags & 2 == 0`) already shown this session is dropped without an event; a repeatable one replaces its old entry `[code]`.
 
 ## Evidence
 

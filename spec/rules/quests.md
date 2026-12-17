@@ -565,7 +565,7 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
 | `+0x00` | `ID` | `u32` | Message ID (sent on wire in S2C `0x0757`, chained by `communicatorMessagesIdNext`). |
 | `+0x04` | `localizedTextIdMessage` | `u32` | Portrait/Datachron speech text (`LocalizedText.tbl`). |
 | `+0x08` | `delay` | `u32` | Delay in **milliseconds** queued in `DAT_140c7cd28` (`FUN_14043bd20`, ticked by `FUN_14043b1b0`) before the call fires (`>0` on 1,148 rows) `[code][table]`. |
-| `+0x0c` | `flags` | `u32` | **`0x01` = Server-Triggered Only** (2,031 rows; client auto-scan `FUN_14043d3d0` requires `(flags & 0x01) == 0` — 2,074 rows — whereas S2C `0x0757` handler `FUN_14043b7b0` requires `(flags & 0x01) != 0`!). **`0x02` = Repeatable Spam** (420 rows; bypasses per-session seen-spam set `DAT_140c7cc88`). **`0x04` = Priority Spam** (`bPri` arg to `Communicator_ShowSpamMsg`, 31 rows) `[code][table]`. |
+| `+0x0c` | `flags` | `u32` | **`0x01` = Server-Triggered Only** (2,031 rows; the client auto-scan never sees these rows — 2,074 rows have the flag clear — because `FUN_14043add0` leaves them out of its scan indexes, while `FUN_14043d3d0` itself does not read `flags`; whereas S2C `0x0757` handler `FUN_14043b7b0` requires `(flags & 0x01) != 0`!). **`0x02` = Repeatable Spam** (420 rows; bypasses per-session seen-spam set `DAT_140c7cc88`). **`0x04`** (31 rows): not read on the call path; the `bPriority` argument of `Communicator_ShowSpamMsg` is the call record's `+0x3c`, which `FUN_14043cc10` sets to `0` for every row (only the NPC speech path `FUN_14043ba60` sets it to `1`) `[code][table][unproven: meaning of 0x04]`. |
 | `+0x10` | `creatureId` | `u32` | Caller `Creature2.tbl` ID (portrait model, name, and quest giver/receiver validation). |
 | `+0x14` | `worldId` | `u32` | Required current `World.tbl` map ID (`0` = any) `[code]`. |
 | `+0x18` | `worldZoneId` | `u32` | Required `WorldZone.tbl` ID (`0` = any; `FUN_14043d7e0` walks the `parentZoneId` chain so subzones match parent zone triggers!) `[code]`. |
@@ -576,16 +576,24 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
 | `+0x48..0x50` | `factionIdReputation`, `reputationMin`, `reputationMax` | `u32[3]` | Reputation range filter (`0` = any) `[code]`. |
 | `+0x54` | `questIdDelivered` | `u32` | `0` = Spam/VO message; non-zero = `Quest2.tbl` offered or turned in by this call `[code]`. |
 | `+0x58` | `prerequisiteId` | `u32` | `Prerequisite.tbl` ID (`0` = none) `[code]`. |
-| `+0x5c` | `communicatorPortraitPlacementEnum` | `u32` | Portrait framing (`0` default, `1..3` camera presets) `[table]`. |
+| `+0x5c` | `displayDuration` | `u32` | Spam display time in **milliseconds**; `CommunicatorLib.GetMessageLayoutForSpam` returns it as `fDuration` = value * 0.001, falling back to `GameFormula 486` `dataint0` when `0` (`FUN_140757670`) `[code][table]`. |
 | `+0x60` | `communicatorMessagesIdNext` | `u32` | Chained follow-up `CommunicatorMessages.tbl` ID (251 rows), queued automatically via `CommunicatorLib.QueueNextCall(idMsg)` (`FUN_14043be50`) when VO finishes (`Communicator_SpamVOEnded`) `[code][lua]`. |
+| `+0x64` | `communicatorPortraitPlacementEnum` | `u32` | `ePortraitPlacement` of `GetMessageLayoutForSpam` / `GetMessageLayoutForQuest` (`FUN_140757670`, `FUN_1407575a0`) `[code][table]`. |
+| `+0x68` | `communicatorOverlayEnum` | `u32` | `eOverlay` of the same layout tables `[code][table]`. |
+| `+0x6c` | `communicatorBackgroundEnum` | `u32` | `eBackground` of the same layout tables `[code][table]`. |
 
 ### 8.2 Client Auto-Trigger Hooks & `state00..02` (`0..19`) Codes `[code]`
 
-The client automatically runs `FUN_14043d3d0` across candidate `(flags & 0x01) == 0` rows on **four local events** `[code]`:
-1. **Quest state change** (`FUN_1405fb670`, S2C `0x035C`).
+The client automatically runs `FUN_14043d3d0` across candidate `(flags & 0x01) == 0` rows on **five local events** `[code]`. `FUN_14043add0` builds the indexes at load: every row **without** flag 1 is listed under its `worldZoneId` (`DAT_140c7ccb0`), `minLevel` (`DAT_140c7ccd0`), `factionIdReputation` (`DAT_140c7ccf0`) and each of `quest00..02` (`DAT_140c7cd10`); every row with a non-zero `questIdDelivered`, flag 1 or not, is listed under it (`DAT_140c7cd30`, the list the world-ready scan `FUN_14043aff0` walks). The scan `FUN_14043b4e0(mgr, key, index, filter)` looks the key up and, for each listed row, needs the filter's slot 0 to return non-zero, the scan-enabled flag `DAT_140c7cd60` to be set and `FUN_14043d3d0 == 0`; it then schedules a row with a `delay` (`FUN_14043bd20`) or builds and shows it (`FUN_14043cc10`, `FUN_14043bf30`). The filter of the zone and level hooks (vtable `0x140b66f70`, slot 0 `FUN_14001d310`) returns 1.
+1. **Quest state change** (`FUN_1405fb670`, S2C `0x035C`; prunes the pending calls with `FUN_14043c490` first).
 2. **Quest objective progress** (`FUN_1405fb830`, S2C `0x0361`).
-3. **WorldZone change** (`FUN_14043b3f0`, walking ancestor `WorldZone.tbl` IDs).
-4. **Player level / attribute update** (`FUN_14043b4a0`).
+3. **WorldZone change** (`FUN_14043b3f0`): the zone, then each ancestor `WorldZone.tbl` ID, looked up in `DAT_140c7ccb0`.
+4. **Unit level change** (`FUN_14045edd0` -> `FUN_14043b4e0` with key `unit + 0x38`, the new level, in `DAT_140c7ccd0`): only rows whose `minLevel` **equals** the new level are offered.
+5. **Reputation change** (`FUN_1403cae70`): the faction ID in `DAT_140c7ccf0`, with its own filter (vtable `0x140b66f78`, holding the old value) `[unproven: what the filter compares]`.
+
+`FUN_14043d3d0(mgr, row)` returns `0` when the row may play, else the first failing check's code: `1` no row; `2` `worldId` not the current world; `3` `worldZoneId` not the current zone or an ancestor (`FUN_14043d7e0`); `4` no player; `5` `classId`; `6` `raceId`; `7` `factionId`; `8` the reputation of `factionIdReputation` outside `[reputationMin, reputationMax]` (`0` = open) or no such faction; `10` (`0xa`) above `maxLevel`; `9` below `minLevel`; `0xb` a `quest00..02` / `state00..02` pair fails (`FUN_14043d870`); `0xc` `prerequisiteId` fails; `0xd` a row with a `delay` and a `questIdDelivered` that already waits in the delayed list `DAT_140c7cd58`; else the delivery check `FUN_14043d650(mgr, questIdDelivered, creatureId, 0)` (`0` for no quest; `0xe` inactive-tree gate, `0xf`..`0x11` receiver checks, `0x12` / `0x13` giver checks, §8.3). It does **not** read `flags`.
+
+The scan-enabled flag `DAT_140c7cd60` and the world-ready flag `DAT_140c7cd64` are cleared together (one 8-byte store at `0x14043afc8` / `0x14043afda`) by the manager reset `FUN_14043af30`, which the world object's destructor `FUN_1403e3350` calls. `[unproven: whether the world object is destroyed on relog or on a world change]`.
 
 Meanwhile, the server triggers `(flags & 0x01) != 0` rows via **S2C [0x0757-CommunicatorMessage.md](../protocol/0x0757-CommunicatorMessage.md)** (`FUN_14043b7b0`), or pushes an arbitrary `(quest_id, creature_id, localized_text_id)` call via **S2C [0x073A-CommunicatorText.md](../protocol/0x073A-CommunicatorText.md)** (`FUN_14043b880`) `[code]`.
 
@@ -610,13 +618,13 @@ When `questIdDelivered != 0`, `FUN_14043d650(creatureId, questId)` enforces `[co
 - **If quest is active (`Accepted`/`Achieved`)**: requires `(Quest2.flags & 0x10000) != 0` (`IsCommunicatorReceivedFromRec`), `creatureId` in the quest's **receiver** list (`CQuest + 0x88`), and `state == Achieved (2)` (`state != 1`).
 - **If quest is inactive**: requires `creatureId` in the quest's **giver** list (`CQuest + 0x78`), `(Quest2.flags & 0x04) != 0`, and `FUN_140552550(quest, 0xfffffdff) == 0`.
 
-**In-world drop of an already-mentioned quest (`0x14043bfd7`)** `[code][unproven: server consequence]`: `FUN_14043bf30` (the immediate-row path of the [0x0757](../protocol/0x0757-CommunicatorMessage.md) handler `FUN_14043b7b0`, called with `this = 0x140c7cc70`) first calls `FUN_140552fd0(quest)`, which is `1` when the delivered quest is in the **inactive tree** (`CQuestManager + 0x28`: `Botched 4`, `Mentioned 5`, `Abandoned 6`, `Ignored 7`). At `0x14043bfd7` it compares `[this + 0xf4]` (`0x140c7cd64`, set to `1` by `FUN_14043aff0` at `0x14043b192`; `FUN_14043aff0` is called from `FUN_1403e8000`, the world-ready check that sends the client's `0x00F2`, and nothing else writes the flag: it is set at the first world load of a client process and stays set through camp, relog and world changes) with zero; when the quest is inactive **and** the flag is set it jumps to the epilogue `0x14043c18b`: no `FUN_14043c1a0`, no ring, no `Communicator_ShowQuestMsg`, no `0x0360`, nothing logged. (With the flag clear, an inactive quest instead needs `FUN_14054f3a0(quest) != 0`, which is "in the inactive tree and its state is not `7 Ignored`": until that first `0x00F2`, every remembered call that is not `Ignored` rings again, through the auto-scan's zone change while the client loads.) An `Unknown (0)` quest is not in the tree and continues to the delivery checks above.
+**In-world drop of an already-mentioned quest (`0x14043bfd7`)** `[code][unproven: server consequence]`: `FUN_14043bf30` (the immediate-row path of the [0x0757](../protocol/0x0757-CommunicatorMessage.md) handler `FUN_14043b7b0`, called with `this = 0x140c7cc70`) first calls `FUN_140552fd0(quest)`, which is `1` when the delivered quest is in the **inactive tree** (`CQuestManager + 0x28`: `Botched 4`, `Mentioned 5`, `Abandoned 6`, `Ignored 7`). At `0x14043bfd7` it compares `[this + 0xf4]` (`0x140c7cd64`, set to `1` by `FUN_14043aff0` at `0x14043b192`; `FUN_14043aff0` is called from `FUN_1403e8000`, the world-ready check that sends the client's `0x00F2`, and the only other write is the manager reset `FUN_14043af30`, which clears it from the world object's destructor `FUN_1403e3350` (§8.2): it is set at the first world load and stays set until the world object is destroyed `[unproven: whether that happens on camp, relog or a world change]`) with zero; when the quest is inactive **and** the flag is set it jumps to the epilogue `0x14043c18b`: no `FUN_14043c1a0`, no ring, no `Communicator_ShowQuestMsg`, no `0x0360`, nothing logged. (With the flag clear, an inactive quest instead needs `FUN_14054f3a0(quest) != 0`, which is "in the inactive tree and its state is not `7 Ignored`": until that first `0x00F2`, every remembered call that is not `Ignored` rings again, through the auto-scan's zone change while the client loads.) An `Unknown (0)` quest is not in the tree and continues to the delivery checks above.
 - Consequence for the server: a quest that a communicator row delivers (`questIdDelivered`, `NEEDS_MENTION 0x400` quests such as Q4526 / CM 2082, Q5860 / CM 2596) must still be **`Unknown`** on the client when its `0x0757` arrives in world. Mentioning it first (`0x035C state 5`, or `5` in the login/`QuestResync` inactive list) silently cancels the call. The call's own C2S `0x0360` is what makes it `Mentioned`; a server-side mention belongs only after a call that went unanswered (stock client, na-rig69b: the 2.5 s post-`QuestResync` CM 2082 to a Mentioned Q4526 left `Datachron.strCurrentState = NoCalls`).
 - Consequence at login (#395, stock client, 2026-12-07): the first login of a client process rings each remembered (`Mentioned`) call whose `CommunicatorMessages` row still holds, and an unanswered ring ends as the Datachron's red "Missed Call" (`Communicator_EndIncoming` with a non-empty `Quest.GetCallbackList`). Without a quest log at that point a quest is `Unknown` and rings as well, so the log has to reach the client before its zone scan to make any difference. A player silences a call for good with Deny / `Quest:ToggleIgnored` (`0x035E`, state `7`). A server keeps a call the player cannot take silent by telling it `Ignored` in `0x035F` (the client then neither rings it nor lists it: `Datachron:BuildCallbackList` keeps `Mentioned` quests only).
 
 When the call fires (`FUN_14043c1a0`) `[code][lua]`:
 1. If the delivered quest was `Unknown (0)`, the client sets its local state to **`5 (Mentioned)`** (`FUN_1405fbdc0`) **and immediately sends C2S [0x0360-QuestMentioned.md](../protocol/0x0360-QuestMentioned.md) `{ quest_id, mentioned = 1 }`** (`FUN_1405fca00`) so the server records the callback state `[code]`.
-2. Plays incoming call sound `0x3e`, fires `Communicator_ShowQuestMsg(idMsg, creatureId, quest, strText)` and `Communicator_UpdateCallback`, and starts a **60,000 ms** incoming-call ring timer (`DAT_140c7cd6c` in `FUN_14043b1b0`, ringing sound `0x38` every `5,000 ms` until `60 s` elapses -> `Communicator_EndIncoming` + sound `0x92`) `[code]`.
+2. Plays incoming call sound `0x3e`, fires `Communicator_ShowQuestMsg(idMsg, creatureId, quest, strText)` and `Communicator_UpdateCallback`, and, unless the communicator dialog is open, starts a **15 s** incoming-call ring timer (`FUN_14043bf30` stores `15.0f` (`0x41700000`) in `DAT_140c7cd6c`; `FUN_14043b1b0`, called from the world tick `FUN_1403e85d0` with the frame time, counts it down, plays ringing sound `0x38` each time it crosses a multiple of 5 unless `DAT_140c7cd70` is set, and on expiry fires `Communicator_EndIncoming` + sound `0x92`) `[code]`. The frame time is taken to be in seconds `[unproven]`.
 3. Clicking the Datachron button (`CommunicatorLib.CallContact(quest)` `FUN_140757950` / `CallbackLastContact` `FUN_140757980` -> `FUN_14043c700`) opens a **local communicator dialog** (`FUN_140554580`, playing visual effect **`GameFormula.tbl` ID `562` / `0x232` = `14936`**) **without** sending C2S `0x0356 Interact`. Accepting sends `0x035B QuestAccept`; completing sends `0x035D QuestComplete` with **`by_communicator = 1`** `[code][table]`.
 4. Missed or ignored offer calls remain accessible in `Quest:GetCallbackList(bShowOutleveled)` (`FUN_140664880`, backed by `mgr + 0x48`, hiding quests with `conLevel < effectiveLevel - 10` unless `bShowOutleveled` is true) `[code]`.
 
@@ -695,3 +703,49 @@ When the call fires (`FUN_14043c1a0`) `[code][lua]`:
 2. **Party / raid kill & interact credit-sharing radius and rules**, and exact server semantics of `QuestObjective.flags` bits `0x004`, `0x010`, and `0x040` `[unproven]`.
 3. **Server-only `data` IDs on scripted/volume objectives** (`Type 5` when `data != 0`, `Type 22` trigger volume geometries, and `Type 11` server spell/event hooks) `[unproven]`.
 4. **Escort AI splines, ambush spawns, leash radii, and `questShareEnum` values `1` vs `4` vs `6` server distance/auto-share rules** (e.g. what distance triggers `0x0461` `kind=1, code=31` `"too far away"`, and when `kind=3` auto-share is used) `[unproven]`.
+
+## 11. The Quest Direction Manager (`DAT_140c65928`) `[code][table]`
+
+Where a `questDirectionId` points the map and the hint arrow. Quests, challenges, public events, datacubes and path missions all hold such ids; path missions resolve them through `FUN_14056cff0`.
+
+**Build (`FUN_1404873e0` -> `FUN_140487570`, at startup).** A map keyed by `QuestDirection.tbl` `ID`. Key 0 is inserted first, holding an empty object (no row). Each row's object (`FUN_140487c50`) is `{ row, vector<entry*> }`. The entries are `questDirectionEntryId00..15` in column order, up to the first id `QuestDirectionEntry.tbl` lacks. Each entry (`FUN_140487800`) is `{ +0x08 set<zone>, +0x10 set size, +0x20 QuestDirectionEntry row }`. The set holds the entry's `worldZoneId` and every zone below it in the world's zone tree; it is empty when the zone has no node. The zone tree (`world + 0x7158`, map at `+0x7160`) is built by `FUN_1403fc4a0` from every `WorldZone.tbl` row. Each node is `{ +0x08 row, +0x10 parent node, +0x18 children }`, linked under the node of its `parentZoneId`.
+
+Row offsets:
+- `QuestDirection`: `+0x04` `questDirectionFlags`, `+0x08..+0x44` the entry ids, `+0x48` `worldZoneIdExcludedZone`.
+- `QuestDirectionEntry`: `+0x04` `worldLocation2Id`, `+0x08` `worldLocation2IdInactive`, `+0x0c` `worldZoneId`, `+0x10` `questDirectionEntryFlags`, `+0x14` `questDirectionFactionEnum`.
+- `WorldZone`: `+0x18` `worldLocation2IdExit`, `+0x1c` `flags`.
+
+**Lookup (`FUN_14056cff0(mission, id, candidates, count, &exit)`).** Finds the id's object, or returns 0 when the map has no such key. It then calls `FUN_140487e40(object, progress, candidates, count, inactive, no_fallback = 0, &exit)`. Here `progress` is the mission record's progress (vtable `+0x40`), and `inactive` is true unless the mission's state (vtable `+0xd0`) is 3.
+
+**`FUN_140487e40`.** It first clears `exit`. If the object has a row:
+1. **Excluded zone.** If `+0x48` is nonzero and is `world + 0x7150` or a zone above it (`FUN_1403c9450`, which walks `parentZoneId`), the result is the nearest candidate (`FUN_1403f7e50`), or 0 without the player (`world + 0x78`). Nothing else runs.
+2. **Route or goals.** If flags bit 0 is clear, run the route (`FUN_140487f50`); if set, run the goals (`FUN_1404880f0`). A nonzero result is returned.
+3. **Fallback.** If there is no row, or step 2 gave 0, and `no_fallback` is 0, run the fallback (`FUN_1404883b0`).
+
+**Shared rules for route and goals.** Both need the player's unit (`world + 0x6490`).
+- An entry counts only if `questDirectionFactionEnum` passes (`FUN_140487bc0`): 0 any faction, 1 the Exile (167), 2 the Dominion (166), anything else none. The faction is from `world + 0x1bf0`.
+- An entry gives `+0x04`, or `+0x08` when `inactive`.
+- **Next holds the player:** there is a next entry, its flags bit 0 is clear, and the player (`+0x11e0`) is strictly inside its `worldLocation2Id`'s radius (`FUN_140487b40`, squared distances).
+
+**Route (`FUN_140487f50`).** The player's zone is `unit + 0x17e8`. It returns the first entry that:
+- has an empty zone set, or
+- whose set holds the player's zone (`FUN_140487390`), or
+- whose next entry holds the player.
+
+Exception: when the last entry has an empty set and the player's zone (`world + 0x74ec`, `FUN_14043ed60`) has a `worldLocation2IdExit` with a row (`FUN_14024b980`), it gives that exit instead and sets `exit`.
+
+**Goals (`FUN_1404880f0`).** The player's zone is `world + 0x74ec`. It goes through the entries whose bit `i` of `progress` is clear:
+- If the next entry holds the player, that entry is returned at once.
+- Otherwise the entry's location goes on a zoned list (its set holds the player's zone) or an unzoned list (its set is empty).
+
+The result is the nearest of the zoned list, or of the unzoned list when the zoned one is empty.
+
+**Fallback (`FUN_1404883b0`).** It needs the player's unit and the zone node of `world + 0x74ec`. It goes up the zone tree. For each zone whose `worldLocation2IdExit` is nonzero and has a row, it sets `exit`. It returns that exit if the zone's `flags` bit 0 is set, or if the player is not inside its radius; otherwise it remembers the exit and goes on. At the top it returns the nearest candidate if there is one, else the last exit remembered.
+
+**Nearest (`FUN_1403f7e50`).** Only candidates whose `WorldLocation2` row is in the current world (`+0x28`) and phase mask (`+0x30 & world + 0x674c`) count. It takes the smallest `|p - player|² - r²`; strictly less wins, so the first one wins a tie.
+
+**`FUN_14056c320` (path mission locations) around it.**
+- A mission's own `questDirectionId` (`+0x50`), when nonzero, is resolved with no candidates; a nonzero answer is the only location.
+- For each slot, node or datacube: the location becomes the candidate when it is in the world (`FUN_1403f8270`). A nonzero answer is added as is (`FUN_140003460`, no world check); otherwise the location is added when it counted.
+- The function returns nothing without `world + 0x6490`.
+- **[unproven]** The datacube types' `nearest` branch also asks the `CScene` (`world + 0x7248`, vtable `+0x1c8` at the player's position, then `+0x18`). That test decides whether answers that are not exits go out at once and the rest are held back until nothing else was added.

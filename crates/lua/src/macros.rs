@@ -5,12 +5,15 @@
 //! and those whose character name (`+0x50`) is the player's (`world + 0x88`), in id order, each as
 //! `{ nId, strName, strSprite, bIsGlobal, arCommands }` (`FUN_1407469d0`; `arCommands` from `+0x68`).
 //!
+//! `GetMacro(nId)` (`FUN_140746de0`) looks the id up in the same tree (`+0x20`), whatever character the macro
+//! belongs to, and returns that entry, or nil when there is none.
+//!
 //! **PROVISIONAL**: `LocalMacros.xml` is not read yet, so the host gives no macros and the list is the empty one of
 //! a character without the file. The order of `strName` and `strSprite` in the entry is not traced.
 //!
 //! Not yet: the other natives (creating, saving and running macros, the icon list).
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 
 use crate::module::ApiModule;
 use crate::unit::{units, Units};
@@ -36,6 +39,11 @@ impl Units {
         macros.sort_by_key(|m| m.id);
         self.macros = macros;
         self
+    }
+
+    /// The macro with id `id`, for any character (`FUN_140746de0`).
+    pub fn macro_by_id(&self, id: u32) -> Option<&Macro> {
+        self.macros.iter().find(|m| m.id == id)
     }
 
     /// The macros `GetMacrosList` shows `character` (`FUN_140778290`), in id order.
@@ -68,17 +76,38 @@ impl ApiModule for MacrosLib {
                 let character =
                     crate::gamelib::game_info(lua).map(|i| i.character_name.borrow().clone()).unwrap_or_default();
                 for m in u.macros_for(&character) {
-                    let e = lua.create_table()?;
-                    e.set("nId", m.id)?;
-                    e.set("strName", m.name.as_str())?;
-                    e.set("strSprite", m.sprite.as_str())?;
-                    e.set("bIsGlobal", m.global)?;
-                    e.set("arCommands", lua.create_sequence_from(m.commands.iter().map(String::as_str))?)?;
-                    list.raw_push(e)?;
+                    list.raw_push(macro_entry(lua, m)?)?;
                 }
                 Ok(list)
             })?,
         )?;
+        // FUN_140746de0.
+        t.set(
+            "GetMacro",
+            lua.create_function(|lua, id: Value| {
+                let id = match id {
+                    Value::Integer(i) => i as u32,
+                    Value::Number(n) => n as i64 as u32,
+                    _ => 0,
+                };
+                let Some(u) = units(lua) else { return Ok(Value::Nil) };
+                match u.macro_by_id(id) {
+                    Some(m) => Ok(Value::Table(macro_entry(lua, m)?)),
+                    None => Ok(Value::Nil),
+                }
+            })?,
+        )?;
         Ok(t)
     }
+}
+
+/// A macro's entry (`FUN_1407469d0`).
+fn macro_entry(lua: &Lua, m: &Macro) -> mlua::Result<Table> {
+    let e = lua.create_table()?;
+    e.set("nId", m.id)?;
+    e.set("strName", m.name.as_str())?;
+    e.set("strSprite", m.sprite.as_str())?;
+    e.set("bIsGlobal", m.global)?;
+    e.set("arCommands", lua.create_sequence_from(m.commands.iter().map(String::as_str))?)?;
+    Ok(e)
 }

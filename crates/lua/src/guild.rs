@@ -15,16 +15,24 @@
 //! A `Game.Guild` (`FUN_140433470`) holds a guild id; its getters look the guild up each call and return nothing
 //! once it has gone. Methods are registered by `FUN_140695c20`, which also registers `GuildTypeLib`.
 //!
+//! `GuildLib` also has `CanCreate` / `CanInvite` (one native, `FUN_14075c2a0`), `Accept` / `Decline` (0x0490),
+//! `GetCreateCost`, `GetAlternateCreateCost`, `GetMinimumLevel`, `GetPermissions` (`GuildPermission.tbl`),
+//! `GetBannerBackgroundIcons` / `GetBannerForegroundIcons` (`GuildStandardPart.tbl`) and `Create` (0x0481); see the
+//! functions below.
+//!
 //! **PROVISIONAL / not built:** the roster, ranks, bank, perks, event log and the other guild messages (they decode
 //! but are not applied), the guild chat channels `FUN_14057b840` joins, and every method not listed in
 //! `GUILD_NOT_BUILT`'s complement.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use openstar_wire::{AnyMessage, GuildInfo};
+use openstar_wire::{
+    AnyMessage, GuildCharterData, GuildCreate, GuildInfo, GuildInviteRespond, GuildStandard, GuildStandardPartGroup,
+};
 
 use crate::module::ApiModule;
+use crate::money::Money;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// One guild (`CGuild`): the fields the built getters read.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,10 +70,48 @@ impl Guild {
     }
 }
 
+/// A `GuildPermission.tbl` row, as `GuildLib.GetPermissions` reads it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuildPermission {
+    /// `luaVariable` (`+0x10`).
+    pub lua_variable: String,
+    /// `localizedTextIdName` (`+0x04`) as text, "" without one.
+    pub name: String,
+    /// `localizedTextIdDescription` (`+0x08`) as text, "" without one.
+    pub description: String,
+    /// `guildTypeEnumFlags` (`+0x1c`): bit `GuildType_*` set for each type it applies to, 0 for all.
+    pub type_flags: u32,
+    /// `displayIndex` (`+0x20`).
+    pub display_index: u32,
+}
+
+/// The guild tables the natives read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuildTables {
+    /// `GuildPermission.tbl` in row order.
+    pub permissions: Vec<GuildPermission>,
+    /// `GuildStandardPart.tbl`'s `ID`s (`FUN_140202860`).
+    pub standard_parts: std::collections::HashSet<u32>,
+    /// `GuildStandardPart.tbl` in row order, for the banner icon lists.
+    pub standard_part_rows: Vec<GuildStandardPartRow>,
+}
+
+/// A `GuildStandardPart.tbl` row, as `FUN_14075c660` reads it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GuildStandardPartRow {
+    /// `ID` (`+0x00`).
+    pub id: u32,
+    /// `guildStandardPartTypeEnum` (`+0x04`).
+    pub part_type: u32,
+    /// `localizedTextIdName` (`+0x08`) as text.
+    pub name: String,
+}
+
 /// The guild list, in descending id order.
 #[derive(Debug, Clone, Default)]
 pub struct Guilds {
     list: Vec<Guild>,
+    tables: GuildTables,
 }
 
 impl Guilds {
@@ -109,6 +155,12 @@ impl Units {
     /// The guild list.
     pub fn guilds(&self) -> std::cell::Ref<'_, Guilds> {
         self.guilds.borrow()
+    }
+
+    /// The guild tables (`GuildPermission.tbl`, `GuildStandardPart.tbl`).
+    pub fn with_guild_tables(self, tables: GuildTables) -> Units {
+        self.guilds.borrow_mut().tables = tables;
+        self
     }
 
     fn motd_events(&self, ids: &[u64]) {
@@ -308,6 +360,209 @@ fn get_guilds(lua: &Lua) -> mlua::Result<Table> {
 /// `RewardProperty.tbl` row 21, which `GuildLib.CanCreate` reads.
 const GUILD_CREATE: u32 = 21;
 
+/// `GuildLib.GuildType_Guild` / `GuildType_WarParty` / `GuildType_Community`.
+const TYPE_GUILD: u32 = 1;
+const TYPE_WAR_PARTY: u32 = 3;
+const TYPE_COMMUNITY: u32 = 7;
+/// `GameFormula.tbl` rows whose `dataint0` is the minimum level to create a guild (`0x414`) or a war party
+/// (`0x368`), 0 without the row (`FUN_14075d4f0`).
+const GUILD_LEVEL_FORMULA: u32 = 0x414;
+const WAR_PARTY_LEVEL_FORMULA: u32 = 0x368;
+/// `GameFormula.tbl` row whose `dataint01` is a community's alternate creation cost (`FUN_14075d3f0`), 100 without
+/// the row, in account currency 9.
+const COMMUNITY_ALT_COST_FORMULA: u32 = 0x487;
+const MISSING_ALT_COST: u32 = 100;
+const ALT_COST_ACCOUNT_CURRENCY: i32 = 9;
+/// `GameFormula.tbl` rows whose `dataint0` is the creation cost in copper (`FUN_14075d2a0`): a guild's
+/// (`0x2fc`) and a community's (`0x487`), 1 000 000 without the row.
+const GUILD_COST_FORMULA: u32 = 0x2fc;
+const COMMUNITY_COST_FORMULA: u32 = 0x487;
+const MISSING_COST: u32 = 1_000_000;
+
+/// The `LocalizedText` ids `GuildLib.Create` (`FUN_14075bd20`) names the three initial ranks with when the caller
+/// gives none, by guild type; types outside these are refused.
+pub const CREATE_RANK_TEXTS: [(u32, [u32; 3]); 6] = [
+    (1, [0x244ad, 0x38595, 0x38596]),
+    (2, [0x3abbf, 0x3abc0, 0x3abc1]),
+    (3, [0x44b50, 0x44b51, 0x44b52]),
+    (4, [0x4d4b4, 0x4d968, 0x4d4b5]),
+    (5, [0x4d4b4, 0x4d968, 0x4d4b5]),
+    (6, [0x4d4b4, 0x4d968, 0x4d4b5]),
+];
+
+/// `FUN_14075c2a0`, both `CanCreate` and `CanInvite`: whether the integer reward property `GuildCreate` (21) for
+/// object 0 plus the one for the guild type (`FUN_1403abfe0`) is non-zero.
+fn can_create(lua: &Lua, kind: Option<f64>) -> bool {
+    let kind = kind.map_or(0, |k| k as i64 as u32);
+    units(lua).is_some_and(|u| {
+        u.reward_property_int(GUILD_CREATE, 0).wrapping_add(u.reward_property_int(GUILD_CREATE, kind)) != 0
+    })
+}
+
+/// `GuildLib.GetPermissions(eGuildType)` (`FUN_14075c980`): the `GuildPermission.tbl` rows that apply to the type
+/// (`guildTypeEnumFlags` 0 or with bit `eGuildType` set), by `displayIndex` 0 to 31 and then row order, as
+/// `{ strLuaVariable, strName, strDescription }` numbered from 1. The bit is taken modulo 32, as the client's shift
+/// does.
+fn get_permissions(lua: &Lua, kind: u32) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(out) };
+    let guilds = u.guilds();
+    let mut n = 0;
+    for index in 0..32 {
+        for p in guilds.tables.permissions.iter().filter(|p| p.display_index == index) {
+            if p.type_flags != 0 && (p.type_flags >> (kind & 0x1f)) & 1 == 0 {
+                continue;
+            }
+            let e = lua.create_table()?;
+            e.set("strLuaVariable", p.lua_variable.as_str())?;
+            e.set("strName", p.name.as_str())?;
+            e.set("strDescription", p.description.as_str())?;
+            n += 1;
+            out.set(n, e)?;
+        }
+    }
+    Ok(out)
+}
+
+/// `GuildLib.GetCreateCost(eGuildType)` (`FUN_14075d2a0`): a `Game.Money` of credits for a guild or a community,
+/// nil for any other type.
+fn create_cost(lua: &Lua, kind: u32) -> Option<Money> {
+    let row = match kind {
+        TYPE_GUILD => GUILD_COST_FORMULA,
+        TYPE_COMMUNITY => COMMUNITY_COST_FORMULA,
+        _ => return None,
+    };
+    let amount = units(lua).map_or(MISSING_COST, |u| u.formulas().int(row, 0, MISSING_COST));
+    Some(Money::credits(i64::from(amount as i32)))
+}
+
+/// `GuildLib.GetMinimumLevel(eGuildType)` (`FUN_14075d4f0`): the level a guild or a war party needs, nil for any
+/// other type.
+fn minimum_level(lua: &Lua, kind: u32) -> Option<u32> {
+    let row = match kind {
+        TYPE_GUILD => GUILD_LEVEL_FORMULA,
+        TYPE_WAR_PARTY => WAR_PARTY_LEVEL_FORMULA,
+        _ => return None,
+    };
+    Some(units(lua).map_or(0, |u| u.formulas().int(row, 0, 0)))
+}
+
+/// `GuildLib.GetAlternateCreateCost(eGuildType)` (`FUN_14075d3f0`): for a community, a `Game.Money` of account
+/// currency 9 (the userdata `{ amount, 15, 0, 9 }`: money type 15, the group currency, as `Money:account` builds
+/// it); nil for any other type or an amount of 0.
+fn alternate_create_cost(lua: &Lua, kind: u32) -> Option<Money> {
+    if kind != TYPE_COMMUNITY {
+        return None;
+    }
+    let amount =
+        units(lua).map_or(MISSING_ALT_COST, |u| u.formulas().int(COMMUNITY_ALT_COST_FORMULA, 1, MISSING_ALT_COST));
+    (amount != 0).then(|| Money::account(ALT_COST_ACCOUNT_CURRENCY, i64::from(amount as i32)))
+}
+
+/// A number field of a standard part table as `FUN_14069dd00` reads it: `None` when absent, a number or numeric
+/// string as an integer, 0 for anything else. **PROVISIONAL:** that a field of another type reads as 0 rather
+/// than as absent (`FUN_1400fb720` is not traced).
+fn part_field(t: &Table, key: &str) -> mlua::Result<Option<u32>> {
+    Ok(match t.get::<Value>(key)? {
+        Value::Nil => None,
+        Value::Integer(i) => Some(i as i32 as u32),
+        Value::Number(n) => Some(n as i32 as u32),
+        Value::String(s) => {
+            Some(s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i32 as u32))
+        }
+        _ => Some(0),
+    })
+}
+
+/// `FUN_14069dd00`: one layer of a standard (`{ idPart, idColor1, idColor2, idColor3 }`). Zero unless `idPart` names
+/// a `GuildStandardPart.tbl` row (`FUN_140202860`); the colours are read only then. The writer keeps 14 bits of
+/// each.
+fn standard_part(t: Option<&Table>, parts: &std::collections::HashSet<u32>) -> mlua::Result<GuildStandardPartGroup> {
+    let mut g = GuildStandardPartGroup::default();
+    let Some(t) = t else { return Ok(g) };
+    let Some(part) = part_field(t, "idPart")? else { return Ok(g) };
+    if !parts.contains(&part) {
+        return Ok(g);
+    }
+    let bits = |v: u32| (v & 0x3fff) as u16;
+    g.part_id = bits(part);
+    g.dye_ramp_1 = bits(part_field(t, "idColor1")?.unwrap_or(0));
+    g.dye_ramp_2 = bits(part_field(t, "idColor2")?.unwrap_or(0));
+    g.dye_ramp_3 = bits(part_field(t, "idColor3")?.unwrap_or(0));
+    Ok(g)
+}
+
+/// `FUN_14069d750`: a standard from `{ tBackgroundIcon, tForegroundIcon, tScanLines }`.
+fn standard(t: &Table, parts: &std::collections::HashSet<u32>) -> mlua::Result<GuildStandard> {
+    let layer = |key: &str| -> mlua::Result<GuildStandardPartGroup> {
+        match t.get::<Value>(key)? {
+            Value::Table(l) => standard_part(Some(&l), parts),
+            _ => standard_part(None, parts),
+        }
+    };
+    Ok(GuildStandard {
+        background_icon: layer("tBackgroundIcon")?,
+        foreground_icon: layer("tForegroundIcon")?,
+        scan_lines: layer("tScanLines")?,
+    })
+}
+
+/// `GuildLib.Create(strName, eGuildType[, strMaster[, strCouncil[, strMember[, bAlternate | tStandard]]]])`
+/// (`FUN_14075bd20`). Only types 1 to 6 are taken (a community is not created here). A missing rank name is the
+/// type's text ([`CREATE_RANK_TEXTS`]). The sixth argument is the alternate-cost flag when a boolean and the
+/// standard when a table. `FUN_140584490` then fires `GuildResult(nil, strName, 0, 3)` for an empty name, else
+/// sends 0x0481. Its registrar is the player's interaction unit (`world + 0x6640`) when the interaction
+/// (`world + 0x6644`) is `0x46` for a guild, `0x47` for a war party or `0x54` for a community, else 0.
+/// **PROVISIONAL:** no interaction is tracked yet, so the registrar is always 0.
+fn create(lua: &Lua, args: mlua::MultiValue) -> mlua::Result<()> {
+    let args: Vec<Value> = args.into_iter().collect();
+    let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Nil);
+    let name: mlua::LuaString = mlua::FromLua::from_lua(arg(0), lua)?;
+    let name = name.to_string_lossy();
+    let kind: f64 = mlua::FromLua::from_lua(arg(1), lua)?;
+    let kind = kind as i64 as i32;
+    let Some(&(_, texts)) = CREATE_RANK_TEXTS.iter().find(|(t, _)| i64::from(*t) == i64::from(kind)) else {
+        return Ok(());
+    };
+    let Some(u) = units(lua) else { return Ok(()) };
+    let mut ranks = [String::new(), String::new(), String::new()];
+    for (i, rank) in ranks.iter_mut().enumerate() {
+        *rank = match arg(2 + i) {
+            Value::Nil => u.ui_texts.get(&texts[i]).cloned().unwrap_or_default(),
+            v => <mlua::LuaString as mlua::FromLua>::from_lua(v, lua)?.to_string_lossy(),
+        };
+    }
+    let (alternate, standard) = match arg(5) {
+        Value::Boolean(b) => (b, GuildStandard::default()),
+        Value::Table(t) => (false, standard(&t, &u.guilds().tables.standard_parts)?),
+        _ => (false, GuildStandard::default()),
+    };
+    if name.is_empty() {
+        u.fire(
+            "GuildResult",
+            vec![EventArg::Nil, EventArg::Str(name), EventArg::Int(0), EventArg::Int(RESULT_INVALID_NAME)],
+        );
+        return Ok(());
+    }
+    let [master, council, member] = ranks;
+    u.push_request(ClientRequest::GuildCreate(GuildCreate {
+        registrar_unit_id: 0,
+        charter: GuildCharterData {
+            guild_type: kind as u8,
+            name: name.as_str().into(),
+            master_rank_name: master.as_str().into(),
+            council_rank_name: council.as_str().into(),
+            member_rank_name: member.as_str().into(),
+            standard,
+            use_alternate_cost: alternate,
+        },
+    }));
+    Ok(())
+}
+
+/// `GuildLib.GuildResult_*` 3, which `FUN_140584490` raises for an empty name.
+const RESULT_INVALID_NAME: i64 = 3;
+
 /// `GuildLib` (preloaded).
 pub struct GuildLib;
 
@@ -327,19 +582,55 @@ impl ApiModule for GuildLib {
         // `0x14075c270`: whether a guild invite is pending (`DAT_140c7de28`, the inviting guild's id, which 0x0491
         // GuildInviteNotify sets and the static setup `FUN_140581260` zeroes). 0x0491 is not handled yet, so none is.
         t.set("IsLoading", lua.create_function(|_, ()| Ok(false))?)?;
-        // FUN_14075c2a0: `CanCreate(eGuildType)`, whether the integer reward property `GuildCreate` (21) for object
-        // 0 plus the one for the guild type (`FUN_1403abfe0`) is non-zero.
+        // FUN_14075c2a0 is registered as both `CanCreate` and `CanInvite` (the catalogue's function table).
+        t.set("CanCreate", lua.create_function(|lua, kind: Option<f64>| Ok(can_create(lua, kind)))?)?;
+        t.set("CanInvite", lua.create_function(|lua, kind: Option<f64>| Ok(can_create(lua, kind)))?)?;
+        // FUN_14075bcc0 / FUN_14075bcf0: 0x0490 accepting or declining the pending invite. The client sends it
+        // whether or not one is pending.
         t.set(
-            "CanCreate",
-            lua.create_function(|lua, kind: Option<f64>| {
-                let kind = kind.map_or(0, |k| k as i64 as u32);
-                Ok(units(lua).is_some_and(|u| {
-                    u.reward_property_int(GUILD_CREATE, 0).wrapping_add(u.reward_property_int(GUILD_CREATE, kind)) != 0
-                }))
+            "Accept",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.push_request(ClientRequest::GuildInviteRespond(GuildInviteRespond { accepted: true }));
+                }
+                Ok(())
             })?,
         )?;
+        t.set(
+            "Decline",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.push_request(ClientRequest::GuildInviteRespond(GuildInviteRespond { accepted: false }));
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set("GetCreateCost", lua.create_function(|lua, kind: f64| Ok(create_cost(lua, kind as i64 as u32)))?)?;
+        t.set("GetMinimumLevel", lua.create_function(|lua, kind: f64| Ok(minimum_level(lua, kind as i64 as u32)))?)?;
+        t.set(
+            "GetAlternateCreateCost",
+            lua.create_function(|lua, kind: f64| Ok(alternate_create_cost(lua, kind as i64 as u32)))?,
+        )?;
+        t.set("GetPermissions", lua.create_function(|lua, kind: f64| get_permissions(lua, kind as i64 as u32))?)?;
+        t.set("Create", lua.create_function(create)?)?;
+        // 0x14075c960 / 0x14075c970 -> FUN_14075c660(L, 3 / 4).
+        t.set("GetBannerBackgroundIcons", lua.create_function(|lua, ()| banner_parts(lua, 3))?)?;
+        t.set("GetBannerForegroundIcons", lua.create_function(|lua, ()| banner_parts(lua, 4))?)?;
         Ok(t)
     }
+}
+
+/// `FUN_14075c660`: `{ idBannerPart, strName }` for each `GuildStandardPart.tbl` row of `part_type`, in row order.
+fn banner_parts(lua: &Lua, part_type: u32) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(list) };
+    for r in u.guilds().tables.standard_part_rows.iter().filter(|r| r.part_type == part_type) {
+        let e = lua.create_table()?;
+        e.set("idBannerPart", r.id)?;
+        e.set("strName", r.name.as_str())?;
+        list.raw_push(e)?;
+    }
+    Ok(list)
 }
 
 /// `GuildTypeLib` (`FUN_140695c20`): `is(value)`, whether `value` is a `Game.Guild` (`FUN_140695a60`).

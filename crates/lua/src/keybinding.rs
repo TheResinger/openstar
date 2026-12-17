@@ -192,17 +192,69 @@ pub struct KeyBindings {
     /// The owners (0 the account, else a character id) of the keysets 0x056F has delivered (world `+0x7920`).
     delivered: RefCell<HashSet<u64>>,
     /// The manager's `+0x5c`, set by `PauseGameActionInput`.
-    paused: Cell<bool>,
+    pub(crate) paused: Cell<bool>,
+    /// Each slot's event type and context condition, by action name (lower case) like `actions`.
+    pub(crate) slot_info: HashMap<String, Vec<SlotInfo>>,
+    /// The manager's key and action state (`spec/rules/key-bindings.md` §6).
+    pub(crate) input: RefCell<crate::input_dispatch::InputState>,
 }
+
+/// What a binding slot reacts to besides its key: `EventType`, and the context mask and value it needs
+/// (`MouseOverInteractive`, `MouseOverHostile`, `AutomaticMouseMode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SlotInfo {
+    pub event: EventType,
+    pub mask: u32,
+    pub value: u32,
+}
+
+/// A binding's event type: the index into the client's table at `0x140b52e00` (`spec/rules/key-bindings.md` §6.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum EventType {
+    /// Down on the press, up on the release.
+    #[default]
+    Raw = 0,
+    /// Down on a single press; no up.
+    Click = 1,
+    /// Down on a single press, up on the release.
+    Hold = 2,
+    /// Down on a press within `input.doubleClickTime` of the last; no up.
+    DoubleClick = 3,
+    /// Down on a double press, up on the release.
+    DoubleHold = 4,
+    /// Down on a third quick press; no release.
+    Rapid = 5,
+}
+
+impl EventType {
+    /// `EventType` in an input map; unknown names read as `Raw` (PROVISIONAL: the parser was not traced).
+    pub fn parse(s: &str) -> EventType {
+        match s {
+            "Click" => EventType::Click,
+            "Hold" => EventType::Hold,
+            "DoubleClick" => EventType::DoubleClick,
+            "DoubleHold" => EventType::DoubleHold,
+            "Rapid" => EventType::Rapid,
+            _ => EventType::Raw,
+        }
+    }
+}
+
+/// The context bits a binding can ask for. PROVISIONAL: our own bits; the client's are not traced.
+pub(crate) const CONTEXT_MOUSE_OVER_INTERACTIVE: u32 = 1;
+pub(crate) const CONTEXT_MOUSE_OVER_HOSTILE: u32 = 2;
+pub(crate) const CONTEXT_AUTOMATIC_MOUSE_MODE: u32 = 4;
 
 impl KeyBindings {
     /// The bindings of an `InputMap_*.xml`.
     pub fn from_input_map(xml: &str, texts: KeyTexts) -> Result<KeyBindings, roxmltree::Error> {
         let doc = roxmltree::Document::parse(xml)?;
         let mut actions = HashMap::new();
+        let mut slot_info = HashMap::new();
         for input in doc.root_element().children().filter(|n| n.has_tag_name("Input")) {
             let Some(name) = input.attribute("Name") else { continue };
             let mut slots: Vec<Key> = Vec::new();
+            let mut infos: Vec<SlotInfo> = Vec::new();
             for (i, key) in input.children().filter(|n| n.has_tag_name("Key")).enumerate() {
                 let slot = key.attribute("Order").and_then(|o| o.parse().ok()).unwrap_or(i);
                 let device = match key.attribute("Device") {
@@ -214,12 +266,29 @@ impl KeyBindings {
                 let modifiers = key.attribute("MetaKeys").map_or(0, modifier_bits);
                 if slots.len() <= slot {
                     slots.resize(slot + 1, Key::default());
+                    infos.resize(slot + 1, SlotInfo::default());
                 }
                 slots[slot] = Key { device, code, modifiers };
+                let event = key.attribute("EventType").map(EventType::parse).unwrap_or_default();
+                let mut info = SlotInfo { event, ..Default::default() };
+                for (attr, bit) in [
+                    ("MouseOverInteractive", CONTEXT_MOUSE_OVER_INTERACTIVE),
+                    ("MouseOverHostile", CONTEXT_MOUSE_OVER_HOSTILE),
+                    ("AutomaticMouseMode", CONTEXT_AUTOMATIC_MOUSE_MODE),
+                ] {
+                    if let Some(v) = key.attribute(attr) {
+                        info.mask |= bit;
+                        if v.eq_ignore_ascii_case("True") {
+                            info.value |= bit;
+                        }
+                    }
+                }
+                infos[slot] = info;
             }
             actions.insert(name.to_lowercase(), slots);
+            slot_info.insert(name.to_lowercase(), infos);
         }
-        Ok(KeyBindings { actions, texts, ..Default::default() })
+        Ok(KeyBindings { actions, texts, slot_info, ..Default::default() })
     }
 
     /// Slot `slot` of the action named `name`, if the action exists (a missing slot is unbound).
@@ -298,6 +367,11 @@ impl KeyBindings {
 }
 
 impl Units {
+    /// The input manager's bindings and dispatch state.
+    pub fn key_bindings(&self) -> &KeyBindings {
+        &self.key_bindings
+    }
+
     /// Adds the input actions' key bindings.
     pub fn with_key_bindings(mut self, bindings: KeyBindings) -> Units {
         self.key_bindings = bindings;
