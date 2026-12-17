@@ -942,6 +942,7 @@ pub enum AnyMessage {
     WhoResponse(WhoResponse),
     ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup),
     AccountEntitlements(AccountEntitlements),
+    AccountPrivilegeRestrictionUpdate(AccountPrivilegeRestrictionUpdate),
     AccountSupportTicketResult(AccountSupportTicketResult),
     AccountWalletUpdate(AccountWalletUpdate),
     CharacterGenericUnlockList(CharacterGenericUnlockList),
@@ -1887,6 +1888,7 @@ impl AnyMessage {
             WhoResponse::OPCODE => Self::WhoResponse(WhoResponse::decode(&mut r)?),
             ZoneMapUpdateHexGroup::OPCODE => Self::ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup::decode(&mut r)?),
             AccountEntitlements::OPCODE => Self::AccountEntitlements(AccountEntitlements::decode(&mut r)?),
+            AccountPrivilegeRestrictionUpdate::OPCODE => Self::AccountPrivilegeRestrictionUpdate(AccountPrivilegeRestrictionUpdate::decode(&mut r)?),
             AccountSupportTicketResult::OPCODE => Self::AccountSupportTicketResult(AccountSupportTicketResult::decode(&mut r)?),
             AccountWalletUpdate::OPCODE => Self::AccountWalletUpdate(AccountWalletUpdate::decode(&mut r)?),
             CharacterGenericUnlockList::OPCODE => Self::CharacterGenericUnlockList(CharacterGenericUnlockList::decode(&mut r)?),
@@ -2833,6 +2835,7 @@ impl AnyMessage {
             Self::WhoResponse(_) => WhoResponse::OPCODE,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::OPCODE,
             Self::AccountEntitlements(_) => AccountEntitlements::OPCODE,
+            Self::AccountPrivilegeRestrictionUpdate(_) => AccountPrivilegeRestrictionUpdate::OPCODE,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::OPCODE,
             Self::AccountWalletUpdate(_) => AccountWalletUpdate::OPCODE,
             Self::CharacterGenericUnlockList(_) => CharacterGenericUnlockList::OPCODE,
@@ -3776,6 +3779,7 @@ impl AnyMessage {
             Self::WhoResponse(_) => WhoResponse::NAME,
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::NAME,
             Self::AccountEntitlements(_) => AccountEntitlements::NAME,
+            Self::AccountPrivilegeRestrictionUpdate(_) => AccountPrivilegeRestrictionUpdate::NAME,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::NAME,
             Self::AccountWalletUpdate(_) => AccountWalletUpdate::NAME,
             Self::CharacterGenericUnlockList(_) => CharacterGenericUnlockList::NAME,
@@ -4720,6 +4724,7 @@ impl AnyMessage {
             Self::WhoResponse(m) => m.encode(&mut w)?,
             Self::ZoneMapUpdateHexGroup(m) => m.encode(&mut w)?,
             Self::AccountEntitlements(m) => m.encode(&mut w)?,
+            Self::AccountPrivilegeRestrictionUpdate(m) => m.encode(&mut w)?,
             Self::AccountSupportTicketResult(m) => m.encode(&mut w)?,
             Self::AccountWalletUpdate(m) => m.encode(&mut w)?,
             Self::CharacterGenericUnlockList(m) => m.encode(&mut w)?,
@@ -10319,6 +10324,12 @@ impl From<ZoneMapUpdateHexGroup> for AnyMessage {
 impl From<AccountEntitlements> for AnyMessage {
     fn from(m: AccountEntitlements) -> Self {
         Self::AccountEntitlements(m)
+    }
+}
+
+impl From<AccountPrivilegeRestrictionUpdate> for AnyMessage {
+    fn from(m: AccountPrivilegeRestrictionUpdate) -> Self {
+        Self::AccountPrivilegeRestrictionUpdate(m)
     }
 }
 

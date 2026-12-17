@@ -1611,6 +1611,11 @@ fn roundtrip_0968_account_entitlements() {
 }
 
 #[test]
+fn roundtrip_0971_account_privilege_restriction_update() {
+    roundtrip::<AccountPrivilegeRestrictionUpdate>();
+}
+
+#[test]
 fn roundtrip_0972_account_support_ticket_result() {
     roundtrip::<AccountSupportTicketResult>();
 }
