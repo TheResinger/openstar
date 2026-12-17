@@ -59,6 +59,7 @@ pub mod challenge;
 pub mod credd;
 pub mod contracts;
 pub mod crafting;
+pub mod runecrafting;
 pub mod tradeskill;
 pub mod datacube;
 pub mod galactic_archive;
