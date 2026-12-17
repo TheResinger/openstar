@@ -1,6 +1,6 @@
 //! The profession manager (0x0856, 0x0860, 0x085F, 0x085E, 0x0861, 0x0854, 0x0853) and the `CraftingLib` natives
-//! built on it: `GetKnownTradeskills`, `GetTradeskillInfo`, `GetSchematicInfo`, `GetCurrentCraft`,
-//! `LearnTradeskill`, `CraftItem`.
+//! built on it: `GetKnownTradeskills`, `GetTradeskillInfo`, `GetSchematicInfo`, `GetSchematicList`,
+//! `GetCurrentCraft`, `LearnTradeskill`, `CraftItem`.
 
 use std::rc::Rc;
 
@@ -400,4 +400,90 @@ fn a_schematic_argument_may_be_its_item() {
     assert_eq!(eval(&rt, "return CraftingLib.GetSchematicInfo(Item.GetDataFromId(800))"), "MultiValue([Nil])");
     assert!(rt.eval("t", "require('CraftingLib').GetSchematicInfo({})").is_err());
     drop(units);
+}
+
+/// A one-use schematic taught by item 700, and the Stew (503) at a higher power level than the Soup.
+fn list_setup() -> (Rc<Units>, LuaRuntime) {
+    let mut t = tables();
+    let one_use = SchematicRow {
+        tradeskill: COOKING,
+        output: 502,
+        tier: 1,
+        flags: 4,
+        materials: [700, 0, 0, 0, 0],
+        costs: [1, 0, 0, 0, 0],
+        ..SchematicRow::default()
+    };
+    t.index_schematics([(ONE_USE, one_use)]);
+    let mut d = items();
+    d.items.get_mut(&503).unwrap().power_level = 50;
+    d.items.get_mut(&500).unwrap().category = 7;
+    let tables = CraftingTables { tradeskill: t, ..Default::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_crafting_tables(tables));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(d));
+    rt.register(CraftingLib).unwrap();
+    rt.register(openstar_lua::ItemLib).unwrap();
+    (units, rt)
+}
+
+const ONE_USE: u32 = 104;
+
+#[test]
+fn the_schematic_list_is_the_professions_top_level_schematics_sorted() {
+    let (units, rt) = list_setup();
+    // No profession: an empty list.
+    assert_eq!(eval(&rt, &format!("return #CraftingLib.GetSchematicList({COOKING})")), "MultiValue([Integer(0)])");
+    load(&units, 300);
+    // Known: Root and Tier2 (Hidden is a child). The higher power level first.
+    let r = eval(
+        &rt,
+        &format!(
+            "local l = CraftingLib.GetSchematicList({COOKING}) \
+             return #l, l[1].nSchematicId, l[1].strName, l[1].eTier, l[1].bIsKnown, l[2].nSchematicId, \
+             #l[2].tSubRecipes, l[2].tSubRecipes[1].nSchematicId, l[2].tSubRecipes[1].bIsKnown, l[2].bIsOneUse, l[2].bIsUniversal"
+        ),
+    );
+    assert_eq!(
+        r,
+        format!(
+            "MultiValue([Integer(2), Integer({TIER2}), String(\"Stew\"), Integer(2), Boolean(true), Integer({ROOT}), \
+             Integer(1), Integer({HIDDEN}), Boolean(true), Boolean(false), Boolean(false)])"
+        )
+    );
+    // The tier and category filters.
+    let ids = |args: &str| {
+        let list = format!("CraftingLib.GetSchematicList({args})");
+        eval(&rt, &format!("local r = {{}} for _, e in ipairs({list}) do r[#r + 1] = e.nSchematicId end return table.concat(r, ',')"))
+    };
+    assert_eq!(ids(&format!("{COOKING}, nil, 1")), format!("MultiValue([String(\"{ROOT}\")])"));
+    assert_eq!(ids(&format!("{COOKING}, 7")), format!("MultiValue([String(\"{ROOT}\")])"));
+    // Holding the one-use schematic's item adds it.
+    add_item(&units, 1, 700, 1, 1);
+    assert_eq!(ids(&format!("{COOKING}")), format!("MultiValue([String(\"{TIER2},{ROOT},{ONE_USE}\")])"));
+}
+
+#[test]
+fn the_whole_schematic_list_takes_every_top_level_schematic_and_sub_recipe() {
+    let (units, rt) = list_setup();
+    // Tier 1 only: Tier2 stays out of the known list, but the whole list has it.
+    load(&units, 10);
+    let r = eval(
+        &rt,
+        &format!(
+            "local l = CraftingLib.GetSchematicList({COOKING}, nil, nil, true) \
+             local root = l[2] \
+             return #l, l[1].nSchematicId, root.nSchematicId, #root.tSubRecipes, root.tSubRecipes[2].nSchematicId, \
+             root.tSubRecipes[2].strName, root.tSubRecipes[2].bIsKnown, l[3].nSchematicId, l[3].bIsKnown"
+        ),
+    );
+    assert_eq!(
+        r,
+        format!(
+            "MultiValue([Integer(3), Integer({TIER2}), Integer({ROOT}), Integer(2), Integer({OPEN}), \
+             String(\"Cold Soup\"), Boolean(false), Integer({ONE_USE}), Boolean(false)])"
+        )
+    );
+    assert_eq!(eval(&rt, &format!("return #CraftingLib.GetSchematicList({COOKING})")), "MultiValue([Integer(1)])");
 }

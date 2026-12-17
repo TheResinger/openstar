@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 778 of 1006 library natives built; 647 of the 730 the stock addons name.
+**Coverage:** 779 of 1006 library natives built; 648 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -26,7 +26,6 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
 | `CraftingLib.GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
 | `CraftingLib.GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
-| `CraftingLib.GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
 | `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
 | `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
 | `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
@@ -70,6 +69,7 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
 | `HousingLib.GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
 | `HousingLib.GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
+| `HousingLib.GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
 
 ---
 
@@ -465,7 +465,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
 | [ ] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 
-### CraftingLib  (24/39 built)
+### CraftingLib  (25/39 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -473,7 +473,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetTradeskillInfo` | `FUN_140592910` | 17 | CraftingGrid, CraftingResume, CraftingSummaryScreen, MiniMap, TradeskillTrainer, Tradeskills |
 | [x] | `GetTradeskillTierXp` | `FUN_140593cb0` |  |  |
 | [x] | `LearnTradeskill` | `FUN_140593db0` | 2 | TradeskillTrainer |
-| [ ] | `GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
+| [x] | `GetSchematicList` | `FUN_1405940b0` | 2 | Tradeskills |
 | [x] | `GetRunecraftingSchematicFilters` | `FUN_140594980` | 2 | Runecrafting |
 | [x] | `GetRuneSetSchematicFilters` | `FUN_140595cb0` | 1 | Runecrafting |
 | [x] | `GetRunecraftingSchematicList` | `FUN_140596fb0` | 1 | Runecrafting |

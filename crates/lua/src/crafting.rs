@@ -27,6 +27,15 @@
 //!   `GetRelearnCooldown()` (`FUN_140593ec0`).
 //! - `LearnTradeskill(idLearn, idDrop)` (`FUN_140593db0`): sends 0x0857 unless that profession is active.
 //! - `GetSchematicInfo(id)` (`FUN_140599010`) with the coordinate block (`FUN_14059e9a0`).
+//! - `GetSchematicList(eTradeskill, eItemCategory, eTier, bAll)` (`FUN_1405940b0`): an empty list unless the
+//!   tradeskill has a profession. The candidates are the top-level schematics (`tradeskillSchematic2IdParent` 0,
+//!   `+0x4c`) of the tradeskill with a non-zero `tier` (`+0x1c`), equal to `eTier` when that is not 0, whose output
+//!   item exists and, when `eItemCategory` is not 0, is of that category (record `+0x148`; `FUN_14059e900`). With
+//!   `bAll` they come from the whole table; without it, from the profession's known list in the order learned,
+//!   then from the one-use schematics of each inventory item in slot order (`FUN_1403d6710` over world `+0xb8`, the
+//!   database's `+0xB0`), in both cases only those whose `tier` is at most the profession's (0 while inactive). They
+//!   are sorted (`LAB_14059df50`, [`crate::runecrafting::schematic_order`]) and each is `FUN_14059e000(p, t,
+//!   bAll)`'s entry: the sub-recipes are every child with `bAll`, else the known ones.
 //! - `GetCurrentCraft()` (`FUN_14059b2f0`) with the coordinate block (`FUN_1405a0050`).
 //! - `GetAvailablePowerCores(id)` (`FUN_14059c630`): the power cores a circuit board schematic takes, held and in
 //!   the supply satchel.
@@ -172,6 +181,7 @@ impl ApiModule for CraftingLib {
             lua.create_function(|lua, args: MultiValue| available_power_cores(lua, schematic_arg(lua, args.front())?))?,
         )?;
         t.set("GetCurrentCraft", lua.create_function(|lua, _: MultiValue| current_craft(lua))?)?;
+        t.set("GetSchematicList", lua.create_function(|lua, args: MultiValue| schematic_list(lua, &args))?)?;
         t.set(
             "CraftItem",
             lua.create_function(|lua, args: MultiValue| {
@@ -378,6 +388,48 @@ const TRADESKILL_RUNECRAFTING: u32 = 22;
 const TRADESKILL_CIRCUIT: u32 = 4;
 /// `Tradeskill.flags` bit 3: coordinate crafting.
 const TRADESKILL_COORDINATE: u32 = 8;
+
+/// `FUN_1405940b0`: `CraftingLib.GetSchematicList(eTradeskill, eItemCategory, eTier, bAll)`.
+/// PROVISIONAL: with `bAll` the client walks `TradeskillSchematic2.tbl` in table order, taken here as the schematics
+/// the database keeps in id order (the rows the loader drops are missing); equal entries keep that order, where the
+/// client's sort does not promise one.
+fn schematic_list(lua: &Lua, args: &MultiValue) -> mlua::Result<Table> {
+    let arg = |i: usize| args.get(i).map_or(0, to_u32);
+    let (tradeskill, category, tier) = (arg(0), arg(1), arg(2));
+    let all = !matches!(args.get(3), None | Some(Value::Nil) | Some(Value::Boolean(false)));
+    let list = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(list) };
+    let Some(prof) = u.profession(tradeskill) else { return Ok(list) };
+    let tables = u.tradeskill_tables();
+    let d = crate::item::data(lua);
+    let prof_tier = if prof.active { prof.tier } else { 0 };
+    // FUN_14059e900, after the tradeskill and parent checks.
+    let pick = |id: u32, capped: bool| -> Option<(u32, crate::tradeskill::SchematicRow, crate::item::ItemDef)> {
+        let row = *tables.schematics.get(&id)?;
+        if row.tradeskill != tradeskill || row.parent != 0 || (capped && row.tier > prof_tier) {
+            return None;
+        }
+        if row.tier == 0 || (tier != 0 && row.tier != tier) {
+            return None;
+        }
+        let item = d.items.get(&row.output)?;
+        (category == 0 || item.category == category).then(|| (id, row, item.clone()))
+    };
+    let mut rows: Vec<(u32, crate::tradeskill::SchematicRow, crate::item::ItemDef)> = if all {
+        let mut ids: Vec<u32> = tables.schematics.keys().copied().collect();
+        ids.sort_unstable();
+        ids.into_iter().filter_map(|id| pick(id, false)).collect()
+    } else {
+        let held = u.items().into_iter().filter(|i| i.location == INVENTORY_LOCATION);
+        let one_use = held.flat_map(|i| tables.one_use.get(&i.item_id).cloned().unwrap_or_default());
+        prof.known.iter().copied().chain(one_use).filter_map(|id| pick(id, true)).collect()
+    };
+    rows.sort_by(|a, b| crate::runecrafting::schematic_order(&u, (&a.1, &a.2), (&b.1, &b.2)));
+    for (id, row, item) in &rows {
+        list.raw_push(crate::runecrafting::schematic_entry(lua, &u, *id, row, item, all)?)?;
+    }
+    Ok(list)
+}
 
 /// `FUN_140599010`: `CraftingLib.GetSchematicInfo(id)`.
 fn schematic_info(lua: &Lua, id: u32) -> mlua::Result<Option<Table>> {
