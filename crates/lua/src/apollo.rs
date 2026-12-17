@@ -6,7 +6,8 @@
 //! key-state functions the Util and PreGame addons call, plus the window
 //! functions (`LoadForm`, `GetMouse`, `GetScreenSize`, ...) in
 //! [`crate::window`], which need a window tree attached
-//! ([`LuaRuntime::attach_ui`](crate::LuaRuntime::attach_ui)).
+//! ([`LuaRuntime::attach_ui`](crate::LuaRuntime::attach_ui)), `ParseInput` (`FUN_14011b630`: the slash-command
+//! routine of [`crate::chat`], returning its answer) and `SetNavTextAnchor` ([`NavTextAnchor`]).
 //! Behaviour not confirmed by decompilation is marked **PROVISIONAL**.
 
 use std::cell::RefCell;
@@ -396,6 +397,21 @@ impl ApiModule for Apollo {
             })?,
         )?;
         t.set("NoOp", lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;
+        // FUN_14011b630: argument 1 as a string when present (`FUN_140056bb0`), run as a slash command
+        // (`FUN_14011b780`, `crate::chat::run_command`); returns its answer, always one string.
+        t.set(
+            "ParseInput",
+            lua.create_function(|lua, text: Value| Ok(crate::chat::run_command(lua, &string_arg(lua, text))))?,
+        )?;
+        // FUN_14011be80: stores the environment's nav text anchor ([`NavTextAnchor`]); returns nothing.
+        t.set(
+            "SetNavTextAnchor",
+            lua.create_function(|lua, (x, x_flag, y, y_flag): (Value, Value, Value, Value)| {
+                let anchor = NavTextAnchor::new(int_arg(&x), truthy(&x_flag), int_arg(&y), truthy(&y_flag));
+                host(lua).nav_text_anchor.set(Some(anchor));
+                Ok(())
+            })?,
+        )?;
 
         // --- windows ---
         crate::window::install_apollo(lua, &t)?;
@@ -475,6 +491,61 @@ fn addon_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
     t.set("fLongestCall", stats.longest_call.as_secs_f64())?;
     t.set("fCallTimePerFrame", stats.call_time_per_frame.as_secs_f64())?;
     Ok(Value::Table(t))
+}
+
+/// The anchor `Apollo.SetNavTextAnchor(nX, bX, nY, bY)` (`FUN_14011be80`) stores on the calling environment's UI
+/// context (`+0xb80..+0xbd0`, the context whose Lua state is the caller's; one per [`crate::LuaRuntime`] here): the
+/// points all 0.0 (`DAT_140a1eb08`), the offsets `{ left = nX, top = nY, right = nX, bottom = nY }`, and the flags
+/// [`NavTextAnchor::X_FLAG`] for a truthy `bX` and [`NavTextAnchor::Y_FLAG`] for a truthy `bY`.
+///
+/// **PROVISIONAL:** what reads the nav text anchor is not traced; nothing in Openstar reads it yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NavTextAnchor {
+    /// Left, top, right, bottom points.
+    pub points: [f32; 4],
+    /// Left, top, right, bottom offsets.
+    pub offsets: [i32; 4],
+    pub flags: u32,
+}
+
+impl NavTextAnchor {
+    /// Set for a truthy argument 2.
+    pub const X_FLAG: u32 = 0x100;
+    /// Set for a truthy argument 4.
+    pub const Y_FLAG: u32 = 0x200;
+
+    pub fn new(x: i32, x_flag: bool, y: i32, y_flag: bool) -> NavTextAnchor {
+        let flags = if x_flag { Self::X_FLAG } else { 0 } | if y_flag { Self::Y_FLAG } else { 0 };
+        NavTextAnchor { points: [0.0; 4], offsets: [x, y, x, y], flags }
+    }
+}
+
+/// A number argument as `FUN_14005ac80` reads it: a number, or a string that converts to one, as an int; anything
+/// else is 0.
+fn int_arg(v: &Value) -> i32 {
+    match v {
+        Value::Integer(i) => *i as i32,
+        Value::Number(n) => *n as i64 as i32,
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64 as i32),
+        _ => 0,
+    }
+}
+
+/// Lua truthiness: false only for nil (or none) and false.
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
+/// A string argument as `FUN_140056bb0` reads it: a string, or a number as Lua formats it; "" for anything else or
+/// a missing argument.
+fn string_arg(lua: &Lua, v: Value) -> String {
+    match v {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Integer(_) | Value::Number(_) => {
+            lua.coerce_string(v).ok().flatten().map(|s| s.to_string_lossy()).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
 }
 
 /// Create `parent[name] = { key = value, ... }`.

@@ -52,6 +52,13 @@
 //! **PROVISIONAL**: `HasTutorialSound` does not bound the page index; a page out of range gives false here, and
 //! the client's end-of-sound callback (`LAB_14043a2f0`) is not modelled, so the sound stays until stopped.
 //!
+//! **The tutorial anchors**: `GameLib.GetTutorialAnchorInfo(nAnchorId)` (`FUN_1406fdcd0`) reads argument 1 as an
+//! integer and looks the `TutorialAnchor.tbl` row up (`FUN_140246d00`); with no row it returns nothing, otherwise
+//! `{ eTutorialAnchorOrientation = tutorialAnchorOrientationEnum, nHorizOffset = hOffset, nVertOffset = vOffset,
+//! bOrientToBottom = flags & 1 }`. The offsets are `UInt` columns the client pushes as signed ints (`FUN_1400f06f0`).
+//! The two offset keys are the wide strings at `0x140b41710` (`nHorizOffset`) and `0x140b416f8` (`nVertOffset`);
+//! **PROVISIONAL:** which column goes under which key is taken from the names (`hOffset` -> `nHorizOffset`).
+//!
 //! Not yet: 0x0179 and its checks (`TutorialPage.tbl` flags, category visibility, minimum level, prerequisite)
 //! and the `ShowTutorial` event.
 
@@ -87,6 +94,19 @@ pub struct TutorialPage {
     pub sprites: [String; 3],
     /// `soundEventId`.
     pub sound: u32,
+}
+
+/// A `TutorialAnchor.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TutorialAnchor {
+    /// `tutorialAnchorOrientationEnum`.
+    pub orientation: u32,
+    /// `hOffset`, a `UInt` column read as signed.
+    pub h_offset: i32,
+    /// `vOffset`, the same.
+    pub v_offset: i32,
+    /// `flags`: 1 orient to the bottom.
+    pub flags: u32,
 }
 
 /// A `Tutorial.tbl` row and its pages.
@@ -198,6 +218,12 @@ impl Units {
         self
     }
 
+    /// `TutorialAnchor.tbl` by `ID`.
+    pub fn with_tutorial_anchors(mut self, anchors: std::collections::HashMap<u32, TutorialAnchor>) -> Units {
+        self.tutorial_anchors = anchors;
+        self
+    }
+
     /// Replaces the local character's pending tutorial set (`None`: the character has none yet).
     pub fn set_pending_tutorials(&self, pending: Option<BTreeSet<u32>>) {
         *self.pending_tutorials.borrow_mut() = pending;
@@ -284,6 +310,20 @@ pub(crate) fn add_tutorial_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 set.clear();
             }
             Ok(())
+        })?,
+    )?;
+    // FUN_1406fdcd0: the `TutorialAnchor.tbl` row (`FUN_140246d00`) as a table, nothing without one (module docs).
+    t.set(
+        "GetTutorialAnchorInfo",
+        lua.create_function(|lua, id: f64| {
+            let anchor = units(lua).and_then(|u| u.tutorial_anchors.get(&(id as i64 as u32)).copied());
+            let Some(a) = anchor else { return Ok(mlua::MultiValue::new()) };
+            let out = lua.create_table()?;
+            out.set("eTutorialAnchorOrientation", a.orientation)?;
+            out.set("nHorizOffset", a.h_offset)?;
+            out.set("nVertOffset", a.v_offset)?;
+            out.set("bOrientToBottom", a.flags & 1 != 0)?;
+            Ok(mlua::MultiValue::from_vec(vec![Value::Table(out)]))
         })?,
     )?;
     t.set(

@@ -53,6 +53,7 @@ DONE = {
     0x0400,  # ConfirmPartialUnlockRequest
     0x042E,  # GroupSetLootRules
     0x082F,  # SummonVanityPet
+    0x0830,  # ReportBug (GameLib.ReportBug)
     0x0105,  # GalacticArchiveSetViewed
     0x0364,  # QuestTrack
     0x035A,  # QuestAbandon (Quest:Abandon, QuestLib.AbandonAllPvPQuests)

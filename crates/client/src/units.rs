@@ -132,6 +132,7 @@ const HOUSING_PLUG_ITEM: &str = "ClientData://DB/HousingPlugItem.tbl";
 const HOUSING_CONTRIBUTION_INFO: &str = "ClientData://DB/HousingContributionInfo.tbl";
 const HOUSING_WARPLOT_PLUG_INFO: &str = "ClientData://DB/HousingWarplotPlugInfo.tbl";
 const TUTORIAL_LAYOUT: &str = "ClientData://DB/TutorialLayout.tbl";
+const TUTORIAL_ANCHOR: &str = "ClientData://DB/TutorialAnchor.tbl";
 const TUTORIAL: &str = "ClientData://DB/Tutorial.tbl";
 const TUTORIAL_PAGE: &str = "ClientData://DB/TutorialPage.tbl";
 const EMOTES: &str = "ClientData://DB/Emotes.tbl";
@@ -348,6 +349,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in class_texts.chain([openstar_lua::player_info::UNKNOWN_CLASS_TEXT]).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
                 }
+                let unknown_command = openstar_lua::chat::UNKNOWN_COMMAND_TEXT;
+                ui_texts.insert(unknown_command, text(unknown_command));
                 for id in openstar_lua::incident_report::REPORT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
@@ -468,6 +471,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let units = stage(units, move |u| {
         u.with_daily_login_rewards(fs.map(daily_login_rewards).unwrap_or_default())
             .with_tutorial_layouts(fs.map(tutorial_layouts).unwrap_or_default())
+            .with_tutorial_anchors(fs.map(tutorial_anchors).unwrap_or_default())
             .with_tutorials(tutorials)
             .with_hazards(hazards)
             .with_shortcut_sets(fs.map(shortcut_sets).unwrap_or_default())
@@ -2515,6 +2519,25 @@ fn tutorial_layouts(fs: &FileSystem) -> Vec<openstar_lua::tutorial::TutorialLayo
     let Some([id, form, flags]) = columns(&t, TUTORIAL_LAYOUT, ["ID", "form", "flags"]) else { return Vec::new() };
     (0..t.row_count)
         .map(|r| openstar_lua::tutorial::TutorialLayout { id: t.u32(r, id), form: t.str(r, form), flags: t.u32(r, flags) })
+        .collect()
+}
+
+/// `TutorialAnchor.tbl` by `ID` (`FUN_140246d00` looks a row up); the offsets are `UInt` columns the client reads
+/// as signed.
+fn tutorial_anchors(fs: &FileSystem) -> HashMap<u32, openstar_lua::tutorial::TutorialAnchor> {
+    let Some(t) = table(fs, TUTORIAL_ANCHOR) else { return HashMap::new() };
+    let names = ["ID", "tutorialAnchorOrientationEnum", "hOffset", "vOffset", "flags"];
+    let Some([id, orientation, h, v, flags]) = columns(&t, TUTORIAL_ANCHOR, names) else { return HashMap::new() };
+    (0..t.row_count)
+        .map(|r| {
+            let anchor = openstar_lua::tutorial::TutorialAnchor {
+                orientation: t.u32(r, orientation),
+                h_offset: t.u32(r, h) as i32,
+                v_offset: t.u32(r, v) as i32,
+                flags: t.u32(r, flags),
+            };
+            (t.u32(r, id), anchor)
+        })
         .collect()
 }
 

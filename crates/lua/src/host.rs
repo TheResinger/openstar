@@ -167,6 +167,9 @@ pub struct Host {
     pub keys: Cell<KeyMods>,
     /// The environment's global anchors (`+0xa58`, `FUN_14014e400`): name -> (x, y).
     pub global_anchors: RefCell<BTreeMap<String, (f32, i32)>>,
+    /// The environment's nav text anchor (`+0xb80..+0xbd0`), set by `Apollo.SetNavTextAnchor`
+    /// ([`crate::NavTextAnchor`]).
+    pub nav_text_anchor: Cell<Option<crate::NavTextAnchor>>,
     pub start: Instant,
     /// How many [`Host::fire`] calls are on the stack.
     fire_depth: Cell<u32>,
@@ -193,6 +196,7 @@ impl Host {
             colors: RefCell::default(),
             keys: Cell::default(),
             global_anchors: RefCell::default(),
+            nav_text_anchor: Cell::new(None),
             start: Instant::now(),
             fire_depth: Cell::new(0),
         }
@@ -325,9 +329,15 @@ impl Host {
     /// Dispatch `event` to every registered handler of a running addon (or a
     /// global handler). Returns each handler's results, in registration order.
     pub fn fire(&self, lua: &Lua, event: &str, args: &MultiValue) -> Vec<MultiValue> {
+        self.fire_ran(lua, event, args).0
+    }
+
+    /// [`Host::fire`], also reporting whether any handler was called, as `FUN_1400ea3e0` does (the slash-command
+    /// path of `FUN_14011b780` reads it). **PROVISIONAL:** a handler that raised an error counts as called.
+    pub fn fire_ran(&self, lua: &Lua, event: &str, args: &MultiValue) -> (Vec<MultiValue>, bool) {
         if self.fire_depth.get() >= MAX_FIRE_DEPTH {
             log::warn!(target: "lua", "event {event}: fired {MAX_FIRE_DEPTH} deep from its own handlers; dropped");
-            return Vec::new();
+            return (Vec::new(), false);
         }
         self.fire_depth.set(self.fire_depth.get() + 1);
         let out = self.fire_handlers(lua, event, args);
@@ -335,10 +345,11 @@ impl Host {
         out
     }
 
-    fn fire_handlers(&self, lua: &Lua, event: &str, args: &MultiValue) -> Vec<MultiValue> {
+    fn fire_handlers(&self, lua: &Lua, event: &str, args: &MultiValue) -> (Vec<MultiValue>, bool) {
         // Snapshot: handlers may (un)register handlers while running.
         let handlers = self.events.borrow().get(event).cloned().unwrap_or_default();
         let mut out = Vec::with_capacity(handlers.len());
+        let mut ran = false;
         for h in handlers {
             if let Some(id) = h.addon {
                 let running = self
@@ -353,12 +364,13 @@ impl Host {
             if handler_missing(lua, h.target.as_ref(), &h.function) {
                 continue;
             }
+            ran = true;
             if let Some(v) = self.invoke(lua, h.addon, event, h.target.as_ref(), &h.function, args)
             {
                 out.push(v);
             }
         }
-        out
+        (out, ran)
     }
 
     /// Whether `event` has a handler registered.

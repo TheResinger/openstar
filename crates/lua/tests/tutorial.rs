@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit};
-use openstar_lua::tutorial::{Tutorial, TutorialLayout, TutorialPage};
+use openstar_lua::tutorial::{Tutorial, TutorialAnchor, TutorialLayout, TutorialPage};
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
 fn runtime(layouts: Vec<TutorialLayout>) -> LuaRuntime {
@@ -260,4 +260,27 @@ fn disabling_a_tutorials_category() {
         eval(&rt, "return GameLib.IsTutorialCategoryVisible(4), GameLib.IsTutorialCategoryVisible(2)"),
         ["Boolean(false)", "Boolean(true)"]
     );
+}
+
+/// `GameLib.GetTutorialAnchorInfo` (`FUN_1406fdcd0`): the `TutorialAnchor.tbl` row, offsets signed, nothing without
+/// a row.
+#[test]
+fn tutorial_anchor_info() {
+    let anchors = [
+        (2, TutorialAnchor { orientation: 4, h_offset: -15, v_offset: 30, flags: 1 }),
+        (5, TutorialAnchor { orientation: 8, h_offset: 0, v_offset: 0, flags: 2 }),
+    ];
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::new(Units::new(Formulas::from_rows([])).with_tutorial_anchors(anchors.into())));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    assert_eq!(
+        eval(
+            &rt,
+            "require 'GameLib' local a = GameLib.GetTutorialAnchorInfo(2) \
+             return a.eTutorialAnchorOrientation, a.nHorizOffset, a.nVertOffset, a.bOrientToBottom, \
+             GameLib.GetTutorialAnchorInfo(5).bOrientToBottom"
+        ),
+        ["Integer(4)", "Integer(-15)", "Integer(30)", "Boolean(true)", "Boolean(false)"]
+    );
+    assert!(rt.eval("t", "return GameLib.GetTutorialAnchorInfo(3)").unwrap().is_empty());
 }
