@@ -38,6 +38,7 @@ const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
+const ICON_SPRITES: &str = "ClientData://UI/Assets/Docs/Sprites/IconSprites.xml";
 const PET_FLAIR: &str = "ClientData://DB/PetFlair.tbl";
 const SCANBOT_PROFILE: &str = "ClientData://DB/PathScientistScanBotProfile.tbl";
 const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
@@ -500,6 +501,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_property_rows(property_rows)
             .with_communicator(communicator)
             .with_dialog_data(dialog)
+            .with_macro_icon_groups(fs.map(macro_icon_groups).unwrap_or_default())
     });
     let units = match fs.and_then(factions) {
         Some(f) => units.with_factions(f),
@@ -509,6 +511,41 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         Some(c) => units.with_creature_stats(c),
         None => units,
     }
+}
+
+/// The `IconSprites` sprite document's `<Folder Name Path>` groups `MacrosLib.GetMacroIconList` takes
+/// (`openstar_lua::macros`), in document order: each `.tex` file directly in `Path`, in the archive's order, is
+/// a sprite named `Name` followed by the file's stem (`IconSprites:Icon_ItemMisc_grass` is
+/// `ui\icon\Item\Misc\grass.tex`).
+fn macro_icon_groups(fs: &FileSystem) -> Vec<openstar_lua::macros::IconGroup> {
+    let Ok(bytes) = fs.read(ICON_SPRITES).map_err(|e| log::warn!("{ICON_SPRITES}: {e}")) else { return Vec::new() };
+    let text = String::from_utf8_lossy(&bytes);
+    let doc = match roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("{ICON_SPRITES}: {e}");
+            return Vec::new();
+        }
+    };
+    let Some(archive) = fs.archive("ClientData") else { return Vec::new() };
+    let mut groups = Vec::new();
+    for folder in doc.root_element().children().filter(|n| n.has_tag_name("Folder")) {
+        let (Some(name), Some(path)) = (folder.attribute("Name"), folder.attribute("Path")) else { continue };
+        if !openstar_lua::macros::is_macro_icon_group(name) {
+            continue;
+        }
+        let sprites = archive
+            .list_dir(path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| {
+                let (stem, ext) = f.name.rsplit_once('.')?;
+                ext.eq_ignore_ascii_case("tex").then(|| format!("{name}{stem}"))
+            })
+            .collect();
+        groups.push(openstar_lua::macros::IconGroup { name: name.to_string(), sprites });
+    }
+    groups
 }
 
 /// Run one stage of [`load`]'s builder chain in a frame of its own.
