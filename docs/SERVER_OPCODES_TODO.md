@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 62 implemented, 4 partial, 320 to do (of 386 client → server opcodes; 334 have a spec file).
+**Coverage:** 68 implemented, 4 partial, 314 to do (of 386 client → server opcodes; 334 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -320,7 +320,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x07B4` | ResetInstancesSlashRequest | `C2S` | `derived` | [`0x07B4-ResetInstancesSlashRequest.md`](../spec/protocol/0x07B4-ResetInstancesSlashRequest.md) |
 | [ ] | `0x0956` | WarPartyListBossTokensRequest | `C2S` | `derived` | [`0x0956-WarPartyListBossTokensRequest.md`](../spec/protocol/0x0956-WarPartyListBossTokensRequest.md) |
 
-## Housing  (0/30 done)
+## Housing  (6/30 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -337,8 +337,8 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x050E` | SetResidenceOptions | `C2S` | `derived` | [`0x050E-SetResidenceOptions.md`](../spec/protocol/0x050E-SetResidenceOptions.md) |
 | [ ] | `0x0510` | UpdateHousingPlug | `C2S` | `derived` | [`0x0510-UpdateHousingPlug.md`](../spec/protocol/0x0510-UpdateHousingPlug.md) |
 | [ ] | `0x0512` | InviteHousingNeighbor | `C2S` | `verified` | [`0x0512-InviteHousingNeighbor.md`](../spec/protocol/0x0512-InviteHousingNeighbor.md) |
-| [ ] | `0x0513` | AnswerNeighborInvite | `C2S` | `verified` | [`0x0513-AnswerNeighborInvite.md`](../spec/protocol/0x0513-AnswerNeighborInvite.md) |
-| [ ] | `0x0515` | EvictHousingNeighbor | `C2S` | `verified` | [`0x0515-EvictHousingNeighbor.md`](../spec/protocol/0x0515-EvictHousingNeighbor.md) |
+| [x] | `0x0513` | AnswerNeighborInvite | `C2S` | `verified` | [`0x0513-AnswerNeighborInvite.md`](../spec/protocol/0x0513-AnswerNeighborInvite.md) |
+| [x] | `0x0515` | EvictHousingNeighbor | `C2S` | `verified` | [`0x0515-EvictHousingNeighbor.md`](../spec/protocol/0x0515-EvictHousingNeighbor.md) |
 | [ ] | `0x0518` | SetNeighborPermission | `C2S` | `verified` | [`0x0518-SetNeighborPermission.md`](../spec/protocol/0x0518-SetNeighborPermission.md) |
 | [ ] | `0x0522` | HousingMessage0522 | `C2S` | `derived` | [`0x0522-HousingMessage0522.md`](../spec/protocol/0x0522-HousingMessage0522.md) |
 | [ ] | `0x0523` | HousingMessage0523 | `C2S` | `derived` | [`0x0523-HousingMessage0523.md`](../spec/protocol/0x0523-HousingMessage0523.md) |
@@ -346,11 +346,11 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0529` | RenameResidence | `C2S` | `verified` | [`0x0529-RenameResidence.md`](../spec/protocol/0x0529-RenameResidence.md) |
 | [ ] | `0x052A` | RequestHousingPlacedResidences | `C2S` | `verified` | [`0x052A-RequestHousingPlacedResidences.md`](../spec/protocol/0x052A-RequestHousingPlacedResidences.md) |
 | [ ] | `0x052B` | RequestCommunityPlacement | `C2S` | `verified` | [`0x052B-RequestCommunityPlacement.md`](../spec/protocol/0x052B-RequestCommunityPlacement.md) |
-| [ ] | `0x052C` | RequestRandomCommunityList | `C2S` | `verified` | [`0x052C-RequestRandomCommunityList.md`](../spec/protocol/0x052C-RequestRandomCommunityList.md) |
-| [ ] | `0x052D` | RequestRandomResidenceList | `C2S` | `verified` | [`0x052D-RequestRandomResidenceList.md`](../spec/protocol/0x052D-RequestRandomResidenceList.md) |
-| [ ] | `0x052E` | RequestReturnHome | `C2S` | `verified` | [`0x052E-RequestReturnHome.md`](../spec/protocol/0x052E-RequestReturnHome.md) |
+| [x] | `0x052C` | RequestRandomCommunityList | `C2S` | `verified` | [`0x052C-RequestRandomCommunityList.md`](../spec/protocol/0x052C-RequestRandomCommunityList.md) |
+| [x] | `0x052D` | RequestRandomResidenceList | `C2S` | `verified` | [`0x052D-RequestRandomResidenceList.md`](../spec/protocol/0x052D-RequestRandomResidenceList.md) |
+| [x] | `0x052E` | RequestReturnHome | `C2S` | `verified` | [`0x052E-RequestReturnHome.md`](../spec/protocol/0x052E-RequestReturnHome.md) |
 | [ ] | `0x052F` | InteractHousingDecorProp | `C2S` | `complete` | [`0x052F-InteractHousingDecorProp.md`](../spec/protocol/0x052F-InteractHousingDecorProp.md) |
-| [ ] | `0x0531` | VisitHousingResidence | `C2S` | `derived` | [`0x0531-VisitHousingResidence.md`](../spec/protocol/0x0531-VisitHousingResidence.md) |
+| [x] | `0x0531` | VisitHousingResidence | `C2S` | `derived` | [`0x0531-VisitHousingResidence.md`](../spec/protocol/0x0531-VisitHousingResidence.md) |
 | [ ] | `0x0538` | SetCommunityPrivacy | `C2S` | `verified` | [`0x0538-SetCommunityPrivacy.md`](../spec/protocol/0x0538-SetCommunityPrivacy.md) |
 | [ ] | `0x053C` | SetResidenceEditMode | `C2S` | `verified` | [`0x053C-SetResidenceEditMode.md`](../spec/protocol/0x053C-SetResidenceEditMode.md) |
 | [ ] | `0x0788` | RenameCommunity | `C2S` | `verified` | [`0x0788-RenameCommunity.md`](../spec/protocol/0x0788-RenameCommunity.md) |

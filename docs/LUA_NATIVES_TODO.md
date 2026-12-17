@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 796 of 1006 library natives built; 665 of the 730 the stock addons name.
+**Coverage:** 808 of 1006 library natives built; 677 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -50,14 +50,7 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
 | `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
 | `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
-| `HousingLib.GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
-| `HousingLib.GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
-| `HousingLib.GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
-| `HousingLib.GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
 | `HousingLib.GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
-| `HousingLib.NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
-| `HousingLib.NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
-| `HousingLib.NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
 | `HousingLib.PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
 | `HousingLib.PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
 | `HousingLib.RemoveCommunityPlotReservation` | `FUN_140737400` | 1 | Housing |
@@ -65,11 +58,18 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
 | `HousingLib.RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
 | `HousingLib.RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
-| `HousingLib.RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
-| `HousingLib.RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
-| `HousingLib.RequestTakeMeHome` | `FUN_140736370` | 1 | Housing |
-| `HousingLib.SetMannequinPose` | `FUN_140736b40` | 1 | Costumes |
-| `HousingLib.VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
+| `MacrosLib.CreateMacro` | `FUN_140747210` | 1 | Macros |
+| `MacrosLib.DeleteMacro` | `FUN_1407476c0` | 1 | Macros |
+| `MacrosLib.DoMacro` | `FUN_1407476f0` | 1 | Macros |
+| `MacrosLib.GetMacroIconList` | `FUN_140746e90` | 1 | Macros |
+| `MacrosLib.SetMacroData` | `FUN_140747380` | 1 | Macros |
+| `MailSystemLib.DeleteMultipleMessages` | `FUN_1406b53a0` | 1 | Mail |
+| `MailSystemLib.GetAttachmentMaxCount` | `FUN_1406b4f40` | 1 | Mail |
+| `MailSystemLib.GetItemFromInventoryId` | `FUN_1406b46d0` | 1 | Mail |
+| `MatchMakingLib.GetPvpRatingByType` | `FUN_14076c1b0` | 1 | MatchMaker |
+| `MatchMakingLib.Queue` | `FUN_14076c770` | 1 | MatchMaker |
+| `MatchMakingLib.QueueAsGroup` | `FUN_14076c7d0` | 1 | MatchMaker |
+| `QuestLib.AbandonAllPvPQuests` | `FUN_14074a960` | 1 | ContextMenuPlayer |
 
 ---
 
@@ -1028,7 +1028,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14069f710` | 1 | ZoneMap |
 
-### HousingLib  (37/76 built)
+### HousingLib  (49/76 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1038,7 +1038,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsOnMyCommunity` | `FUN_140731b30` | 2 | Housing |
 | [x] | `IsMyResidenceOnCommunity` | `FUN_140731be0` | 2 | Housing |
 | [x] | `HasCommunity` | `FUN_140731c90` | 3 | Housing |
-| [ ] | `RequestTakeMeHome` | `FUN_140736370` | 1 | Housing |
+| [x] | `RequestTakeMeHome` | `FUN_140736370` | 1 | Housing |
 | [ ] | `GetResidenceCount` | `FUN_140731cf0` |  |  |
 | [x] | `GetResidence` | `FUN_140736230` | 77 | Housing, HousingAlerts |
 | [x] | `GetPlot` | `FUN_140736270` | 25 | Housing |
@@ -1047,17 +1047,17 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RequestRandomResidenceList` | `FUN_140736410` | 3 | Housing |
 | [x] | `RequestRandomCommunityList` | `FUN_140736500` | 2 | Housing |
 | [ ] | `RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
-| [ ] | `RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
-| [ ] | `RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
+| [x] | `RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
+| [x] | `RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
 | [x] | `RequestVisitPlayer` | `FUN_1407367d0` | 2 | ContextMenuPlayer, Housing |
 | [x] | `RequestVisitCommunityByName` | `FUN_140736890` | 1 | Housing |
 | [ ] | `RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
 | [ ] | `RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
 | [ ] | `RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
 | [ ] | `GetVendorList` | `FUN_1407333a0` | 2 | Housing |
-| [ ] | `GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
-| [ ] | `GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
-| [ ] | `GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
+| [x] | `GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
+| [x] | `GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
+| [x] | `GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
 | [x] | `GetRemodelRoofList` | `FUN_140734ec0` | 2 | Housing |
 | [x] | `GetRemodelEntryList` | `FUN_140734fc0` | 2 | Housing |
 | [x] | `GetRemodelWallpaperInteriorList` | `FUN_1407350c0` | 6 | Housing |
@@ -1070,11 +1070,11 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
 | [x] | `GetNeighborList` | `FUN_140735cc0` | 2 | NeighborList, SuggestedMenu |
 | [x] | `NeighborInviteByName` | `FUN_140735eb0` | 2 | ContextMenuPlayer, NeighborList |
-| [ ] | `NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
-| [ ] | `NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
-| [ ] | `NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
+| [x] | `NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
+| [x] | `NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
+| [x] | `NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
 | [x] | `NeighborSetPermission` | `FUN_1407360b0` | 2 | NeighborList |
-| [ ] | `VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
+| [x] | `VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
 | [ ] | `PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
 | [ ] | `PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | [ ] | `PreviewVendorDecorAtLocation` | `FUN_140731f40` |  |  |
@@ -1087,8 +1087,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RefreshUI` | `FUN_140733330` | 4 | Housing |
 | [x] | `SetEditMode` | `FUN_140736a50` | 9 | Housing, Warparty |
 | [ ] | `IsInEditMode` | `FUN_140736ad0` |  |  |
-| [ ] | `GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
-| [ ] | `SetMannequinPose` | `FUN_140736b40` | 1 | Costumes |
+| [x] | `GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
+| [x] | `SetMannequinPose` | `FUN_140736b40` | 1 | Costumes |
 | [ ] | `ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
 | [ ] | `ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
 | [x] | `GetControlMode` | `FUN_140736cb0` | 3 | Housing |

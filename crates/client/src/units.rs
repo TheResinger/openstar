@@ -125,6 +125,7 @@ const TICKET_SUBCATEGORY: &str = "ClientData://DB/TicketSubCategory.tbl";
 const GUILD_PERMISSION: &str = "ClientData://DB/GuildPermission.tbl";
 const GUILD_STANDARD_PART: &str = "ClientData://DB/GuildStandardPart.tbl";
 const COLOR_SHIFT: &str = "ClientData://DB/ColorShift.tbl";
+const HOUSING_MANNEQUIN_POSE: &str = "ClientData://DB/HousingMannequinPose.tbl";
 const HOUSING_DECOR_INFO: &str = "ClientData://DB/HousingDecorInfo.tbl";
 const HOUSING_PLUG_ITEM: &str = "ClientData://DB/HousingPlugItem.tbl";
 const HOUSING_CONTRIBUTION_INFO: &str = "ClientData://DB/HousingContributionInfo.tbl";
@@ -1249,6 +1250,13 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
                     abilities: spells.map(|c| t.u32(r, c)),
                 })
                 .collect();
+        }
+    }
+    if let Some(t) = table(fs, HOUSING_MANNEQUIN_POSE) {
+        let p = HOUSING_MANNEQUIN_POSE;
+        if let Some([id, name, sequence]) = columns(&t, p, ["ID", "localizedTextId", "modelSequenceId"]) {
+            out.mannequin_poses =
+                (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)), t.u32(r, sequence))).collect();
         }
     }
     log::info!(

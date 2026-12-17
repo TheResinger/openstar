@@ -257,7 +257,7 @@ mod decor {
             WarplotPlugInfoRow { plug_item: 30, maintenance_cost: 999, ..Default::default() },
         ];
         let plug_items = HashMap::from([(30, plug), (31, PlugItemRow { name: "Bare".into(), ..Default::default() })]);
-        HousingTables { color_shifts, decor, plug_items, contributions, warplot_plugs }
+        HousingTables { color_shifts, decor, plug_items, contributions, warplot_plugs, ..Default::default() }
     }
 
     fn runtime(units: &Rc<Units>) -> LuaRuntime {
@@ -678,5 +678,94 @@ mod neighbors {
                 "privacy 7/44 true",
             ]
         );
+    }
+
+    fn visits(units: &Units) -> Vec<String> {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::VisitHousingResidence(m) => format!(
+                    "visit {}/{} {}/{}",
+                    m.character.realm_id, m.character.character_id, m.community.realm_id, m.community.id
+                ),
+                ClientRequest::EvictHousingNeighbor(m) => {
+                    format!("evict {}/{} '{}'", m.character.realm_id, m.character.character_id, m.name.to_string_lossy())
+                }
+                ClientRequest::AnswerNeighborInvite(m) => format!("answer {}", m.accept),
+                ClientRequest::RequestReturnHome(_) => "home".to_string(),
+                other => panic!("unexpected request {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn random_visits_take_the_listed_entry() {
+        use openstar_lua::openstar_wire::{
+            HousingCommunitySearchRecords, HousingIdentity, HousingResidenceSearchRecords, HousingSearchRecord,
+        };
+        let (units, _, rt) = setup();
+        let rec = |realm, id, name: &str, owner: &str| HousingSearchRecord {
+            ident: HousingIdentity { realm_id: realm, id },
+            name: name.into(),
+            owner_name: owner.into(),
+        };
+        const LISTS: &str = "local H = require('HousingLib') local s = {} \
+            for _, e in ipairs(H.GetRandomResidenceList()) do s[#s + 1] = e.nId .. e.strCharacterName .. '/' .. e.strResidenceName end \
+            for _, e in ipairs(H.GetRandomCommunityList()) do s[#s + 1] = e.nId .. e.strResidenceName .. '/' .. e.strCommunityLeader end \
+            return table.concat(s, ',')";
+        assert_eq!(eval(&rt, LISTS), r#"MultiValue([String("")])"#);
+        // Not listed: HousingResult("", 3) and nothing sent.
+        rt.eval("t", "local H = require('HousingLib') H.RequestRandomVisit(1) H.RequestRandomCommunityVisit(0)").unwrap();
+        let not_found = ("HousingResult", r#"[Str(""), Int(3)]"#.to_string());
+        assert_eq!(events(&units), [not_found.clone(), not_found]);
+        assert!(visits(&units).is_empty());
+        let residences = vec![rec(7, 100, "Ann", "Ann's Place"), rec(7, 101, "Bob", "Bobville")];
+        units.apply(&AnyMessage::HousingResidenceSearchRecords(HousingResidenceSearchRecords { records: residences }));
+        let communities = vec![rec(7, 55, "Hilltop", "Cleo")];
+        units.apply(&AnyMessage::HousingCommunitySearchRecords(HousingCommunitySearchRecords { records: communities }));
+        let names: Vec<_> = events(&units).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["HousingRandomResidenceListRecieved", "HousingRandomCommunityListReceived"]);
+        assert_eq!(eval(&rt, LISTS), r#"MultiValue([String("1Ann/Ann's Place,2Bob/Bobville,1Hilltop/Cleo")])"#);
+        rt.eval("t", "local H = require('HousingLib') H.RequestRandomVisit(2) H.RequestRandomCommunityVisit(1)").unwrap();
+        assert_eq!(visits(&units), ["visit 7/101 0/0", "visit 0/0 7/55"]);
+    }
+
+    #[test]
+    fn neighbor_visits_evictions_and_invite_answers() {
+        let (units, _, rt) = setup();
+        units.apply(&records(vec![entry(10, 100, 0)]));
+        units.drain_ui_events();
+        rt.eval(
+            "t",
+            "local H = require('HousingLib')
+             H.VisitNeighborResidence(1) H.NeighborEvict(1) H.NeighborEvict(2)
+             H.NeighborInviteAccept() H.NeighborInviteDecline() H.RequestTakeMeHome()",
+        )
+        .unwrap();
+        assert_eq!(events(&units), [("HousingResult", r#"[Str(""), Int(3)]"#.to_string())]);
+        // Going home needs a player unit of kind 20.
+        assert_eq!(visits(&units), ["visit 7/100 0/0", "evict 7/100 ''", "answer true", "answer false"]);
+        units.insert(PLAYER, UnitState { kind: 20, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        rt.eval("t", "require('HousingLib').RequestTakeMeHome()").unwrap();
+        assert_eq!(visits(&units), ["home"]);
+    }
+
+    #[test]
+    fn mannequin_poses_come_from_the_table() {
+        use openstar_lua::housing::HousingTables;
+        let tables = HousingTables { mannequin_poses: vec![(1, "Stand".into(), 7740), (2, "Flex".into(), 7741)], ..Default::default() };
+        let units = Rc::new(Units::new(Formulas::from_rows([])).with_housing_tables(tables));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.register(HousingLib).unwrap();
+        let got = eval(
+            &rt,
+            "local H = require('HousingLib') H.SetMannequinPose(2) local l = H.GetMannequinPoseList() \
+             return #l, l[2].nId, l[2].strPoseName, l[2].nModelSequence, H.GetMannequinPose()",
+        );
+        assert_eq!(got, r#"MultiValue([Integer(2), Integer(2), String("Flex"), Integer(7741), Integer(0)])"#);
+        assert!(units.drain_requests().is_empty());
     }
 }

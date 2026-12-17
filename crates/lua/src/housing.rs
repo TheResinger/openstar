@@ -61,6 +61,21 @@
 //! - `IsMyResidenceOnCommunity()` (`FUN_140731be0`): false, as no residences are listed (see `IsOnMyCommunity`).
 //! - `RequestRandomResidenceList()` / `RequestRandomCommunityList()` (`FUN_140736410` / `FUN_140736500`): each
 //!   lets one call through per 1000 ms of the client clock, and sends 0x052D / 0x052C with a player unit of kind 20.
+//! - 0x0527 HousingResidenceSearchRecords (`FUN_1404baca0`) / 0x0526 HousingCommunitySearchRecords (`FUN_1404bada0`)
+//!   replace the random residence / community list (`+0x200` / `+0x220`) and fire
+//!   `HousingRandomResidenceListRecieved` [sic] / `HousingRandomCommunityListReceived`, even for an empty list.
+//!   `GetRandomResidenceList()` / `GetRandomCommunityList()` (`FUN_140733570` / `FUN_140733960`) give one table per
+//!   entry: `nId` its 1-based place, then `strCharacterName` and `strResidenceName` / `strResidenceName` and
+//!   `strCommunityLeader` (the record's strings at `+0x10` and `+0x18`). `RequestRandomVisit(nId)` /
+//!   `RequestRandomCommunityVisit(nId)` (`FUN_140736630` / `FUN_140736700`) send 0x0531 with that entry in the
+//!   character / community slot, or fire `HousingResult("", 3)` for an id not listed.
+//! - `RequestTakeMeHome()` (`FUN_140736370`): 0x052E with a player unit of kind 20. `NeighborInviteAccept()` /
+//!   `NeighborInviteDecline()` (`FUN_140736050` / `FUN_140736080`): 0x0513 with 1 / 0. `NeighborEvict(nId)` /
+//!   `VisitNeighborResidence(nId)` (`FUN_140735fb0` / `FUN_140736180`): the neighbor by local id, else
+//!   `HousingResult("", 3)`; then 0x0515 with its character, or 0x0531 with it in the character slot.
+//! - `GetMannequinPoseList()` (`FUN_140733d50`): `{ nId, strPoseName, nModelSequence }` per `HousingMannequinPose.tbl`
+//!   row. `GetMannequinPose()` (`0x140736b00`) is the mannequin's pose, 0 as there is no mannequin;
+//!   `SetMannequinPose(n)` (`FUN_140736b40` -> `FUN_1404b8870`) needs a plot, so does nothing.
 //! - `ReserveCommunityPlot(n)` (`FUN_140737350` -> `FUN_14057fe90`): 0x04B1 GuildOperation op 0x29 with the plot
 //!   index; `SetCommunityPrivacyLevel(e)` (`FUN_1407376f0`): 0x0538 for 0 or 3; `GetCommunityPrivacyLevel()`
 //!   (`FUN_140737680`): 3 when the community's flags (`+0x14`) have 0x10, else 0. All for the first guild of type
@@ -118,7 +133,7 @@ impl Units {
         }
     }
 
-    /// Applies 0x010E, 0x0507 or 0x0519; returns whether `msg` was one of them.
+    /// Applies 0x010E, 0x0507, 0x0519, 0x0526 or 0x0527; returns whether `msg` was one of them.
     pub(crate) fn apply_housing(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::HousingIdentifiers(m) => {
@@ -131,6 +146,15 @@ impl Units {
             }
             AnyMessage::HousingNeighborRecords(m) => self.neighbor_records(&m.entries),
             AnyMessage::HousingNeighborUpdate(m) => self.neighbor_update(&m.entry, m.op),
+            // FUN_1404baca0 / FUN_1404bada0: replace the list and fire, even for an empty one.
+            AnyMessage::HousingResidenceSearchRecords(m) => {
+                *self.housing_random_residences.borrow_mut() = m.records.clone();
+                self.fire("HousingRandomResidenceListRecieved", vec![]);
+            }
+            AnyMessage::HousingCommunitySearchRecords(m) => {
+                *self.housing_random_communities.borrow_mut() = m.records.clone();
+                self.fire("HousingRandomCommunityListReceived", vec![]);
+            }
             other => return self.apply_reward_track(other),
         }
         true
@@ -369,6 +393,8 @@ pub struct HousingTables {
     pub contributions: HashMap<u32, ContributionInfoRow>,
     /// `HousingWarplotPlugInfo.tbl` in row order.
     pub warplot_plugs: Vec<WarplotPlugInfoRow>,
+    /// `HousingMannequinPose.tbl` in row order: `ID`, the `localizedTextId` text and `modelSequenceId`.
+    pub mannequin_poses: Vec<(u32, String, u32)>,
 }
 
 impl Units {
@@ -645,6 +671,28 @@ fn add_decor_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // FUN_140737060: the sum of `HousingWarplotPlugInfo.maintenanceCost` over the current warplot's plugs
     // (`DAT_140c7dfe0`). No warplot is kept (not built), so 0.
     t.set("GetWarplotMaintenanceCost", lua.create_function(|_, ()| Ok(0))?)?;
+    // 0x140736b00: the housing mannequin's pose (`DAT_140c4df28 + 0x66`, u16), 0 without one. Only the housing code
+    // sets the mannequin (see `CostumesLib.GetActiveMannequinCostume`), so 0.
+    t.set("GetMannequinPose", lua.create_function(|_, ()| Ok(0))?)?;
+    // FUN_140736b40 -> FUN_1404b8870: needs a current plot and the mannequin, then stores the pose and sends 0x050B.
+    // There is never a plot here, so nothing happens; the argument (a number or numeric string, else 0) is not checked.
+    t.set("SetMannequinPose", lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+    // FUN_140733d50: one `{ nId, strPoseName, nModelSequence }` per `HousingMannequinPose.tbl` row, in row order.
+    t.set(
+        "GetMannequinPoseList",
+        lua.create_function(|lua, ()| {
+            let list = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(list) };
+            for (id, name, sequence) in &u.housing_tables.mannequin_poses {
+                let e = lua.create_table()?;
+                e.set("nId", *id)?;
+                e.set("strPoseName", name.as_str())?;
+                e.set("nModelSequence", *sequence)?;
+                list.push(e)?;
+            }
+            Ok(list)
+        })?,
+    )?;
     // FUN_140736310: the `HousingPlugItem.tbl` row (FUN_140206c60) as FUN_1406a6c80 builds it, else no value.
     t.set(
         "GetPlugItem",
@@ -745,6 +793,25 @@ fn random_list_native(lua: &Lua, request: fn() -> ClientRequest) -> mlua::Result
     })
 }
 
+/// `RequestRandomVisit` / `RequestRandomCommunityVisit`: the random list entry at `nId` into 0x0531.
+fn random_visit(lua: &Lua, v: &Value, community: bool, name: &str) -> mlua::Result<()> {
+    let n = check_integer(v, 1, name)? as u32;
+    let Some(u) = units(lua) else { return Ok(()) };
+    let list = if community { &u.housing_random_communities } else { &u.housing_random_residences };
+    let Some(r) = n.checked_sub(1).and_then(|i| list.borrow().get(i as usize).cloned()) else {
+        u.fire("HousingResult", vec![EventArg::Str(String::new()), EventArg::Int(RESULT_NEIGHBOR_NOT_FOUND)]);
+        return Ok(());
+    };
+    let mut m = openstar_wire::VisitHousingResidence::default();
+    if community {
+        m.community = r.ident;
+    } else {
+        m.character = openstar_wire::CharacterIdentity { realm_id: r.ident.realm_id, character_id: r.ident.id };
+    }
+    u.push_request(ClientRequest::VisitHousingResidence(m));
+    Ok(())
+}
+
 /// Adds the neighbor, random list and community natives.
 fn add_community_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // FUN_140735cc0: one table per neighbor, newest first.
@@ -807,6 +874,96 @@ fn add_community_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         "RequestRandomCommunityList",
         random_list_native(lua, || ClientRequest::RequestRandomCommunityList(Default::default()))?,
     )?;
+    // FUN_140733570 / FUN_140733960: one table per listed entry, `nId` its 1-based place.
+    t.set(
+        "GetRandomResidenceList",
+        lua.create_function(|lua, ()| {
+            let list = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(list) };
+            for (i, r) in u.housing_random_residences.borrow().iter().enumerate() {
+                let e = lua.create_table()?;
+                e.set("nId", i as u32 + 1)?;
+                e.set("strCharacterName", r.name.to_string_lossy())?;
+                e.set("strResidenceName", r.owner_name.to_string_lossy())?;
+                list.push(e)?;
+            }
+            Ok(list)
+        })?,
+    )?;
+    t.set(
+        "GetRandomCommunityList",
+        lua.create_function(|lua, ()| {
+            let list = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(list) };
+            for (i, r) in u.housing_random_communities.borrow().iter().enumerate() {
+                let e = lua.create_table()?;
+                e.set("nId", i as u32 + 1)?;
+                e.set("strResidenceName", r.name.to_string_lossy())?;
+                e.set("strCommunityLeader", r.owner_name.to_string_lossy())?;
+                list.push(e)?;
+            }
+            Ok(list)
+        })?,
+    )?;
+    // FUN_140736630 / FUN_140736700: the entry at `nId` (1-based) into 0x0531's character or community slot, else
+    // `HousingResult("", 3)`.
+    t.set(
+        "RequestRandomVisit",
+        lua.create_function(|lua, v: Value| random_visit(lua, &v, false, "RequestRandomVisit"))?,
+    )?;
+    t.set(
+        "RequestRandomCommunityVisit",
+        lua.create_function(|lua, v: Value| random_visit(lua, &v, true, "RequestRandomCommunityVisit"))?,
+    )?;
+    // FUN_140736370: 0x052E with a player unit of kind 20.
+    t.set(
+        "RequestTakeMeHome",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                if u.player().and_then(|p| u.get(p)).is_some_and(|p| p.kind == PLAYER_UNIT_KIND) {
+                    u.push_request(ClientRequest::RequestReturnHome(Default::default()));
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    // FUN_140736050 / FUN_140736080: 0x0513 with 1 / 0, unconditionally.
+    for (name, accept) in [("NeighborInviteAccept", true), ("NeighborInviteDecline", false)] {
+        t.set(
+            name,
+            lua.create_function(move |lua, ()| {
+                if let Some(u) = units(lua) {
+                    u.push_request(ClientRequest::AnswerNeighborInvite(openstar_wire::AnswerNeighborInvite { accept }));
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+    // FUN_140735fb0 / FUN_140736180: the neighbor by local id (`FUN_1404b7220`), else `HousingResult("", 3)`; then
+    // 0x0515 with its character and no name, or 0x0531 with its character in the character slot.
+    for (name, evict) in [("NeighborEvict", true), ("VisitNeighborResidence", false)] {
+        t.set(
+            name,
+            lua.create_function(move |lua, v: Value| {
+                let id = check_integer(&v, 1, name)? as u32;
+                let Some(u) = units(lua) else { return Ok(()) };
+                let Some(who) = u.housing_neighbors.borrow().by_local_id(id).map(|n| n.character) else {
+                    u.fire("HousingResult", vec![EventArg::Str(String::new()), EventArg::Int(RESULT_NEIGHBOR_NOT_FOUND)]);
+                    return Ok(());
+                };
+                let character = openstar_wire::CharacterIdentity { realm_id: who.0, character_id: who.1 };
+                u.push_request(if evict {
+                    ClientRequest::EvictHousingNeighbor(openstar_wire::EvictHousingNeighbor { character, name: "".into() })
+                } else {
+                    ClientRequest::VisitHousingResidence(openstar_wire::VisitHousingResidence {
+                        character,
+                        ..Default::default()
+                    })
+                });
+                Ok(())
+            })?,
+        )?;
+    }
     // FUN_140737350 -> FUN_14057fe90: with a community, 0x04B1 op 0x29 with the plot index. **PROVISIONAL**: a
     // negative index is sign-extended into `arg_u64`.
     t.set(

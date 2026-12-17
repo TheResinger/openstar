@@ -474,6 +474,10 @@ pub struct Units {
     pub(crate) housing_basics: Cell<crate::housing::HousingBasics>,
     /// The housing neighbors from 0x0507 / 0x0519 (`DAT_140c659f0 + 0x1f0`, `crate::housing`).
     pub(crate) housing_neighbors: RefCell<crate::housing::Neighbors>,
+    /// The random residence list from 0x0527 (`DAT_140c659f0 + 0x200`).
+    pub(crate) housing_random_residences: RefCell<Vec<openstar_wire::HousingSearchRecord>>,
+    /// The random community list from 0x0526 (`DAT_140c659f0 + 0x220`).
+    pub(crate) housing_random_communities: RefCell<Vec<openstar_wire::HousingSearchRecord>>,
     /// `ColorShift.tbl` and the housing decor and plug tables (`crate::housing`).
     pub(crate) housing_tables: crate::housing::HousingTables,
     /// `RewardTrack.tbl` types and `RewardTrackRewards.tbl` ids (`crate::reward_track`).
@@ -636,6 +640,12 @@ pub enum ClientRequest {
     TradeskillPickTalent(openstar_wire::TradeskillPickTalent),
     /// 0x0858, from `CraftingLib.ResetTradeskillTalents` (`FUN_14059acb0`).
     TradeskillResetTalents(openstar_wire::TradeskillResetTalents),
+    /// 0x052E, from `HousingLib.RequestTakeMeHome` (`FUN_140736370`).
+    RequestReturnHome(openstar_wire::RequestReturnHome),
+    /// 0x0513, from `HousingLib.NeighborInviteAccept` / `NeighborInviteDecline` (`FUN_140736050` / `FUN_140736080`).
+    AnswerNeighborInvite(openstar_wire::AnswerNeighborInvite),
+    /// 0x0515, from `HousingLib.NeighborEvict` (`FUN_140735fb0`).
+    EvictHousingNeighbor(openstar_wire::EvictHousingNeighbor),
     /// 0x010C, from `GameLib.ShowGuildHolomark` (`FUN_1406f9c40` -> `FUN_1403cc480`).
     ShowGuildHolomark(openstar_wire::ShowGuildHolomark),
     /// 0x07A5, from `GameLib.ReplayLevelUp` (`FUN_140703b30` -> `FUN_1403c9e60` -> `FUN_1403c9df0`).
@@ -688,7 +698,7 @@ pub enum ClientRequest {
     /// 0x03BC, from `FriendshipLib.RespondToInvite` (`FUN_1405de7a0`).
     FriendshipInviteRespond(openstar_wire::FriendshipInviteRespond),
     /// 0x0531, from `HousingLib.RequestVisitPlayer` / `RequestVisitCommunityByName` (`FUN_1407367d0` /
-    /// `FUN_140736890`).
+    /// `FUN_140736890`), `VisitNeighborResidence`, `RequestRandomVisit` and `RequestRandomCommunityVisit`.
     VisitHousingResidence(openstar_wire::VisitHousingResidence),
     /// 0x0512, from `HousingLib.NeighborInviteByName` (`FUN_140735eb0`).
     InviteHousingNeighbor(openstar_wire::InviteHousingNeighbor),
@@ -937,6 +947,8 @@ impl Units {
             guilds: RefCell::default(),
             housing_basics: Cell::default(),
             housing_neighbors: RefCell::default(),
+            housing_random_residences: RefCell::default(),
+            housing_random_communities: RefCell::default(),
             housing_tables: Default::default(),
             reward_track_tables: Default::default(),
             reward_tracks: RefCell::default(),

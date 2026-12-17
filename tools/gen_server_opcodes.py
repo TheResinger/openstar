@@ -85,6 +85,12 @@ DONE = {
     0x010C,  # ShowGuildHolomark (GameLib.ShowGuildHolomark)
     0x07A5,  # PlayerLevelUpBroadcastRequest (GameLib.ReplayLevelUp)
     0x03E7,  # RequestCREDDHistory (CREDDExchangeLib.GetCREDDHistory)
+    0x052E,  # RequestReturnHome (HousingLib.RequestTakeMeHome)
+    0x0513,  # AnswerNeighborInvite (HousingLib.NeighborInviteAccept / NeighborInviteDecline)
+    0x0515,  # EvictHousingNeighbor (HousingLib.NeighborEvict)
+    0x0531,  # VisitHousingResidence (HousingLib.RequestVisitPlayer and the other visits)
+    0x052C,  # RequestRandomCommunityList (HousingLib.RequestRandomCommunityList)
+    0x052D,  # RequestRandomResidenceList (HousingLib.RequestRandomResidenceList)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
