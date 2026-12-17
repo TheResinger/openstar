@@ -39,6 +39,12 @@
 //! the distances vtable `+0xe0` (`FUN_1407887c0`) measures. **PROVISIONAL**: no quest has a position yet (see
 //! `Units::quest_position`), so those sorts keep list order.
 //!
+//! The PvP quests (`Quest2.type` 3): `QuestLib.GetActivePvPQuestCount` (`FUN_14074a980` -> `FUN_1405fd420`) counts
+//! the active quests with a quest object, that type and a state other than Achieved (2), and
+//! `QuestLib.AbandonAllPvPQuests` (`FUN_14074a960` -> `FUN_1405fd320`) walks the same quests in ascending ID and sends
+//! 0x035A QuestAbandon for each one `Quest:CanAbandon` (`FUN_140552930`) allows, as `Quest:Abandon`
+//! (`FUN_140665210`) does for its quest. Nothing changes until the server's 0x035C.
+//!
 //! **PROVISIONAL**: the known episodes are derived when asked, not kept, so a quest whose state changes without its
 //! category state changing counts at once (the client waits for the next category change); the client lists the
 //! categories in its hash set's order and the episodes in the order they became known, here both by ID.
@@ -691,6 +697,38 @@ impl Units {
     /// `FUN_14054f480`: whether the quest's active entry has the tracked bit (`entry + 0x44` & 2).
     pub fn quest_tracked(&self, quest: u32) -> bool {
         self.quest_log.borrow().active.get(&quest).is_some_and(|e| e.flags & ENTRY_TRACKED != 0)
+    }
+
+    /// `Quest:CanAbandon` (`FUN_140552930`): in the log (Accepted, Achieved or Botched: 1, 2, 4), unless it is not
+    /// Botched and `Quest2.flags` has 0x4000, or it is Achieved and the flags have 0x8000.
+    pub fn quest_can_abandon(&self, quest: u32) -> bool {
+        let state = self.quest_state(quest);
+        let flags = self.quest_data.quests.get(&quest).map_or(0, |r| r.flags);
+        if state != 4 && (flags & 0x4000 != 0 || (state == 2 && flags & 0x8000 != 0)) {
+            return false;
+        }
+        matches!(state, 1 | 2 | 4)
+    }
+
+    /// The active PvP quests `FUN_1405fd420` counts and `FUN_1405fd320` abandons: the active entries (`mgr + 0x08`,
+    /// in ascending quest ID) with a quest object (`FUN_1405a8a40`), `Quest2.type` 3 and a state (`FUN_1405fbc40`)
+    /// other than Achieved (2).
+    pub fn active_pvp_quests(&self) -> Vec<u32> {
+        let ids: Vec<u32> = self.quest_log.borrow().active.keys().copied().collect();
+        ids.into_iter()
+            .filter(|&q| self.quest_data.quests.get(&q).is_some_and(|r| r.kind == crate::quest::QUEST_TYPE_PVP))
+            .filter(|&q| self.quest_state(q) != 2)
+            .collect()
+    }
+
+    /// Sends 0x035A QuestAbandon for the quest when [`Self::quest_can_abandon`] holds (`Quest:Abandon`,
+    /// `FUN_140665210`, and each quest of `FUN_1405fd320`). Nothing changes locally: the server answers with 0x035C.
+    pub fn abandon_quest(&self, quest: u32) {
+        if self.quest_can_abandon(quest) {
+            self.push_request(crate::unit::ClientRequest::QuestAbandon(openstar_wire::QuestAbandon {
+                quest_id: quest as u16,
+            }));
+        }
     }
 
     /// `Quest:GetEpisode` (`FUN_140668e70`): the first of the quest's episodes by ID (`quest + 0x60`), if any.
@@ -1599,7 +1637,8 @@ fn get_tracked_episodes(lua: &Lua, args: MultiValue) -> mlua::Result<mlua::Table
     Ok(t)
 }
 
-/// `QuestLib` (preloaded, `FUN_14074a9c0`): `GetTrackedEpisodes` and `IsInitialized` so far.
+/// `QuestLib` (preloaded, `FUN_14074a9c0`): the episode and category getters, the counts, `IsInitialized` and the PvP
+/// quest natives so far.
 #[derive(Default)]
 pub struct QuestLogLib;
 
@@ -1673,6 +1712,24 @@ impl ApiModule for QuestLogLib {
         t.set(
             "GetMaxCount",
             lua.create_function(|lua, ()| Ok(units(lua).map_or(QUEST_MAX_FALLBACK, |u| u.formulas().int(QUEST_MAX_FORMULA, 0, QUEST_MAX_FALLBACK))))?,
+        )?;
+        // FUN_14074a980 -> FUN_1405fd420: how many active PvP quests are not Achieved (`Units::active_pvp_quests`).
+        t.set(
+            "GetActivePvPQuestCount",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.active_pvp_quests().len())))?,
+        )?;
+        // FUN_14074a960 -> FUN_1405fd320: 0x035A for each of those quests that can be abandoned, one message each in
+        // ascending quest ID. No local change, no event, no results.
+        t.set(
+            "AbandonAllPvPQuests",
+            lua.create_function(|lua, ()| {
+                if let Some(u) = units(lua) {
+                    for q in u.active_pvp_quests() {
+                        u.abandon_quest(q);
+                    }
+                }
+                Ok(())
+            })?,
         )?;
         crate::catalog::set_library_constants(lua, &t, "QuestLib")?;
         Ok(t)

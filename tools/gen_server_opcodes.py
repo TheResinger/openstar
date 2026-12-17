@@ -55,6 +55,7 @@ DONE = {
     0x082F,  # SummonVanityPet
     0x0105,  # GalacticArchiveSetViewed
     0x0364,  # QuestTrack
+    0x035A,  # QuestAbandon (Quest:Abandon, QuestLib.AbandonAllPvPQuests)
     0x03B4,  # FriendshipAddByName
     0x03BC,  # FriendshipInviteRespond
     0x03C1,  # FriendshipRemoveByIdentity

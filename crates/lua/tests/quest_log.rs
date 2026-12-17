@@ -1,5 +1,5 @@
-//! The quest log (0x035F, 0x035C), the episodes derived from it, `QuestLib.GetTrackedEpisodes` and the
-//! `Game.Episode` object.
+//! The quest log (0x035F, 0x035C), the episodes derived from it, `QuestLib.GetTrackedEpisodes`, the PvP quest
+//! natives and `Quest:Abandon` (0x035A), and the `Game.Episode` object.
 
 use std::rc::Rc;
 
@@ -916,6 +916,74 @@ fn the_highlight_and_the_tracked_flag() {
     rt.eval("t", "Q100:ToggleTracked()").unwrap();
     assert_eq!(units.active_quest(), 0);
     assert_eq!(units.drain_requests().len(), 2);
+}
+
+/// PvP quests (`type` 3) 201..206 beside the non-PvP 100: 201 and 204 Accepted, 202 Botched with flag 0x4000 (so in
+/// the inactive map, not the active tree), 203 Achieved, 205 Accepted with flag 0x4000, 206 with no state. Each has
+/// the open objective 900, so Accepted stays Accepted.
+fn pvp_runtime() -> (LuaRuntime, Rc<Units>) {
+    let mut d = data();
+    for id in 201..=206 {
+        d.quests.insert(id, QuestRow { kind: 3, ..quest(&[900], 0) });
+    }
+    d.quests.get_mut(&202).unwrap().flags = 0x4000;
+    d.quests.get_mut(&205).unwrap().flags = 0x4000;
+    let (mut rt, units) = runtime_with(d);
+    rt.register(openstar_lua::QuestLib).unwrap();
+    init(
+        &units,
+        &[],
+        &[],
+        vec![active(205, 1, 0), active(204, 1, 0), active(203, 2, 0), active(100, 1, 0), active(202, 4, 0), active(201, 1, 0)],
+    );
+    units.drain_requests();
+    (rt, units)
+}
+
+fn abandoned(units: &Units) -> Vec<u16> {
+    use openstar_lua::unit::ClientRequest;
+    units
+        .drain_requests()
+        .into_iter()
+        .map(|r| match r {
+            ClientRequest::QuestAbandon(m) => m.quest_id,
+            r => panic!("unexpected request {r:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_active_pvp_quest_count_leaves_out_achieved_and_other_types() {
+    let (rt, units) = pvp_runtime();
+    // 201, 204 and 205; not 203 (Achieved), 100 (not PvP), 202 (Botched, no active entry) or 206 (no state).
+    assert_eq!(eval(&rt, "return QuestLib.GetActivePvPQuestCount()"), ["Integer(3)"]);
+    state(&units, 203, 1);
+    assert_eq!(eval(&rt, "return QuestLib.GetActivePvPQuestCount()"), ["Integer(4)"]);
+}
+
+#[test]
+fn abandon_all_pvp_quests_sends_one_abandon_per_abandonable_quest_in_id_order() {
+    let (rt, units) = pvp_runtime();
+    // 205's 0x4000 stops it; 203 is Achieved; 202 has no active entry.
+    assert_eq!(eval(&rt, "return QuestLib.AbandonAllPvPQuests()"), Vec::<String>::new());
+    assert_eq!(abandoned(&units), [201, 204]);
+    // Nothing changes until the server answers.
+    assert_eq!(eval(&rt, "return QuestLib.GetActivePvPQuestCount()"), ["Integer(3)"]);
+}
+
+#[test]
+fn quest_abandon_sends_when_the_quest_can_be_abandoned() {
+    use openstar_lua::LuaQuest;
+    let (rt, units) = pvp_runtime();
+    let g = rt.lua().globals();
+    for id in [100, 202, 203, 205, 206] {
+        g.set(format!("Q{id}"), LuaQuest(id)).unwrap();
+    }
+    // 100 (any type), 202 (Botched, so its 0x4000 does not stop it) and 203 (Achieved without 0x8000) can; 205
+    // (0x4000) and 206 (no state) cannot; nothing for a value that is not a quest.
+    assert_eq!(eval(&rt, "return Q100:Abandon()"), Vec::<String>::new());
+    rt.eval("t", "Q203:Abandon() Q202:Abandon() Q205:Abandon() Q206:Abandon() Q100.Abandon({}) Q100.Abandon()").unwrap();
+    assert_eq!(abandoned(&units), [100, 203, 202]);
 }
 
 #[test]
