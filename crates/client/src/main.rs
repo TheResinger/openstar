@@ -27,6 +27,7 @@ mod play;
 mod post;
 mod renderer;
 mod scene;
+mod server_picker; // TEMP(server-picker)
 mod ui_render;
 mod units;
 mod user_data;
@@ -189,6 +190,8 @@ struct App {
     auto_enter: Option<String>,
     /// The egui dev log (F8).
     log_open: bool,
+    /// TEMP(server-picker): the login screen's server panel.
+    server_picker: server_picker::ServerPicker,
     // TEMP(fps-title): FPS in the title bar; delete later.
     // Start of the current one-second window and frames drawn in it.
     fps_window: (std::time::Instant, u32),
@@ -206,6 +209,7 @@ impl App {
             let roster = login.characters.clone();
             lua.enter_character_select(&roster, |line| login.push_log(line));
         }
+        let server_picker = server_picker::ServerPicker::new(&cfg); // TEMP(server-picker)
         let mut app = App {
             cfg,
             window: None,
@@ -224,6 +228,7 @@ impl App {
             auto_login: None,
             auto_enter: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
+            server_picker,
             fps_window: (std::time::Instant::now(), 0), // TEMP(fps-title)
         };
         if let Ok(character) = std::env::var("OPENSTAR_AUTO_LOGIN") {
@@ -480,6 +485,9 @@ impl App {
         let login = &self.login;
         let lua = &mut self.lua;
         let log_open = &mut self.log_open;
+        // TEMP(server-picker): on the login screen only, out of the world.
+        let on_login = self.world.is_none() && lua.screen() == Screen::Login;
+        let (server_picker, cfg) = (&mut self.server_picker, &mut self.cfg);
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
             if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
                 *log_open = !*log_open;
@@ -489,6 +497,9 @@ impl App {
                     draw_log(ctx, login);
                 }
                 lua.ui(ctx);
+                if on_login {
+                    server_picker.ui(ctx, cfg, CONFIG_PATH);
+                }
             }
         });
         egui_state.handle_platform_output(window, full_output.platform_output);
@@ -753,7 +764,10 @@ impl ApplicationHandler for App {
             }
             Some(_) => {}
             None => {
-                self.lua.window_event(&event);
+                // TEMP(server-picker): what an egui overlay is using does not reach the PreGame UI.
+                if !egui_wants_event(&self.egui_ctx, &event) {
+                    self.lua.window_event(&event);
+                }
             }
         }
         if let (Some(window), Some(egui_state)) = (self.window.as_ref(), self.egui_state.as_mut()) {
@@ -1256,6 +1270,19 @@ fn print_costume(fs: &FileSystem, ch: &Character) {
             scene::debug_costume_bounds(&c, 500.0);
         }
         None => println!("no costume (base body did not resolve)"),
+    }
+}
+
+/// TEMP(server-picker): whether an egui overlay takes this event from the PreGame UI: keys while one of its
+/// text fields has focus, and presses and the wheel over one of its windows. Cursor moves and button releases
+/// always reach the UI, so its hover and drags end.
+fn egui_wants_event(ctx: &egui::Context, event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) => ctx.wants_keyboard_input(),
+        WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. } | WindowEvent::MouseWheel { .. } => {
+            ctx.is_pointer_over_area()
+        }
+        _ => false,
     }
 }
 
