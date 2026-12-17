@@ -312,6 +312,12 @@ pub struct Units {
     pub(crate) pvp_cooldown_until: Cell<u32>,
     /// `world + 0x1c00`: the reward properties (`reward_property`).
     pub(crate) reward_properties: RefCell<crate::reward_property::RewardPropertyMap>,
+    /// The reward properties' modifier lists (`node + 0x38`, `reward_property`).
+    pub(crate) reward_modifiers: RefCell<crate::reward_property::RewardModifierMap>,
+    /// The account's privilege restriction end times (`mgr + 0x1e8`, 0x0971, `privilege`).
+    pub(crate) privilege_restrictions: Cell<[Option<crate::privilege::Restriction>; crate::privilege::PRIVILEGES]>,
+    /// `TargetMarker.tbl` in row order (`group`).
+    pub(crate) target_markers: Vec<crate::target_marker::TargetMarkerRow>,
     /// `GetErrorCategories`'s categories (`bug_report`).
     pub(crate) bug_categories: Vec<crate::bug_report::BugCategory>,
     /// `TicketCategory.tbl` / `TicketSubCategory.tbl` (`bug_report`).
@@ -394,6 +400,8 @@ pub struct Units {
     pub(crate) path_levels: crate::path::PathLevels,
     /// `PathScientistScanBotProfile.tbl` by `ID` (`path`).
     pub(crate) scanbot_profiles: crate::path::ScanBotProfiles,
+    /// `PathReward.tbl` in table order (`path`).
+    pub(crate) path_rewards: crate::path::PathRewards,
     /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
     pub(crate) path_data: crate::path_episode::PathData,
     pub(crate) quest_directions: crate::quest_direction::QuestDirectionTables,
@@ -411,6 +419,8 @@ pub struct Units {
     pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
     /// The soldier holdouts' statuses and the active set (`soldier_event`).
     pub(crate) soldier_events: RefCell<crate::soldier_event::SoldierEvents>,
+    /// The Settler hubs' avenue totals and the infrastructures' states (`settler_hub`).
+    pub(crate) settler: RefCell<crate::settler_hub::SettlerState>,
     /// `Quest2.tbl`, `QuestObjective.tbl`, `Episode.tbl` and `EpisodeQuest.tbl` (`quest_log`).
     pub(crate) quest_data: crate::quest_log::QuestData,
     /// The quest log and its episodes (`quest_log`).
@@ -494,6 +504,10 @@ pub struct Units {
     pub(crate) wall_clock: RefCell<Option<std::rc::Rc<dyn crate::wall_clock::WallClock>>>,
     /// The pet customization records (`world + 0x7e88`) by pet type and id (`crate::collectibles`).
     pub(crate) pet_customizations: RefCell<crate::collectibles::PetCustomizations>,
+    /// `PetFlair.tbl` by `ID` (`FUN_140224d00`, `crate::collectibles`).
+    pub(crate) pet_flairs: crate::collectibles::PetFlairs,
+    /// The unlocked pet flair by type and the unlock counts (`world + 0x7e68`, `+0x7ea8`, `crate::collectibles`).
+    pub(crate) pet_flair_unlocks: RefCell<crate::collectibles::PetFlairUnlocks>,
     /// `CommunicatorMessages.tbl` and the quests' contacts (`crate::communicator`).
     pub(crate) communicator_data: crate::communicator::CommunicatorData,
     /// The communicator manager (`DAT_140c7cc70`, `crate::communicator`).
@@ -592,6 +606,8 @@ pub enum ClientRequest {
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
     QuestTrack(openstar_wire::QuestTrack),
+    /// 0x07ED, from `PetCustomization:SetFlairInSlot` / `ClearFlairInSlot` (`FUN_1403a9940`).
+    PetSetFlairInSlot(openstar_wire::PetSetFlairInSlot),
     /// 0x0256, from `CostumesLib.SetCostumeIndex` (`FUN_1403b8dc0`).
     SetCostumeIndex(openstar_wire::SetActiveCostumeIndex),
     /// 0x0255, from `Costume:SaveChanges` (`FUN_140740f60` -> `FUN_14073fe40`).
@@ -604,6 +620,8 @@ pub enum ClientRequest {
     GroupSetLootRules(openstar_wire::GroupSetLootRules),
     /// 0x0428, from `GroupLib.Kick` (`FUN_140742b40`).
     GroupKick(openstar_wire::GroupKick),
+    /// 0x0432, from `GameLib.ClearAllTargetMarkers` (`FUN_140701950` -> `FUN_1406020b0`).
+    GroupSetTargetMarker(openstar_wire::GroupSetTargetMarker),
     /// 0x0446, from `GroupLib.Promote` (`FUN_140742bd0`).
     GroupPromote(openstar_wire::GroupPromote),
     /// 0x042B, from `GroupLib.LeaveGroup` (`FUN_140743070`).
@@ -674,6 +692,8 @@ pub enum ClientRequest {
     GuildCreate(openstar_wire::GuildCreate),
     /// 0x00C5, from `ChallengesLib.ActivateChallenge` / `AbandonChallenge` (`FUN_140710c10` / `FUN_140710d60`).
     ChallengeAction(openstar_wire::ChallengeActionRequest),
+    /// 0x085B, from `CraftingLib.InstallRuneIntoSlot` (`FUN_14059d250`).
+    RuneInstall(openstar_wire::RuneInstall),
     /// 0x0151, from `AbilityBook.RespecEldanAugmentations` (`FUN_140749330` -> `FUN_1403d1610`).
     RespecAmps(openstar_wire::RespecAmps),
     /// C2S 0x0174 (`AbilityBook.SetCurrentSpec` / `NextSpec` / `PrevSpec`).
@@ -689,6 +709,8 @@ pub enum ClientRequest {
     ScanBotSummon(openstar_wire::ScanBotSummon),
     /// 0x015F, from `PlayerPathLib.PathAction` with the scanbot out (`FUN_140571200`).
     ScanBotAction(openstar_wire::ScanBotAction),
+    /// 0x068C, from `PlayerPathLib.SetScannerName` (`FUN_1406f0800` -> `FUN_140398540`).
+    ScanBotName(openstar_wire::ScanBotName),
     /// 0x0831, from `GameLib.SupportStuck` (`FUN_140700450` -> `FUN_14053bcc0`).
     SupportStuck(openstar_wire::SupportStuck),
     /// 0x05DA, from `MatchingGameLib.LeaveGame` (`FUN_14076a9f0`).
@@ -777,6 +799,9 @@ impl Units {
             zone: RefCell::default(),
             pvp_cooldown_until: Cell::new(0),
             reward_properties: RefCell::default(),
+            reward_modifiers: RefCell::default(),
+            privilege_restrictions: Cell::new([None; crate::privilege::PRIVILEGES]),
+            target_markers: Vec::new(),
             bug_categories: Vec::new(),
             ticket_tables: Default::default(),
             tutorial_layouts: Vec::new(),
@@ -817,6 +842,7 @@ impl Units {
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             scanbot_profiles: HashMap::new(),
+            path_rewards: Vec::new(),
             path_data: Default::default(),
             quest_directions: Default::default(),
             taxi_nodes: Default::default(),
@@ -826,6 +852,7 @@ impl Units {
             class_names: HashMap::new(),
             path_episodes: RefCell::default(),
             soldier_events: RefCell::default(),
+            settler: RefCell::default(),
             quest_data: Default::default(),
             quest_log: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
@@ -868,6 +895,8 @@ impl Units {
             action_slot_prerequisites: Vec::new(),
             wall_clock: RefCell::new(None),
             pet_customizations: RefCell::default(),
+            pet_flairs: Default::default(),
+            pet_flair_unlocks: RefCell::default(),
             communicator_data: Default::default(),
             communicator: RefCell::default(),
             dialog_data: Default::default(),

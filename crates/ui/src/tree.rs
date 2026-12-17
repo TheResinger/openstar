@@ -426,6 +426,12 @@ pub struct WindowTree {
     pub(crate) mouse: (f32, f32),
     pub(crate) last_click: Option<(WindowId, f64)>,
     pub(crate) time: f64,
+    /// The drag in progress (`mgr + 0xd28`, [`crate::drag`]).
+    pub(crate) drag: Option<crate::drag::DragDrop>,
+    /// What the mouse did to the drag, for the script host ([`crate::drag::DragAction`]).
+    pub(crate) drag_actions: Vec<crate::drag::DragAction>,
+    /// `QueryBeginDragDrop` was queued for the current left press.
+    pub(crate) drag_query_sent: bool,
     /// Lay every window out on the next layout (screen size, explicit marks).
     dirty_all: bool,
     /// Windows changed since the last layout: each one's subtree is laid out
@@ -476,6 +482,9 @@ impl WindowTree {
             mouse: (0.0, 0.0),
             last_click: None,
             time: 0.0,
+            drag: None,
+            drag_actions: Vec::new(),
+            drag_query_sent: false,
             dirty_all: true,
             dirty: Vec::new(),
             layout_pass: 0,

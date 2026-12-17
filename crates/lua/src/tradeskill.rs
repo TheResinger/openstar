@@ -469,17 +469,10 @@ impl Units {
         (f0 * (p.tier as f32 + f1).ln() + f3).ceil() as i64
     }
 
-    /// The count of item `item_id` in the containers of scan mask 0x406 (`FUN_1403ac840`): the inventory (bit 2),
-    /// the supply satchel (bits 0x42), the bank (4) and the shared realm bank (0x400, world `+0xe8`). An item
-    /// counts its stack, 1 when that is 0.
+    /// The count of item `item_id` in the containers of scan mask 0x406 (`FUN_1403ac840`, [`Units::item_count`]):
+    /// the inventory (bit 2), the supply satchel (bits 0x42), the bank (4) and the shared realm bank (0x400, world
+    /// `+0xe8`). An item counts its stack, 1 when that is 0.
     pub fn crafting_material_count(&self, item_id: u32) -> u32 {
-        let held: u32 = self
-            .items()
-            .iter()
-            .filter(|i| i.item_id == item_id && matches!(i.location, 1 | 2 | 10))
-            .map(|i| i.stack_count.max(1))
-            .sum();
-        let material = self.material_of(item_id);
-        held + if material != 0 { self.satchel_count(material) } else { 0 }
+        self.item_count(0x406, item_id)
     }
 }

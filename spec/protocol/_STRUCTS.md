@@ -1159,7 +1159,7 @@ Read inline by `FUN_140097ae0`, in-memory size 12. One of the two prices of a Ve
 | 4 | 32 | u32 | `stack_count` | item+0x78, `Item:GetStackCount()`; 0 is shown as 1 |
 | 5 | 32 | u32 | `charges` | item+0x7C, `Item:GetCharges()` |
 | 6 | 64 | u64 | `unknown_28` | item+0xB0; also set by 0x056B and 0x056C. Non-zero makes the client build per-instance item data (FUN_14056a430) |
-| 7 | 32 | u32 | `unknown_30` | item+0xDC; also set by 0x056B and 0x056D |
+| 7 | 32 | u32 | `rune_layout` | item+0xDC, the packed rune layout; also set by 0x056B and 0x056D. `FUN_14056a430` unpacks it into the instance's 16-byte block at `+0x60`: bits 0-2 the bonus slots (byte 9), bits 3-5 the added slots (byte 8), bit 6 a flag (`+0x0c`), bits 7-30 the eight slots' 3-bit socket types (bytes 0-7; `FUN_14040f2b0` maps type 1..7 to element bit 1..0x40, 7 being any element). The slot count is the base plus byte 8 (at most the maximum) plus byte 9 (at most the second maximum) (`FUN_14040cf90`, `FUN_14040efb0`). Read by `CraftingLib.GetValidRuneItems` / `InstallRuneIntoSlot` / `GetEngravingInfo` (`FUN_14059ccb0`, `FUN_14059d250`, `FUN_14059d130`) |
 | 8 | 64 | u64 | `unknown_38` | item+0xE0; also set by 0x056B |
 | 9 | 32 | f32 | `durability` | item+0x84, a fraction of the maximum: the object's default is 1.0 and `Item:GetDurability()` multiplies it with the item's maximum (FUN_1403b5360). 0x01A7 updates it |
 | 10 | 32 | u32 | `unknown_44` | item+0x88: the packed dye word. With bit 31 set, bits 0-9, 10-19 and 20-29 are the three channels' `DyeColorRamp.rampIndex` (`FUN_14073f5c0` reads the equipped items' word into `Game.Costume`'s dyes) |
@@ -1171,8 +1171,8 @@ Read inline by `FUN_140097ae0`, in-memory size 12. One of the two prices of a Ve
 | 16 | 18 | bits | `unknown_70` | item+0x90; with `multipliers` it is passed to FUN_14056aa20 (per-instance stat data). Also sent by 0x056C. Candidate: the schematic a crafted item was made from |
 | 17 | 3 | bits | `multiplier_count` | 0..5 |
 | 18 | multiplier_count x 32 | f32[multiplier_count] | `multipliers` | item+0x98..: up to five floats; missing ones default to 1.0. Meaning candidate: crafted stat multipliers |
-| 19 | 4 | bits | `unknown_80_count` | 0..8 |
-| 20 | unknown_80_count x 32 | u32[unknown_80_count] | `unknown_88` | item+0xBC..: up to eight 32-bit values (FUN_14056aba0). Also sent by 0x056D. Candidate: rune / socket contents |
+| 19 | 4 | bits | `rune_count` | 0..8 (item+0xB8) |
+| 20 | rune_count x 32 | u32[rune_count] | `runes` | item+0xBC..: the socketed runes' `Item2.tbl` ids in slot order, 0 for an empty slot. Also sent by 0x056D. The levels block counts the first `min(rune_count, slot count)` (`FUN_14040cba0`); `Game.ItemData` copies all eight (`+0x478`), which `CraftingLib.GetEngravingInfo`, `GetValidRuneItems` and `InstallRuneIntoSlot` read, and `FUN_1403af9e0` counts a rune id over the equipped items' slots |
 | 21 | 6 | bits | `trader_count` | number of `traders` |
 | 22 | trader_count x struct | ItemCharacterIdentity[trader_count] | `traders` | item+0x128: the characters the bound item may still be traded to (`Item:IsTradeableTo(unit)` compares the unit's identity pair). Also sent by 0x007E |
 | 23 | 32 | u32 | `unknown_a0` | item+0xE8; non-zero makes the client build per-instance item data |
@@ -1612,7 +1612,7 @@ AsciiString body with a 15-bit length.
 | 1 | 32 | u32 | `stack_count` | stack size (`+0x04`, Lua `tAttachment.nStackCount`) |
 | 2 | 32 | s32 | `unknown_08` | 32-bit signed integer (`+0x08`, written via `FUN_1400a72a0`); not read by `FUN_1406b33f0` (candidate: item charges / durability) |
 | 3 | 64 | u64 | `random_stat_data` | per-instance stat/special roll (`+0x10`, unpacked by `FUN_14040bd50`: low 7 bytes + top byte, same encoding as `ItemRecord.unknown_28`) |
-| 4 | 32 | u32 | `rune_socket_types` | packed rune/sigil socket layout (`+0x18`, same encoding as `ItemRecord.unknown_30`): bits `0..2` (`3`b), bits `3..5` (`3`b), bit `6` (`1`b flag), and bits `7..30` (`8 x 3`b socket types `0..7`); bit `31` unused |
+| 4 | 32 | u32 | `rune_socket_types` | packed rune/sigil socket layout (`+0x18`, same encoding as `ItemRecord.rune_layout`): bits `0..2` (`3`b), bits `3..5` (`3`b), bit `6` (`1`b flag), and bits `7..30` (`8 x 3`b socket types `0..7`); bit `31` unused |
 | 5 | 64 | u64 | `dye_data` | packed dyes (`+0x20`, same encoding as `ItemRecord.unknown_38`): bits `0..3` (`4`b dye mask) + bits `4..13`, `14..23`, `24..33` (`3 x 10`b dye IDs) |
 | 6 | 18 | bits | `schematic_id` | crafted schematic ID (`+0x28`, same as `ItemRecord.unknown_70`; `0` for non-crafted items) |
 | 7 | 20 bytes | u8[20] | `multipliers_raw` | 20 raw bytes (`+0x2c..+0x3f`, `FUN_140337160` / `FUN_1403360d0`): `f32[5]` crafted stat multipliers (`1.0f` = `0x3f800000` for unused/default multipliers) |
@@ -2714,7 +2714,7 @@ Inline in `read FUN_1400930d0`, fixed 64 bits (`0x40`), in-memory size 0x08. One
 | 10 | 3 | bits | `microchip_count` | number of socketed rune/microchip IDs `0..7` (`+0x44`, `FUN_14006be30`) |
 | 11 | microchip_count x 32 | u32[microchip_count] | `microchips` | raw `microchip_count * 4` byte array of socketed rune `Item2.tbl` / microchip IDs (`*(+0x48)`, `FUN_140337160`) |
 | 12 | 64 | u64 | `random_stat_data` | per-instance stat/special roll (`+0x50`, low 56 bits + top 8 bits unpacked in `FUN_1406a1530`, same as `ItemRecord.unknown_28`) |
-| 13 | 32 | u32 | `rune_socket_types` | packed rune socket layout (`+0x58`, bits `0..2`, `3..5`, bit `6`, and `8 x 3`b socket types `7..30`, same as `ItemRecord.unknown_30`) |
+| 13 | 32 | u32 | `rune_socket_types` | packed rune socket layout (`+0x58`, bits `0..2`, `3..5`, bit `6`, and `8 x 3`b socket types `7..30`, same as `ItemRecord.rune_layout`) |
 | 14 | 64 | u64 | `dye_data` | packed dyes (`+0x60`, 4-bit mask + `3 x 10`b dye IDs, same as `ItemRecord.unknown_38`) |
 | 15 | 32 | u32 | `unknown_68` | trailing 32-bit word (`+0x68`, unread by `FUN_1406a1530`) |
 

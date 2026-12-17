@@ -159,7 +159,7 @@ impl Units {
     /// `FUN_1403d7c30(mission, player, 0)` for the local player: the mission's path is the unit's
     /// (`unit + 0x3700`), its faction the player's, and its prerequisite met. `None` when the prerequisite needs
     /// a condition not built here.
-    fn mission_open_to_player(&self, row: &crate::path_episode::PathMissionRow) -> Option<bool> {
+    pub(crate) fn mission_open_to_player(&self, row: &crate::path_episode::PathMissionRow) -> Option<bool> {
         let Some(player) = self.player() else { return Some(false) };
         let Some(unit) = self.get(player) else { return Some(false) };
         if unit.path != mission_path(row.mission_type) {

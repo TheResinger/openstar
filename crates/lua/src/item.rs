@@ -9,10 +9,11 @@
 //!
 //! The instances are kept in [`Units`] from 0x025E CharacterInitialize and 0x0111 ItemAdd (location 4, the
 //! ability list, is not an item), 0x0148 ItemRemove, 0x017F ItemStackCount, 0x00CA ItemCharges, 0x01A7
-//! ItemDurability and 0x0569 ItemMove.
+//! ItemDurability and 0x0569 ItemMove, with each item's rune layout and socketed runes from 0x056B ItemInstanceData
+//! and 0x056D ItemSlotValues ([`RuneLayout`], [`ItemLevels`]; read by `runecrafting`).
 //!
-//! Not here: prices (`GetBuyPrice`, `GetSellPrice`), item power (`GetItemPower`, curve `FUN_14040f660`), runes,
-//! imbuements, stats, tooltips and the other ~50 methods, and template items (`Item2.flags & 0x4000`, whose data
+//! Not here: prices (`GetBuyPrice`, `GetSellPrice`), item power (`GetItemPower`, curve `FUN_14040f660`), the rune
+//! getters of `Game.ItemData`, imbuements, stats, tooltips and the other ~50 methods, and template items (`Item2.flags & 0x4000`, whose data
 //! comes from a per-character row picked through `GameFormula` 0x4be): those use their own row (PROVISIONAL).
 
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, ItemRecord};
 
 use crate::module::ApiModule;
+use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
 
 /// The location of the ability list in an item record (not an item).
@@ -99,6 +101,10 @@ pub struct Item2Row {
     pub prerequisite: u32,
     /// `itemDisplayId`.
     pub item_display: u32,
+    /// `itemRuneInstanceId`: the `ItemRuneInstance.tbl` row (record `+0x170`).
+    pub rune_instance: u32,
+    /// `itemSpecialId00`: the `ItemSpecial.tbl` row (record `+0x1bc`).
+    pub special: u32,
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
@@ -173,6 +179,10 @@ pub struct ItemDef {
     /// The levels block's `+0x90` (`FUN_14040d160`): the category's, family's and type's `vendorMultiplier`
     /// multiplied (1 for a missing row).
     pub vendor_multiplier: f32,
+    /// `+0x170`: `Item2.itemRuneInstanceId`.
+    pub rune_instance: u32,
+    /// `+0x1bc`: `Item2.itemSpecialId00`.
+    pub special: u32,
 }
 
 impl ItemDef {
@@ -229,6 +239,8 @@ impl ItemDef {
                 .iter()
                 .map(|r| r.map_or(1.0, |r| r.vendor_multiplier))
                 .product(),
+            rune_instance: row.rune_instance,
+            special: row.special,
         }
     }
 
@@ -416,6 +428,41 @@ pub struct ItemData {
     pub virtual_items: HashMap<u32, VirtualItemRow>,
     /// `ItemProficiency.tbl` `bitMask` by `ID`.
     pub proficiencies: HashMap<u32, u32>,
+    /// `ItemQuality.tbl` rows by `ID` (`FUN_14020ce20`).
+    pub qualities: HashMap<u32, QualityRow>,
+    /// `ItemRuneInstance.tbl` rows by `ID` (`FUN_14020df20`).
+    pub rune_instances: HashMap<u32, RuneInstanceRow>,
+    /// `ItemSpecial.tbl` rows by `ID`.
+    pub specials: HashMap<u32, ItemSpecialRow>,
+}
+
+/// What the rune slot and runecrafting cost helpers read of an `ItemQuality.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct QualityRow {
+    /// `runeCostMultiplier` (`+0x0c`).
+    pub rune_cost_multiplier: f32,
+    /// `defaultRunes` (`+0x24`).
+    pub default_runes: u32,
+    /// `maxRunes` (`+0x28`).
+    pub max_runes: u32,
+}
+
+/// What the rune slot count reads of an `ItemRuneInstance.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RuneInstanceRow {
+    /// `definedSocketCount` (`+0x04`).
+    pub defined_socket_count: u32,
+    /// `socketCountMax` (`+0x30`).
+    pub socket_count_max: u32,
+}
+
+/// An `ItemSpecial.tbl` row's spells, which go to the levels block's `+0x114` / `+0x118` (`FUN_14040c310`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ItemSpecialRow {
+    /// `spell4IdOnActivate` (`+0x10`, levels block `+0x114`).
+    pub spell_on_activate: u32,
+    /// `spell4IdOnEquip` (`+0x0c`, levels block `+0x118`).
+    pub spell_on_equip: u32,
 }
 
 /// A `VirtualItem.tbl` row: a quest token shown in the inventory's virtual list.
@@ -476,6 +523,118 @@ impl ItemData {
     }
 }
 
+/// `GameFormula` row whose `dataint01` is the item level below which gear has no rune slots (`0x400`,
+/// `FUN_14040efb0`).
+pub const RUNE_SLOT_LEVEL_FORMULA: u32 = 0x400;
+/// `GameFormula` row whose `dataint03` is the rune slot maximum of an item with `Item2.flags` bit 20 and an
+/// instance quality (`0x94e`, `FUN_14040efb0`; 3 without the row).
+pub const RUNE_SLOT_OVERRIDE_FORMULA: u32 = 0x94e;
+
+/// An item's rune layout: the 16-byte block `FUN_14056a430` unpacks from the layout word (`item+0xDC`) into the
+/// instance's `+0x60`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RuneLayout {
+    /// Bytes 0..7: each slot's socket type (3 bits each from bit 7 up), [`socket_type_bit`] gives its element.
+    pub types: [u8; 8],
+    /// Byte 8: bits 3..5, slots added to the item's base count.
+    pub added: u8,
+    /// Byte 9: bits 0..2, slots added past that, up to the maximum.
+    pub bonus: u8,
+    /// `+0x0c`: bit 6. Not read by the natives built here.
+    pub flag: bool,
+}
+
+impl RuneLayout {
+    /// `FUN_14056a430`'s unpacking of the layout word.
+    pub fn unpack(w: u32) -> RuneLayout {
+        let types = std::array::from_fn(|i| (w >> (7 + 3 * i) & 7) as u8);
+        RuneLayout { types, added: (w >> 3 & 7) as u8, bonus: (w & 7) as u8, flag: w >> 6 & 1 != 0 }
+    }
+}
+
+/// `FUN_14040f2b0`: a socket type's element bit; 7 gives 0x40, which any rune fits.
+pub fn socket_type_bit(socket_type: u8) -> u32 {
+    match socket_type {
+        1..=7 => 1 << (socket_type - 1),
+        _ => 0,
+    }
+}
+
+/// The parts of an item's levels block (the 0x138 bytes `FUN_14040c610` fills; the static one at item record
+/// `+0x08`, an instance's at `+0x48`) the rune natives read.
+///
+/// **PROVISIONAL**: the quality and level are the `Item2` row's. The client takes both from the instance's
+/// `ItemRecord.unknown_a0` data (`FUN_140445320`) when `Item2.flags` bit 20 is set, and then sets `flags` bit 3;
+/// that data, and level scaling (which empties the layout), are not modelled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ItemLevels {
+    /// `+0x00`: the quality (`ItemQuality.tbl` row).
+    pub quality: u32,
+    /// `+0x04`: the item level.
+    pub level: u32,
+    /// `+0x08`: the required level.
+    pub required_level: u32,
+    /// `+0x20`: bit 0 `Item2.flags & 0x8000`, bit 3 an instance quality.
+    pub flags: u32,
+    /// `+0x12c`: `Item2.flags` bit 12, a bonus rune slot.
+    pub bonus_slot: u32,
+    /// `+0x130`: the rune slot count (`FUN_14040cf90`).
+    pub rune_slots: u32,
+}
+
+impl ItemData {
+    /// `FUN_14040efb0(item2, levels)`: the item's base, maximum and second maximum rune slot counts. Only armour
+    /// and weapons (families 1 and 2) of at least `GameFormula` 0x400 `dataint01`'s level have any. The base is
+    /// the `ItemRuneInstance` row's `definedSocketCount` (the quality's `defaultRunes` without one) plus the bonus
+    /// slot; the maximum the row's `socketCountMax` when not 0, else the quality's `maxRunes` plus the bonus slot
+    /// (`GameFormula` 0x94e `dataint03` for an instance quality on an `Item2.flags` bit 20 item), at most 8. A
+    /// missing quality row gives none.
+    pub fn rune_slot_limits(&self, def: &ItemDef, levels: &ItemLevels, f: &openstar_rules::Formulas) -> (u32, u32, u32) {
+        if !(1..=2).contains(&def.family) || levels.level < f.int(RUNE_SLOT_LEVEL_FORMULA, 1, 0) {
+            return (0, 0, 0);
+        }
+        let Some(quality) = self.qualities.get(&levels.quality) else { return (0, 0, 0) };
+        let instance = self.rune_instances.get(&def.rune_instance);
+        let base = instance.map_or(quality.default_runes, |r| r.defined_socket_count).wrapping_add(levels.bonus_slot);
+        let max = if def.flags & 0x10_0000 != 0 && levels.flags & 8 != 0 {
+            f.int(RUNE_SLOT_OVERRIDE_FORMULA, 3, 3)
+        } else {
+            match instance.map_or(0, |r| r.socket_count_max) {
+                0 => quality.max_runes.wrapping_add(levels.bonus_slot),
+                n => n,
+            }
+        };
+        let max = max.min(8);
+        (base.min(max), max, max)
+    }
+
+    /// The levels block of `def` with rune layout `layout` (`FUN_14040c610` -> `FUN_14040d060` -> `FUN_14040cf90`):
+    /// the slot count is the base plus the layout's added slots, at most the maximum, plus its bonus slots, at most
+    /// the second maximum. An item with no layout word has the base.
+    pub fn levels(&self, def: &ItemDef, layout: &RuneLayout, f: &openstar_rules::Formulas) -> ItemLevels {
+        let mut levels = ItemLevels {
+            quality: def.quality,
+            level: def.power_level,
+            required_level: def.required_level,
+            flags: u32::from(def.flags & 0x8000 != 0),
+            bonus_slot: def.flags >> 12 & 1,
+            rune_slots: 0,
+        };
+        let (base, max, max2) = self.rune_slot_limits(def, &levels, f);
+        let count = base.wrapping_add(u32::from(layout.added)).min(max);
+        levels.rune_slots = count.wrapping_add(u32::from(layout.bonus)).min(max2);
+        levels
+    }
+
+    /// Whether `def` has an `ItemSpecial` row with a spell (its levels block's `+0x114` or `+0x118` is set,
+    /// `FUN_14040c310`). **PROVISIONAL**: the row is looked up through a cache keyed by `itemSpecialId00`
+    /// (`FUN_14040fa40`), taken to be `ItemSpecial.tbl`'s.
+    pub fn has_special_spell(&self, def: &ItemDef) -> bool {
+        def.special != 0
+            && self.specials.get(&def.special).is_some_and(|s| s.spell_on_activate != 0 || s.spell_on_equip != 0)
+    }
+}
+
 /// One of the local player's items (`ItemRecord`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ItemInstance {
@@ -492,11 +651,28 @@ pub struct ItemInstance {
     /// `item+0x88`: the packed dye word (`ItemRecord.unknown_44`). With bit 31 set, bits 0-9, 10-19 and 20-29 are
     /// the three channels' `DyeColorRamp.rampIndex` (`FUN_14073f5c0` reads it for `Game.Costume`).
     pub dyes: u32,
+    /// `item+0xDC`: the packed rune layout word (`ItemRecord.unknown_30`, 0x056B, 0x056D), unpacked by
+    /// [`RuneLayout::unpack`].
+    pub rune_layout: u32,
+    /// `item+0xBC..`: the socketed runes' `Item2` ids in slot order (`ItemRecord.unknown_88`, 0x056D), 0 for an
+    /// empty slot.
+    pub runes: [u32; 8],
+}
+
+/// The runes of a record's list, the slots past it empty.
+fn rune_list(values: &[u32]) -> [u32; 8] {
+    let mut runes = [0; 8];
+    for (slot, &id) in runes.iter_mut().zip(values) {
+        *slot = id;
+    }
+    runes
 }
 
 impl ItemInstance {
     fn from_record(r: &ItemRecord) -> ItemInstance {
         ItemInstance {
+            rune_layout: r.unknown_30,
+            runes: rune_list(&r.unknown_88),
             guid: r.item_guid,
             item_id: r.item_id,
             location: r.location.location,
@@ -519,7 +695,39 @@ impl ItemInstance {
     }
 }
 
+/// The scan mask bits of `FUN_1403ac840(world + 0xa0, mask, item)` and the container each counts: the world's
+/// containers are 0x18 bytes apart from `+0xa0` in the order of [`LOOKUP_LOCATIONS`] (locations 0, 1, 2, 10, 5, 8,
+/// 9; the inventory at `+0xb8` and the realm bank at `+0xe8` agree).
+const SCAN_MASK_LOCATIONS: [(u32, u16); 7] =
+    [(0x1, 0), (0x2, 1), (0x4, 2), (0x400, 10), (0x20, 5), (0x100, 8), (0x200, 9)];
+/// The mask bits that also add the supply satchel's count of the item's material.
+const SCAN_MASK_SATCHEL: u32 = 0x42;
+
 impl Units {
+    /// `FUN_1403ac840`: the count of item `item_id` in the containers `mask` names ([`SCAN_MASK_LOCATIONS`]), an
+    /// item counting its stack (1 when that is 0), plus, for any of the bits 0x42, the supply satchel's count of
+    /// the item's tradeskill material (its record's `+0x1c8`, [`Units::material_of`]; none adds 0).
+    pub fn item_count(&self, mask: u32, item_id: u32) -> u32 {
+        let locations: Vec<u16> =
+            SCAN_MASK_LOCATIONS.iter().filter(|&&(bit, _)| mask & bit != 0).map(|&(_, l)| l).collect();
+        let held: u32 = self
+            .inventory
+            .borrow()
+            .values()
+            .filter(|i| i.item_id == item_id && locations.contains(&i.location))
+            .map(|i| i.stack_count.max(1))
+            .sum();
+        let satchel = if mask & SCAN_MASK_SATCHEL != 0 {
+            match self.material_of(item_id) {
+                0 => 0,
+                material => self.satchel_count(material),
+            }
+        } else {
+            0
+        };
+        held.wrapping_add(satchel)
+    }
+
     /// The local player's items, by guid order.
     pub fn items(&self) -> Vec<ItemInstance> {
         let mut v: Vec<ItemInstance> = self.inventory.borrow().values().copied().collect();
@@ -577,6 +785,24 @@ impl Units {
                     i.slot = (m.inventory_id & 0xff) as u32;
                 }
             }
+            // 0x056B (FUN_1403b85a0): the three per-instance words, of which the rune layout (`item+0xDC`) is
+            // kept; the item is rebuilt (FUN_14056a430) and `ItemModified(item)` fires.
+            AnyMessage::ItemInstanceData(m) => {
+                let Some(i) = inv.get_mut(&m.item_guid) else { return true };
+                i.rune_layout = m.unknown_10;
+                drop(inv);
+                self.fire("ItemModified", vec![EventArg::ItemInstance(m.item_guid)]);
+            }
+            // 0x056D (FUN_14056aba0): the rune layout and the socketed runes, then the same rebuild and event.
+            // PROVISIONAL: the slots past the list are taken to be emptied; the handler copies `value_count`
+            // entries to `item+0xBC` and whether it clears the rest is not traced.
+            AnyMessage::ItemSlotValues(m) => {
+                let Some(i) = inv.get_mut(&m.item_guid) else { return true };
+                i.rune_layout = m.unknown_8;
+                i.runes = rune_list(&m.values);
+                drop(inv);
+                self.fire("ItemModified", vec![EventArg::ItemInstance(m.item_guid)]);
+            }
             other => {
                 drop(inv);
                 return self.apply_xp(other);
@@ -614,7 +840,7 @@ pub(crate) fn data(lua: &Lua) -> Rc<ItemData> {
     lua.app_data_ref::<Rc<ItemData>>().map(|d| Rc::clone(&d)).unwrap_or_default()
 }
 
-fn item_of(v: &Value) -> Option<LuaItem> {
+pub(crate) fn item_of(v: &Value) -> Option<LuaItem> {
     let Value::UserData(ud) = v else { return None };
     ud.borrow::<LuaItem>().ok().map(|i| *i)
 }

@@ -142,6 +142,8 @@ impl Units {
             AnyMessage::ScanBotState(m) => self.scan_bot_state(m),
             AnyMessage::PetCustomizationSnapshot(m) => self.pet_customization_snapshot(m),
             AnyMessage::PetCustomizationUpdate(m) => self.pet_customization_update(m),
+            AnyMessage::PetFlairUnlocked(m) => self.pet_flair_unlocked(u32::from(m.flair_id)),
+            AnyMessage::PetFlairCleared(_) => self.pet_flairs_cleared(),
             AnyMessage::P2PTradeInvite(m) => self.trade_invite(m.initiator_unit_id),
             AnyMessage::P2PTradeResult(m) => self.trade_result(m.result_code, m.cancel_trade),
             AnyMessage::P2PTradeItemAdded(m) => self.trade_item_added(m),
@@ -163,6 +165,9 @@ impl Units {
             AnyMessage::SoldierBuildCredits(m) => self.soldier_build_credits(m),
             AnyMessage::SoldierTowerBuilt(m) => self.soldier_tower_built(m),
             AnyMessage::SoldierHoldoutDeath(m) => self.soldier_holdout_death(m),
+            AnyMessage::SettlerHubValues(m) => self.settler_hub_values_received(m),
+            AnyMessage::SettlerInfrastructureUpdate(m) => self.settler_infrastructure_update(m),
+            AnyMessage::SettlerInfrastructureStarted(_) => self.settler_infrastructure_started(),
             AnyMessage::QuestInit(m) => self.quest_init(m),
             AnyMessage::QuestState(m) => {
                 self.quest_state_message(m);

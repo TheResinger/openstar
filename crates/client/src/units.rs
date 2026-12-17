@@ -38,6 +38,7 @@ const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
+const PET_FLAIR: &str = "ClientData://DB/PetFlair.tbl";
 const SCANBOT_PROFILE: &str = "ClientData://DB/PathScientistScanBotProfile.tbl";
 const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
 const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
@@ -69,6 +70,7 @@ const ELDAN_AUGMENTATION_CATEGORY: &str = "ClientData://DB/EldanAugmentationCate
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
 const DYE_COLOR_RAMP: &str = "ClientData://DB/DyeColorRamp.tbl";
+const TARGET_MARKER: &str = "ClientData://DB/TargetMarker.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const PREREQUISITE: &str = "ClientData://DB/Prerequisite.tbl";
 const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
@@ -103,6 +105,13 @@ const INPUT_ACTION_CATEGORY: &str = "ClientData://DB/InputActionCategory.tbl";
 const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
+const ITEM_RUNE_INSTANCE: &str = "ClientData://DB/ItemRuneInstance.tbl";
+const ITEM_QUALITY: &str = "ClientData://DB/ItemQuality.tbl";
+const ITEM_SPECIAL: &str = "ClientData://DB/ItemSpecial.tbl";
+const ITEM_STAT: &str = "ClientData://DB/ItemStat.tbl";
+const ITEM_BUDGET: &str = "ClientData://DB/ItemBudget.tbl";
+const ITEM_SET: &str = "ClientData://DB/ItemSet.tbl";
+const ITEM_SET_BONUS: &str = "ClientData://DB/ItemSetBonus.tbl";
 const ITEM_PROFICIENCY: &str = "ClientData://DB/ItemProficiency.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
 const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
@@ -224,6 +233,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let mut path_data = openstar_lua::path_episode::PathData::default();
+    let mut pet_flairs = openstar_lua::PetFlairs::default();
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
     let mut guild_tables = openstar_lua::guild::GuildTables::default();
@@ -279,6 +289,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
                 path_data = path_tables(fs, &text);
+                pet_flairs = pet_flair_rows(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
                 guild_tables = guild_table_rows(fs, &text);
@@ -336,6 +347,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 for &id in openstar_lua::matching::QUEUE_RESULT_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
+                for (_, id) in openstar_lua::runecrafting::RUNE_ERROR_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
                 let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
@@ -416,11 +430,14 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_map_zones(map_zones)
             .with_path_levels(fs.map(path_levels).unwrap_or_default())
             .with_scanbot_profiles(fs.map(scanbot_profiles).unwrap_or_default())
+            .with_path_rewards(fs.map(path_rewards).unwrap_or_default())
             .with_path_data(path_data)
+            .with_pet_flairs(pet_flairs)
             .with_bug_categories(bug_categories)
             .with_ticket_tables(ticket_tables)
             .with_guild_tables(guild_tables)
             .with_housing_tables(housing_tables)
+            .with_target_markers(fs.map(target_markers).unwrap_or_default())
     });
     let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
@@ -794,20 +811,24 @@ fn class_names(fs: &FileSystem) -> HashMap<u32, openstar_lua::player_info::Class
     (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect()
 }
 
-/// `DyeColorRamp.tbl` (`ID`, `localizedTextIdName`, `rampIndex`, `costMultiplier`, `componentMapEnum`) and
+/// `DyeColorRamp.tbl` (`ID`, `localizedTextIdName`, `rampIndex`, `costMultiplier`, `componentMapEnum`, `flags`,
+/// `prerequisiteId`) and
 /// `ItemDisplay.tbl`'s `dyeChannelFlags` by `ID`, for `Game.Costume` (`openstar_lua::costume`).
 fn costume_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::costume::CostumeTables {
     use openstar_lua::costume::{CostumeTables, DyeRampRow};
     let mut ramps = HashMap::new();
     if let Some(t) = table(fs, DYE_COLOR_RAMP) {
-        let cols = ["ID", "localizedTextIdName", "rampIndex", "costMultiplier", "componentMapEnum"];
-        if let Some([id, name, index, cost, map]) = columns(&t, DYE_COLOR_RAMP, cols) {
+        let cols =
+            ["ID", "localizedTextIdName", "rampIndex", "costMultiplier", "componentMapEnum", "flags", "prerequisiteId"];
+        if let Some([id, name, index, cost, map, flags, prerequisite]) = columns(&t, DYE_COLOR_RAMP, cols) {
             for r in 0..t.row_count {
                 let row = DyeRampRow {
                     name: text(t.u32(r, name)),
                     ramp_index: t.u32(r, index),
                     cost_multiplier: t.f32(r, cost),
                     component_map: t.u32(r, map),
+                    flags: t.u32(r, flags),
+                    prerequisite: t.u32(r, prerequisite),
                 };
                 ramps.insert(t.u32(r, id), row);
             }
@@ -824,6 +845,15 @@ fn costume_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
 
 /// `Class.tbl`'s innate ability tiers and `mechanic` by `ID`, for `GameLib.GetClassInnateAbilitySpells`,
 /// `IsSpellSurgeActive` and `IsOverdriveActive`.
+/// `TargetMarker.tbl`'s ids and icons, in table order, for `GameLib`'s target marker natives.
+fn target_markers(fs: &FileSystem) -> Vec<openstar_lua::target_marker::TargetMarkerRow> {
+    let Some(t) = table(fs, TARGET_MARKER) else { return Vec::new() };
+    let Some([id, icon]) = columns(&t, TARGET_MARKER, ["ID", "iconPath"]) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| openstar_lua::target_marker::TargetMarkerRow { id: t.u32(r, id), icon: t.str(r, icon) })
+        .collect()
+}
+
 fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInnate> {
     let Some(t) = table(fs, CLASS) else { return HashMap::new() };
     let Some(c) = columns(
@@ -882,6 +912,8 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
     use openstar_lua::{MountData, MountEffect};
     const MOUNT_TAG: u32 = 5;
     const MOUNT_EFFECT: u32 = 36;
+    const VANITY_PET_TAG: u32 = 10;
+    const VANITY_PET_EFFECT: u32 = 137;
     let mut out = MountData::default();
     let Some(spell4) = table(fs, SPELL4) else { return out };
     let Some([id, base, t0, t1, t2, t3, t4]) = columns(
@@ -892,10 +924,16 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
         return out;
     };
     let mut mount_spells = std::collections::HashSet::new();
+    let mut pet_spells = std::collections::HashSet::new();
     for r in 0..spell4.row_count {
-        if [t0, t1, t2, t3, t4].iter().any(|&c| spell4.u32(r, c) == MOUNT_TAG) {
+        let tags = [t0, t1, t2, t3, t4].map(|c| spell4.u32(r, c));
+        if tags.contains(&MOUNT_TAG) {
             out.bases.push(spell4.u32(r, base));
             mount_spells.insert(spell4.u32(r, id));
+        }
+        if tags.contains(&VANITY_PET_TAG) {
+            out.vanity_pets.push(spell4.u32(r, base));
+            pet_spells.insert(spell4.u32(r, id));
         }
     }
     if let Some(e) = table(fs, SPELL4_EFFECTS) {
@@ -908,6 +946,9 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
                     out.effects
                         .entry(s)
                         .or_insert(MountEffect { data0: e.u32(r, d0), data3: e.u32(r, d3), data4: e.u32(r, d4) });
+                }
+                if e.u32(r, kind) == VANITY_PET_EFFECT && pet_spells.contains(&s) {
+                    out.pet_creatures.entry(s).or_insert(e.u32(r, d0));
                 }
             }
         }
@@ -931,7 +972,14 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
             }
         }
     }
-    log::info!("mounts: {} tagged spells, {} with a mount effect, {} vehicles", out.bases.len(), out.effects.len(), out.vehicles.len());
+    log::info!(
+        "mounts: {} tagged spells, {} with a mount effect, {} vehicles; vanity pets: {} tagged spells, {} with a pet effect",
+        out.bases.len(),
+        out.effects.len(),
+        out.vehicles.len(),
+        out.vanity_pets.len(),
+        out.pet_creatures.len()
+    );
     out
 }
 
@@ -1705,10 +1753,8 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
         return out;
     };
     let mut rows = Vec::new();
+    let mut all_rows = Vec::new();
     for r in 0..t.row_count {
-        if off_credits.contains(&t.u32(r, output)) || off_credits.contains(&t.u32(r, crit)) {
-            continue;
-        }
         let row = openstar_lua::tradeskill::SchematicRow {
             tradeskill: t.u32(r, tradeskill),
             output: t.u32(r, output),
@@ -1725,12 +1771,115 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
             discoverable_quadrant: t.u32(r, quadrant),
             discoverable_angle: t.f32(r, angle),
         };
+        all_rows.push((t.u32(r, id), row));
+        if off_credits.contains(&t.u32(r, output)) || off_credits.contains(&t.u32(r, crit)) {
+            continue;
+        }
         if row.flags & 4 != 0 && row.materials[0] != 0 && row.tier == 0 {
             out.universal_materials.insert(row.materials[0]);
         }
         rows.push((t.u32(r, id), row));
     }
     out.tradeskill.index_schematics(rows);
+    // FUN_1405be7d0 reads TradeskillSchematic2.tbl again, every row in table order.
+    out.runes = rune_tables(fs, text);
+    out.runes.index_schematics(all_rows);
+    out
+}
+
+/// The rune items (`Item2.tbl` family 33) with their set from `ItemRuneInstance.tbl` and their element mask from
+/// `ItemStat.tbl`, `ItemBudget.tbl` and `UnitProperty2.tbl` (`FUN_14040e460`), `ItemSet.tbl`, `ItemSetBonus.tbl`,
+/// `UnitProperty2.tbl` and `ItemSlot.tbl` in table order (`openstar_lua::runecrafting`).
+fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::runecrafting::RuneTables {
+    use openstar_lua::runecrafting::{element_mask, ItemSetRow, RuneItem, RuneProperty, SetBonusRow, FAMILY_RUNE};
+    let mut out = openstar_lua::runecrafting::RuneTables::default();
+    if let Some(t) = table(fs, UNIT_PROPERTY) {
+        let cols = ["ID", "flags", "itemCraftingGroupFlagBitMask", "localizedTextId", "tooltipDisplayOrder"];
+        if let Some([id, flags, group, name, order]) = columns(&t, UNIT_PROPERTY, cols) {
+            out.properties = (0..t.row_count)
+                .map(|r| RuneProperty {
+                    id: t.u32(r, id),
+                    flags: t.u32(r, flags),
+                    group_mask: t.u32(r, group),
+                    name: text(t.u32(r, name)),
+                    tooltip_order: t.u32(r, order),
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SLOT) {
+        if let Some([id, flags]) = columns(&t, ITEM_SLOT, ["ID", "equippedSlotFlags"]) {
+            out.slots = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SET) {
+        let names: [String; 12] = std::array::from_fn(|i| format!("itemSetBonusId{i:02}"));
+        if let (Some([id, name]), Some(bonuses)) = (
+            columns(&t, ITEM_SET, ["ID", "localizedTextId"]),
+            columns(&t, ITEM_SET, names.each_ref().map(String::as_str)),
+        ) {
+            out.item_sets = (0..t.row_count)
+                .map(|r| (t.u32(r, id), ItemSetRow { name: text(t.u32(r, name)), bonuses: bonuses.map(|c| t.u32(r, c)) }))
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SET_BONUS) {
+        let cols = ["ID", "requiredPower", "unitProperty2Id", "scalar", "offset", "spell4Id"];
+        if let Some([id, power, property, scalar, offset, spell]) = columns(&t, ITEM_SET_BONUS, cols) {
+            out.set_bonuses = (0..t.row_count)
+                .map(|r| {
+                    let row = SetBonusRow {
+                        required_power: t.u32(r, power),
+                        property: t.u32(r, property),
+                        scalar: t.f32(r, scalar),
+                        offset: t.f32(r, offset),
+                        spell: t.u32(r, spell),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    let rune_sets: HashMap<u32, (u32, u32)> = table(fs, ITEM_RUNE_INSTANCE)
+        .and_then(|t| {
+            let [id, set, power] = columns(&t, ITEM_RUNE_INSTANCE, ["ID", "itemSetId", "itemSetPower"])?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), (t.u32(r, set), t.u32(r, power)))).collect())
+        })
+        .unwrap_or_default();
+    let stats: HashMap<u32, ([u32; 5], [u32; 5])> = table(fs, ITEM_STAT)
+        .and_then(|t| {
+            let types: [String; 5] = std::array::from_fn(|i| format!("itemStatTypeEnum{i:02}"));
+            let data: [String; 5] = std::array::from_fn(|i| format!("itemStatData{i:02}"));
+            let [id] = columns(&t, ITEM_STAT, ["ID"])?;
+            let types = columns(&t, ITEM_STAT, types.each_ref().map(String::as_str))?;
+            let data = columns(&t, ITEM_STAT, data.each_ref().map(String::as_str))?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), (types.map(|c| t.u32(r, c)), data.map(|c| t.u32(r, c))))).collect())
+        })
+        .unwrap_or_default();
+    let budgets: HashMap<u32, [f32; 5]> = table(fs, ITEM_BUDGET)
+        .and_then(|t| {
+            let names: [String; 5] = std::array::from_fn(|i| format!("budget{i:02}"));
+            let [id] = columns(&t, ITEM_BUDGET, ["ID"])?;
+            let budget = columns(&t, ITEM_BUDGET, names.each_ref().map(String::as_str))?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), budget.map(|c| t.f32(r, c)))).collect())
+        })
+        .unwrap_or_default();
+    let property = |id: u32| out.properties.iter().find(|p| p.id == id).map(|p| (p.flags, p.group_mask));
+    let mut runes = HashMap::new();
+    if let Some(t) = table(fs, ITEM2) {
+        let cols = ["ID", "item2FamilyId", "powerLevel", "itemRuneInstanceId", "itemStatId", "itemBudgetId"];
+        if let Some([id, family, power, rune, stat, budget]) = columns(&t, ITEM2, cols) {
+            for r in (0..t.row_count).filter(|&r| t.u32(r, family) == FAMILY_RUNE) {
+                let (set, set_power) = rune_sets.get(&t.u32(r, rune)).copied().unwrap_or_default();
+                let (set, set_power) = if set != 0 && set_power != 0 { (set, set_power) } else { (0, 0) };
+                let mask =
+                    element_mask(stats.get(&t.u32(r, stat)).copied(), budgets.get(&t.u32(r, budget)).copied(), property);
+                let item = RuneItem { power_level: t.u32(r, power), set, set_power, element_mask: mask };
+                runes.insert(t.u32(r, id), item);
+            }
+        }
+    }
+    out.runes = runes;
     out
 }
 
@@ -2390,19 +2539,100 @@ fn path_levels(fs: &FileSystem) -> openstar_lua::path::PathLevels {
     levels
 }
 
-/// `PathScientistScanBotProfile.tbl` by `ID`: `scanTimeMS` and `processingTimeMS` (`openstar_lua::path`).
+/// `PathScientistScanBotProfile.tbl` by `ID`: `scanTimeMS`, `processingTimeMS` and `socketCount` (`openstar_lua::path`).
 fn scanbot_profiles(fs: &FileSystem) -> openstar_lua::path::ScanBotProfiles {
     use openstar_lua::path::ScanBotProfileRow;
     let Some(t) = table(fs, SCANBOT_PROFILE) else { return Default::default() };
-    let Some([id, scan, processing]) = columns(&t, SCANBOT_PROFILE, ["ID", "scanTimeMS", "processingTimeMS"]) else {
+    let Some([id, scan, processing, sockets]) =
+        columns(&t, SCANBOT_PROFILE, ["ID", "scanTimeMS", "processingTimeMS", "socketCount"])
+    else {
         return Default::default();
     };
     (0..t.row_count)
         .map(|r| {
-            let row = ScanBotProfileRow { scan_time_ms: t.u32(r, scan), processing_time_ms: t.u32(r, processing) };
+            let row = ScanBotProfileRow {
+                scan_time_ms: t.u32(r, scan),
+                processing_time_ms: t.u32(r, processing),
+                socket_count: t.u32(r, sockets),
+            };
             (t.u32(r, id), row)
         })
         .collect()
+}
+
+/// `PathReward.tbl` in table order, each level reward with its `PathLevel.tbl` row's `(pathTypeEnum, pathLevel)`
+/// (`openstar_lua::path`).
+fn path_rewards(fs: &FileSystem) -> openstar_lua::path::PathRewards {
+    use openstar_lua::path::PathRewardRow;
+    let path = "ClientData://DB/PathReward.tbl";
+    let Some(t) = table(fs, path) else { return Vec::new() };
+    let cols = ["ID", "pathRewardTypeEnum", "objectId", "spell4Id", "item2Id", "quest2Id", "characterTitleId",
+        "prerequisiteId", "count", "pathScientistScanBotProfileId"];
+    let Some([id, kind, object, spell, item, quest, title, prereq, count, profile]) = columns(&t, path, cols) else {
+        return Vec::new();
+    };
+    let mut levels = HashMap::new();
+    if let Some(l) = table(fs, PATH_LEVEL) {
+        if let Some([lid, lpath, llevel]) = columns(&l, PATH_LEVEL, ["ID", "pathTypeEnum", "pathLevel"]) {
+            levels = (0..l.row_count).map(|r| (l.u32(r, lid), (l.u32(r, lpath), l.u32(r, llevel)))).collect();
+        }
+    }
+    (0..t.row_count)
+        .map(|r| {
+            let reward_type = t.u32(r, kind);
+            let object_id = t.u32(r, object);
+            PathRewardRow {
+                id: t.u32(r, id),
+                reward_type,
+                object_id,
+                spell: t.u32(r, spell),
+                item: t.u32(r, item),
+                quest: t.u32(r, quest),
+                title: t.u32(r, title),
+                prerequisite: t.u32(r, prereq),
+                count: t.u32(r, count),
+                scanbot_profile: t.u32(r, profile),
+                level: levels.get(&object_id).copied(),
+            }
+        })
+        .collect()
+}
+
+/// `PetFlair.tbl` by `ID` (`openstar_lua::collectibles`).
+fn pet_flair_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::PetFlairs {
+    use openstar_lua::{PetFlairRow, PetFlairs};
+    let Some(t) = table(fs, PET_FLAIR) else { return Default::default() };
+    let Some([id, bit0, bit1, kind, spell, tooltip, display0, display1, prereq]) = columns(
+        &t,
+        PET_FLAIR,
+        [
+            "ID",
+            "unlockBitIndex00",
+            "unlockBitIndex01",
+            "type",
+            "spell4Id",
+            "localizedTextIdTooltip",
+            "itemDisplayId00",
+            "itemDisplayId01",
+            "prerequisiteId",
+        ],
+    ) else {
+        return Default::default();
+    };
+    let rows = (0..t.row_count)
+        .map(|r| {
+            let row = PetFlairRow {
+                unlock_bits: [t.u32(r, bit0), t.u32(r, bit1)],
+                kind: t.u32(r, kind),
+                spell4_id: t.u32(r, spell),
+                tooltip: text(t.u32(r, tooltip)),
+                item_displays: [t.u32(r, display0), t.u32(r, display1)],
+                prerequisite: t.u32(r, prereq),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect();
+    PetFlairs::new(rows)
 }
 
 /// `PathEpisode.tbl` and `PathMission.tbl`, the static path data (`openstar_lua::path_episode`).
@@ -2440,12 +2670,14 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
         ];
         let places = ["worldLocation2Id00", "worldLocation2Id01", "worldLocation2Id02", "worldLocation2Id03", "questDirectionId"];
         let places = columns(&t, PATH_MISSION, places);
+        let path_type = columns(&t, PATH_MISSION, ["pathTypeEnum"]);
         if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq, unlock]) =
             columns(&t, PATH_MISSION, cols)
         {
             for r in 0..t.row_count {
                 let [l0, l1, l2, l3, qd] = places.map_or([0; 5], |c| c.map(|c| t.u32(r, c)));
                 let row = PathMissionRow {
+                    path_type: path_type.map_or(0, |[c]| t.u32(r, c)),
                     mission_type: t.u32(r, kind),
                     display_type: t.u32(r, display),
                     object_id: t.u32(r, object),
@@ -2565,7 +2797,85 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
     }
     path_locations(fs, &mut data);
     explorer_areas(fs, text, &mut data);
+    settler_tables(fs, text, &mut data);
     data
+}
+
+/// `PathSettlerHub.tbl`, `PathSettlerInfrastructure.tbl` and `PathSettlerImprovementGroup.tbl`: the settler hub
+/// manager's hubs, infrastructures and depots (`DAT_140c65960`, `FUN_1404931c0`; `openstar_lua::settler_hub`).
+fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
+    use openstar_lua::settler_hub::{SettlerHubRow, SettlerInfrastructureRow};
+    let path = "ClientData://DB/PathSettlerHub.tbl";
+    if let Some(t) = table(fs, path) {
+        let cols = [
+            "ID",
+            "maxAvenueEconomy",
+            "maxAvenueSecurity",
+            "maxAvenueQualityOfLife",
+            "localizedTextIdEconomy",
+            "localizedTextIdSecurity",
+            "localizedTextIdQualityOfLife",
+            "worldZoneId",
+            "flags",
+            "item2IdResource00",
+            "item2IdResource01",
+            "item2IdResource02",
+        ];
+        if let Some([id, m0, m1, m2, t0, t1, t2, zone, flags, r0, r1, r2]) = columns(&t, path, cols) {
+            for r in 0..t.row_count {
+                let row = SettlerHubRow {
+                    max_avenue: [t.u32(r, m0), t.u32(r, m1), t.u32(r, m2)],
+                    improvement: [text(t.u32(r, t0)), text(t.u32(r, t1)), text(t.u32(r, t2))],
+                    world_zone: t.u32(r, zone),
+                    flags: t.u32(r, flags),
+                    resources: [t.u32(r, r0), t.u32(r, r1), t.u32(r, r2)],
+                };
+                data.settler_hubs.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    let path = "ClientData://DB/PathSettlerInfrastructure.tbl";
+    if let Some(t) = table(fs, path) {
+        let cols = [
+            "ID",
+            "pathSettlerHubId00",
+            "pathSettlerHubId01",
+            "localizedTextIdObjective",
+            "worldZoneId",
+            "count",
+            "maxTime",
+            "creature2IdDepot",
+        ];
+        if let Some([id, h0, h1, objective, zone, count, max_time, depot]) = columns(&t, path, cols) {
+            for r in 0..t.row_count {
+                // Only rows with a count and a depot get an object.
+                if t.u32(r, count) == 0 || t.u32(r, depot) == 0 {
+                    continue;
+                }
+                data.settler_infrastructures.push(SettlerInfrastructureRow {
+                    id: t.u32(r, id),
+                    hubs: [t.u32(r, h0), t.u32(r, h1)],
+                    objective: text(t.u32(r, objective)),
+                    world_zone: t.u32(r, zone),
+                    count: t.u32(r, count),
+                    max_time: t.u32(r, max_time),
+                    depot: t.u32(r, depot),
+                });
+            }
+        }
+    }
+    let path = "ClientData://DB/PathSettlerImprovementGroup.tbl";
+    if let Some(t) = table(fs, path) {
+        let cols = ["pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot"];
+        if let Some([hub, flags, depot]) = columns(&t, path, cols) {
+            for r in 0..t.row_count {
+                let depot = t.u32(r, depot);
+                if depot != 0 && t.u32(r, flags) & 1 == 0 {
+                    data.settler_depots.entry(depot).or_insert(t.u32(r, hub));
+                }
+            }
+        }
+    }
 }
 
 /// `PathExplorerArea.tbl` and `PathExplorerNode.tbl`: the explorer node manager's areas (`DAT_140c65978 + 0x10`),
@@ -2579,14 +2889,22 @@ fn explorer_areas(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut open
     let mut by_area: HashMap<u32, Vec<ExplorerNodeRow>> =
         (0..areas.row_count).map(|r| (areas.u32(r, area_id), Vec::new())).collect();
     if let Some(t) = table(fs, node_path) {
-        let cols = ["ID", "pathExplorerAreaId", "worldLocation2Id", "questDirectionId", "localizedTextIdSettlerButton"];
-        if let Some([id, area, location, direction, button]) = columns(&t, node_path, cols) {
+        let cols = [
+            "ID",
+            "pathExplorerAreaId",
+            "worldLocation2Id",
+            "questDirectionId",
+            "localizedTextIdSettlerButton",
+            "spline2Id",
+        ];
+        if let Some([id, area, location, direction, button, spline]) = columns(&t, node_path, cols) {
             for r in 0..t.row_count {
                 let Some(nodes) = by_area.get_mut(&t.u32(r, area)) else { continue };
                 let button = t.u32(r, button);
                 nodes.push(ExplorerNodeRow {
                     id: t.u32(r, id),
                     world_location: t.u32(r, location),
+                    spline: t.u32(r, spline),
                     quest_direction: t.u32(r, direction),
                     settler_button: (button != 0).then(|| text(button)),
                 });
@@ -3168,6 +3486,8 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "prerequisiteId",
         "requiredItemLevel",
         "itemDisplayId",
+        "itemRuneInstanceId",
+        "itemSpecialId00",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -3193,6 +3513,8 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             prerequisite: t.u32(r, c[18]),
             required_item_level: t.u32(r, c[19]),
             item_display: t.u32(r, c[20]),
+            rune_instance: t.u32(r, c[21]),
+            special: t.u32(r, c[22]),
         })
         .collect()
 }
@@ -3252,6 +3574,48 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
                         item_type: t.u32(r, kind),
                         name_text: t.u32(r, name),
                         flavor_text: t.u32(r, flavor),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    // The rune slot counts and runecrafting costs (`FUN_14040efb0`, `FUN_140513cc0`, `openstar_lua::runecrafting`).
+    if let Some(t) = table(fs, ITEM_QUALITY) {
+        let cols = ["ID", "runeCostMultiplier", "defaultRunes", "maxRunes"];
+        if let Some([id, cost, default, max]) = columns(&t, ITEM_QUALITY, cols) {
+            data.qualities = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::item::QualityRow {
+                        rune_cost_multiplier: t.f32(r, cost),
+                        default_runes: t.u32(r, default),
+                        max_runes: t.u32(r, max),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_RUNE_INSTANCE) {
+        if let Some([id, count, max]) = columns(&t, ITEM_RUNE_INSTANCE, ["ID", "definedSocketCount", "socketCountMax"]) {
+            data.rune_instances = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::item::RuneInstanceRow {
+                        defined_socket_count: t.u32(r, count),
+                        socket_count_max: t.u32(r, max),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SPECIAL) {
+        if let Some([id, equip, activate]) = columns(&t, ITEM_SPECIAL, ["ID", "spell4IdOnEquip", "spell4IdOnActivate"]) {
+            data.specials = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::item::ItemSpecialRow {
+                        spell_on_activate: t.u32(r, activate),
+                        spell_on_equip: t.u32(r, equip),
                     };
                     (t.u32(r, id), row)
                 })

@@ -95,3 +95,19 @@ fn rated_matches() {
         assert_eq!(rated(&rt), [format!("Boolean({expected})")], "match type {match_type}");
     }
 }
+
+#[test]
+fn salvage_keys_are_counted_in_the_bags_and_the_bank() {
+    use openstar_lua::openstar_wire::{ItemAdd, ItemLocation, ItemRecord};
+    let mut keys = FormulaRow::default();
+    keys.ints[..2].copy_from_slice(&[600, 601]);
+    let (rt, units) = runtime(Formulas::from_rows([(2370, keys)]));
+    assert_eq!(eval(&rt, "return GameLib.SalvageKeyCount()"), ["Integer(0)"]);
+    // Locations 0, 1, 2, 8, 9 and 10 count (mask 0x707); location 5 does not, nor another item.
+    let held = [(1, 600, 1, 3), (2, 601, 0, 1), (3, 600, 10, 2), (4, 601, 5, 7), (5, 602, 1, 9), (6, 601, 9, 4)];
+    for (guid, item_id, location, stack_count) in held {
+        let item = ItemRecord { item_guid: guid, item_id, location: ItemLocation { location, slot: guid as u32 }, stack_count, ..Default::default() };
+        assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+    }
+    assert_eq!(eval(&rt, "return GameLib.SalvageKeyCount()"), ["Integer(10)"]);
+}

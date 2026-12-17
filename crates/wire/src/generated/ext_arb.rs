@@ -2882,6 +2882,14 @@ impl Arb for AccountEntitlements {
     }
 }
 
+impl Arb for AccountPrivilegeRestrictionUpdate {
+    fn arb(g: &mut Gen) -> Self {
+        let f_privilege = g.uint(3) as u8;
+        let f_days = g.f32();
+        Self { privilege: f_privilege, days: f_days }
+    }
+}
+
 impl Arb for AccountSupportTicketResult {
     fn arb(g: &mut Gen) -> Self {
         let f_success = g.bool();

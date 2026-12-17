@@ -179,7 +179,7 @@ impl Units {
     pub(crate) fn apply_daily_login(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::DailyLoginRewardState(m) => self.daily_login_state(m),
-            other => return self.apply_customer_survey(other),
+            other => return self.apply_privilege(other),
         }
         true
     }

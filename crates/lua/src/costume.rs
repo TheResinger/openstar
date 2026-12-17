@@ -310,15 +310,19 @@ pub struct DyeRampRow {
     pub cost_multiplier: f32,
     /// `componentMapEnum` (`+0x14`).
     pub component_map: u32,
+    /// `flags` (`+0x04`): `GameLib.GetKnownDyes` lists only rows with bit 2.
+    pub flags: u32,
+    /// `prerequisiteId` (`+0x18`): 0 for none.
+    pub prerequisite: u32,
 }
 
 /// The rows `Game.Costume` reads: `DyeColorRamp.tbl` by `ID` and `ItemDisplay.dyeChannelFlags` (`+0xf8`) by `ID`.
 #[derive(Debug, Clone, Default)]
 pub struct CostumeTables {
-    ramps: HashMap<u32, DyeRampRow>,
+    pub(crate) ramps: HashMap<u32, DyeRampRow>,
     /// `FUN_14073ffc0`'s hash: the rows with `componentMapEnum` 1, by `rampIndex`.
     by_ramp_index: HashMap<u32, u32>,
-    display_dye_channels: HashMap<u32, u32>,
+    pub(crate) display_dye_channels: HashMap<u32, u32>,
 }
 
 impl CostumeTables {
@@ -432,7 +436,7 @@ impl Units {
     /// of `ItemSlot` 1..6. `base * slot * ramp * a^((level + b) / c)` as an `f32`, rounded up, at least 1.
     /// **PROVISIONAL**: the level is the player unit's `+0x38` (taken as its level, 0 without a player), and
     /// `FUN_1408fbfc0` is taken as `powf`.
-    fn dye_cost(&self, def: &ItemDef, channel: usize, ramp_multiplier: f32) -> Option<u64> {
+    pub(crate) fn dye_cost(&self, def: &ItemDef, channel: usize, ramp_multiplier: f32) -> Option<u64> {
         let f = self.formulas();
         let base = f.int(DYE_COST_FORMULA, channel, 0);
         if base == 0 {
@@ -537,7 +541,7 @@ fn slot_arg(v: &Value) -> Option<usize> {
 }
 
 /// `lua_tointeger`: a number (or numeric string) truncated, else 0.
-fn to_integer(lua: &Lua, v: &Value) -> i64 {
+pub(crate) fn to_integer(lua: &Lua, v: &Value) -> i64 {
     match v {
         Value::Integer(n) => *n,
         Value::Number(n) => *n as i64,

@@ -4097,7 +4097,7 @@ pub struct GroupReferral {
     /// target group ID (`+0x00`, matched against `group + 0x48` and stored at `world + 0x6c30`)
     /// Wire: 64 bits.
     pub group_id: u64,
-    /// referring group member `(realm_id, character_id)` (`+0x08..+0x17`, resolved to `1`-based `nMemberIdx`)
+    /// referring group member `(realm_id, character_id)` (`+0x08..+0x17`), resolved by `FUN_140605420` to the 0-based `nMemberIdx`
     pub referrer: ItemCharacterIdentity,
     /// referred character name (`+0x18`, stored at `world + 0x6c40`, Lua `strName`)
     /// Wire: a wide string.
@@ -10507,6 +10507,43 @@ impl Wire for AccountEntitlements {
 impl Message for AccountEntitlements {
     const OPCODE: u16 = 0x0968;
     const NAME: &'static str = "AccountEntitlements";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0971 AccountPrivilegeRestrictionUpdate (S2C).
+///
+/// Spec: `spec/protocol/0x0971-AccountPrivilegeRestrictionUpdate.md` (status derived).
+///
+/// Client functions: read `FUN_1400808d0`; handler `FUN_140007180 (event check FUN_140007220)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountPrivilegeRestrictionUpdate {
+    /// the privilege (`+0x00`); only 0..3 are kept: the handler ignores 4 and above
+    /// Wire: 3 bits.
+    pub privilege: u8,
+    /// how long the restriction lasts, in days (`+0x04`, read with `FUN_14006c1c0`)
+    /// Wire: 32 bits.
+    pub days: f32,
+}
+
+impl Wire for AccountPrivilegeRestrictionUpdate {
+    const MIN_BITS: usize = 3 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.privilege as u64, 3, "AccountPrivilegeRestrictionUpdate.privilege")?;
+        w.write_f32(self.days);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_privilege = r.read_bits(3)? as u8;
+        let f_days = r.read_f32()?;
+        Ok(Self { privilege: f_privilege, days: f_days })
+    }
+}
+
+impl Message for AccountPrivilegeRestrictionUpdate {
+    const OPCODE: u16 = 0x0971;
+    const NAME: &'static str = "AccountPrivilegeRestrictionUpdate";
     const DIRECTION: Direction = Direction::S2c;
 }
 

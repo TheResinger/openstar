@@ -59,6 +59,7 @@ pub mod challenge;
 pub mod credd;
 pub mod contracts;
 pub mod crafting;
+pub mod runecrafting;
 pub mod tradeskill;
 pub mod datacube;
 pub mod galactic_archive;
@@ -80,6 +81,7 @@ pub mod guild;
 pub mod resource_conversion;
 pub mod reward_track;
 pub mod mail;
+pub mod settler_hub;
 pub mod soldier_event;
 mod stored;
 pub mod live_event;
@@ -136,6 +138,10 @@ pub mod reward_property;
 pub mod loot;
 pub mod game_exit;
 pub mod daily_login;
+pub mod privilege;
+pub mod target_marker;
+pub mod dye;
+pub mod relationship;
 pub mod xp;
 
 pub use addon::{AddonSource, Toc};
@@ -202,7 +208,10 @@ pub use live_event::LiveEventsLib;
 pub use content_finder::{ContentFinderLib, MatchMakingEntryLib};
 pub use tooltip::TooltipLib;
 pub use housing::HousingLib;
-pub use collectibles::{CollectiblesLib, MountData, MountEffect, PetCustomizationLib};
+pub use collectibles::{
+    CollectiblesLib, LuaPetCustomization, LuaPetFlair, MountData, MountEffect, PetCustomizationLib, PetFlairRow,
+    PetFlairs,
+};
 pub use alienfx::AlienFxLib;
 pub use sound::{SoundLib, SoundRequest};
 pub use unit_identity::UNKNOWN_NAME_TEXT;

@@ -35,6 +35,8 @@
 //!   `CraftingInterrupted` when the craft cannot start; the station check always fails here (see `at_station`),
 //!   so it never sends.
 //!
+//! - The runecrafting natives are in [`crate::runecrafting`].
+//!
 //! **PROVISIONAL / not built:** `GetSchematicInfo`'s runecrafting (`FUN_14059ff20`) and circuit board
 //! (`FUN_14059f9c0`: `arStats`, `monMaxCraftingCost`) blocks and `achTier`; `GetCurrentCraft`'s runecrafting cost
 //! and circuit board blocks (nil there); the talent bonuses (none); the other natives.
@@ -66,6 +68,8 @@ pub struct CraftingTables {
     pub universal_materials: BTreeSet<u32>,
     /// The tradeskills, schematics and talents.
     pub tradeskill: crate::tradeskill::TradeskillTables,
+    /// The rune schematics, levels and sets and the rows the runecrafting natives read.
+    pub runes: crate::runecrafting::RuneTables,
 }
 
 impl Units {
@@ -185,6 +189,7 @@ impl ApiModule for CraftingLib {
         // FUN_14059b270 / FUN_14059b2b0: the station map's entries for 0x2c and 0x4f; it is never filled here.
         t.set("IsAtCraftingStation", lua.create_function(|_, _: mlua::MultiValue| Ok(at_station(STATION_CRAFTING)))?)?;
         t.set("IsAtEngravingStation", lua.create_function(|_, _: mlua::MultiValue| Ok(at_station(STATION_ENGRAVING)))?)?;
+        crate::runecrafting::register(lua, &t)?;
         Ok(t)
     }
 }

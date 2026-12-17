@@ -214,7 +214,7 @@ fn first(args: &MultiValue) -> Option<u32> {
 }
 
 /// `FUN_1403ca5f0`: the title's text with the player as `self`.
-fn title_text(lua: &Lua, id: u32) -> String {
+pub(crate) fn title_text(lua: &Lua, id: u32) -> String {
     let Some(u) = units(lua) else { return String::new() };
     let name = u.player().and_then(|p| u.get(p)).map(|p| p.name.clone()).unwrap_or_default();
     u.player_title_text(id, |_, row| weasel_named(&row.title, &[("self", name)]))

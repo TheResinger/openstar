@@ -18,6 +18,10 @@ use crate::module::ApiModule;
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
 /// The entitlement that lifts the credit and type-2 caps of `CurrencyCap` (`FUN_1403b59f0`).
+/// GameFormula 0x942: `dataint0` / `dataint01` are the two salvage key item ids (`FUN_140708ea0`).
+const SALVAGE_KEY_FORMULA: u32 = 2370;
+/// The inventory locations `FUN_140708ea0` counts the keys in (`FUN_1403ac840`).
+const SALVAGE_KEY_MASK: u32 = 0x707;
 const CURRENCY_CAP_ENTITLEMENT: u32 = 14;
 /// `GameFormula` rows of the credit and type-2 caps without it.
 const CREDIT_CAP_FORMULA: u32 = 1115;
@@ -147,6 +151,31 @@ impl ApiModule for GameLib {
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
+
+        // 0x1406fba40: a drag's `iData` as an item location, `{eType = bits 8..15, nBagIndex = bits 0..7}`; a value
+        // that is not a number (or numeric string) reads as 0.
+        t.set(
+            "DragDropDataToItemLocation",
+            lua.create_function(|lua, v: Value| {
+                let n = match &v {
+                    Value::Integer(_) | Value::Number(_) | Value::String(_) => crate::costume::to_integer(lua, &v),
+                    _ => 0,
+                } as u32;
+                let loc = lua.create_table()?;
+                loc.set("eType", (n >> 8) & 0xff)?;
+                loc.set("nBagIndex", n & 0xff)?;
+                Ok(loc)
+            })?,
+        )?;
+        // 0x1406fbbd0: `(eType & 0xff) << 8 | nBagIndex & 0xff`, -1 for an `eType` of 300 or more.
+        t.set(
+            "ItemLocationToDragDropData",
+            lua.create_function(|lua, (kind, bag): (Value, Value)| {
+                let kind = crate::costume::to_integer(lua, &kind) as i32;
+                let bag = crate::costume::to_integer(lua, &bag) as i32;
+                Ok(if kind < 300 { i64::from((kind & 0xff) << 8 | bag & 0xff) } else { -1 })
+            })?,
+        )?;
 
         // 0x1406f6560: nil without a player unit.
         t.set("GetPlayerUnit", lua.create_function(|lua, ()| unit_value(lua, units(lua).and_then(|u| player(&u))))?)?;
@@ -370,6 +399,28 @@ impl ApiModule for GameLib {
             })?,
         )?;
         crate::reward_property::add_reward_property_natives(lua, &t)?;
+        crate::privilege::add_privilege_natives(lua, &t)?;
+        crate::dye::add_dye_natives(lua, &t)?;
+        crate::target_marker::add_target_marker_natives(lua, &t)?;
+        crate::relationship::add_relationship_natives(lua, &t)?;
+        // 0x140700c30 -> FUN_1403a8420: the player's stun time left in ms ([`Units::stun_time_remaining_ms`]).
+        t.set(
+            "GetCCStateStunTimeRemaining",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0.0, |u| f64::from(u.stun_time_remaining_ms()))))?,
+        )?;
+        // 0x140708ea0: the salvage keys the player holds: `FUN_1403ac840(world + 0xa0, 0x707, id)` for the two item
+        // ids of GameFormula 2370 (`dataint01`, then `dataint0`), summed. PROVISIONAL: the client reads the formula
+        // once and caches the ids; here it is read on each call.
+        t.set(
+            "SalvageKeyCount",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).map_or(0.0, |u| {
+                    let f = u.formulas();
+                    let (a, b) = (f.int(SALVAGE_KEY_FORMULA, 1, 0), f.int(SALVAGE_KEY_FORMULA, 0, 0));
+                    f64::from(u.item_count(SALVAGE_KEY_MASK, a) + u.item_count(SALVAGE_KEY_MASK, b))
+                }))
+            })?,
+        )?;
         crate::bug_report::add_bug_report_natives(lua, &t)?;
         crate::tutorial::add_tutorial_natives(lua, &t)?;
         crate::shortcut::add_shortcut_natives(lua, &t)?;
