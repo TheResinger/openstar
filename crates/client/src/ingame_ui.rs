@@ -412,6 +412,10 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::MatchCastVoteSurrender(m) => net.send(&m),
         ClientRequest::MatchingRoleCheckResponse(m) => net.send(&m),
         ClientRequest::QuestMentioned(m) => net.send(&m),
+        ClientRequest::DialogOpened(m) => net.send(&m),
+        ClientRequest::QuestAccept(m) => net.send(&m),
+        ClientRequest::QuestRetry(m) => net.send(&m),
+        ClientRequest::QuestComplete(m) => net.send(&m),
     }
 }
 

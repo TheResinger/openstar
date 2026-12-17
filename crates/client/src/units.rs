@@ -252,9 +252,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut achievement_categories = Vec::new();
     let mut costume_tables = openstar_lua::costume::CostumeTables::default();
     let mut communicator = openstar_lua::communicator::CommunicatorData::default();
+    let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
+    let mut dialog = fs.map(|fs| dialog_tables(fs, creature2.as_ref())).unwrap_or_default();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
-    let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let class_names = fs.map(class_names).unwrap_or_default();
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -343,9 +344,12 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in guild_texts.chain(other_texts).chain(presence_texts) {
                     ui_texts.insert(id, text(id));
                 }
-                // 0x073A's texts name any `LocalizedText` id, so the communicator keeps the language file.
+                // 0x073A's texts name any `LocalizedText` id, so the communicator keeps the language file; the
+                // dialog reads its quest and creature texts through it too.
                 let lang = std::rc::Rc::new(lang);
-                communicator = communicator.with_text(std::rc::Rc::new(move |id| lang.get(id)));
+                let lookup: std::rc::Rc<dyn Fn(u32) -> Option<String>> = std::rc::Rc::new(move |id| lang.get(id));
+                communicator = communicator.with_text(std::rc::Rc::clone(&lookup));
+                dialog.text = Some(lookup);
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
@@ -453,6 +457,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_content_finder(content_finder)
             .with_property_rows(property_rows)
             .with_communicator(communicator)
+            .with_dialog_data(dialog)
     });
     let units = match fs.and_then(factions) {
         Some(f) => units.with_factions(f),
@@ -2256,6 +2261,7 @@ fn communicator_tables(
         CommRow {
             id: v(0),
             text: text(v(1)),
+            text_id: v(1),
             delay: v(2),
             flags: v(3),
             creature: v(4),
@@ -2281,6 +2287,96 @@ fn communicator_tables(
         }
     });
     CommunicatorData::new(rows, givers, receivers)
+}
+
+/// The dialog's static data (`openstar_lua::dialog`) without its text lookup: the `Quest2.tbl` text columns,
+/// `Quest2RandomTextLineJoin.tbl`, `RandomTextLine.tbl`, the `Creature2.tbl` greetings and the
+/// `LocalizedText.tbl` VO ids (`soundEventId`), each by column name.
+fn dialog_tables(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::dialog::DialogData {
+    use openstar_lua::dialog::{CreatureDialogText, DialogData, QuestDialogText};
+    let mut data = DialogData::default();
+    if let Some(t) = table(fs, QUEST2) {
+        let cols = [
+            "ID",
+            "localizedTextIdTitle",
+            "localizedTextIdAcceptResponse",
+            "localizedTextIdCompleteResponse",
+            "localizedTextIdGiverIncompleteResponse",
+            "localizedTextIdReceiverIncompleteResponse",
+        ];
+        // FUN_14077ca60's columns by questVOTextType (7 has none).
+        let vo_names = [
+            "localizedTextIdGiverTextUnknown",
+            "localizedTextIdGiverSayAccepted",
+            "localizedTextIdGiverTextAccepted",
+            "localizedTextIdGiverSayDecline",
+            "localizedTextIdReceiverTextAccepted",
+            "localizedTextIdReceiverTextAchieved",
+            "localizedTextIdReceiverSayCompleted",
+        ];
+        let says: Option<[usize; 5]> = numbered_columns(&t, QUEST2, "localizedTextIdMoreInfoSay");
+        let infos: Option<[usize; 5]> = numbered_columns(&t, QUEST2, "localizedTextIdMoreInfoText");
+        let (c, vo) = (columns(&t, QUEST2, cols), columns(&t, QUEST2, vo_names));
+        if let (Some(c), Some(vo), Some(says), Some(infos)) = (c, vo, says, infos) {
+            for r in 0..t.row_count {
+                let mut vo_texts = [0; 13];
+                for (k, &col) in vo.iter().enumerate() {
+                    vo_texts[k] = t.u32(r, col);
+                }
+                for (i, &col) in infos.iter().enumerate() {
+                    vo_texts[8 + i] = t.u32(r, col);
+                }
+                let q = QuestDialogText {
+                    title: t.u32(r, c[1]),
+                    accept_response: t.u32(r, c[2]),
+                    complete_response: t.u32(r, c[3]),
+                    giver_incomplete_response: t.u32(r, c[4]),
+                    receiver_incomplete_response: t.u32(r, c[5]),
+                    more_info_say: says.map(|col| t.u32(r, col)),
+                    vo_texts,
+                };
+                data.quests.insert(t.u32(r, c[0]), q);
+            }
+        }
+    }
+    let join_path = "ClientData://DB/Quest2RandomTextLineJoin.tbl";
+    if let Some(t) = table(fs, join_path) {
+        if let Some([quest, kind, line]) = columns(&t, join_path, ["quest2Id", "questVOTextType", "randomTextLineId"]) {
+            for r in 0..t.row_count {
+                data.random_lines.entry((t.u32(r, quest), t.u32(r, kind))).or_default().push(t.u32(r, line));
+            }
+        }
+    }
+    let line_path = "ClientData://DB/RandomTextLine.tbl";
+    if let Some(t) = table(fs, line_path) {
+        if let Some([id, text]) = columns(&t, line_path, ["ID", "localizedTextId"]) {
+            data.line_texts = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, text))).collect();
+        }
+    }
+    if let Some(c) = creature2 {
+        let cols = ["ID", "localizedTextIdDefaultGreeting", "randomTextLineIdIntro", "localizedTextIdReturnGreeting"];
+        let returns: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdReturn");
+        if let (Some([id, greeting, intro, back]), Some(returns)) = (columns(c, CREATURE2, cols), returns) {
+            for r in 0..c.row_count {
+                let row = CreatureDialogText {
+                    default_greeting: c.u32(r, greeting),
+                    intro_line: c.u32(r, intro),
+                    return_greeting: c.u32(r, back),
+                    return_lines: returns.map(|col| c.u32(r, col)),
+                };
+                if row != CreatureDialogText::default() {
+                    data.creatures.insert(c.u32(r, id), row);
+                }
+            }
+        }
+    }
+    let text_path = "ClientData://DB/LocalizedText.tbl";
+    if let Some(t) = table(fs, text_path) {
+        if let Some([id, sound]) = columns(&t, text_path, ["ID", "soundEventId"]) {
+            data.vo = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, sound))).filter(|&(_, s)| s != 0).collect();
+        }
+    }
+    data
 }
 
 /// `PathLevel.tbl` per `pathTypeEnum`: `(pathXP, pathLevel)` in table order (`FUN_140491d60` searches them).

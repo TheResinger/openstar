@@ -82,9 +82,12 @@
 //! - The ring timer counts down from the host clock ([`Units::set_clock`]): `dt` is the clock step in seconds. As in
 //!   the client, a timer that lands on exactly 0 ends without `Communicator_EndIncoming`.
 //! - `bPriority` is passed as a boolean (the event format `DAT_140b0087c` was not read).
-//! - The communicator dialog (`FUN_140554580`) is not built: `CallContact` / `CallbackLastContact` pick the call as
-//!   `FUN_14043c700` does, log it, and stop the ring (ring timer 0, `Communicator_EndIncoming`) as they do when the
-//!   dialog opens; `IsVisible` is false and `Close` does nothing, there being no dialog.
+//! - `CallContact` / `CallbackLastContact` pick the call as `FUN_14043c700` does and open the communicator dialog
+//!   (`FUN_140554580`, [`crate::dialog`]); when it opens the ring stops (ring timer 0, `Communicator_EndIncoming`).
+//!   `IsVisible` is whether that dialog is open (`DAT_140c7dc68 != 0`). `Close` (`FUN_140554ea0(dlg, 1)`) ends an
+//!   open dialog and fires `Dialog_Close`; PROVISIONAL: the second argument is taken to be "fire the event", and
+//!   with no dialog open nothing fires. The dialog's `FUN_14043d1f0` filters out server-only rows (flag 1), as the
+//!   dialog notes read it; `CallContact`'s use of it (`quest_has_delivery_row`) does not, its arguments not read.
 //! - `QueueMessage` fires `Communicator_ShowQueuedMsg` at once when idle and queues it behind a running one
 //!   otherwise; the notification queue's type timeout and gap (`DAT_140c65a28`) are not modelled.
 //! - Path mission calls have no hook yet: no message the path manager handles changes a mission's state to 1 or 6.
@@ -101,7 +104,7 @@ use openstar_wire::{
 
 use crate::host::host;
 use crate::module::ApiModule;
-use crate::ui_event::EventArg;
+use crate::ui_event::{fire_now, EventArg};
 use crate::unit::{units, ClientRequest, Units};
 
 /// `CommunicatorMessages.flags` 0x1: server-triggered only.
@@ -148,6 +151,8 @@ pub struct CommRow {
     pub id: u32,
     /// `localizedTextIdMessage` (`+0x04`), as text.
     pub text: String,
+    /// `localizedTextIdMessage` (`+0x04`), the id the dialog's greeting takes (`FUN_140557470`).
+    pub text_id: u32,
     /// `delay` (`+0x08`), ms.
     pub delay: u32,
     /// `flags` (`+0x0c`).
@@ -478,7 +483,7 @@ impl Units {
     }
 
     /// The player's name, which the row texts bind to `target`.
-    fn player_name(&self) -> String {
+    pub(crate) fn player_name(&self) -> String {
         self.player().and_then(|p| self.get(p)).map(|u| u.name.clone()).unwrap_or_default()
     }
 
@@ -833,7 +838,7 @@ impl Units {
 
     /// `FUN_14043d050(quest)`: the rows under the quest with it in state 2 and a passing prerequisite, preferring
     /// one that delivers the quest.
-    fn achieved_layout_row(&self, quest: u32) -> Option<&CommRow> {
+    pub(crate) fn achieved_layout_row(&self, quest: u32) -> Option<&CommRow> {
         let data = &self.communicator_data;
         let player = self.player();
         let rows: Vec<&CommRow> = data
@@ -920,18 +925,20 @@ impl Units {
         }
     }
 
-    /// `CallContact` / `CallbackLastContact` (`FUN_14043c700`): picks the call; the dialog it would open is not
-    /// built, so it is logged and the ring stops as when it opens.
+    /// `CallContact` / `CallbackLastContact` (`FUN_14043c700`): picks the call and, unless the dialog is already on
+    /// that creature and quest, opens the communicator dialog (`FUN_140554580`); when it opened, the ring stops.
     pub fn call_contact(&self, quest: Option<u32>) {
         let Some((creature, quest)) = self.call_contact_target(quest) else { return };
-        let open = {
-            let d = self.dialog.borrow();
-            d.comm_creature == creature && creature != 0
-        };
-        if open {
+        if creature == 0 && quest == 0 {
             return;
         }
-        log::info!(target: "lua", "communicator: would open the dialog with creature {creature} for quest {quest}");
+        let open = {
+            let d = self.dialog.borrow();
+            d.comm_creature == creature && d.quest_filter == quest && d.state != 0
+        };
+        if open || !self.open_comm_dialog(creature, quest) {
+            return;
+        }
         self.communicator.borrow_mut().ring = 0.0;
         self.fire("Communicator_EndIncoming", Vec::new());
     }
@@ -986,8 +993,18 @@ impl ApiModule for CommunicatorLib {
             "IsVisible",
             lua.create_function(|lua, ()| Ok(units(lua).is_some_and(|u| u.dialog.borrow().comm_creature != 0)))?,
         )?;
-        // FUN_140757aa0 closes the communicator dialog (FUN_140554ea0); none opens here (module docs).
-        t.set("Close", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
+        // FUN_140757aa0: FUN_140554ea0(&DAT_140c7dc60, 1) closes the dialog and fires `Dialog_Close` (module docs).
+        t.set(
+            "Close",
+            lua.create_function(|lua, _: MultiValue| {
+                if let Some(u) = units(lua) {
+                    if u.dialog_state() != 0 || u.dialog_comm_creature() != 0 {
+                        fire_now(lua, &u, || u.close_dialog());
+                    }
+                }
+                Ok(())
+            })?,
+        )?;
         // FUN_1407579d0.
         t.set(
             "IgnoreCallback",
@@ -1056,7 +1073,7 @@ impl ApiModule for CommunicatorLib {
             "CallContact",
             lua.create_function(|lua, v: Value| {
                 if let Some(u) = units(lua) {
-                    u.call_contact(quest_arg(&v));
+                    fire_now(lua, &u, || u.call_contact(quest_arg(&v)));
                 }
                 Ok(())
             })?,
@@ -1066,7 +1083,7 @@ impl ApiModule for CommunicatorLib {
             "CallbackLastContact",
             lua.create_function(|lua, _: MultiValue| {
                 if let Some(u) = units(lua) {
-                    u.call_contact(None);
+                    fire_now(lua, &u, || u.call_contact(None));
                 }
                 Ok(())
             })?,

@@ -498,6 +498,8 @@ pub struct Units {
     pub(crate) communicator_data: crate::communicator::CommunicatorData,
     /// The communicator manager (`DAT_140c7cc70`, `crate::communicator`).
     pub(crate) communicator: RefCell<crate::communicator::Communicator>,
+    /// The dialog's quest and creature texts (`crate::dialog`).
+    pub(crate) dialog_data: crate::dialog::DialogData,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -695,6 +697,14 @@ pub enum ClientRequest {
     MatchingRoleCheckResponse(openstar_wire::MatchingRoleCheckResponse),
     /// 0x0360, when a communicator call mentions an `Unknown` quest (`FUN_14043c1a0` -> `FUN_1405fca00`).
     QuestMentioned(openstar_wire::QuestMentioned),
+    /// 0x0356, when an NPC dialog opens with a topic (`FUN_1405546b0`).
+    DialogOpened(openstar_wire::DialogOpened),
+    /// 0x035B, from `DialogResponse:Select` on a QuestAccept response (`FUN_140556b20`).
+    QuestAccept(openstar_wire::QuestAccept),
+    /// 0x0365, the same for a Botched quest (`FUN_140556b20`).
+    QuestRetry(openstar_wire::QuestRetry),
+    /// 0x035D, from `DialogResponse:Select` on a QuestComplete response (`FUN_140557000`).
+    QuestComplete(openstar_wire::QuestComplete),
 }
 
 impl Units {
@@ -844,6 +854,7 @@ impl Units {
             pet_customizations: RefCell::default(),
             communicator_data: Default::default(),
             communicator: RefCell::default(),
+            dialog_data: Default::default(),
         }
     }
 
