@@ -12,6 +12,7 @@
 //! - [`sprite`], [`color`], [`font`], [`template`]: the shared UI data,
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
+//!   [`grid`]: the Grid class;
 //!   [`input`]: events; [`drag`]: drag and drop; [`render`]: drawing.
 
 pub mod aml;
@@ -22,6 +23,7 @@ pub mod drag;
 pub mod font;
 pub mod form;
 pub mod geom;
+pub mod grid;
 pub mod input;
 pub mod render;
 pub mod resources;

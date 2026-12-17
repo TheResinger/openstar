@@ -17,6 +17,7 @@ use crate::color::Color;
 use crate::form::FormNode;
 use crate::geom::Rect;
 use crate::resources::UiResources;
+use crate::sprite::ButtonState;
 
 /// A handle to a window. Stale handles (destroyed windows) resolve to `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -162,24 +163,7 @@ pub struct CashData {
     pub skip_zeroes: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct GridCell {
-    pub text: String,
-    pub sort_text: String,
-    pub image: String,
-    pub data: f64,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GridData {
-    pub columns: Vec<(String, f32)>,
-    pub rows: Vec<Vec<GridCell>>,
-    pub current_row: Option<usize>,
-    pub sort_column: Option<usize>,
-    pub sort_ascending: bool,
-    pub row_height: f32,
-}
-
+pub use crate::grid::{GridCell, GridColumn, GridData, GridRow};
 pub use crate::slider::SliderData;
 
 #[derive(Debug, Clone)]
@@ -1117,8 +1101,8 @@ impl WindowTree {
             }
         }
         let w = self.slot_mut(id);
-        w.content = extent;
-        let max_v = (extent.1 - client.height()).max(0.0);
+        w.content = grid_extent(w, extent);
+        let max_v = (w.content.1 - client.height()).max(0.0);
         if w.vscroll > max_v {
             w.vscroll = max_v;
             return true;
@@ -1193,10 +1177,10 @@ impl WindowTree {
             }
         }
         let w = self.slot_mut(id);
-        w.content = extent;
+        w.content = grid_extent(w, extent);
         // Keep the scroll position in range, and place the children again
         // at the clamped position (the extent does not depend on it).
-        let max_v = (extent.1 - client.height()).max(0.0);
+        let max_v = (w.content.1 - client.height()).max(0.0);
         if w.vscroll > max_v {
             w.vscroll = max_v;
             let (children, child_scroll) = (w.children.clone(), (w.hscroll, w.vscroll));
@@ -1379,6 +1363,17 @@ pub fn lua_class(xml_class: &str) -> &str {
 /// none and a template, the template's BlankButton; a `Check` button drawn as
 /// a checkbox takes the RadioButton when it has a `RadioGroup`, else the
 /// CheckButton (`DrawAsCheckbox` is the button class's flag bit 0).
+/// A window's content extent, widened to a grid's rows and columns.
+fn grid_extent(w: &Window, children: (f32, f32)) -> (f32, f32) {
+    match &w.grid {
+        Some(g) => {
+            let (gw, gh) = g.extent(w.client);
+            (children.0.max(gw), children.1.max(gh))
+        }
+        None => children,
+    }
+}
+
 fn button_base(node: &FormNode, res: &UiResources) -> String {
     let a = |k: &str| node.attr(k);
     let base = a("Base").unwrap_or("");
@@ -1512,24 +1507,70 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
             });
         }
         "GridWindow" => {
+            // FUN_140163d90.
+            let cell_bg = a("CellBGBase").filter(|b| !b.is_empty());
+            // With a CellBGBase every colour starts white (0x140b7b6f0); without, the skin is WhiteFill on
+            // black (0x140b7b610) and the selection blue (0x140b7b6c0, **PROVISIONAL**: read as RGBA bytes).
+            let (mut bg, mut text) = ([Color::WHITE; 5], [Color::WHITE; 5]);
+            if cell_bg.is_none() {
+                bg = [Color::BLACK; 5];
+                bg[ButtonState::Pressed as usize] = Color::rgba(0.0, 0.0, 1.0, 1.0);
+                bg[ButtonState::PressedFlyby as usize] = Color::rgba(0.0, 0.0, 1.0, 1.0);
+            }
+            for (i, state) in ["Normal", "Selected", "NormalFocus", "SelectedFocus", "Disabled"].iter().enumerate() {
+                if let Some(c) = color(&format!("CellBG{state}Color")) {
+                    bg[i] = c;
+                }
+                if let Some(c) = color(&format!("Text{state}Color")) {
+                    text[i] = c;
+                }
+            }
+            let int = |k: &str, d: f32| a(k).and_then(|v| v.trim().parse::<i32>().ok()).map_or(d, |v| v as f32);
+            let defaults = GridData::default();
             w.grid = Some(GridData {
                 columns: node
                     .columns
                     .iter()
                     .map(|c| {
-                        let text_id = c.get("TextId").map(String::as_str).unwrap_or("");
+                        let ca = |k: &str| c.get(k).map(String::as_str);
+                        let text_id = ca("TextId").unwrap_or("");
                         let title = res
                             .string(text_id)
                             .map(str::to_owned)
                             .or_else(|| c.get("Name").cloned())
                             .unwrap_or_default();
-                        let width = c.get("Width").and_then(|v| v.parse().ok()).unwrap_or(100.0);
-                        (title, width)
+                        let n = |k: &str, d: f32| ca(k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
+                        let cflag = |k: &str| ca(k).is_some_and(|v| v.trim() == "1");
+                        GridColumn {
+                            width: n("Width", 100.0),
+                            min_width: n("MinWidth", 0.0),
+                            max_width: n("MaxWidth", f32::MAX),
+                            merge_left: cflag("MergeLeft"),
+                            text_color: ca("TextColor").and_then(|v| res.colors.resolve(v)),
+                            image: ca("Image").unwrap_or("").to_owned(),
+                            flags: TextFlags::from_attrs(&cflag),
+                            ..GridColumn::new(title, 0.0)
+                        }
                     })
                     .collect(),
-                row_height: a("RowHeight").and_then(|v| v.parse().ok()).unwrap_or(20.0),
-                sort_ascending: true,
-                ..GridData::default()
+                row_height: int("RowHeight", defaults.row_height),
+                header_height: int("HeaderHeight", defaults.header_height),
+                multi_column: flag("MultiColumn"),
+                header_row: flag("HeaderRow"),
+                variable_height: flag("VariableHeight"),
+                select_whole_row: flag("SelectWholeRow"),
+                multi_select: flag("MultiSelect"),
+                focus_on_mouse_over: flag("FocusOnMouseOver"),
+                header_font: a("HeaderFont").filter(|f| !f.is_empty()).unwrap_or(&w.font).to_owned(),
+                header_bg: a("HeaderBG").unwrap_or("").to_owned(),
+                cell_bg: cell_bg.unwrap_or("WhiteFill").to_owned(),
+                cell_bg_colors: bg,
+                text_colors: text,
+                horz_row_margin: int("HorzRowMargin", 0.0),
+                horz_cell_margin: int("HorzCellMargin", 0.0),
+                vert_row_margin: int("VertRowMargin", 0.0),
+                image_text_spacing: int("ImageTextSpacing", 0.0),
+                ..defaults
             });
         }
         "SliderBar" => {

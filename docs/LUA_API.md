@@ -912,7 +912,29 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   Sound page's "Mute All" box).
 - **MLWindow `SetText`** parses markup: CharacterSelect.lua:306 passes
   `<P Align="Center"><T ...>` to `RealmLabel:SetText`.
-- Not done: grids, tooltips, easing curves for `TransitionMove`
+- **Grids** (`openstar_ui::grid`). Loaded as FUN_140163d90 reads the form:
+  the class flags MultiColumn, HeaderRow, VariableHeight, SelectWholeRow,
+  MultiSelect, FocusOnMouseOver, AutoSizeX, AutoSizeY and FocusOnClick
+  (table at `0x140a32f40`); `CellBGBase` (a skin with the button states, or
+  `WhiteFill` without one); `HeaderBG`; `HeaderFont`; `RowHeight`; `HeaderHeight`;
+  the margins; and the five `CellBG*Color` / `Text*Color` pairs (Normal,
+  Selected, NormalFocus, SelectedFocus, Disabled). With a `CellBGBase` every
+  colour starts white. Drawn as FUN_1401618e0 draws them. The header is fixed
+  above the rows and scrolls only sideways. The rows are clipped below it.
+  With SelectWholeRow one skin spans the row; otherwise each cell draws its
+  own. The state is Disabled for a disabled row; otherwise it comes from
+  selected and focus: Pressed, Flyby or PressedFlyby. A cell's image is
+  fitted at its left, and its text follows after `ImageTextSpacing`. The
+  only column, or the first one without MultiColumn, spans the client area.
+  The "focus" cell is set by a click. A mouse move over a cell sets it only
+  with FocusOnMouseOver, and a move over no cell clears it. **PROVISIONAL**:
+  - the default row and header heights;
+  - the colours without a `CellBGBase`;
+  - a cell's own text colour, taken as its column's `TextColor`;
+  - the hit test (FUN_140161cd0 not read).
+  Not built: sorting, the header's sort arrows, `MultiSelect` clicks, cell
+  docs, and `AutoSize*`.
+- Not done: tooltips, easing curves for `TransitionMove`
   (linear, **PROVISIONAL**), drag and drop, the 3D model windows.
 
 ## 6. Open questions
@@ -992,7 +1014,7 @@ the documentation says. The right column is what `openstar-ui`
 | `WindowToFront` | `bOkToBringToFront` | not sent |
 | `GenerateTooltip` | `eToolTipType, x, y` | not sent |
 | `AnimStarted`, `AnimStopped`, `AnimEnded` | `strAnimDataId` | not sent |
-| `GridSelChange`, `GridDoubleClick` / `GridSelChanging` / `GridSort` | `iRow, iCol` / `iRow, iCol, iCurrRow, iCurrCol, bAllowChange` / `iCol` | not sent (no grids) |
+| `GridSelChange`, `GridDoubleClick` / `GridSelChanging` / `GridSort` | `iRow, iCol, eMouseButton` / `iRow, iCol, iCurrRow, iCurrCol, eMouseButton` (returns `bAllowChange`) / `iCol` | `GridSelChanging`, `GridSelChange`, `GridDoubleClick` (`openstar_ui::grid`, FUN_140161f20). A left or right press on an enabled row's cell sends `GridSelChanging` (format `iiiii>b`); without `SelectWholeRow` the client passes the current cell first and the clicked one after. No handler, or one returning true, allows it: the cell becomes current and focused and `GridSelChange` follows. A double click then sends `GridDoubleClick`, allowed or not. `GridSort` (a header click) is not sent |
 | `TreeSelectionChanged` / `TreeNodeExpand`, `TreeNodeCollapse`, `TreeDoubleClick` | `hSelected, hPrevSelected` / `hNode` | not sent |
 | Drag and drop (`openstar_ui::drag`, `window.rs`): `QueryBeginDragDrop` / `QueryDragDrop`, `DragDrop` / `DragDropEnd`, `DragDropClear` / `DragDropCancel` | `nX, nY` / `nX, nY, wndSource, strType, iData` (returns an `Apollo.DragDropQueryResult`, or a bool for `DragDrop`) / `strType, iData` (`DragDropEnd` returns a bool) / `strType, iData, eReason` (returns a bool) | All. `Apollo.BeginDragDrop` / `BeginClickStick` (`FUN_14011d310` / `FUN_14011d590` -> `FUN_1400e9500` / `FUN_1400e9780`) take `(wndSource, strType, strSprite, iData[, strText])` (`iData` by `lua_tointeger`), end any current drag, start one whose target is the source with result `Invalid` (a click-stick one already stuck) and fire Apollo `DragDropSysBegin(wndSource, strType, iData)`. While it lasts the hovered window and its ancestors are asked `QueryDragDrop` (`FUN_1400d0f30`, deepest first, when the mouse or hover changes): no handler number gives `Ignore`, or `PassOn` for an IgnoreMouse window; outside its rect a window ignores; the first result other than `PassOn` sets the target. The mouse (`FUN_1400e67a0`): left up on a drag not stuck drops on the target, sticks on an `Ignore` target, and cancels (`DroppedOnNothing`) with none; left down sticks it and drops, passes the click on to an `Ignore` target, or cancels (`ClickedOnWorld`); right down on a stuck drag cancels (`ClickedOnNothing`). A drop sends the target `DragDrop`; unless that returns true, the source's `DragDropEnd`, and unless that returns true, the drag ends. A cancel sends the source `DragDropCancel`; unless it returns true, the drag ends. Ending (`FUN_1400e9a00`): the source's `DragDropClear`, then Apollo `DragDropSysEnd(strType, iData)`. The sprite is drawn at the mouse. **PROVISIONAL**: `QueryBeginDragDrop` is queued once per left press at the first move (where the client sends it is not traced); a cancel always cancels (the client makes the drag stick when the UI did not take the click); the Escape key's cancel, the start checks (`window + 0x1d & 0x78`, `mgr + 0xb48`) and the cursor sprites by result (`DragDropInvalid` / `DragDropIgnore` / `DragDropValid`) are not built; the dragged sprite is centred on the mouse at the source's size |
 | `WindowLoad`, `WindowShow`, `WindowHide`, `WindowClosed`, `WindowSizeChanged`, `WindowGainedFocus`, `WindowLostFocus`, `WindowTransitionComplete` | none | `WindowLoad` only |

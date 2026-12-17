@@ -14,11 +14,14 @@
 //! | `EditBoxChanged`, `EditBoxReturn` | `strText` |
 //! | `EditBoxTab`, `EditBoxEscape`, `WindowKeyEscape`, `WindowKeyReturn` | none |
 //! | `SliderBarChanging`, `SliderBarChanged` | `fNewValue, fOldValue` (stored if Changing allows it) |
+//! | `GridSelChanging` | `iRow, iCol, iCurrRow, iCurrCol, eMouseButton` (current first without SelectWholeRow) |
+//! | `GridSelChange`, `GridDoubleClick` | `iRow, iCol, eMouseButton` |
 //!
 //! Coordinates are relative to the target window. **PROVISIONAL**: mouse
 //! button numbers (left 0, right 1, middle 2), the double-click time, and
 //! which window radio groups are scoped to (the form's top-level window).
 
+use crate::grid::GridClick;
 use crate::slider::SliderPart;
 use crate::tree::{EventArg, UiEvent, WindowId, WindowTree};
 
@@ -126,6 +129,9 @@ impl WindowTree {
             }
         }
         self.slider_drag();
+        if let Some(h) = hit {
+            self.grid_hover(h);
+        }
         if let Some(h) = hit.filter(|h| self.handles(*h, "MouseMove")) {
             let args = self.xy_args(h);
             self.push_event("MouseMove", h, args);
@@ -166,6 +172,7 @@ impl WindowTree {
             self.pressed = Some((target, button as u8));
             if enabled {
                 self.slider_press(target, button);
+                self.grid_press(target, b, double);
             }
             let (x, y) = self.local(target);
             self.push_event(
@@ -283,6 +290,84 @@ impl WindowTree {
         let Some(s) = self.get_mut(id).and_then(|w| w.slider.as_mut()) else { return };
         s.set_value(new);
         self.push_event("SliderBarChanged", id, vec![EventArg::Num(new), EventArg::Num(old)]);
+    }
+
+    /// The cell under the mouse in grid `id`, if it is one.
+    fn grid_hit(&self, id: WindowId) -> Option<(Option<usize>, usize)> {
+        let w = self.get(id)?;
+        let g = w.grid.as_ref()?;
+        g.hit(self.mouse.0, self.mouse.1, w.client, (w.hscroll, w.vscroll))
+    }
+
+    /// A mouse move over grid `id` (FUN_140163280): over a cell, with
+    /// FocusOnMouseOver, the cell (or its row) takes the focus; over no cell
+    /// the focus goes. The header changes nothing.
+    fn grid_hover(&mut self, id: WindowId) {
+        if self.get(id).is_none_or(|w| w.grid.is_none()) {
+            return;
+        }
+        let hit = self.grid_hit(id);
+        let Some(g) = self.get_mut(id).and_then(|w| w.grid.as_mut()) else { return };
+        match hit {
+            None => {
+                g.focus_row = None;
+                g.focus_col = None;
+            }
+            Some((Some(r), c)) if g.focus_on_mouse_over => {
+                g.focus_row = Some(r);
+                if !g.select_whole_row {
+                    g.focus_col = Some(c);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// A press on grid `id` (FUN_140161f20). On an enabled row's cell it
+    /// queues `GridSelChanging`, which its handler may refuse; the script
+    /// host then calls [`WindowTree::grid_select_done`]. With SelectWholeRow
+    /// its arguments are `(iRow, iCol, iCurrRow, iCurrCol, eMouseButton)`,
+    /// without it the current cell comes first (as the client passes them).
+    /// A press on the header would sort; not built.
+    fn grid_press(&mut self, id: WindowId, button: i64, double: bool) {
+        let Some((Some(r), c)) = self.grid_hit(id) else { return };
+        let Some(g) = self.get_mut(id).and_then(|w| w.grid.as_mut()) else { return };
+        if !g.row_enabled(r) || c >= g.rows[r].cells.len() {
+            return;
+        }
+        g.pending = Some(GridClick { row: r, col: c, button, double });
+        let one = |v: Option<usize>| v.map_or(0, |v| v as i64 + 1);
+        let (cell, cur) = ([r as i64 + 1, c as i64 + 1], [one(g.current_row), one(g.current_col)]);
+        let order = if g.select_whole_row { [cell, cur] } else { [cur, cell] };
+        let mut args: Vec<EventArg> = order.iter().flatten().map(|v| EventArg::Int(*v)).collect();
+        args.push(EventArg::Int(button));
+        self.push_event("GridSelChanging", id, args);
+    }
+
+    /// After `GridSelChanging`: an allowed change makes the cell current and
+    /// focused and queues `GridSelChange(iRow, iCol, eMouseButton)`; a double
+    /// click then queues `GridDoubleClick` with the same arguments, allowed or
+    /// not.
+    pub fn grid_select_done(&mut self, id: WindowId, allowed: bool) {
+        let Some(g) = self.get_mut(id).and_then(|w| w.grid.as_mut()) else { return };
+        let Some(click) = g.pending.take() else { return };
+        let args = vec![
+            EventArg::Int(click.row as i64 + 1),
+            EventArg::Int(click.col as i64 + 1),
+            EventArg::Int(click.button),
+        ];
+        if allowed && click.row < g.rows.len() {
+            g.current_row = Some(click.row);
+            g.focus_row = Some(click.row);
+            if !g.select_whole_row {
+                g.current_col = Some(click.col);
+                g.focus_col = Some(click.col);
+            }
+            self.push_event("GridSelChange", id, args.clone());
+        }
+        if click.double {
+            self.push_event("GridDoubleClick", id, args);
+        }
     }
 
     /// Click a button: push buttons signal, check buttons toggle, radio
@@ -540,6 +625,10 @@ mod tests {
     <Control Class="SliderBar" Name="S" Min="0" Max="10" TickAmount="1" DiscreteTicks="1" UseButtons="1" LAnchorOffset="100" TAnchorOffset="200" RAnchorOffset="200" BAnchorOffset="220">
       <Event Name="SliderBarChanged" Function="OnS"/>
     </Control>
+    <Control Class="Grid" Name="Grid" HeaderRow="1" HeaderHeight="20" RowHeight="30" SelectWholeRow="1" MultiColumn="1" LAnchorOffset="300" TAnchorOffset="300" RAnchorOffset="500" BAnchorOffset="420">
+      <Column Name="A" Width="50"/>
+      <Column Name="B" Width="50"/>
+    </Control>
     <Control Class="Window" Name="Deco" IgnoreMouse="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="500" BAnchorOffset="500"/>
   </Form>
 </Forms>"#;
@@ -565,6 +654,43 @@ mod tests {
         tree.mouse_move(x, y);
         tree.mouse_button(MouseButton::Left, true);
         tree.mouse_button(MouseButton::Left, false);
+    }
+
+    #[test]
+    fn grid_clicks_select_rows_once_allowed() {
+        use crate::grid::{GridCell, GridRow};
+        let (mut tree, root, _) = setup();
+        let g = tree.find_child(root, "Grid").unwrap();
+        for _ in 0..2 {
+            let cells = vec![GridCell::default(); 2];
+            tree.get_mut(g).unwrap().grid.as_mut().unwrap().rows.push(GridRow::new(cells, 30.0));
+        }
+        let grid_events = |tree: &mut WindowTree| -> Vec<(String, Vec<EventArg>)> {
+            let ev = tree.take_events().into_iter();
+            ev.filter(|e| e.name.starts_with("Grid")).map(|e| (e.name, e.args)).collect()
+        };
+        let ints = |v: &[i64]| v.iter().map(|i| EventArg::Int(*i)).collect::<Vec<_>>();
+        // Row 2, column 2 (below the 20px header and the first 30px row).
+        click(&mut tree, 360.0, 360.0);
+        assert_eq!(grid_events(&mut tree), vec![("GridSelChanging".into(), ints(&[2, 2, 0, 0, 0]))]);
+        let data = |tree: &WindowTree| tree.get(g).unwrap().grid.clone().unwrap();
+        assert_eq!(data(&tree).current_row, None);
+        tree.grid_select_done(g, true);
+        assert_eq!(grid_events(&mut tree), vec![("GridSelChange".into(), ints(&[2, 2, 0]))]);
+        assert_eq!((data(&tree).current_row, data(&tree).focus_row), (Some(1), Some(1)));
+        // A refused change keeps the selection; this second click came
+        // soon enough to be a double click, which is sent all the same.
+        click(&mut tree, 310.0, 330.0);
+        assert_eq!(grid_events(&mut tree), vec![("GridSelChanging".into(), ints(&[1, 1, 2, 0, 0]))]);
+        tree.grid_select_done(g, false);
+        assert_eq!(grid_events(&mut tree), vec![("GridDoubleClick".into(), ints(&[1, 1, 0]))]);
+        assert_eq!(data(&tree).current_row, Some(1));
+        // The header and the empty space below the rows select nothing; a
+        // move over no cell takes the focus away.
+        click(&mut tree, 310.0, 305.0);
+        click(&mut tree, 310.0, 400.0);
+        assert!(grid_events(&mut tree).is_empty());
+        assert_eq!(data(&tree).focus_row, None);
     }
 
     #[test]

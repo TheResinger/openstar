@@ -5,7 +5,8 @@
 //! 1. the template's `SingleBorderFrame`, when `Border="1"`;
 //! 2. the window sprite (`Sprite`, when `Picture="1"`), tinted by `BGColor`;
 //! 3. a button's `Base` AutoButton skin in its current state;
-//! 4. pixies, in order, then a progress bar's fill or a slider's parts;
+//! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
+//!    grid's header and rows;
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
 //! 6. children.
 //!
@@ -20,6 +21,7 @@ use crate::color::Color;
 use crate::draw::{DrawList, Quad, TexRef};
 use crate::font::{Layout, TextStyle};
 use crate::geom::Rect;
+use crate::grid::{fit_image, GridData};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
 use crate::sprite::{slice, ButtonState};
@@ -152,6 +154,9 @@ impl WindowTree {
 
         if let Some(s) = &w.slider {
             self.draw_slider(id, w, s, res, bg_alpha, t, &own_clip, out);
+        }
+        if let Some(g) = &w.grid {
+            draw_grid(w, g, res, opacity, t, &own_clip, out);
         }
 
         // 5. Text.
@@ -343,6 +348,115 @@ pub fn draw_sprite(
             },
             clip,
         );
+    }
+}
+
+/// A Grid's header and rows (see [`crate::grid`]).
+fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    let client = w.client;
+    let scroll = (w.hscroll, w.vscroll);
+    // FUN_140160a20: each header cell spans its column and the MergeLeft
+    // columns after it; HeaderBG in its Normal state, then the column's
+    // image and title, inset 4 by 2, vertically centred.
+    if g.header_row {
+        let header_clip = Rect::new(client.left, client.top, client.right, client.top + g.header_height).intersect(clip);
+        let font = res.fonts.table.resolve(&g.header_font);
+        let mut c = 0;
+        while c < g.columns.len() {
+            let left = g.col_left(c, client, scroll.0);
+            let mut right = left + g.col_w(c, client);
+            let mut next = c + 1;
+            while next < g.columns.len() && g.columns[next].merge_left {
+                right += g.col_w(next, client);
+                next += 1;
+            }
+            let cell = Rect::new(left, client.top, right, client.top + g.header_height);
+            if !g.header_bg.is_empty() {
+                let state = Some(ButtonState::Normal);
+                draw_sprite(res, &g.header_bg, cell, Color::WHITE, opacity, t, state, &header_clip, out);
+            }
+            let col = &g.columns[c];
+            let style = TextStyle { font: font.clone(), color: col.text_color.unwrap_or(Color::WHITE) };
+            let flags = TextFlags { vcenter: true, ..Default::default() };
+            let inner = cell.inset(4.0, 2.0, 4.0, 2.0);
+            grid_content(res, inner, &col.image, Color::WHITE, &col.title, &style, flags, g, opacity, t, &header_clip, out);
+            c = next;
+        }
+    }
+    // FUN_1401618e0: the rows below the header, clipped to it.
+    let rows_clip = g.rows_clip(client).intersect(clip);
+    if rows_clip.is_empty() {
+        return;
+    }
+    let font = res.fonts.table.resolve(&w.font);
+    let mut top = g.row_top(0, client, scroll.1);
+    for (r, row) in g.rows.iter().enumerate() {
+        let h = g.row_h(r);
+        if top > rows_clip.bottom {
+            break;
+        }
+        if top + h > rows_clip.top {
+            // With SelectWholeRow one skin spans the row; otherwise each cell
+            // has its own (FUN_1401610d0).
+            if g.select_whole_row {
+                let s = g.state(r, 0);
+                let rect = Rect::new(client.left, top, client.right, top + h);
+                let tint = g.cell_bg_colors[s as usize];
+                draw_sprite(res, &g.cell_bg, rect, tint, opacity, t, Some(s), &rows_clip, out);
+            }
+            for (c, cell) in row.cells.iter().enumerate().take(g.columns.len()) {
+                let rect = g.cell_rect(r, c, client, scroll);
+                if !g.select_whole_row {
+                    let s = g.state(r, c);
+                    let tint = g.cell_bg_colors[s as usize];
+                    draw_sprite(res, &g.cell_bg, rect, tint, opacity, t, Some(s), &rows_clip, out);
+                }
+                let mut inner = rect.inset(g.horz_cell_margin, g.vert_row_margin, g.horz_cell_margin, g.vert_row_margin);
+                if c == 0 {
+                    inner.left += g.horz_row_margin;
+                }
+                let col = &g.columns[c];
+                // PROVISIONAL: a cell's own colour (`cell + 0xa0`) is its
+                // column's TextColor, else TextNormalColor.
+                let own = col.text_color.unwrap_or(g.text_colors[0]);
+                let style = TextStyle { font: font.clone(), color: g.text_color(r, c, own) };
+                let image_color = cell.image_color.unwrap_or(Color::WHITE);
+                let (text, image) = (&cell.text, &cell.image);
+                grid_content(res, inner, image, image_color, text, &style, col.flags, g, opacity, t, &rows_clip, out);
+            }
+        }
+        top += h;
+    }
+}
+
+/// A grid cell's image and text (FUN_1401606f0): the image fitted at the
+/// left (FUN_140160560), then the text after it and `ImageTextSpacing`.
+#[allow(clippy::too_many_arguments)]
+fn grid_content(
+    res: &mut UiResources,
+    rect: Rect,
+    image: &str,
+    image_color: Color,
+    text: &str,
+    style: &TextStyle,
+    flags: TextFlags,
+    g: &GridData,
+    opacity: f32,
+    t: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    let mut text_rect = rect;
+    let fitted = (!image.is_empty())
+        .then(|| sprite_size(res, image))
+        .and_then(|size| fit_image(rect, size, g.image_text_spacing));
+    if let Some(r) = fitted {
+        draw_sprite(res, image, r, image_color, opacity, t, None, clip, out);
+        text_rect.left = r.right;
+    }
+    text_rect.left += g.image_text_spacing;
+    if !text.is_empty() {
+        draw_text(res, &[(text, style)], text_rect, flags, opacity, clip, out);
     }
 }
 
