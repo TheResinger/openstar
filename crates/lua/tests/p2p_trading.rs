@@ -217,6 +217,9 @@ fn money_and_commit_flags_from_the_invitees_side() {
     // The initiator is the partner here.
     assert_eq!(eval(&rt, "return P2PTrading.GetPartnerTradeMoney():GetAmount()"), "Integer(700)");
     assert_eq!(eval(&rt, "return P2PTrading.GetMyTradeMoney():GetAmount()"), "Integer(0)");
+    // The invite made the player the target, so the player's own side is recorded too.
+    money(&units, PLAYER, 300);
+    assert_eq!(eval(&rt, "return P2PTrading.GetMyTradeMoney():GetAmount()"), "Integer(300)");
     result(&units, 6);
     assert_eq!(committed(&rt), "Boolean(false) Boolean(true)");
     result(&units, 8);

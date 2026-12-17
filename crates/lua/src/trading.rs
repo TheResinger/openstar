@@ -10,8 +10,8 @@
 //!
 //! - 0x0193 P2PTradeInvite (`FUN_1403a6e60`) creates it for the inviter and fires `P2PTradeInvite(unitInviter)`, or,
 //!   when the inviter is not a known unit or a trade is already open, answers with 0x0191 P2PTradeDeclineInvite
-//!   instead (`spec/protocol/0x0193-P2PTradeInvite.md`). **PROVISIONAL:** only `+0x00` is set then; the target
-//!   (`+0x08`) stays 0, so 0x0198 for the invitee's own side matches neither id and is not recorded.
+//!   instead (`spec/protocol/0x0193-P2PTradeInvite.md`). The trade it creates has the inviter at `+0x00` and the
+//!   player, the invitee, as the target at `+0x08`.
 //! - 0x0196 P2PTradeResult (`FUN_1403a6fa0`) first applies its code: 3 sets `accepted`, 6 / 7 set / clear the
 //!   initiator's commit flag, 8 / 9 the target's. Then it fires `P2PTradeResult(eResult)`, and with `cancel_trade`
 //!   also `P2PCancelTrade(eResult)` and destroys the trade (`spec/protocol/0x0196-P2PTradeResult.md`). **Not
@@ -88,7 +88,7 @@ pub struct Trade {
     pub initiator: u32,
     /// `+0x04`: whether the initiator has committed.
     pub initiator_committed: bool,
-    /// `+0x08`: the unit id of the player invited (0 on the invitee's side, module docs).
+    /// `+0x08`: the unit id of the player invited.
     pub target: u32,
     /// `+0x0c`: whether the target has committed.
     pub target_committed: bool,
@@ -135,7 +135,9 @@ impl Units {
             self.push_request(ClientRequest::DeclineTrade(openstar_wire::P2PTradeDeclineInvite {}));
             return;
         }
-        *self.trade.borrow_mut() = Some(Trade { initiator, ..Trade::default() });
+        // The invitee is the target: `[2]` = the player's unit id, `[0]` = the inviter.
+        let target = self.player().unwrap_or(0);
+        *self.trade.borrow_mut() = Some(Trade { initiator, target, ..Trade::default() });
         self.fire("P2PTradeInvite", vec![EventArg::Unit(initiator)]);
     }
 

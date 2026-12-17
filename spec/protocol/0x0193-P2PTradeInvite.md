@@ -11,7 +11,7 @@ date: 2026-11-18
 
 # 0x0193 P2PTradeInvite (S2C)
 
-Notifies the player of an incoming peer-to-peer trade request from `initiator_unit_id`, creating `world + 0x6718` and firing `P2PTradeInvite(unitInviter)`.
+Notifies the player of an incoming peer-to-peer trade request from `initiator_unit_id`, creating `world + 0x6718` and firing `P2PTradeInvite(unitInviter)`. `FUN_1403a6e60` zeroes the new 0x40-byte trade, then stores the inviter at `+0x00` and the local player's unit id (`*(world + 0x78) + 8`) as the target at `+0x08`; with either id 0 it returns `0x80004005` with the zeroed trade already in place and fires nothing.
 
 **Where in the flow:** in world: delivered to target of [0x0192 P2PTradeInitiate](0x0192-P2PTradeInitiate.md); player answers with [0x018C P2PTradeAcceptInvite](0x018C-P2PTradeAcceptInvite.md) or [0x0191 P2PTradeDeclineInvite](0x0191-P2PTradeDeclineInvite.md).
 
