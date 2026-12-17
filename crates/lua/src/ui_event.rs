@@ -38,6 +38,8 @@ pub enum EventArg {
     Spell(u32),
     /// A `Game.ItemData` (`Item2` id).
     Item(u32),
+    /// A `Game.ItemData` over one of the local player's items (its guid).
+    ItemInstance(u64),
     /// A `Game.Guild` (guild id).
     Guild(u64),
     /// A `Game.RewardTrack` (`RewardTrack.tbl` id).
@@ -85,6 +87,7 @@ impl EventArg {
             EventArg::Unit(id) => Value::UserData(lua.create_userdata(LuaUnit(id))?),
             EventArg::Spell(id) => Value::UserData(lua.create_userdata(LuaSpell(id))?),
             EventArg::Item(id) => Value::UserData(lua.create_userdata(LuaItem::Data(id))?),
+            EventArg::ItemInstance(guid) => Value::UserData(lua.create_userdata(LuaItem::Instance(guid))?),
             EventArg::Guild(id) => Value::UserData(lua.create_userdata(crate::guild::LuaGuild(id))?),
             EventArg::RewardTrack(id) => Value::UserData(lua.create_userdata(crate::reward_track::LuaRewardTrack(id))?),
             EventArg::ArchiveArticle(id) => {

@@ -403,6 +403,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::GuildOperation(m) => net.send(&m),
         ClientRequest::GuildCreate(m) => net.send(&m),
         ClientRequest::ChallengeAction(m) => net.send(&m),
+        ClientRequest::RuneInstall(m) => net.send(&m),
         ClientRequest::RespecAmps(m) => net.send(&m),
         ClientRequest::SetSpec(m) => net.send(&m),
         ClientRequest::CommitAmpSpec(m) => net.send(&m),

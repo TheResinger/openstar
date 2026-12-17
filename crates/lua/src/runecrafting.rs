@@ -38,15 +38,33 @@
 //! **PROVISIONAL / not built:** `splBonus` is the bonus's `Spell4` as a `Game.Spell` (the key is the stock
 //! `RuneSets` addon's; whether the client drops a spell it cannot resolve is not traced). `can_craft` counts the
 //! schematic's own materials: the profession's material substitution (`FUN_14079e710`, profession `+0x220`) is not
-//! traced and the talent reduction (`FUN_1405e6300` type 6) is none. `GetEngravingInfo`, `InstallRuneIntoSlot`,
-//! `GetValidRuneItems` and `GetItemsWithRuneSlots` need an item instance's rune slots (`ItemRecord` `+0xBC..`,
-//! `spec/protocol/0x056D-ItemSlotValues.md`), which the item store does not keep.
+//! traced and the talent reduction (`FUN_1405e6300` type 6) is none.
+//!
+//! **Rune slots** (`item.rs`: [`RuneLayout`], [`ItemLevels`], [`ItemData::rune_slot_limits`]): each item instance
+//! keeps its layout word (`item+0xDC`) and socketed runes (`item+0xBC..`) from `ItemRecord`, 0x056B and 0x056D.
+//! - `GetItemsWithRuneSlots(bEquipped, bInventory)` (`FUN_14059c9e0`), `GetValidRuneItems(itemData, nSlot)`
+//!   (`FUN_14059ccb0`), `InstallRuneIntoSlot(itemData, tRunes)` (`FUN_14059d250`, 0x085B) and
+//!   `GetEngravingInfo([itemData])` (`FUN_14059d130`): see each function. The fit check is `FUN_14056afb0` /
+//!   `FUN_14040f1b0` ([`rune_fits`]); the costs `FUN_140513cc0`, `FUN_140513f30`, `FUN_140514170`, `FUN_1405143c0`.
+//!
+//! **PROVISIONAL** there: the levels block's quality and level are the `Item2` row's (see [`ItemLevels`]); a rune's
+//! `ItemSpecial` spells are read through `itemSpecialId00` ([`ItemData::has_special_spell`]); the error texts are
+//! the ids `FUN_1403cc530` names, some through a lookup (`FUN_14034bdd0`) whose fallback is not traced.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, MultiValue, Table, Value};
+use openstar_rules::Formulas;
+use openstar_wire::RuneInstall;
 
 use crate::buff::LuaSpell;
+use crate::item::{
+    item_of, socket_type_bit, use_error, ItemData, ItemDef, ItemInstance, ItemLevels, LuaItem, RuneLayout,
+    EQUIPPED_LOCATION, INVENTORY_LOCATION,
+};
+use crate::money::Money;
+use crate::ui_event::EventArg;
+use crate::unit::ClientRequest;
 use crate::tradeskill::{SchematicRow, SCHEMATIC_ONE_USE};
 use crate::unit::{units, Units};
 
@@ -284,6 +302,26 @@ pub(crate) fn register(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(t)
         })?,
     )?;
+    t.set(
+        "GetItemsWithRuneSlots",
+        lua.create_function(|lua, args: MultiValue| items_with_rune_slots(lua, bool_arg(args.front()), bool_arg(args.get(1))))?,
+    )?;
+    t.set(
+        "GetValidRuneItems",
+        lua.create_function(|lua, args: MultiValue| {
+            valid_rune_items(lua, args.front().unwrap_or(&Value::Nil), int_arg(args.get(1)))
+        })?,
+    )?;
+    t.set(
+        "InstallRuneIntoSlot",
+        lua.create_function(|lua, args: MultiValue| {
+            install_rune(lua, args.front().unwrap_or(&Value::Nil), args.get(1).unwrap_or(&Value::Nil))
+        })?,
+    )?;
+    t.set(
+        "GetEngravingInfo",
+        lua.create_function(|lua, args: MultiValue| engraving_info(lua, args.front().unwrap_or(&Value::Nil)))?,
+    )?;
     Ok(())
 }
 
@@ -512,6 +550,396 @@ fn schematic_filters(lua: &Lua, keep: impl Fn(&RuneItem) -> bool) -> mlua::Resul
     t.set("arLevels", pairs("nLevel", levels.into_iter().map(|(k, n)| (Value::Integer(k.into()), n)).collect())?)?;
     t.set("arCan", pairs("bCanCraft", can.into_iter().map(|(k, n)| (Value::Boolean(k), n)).collect())?)?;
     t.set("arSlots", pairs("eSlotId", slots.into_iter().map(|(k, n)| (Value::Integer(k.into()), n)).collect())?)?;
+    Ok(t)
+}
+
+/// `GameFormula` row of the add-slot chance (`datafloat0`) and its credit cost factor (`datafloat01`)
+/// (`0x3c2`, `FUN_1405a3cf0` / `FUN_140513f30`).
+pub const ADD_SLOT_FORMULA: u32 = 0x3c2;
+/// `GameFormula` row of the clear cost factor (`datafloat0`, `0x3c3`, `FUN_1405143c0`).
+pub const CLEAR_SLOT_FORMULA: u32 = 0x3c3;
+/// `GameFormula` row of the reroll chance (`datafloat0`) and its credit cost factor (`datafloat01`) (`0x3c4`,
+/// `FUN_1405a3d50` / `FUN_140514170`).
+pub const REROLL_SLOT_FORMULA: u32 = 0x3c4;
+/// `GameFormula` rows of the service token costs to reroll, add and clear (`dataint0` + `defaultRunes` x
+/// `dataint01`; the clear one times the rune's set power plus `dataint02`) (`FUN_140514170`, `FUN_140513f30`,
+/// `FUN_1405143c0`).
+pub const REROLL_TOKEN_FORMULA: u32 = 0x520;
+pub const ADD_TOKEN_FORMULA: u32 = 0x521;
+pub const CLEAR_TOKEN_FORMULA: u32 = 0x522;
+/// `GameFormula` row of the base credit cost curve (`FUN_140513cc0`).
+pub const RUNE_COST_FORMULA: u32 = 0x52f;
+/// The account currency the service token costs are in (`+0x10` = `0x900000000`).
+const SERVICE_TOKENS: i32 = 9;
+
+/// The generic errors `InstallRuneIntoSlot` raises and the `LocalizedText` ids `FUN_1403cc530` gives them: 1 (bad
+/// arguments), 6 (no such rune item), 0x1e (a unique rune already socketed in the equipped gear), 0x20 (the slot holds
+/// another rune), 0x70 (the rune does not fit the slot).
+pub const RUNE_ERROR_TEXTS: [(i64, u32); 5] = [(1, 0x11fff), (6, 0x12009), (0x1e, 0x12027), (0x20, 0x12049), (0x70, 0xad113)];
+
+/// `FUN_1403cc530(world, code)`: `GenericError(code, text)`.
+fn generic_error(u: &Units, code: i64) {
+    let text = RUNE_ERROR_TEXTS.iter().find(|&&(c, _)| c == code).and_then(|&(_, t)| u.ui_texts.get(&t));
+    u.fire("GenericError", vec![EventArg::Int(code), EventArg::Str(text.cloned().unwrap_or_default())]);
+}
+
+/// `FUN_14040f1b0(rune, item2, levels, types, slot)`: whether a rune (with its element mask, record `+0x114`) fits
+/// slot `slot` of an item. Both must lack `Item2.flags & 0x4000`, the rune be of family 33, the slot be below the
+/// slot count, the rune's slot flags be none or share a bit with the item's, a rune with `Item2.flags & 0x8000`
+/// (its levels `+0x20` bit 0) needs an item with it and one with `Item2.flags & 0x800` an item without it, and the
+/// rune's `requiredItemLevel` be at most the item's level. Then the slot's element ([`socket_type_bit`]): a rune
+/// with no element mask fits none, a 0x40 slot takes any other, else the mask must share its bit.
+pub fn rune_fits(rune: &ItemDef, element_mask: u32, item: &ItemDef, levels: &ItemLevels, types: &[u8; 8], slot: u32) -> bool {
+    if rune.flags & 0x4000 != 0 || item.flags & 0x4000 != 0 || rune.family != FAMILY_RUNE {
+        return false;
+    }
+    let rune_flag = rune.flags & 0x8000 != 0;
+    let item_flag = levels.flags & 1 != 0;
+    if slot >= levels.rune_slots
+        || (rune.slot_flags != 0 && item.slot_flags & rune.slot_flags == 0)
+        || (rune_flag && !item_flag)
+        || (rune.flags & 0x800 != 0 && item_flag)
+        || rune.required_item_level > levels.level
+    {
+        return false;
+    }
+    let bit = types.get(slot as usize).map_or(0, |&t| socket_type_bit(t));
+    element_mask != 0 && (bit == 0x40 || element_mask & bit != 0)
+}
+
+/// `FUN_14056afb0(world, rune, item2, levels, types, slot)`: the player may use both the rune and the item
+/// (`FUN_1403b4710`, [`use_error`]) and the rune fits the slot ([`rune_fits`]).
+fn can_socket(u: &Units, d: &ItemData, rune: &ItemDef, item: &ItemDef, levels: &ItemLevels, types: &[u8; 8], slot: u32) -> bool {
+    let mask = u.rune_tables().runes.get(&rune.id).map_or(0, |r| r.element_mask);
+    use_error(u, d, rune) == 0 && use_error(u, d, item) == 0 && rune_fits(rune, mask, item, levels, types, slot)
+}
+
+/// The `Game.ItemData` a native was given, as `FUN_140412ad0` fills its object: the `Item2` record, the levels
+/// block, the rune layout and the socketed runes (an `Item2` id alone has no layout word and no runes).
+struct RuneTarget {
+    instance: Option<ItemInstance>,
+    def: ItemDef,
+    levels: ItemLevels,
+    layout: RuneLayout,
+    runes: [u32; 8],
+}
+
+fn rune_target(u: &Units, d: &ItemData, v: &Value) -> Option<RuneTarget> {
+    let (instance, id) = match item_of(v)? {
+        LuaItem::Instance(guid) => {
+            let i = u.item(guid)?;
+            (Some(i), i.item_id)
+        }
+        LuaItem::Data(id) | LuaItem::Stack(id, _) => (None, id),
+    };
+    let def = d.items.get(&id)?.clone();
+    let layout = RuneLayout::unpack(instance.map_or(0, |i| i.rune_layout));
+    let levels = d.levels(&def, &layout, u.formulas());
+    Some(RuneTarget { instance, def, levels, layout, runes: instance.map_or([0; 8], |i| i.runes) })
+}
+
+/// `FUN_1403af9e0(world + 0xa0, id)`: how many times rune `id` is socketed in the equipped items, each counted over
+/// its first slot-count (at most 8) slots.
+fn equipped_rune_count(u: &Units, d: &ItemData, id: u32) -> usize {
+    u.items()
+        .iter()
+        .filter(|i| i.location == EQUIPPED_LOCATION)
+        .filter_map(|i| {
+            let def = d.items.get(&i.item_id)?;
+            let slots = d.levels(def, &RuneLayout::unpack(i.rune_layout), u.formulas()).rune_slots.min(8) as usize;
+            Some(i.runes[..slots].iter().filter(|&&r| r == id).count())
+        })
+        .sum()
+}
+
+/// `FUN_14059c9e0`: `CraftingLib.GetItemsWithRuneSlots(bEquipped, bInventory)`: the equipped items, then the
+/// inventory's (each in slot order, `FUN_1403d6710`), whose levels block has rune slots.
+fn items_with_rune_slots(lua: &Lua, equipped: bool, inventory: bool) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(list) };
+    let d = crate::item::data(lua);
+    let wanted = [(equipped, EQUIPPED_LOCATION), (inventory, INVENTORY_LOCATION)];
+    for location in wanted.iter().filter(|w| w.0).map(|w| w.1) {
+        for i in u.items().into_iter().filter(|i| i.location == location) {
+            let Some(def) = d.items.get(&i.item_id) else { continue };
+            if d.levels(def, &RuneLayout::unpack(i.rune_layout), u.formulas()).rune_slots != 0 {
+                list.raw_push(LuaItem::Instance(i.guid))?;
+            }
+        }
+    }
+    Ok(list)
+}
+
+/// `FUN_14059ccb0`: `CraftingLib.GetValidRuneItems(itemData, nSlot)`: the inventory's items that could go into slot
+/// `nSlot` (1-based) of the item. Empty unless the slot is 1..8 and has a socket type. The item's socketed runes
+/// that belong to a set (record `+0x124`) exclude every inventory item of the same id, and when one of them has an
+/// `ItemSpecial` spell, the candidates with one are excluded too. A candidate must pass the fit check
+/// ([`can_socket`]); a unique one (`bindFlags & 2`) going into an equipped item (instance location 0) must not be
+/// socketed in the equipped gear already ([`equipped_rune_count`]).
+fn valid_rune_items(lua: &Lua, item: &Value, slot: i64) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(list) };
+    let d = crate::item::data(lua);
+    let slot = (slot as u32).wrapping_sub(1);
+    let Some(target) = rune_target(&u, &d, item).filter(|_| slot < 8) else { return Ok(list) };
+    if target.layout.types[slot as usize] == 0 {
+        return Ok(list);
+    }
+    let mut set_runes = BTreeSet::new();
+    let mut special = false;
+    for id in target.runes {
+        let Some(rune) = d.items.get(&id) else { continue };
+        if u.rune_tables().runes.get(&id).is_some_and(|r| r.set != 0) {
+            set_runes.insert(id);
+        }
+        special |= d.has_special_spell(rune);
+    }
+    let equipped = target.instance.is_some_and(|i| i.location == EQUIPPED_LOCATION);
+    for i in u.items().into_iter().filter(|i| i.location == INVENTORY_LOCATION) {
+        let Some(rune) = d.items.get(&i.item_id) else { continue };
+        if set_runes.contains(&i.item_id) || (special && d.has_special_spell(rune)) {
+            continue;
+        }
+        if !can_socket(&u, &d, rune, &target.def, &target.levels, &target.layout.types, slot) {
+            continue;
+        }
+        if rune.bind_flags & 2 != 0 && equipped && equipped_rune_count(&u, &d, i.item_id) != 0 {
+            continue;
+        }
+        list.raw_push(LuaItem::Instance(i.guid))?;
+    }
+    Ok(list)
+}
+
+/// `FUN_14059d250`: `CraftingLib.InstallRuneIntoSlot(itemData, tRunes)`. The item must be one of the player's
+/// (generic error 1 otherwise). A table second argument may hold at most the item's slot count of entries (its
+/// length, else error 1), read in `lua_next` order as integers into the slots (up to 8). Each slot given a rune it
+/// does not hold already must be empty (error 0x20), name an item (6), fit ([`can_socket`], 0x70) and, for a unique
+/// rune going into an equipped item, not be socketed in the equipped gear (0x1e). Then 0x085B carries the item's
+/// guid and the first length entries. Anything but a table sends no runes.
+fn install_rune(lua: &Lua, item: &Value, runes: &Value) -> mlua::Result<()> {
+    let Some(u) = units(lua) else { return Ok(()) };
+    let d = crate::item::data(lua);
+    let Some(target) = rune_target(&u, &d, item) else {
+        generic_error(&u, 1);
+        return Ok(());
+    };
+    let Some(instance) = target.instance else {
+        generic_error(&u, 1);
+        return Ok(());
+    };
+    let mut wanted = [0u32; 8];
+    let mut count = 0usize;
+    if let Value::Table(t) = runes {
+        count = t.raw_len();
+        if count as u64 > u64::from(target.levels.rune_slots) {
+            generic_error(&u, 1);
+            return Ok(());
+        }
+        // The client writes every entry lua_next gives; past 8 it would run off its array.
+        for (slot, pair) in t.clone().pairs::<Value, Value>().take(8).enumerate() {
+            wanted[slot] = crate::money::to_int(&pair?.1) as u32;
+        }
+    }
+    for (slot, (&id, &current)) in wanted.iter().zip(&target.runes).enumerate() {
+        if id == current || id == 0 {
+            continue;
+        }
+        let code = if current != 0 {
+            0x20
+        } else if let Some(rune) = d.items.get(&id) {
+            if !can_socket(&u, &d, rune, &target.def, &target.levels, &target.layout.types, slot as u32) {
+                0x70
+            } else if instance.location == EQUIPPED_LOCATION
+                && rune.bind_flags & 2 != 0
+                && equipped_rune_count(&u, &d, id) != 0
+            {
+                0x1e
+            } else {
+                continue;
+            }
+        } else {
+            6
+        };
+        generic_error(&u, code);
+        return Ok(());
+    }
+    u.push_request(ClientRequest::RuneInstall(RuneInstall {
+        item_guid: instance.guid,
+        rune_item_ids: wanted[..count.min(8)].to_vec(),
+    }));
+    Ok(())
+}
+
+/// cvttss2si to 32 bits: out of range or NaN gives `i32::MIN`.
+fn trunc32(x: f32) -> i32 {
+    if x.is_nan() || !(-2147483648.0..2147483648.0).contains(&x) { i32::MIN } else { x as i32 }
+}
+
+/// cvttss2si to 64 bits: out of range or NaN gives `i64::MIN`.
+fn trunc64(x: f32) -> i64 {
+    if x.is_nan() || !(-9.223372e18..9.223372e18).contains(&x) { i64::MIN } else { x as i64 }
+}
+
+/// The cost helpers' rounding: up to the next whole number (towards zero below 0), then that many hundreds of
+/// copper (silver).
+fn whole_silver(x: f32) -> i64 {
+    let i = trunc32(x);
+    let up = if i == i32::MIN || i as f32 == x { x } else { i.wrapping_add(i32::from(!x.is_sign_negative())) as f32 };
+    trunc64(up).wrapping_mul(100)
+}
+
+/// `FUN_140513cc0(levels)`: the base credit cost, from `GameFormula` 0x52f's floats and the quality's
+/// `runeCostMultiplier`: `e^(f1 * e^(f2 / f3 * level)) * (f0 * multiplier / 100)`, in whole silver. `None` without a
+/// quality row or for 0.
+fn base_rune_cost(d: &ItemData, f: &Formulas, levels: &ItemLevels) -> Option<i64> {
+    let q = d.qualities.get(&levels.quality)?;
+    let fl = |c| f.float(RUNE_COST_FORMULA, c, 0.0);
+    let scale = fl(0) * q.rune_cost_multiplier / 100.0;
+    let e = std::f32::consts::E;
+    let curve = e.powf(e.powf(fl(2) / fl(3) * levels.level as f32) * fl(1));
+    Some(whole_silver(curve * scale)).filter(|&a| a != 0)
+}
+
+/// A credit cost: `base` times `factor` percent, in whole silver; `None` for 0.
+fn scaled_cost(base: i64, factor: f32) -> Option<Money> {
+    Some(whole_silver(base as f32 * factor / 100.0)).filter(|&a| a != 0).map(Money::credits)
+}
+
+/// A service token cost of `dataint0 + defaultRunes * dataint01` of `formula`, times `times`; `None` for 0.
+fn token_cost(f: &Formulas, formula: u32, q: &crate::item::QualityRow, times: u64) -> Option<Money> {
+    let n = u64::from(f.int(formula, 0, 0));
+    let per = u64::from(f.int(formula, 1, 0));
+    let amount = u64::from(q.default_runes).wrapping_mul(per).wrapping_add(n).wrapping_mul(times);
+    (amount != 0).then(|| Money::account(SERVICE_TOKENS, amount as i64))
+}
+
+/// `FUN_140513f30(levels, out, service)`: the cost to add a slot. Credits: the base cost times `GameFormula` 0x3c2
+/// `datafloat01` percent; tokens: [`token_cost`] of 0x521. `None` without a quality row.
+fn add_cost(d: &ItemData, f: &Formulas, levels: &ItemLevels, service: bool) -> Option<Money> {
+    let q = d.qualities.get(&levels.quality)?;
+    if service {
+        return token_cost(f, ADD_TOKEN_FORMULA, q, 1);
+    }
+    scaled_cost(base_rune_cost(d, f, levels)?, f.float(ADD_SLOT_FORMULA, 1, 0.0))
+}
+
+/// `FUN_140514170(levels, out, service)`: the cost to reroll. Credits: the base cost times `GameFormula` 0x3c4
+/// `datafloat01` percent; tokens: [`token_cost`] of 0x520.
+fn reroll_cost(d: &ItemData, f: &Formulas, levels: &ItemLevels, service: bool) -> Option<Money> {
+    if service {
+        return token_cost(f, REROLL_TOKEN_FORMULA, d.qualities.get(&levels.quality)?, 1);
+    }
+    scaled_cost(base_rune_cost(d, f, levels)?, f.float(REROLL_SLOT_FORMULA, 1, 0.0))
+}
+
+/// `FUN_1405143c0(levels, out, rune, 1, service)`: the cost to clear a slot holding `rune`. Credits: the add cost
+/// times `GameFormula` 0x3c3 `datafloat0` percent; tokens: [`token_cost`] of 0x522 for the rune's quality, times the
+/// rune's set power plus `dataint02`.
+fn clear_cost(u: &Units, d: &ItemData, levels: &ItemLevels, rune: &ItemDef, service: bool) -> Option<Money> {
+    let f = u.formulas();
+    if service {
+        let power = u.rune_tables().runes.get(&rune.id).map_or(0, |r| r.set_power);
+        let times = u64::from(power).wrapping_add(u64::from(f.int(CLEAR_TOKEN_FORMULA, 2, 0)));
+        return token_cost(f, CLEAR_TOKEN_FORMULA, d.qualities.get(&rune.quality)?, times);
+    }
+    scaled_cost(add_cost(d, f, levels, false)?.amount, f.float(CLEAR_SLOT_FORMULA, 0, 0.0))
+}
+
+/// A success chance, `GameFormula` `formula`'s `datafloat0`, set only when it is above 0 and below 1.
+fn set_chance(t: &Table, f: &Formulas, formula: u32) -> mlua::Result<()> {
+    let chance = f.float(formula, 0, 0.0);
+    if chance > 0.0 && chance < 1.0 {
+        t.set("nSuccessChance", f64::from(chance))?;
+    }
+    Ok(())
+}
+
+/// Sets `key` to `cost` when there is one.
+fn set_cost(t: &Table, key: &str, cost: Option<Money>) -> mlua::Result<()> {
+    match cost {
+        Some(m) => t.set(key, m),
+        None => Ok(()),
+    }
+}
+
+/// `FUN_14059d130`: `CraftingLib.GetEngravingInfo([itemData])`, filled by `FUN_1405a2a60`, `FUN_1405a24f0` and
+/// `FUN_1405a20d0`:
+/// - `tClearInfo` (an item with a rune in a slot): `arSlot`, per slot `{ bAllowed, monCost = 0 Credits,
+///   monExtractGoldCost, monServiceTokenCost }`, the costs only for a slot holding a rune ([`clear_cost`]).
+/// - `tRerollInfo`: `nSuccessChance` (`GameFormula` 0x3c4); with an item, its costs ([`reroll_cost`]) and
+///   `arAllowed` (true for each empty slot), and none at all when no slot is empty.
+/// - `tAddInfo`: `nSuccessChance` (`GameFormula` 0x3c2); with an item, its costs ([`add_cost`]), and none at all
+///   when the slot count is at the second maximum, or the maximum is at most the count less the layout's bonus
+///   slots ([`ItemData::rune_slot_limits`]).
+fn engraving_info(lua: &Lua, item: &Value) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(t) };
+    let d = crate::item::data(lua);
+    let f = u.formulas();
+    let target = rune_target(&u, &d, item);
+    let rune_at = |target: &RuneTarget, slot: usize| target.runes.get(slot).copied().filter(|&r| r != 0);
+
+    // FUN_1405a2a60.
+    if let Some(target) = &target {
+        let slots = lua.create_table()?;
+        let mut any = false;
+        for slot in 0..target.levels.rune_slots as usize {
+            let e = lua.create_table()?;
+            let rune = rune_at(target, slot).and_then(|r| d.items.get(&r));
+            if let Some(rune) = rune {
+                any = true;
+                e.set("monCost", Money::credits(0))?;
+                set_cost(&e, "monExtractGoldCost", clear_cost(&u, &d, &target.levels, rune, false))?;
+                set_cost(&e, "monServiceTokenCost", clear_cost(&u, &d, &target.levels, rune, true))?;
+            }
+            e.set("bAllowed", rune.is_some())?;
+            slots.raw_push(e)?;
+        }
+        if any {
+            let clear = lua.create_table()?;
+            clear.set("arSlot", slots)?;
+            t.set("tClearInfo", clear)?;
+        }
+    }
+
+    // FUN_1405a24f0.
+    let reroll = lua.create_table()?;
+    set_chance(&reroll, f, REROLL_SLOT_FORMULA)?;
+    match &target {
+        None => t.set("tRerollInfo", reroll)?,
+        Some(target) => {
+            set_cost(&reroll, "monCost", reroll_cost(&d, f, &target.levels, false))?;
+            set_cost(&reroll, "monServiceTokenCost", reroll_cost(&d, f, &target.levels, true))?;
+            let allowed = lua.create_table()?;
+            let mut any = false;
+            for slot in 0..target.levels.rune_slots as usize {
+                let empty = rune_at(target, slot).is_none();
+                any |= empty;
+                allowed.raw_set(slot + 1, empty)?;
+            }
+            if any {
+                reroll.set("arAllowed", allowed)?;
+                t.set("tRerollInfo", reroll)?;
+            }
+        }
+    }
+
+    // FUN_1405a20d0.
+    let add = lua.create_table()?;
+    set_chance(&add, f, ADD_SLOT_FORMULA)?;
+    match &target {
+        None => t.set("tAddInfo", add)?,
+        Some(target) => {
+            let (_, max, max2) = d.rune_slot_limits(&target.def, &target.levels, f);
+            let count = target.levels.rune_slots;
+            if max2 > count && max > count.wrapping_sub(u32::from(target.layout.bonus)) {
+                set_cost(&add, "monCost", add_cost(&d, f, &target.levels, false))?;
+                set_cost(&add, "monServiceTokenCost", add_cost(&d, f, &target.levels, true))?;
+                t.set("tAddInfo", add)?;
+            }
+        }
+    }
     Ok(t)
 }
 
