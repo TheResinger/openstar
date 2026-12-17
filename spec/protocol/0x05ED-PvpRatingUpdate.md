@@ -30,4 +30,5 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 
 ## Confidence and open questions
 
-- Fixed 131-bit wire layout (`4 x u32` + `3`-bit `rating_type` via `FUN_140099330`), active season lookup via `FUN_1403e00e0(rating_type)` (`GameFormula.tbl` ID `815` `dataint0 = 5`, ID `816` `0` for Warplot), storage in `DAT_140c65b98 + 0x20`, and `PvpRatingUpdated` (`"i"`) in `FUN_1405c11c0` are `[code][table][lua]`-proven.
+- Fixed 131-bit wire layout (`4 x u32` + `3`-bit `rating_type` via `FUN_140099330`), active season lookup via `FUN_1403e00e0(rating_type)` (`GameFormula.tbl` ID `815`: `dataint0` (`5`) for types 0..3, `dataint01` (`1`) for type 4 Warplot, `1` without the row, `0` for a type past 4; ID `816` is not a season but the default rating `MatchMakingLib.GetPvpRatingByType` gives a type with no record), storage in `DAT_140c65b98 + 0x20`, and `PvpRatingUpdated` (`"i"`) in `FUN_1405c11c0` are `[code][table][lua]`-proven.
+- `FUN_1405c11c0` (re-read 2026-12-17): the season map entry is created when missing (`FUN_1405c4b10`), the rating type's record inserted when missing (`FUN_1405c5410`) or its rating, wins, losses and draws overwritten, and `PvpRatingUpdated(rating_type)` fires in both cases. Implemented in `crates/lua/src/pvp_rating.rs`.

@@ -73,6 +73,7 @@ const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
 const DYE_COLOR_RAMP: &str = "ClientData://DB/DyeColorRamp.tbl";
 const TARGET_MARKER: &str = "ClientData://DB/TargetMarker.tbl";
+const PVP_RATING_FLOOR: &str = "ClientData://DB/PvPRatingFloor.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const PREREQUISITE: &str = "ClientData://DB/Prerequisite.tbl";
 const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
@@ -274,6 +275,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut achievement_categories = Vec::new();
     let mut public_event_votes = HashMap::new();
     let mut costume_tables = openstar_lua::costume::CostumeTables::default();
+    let mut pvp_rating_floors = fs.map(|fs| pvp_rating_floor_rows(fs, &|_| String::new())).unwrap_or_default();
     let mut communicator = openstar_lua::communicator::CommunicatorData::default();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let mut dialog = fs.map(|fs| dialog_tables(fs, creature2.as_ref())).unwrap_or_default();
@@ -332,6 +334,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
                 costume_tables = costume_table_rows(fs, &text);
+                pvp_rating_floors = pvp_rating_floor_rows(fs, &text);
                 for id in achievements.iter().flat_map(|(_, r)| r.texts).filter(|&id| id != 0) {
                     achievement_texts.entry(id).or_insert_with(|| text(id));
                 }
@@ -466,6 +469,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_guild_tables(guild_tables)
             .with_housing_tables(housing_tables)
             .with_target_markers(fs.map(target_markers).unwrap_or_default())
+            .with_pvp_rating_floors(pvp_rating_floors)
     });
     let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
@@ -911,6 +915,25 @@ fn costume_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
 
 /// `Class.tbl`'s innate ability tiers and `mechanic` by `ID`, for `GameLib.GetClassInnateAbilitySpells`,
 /// `IsSpellSurgeActive` and `IsOverdriveActive`.
+/// `PvPRatingFloor.tbl` in table order, with the labels' texts, for `MatchMakingLib.GetPvpRatingByType`.
+fn pvp_rating_floor_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> Vec<openstar_lua::pvp_rating::PvpRatingFloorRow> {
+    let Some(t) = table(fs, PVP_RATING_FLOOR) else { return Vec::new() };
+    let cols = ["ID", "flags", "pvpRatingTypeEnum", "floorValue", "localizedTextIdLabel"];
+    let Some([id, flags, kind, floor, label]) = columns(&t, PVP_RATING_FLOOR, cols) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| openstar_lua::pvp_rating::PvpRatingFloorRow {
+            id: t.u32(r, id),
+            flags: t.u32(r, flags),
+            rating_type: t.u32(r, kind),
+            floor_value: t.u32(r, floor),
+            label: text(t.u32(r, label)),
+        })
+        .collect()
+}
+
 /// `TargetMarker.tbl`'s ids and icons, in table order, for `GameLib`'s target marker natives.
 fn target_markers(fs: &FileSystem) -> Vec<openstar_lua::target_marker::TargetMarkerRow> {
     let Some(t) = table(fs, TARGET_MARKER) else { return Vec::new() };
