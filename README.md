@@ -76,7 +76,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
   cast bar, tagging, crowd control, targets) kept in step with the server.
 - 672 of the client's 1006 Lua library natives, including 569 of the 730 the
-  stock addons call ([`LUA_NATIVES_TODO.md`](LUA_NATIVES_TODO.md)): among
+  stock addons call ([`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md)): among
   them abilities and AMPs, groups and matchmaking, chat, friends, mail,
   guilds, housing, crafting, costumes, challenges, achievements, paths, quests
   and the communicator, NPC dialog and player-to-player trading.
@@ -87,14 +87,14 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 
 - **In-game UI.** The in-game addons load and draw, but about a third of the
   library natives are missing, and some built ones are partial
-  ([`LUA_NATIVES_TODO.md`](LUA_NATIVES_TODO.md)), and much of the state behind
+  ([`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md)), and much of the state behind
   the built ones only fills in as the server sends it. Drag and drop, the
   tradeskill achievements and several crafting and housing natives are among
   the gaps. The windowed client has no targeting or casting yet.
 - **Character create, delete and rename**, and realm selection.
 - **Gameplay** beyond casting: items, chat, quests, paths, housing and so on.
   46 of the 386 client→server messages are implemented, and 3 in part
-  ([`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md)). Some server messages
+  ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)). Some server messages
   the client handles are not decoded yet (`gen_wire.py --list-skipped`).
 - **World detail:**
   - water;
@@ -187,8 +187,8 @@ and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 | [`LUA_API.md`](LUA_API.md) | The client's Lua sandbox, addon lifecycle, events and the window bindings. |
 | [`ARCHIVE_FORMAT.md`](ARCHIVE_FORMAT.md) | The `.index`/`.archive` format. |
 | [`CHARACTERS.md`](CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
-| [`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
-| [`LUA_NATIVES_TODO.md`](LUA_NATIVES_TODO.md) | The Lua library natives, as a roadmap with how often the stock addons call each (generated). |
+| [`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
+| [`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md) | The Lua library natives, as a roadmap with how often the stock addons call each (generated). |
 | [`AGENTS.md`](AGENTS.md) | Conventions, build commands and debug switches for contributors. |
 
 ## License and credits

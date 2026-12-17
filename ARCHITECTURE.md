@@ -104,9 +104,9 @@ screens. The selected character's figure is built from its costume
 (`CHARACTERS.md`).
 
 The client→server opcodes are tracked in
-[`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md), generated from
+[`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md), generated from
 [`spec/INDEX-opcodes.tsv`](spec/INDEX-opcodes.tsv) by
-`python tools/gen_server_opcodes.py SERVER_OPCODES_TODO.md`.
+`python tools/gen_server_opcodes.py docs/SERVER_OPCODES_TODO.md`.
 
 ## Client data & textures
 

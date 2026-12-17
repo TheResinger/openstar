@@ -871,7 +871,7 @@ fn main() -> anyhow::Result<()> {
     }
     // Dev tool: `--gen-natives-todo <out.md>` writes the library natives roadmap (`natives_todo.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--gen-natives-todo") {
-        let out = args.get(i + 1).map_or("LUA_NATIVES_TODO.md", String::as_str);
+        let out = args.get(i + 1).map_or("docs/LUA_NATIVES_TODO.md", String::as_str);
         let fs = std::sync::Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?);
         return natives_todo::generate(fs, std::path::Path::new(out));
     }

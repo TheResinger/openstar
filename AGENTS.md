@@ -23,7 +23,7 @@ does the same without a window, and also tracks the units around the player
 and their combat and casts abilities. The in-game Lua addons run in both and
 draw in the window, with the keys and buttons dispatched through the input
 map's bindings; about two thirds of the library natives are built
-(`LUA_NATIVES_TODO.md`). Not built yet: the rest of the in-game UI's native
+(`docs/LUA_NATIVES_TODO.md`). Not built yet: the rest of the in-game UI's native
 libraries, character create/delete and most other gameplay. `README.md` has the user-facing summary.
 
 ## Workspace layout
@@ -68,17 +68,17 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
   telegraphs, threat, locomotion, death, quests, ...), and `spec/INDEX.md`,
   `spec/INDEX-opcodes.tsv` / `.json` index every opcode. Read the matching
   spec before implementing a message or a rule.
-- `SERVER_OPCODES_TODO.md`: the client→server opcodes as a roadmap. It is
+- `docs/SERVER_OPCODES_TODO.md`: the client→server opcodes as a roadmap. It is
   **generated** from `spec/INDEX-opcodes.tsv`: regenerate with
-  `python tools/gen_server_opcodes.py SERVER_OPCODES_TODO.md` instead of
+  `python tools/gen_server_opcodes.py docs/SERVER_OPCODES_TODO.md` instead of
   hand-editing the table, and tick boxes when you implement an opcode.
 - `LUA_API.md`: the client's embedded Lua (5.1.4 + sandbox), how natives are
   registered, addon lifecycle, event dispatch and the PreGame minimum API. The
   full generated catalogue is `docs/lua_api_catalogue.md`; regenerate it with
   the scripts in `tools/lua_api/` (commands in `LUA_API.md`).
-- `LUA_NATIVES_TODO.md`: the library natives as a roadmap, each ticked when built, with how often the stock
+- `docs/LUA_NATIVES_TODO.md`: the library natives as a roadmap, each ticked when built, with how often the stock
   addons call it. It is **generated**: regenerate with
-  `cargo run -p openstar-client -- --gen-natives-todo LUA_NATIVES_TODO.md` (needs the game data) instead of
+  `cargo run -p openstar-client -- --gen-natives-todo docs/LUA_NATIVES_TODO.md` (needs the game data) instead of
   hand-editing it, after building natives. The headless `unbuilt` command lists the same natives in a live session.
 - `tools/frida/`: Frida scripts for capturing the real client's traffic.
 
