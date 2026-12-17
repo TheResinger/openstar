@@ -360,7 +360,7 @@ pub struct Units {
     /// The leaderboard manager (`leaderboard`).
     pub(crate) leaderboards: crate::leaderboard::LeaderboardCell,
     /// The player's macros (`world + 0x7350`, `crate::macros`), by id.
-    pub(crate) macros: Vec<crate::macros::Macro>,
+    pub(crate) macros: crate::macros::MacroCell,
     /// The achievement manager (`achievement`).
     pub(crate) achievements: crate::achievement::AchievementCell,
     /// The player's titles (`character_title`).
@@ -854,7 +854,7 @@ impl Units {
             hazards: RefCell::default(),
             thresholds: RefCell::default(),
             leaderboards: RefCell::default(),
-            macros: Vec::new(),
+            macros: Default::default(),
             achievements: RefCell::default(),
             titles: RefCell::default(),
             friendships: RefCell::default(),
