@@ -451,6 +451,8 @@ pub struct Units {
     pub(crate) public_event_votes: RefCell<Vec<crate::public_event::PublicEventVote>>,
     /// The match state (`DAT_140c65b98`).
     pub(crate) matching: RefCell<crate::matching::Matching>,
+    /// `PvPRatingFloor.tbl` in row order (`crate::pvp_rating`).
+    pub(crate) pvp_rating_floors: Vec<crate::pvp_rating::PvpRatingFloorRow>,
     /// The groups (`world + 0x6c10`).
     pub(crate) groups: RefCell<crate::group::Groups>,
     /// The player's phase masks from 0x0171 as (occupied `world + 0x674c`, visible `world + 0x6750`); both 1 as
@@ -936,6 +938,7 @@ impl Units {
             groups: RefCell::new(crate::group::Groups::default()),
             phase_masks: Cell::new((1, 1)),
             matching: RefCell::new(crate::matching::Matching::default()),
+            pvp_rating_floors: Vec::new(),
             public_events: RefCell::new(std::collections::BTreeMap::new()),
             active_public_events: RefCell::default(),
             public_event_tables: Default::default(),

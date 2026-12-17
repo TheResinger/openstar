@@ -193,6 +193,8 @@ impl Units {
             AnyMessage::AccountTier(m) => self.account_tier(m),
             AnyMessage::GroupJoined(m) => self.group_joined(m),
             AnyMessage::MatchJoined(m) => self.match_joined(m),
+            AnyMessage::PvpRatingSnapshot(m) => self.pvp_rating_snapshot(m),
+            AnyMessage::PvpRatingUpdate(m) => self.pvp_rating_update(m),
             AnyMessage::MatchEntered(m) => self.match_entered(m),
             AnyMessage::MatchExited(_) => self.match_exited(),
             AnyMessage::MatchFinished(_) => self.match_finished(),

@@ -26,11 +26,12 @@
 //! (`+0x138` / `+0x140`, 0x0614 and its ends 0x060D / 0x0612 / 0x061A, requests 0x05D1 / 0x0617), the surrender
 //! ballot (0x0624) and the Warplot plugs (`+0x1a0`, 0x0958) are kept here too.
 //!
-//! Not yet: `Queue` / `QueueAsGroup` (`FUN_14076c830`), `GetPvpRatingByType` (`FUN_14076b1c0`) and the PvP match
-//! state. The chat lines of 0x05DF (text 0x57e58),
-//! 0x05BC (0x57e59), 0x05E1 (`FUN_1405c42c0`), 0x0621 (0x6be7b / 0x79241), 0x061F (0x6bd48 / 0x79242) and 0x0623
-//! (`FUN_1405c1fc0`), posted through `FUN_140003890`, the flag at `world + 0x558` they
-//! set, and 0x05DF's unit check against `GameFormula` 0x346 (`FUN_14039cce0`) are not done.
+//! The personal PvP ratings (`+0x20`) and `GetPvpRatingByType` are in [`crate::pvp_rating`].
+//!
+//! Not yet: `Queue` / `QueueAsGroup` (`FUN_14076c830`) and the PvP match state. The chat lines of 0x05DF (text
+//! 0x57e58), 0x05BC (0x57e59), 0x05E1 (`FUN_1405c42c0`), 0x0621 (0x6be7b / 0x79241), 0x061F (0x6bd48 / 0x79242) and
+//! 0x0623 (`FUN_1405c1fc0`), posted through `FUN_140003890`, the flag at `world + 0x558` they set, and
+//! 0x05DF's unit check against `GameFormula` 0x346 (`FUN_14039cce0`) are not done.
 
 use std::collections::BTreeMap;
 
@@ -223,6 +224,8 @@ pub struct Matching {
     pub looking_for_replacements: bool,
     /// `+0x1a0` / `+0x1a8`: the Warplot plugs by plug index.
     pub warplot_plugs: BTreeMap<u8, WarplotPlug>,
+    /// `+0x20`: the personal PvP ratings by season, then by `MatchMakingLib.RatingType` (`crate::pvp_rating`).
+    pub pvp_ratings: BTreeMap<u32, BTreeMap<u32, crate::pvp_rating::PvpRating>>,
 }
 
 impl Default for Matching {
@@ -243,6 +246,7 @@ impl Default for Matching {
             vote_kick_target: (0, 0),
             looking_for_replacements: false,
             warplot_plugs: BTreeMap::new(),
+            pvp_ratings: BTreeMap::new(),
         }
     }
 }
@@ -1359,6 +1363,7 @@ impl ApiModule for MatchMakingLib {
                 Ok(u.ui_texts.get(&id).cloned().unwrap_or_default())
             })?,
         )?;
+        crate::pvp_rating::add_pvp_rating_natives(lua, &t)?;
         crate::catalog::set_library_constants(lua, &t, "MatchMakingLib")?;
         Ok(t)
     }

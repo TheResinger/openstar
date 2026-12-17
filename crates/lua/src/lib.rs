@@ -32,6 +32,7 @@ pub mod disposition;
 pub mod dialog;
 pub mod group;
 pub mod matching;
+pub mod pvp_rating;
 pub mod public_event;
 pub mod storefront;
 pub mod alienfx;
