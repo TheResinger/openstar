@@ -93,6 +93,7 @@ DONE = {
     0x0531,  # VisitHousingResidence (HousingLib.RequestVisitPlayer and the other visits)
     0x052C,  # RequestRandomCommunityList (HousingLib.RequestRandomCommunityList)
     0x052D,  # RequestRandomResidenceList (HousingLib.RequestRandomResidenceList)
+    0x011E,  # MailDelete (MailSystemLib.DeleteMultipleMessages)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive

@@ -347,6 +347,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::RequestItemAuctions(m) => net.send(&m),
         ClientRequest::MailMarkRead(m) => net.send(&m),
         ClientRequest::MailTakeAll(m) => net.send(&m),
+        ClientRequest::MailDelete(m) => net.send(&m),
         ClientRequest::ChatSend(m) => net.send(&m),
         ClientRequest::ChatWhisperSend(m) => net.send(&m),
         ClientRequest::ChatChannelJoin(m) => net.send(&m),
