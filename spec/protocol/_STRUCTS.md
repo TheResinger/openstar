@@ -2136,6 +2136,30 @@ Inline in `read FUN_14007bfb0`, fixed 35 bits (`0x23`), in-memory size `0x08`. E
 | 5 | reward_count x 32 | u32[reward_count] | `reward_ids` | raw block of `reward_count x 4` bytes (`*(+0x18)`, `FUN_140337160`): `RewardTrackRewards.tbl` row IDs (`maxid = 559`, resolved in `DAT_140c65a38 + 0x30` via `FUN_1404d1230` and iterated by `RewardTrack:GetAllRewards` `FUN_1406ba350`) |
 | 6 | 1 | bool | `is_active` | `1` if this track is the active track for its `RewardTrack.rewardTrackTypeEnum` (`+0x20`, updates `mgr + 0xb8 + type * 8`) |
 
+## RewardRotationGrant
+
+`read FUN_1400a1ee0`, fixed 107 bits, in-memory size `0x14`. Body of [0x07C7 RewardRotationGrantRemove](0x07C7-RewardRotationGrantRemove.md), [0x07C9 RewardRotationGrantUpdate](0x07C9-RewardRotationGrantUpdate.md) and [0x07CB RewardRotationGrantAdd](0x07CB-RewardRotationGrantAdd.md), element of [0x07C8 RewardRotationGrantsSnapshot](0x07C8-RewardRotationGrantsSnapshot.md). The reward rotation manager (`DAT_140c65c20`) keeps these at `mgr + 0x140` (count `+0x148`), sorted by (`content_type`, `content_id`, `reward_kind`, `reward_id`) (`FUN_14063a8f0`, the binary searches of `FUN_1406368d0` / `FUN_1406369c0` / `FUN_140636ac0`). Added 2026-12-16.
+
+| # | bits | type | name | meaning |
+|---|---|---|---|---|
+| 0 | 3 | bits | `content_type` | `RewardRotationContent.contentTypeEnum` (`+0x00`; indexes the manager's per-type rotations, `mgr + 8 + type * 0x20`) |
+| 1 | 32 | u32 | `content_id` | `RewardRotationContent.tbl` ID (`+0x04`; the key of the rotation within its type) |
+| 2 | 32 | u32 | `reward_id` | the reward's row (`+0x08`): `RewardRotationItem.tbl`, `RewardRotationEssence.tbl` or `RewardRotationModifier.tbl` ID by `reward_kind`, matched against a rotation reward's row id |
+| 3 | 8 | u8 | `reward_kind` | `GameLib.CodeEnumRewardRotationRewardType` (`+0x0c`): 1 item, 2 essence, 3 modifier |
+| 4 | 32 | u32 | `granted_flags` | (`+0x10`) the reward counts as granted when bit 31 is set for an essence, bit 0 for an item or modifier (`FUN_14063a0e0`, `FUN_14063aa90`) |
+
+## RewardRotationEntry
+
+`read FUN_1400a1d90`, fixed 118 bits, in-memory size `0x14`. Element of [0x07CA RewardRotationsUpdate](0x07CA-RewardRotationsUpdate.md), applied by `FUN_140636280`. Added 2026-12-16.
+
+| # | bits | type | name | meaning |
+|---|---|---|---|---|
+| 0 | 32 | u32 | `entry_id` | (`+0x00`) the reward's id within its rotation: an entry whose id the rotation's list of that kind already holds is ignored (kept at reward `+0x04`) |
+| 1 | 14 | bits | `content_id` | `RewardRotationContent.tbl` ID (`+0x04`); an entry for an id that is not a row is ignored, the row's `contentTypeEnum` picks the per-type rotations |
+| 2 | 32 | f32 | `days_remaining` | (`+0x08`) days the reward stays: it expires at the client's `GetSystemTimeAsFileTime` plus `days * 864 000 000 000` (whole days and fraction converted apart); expired rewards are swept on every 0x07CA |
+| 3 | 8 | u8 | `reward_kind` | `GameLib.CodeEnumRewardRotationRewardType` (`+0x0c`): 1 item, 2 essence, 3 modifier; other kinds are ignored |
+| 4 | 32 | u32 | `reward_id` | (`+0x10`) `RewardRotationItem.tbl`, `RewardRotationEssence.tbl` or `RewardRotationModifier.tbl` ID by `reward_kind` (kept at reward `+0x00`) |
+
 ## FortunesCurrencyReward
 
 `read FUN_140081f00`, fixed 37 bits (`0x25`), in-memory size `0x08`. Account-currency reward entry in [0x03D2 FortunesLootPoolSnapshot](0x03D2-FortunesLootPoolSnapshot.md) (`FUN_1407292a0` / `GetFortunesLootList` `FUN_140766370`). Added 2026-11-18.

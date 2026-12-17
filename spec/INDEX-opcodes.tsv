@@ -891,11 +891,11 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x07B4	1972	ResetInstancesSlashRequest	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_14063cfe0		protocol/0x07B4-ResetInstancesSlashRequest.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x07B6	1974		C2S	unreversed	0	32	FUN_1400801a0	FUN_140080220			FUN_1403f42e0				Decompile write=FUN_140080220, size=FUN_1400801a0; caller FUN_1403f42e0
 0x07C6	1990	ReturnPendingGift	C2S	derived	0	8	FUN_14007ae30	FUN_14007ae80					protocol/0x07C6-ReturnPendingGift.md	protocol/_STORE.md,protocol/_STRUCTS.md	Verify against a real-client capture
-0x07C7	1991		S2C	unreversed	0	20			FUN_1400a2040	FUN_140636ac0					Decompile read=FUN_1400a2040; inspect handler FUN_140636ac0
-0x07C8	1992		S2C	unreversed	0	16			FUN_1400a1f80	FUN_140636840					Decompile read=FUN_1400a1f80; inspect handler FUN_140636840
-0x07C9	1993		S2C	unreversed	0	20			FUN_1400a2040	FUN_1406369c0					Decompile read=FUN_1400a2040; inspect handler FUN_1406369c0
-0x07CA	1994		S2C	unreversed	0	16			FUN_1400a1e20	FUN_140636280					Decompile read=FUN_1400a1e20; inspect handler FUN_140636280
-0x07CB	1995		S2C	unreversed	0	20			FUN_1400a2040	FUN_1406368d0					Decompile read=FUN_1400a2040; inspect handler FUN_1406368d0
+0x07C7	1991	RewardRotationGrantRemove	S2C	derived	0	20			FUN_1400a2040	FUN_140636ac0			protocol/0x07C7-RewardRotationGrantRemove.md		Verify against a real-client capture
+0x07C8	1992	RewardRotationGrantsSnapshot	S2C	derived	0	16			FUN_1400a1f80	FUN_140636840			protocol/0x07C8-RewardRotationGrantsSnapshot.md		Verify against a real-client capture
+0x07C9	1993	RewardRotationGrantUpdate	S2C	derived	0	20			FUN_1400a2040	FUN_1406369c0			protocol/0x07C9-RewardRotationGrantUpdate.md		Verify against a real-client capture
+0x07CA	1994	RewardRotationsUpdate	S2C	derived	0	16			FUN_1400a1e20	FUN_140636280		GetRewardRotation(2),GetRewardRotations(2)	protocol/0x07CA-RewardRotationsUpdate.md		Verify against a real-client capture
+0x07CB	1995	RewardRotationGrantAdd	S2C	derived	0	20			FUN_1400a2040	FUN_1406368d0			protocol/0x07CB-RewardRotationGrantAdd.md		Verify against a real-client capture
 0x07CC	1996	RequestRewardRotationUpdate	C2S	derived	0	4	FUN_14007d000	FUN_14007d010			FUN_140636ba0	GetRewardRotation(2),GetRewardRotations(2),RequestRewardUpdate(1)	protocol/0x07CC-RequestRewardRotationUpdate.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x07CD	1997	RewardTrackEntryUpdate	S2C	derived	0	40			FUN_14008fcb0	FUN_1404d16d0			protocol/0x07CD-RewardTrackEntryUpdate.md	protocol/_LEVEL-1-20-MISSING.md,protocol/_STRUCTS.md	Verify against a real-client capture
 0x07CE	1998	ClaimRewardTrackPoint	C2S	derived	0	8	FUN_14007ab70	FUN_14007ab80			FUN_1404d1490	ClaimRewardPoint(1)	protocol/0x07CE-ClaimRewardTrackPoint.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture

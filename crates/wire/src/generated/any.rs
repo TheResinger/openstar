@@ -905,6 +905,11 @@ pub enum AnyMessage {
     PvpLeaderboardRequest(PvpLeaderboardRequest),
     PveLeaderboardRequest(PveLeaderboardRequest),
     PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest),
+    RewardRotationGrantRemove(RewardRotationGrantRemove),
+    RewardRotationGrantsSnapshot(RewardRotationGrantsSnapshot),
+    RewardRotationGrantUpdate(RewardRotationGrantUpdate),
+    RewardRotationsUpdate(RewardRotationsUpdate),
+    RewardRotationGrantAdd(RewardRotationGrantAdd),
     RequestRewardRotationUpdate(RequestRewardRotationUpdate),
     RequestItemAuctions(RequestItemAuctions),
     DestinationArrowUpdate(DestinationArrowUpdate),
@@ -1851,6 +1856,11 @@ impl AnyMessage {
             PvpLeaderboardRequest::OPCODE => Self::PvpLeaderboardRequest(PvpLeaderboardRequest::decode(&mut r)?),
             PveLeaderboardRequest::OPCODE => Self::PveLeaderboardRequest(PveLeaderboardRequest::decode(&mut r)?),
             PlayerLevelUpBroadcastRequest::OPCODE => Self::PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest::decode(&mut r)?),
+            RewardRotationGrantRemove::OPCODE => Self::RewardRotationGrantRemove(RewardRotationGrantRemove::decode(&mut r)?),
+            RewardRotationGrantsSnapshot::OPCODE => Self::RewardRotationGrantsSnapshot(RewardRotationGrantsSnapshot::decode(&mut r)?),
+            RewardRotationGrantUpdate::OPCODE => Self::RewardRotationGrantUpdate(RewardRotationGrantUpdate::decode(&mut r)?),
+            RewardRotationsUpdate::OPCODE => Self::RewardRotationsUpdate(RewardRotationsUpdate::decode(&mut r)?),
+            RewardRotationGrantAdd::OPCODE => Self::RewardRotationGrantAdd(RewardRotationGrantAdd::decode(&mut r)?),
             RequestRewardRotationUpdate::OPCODE => Self::RequestRewardRotationUpdate(RequestRewardRotationUpdate::decode(&mut r)?),
             RequestItemAuctions::OPCODE => Self::RequestItemAuctions(RequestItemAuctions::decode(&mut r)?),
             DestinationArrowUpdate::OPCODE => Self::DestinationArrowUpdate(DestinationArrowUpdate::decode(&mut r)?),
@@ -2798,6 +2808,11 @@ impl AnyMessage {
             Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::OPCODE,
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::OPCODE,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::OPCODE,
+            Self::RewardRotationGrantRemove(_) => RewardRotationGrantRemove::OPCODE,
+            Self::RewardRotationGrantsSnapshot(_) => RewardRotationGrantsSnapshot::OPCODE,
+            Self::RewardRotationGrantUpdate(_) => RewardRotationGrantUpdate::OPCODE,
+            Self::RewardRotationsUpdate(_) => RewardRotationsUpdate::OPCODE,
+            Self::RewardRotationGrantAdd(_) => RewardRotationGrantAdd::OPCODE,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::OPCODE,
             Self::RequestItemAuctions(_) => RequestItemAuctions::OPCODE,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::OPCODE,
@@ -3742,6 +3757,11 @@ impl AnyMessage {
             Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::NAME,
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::NAME,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::NAME,
+            Self::RewardRotationGrantRemove(_) => RewardRotationGrantRemove::NAME,
+            Self::RewardRotationGrantsSnapshot(_) => RewardRotationGrantsSnapshot::NAME,
+            Self::RewardRotationGrantUpdate(_) => RewardRotationGrantUpdate::NAME,
+            Self::RewardRotationsUpdate(_) => RewardRotationsUpdate::NAME,
+            Self::RewardRotationGrantAdd(_) => RewardRotationGrantAdd::NAME,
             Self::RequestRewardRotationUpdate(_) => RequestRewardRotationUpdate::NAME,
             Self::RequestItemAuctions(_) => RequestItemAuctions::NAME,
             Self::DestinationArrowUpdate(_) => DestinationArrowUpdate::NAME,
@@ -4687,6 +4707,11 @@ impl AnyMessage {
             Self::PvpLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PveLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PlayerLevelUpBroadcastRequest(m) => m.encode(&mut w)?,
+            Self::RewardRotationGrantRemove(m) => m.encode(&mut w)?,
+            Self::RewardRotationGrantsSnapshot(m) => m.encode(&mut w)?,
+            Self::RewardRotationGrantUpdate(m) => m.encode(&mut w)?,
+            Self::RewardRotationsUpdate(m) => m.encode(&mut w)?,
+            Self::RewardRotationGrantAdd(m) => m.encode(&mut w)?,
             Self::RequestRewardRotationUpdate(m) => m.encode(&mut w)?,
             Self::RequestItemAuctions(m) => m.encode(&mut w)?,
             Self::DestinationArrowUpdate(m) => m.encode(&mut w)?,
@@ -10102,6 +10127,36 @@ impl From<PveLeaderboardRequest> for AnyMessage {
 impl From<PlayerLevelUpBroadcastRequest> for AnyMessage {
     fn from(m: PlayerLevelUpBroadcastRequest) -> Self {
         Self::PlayerLevelUpBroadcastRequest(m)
+    }
+}
+
+impl From<RewardRotationGrantRemove> for AnyMessage {
+    fn from(m: RewardRotationGrantRemove) -> Self {
+        Self::RewardRotationGrantRemove(m)
+    }
+}
+
+impl From<RewardRotationGrantsSnapshot> for AnyMessage {
+    fn from(m: RewardRotationGrantsSnapshot) -> Self {
+        Self::RewardRotationGrantsSnapshot(m)
+    }
+}
+
+impl From<RewardRotationGrantUpdate> for AnyMessage {
+    fn from(m: RewardRotationGrantUpdate) -> Self {
+        Self::RewardRotationGrantUpdate(m)
+    }
+}
+
+impl From<RewardRotationsUpdate> for AnyMessage {
+    fn from(m: RewardRotationsUpdate) -> Self {
+        Self::RewardRotationsUpdate(m)
+    }
+}
+
+impl From<RewardRotationGrantAdd> for AnyMessage {
+    fn from(m: RewardRotationGrantAdd) -> Self {
+        Self::RewardRotationGrantAdd(m)
     }
 }
 

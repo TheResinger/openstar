@@ -361,6 +361,28 @@ impl Arb for GenericMapNodeEntry {
     }
 }
 
+impl Arb for RewardRotationGrant {
+    fn arb(g: &mut Gen) -> Self {
+        let f_content_type = g.uint(3) as u8;
+        let f_content_id = g.uint(32) as u32;
+        let f_reward_id = g.uint(32) as u32;
+        let f_reward_kind = g.uint(8) as u8;
+        let f_granted_flags = g.uint(32) as u32;
+        Self { content_type: f_content_type, content_id: f_content_id, reward_id: f_reward_id, reward_kind: f_reward_kind, granted_flags: f_granted_flags }
+    }
+}
+
+impl Arb for RewardRotationEntry {
+    fn arb(g: &mut Gen) -> Self {
+        let f_entry_id = g.uint(32) as u32;
+        let f_content_id = g.uint(14) as u16;
+        let f_days_remaining = g.f32();
+        let f_reward_kind = g.uint(8) as u8;
+        let f_reward_id = g.uint(32) as u32;
+        Self { entry_id: f_entry_id, content_id: f_content_id, days_remaining: f_days_remaining, reward_kind: f_reward_kind, reward_id: f_reward_id }
+    }
+}
+
 impl Arb for AuctionFilterPropertyValue {
     fn arb(g: &mut Gen) -> Self {
         let f_property_id = g.uint(8) as u8;
@@ -2557,6 +2579,43 @@ impl Arb for PlayerLevelUpBroadcastRequest {
     fn arb(g: &mut Gen) -> Self {
         let f_level = g.uint(32) as u32;
         Self { level: f_level }
+    }
+}
+
+impl Arb for RewardRotationGrantRemove {
+    fn arb(g: &mut Gen) -> Self {
+        let f_grant = RewardRotationGrant::arb(g);
+        Self { grant: f_grant }
+    }
+}
+
+impl Arb for RewardRotationGrantsSnapshot {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_grants = (0..n_count).map(|_| RewardRotationGrant::arb(g)).collect();
+        Self { grants: f_grants }
+    }
+}
+
+impl Arb for RewardRotationGrantUpdate {
+    fn arb(g: &mut Gen) -> Self {
+        let f_grant = RewardRotationGrant::arb(g);
+        Self { grant: f_grant }
+    }
+}
+
+impl Arb for RewardRotationsUpdate {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_entries = (0..n_count).map(|_| RewardRotationEntry::arb(g)).collect();
+        Self { entries: f_entries }
+    }
+}
+
+impl Arb for RewardRotationGrantAdd {
+    fn arb(g: &mut Gen) -> Self {
+        let f_grant = RewardRotationGrant::arb(g);
+        Self { grant: f_grant }
     }
 }
 

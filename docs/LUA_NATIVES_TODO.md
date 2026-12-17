@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 719 of 1006 library natives built; 602 of the 730 the stock addons name.
+**Coverage:** 721 of 1006 library natives built; 604 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -21,7 +21,6 @@ The unbuilt natives the stock addons name most often.
 | Native | Client | Uses | Addons |
 |---|---|---|---|
 | `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
-| `GameLib.GetRewardRotation` | `FUN_140709210` | 3 | MatchMaker |
 | `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
@@ -69,7 +68,8 @@ The unbuilt natives the stock addons name most often.
 | `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
 | `GameLib.GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
 | `GameLib.GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
-| `GameLib.GetRewardRotations` | `FUN_140709370` | 1 | MatchMaker |
+| `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
+| `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 
 ---
 
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (192/241 built)
+### GameLib  (194/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -904,8 +904,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetUnlocksForType` | `FUN_140708fd0` |  |  |
 | [x] | `SalvageKeyCount` | `FUN_140708ea0` | 1 | Inventory |
 | [x] | `RequestRewardUpdate` | `FUN_1407091e0` | 2 | MatchMaker |
-| [ ] | `GetRewardRotation` | `FUN_140709210` | 3 | MatchMaker |
-| [ ] | `GetRewardRotations` | `FUN_140709370` | 1 | MatchMaker |
+| [x] | `GetRewardRotation` | `FUN_140709210` | 3 | MatchMaker |
+| [x] | `GetRewardRotations` | `FUN_140709370` | 1 | MatchMaker |
 
 ### GenericDialog  (0/9 built)
 

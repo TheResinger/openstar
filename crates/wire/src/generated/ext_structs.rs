@@ -1472,6 +1472,94 @@ impl Wire for GenericMapNodeEntry {
     }
 }
 
+/// Nested structure RewardRotationGrant.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## RewardRotationGrant`); read FUN_1400a1ee0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRotationGrant {
+    /// `RewardRotationContent.contentTypeEnum` (`+0x00`; indexes the manager's per-type rotations, `mgr + 8 + type * 0x20`)
+    /// Wire: 3 bits.
+    pub content_type: u8,
+    /// `RewardRotationContent.tbl` ID (`+0x04`; the key of the rotation within its type)
+    /// Wire: 32 bits.
+    pub content_id: u32,
+    /// the reward's row (`+0x08`): `RewardRotationItem.tbl`, `RewardRotationEssence.tbl` or `RewardRotationModifier.tbl` ID by `reward_kind`, matched against a rotation reward's row id
+    /// Wire: 32 bits.
+    pub reward_id: u32,
+    /// `GameLib.CodeEnumRewardRotationRewardType` (`+0x0c`): 1 item, 2 essence, 3 modifier
+    /// Wire: 8 bits.
+    pub reward_kind: u8,
+    /// (`+0x10`) the reward counts as granted when bit 31 is set for an essence, bit 0 for an item or modifier (`FUN_14063a0e0`, `FUN_14063aa90`)
+    /// Wire: 32 bits.
+    pub granted_flags: u32,
+}
+
+impl Wire for RewardRotationGrant {
+    const MIN_BITS: usize = 3 + 32 + 32 + 8 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.content_type as u64, 3, "RewardRotationGrant.content_type")?;
+        w.put(self.content_id as u64, 32);
+        w.put(self.reward_id as u64, 32);
+        w.put(self.reward_kind as u64, 8);
+        w.put(self.granted_flags as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_content_type = r.read_bits(3)? as u8;
+        let f_content_id = r.read_bits(32)? as u32;
+        let f_reward_id = r.read_bits(32)? as u32;
+        let f_reward_kind = r.read_bits(8)? as u8;
+        let f_granted_flags = r.read_bits(32)? as u32;
+        Ok(Self { content_type: f_content_type, content_id: f_content_id, reward_id: f_reward_id, reward_kind: f_reward_kind, granted_flags: f_granted_flags })
+    }
+}
+
+/// Nested structure RewardRotationEntry.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## RewardRotationEntry`); read FUN_1400a1d90.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRotationEntry {
+    /// (`+0x00`) the reward's id within its rotation: an entry whose id the rotation's list of that kind already holds is ignored (kept at reward `+0x04`)
+    /// Wire: 32 bits.
+    pub entry_id: u32,
+    /// `RewardRotationContent.tbl` ID (`+0x04`); an entry for an id that is not a row is ignored, the row's `contentTypeEnum` picks the per-type rotations
+    /// Wire: 14 bits.
+    pub content_id: u16,
+    /// (`+0x08`) days the reward stays: it expires at the client's `GetSystemTimeAsFileTime` plus `days * 864 000 000 000` (whole days and fraction converted apart); expired rewards are swept on every 0x07CA
+    /// Wire: 32 bits.
+    pub days_remaining: f32,
+    /// `GameLib.CodeEnumRewardRotationRewardType` (`+0x0c`): 1 item, 2 essence, 3 modifier; other kinds are ignored
+    /// Wire: 8 bits.
+    pub reward_kind: u8,
+    /// (`+0x10`) `RewardRotationItem.tbl`, `RewardRotationEssence.tbl` or `RewardRotationModifier.tbl` ID by `reward_kind` (kept at reward `+0x00`)
+    /// Wire: 32 bits.
+    pub reward_id: u32,
+}
+
+impl Wire for RewardRotationEntry {
+    const MIN_BITS: usize = 32 + 14 + 32 + 8 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.entry_id as u64, 32);
+        w.write_uint(self.content_id as u64, 14, "RewardRotationEntry.content_id")?;
+        w.write_f32(self.days_remaining);
+        w.put(self.reward_kind as u64, 8);
+        w.put(self.reward_id as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_entry_id = r.read_bits(32)? as u32;
+        let f_content_id = r.read_bits(14)? as u16;
+        let f_days_remaining = r.read_f32()?;
+        let f_reward_kind = r.read_bits(8)? as u8;
+        let f_reward_id = r.read_bits(32)? as u32;
+        Ok(Self { entry_id: f_entry_id, content_id: f_content_id, days_remaining: f_days_remaining, reward_kind: f_reward_kind, reward_id: f_reward_id })
+    }
+}
+
 /// Nested structure AuctionFilterPropertyValue.
 ///
 /// Spec: `spec/protocol/_STRUCTS.md` (`## AuctionFilterPropertyValue`); write FUN_14009a250.
