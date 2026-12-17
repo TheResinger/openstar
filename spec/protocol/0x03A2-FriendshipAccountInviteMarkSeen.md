@@ -5,7 +5,7 @@ direction: C2S
 client_functions:
   write: FUN_14007d840
   size: FUN_14007d830
-  sender: FUN_1405df020 <- FUN_14070e030 (FriendshipLib.AccountInviteMarkSeen)
+  sender: FUN_1405df020 <- FUN_14070ec10 (FriendshipLib.AccountInviteMarkSeen)
 status: derived
 date: 2026-11-18
 ---
@@ -14,7 +14,7 @@ date: 2026-11-18
 
 Marks an incoming account-friend invitation (`invite_uuid`) as seen (`flags |= 1`). Sent through `FUN_1400161d0`: `0x0244{0x038C{frame}}` with `0x038C` selector `19` (`0x13`).
 
-**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.AccountInviteMarkSeen(nInviteId)` (`FUN_14070e030` -> `FUN_1405df020`) when `(invite->flags & 1) == 0`.
+**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.AccountInviteMarkSeen(nInviteId)` (`FUN_14070ec10` -> `FUN_1405df020`) when `(invite->flags & 1) == 0`.
 
 ## Fields in wire order
 
@@ -27,3 +27,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`64`-bit `u64` via `FUN_14007d830` / `FUN_14007d840`) and sender `FUN_1405df020` (`FUN_1400161d0` selector `19`, setting bit `0` of `flags` locally) are `[code][lua]`-proven.
+- `FUN_1405df020` looks the account invite up by `nId` (hash at `mgr + 0x208`); an unknown one, or one already seen, sends nothing. No throttle.

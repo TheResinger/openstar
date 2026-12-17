@@ -738,13 +738,18 @@ pub enum AnyMessage {
     RequestCREDDExchangeInfo(RequestCREDDExchangeInfo),
     CustomerSurveyRequest(CustomerSurveyRequest),
     CustomerSurveySendResult(CustomerSurveySendResult),
+    FriendshipAccountAddByEmail(FriendshipAccountAddByEmail),
     FriendshipAccountAddByUpgrade(FriendshipAccountAddByUpgrade),
     FriendshipAccountCharacterOnlineUpdate(FriendshipAccountCharacterOnlineUpdate),
     FriendshipAccountCharacterOffline(FriendshipAccountCharacterOffline),
+    FriendshipSetPublicDisplayName(FriendshipSetPublicDisplayName),
     FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate),
+    FriendshipAccountSetPrivateData(FriendshipAccountSetPrivateData),
+    FriendshipSetIgnoreStrangerInvites(FriendshipSetIgnoreStrangerInvites),
     FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot),
     FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved),
     FriendshipAccountInviteRespond(FriendshipAccountInviteRespond),
+    FriendshipAccountInviteMarkSeen(FriendshipAccountInviteMarkSeen),
     FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot),
     FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate),
     FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate),
@@ -1689,13 +1694,18 @@ impl AnyMessage {
             RequestCREDDExchangeInfo::OPCODE => Self::RequestCREDDExchangeInfo(RequestCREDDExchangeInfo::decode(&mut r)?),
             CustomerSurveyRequest::OPCODE => Self::CustomerSurveyRequest(CustomerSurveyRequest::decode(&mut r)?),
             CustomerSurveySendResult::OPCODE => Self::CustomerSurveySendResult(CustomerSurveySendResult::decode(&mut r)?),
+            FriendshipAccountAddByEmail::OPCODE => Self::FriendshipAccountAddByEmail(FriendshipAccountAddByEmail::decode(&mut r)?),
             FriendshipAccountAddByUpgrade::OPCODE => Self::FriendshipAccountAddByUpgrade(FriendshipAccountAddByUpgrade::decode(&mut r)?),
             FriendshipAccountCharacterOnlineUpdate::OPCODE => Self::FriendshipAccountCharacterOnlineUpdate(FriendshipAccountCharacterOnlineUpdate::decode(&mut r)?),
             FriendshipAccountCharacterOffline::OPCODE => Self::FriendshipAccountCharacterOffline(FriendshipAccountCharacterOffline::decode(&mut r)?),
+            FriendshipSetPublicDisplayName::OPCODE => Self::FriendshipSetPublicDisplayName(FriendshipSetPublicDisplayName::decode(&mut r)?),
             FriendshipAccountDisplayNameUpdate::OPCODE => Self::FriendshipAccountDisplayNameUpdate(FriendshipAccountDisplayNameUpdate::decode(&mut r)?),
+            FriendshipAccountSetPrivateData::OPCODE => Self::FriendshipAccountSetPrivateData(FriendshipAccountSetPrivateData::decode(&mut r)?),
+            FriendshipSetIgnoreStrangerInvites::OPCODE => Self::FriendshipSetIgnoreStrangerInvites(FriendshipSetIgnoreStrangerInvites::decode(&mut r)?),
             FriendshipAccountInvitesSnapshot::OPCODE => Self::FriendshipAccountInvitesSnapshot(FriendshipAccountInvitesSnapshot::decode(&mut r)?),
             FriendshipAccountInviteRemoved::OPCODE => Self::FriendshipAccountInviteRemoved(FriendshipAccountInviteRemoved::decode(&mut r)?),
             FriendshipAccountInviteRespond::OPCODE => Self::FriendshipAccountInviteRespond(FriendshipAccountInviteRespond::decode(&mut r)?),
+            FriendshipAccountInviteMarkSeen::OPCODE => Self::FriendshipAccountInviteMarkSeen(FriendshipAccountInviteMarkSeen::decode(&mut r)?),
             FriendshipAccountFriendsSnapshot::OPCODE => Self::FriendshipAccountFriendsSnapshot(FriendshipAccountFriendsSnapshot::decode(&mut r)?),
             FriendshipAccountLocationUpdate::OPCODE => Self::FriendshipAccountLocationUpdate(FriendshipAccountLocationUpdate::decode(&mut r)?),
             FriendshipAccountPersonalFlagsUpdate::OPCODE => Self::FriendshipAccountPersonalFlagsUpdate(FriendshipAccountPersonalFlagsUpdate::decode(&mut r)?),
@@ -2641,13 +2651,18 @@ impl AnyMessage {
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::OPCODE,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::OPCODE,
             Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::OPCODE,
+            Self::FriendshipAccountAddByEmail(_) => FriendshipAccountAddByEmail::OPCODE,
             Self::FriendshipAccountAddByUpgrade(_) => FriendshipAccountAddByUpgrade::OPCODE,
             Self::FriendshipAccountCharacterOnlineUpdate(_) => FriendshipAccountCharacterOnlineUpdate::OPCODE,
             Self::FriendshipAccountCharacterOffline(_) => FriendshipAccountCharacterOffline::OPCODE,
+            Self::FriendshipSetPublicDisplayName(_) => FriendshipSetPublicDisplayName::OPCODE,
             Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::OPCODE,
+            Self::FriendshipAccountSetPrivateData(_) => FriendshipAccountSetPrivateData::OPCODE,
+            Self::FriendshipSetIgnoreStrangerInvites(_) => FriendshipSetIgnoreStrangerInvites::OPCODE,
             Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::OPCODE,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::OPCODE,
             Self::FriendshipAccountInviteRespond(_) => FriendshipAccountInviteRespond::OPCODE,
+            Self::FriendshipAccountInviteMarkSeen(_) => FriendshipAccountInviteMarkSeen::OPCODE,
             Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::OPCODE,
             Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::OPCODE,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::OPCODE,
@@ -3590,13 +3605,18 @@ impl AnyMessage {
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::NAME,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::NAME,
             Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::NAME,
+            Self::FriendshipAccountAddByEmail(_) => FriendshipAccountAddByEmail::NAME,
             Self::FriendshipAccountAddByUpgrade(_) => FriendshipAccountAddByUpgrade::NAME,
             Self::FriendshipAccountCharacterOnlineUpdate(_) => FriendshipAccountCharacterOnlineUpdate::NAME,
             Self::FriendshipAccountCharacterOffline(_) => FriendshipAccountCharacterOffline::NAME,
+            Self::FriendshipSetPublicDisplayName(_) => FriendshipSetPublicDisplayName::NAME,
             Self::FriendshipAccountDisplayNameUpdate(_) => FriendshipAccountDisplayNameUpdate::NAME,
+            Self::FriendshipAccountSetPrivateData(_) => FriendshipAccountSetPrivateData::NAME,
+            Self::FriendshipSetIgnoreStrangerInvites(_) => FriendshipSetIgnoreStrangerInvites::NAME,
             Self::FriendshipAccountInvitesSnapshot(_) => FriendshipAccountInvitesSnapshot::NAME,
             Self::FriendshipAccountInviteRemoved(_) => FriendshipAccountInviteRemoved::NAME,
             Self::FriendshipAccountInviteRespond(_) => FriendshipAccountInviteRespond::NAME,
+            Self::FriendshipAccountInviteMarkSeen(_) => FriendshipAccountInviteMarkSeen::NAME,
             Self::FriendshipAccountFriendsSnapshot(_) => FriendshipAccountFriendsSnapshot::NAME,
             Self::FriendshipAccountLocationUpdate(_) => FriendshipAccountLocationUpdate::NAME,
             Self::FriendshipAccountPersonalFlagsUpdate(_) => FriendshipAccountPersonalFlagsUpdate::NAME,
@@ -4540,13 +4560,18 @@ impl AnyMessage {
             Self::RequestCREDDExchangeInfo(m) => m.encode(&mut w)?,
             Self::CustomerSurveyRequest(m) => m.encode(&mut w)?,
             Self::CustomerSurveySendResult(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountAddByEmail(m) => m.encode(&mut w)?,
             Self::FriendshipAccountAddByUpgrade(m) => m.encode(&mut w)?,
             Self::FriendshipAccountCharacterOnlineUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountCharacterOffline(m) => m.encode(&mut w)?,
+            Self::FriendshipSetPublicDisplayName(m) => m.encode(&mut w)?,
             Self::FriendshipAccountDisplayNameUpdate(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountSetPrivateData(m) => m.encode(&mut w)?,
+            Self::FriendshipSetIgnoreStrangerInvites(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInvitesSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInviteRemoved(m) => m.encode(&mut w)?,
             Self::FriendshipAccountInviteRespond(m) => m.encode(&mut w)?,
+            Self::FriendshipAccountInviteMarkSeen(m) => m.encode(&mut w)?,
             Self::FriendshipAccountFriendsSnapshot(m) => m.encode(&mut w)?,
             Self::FriendshipAccountLocationUpdate(m) => m.encode(&mut w)?,
             Self::FriendshipAccountPersonalFlagsUpdate(m) => m.encode(&mut w)?,
@@ -9128,6 +9153,12 @@ impl From<CustomerSurveySendResult> for AnyMessage {
     }
 }
 
+impl From<FriendshipAccountAddByEmail> for AnyMessage {
+    fn from(m: FriendshipAccountAddByEmail) -> Self {
+        Self::FriendshipAccountAddByEmail(m)
+    }
+}
+
 impl From<FriendshipAccountAddByUpgrade> for AnyMessage {
     fn from(m: FriendshipAccountAddByUpgrade) -> Self {
         Self::FriendshipAccountAddByUpgrade(m)
@@ -9146,9 +9177,27 @@ impl From<FriendshipAccountCharacterOffline> for AnyMessage {
     }
 }
 
+impl From<FriendshipSetPublicDisplayName> for AnyMessage {
+    fn from(m: FriendshipSetPublicDisplayName) -> Self {
+        Self::FriendshipSetPublicDisplayName(m)
+    }
+}
+
 impl From<FriendshipAccountDisplayNameUpdate> for AnyMessage {
     fn from(m: FriendshipAccountDisplayNameUpdate) -> Self {
         Self::FriendshipAccountDisplayNameUpdate(m)
+    }
+}
+
+impl From<FriendshipAccountSetPrivateData> for AnyMessage {
+    fn from(m: FriendshipAccountSetPrivateData) -> Self {
+        Self::FriendshipAccountSetPrivateData(m)
+    }
+}
+
+impl From<FriendshipSetIgnoreStrangerInvites> for AnyMessage {
+    fn from(m: FriendshipSetIgnoreStrangerInvites) -> Self {
+        Self::FriendshipSetIgnoreStrangerInvites(m)
     }
 }
 
@@ -9167,6 +9216,12 @@ impl From<FriendshipAccountInviteRemoved> for AnyMessage {
 impl From<FriendshipAccountInviteRespond> for AnyMessage {
     fn from(m: FriendshipAccountInviteRespond) -> Self {
         Self::FriendshipAccountInviteRespond(m)
+    }
+}
+
+impl From<FriendshipAccountInviteMarkSeen> for AnyMessage {
+    fn from(m: FriendshipAccountInviteMarkSeen) -> Self {
+        Self::FriendshipAccountInviteMarkSeen(m)
     }
 }
 

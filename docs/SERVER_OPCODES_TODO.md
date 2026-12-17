@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 46 implemented, 3 partial, 337 to do (of 386 client → server opcodes; 333 have a spec file).
+**Coverage:** 55 implemented, 3 partial, 328 to do (of 386 client → server opcodes; 333 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -206,11 +206,11 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](../spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](../spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 
-## Chat and social  (9/67 done)
+## Chat and social  (18/67 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
-| [ ] | `0x00B8` | FriendshipSetLock | `C2S` | `derived` | [`0x00B8-FriendshipSetLock.md`](../spec/protocol/0x00B8-FriendshipSetLock.md) |
+| [x] | `0x00B8` | FriendshipSetLock | `C2S` | `derived` | [`0x00B8-FriendshipSetLock.md`](../spec/protocol/0x00B8-FriendshipSetLock.md) |
 | [ ] | `0x010C` | ShowGuildHolomark | `C2S` | `derived` | [`0x010C-ShowGuildHolomark.md`](../spec/protocol/0x010C-ShowGuildHolomark.md) |
 | [ ] | `0x011E` | MailDeleteRequest | `C2S` | `derived` | [`0x011E-MailDeleteRequest.md`](../spec/protocol/0x011E-MailDeleteRequest.md) |
 | [ ] | `0x0122` | MailMarkReadRequest | `C2S` | `derived` | [`0x0122-MailMarkReadRequest.md`](../spec/protocol/0x0122-MailMarkReadRequest.md) |
@@ -238,17 +238,17 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x01D4` | ChatWhisperSend | `C2S` | `derived` | [`0x01D4-ChatWhisperSend.md`](../spec/protocol/0x01D4-ChatWhisperSend.md) |
 | [ ] | `0x023D` | ClientDiagnosticReport | `C2S` | `derived` | [`0x023D-ClientDiagnosticReport.md`](../spec/protocol/0x023D-ClientDiagnosticReport.md) |
 | [ ] | `0x033F` | CustomerSurveySendResult | `C2S` | `derived` | [`0x033F-CustomerSurveySendResult.md`](../spec/protocol/0x033F-CustomerSurveySendResult.md) |
-| [ ] | `0x0397` | FriendshipAccountAddByEmail | `C2S` | `derived` | [`0x0397-FriendshipAccountAddByEmail.md`](../spec/protocol/0x0397-FriendshipAccountAddByEmail.md) |
-| [ ] | `0x0398` | FriendshipAccountAddByUpgrade | `C2S` | `derived` | [`0x0398-FriendshipAccountAddByUpgrade.md`](../spec/protocol/0x0398-FriendshipAccountAddByUpgrade.md) |
-| [ ] | `0x039B` | FriendshipSetPublicDisplayName | `C2S` | `derived` | [`0x039B-FriendshipSetPublicDisplayName.md`](../spec/protocol/0x039B-FriendshipSetPublicDisplayName.md) |
-| [ ] | `0x039D` | FriendshipAccountSetPrivateData | `C2S` | `derived` | [`0x039D-FriendshipAccountSetPrivateData.md`](../spec/protocol/0x039D-FriendshipAccountSetPrivateData.md) |
-| [ ] | `0x039E` | FriendshipSetIgnoreStrangerInvites | `C2S` | `derived` | [`0x039E-FriendshipSetIgnoreStrangerInvites.md`](../spec/protocol/0x039E-FriendshipSetIgnoreStrangerInvites.md) |
+| [x] | `0x0397` | FriendshipAccountAddByEmail | `C2S` | `derived` | [`0x0397-FriendshipAccountAddByEmail.md`](../spec/protocol/0x0397-FriendshipAccountAddByEmail.md) |
+| [x] | `0x0398` | FriendshipAccountAddByUpgrade | `C2S` | `derived` | [`0x0398-FriendshipAccountAddByUpgrade.md`](../spec/protocol/0x0398-FriendshipAccountAddByUpgrade.md) |
+| [x] | `0x039B` | FriendshipSetPublicDisplayName | `C2S` | `derived` | [`0x039B-FriendshipSetPublicDisplayName.md`](../spec/protocol/0x039B-FriendshipSetPublicDisplayName.md) |
+| [x] | `0x039D` | FriendshipAccountSetPrivateData | `C2S` | `derived` | [`0x039D-FriendshipAccountSetPrivateData.md`](../spec/protocol/0x039D-FriendshipAccountSetPrivateData.md) |
+| [x] | `0x039E` | FriendshipSetIgnoreStrangerInvites | `C2S` | `derived` | [`0x039E-FriendshipSetIgnoreStrangerInvites.md`](../spec/protocol/0x039E-FriendshipSetIgnoreStrangerInvites.md) |
 | [ ] | `0x03A1` | FriendshipAccountInviteRespond | `C2S` | `derived` | [`0x03A1-FriendshipAccountInviteRespond.md`](../spec/protocol/0x03A1-FriendshipAccountInviteRespond.md) |
-| [ ] | `0x03A2` | FriendshipAccountInviteMarkSeen | `C2S` | `derived` | [`0x03A2-FriendshipAccountInviteMarkSeen.md`](../spec/protocol/0x03A2-FriendshipAccountInviteMarkSeen.md) |
+| [x] | `0x03A2` | FriendshipAccountInviteMarkSeen | `C2S` | `derived` | [`0x03A2-FriendshipAccountInviteMarkSeen.md`](../spec/protocol/0x03A2-FriendshipAccountInviteMarkSeen.md) |
 | [ ] | `0x03A7` | FriendshipSetAccountPresenceState | `C2S` | `derived` | [`0x03A7-FriendshipSetAccountPresenceState.md`](../spec/protocol/0x03A7-FriendshipSetAccountPresenceState.md) |
 | [ ] | `0x03AC` | FriendshipSetPublicNote | `C2S` | `derived` | [`0x03AC-FriendshipSetPublicNote.md`](../spec/protocol/0x03AC-FriendshipSetPublicNote.md) |
 | [ ] | `0x03AF` | FriendshipAccountRemove | `C2S` | `derived` | [`0x03AF-FriendshipAccountRemove.md`](../spec/protocol/0x03AF-FriendshipAccountRemove.md) |
-| [ ] | `0x03B3` | FriendshipAddByIdentity | `C2S` | `derived` | [`0x03B3-FriendshipAddByIdentity.md`](../spec/protocol/0x03B3-FriendshipAddByIdentity.md) |
+| [x] | `0x03B3` | FriendshipAddByIdentity | `C2S` | `derived` | [`0x03B3-FriendshipAddByIdentity.md`](../spec/protocol/0x03B3-FriendshipAddByIdentity.md) |
 | [x] | `0x03B4` | FriendshipAddByName | `C2S` | `derived` | [`0x03B4-FriendshipAddByName.md`](../spec/protocol/0x03B4-FriendshipAddByName.md) |
 | [ ] | `0x03B7` | FriendshipSetAutoResponseMessages | `C2S` | `derived` | [`0x03B7-FriendshipSetAutoResponseMessages.md`](../spec/protocol/0x03B7-FriendshipSetAutoResponseMessages.md) |
 | [x] | `0x03BC` | FriendshipInviteRespond | `C2S` | `derived` | [`0x03BC-FriendshipInviteRespond.md`](../spec/protocol/0x03BC-FriendshipInviteRespond.md) |
@@ -256,7 +256,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x03BF` | FriendshipGetLocationsRequest | `C2S` | `derived` | [`0x03BF-FriendshipGetLocationsRequest.md`](../spec/protocol/0x03BF-FriendshipGetLocationsRequest.md) |
 | [x] | `0x03C1` | FriendshipRemoveByIdentity | `C2S` | `derived` | [`0x03C1-FriendshipRemoveByIdentity.md`](../spec/protocol/0x03C1-FriendshipRemoveByIdentity.md) |
 | [ ] | `0x03C2` | FriendshipRemoveByName | `C2S` | `derived` | [`0x03C2-FriendshipRemoveByName.md`](../spec/protocol/0x03C2-FriendshipRemoveByName.md) |
-| [ ] | `0x03C7` | FriendshipSetNoteByIdentity | `C2S` | `derived` | [`0x03C7-FriendshipSetNoteByIdentity.md`](../spec/protocol/0x03C7-FriendshipSetNoteByIdentity.md) |
+| [x] | `0x03C7` | FriendshipSetNoteByIdentity | `C2S` | `derived` | [`0x03C7-FriendshipSetNoteByIdentity.md`](../spec/protocol/0x03C7-FriendshipSetNoteByIdentity.md) |
 | [ ] | `0x03C8` | FriendshipSetNoteByName | `C2S` | `derived` | [`0x03C8-FriendshipSetNoteByName.md`](../spec/protocol/0x03C8-FriendshipSetNoteByName.md) |
 | [x] | `0x0481` | GuildCreate | `C2S` | `derived` | [`0x0481-GuildCreate.md`](../spec/protocol/0x0481-GuildCreate.md) |
 | [x] | `0x0490` | GuildInviteRespond | `C2S` | `derived` | [`0x0490-GuildInviteRespond.md`](../spec/protocol/0x0490-GuildInviteRespond.md) |

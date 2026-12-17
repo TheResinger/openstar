@@ -2535,11 +2535,48 @@ impl Message for CustomerSurveySendResult {
     const DIRECTION: Direction = Direction::C2s;
 }
 
+/// 0x0397 FriendshipAccountAddByEmail (C2S).
+///
+/// Spec: `spec/protocol/0x0397-FriendshipAccountAddByEmail.md` (status derived).
+///
+/// Client functions: write `FUN_14007e4b0`; sender `FUN_1405ded30 <- FUN_14070ea70 (FriendshipLib.AccountAddByEmail)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipAccountAddByEmail {
+    /// target account email address (`+0x00`, validated to contain `'@'` in `FUN_1405ded30`)
+    /// Wire: a wide string.
+    pub email: WString,
+    /// optional invitation message/note (`+0x08`)
+    /// Wire: a wide string.
+    pub note: WString,
+}
+
+impl Wire for FriendshipAccountAddByEmail {
+    const MIN_BITS: usize = 8 + 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.email, "FriendshipAccountAddByEmail.email")?;
+        w.write_wstring(&self.note, "FriendshipAccountAddByEmail.note")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_email = r.read_wstring("FriendshipAccountAddByEmail.email")?;
+        let f_note = r.read_wstring("FriendshipAccountAddByEmail.note")?;
+        Ok(Self { email: f_email, note: f_note })
+    }
+}
+
+impl Message for FriendshipAccountAddByEmail {
+    const OPCODE: u16 = 0x0397;
+    const NAME: &'static str = "FriendshipAccountAddByEmail";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x0398 FriendshipAccountAddByUpgrade (C2S).
 ///
 /// Spec: `spec/protocol/0x0398-FriendshipAccountAddByUpgrade.md` (status derived).
 ///
-/// Client functions: write `FUN_140086850`; sender `FUN_1405dee20 <- FUN_14070dfd0 (FriendshipLib.AccountAddByUpgrade)`.
+/// Client functions: write `FUN_140086850`; sender `FUN_1405dee20 <- FUN_14070eb50 (FriendshipLib.AccountAddByUpgrade)`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FriendshipAccountAddByUpgrade {
     /// existing character friend's `(realm_id, character_id)` (`+0x00..+0x0f`, `FUN_140085170`)
@@ -2654,6 +2691,38 @@ impl Message for FriendshipAccountCharacterOffline {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x039B FriendshipSetPublicDisplayName (C2S).
+///
+/// Spec: `spec/protocol/0x039B-FriendshipSetPublicDisplayName.md` (status derived).
+///
+/// Client functions: write `FUN_14007ae80`; sender `FUN_1405df280 <- FUN_14070ef30 (FriendshipLib.SetPublicDisplayName)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipSetPublicDisplayName {
+    /// new public account display name (`+0x00`)
+    /// Wire: a wide string.
+    pub display_name: WString,
+}
+
+impl Wire for FriendshipSetPublicDisplayName {
+    const MIN_BITS: usize = 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.display_name, "FriendshipSetPublicDisplayName.display_name")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_display_name = r.read_wstring("FriendshipSetPublicDisplayName.display_name")?;
+        Ok(Self { display_name: f_display_name })
+    }
+}
+
+impl Message for FriendshipSetPublicDisplayName {
+    const OPCODE: u16 = 0x039B;
+    const NAME: &'static str = "FriendshipSetPublicDisplayName";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x039C FriendshipAccountDisplayNameUpdate (S2C).
 ///
 /// Spec: `spec/protocol/0x039C-FriendshipAccountDisplayNameUpdate.md` (status derived).
@@ -2689,6 +2758,79 @@ impl Message for FriendshipAccountDisplayNameUpdate {
     const OPCODE: u16 = 0x039C;
     const NAME: &'static str = "FriendshipAccountDisplayNameUpdate";
     const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x039D FriendshipAccountSetPrivateData (C2S).
+///
+/// Spec: `spec/protocol/0x039D-FriendshipAccountSetPrivateData.md` (status derived).
+///
+/// Client functions: write `FUN_14009bc00`; sender `FUN_1405df990 <- FUN_14070ef80 (FriendshipLib.SetFriendPrivateData)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipAccountSetPrivateData {
+    /// 64-bit account friendship ID (`+0x00`, `AccountFriendEntry.friend_uuid`)
+    /// Wire: 64 bits.
+    pub friend_uuid: u64,
+    /// private field selector (`+0x08`; `FUN_1405df990` always writes `2`)
+    /// Wire: 32 bits.
+    pub data_type: u32,
+    /// private note text (`+0x10`)
+    /// Wire: a wide string.
+    pub private_note: WString,
+}
+
+impl Wire for FriendshipAccountSetPrivateData {
+    const MIN_BITS: usize = 64 + 32 + 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.friend_uuid, 64);
+        w.put(self.data_type as u64, 32);
+        w.write_wstring(&self.private_note, "FriendshipAccountSetPrivateData.private_note")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_friend_uuid = r.read_bits(64)?;
+        let f_data_type = r.read_bits(32)? as u32;
+        let f_private_note = r.read_wstring("FriendshipAccountSetPrivateData.private_note")?;
+        Ok(Self { friend_uuid: f_friend_uuid, data_type: f_data_type, private_note: f_private_note })
+    }
+}
+
+impl Message for FriendshipAccountSetPrivateData {
+    const OPCODE: u16 = 0x039D;
+    const NAME: &'static str = "FriendshipAccountSetPrivateData";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x039E FriendshipSetIgnoreStrangerInvites (C2S).
+///
+/// Spec: `spec/protocol/0x039E-FriendshipSetIgnoreStrangerInvites.md` (status derived).
+///
+/// Client functions: write `FUN_14007e610`; sender `FUN_14070e5d0 (FriendshipLib.SetPersonalIgnoreStrangersState)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipSetIgnoreStrangerInvites {
+    /// `1` to block/ignore stranger account invites, `0` to allow (`+0x00`)
+    pub ignore_strangers: bool,
+}
+
+impl Wire for FriendshipSetIgnoreStrangerInvites {
+    const MIN_BITS: usize = 1;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_bool(self.ignore_strangers);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_ignore_strangers = r.read_bool()?;
+        Ok(Self { ignore_strangers: f_ignore_strangers })
+    }
+}
+
+impl Message for FriendshipSetIgnoreStrangerInvites {
+    const OPCODE: u16 = 0x039E;
+    const NAME: &'static str = "FriendshipSetIgnoreStrangerInvites";
+    const DIRECTION: Direction = Direction::C2s;
 }
 
 /// 0x039F FriendshipAccountInvitesSnapshot (S2C).
@@ -2803,6 +2945,38 @@ impl Wire for FriendshipAccountInviteRespond {
 impl Message for FriendshipAccountInviteRespond {
     const OPCODE: u16 = 0x03A1;
     const NAME: &'static str = "FriendshipAccountInviteRespond";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x03A2 FriendshipAccountInviteMarkSeen (C2S).
+///
+/// Spec: `spec/protocol/0x03A2-FriendshipAccountInviteMarkSeen.md` (status derived).
+///
+/// Client functions: write `FUN_14007d840`; sender `FUN_1405df020 <- FUN_14070ec10 (FriendshipLib.AccountInviteMarkSeen)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendshipAccountInviteMarkSeen {
+    /// 64-bit account invite ID (`+0x00`)
+    /// Wire: 64 bits.
+    pub invite_uuid: u64,
+}
+
+impl Wire for FriendshipAccountInviteMarkSeen {
+    const MIN_BITS: usize = 64;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.invite_uuid, 64);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_invite_uuid = r.read_bits(64)?;
+        Ok(Self { invite_uuid: f_invite_uuid })
+    }
+}
+
+impl Message for FriendshipAccountInviteMarkSeen {
+    const OPCODE: u16 = 0x03A2;
+    const NAME: &'static str = "FriendshipAccountInviteMarkSeen";
     const DIRECTION: Direction = Direction::C2s;
 }
 

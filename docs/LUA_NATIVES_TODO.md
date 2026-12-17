@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 721 of 1006 library natives built; 604 of the 730 the stock addons name.
+**Coverage:** 738 of 1006 library natives built; 612 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -56,20 +56,20 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.PickTradeskillTalent` | `FUN_14059a900` | 1 | Tradeskills |
 | `CraftingLib.ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
 | `CraftingLib.ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
-| `FriendshipLib.AccountAddByEmail` | `FUN_14070ea70` | 1 | FriendsList |
-| `FriendshipLib.AccountAddByUpgrade` | `FUN_14070eb50` | 1 | ContextMenuPlayer |
-| `FriendshipLib.AccountInviteMarkSeen` | `FUN_14070ec10` | 1 | FriendsList |
 | `FriendshipLib.PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
-| `FriendshipLib.SetFriendPrivateData` | `FUN_14070ef80` | 1 | FriendsList |
-| `FriendshipLib.SetLock` | `FUN_14070e010` | 1 | FriendsList |
-| `FriendshipLib.SetNote` | `FUN_14070dad0` | 1 | FriendsList |
-| `FriendshipLib.SetPersonalIgnoreStrangersState` | `FUN_14070e5d0` | 1 | FriendsList |
-| `FriendshipLib.SetPublicDisplayName` | `FUN_14070ef30` | 1 | FriendsList |
 | `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
 | `GameLib.GetLastTargetedPlayerName` | `FUN_140705bd0` | 1 | ReportPlayer |
 | `GameLib.GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
 | `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
+| `GameLib.OnClosedInstanceSettings` | `FUN_140701800` | 1 | InstanceSettings |
+| `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
+| `GameLib.PrepareInfractionReport` | `FUN_1407058b0` | 1 | ReportPlayer |
+| `GameLib.ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
+| `GameLib.ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
+| `GameLib.ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
+| `GameLib.SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
+| `GameLib.ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
 
 ---
 
@@ -600,50 +600,50 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `GetFortunesLootList` | `FUN_140766370` |  |  |
 
-### FriendshipLib  (23/41 built)
+### FriendshipLib  (40/41 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `RespondToInvite` | `FUN_14070d1a0` | 4 | FriendsList |
 | [x] | `AddByName` | `FUN_14070d1f0` | 6 | ContextMenuPlayer, FriendsList, PlayerTicket, PublicEventStats |
-| [ ] | `AddByUnit` | `FUN_14070d360` |  |  |
-| [ ] | `AddByGroupIndex` | `FUN_14070d480` |  |  |
-| [ ] | `AddBySuggested` | `FUN_14070d5c0` |  |  |
+| [x] | `AddByUnit` | `FUN_14070d360` |  |  |
+| [x] | `AddByGroupIndex` | `FUN_14070d480` |  |  |
+| [x] | `AddBySuggested` | `FUN_14070d5c0` |  |  |
 | [x] | `GetInviteList` | `FUN_14070d6e0` | 2 | FriendsList, SocialPanel |
 | [x] | `GetInviteById` | `FUN_14070d8d0` | 5 | FriendsList |
 | [x] | `InviteMarkSeen` | `FUN_14070d9d0` | 2 | FriendsList |
 | [x] | `Remove` | `FUN_14070da00` | 4 | ContextMenuPlayer, FriendsList |
-| [ ] | `SetNote` | `FUN_14070dad0` | 1 | FriendsList |
-| [ ] | `SetType` | `FUN_14070db90` |  |  |
+| [x] | `SetNote` | `FUN_14070dad0` | 1 | FriendsList |
+| [x] | `SetType` | `FUN_14070db90` |  |  |
 | [x] | `GetById` | `FUN_14070dcc0` | 21 | ContextMenuPlayer, FriendsList, SuggestedMenu |
 | [x] | `GetList` | `FUN_14070ddc0` | 3 | FriendsList, SocialPanel, SuggestedMenu |
 | [x] | `IsLoaded` | `FUN_14070dfb0` | 3 | FriendsList, SuggestedMenu |
 | [x] | `IsLocked` | `FUN_14070dfe0` | 1 | FriendsList |
-| [ ] | `SetLock` | `FUN_14070e010` | 1 | FriendsList |
+| [x] | `SetLock` | `FUN_14070e010` | 1 | FriendsList |
 | [x] | `GetLocations` | `FUN_14070e070` | 1 | FriendsList |
-| [ ] | `SetAutoResponseMessages` | `FUN_14070e370` |  |  |
-| [ ] | `SetAwayFromKeyboardMessage` | `FUN_14070e400` |  |  |
-| [ ] | `SetDoNotDisturbMessage` | `FUN_14070e450` |  |  |
+| [x] | `SetAutoResponseMessages` | `FUN_14070e370` |  |  |
+| [x] | `SetAwayFromKeyboardMessage` | `FUN_14070e400` |  |  |
+| [x] | `SetDoNotDisturbMessage` | `FUN_14070e450` |  |  |
 | [x] | `GetPersonalStatus` | `FUN_14070e2a0` | 9 | FriendsList |
 | [x] | `SetPersonalPresenceState` | `FUN_14070e4a0` | 2 | FriendsList |
-| [ ] | `SetPersonalIgnoreStrangersState` | `FUN_14070e5d0` | 1 | FriendsList |
+| [x] | `SetPersonalIgnoreStrangersState` | `FUN_14070e5d0` | 1 | FriendsList |
 | [x] | `GetAccountInviteList` | `FUN_14070e690` | 2 | FriendsList, SocialPanel |
 | [x] | `GetAccountList` | `FUN_14070e880` | 5 | ChatLog, FriendsList, SocialPanel, SuggestedMenu |
-| [ ] | `AccountAddByEmail` | `FUN_14070ea70` | 1 | FriendsList |
-| [ ] | `AccountAddByUpgrade` | `FUN_14070eb50` | 1 | ContextMenuPlayer |
-| [ ] | `AccountInviteMarkSeen` | `FUN_14070ec10` | 1 | FriendsList |
+| [x] | `AccountAddByEmail` | `FUN_14070ea70` | 1 | FriendsList |
+| [x] | `AccountAddByUpgrade` | `FUN_14070eb50` | 1 | ContextMenuPlayer |
+| [x] | `AccountInviteMarkSeen` | `FUN_14070ec10` | 1 | FriendsList |
 | [x] | `AccountInviteRespond` | `FUN_14070ec40` | 2 | FriendsList |
 | [x] | `AccountRemove` | `FUN_14070ecb0` | 2 | FriendsList |
 | [x] | `GetAccountById` | `FUN_14070ece0` | 17 | ContextMenuPlayer, FriendsList, SuggestedMenu |
 | [x] | `GetAccountInviteById` | `FUN_14070ede0` | 4 | FriendsList |
 | [x] | `SetPublicNote` | `FUN_14070eee0` | 2 | FriendsList |
-| [ ] | `SetPublicDisplayName` | `FUN_14070ef30` | 1 | FriendsList |
-| [ ] | `SetFriendPrivateData` | `FUN_14070ef80` | 1 | FriendsList |
+| [x] | `SetPublicDisplayName` | `FUN_14070ef30` | 1 | FriendsList |
+| [x] | `SetFriendPrivateData` | `FUN_14070ef80` | 1 | FriendsList |
 | [x] | `GetUnitById` | `FUN_14070f070` | 4 | ContextMenuPlayer, MiniMap |
 | [x] | `GetSuggestedList` | `FUN_14070f180` | 1 | FriendsList |
 | [x] | `GetSuggestedById` | `FUN_14070f370` | 4 | ContextMenuPlayer, FriendsList |
-| [ ] | `VisitResidence` | `FUN_14070f470` |  |  |
-| [ ] | `NeighborInvite` | `FUN_14070f530` |  |  |
+| [x] | `VisitResidence` | `FUN_14070f470` |  |  |
+| [x] | `NeighborInvite` | `FUN_14070f530` |  |  |
 | [ ] | `PrepareInfractionReportInvite` | `FUN_14070f5d0` | 1 | ReportPlayer |
 
 ### GalacticArchiveArticle  (3/4 built)

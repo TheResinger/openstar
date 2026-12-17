@@ -690,6 +690,24 @@ pub enum ClientRequest {
     FriendshipSetAccountPresenceState(openstar_wire::FriendshipSetAccountPresenceState),
     /// 0x03B7, from `FriendshipLib.SetPersonalPresenceState` (`FUN_1405df560` / `FUN_1405de2e0`).
     FriendshipSetAutoResponseMessages(openstar_wire::FriendshipSetAutoResponseMessages),
+    /// 0x03C7, from `FriendshipLib.SetNote` (`FUN_14070dad0` -> `FUN_1405de700`).
+    FriendshipSetNote(openstar_wire::FriendshipSetNoteByIdentity),
+    /// 0x03B3, from `FriendshipLib.SetType` / `AddByUnit` / `AddByGroupIndex` / `AddBySuggested` (`FUN_1405de590`).
+    FriendshipAddByIdentity(openstar_wire::FriendshipAddByIdentity),
+    /// 0x00B8, from `FriendshipLib.SetLock` (`FUN_14070e010`).
+    FriendshipSetLock(openstar_wire::FriendshipSetLock),
+    /// 0x039E, from `FriendshipLib.SetPersonalIgnoreStrangersState` (`FUN_14070e5d0`).
+    FriendshipSetIgnoreStrangerInvites(openstar_wire::FriendshipSetIgnoreStrangerInvites),
+    /// 0x0397, from `FriendshipLib.AccountAddByEmail` (`FUN_14070ea70` -> `FUN_1405ded30`).
+    FriendshipAccountAddByEmail(openstar_wire::FriendshipAccountAddByEmail),
+    /// 0x0398, from `FriendshipLib.AccountAddByUpgrade` (`FUN_14070eb50` -> `FUN_1405dee20`).
+    FriendshipAccountAddByUpgrade(openstar_wire::FriendshipAccountAddByUpgrade),
+    /// 0x03A2, from `FriendshipLib.AccountInviteMarkSeen` (`FUN_14070ec10` -> `FUN_1405df020`).
+    FriendshipAccountInviteMarkSeen(openstar_wire::FriendshipAccountInviteMarkSeen),
+    /// 0x039B, from `FriendshipLib.SetPublicDisplayName` (`FUN_14070ef30` -> `FUN_1405df280`).
+    FriendshipSetPublicDisplayName(openstar_wire::FriendshipSetPublicDisplayName),
+    /// 0x039D, from `FriendshipLib.SetFriendPrivateData` (`FUN_14070ef80` -> `FUN_1405df990`).
+    FriendshipAccountSetPrivateData(openstar_wire::FriendshipAccountSetPrivateData),
     /// 0x0490, from `GuildLib.Accept` / `Decline` (`FUN_14075bcc0` / `FUN_14075bcf0`).
     GuildInviteRespond(openstar_wire::GuildInviteRespond),
     /// 0x0481, from `GuildLib.Create` (`FUN_14075bd20` -> `FUN_140584490`).

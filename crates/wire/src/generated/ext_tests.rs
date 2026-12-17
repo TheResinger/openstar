@@ -601,6 +601,11 @@ fn roundtrip_033f_customer_survey_send_result() {
 }
 
 #[test]
+fn roundtrip_0397_friendship_account_add_by_email() {
+    roundtrip::<FriendshipAccountAddByEmail>();
+}
+
+#[test]
 fn roundtrip_0398_friendship_account_add_by_upgrade() {
     roundtrip::<FriendshipAccountAddByUpgrade>();
 }
@@ -616,8 +621,23 @@ fn roundtrip_039a_friendship_account_character_offline() {
 }
 
 #[test]
+fn roundtrip_039b_friendship_set_public_display_name() {
+    roundtrip::<FriendshipSetPublicDisplayName>();
+}
+
+#[test]
 fn roundtrip_039c_friendship_account_display_name_update() {
     roundtrip::<FriendshipAccountDisplayNameUpdate>();
+}
+
+#[test]
+fn roundtrip_039d_friendship_account_set_private_data() {
+    roundtrip::<FriendshipAccountSetPrivateData>();
+}
+
+#[test]
+fn roundtrip_039e_friendship_set_ignore_stranger_invites() {
+    roundtrip::<FriendshipSetIgnoreStrangerInvites>();
 }
 
 #[test]
@@ -633,6 +653,11 @@ fn roundtrip_03a0_friendship_account_invite_removed() {
 #[test]
 fn roundtrip_03a1_friendship_account_invite_respond() {
     roundtrip::<FriendshipAccountInviteRespond>();
+}
+
+#[test]
+fn roundtrip_03a2_friendship_account_invite_mark_seen() {
+    roundtrip::<FriendshipAccountInviteMarkSeen>();
 }
 
 #[test]

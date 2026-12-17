@@ -5,7 +5,7 @@ direction: C2S
 client_functions:
   write: FUN_140086850
   size: FUN_140086800
-  sender: FUN_1405dee20 <- FUN_14070dfd0 (FriendshipLib.AccountAddByUpgrade)
+  sender: FUN_1405dee20 <- FUN_14070eb50 (FriendshipLib.AccountAddByUpgrade)
 status: derived
 date: 2026-11-18
 ---
@@ -14,7 +14,7 @@ date: 2026-11-18
 
 Upgrades an existing character friend (`ItemCharacterIdentity`) to an account-level friend invitation with an optional note. Sent through `FUN_1403f4740`: `0x0244{0x038C{frame}}` with `0x038C` selector `11`.
 
-**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.AccountAddByUpgrade(nFriendId, strNote)` (`FUN_14070dfd0` -> `FUN_1405dee20`), looking up the character friend's `(realm_id, character_id)` in `world + 0x6aa0`.
+**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.AccountAddByUpgrade(nFriendId, strNote)` (`FUN_14070eb50` -> `FUN_1405dee20`), looking up the character friend's `(realm_id, character_id)` in `world + 0x6aa0`.
 
 ## Fields in wire order
 
@@ -28,3 +28,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`ItemCharacterIdentity` + `wstring` via `FUN_140086800` / `FUN_140086850`) and sender `FUN_1405dee20` (`FUN_1403f4740` selector `11`) are `[code][lua]`-proven.
+- Sender checks (`FUN_1405dee20`, in order): the account throttle `FUN_1405df7c0`; the character friend by `nId` (`FUN_1405e2300`; none sends nothing and fires nothing); the note as text type 22 (else `FriendshipResult(nil, 10)`); the word filter (mode 1, a hit fires `FriendshipResult(nil, 31)`). The identity is the friend entry's `+0xb8`.

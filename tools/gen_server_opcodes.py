@@ -58,6 +58,15 @@ DONE = {
     0x03B4,  # FriendshipAddByName
     0x03BC,  # FriendshipInviteRespond
     0x03C1,  # FriendshipRemoveByIdentity
+    0x03B3,  # FriendshipAddByIdentity (FriendshipLib.SetType / AddByUnit / AddByGroupIndex)
+    0x03C7,  # FriendshipSetNoteByIdentity (FriendshipLib.SetNote)
+    0x00B8,  # FriendshipSetLock (FriendshipLib.SetLock)
+    0x039E,  # FriendshipSetIgnoreStrangerInvites (FriendshipLib.SetPersonalIgnoreStrangersState)
+    0x0397,  # FriendshipAccountAddByEmail (FriendshipLib.AccountAddByEmail)
+    0x0398,  # FriendshipAccountAddByUpgrade (FriendshipLib.AccountAddByUpgrade)
+    0x03A2,  # FriendshipAccountInviteMarkSeen (FriendshipLib.AccountInviteMarkSeen)
+    0x039B,  # FriendshipSetPublicDisplayName (FriendshipLib.SetPublicDisplayName)
+    0x039D,  # FriendshipAccountSetPrivateData (FriendshipLib.SetFriendPrivateData)
     0x0481,  # GuildCreate
     0x0490,  # GuildInviteRespond
     0x0416,  # GroupInvite

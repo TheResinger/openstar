@@ -5,7 +5,7 @@ direction: C2S
 client_functions:
   write: FUN_14009bc00
   size: FUN_14009bbb0
-  sender: FUN_1405df990 <- FUN_14070e590 (FriendshipLib.SetFriendPrivateData)
+  sender: FUN_1405df990 <- FUN_14070ef80 (FriendshipLib.SetFriendPrivateData)
 status: derived
 date: 2026-11-18
 ---
@@ -14,7 +14,7 @@ date: 2026-11-18
 
 Sets the local player's private note (`data_type = 2`) on an account friend (`friend_uuid`). Sent through `FUN_1400161d0`: `0x0244{0x038C{frame}}` with `0x038C` selector `19` (`0x13`).
 
-**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.SetFriendPrivateData(nFriendId, strPrivateNote)` (`FUN_14070e590` -> `FUN_1405df990`). Confirmed by [0x03AE FriendshipAccountPrivateNoteUpdate](0x03AE-FriendshipAccountPrivateNoteUpdate.md).
+**Where in the flow:** in world (Level 1+ Social panel): sent by `FriendshipLib.SetFriendPrivateData(nFriendId, strPrivateNote)` (`FUN_14070ef80` -> `FUN_1405df990`). Confirmed by [0x03AE FriendshipAccountPrivateNoteUpdate](0x03AE-FriendshipAccountPrivateNoteUpdate.md).
 
 ## Fields in wire order
 
@@ -29,3 +29,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`u64 friend_uuid`, `u32 data_type`, `wstring private_note` via `FUN_14009bbb0` / `FUN_14009bc00`) and sender `FUN_1405df990` (`data_type = 2`, `FUN_1400161d0` selector `19`) are `[code][lua]`-proven.
+- Sender checks (`FUN_1405df990`): the account friend by `nId` (none sends nothing); `data_type` 0 sends nothing; the note as text type 19 (else `FriendshipResult(nil, 10)`). No throttle. `FUN_14070ef80` sends nothing when argument 2 is an explicit nil.

@@ -104,7 +104,22 @@
 //! as 0x03A6 gave it; `GetPersonalStatus` reads its away and busy keys at `+0x2b8` / `+0x2d8`, taken to be the
 //! same strings.
 //!
-//! Not yet: 0x03C6 FriendshipCharacterLevelUpdate and 0x03C9 FriendshipNoteUpdated (no codec), 0x03C4
+//! The other setters (each native's comment names its client function and checks):
+//! - by character entry: `SetNote` (0x03C7), and `SetType`, `AddByUnit`, `AddByGroupIndex`, `AddBySuggested`, which
+//!   all end in `FUN_1405de590` (note as text type 12, then 0x03B3); `VisitResidence` (0x0531) and
+//!   `NeighborInvite` (0x0512) with the entry's identity. A missing entry, unit or member fires
+//!   `FriendshipResult(nil, 0)`.
+//! - `SetLock` (0x00B8) and `SetPersonalIgnoreStrangersState` (0x039E, throttled, only on a change).
+//! - by account: `AccountAddByEmail` (0x0397) and `AccountAddByUpgrade` (0x0398) through the throttle, with the note
+//!   as text type 22; `SetPublicDisplayName` (0x039B) through the throttle, as type 18; `AccountInviteMarkSeen`
+//!   (0x03A2) once per invite; `SetFriendPrivateData` (0x039D, data type 2), as type 19.
+//! - `SetAutoResponseMessages`, `SetAwayFromKeyboardMessage` and `SetDoNotDisturbMessage` through `FUN_1405de2e0`.
+//!
+//! **PROVISIONAL:** the word filter the account natives also run (`DAT_140c65890`, `ContainsProfanity` /
+//! `NameUnavailable`) is not loaded, so nothing fails it.
+//!
+//! Not yet: `PrepareInfractionReportInvite` (it builds the report object `ChatSystemLib.PrepareInfractionReport`
+//! also needs), 0x03C6 FriendshipCharacterLevelUpdate and 0x03C9 FriendshipNoteUpdated (no codec), 0x03C4
 //! FriendshipResult's event, the account friends' other updates (0x0399, 0x039A, 0x039C, 0x03A4, 0x03AA, 0x03AD,
 //! 0x03AE, 0x03B1, 0x03B2), and the suggested friends (`world + 0x6aa8`: no message that fills it is specced,
 //! so `GetSuggestedList` is empty and `GetSuggestedById` finds nothing).
@@ -112,15 +127,18 @@
 use mlua::{Lua, LuaString, Table, Value};
 use openstar_wire::{
     AccountFriendCharacter, AccountFriendEntry, AccountFriendInvite, AnyMessage, CharacterFriendEntry,
-    CharacterFriendInvite, FriendshipAccountInviteRespond, FriendshipAccountRemove, FriendshipAddByName,
-    FriendshipGetLocationsRequest, FriendshipInviteRespond, FriendshipInvitesMarkSeen, FriendshipRemoveByIdentity,
-    FriendshipSetAccountPresenceState, FriendshipSetAutoResponseMessages, FriendshipSetPublicNote,
-    ItemCharacterIdentity,
+    CharacterFriendInvite, CharacterIdentity, FriendshipAccountAddByEmail, FriendshipAccountAddByUpgrade,
+    FriendshipAccountInviteMarkSeen, FriendshipAccountInviteRespond, FriendshipAccountRemove,
+    FriendshipAccountSetPrivateData, FriendshipAddByIdentity, FriendshipAddByName, FriendshipGetLocationsRequest,
+    FriendshipInviteRespond, FriendshipInvitesMarkSeen, FriendshipRemoveByIdentity, FriendshipSetAccountPresenceState,
+    FriendshipSetAutoResponseMessages, FriendshipSetIgnoreStrangerInvites, FriendshipSetLock,
+    FriendshipSetNoteByIdentity, FriendshipSetPublicDisplayName, FriendshipSetPublicNote, InviteHousingNeighbor,
+    ItemCharacterIdentity, VisitHousingResidence,
 };
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, ClientRequest, Units};
+use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
 /// `CharacterFriendshipType_Friend`.
 pub const TYPE_FRIEND: u32 = 0;
@@ -800,6 +818,56 @@ fn friendship_result(u: &Units, result: i64) {
     u.fire("FriendshipResult", vec![EventArg::Nil, EventArg::Int(result)]);
 }
 
+/// `FriendshipResult_ContainsProfanity`, for a note the word filter rejects (`FUN_1405ded30`, `FUN_1405dee20`).
+const RESULT_CONTAINS_PROFANITY: i64 = 31;
+/// `FriendshipResult_InvalidPublicDisplayName` (`FUN_1405df280`).
+const RESULT_INVALID_DISPLAY_NAME: i64 = 33;
+/// `FriendshipResult_InvalidEmail` (`FUN_1405ded30`).
+const RESULT_INVALID_EMAIL: i64 = 34;
+/// `FriendshipResult_NameUnavailable`, for a display name the word filter rejects (`FUN_1405df280`).
+const RESULT_NAME_UNAVAILABLE: i64 = 39;
+/// The `CodeEnumUserText` type `FUN_1405df280` checks a display name as.
+const DISPLAY_NAME_TEXT_TYPE: i64 = 18;
+/// The `CodeEnumUserText` type `FUN_1405df990` checks an account friend's private note as.
+const PRIVATE_NOTE_TEXT_TYPE: i64 = 19;
+/// The `CodeEnumUserText` type `FUN_1405ded30` checks an email as.
+const EMAIL_TEXT_TYPE: i64 = 21;
+/// The `CodeEnumUserText` type the account invites check their note as (`FUN_1405ded30`, `FUN_1405dee20`).
+const INVITE_NOTE_TEXT_TYPE: i64 = 22;
+/// The `data_type` `SetFriendPrivateData` sends (`FUN_14070ef80` passes 2 to `FUN_1405df990`).
+const PRIVATE_DATA_NOTE: u32 = 2;
+
+/// The word filter (`DAT_140c65890`, method `+8`) the account natives run a text through; true when it hits.
+/// **PROVISIONAL:** no filter is loaded (`WordFilter.tbl`), so nothing hits, as in `GameLib.IsTextValid`.
+fn word_filter_hits(_text: &str) -> bool {
+    false
+}
+
+/// A Lua truth value as `FUN_14070e010` / `FUN_14070e5d0` read argument 1: false only for none, nil and false.
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
+/// An optional string argument the natives read only when its Lua type is above nil (`type > 0`), else `default`.
+fn string_or(lua: &Lua, v: Value, default: &str) -> String {
+    if matches!(v, Value::Nil) { default.to_string() } else { opt_string(lua, v) }
+}
+
+/// `FUN_1405de590(mgr, identity, eType, note)`: the note as text type 12 (else `FriendshipResult(nil,
+/// InvalidNote)`), then 0x03B3.
+fn add_by_identity(lua: &Lua, u: &Units, target: ItemCharacterIdentity, kind: u32, note: &str) {
+    if !crate::user_text::is_valid_text(lua, note, NOTE_TEXT_TYPE) {
+        friendship_result(u, RESULT_INVALID_NOTE);
+        return;
+    }
+    u.push_request(ClientRequest::FriendshipAddByIdentity(FriendshipAddByIdentity {
+        target,
+        // The writer keeps 4 bits.
+        friendship_type: (kind & 0xf) as u8,
+        note: note.into(),
+    }));
+}
+
 /// `FriendshipResult_InvalidAutoResponse`, which `FUN_1405de2e0` fires for an auto-response `IsTextValid` rejects.
 const RESULT_INVALID_AUTO_RESPONSE: i64 = 37;
 /// The `CodeEnumUserText` type `FUN_1405de2e0` checks an auto-response as (`FUN_1403e1170(text, 7)`).
@@ -1311,6 +1379,337 @@ impl ApiModule for FriendshipLib {
                     }
                 }
                 Ok(i64::from(r))
+            })?,
+        )?;
+        // FUN_14070dad0 -> FUN_1405de700: `SetNote(nId, strNote)`. An unknown nId fires `FriendshipResult(nil, 0)`;
+        // a note text type 12 rejects fires `FriendshipResult(nil, InvalidNote)`; else 0x03C7 with the entry's
+        // identity (`+0xb8`).
+        t.set(
+            "SetNote",
+            lua.create_function(|lua, (v, note): (Value, Value)| {
+                let id = check_integer(lua, &v, 1)?;
+                let Some(u) = units(lua) else { return Ok(()) };
+                let target = u.friendships.borrow().friend(id).map(|f| f.character.clone());
+                let Some(target) = target else {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                    return Ok(());
+                };
+                let note = opt_string(lua, note);
+                if !crate::user_text::is_valid_text(lua, &note, NOTE_TEXT_TYPE) {
+                    friendship_result(&u, RESULT_INVALID_NOTE);
+                    return Ok(());
+                }
+                let note = note.as_str().into();
+                u.push_request(ClientRequest::FriendshipSetNote(FriendshipSetNoteByIdentity { target, note }));
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070db90: `SetType(nId, eType[, strNote])`, the note the entry's own (`+0xd8`) unless given. An
+        // unknown nId fires `FriendshipResult(nil, 0)`; else FUN_1405de590 with the entry's identity.
+        t.set(
+            "SetType",
+            lua.create_function(|lua, (v, kind, note): (Value, Value, Value)| {
+                let id = check_integer(lua, &v, 1)?;
+                let Some(u) = units(lua) else { return Ok(()) };
+                let entry = u.friendships.borrow().friend(id).map(|f| (f.character.clone(), f.note.clone()));
+                let Some((target, own_note)) = entry else {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                    return Ok(());
+                };
+                let kind = check_integer(lua, &kind, 2)?;
+                let note = string_or(lua, note, &own_note);
+                add_by_identity(lua, &u, target, kind, &note);
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070d360: `AddByUnit(eType, unit[, strNote])`. A unit the client does not know (FUN_1406622c0 then
+        // FUN_1403d90d0) fires `FriendshipResult(nil, 0)`; else FUN_1405de590 with the unit's character identity
+        // (`unit + 0x1a0`), the note "" unless given. **PROVISIONAL:** a unit with no character identity sends
+        // zeros, the client reading its unset `+0x1a0`.
+        t.set(
+            "AddByUnit",
+            lua.create_function(|lua, (kind, unit, note): (Value, Value, Value)| {
+                let kind = check_integer(lua, &kind, 1)?;
+                let Some(u) = units(lua) else { return Ok(()) };
+                let id = match &unit {
+                    Value::UserData(ud) => ud.borrow::<LuaUnit>().ok().map(|x| x.0),
+                    _ => None,
+                };
+                let Some(state) = id.and_then(|id| u.get(id)) else {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                    return Ok(());
+                };
+                let (realm_id, character_id) = state.character.unwrap_or_default();
+                let note = string_or(lua, note, "");
+                add_by_identity(lua, &u, ItemCharacterIdentity { realm_id, character_id }, kind, &note);
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070d480: `AddByGroupIndex(eType, nIndex[, strNote])`: the primary group's (`world + 0x6c50`) member
+        // at position `nIndex + 1` in GroupLib's order ([`crate::group::member_at`]: 0 is the player's own row).
+        // No group or no member there fires `FriendshipResult(nil, 0)`; else FUN_1405de590 with the member's
+        // identity (`member + 0x10`), the note "" unless given.
+        t.set(
+            "AddByGroupIndex",
+            lua.create_function(|lua, (kind, idx, note): (Value, Value, Value)| {
+                let kind = check_integer(lua, &kind, 1)?;
+                let idx = check_integer(lua, &idx, 2)? as i32;
+                let Some(u) = units(lua) else { return Ok(()) };
+                let who = {
+                    let groups = u.groups();
+                    groups.primary.as_ref().and_then(|g| {
+                        crate::group::member_at(g, groups.me, i64::from(idx) + 1).map(|(_, m, _)| m.identity)
+                    })
+                };
+                let Some((realm_id, character_id)) = who else {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                    return Ok(());
+                };
+                let note = string_or(lua, note, "");
+                add_by_identity(lua, &u, ItemCharacterIdentity { realm_id, character_id }, kind, &note);
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070d5c0: `AddBySuggested(eType, nId[, strNote])` looks the suggested friend up (FUN_1405e29a0) and
+        // sends FUN_1405de590 with it. No message fills the suggested list (module docs), so every nId is unknown
+        // and fires `FriendshipResult(nil, 0)`.
+        t.set(
+            "AddBySuggested",
+            lua.create_function(|lua, (kind, v): (Value, Value)| {
+                check_integer(lua, &kind, 1)?;
+                check_integer(lua, &v, 2)?;
+                if let Some(u) = units(lua) {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070e010: `SetLock(bLocked)`: 0x00B8 with argument 1's truth value. The flag `IsLocked` reads
+        // (`world + 0x6328` bit 1) is not changed here; the server's answer sets it.
+        t.set(
+            "SetLock",
+            lua.create_function(|lua, v: Value| {
+                if let Some(u) = units(lua) {
+                    u.push_request(ClientRequest::FriendshipSetLock(FriendshipSetLock { locked: truthy(&v) }));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070e5d0: `SetPersonalIgnoreStrangersState(bIgnore)`. When the truth value differs from the flag
+        // (`+0x2a8`) and the account throttle lets it through, 0x039E goes out and the flag takes it. Returns the
+        // flag in force.
+        t.set(
+            "SetPersonalIgnoreStrangersState",
+            lua.create_function(|lua, v: Value| {
+                let want = truthy(&v);
+                let Some(u) = units(lua) else { return Ok(false) };
+                let current = u.friendships.borrow().personal.ignore_stranger_invites;
+                if want == current || !account_request_allowed(&u) {
+                    return Ok(current);
+                }
+                let m = FriendshipSetIgnoreStrangerInvites { ignore_strangers: want };
+                u.push_request(ClientRequest::FriendshipSetIgnoreStrangerInvites(m));
+                u.friendships.borrow_mut().personal.ignore_stranger_invites = want;
+                Ok(want)
+            })?,
+        )?;
+        // FUN_14070e370 / FUN_14070e400 / FUN_14070e450 -> FUN_1405de2e0: `SetAutoResponseMessages(strAway,
+        // strBusy)`, `SetAwayFromKeyboardMessage(strAway)`, `SetDoNotDisturbMessage(strBusy)` (module docs). A
+        // non-string reads as "".
+        t.set(
+            "SetAutoResponseMessages",
+            lua.create_function(|lua, (away, busy): (Value, Value)| {
+                let (away, busy) = (opt_string(lua, away), opt_string(lua, busy));
+                if let Some(u) = units(lua) {
+                    u.set_auto_responses(lua, Some(&away), Some(&busy));
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "SetAwayFromKeyboardMessage",
+            lua.create_function(|lua, away: Value| {
+                let away = opt_string(lua, away);
+                if let Some(u) = units(lua) {
+                    u.set_auto_responses(lua, Some(&away), None);
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "SetDoNotDisturbMessage",
+            lua.create_function(|lua, busy: Value| {
+                let busy = opt_string(lua, busy);
+                if let Some(u) = units(lua) {
+                    u.set_auto_responses(lua, None, Some(&busy));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070ea70 -> FUN_1405ded30: `AccountAddByEmail(strEmail[, strNote])`, the note "" unless given. After
+        // the account throttle: the email as text type 21 (else `FriendshipResult(nil, InvalidEmail)`), the note
+        // as type 22 (else `InvalidNote`) and through the word filter (else `ContainsProfanity`); then 0x0397.
+        t.set(
+            "AccountAddByEmail",
+            lua.create_function(|lua, (email, note): (Value, Value)| {
+                let email = opt_string(lua, email);
+                let note = string_or(lua, note, "");
+                let Some(u) = units(lua) else { return Ok(()) };
+                if !account_request_allowed(&u) {
+                    return Ok(());
+                }
+                let result = if !crate::user_text::is_valid_text(lua, &email, EMAIL_TEXT_TYPE) {
+                    RESULT_INVALID_EMAIL
+                } else if !crate::user_text::is_valid_text(lua, &note, INVITE_NOTE_TEXT_TYPE) {
+                    RESULT_INVALID_NOTE
+                } else if word_filter_hits(&note) {
+                    RESULT_CONTAINS_PROFANITY
+                } else {
+                    let m = FriendshipAccountAddByEmail { email: email.as_str().into(), note: note.as_str().into() };
+                    u.push_request(ClientRequest::FriendshipAccountAddByEmail(m));
+                    return Ok(());
+                };
+                friendship_result(&u, result);
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070eb50 -> FUN_1405dee20: `AccountAddByUpgrade(nId[, strNote])`, the note "" unless given. After the
+        // account throttle, the character friend with that nId (none sends nothing), the note as text type 22
+        // (else `InvalidNote`) and through the word filter (else `ContainsProfanity`); then 0x0398 with the entry's
+        // identity.
+        t.set(
+            "AccountAddByUpgrade",
+            lua.create_function(|lua, (v, note): (Value, Value)| {
+                let id = check_integer(lua, &v, 1)?;
+                let note = string_or(lua, note, "");
+                let Some(u) = units(lua) else { return Ok(()) };
+                if !account_request_allowed(&u) {
+                    return Ok(());
+                }
+                let target = u.friendships.borrow().friend(id).map(|f| f.character.clone());
+                let Some(target) = target else { return Ok(()) };
+                if !crate::user_text::is_valid_text(lua, &note, INVITE_NOTE_TEXT_TYPE) {
+                    friendship_result(&u, RESULT_INVALID_NOTE);
+                } else if word_filter_hits(&note) {
+                    friendship_result(&u, RESULT_CONTAINS_PROFANITY);
+                } else {
+                    let m = FriendshipAccountAddByUpgrade { target, note: note.as_str().into() };
+                    u.push_request(ClientRequest::FriendshipAccountAddByUpgrade(m));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070ec10 -> FUN_1405df020: `AccountInviteMarkSeen(nId)`. An account invite not yet seen (`+0x30`
+        // bit 0) is marked seen and 0x03A2 goes out with its uuid; anything else does nothing. No throttle.
+        t.set(
+            "AccountInviteMarkSeen",
+            lua.create_function(|lua, v: Value| {
+                let id = check_integer(lua, &v, 1)?;
+                let Some(u) = units(lua) else { return Ok(()) };
+                let uuid = {
+                    let mut f = u.friendships.borrow_mut();
+                    f.account_invites.iter_mut().find(|i| i.id == id).filter(|i| i.flags & 1 == 0).map(|i| {
+                        i.flags |= 1;
+                        i.uuid
+                    })
+                };
+                if let Some(invite_uuid) = uuid {
+                    let m = FriendshipAccountInviteMarkSeen { invite_uuid };
+                    u.push_request(ClientRequest::FriendshipAccountInviteMarkSeen(m));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070ef30 -> FUN_1405df280: `SetPublicDisplayName(strName)`. After the account throttle: the name as
+        // text type 18 (else `InvalidPublicDisplayName`) and through the word filter (else `NameUnavailable`);
+        // then 0x039B unless the presence 0x03A6 gave is 4.
+        t.set(
+            "SetPublicDisplayName",
+            lua.create_function(|lua, name: Value| {
+                let name = opt_string(lua, name);
+                let Some(u) = units(lua) else { return Ok(()) };
+                if !account_request_allowed(&u) {
+                    return Ok(());
+                }
+                if !crate::user_text::is_valid_text(lua, &name, DISPLAY_NAME_TEXT_TYPE) {
+                    friendship_result(&u, RESULT_INVALID_DISPLAY_NAME);
+                } else if word_filter_hits(&name) {
+                    friendship_result(&u, RESULT_NAME_UNAVAILABLE);
+                } else if u.friendships.borrow().personal.server_presence != PRESENCE_NO_PUBLIC_NOTE {
+                    let m = FriendshipSetPublicDisplayName { display_name: name.as_str().into() };
+                    u.push_request(ClientRequest::FriendshipSetPublicDisplayName(m));
+                }
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070ef80 -> FUN_1405df990: `SetFriendPrivateData(nId, strNote)`. An explicit nil note does nothing
+        // (an absent one reads as ""). The account friend with that nId (none does nothing), the note as text type
+        // 19 (else `InvalidNote`), then 0x039D with data type 2. No throttle.
+        t.set(
+            "SetFriendPrivateData",
+            lua.create_function(|lua, args: mlua::MultiValue| {
+                let mut args = args.into_iter();
+                let v = args.next().unwrap_or(Value::Nil);
+                let id = check_integer(lua, &v, 1)?;
+                let note = match args.next() {
+                    Some(Value::Nil) => return Ok(()),
+                    Some(note) => opt_string(lua, note),
+                    None => String::new(),
+                };
+                let Some(u) = units(lua) else { return Ok(()) };
+                let uuid = u.friendships.borrow().account(id).map(|a| a.uuid);
+                let Some(friend_uuid) = uuid else { return Ok(()) };
+                if !crate::user_text::is_valid_text(lua, &note, PRIVATE_NOTE_TEXT_TYPE) {
+                    friendship_result(&u, RESULT_INVALID_NOTE);
+                    return Ok(());
+                }
+                u.push_request(ClientRequest::FriendshipAccountSetPrivateData(FriendshipAccountSetPrivateData {
+                    friend_uuid,
+                    data_type: PRIVATE_DATA_NOTE,
+                    private_note: note.as_str().into(),
+                }));
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070f470: `VisitResidence(nId)`: 0x0531 with the character friend's identity (`+0xb8`) and every
+        // other field zero. An unknown nId fires `FriendshipResult(nil, 0)`.
+        t.set(
+            "VisitResidence",
+            lua.create_function(|lua, v: Value| {
+                let id = check_integer(lua, &v, 1)?;
+                let Some(u) = units(lua) else { return Ok(()) };
+                let who = u.friendships.borrow().friend(id).map(|f| (f.character.realm_id, f.character.character_id));
+                let Some((realm_id, character_id)) = who else {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                    return Ok(());
+                };
+                let m = VisitHousingResidence {
+                    character: CharacterIdentity { realm_id, character_id },
+                    ..Default::default()
+                };
+                u.push_request(ClientRequest::VisitHousingResidence(m));
+                Ok(())
+            })?,
+        )?;
+        // FUN_14070f530: `NeighborInvite(nId)`: 0x0512 with the character friend's identity and no name. An unknown
+        // nId fires `FriendshipResult(nil, 0)` and returns nothing. **PROVISIONAL:** after sending, the native
+        // returns 1 without pushing a value, so Lua gets the top of its stack: argument 1, returned here.
+        t.set(
+            "NeighborInvite",
+            lua.create_function(|lua, v: Value| {
+                let id = check_integer(lua, &v, 1)?;
+                let Some(u) = units(lua) else { return Ok(mlua::Variadic::new()) };
+                let who = u.friendships.borrow().friend(id).map(|f| (f.character.realm_id, f.character.character_id));
+                let Some((realm_id, character_id)) = who else {
+                    friendship_result(&u, RESULT_NOT_FOUND);
+                    return Ok(mlua::Variadic::new());
+                };
+                let m = InviteHousingNeighbor {
+                    character: CharacterIdentity { realm_id, character_id },
+                    name: "".into(),
+                };
+                u.push_request(ClientRequest::InviteHousingNeighbor(m));
+                Ok(mlua::Variadic::from_iter([v]))
             })?,
         )?;
         Ok(t)

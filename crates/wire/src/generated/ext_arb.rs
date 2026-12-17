@@ -1164,6 +1164,14 @@ impl Arb for CustomerSurveySendResult {
     }
 }
 
+impl Arb for FriendshipAccountAddByEmail {
+    fn arb(g: &mut Gen) -> Self {
+        let f_email = g.wstring();
+        let f_note = g.wstring();
+        Self { email: f_email, note: f_note }
+    }
+}
+
 impl Arb for FriendshipAccountAddByUpgrade {
     fn arb(g: &mut Gen) -> Self {
         let f_target = ItemCharacterIdentity::arb(g);
@@ -1190,11 +1198,34 @@ impl Arb for FriendshipAccountCharacterOffline {
     }
 }
 
+impl Arb for FriendshipSetPublicDisplayName {
+    fn arb(g: &mut Gen) -> Self {
+        let f_display_name = g.wstring();
+        Self { display_name: f_display_name }
+    }
+}
+
 impl Arb for FriendshipAccountDisplayNameUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_account_key = g.uint(32) as u32;
         let f_display_name = g.wstring();
         Self { account_key: f_account_key, display_name: f_display_name }
+    }
+}
+
+impl Arb for FriendshipAccountSetPrivateData {
+    fn arb(g: &mut Gen) -> Self {
+        let f_friend_uuid = g.uint(64);
+        let f_data_type = g.uint(32) as u32;
+        let f_private_note = g.wstring();
+        Self { friend_uuid: f_friend_uuid, data_type: f_data_type, private_note: f_private_note }
+    }
+}
+
+impl Arb for FriendshipSetIgnoreStrangerInvites {
+    fn arb(g: &mut Gen) -> Self {
+        let f_ignore_strangers = g.bool();
+        Self { ignore_strangers: f_ignore_strangers }
     }
 }
 
@@ -1220,6 +1251,13 @@ impl Arb for FriendshipAccountInviteRespond {
         let f_invite_uuid = g.uint(64);
         let f_accept = g.bool();
         Self { invite_uuid: f_invite_uuid, accept: f_accept }
+    }
+}
+
+impl Arb for FriendshipAccountInviteMarkSeen {
+    fn arb(g: &mut Gen) -> Self {
+        let f_invite_uuid = g.uint(64);
+        Self { invite_uuid: f_invite_uuid }
     }
 }
 
