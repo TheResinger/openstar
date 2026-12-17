@@ -23,10 +23,10 @@
 //! profiles (`ScientistAllGetScanBotProfiles`, `ScientistSetScanBotProfile`) are those the player has unlocked
 //! through those rewards (`FUN_1406f1910`); `SetScannerName` sends 0x068C.
 //!
-//! Not yet: `ExplorerApplyRelicSpell` (the explorer manager's relic spells, `DAT_140c65978 + 0xd0`) and the Settler
-//! hub natives (`GetSettlerHubValues`, `GetCurrentSettlerHubMission`, `GetCurrentSettlerInfrastructure`,
-//! `GetInfrastructureStatusForMission`), which need the settler hub manager (`DAT_140c65960`) and the world's
-//! settler regions (`FUN_1405744f0`, `world + 0x7150`).
+//! The Settler hub natives (`GetSettlerHubValues`, `GetCurrentSettlerHubMission`, `GetCurrentSettlerInfrastructure`,
+//! `GetInfrastructureStatusForMission`) and the hub and infrastructure state are in [`crate::settler_hub`].
+//!
+//! Not yet: `ExplorerApplyRelicSpell` (the explorer manager's relic spells, `DAT_140c65978 + 0xd0`).
 
 use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{
@@ -961,6 +961,17 @@ impl ApiModule for PlayerPathLib {
         t.set("GetCurrentEpisode", lua.create_function(|lua, ()| Ok(crate::path_episode::current_episode(lua)))?)?;
         // FUN_1406edaa0: `GetEpisodes([ePath])`, the path's episodes the player has under way.
         t.set("GetEpisodes", lua.create_function(crate::path_episode::episodes)?)?;
+        // FUN_1406ef8d0 / FUN_1406eff70 / FUN_1406effe0 / FUN_1406f0270: the Settler hubs (`crate::settler_hub`).
+        t.set("GetSettlerHubValues", lua.create_function(crate::settler_hub::settler_hub_values)?)?;
+        t.set("GetCurrentSettlerHubMission", lua.create_function(crate::settler_hub::current_settler_hub_mission)?)?;
+        t.set(
+            "GetCurrentSettlerInfrastructure",
+            lua.create_function(crate::settler_hub::current_settler_infrastructure)?,
+        )?;
+        t.set(
+            "GetInfrastructureStatusForMission",
+            lua.create_function(crate::settler_hub::infrastructure_status_for_mission)?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "PlayerPathLib")?;
         Ok(t)
     }

@@ -2797,7 +2797,85 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
     }
     path_locations(fs, &mut data);
     explorer_areas(fs, text, &mut data);
+    settler_tables(fs, text, &mut data);
     data
+}
+
+/// `PathSettlerHub.tbl`, `PathSettlerInfrastructure.tbl` and `PathSettlerImprovementGroup.tbl`: the settler hub
+/// manager's hubs, infrastructures and depots (`DAT_140c65960`, `FUN_1404931c0`; `openstar_lua::settler_hub`).
+fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
+    use openstar_lua::settler_hub::{SettlerHubRow, SettlerInfrastructureRow};
+    let path = "ClientData://DB/PathSettlerHub.tbl";
+    if let Some(t) = table(fs, path) {
+        let cols = [
+            "ID",
+            "maxAvenueEconomy",
+            "maxAvenueSecurity",
+            "maxAvenueQualityOfLife",
+            "localizedTextIdEconomy",
+            "localizedTextIdSecurity",
+            "localizedTextIdQualityOfLife",
+            "worldZoneId",
+            "flags",
+            "item2IdResource00",
+            "item2IdResource01",
+            "item2IdResource02",
+        ];
+        if let Some([id, m0, m1, m2, t0, t1, t2, zone, flags, r0, r1, r2]) = columns(&t, path, cols) {
+            for r in 0..t.row_count {
+                let row = SettlerHubRow {
+                    max_avenue: [t.u32(r, m0), t.u32(r, m1), t.u32(r, m2)],
+                    improvement: [text(t.u32(r, t0)), text(t.u32(r, t1)), text(t.u32(r, t2))],
+                    world_zone: t.u32(r, zone),
+                    flags: t.u32(r, flags),
+                    resources: [t.u32(r, r0), t.u32(r, r1), t.u32(r, r2)],
+                };
+                data.settler_hubs.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    let path = "ClientData://DB/PathSettlerInfrastructure.tbl";
+    if let Some(t) = table(fs, path) {
+        let cols = [
+            "ID",
+            "pathSettlerHubId00",
+            "pathSettlerHubId01",
+            "localizedTextIdObjective",
+            "worldZoneId",
+            "count",
+            "maxTime",
+            "creature2IdDepot",
+        ];
+        if let Some([id, h0, h1, objective, zone, count, max_time, depot]) = columns(&t, path, cols) {
+            for r in 0..t.row_count {
+                // Only rows with a count and a depot get an object.
+                if t.u32(r, count) == 0 || t.u32(r, depot) == 0 {
+                    continue;
+                }
+                data.settler_infrastructures.push(SettlerInfrastructureRow {
+                    id: t.u32(r, id),
+                    hubs: [t.u32(r, h0), t.u32(r, h1)],
+                    objective: text(t.u32(r, objective)),
+                    world_zone: t.u32(r, zone),
+                    count: t.u32(r, count),
+                    max_time: t.u32(r, max_time),
+                    depot: t.u32(r, depot),
+                });
+            }
+        }
+    }
+    let path = "ClientData://DB/PathSettlerImprovementGroup.tbl";
+    if let Some(t) = table(fs, path) {
+        let cols = ["pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot"];
+        if let Some([hub, flags, depot]) = columns(&t, path, cols) {
+            for r in 0..t.row_count {
+                let depot = t.u32(r, depot);
+                if depot != 0 && t.u32(r, flags) & 1 == 0 {
+                    data.settler_depots.entry(depot).or_insert(t.u32(r, hub));
+                }
+            }
+        }
+    }
 }
 
 /// `PathExplorerArea.tbl` and `PathExplorerNode.tbl`: the explorer node manager's areas (`DAT_140c65978 + 0x10`),

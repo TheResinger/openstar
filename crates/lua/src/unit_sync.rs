@@ -165,6 +165,9 @@ impl Units {
             AnyMessage::SoldierBuildCredits(m) => self.soldier_build_credits(m),
             AnyMessage::SoldierTowerBuilt(m) => self.soldier_tower_built(m),
             AnyMessage::SoldierHoldoutDeath(m) => self.soldier_holdout_death(m),
+            AnyMessage::SettlerHubValues(m) => self.settler_hub_values_received(m),
+            AnyMessage::SettlerInfrastructureUpdate(m) => self.settler_infrastructure_update(m),
+            AnyMessage::SettlerInfrastructureStarted(_) => self.settler_infrastructure_started(),
             AnyMessage::QuestInit(m) => self.quest_init(m),
             AnyMessage::QuestState(m) => {
                 self.quest_state_message(m);

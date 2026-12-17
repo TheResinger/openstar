@@ -81,6 +81,7 @@ pub mod guild;
 pub mod resource_conversion;
 pub mod reward_track;
 pub mod mail;
+pub mod settler_hub;
 pub mod soldier_event;
 mod stored;
 pub mod live_event;

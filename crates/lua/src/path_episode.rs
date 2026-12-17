@@ -135,6 +135,14 @@ pub struct PathData {
     /// progress bit, 0x00F3's `node_index`) is its place in that list. **PROVISIONAL**: the manager's builder was
     /// not read; the grouping by `pathExplorerAreaId` and the order by `ID` are what the columns imply.
     pub explorer_areas: HashMap<u32, Vec<ExplorerNodeRow>>,
+    /// The settler hub manager's hubs (`DAT_140c65960`, `PathSettlerHub.tbl` by `ID`, [`crate::settler_hub`]).
+    pub settler_hubs: BTreeMap<u32, crate::settler_hub::SettlerHubRow>,
+    /// The manager's infrastructures (`PathSettlerInfrastructure.tbl` rows with `count` and `creature2IdDepot`
+    /// nonzero), in table order.
+    pub settler_infrastructures: Vec<crate::settler_hub::SettlerInfrastructureRow>,
+    /// The manager's depots (`+0x88`): `PathSettlerImprovementGroup.tbl` `creature2IdDepot` to its
+    /// `pathSettlerHubId`, for the rows with a depot and without flag 1.
+    pub settler_depots: HashMap<u32, u32>,
 }
 
 /// A `PathExplorerNode.tbl` row.
@@ -321,7 +329,7 @@ impl Units {
     }
 
     /// The mission's record in the player's episode (`FUN_1403d7bc0`).
-    fn mission_record(&self, mission: u32) -> Option<MissionRecord> {
+    pub(crate) fn mission_record(&self, mission: u32) -> Option<MissionRecord> {
         let row = self.path_data.mission(mission)?;
         self.path_episodes.borrow().episodes.get(&row.episode)?.get(&mission).copied()
     }
@@ -674,7 +682,17 @@ impl Units {
                 }
             }
             0x12 => return not_built("the power map's PEMP component"),
-            0x15 => return not_built("the settler infrastructure manager (FUN_1403d2d60)"),
+            // Settler infrastructure: the infrastructure `objectId` (`FUN_1403d2d60`, none without it) points at
+            // the first location while inactive (`infra + 0x10` 0), else at the last three.
+            0x15 => {
+                if self.settler_infrastructure(row.object_id).is_some() {
+                    if self.settler_infrastructure_state(row.object_id).0 == 0 {
+                        push(&mut out, first);
+                    } else {
+                        rest.iter().for_each(|&l| push(&mut out, l));
+                    }
+                }
+            }
             1 => {}
             0x1c.. => {}
             // 8..=0xb, 0x11, 0x13, 0x16, 0x1a: all four.
@@ -823,7 +841,7 @@ fn episode_of(v: &Value) -> Option<u32> {
     ud.borrow::<LuaPathEpisode>().ok().map(|e| e.0)
 }
 
-fn mission_of(v: &Value) -> Option<u32> {
+pub(crate) fn mission_of(v: &Value) -> Option<u32> {
     let Value::UserData(ud) = v else { return None };
     ud.borrow::<LuaPathMission>().ok().map(|m| m.0)
 }
