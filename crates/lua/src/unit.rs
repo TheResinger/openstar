@@ -612,6 +612,8 @@ pub enum ClientRequest {
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
     QuestTrack(openstar_wire::QuestTrack),
+    /// 0x035A, from `Quest:Abandon` (`FUN_140665210`) and `QuestLib.AbandonAllPvPQuests` (`FUN_1405fd320`).
+    QuestAbandon(openstar_wire::QuestAbandon),
     /// 0x07ED, from `PetCustomization:SetFlairInSlot` / `ClearFlairInSlot` (`FUN_1403a9940`).
     PetSetFlairInSlot(openstar_wire::PetSetFlairInSlot),
     /// 0x0256, from `CostumesLib.SetCostumeIndex` (`FUN_1403b8dc0`).
