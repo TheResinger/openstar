@@ -38,7 +38,7 @@ impl DataConfig {
     }
 
     /// The directory to mount: `OPENSTAR_DATA_PATH` if set, then the
-    /// configured `data_path`, otherwise `<exe dir>/Patch` (falling back to
+    /// configured `data_path` (unless empty), otherwise `<exe dir>/Patch` (falling back to
     /// `./Patch` if the exe path is unknown). The variable lets a second machine
     /// (e.g. Linux next to the Windows install) point elsewhere without editing
     /// the checked-in config.
@@ -52,7 +52,8 @@ impl DataConfig {
         if let Some(path) = std::env::var_os("OPENSTAR_DATA_PATH") {
             return (PathBuf::from(path), "OPENSTAR_DATA_PATH");
         }
-        if let Some(path) = &self.data_path {
+        // An empty `data_path = ""` (the checked-in default) counts as unset.
+        if let Some(path) = self.data_path.as_deref().filter(|p| !p.trim().is_empty()) {
             return (PathBuf::from(path), "data_path in config/client.toml");
         }
         let dir = match std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
@@ -93,6 +94,12 @@ mod tests {
     fn defaults_to_patch_next_to_exe() {
         let cfg = DataConfig::default();
         assert!(cfg.data_path.is_none());
+        assert!(cfg.resolve_data_dir().ends_with(DEFAULT_DATA_DIR));
+    }
+
+    #[test]
+    fn empty_data_path_means_unset() {
+        let cfg: DataConfig = toml::from_str("data_path = \"\"").unwrap();
         assert!(cfg.resolve_data_dir().ends_with(DEFAULT_DATA_DIR));
     }
 }
