@@ -40,6 +40,7 @@ DONE = {
     0x07CC,  # RequestRewardRotationUpdate (GameLib.RequestRewardUpdate)
     0x0170,  # SetIgnoreDuelRequests (GameLib.SetIgnoreDuelRequests)
     0x0174,  # SetSpec (AbilityBook.SetCurrentSpec / NextSpec / PrevSpec)
+    0x017A,  # ActivateToggledSpell (AbilityBook.ActivateSpell)
     0x01A2,  # CommitAmpSpec (AbilityBook.CommitEldanAugmentationSpec)
     0x00E8,  # DuelAccept
     0x00E9,  # DuelDecline

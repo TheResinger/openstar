@@ -277,6 +277,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut costume_tables = openstar_lua::costume::CostumeTables::default();
     let mut pvp_rating_floors = fs.map(|fs| pvp_rating_floor_rows(fs, &|_| String::new())).unwrap_or_default();
     let mut communicator = openstar_lua::communicator::CommunicatorData::default();
+    let mut prerequisite_failures = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
     let mut dialog = fs.map(|fs| dialog_tables(fs, creature2.as_ref())).unwrap_or_default();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
@@ -335,6 +336,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 achievement_categories = achievement_category_rows(fs, &text);
                 costume_tables = costume_table_rows(fs, &text);
                 pvp_rating_floors = pvp_rating_floor_rows(fs, &text);
+                prerequisite_failures = prerequisite_failure_texts(fs, &text);
                 for id in achievements.iter().flat_map(|(_, r)| r.texts).filter(|&id| id != 0) {
                     achievement_texts.entry(id).or_insert_with(|| text(id));
                 }
@@ -449,6 +451,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 ..fs.map(public_event_tables).unwrap_or_default()
             })
             .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
+            .with_prerequisite_failure_texts(prerequisite_failures)
             .with_class_innates(fs.map(class_innates).unwrap_or_default())
             .with_costume_tables(costume_tables)
             .with_class_names(class_names)
@@ -830,6 +833,19 @@ fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
         })
         .unwrap_or_default();
     AmpTable::with_categories(rows, categories)
+}
+
+/// `Prerequisite.localizedTextIdFailure`'s text by `ID`, for the rows that have one (`strPrereqFailure`).
+fn prerequisite_failure_texts(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
+    let Some(t) = table(fs, PREREQUISITE) else { return HashMap::new() };
+    let Some([id, failure]) = columns(&t, PREREQUISITE, ["ID", "localizedTextIdFailure"]) else {
+        return HashMap::new();
+    };
+    (0..t.row_count)
+        .filter(|&r| t.u32(r, failure) != 0)
+        .map(|r| (t.u32(r, id), text(t.u32(r, failure))))
+        .filter(|(_, s)| !s.is_empty())
+        .collect()
 }
 
 /// `Prerequisite.tbl` by `ID`, for the prerequisite checker (`openstar_lua::prerequisite`).

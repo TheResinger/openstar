@@ -48,6 +48,19 @@ impl Units {
         self
     }
 
+    /// Sets the prerequisites' failure texts (`Prerequisite.localizedTextIdFailure`, row `+0x38`) by id.
+    pub fn with_prerequisite_failure_texts(mut self, texts: HashMap<u32, String>) -> Units {
+        self.prerequisite_failures = texts;
+        self
+    }
+
+    /// The failure text of prerequisite `id` (`FUN_1402259c0`, then `FUN_14034bdd0` on the row's `+0x38` when it is
+    /// non-zero); empty for an unknown row, a row without one, or with the texts not loaded. **PROVISIONAL**: the
+    /// row's `+0x38` is taken to be `localizedTextIdFailure`.
+    pub fn prerequisite_failure_text(&self, id: u32) -> &str {
+        self.prerequisite_failures.get(&id).map_or("", String::as_str)
+    }
+
     /// `FUN_1404a1ca0(checker, unit, id)` for the unit `unit`: `None` when it needs a condition not built here. An
     /// unknown id fails, as in the client.
     pub fn check_prerequisite(&self, unit: u32, id: u32) -> Option<bool> {
