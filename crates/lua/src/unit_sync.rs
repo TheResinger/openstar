@@ -165,6 +165,13 @@ impl Units {
             AnyMessage::SoldierBuildCredits(m) => self.soldier_build_credits(m),
             AnyMessage::SoldierTowerBuilt(m) => self.soldier_tower_built(m),
             AnyMessage::SoldierHoldoutDeath(m) => self.soldier_holdout_death(m),
+            AnyMessage::RewardRotationsUpdate(_)
+            | AnyMessage::RewardRotationGrantsSnapshot(_)
+            | AnyMessage::RewardRotationGrantAdd(_)
+            | AnyMessage::RewardRotationGrantUpdate(_)
+            | AnyMessage::RewardRotationGrantRemove(_) => {
+                self.apply_reward_rotation(msg);
+            }
             AnyMessage::SettlerHubValues(m) => self.settler_hub_values_received(m),
             AnyMessage::SettlerInfrastructureUpdate(m) => self.settler_infrastructure_update(m),
             AnyMessage::SettlerInfrastructureStarted(_) => self.settler_infrastructure_started(),

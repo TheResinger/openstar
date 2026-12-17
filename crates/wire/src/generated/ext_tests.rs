@@ -151,6 +151,16 @@ fn roundtrip_struct_generic_map_node_entry() {
 }
 
 #[test]
+fn roundtrip_struct_reward_rotation_grant() {
+    roundtrip_value(RewardRotationGrant::arb, None, |_: &RewardRotationGrant| 0, 0);
+}
+
+#[test]
+fn roundtrip_struct_reward_rotation_entry() {
+    roundtrip_value(RewardRotationEntry::arb, None, |_: &RewardRotationEntry| 0, 0);
+}
+
+#[test]
 fn roundtrip_struct_auction_filter_property_value() {
     roundtrip_value(AuctionFilterPropertyValue::arb, None, |_: &AuctionFilterPropertyValue| 0, 0);
 }
@@ -1423,6 +1433,31 @@ fn roundtrip_079a_pve_leaderboard_request() {
 #[test]
 fn roundtrip_07a5_player_level_up_broadcast_request() {
     roundtrip::<PlayerLevelUpBroadcastRequest>();
+}
+
+#[test]
+fn roundtrip_07c7_reward_rotation_grant_remove() {
+    roundtrip::<RewardRotationGrantRemove>();
+}
+
+#[test]
+fn roundtrip_07c8_reward_rotation_grants_snapshot() {
+    roundtrip::<RewardRotationGrantsSnapshot>();
+}
+
+#[test]
+fn roundtrip_07c9_reward_rotation_grant_update() {
+    roundtrip::<RewardRotationGrantUpdate>();
+}
+
+#[test]
+fn roundtrip_07ca_reward_rotations_update() {
+    roundtrip::<RewardRotationsUpdate>();
+}
+
+#[test]
+fn roundtrip_07cb_reward_rotation_grant_add() {
+    roundtrip::<RewardRotationGrantAdd>();
 }
 
 #[test]

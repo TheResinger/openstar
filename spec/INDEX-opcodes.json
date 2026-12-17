@@ -20893,10 +20893,10 @@
     {
       "opcode": 1991,
       "opcode_hex": "0x07C7",
-      "spec_name": "",
+      "spec_name": "RewardRotationGrantRemove",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 20,
       "size_fn": "",
@@ -20907,17 +20907,17 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x07C7-RewardRotationGrantRemove.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_1400a2040; inspect handler FUN_140636ac0"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1992,
       "opcode_hex": "0x07C8",
-      "spec_name": "",
+      "spec_name": "RewardRotationGrantsSnapshot",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 16,
       "size_fn": "",
@@ -20928,17 +20928,17 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x07C8-RewardRotationGrantsSnapshot.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_1400a1f80; inspect handler FUN_140636840"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1993,
       "opcode_hex": "0x07C9",
-      "spec_name": "",
+      "spec_name": "RewardRotationGrantUpdate",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 20,
       "size_fn": "",
@@ -20949,17 +20949,17 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x07C9-RewardRotationGrantUpdate.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_1400a2040; inspect handler FUN_1406369c0"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1994,
       "opcode_hex": "0x07CA",
-      "spec_name": "",
+      "spec_name": "RewardRotationsUpdate",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 16,
       "size_fn": "",
@@ -20969,18 +20969,21 @@
         "FUN_140636280"
       ],
       "world_senders": [],
-      "lua_bindings": [],
-      "spec_file": "",
+      "lua_bindings": [
+        "GetRewardRotation(2)",
+        "GetRewardRotations(2)"
+      ],
+      "spec_file": "protocol/0x07CA-RewardRotationsUpdate.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_1400a1e20; inspect handler FUN_140636280"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1995,
       "opcode_hex": "0x07CB",
-      "spec_name": "",
+      "spec_name": "RewardRotationGrantAdd",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 20,
       "size_fn": "",
@@ -20991,9 +20994,9 @@
       ],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x07CB-RewardRotationGrantAdd.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile read=FUN_1400a2040; inspect handler FUN_1406368d0"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1996,

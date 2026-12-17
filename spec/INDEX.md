@@ -9,11 +9,11 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **956** | **84.2%** (`verified`: 260, `derived`: 691, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 331, `S2C`: 625 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **862** | 90.2% of specs fully named |
+| Specified (`spec/protocol/0x*.md`) | **961** | **84.7%** (`verified`: 260, `derived`: 696, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 331, `S2C`: 630 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **867** | 90.2% of specs fully named |
 | Specs with remaining `[unproven]` / `unknown_` fields | **94** | listed below |
-| **Not yet specified** | **179** | **82** with a known world handler, sender or Lua binding; 97 other |
+| **Not yet specified** | **174** | **77** with a known world handler, sender or Lua binding; 97 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **36** | |
 
@@ -193,7 +193,7 @@ Total: **94** specified opcodes still have unproven or unknown fields.
 
 ## Unspecified Opcodes Roadmap
 
-### A. With a Known World Handler, Sender or Lua Binding (82)
+### A. With a Known World Handler, Sender or Lua Binding (77)
 
 The easiest to specify next: the client's world dispatcher case, sender call site and/or Lua API name is already known.
 
@@ -267,11 +267,6 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x0785` | `S2C` | 4 | `FUN_14007ab50` | `FUN_140578350` | - | - |
 | `0x078C` | `S2C` | 16 | `FUN_14007fef0` | `FUN_1403f42e0` | - | - |
 | `0x07B6` | `C2S` | 32 | `FUN_140080220` | - | `FUN_1403f42e0` | - |
-| `0x07C7` | `S2C` | 20 | `FUN_1400a2040` | `FUN_140636ac0` | - | - |
-| `0x07C8` | `S2C` | 16 | `FUN_1400a1f80` | `FUN_140636840` | - | - |
-| `0x07C9` | `S2C` | 20 | `FUN_1400a2040` | `FUN_1406369c0` | - | - |
-| `0x07CA` | `S2C` | 16 | `FUN_1400a1e20` | `FUN_140636280` | - | - |
-| `0x07CB` | `S2C` | 20 | `FUN_1400a2040` | `FUN_1406368d0` | - | - |
 | `0x07D0` | `S2C` | 4 | `FUN_14007a530` | `FUN_1404d1a40` | - | - |
 | `0x0832` | `S2C` | 4 | `FUN_14007ab50` | `FUN_1403cd550` | - | - |
 | `0x0892` | `S2C` | 4 | `FUN_14007ab50` | `FUN_1403d90d0` | - | - |

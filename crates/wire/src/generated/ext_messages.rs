@@ -9019,6 +9019,173 @@ impl Message for PlayerLevelUpBroadcastRequest {
     const DIRECTION: Direction = Direction::C2s;
 }
 
+/// 0x07C7 RewardRotationGrantRemove (S2C).
+///
+/// Spec: `spec/protocol/0x07C7-RewardRotationGrantRemove.md` (status derived).
+///
+/// Client functions: read `FUN_1400a2040`; handler `FUN_140636ac0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRotationGrantRemove {
+    /// (`FUN_1400a1ee0`; `granted_flags` is not read by the handler)
+    pub grant: RewardRotationGrant,
+}
+
+impl Wire for RewardRotationGrantRemove {
+    const MIN_BITS: usize = <RewardRotationGrant as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.grant.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_grant = RewardRotationGrant::decode(r)?;
+        Ok(Self { grant: f_grant })
+    }
+}
+
+impl Message for RewardRotationGrantRemove {
+    const OPCODE: u16 = 0x07C7;
+    const NAME: &'static str = "RewardRotationGrantRemove";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x07C8 RewardRotationGrantsSnapshot (S2C).
+///
+/// Spec: `spec/protocol/0x07C8-RewardRotationGrantsSnapshot.md` (status derived).
+///
+/// Client functions: read `FUN_1400a1f80`; handler `FUN_140636840`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRotationGrantsSnapshot {
+    /// (`*(+0x08)`, `FUN_1400a1ee0`)
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub grants: Vec<RewardRotationGrant>,
+}
+
+impl Wire for RewardRotationGrantsSnapshot {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.grants.len(), 32, "RewardRotationGrantsSnapshot.count")?;
+        for e in self.grants.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <RewardRotationGrant as Wire>::MIN_BITS, "RewardRotationGrantsSnapshot.count")?;
+        let mut f_grants = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_grants.push(RewardRotationGrant::decode(r)?); }
+        Ok(Self { grants: f_grants })
+    }
+}
+
+impl Message for RewardRotationGrantsSnapshot {
+    const OPCODE: u16 = 0x07C8;
+    const NAME: &'static str = "RewardRotationGrantsSnapshot";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x07C9 RewardRotationGrantUpdate (S2C).
+///
+/// Spec: `spec/protocol/0x07C9-RewardRotationGrantUpdate.md` (status derived).
+///
+/// Client functions: read `FUN_1400a2040`; handler `FUN_1406369c0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRotationGrantUpdate {
+    /// (`FUN_1400a1ee0`)
+    pub grant: RewardRotationGrant,
+}
+
+impl Wire for RewardRotationGrantUpdate {
+    const MIN_BITS: usize = <RewardRotationGrant as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.grant.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_grant = RewardRotationGrant::decode(r)?;
+        Ok(Self { grant: f_grant })
+    }
+}
+
+impl Message for RewardRotationGrantUpdate {
+    const OPCODE: u16 = 0x07C9;
+    const NAME: &'static str = "RewardRotationGrantUpdate";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x07CA RewardRotationsUpdate (S2C).
+///
+/// Spec: `spec/protocol/0x07CA-RewardRotationsUpdate.md` (status derived).
+///
+/// Client functions: read `FUN_1400a1e20`; handler `FUN_140636280`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRotationsUpdate {
+    /// (`*(+0x08)`, `FUN_1400a1d90`)
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub entries: Vec<RewardRotationEntry>,
+}
+
+impl Wire for RewardRotationsUpdate {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.entries.len(), 32, "RewardRotationsUpdate.count")?;
+        for e in self.entries.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <RewardRotationEntry as Wire>::MIN_BITS, "RewardRotationsUpdate.count")?;
+        let mut f_entries = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_entries.push(RewardRotationEntry::decode(r)?); }
+        Ok(Self { entries: f_entries })
+    }
+}
+
+impl Message for RewardRotationsUpdate {
+    const OPCODE: u16 = 0x07CA;
+    const NAME: &'static str = "RewardRotationsUpdate";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x07CB RewardRotationGrantAdd (S2C).
+///
+/// Spec: `spec/protocol/0x07CB-RewardRotationGrantAdd.md` (status derived).
+///
+/// Client functions: read `FUN_1400a2040`; handler `FUN_1406368d0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardRotationGrantAdd {
+    /// (`FUN_1400a1ee0`)
+    pub grant: RewardRotationGrant,
+}
+
+impl Wire for RewardRotationGrantAdd {
+    const MIN_BITS: usize = <RewardRotationGrant as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.grant.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_grant = RewardRotationGrant::decode(r)?;
+        Ok(Self { grant: f_grant })
+    }
+}
+
+impl Message for RewardRotationGrantAdd {
+    const OPCODE: u16 = 0x07CB;
+    const NAME: &'static str = "RewardRotationGrantAdd";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x07CC RequestRewardRotationUpdate (C2S).
 ///
 /// Spec: `spec/protocol/0x07CC-RequestRewardRotationUpdate.md` (status derived).

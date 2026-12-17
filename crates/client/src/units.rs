@@ -138,6 +138,12 @@ const REWARD_TRACK: &str = "ClientData://DB/RewardTrack.tbl";
 const CHALLENGE: &str = "ClientData://DB/Challenge.tbl";
 const CHALLENGE_TIER: &str = "ClientData://DB/ChallengeTier.tbl";
 const REWARD_TRACK_REWARDS: &str = "ClientData://DB/RewardTrackRewards.tbl";
+/// The reward rotation manager's tables (`crate::reward_rotation` in `openstar-lua`).
+const REWARD_ROTATION_CONTENT: &str = "ClientData://DB/RewardRotationContent.tbl";
+const REWARD_ROTATION_ITEM: &str = "ClientData://DB/RewardRotationItem.tbl";
+const REWARD_ROTATION_ESSENCE: &str = "ClientData://DB/RewardRotationEssence.tbl";
+const REWARD_ROTATION_MODIFIER: &str = "ClientData://DB/RewardRotationModifier.tbl";
+const MATCH_TYPE_REWARD_ROTATION_CONTENT: &str = "ClientData://DB/MatchTypeRewardRotationContent.tbl";
 const PATH_SOLDIER_ACTIVATE: &str = "ClientData://DB/PathSoldierActivate.tbl";
 const PATH_SCIENTIST_CREATURE_INFO: &str = "ClientData://DB/PathScientistCreatureInfo.tbl";
 const PATH_SCIENTIST_DATACUBE_DISCOVERY: &str = "ClientData://DB/PathScientistDatacubeDiscovery.tbl";
@@ -257,6 +263,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut property_rows = HashMap::new();
     let mut content_finder = openstar_lua::content_finder::ContentFinderData::default();
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
+    let mut reward_rotations = openstar_lua::reward_rotation::RewardRotationTables::default();
     let mut crafting = None;
     let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
@@ -313,6 +320,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 property_rows = unit_property_rows(fs, &text);
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
+                reward_rotations = reward_rotation_tables(fs, &text);
                 crafting = Some(crafting_tables(fs, &text));
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
@@ -408,6 +416,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 ..fs.map(static_reward_tables).unwrap_or_default()
             })
             .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
+            .with_reward_rotation_tables(reward_rotations)
             .with_challenge_tables(challenges)
             .with_crafting_tables(crafting.or_else(|| fs.map(|fs| crafting_tables(fs, &|_| String::new()))).unwrap_or_default())
             .with_datacube_tables(datacubes)
@@ -2115,6 +2124,101 @@ fn reward_track_tables(fs: &FileSystem) -> openstar_lua::reward_track::RewardTra
                 let raw: Vec<(u32, u32, u32)> =
                     (0..3).map(|i| (t.u32(r, c[i]), t.u32(r, c[3 + i]), t.u32(r, c[6 + i]))).collect();
                 out.add_reward(row, &raw);
+            }
+        }
+    }
+    out
+}
+
+/// The reward rotation tables and the content index `FUN_140635b60` builds: the `WorldZone.tbl`, `World.tbl`,
+/// `MatchTypeRewardRotationContent.tbl` and `PublicEvent.tbl` rows naming each `RewardRotationContent.tbl` id, in
+/// table order.
+fn reward_rotation_tables(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> openstar_lua::reward_rotation::RewardRotationTables {
+    use openstar_lua::reward_rotation::{EssenceRow, ItemRow, ModifierRow, RewardRotationTables};
+    let mut out = RewardRotationTables::default();
+    if let Some(t) = table(fs, REWARD_ROTATION_CONTENT) {
+        if let Some([id, kind]) = columns(&t, REWARD_ROTATION_CONTENT, ["ID", "contentTypeEnum"]) {
+            out.contents = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+        }
+    }
+    let limits = ["minPlayerLevel", "worldDifficultyFlags"];
+    if let Some(t) = table(fs, REWARD_ROTATION_ITEM) {
+        let names = ["ID", "rewardItemTypeEnum", "rewardItemObject", "count", "iconPath", limits[0], limits[1]];
+        if let Some([id, kind, object, count, icon, level, flags]) = columns(&t, REWARD_ROTATION_ITEM, names) {
+            for r in 0..t.row_count {
+                let row = ItemRow {
+                    kind: t.u32(r, kind),
+                    object: t.u32(r, object),
+                    count: t.u32(r, count),
+                    icon: t.str(r, icon),
+                    min_level: t.u32(r, level),
+                    difficulty_flags: t.u32(r, flags),
+                };
+                out.items.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, REWARD_ROTATION_ESSENCE) {
+        let names = ["ID", "accountCurrencyTypeId", limits[0], limits[1]];
+        if let Some([id, currency, level, flags]) = columns(&t, REWARD_ROTATION_ESSENCE, names) {
+            for r in 0..t.row_count {
+                let row = EssenceRow {
+                    currency: t.u32(r, currency),
+                    min_level: t.u32(r, level),
+                    difficulty_flags: t.u32(r, flags),
+                };
+                out.essences.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, REWARD_ROTATION_MODIFIER) {
+        let names = ["ID", "rewardPropertyId", "rewardPropertyData", "value", limits[0], limits[1]];
+        if let Some([id, property, data, value, level, flags]) = columns(&t, REWARD_ROTATION_MODIFIER, names) {
+            for r in 0..t.row_count {
+                let row = ModifierRow {
+                    property: t.u32(r, property),
+                    data: t.u32(r, data),
+                    value: t.f32(r, value),
+                    min_level: t.u32(r, level),
+                    difficulty_flags: t.u32(r, flags),
+                };
+                out.modifiers.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    let links = &mut out.links;
+    for (path, list) in [(WORLD_ZONE, 0), (WORLD, 1)] {
+        let Some(t) = table(fs, path) else { continue };
+        let Some([id, content, name]) = columns(&t, path, ["ID", "rewardRotationContentId", "localizedTextIdName"])
+        else {
+            continue;
+        };
+        for r in (0..t.row_count).filter(|&r| t.u32(r, content) != 0) {
+            let l = links.entry(t.u32(r, content)).or_default();
+            let entry = (t.u32(r, id), text(t.u32(r, name)));
+            if list == 0 { l.zones.push(entry) } else { l.worlds.push(entry) }
+        }
+    }
+    if let Some(t) = table(fs, MATCH_TYPE_REWARD_ROTATION_CONTENT) {
+        let names = ["matchTypeEnum", "rewardRotationContentIdRandomNormal", "rewardRotationContentIdRandomVeteran"];
+        if let Some([kind, normal, veteran]) = columns(&t, MATCH_TYPE_REWARD_ROTATION_CONTENT, names) {
+            for r in 0..t.row_count {
+                if t.u32(r, normal) != 0 {
+                    links.entry(t.u32(r, normal)).or_default().normal_match_types.push(t.u32(r, kind));
+                }
+                if t.u32(r, veteran) != 0 {
+                    links.entry(t.u32(r, veteran)).or_default().veteran_match_types.push(t.u32(r, kind));
+                }
+            }
+        }
+    }
+    if let Some(t) = table(fs, PUBLIC_EVENT) {
+        if let Some([id, content]) = columns(&t, PUBLIC_EVENT, ["ID", "rewardRotationContentId"]) {
+            for r in (0..t.row_count).filter(|&r| t.u32(r, content) != 0) {
+                links.entry(t.u32(r, content)).or_default().public_events.push(t.u32(r, id));
             }
         }
     }

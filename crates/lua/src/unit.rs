@@ -299,6 +299,10 @@ pub struct Units {
     pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
     /// The reward rotation manager's send limits per content type (`DAT_140c65c20 + 0x150`).
     pub(crate) reward_send_limits: RefCell<[crate::reward_rotation::SendLimit; crate::reward_rotation::CONTENT_TYPES]>,
+    /// The reward rotation tables and content index (`crate::reward_rotation`).
+    pub(crate) reward_rotation_tables: crate::reward_rotation::RewardRotationTables,
+    /// The bonus reward rotations, refresh times and grants (`DAT_140c65c20`, `crate::reward_rotation`).
+    pub(crate) reward_rotations: RefCell<crate::reward_rotation::RewardRotations>,
     /// `BindPoint.tbl` rows' names by ID, and the player's bind point (`world + 0x1694`) (`recall`).
     pub(crate) bind_points: HashMap<u32, String>,
     pub(crate) bind_point: Cell<u32>,
@@ -792,6 +796,8 @@ impl Units {
             level_up_unlock_types: None,
             level_up_state: RefCell::default(),
             reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
+            reward_rotation_tables: Default::default(),
+            reward_rotations: RefCell::default(),
             bind_points: HashMap::new(),
             bind_point: Cell::new(0),
             character_flags: Cell::new(0),
