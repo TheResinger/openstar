@@ -18,6 +18,10 @@ use crate::module::ApiModule;
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
 /// The entitlement that lifts the credit and type-2 caps of `CurrencyCap` (`FUN_1403b59f0`).
+/// GameFormula 0x942: `dataint0` / `dataint01` are the two salvage key item ids (`FUN_140708ea0`).
+const SALVAGE_KEY_FORMULA: u32 = 2370;
+/// The inventory locations `FUN_140708ea0` counts the keys in (`FUN_1403ac840`).
+const SALVAGE_KEY_MASK: u32 = 0x707;
 const CURRENCY_CAP_ENTITLEMENT: u32 = 14;
 /// `GameFormula` rows of the credit and type-2 caps without it.
 const CREDIT_CAP_FORMULA: u32 = 1115;
@@ -370,6 +374,28 @@ impl ApiModule for GameLib {
             })?,
         )?;
         crate::reward_property::add_reward_property_natives(lua, &t)?;
+        crate::privilege::add_privilege_natives(lua, &t)?;
+        crate::dye::add_dye_natives(lua, &t)?;
+        crate::target_marker::add_target_marker_natives(lua, &t)?;
+        crate::relationship::add_relationship_natives(lua, &t)?;
+        // 0x140700c30 -> FUN_1403a8420: the player's stun time left in ms ([`Units::stun_time_remaining_ms`]).
+        t.set(
+            "GetCCStateStunTimeRemaining",
+            lua.create_function(|lua, ()| Ok(units(lua).map_or(0.0, |u| f64::from(u.stun_time_remaining_ms()))))?,
+        )?;
+        // 0x140708ea0: the salvage keys the player holds: `FUN_1403ac840(world + 0xa0, 0x707, id)` for the two item
+        // ids of GameFormula 2370 (`dataint01`, then `dataint0`), summed. PROVISIONAL: the client reads the formula
+        // once and caches the ids; here it is read on each call.
+        t.set(
+            "SalvageKeyCount",
+            lua.create_function(|lua, ()| {
+                Ok(units(lua).map_or(0.0, |u| {
+                    let f = u.formulas();
+                    let (a, b) = (f.int(SALVAGE_KEY_FORMULA, 1, 0), f.int(SALVAGE_KEY_FORMULA, 0, 0));
+                    f64::from(u.item_count(SALVAGE_KEY_MASK, a) + u.item_count(SALVAGE_KEY_MASK, b))
+                }))
+            })?,
+        )?;
         crate::bug_report::add_bug_report_natives(lua, &t)?;
         crate::tutorial::add_tutorial_natives(lua, &t)?;
         crate::shortcut::add_shortcut_natives(lua, &t)?;

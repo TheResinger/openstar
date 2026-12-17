@@ -69,6 +69,7 @@ const ELDAN_AUGMENTATION_CATEGORY: &str = "ClientData://DB/EldanAugmentationCate
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
 const DYE_COLOR_RAMP: &str = "ClientData://DB/DyeColorRamp.tbl";
+const TARGET_MARKER: &str = "ClientData://DB/TargetMarker.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const PREREQUISITE: &str = "ClientData://DB/Prerequisite.tbl";
 const ENTITLEMENT: &str = "ClientData://DB/Entitlement.tbl";
@@ -421,6 +422,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_ticket_tables(ticket_tables)
             .with_guild_tables(guild_tables)
             .with_housing_tables(housing_tables)
+            .with_target_markers(fs.map(target_markers).unwrap_or_default())
     });
     let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
@@ -794,20 +796,24 @@ fn class_names(fs: &FileSystem) -> HashMap<u32, openstar_lua::player_info::Class
     (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect()
 }
 
-/// `DyeColorRamp.tbl` (`ID`, `localizedTextIdName`, `rampIndex`, `costMultiplier`, `componentMapEnum`) and
+/// `DyeColorRamp.tbl` (`ID`, `localizedTextIdName`, `rampIndex`, `costMultiplier`, `componentMapEnum`, `flags`,
+/// `prerequisiteId`) and
 /// `ItemDisplay.tbl`'s `dyeChannelFlags` by `ID`, for `Game.Costume` (`openstar_lua::costume`).
 fn costume_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::costume::CostumeTables {
     use openstar_lua::costume::{CostumeTables, DyeRampRow};
     let mut ramps = HashMap::new();
     if let Some(t) = table(fs, DYE_COLOR_RAMP) {
-        let cols = ["ID", "localizedTextIdName", "rampIndex", "costMultiplier", "componentMapEnum"];
-        if let Some([id, name, index, cost, map]) = columns(&t, DYE_COLOR_RAMP, cols) {
+        let cols =
+            ["ID", "localizedTextIdName", "rampIndex", "costMultiplier", "componentMapEnum", "flags", "prerequisiteId"];
+        if let Some([id, name, index, cost, map, flags, prerequisite]) = columns(&t, DYE_COLOR_RAMP, cols) {
             for r in 0..t.row_count {
                 let row = DyeRampRow {
                     name: text(t.u32(r, name)),
                     ramp_index: t.u32(r, index),
                     cost_multiplier: t.f32(r, cost),
                     component_map: t.u32(r, map),
+                    flags: t.u32(r, flags),
+                    prerequisite: t.u32(r, prerequisite),
                 };
                 ramps.insert(t.u32(r, id), row);
             }
@@ -824,6 +830,15 @@ fn costume_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
 
 /// `Class.tbl`'s innate ability tiers and `mechanic` by `ID`, for `GameLib.GetClassInnateAbilitySpells`,
 /// `IsSpellSurgeActive` and `IsOverdriveActive`.
+/// `TargetMarker.tbl`'s ids and icons, in table order, for `GameLib`'s target marker natives.
+fn target_markers(fs: &FileSystem) -> Vec<openstar_lua::target_marker::TargetMarkerRow> {
+    let Some(t) = table(fs, TARGET_MARKER) else { return Vec::new() };
+    let Some([id, icon]) = columns(&t, TARGET_MARKER, ["ID", "iconPath"]) else { return Vec::new() };
+    (0..t.row_count)
+        .map(|r| openstar_lua::target_marker::TargetMarkerRow { id: t.u32(r, id), icon: t.str(r, icon) })
+        .collect()
+}
+
 fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInnate> {
     let Some(t) = table(fs, CLASS) else { return HashMap::new() };
     let Some(c) = columns(

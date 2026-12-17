@@ -259,3 +259,27 @@ fn alternate_target() {
     let v = rt.eval("t", "return me:GetAlternateTarget() == nil").unwrap();
     assert_eq!(format!("{:?}", v[0]), "Boolean(true)");
 }
+
+#[test]
+fn the_players_stun_time_is_its_first_stun_effects_timer() {
+    let units = store();
+    assert_eq!(units.stun_time_remaining_ms(), 0);
+    // A stun on another unit does not count.
+    units.set_clock(1000);
+    for m in go_with_effect(20, MOB, 80, 3000) {
+        units.apply(&m);
+    }
+    units.apply(&cc_set(MOB, 0, 80));
+    assert_eq!(units.stun_time_remaining_ms(), 0);
+    for m in go_with_effect(21, PLAYER, 81, 4000) {
+        units.apply(&m);
+    }
+    // Another state is not a stun.
+    units.apply(&cc_set(PLAYER, 2, 81));
+    assert_eq!(units.stun_time_remaining_ms(), 0);
+    units.apply(&cc_set(PLAYER, 0, 81));
+    units.set_clock(2500);
+    assert_eq!(units.stun_time_remaining_ms(), 2500);
+    units.set_clock(9000);
+    assert_eq!(units.stun_time_remaining_ms(), 0);
+}

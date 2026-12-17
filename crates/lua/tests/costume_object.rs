@@ -48,6 +48,7 @@ fn tables() -> CostumeTables {
         ramp_index,
         cost_multiplier,
         component_map,
+        ..DyeRampRow::default()
     };
     let ramps = HashMap::from([
         (2, ramp("Red", 1, 0.5, 1)),
@@ -277,4 +278,84 @@ fn the_save_result_fires_scope_index_result() {
     assert!(units.apply(&AnyMessage::CostumeSaveResult(m)));
     rt.fire_unit_events();
     assert_eq!(eval(&rt, "return seen"), r#"String("1 2 5")"#);
+}
+
+/// `GameLib.GetKnownDyes` (`FUN_1406f8f90`) and `GameLib.GetDyeCost` (`FUN_1406f96c0`).
+mod gamelib_dyes {
+    use super::*;
+    use openstar_lua::generic_unlock::{GenericUnlockEntryRow, GenericUnlocks};
+    use openstar_lua::openstar_wire::CharacterGenericUnlockList;
+    use openstar_lua::{GameInfo, GameLib, LuaUnit};
+
+    /// Ramps 2 (listed), 3 (listed but behind prerequisite 99, which is not in the table), 4 (not listed) and 50
+    /// (listed, not unlocked); the unlock entries 10..12 give type 1 objects 2, 3 and 4, and entry 13 object 50.
+    fn runtime() -> (LuaRuntime, Rc<Units>) {
+        let ramp = |name: &str, ramp_index, cost_multiplier, flags, prerequisite| DyeRampRow {
+            name: name.into(),
+            ramp_index,
+            cost_multiplier,
+            component_map: 1,
+            flags,
+            prerequisite,
+        };
+        let ramps = HashMap::from([
+            (2, ramp("Red", 1, 0.5, 2, 0)),
+            (3, ramp("Blue", 2, 1.0, 3, 99)),
+            (4, ramp("Green", 3, 0.25, 1, 0)),
+            (50, ramp("Hair", 4, 1.0, 2, 0)),
+        ]);
+        let tables = CostumeTables::new(ramps, HashMap::from([(500, 0b011), (501, 0b111)]));
+        let entry = |id, unlock_object| GenericUnlockEntryRow { id, unlock_type: 1, unlock_object, ..Default::default() };
+        let unlocks = GenericUnlocks::new(vec![entry(10, 2), entry(11, 3), entry(12, 4), entry(13, 50)], vec![], HashMap::new());
+        let data = items();
+        let units = Rc::new(Units::new(formulas()).with_costume_tables(tables).with_generic_unlocks(unlocks));
+        units.set_costume_items(&data);
+        let m = RegisterWorldUnit {
+            unit_id: PLAYER,
+            kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+            ..Default::default()
+        };
+        units.apply(&AnyMessage::RegisterWorldUnit(m));
+        units.set_player(Some(PLAYER));
+        units.update(PLAYER, |u| u.level = 20);
+        units.apply(&item(1, CHEST, 0, 0, 0));
+        units.apply(&item(2, LEGS, 0, 1, 0));
+        units.apply(&AnyMessage::CharacterGenericUnlockList(CharacterGenericUnlockList { entry_ids: vec![10, 11, 12] }));
+        let mut rt = LuaRuntime::new().unwrap();
+        rt.attach_units(Rc::clone(&units));
+        rt.attach_items(Rc::new(data));
+        rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+        rt.eval("t", "GameLib = require 'GameLib'").unwrap();
+        rt.lua().globals().set("me", LuaUnit(PLAYER)).unwrap();
+        rt.eval(
+            "t",
+            "for _, i in ipairs(me:GetEquippedItems()) do if i:GetItemId() == 10 then Chest = i else Legs = i end end",
+        )
+        .unwrap();
+        (rt, units)
+    }
+
+    #[test]
+    fn known_dyes_are_the_listed_unlocked_ramps() {
+        let (rt, _units) = runtime();
+        let list = "local s = '' for _, d in ipairs(GameLib.GetKnownDyes()) do \
+            s = s .. d.nId .. ':' .. d.strName .. ':' .. d.nRampIndex .. ' ' end return s";
+        assert_eq!(eval(&rt, list), r#"String("2:Red:1 ")"#);
+    }
+
+    #[test]
+    fn the_dye_cost_adds_each_dyed_channel_on_each_item() {
+        let (rt, _units) = runtime();
+        // Level 20: 2^((20 - 10) / 10) = 2. The chest dyes channels 0 and 1, the legs all three; both are slot 1/2
+        // items (multiplier 1.0).
+        // Chest: 100 * 0.5 * 2 + 200 * 1.0 * 2 = 500.
+        assert_eq!(eval(&rt, "return GameLib.GetDyeCost(Chest, 2, 3, 4):GetAmount()"), "Integer(500)");
+        // Both: 500 + legs 100 + 400 + 300 * 0.25 * 2 = 1150.
+        assert_eq!(eval(&rt, "return GameLib.GetDyeCost({Chest, Legs}, 2, 3, 4):GetAmount()"), "Integer(1150)");
+        assert_eq!(eval(&rt, "return GameLib.GetDyeCost({Legs}, 0, 0, 4):GetAmount()"), "Integer(150)");
+        // Errors: no item, an unknown dye, a dye that is not a number.
+        assert!(rt.eval("t", "GameLib.GetDyeCost({}, 0, 0, 0)").is_err());
+        assert!(rt.eval("t", "GameLib.GetDyeCost(Chest, 7, 0, 0)").is_err());
+        assert!(rt.eval("t", "GameLib.GetDyeCost(Chest, 'x', 0, 0)").is_err());
+    }
 }

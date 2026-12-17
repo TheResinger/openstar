@@ -123,3 +123,27 @@ fn the_reward_property_lists_values_and_names() {
     );
     assert_eq!(eval("return #A.GetStaticRewardPropertiesForTier(0)"), "Integer(0)");
 }
+
+#[test]
+fn the_xp_bonus_is_a_modifier_of_owner_type_3_on_the_xp_multiplier() {
+    use openstar_lua::openstar_wire::RewardPropertyModifier;
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval("t", "GameLib = require 'GameLib'").unwrap();
+    let has = |rt: &LuaRuntime| format!("{:?}", rt.eval("t", "return GameLib.HasXPBonus()").unwrap());
+    assert_eq!(has(&rt), "MultiValue([Boolean(false)])");
+    let modifier = |owner_type| RewardPropertyModifier { owner_type, value_type: 0, ..Default::default() };
+    let with = |modifiers| RewardPropertyEntry { property_id: 1, value_type: 0, value: 1.5f32.to_bits(), modifiers, ..Default::default() };
+    units.apply(&AnyMessage::RewardProperties(RewardProperties { entries: vec![with(vec![modifier(2)])] }));
+    assert_eq!(has(&rt), "MultiValue([Boolean(false)])");
+    units.apply(&AnyMessage::RewardProperties(RewardProperties { entries: vec![with(vec![modifier(2), modifier(3)])] }));
+    assert_eq!(has(&rt), "MultiValue([Boolean(true)])");
+    // The bonus data table is never filled: `{ [0] = {} }`.
+    assert_eq!(
+        format!("{:?}", rt.eval("t", "local t = GameLib.GetXpBonusData(2) return type(t[0]), next(t[0]), #t").unwrap()),
+        r#"MultiValue([String("table"), Nil, Integer(0)])"#
+    );
+    assert!(rt.eval("t", "GameLib.GetXpBonusData('x')").is_err());
+}

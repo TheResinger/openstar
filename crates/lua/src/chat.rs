@@ -707,7 +707,7 @@ fn got(v: &Value) -> &'static str {
 }
 
 /// `luaL_checkinteger` (`FUN_140056d60`): a number, or a string that converts to one, truncated.
-fn check_integer(v: &Value, arg: usize, name: &str) -> mlua::Result<i64> {
+pub(crate) fn check_integer(v: &Value, arg: usize, name: &str) -> mlua::Result<i64> {
     let n = match v {
         Value::Integer(i) => return Ok(*i),
         Value::Number(n) => Some(*n),
@@ -720,7 +720,7 @@ fn check_integer(v: &Value, arg: usize, name: &str) -> mlua::Result<i64> {
 }
 
 /// `luaL_checkstring`: a string, or a number as Lua formats it.
-fn check_string(lua: &Lua, v: Value, arg: usize, name: &str) -> mlua::Result<String> {
+pub(crate) fn check_string(lua: &Lua, v: Value, arg: usize, name: &str) -> mlua::Result<String> {
     match v {
         Value::String(s) => Ok(s.to_string_lossy()),
         Value::Integer(_) | Value::Number(_) => {

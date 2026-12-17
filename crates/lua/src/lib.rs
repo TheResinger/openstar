@@ -136,6 +136,10 @@ pub mod reward_property;
 pub mod loot;
 pub mod game_exit;
 pub mod daily_login;
+pub mod privilege;
+pub mod target_marker;
+pub mod dye;
+pub mod relationship;
 pub mod xp;
 
 pub use addon::{AddonSource, Toc};

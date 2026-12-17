@@ -176,6 +176,27 @@ impl Units {
         0
     }
 
+    /// `FUN_1403a8420` (`GameLib.GetCCStateStunTimeRemaining`): the ms left on the local player's first Stun (state
+    /// 0) entry. Its effect is looked for among the player's effects (`unit + 0x15d0` / `+0x15d8`) by the entry's
+    /// cast (`+0x18`, against the effect's cast `+0x50 -> +0x5c`) and instance (`+0x1c`, against `+0x64`), a zero in
+    /// the entry matching any; the first match's timer (`+0xc0`, `FUN_140195f70`) gives the time, 0 when it is
+    /// unarmed (`+0xd0`) or no effect matches. Unlike `FUN_14045e3d0` ([`Units::cc_time_remaining_ms`]) only the
+    /// first entry is tried. **PROVISIONAL**: the timer as there, the effect's `duration_ms` from its arrival.
+    pub fn stun_time_remaining_ms(&self) -> u32 {
+        let Some(unit) = self.player() else { return 0 };
+        let Some(u) = self.get(unit) else { return 0 };
+        let Some(entry) = u.cc.iter().find(|e| e.state == 0).copied() else { return 0 };
+        let clock = self.clock();
+        let casts = self.casts.borrow();
+        let effect = casts
+            .values()
+            .filter(|c| entry.casting_id == 0 || c.casting_id == entry.casting_id)
+            .flat_map(|c| &c.targets)
+            .filter(|t| t.unit == unit)
+            .find_map(|t| t.effects.iter().find(|e| entry.instance_id == 0 || e.instance_id == entry.instance_id));
+        effect.map_or(0, |e| e.duration_ms.saturating_sub(clock.wrapping_sub(e.started_ms)))
+    }
+
     /// FUN_14055c0f0: only for the unit the local player targets. Its own target is pinned first; the wire's
     /// entries follow up to the first empty one, at most five in all.
     fn threat_list(&self, unit: u32, ids: &[u32; 5], values: &[u32; 5]) {
