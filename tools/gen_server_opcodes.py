@@ -39,6 +39,7 @@ DONE = {
     0x057C,  # LeavePendingRemovalInstance (GameLib.LeavePendingRemovalInstance)
     0x07CC,  # RequestRewardRotationUpdate (GameLib.RequestRewardUpdate)
     0x0170,  # SetIgnoreDuelRequests (GameLib.SetIgnoreDuelRequests)
+    0x0174,  # SetSpec (AbilityBook.SetCurrentSpec / NextSpec / PrevSpec)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
