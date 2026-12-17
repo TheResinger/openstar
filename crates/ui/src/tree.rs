@@ -197,6 +197,14 @@ pub struct Window {
     /// Left, top, right, bottom.
     pub anchor_points: [f32; 4],
     pub anchor_offsets: [f32; 4],
+    /// The named anchor each edge follows instead of its point (a form's
+    /// `TAnchorPoint="OptionsListBtm"`, [`parse_anchor_point`]), looked up in
+    /// the parent's [`Self::anchor_registry`].
+    pub anchor_names: [Option<String>; 4],
+    /// The named anchors this window's children define: name to the child
+    /// and edge (0 left .. 3 bottom) that controls it (the window's
+    /// `+0x1e8` registry, filled by `*EdgeControlsAnchor`, FUN_1400f6b10).
+    pub anchor_registry: HashMap<String, (WindowId, usize)>,
     pub original_points: [f32; 4],
     pub original_offsets: [f32; 4],
     pub relative_to_client: bool,
@@ -289,6 +297,8 @@ impl Window {
             stratum: 0,
             anchor_points: [0.0; 4],
             anchor_offsets: [0.0; 4],
+            anchor_names: [None, None, None, None],
+            anchor_registry: HashMap::new(),
             original_points: [0.0; 4],
             original_offsets: [0.0; 4],
             relative_to_client: true,
@@ -438,6 +448,9 @@ pub struct WindowTree {
     /// again, and its ancestors' content extents updated.
     dirty: Vec<WindowId>,
     layout_pass: u32,
+    /// The named anchors top-level windows define (the system's `+0xa58`
+    /// registry): name to the window and edge that controls it.
+    root_anchors: HashMap<String, (WindowId, usize)>,
 }
 
 impl Default for WindowTree {
@@ -488,6 +501,7 @@ impl WindowTree {
             dirty_all: true,
             dirty: Vec::new(),
             layout_pass: 0,
+            root_anchors: HashMap::new(),
         }
     }
 
@@ -722,7 +736,114 @@ impl WindowTree {
         for child in &node.children {
             self.create_form(child, Parent::Window(id), handler, res);
         }
+        // After its children, as FUN_1400f6b10 does: each
+        // `*EdgeControlsAnchor` makes this edge the controller of the named
+        // anchor in the parent's registry (the last one set wins).
+        for (edge, key) in EDGE_CONTROLS_ANCHOR.iter().enumerate() {
+            if let Some(name) = node.attr(key).filter(|n| !n.is_empty()) {
+                self.set_anchor_controller(id, name, edge);
+            }
+        }
         id
+    }
+
+    /// Make `edge` (0 left .. 3 bottom) of `id` the controller of the named
+    /// anchor `name` in its parent's registry (`FUN_14014e670` finds or
+    /// creates it, `FUN_14014e190` sets the controller).
+    pub fn set_anchor_controller(&mut self, id: WindowId, name: &str, edge: usize) {
+        let Some(w) = self.get(id) else { return };
+        let registry = match w.parent {
+            Some(p) => &mut self.slot_mut(p).anchor_registry,
+            None => &mut self.root_anchors,
+        };
+        registry.insert(name.to_owned(), (id, edge));
+        self.mark(id);
+    }
+
+    /// The live window and edge controlling the anchor `name` that a child
+    /// of `parent` (a top-level window when `None`) follows.
+    fn anchor_controller(&self, parent: Option<WindowId>, name: &str) -> Option<(WindowId, usize)> {
+        let registry = match parent {
+            Some(p) => &self.get(p)?.anchor_registry,
+            None => &self.root_anchors,
+        };
+        registry.get(name).copied().filter(|(c, _)| self.contains(*c))
+    }
+
+    /// `siblings` in layout order: each window after the windows controlling
+    /// the named anchors it follows. The client computes a named edge from
+    /// its controller's rect on demand (`FUN_14014e200`); placing the
+    /// controllers first gives the same rects.
+    fn layout_order(&self, parent: Option<WindowId>, siblings: &[WindowId]) -> Vec<WindowId> {
+        if siblings.iter().all(|c| self.get(*c).is_none_or(|w| w.anchor_names.iter().all(Option::is_none))) {
+            return siblings.to_vec();
+        }
+        let mut out = Vec::with_capacity(siblings.len());
+        let mut state: HashMap<WindowId, bool> = HashMap::new();
+        for &c in siblings {
+            self.order_visit(parent, c, siblings, &mut state, &mut out);
+        }
+        out
+    }
+
+    fn order_visit(
+        &self,
+        parent: Option<WindowId>,
+        id: WindowId,
+        siblings: &[WindowId],
+        state: &mut HashMap<WindowId, bool>,
+        out: &mut Vec<WindowId>,
+    ) {
+        // false: in progress (a cycle is placed in sibling order), true: placed.
+        if state.contains_key(&id) {
+            return;
+        }
+        state.insert(id, false);
+        if let Some(w) = self.get(id) {
+            for name in w.anchor_names.iter().flatten() {
+                if let Some((c, _)) = self.anchor_controller(parent, name).filter(|(c, _)| *c != id && siblings.contains(c)) {
+                    self.order_visit(parent, c, siblings, state, out);
+                }
+            }
+        }
+        state.insert(id, true);
+        out.push(id);
+    }
+
+    /// The siblings whose named edges follow an anchor `id` controls, and
+    /// theirs in turn: they move when `id` does.
+    fn anchor_dependents(&self, id: WindowId) -> Vec<WindowId> {
+        let mut out = Vec::new();
+        let mut queue = vec![id];
+        while let Some(c) = queue.pop() {
+            let Some(w) = self.get(c) else { continue };
+            let parent = w.parent;
+            let registry = match parent {
+                Some(p) => match self.get(p) {
+                    Some(pw) => &pw.anchor_registry,
+                    None => continue,
+                },
+                None => &self.root_anchors,
+            };
+            let names: Vec<&String> = registry.iter().filter(|(_, (ctl, _))| *ctl == c).map(|(n, _)| n).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let siblings = match parent {
+                Some(p) => self.get(p).map(|pw| pw.children.clone()).unwrap_or_default(),
+                None => self.roots(),
+            };
+            for s in siblings {
+                if s == id || out.contains(&s) {
+                    continue;
+                }
+                if self.get(s).is_some_and(|sw| sw.anchor_names.iter().flatten().any(|n| names.contains(&n))) {
+                    out.push(s);
+                    queue.push(s);
+                }
+            }
+        }
+        out
     }
 
     /// Destroy a window and its descendants. Returns every destroyed id
@@ -906,7 +1027,8 @@ impl WindowTree {
         if self.dirty_all {
             self.dirty_all = false;
             let screen = self.screen;
-            for r in self.roots() {
+            let roots = self.roots();
+            for r in self.layout_order(None, &roots) {
                 self.layout_window(r, screen, screen, (0.0, 0.0), res);
             }
             return;
@@ -921,6 +1043,9 @@ impl WindowTree {
                 continue;
             }
             self.layout_subtree(id, res);
+            for d in self.anchor_dependents(id) {
+                self.layout_subtree(d, res);
+            }
             let mut child = id;
             while let Some(p) = self.get(child).and_then(|w| w.parent) {
                 if self.update_extent(p) {
@@ -1004,7 +1129,34 @@ impl WindowTree {
         } else {
             parent_rect
         };
-        let rect = anchor_rect(base, w.anchor_points, w.anchor_offsets).translate(-scroll.0, -scroll.1);
+        let mut rect = anchor_rect(base, w.anchor_points, w.anchor_offsets).translate(-scroll.0, -scroll.1);
+        // A named edge starts from its controller's edge, in the parent's
+        // coordinates (`FUN_14014e200`), instead of `point × size`; with no
+        // live controller the anchor's own position is 0, as `anchor_rect`
+        // gives for the point 0 a named edge has.
+        if w.anchor_names.iter().any(Option::is_some) {
+            let names = w.anchor_names.clone();
+            let offsets = w.anchor_offsets;
+            let parent = w.parent;
+            for (edge, name) in names.iter().enumerate() {
+                let Some((ctl, ctl_edge)) = name.as_deref().and_then(|n| self.anchor_controller(parent, n)) else {
+                    continue;
+                };
+                let Some(cr) = self.get(ctl).map(|c| c.rect) else { continue };
+                let local = match ctl_edge {
+                    0 => cr.left - parent_rect.left,
+                    1 => cr.top - parent_rect.top,
+                    2 => cr.right - parent_rect.left,
+                    _ => cr.bottom - parent_rect.top,
+                };
+                match edge {
+                    0 => rect.left = base.left + local + offsets[0] - scroll.0,
+                    1 => rect.top = base.top + local + offsets[1] - scroll.1,
+                    2 => rect.right = base.left + local + offsets[2] - scroll.0,
+                    _ => rect.bottom = base.top + local + offsets[3] - scroll.1,
+                }
+            }
+        }
         let margins = if w.border {
             res.templates
                 .get(&w.template)
@@ -1022,7 +1174,7 @@ impl WindowTree {
         w.client = client;
 
         let mut extent: (f32, f32) = (0.0, 0.0);
-        for c in children {
+        for c in self.layout_order(Some(id), &children) {
             self.layout_window(c, rect, client, child_scroll, res);
             if let Some(cw) = self.get(c).filter(|cw| cw.shown) {
                 extent.0 = extent.0.max(cw.rect.right + child_scroll.0 - client.left);
@@ -1037,7 +1189,7 @@ impl WindowTree {
         if w.vscroll > max_v {
             w.vscroll = max_v;
             let (children, child_scroll) = (w.children.clone(), (w.hscroll, w.vscroll));
-            for c in children {
+            for c in self.layout_order(Some(id), &children) {
                 self.layout_window(c, rect, client, child_scroll, res);
             }
         }
@@ -1172,6 +1324,25 @@ impl WindowTree {
     }
 }
 
+/// The attributes naming the anchor each edge controls (left, top, right,
+/// bottom), read by FUN_1400f6b10.
+const EDGE_CONTROLS_ANCHOR: [&str; 4] =
+    ["LeftEdgeControlsAnchor", "TopEdgeControlsAnchor", "RightEdgeControlsAnchor", "BottomEdgeControlsAnchor"];
+
+/// An `*AnchorPoint` attribute as the form loader reads it (FUN_1400d45e0):
+/// a value starting with a digit, `+`, `-` or `.` (or an empty one) is the
+/// point, `%f` (0 if it does not parse); `SELF` (world-fixed windows) is
+/// point 0; anything else names an anchor in the parent's registry and the
+/// point is 0.
+pub fn parse_anchor_point(v: &str) -> (f32, Option<String>) {
+    match v.chars().next() {
+        None => (0.0, None),
+        Some(c) if c.is_ascii_digit() || matches!(c, '+' | '-' | '.') => (v.trim().parse().unwrap_or(0.0), None),
+        Some(_) if v == "SELF" => (0.0, None),
+        Some(_) => (0.0, Some(v.to_owned())),
+    }
+}
+
 /// `edge = base edge + point × base size + offset` for each edge.
 pub fn anchor_rect(base: Rect, points: [f32; 4], offsets: [f32; 4]) -> Rect {
     let (w, h) = (base.width(), base.height());
@@ -1201,12 +1372,11 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
 
     let class = lua_class(&node.class);
     let mut w = Window::new(class, &node.name);
-    w.anchor_points = [
-        num("LAnchorPoint"),
-        num("TAnchorPoint"),
-        num("RAnchorPoint"),
-        num("BAnchorPoint"),
-    ];
+    for (i, key) in ["LAnchorPoint", "TAnchorPoint", "RAnchorPoint", "BAnchorPoint"].iter().enumerate() {
+        let (point, name) = parse_anchor_point(a(key).unwrap_or(""));
+        w.anchor_points[i] = point;
+        w.anchor_names[i] = name;
+    }
     w.anchor_offsets = [
         num("LAnchorOffset"),
         num("TAnchorOffset"),
@@ -1413,6 +1583,53 @@ mod tests {
         assert_eq!(tree.get(frame).unwrap().rect, Rect::new(12.0, 12.0, 408.0, 85.0));
         assert_eq!(tree.get(m).unwrap().rect, Rect::new(17.0, 12.0, 403.0, 12.0));
         assert!(tree.find_child(c, "Container").is_none());
+    }
+
+    /// The Options screen's left column (OptionsForms.xml): `ConfigureList`
+    /// starts at the bottom edge of `OptionsList`, which publishes it as the
+    /// anchor `OptionsListBtm`. The dependent comes first in the form.
+    const NAMED_ANCHORS: &str = r#"<Forms>
+    <Form Class="Window" Name="Dialog" LAnchorPoint="0" LAnchorOffset="100" TAnchorPoint="0" TAnchorOffset="50" RAnchorPoint="0" RAnchorOffset="600" BAnchorPoint="0" BAnchorOffset="550">
+        <Control Class="Window" Name="ConfigureList" LAnchorPoint="0" LAnchorOffset="3" TAnchorPoint="OptionsListBtm" TAnchorOffset="4" RAnchorPoint="0" RAnchorOffset="227" BAnchorPoint="1" BAnchorOffset="-160"/>
+        <Control Class="Window" Name="OptionsList" LAnchorPoint="0" LAnchorOffset="-2" TAnchorPoint="0" TAnchorOffset="69" RAnchorPoint="0" RAnchorOffset="228" BAnchorPoint="0" BAnchorOffset="326" BottomEdgeControlsAnchor="OptionsListBtm"/>
+    </Form>
+</Forms>"#;
+
+    #[test]
+    fn anchor_points_parse_numbers_and_names() {
+        assert_eq!(parse_anchor_point("0.5"), (0.5, None));
+        assert_eq!(parse_anchor_point("-1"), (-1.0, None));
+        assert_eq!(parse_anchor_point(".25"), (0.25, None));
+        assert_eq!(parse_anchor_point(""), (0.0, None));
+        assert_eq!(parse_anchor_point("SELF"), (0.0, None));
+        assert_eq!(parse_anchor_point("OptionsListBtm"), (0.0, Some("OptionsListBtm".to_owned())));
+    }
+
+    #[test]
+    fn named_anchors_follow_their_controlling_edge() {
+        let res = UiResources::empty();
+        let doc = FormDoc::parse(NAMED_ANCHORS).unwrap();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(1000.0, 800.0);
+        let d = tree.create_form(&doc.form("Dialog").unwrap(), Parent::Default, None, &res);
+        let list = tree.find_child(d, "OptionsList").unwrap();
+        let conf = tree.find_child(d, "ConfigureList").unwrap();
+        tree.layout(&res);
+        assert_eq!(tree.get(list).unwrap().rect, Rect::new(98.0, 119.0, 328.0, 376.0));
+        // The top is OptionsList's bottom (326 in the dialog) plus its own offset.
+        assert_eq!(tree.get(conf).unwrap().rect, Rect::new(103.0, 380.0, 327.0, 390.0));
+        assert_eq!(tree.get(conf).unwrap().anchor_points[1], 0.0);
+
+        // Moving the controller moves the dependent edge on the next layout.
+        tree.get_mut(list).unwrap().anchor_offsets[3] = 200.0;
+        tree.layout(&res);
+        assert_eq!(tree.get(conf).unwrap().rect.top, 50.0 + 200.0 + 4.0);
+
+        // With the controller gone the anchor sits at 0 in the dialog.
+        tree.destroy(list);
+        tree.mark_dirty();
+        tree.layout(&res);
+        assert_eq!(tree.get(conf).unwrap().rect.top, 54.0);
     }
 
     #[test]

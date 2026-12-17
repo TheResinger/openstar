@@ -2,6 +2,9 @@
 //! (FUN_140042520 from the startup routine), shared by the window client ([`crate::lua_host`]) and headless mode.
 //! It acts on the in-game UI of the moment, which [`OptionsUi::attach_world`] names, and is opened by the in-game
 //! `InvokeOptionsScreen` (the stock `InterfaceMenuList` calls it).
+//!
+//! Debug switch: `OPENSTAR_OPTIONS_SCRIPT=<file.lua>` runs a Lua file in the screen's environment each time it
+//! opens (attributed to `DebugScript`), e.g. to pick a page for a capture.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -92,6 +95,16 @@ impl OptionsUi {
     /// Open the screen as `InvokeOptionsScreen` does (FUN_140016560): link it and fire `OpenOptions`.
     pub fn open(&self) {
         options::open(&self.runtime, "OpenOptions");
+        if let Ok(path) = std::env::var("OPENSTAR_OPTIONS_SCRIPT") {
+            match std::fs::read(&path) {
+                Ok(src) => {
+                    if let Err(e) = self.runtime.exec("DebugScript", &path, &src) {
+                        log::warn!(target: "lua", "Options script {path}: {e}");
+                    }
+                }
+                Err(e) => log::warn!(target: "lua", "cannot read Options script {path}: {e}"),
+            }
+        }
     }
 
     /// Close the screen (FUN_140016480).

@@ -336,8 +336,9 @@ All of it is listed in `docs/lua_api_catalogue.md`.
    are not built. With the client's console variables (`cvars.rs`, below)
    Options.lua loads and opens without errors. **Not yet**: the exit manager
    (camp, exit), the store and Fortunes; nothing acts on the video, sound and
-   control settings it changes. In the window client the Combat page's panels
-   still overlap, and the in-game windows under the screen show through.
+   control settings it changes. Its pages stack their panels with named
+   anchors (`openstar-ui` `tree.rs`, `parse_anchor_point`), as most stock forms
+   do.
 
 ## 4. Event dispatch
 
