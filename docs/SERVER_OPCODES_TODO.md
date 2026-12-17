@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 70 implemented, 4 partial, 312 to do (of 386 client → server opcodes; 334 have a spec file).
+**Coverage:** 78 implemented, 4 partial, 304 to do (of 386 client → server opcodes; 334 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -64,7 +64,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [~] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (14/38 done)
+## Combat, spells and abilities  (15/38 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -91,7 +91,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0170` | SetIgnoreDuelRequests | `C2S` | `derived` | [`0x0170-SetIgnoreDuelRequests.md`](../spec/protocol/0x0170-SetIgnoreDuelRequests.md) |
 | [x] | `0x0173` | TogglePvpFlags | `C2S` | `derived` | [`0x0173-TogglePvpFlags.md`](../spec/protocol/0x0173-TogglePvpFlags.md) |
 | [x] | `0x0174` | SetSpec | `C2S` | `verified` | [`0x0174-SetSpec.md`](../spec/protocol/0x0174-SetSpec.md) |
-| [ ] | `0x017A` | ActivateToggledSpell | `C2S` | `derived` | [`0x017A-ActivateToggledSpell.md`](../spec/protocol/0x017A-ActivateToggledSpell.md) |
+| [x] | `0x017A` | ActivateToggledSpell | `C2S` | `derived` | [`0x017A-ActivateToggledSpell.md`](../spec/protocol/0x017A-ActivateToggledSpell.md) |
 | [x] | `0x0185` | TargetUnitChanged | `C2S` | `verified` | [`0x0185-TargetUnitChanged.md`](../spec/protocol/0x0185-TargetUnitChanged.md) |
 | [x] | `0x01A2` | CommitAmpSpec | `C2S` | `verified` | [`0x01A2-CommitAmpSpec.md`](../spec/protocol/0x01A2-CommitAmpSpec.md) |
 | [ ] | `0x0249` | SetCombatLogDisableFlags | `C2S` | `derived` | [`0x0249-SetCombatLogDisableFlags.md`](../spec/protocol/0x0249-SetCombatLogDisableFlags.md) |
@@ -164,7 +164,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x090F` | CostumeUnlockItemFromInventory | `C2S` | `derived` | [`0x090F-CostumeUnlockItemFromInventory.md`](../spec/protocol/0x090F-CostumeUnlockItemFromInventory.md) |
 | [ ] | `0x0943` | ItemUseRequest | `C2S` | `verified` | [`0x0943-ItemUseRequest.md`](../spec/protocol/0x0943-ItemUseRequest.md) |
 
-## Quests, paths, challenges and events  (4/37 done)
+## Quests, paths, challenges and events  (5/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -176,7 +176,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0105` | GalacticArchiveSetViewed | `C2S` | `derived` | [`0x0105-GalacticArchiveSetViewed.md`](../spec/protocol/0x0105-GalacticArchiveSetViewed.md) |
 | [ ] | `0x015F` | PathMessage015F | `C2S` | `verified` | [`0x015F-PathMessage015F.md`](../spec/protocol/0x015F-PathMessage015F.md) |
 | [ ] | `0x0180` | PathMessage0180 | `C2S` | `verified` | [`0x0180-PathMessage0180.md`](../spec/protocol/0x0180-PathMessage0180.md) |
-| [ ] | `0x035A` | QuestAbandon | `C2S` | `verified` | [`0x035A-QuestAbandon.md`](../spec/protocol/0x035A-QuestAbandon.md) |
+| [x] | `0x035A` | QuestAbandon | `C2S` | `verified` | [`0x035A-QuestAbandon.md`](../spec/protocol/0x035A-QuestAbandon.md) |
 | [ ] | `0x035B` | QuestAccept | `C2S` | `verified` | [`0x035B-QuestAccept.md`](../spec/protocol/0x035B-QuestAccept.md) |
 | [ ] | `0x035D` | QuestComplete | `C2S` | `verified` | [`0x035D-QuestComplete.md`](../spec/protocol/0x035D-QuestComplete.md) |
 | [ ] | `0x035E` | QuestIgnore | `C2S` | `verified` | [`0x035E-QuestIgnore.md`](../spec/protocol/0x035E-QuestIgnore.md) |
@@ -206,13 +206,13 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](../spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](../spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 
-## Chat and social  (20/67 done)
+## Chat and social  (22/67 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [x] | `0x00B8` | FriendshipSetLock | `C2S` | `derived` | [`0x00B8-FriendshipSetLock.md`](../spec/protocol/0x00B8-FriendshipSetLock.md) |
 | [x] | `0x010C` | ShowGuildHolomark | `C2S` | `derived` | [`0x010C-ShowGuildHolomark.md`](../spec/protocol/0x010C-ShowGuildHolomark.md) |
-| [ ] | `0x011E` | MailDeleteRequest | `C2S` | `derived` | [`0x011E-MailDeleteRequest.md`](../spec/protocol/0x011E-MailDeleteRequest.md) |
+| [x] | `0x011E` | MailDeleteRequest | `C2S` | `derived` | [`0x011E-MailDeleteRequest.md`](../spec/protocol/0x011E-MailDeleteRequest.md) |
 | [ ] | `0x0122` | MailMarkReadRequest | `C2S` | `derived` | [`0x0122-MailMarkReadRequest.md`](../spec/protocol/0x0122-MailMarkReadRequest.md) |
 | [ ] | `0x0123` | MailPayCoDRequest | `C2S` | `derived` | [`0x0123-MailPayCoDRequest.md`](../spec/protocol/0x0123-MailPayCoDRequest.md) |
 | [ ] | `0x0124` | MailReturnRequest | `C2S` | `derived` | [`0x0124-MailReturnRequest.md`](../spec/protocol/0x0124-MailReturnRequest.md) |
@@ -273,12 +273,12 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x06D1` | SubmitSupportTicket | `C2S` | `derived` | [`0x06D1-SubmitSupportTicket.md`](../spec/protocol/0x06D1-SubmitSupportTicket.md) |
 | [ ] | `0x071B` | RandomRollRequest | `C2S` | `derived` | [`0x071B-RandomRollRequest.md`](../spec/protocol/0x071B-RandomRollRequest.md) |
 | [ ] | `0x078E` | SetCharacterTitle | `C2S` | `derived` | [`0x078E-SetCharacterTitle.md`](../spec/protocol/0x078E-SetCharacterTitle.md) |
-| [ ] | `0x0830` | ReportBug | `C2S` | `derived` | [`0x0830-ReportBug.md`](../spec/protocol/0x0830-ReportBug.md) |
+| [x] | `0x0830` | ReportBug | `C2S` | `derived` | [`0x0830-ReportBug.md`](../spec/protocol/0x0830-ReportBug.md) |
 | [ ] | `0x0831` | SupportStuck | `C2S` | `verified` | [`0x0831-SupportStuck.md`](../spec/protocol/0x0831-SupportStuck.md) |
 | [ ] | `0x0833` | SubmitSuggestion | `C2S` | `derived` | [`0x0833-SubmitSuggestion.md`](../spec/protocol/0x0833-SubmitSuggestion.md) |
 | [ ] | `0x0959` | WhoRequest | `C2S` | `derived` | [`0x0959-WhoRequest.md`](../spec/protocol/0x0959-WhoRequest.md) |
 
-## Groups, matching and instances  (5/37 done)
+## Groups, matching and instances  (9/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -309,10 +309,10 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x05D3` | MatchVoteSurrenderInitiate | `C2S` | `derived` | [`0x05D3-MatchVoteSurrenderInitiate.md`](../spec/protocol/0x05D3-MatchVoteSurrenderInitiate.md) |
 | [ ] | `0x05D5` | LookForMatchReplacements | `C2S` | `verified` | [`0x05D5-LookForMatchReplacements.md`](../spec/protocol/0x05D5-LookForMatchReplacements.md) |
 | [ ] | `0x05DA` | LeaveGame | `C2S` | `verified` | [`0x05DA-LeaveGame.md`](../spec/protocol/0x05DA-LeaveGame.md) |
-| [ ] | `0x05EF` | QueueForMatch | `C2S` | `derived` | [`0x05EF-QueueForMatch.md`](../spec/protocol/0x05EF-QueueForMatch.md) |
-| [ ] | `0x05F3` | QueuePartyForMatch | `C2S` | `derived` | [`0x05F3-QueuePartyForMatch.md`](../spec/protocol/0x05F3-QueuePartyForMatch.md) |
-| [ ] | `0x05F8` | QueueRandomMatch | `C2S` | `derived` | [`0x05F8-QueueRandomMatch.md`](../spec/protocol/0x05F8-QueueRandomMatch.md) |
-| [ ] | `0x05F9` | QueueRandomPartyMatch | `C2S` | `derived` | [`0x05F9-QueueRandomPartyMatch.md`](../spec/protocol/0x05F9-QueueRandomPartyMatch.md) |
+| [x] | `0x05EF` | QueueForMatch | `C2S` | `derived` | [`0x05EF-QueueForMatch.md`](../spec/protocol/0x05EF-QueueForMatch.md) |
+| [x] | `0x05F3` | QueuePartyForMatch | `C2S` | `derived` | [`0x05F3-QueuePartyForMatch.md`](../spec/protocol/0x05F3-QueuePartyForMatch.md) |
+| [x] | `0x05F8` | QueueRandomMatch | `C2S` | `derived` | [`0x05F8-QueueRandomMatch.md`](../spec/protocol/0x05F8-QueueRandomMatch.md) |
+| [x] | `0x05F9` | QueueRandomPartyMatch | `C2S` | `derived` | [`0x05F9-QueueRandomPartyMatch.md`](../spec/protocol/0x05F9-QueueRandomPartyMatch.md) |
 | [ ] | `0x0602` | StopLookingForMatchReplacements | `C2S` | `verified` | [`0x0602-StopLookingForMatchReplacements.md`](../spec/protocol/0x0602-StopLookingForMatchReplacements.md) |
 | [ ] | `0x0606` | TransferIntoMatch | `C2S` | `verified` | [`0x0606-TransferIntoMatch.md`](../spec/protocol/0x0606-TransferIntoMatch.md) |
 | [ ] | `0x0719` | RaidInfoRequest | `C2S` | `derived` | [`0x0719-RaidInfoRequest.md`](../spec/protocol/0x0719-RaidInfoRequest.md) |
