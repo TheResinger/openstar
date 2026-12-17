@@ -44,6 +44,7 @@ fn map(id: u32, game_type_id: u32) -> MatchingGameMapRow {
         world_id: 1000 + id,
         recommended_item_level: 0,
         prerequisite_id: 0,
+        ..Default::default()
     }
 }
 

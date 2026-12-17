@@ -155,3 +155,85 @@ fn achievements_for_a_category_and_under_it() {
     assert_eq!(ids("11, true"), r#"MultiValue([String("1,3")])"#);
     assert_eq!(ids("1, true, true"), r#"MultiValue([String("2")])"#);
 }
+
+#[test]
+fn guild_points_and_category_parents() {
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_achievement_categories(vec![category(1, "General", 0), category(10, "Zones", 1)]),
+    );
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AchievementsLib).unwrap();
+    let ask = |e: &str| format!("{:?}", rt.eval("t", &format!("A = require 'AchievementsLib' return {e}")).unwrap());
+    // A category's parent (0 at the top), nil without a row.
+    assert_eq!(
+        ask("A.GetCategoryParent(10), A.GetCategoryParent(1), A.GetCategoryParent(99), A.GetCategoryParent()"),
+        "MultiValue([Integer(1), Integer(0), Nil, Nil])"
+    );
+    assert_eq!(ask("A.GetGuildAchievementPoints()"), "MultiValue([Integer(0)])");
+}
+
+#[test]
+fn the_category_of_a_matching_game() {
+    use openstar_lua::content_finder::{ContentFinderData, MatchEntry, MatchingGameMapRow, MatchingGameTypeRow};
+    let map = |id, game_type_id, achievement_category| MatchingGameMapRow {
+        id,
+        game_type_id,
+        achievement_category,
+        ..Default::default()
+    };
+    let dungeon = MatchingGameTypeRow { id: 7, match_type: 1, ..Default::default() };
+    let mut data = ContentFinderData { maps: vec![map(1, 7, 0), map(2, 7, 999), map(3, 7, 71), map(4, 7, 72)], ..Default::default() };
+    data.types.insert(7, dungeon.clone());
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([])).with_content_finder(data).with_achievement_categories(vec![
+            category(0x41, "Dungeons", 0),
+            category(0x16b, "Other", 0),
+            category(71, "Stormtalon", 0x41),
+            category(72, "Kel Voreth", 0x41),
+        ]),
+    );
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AchievementsLib).unwrap();
+    let entry = |match_type, map: Option<MatchingGameMapRow>, game_type: Option<MatchingGameTypeRow>| MatchEntry {
+        match_type,
+        veteran: 0,
+        max_prime_level: 0,
+        map,
+        game_type,
+    };
+    let g = rt.lua().globals();
+    g.set("Random", entry(1, None, None)).unwrap();
+    g.set("RandomOther", entry(3, None, None)).unwrap();
+    g.set("Map", entry(1, Some(map(4, 7, 72)), Some(dungeon.clone()))).unwrap();
+    g.set("NoCategory", entry(1, Some(map(1, 7, 0)), Some(dungeon.clone()))).unwrap();
+    g.set("Missing", entry(1, Some(map(2, 7, 999)), Some(dungeon.clone()))).unwrap();
+    g.set("TypeOnly", entry(1, None, Some(dungeon))).unwrap();
+    let ask = |e: &str| {
+        format!(
+            "{:?}",
+            rt.eval(
+                "t",
+                &format!(
+                    "A = require 'AchievementsLib' local t = A.GetCategoryForMatchingGame({e}) \
+                     if type(t) ~= 'table' then return tostring(t) end \
+                     return tostring(t.nCategoryId) .. '/' .. tostring(t.strCategoryName)"
+                )
+            )
+            .unwrap()
+        )
+    };
+    // A random queue goes by its MatchType; one the switch does not name falls back to 363.
+    assert_eq!(ask("Random"), r#"MultiValue([String("65/Dungeons")])"#);
+    assert_eq!(ask("RandomOther"), r#"MultiValue([String("363/Other")])"#);
+    // A map's own category; an empty table for none; nil for an id without a row.
+    assert_eq!(ask("Map"), r#"MultiValue([String("72/Kel Voreth")])"#);
+    assert_eq!(ask("NoCategory"), r#"MultiValue([String("nil/nil")])"#);
+    assert_eq!(ask("Missing"), r#"MultiValue([String("nil")])"#);
+    // A game type without a map: the first map of that type whose category has a row.
+    assert_eq!(ask("TypeOnly"), r#"MultiValue([String("71/Stormtalon")])"#);
+    // Not an entry.
+    assert_eq!(ask("{}"), r#"MultiValue([String("nil")])"#);
+}
