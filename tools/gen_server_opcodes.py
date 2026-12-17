@@ -40,6 +40,28 @@ DONE = {
     0x07CC,  # RequestRewardRotationUpdate (GameLib.RequestRewardUpdate)
     0x0170,  # SetIgnoreDuelRequests (GameLib.SetIgnoreDuelRequests)
     0x0174,  # SetSpec (AbilityBook.SetCurrentSpec / NextSpec / PrevSpec)
+    0x00E8,  # DuelAccept
+    0x00E9,  # DuelDecline
+    0x00EA,  # DuelForfeit
+    0x00EC,  # DuelInitiate
+    0x016F,  # SetClassInnateAbilityIndex
+    0x0173,  # TogglePvpFlags
+    0x0799,  # PvpLeaderboardRequest
+    0x00B5,  # LootMasterAssign
+    0x015D,  # LootRollChoice
+    0x0400,  # ConfirmPartialUnlockRequest
+    0x042E,  # GroupSetLootRules
+    0x082F,  # SummonVanityPet
+    0x0105,  # GalacticArchiveSetViewed
+    0x0364,  # QuestTrack
+    0x03B4,  # FriendshipAddByName
+    0x03BC,  # FriendshipInviteRespond
+    0x03C1,  # FriendshipRemoveByIdentity
+    0x0481,  # GuildCreate
+    0x0490,  # GuildInviteRespond
+    0x0416,  # GroupInvite
+    0x0570,  # KeyBindingSetRequest
+    0x0571,  # SetCurrentInputKeySet
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
