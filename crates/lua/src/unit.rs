@@ -662,6 +662,8 @@ pub enum ClientRequest {
     ChallengeAction(openstar_wire::ChallengeActionRequest),
     /// 0x0151, from `AbilityBook.RespecEldanAugmentations` (`FUN_140749330` -> `FUN_1403d1610`).
     RespecAmps(openstar_wire::RespecAmps),
+    /// C2S 0x0174 (`AbilityBook.SetCurrentSpec` / `NextSpec` / `PrevSpec`).
+    SetSpec(openstar_wire::SetSpec),
     /// 0x00B1, from `ActionSetLib.RequestActionSetChanges` (`FUN_1407580e0` -> `FUN_1403bb480`).
     RequestActionSetChanges(openstar_wire::RequestActionSetChanges),
     /// 0x00F0, from `PlayerPathLib.ScientistToggleScanBot` with the scanbot out (`FUN_1405712a0`).
