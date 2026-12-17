@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 776 of 1006 library natives built; 645 of the 730 the stock addons name.
+**Coverage:** 778 of 1006 library natives built; 647 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -20,8 +20,6 @@ The unbuilt natives the stock addons name most often.
 
 | Native | Client | Uses | Addons |
 |---|---|---|---|
-| `AchievementsLib.GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
-| `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
 | `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
@@ -70,6 +68,8 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
 | `HousingLib.GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
 | `HousingLib.GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
+| `HousingLib.GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
+| `HousingLib.GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
 
 ---
 
@@ -147,7 +147,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140693150` |  |  |
 
-### AchievementsLib  (7/13 built)
+### AchievementsLib  (9/13 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -158,8 +158,8 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetAchievementZones` | `FUN_14074d6e0` |  |  |
 | [ ] | `GetTradeskillAchievements` | `FUN_14074e150` |  |  |
 | [x] | `GetAchievementCategoryTree` | `FUN_14074e4f0` | 2 | Achievements |
-| [ ] | `GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
-| [ ] | `GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
+| [x] | `GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
+| [x] | `GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | [x] | `GetAchievementPoints` | `FUN_14074fe60` | 3 | Achievements |
 | [x] | `GetGuildAchievementPoints` | `FUN_14074feb0` | 1 | Achievements |
 | [x] | `GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |

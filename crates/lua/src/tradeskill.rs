@@ -64,6 +64,8 @@ pub struct TradeskillDef {
     pub description: String,
     /// `flags` (`+0x10`): 1 hobby, 2 harvesting, 4 circuit board, 8 coordinate, 0x10 auto-learn.
     pub flags: u32,
+    /// `achievementCategoryId` (`+0x14`): the tradeskill's group under the tradeskill achievement roots (5, 46).
+    pub achievement_category: u32,
     /// `maxAdditives` (`+0x18`).
     pub max_additives: u32,
     /// `localizedTextIdAxisName00..03` (`+0x200`) as texts.

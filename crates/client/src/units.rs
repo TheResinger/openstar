@@ -63,6 +63,7 @@ const PRIMAL_MATRIX_NODE: &str = "ClientData://DB/PrimalMatrixNode.tbl";
 const PRIMAL_MATRIX_REWARD: &str = "ClientData://DB/PrimalMatrixReward.tbl";
 const RESOURCE_CONVERSION_GROUP: &str = "ClientData://DB/ResourceConversionGroup.tbl";
 const ACHIEVEMENT_CATEGORY: &str = "ClientData://DB/AchievementCategory.tbl";
+const TRADESKILL_ACHIEVEMENT_LAYOUT: &str = "ClientData://DB/TradeskillAchievementLayout.tbl";
 const CHARACTER_TITLE: &str = "ClientData://DB/CharacterTitle.tbl";
 const CHARACTER_TITLE_CATEGORY: &str = "ClientData://DB/CharacterTitleCategory.tbl";
 const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
@@ -469,6 +470,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     });
     let units = stage(units, move |u| {
         u.with_achievement_categories(achievement_categories)
+            .with_tradeskill_layouts(fs.map(tradeskill_achievement_layouts).unwrap_or_default())
             .with_titles(titles.0, titles.1)
             .with_emotes(emotes)
             .with_chat_channels(chat_channels)
@@ -1489,6 +1491,26 @@ fn achievement_category_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> V
         .collect()
 }
 
+/// `TradeskillAchievementLayout.tbl` in table order, the tradeskill trees' positions (`FUN_1406431b0`).
+fn tradeskill_achievement_layouts(fs: &FileSystem) -> Vec<openstar_lua::achievement::TradeskillLayout> {
+    let Some(t) = table(fs, TRADESKILL_ACHIEVEMENT_LAYOUT) else { return Vec::new() };
+    let parents: [String; 5] = std::array::from_fn(|i| format!("achievementIdParent{i:02}"));
+    let (Some([achievement, x, y]), Some(parents)) = (
+        columns(&t, TRADESKILL_ACHIEVEMENT_LAYOUT, ["achievementId", "gridX", "gridY"]),
+        columns(&t, TRADESKILL_ACHIEVEMENT_LAYOUT, parents.each_ref().map(String::as_str)),
+    ) else {
+        return Vec::new();
+    };
+    (0..t.row_count)
+        .map(|r| openstar_lua::achievement::TradeskillLayout {
+            achievement: t.u32(r, achievement),
+            parents: parents.map(|c| t.u32(r, c)),
+            x: t.u32(r, x),
+            y: t.u32(r, y),
+        })
+        .collect()
+}
+
 /// `CustomerSurvey.tbl`'s `customerSurveyTypeEnum` by `ID`, which `Game.CustomerSurvey:GetSurveyType`
 /// (`FUN_14073d1c0`) reads.
 fn customer_survey_types(fs: &FileSystem) -> HashMap<u32, u32> {
@@ -1910,8 +1932,9 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
     }
     if let Some(t) = table(fs, TRADESKILL) {
         let axis: [String; 4] = std::array::from_fn(|i| format!("localizedTextIdAxisName{i:02}"));
-        if let (Some([id, name, desc, flags, additives]), Some(axis)) = (
-            columns(&t, TRADESKILL, ["ID", "localizedTextIdName", "localizedTextIdDescription", "flags", "maxAdditives"]),
+        let cols = ["ID", "localizedTextIdName", "localizedTextIdDescription", "flags", "achievementCategoryId", "maxAdditives"];
+        if let (Some([id, name, desc, flags, category, additives]), Some(axis)) = (
+            columns(&t, TRADESKILL, cols),
             columns(&t, TRADESKILL, axis.each_ref().map(String::as_str)),
         ) {
             for r in 0..t.row_count {
@@ -1919,6 +1942,7 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
                     name: text(t.u32(r, name)),
                     description: text(t.u32(r, desc)),
                     flags: t.u32(r, flags),
+                    achievement_category: t.u32(r, category),
                     max_additives: t.u32(r, additives),
                     axis_names: axis.map(|c| text(t.u32(r, c))),
                     ..TradeskillDef::default()

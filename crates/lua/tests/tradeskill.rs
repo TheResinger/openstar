@@ -37,6 +37,7 @@ fn tables() -> TradeskillTables {
             name: "Cooking".into(),
             description: "Cook".into(),
             flags: 9,
+            achievement_category: 0,
             max_additives: 3,
             axis_names: ["N".into(), "E".into(), "S".into(), "W".into()],
             tiers: vec![tier(0, 0), tier(270, 10000), tier(1710, 50000)],

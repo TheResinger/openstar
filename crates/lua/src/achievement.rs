@@ -32,6 +32,21 @@
 //! `Game.Achievement` wraps the manager's static entry for a row (`mgr + 0x18`, `0x30` bytes: the row, its parent
 //! tier and its first child tier in table order, linked at load from `achievementIdParentTier`).
 //!
+//! The tradeskill achievements live under the roots 5 and 46, which the lists above leave out, and are listed by their
+//! own natives:
+//! - `GetTradeskillAchievementCategoryTree(nTradeskillId)` (`FUN_14074f1e0`): the `Tradeskill.tbl` row's
+//!   `achievementCategoryId` (`+0x14`) is looked for among the children of the roots 5 and 46 (in tree order, a
+//!   root without an `AchievementCategory.tbl` row skipped), and the first match with a row is returned as
+//!   `{nGroupId, strGroupName, tSubGroups = {{nSubGroupId, strSubGroupName}}}`, its children without a row left out.
+//!   Nothing is returned for a tradeskill without a row or a category not found there.
+//! - `GetTradeskillAchievementLayout(nCategoryId)` (`FUN_14074fa90`): the progress map's entries in id order whose row
+//!   has `flags` bits 1 and 2 clear, a `prerequisiteId` of 0 or one the player passes, `achievementCategoryId` equal
+//!   to the argument and a `TradeskillAchievementLayout.tbl` row, as `Game.Achievement` objects.
+//! - `Game.Achievement:GetTradeskillLayout()` (`0x140693ff0`): the layout row (`mgr + 0xc0`, keyed by
+//!   `achievementId`, the first row of an id kept), as `{x = gridX, y = gridY, arParents = {{x, y}, ...}}`, the
+//!   parents those of `achievementIdParent00..04` that are non-zero and have a layout row themselves, in that order;
+//!   nil without a layout row.
+//!
 //! Not yet: the other `Game.Achievement` methods (the counts, the checklists, the date, the rewards), the rest of
 //! `AchievementsLib`, and the events `FUN_140643f00` fires
 //! (`AlertAchievement`, `AchievementGranted`, `TradeskillAchievementUpdate`, `TradeskillAchievementComplete`).
@@ -95,6 +110,19 @@ pub struct AchievementCategoryRow {
     pub parent: u32,
 }
 
+/// A `TradeskillAchievementLayout.tbl` row: an achievement's place in a tradeskill tree.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TradeskillLayout {
+    /// `achievementId` (`+0x04`), the key of the layout map.
+    pub achievement: u32,
+    /// `achievementIdParent00..04` (`+0x08`).
+    pub parents: [u32; 5],
+    /// `gridX` (`+0x1c`).
+    pub x: u32,
+    /// `gridY` (`+0x20`).
+    pub y: u32,
+}
+
 /// A node of the category tree (`0x18` bytes: the id and the children).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CategoryNode {
@@ -138,6 +166,8 @@ pub struct AchievementState {
     pub texts: HashMap<u32, String>,
     /// `mgr + 0x100`: the recently completed achievements, newest first.
     pub recent: Vec<u32>,
+    /// `mgr + 0xc0`: the tradeskill trees' layout rows, by achievement id.
+    pub tradeskill_layouts: HashMap<u32, TradeskillLayout>,
 }
 
 /// `FUN_140644c60`: the node of `id` in `roots`, made (with its parents) if missing; `None` when a row is missing.
@@ -266,6 +296,34 @@ impl Units {
         self
     }
 
+    /// `TradeskillAchievementLayout.tbl` in table order (`FUN_1406431b0`): the first row of an achievement is kept.
+    pub fn with_tradeskill_layouts(self, rows: Vec<TradeskillLayout>) -> Units {
+        {
+            let mut a = self.achievements.borrow_mut();
+            for r in rows {
+                a.tradeskill_layouts.entry(r.achievement).or_insert(r);
+            }
+        }
+        self
+    }
+
+    /// `FUN_14074fa90`: the entries, in id order, of `category` placed in a tradeskill tree.
+    /// PROVISIONAL: a prerequisite the checker here cannot evaluate fails.
+    pub fn tradeskill_layout_achievements(&self, category: u32) -> Vec<u32> {
+        let a = self.achievements.borrow();
+        let mut ids: Vec<u32> = a.progress.keys().copied().filter(|id| a.tradeskill_layouts.contains_key(id)).collect();
+        ids.sort_unstable();
+        ids.retain(|id| {
+            a.rows.get(id).is_some_and(|row| {
+                row.flags & 6 == 0
+                    && row.category == category
+                    && (row.prerequisite == 0
+                        || self.check_prerequisite(self.player().unwrap_or(0), row.prerequisite) == Some(true))
+            })
+        });
+        ids
+    }
+
     /// `FUN_1406449a0`: the categories with a listed achievement of the kind (`guild`), and those above them.
     /// PROVISIONAL: a prerequisite the checker here cannot evaluate fails.
     pub fn achievement_categories(&self, guild: bool) -> std::collections::HashSet<u32> {
@@ -383,6 +441,19 @@ impl ApiModule for AchievementsLib {
         t.set("GetCategoryForMatchingGame", lua.create_function(category_for_matching_game)?)?;
         t.set("GetAchievementCategoryTree", lua.create_function(category_tree)?)?;
         t.set("GetRecentCompletedAchievements", lua.create_function(recent_completed)?)?;
+        t.set("GetTradeskillAchievementCategoryTree", lua.create_function(tradeskill_category_tree)?)?;
+        // FUN_14074fa90.
+        t.set(
+            "GetTradeskillAchievementLayout",
+            lua.create_function(|lua, category: Value| {
+                let out = lua.create_table()?;
+                let Some(u) = units(lua) else { return Ok(out) };
+                for id in u.tradeskill_layout_achievements(crate::quest_log::number_arg(&category)) {
+                    out.raw_push(Achievement(id))?;
+                }
+                Ok(out)
+            })?,
+        )?;
         // FUN_14074d400: (nCategoryId, bIncludeSubcategories, bGuild).
         t.set(
             "GetAchievementsForCategory",
@@ -484,6 +555,38 @@ fn category_tree(lua: &Lua, guild: Value) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// `AchievementsLib.GetTradeskillAchievementCategoryTree(nTradeskillId)` (`FUN_14074f1e0`).
+fn tradeskill_category_tree(lua: &Lua, tradeskill: Value) -> mlua::Result<MultiValue> {
+    let Some(u) = units(lua) else { return Ok(MultiValue::new()) };
+    let Some(target) = u
+        .tradeskill_tables()
+        .tradeskills
+        .get(&crate::quest_log::number_arg(&tradeskill))
+        .map(|d| d.achievement_category)
+    else {
+        return Ok(MultiValue::new());
+    };
+    let a = u.achievements.borrow();
+    let roots = a.tree.iter().filter(|n| matches!(n.id, 5 | 0x2e) && a.categories.contains_key(&n.id));
+    let Some((group, row)) =
+        roots.flat_map(|r| &r.children).filter(|g| g.id == target).find_map(|g| Some((g, a.categories.get(&g.id)?)))
+    else {
+        return Ok(MultiValue::new());
+    };
+    let out = lua.create_table()?;
+    out.set("nGroupId", row.id)?;
+    out.set("strGroupName", row.name.as_str())?;
+    let subs = lua.create_table()?;
+    for s in group.children.iter().filter_map(|s| a.categories.get(&s.id)) {
+        let st = lua.create_table()?;
+        st.set("nSubGroupId", s.id)?;
+        st.set("strSubGroupName", s.name.as_str())?;
+        subs.raw_push(st)?;
+    }
+    out.set("tSubGroups", subs)?;
+    Ok(MultiValue::from_vec(vec![Value::Table(out)]))
+}
+
 /// `AchievementsLib.GetRecentCompletedAchievements(nMax = 5, bGuild)` (`FUN_14074d090`).
 fn recent_completed(lua: &Lua, (max, guild): (Option<i64>, Value)) -> mlua::Result<Table> {
     let max = max.unwrap_or(5);
@@ -516,7 +619,6 @@ const NOT_BUILT: &[(&str, u64)] = &[
     ("GetGroup", 0x140693d70),
     ("GetSubGroupId", 0x140693e70),
     ("GetSubGroup", 0x140693ef0),
-    ("GetTradeskillLayout", 0x140693ff0),
     ("GetDateCompleted", 0x140694400),
     ("GetWorldZoneId", 0x140694700),
     ("GetNumCompleted", 0x140694800),
@@ -569,6 +671,24 @@ impl UserData for Achievement {
         m.add_method("GetChildTier", |lua, a, ()| {
             let child = units(lua).and_then(|u| u.achievements.borrow().child_tier.get(&a.0).copied());
             Ok(child.and_then(|c| Achievement::of(lua, c)))
+        });
+        // 0x140693ff0.
+        m.add_method("GetTradeskillLayout", |lua, a, ()| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let layouts = &u.achievements.borrow().tradeskill_layouts;
+            let Some(l) = layouts.get(&a.0) else { return Ok(None) };
+            let out = lua.create_table()?;
+            out.set("x", l.x)?;
+            out.set("y", l.y)?;
+            let parents = lua.create_table()?;
+            for p in l.parents.iter().filter(|&&p| p != 0).filter_map(|p| layouts.get(p)) {
+                let pt = lua.create_table()?;
+                pt.set("x", p.x)?;
+                pt.set("y", p.y)?;
+                parents.raw_push(pt)?;
+            }
+            out.set("arParents", parents)?;
+            Ok(Some(out))
         });
         // FUN_140694780: `flags` bit 2.
         m.add_method("IsGuildAchievement", |lua, a, ()| Ok(a.row(lua).map(|r| r.flags & 4 != 0)));
