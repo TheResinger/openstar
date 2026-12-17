@@ -152,6 +152,31 @@ impl ApiModule for GameLib {
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
 
+        // 0x1406fba40: a drag's `iData` as an item location, `{eType = bits 8..15, nBagIndex = bits 0..7}`; a value
+        // that is not a number (or numeric string) reads as 0.
+        t.set(
+            "DragDropDataToItemLocation",
+            lua.create_function(|lua, v: Value| {
+                let n = match &v {
+                    Value::Integer(_) | Value::Number(_) | Value::String(_) => crate::costume::to_integer(lua, &v),
+                    _ => 0,
+                } as u32;
+                let loc = lua.create_table()?;
+                loc.set("eType", (n >> 8) & 0xff)?;
+                loc.set("nBagIndex", n & 0xff)?;
+                Ok(loc)
+            })?,
+        )?;
+        // 0x1406fbbd0: `(eType & 0xff) << 8 | nBagIndex & 0xff`, -1 for an `eType` of 300 or more.
+        t.set(
+            "ItemLocationToDragDropData",
+            lua.create_function(|lua, (kind, bag): (Value, Value)| {
+                let kind = crate::costume::to_integer(lua, &kind) as i32;
+                let bag = crate::costume::to_integer(lua, &bag) as i32;
+                Ok(if kind < 300 { i64::from((kind & 0xff) << 8 | bag & 0xff) } else { -1 })
+            })?,
+        )?;
+
         // 0x1406f6560: nil without a player unit.
         t.set("GetPlayerUnit", lua.create_function(|lua, ()| unit_value(lua, units(lua).and_then(|u| player(&u))))?)?;
         // 0x1406f6700: `world + 0x6490`, the corpse or ghost while dead.

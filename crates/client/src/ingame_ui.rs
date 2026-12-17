@@ -362,6 +362,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::ConfirmPartialUnlock(m) => net.send(&m),
         ClientRequest::QuestTrack(m) => net.send(&m),
         ClientRequest::SetCostumeIndex(m) => net.send(&m),
+        ClientRequest::PetSetFlairInSlot(m) => net.send(&m),
         ClientRequest::CostumeSave(m) => net.send(&m),
         ClientRequest::TradeskillLearn(m) => net.send(&m),
         ClientRequest::GroupInvite(m) => net.send(&m),

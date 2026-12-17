@@ -42,7 +42,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         PathRewardRow { scanbot_profile: 8, ..reward(35, 1, 2461) },
         PathRewardRow { scanbot_profile: 6, ..reward(36, 2, 302) },
     ];
-    let row = ScanBotProfileRow { scan_time_ms: 1000, processing_time_ms: 500 };
+    let row = ScanBotProfileRow { scan_time_ms: 1000, processing_time_ms: 500, socket_count: 0 };
     let profiles = HashMap::from([(1, row), (3, row), (6, row), (8, row), (9, row)]);
     let formulas = Formulas::from_rows([
         (0x45a, FormulaRow { ints: [2, 0, 0, 0, 0], ..Default::default() }),

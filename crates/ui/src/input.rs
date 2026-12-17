@@ -127,13 +127,18 @@ impl WindowTree {
             let args = self.xy_args(h);
             self.push_event("MouseMove", h, args);
         }
+        self.query_begin_drag();
     }
 
     /// A mouse button went down or up at the current position. Returns true if
     /// a window took it (so the caller should not pass it to the 3D scene).
     pub fn mouse_button(&mut self, button: MouseButton, down: bool) -> bool {
+        if let Some(consumed) = self.drag_mouse_button(button, down) {
+            return consumed;
+        }
         let b = button as i64;
         if down {
+            self.drag_query_sent = false;
             let Some(target) = self.hover.filter(|h| self.contains(*h)) else {
                 self.set_focus(None);
                 return false;

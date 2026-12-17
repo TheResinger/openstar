@@ -267,7 +267,7 @@ fn scientist_runtime() -> (LuaRuntime, Rc<Units>) {
     let e = PrerequisiteEntry { kind: 240, comparison: 2, object: 3, value: 1888 };
     let prereqs =
         HashMap::from([(35491, PrerequisiteRow { flags: 0, entries: [e, Default::default(), Default::default()] })]);
-    let row = ScanBotProfileRow { scan_time_ms: 3200, processing_time_ms: 2600 };
+    let row = ScanBotProfileRow { scan_time_ms: 3200, processing_time_ms: 2600, socket_count: 1 };
     let profiles = HashMap::from([(1, row), (3, row)]);
     let units = Rc::new(Units::new(formulas).with_prerequisites(prereqs).with_scanbot_profiles(profiles));
     let mut rt = LuaRuntime::new().unwrap();

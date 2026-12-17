@@ -54,6 +54,8 @@ pub enum EventArg {
     ChatChannel(u32, u64),
     /// A `Game.PetCustomization`: (pet type, pet id).
     PetCustomization(u32, u32),
+    /// A `Game.PetFlair` (`PetFlair.tbl` id).
+    PetFlair(u32),
     /// A `Game.PathMission` (`PathMission.tbl` id).
     PathMission(u32),
     /// A `Game.SoldierEvent` (`PathSoldierEvent.tbl` id).
@@ -97,6 +99,7 @@ impl EventArg {
             EventArg::PetCustomization(pet_type, pet_id) => {
                 Value::UserData(lua.create_userdata(crate::collectibles::LuaPetCustomization { pet_type, pet_id })?)
             }
+            EventArg::PetFlair(id) => Value::UserData(lua.create_userdata(crate::collectibles::LuaPetFlair(id))?),
             EventArg::PathMission(id) => Value::UserData(lua.create_userdata(crate::path_episode::LuaPathMission(id))?),
             EventArg::SoldierEvent(id) => {
                 Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)

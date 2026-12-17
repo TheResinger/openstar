@@ -502,6 +502,10 @@ pub struct Units {
     pub(crate) wall_clock: RefCell<Option<std::rc::Rc<dyn crate::wall_clock::WallClock>>>,
     /// The pet customization records (`world + 0x7e88`) by pet type and id (`crate::collectibles`).
     pub(crate) pet_customizations: RefCell<crate::collectibles::PetCustomizations>,
+    /// `PetFlair.tbl` by `ID` (`FUN_140224d00`, `crate::collectibles`).
+    pub(crate) pet_flairs: crate::collectibles::PetFlairs,
+    /// The unlocked pet flair by type and the unlock counts (`world + 0x7e68`, `+0x7ea8`, `crate::collectibles`).
+    pub(crate) pet_flair_unlocks: RefCell<crate::collectibles::PetFlairUnlocks>,
     /// `CommunicatorMessages.tbl` and the quests' contacts (`crate::communicator`).
     pub(crate) communicator_data: crate::communicator::CommunicatorData,
     /// The communicator manager (`DAT_140c7cc70`, `crate::communicator`).
@@ -600,6 +604,8 @@ pub enum ClientRequest {
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
     QuestTrack(openstar_wire::QuestTrack),
+    /// 0x07ED, from `PetCustomization:SetFlairInSlot` / `ClearFlairInSlot` (`FUN_1403a9940`).
+    PetSetFlairInSlot(openstar_wire::PetSetFlairInSlot),
     /// 0x0256, from `CostumesLib.SetCostumeIndex` (`FUN_1403b8dc0`).
     SetCostumeIndex(openstar_wire::SetActiveCostumeIndex),
     /// 0x0255, from `Costume:SaveChanges` (`FUN_140740f60` -> `FUN_14073fe40`).
@@ -884,6 +890,8 @@ impl Units {
             action_slot_prerequisites: Vec::new(),
             wall_clock: RefCell::new(None),
             pet_customizations: RefCell::default(),
+            pet_flairs: Default::default(),
+            pet_flair_unlocks: RefCell::default(),
             communicator_data: Default::default(),
             communicator: RefCell::default(),
             dialog_data: Default::default(),

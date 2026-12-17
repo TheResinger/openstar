@@ -101,6 +101,8 @@ pub struct ScanBotProfileRow {
     pub scan_time_ms: u32,
     /// `processingTimeMS` (`+0x10`).
     pub processing_time_ms: u32,
+    /// `socketCount` (`+0x40`): the flair slots `PetCustomization:GetNumSlots` gives a scanbot (`0x1406b6de0`).
+    pub socket_count: u32,
 }
 
 /// `PathScientistScanBotProfile.tbl` by `ID`.

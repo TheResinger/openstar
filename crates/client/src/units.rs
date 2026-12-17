@@ -38,6 +38,7 @@ const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
+const PET_FLAIR: &str = "ClientData://DB/PetFlair.tbl";
 const SCANBOT_PROFILE: &str = "ClientData://DB/PathScientistScanBotProfile.tbl";
 const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
 const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
@@ -230,6 +231,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut key_bindings = openstar_lua::keybinding::KeyBindings::default();
     let mut map_zones = openstar_lua::map_zone::MapZones::default();
     let mut path_data = openstar_lua::path_episode::PathData::default();
+    let mut pet_flairs = openstar_lua::PetFlairs::default();
     let mut bug_categories = Vec::new();
     let mut ticket_tables = Default::default();
     let mut guild_tables = openstar_lua::guild::GuildTables::default();
@@ -285,6 +287,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
                 path_data = path_tables(fs, &text);
+                pet_flairs = pet_flair_rows(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
                 guild_tables = guild_table_rows(fs, &text);
@@ -424,6 +427,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_scanbot_profiles(fs.map(scanbot_profiles).unwrap_or_default())
             .with_path_rewards(fs.map(path_rewards).unwrap_or_default())
             .with_path_data(path_data)
+            .with_pet_flairs(pet_flairs)
             .with_bug_categories(bug_categories)
             .with_ticket_tables(ticket_tables)
             .with_guild_tables(guild_tables)
@@ -903,6 +907,8 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
     use openstar_lua::{MountData, MountEffect};
     const MOUNT_TAG: u32 = 5;
     const MOUNT_EFFECT: u32 = 36;
+    const VANITY_PET_TAG: u32 = 10;
+    const VANITY_PET_EFFECT: u32 = 137;
     let mut out = MountData::default();
     let Some(spell4) = table(fs, SPELL4) else { return out };
     let Some([id, base, t0, t1, t2, t3, t4]) = columns(
@@ -913,10 +919,16 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
         return out;
     };
     let mut mount_spells = std::collections::HashSet::new();
+    let mut pet_spells = std::collections::HashSet::new();
     for r in 0..spell4.row_count {
-        if [t0, t1, t2, t3, t4].iter().any(|&c| spell4.u32(r, c) == MOUNT_TAG) {
+        let tags = [t0, t1, t2, t3, t4].map(|c| spell4.u32(r, c));
+        if tags.contains(&MOUNT_TAG) {
             out.bases.push(spell4.u32(r, base));
             mount_spells.insert(spell4.u32(r, id));
+        }
+        if tags.contains(&VANITY_PET_TAG) {
+            out.vanity_pets.push(spell4.u32(r, base));
+            pet_spells.insert(spell4.u32(r, id));
         }
     }
     if let Some(e) = table(fs, SPELL4_EFFECTS) {
@@ -929,6 +941,9 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
                     out.effects
                         .entry(s)
                         .or_insert(MountEffect { data0: e.u32(r, d0), data3: e.u32(r, d3), data4: e.u32(r, d4) });
+                }
+                if e.u32(r, kind) == VANITY_PET_EFFECT && pet_spells.contains(&s) {
+                    out.pet_creatures.entry(s).or_insert(e.u32(r, d0));
                 }
             }
         }
@@ -952,7 +967,14 @@ fn mount_data(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::MountDa
             }
         }
     }
-    log::info!("mounts: {} tagged spells, {} with a mount effect, {} vehicles", out.bases.len(), out.effects.len(), out.vehicles.len());
+    log::info!(
+        "mounts: {} tagged spells, {} with a mount effect, {} vehicles; vanity pets: {} tagged spells, {} with a pet effect",
+        out.bases.len(),
+        out.effects.len(),
+        out.vehicles.len(),
+        out.vanity_pets.len(),
+        out.pet_creatures.len()
+    );
     out
 }
 
@@ -2512,16 +2534,22 @@ fn path_levels(fs: &FileSystem) -> openstar_lua::path::PathLevels {
     levels
 }
 
-/// `PathScientistScanBotProfile.tbl` by `ID`: `scanTimeMS` and `processingTimeMS` (`openstar_lua::path`).
+/// `PathScientistScanBotProfile.tbl` by `ID`: `scanTimeMS`, `processingTimeMS` and `socketCount` (`openstar_lua::path`).
 fn scanbot_profiles(fs: &FileSystem) -> openstar_lua::path::ScanBotProfiles {
     use openstar_lua::path::ScanBotProfileRow;
     let Some(t) = table(fs, SCANBOT_PROFILE) else { return Default::default() };
-    let Some([id, scan, processing]) = columns(&t, SCANBOT_PROFILE, ["ID", "scanTimeMS", "processingTimeMS"]) else {
+    let Some([id, scan, processing, sockets]) =
+        columns(&t, SCANBOT_PROFILE, ["ID", "scanTimeMS", "processingTimeMS", "socketCount"])
+    else {
         return Default::default();
     };
     (0..t.row_count)
         .map(|r| {
-            let row = ScanBotProfileRow { scan_time_ms: t.u32(r, scan), processing_time_ms: t.u32(r, processing) };
+            let row = ScanBotProfileRow {
+                scan_time_ms: t.u32(r, scan),
+                processing_time_ms: t.u32(r, processing),
+                socket_count: t.u32(r, sockets),
+            };
             (t.u32(r, id), row)
         })
         .collect()
@@ -2563,6 +2591,43 @@ fn path_rewards(fs: &FileSystem) -> openstar_lua::path::PathRewards {
             }
         })
         .collect()
+}
+
+/// `PetFlair.tbl` by `ID` (`openstar_lua::collectibles`).
+fn pet_flair_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::PetFlairs {
+    use openstar_lua::{PetFlairRow, PetFlairs};
+    let Some(t) = table(fs, PET_FLAIR) else { return Default::default() };
+    let Some([id, bit0, bit1, kind, spell, tooltip, display0, display1, prereq]) = columns(
+        &t,
+        PET_FLAIR,
+        [
+            "ID",
+            "unlockBitIndex00",
+            "unlockBitIndex01",
+            "type",
+            "spell4Id",
+            "localizedTextIdTooltip",
+            "itemDisplayId00",
+            "itemDisplayId01",
+            "prerequisiteId",
+        ],
+    ) else {
+        return Default::default();
+    };
+    let rows = (0..t.row_count)
+        .map(|r| {
+            let row = PetFlairRow {
+                unlock_bits: [t.u32(r, bit0), t.u32(r, bit1)],
+                kind: t.u32(r, kind),
+                spell4_id: t.u32(r, spell),
+                tooltip: text(t.u32(r, tooltip)),
+                item_displays: [t.u32(r, display0), t.u32(r, display1)],
+                prerequisite: t.u32(r, prereq),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect();
+    PetFlairs::new(rows)
 }
 
 /// `PathEpisode.tbl` and `PathMission.tbl`, the static path data (`openstar_lua::path_episode`).
