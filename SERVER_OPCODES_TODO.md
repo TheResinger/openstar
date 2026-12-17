@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 39 implemented, 3 partial, 344 to do (of 386 client → server opcodes; 333 have a spec file).
+**Coverage:** 40 implemented, 3 partial, 343 to do (of 386 client → server opcodes; 333 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -64,7 +64,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [ ] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (13/38 done)
+## Combat, spells and abilities  (14/38 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -93,7 +93,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0174` | SetSpec | `C2S` | `verified` | [`0x0174-SetSpec.md`](spec/protocol/0x0174-SetSpec.md) |
 | [ ] | `0x017A` | ActivateToggledSpell | `C2S` | `derived` | [`0x017A-ActivateToggledSpell.md`](spec/protocol/0x017A-ActivateToggledSpell.md) |
 | [x] | `0x0185` | TargetUnitChanged | `C2S` | `verified` | [`0x0185-TargetUnitChanged.md`](spec/protocol/0x0185-TargetUnitChanged.md) |
-| [ ] | `0x01A2` | CommitAmpSpec | `C2S` | `verified` | [`0x01A2-CommitAmpSpec.md`](spec/protocol/0x01A2-CommitAmpSpec.md) |
+| [x] | `0x01A2` | CommitAmpSpec | `C2S` | `verified` | [`0x01A2-CommitAmpSpec.md`](spec/protocol/0x01A2-CommitAmpSpec.md) |
 | [ ] | `0x0249` | SetCombatLogDisableFlags | `C2S` | `derived` | [`0x0249-SetCombatLogDisableFlags.md`](spec/protocol/0x0249-SetCombatLogDisableFlags.md) |
 | [ ] | `0x0432` | GroupSetTargetMarker | `C2S` | `derived` | [`0x0432-GroupSetTargetMarker.md`](spec/protocol/0x0432-GroupSetTargetMarker.md) |
 | [x] | `0x04DB` | AbilityButton | `C2S` | `derived` | [`0x04DB-AbilityButton.md`](spec/protocol/0x04DB-AbilityButton.md) |

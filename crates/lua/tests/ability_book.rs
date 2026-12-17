@@ -316,3 +316,25 @@ fn next_and_prev_spec_skip_locked_sets_and_wrap() {
     assert!(units.drain_requests().is_empty());
     assert_eq!(spec_events(&units), ["SpecChanged [Int(1), Int(2)]"]);
 }
+
+#[test]
+fn commit_sends_the_committed_and_staged_amps() {
+    use openstar_lua::openstar_wire::CommitAmpSpec;
+    let (rt, units) = respec_runtime(50);
+    assert_eq!(ask(&rt, "A.IsLASChangeActive()"), "MultiValue([Boolean(false)])");
+    // Nothing staged: true, nothing sent.
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
+    assert!(units.drain_requests().is_empty());
+    units.set_pending_amps(vec![14]);
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
+    assert_eq!(
+        units.drain_requests(),
+        vec![ClientRequest::CommitAmpSpec(CommitAmpSpec { amp_ids: vec![10, 11, 12, 13, 14] })]
+    );
+    assert!(units.pending_amps().is_empty());
+    // In combat: false, the staged AMPs stay.
+    units.set_pending_amps(vec![13]);
+    units.update(1, |u| u.in_combat = true);
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(false)])");
+    assert_eq!(units.pending_amps(), vec![13]);
+}

@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use openstar_wire::{
-    AbilityButton, ActionSetTierRequest, AnyMessage, CastAbilitySlot, RequestActionSetChanges, RespecAmps, SetSpec,
+    AbilityButton, ActionSetTierRequest, AnyMessage, CastAbilitySlot, RequestActionSetChanges, RespecAmps, SetSpec, CommitAmpSpec,
 };
 
 use crate::ui_event::EventArg;
@@ -373,6 +373,21 @@ impl Units {
             return;
         };
         self.fire("SpecChanged", vec![EventArg::Int(i64::from(spec) + 1), EventArg::Int(code)]);
+    }
+
+    /// `FUN_1403d19a0`: with staged AMPs, sends 0x01A2 CommitAmpSpec with the current spec's committed AMPs followed
+    /// by the staged ones, and empties the staged list. The committed list changes only on 0x01A3.
+    pub(crate) fn commit_amps(&self) {
+        let ids = {
+            let mut a = self.abilities.borrow_mut();
+            if a.pending_amps.is_empty() {
+                return;
+            }
+            let mut ids = a.amps.get(usize::from(a.spec)).cloned().unwrap_or_default();
+            ids.append(&mut a.pending_amps);
+            ids
+        };
+        self.push_request(ClientRequest::CommitAmpSpec(CommitAmpSpec { amp_ids: ids }));
     }
 
     /// `NextSpec` / `PrevSpec` (`FUN_140748d40` / `FUN_140748dd0`): from the current spec, the next (or previous)
