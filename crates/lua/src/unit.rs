@@ -316,6 +316,8 @@ pub struct Units {
     pub(crate) character_flags: Cell<u32>,
     /// `WorldZone.tbl` rows for zone names (`zone`).
     pub(crate) world_zones: HashMap<u32, crate::zone::ZoneRow>,
+    /// `CityDirection.tbl`, for `GameLib.MarkCityDirection`.
+    pub(crate) city_directions: HashMap<u32, crate::world_state::CityDirectionRow>,
     /// The player's zone (`world + 0x74ec`) and its pending `SubZoneChanged`.
     pub(crate) zone: RefCell<crate::zone::ZoneState>,
     /// `world + 0x6de8`: the client tick the local player's PvP unflag countdown ends at, 0 for none.
@@ -899,6 +901,7 @@ impl Units {
             bind_point: Cell::new(0),
             character_flags: Cell::new(0),
             world_zones: HashMap::new(),
+            city_directions: HashMap::new(),
             zone: RefCell::default(),
             pvp_cooldown_until: Cell::new(0),
             reward_properties: RefCell::default(),

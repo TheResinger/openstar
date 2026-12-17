@@ -241,6 +241,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut level_up_unlocks = HashMap::new();
     let mut level_up_unlock_types = None;
     let mut world_zones = HashMap::new();
+    let mut city_directions = HashMap::new();
     let mut bind_points = HashMap::new();
     let mut reward_property_names = HashMap::new();
     let mut account_items = openstar_lua::AccountItemTables::default();
@@ -301,6 +302,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
                 level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
+                city_directions = city_direction_rows(fs, &text);
                 bind_points = bind_point_names(fs, &text);
                 reward_property_names = reward_property_name_rows(fs, &text);
                 account_items = account_item_tables(fs, &text);
@@ -433,6 +435,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         u.with_level_up_unlocks(level_up_unlocks)
             .with_level_up_unlock_types(level_up_unlock_types)
             .with_world_zones(world_zones)
+            .with_city_directions(city_directions)
             .with_bind_points(bind_points)
             .with_account_item_tables(account_items)
             .with_static_reward_tables(openstar_lua::reward_property::StaticRewardTables {
@@ -716,6 +719,28 @@ fn input_map(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::key
 
 /// `WorldZone.tbl` by `ID`: the name (`localizedTextIdName`) as text and `parentZoneId`, which `FUN_14053b190`
 /// walks for the zone's name.
+/// `CityDirection.tbl`, for `GameLib.MarkCityDirection`.
+fn city_direction_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> HashMap<u32, openstar_lua::world_state::CityDirectionRow> {
+    const CITY_DIRECTION: &str = "ClientData://DB/CityDirection.tbl";
+    let Some(t) = table(fs, CITY_DIRECTION) else { return HashMap::new() };
+    let cols = ["ID", "localizedTextIdName", "worldZoneId"];
+    let Some([id, name, zone]) = columns(&t, CITY_DIRECTION, cols) else { return HashMap::new() };
+    let Some(locs) = numbered_columns::<4>(&t, CITY_DIRECTION, "worldLocation2Id") else { return HashMap::new() };
+    (0..t.row_count)
+        .map(|r| {
+            let row = openstar_lua::world_state::CityDirectionRow {
+                name: text(t.u32(r, name)),
+                zone: t.u32(r, zone),
+                locations: locs.map(|c| t.u32(r, c)),
+            };
+            (t.u32(r, id), row)
+        })
+        .collect()
+}
+
 fn world_zone_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::zone::ZoneRow> {
     let Some(t) = table(fs, WORLD_ZONE) else { return HashMap::new() };
     let cols = ["ID", "localizedTextIdName", "parentZoneId", "zonePvpRulesEnum", "worldLocation2IdExit", "flags"];

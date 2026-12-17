@@ -325,3 +325,69 @@ mod instance_settings {
         );
     }
 }
+
+#[test]
+fn a_city_direction_is_marked_at_its_nearest_location_while_the_interaction_is_open() {
+    use std::collections::HashMap;
+
+    use openstar_lua::path_episode::{PathData, WorldLocation};
+    use openstar_lua::world_state::CityDirectionRow;
+    use openstar_lua::zone::ZoneRow;
+
+    let zones = HashMap::from([(10, ZoneRow::default()), (11, ZoneRow { parent: 10, ..ZoneRow::default() })]);
+    let mut path = PathData::default();
+    let at = |x, y, z| WorldLocation { position: [x, y, z], ..WorldLocation::default() };
+    path.world_locations = HashMap::from([(501, at(100.0, 0.0, 0.0)), (502, at(3.0, 4.0, 0.0)), (503, at(-3.0, -4.0, 0.0))]);
+    let row = |name: &str, zone| CityDirectionRow { name: name.into(), zone, locations: [501, 502, 503, 999] };
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_world_zones(zones)
+            .with_path_data(path)
+            .with_city_directions(HashMap::from([(7, row("Bank", 10)), (8, row("Mailbox", 12))])),
+    );
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval(
+        "t",
+        "require 'GameLib' Log = {} Obj = {} \
+         function Obj:OnCityDirectionClear(id) Log[#Log + 1] = 'Clear:' .. id end \
+         function Obj:OnCityDirectionsClose() Log[#Log + 1] = 'Close' end \
+         function Obj:OnCityDirectionMarked(t) \
+           Log[#Log + 1] = string.format('Marked:%d:%s:%g,%g,%g', t.idDestination, t.strName, t.tLoc.x, t.tLoc.y, t.tLoc.z) end \
+         for _, e in ipairs({'CityDirectionClear', 'CityDirectionsClose', 'CityDirectionMarked'}) do \
+           Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
+    )
+    .unwrap();
+    units.set_player_zone(11);
+    units.set_player_position([1.0, 1.0, 0.0]);
+    const MARK: &str = "return GameLib.MarkCityDirection(7)";
+    // No interaction: nothing.
+    assert_eq!(eval(&rt, MARK), "Boolean(false)");
+    units.set_interaction(40, 0x50);
+    assert_eq!(eval(&rt, MARK), "Boolean(false)");
+    units.set_interaction(40, 0x51);
+    // A direction for another zone.
+    assert_eq!(eval(&rt, "return GameLib.MarkCityDirection(8)"), "Boolean(false)");
+    units.drain_requests();
+    // 502 and 503 are equally near; the first wins.
+    assert_eq!(eval(&rt, MARK), "Boolean(true)");
+    assert_eq!(log(&rt), r#"String("Marked:7:Bank:3,4,0 Close")"#);
+    assert_eq!((units.world_state().city_direction, units.world_state().city_direction_location), (7, 502));
+    let sent = units.drain_requests();
+    assert!(
+        matches!(sent.as_slice(), [ClientRequest::SetInteraction(m)] if m.unit_id == 0 && m.interaction_type == 0x65),
+        "{sent:?}"
+    );
+    // The interaction has ended.
+    assert_eq!(eval(&rt, MARK), "Boolean(false)");
+    // Marking again clears the old one first.
+    units.set_interaction(40, 0x51);
+    units.set_player_position([-3.0, -4.0, 1.0]);
+    assert_eq!(eval(&rt, MARK), "Boolean(true)");
+    assert_eq!(log(&rt), r#"String("Clear:7 Marked:7:Bank:-3,-4,0 Close")"#);
+    assert_eq!(units.world_state().city_direction_location, 503);
+    eval(&rt, "GameLib.ClearCityDirection()");
+    assert_eq!(log(&rt), r#"String("Clear:7")"#);
+    assert_eq!((units.world_state().city_direction, units.world_state().city_direction_location), (0, 0));
+}
