@@ -69,8 +69,12 @@
 //!   `strCommunityLeader` (the record's strings at `+0x10` and `+0x18`). `RequestRandomVisit(nId)` /
 //!   `RequestRandomCommunityVisit(nId)` (`FUN_140736630` / `FUN_140736700`) send 0x0531 with that entry in the
 //!   character / community slot, or fire `HousingResult("", 3)` for an id not listed.
+//! - 0x0514 HousingNeighborInvite (`FUN_1404bba70`) keeps the inviter's `(realm, character)` (housing manager
+//!   `+0x158` / `+0x160`) and name (`+0x168`) and fires `HousingNeighborInviteRecieved(strName)` [sic]. Nothing
+//!   clears it. `PrepareInfractionReport()` (`FUN_140737ce0`) reports that inviter (`incident_report`).
 //! - `RequestTakeMeHome()` (`FUN_140736370`): 0x052E with a player unit of kind 20. `NeighborInviteAccept()` /
-//!   `NeighborInviteDecline()` (`FUN_140736050` / `FUN_140736080`): 0x0513 with 1 / 0. `NeighborEvict(nId)` /
+//!   `NeighborInviteDecline()` (`FUN_140736050` / `FUN_140736080`): 0x0513 with 1 / 0, the inviter kept.
+//!   `NeighborEvict(nId)` /
 //!   `VisitNeighborResidence(nId)` (`FUN_140735fb0` / `FUN_140736180`): the neighbor by local id, else
 //!   `HousingResult("", 3)`; then 0x0515 with its character, or 0x0531 with it in the character slot.
 //! - `GetMannequinPoseList()` (`FUN_140733d50`): `{ nId, strPoseName, nModelSequence }` per `HousingMannequinPose.tbl`
@@ -143,7 +147,7 @@ impl Units {
         }
     }
 
-    /// Applies 0x010E, 0x0507, 0x0519, 0x0526 or 0x0527; returns whether `msg` was one of them.
+    /// Applies 0x010E, 0x0507, 0x0514, 0x0519, 0x0526 or 0x0527; returns whether `msg` was one of them.
     pub(crate) fn apply_housing(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::HousingIdentifiers(m) => {
@@ -156,6 +160,15 @@ impl Units {
             }
             AnyMessage::HousingNeighborRecords(m) => self.neighbor_records(&m.entries),
             AnyMessage::HousingNeighborUpdate(m) => self.neighbor_update(&m.entry, m.op),
+            // FUN_1404bba70.
+            AnyMessage::HousingNeighborInvite(m) => {
+                let name = m.inviter_name.to_string_lossy();
+                self.housing_neighbors.borrow_mut().inviter = NeighborInviter {
+                    character: (m.inviter.realm_id, m.inviter.character_id),
+                    name: name.clone(),
+                };
+                self.fire("HousingNeighborInviteRecieved", vec![EventArg::Str(name)]);
+            }
             // FUN_1404baca0 / FUN_1404bada0: replace the list and fire, even for an empty one.
             AnyMessage::HousingResidenceSearchRecords(m) => {
                 *self.housing_random_residences.borrow_mut() = m.records.clone();
@@ -168,6 +181,12 @@ impl Units {
             other => return self.apply_reward_track(other),
         }
         true
+    }
+
+    /// The inviter 0x0514 kept, when its realm and character id are both not 0 (as `FUN_140737ce0` checks).
+    pub fn housing_neighbor_inviter(&self) -> Option<NeighborInviter> {
+        let n = self.housing_neighbors.borrow();
+        (n.inviter.character.0 != 0 && n.inviter.character.1 != 0).then(|| n.inviter.clone())
     }
 
     /// The player's character id the neighbor handlers skip (`DAT_140c635f0 + 0x16a0`). **PROVISIONAL**: read from
@@ -261,10 +280,22 @@ pub struct Neighbor {
     pub loaded: bool,
 }
 
-/// The neighbor list (`DAT_140c659f0 + 0x1f0`), newest first, and the local id counter (`+0x170`).
+/// The last neighbor invite's inviter (0x0514).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeighborInviter {
+    /// Housing manager `+0x158` / `+0x160`: `(realm, character id)`.
+    pub character: (u16, u64),
+    /// `+0x168`.
+    pub name: String,
+}
+
+/// The neighbor list (`DAT_140c659f0 + 0x1f0`), newest first, the local id counter (`+0x170`) and the last
+/// invite's inviter.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Neighbors {
     pub list: Vec<Neighbor>,
+    /// The last neighbor invite's inviter, kept until the next one.
+    pub inviter: NeighborInviter,
     /// **PROVISIONAL**: the clear (`FUN_1404b4c40`) does not reset it as far as read, so ids keep counting up.
     pub last_local_id: u32,
 }
@@ -951,6 +982,11 @@ fn add_community_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // FUN_140737ce0: a report on the kept neighbor inviter, nil without one.
+    t.set(
+        "PrepareInfractionReport",
+        lua.create_function(|lua, ()| Ok(crate::incident_report::prepare_for_neighbor_invite(lua)))?,
+    )?;
     // FUN_140735fb0 / FUN_140736180: the neighbor by local id (`FUN_1404b7220`), else `HousingResult("", 3)`; then
     // 0x0515 with its character and no name, or 0x0531 with its character in the character slot.
     for (name, evict) in [("NeighborEvict", true), ("VisitNeighborResidence", false)] {

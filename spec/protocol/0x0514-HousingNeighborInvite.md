@@ -25,3 +25,12 @@ The reply [0x0513 AnswerNeighborInvite](0x0513-AnswerNeighborInvite.md) carries 
 ## Second-reading verification
 
 Independent binary re-derivation (`FUN_14006c290` at `0x140077802`, `FUN_140091ef0`, `0x1403efed7`, `FUN_1404bba70`) matched the existing specification field-for-field with all fields proven. Promoted `status` from `derived` to `verified`.
+
+## Handler and readers
+
+`FUN_1404bba70` keeps the inviter until the next 0x0514 (the answers [0x0513](0x0513-AnswerNeighborInvite.md),
+`FUN_140736050` / `FUN_140736080`, only send) and fires `HousingNeighborInviteRecieved` [sic] with the name, which
+`NeighborList/NeighborsList.lua` handles as `OnNeighborInviteRecieved(strName)` (line 544).
+`HousingLib.PrepareInfractionReport()` (`FUN_140737ce0`) needs `+0x158` and `+0x160` both non-zero and builds an
+`IncidentReport` with the name `+0x168`, no text, reason 0, source 10 (`CodeEnumReportPlayerSource.NeighborRequest`),
+context 0 and that character; else nil.

@@ -1,6 +1,7 @@
 //! `Game.IncidentReport` (`FUN_14073e860`) and the natives that prepare one: `GameLib.PrepareInfractionReport` /
 //! `GetLastTargetedPlayerName`, `ChatSystemLib.PrepareInfractionReport`, `FriendshipLib.PrepareInfractionReportInvite`,
-//! `GroupLib.PrepareInfractionReportInvite` and `P2PTrading.PrepareInfractionReport`.
+//! `GroupLib.PrepareInfractionReportInvite`, `P2PTrading.PrepareInfractionReport`,
+//! `GuildLib.PrepareInfractionReportInvite` and `HousingLib.PrepareInfractionReport`.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -8,11 +9,13 @@ use std::rc::Rc;
 use openstar_lua::incident_report::{ChatReportLine, REPORT_TEXTS};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AccountFriendInvite, AnyMessage, CharacterFriendInvite, FriendshipAccountInvitesSnapshot,
-    FriendshipInvitesSnapshot, GroupInvited, GroupMemberInfo, ItemCharacterIdentity, P2PTradeInvite, WString,
+    AccountFriendInvite, AnyMessage, CharacterFriendInvite, CharacterIdentity, FriendshipAccountInvitesSnapshot,
+    FriendshipInvitesSnapshot, GroupInvited, GroupMemberInfo, GuildInviteNotify,
+    HousingNeighborInvite, ItemCharacterIdentity, P2PTradeInvite, WString,
 };
 use openstar_lua::{
-    ChatSystemLib, FriendshipLib, GameInfo, GameLib, GroupLib, LuaRuntime, P2PTradingLib, UnitState, Units,
+    ChatSystemLib, FriendshipLib, GameInfo, GameLib, GroupLib, GuildLib, HousingLib, LuaRuntime, P2PTradingLib,
+    UnitState, Units,
 };
 
 const PLAYER: u32 = 1;
@@ -36,12 +39,15 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     rt.register(FriendshipLib).unwrap();
     rt.register(GroupLib).unwrap();
     rt.register(P2PTradingLib).unwrap();
+    rt.register(GuildLib).unwrap();
+    rt.register(HousingLib).unwrap();
     rt.register_catalog().unwrap();
     rt.eval(
         "t",
         "GameLib = require 'GameLib'; ChatSystemLib = require 'ChatSystemLib' \
          FriendshipLib = require 'FriendshipLib'; GroupLib = require 'GroupLib'; P2PTrading = require 'P2PTrading' \
          IncidentReportLib = require 'IncidentReportLib' \
+         GuildLib = require 'GuildLib'; HousingLib = require 'HousingLib' \
          function show(r) if not r then return 'nil' end \
            return table.concat({tostring(r:GetName()), tostring(r:GetSource()), tostring(r:GetReason()), \
              r:GetDescription()}, '|') end",
@@ -177,4 +183,66 @@ fn group_invites_and_trades() {
         eval(&rt, "return show(P2PTrading.PrepareInfractionReport())"),
         r#"String("Ann|8|0|Report Ann for Spam? \\n\\n")"#
     );
+}
+
+#[test]
+fn guild_invites() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GuildLib.PrepareInfractionReportInvite()"), "Nil");
+    // Wire order: the inviter's name (+0x00), then the guild's (+0x08); the event passes the guild's first.
+    units.apply(&AnyMessage::GuildInviteNotify(GuildInviteNotify {
+        inviter_name: WString::from("Ivy"),
+        guild_name: WString::from("Nexus Watch"),
+        guild_flags: 0b0101,
+        guild_type: 1,
+        guild_id: 77,
+    }));
+    let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| (e.name, format!("{:?}", e.args))).collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "GuildInvite");
+    let flags = concat!(
+        r#"Table([("bTax", Bool(true)), ("bRecruiting", Bool(false)), "#,
+        r#"("bMercenary", Bool(true)), ("bRename", Bool(false))])"#
+    );
+    assert_eq!(events[0].1, format!(r#"[Str("Nexus Watch"), Str("Ivy"), Int(1), {flags}]"#));
+    // Source 6 (GuildRequest): the inviter's name, the guild's name as the text.
+    let report = "local r = GuildLib.PrepareInfractionReportInvite() \
+        return show(r), #r:GetAvailableReasons()";
+    assert_eq!(eval(&rt, report), r#"String("Ivy|6|0|Report Ivy for Spam? \\n\\nNexus Watch") Integer(1)"#);
+    // Answering sends 0x0490 and leaves the invite pending.
+    rt.eval("t", "GuildLib.Decline()").unwrap();
+    let sent: Vec<_> = units.drain_requests().iter().map(|r| format!("{r:?}")).collect();
+    assert_eq!(sent, ["GuildInviteRespond(GuildInviteRespond { accepted: false })"]);
+    assert_eq!(eval(&rt, "return GuildLib.PrepareInfractionReportInvite():GetName()"), r#"String("Ivy")"#);
+}
+
+#[test]
+fn neighbor_invites() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return HousingLib.PrepareInfractionReport()"), "Nil");
+    let invite = |realm: u16, id: u64, name: &str| {
+        AnyMessage::HousingNeighborInvite(HousingNeighborInvite {
+            inviter: CharacterIdentity { realm_id: realm, character_id: id },
+            inviter_name: WString::from(name),
+        })
+    };
+    // An inviter without a realm is kept and announced, but not reported.
+    units.apply(&invite(0, 9, "Zed"));
+    assert_eq!(eval(&rt, "return HousingLib.PrepareInfractionReport()"), "Nil");
+    units.apply(&invite(2, 41, "Ivy"));
+    let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| (e.name, format!("{:?}", e.args))).collect();
+    assert_eq!(
+        events,
+        [
+            ("HousingNeighborInviteRecieved", r#"[Str("Zed")]"#.to_string()),
+            ("HousingNeighborInviteRecieved", r#"[Str("Ivy")]"#.to_string()),
+        ]
+    );
+    // Source 10 (NeighborRequest): no reasons to choose from.
+    assert_eq!(
+        eval(&rt, "local r = HousingLib.PrepareInfractionReport() return show(r), #r:GetAvailableReasons()"),
+        r#"String("Ivy|10|0|Report Ivy for Spam? \\n\\n") Integer(0)"#
+    );
+    rt.eval("t", "HousingLib.NeighborInviteAccept()").unwrap();
+    assert_eq!(eval(&rt, "return HousingLib.PrepareInfractionReport():GetName()"), r#"String("Ivy")"#);
 }
