@@ -244,7 +244,7 @@ Many messages carry a u32 right after `group_id` that **no handler reads** (`unk
 ### 0x044F GroupReferral (S2C)
 - read FUN_140084450; handler FUN_1406022c0 (case 0x1403f0554).
 - Fields: `group_id` u64, `referrer` CharacterIdentity, `name` wstring.
-- Stores the pending request {group_id, name, is_join_request = 0}; event `Group_Referral(nMemberIndex, strTarget)` (`iS`). Answered with 0x0453. Candidate reading from the event and string names: a member without invite rights suggested `name` to the leader. Status: derived.
+- Stores the pending request {group_id, name, is_join_request = 0}; event `Group_Referral(nMemberIndex, strTarget)` (`iS`), the index 0-based from `FUN_140605420` (-1 when the referrer is not in the primary group), with no group id check. Answered with 0x0453. Candidate reading from the event and string names: a member without invite rights suggested `name` to the leader. Status: derived.
 
 ### 0x0456 GroupRequestResult (S2C)
 - read FUN_140084640; handler FUN_140602240 (case 0x1403f0508).

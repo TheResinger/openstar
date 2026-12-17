@@ -224,6 +224,7 @@ impl Units {
             AnyMessage::GroupInvited(m) => self.group_invited(m),
             AnyMessage::GroupInviteResult(m) => self.group_invite_result(m),
             AnyMessage::GroupJoinRequested(m) => self.group_join_requested(m),
+            AnyMessage::GroupReferral(m) => self.group_referral(m),
             AnyMessage::GroupRequestResult(m) => self.group_request_result(m),
             AnyMessage::GroupMemberStats(m) => self.group_member_stats(m),
             AnyMessage::GroupMemberPlace(m) => self.group_member_place(m),
