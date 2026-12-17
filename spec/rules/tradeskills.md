@@ -445,6 +445,13 @@ sequenceDiagram
 
 ---
 
+### 5.1a Additive and Catalyst Lists (`CraftingLib.GetAvailableAdditives` / `GetAvailableCatalysts`) `[code]` (partial)
+
+- The item database (`DAT_140c658f0`, built by `FUN_1404422f0`) keeps two RB-tree maps keyed by tradeskill id: `+0x188` (`param_1[0x31]`) the items whose `Item2` `tradeskillAdditiveId` (`+0x68`) has a `TradeskillAdditive.tbl` row, keyed by that row's `tradeSkillId` (`+0x04`); `+0x1a8` (`param_1[0x35]`) the same for `tradeskillCatalystId` (`+0x6c`) and `TradeskillCatalyst.tbl` (`+0x04`). Only items that pass the database's own validity filter, and not the ones flagged `0x4000` (`Item2 + 0x7c`, appended after the rest), are listed.
+- Each additive list is sorted with `FUN_140029250(list, FUN_1404420b0)`: additive `tier` (`+0x08`) descending, then `Item2 + 0x3c` descending, then a vector-length test on the additive's `+0x0c` / `+0x10` and `+0x14` whose decompiled form squares the first item's `+0x0c` on both sides (to be checked against the assembly before it is built). Catalysts use `FUN_140442220` (not yet read).
+- `GetAvailableAdditives(eTradeskill, schematic)` (`FUN_14059bc00`) lists, for an existing static entry and schematic, the items of map `+0x188` whose additive `tier` (`+0x08`) is at most the schematic's tier (`+0x1c`), or, for a hobby (`flags & 1`), talent bonus 0x1b plus 1 (`FUN_1405e6300`); each pushed as a `Game.ItemData` (`FUN_140415c70`). `GetAvailableCatalysts` (`FUN_14059be70`) walks map `+0x1a8` for items the player holds (`FUN_1403ac840(world + 0xa0, 2)`) whose catalyst `tier` (`+0x08`) equals the schematic's tier, skipping the ones already in the current craft (`world + 0x1ad0` the schematic, `+0x1b04..` the catalysts, count `+0x1b1c`), as `{ <number field>, itemCatalyst }`.
+- Not built in Openstar yet: the validity filter, the catalyst comparator and the 0x084C bonus engine they read.
+
 ### 5.2 Flow 1: Auto-Craft (`flags & 0x08`) & Runecrafting (`tradeSkillId == 22`) `[code][table][lua]`
 
 1. **Craft Execution (`0x0852`):**

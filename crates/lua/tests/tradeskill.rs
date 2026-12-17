@@ -558,3 +558,11 @@ fn the_preview_is_the_output_item_short_of_a_circuit_board() {
     assert_eq!(eval(&rt, &format!("return CraftingLib.GetPreviewInfo({BOARD})")), "MultiValue([Nil])");
     assert_eq!(eval(&rt, "return CraftingLib.GetPreviewInfo(999)"), "MultiValue([Nil])");
 }
+
+#[test]
+fn no_master_craftsman_station_and_a_silent_tutorial() {
+    let (units, rt) = setup();
+    load(&units, 0);
+    let r = rt.eval("t", "local c = require('CraftingLib') c.ShowTradeskillTutorial() return c.IsAtMasterCraftsman()");
+    assert_eq!(format!("{:?}", r.unwrap()), "MultiValue([Boolean(false)])");
+}

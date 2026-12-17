@@ -127,6 +127,12 @@ impl ApiModule for CraftingLib {
             })?,
         )?;
         t.set("GetKnownTradeskills", lua.create_function(|lua, ()| known_tradeskills(lua))?)?;
+        // FUN_14059b230: the station check for key 0x57, the Master Craftsman (see `at_station`).
+        t.set("IsAtMasterCraftsman", lua.create_function(|_, ()| Ok(at_station(0x57)))?)?;
+        // FUN_1405926d0 -> FUN_1405e69e0: for each active profession, the tutorial manager shows its tradeskill's
+        // `tutorialId` (`def + 0x14`, `FUN_140437a10(.., id, 0, 0, 0, 0, 1)`). That manager is not modelled (see
+        // `Event_ShowTutorial` in `ingame.rs`), so, as there, nothing is raised.
+        t.set("ShowTradeskillTutorial", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
         t.set("GetTradeskillTalents", lua.create_function(|lua, id: Value| tradeskill_talents(lua, to_u32(&id)))?)?;
         t.set(
             "GetTradeskillTalentRespecCost",

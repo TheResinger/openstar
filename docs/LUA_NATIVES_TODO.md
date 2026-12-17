@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 790 of 1006 library natives built; 659 of the 730 the stock addons name.
+**Coverage:** 792 of 1006 library natives built; 661 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -37,8 +37,6 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
-| `CraftingLib.IsAtMasterCraftsman` | `FUN_14059b230` | 1 | Crafting |
-| `CraftingLib.ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
 | `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
 | `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
@@ -70,6 +68,8 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
 | `HousingLib.RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
 | `HousingLib.RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
+| `HousingLib.RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
+| `HousingLib.RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
 
 ---
 
@@ -465,7 +465,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
 | [x] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 
-### CraftingLib  (32/39 built)
+### CraftingLib  (34/39 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -492,10 +492,10 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetCurrentCraft` | `FUN_14059b2f0` | 29 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, TradeskillTrainer, +1 |
 | [ ] | `AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
 | [x] | `CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
-| [ ] | `ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
+| [x] | `ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
 | [ ] | `GetAchievementCategoryForTier` | `FUN_140599e60` |  |  |
 | [ ] | `GetTierForAchievementCategory` | `FUN_140599f50` |  |  |
-| [ ] | `IsAtMasterCraftsman` | `FUN_14059b230` | 1 | Crafting |
+| [x] | `IsAtMasterCraftsman` | `FUN_14059b230` | 1 | Crafting |
 | [x] | `IsAtCraftingStation` | `FUN_14059b270` | 5 | Crafting, CraftingGrid, CraftingSummaryScreen, Tradeskills |
 | [x] | `IsAtEngravingStation` | `FUN_14059b2b0` | 1 | Runecrafting |
 | [x] | `GetTradeskillTalents` | `FUN_14059a060` | 1 | Tradeskills |
