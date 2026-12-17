@@ -13,7 +13,6 @@
 //!   [`openstar_lua::saved_data`] describes.
 //! - The `.ini` files (`Account.*.ini`, `Character.*.ini`, ...) and `LevelUpUnlocks.xml` are left alone for now.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -97,50 +96,14 @@ pub(crate) fn user_addon_folders() -> Vec<String> {
     out
 }
 
-/// `Addons.xml`'s `LoadOnStart` per addon folder (FUN_1401380c0 reads `<Addon Folder LoadOnStart>`): 0 off, 1 on,
-/// 2 (the default for a folder it does not list) on unless the toc says `NoDefaultLoad="1"` (FUN_140136b00).
-#[derive(Debug, Default)]
-pub(crate) struct AddonsXml {
-    load_on_start: HashMap<String, u8>,
-}
-
-impl AddonsXml {
-    /// The user's `Addons.xml`, or the defaults when there is none.
-    pub fn load() -> AddonsXml {
-        let Some(path) = user_dir().map(|d| d.join("Addons.xml")) else { return AddonsXml::default() };
-        match std::fs::read_to_string(&path) {
-            Ok(text) => AddonsXml::parse(&text),
-            Err(_) => AddonsXml::default(),
-        }
-    }
-
-    pub fn parse(text: &str) -> AddonsXml {
-        let mut out = AddonsXml::default();
-        let doc = match roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) {
-            Ok(d) => d,
-            Err(e) => {
-                log::warn!("Addons.xml: {e}");
-                return out;
-            }
-        };
-        for node in doc.root_element().children().filter(|n| n.has_tag_name("Addon")) {
-            let Some(folder) = node.attribute("Folder") else { continue };
-            let value = node.attribute("LoadOnStart").and_then(|v| v.trim().parse().ok()).unwrap_or(2);
-            out.load_on_start.insert(folder.to_lowercase(), value);
-        }
-        out
-    }
-
-    /// Whether the addon in data folder `folder` loads. **PROVISIONAL**: the API-version check
-    /// (`IgnoreVersionForceLoad`) is not modelled, so an out-of-date addon loads.
-    pub fn loads(&self, folder: &str, toc: &openstar_lua::Toc) -> bool {
-        let name = folder.rsplit('/').next().unwrap_or(folder).to_lowercase();
-        match self.load_on_start.get(&name).copied().unwrap_or(2) {
-            0 => false,
-            1 => true,
-            _ => !toc.no_default_load,
-        }
-    }
+/// The user's `Addons.xml` ([`openstar_lua::AddonsXml`]), or no settings when there is none or it does not parse.
+pub(crate) fn load_addons_xml() -> openstar_lua::AddonsXml {
+    let Some(path) = user_dir().map(|d| d.join("Addons.xml")) else { return Default::default() };
+    let Ok(text) = std::fs::read_to_string(&path) else { return Default::default() };
+    openstar_lua::AddonsXml::parse(&text).unwrap_or_else(|e| {
+        log::warn!("{}: {e}", path.display());
+        Default::default()
+    })
 }
 
 /// The addon save files under `AddonSaveData` for one session's names.
@@ -227,24 +190,6 @@ pub(crate) fn save(runtime: &LuaRuntime, info: &GameInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn addons_xml_load_on_start() {
-        let xml = AddonsXml::parse(
-            r#"<Addons APIVersion="16">
-    <Addon Folder="Abilities" SubLoc="" Carbine="1" LoadOnStart="2" IgnoreVersionForceLoad="0"/>
-    <Addon Folder="ForgeUI" SubLoc="" Carbine="0" LoadOnStart="0" IgnoreVersionForceLoad="0"/>
-    <Addon Folder="Forced" SubLoc="" Carbine="0" LoadOnStart="1" IgnoreVersionForceLoad="0"/>
-</Addons>"#,
-        );
-        let toc = openstar_lua::Toc::default();
-        let no_default = openstar_lua::Toc { no_default_load: true, ..Default::default() };
-        assert!(xml.loads("UI/Abilities", &toc));
-        assert!(!xml.loads("User/Addons/ForgeUI", &toc));
-        assert!(xml.loads("User/Addons/forced", &no_default));
-        assert!(!xml.loads("User/Addons/Unlisted", &no_default));
-        assert!(xml.loads("User/Addons/Unlisted", &toc));
-    }
 
     #[test]
     fn user_addon_paths() {

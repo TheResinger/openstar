@@ -7,7 +7,7 @@ use mlua::{
     Function, HookTriggers, IntoLuaMulti, Lua, MultiValue, Table, Value, Variadic, VmState,
 };
 
-use crate::addon::{normalize, parse_toc, AddonSource};
+use crate::addon::{self, normalize, parse_toc, AddonSource, AddonsXml, LoadContext, LoadFacts, Toc};
 use crate::apollo::{Apollo, ApolloTimerLib};
 use crate::color::ApolloColorLib;
 use crate::host::{AddonId, AddonRecord, AddonStatus, CVar, Host, KeyMods};
@@ -204,70 +204,124 @@ impl LuaRuntime {
     /// Read `folder/toc.xml` and run the addon's scripts in order, as that
     /// addon (so `Apollo.RegisterAddon` binds to it). A script error stops the
     /// addon's remaining scripts and is recorded in its `arErrors`; it is not
-    /// returned. Only a missing or malformed toc.xml is an `Err`.
+    /// returned. Only a missing or malformed toc.xml is an `Err`. The addon loads whatever its settings say: the
+    /// PreGame screens load theirs this way; the in-game set goes through [`add_addons`](Self::add_addons).
     pub fn add_addon(&self, source: &dyn AddonSource, folder: &str) -> Result<AddonId> {
-        let folder = normalize(folder).trim_end_matches('/').to_owned();
-        let toc_path = format!("{folder}/toc.xml");
-        let toc = parse_toc(&source.read(&toc_path).ok_or(Error::MissingFile(toc_path))?)?;
+        let (folder, toc) = read_toc(source, folder)?;
+        let id = self.push_record(AddonRecord::new(&toc, &folder));
+        self.run_scripts(source, id, &toc);
+        Ok(id)
+    }
 
-        let id = {
-            let mut addons = self.host.addons.borrow_mut();
-            addons.push(AddonRecord {
-                name: toc.name.clone(),
-                folder: folder.clone(),
-                status: AddonStatus::Added,
-                registrations: Vec::new(),
-                links: Vec::new(),
-                errors: Vec::new(),
-                author: toc.author.clone(),
-                api_version: toc.api_version,
-                replaces: toc.replaces.clone(),
-                load_on_start: true,
-            });
-            addons.len() - 1
-        };
+    /// Add the environment's addons as the client's addon manager does (FUN_140139ae0): a record for every addon
+    /// in `entries` (in that order), with its `Addons.xml` settings from `settings`; then the ones that load
+    /// ([`addon::will_load`] for `ctx`) collect the names their `<ReplaceAddon>`s name, and each of them not so
+    /// named runs its scripts in list order. The rest stay [`AddonStatus::NotLoaded`]. A folder whose toc.xml is
+    /// missing or malformed is logged and left out. Returns the records added. Call
+    /// [`load_addons`](Self::load_addons) next.
+    pub fn add_addons(
+        &self,
+        source: &dyn AddonSource,
+        entries: &[AddonEntry],
+        settings: &AddonsXml,
+        ctx: &LoadContext,
+    ) -> Vec<AddonId> {
+        let mut added: Vec<(AddonId, Toc, bool)> = Vec::new();
+        for entry in entries {
+            let (folder, toc) = match read_toc(source, &entry.folder) {
+                Ok(t) => t,
+                Err(e) => {
+                    log::warn!(target: "lua", "addon {}: {e}", entry.folder);
+                    continue;
+                }
+            };
+            let mut record = AddonRecord::new(&toc, &folder);
+            record.carbine = entry.carbine;
+            if let Some(x) = settings.entry(&folder) {
+                record.load_on_start = x.load_on_start;
+                record.ignore_version = x.ignore_version;
+                record.conditions = x.conditions.clone();
+            }
+            let loads = addon::will_load(
+                &LoadFacts {
+                    toc: &toc,
+                    carbine: record.carbine,
+                    load_on_start: record.load_on_start,
+                    ignore_version: record.ignore_version,
+                    conditions: &record.conditions,
+                },
+                ctx,
+            );
+            if !loads {
+                record.status = AddonStatus::NotLoaded;
+                log::info!(target: "lua", "addon {} ({folder}): not loaded by its settings", toc.name);
+            }
+            added.push((self.push_record(record), toc, loads));
+        }
+        let replaced: HashSet<&str> = added
+            .iter()
+            .filter(|(_, _, loads)| *loads)
+            .flat_map(|(_, toc, _)| toc.replaces.iter().map(String::as_str))
+            .collect();
+        for (id, toc, loads) in &added {
+            if !loads {
+                continue;
+            }
+            if replaced.contains(toc.name.as_str()) {
+                self.host.addons.borrow_mut()[*id].status = AddonStatus::NotLoaded;
+                log::info!(target: "lua", "addon {}: replaced by another addon", toc.name);
+                continue;
+            }
+            self.run_scripts(source, *id, toc);
+        }
+        added.into_iter().map(|(id, _, _)| id).collect()
+    }
 
+    fn push_record(&self, record: AddonRecord) -> AddonId {
+        let mut addons = self.host.addons.borrow_mut();
+        addons.push(record);
+        addons.len() - 1
+    }
+
+    /// Run the addon's scripts in toc order as that addon; the first error stops the rest.
+    fn run_scripts(&self, source: &dyn AddonSource, id: AddonId, toc: &Toc) {
+        let folder = self.host.addons.borrow()[id].folder.clone();
         let mut status = AddonStatus::Registered;
         for script in &toc.scripts {
             let path = format!("{folder}/{script}");
             let Some(src) = source.read(&path) else {
-                self.host
-                    .push_error(Some(id), format!("script not found: {path}"));
+                self.host.push_error(Some(id), format!("script not found: {path}"));
                 status = AddonStatus::ScriptError;
                 break;
             };
-            let result = self.host.run_as(&self.lua, Some(id), script, || {
-                self.lua.load(&src[..]).set_name(&path).exec()
-            });
+            let result =
+                self.host.run_as(&self.lua, Some(id), script, || self.lua.load(&src[..]).set_name(&path).exec());
             if let Err(e) = result {
-                self.host.push_error(Some(id), e.to_string());
+                self.host.report_error(&self.lua, Some(id), e.to_string());
                 status = AddonStatus::ScriptError;
                 break;
             }
         }
         self.host.addons.borrow_mut()[id].status = status;
-        log::info!(
-            target: "lua",
-            "addon {} ({folder}): {} script(s), {status:?}",
-            toc.name,
-            toc.scripts.len()
-        );
-        Ok(id)
+        log::info!(target: "lua", "addon {} ({folder}): {} script(s), {status:?}", toc.name, toc.scripts.len());
     }
 
-    /// Call `OnLoad` on every registered addon whose dependencies are loaded,
-    /// repeating until no more can load (FUN_140139ae0). A dependency that
-    /// names no addon becomes a placeholder that fails with "Package not
-    /// found" (FUN_14013b140 makes it, FUN_140139ae0 fails it); a dependency
-    /// that fails calls the dependent's `OnDependencyError(strDependency,
-    /// strError)` (FUN_1401852b0 through FUN_140137770). If that returns true
-    /// the dependency is dropped and the addon loads once its other
-    /// dependencies have; otherwise the addon fails with "Error in
-    /// <dependency>: <error>". Names match case sensitively (FUN_1400454d0).
-    /// **PROVISIONAL**: the client walks its addons in name order, so the
-    /// order of `OnLoad` and `OnDependencyError` calls between unrelated
-    /// addons may differ; circular dependencies are not traced.
+    /// Fire the built-in `ModuleLoaded` (index 60, no arguments), as FUN_140139ae0 does once every addon's scripts
+    /// have run, then call `OnLoad` on every registered addon whose dependencies are loaded. The addons are walked
+    /// in name order (the addon-node map FUN_140139ae0 walks, keyed by name and compared as UTF-16,
+    /// FUN_1400454d0); one that loads loads in turn, depth first, each dependent it was the last dependency of, in
+    /// name order (FUN_140185550 -> FUN_140185040 -> FUN_140185160). A dependency that names no addon becomes a
+    /// placeholder that fails with "Package not found" (FUN_14013b140 makes it, FUN_140139ae0 fails it); a
+    /// dependency that fails calls the dependent's `OnDependencyError(strDependency, strError)` (FUN_1401852b0
+    /// through FUN_140137770). If that returns true the dependency is dropped and the addon loads once its other
+    /// dependencies have; otherwise the addon fails with "Error in <dependency>: <error>". Names match case
+    /// sensitively (FUN_1400454d0). **PROVISIONAL**: the client fails a placeholder when the walk reaches it by
+    /// name; here the failures are reported after the walk, so `OnDependencyError` may come later relative to
+    /// unrelated addons' `OnLoad`. A dependency whose scripts failed is reported to its dependents as failed too
+    /// (the client leaves them waiting); circular dependencies are not traced.
     pub fn load_addons(&self) {
+        let none = MultiValue::new();
+        self.host.fire(&self.lua, "ModuleLoaded", &none);
         loop {
             self.load_ready_addons();
             if !self.fail_dependencies() {
@@ -299,33 +353,47 @@ impl LuaRuntime {
         }
     }
 
-    /// Start every registered addon whose dependencies run, until none is left.
+    /// The registered addons in name order (UTF-16 code units, as FUN_1400454d0 compares them).
+    fn by_name(&self, filter: impl Fn(&AddonRecord) -> bool) -> Vec<AddonId> {
+        let addons = self.host.addons.borrow();
+        let mut ids: Vec<AddonId> = (0..addons.len()).filter(|&i| filter(&addons[i])).collect();
+        ids.sort_by(|&a, &b| addons[a].name.encode_utf16().cmp(addons[b].name.encode_utf16()));
+        ids
+    }
+
+    /// Whether `id` is registered and every dependency but itself is running.
+    fn ready(&self, id: AddonId) -> bool {
+        let addons = self.host.addons.borrow();
+        let a = &addons[id];
+        a.status == AddonStatus::Registered
+            && a.registrations.iter().flat_map(|r| &r.dependencies).all(|dep| {
+                *dep == a.name || addons.iter().any(|o| &o.name == dep && o.running())
+            })
+    }
+
+    /// Walk the registered addons in name order, starting each one that is ready and then its dependents.
     fn load_ready_addons(&self) {
-        loop {
-            let ready: Vec<AddonId> = {
-                let addons = self.host.addons.borrow();
-                addons
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| a.status == AddonStatus::Registered)
-                    .filter(|(_, a)| {
-                        a.registrations
-                            .iter()
-                            .flat_map(|r| &r.dependencies)
-                            .all(|dep| {
-                                *dep == a.name
-                                    || addons.iter().any(|o| &o.name == dep && o.running())
-                            })
-                    })
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            if ready.is_empty() {
-                return;
-            }
-            for id in ready {
-                self.start_addon(id);
-            }
+        for id in self.by_name(|a| a.status == AddonStatus::Registered) {
+            self.start_with_dependents(id);
+        }
+    }
+
+    /// Start `id` if it is ready, then (depth first, in name order) every dependent that became ready.
+    fn start_with_dependents(&self, id: AddonId) {
+        if !self.ready(id) {
+            return;
+        }
+        self.start_addon(id);
+        if !self.host.addons.borrow()[id].running() {
+            return;
+        }
+        let name = self.host.addons.borrow()[id].name.clone();
+        let dependents = self.by_name(|a| {
+            a.status == AddonStatus::Registered
+                && a.registrations.iter().flat_map(|r| &r.dependencies).any(|d| *d == name)
+        });
+        for d in dependents {
+            self.start_with_dependents(d);
         }
     }
 
@@ -559,6 +627,11 @@ impl LuaRuntime {
     }
 
     /// Set a console variable visible to `Apollo.GetConsoleVariable`.
+    /// A console variable's value, `None` while unknown.
+    pub fn console_variable(&self, name: &str) -> Option<CVar> {
+        self.host.cvars.borrow().get(name).cloned()
+    }
+
     pub fn set_console_variable(&self, name: &str, value: CVar) {
         self.host.cvars.borrow_mut().insert(name.to_owned(), value);
     }
@@ -698,6 +771,24 @@ impl LuaRuntime {
     pub fn set_strings(&self, strings: impl IntoIterator<Item = (String, String)>) {
         self.host.strings.borrow_mut().extend(strings);
     }
+}
+
+/// An addon folder offered to [`LuaRuntime::add_addons`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddonEntry {
+    /// The folder's data path, e.g. `UI/Abilities`.
+    pub folder: String,
+    /// Found among the game's own addons (`UI\Addons`, `UI`), not the user's `Addons` folder: FUN_140538fd0 lists
+    /// those with FUN_1401396e0's flag 1, which marks the record Carbine (`+0x108`).
+    pub carbine: bool,
+}
+
+/// `folder` normalized, and its parsed toc.xml.
+fn read_toc(source: &dyn AddonSource, folder: &str) -> Result<(String, Toc)> {
+    let folder = normalize(folder).trim_end_matches('/').to_owned();
+    let toc_path = format!("{folder}/toc.xml");
+    let toc = parse_toc(&source.read(&toc_path).ok_or(Error::MissingFile(toc_path))?)?;
+    Ok((folder, toc))
 }
 
 fn has_function(t: &Table, name: &str) -> bool {

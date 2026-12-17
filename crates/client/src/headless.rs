@@ -1326,7 +1326,7 @@ fn load_ingame_ui(fs: &Arc<FileSystem>, units: Rc<Units>, info: Rc<GameInfo>) ->
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(res)), files);
     let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, units, Rc::clone(&info));
-    let count = crate::ingame_ui::add_ingame_addons(&mut runtime, fs);
+    let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();
     // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.

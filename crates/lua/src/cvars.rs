@@ -5,12 +5,13 @@
 //! (`FUN_14011eb60`) reads slot `min(layer, *DAT_140c63750)`; every initializer below fills all slots alike.
 //! Integer variables use vtable `PTR_FUN_140b55dd8`, booleans `PTR_FUN_140b55238`.
 //!
-//! Only the `hud.*` group (`FUN_140942280` .. `FUN_140942ba0`, the HUD display options `OptionsInterface` reads)
-//! and `player.moveSpeed` (`FUN_14093ddc0`, vtable `PTR_FUN_140b55200`: the `GameLib.CodeEnumMoveSpeed` the player
-//! moves at, 2 `Sprint` in every slot, which `Unit:GetPlayerMovementSpeed` answers), `tutorial.visibilityFlags` and
-//! the input manager's `input.cascadeModifiers` / `input.doubleClickTime` and `path.scientistScanbotProfile` are
-//! listed so far; any other name stays unknown (nil) until it is traced. Values the player saved in the client's
-//! settings file are not loaded. Every variable here has one value: the client's layers are not kept apart.
+//! Only the `hud.*` group (`FUN_140942280` .. `FUN_140942ba0`, the HUD display options `OptionsInterface` reads) and
+//! `player.moveSpeed` (`FUN_14093ddc0`, vtable `PTR_FUN_140b55200`: the `GameLib.CodeEnumMoveSpeed` the player moves
+//! at, 2 `Sprint` in every slot, which `Unit:GetPlayerMovementSpeed` answers), `tutorial.visibilityFlags` and the input
+//! manager's `input.cascadeModifiers` / `input.doubleClickTime`, `path.scientistScanbotProfile` and the addon manager's
+//! `ui.ignoreAPIVersionMismatchThreshold` are listed so far; any other name stays unknown (nil) until it is traced.
+//! Values the player saved in the client's settings file are not loaded. Every variable here has one value: the
+//! client's layers are not kept apart.
 
 use std::collections::HashMap;
 
@@ -45,6 +46,9 @@ const BUILTIN: &[(&str, CVar, u64)] = &[
     // The Scientist's scanbot profile (`DAT_140c4d450`, slots `DAT_140c4d470`; integer, min 1, max 0x7fffffff), the
     // `PathScientistScanBotProfile.tbl` row `PlayerPathLib` deploys (`path`).
     ("path.scientistScanbotProfile", CVar::Number(1.0), 0x1409_47b40),
+    // The addon API version up to which out-of-date addons load anyway (`DAT_140c3da60`; integer, max 10000), which
+    // the Options screen's `SetGlobalAddonIgnoreVersion` sets (`addon::IGNORE_API_VERSION_CVAR`).
+    ("ui.ignoreAPIVersionMismatchThreshold", CVar::Number(0.0), 0x1409_388c0),
 ];
 
 /// `player.moveSpeed`.

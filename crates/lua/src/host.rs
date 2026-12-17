@@ -29,13 +29,15 @@ pub struct WindowSubclass {
 /// Index of an addon in [`Host::addons`].
 pub type AddonId = usize;
 
-/// Addon load state, in the order the client compares it (it skips event
-/// handlers of addons whose status is <= 5, "not running").
-/// **PROVISIONAL**: the client's numeric values are not mapped yet.
+/// Addon load state. [`AddonRecord::status_code`] maps it to the client's `+0x218` values
+/// (`OptionsScreen.CodeEnumAddonStatus`); the client skips the event handlers of addons at 5 or below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddonStatus {
     /// toc.xml read; scripts not run yet.
     Added,
+    /// Not loaded this session: its load settings say no (`addon::will_load`), or a loading addon replaces it
+    /// (`<ReplaceAddon>`, FUN_140139ae0).
+    NotLoaded,
     /// A script failed to load or run.
     ScriptError,
     /// A dependency is missing; OnLoad was not called.
@@ -44,9 +46,26 @@ pub enum AddonStatus {
     Registered,
     /// OnLoad ran (and GetAsyncLoadStatus, if any, is still being polled).
     Running,
-    /// `Apollo.SuspendAddon` (the record's `+0x218` set to 5, FUN_14013ba70): its handlers no longer run.
+    /// `Apollo.SuspendAddon` (the record's `+0x218` set to 5, FUN_14013ba70), or more than
+    /// [`MAX_ADDON_ERRORS`] errors (FUN_140137120): its handlers no longer run.
     Suspended,
 }
+
+/// `OptionsScreen.CodeEnumAddonStatus` (FUN_140042520): the record's `+0x218`.
+pub mod addon_status {
+    pub const INVALID: i32 = 1;
+    pub const NOT_LOADED: i32 = 2;
+    pub const PARSING_ERROR: i32 = 3;
+    pub const LOADED: i32 = 4;
+    pub const SUSPENDED: i32 = 5;
+    pub const RUNNING_WITH_ERROR: i32 = 6;
+    pub const RUNNING_WITH_DEPRECATION: i32 = 7;
+    pub const RUNNING_OK: i32 = 8;
+}
+
+/// An addon is suspended once it has recorded more errors than this (FUN_140137120 counts each error at `+0x1f4`
+/// and, past 10, sets the status to 5 and destroys its windows through FUN_1400ed370).
+pub const MAX_ADDON_ERRORS: u32 = 10;
 
 /// One `Apollo.RegisterAddon` call. A folder may register several (Util does).
 #[derive(Debug, Clone)]
@@ -86,14 +105,58 @@ pub struct AddonRecord {
     pub author: String,
     pub api_version: Option<i64>,
     pub replaces: Vec<String>,
-    /// Cleared by `Apollo.DisableAddon` (the record's `+0x10c`, FUN_14013bbb0). **PROVISIONAL:** taken to be the
-    /// `Addons.xml` `LoadOnStart` choice; Openstar does not write `Addons.xml`, so it lasts the session.
-    pub load_on_start: bool,
+    /// `+0x10c`, a [`crate::addon::load_type`] (`Addons.xml` `LoadOnStart`, Default for an addon it does not list).
+    /// `Apollo.DisableAddon` sets it to No (FUN_14013bbb0). Openstar does not write `Addons.xml` yet, so a change
+    /// lasts the session.
+    pub load_on_start: i32,
+    /// `+0x108`: a stock (Carbine) addon, one the client finds under `UI` rather than the user's `Addons` folder.
+    pub carbine: bool,
+    /// `+0x110`: `Addons.xml` `IgnoreVersionForceLoad`.
+    pub ignore_version: bool,
+    /// `+0x118`: the `Addons.xml` load conditions, `(key, load type)` ([`crate::addon::condition_key`]).
+    pub conditions: Vec<(String, i32)>,
+    /// `+0x1f4`: errors recorded (FUN_140137120); past [`MAX_ADDON_ERRORS`] the addon is suspended.
+    pub error_count: u32,
 }
 
 impl AddonRecord {
+    /// A record for the addon of `toc` in `folder`, not loaded yet.
+    pub fn new(toc: &crate::addon::Toc, folder: &str) -> AddonRecord {
+        AddonRecord {
+            name: toc.name.clone(),
+            folder: folder.to_owned(),
+            status: AddonStatus::Added,
+            registrations: Vec::new(),
+            links: Vec::new(),
+            errors: Vec::new(),
+            author: toc.author.clone(),
+            api_version: toc.api_version,
+            replaces: toc.replaces.clone(),
+            load_on_start: crate::addon::load_type::DEFAULT,
+            carbine: false,
+            ignore_version: false,
+            conditions: Vec::new(),
+            error_count: 0,
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.status == AddonStatus::Running
+    }
+
+    /// The client's status value ([`addon_status`]). A script or handler error sets 6 (FUN_1400f2730 through
+    /// FUN_140137120), so a running addon with errors is RunningWithError; a failed dependency only records its
+    /// error on the addon's node (FUN_1401340d0), leaving it Loaded. **PROVISIONAL**: RunningOk for a running addon
+    /// without errors (where the client sets 8 is not traced) and never RunningWithDeprecation.
+    pub fn status_code(&self) -> i32 {
+        match self.status {
+            AddonStatus::Added | AddonStatus::NotLoaded => addon_status::NOT_LOADED,
+            AddonStatus::Registered | AddonStatus::DependencyError => addon_status::LOADED,
+            AddonStatus::ScriptError => addon_status::RUNNING_WITH_ERROR,
+            AddonStatus::Running if self.errors.is_empty() => addon_status::RUNNING_OK,
+            AddonStatus::Running => addon_status::RUNNING_WITH_ERROR,
+            AddonStatus::Suspended => addon_status::SUSPENDED,
+        }
     }
 }
 
@@ -173,6 +236,9 @@ pub struct Host {
     pub start: Instant,
     /// How many [`Host::fire`] calls are on the stack.
     fire_depth: Cell<u32>,
+    /// `+0x68`: set while `LuaError` is being fired, so an error in its handlers does not fire it again
+    /// (FUN_1400ea7b0).
+    in_lua_error: Cell<bool>,
 }
 
 /// The deepest [`Host::fire`] nesting dispatched. A handler that fires its own event (the stock `AccountInventory`
@@ -199,6 +265,7 @@ impl Host {
             nav_text_anchor: Cell::new(None),
             start: Instant::now(),
             fire_depth: Cell::new(0),
+            in_lua_error: Cell::new(false),
         }
     }
 
@@ -253,6 +320,67 @@ impl Host {
                 a.errors.push(message);
             }
         }
+    }
+
+    /// An error raised by an addon's Lua code, as the client's `pcall` wrapper reports it (FUN_1400f2730): recorded on
+    /// the addon and counted (FUN_140137120); past [`MAX_ADDON_ERRORS`] the addon is suspended and its windows
+    /// destroyed. Then the built-in event `LuaError` (index 63, format `"TSb"`) goes to the handlers
+    /// (FUN_1400ea7b0): `tAddon` `{ eStatus, strName, bCarbine, strAuthor, arErrors }`, the error text, and
+    /// `bCanIgnore`, false once the addon has been suspended for its errors. Errors outside an addon are only logged.
+    pub fn report_error(&self, lua: &Lua, addon: Option<AddonId>, message: String) {
+        self.push_error(addon, message.clone());
+        let Some(id) = addon else { return };
+        let (suspend, tables) = {
+            let mut addons = self.addons.borrow_mut();
+            let Some(a) = addons.get_mut(id) else { return };
+            a.error_count += 1;
+            let suspend = a.error_count > MAX_ADDON_ERRORS && a.status != AddonStatus::Suspended;
+            if suspend {
+                a.status = AddonStatus::Suspended;
+            }
+            let tables: Vec<Table> = a
+                .registrations
+                .iter()
+                .map(|r| r.table.clone())
+                .chain(a.links.iter().map(|l| l.table.clone()))
+                .collect();
+            (suspend, tables)
+        };
+        if suspend {
+            log::warn!(target: "lua", "{}: more than {MAX_ADDON_ERRORS} errors, suspended", self.addon_name(addon));
+            crate::window::destroy_windows_of(lua, &tables);
+        }
+        if self.in_lua_error.get() {
+            return;
+        }
+        let args = {
+            let addons = self.addons.borrow();
+            let a = &addons[id];
+            let can_ignore = a.error_count <= MAX_ADDON_ERRORS && a.status != AddonStatus::Suspended;
+            let build = || -> mlua::Result<MultiValue> {
+                let t = lua.create_table()?;
+                t.set("eStatus", a.status_code())?;
+                t.set("strName", a.name.as_str())?;
+                t.set("bCarbine", a.carbine)?;
+                t.set("strAuthor", a.author.as_str())?;
+                t.set("arErrors", a.errors.clone())?;
+                Ok(MultiValue::from_vec(vec![
+                    Value::Table(t),
+                    Value::String(lua.create_string(&message)?),
+                    Value::Boolean(can_ignore),
+                ]))
+            };
+            match build() {
+                Ok(args) => args,
+                Err(e) => {
+                    log::warn!(target: "lua", "LuaError: {e}");
+                    return;
+                }
+            }
+        };
+        self.in_lua_error.set(true);
+        self.fire(lua, "LuaError", &args);
+        self.in_lua_error.set(false);
     }
 
     /// Run `f` as `addon`'s code: it becomes the current addon (for
@@ -320,7 +448,7 @@ impl Host {
         match result {
             Ok(v) => Some(v),
             Err(e) => {
-                self.push_error(addon, format!("{label}: {e}"));
+                self.report_error(lua, addon, format!("{label}: {e}"));
                 None
             }
         }

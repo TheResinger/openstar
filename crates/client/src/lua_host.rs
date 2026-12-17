@@ -237,7 +237,7 @@ impl LuaHost {
         &mut self,
         screen: Screen,
         strata: &[&str],
-        addons: &[String],
+        addons: ScreenAddons<'_>,
         setup: impl FnOnce(&mut LuaRuntime, &Self) -> mlua::Result<()>,
         log_line: &mut dyn FnMut(String),
     ) {
@@ -267,25 +267,39 @@ impl LuaHost {
             log_line(format!("screen setup failed: {e}"));
         }
         if let Some(fs) = &self.fs {
-            let source = |path: &str| read_ui_file(fs, path);
-            for folder in addons {
-                if let Err(e) = runtime.add_addon(&source, folder) {
-                    log_line(format!("addon {folder}: {e}"));
+            match addons {
+                ScreenAddons::Folders(folders) => {
+                    let source = |path: &str| read_ui_file(fs, path);
+                    for folder in folders {
+                        if let Err(e) = runtime.add_addon(&source, folder) {
+                            log_line(format!("addon {folder}: {e}"));
+                        }
+                    }
+                }
+                ScreenAddons::InGame(info) => {
+                    crate::ingame_ui::add_ingame_addons(&runtime, fs, info);
                 }
             }
             runtime.load_addons();
-            let mut clean = 0;
+            let (mut clean, mut off) = (0, 0);
             for a in runtime.addons() {
                 let state = match a.status {
                     AddonStatus::Running if a.errors.is_empty() => {
                         clean += 1;
                         continue;
                     }
+                    AddonStatus::NotLoaded if a.errors.is_empty() => {
+                        off += 1;
+                        continue;
+                    }
                     other => format!("{other:?}: {}", a.errors.join("; ")),
                 };
                 log_line(format!("addon {}: {state}", a.name));
             }
-            log_line(format!("{screen:?} screen: {clean} of {} addon(s) loaded cleanly", runtime.addons().len()));
+            log_line(format!(
+                "{screen:?} screen: {clean} of {} addon(s) loaded cleanly, {off} not loaded",
+                runtime.addons().len()
+            ));
         }
         if let Ok(path) = std::env::var("OPENSTAR_LUA_SCRIPT") {
             match std::fs::read(&path) {
@@ -317,7 +331,7 @@ impl LuaHost {
     /// The login screen.
     pub fn enter_login(&mut self, mut log_line: impl FnMut(String)) {
         let addons = pregame_addons(LOGIN_ADDONS);
-        self.start_screen(Screen::Login, LOGIN_STRATA, &addons, |rt, host| host.register_pregame(rt), &mut log_line);
+        self.start_screen(Screen::Login, LOGIN_STRATA, ScreenAddons::Folders(&addons), |rt, host| host.register_pregame(rt), &mut log_line);
         let Some(rt) = &self.runtime else { return };
         let handlers = match login_handlers(rt.lua(), &self.tree, &self.actions) {
             Ok(h) => h,
@@ -350,7 +364,7 @@ impl LuaHost {
         self.start_screen(
             Screen::Character,
             CHARACTER_STRATA,
-            &addons,
+            ScreenAddons::Folders(&addons),
             move |rt, host| {
                 host.register_pregame(rt)?;
                 crate::charscreen::install(rt, roster, actions)
@@ -369,14 +383,13 @@ impl LuaHost {
             log_line("in-game UI: no game data mounted".to_owned());
             return;
         };
-        let addons = crate::ingame_ui::ingame_addon_folders(&fs);
         let sound = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&sound);
         let session = Rc::clone(&info);
         self.start_screen(
             Screen::InGame,
             crate::ingame_ui::INGAME_STRATA,
-            &addons,
+            ScreenAddons::InGame(&session),
             move |rt, _| {
                 *slot.borrow_mut() = Some(crate::ingame_ui::register_ingame_libs(rt, &fs, units, info));
                 Ok(())
@@ -787,4 +800,13 @@ fn caps_lock_on() -> bool {
 #[cfg(not(windows))]
 fn caps_lock_on() -> bool {
     false
+}
+
+
+/// The addons a screen loads.
+enum ScreenAddons<'a> {
+    /// These folders, each loaded whatever its settings (the PreGame screens).
+    Folders(&'a [String]),
+    /// The in-game set, as the addon manager picks it for this session ([`crate::ingame_ui::add_ingame_addons`]).
+    InGame(&'a GameInfo),
 }

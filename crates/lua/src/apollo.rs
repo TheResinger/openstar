@@ -113,8 +113,9 @@ impl ApiModule for Apollo {
             })?,
         )?;
 
-        // FUN_14013ba70: the named addon (exact name, FUN_14013a630), when it registered something, is suspended
-        // (`+0x218` = 5: its handlers stop) and its top-level windows destroyed (FUN_1400ed370).
+        // FUN_14013ba70: the named addon (exact name, FUN_14013a630), when it has recorded an error (its error list,
+        // `+0x200..+0x208`, is not empty), is suspended (`+0x218` = 5: its handlers stop) and its top-level windows
+        // destroyed (FUN_1400ed370). ErrorDialog calls it from its Lua error popup.
         t.set(
             "SuspendAddon",
             lua.create_function(|lua, name: Value| {
@@ -122,12 +123,16 @@ impl ApiModule for Apollo {
                 Ok(())
             })?,
         )?;
-        // FUN_14013bbb0: likewise, clearing the addon's `+0x10c` (`load_on_start`) and its `+0x118` set (PROVISIONAL:
-        // not modelled, its contents are not known) instead; ErrorDialog suspends first. Its status is unchanged.
+        // FUN_14013bbb0: likewise, but instead of suspending it clears the addon's load conditions (`+0x118`) and sets
+        // its `LoadOnStart` (`+0x10c`) to No, so it stays off next time; ErrorDialog suspends first. Its status is
+        // unchanged.
         t.set(
             "DisableAddon",
             lua.create_function(|lua, name: Value| {
-                addon_control(lua, &name, |a| a.load_on_start = false);
+                addon_control(lua, &name, |a| {
+                    a.conditions.clear();
+                    a.load_on_start = crate::addon::load_type::NO;
+                });
                 Ok(())
             })?,
         )?;
@@ -446,7 +451,7 @@ impl ApiModule for Apollo {
 }
 
 /// `SuspendAddon` / `DisableAddon`: the addon named by a string (or a number, as `lua_tolstring` converts it; other
-/// values name none), if it registered something, gets `change`, then its windows are destroyed.
+/// values name none), if it has recorded an error, gets `change`, then its windows are destroyed.
 fn addon_control(lua: &Lua, name: &Value, change: impl FnOnce(&mut crate::host::AddonRecord)) {
     let name = match name {
         Value::String(s) => s.to_string_lossy(),
@@ -457,15 +462,16 @@ fn addon_control(lua: &Lua, name: &Value, change: impl FnOnce(&mut crate::host::
     let h = host(lua);
     let tables: Vec<Table> = {
         let mut addons = h.addons.borrow_mut();
-        let Some(a) = addons.iter_mut().find(|a| a.name == name && !a.registrations.is_empty()) else { return };
+        let Some(a) = addons.iter_mut().find(|a| a.name == name && !a.errors.is_empty()) else { return };
         change(a);
         a.registrations.iter().map(|r| r.table.clone()).chain(a.links.iter().map(|l| l.table.clone())).collect()
     };
     crate::window::destroy_windows_of(lua, &tables);
 }
 
-/// `Apollo.GetAddonInfo` (FUN_14013c8b0): the addon record plus its profile.
-/// `eStatus` is left out until the client's status values are mapped.
+/// `Apollo.GetAddonInfo` (FUN_14013c8b0): the addon record plus its profile. `eStatus` is the client's status value
+/// (`OptionsScreen.CodeEnumAddonStatus`, [`crate::host::AddonRecord::status_code`]); `bLoadOnStart` is the record's
+/// `LoadOnStart` other than No. **PROVISIONAL**: `fLastModified` is not given.
 fn addon_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
     let h = host(lua);
     let addons = h.addons.borrow();
@@ -477,6 +483,10 @@ fn addon_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
     let t = lua.create_table()?;
     t.set("strName", a.name.as_str())?;
     t.set("strAuthor", a.author.as_str())?;
+    t.set("eStatus", a.status_code())?;
+    t.set("bCarbine", a.carbine)?;
+    t.set("bLoadOnStart", a.load_on_start != crate::addon::load_type::NO)?;
+    t.set("bIgnoreVersion", a.ignore_version)?;
     t.set("nAPIVersion", a.api_version)?;
     t.set("arErrors", a.errors.clone())?;
     t.set("arReplacedAddons", a.replaces.clone())?;
