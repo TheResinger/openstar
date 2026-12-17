@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 858 of 1006 library natives built; 725 of the 730 the stock addons name.
+**Coverage:** 860 of 1006 library natives built; 727 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -20,8 +20,6 @@ The unbuilt natives the stock addons name most often.
 
 | Native | Client | Uses | Addons |
 |---|---|---|---|
-| `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
-| `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
@@ -983,7 +981,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14069f710` | 1 | ZoneMap |
 
-### HousingLib  (69/76 built)
+### HousingLib  (71/76 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1031,9 +1029,9 @@ The unbuilt natives the stock addons name most often.
 | [x] | `NeighborSetPermission` | `FUN_1407360b0` | 2 | NeighborList |
 | [x] | `VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
 | [x] | `PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
-| [ ] | `PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
+| [x] | `PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | [ ] | `PreviewVendorDecorAtLocation` | `FUN_140731f40` |  |  |
-| [ ] | `PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
+| [x] | `PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
 | [ ] | `PreviewCrateDecorAtLocation` | `FUN_140732e20` |  |  |
 | [x] | `PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
 | [x] | `CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |

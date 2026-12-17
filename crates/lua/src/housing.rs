@@ -54,6 +54,8 @@
 //!   inventory location (bits 8..15) and slot (bits 0..7) when it places decor; `ShowMoveControls`,
 //!   `ShowRotateControls`, `CrateAllDecor` and `PurchaseDecorIntoCrate` do nothing and `CanCrateAllDecor` is false
 //!   with no residence.
+//! - `PreviewVendorDecor(idDecorInfo)` / `PreviewCrateDecor(idLow, idHi)`: a `Game.Decor` (`decor`) with handle 0,
+//!   as there is no plot to place it on.
 //!
 //! - The neighbor list (`DAT_140c659f0 + 0x1f0`, newest first): 0x0507 HousingNeighborRecords (`FUN_1404ba660`)
 //!   clears it (`FUN_1404b4c40`), adds each record that is not the player's own character and whose
@@ -815,6 +817,9 @@ fn add_decor_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // FUN_140732390 -> FUN_1404b8f30: returns at once with no current residence; the decor purchase (0x050B) and
     // its error texts need one.
     t.set("PurchaseDecorIntoCrate", lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+    // FUN_140731eb0 / FUN_140732d70: a preview decor (`decor`), handle 0 with no plot.
+    t.set("PreviewVendorDecor", lua.create_function(|lua, _: mlua::MultiValue| crate::decor::preview(lua))?)?;
+    t.set("PreviewCrateDecor", lua.create_function(|lua, _: mlua::MultiValue| crate::decor::preview(lua))?)?;
     // FUN_140733280: argument 1 (FUN_1400f26a0: an integer, 0 when not a number) packs an inventory location in
     // bits 8..15 and a slot in bits 0..7; 0 does nothing. The item there (FUN_1403ac780) goes to FUN_1404b99b0,
     // which sends 0x04E7 with its guid when the item's `Item2.housingDecorInfoId` (`+0x1d0`) is a

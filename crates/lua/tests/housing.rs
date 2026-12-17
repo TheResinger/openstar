@@ -931,3 +931,30 @@ mod neighbors {
         assert!(units.drain_requests().is_empty());
     }
 }
+
+#[test]
+fn previews_are_decor_no_method_finds_without_a_plot() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(HousingLib).unwrap();
+    rt.register_catalog().unwrap();
+    let r = rt
+        .eval(
+            "t",
+            "local H, Decor = require('HousingLib'), require('Decor')
+             local v, c = H.PreviewVendorDecor(12), H.PreviewCrateDecor(3, 0)
+             local lo, hi = v:GetId()
+             return Decor.is(v), Decor.is({}), v == c, v:GetHandle(), v:GetName(), lo, hi, v:GetDecorInfoId(),
+                 v:GetHookType(), v:GetDecorIconInfo() == nil, v:GetParent() == nil, v:IsPreview(), v:IsChair(),
+                 v:ValidatePlacement(), v:IsChild(), select('#', v:Place()), select('#', v:SetColor(4))",
+        )
+        .unwrap();
+    assert_eq!(
+        format!("{r:?}"),
+        "MultiValue([Boolean(true), Boolean(false), Boolean(true), Integer(0), String(\"\"), Integer(0), \
+         Integer(0), Integer(0), Integer(0), Boolean(true), Boolean(true), Boolean(true), Boolean(false), \
+         Boolean(false), Boolean(false), Integer(0), Integer(0)])"
+    );
+    assert!(units.drain_requests().is_empty());
+}
