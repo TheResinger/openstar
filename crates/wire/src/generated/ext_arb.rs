@@ -1776,12 +1776,12 @@ impl Arb for GuildInviteRespond {
 
 impl Arb for GuildInviteNotify {
     fn arb(g: &mut Gen) -> Self {
-        let f_guild_name = g.wstring();
         let f_inviter_name = g.wstring();
+        let f_guild_name = g.wstring();
         let f_guild_flags = g.uint(32) as u32;
         let f_guild_type = g.uint(4) as u8;
         let f_guild_id = g.uint(64);
-        Self { guild_name: f_guild_name, inviter_name: f_inviter_name, guild_flags: f_guild_flags, guild_type: f_guild_type, guild_id: f_guild_id }
+        Self { inviter_name: f_inviter_name, guild_name: f_guild_name, guild_flags: f_guild_flags, guild_type: f_guild_type, guild_id: f_guild_id }
     }
 }
 
