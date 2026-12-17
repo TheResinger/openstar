@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use openstar_wire::{
-    AbilityButton, ActionSetTierRequest, AnyMessage, CastAbilitySlot, RequestActionSetChanges, RespecAmps,
+    AbilityButton, ActionSetTierRequest, AnyMessage, CastAbilitySlot, RequestActionSetChanges, RespecAmps, SetSpec, CommitAmpSpec,
 };
 
 use crate::ui_event::EventArg;
@@ -348,6 +348,64 @@ impl Units {
     /// The current spec (0..=3).
     pub fn spec(&self) -> u8 {
         self.abilities.borrow().spec
+    }
+
+    /// Whether action set `spec` has the unlocked bit (bit 0 of `world + 0x1448[spec]`).
+    pub(crate) fn spec_unlocked(&self, spec: u8) -> bool {
+        self.abilities.borrow().set_flags.get(usize::from(spec)).is_some_and(|f| f & 1 != 0)
+    }
+
+    /// `FUN_1403cd800(spec)`: sends 0x0174 SetSpec, or fires `SpecChanged(spec + 1, eResult)` without sending for an
+    /// index over 3 (1), the current spec (2), the controlled unit (`world + 0x6490`) in combat (3, no controlled
+    /// unit passes), a set without the unlocked bit (5) or a restricted zone (6, `FUN_1403a11c0`: **PROVISIONAL**,
+    /// taken as passed, as in `crate::action_set`). The spec changes only on 0x0175.
+    pub(crate) fn request_spec(&self, spec: u8) {
+        let code = if spec > 3 {
+            1
+        } else if spec == self.spec() {
+            2
+        } else if self.controlled_unit().and_then(|c| self.get(c)).is_some_and(|c| c.in_combat) {
+            3
+        } else if !self.spec_unlocked(spec) {
+            5
+        } else {
+            self.push_request(ClientRequest::SetSpec(SetSpec { spec_index: spec }));
+            return;
+        };
+        self.fire("SpecChanged", vec![EventArg::Int(i64::from(spec) + 1), EventArg::Int(code)]);
+    }
+
+    /// `FUN_1403d19a0`: with staged AMPs, sends 0x01A2 CommitAmpSpec with the current spec's committed AMPs followed
+    /// by the staged ones, and empties the staged list. The committed list changes only on 0x01A3.
+    pub(crate) fn commit_amps(&self) {
+        let ids = {
+            let mut a = self.abilities.borrow_mut();
+            if a.pending_amps.is_empty() {
+                return;
+            }
+            let mut ids = a.amps.get(usize::from(a.spec)).cloned().unwrap_or_default();
+            ids.append(&mut a.pending_amps);
+            ids
+        };
+        self.push_request(ClientRequest::CommitAmpSpec(CommitAmpSpec { amp_ids: ids }));
+    }
+
+    /// `NextSpec` / `PrevSpec` (`FUN_140748d40` / `FUN_140748dd0`): from the current spec, the next (or previous)
+    /// unlocked one of the four, wrapping; with none, the current spec itself (so `SpecChanged(.., 2)`).
+    pub(crate) fn step_spec(&self, forward: bool) -> u8 {
+        let mut spec = self.spec();
+        for _ in 0..4 {
+            spec = match (forward, spec) {
+                (true, 3) => 0,
+                (true, s) => s + 1,
+                (false, 0) => 3,
+                (false, s) => s - 1,
+            };
+            if spec < 4 && self.spec_unlocked(spec) {
+                break;
+            }
+        }
+        spec
     }
 
     /// A 0x009A CastAbilitySlot request for the ability at `index` on `target_unit_id` (0 for none), with

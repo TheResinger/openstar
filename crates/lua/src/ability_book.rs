@@ -150,6 +150,52 @@ impl ApiModule for AbilityBookLib {
             "GetAvailableLockedInPower",
             lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.available_amp_power())))?,
         )?;
+        // FUN_140748c40: with a player and `FUN_1403bb8d0` false (PROVISIONAL, see the module docs), the 1-based spec
+        // (0 stays 0) read as an integer; an unlocked one of the four goes to `FUN_1403cd800` and nothing is
+        // returned, else `false`.
+        t.set(
+            "SetCurrentSpec",
+            lua.create_function(|lua, n: Value| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return false.into_lua_multi(lua) };
+                let n = int_arg(lua, n, 0, "SetCurrentSpec")? as u32;
+                let spec = n.saturating_sub(1) as u8;
+                if spec < 4 && u.spec_unlocked(spec) {
+                    u.request_spec(spec);
+                    return Ok(MultiValue::new());
+                }
+                false.into_lua_multi(lua)
+            })?,
+        )?;
+        // FUN_140748d40 / FUN_140748dd0: with a player (and `FUN_1403bb8d0` false), the next / previous unlocked spec
+        // goes to `FUN_1403cd800` and nothing is returned; else `false`.
+        for (name, forward) in [("NextSpec", true), ("PrevSpec", false)] {
+            t.set(
+                name,
+                lua.create_function(move |lua, ()| {
+                    let Some(u) = units(lua).filter(|u| u.player().is_some()) else {
+                        return false.into_lua_multi(lua);
+                    };
+                    u.request_spec(u.step_spec(forward));
+                    Ok(MultiValue::new())
+                })?,
+            )?;
+        }
+        // FUN_1407486a0: `FUN_1403bb8d0` (PROVISIONAL, see the module docs: taken as false).
+        t.set("IsLASChangeActive", lua.create_function(|_, ()| Ok(false))?)?;
+        // FUN_1407492b0: with a player, the controlled unit (`world + 0x6490`) out of combat (none passes) and
+        // `FUN_1403bb8d0` false, commits the staged AMPs (`FUN_1403d19a0`, 0x01A2 when any are staged) and returns
+        // true; else false.
+        t.set(
+            "CommitEldanAugmentationSpec",
+            lua.create_function(|lua, ()| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(false) };
+                if u.controlled_unit().and_then(|c| u.get(c)).is_some_and(|c| c.in_combat) {
+                    return Ok(false);
+                }
+                u.commit_amps();
+                Ok(true)
+            })?,
+        )?;
         // `0x140748ea0`: how many of the four action sets have bit 0 of their 0x019D flags (`world + 0x1448`).
         t.set("GetNumUnlockedSpecs", lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.unlocked_specs())))?)?;
         // FUN_140749450: both arguments read as integers (`FUN_1400f26a0`).

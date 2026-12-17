@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 16 implemented, 3 partial, 367 to do (of 386 client → server opcodes; 331 have a spec file).
+**Coverage:** 40 implemented, 3 partial, 343 to do (of 386 client → server opcodes; 333 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -64,7 +64,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [ ] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (5/38 done)
+## Combat, spells and abilities  (14/38 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -90,10 +90,10 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x016F` | SetClassInnateAbilityIndex | `C2S` | `derived` | [`0x016F-SetClassInnateAbilityIndex.md`](spec/protocol/0x016F-SetClassInnateAbilityIndex.md) |
 | [x] | `0x0170` | SetIgnoreDuelRequests | `C2S` | `derived` | [`0x0170-SetIgnoreDuelRequests.md`](spec/protocol/0x0170-SetIgnoreDuelRequests.md) |
 | [x] | `0x0173` | TogglePvpFlags | `C2S` | `derived` | [`0x0173-TogglePvpFlags.md`](spec/protocol/0x0173-TogglePvpFlags.md) |
-| [ ] | `0x0174` | SetSpec | `C2S` | `verified` | [`0x0174-SetSpec.md`](spec/protocol/0x0174-SetSpec.md) |
+| [x] | `0x0174` | SetSpec | `C2S` | `verified` | [`0x0174-SetSpec.md`](spec/protocol/0x0174-SetSpec.md) |
 | [ ] | `0x017A` | ActivateToggledSpell | `C2S` | `derived` | [`0x017A-ActivateToggledSpell.md`](spec/protocol/0x017A-ActivateToggledSpell.md) |
 | [x] | `0x0185` | TargetUnitChanged | `C2S` | `verified` | [`0x0185-TargetUnitChanged.md`](spec/protocol/0x0185-TargetUnitChanged.md) |
-| [ ] | `0x01A2` | CommitAmpSpec | `C2S` | `verified` | [`0x01A2-CommitAmpSpec.md`](spec/protocol/0x01A2-CommitAmpSpec.md) |
+| [x] | `0x01A2` | CommitAmpSpec | `C2S` | `verified` | [`0x01A2-CommitAmpSpec.md`](spec/protocol/0x01A2-CommitAmpSpec.md) |
 | [ ] | `0x0249` | SetCombatLogDisableFlags | `C2S` | `derived` | [`0x0249-SetCombatLogDisableFlags.md`](spec/protocol/0x0249-SetCombatLogDisableFlags.md) |
 | [ ] | `0x0432` | GroupSetTargetMarker | `C2S` | `derived` | [`0x0432-GroupSetTargetMarker.md`](spec/protocol/0x0432-GroupSetTargetMarker.md) |
 | [x] | `0x04DB` | AbilityButton | `C2S` | `derived` | [`0x04DB-AbilityButton.md`](spec/protocol/0x04DB-AbilityButton.md) |
@@ -107,7 +107,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0805` | SpellInteractionResult | `C2S` | `derived` | [`0x0805-SpellInteractionResult.md`](spec/protocol/0x0805-SpellInteractionResult.md) |
 | [ ] | `0x094F` | SpellCastWithServiceToken | `C2S` | `derived` | [`0x094F-SpellCastWithServiceToken.md`](spec/protocol/0x094F-SpellCastWithServiceToken.md) |
 
-## Items, inventory, vendors and loot  (0/52 done)
+## Items, inventory, vendors and loot  (5/52 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -164,7 +164,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x090F` | CostumeUnlockItemFromInventory | `C2S` | `derived` | [`0x090F-CostumeUnlockItemFromInventory.md`](spec/protocol/0x090F-CostumeUnlockItemFromInventory.md) |
 | [ ] | `0x0943` | ItemUseRequest | `C2S` | `verified` | [`0x0943-ItemUseRequest.md`](spec/protocol/0x0943-ItemUseRequest.md) |
 
-## Quests, paths, challenges and events  (1/37 done)
+## Quests, paths, challenges and events  (3/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -206,7 +206,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 
-## Chat and social  (0/67 done)
+## Chat and social  (5/67 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -278,7 +278,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0833` | SubmitSuggestion | `C2S` | `derived` | [`0x0833-SubmitSuggestion.md`](spec/protocol/0x0833-SubmitSuggestion.md) |
 | [ ] | `0x0959` | WhoRequest | `C2S` | `derived` | [`0x0959-WhoRequest.md`](spec/protocol/0x0959-WhoRequest.md) |
 
-## Groups, matching and instances  (1/35 done)
+## Groups, matching and instances  (2/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -294,6 +294,8 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0422` | GroupJoinRequest | `C2S` | `derived` | [`0x0422-GroupJoinRequest.md`](spec/protocol/0x0422-GroupJoinRequest.md) |
 | [ ] | `0x0428` | GroupKick | `C2S` | `derived` | [`0x0428-GroupKick.md`](spec/protocol/0x0428-GroupKick.md) |
 | [ ] | `0x042B` | GroupLeave | `C2S` | `derived` | [`0x042B-GroupLeave.md`](spec/protocol/0x042B-GroupLeave.md) |
+| [ ] | `0x043B` | GroupCancelMentoring | `C2S` | `derived` | [`0x043B-GroupCancelMentoring.md`](spec/protocol/0x043B-GroupCancelMentoring.md) |
+| [ ] | `0x043E` | GroupAcceptMentoring | `C2S` | `derived` | [`0x043E-GroupAcceptMentoring.md`](spec/protocol/0x043E-GroupAcceptMentoring.md) |
 | [ ] | `0x0446` | GroupPromote | `C2S` | `derived` | [`0x0446-GroupPromote.md`](spec/protocol/0x0446-GroupPromote.md) |
 | [ ] | `0x044A` | GroupReadyCheckStart | `C2S` | `derived` | [`0x044A-GroupReadyCheckStart.md`](spec/protocol/0x044A-GroupReadyCheckStart.md) |
 | [ ] | `0x0453` | GroupRequestResponse | `C2S` | `derived` | [`0x0453-GroupRequestResponse.md`](spec/protocol/0x0453-GroupRequestResponse.md) |
@@ -392,7 +394,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x01B0` | VehicleBoardRequest | `C2S` | `verified` | [`0x01B0-VehicleBoardRequest.md`](spec/protocol/0x01B0-VehicleBoardRequest.md) |
 | [ ] | `0x068E` | PetSetStance | `C2S` | `derived` | [`0x068E-PetSetStance.md`](spec/protocol/0x068E-PetSetStance.md) |
 
-## Client options, telemetry and debug  (0/11 done)
+## Client options, telemetry and debug  (2/11 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -408,7 +410,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](spec/protocol/0x0571-SetCurrentInputKeySet.md) |
 | [ ] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](spec/protocol/0x063B-ClientOptionValue.md) |
 
-## Not yet specified  (0/52 done)
+## Not yet specified  (0/50 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -439,8 +441,6 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x03E8` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x03F0` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x0439` | - | `C2S` | `unreversed` | [`_GROUPS.md`](spec/protocol/_GROUPS.md) |
-| [ ] | `0x043B` | - | `C2S` | `unreversed` | [`_GROUPS.md`](spec/protocol/_GROUPS.md) |
-| [ ] | `0x043E` | - | `C2S` | `unreversed` | [`_GROUPS.md`](spec/protocol/_GROUPS.md) |
 | [ ] | `0x0459` | - | `C2S` | `unreversed` | [`_GROUPS.md`](spec/protocol/_GROUPS.md) |
 | [ ] | `0x045C` | - | `C2S` | `unreversed` | [`_GROUPS.md`](spec/protocol/_GROUPS.md) |
 | [ ] | `0x0460` | - | `C2S` | `unreversed` | [`_GROUPS.md`](spec/protocol/_GROUPS.md) |

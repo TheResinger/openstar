@@ -254,3 +254,87 @@ fn free_respec_undoes_pending_amps() {
     assert_eq!(ask(&rt, "A.ClearCachedEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
     assert!(units.pending_amps().is_empty());
 }
+
+/// Unlocks the action sets in `sets` (0x019D with `set_flags` bit 0).
+fn unlock(units: &Units, sets: &[u8]) {
+    use openstar_lua::openstar_wire::ActionSet;
+    for &action_set_index in sets {
+        let m = ActionSet { action_set_index, set_flags: 1, result: 1, entries: Vec::new() };
+        units.apply(&AnyMessage::ActionSet(m));
+    }
+}
+
+fn spec_events(units: &Units) -> Vec<String> {
+    units.drain_ui_events().iter().map(|e| format!("{} {:?}", e.name, e.args)).collect()
+}
+
+#[test]
+fn set_current_spec_sends_0x0174_or_refuses() {
+    use openstar_lua::openstar_wire::SetSpec;
+    let (rt, units) = runtime(false);
+    // No player: false.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(2), A.NextSpec(), A.PrevSpec()"), "MultiValue([Boolean(false), Boolean(false), Boolean(false)])");
+    units.set_player(Some(1));
+    unlock(&units, &[0, 2]);
+    // A locked or out-of-range spec: false, nothing sent.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(2), A.SetCurrentSpec(5), A.SetCurrentSpec(-1)"), "MultiValue([Boolean(false), Boolean(false), Boolean(false)])");
+    assert!(units.drain_requests().is_empty());
+    // Spec 3 (index 2): sent, nothing returned.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(3)"), "MultiValue([])");
+    assert_eq!(units.drain_requests(), vec![ClientRequest::SetSpec(SetSpec { spec_index: 2 })]);
+    // The current spec (0 reads as the first): SpecChanged(1, NoChange) locally.
+    assert_eq!(ask(&rt, "A.SetCurrentSpec(0)"), "MultiValue([])");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(spec_events(&units), ["SpecChanged [Int(1), Int(2)]"]);
+    // The controlled unit in combat: SpecChanged(3, InCombat).
+    use openstar_lua::openstar_wire::RegisterWorldUnit;
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+    units.update(1, |u| u.in_combat = true);
+    ask(&rt, "A.SetCurrentSpec(3)");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(spec_events(&units), ["SpecChanged [Int(3), Int(3)]"]);
+}
+
+#[test]
+fn next_and_prev_spec_skip_locked_sets_and_wrap() {
+    use openstar_lua::openstar_wire::SetSpec;
+    let (rt, units) = runtime(true);
+    unlock(&units, &[0, 2]);
+    let sent = |units: &Units| units.drain_requests();
+    assert_eq!(ask(&rt, "A.NextSpec()"), "MultiValue([])");
+    assert_eq!(sent(&units), vec![ClientRequest::SetSpec(SetSpec { spec_index: 2 })]);
+    // Back from spec 0 wraps to 3, which is locked, then 2.
+    ask(&rt, "A.PrevSpec()");
+    assert_eq!(sent(&units), vec![ClientRequest::SetSpec(SetSpec { spec_index: 2 })]);
+    units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 2, result: 0 }));
+    ask(&rt, "A.NextSpec()");
+    assert_eq!(sent(&units), vec![ClientRequest::SetSpec(SetSpec { spec_index: 0 })]);
+    // Only the current set unlocked: it comes back to itself, NoChange.
+    let (rt, units) = runtime(true);
+    unlock(&units, &[0]);
+    ask(&rt, "A.NextSpec()");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(spec_events(&units), ["SpecChanged [Int(1), Int(2)]"]);
+}
+
+#[test]
+fn commit_sends_the_committed_and_staged_amps() {
+    use openstar_lua::openstar_wire::CommitAmpSpec;
+    let (rt, units) = respec_runtime(50);
+    assert_eq!(ask(&rt, "A.IsLASChangeActive()"), "MultiValue([Boolean(false)])");
+    // Nothing staged: true, nothing sent.
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
+    assert!(units.drain_requests().is_empty());
+    units.set_pending_amps(vec![14]);
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(true)])");
+    assert_eq!(
+        units.drain_requests(),
+        vec![ClientRequest::CommitAmpSpec(CommitAmpSpec { amp_ids: vec![10, 11, 12, 13, 14] })]
+    );
+    assert!(units.pending_amps().is_empty());
+    // In combat: false, the staged AMPs stay.
+    units.set_pending_amps(vec![13]);
+    units.update(1, |u| u.in_combat = true);
+    assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(false)])");
+    assert_eq!(units.pending_amps(), vec![13]);
+}
