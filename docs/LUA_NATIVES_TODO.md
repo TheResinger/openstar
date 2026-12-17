@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 779 of 1006 library natives built; 648 of the 730 the stock addons name.
+**Coverage:** 781 of 1006 library natives built; 650 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -23,8 +23,6 @@ The unbuilt natives the stock addons name most often.
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
 | `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
-| `CraftingLib.CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
-| `CraftingLib.GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
 | `CraftingLib.GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
 | `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
 | `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
@@ -70,6 +68,8 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
 | `HousingLib.GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
 | `HousingLib.GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
+| `HousingLib.NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
+| `HousingLib.NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
 
 ---
 
@@ -465,7 +465,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
 | [ ] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 
-### CraftingLib  (25/39 built)
+### CraftingLib  (27/39 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -485,13 +485,13 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetSchematicInfo` | `FUN_140599010` | 30 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, Runecrafting, +1 |
 | [x] | `GetValidRuneItems` | `FUN_14059ccb0` | 1 | Runecrafting |
 | [x] | `GetItemsWithRuneSlots` | `FUN_14059c9e0` |  |  |
-| [ ] | `GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
+| [x] | `GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
 | [x] | `GetAvailablePowerCores` | `FUN_14059c630` | 5 | Crafting, Tradeskills |
 | [x] | `CraftItem` | `FUN_14059bb20` | 5 | Crafting, CraftingGrid, MasterCraftsman, Runecrafting, Tradeskills |
 | [ ] | `GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
 | [x] | `GetCurrentCraft` | `FUN_14059b2f0` | 29 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, TradeskillTrainer, +1 |
 | [ ] | `AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
-| [ ] | `CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
+| [x] | `CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
 | [ ] | `ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
 | [ ] | `GetAchievementCategoryForTier` | `FUN_140599e60` |  |  |
 | [ ] | `GetTierForAchievementCategory` | `FUN_140599f50` |  |  |

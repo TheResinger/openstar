@@ -194,6 +194,8 @@ pub struct Profession {
     pub tradeskill: u32,
     /// `+0x0c`: the active bit.
     pub active: bool,
+    /// `+0x10`: the record's `word3`, read as flags by `CraftingLib.GetAvailableProperties` (`FUN_14059c210`).
+    pub flags: u32,
     pub xp: u32,
     pub tier: u32,
     pub talent_points: u32,
@@ -294,6 +296,7 @@ impl Units {
     fn take_record(&self, p: &mut Profession, r: &openstar_wire::TradeskillRecord) {
         p.xp = r.xp;
         p.active = r.flags & 1 != 0;
+        p.flags = r.word3;
         p.talent_points = r.talent_points;
         p.talent_ids = r.talent_ids;
         p.tier = self.tradeskill_tables().tradeskills.get(&r.tradeskill_id).map_or(0, |d| d.tier_for_xp(r.xp));

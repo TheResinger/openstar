@@ -40,6 +40,8 @@
 //! - `GetAvailablePowerCores(id)` (`FUN_14059c630`): the power cores a circuit board schematic takes, held and in
 //!   the supply satchel.
 //! - The schematic argument of these (`FUN_1405925d0`) is an id or the `Game.ItemData` of a one-use schematic.
+//! - `GetAvailableProperties(schematic)` (`FUN_14059c210`): a circuit board's crafting groups and their properties.
+//! - `CompleteCraft(tSocketInfo)` (`FUN_14059bb60`): false short of a crafting station, like `CraftItem`.
 //! - `CraftItem(id, itemCatalyst, nCount)` (`FUN_14059bb20` -> `FUN_1405a1970`): returns nothing and fires
 //!   `CraftingInterrupted` when the craft cannot start; the station check always fails here (see `at_station`),
 //!   so it never sends.
@@ -60,7 +62,8 @@ use crate::item::{LuaItem, INVENTORY_LOCATION};
 use crate::module::ApiModule;
 use crate::money::Money;
 use crate::tradeskill::{
-    Profession, TradeskillDef, SCHEMATIC_AUTO_CRAFT, SCHEMATIC_AUTO_LEARN, SCHEMATIC_DISCOVERABLE, SCHEMATIC_ONE_USE,
+    Profession, SchematicRow, TradeskillDef, SCHEMATIC_AUTO_CRAFT, SCHEMATIC_AUTO_LEARN, SCHEMATIC_DISCOVERABLE,
+    SCHEMATIC_ONE_USE,
 };
 use crate::unit::{units, ClientRequest, Units};
 
@@ -182,6 +185,11 @@ impl ApiModule for CraftingLib {
         )?;
         t.set("GetCurrentCraft", lua.create_function(|lua, _: MultiValue| current_craft(lua))?)?;
         t.set("GetSchematicList", lua.create_function(|lua, args: MultiValue| schematic_list(lua, &args))?)?;
+        t.set(
+            "GetAvailableProperties",
+            lua.create_function(|lua, args: MultiValue| available_properties(lua, schematic_arg(lua, args.front())?))?,
+        )?;
+        t.set("CompleteCraft", lua.create_function(|lua, _: MultiValue| Ok(complete_craft(lua)))?)?;
         t.set(
             "CraftItem",
             lua.create_function(|lua, args: MultiValue| {
@@ -404,7 +412,7 @@ fn schematic_list(lua: &Lua, args: &MultiValue) -> mlua::Result<Table> {
     let d = crate::item::data(lua);
     let prof_tier = if prof.active { prof.tier } else { 0 };
     // FUN_14059e900, after the tradeskill and parent checks.
-    let pick = |id: u32, capped: bool| -> Option<(u32, crate::tradeskill::SchematicRow, crate::item::ItemDef)> {
+    let pick = |id: u32, capped: bool| -> Option<(u32, SchematicRow, crate::item::ItemDef)> {
         let row = *tables.schematics.get(&id)?;
         if row.tradeskill != tradeskill || row.parent != 0 || (capped && row.tier > prof_tier) {
             return None;
@@ -415,7 +423,7 @@ fn schematic_list(lua: &Lua, args: &MultiValue) -> mlua::Result<Table> {
         let item = d.items.get(&row.output)?;
         (category == 0 || item.category == category).then(|| (id, row, item.clone()))
     };
-    let mut rows: Vec<(u32, crate::tradeskill::SchematicRow, crate::item::ItemDef)> = if all {
+    let mut rows: Vec<(u32, SchematicRow, crate::item::ItemDef)> = if all {
         let mut ids: Vec<u32> = tables.schematics.keys().copied().collect();
         ids.sort_unstable();
         ids.into_iter().filter_map(|id| pick(id, false)).collect()
@@ -627,12 +635,85 @@ fn craft_item(lua: &Lua, id: u32, _count: u32) -> bool {
         return false;
     }
     let Some(row) = u.tradeskill_tables().schematics.get(&id).copied() else { return false };
-    let station = if row.tradeskill == TRADESKILL_RUNECRAFTING {
+    at_station(station_for(&row))
+}
+
+/// The station a schematic is crafted at: engraving for Runecrafting, the Master Craftsman's for a universal
+/// (one-use, tier 0) schematic, else a crafting station.
+fn station_for(row: &SchematicRow) -> i32 {
+    if row.tradeskill == TRADESKILL_RUNECRAFTING {
         STATION_ENGRAVING
     } else if row.flags & SCHEMATIC_ONE_USE != 0 && row.tier == 0 {
         STATION_MASTER_CRAFTSMAN
     } else {
         STATION_CRAFTING
-    };
-    at_station(station)
+    }
+}
+
+/// `FUN_14059bb60`: `CraftingLib.CompleteCraft(tSocketInfo)`. False without a current craft or a `Tradeskill.tbl`
+/// row; a circuit board tradeskill (`flags & 4`) goes through `FUN_1405a1ee0` (the socket choices read by
+/// `FUN_14059d660`, then the station), a coordinate one (`flags & 8`) through `FUN_1405a1df0` (the station), any
+/// other gives false. Both stop at the current schematic's station check, which never passes here (see
+/// [`at_station`]), so this is false. **Not built**: the socket parsing and the cast and 0x0850 CompleteCraftRequest /
+/// 0x084F CompleteCraftExtendedRequest past the station (`spec/rules/tradeskills.md`).
+fn complete_craft(lua: &Lua) -> bool {
+    let Some(u) = units(lua) else { return false };
+    let schematic = u.current_craft().schematic;
+    if schematic == 0 {
+        return false;
+    }
+    let tables = u.tradeskill_tables();
+    let Some(row) = tables.schematics.get(&schematic) else { return false };
+    let Some(def) = tables.tradeskills.get(&row.tradeskill) else { return false };
+    if def.flags & (TRADESKILL_CIRCUIT | TRADESKILL_COORDINATE) == 0 {
+        return false;
+    }
+    if !at_station(station_for(row)) {
+        return false;
+    }
+    // Past the station the client casts spell 70386 and sends 0x0850 / 0x084F (not built).
+    false
+}
+
+/// `FUN_14059c210`: `CraftingLib.GetAvailableProperties(schematic)`, the current craft's schematic for 0. Nil unless
+/// the schematic has a row, its tradeskill a static entry with `flags & 4` (circuit board) and its output item
+/// exists. Then one `{ eCraftingGroup, arProperties }` per crafting group of the item database (`+0x170`, built by
+/// `FUN_1404422f0`: for each group bit 1, 2, .. 64, the `UnitProperty2.tbl` rows in table order with `flags` 0x4 and
+/// 0x200 whose `itemCraftingGroupFlagBitMask` shares a bit with it, every bit for 64; a group with none is left
+/// out), each property kept when its `profiencyFlagEnum` is 0 or all in the profession's flags (`+0x10`), and its
+/// `equippedSlotFlags` 0 or sharing a bit with the output item's slot flags (`+0x180`).
+fn available_properties(lua: &Lua, id: u32) -> mlua::Result<Option<Table>> {
+    let Some(u) = units(lua) else { return Ok(None) };
+    let id = if id == 0 { u.current_craft().schematic } else { id };
+    let tables = u.tradeskill_tables();
+    let Some(row) = tables.schematics.get(&id) else { return Ok(None) };
+    let prof = u.profession(row.tradeskill);
+    let d = crate::item::data(lua);
+    let Some(item) = d.items.get(&row.output) else { return Ok(None) };
+    if !tables.tradeskills.get(&row.tradeskill).is_some_and(|t| t.flags & TRADESKILL_CIRCUIT != 0) {
+        return Ok(None);
+    }
+    let properties = &u.rune_tables().properties;
+    let list = lua.create_table()?;
+    for group in (0..7).map(|bit| 1u32 << bit) {
+        let mask = if group & 0x40 != 0 { 0x7f } else { group };
+        let members: Vec<_> =
+            properties.iter().filter(|p| p.flags & 0x204 == 0x204 && p.group_mask & mask != 0).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let props = lua.create_table()?;
+        for p in members {
+            let need = p.proficiency_flags;
+            let proficient = need == 0 || prof.as_ref().is_some_and(|pr| pr.flags & need == need);
+            if proficient && (p.slot_flags == 0 || item.slot_flags & p.slot_flags != 0) {
+                props.raw_push(p.id)?;
+            }
+        }
+        let g = lua.create_table()?;
+        g.set("eCraftingGroup", group)?;
+        g.set("arProperties", props)?;
+        list.raw_push(g)?;
+    }
+    Ok(Some(list))
 }

@@ -114,7 +114,7 @@ pub struct SetBonusRow {
     pub spell: u32,
 }
 
-/// A `UnitProperty2.tbl` row as the runecrafting natives read it.
+/// A `UnitProperty2.tbl` row as the runecrafting natives and the item database's crafting groups read it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuneProperty {
     pub id: u32,
@@ -126,6 +126,10 @@ pub struct RuneProperty {
     pub name: String,
     /// `tooltipDisplayOrder` (`+0x28`).
     pub tooltip_order: u32,
+    /// `profiencyFlagEnum` (`+0x2c`): the profession flags (`+0x10`) a circuit board needs for it.
+    pub proficiency_flags: u32,
+    /// `equippedSlotFlags` (`+0x34`).
+    pub slot_flags: u32,
 }
 
 /// The runecrafting part of the static tradeskill database and the rows its natives read.

@@ -1831,8 +1831,16 @@ fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::r
     use openstar_lua::runecrafting::{element_mask, ItemSetRow, RuneItem, RuneProperty, SetBonusRow, FAMILY_RUNE};
     let mut out = openstar_lua::runecrafting::RuneTables::default();
     if let Some(t) = table(fs, UNIT_PROPERTY) {
-        let cols = ["ID", "flags", "itemCraftingGroupFlagBitMask", "localizedTextId", "tooltipDisplayOrder"];
-        if let Some([id, flags, group, name, order]) = columns(&t, UNIT_PROPERTY, cols) {
+        let cols = [
+            "ID",
+            "flags",
+            "itemCraftingGroupFlagBitMask",
+            "localizedTextId",
+            "tooltipDisplayOrder",
+            "profiencyFlagEnum",
+            "equippedSlotFlags",
+        ];
+        if let Some([id, flags, group, name, order, proficiency, slots]) = columns(&t, UNIT_PROPERTY, cols) {
             out.properties = (0..t.row_count)
                 .map(|r| RuneProperty {
                     id: t.u32(r, id),
@@ -1840,6 +1848,8 @@ fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::r
                     group_mask: t.u32(r, group),
                     name: text(t.u32(r, name)),
                     tooltip_order: t.u32(r, order),
+                    proficiency_flags: t.u32(r, proficiency),
+                    slot_flags: t.u32(r, slots),
                 })
                 .collect();
         }

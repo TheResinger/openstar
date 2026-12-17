@@ -487,3 +487,65 @@ fn the_whole_schematic_list_takes_every_top_level_schematic_and_sub_recipe() {
     );
     assert_eq!(eval(&rt, &format!("return #CraftingLib.GetSchematicList({COOKING})")), "MultiValue([Integer(1)])");
 }
+
+#[test]
+fn available_properties_group_the_crafting_properties_for_a_circuit_board() {
+    use openstar_lua::runecrafting::RuneProperty;
+    let mut t = tables();
+    t.tradeskills.insert(CIRCUIT, TradeskillDef { flags: 4, ..TradeskillDef::default() });
+    let board = SchematicRow { tradeskill: CIRCUIT, output: OUTPUT, tier: 1, ..SchematicRow::default() };
+    t.index_schematics([(BOARD, board)]);
+    let prop = |id, flags, group_mask, proficiency_flags, slot_flags| RuneProperty {
+        id,
+        flags,
+        group_mask,
+        proficiency_flags,
+        slot_flags,
+        ..RuneProperty::default()
+    };
+    let mut crafting = CraftingTables { tradeskill: t, ..CraftingTables::default() };
+    crafting.runes.properties = vec![
+        prop(29, 0x254, 2, 0, 0),
+        // No 0x200 flag: in no group.
+        prop(42, 0x54, 4, 0, 0),
+        prop(32, 0x254, 1, 0, 0),
+        prop(33, 0x254, 1, 0, 0),
+        // A slot the output does not take, and a proficiency the profession lacks: in the groups, filtered out.
+        prop(34, 0x254, 8, 0, 4),
+        prop(37, 0x254, 0x10, 1, 0),
+    ];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_crafting_tables(crafting));
+    let mut d = items();
+    d.items.insert(OUTPUT, ItemDef { id: OUTPUT, slot_flags: 2, ..ItemDef::default() });
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(d));
+    rt.register(CraftingLib).unwrap();
+    rt.register(openstar_lua::ItemLib).unwrap();
+
+    let groups = |e: &str| {
+        let code = format!(
+            "local r = {{}} for _, g in ipairs(CraftingLib.GetAvailableProperties({e})) do \
+             r[#r + 1] = g.eCraftingGroup .. '=' .. table.concat(g.arProperties, ',') end return table.concat(r, ' ')"
+        );
+        eval(&rt, &code)
+    };
+    // Groups 1, 2, 8, 16 and Fusion (64, every bit); 4 and 32 have no property and are left out.
+    assert_eq!(groups(&BOARD.to_string()), "MultiValue([String(\"1=32,33 2=29 8= 16= 64=29,32,33\")])");
+    // A coordinate schematic, or none: nil.
+    assert_eq!(eval(&rt, &format!("return CraftingLib.GetAvailableProperties({ROOT})")), "MultiValue([Nil])");
+    assert_eq!(eval(&rt, "return CraftingLib.GetAvailableProperties(0)"), "MultiValue([Nil])");
+}
+
+#[test]
+fn complete_craft_needs_a_craft_and_a_station() {
+    let (units, rt) = setup();
+    assert_eq!(eval(&rt, "return CraftingLib.CompleteCraft()"), "MultiValue([Boolean(false)])");
+    assert!(units.apply(&AnyMessage::CraftingCurrentCraft(CraftingCurrentCraft {
+        schematic_id: ROOT as u16,
+        schematic_count: 1,
+        ..CraftingCurrentCraft::default()
+    })));
+    // A craft runs, but no crafting station is in range.
+    assert_eq!(eval(&rt, "return CraftingLib.CompleteCraft()"), "MultiValue([Boolean(false)])");
+}

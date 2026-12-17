@@ -57,10 +57,19 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     rune(5, 30, 0, 0, 1);
     runes.slots = vec![(1, 2), (2, 4), (3, 0)];
     runes.properties = vec![
-        RuneProperty { id: 5, flags: 4, group_mask: 1, name: "Brutality".into(), tooltip_order: 9 },
-        RuneProperty { id: 3, flags: 4, group_mask: 2, name: "Finesse".into(), tooltip_order: 8 },
+        RuneProperty {
+            id: 5, flags: 4, group_mask: 1, name: "Brutality".into(), tooltip_order: 9,
+            ..Default::default()
+        },
+        RuneProperty {
+            id: 3, flags: 4, group_mask: 2, name: "Finesse".into(), tooltip_order: 8,
+            ..Default::default()
+        },
         RuneProperty { id: 4, flags: 0, group_mask: 1, ..RuneProperty::default() },
-        RuneProperty { id: 0xaf, flags: 4, group_mask: 0, name: "Crit".into(), tooltip_order: 2 },
+        RuneProperty {
+            id: 0xaf, flags: 4, group_mask: 0, name: "Crit".into(), tooltip_order: 2,
+            ..Default::default()
+        },
     ];
     runes.item_sets.insert(7, ItemSetRow { name: "Fiery".into(), bonuses: [70, 71, 72, 0, 0, 0, 0, 0, 0, 0, 0, 0] });
     runes.set_bonuses.insert(70, SetBonusRow { required_power: 2, property: 0xaf, scalar: 1.0, offset: 0.05, spell: 0 });
