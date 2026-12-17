@@ -710,6 +710,14 @@ pub enum ClientRequest {
     FriendshipSetPublicDisplayName(openstar_wire::FriendshipSetPublicDisplayName),
     /// 0x039D, from `FriendshipLib.SetFriendPrivateData` (`FUN_14070ef80` -> `FUN_1405df990`).
     FriendshipAccountSetPrivateData(openstar_wire::FriendshipAccountSetPrivateData),
+    /// 0x0163, from `GameLib.SetInstanceSettings` (`FUN_140701650`).
+    SelectInstanceSettings(openstar_wire::SelectInstanceSettings),
+    /// 0x0153, from `GameLib.ResetSingleInstance` (`FUN_1407017d0`).
+    ResetSingleInstance(openstar_wire::ResetSingleInstance),
+    /// 0x00D2, from `GameLib.OnClosedInstanceSettings` (`FUN_140701800`).
+    CloseInstanceSettings(openstar_wire::CloseInstanceSettings),
+    /// 0x07EA, from `GameLib.OnClosedInstanceSettings` ending the interaction (`FUN_1403a71f0`).
+    SetInteraction(openstar_wire::SetInteraction),
     /// 0x0490, from `GuildLib.Accept` / `Decline` (`FUN_14075bcc0` / `FUN_14075bcf0`).
     GuildInviteRespond(openstar_wire::GuildInviteRespond),
     /// 0x0481, from `GuildLib.Create` (`FUN_14075bd20` -> `FUN_140584490`).

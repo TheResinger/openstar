@@ -227,3 +227,101 @@ fn the_nav_point_arrow_follows_the_distance() {
     let model = units.world_state().nav_arrow.map(NavArrow::model);
     assert_eq!(model, Some(openstar_lua::world_state::EXPLORER_ARROW_MODEL));
 }
+
+mod instance_settings {
+    //! 0x0164 InstanceSettingsDialog, 0x0155 / 0x0154 and `SetInstanceSettings` / `ResetSingleInstance` /
+    //! `OnClosedInstanceSettings`.
+
+    use openstar_lua::openstar_wire::{
+        AnyMessage, CloseInstanceSettings, InstanceResetError, InstanceResetSingleResult, InstanceSettingsDialog,
+        ResetSingleInstance, SelectInstanceSettings, SetInteraction,
+    };
+    use openstar_lua::ClientRequest;
+
+    use super::{eval, runtime};
+
+    fn dialog(unit_id: u32) -> AnyMessage {
+        AnyMessage::InstanceSettingsDialog(InstanceSettingsDialog {
+            unit_id,
+            difficulty_flags: 2,
+            instance_flags: 0x201,
+            unknown_c: 1,
+            unknown_10: 9,
+            unknown_11: 4,
+            unknown_12: 50,
+            existing_scaling: true,
+            unknown_18: 3,
+            is_raid: false,
+            prime_allowed: true,
+        })
+    }
+
+    #[test]
+    fn the_dialog_event_and_the_reset_results() {
+        let (rt, units) = runtime();
+        rt.eval(
+            "t",
+            "Seen = {} Dlg = {} \
+             function Dlg:OnShow(t) local k = {} for key, v in pairs(t) do k[#k + 1] = key .. '=' .. tostring(v) end \
+               table.sort(k) Seen[#Seen + 1] = table.concat(k, ',') end \
+             function Dlg:OnReset(b) Seen[#Seen + 1] = 'reset:' .. tostring(b) end \
+             Apollo.RegisterEventHandler('ShowInstanceGameModeDialog', 'OnShow', Dlg) \
+             Apollo.RegisterEventHandler('OnInstanceResetResult', 'OnReset', Dlg)",
+        )
+        .unwrap();
+        units.apply(&dialog(77));
+        units.apply(&AnyMessage::InstanceResetSingleResult(InstanceResetSingleResult {
+            instance_or_world_id: 5,
+            succeeded: true,
+        }));
+        units.apply(&AnyMessage::InstanceResetError(InstanceResetError { error_or_portal_id: 0 }));
+        rt.fire_unit_events();
+        assert_eq!(
+            eval(&rt, "return table.concat(Seen, ' | ')"),
+            "String(\"bDifficultyNormal=false,bDifficultyVeteran=true,bExistingScaling=true,bFlagsScaling=true,\
+             bHasPrimeLevels=true,bIsRaid=false,bPrimeAllowed=true,nExistingDifficulty=1,nExistingPrimeLevel=3,\
+             nMaxPrimeLevelGroup=4,nMaxPrimeLevelWorld=9,nScalingLevel=50 | reset:true | reset:false\")"
+        );
+        assert_eq!(units.world_state().portal_unit, 77);
+    }
+
+    #[test]
+    fn enter_reset_and_close_send_the_portal() {
+        let (rt, units) = runtime();
+        units.apply(&dialog(77));
+        rt.eval("t", "GameLib.ResetSingleInstance()").unwrap();
+        assert_eq!(
+            units.drain_requests(),
+            vec![ClientRequest::ResetSingleInstance(ResetSingleInstance { portal_unit_id: 77 })]
+        );
+        // A difficulty above Veteran sends nothing and keeps the portal.
+        rt.eval("t", "GameLib.SetInstanceSettings(2, 1, 4)").unwrap();
+        assert!(units.drain_requests().is_empty());
+        rt.eval("t", "GameLib.SetInstanceSettings('1', 7, 4)").unwrap();
+        assert_eq!(
+            units.drain_requests(),
+            vec![ClientRequest::SelectInstanceSettings(SelectInstanceSettings {
+                portal_unit_id: 77,
+                difficulty: 1,
+                prime_level: 4,
+                rally: 1,
+            })]
+        );
+        assert_eq!(units.world_state().portal_unit, 0);
+
+        // Closing without notifying only forgets the portal; with it, the interaction ends and 0x00D2 goes out.
+        units.apply(&dialog(78));
+        assert_eq!(eval(&rt, "return GameLib.OnClosedInstanceSettings(false)"), "Boolean(false)");
+        assert!(units.drain_requests().is_empty());
+        assert_eq!(units.world_state().portal_unit, 0);
+        units.apply(&dialog(79));
+        rt.eval("t", "GameLib.OnClosedInstanceSettings(true)").unwrap();
+        assert_eq!(
+            units.drain_requests(),
+            vec![
+                ClientRequest::SetInteraction(SetInteraction { unit_id: 0, interaction_type: 0x65 }),
+                ClientRequest::CloseInstanceSettings(CloseInstanceSettings { portal_unit_id: 79 }),
+            ]
+        );
+    }
+}

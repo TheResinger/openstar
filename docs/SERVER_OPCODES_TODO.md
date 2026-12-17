@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 55 implemented, 3 partial, 328 to do (of 386 client → server opcodes; 333 have a spec file).
+**Coverage:** 58 implemented, 4 partial, 324 to do (of 386 client → server opcodes; 333 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -62,7 +62,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0637` | ClientUnitCommands | `C2S` | `derived` | [`0x0637-ClientUnitCommands.md`](../spec/protocol/0x0637-ClientUnitCommands.md) |
 | [ ] | `0x063A` | ZoneChanged | `C2S` | `verified` | [`0x063A-ZoneChanged.md`](../spec/protocol/0x063A-ZoneChanged.md) |
 | [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
-| [ ] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
+| [~] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
 ## Combat, spells and abilities  (14/38 done)
 
@@ -278,13 +278,13 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0833` | SubmitSuggestion | `C2S` | `derived` | [`0x0833-SubmitSuggestion.md`](../spec/protocol/0x0833-SubmitSuggestion.md) |
 | [ ] | `0x0959` | WhoRequest | `C2S` | `derived` | [`0x0959-WhoRequest.md`](../spec/protocol/0x0959-WhoRequest.md) |
 
-## Groups, matching and instances  (2/37 done)
+## Groups, matching and instances  (5/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
-| [ ] | `0x00D2` | CloseInstanceSettings | `C2S` | `verified` | [`0x00D2-CloseInstanceSettings.md`](../spec/protocol/0x00D2-CloseInstanceSettings.md) |
-| [ ] | `0x0153` | ResetSingleInstance | `C2S` | `derived` | [`0x0153-ResetSingleInstance.md`](../spec/protocol/0x0153-ResetSingleInstance.md) |
-| [ ] | `0x0163` | SelectInstanceSettings | `C2S` | `verified` | [`0x0163-SelectInstanceSettings.md`](../spec/protocol/0x0163-SelectInstanceSettings.md) |
+| [x] | `0x00D2` | CloseInstanceSettings | `C2S` | `verified` | [`0x00D2-CloseInstanceSettings.md`](../spec/protocol/0x00D2-CloseInstanceSettings.md) |
+| [x] | `0x0153` | ResetSingleInstance | `C2S` | `derived` | [`0x0153-ResetSingleInstance.md`](../spec/protocol/0x0153-ResetSingleInstance.md) |
+| [x] | `0x0163` | SelectInstanceSettings | `C2S` | `verified` | [`0x0163-SelectInstanceSettings.md`](../spec/protocol/0x0163-SelectInstanceSettings.md) |
 | [ ] | `0x0406` | GroupSetFlags | `C2S` | `derived` | [`0x0406-GroupSetFlags.md`](../spec/protocol/0x0406-GroupSetFlags.md) |
 | [ ] | `0x0408` | GroupSetMemberFlags | `C2S` | `derived` | [`0x0408-GroupSetMemberFlags.md`](../spec/protocol/0x0408-GroupSetMemberFlags.md) |
 | [ ] | `0x0411` | GroupGotoInstance | `C2S` | `derived` | [`0x0411-GroupGotoInstance.md`](../spec/protocol/0x0411-GroupGotoInstance.md) |

@@ -103,7 +103,8 @@ fn joined_and_left_update_the_list() {
 }
 
 mod natives {
-    //! `CanInvite`, `Accept` / `Decline` (0x0490), `GetCreateCost`, `GetPermissions` and `Create` (0x0481).
+    //! `CanInvite`, `Accept` / `Decline` (0x0490), `GetCreateCost`, `GetPermissions`, `Create` (0x0481), the banner
+    //! parts and the `GameFormula.tbl` constants.
 
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -160,6 +161,29 @@ mod natives {
         };
         assert_eq!(list("GetBannerBackgroundIcons"), r#"String("4=Plain;12=Stripes;")"#);
         assert_eq!(list("GetBannerForegroundIcons"), r#"String("9=Star;")"#);
+        assert_eq!(list("GetBannerScanLines"), r#"String("")"#);
+    }
+
+    #[test]
+    fn formula_constants_and_bank_withdraw_limits() {
+        let row = |v: u32| FormulaRow { ints: [v, 0, 0, 0, 0], ..Default::default() };
+        let mut rows = vec![(0x3b1, row(100)), (0x2e8, row(2_500_000)), (0x3fc, row(200_000))];
+        rows.extend((0x2f5..=0x2fa).zip([1, 2, 5, 10, 25, 50]).map(|(id, v)| (id, row(v))));
+        let (rt, _units) = runtime(Formulas::from_rows(rows));
+        assert_eq!(
+            eval(
+                &rt,
+                "return GuildLib.GetHolomarkModifyCost(), GuildLib.GetGuildInfluenceLimit(), \
+                 GuildLib.GetGuildInfluenceDailyBonus(), table.concat(GuildLib.GetBankWithdrawLimits(), ',')"
+            ),
+            r#"Integer(100) Integer(2500000) Integer(200000) String("0,1,2,5,10,25,50,-1")"#
+        );
+        // Without the rows every value is 0, the last limit still -1.
+        let (rt, _units) = runtime(Formulas::from_rows([]));
+        assert_eq!(
+            eval(&rt, "return GuildLib.GetHolomarkModifyCost(), table.concat(GuildLib.GetBankWithdrawLimits(), ',')"),
+            r#"Integer(0) String("0,0,0,0,0,0,0,-1")"#
+        );
     }
 
     #[test]

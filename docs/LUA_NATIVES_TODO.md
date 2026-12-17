@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 765 of 1006 library natives built; 634 of the 730 the stock addons name.
+**Coverage:** 773 of 1006 library natives built; 642 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -57,19 +57,19 @@ The unbuilt natives the stock addons name most often.
 | `GameLib.GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
 | `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
-| `GameLib.OnClosedInstanceSettings` | `FUN_140701800` | 1 | InstanceSettings |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
 | `GameLib.ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
 | `GameLib.ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
-| `GameLib.ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
-| `GameLib.SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
 | `GameLib.ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
-| `GuildLib.GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
-| `GuildLib.GetBannerScanLines` | `FUN_14075c950` | 1 | GuildDesigner |
-| `GuildLib.GetGuildInfluenceDailyBonus` | `FUN_14075d5f0` | 1 | GuildContentPerks |
-| `GuildLib.GetGuildInfluenceLimit` | `FUN_14075d5a0` | 1 | GuildContentPerks |
-| `GuildLib.GetHolomarkModifyCost` | `FUN_14075d250` | 1 | GuildDesigner |
 | `GuildLib.PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
+| `HazardsLib.GetHazardDisplayString` | `FUN_140754ce0` | 1 | Hazards |
+| `HousingLib.AddItemToCrate` | `FUN_140733280` | 1 | Housing |
+| `HousingLib.CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
+| `HousingLib.CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
+| `HousingLib.CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
+| `HousingLib.CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
+| `HousingLib.CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
+| `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
 
 ---
 
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (196/241 built)
+### GameLib  (199/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -831,9 +831,9 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsTextValid` | `FUN_1407013d0` | 35 | ArenaTeam, ChatLog, Circles, Communities, FriendsList, GuildBank, +8 |
 | [x] | `GetTextTypeMaxLength` | `FUN_1407014c0` | 30 | ArenaTeam, Circles, Communities, FriendsList, GuildContentRoster, GuildRegistration, +3 |
 | [x] | `GetInstanceSettings` | `FUN_140701530` | 1 | MiniMap |
-| [ ] | `SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
-| [ ] | `ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
-| [ ] | `OnClosedInstanceSettings` | `FUN_140701800` | 1 | InstanceSettings |
+| [x] | `SetInstanceSettings` | `FUN_140701650` | 1 | InstanceSettings |
+| [x] | `ResetSingleInstance` | `FUN_1407017d0` | 1 | InstanceSettings |
+| [x] | `OnClosedInstanceSettings` | `FUN_140701800` | 1 | InstanceSettings |
 | [x] | `GetTargetMarkerIcon` | `FUN_140701880` |  |  |
 | [x] | `ClearAllTargetMarkers` | `FUN_140701950` |  |  |
 | [x] | `GetAvailableTargetMarkers` | `FUN_140701a20` | 1 | ContextMenuPlayer |
@@ -987,7 +987,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `PrepareInfractionReportInvite` | `FUN_140744b40` | 1 | ReportPlayer |
 | [x] | `GetPrimeLevelAchieved` | `FUN_140744d00` | 2 | MatchMaker |
 
-### GuildLib  (13/23 built)
+### GuildLib  (18/23 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -999,17 +999,17 @@ The unbuilt natives the stock addons name most often.
 | [x] | `CanCreate` | `FUN_14075c2a0` | 8 | Circles, GuildRegistration, MatchMaker, SocialPanel |
 | [x] | `CanInvite` | `FUN_14075c2a0` | 7 | Circles, Communities, GuildContentRoster, Warparty |
 | [ ] | `GetDyes` | `FUN_14075c370` |  |  |
-| [ ] | `GetBannerScanLines` | `FUN_14075c950` | 1 | GuildDesigner |
+| [x] | `GetBannerScanLines` | `FUN_14075c950` | 1 | GuildDesigner |
 | [x] | `GetBannerBackgroundIcons` | `FUN_14075c960` | 2 | GuildDesigner, GuildRegistration |
 | [x] | `GetBannerForegroundIcons` | `FUN_14075c970` | 2 | GuildDesigner, GuildRegistration |
 | [x] | `GetPermissions` | `FUN_14075c980` | 4 | Circles, Communities, GuildContentRoster, Warparty |
-| [ ] | `GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
-| [ ] | `GetHolomarkModifyCost` | `FUN_14075d250` | 1 | GuildDesigner |
+| [x] | `GetBankWithdrawLimits` | `FUN_14075cfe0` | 1 | GuildBank |
+| [x] | `GetHolomarkModifyCost` | `FUN_14075d250` | 1 | GuildDesigner |
 | [x] | `GetCreateCost` | `FUN_14075d2a0` | 5 | GuildRegistration |
 | [x] | `GetAlternateCreateCost` | `FUN_14075d3f0` | 3 | GuildRegistration |
 | [x] | `GetMinimumLevel` | `FUN_14075d4f0` | 3 | GuildAlerts, GuildRegistration |
-| [ ] | `GetGuildInfluenceLimit` | `FUN_14075d5a0` | 1 | GuildContentPerks |
-| [ ] | `GetGuildInfluenceDailyBonus` | `FUN_14075d5f0` | 1 | GuildContentPerks |
+| [x] | `GetGuildInfluenceLimit` | `FUN_14075d5a0` | 1 | GuildContentPerks |
+| [x] | `GetGuildInfluenceDailyBonus` | `FUN_14075d5f0` | 1 | GuildContentPerks |
 | [ ] | `PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
 | [ ] | `RecruitmentGetActiveGuilds` | `FUN_14075d6f0` |  |  |
 | [ ] | `RecruitmentSubscribe` | `FUN_14075dab0` |  |  |

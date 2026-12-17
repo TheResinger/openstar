@@ -78,11 +78,15 @@ DONE = {
     0x0194,  # P2PTradeRemoveItem (P2PTrading.RemoveItem)
     0x0197,  # P2PTradeSetMoney (P2PTrading.SetMoney)
     0x0190,  # P2PTradeCommitToggle (P2PTrading.UnCommit)
+    0x0163,  # SelectInstanceSettings (GameLib.SetInstanceSettings)
+    0x0153,  # ResetSingleInstance (GameLib.ResetSingleInstance)
+    0x00D2,  # CloseInstanceSettings (GameLib.OnClosedInstanceSettings)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
     0x01C3,  # ChatSend: Say lines without item/quest link formats
     0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
+    0x07EA,  # SetInteraction: only {0, 0x65} from GameLib.OnClosedInstanceSettings
 }
 
 # Topic groups, first match wins: (title, regex on the spec name).

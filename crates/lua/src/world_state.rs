@@ -61,6 +61,23 @@
 //!   effect's callback (`FUN_1403aa1e0`), which drops the arrow when the nav point is cleared and swaps the explorer
 //!   arrow for the destination arrow once the player arrives, is not modelled; nothing draws the arrow yet.
 //!
+//! - The instance portal dialog: 0x0164 InstanceSettingsDialog (`FUN_1403b9720`) keeps the portal's unit id at world
+//!   `+0x7d84` and fires `ShowInstanceGameModeDialog(tData)` (`FUN_1404259d0`: `bDifficultyNormal` /
+//!   `bDifficultyVeteran` from the difficulty flags' bits 0 / 1, `bFlagsScaling` / `bHasPrimeLevels` from the instance
+//!   flags' bits 0 / 9, `nMaxPrimeLevelWorld`, `nMaxPrimeLevelGroup`, `nExistingPrimeLevel`, `nScalingLevel`,
+//!   `nExistingDifficulty`, `bExistingScaling`, `bIsRaid`, `bPrimeAllowed`). `SetInstanceSettings(eDifficulty,
+//!   nRally, nPrimeLevel)` (`FUN_140701650`) sends 0x0163 with the portal for a difficulty below 2 (each of the first
+//!   two arguments a number or numeric string, else 0; the rally sent as 0 / 1; the prime level an integer when
+//!   given, 0 when nil or left out) and clears the portal; another difficulty sends nothing and keeps it.
+//!   `ResetSingleInstance()` (`FUN_1407017d0`) sends 0x0153 with the portal. `OnClosedInstanceSettings(bNotify)`
+//!   (`FUN_140701800`) always clears the portal; when `bNotify` is true it first ends the interaction
+//!   (`FUN_1403a71f0(world, 0, 0x65, 1)`: 0x07EA SetInteraction `{0, 0x65}`) and sends 0x00D2 with the portal, and
+//!   it returns its argument (the native returns 1 value it never pushed). 0x0155 InstanceResetSingleResult and 0x0154
+//!   InstanceResetError fire `OnInstanceResetResult(bSuccess)` (dispatcher `0x1403ef805`), the error with false.
+//!   **PROVISIONAL:** the interaction state (world `+0x6640` / `+0x6644`) is not kept, so 0x0164 does not open the
+//!   `InstancePortal` interaction (type 0x24, when the portal's creature type entry has `+0x14 == 1`) and ending it
+//!   fires no `HideInstanceGameModeDialog`. Whether a world change clears the portal is not traced; it is not.
+//!
 //! PROVISIONAL: whether a world change also stops the removal timer or clears the nav point is not traced; neither
 //! is done. `CanSetNavPoint` and `SetNavPoint` both ask the player's
 //! scene actor (`unit + 0x16f0`, created by the 0x0262 handler `FUN_140456960` through `CScene` vtable `+0xb8`,
@@ -73,7 +90,10 @@
 //! challenges, the nav and server points), which read as not found.
 
 use mlua::{Lua, Table, Value};
-use openstar_wire::{LeavePendingRemovalInstance, PendingWorldRemovalWarning, PlayerPrimeLevels, WorldSettings};
+use openstar_wire::{
+    CloseInstanceSettings, InstanceSettingsDialog, LeavePendingRemovalInstance, PendingWorldRemovalWarning,
+    PlayerPrimeLevels, ResetSingleInstance, SelectInstanceSettings, SetInteraction, WorldSettings,
+};
 
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
@@ -111,6 +131,8 @@ pub struct WorldState {
     pub hint_arrow: (u32, u32, i32),
     /// `+0x7ef8`: the nav point arrow effect `ShowNavPointHintArrow` last made.
     pub nav_arrow: Option<NavArrow>,
+    /// `+0x7d84`: the instance portal 0x0164 opened the settings dialog for, 0 for none.
+    pub portal_unit: u32,
 }
 
 /// The nav point arrow effects `FUN_1403aa0a0` chooses between.
@@ -155,7 +177,7 @@ pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0), nav_arrow: None }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, pvp_server: false, hint_arrow: (HINT_NONE, 0, 0), nav_arrow: None, portal_unit: 0 }
     }
 }
 
@@ -243,6 +265,32 @@ impl Units {
         self.fire("PendingWorldRemovalCancel", Vec::new());
     }
 
+    /// 0x0164 InstanceSettingsDialog (`FUN_1403b9720` -> `FUN_1404259d0`, module docs).
+    pub(crate) fn instance_settings_dialog(&self, m: &InstanceSettingsDialog) {
+        self.world.borrow_mut().portal_unit = m.unit_id;
+        let int = |v: u8| EventArg::Int(v.into());
+        let data = EventArg::Table(vec![
+            ("bDifficultyNormal", EventArg::Bool(m.difficulty_flags & 1 != 0)),
+            ("bDifficultyVeteran", EventArg::Bool(m.difficulty_flags & 2 != 0)),
+            ("bFlagsScaling", EventArg::Bool(m.instance_flags & 1 != 0)),
+            ("bHasPrimeLevels", EventArg::Bool(m.instance_flags & 0x200 != 0)),
+            ("nMaxPrimeLevelWorld", int(m.unknown_10)),
+            ("nMaxPrimeLevelGroup", int(m.unknown_11)),
+            ("nExistingPrimeLevel", int(m.unknown_18)),
+            ("nScalingLevel", int(m.unknown_12)),
+            ("nExistingDifficulty", int(m.unknown_c)),
+            ("bExistingScaling", EventArg::Bool(m.existing_scaling)),
+            ("bIsRaid", EventArg::Bool(m.is_raid)),
+            ("bPrimeAllowed", EventArg::Bool(m.prime_allowed)),
+        ]);
+        self.fire("ShowInstanceGameModeDialog", vec![data]);
+    }
+
+    /// 0x0155 InstanceResetSingleResult / 0x0154 InstanceResetError (dispatcher `0x1403ef805`).
+    pub(crate) fn instance_reset_result(&self, succeeded: bool) {
+        self.fire("OnInstanceResetResult", vec![EventArg::Bool(succeeded)]);
+    }
+
     /// Ends the removal timer once the clock passes it.
     pub(crate) fn expire_world_removal(&self) {
         let clock = self.clock();
@@ -323,6 +371,34 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
                 u.push_request(ClientRequest::LeavePendingRemoval(LeavePendingRemovalInstance {}));
             }
             Ok(())
+        })?,
+    )?;
+    // FUN_140701650 / FUN_1407017d0 / FUN_140701800 (module docs).
+    t.set("SetInstanceSettings", lua.create_function(set_instance_settings)?)?;
+    t.set(
+        "ResetSingleInstance",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua) {
+                let portal_unit_id = u.world_state().portal_unit;
+                u.push_request(ClientRequest::ResetSingleInstance(ResetSingleInstance { portal_unit_id }));
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "OnClosedInstanceSettings",
+        lua.create_function(|lua, notify: Value| {
+            if let Some(u) = units(lua) {
+                let portal_unit_id = std::mem::take(&mut u.world.borrow_mut().portal_unit);
+                if !matches!(notify, Value::Nil | Value::Boolean(false)) {
+                    u.push_request(ClientRequest::SetInteraction(SetInteraction {
+                        unit_id: 0,
+                        interaction_type: END_INTERACTION,
+                    }));
+                    u.push_request(ClientRequest::CloseInstanceSettings(CloseInstanceSettings { portal_unit_id }));
+                }
+            }
+            Ok(notify)
         })?,
     )?;
     // FUN_140708120.
@@ -478,5 +554,40 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
             Ok(())
         })?,
     )?;
+    Ok(())
+}
+
+/// The interaction type `OnClosedInstanceSettings` ends the interaction with (`FUN_1403a71f0(world, 0, 0x65, 1)`).
+const END_INTERACTION: u8 = 0x65;
+
+/// A number, or a string Lua converts to one, truncated; anything else is 0 (`FUN_140701650`'s first two arguments).
+fn lenient_int(v: &Value) -> i64 {
+    match v {
+        Value::Integer(i) => *i,
+        Value::Number(n) => *n as i64,
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64),
+        _ => 0,
+    }
+}
+
+/// `GameLib.SetInstanceSettings(eDifficulty, nRally, nPrimeLevel)` (`FUN_140701650`, module docs).
+fn set_instance_settings(lua: &Lua, (difficulty, rally, prime): (Value, Value, Value)) -> mlua::Result<()> {
+    let difficulty = lenient_int(&difficulty) as u32;
+    let rally = lenient_int(&rally) as i32 != 0;
+    // Read only when given (its type above nil), as `lua_tointeger` (`FUN_140056d60`).
+    let prime_level = match prime {
+        Value::Nil => 0,
+        v => crate::money::to_int(&v),
+    };
+    let Some(u) = units(lua) else { return Ok(()) };
+    if difficulty < 2 {
+        let portal_unit_id = std::mem::take(&mut u.world.borrow_mut().portal_unit);
+        u.push_request(ClientRequest::SelectInstanceSettings(SelectInstanceSettings {
+            portal_unit_id,
+            difficulty: difficulty as u8,
+            prime_level: prime_level as u8,
+            rally: rally.into(),
+        }));
+    }
     Ok(())
 }
