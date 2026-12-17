@@ -242,6 +242,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut level_up_unlock_types = None;
     let mut world_zones = HashMap::new();
     let mut city_directions = HashMap::new();
+    let mut amp_texts = (HashMap::new(), HashMap::new());
     let mut bind_points = HashMap::new();
     let mut reward_property_names = HashMap::new();
     let mut account_items = openstar_lua::AccountItemTables::default();
@@ -303,6 +304,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
                 city_directions = city_direction_rows(fs, &text);
+                amp_texts = amp_text_rows(fs, &text);
                 bind_points = bind_point_names(fs, &text);
                 reward_property_names = reward_property_name_rows(fs, &text);
                 account_items = account_item_tables(fs, &text);
@@ -429,7 +431,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_open_tag_creatures(open_tag)
             .with_ui_texts(ui_texts)
             .with_creature_names(creature_names)
-            .with_amp_table(fs.map(amp_table).unwrap_or_default())
+            .with_amp_table(fs.map(amp_table).unwrap_or_default().with_texts(amp_texts.0, amp_texts.1))
     });
     let units = stage(units, move |u| {
         u.with_level_up_unlocks(level_up_unlocks)
@@ -808,7 +810,7 @@ fn quest_direction_tables(fs: &FileSystem) -> openstar_lua::quest_direction::Que
 fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
     use openstar_lua::{AmpCategory, AmpRow, AmpTable};
     let Some(t) = table(fs, ELDAN_AUGMENTATION) else { return AmpTable::default() };
-    let Some([id, cost, category, required, class, unlock, tier]) = columns(
+    let Some([id, cost, category, required, class, unlock, tier, row_, column, spell]) = columns(
         &t,
         ELDAN_AUGMENTATION,
         [
@@ -819,6 +821,9 @@ fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
             "classId",
             "item2IdUnlock",
             "categoryTier",
+            "displayRow",
+            "displayColumn",
+            "spell4IdAugment",
         ],
     ) else {
         return AmpTable::default();
@@ -831,6 +836,9 @@ fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
             class_id: t.u32(r, class),
             unlock_item_id: t.u32(r, unlock),
             category_tier: t.u32(r, tier),
+            display_row: t.u32(r, row_),
+            display_column: t.u32(r, column),
+            spell4_id: t.u32(r, spell),
         };
         (t.u32(r, id), row)
     });
@@ -861,6 +869,29 @@ fn amp_table(fs: &FileSystem) -> openstar_lua::AmpTable {
         })
         .unwrap_or_default();
     AmpTable::with_categories(rows, categories)
+}
+
+/// `EldanAugmentation.tbl`'s title and tooltip texts and `EldanAugmentationCategory.tbl`'s names, by `ID`, for
+/// `AbilityBook.GetEldanAugmentationData`.
+#[allow(clippy::type_complexity)]
+fn amp_text_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+) -> (HashMap<u32, (String, String)>, HashMap<u32, String>) {
+    let amps = table(fs, ELDAN_AUGMENTATION)
+        .and_then(|t| {
+            let cols = ["ID", "localizedTextIdTitle", "localizedTextIdTooltip"];
+            let [id, title, tooltip] = columns(&t, ELDAN_AUGMENTATION, cols)?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), (text(t.u32(r, title)), text(t.u32(r, tooltip))))).collect())
+        })
+        .unwrap_or_default();
+    let categories = table(fs, ELDAN_AUGMENTATION_CATEGORY)
+        .and_then(|t| {
+            let [id, name] = columns(&t, ELDAN_AUGMENTATION_CATEGORY, ["ID", "localizedTextIdName"])?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect())
+        })
+        .unwrap_or_default();
+    (amps, categories)
 }
 
 /// `Prerequisite.localizedTextIdFailure`'s text by `ID`, for the rows that have one (`strPrereqFailure`).

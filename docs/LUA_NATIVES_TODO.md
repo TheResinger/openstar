@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 860 of 1006 library natives built; 727 of the 730 the stock addons name.
+**Coverage:** 863 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -20,15 +20,12 @@ The unbuilt natives the stock addons name most often.
 
 | Native | Client | Uses | Addons |
 |---|---|---|---|
-| `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
-| `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
-| `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
 
 ---
 
 ## By library
 
-### AbilityBook  (20/24 built)
+### AbilityBook  (21/24 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -50,7 +47,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetAvailablePower` | `FUN_140748f40` | 5 | Abilities, AbilityAMPs, AbilityVendor |
 | [x] | `GetAvailableLockedInPower` | `FUN_140748f80` | 1 | AbilityAMPs |
 | [ ] | `GetEldanAugmentationResetData` | `FUN_140748fc0` |  |  |
-| [ ] | `GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
+| [x] | `GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | [x] | `CommitEldanAugmentationSpec` | `FUN_1407492b0` | 1 | AbilityVendor |
 | [x] | `RespecEldanAugmentations` | `FUN_140749330` | 4 | AbilityAMPs |
 | [x] | `GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
@@ -614,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (205/241 built)
+### GameLib  (207/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -808,7 +805,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetZoneExplorationPercent` | `FUN_1407055f0` |  |  |
 | [x] | `SetWorldTooltipContainer` | `FUN_140704c00` | 1 | ToolTips |
 | [x] | `GetWorldTooltipContainer` | `FUN_140704ce0` | 2 | ToolTips |
-| [ ] | `MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
+| [x] | `MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | [x] | `ClearCityDirection` | `FUN_140704db0` |  |  |
 | [x] | `IsNavPointSet` | `FUN_140704df0` | 3 | MiniMap, ObjectiveTracker, ZoneMap |
 | [x] | `CanSetNavPoint` | `FUN_140704e20` | 1 | ZoneMap |
@@ -839,7 +836,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `SetInteractHintArrowObject` | `FUN_140707eb0` | 14 | Challenges, ContractTracker, ObjectiveTracker, PathTracker, PubliceventTracker, QuestTracker, +1 |
 | [x] | `GetInteractHintArrowObject` | `FUN_140708120` | 7 | Challenges, ContractTracker, PathTracker, PubliceventTracker, QuestTracker |
 | [x] | `OpenStore` | `FUN_140708680` | 3 | InterfaceMenuList |
-| [ ] | `OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
+| [x] | `OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
 | [x] | `OpenAccountInventory` | `FUN_1407086c0` | 1 | AccountInventory |
 | [x] | `IsPrivilegeRestricted` | `FUN_140708710` | 1 | Mail |
 | [x] | `GetTaxisForWorld` | `FUN_140706f90` |  |  |

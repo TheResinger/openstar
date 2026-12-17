@@ -15,6 +15,25 @@
 //!   (`FUN_1403acd90` -> `FUN_1405a5b90`) are not applied.
 //! - The texts are given raw; the client passes the descriptions through `FUN_1400b7660`.
 //!
+//! `GetEldanAugmentationData(eSpec)` (`FUN_1407490e0` -> `FUN_1403ce4a0`): nil with no player or `eSpec` outside
+//! 1..4, else `{tCategories, tAugments}` for that spec ([`Units::eldan_augmentation_data`]):
+//! - `tAugments`, the player class's `EldanAugmentation` rows in id order (0x17 with no player unit): `nId`,
+//!   `eEldanAvailability`, `bIsCached` (staged, `world + 0x6EB0`, and not committed in the spec), `nPowerCost`,
+//!   `nItemIdUnlock`, `bUnlocked` (no `item2IdUnlock`, or among 0x025E's unlocked AMPs), `nEldanAugmentationIdRequired`,
+//!   `bRequiredOkay` (none, or the required AMP in the spec), `nDisplayRow`, `nDisplayColumn`, `nCategoryId`,
+//!   `nCategoryTier` (`categoryTier` + 1), `nSpellIdAugment`, `strTitle`, `strDescription`. An AMP in the spec
+//!   (committed in it, or staged when it is the current spec) is `Activated` (3), else an unlocked one is
+//!   `Inactivated` (2) when its tier is open in its category and `Inaccessible` (1) when not, a locked one
+//!   `Unavailable` (0).
+//! - `tCategories`, the categories 4, 2, 6, 1, 5, 3 in that order: `nId`, `strName`, `fPowerInCategory` (the
+//!   `powerCost` of the spec's AMPs in it; a hybrid category's AMPs put `GameFormula` 942 `datafloat01` of it in each
+//!   of its two), `nHighestTierUnlocked` (1 to 3: 3 when the tier-3 power of each of its tier-2 categories reaches
+//!   its `tier3CostAmount`, 2 when the tier-2 power reaches `tier2CostAmount`, else 1), `nCategoriesToUnlock` (1, 2
+//!   for a hybrid) and `tUnlockedCategories` (`nUnlockCategoryId`, `nTier2Amount`, `nTier3Amount` each). A plain
+//!   category's AMPs of every tier count toward both gates; a hybrid one's from their tier on.
+//! **PROVISIONAL**: the client falls back to the `spell4IdAugment` spell's name and description for an empty title
+//! or tooltip; every row of build 16042 has both, so that is not modelled.
+//!
 //! The AMP respec natives (state and cost in `crate::ability`):
 //! - `GetEldanAugmentationRespecCost(eType, nId)` (`FUN_140749450`): `false` with no player or `eType >= 3`, else
 //!   the cost `FUN_1403d16c0` (`GameFormula` 1118 and 1190 over the current spec's committed AMPs).
@@ -149,6 +168,18 @@ impl ApiModule for AbilityBookLib {
                     return Ok(Value::Nil);
                 };
                 Ok(entry(lua, &u, base_id, &tiers, int(&tag))?.map_or(Value::Nil, Value::Table))
+            })?,
+        )?;
+        // FUN_1407490e0: nil with no player or a spec outside 1..4, else FUN_1403ce4a0's tables for it.
+        t.set(
+            "GetEldanAugmentationData",
+            lua.create_function(|lua, spec: Value| {
+                let Some(u) = units(lua).filter(|u| u.player().is_some()) else { return Ok(Value::Nil) };
+                let spec = int_arg(lua, spec, 0, "GetEldanAugmentationData")?;
+                if !(1..=SPECS as i32).contains(&spec) {
+                    return Ok(Value::Nil);
+                }
+                Ok(Value::Table(eldan_augmentation_data(lua, &u, (spec - 1) as u8)?))
             })?,
         )?;
         // `0x140748e60`: the current spec (`world + 0x6DEC`, from 0x025E and 0x0175) plus one.
@@ -393,6 +424,54 @@ fn player_may_respec(u: &Units) -> bool {
 /// Whether the controlled unit (`world + 0x6490`) is in combat; with none, it counts as in combat.
 fn controlled_in_combat(u: &Units) -> bool {
     u.controlled_unit().and_then(|c| u.get(c).map(|c| c.in_combat)).unwrap_or(true)
+}
+
+/// `FUN_1403ce4a0`'s table: `tCategories` and `tAugments`, both arrays.
+fn eldan_augmentation_data(lua: &Lua, u: &Units, spec: u8) -> mlua::Result<Table> {
+    let (categories, amps) = u.eldan_augmentation_data(spec);
+    let out = lua.create_table()?;
+    let list = lua.create_table()?;
+    for c in categories {
+        let e = lua.create_table()?;
+        e.set("nId", c.id)?;
+        e.set("strName", c.name)?;
+        e.set("fPowerInCategory", f64::from(c.power))?;
+        e.set("nHighestTierUnlocked", c.highest_tier)?;
+        e.set("nCategoriesToUnlock", c.unlocks.len())?;
+        let unlocks = lua.create_table()?;
+        for (category, tier2, tier3) in c.unlocks {
+            let x = lua.create_table()?;
+            x.set("nUnlockCategoryId", category)?;
+            x.set("nTier2Amount", tier2)?;
+            x.set("nTier3Amount", tier3)?;
+            unlocks.raw_push(x)?;
+        }
+        e.set("tUnlockedCategories", unlocks)?;
+        list.raw_push(e)?;
+    }
+    out.set("tCategories", list)?;
+    let list = lua.create_table()?;
+    for a in amps {
+        let e = lua.create_table()?;
+        e.set("nId", a.id)?;
+        e.set("eEldanAvailability", a.availability)?;
+        e.set("bIsCached", a.cached)?;
+        e.set("nPowerCost", a.power_cost)?;
+        e.set("nItemIdUnlock", a.item_id_unlock)?;
+        e.set("bUnlocked", a.unlocked)?;
+        e.set("nEldanAugmentationIdRequired", a.required_id)?;
+        e.set("bRequiredOkay", a.required_ok)?;
+        e.set("nDisplayRow", a.display_row)?;
+        e.set("nDisplayColumn", a.display_column)?;
+        e.set("nCategoryId", a.category_id)?;
+        e.set("nCategoryTier", a.category_tier)?;
+        e.set("nSpellIdAugment", a.spell4_id)?;
+        e.set("strTitle", a.title)?;
+        e.set("strDescription", a.description)?;
+        list.raw_push(e)?;
+    }
+    out.set("tAugments", list)?;
+    Ok(out)
 }
 
 /// The LAS guard of `UpdateSpellTier` / `UpdateEldanAugmentationSpec`: a player unit (world `+0x78`), the controlled
