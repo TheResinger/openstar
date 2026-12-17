@@ -64,6 +64,8 @@ pub struct MatchingGameMapRow {
     pub world_id: u32,
     /// `recommendedItemLevel` (`+0x18`).
     pub recommended_item_level: u32,
+    /// `achievementCategoryId` (`+0x1c`), read by `AchievementsLib.GetCategoryForMatchingGame`.
+    pub achievement_category: u32,
     /// `prerequisiteId` (`+0x20`).
     pub prerequisite_id: u32,
 }
@@ -490,7 +492,7 @@ impl MatchEntry {
     }
 }
 
-fn entry_of(v: &Value) -> Option<MatchEntry> {
+pub(crate) fn entry_of(v: &Value) -> Option<MatchEntry> {
     let Value::UserData(ud) = v else { return None };
     ud.borrow::<MatchEntry>().ok().map(|e| e.clone())
 }

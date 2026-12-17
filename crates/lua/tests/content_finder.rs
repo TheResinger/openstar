@@ -37,6 +37,7 @@ fn map(id: u32, game_type_id: u32, recommended_item_level: u32, prerequisite_id:
         world_id: 1000 + id,
         recommended_item_level,
         prerequisite_id,
+        ..Default::default()
     }
 }
 

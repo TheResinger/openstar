@@ -2980,7 +2980,7 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
     use openstar_lua::content_finder::*;
     let mut data = ContentFinderData::default();
     if let Some(t) = table(fs, MATCHING_GAME_MAP) {
-        if let Some([id, flags, name, desc, gt, world, ilvl, prereq]) = columns(
+        if let Some([id, flags, name, desc, gt, world, ilvl, category, prereq]) = columns(
             &t,
             MATCHING_GAME_MAP,
             [
@@ -2991,6 +2991,7 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
                 "matchingGameTypeId",
                 "worldId",
                 "recommendedItemLevel",
+                "achievementCategoryId",
                 "prerequisiteId",
             ],
         ) {
@@ -3003,6 +3004,7 @@ fn content_finder_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> opens
                     game_type_id: t.u32(r, gt),
                     world_id: t.u32(r, world),
                     recommended_item_level: t.u32(r, ilvl),
+                    achievement_category: t.u32(r, category),
                     prerequisite_id: t.u32(r, prereq),
                 })
                 .collect();
