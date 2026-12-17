@@ -366,3 +366,60 @@ fn the_hint_arrow_needs_a_player() {
     eval(&rt, "ChallengesLib.ShowHintArrow(100) ChallengesLib.ShowHintArrow(101)");
     assert_eq!(units.challenges().hint_arrow(), Some(101));
 }
+
+#[test]
+fn time_remaining_reads_the_first_running_timer_asked_for() {
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])));
+    units.set_clock(1000);
+    let e = ChallengeEntry {
+        is_activated: true,
+        is_in_cooldown: true,
+        left_area_flag: true,
+        active_time_remaining_ms: 5000,
+        cooldown_remaining_ms: 9000,
+        left_area_remaining_ms: 2500,
+        ..entry(100, 0, false, true)
+    };
+    let stopped = ChallengeEntry { is_activated: false, active_time_remaining_ms: 5000, ..entry(101, 1, false, false) };
+    assert!(units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries: vec![e, stopped] })));
+    units.set_clock(2000);
+    // Flags 2 / 4 / 8 pick the run, cooldown and out-of-area timers, first match wins; 0 for none or no entry.
+    assert_eq!(
+        eval(
+            &rt,
+            "local t = {} for _, f in ipairs({2, 4, 8, 14, 12, 1, 0}) do t[#t + 1] = ChallengesLib.GetTimeRemaining(100, f) end \
+             t[#t + 1] = ChallengesLib.GetTimeRemaining(101, 2) t[#t + 1] = ChallengesLib.GetTimeRemaining(5, 2) \
+             return table.concat(t, ',')"
+        ),
+        // The client multiplies by 0.001 in f32.
+        r#"String("4,8,1.5000001192093,4,8,0,0,0,0")"#
+    );
+}
+
+#[test]
+fn shared_challenges_are_answered_with_actions_14_and_15() {
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])));
+    eval(
+        &rt,
+        "ChallengesLib.AcceptSharedChallenge(100) ChallengesLib.RejectSharedChallenge(101) \
+         ChallengesLib.AcceptSharedChallenge() ChallengesLib.RejectSharedChallenge(0) \
+         ChallengesLib.AcceptSharedChallenge('x')",
+    );
+    assert_eq!(actions(&units), [(100, 14), (101, 15)]);
+}
+
+#[test]
+fn reward_track_info_sums_the_tiers() {
+    let row = FormulaRow { ints: [10, 25, 33, 40, 55], ..Default::default() };
+    let (rt, units) = lib(Units::new(Formulas::from_rows([(1268, row)])));
+    const INFO: &str = "local t = ChallengesLib.GetRewardTrackInfo() \
+        return table.concat({t.tBase.nBronze, t.tBase.nSilver, t.tBase.nGold, \
+                             t.tFinal.nBronze, t.tFinal.nSilver, t.tFinal.nGold, tostring(t.tBonuses)}, ',')";
+    assert_eq!(eval(&rt, INFO), r#"String("10,35,68,10,35,68,nil")"#);
+    // Each type is scaled and truncated on its own: 15 + 37 + 49.
+    let m = RewardProperties {
+        entries: vec![RewardPropertyEntry { property_id: 4, object_id: 3, value: 1.5f32.to_bits(), ..Default::default() }],
+    };
+    assert!(units.apply(&AnyMessage::RewardProperties(m)));
+    assert_eq!(eval(&rt, INFO), r#"String("10,35,68,15,52,101,nil")"#);
+}
