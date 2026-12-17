@@ -37,6 +37,13 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
     low ledges and stops at walls and cliffs.
 - Position and facing are sent to the server; the test server accepts them
   and saves them.
+- The other players and creatures the server registers, drawn with their
+  creature models; NPCs and players in their gear.
+- The in-game addons run and draw, with keys and buttons going through the
+  game's own key bindings. They use the same user folder as the real client
+  (`%APPDATA%\NCSOFT\WildStar`, `~/.local/share/Wildstar` on Linux): the
+  downloaded addons in `Addons`, `Addons.xml`, and the addons' saved data in
+  `AddonSaveData`, so settings carry over between the two clients.
 
 **Without a window**
 - `openstar --headless` logs in, enters the world, loads the in-game addons
@@ -68,22 +75,25 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   events, timers and a profiler. It also has the window system that the
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
   cast bar, tagging, crowd control, targets) kept in step with the server.
+- 672 of the client's 1006 Lua library natives, including 569 of the 730 the
+  stock addons call ([`LUA_NATIVES_TODO.md`](LUA_NATIVES_TODO.md)): among
+  them abilities and AMPs, groups and matchmaking, chat, friends, mail,
+  guilds, housing, crafting, costumes, challenges, achievements, paths, quests
+  and the communicator, NPC dialog and player-to-player trading.
 - A codec for every specified message: 662 from the imported wire crate and
-  253 more generated from newer specs by `tools/gen_wire.py`.
+  276 more generated from newer specs by `tools/gen_wire.py`.
 
 ## Not done yet
 
-- **Drawing other players and creatures.** The units are tracked (see the
-  headless client), but the windowed client does not draw them yet, so its
-  world is empty apart from you.
-- **In-game UI.** The in-game addons load and draw in the windowed client
-  (and load in the headless one), but many of the native libraries they need
-  (chat, inventory, ...) are missing or partial, so windows such as the
-  player's unit frame and the action bar's abilities are still empty. The
-  windowed client has no targeting or casting yet.
+- **In-game UI.** The in-game addons load and draw, but about a third of the
+  library natives are missing, and some built ones are partial
+  ([`LUA_NATIVES_TODO.md`](LUA_NATIVES_TODO.md)), and much of the state behind
+  the built ones only fills in as the server sends it. Drag and drop, the
+  tradeskill achievements and several crafting and housing natives are among
+  the gaps. The windowed client has no targeting or casting yet.
 - **Character create, delete and rename**, and realm selection.
 - **Gameplay** beyond casting: items, chat, quests, paths, housing and so on.
-  10 of the 386 client→server messages are implemented, and 2 in part
+  46 of the 386 client→server messages are implemented, and 3 in part
   ([`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md)). Some server messages
   the client handles are not decoded yet (`gen_wire.py --list-skipped`).
 - **World detail:**
@@ -178,6 +188,7 @@ and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 | [`ARCHIVE_FORMAT.md`](ARCHIVE_FORMAT.md) | The `.index`/`.archive` format. |
 | [`CHARACTERS.md`](CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
 | [`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
+| [`LUA_NATIVES_TODO.md`](LUA_NATIVES_TODO.md) | The Lua library natives, as a roadmap with how often the stock addons call each (generated). |
 | [`AGENTS.md`](AGENTS.md) | Conventions, build commands and debug switches for contributors. |
 
 ## License and credits
