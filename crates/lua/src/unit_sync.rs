@@ -123,6 +123,7 @@ impl Units {
             }
             AnyMessage::PvpFlagCooldownSet(m) => self.pvp_cooldown_set(Some(m.cooldown_ms)),
             AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
+            AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),
             AnyMessage::DuelAccepted(m) => self.duel_accepted(m),
@@ -164,6 +165,8 @@ impl Units {
                 self.quest_state_message(m);
                 // FUN_1405fb670 -> FUN_14043b4e0 over the rows of the quest.
                 self.communicator_quest_changed(u32::from(m.quest_id));
+                // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
+                self.dialog_quest_changed();
             }
             // FUN_1405fb830 -> FUN_14043b4e0. PROVISIONAL: the objective counters and completion bits
             // (`FUN_1406115a0`) are not kept (`crate::quest_log`); only the communicator scan runs.

@@ -121,6 +121,40 @@ impl EventArg {
     }
 }
 
+/// Runs `f`, then fires at once the events it queued (and those their handlers queue), as the client fires them
+/// from inside a native before it returns. Buff window events stay queued for the host, which gates them.
+pub(crate) fn fire_now<R>(lua: &Lua, units: &Units, f: impl FnOnce() -> R) -> R {
+    let mark = units.ui_events.borrow().len();
+    let out = f();
+    // Handlers that keep queuing are cut off; what is left fires with the host's next round.
+    for _ in 0..16 {
+        let tail = {
+            let mut q = units.ui_events.borrow_mut();
+            if q.len() <= mark {
+                break;
+            }
+            let tail = q.split_off(mark);
+            let (now, later): (Vec<UiEvent>, Vec<UiEvent>) =
+                tail.into_iter().partition(|e| e.buff_window_unit.is_none());
+            q.extend(later);
+            now
+        };
+        if tail.is_empty() {
+            break;
+        }
+        for e in tail {
+            let name = e.name;
+            match e.lua_args(lua) {
+                Ok(args) => {
+                    crate::host::host(lua).fire(lua, name, &args);
+                }
+                Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
+            }
+        }
+    }
+    out
+}
+
 /// One Apollo event to fire, with its arguments.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiEvent {

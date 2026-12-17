@@ -551,7 +551,7 @@ fn natives() {
         ["Integer(10)", "Integer(1)", "Integer(0)", "Integer(2)"]
     );
     assert_eq!(eval(&rt, "return select('#', CommunicatorLib.GetMessageLayoutForQuest(nil))"), ["Integer(0)"]);
-    // CallbackLastContact takes the ringing call: the dialog is not built, but the ring stops.
+    // CallbackLastContact takes the ringing call: the communicator dialog opens and the ring stops.
     rt.eval("t", "CommunicatorLib.CallbackLastContact()").unwrap();
     rt.fire_unit_events();
     assert_eq!(eval(&rt, "return Ended"), ["Integer(1)"]);
