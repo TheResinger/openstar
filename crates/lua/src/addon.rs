@@ -1,6 +1,6 @@
 //! Addon discovery input (`toc.xml`) and the load sequence.
 //!
-//! toc.xml is parsed by FUN_140135ad0 (`LUA_API.md` section 3): root `<Addon>`
+//! toc.xml is parsed by FUN_140135ad0 (`docs/LUA_API.md` section 3): root `<Addon>`
 //! with `Name`, `APIVersion`, `Author` (default `[Unknown]`), `Version` and the
 //! screen flags; children `<Script Name>` (run in file order), `<Form>` /
 //! `<FormXMLFile>`, `<SpriteXMLFile>` and `<ReplaceAddon>`.

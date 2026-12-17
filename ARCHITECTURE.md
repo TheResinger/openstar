@@ -77,7 +77,7 @@ maps them to the code.
 | STS login (port 6600): `STS/1.0` lines, SRP6 (1024-bit N, SHA-256, LE operands), RC4 after KeyData, game token | [`_STS.md`](spec/protocol/_STS.md), `_STS-SRP-vector.txt` | `net::sts`, `protocol::{srp6, rc4}` |
 | Hello and realm login: 0x0003 ServerHello (build 16042, table hash `0x097998A0`), 0x0592 LoginRequest, 0x0591 / 0x03DB / 0x063D, 0x058F SessionAuth | the per-opcode specs | `net::conn` |
 | Transport ping every 500 ms once answered | [`_TRANSPORT-PING.md`](spec/protocol/_TRANSPORT-PING.md) | `net::conn` |
-| Character list 0x0117, select 0x07DD, world entry 0x00AD → 0x00F2 → 0x0061 | [`_WORLD-ENTRY.md`](spec/protocol/_WORLD-ENTRY.md) | `protocol::pregame`, `WORLD_LOADING.md` |
+| Character list 0x0117, select 0x07DD, world entry 0x00AD → 0x00F2 → 0x0061 | [`_WORLD-ENTRY.md`](spec/protocol/_WORLD-ENTRY.md) | `protocol::pregame`, `docs/WORLD_LOADING.md` |
 
 Every message body comes from `openstar-wire` (generated from `spec/protocol`,
 re-exported by `openstar-protocol` as `wire`); `openstar-net` seals and opens
@@ -101,17 +101,17 @@ The character-select screen is the game's own `Character` and
 `CharacterScreenLib` (`charscreen.rs`), over World 1559
 "CharacterSelectionLighting", the map the client uses for both PreGame
 screens. The selected character's figure is built from its costume
-(`CHARACTERS.md`).
+(`docs/CHARACTERS.md`).
 
 The client→server opcodes are tracked in
-[`SERVER_OPCODES_TODO.md`](SERVER_OPCODES_TODO.md), generated from
+[`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md), generated from
 [`spec/INDEX-opcodes.tsv`](spec/INDEX-opcodes.tsv) by
-`python tools/gen_server_opcodes.py SERVER_OPCODES_TODO.md`.
+`python tools/gen_server_opcodes.py docs/SERVER_OPCODES_TODO.md`.
 
 ## Client data & textures
 
 `crates/vfs` mounts the game's `.index`/`.archive` pairs (KCAP container; full
-format in `ARCHIVE_FORMAT.md`), decodes `.tex` images, and parses `.m3` models.
+format in `docs/ARCHIVE_FORMAT.md`), decodes `.tex` images, and parses `.m3` models.
 `.tex` is a `GFX`-signed container (v3, 112-byte header) with two storage modes:
 **0** = raw (BGRA8888, 16-bit, L8, DXT1/3/5 — decoded in `vfs::tex`) and **1** =
 a bespoke JPEG-like DCT codec (Huffman + zig-zag + 8×8 IDCT + YCoCg, three pixel

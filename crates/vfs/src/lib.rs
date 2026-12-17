@@ -3,7 +3,7 @@
 //! WildStar ships its data as `.index` / `.archive` pairs in a container the
 //! client calls **KCAP**. The `.index` holds the directory tree and per-file
 //! metadata; the `.archive` holds the (usually compressed) file bytes, keyed by
-//! the SHA-1 of their contents. See `ARCHIVE_FORMAT.md` at the repo root for the
+//! the SHA-1 of their contents. See `docs/ARCHIVE_FORMAT.md` for the
 //! on-disk layout this crate implements.
 //!
 //! # Example

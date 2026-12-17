@@ -6,7 +6,7 @@ Usage:
 <regs.json> is the output of scan_lua_regs.py (used to name tables).
 
 Finds every direct call to the registration helpers identified in
-LUA_API.md and recovers their constant arguments from the RIP-relative LEAs
+docs/LUA_API.md and recovers their constant arguments from the RIP-relative LEAs
 and `mov r8d, imm32` that precede the call (best effort, linear byte scan; an
 argument passed through a register copy shows as null). Tail calls (`jmp`)
 from small thunks count too: many events are fired that way. Calls are
@@ -21,7 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pe import PE, load_pdata, containing  # noqa: E402
 
-# Helper functions in WildStar64.exe (evidence in LUA_API.md).
+# Helper functions in WildStar64.exe (evidence in docs/LUA_API.md).
 HELPERS = {
     0x140057020: "luaL_register",          # (L, libname, luaL_Reg*)
     0x1400569B0: "luaL_newmetatable",      # (L, tname)

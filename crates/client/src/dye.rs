@@ -1,6 +1,6 @@
 //! Skin dyes: how WildStar colours hair, facial hair and other dyeable skin
 //! layers. Reverse-engineered from `WildStar64.exe` (the component compositor and
-//! its `Shaders/ComponentPS` pixel shader); see `CHARACTERS.md`.
+//! its `Shaders/ComponentPS` pixel shader); see `docs/CHARACTERS.md`.
 //!
 //! A dyeable `ItemDisplay` carries a `skinDyeMap` next to its colour map, plus an
 //! `itemColorSetId`. The colour set (`ItemColorSet.tbl`) names three
@@ -27,7 +27,7 @@
 //! `Art/Dev/DyeColor_Armor_Ramp.tex` instead and use all three channels: the
 //! dye value is split into thirds, `s = 3d - 1.5/255`, whose whole part picks
 //! the ramp and whose fraction is the position along it (`ComponentPS`, see
-//! `CHARACTERS.md` "Dyes").
+//! `docs/CHARACTERS.md` "Dyes").
 
 use std::collections::HashMap;
 

@@ -55,7 +55,7 @@ struct LoginState {
     characters: Vec<Character>,
     selected: Option<u64>,
     /// The world the server last told us to load (`ServerChangeWorld`). Not
-    /// loaded yet: kept for the world renderer (WORLD_LOADING.md).
+    /// loaded yet: kept for the world renderer (docs/WORLD_LOADING.md).
     world: Option<ChangeWorld>,
 }
 
@@ -871,7 +871,7 @@ fn main() -> anyhow::Result<()> {
     }
     // Dev tool: `--gen-natives-todo <out.md>` writes the library natives roadmap (`natives_todo.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--gen-natives-todo") {
-        let out = args.get(i + 1).map_or("LUA_NATIVES_TODO.md", String::as_str);
+        let out = args.get(i + 1).map_or("docs/LUA_NATIVES_TODO.md", String::as_str);
         let fs = std::sync::Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?);
         return natives_todo::generate(fs, std::path::Path::new(out));
     }
@@ -1164,7 +1164,7 @@ fn dump_change_world(
 fn print_spawn(fs: &FileSystem, world_id: u32, position: [f32; 3]) {
     // The spawn should stand on the terrain (or on a structure above it) and
     // inside the world's chunkBounds: (minX, minZ, maxX, maxZ) in 32-unit
-    // chunks counted from the grid corner (WORLD_LOADING.md).
+    // chunks counted from the grid corner (docs/WORLD_LOADING.md).
     let [x, y, z] = position;
     println!("\n=== Spawn in world {world_id} at {position:?} ===");
     match area::tile_at(x, z) {

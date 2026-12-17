@@ -59,7 +59,7 @@ naga = { version = "31", features = ["wgsl-in", "spv-out"] } # pure-Rust WGSL ->
 glam = "0.29" # math (matrices/vectors) for the 3D camera
 
 # --- UI addon scripting ---
-# PROVISIONAL: lua51 until the RE confirms the client's Lua variant (LUA_API.md).
+# PROVISIONAL: lua51 until the RE confirms the client's Lua variant (docs/LUA_API.md).
 # `vendored` builds Lua from source with the C compiler, no system Lua needed.
 mlua = { version = "0.12", features = ["lua51", "vendored"] }
 roxmltree = "0.21" # addon toc.xml and UI forms (read-only XML tree, no dependencies)

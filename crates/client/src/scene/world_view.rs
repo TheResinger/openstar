@@ -4,7 +4,7 @@
 //!
 //! Terrain blends each cell's four `WorldLayer` textures by the cell's blend
 //! map and tints them by its colour map (`scene.wgsl` terrain path,
-//! WORLD_LOADING.md).
+//! docs/WORLD_LOADING.md).
 
 use super::*;
 use crate::world::{self, LoadedModel, LoadedTile, TileId, WorldDef};

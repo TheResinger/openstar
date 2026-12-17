@@ -3,7 +3,7 @@
 //! TrueType fonts, and driven by mouse/keyboard input.
 //!
 //! This is the engine behind `Apollo.LoadForm`, `XmlDoc` and the `Window`
-//! methods (see `LUA_API.md`). Like `protocol` and `vfs` it has no GPU,
+//! methods (see `docs/LUA_API.md`). Like `protocol` and `vfs` it has no GPU,
 //! networking or Lua dependency: the script host (`openstar-lua`) calls into
 //! the tree and dispatches its [`UiEvent`]s, and the client renders the
 //! [`DrawList`] it produces.

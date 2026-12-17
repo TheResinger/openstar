@@ -1,7 +1,7 @@
 //! Loading the world the server puts the player in (`ServerChangeWorld`).
 //!
 //! The server sends only a world id and a position; the client derives the
-//! rest from `DB\World.tbl` and the map's `.area` tiles (WORLD_LOADING.md).
+//! rest from `DB\World.tbl` and the map's `.area` tiles (docs/WORLD_LOADING.md).
 //! This module is the CPU side and touches no GPU:
 //!
 //! - [`WorldDef`]: the World.tbl row (map folder, loading screen, bounds).
@@ -13,7 +13,7 @@
 //! The client keeps the terrain cells within `lod.viewDistance` of its focus
 //! (the camera) loaded, 640 units by default ([`LOAD_RADIUS`]); we stream
 //! whole tiles by the same distance. The `_Low` tiles out to
-//! `lod.farFogDistance` are not drawn yet (WORLD_LOADING.md).
+//! `lod.farFogDistance` are not drawn yet (docs/WORLD_LOADING.md).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -60,12 +60,12 @@ pub struct WorldDef {
     /// The loading screen's 3D model (`screenModelPath`). Not shown yet.
     pub screen_model_path: Option<String>,
     /// `chunkBounds` (minX, minZ, maxX, maxZ) in 32-unit chunks from the grid
-    /// corner (WORLD_LOADING.md).
+    /// corner (docs/WORLD_LOADING.md).
     pub chunk_bounds: [u32; 4],
 }
 
 /// The loading screen the client falls back to when a world names none
-/// (`FUN_1400360f0`, WORLD_LOADING.md).
+/// (`FUN_1400360f0`, docs/WORLD_LOADING.md).
 pub const DEFAULT_LOADING_SCREEN: &str = r"UI\Screens\UI_CRB_WorldID51_LoadScreen.tex";
 
 impl WorldDef {

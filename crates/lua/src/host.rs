@@ -2,7 +2,7 @@
 //! handlers, timers and console variables. One [`Host`] per Lua state, stored
 //! as mlua app data so native functions can reach it.
 //!
-//! Mirrors the client's CUIMgr (`LUA_API.md` sections 2-4): the addon manager
+//! Mirrors the client's CUIMgr (`docs/LUA_API.md` sections 2-4): the addon manager
 //! (+0x9c0), the event multimap (+0xce0), and the "addon currently running"
 //! slot (DAT_140c63650+0x310) used for per-addon accounting and relative paths.
 

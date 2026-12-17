@@ -921,7 +921,7 @@ struct Character {
 
 /// A costume piece attached to the body skeleton. The piece is a skinned model
 /// with its OWN skeleton that shares some bone ids with the body (see
-/// `CHARACTERS.md`): those shared bones are driven by the body's
+/// `docs/CHARACTERS.md`): those shared bones are driven by the body's
 /// animated pose, so the piece rides the body; the piece's own bones (e.g. a
 /// head's facial bones) hang off them at their bind offset.
 struct Attachment {
