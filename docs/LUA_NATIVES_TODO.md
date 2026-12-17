@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 842 of 1006 library natives built; 711 of the 730 the stock addons name.
+**Coverage:** 851 of 1006 library natives built; 720 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -21,12 +21,8 @@ The unbuilt natives the stock addons name most often.
 | Native | Client | Uses | Addons |
 |---|---|---|---|
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
-| `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
-| `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
 | `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
 | `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
-| `HousingLib.ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
-| `HousingLib.ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
 | `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
@@ -34,11 +30,6 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
-| `HousingLib.AddItemToCrate` | `FUN_140733280` | 1 | Housing |
-| `HousingLib.CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
-| `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
-| `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
-| `HousingLib.PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
 
 ---
 
@@ -997,7 +988,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14069f710` | 1 | ZoneMap |
 
-### HousingLib  (60/76 built)
+### HousingLib  (69/76 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1023,7 +1014,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
 | [x] | `RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
 | [x] | `RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
-| [ ] | `GetVendorList` | `FUN_1407333a0` | 2 | Housing |
+| [x] | `GetVendorList` | `FUN_1407333a0` | 2 | Housing |
 | [x] | `GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
 | [x] | `GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
 | [x] | `GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
@@ -1035,8 +1026,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetRemodelMusicExteriorList` | `FUN_140735460` | 3 | Housing |
 | [x] | `GetRemodelDoorList` | `FUN_1407355f0` | 2 | Housing |
 | [x] | `GetRemodelGroundList` | `FUN_1407356f0` | 3 | Housing |
-| [ ] | `GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
-| [ ] | `GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
+| [x] | `GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
+| [x] | `GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
 | [x] | `GetNeighborList` | `FUN_140735cc0` | 2 | NeighborList, SuggestedMenu |
 | [x] | `NeighborInviteByName` | `FUN_140735eb0` | 2 | ContextMenuPlayer, NeighborList |
 | [x] | `NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
@@ -1049,17 +1040,17 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `PreviewVendorDecorAtLocation` | `FUN_140731f40` |  |  |
 | [ ] | `PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
 | [ ] | `PreviewCrateDecorAtLocation` | `FUN_140732e20` |  |  |
-| [ ] | `PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
-| [ ] | `CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
-| [ ] | `CrateAllDecor` | `FUN_140732450` | 1 | Housing |
-| [ ] | `AddItemToCrate` | `FUN_140733280` | 1 | Housing |
+| [x] | `PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
+| [x] | `CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
+| [x] | `CrateAllDecor` | `FUN_140732450` | 1 | Housing |
+| [x] | `AddItemToCrate` | `FUN_140733280` | 1 | Housing |
 | [x] | `RefreshUI` | `FUN_140733330` | 4 | Housing |
 | [x] | `SetEditMode` | `FUN_140736a50` | 9 | Housing, Warparty |
 | [ ] | `IsInEditMode` | `FUN_140736ad0` |  |  |
 | [x] | `GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
 | [x] | `SetMannequinPose` | `FUN_140736b40` | 1 | Costumes |
-| [ ] | `ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
-| [ ] | `ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
+| [x] | `ShowMoveControls` | `FUN_140736bb0` | 2 | Housing |
+| [x] | `ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
 | [x] | `GetControlMode` | `FUN_140736cb0` | 3 | Housing |
 | [x] | `SetControlMode` | `FUN_140736d30` | 2 | Housing |
 | [ ] | `GetWarplotValue` | `FUN_140736de0` |  |  |

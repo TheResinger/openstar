@@ -45,6 +45,15 @@
 //! - `GetWarplotMaintenanceCost()` (`FUN_140737060`): 0, as no warplot is kept.
 //! - `GetPlugItem(id)` (`FUN_140736310` -> `FUN_1406a6c80`): a `HousingPlugItem.tbl` row with its costs, repairs,
 //!   prerequisites and warplot info.
+//! - `GetDecorCatalogList(filter)` (`FUN_140735880`): the decor list for hook types 0xc, 0x36 and 0x16 in one
+//!   table; `GetDecorTypeList()` (`FUN_140735980`) returns no value at all with no residence.
+//! - 0x0508 HousingPlugCatalog (`FUN_1404bb220`, selector 0) replaces the vendor list (`DAT_140c659f0 + 0xf0`) and
+//!   fires `HousingVendorListRecieved` [sic]; `GetVendorList()` (`FUN_1407333a0`) builds its plugs, without the
+//!   hidden ones and those whose unlock prerequisite fails (no store offer keeps them listed here).
+//! - `AddItemToCrate(nLocationSlot)` (`FUN_140733280` -> `FUN_1404b99b0`) sends 0x04E7 for the item at that
+//!   inventory location (bits 8..15) and slot (bits 0..7) when it places decor; `ShowMoveControls`,
+//!   `ShowRotateControls`, `CrateAllDecor` and `PurchaseDecorIntoCrate` do nothing and `CanCrateAllDecor` is false
+//!   with no residence.
 //!
 //! - The neighbor list (`DAT_140c659f0 + 0x1f0`, newest first): 0x0507 HousingNeighborRecords (`FUN_1404ba660`)
 //!   clears it (`FUN_1404b4c40`), adds each record that is not the player's own character and whose
@@ -147,7 +156,7 @@ impl Units {
         }
     }
 
-    /// Applies 0x010E, 0x0507, 0x0514, 0x0519, 0x0526 or 0x0527; returns whether `msg` was one of them.
+    /// Applies 0x010E, 0x0507, 0x0508, 0x0514, 0x0519, 0x0526 or 0x0527; returns whether `msg` was one of them.
     pub(crate) fn apply_housing(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::HousingIdentifiers(m) => {
@@ -173,6 +182,13 @@ impl Units {
             AnyMessage::HousingResidenceSearchRecords(m) => {
                 *self.housing_random_residences.borrow_mut() = m.records.clone();
                 self.fire("HousingRandomResidenceListRecieved", vec![]);
+            }
+            // FUN_1404bb220: selector 0 only; replaces the vendor list and fires, even for an empty one.
+            AnyMessage::HousingPlugCatalog(m) => {
+                if m.selector == 0 {
+                    *self.housing_vendor_list.borrow_mut() = m.entries.iter().map(|e| e.plug_item_id).collect();
+                    self.fire("HousingVendorListRecieved", vec![]);
+                }
             }
             AnyMessage::HousingCommunitySearchRecords(m) => {
                 *self.housing_random_communities.borrow_mut() = m.records.clone();
@@ -393,6 +409,10 @@ pub struct PlugItemRow {
     pub prerequisites: [u32; 3],
     /// `localizedTextIdPrereqTooltip00..02` as text.
     pub prerequisite_tooltips: [String; 3],
+    /// `prerequisiteIdUnlock` (`+0x78`): a plug the player fails it for is left out of the vendor list.
+    pub prerequisite_unlock: u32,
+    /// `accountItemIdUpsell` (`+0xd4`): the account item whose store offer keeps such a plug listed.
+    pub upsell: u32,
 }
 
 /// A `HousingContributionInfo.tbl` row, the columns `GetPlugItem` reads.
@@ -505,7 +525,13 @@ fn player_meets(u: &Units, prerequisite: u32) -> bool {
 /// [`decor_entry`] (which skips a row whose unlock prerequisite fails).
 fn decor_list(lua: &Lua, hook_type: u32, filter: &str) -> mlua::Result<Table> {
     let list = lua.create_table()?;
-    let Some(u) = units(lua) else { return Ok(list) };
+    decor_list_into(lua, &list, hook_type, filter)?;
+    Ok(list)
+}
+
+/// [`decor_list`] appending to `list`, as `FUN_140734230` does to the table it is given.
+fn decor_list_into(lua: &Lua, list: &Table, hook_type: u32, filter: &str) -> mlua::Result<()> {
+    let Some(u) = units(lua) else { return Ok(()) };
     let rows = u.housing_tables.decor.iter().filter(|r| {
         (filter.is_empty() || r.name.contains(filter))
             && r.flags & 1 == 0
@@ -517,7 +543,15 @@ fn decor_list(lua: &Lua, hook_type: u32, filter: &str) -> mlua::Result<Table> {
             list.push(e)?;
         }
     }
-    Ok(list)
+    Ok(())
+}
+
+/// Whether `FUN_1406a6c80(L, row, list, 0)` (`GetVendorList`) lists the plug: not hidden (`flags & 2`), and either
+/// no `prerequisiteIdUnlock`, one the player meets, or an `accountItemIdUpsell` with a live store offer
+/// (`FUN_14044fb30`). The store manager resolves no store links here (see `crate::storefront`), so a failed unlock
+/// prerequisite always leaves the plug out, and a listed plug's `kUpsellLink` is 0.
+fn vendor_lists(u: &Units, row: &PlugItemRow) -> bool {
+    row.flags & 2 == 0 && (row.prerequisite_unlock == 0 || player_meets(u, row.prerequisite_unlock))
 }
 
 /// `FUN_1406ad5f0(L, row, list)`: a decor entry, or `None` when the row's `prerequisiteIdUnlock` is set and the
@@ -732,6 +766,75 @@ fn add_decor_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 list.push(e)?;
             }
             Ok(list)
+        })?,
+    )?;
+    // FUN_140735980: with no current residence (`FUN_1405b1510(*(DAT_140c659f0 + 0x338))`) no value at all;
+    // otherwise the `HousingDecorType.tbl` rows (only the "WARPLOT -" ones on a warplot). There is never one here.
+    t.set("GetDecorTypeList", lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+    // FUN_140735880: one table, the decor list (FUN_140734230, argument 1 the name filter) of hook type 0xc, then
+    // 0x36, then 0x16; on a warplot (`DAT_140c7dfe0`, never set here) of hook type 0x35 alone.
+    t.set(
+        "GetDecorCatalogList",
+        lua.create_function(|lua, filter: Value| {
+            let filter = filter_arg(&filter);
+            let list = lua.create_table()?;
+            for hook_type in [0xc, 0x36, 0x16] {
+                decor_list_into(lua, &list, hook_type, &filter)?;
+            }
+            Ok(list)
+        })?,
+    )?;
+    // FUN_1407333a0: the plugs of the vendor list 0x0508 set (`DAT_140c659f0 + 0xf8..0x100`), each a
+    // `HousingPlugItem.tbl` row built by FUN_1406a6c80 with argument 4 0 ([`vendor_lists`]); a plug id with no row
+    // is skipped.
+    t.set(
+        "GetVendorList",
+        lua.create_function(|lua, ()| {
+            let list = lua.create_table()?;
+            let Some(u) = units(lua) else { return Ok(list) };
+            let ids = u.housing_vendor_list.borrow().clone();
+            for id in ids {
+                let Some(row) = u.housing_tables.plug_items.get(&id) else { continue };
+                if vendor_lists(&u, row) {
+                    list.push(plug_item(lua, &u, id, row)?)?;
+                }
+            }
+            Ok(list)
+        })?,
+    )?;
+    // FUN_140736bb0 / FUN_140736c30: with a current residence whose `+0xc0` is not 4, show or hide the 3D move or
+    // rotate control (FUN_1404c98f0). There is never a residence here, so nothing; no value.
+    for name in ["ShowMoveControls", "ShowRotateControls"] {
+        t.set(name, lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+    }
+    // FUN_140732410 -> FUN_1404b9a20: needs the current residence (the one the player stands in, `DAT_140c7dfd8`, or
+    // a listed type-5 one with the community guild) and its first plot's state; false with no residence.
+    // FUN_140732450: when that holds, sends 0x04EC with the residence; so never here.
+    t.set("CanCrateAllDecor", lua.create_function(|_, _: mlua::MultiValue| Ok(false))?)?;
+    t.set("CrateAllDecor", lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+    // FUN_140732390 -> FUN_1404b8f30: returns at once with no current residence; the decor purchase (0x050B) and
+    // its error texts need one.
+    t.set("PurchaseDecorIntoCrate", lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+    // FUN_140733280: argument 1 (FUN_1400f26a0: an integer, 0 when not a number) packs an inventory location in
+    // bits 8..15 and a slot in bits 0..7; 0 does nothing. The item there (FUN_1403ac780) goes to FUN_1404b99b0,
+    // which sends 0x04E7 with its guid when the item's `Item2.housingDecorInfoId` (`+0x1d0`) is a
+    // `HousingDecorInfo.tbl` row. No residence is needed. No value.
+    t.set(
+        "AddItemToCrate",
+        lua.create_function(|lua, v: Value| {
+            let packed = int_arg(&v) as u32;
+            if packed == 0 {
+                return Ok(());
+            }
+            let Some(u) = units(lua) else { return Ok(()) };
+            let Some(item) = u.item_at(((packed >> 8) & 0xff) as u16, packed & 0xff) else { return Ok(()) };
+            let decor = crate::item::data(lua).items.get(&item.item_id).map_or(0, |d| d.housing_decor);
+            if decor != 0 && u.housing_tables.decor.iter().any(|r| r.id == decor) {
+                u.push_request(ClientRequest::DepositDecorItem(openstar_wire::DepositDecorItem {
+                    item_location: item.guid,
+                }));
+            }
+            Ok(())
         })?,
     )?;
     // FUN_140736310: the `HousingPlugItem.tbl` row (FUN_140206c60) as FUN_1406a6c80 builds it, else no value.

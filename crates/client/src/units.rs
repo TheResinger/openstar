@@ -1266,7 +1266,7 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
     if let Some(t) = table(fs, HOUSING_PLUG_ITEM) {
         let names = [
             "ID", "housingPlotTypeId", "localizedTextIdName", "localizedTextIdTooltip", "flags",
-            "housingUpkeepTypeEnum",
+            "housingUpkeepTypeEnum", "prerequisiteIdUnlock", "accountItemIdUpsell",
         ];
         let p = HOUSING_PLUG_ITEM;
         let shots = numbered_columns::<5>(&t, p, "screenshotSprite");
@@ -1275,7 +1275,7 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
         let prereqs = numbered_columns::<3>(&t, p, "prerequisiteId");
         let tips = numbered_columns::<3>(&t, p, "localizedTextIdPrereqTooltip");
         let numbered = shots.zip(contrib).zip(upkeep).zip(prereqs).zip(tips);
-        if let (Some([id, plot, name, tip, flags, upkeep_type]), Some(((((shots, contrib), upkeep), prereqs), tips))) =
+        if let (Some([id, plot, name, tip, flags, upkeep_type, unlock, upsell]), Some(((((shots, contrib), upkeep), prereqs), tips))) =
             (columns(&t, p, names), numbered)
         {
             out.plug_items = (0..t.row_count)
@@ -1291,6 +1291,8 @@ fn housing_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar
                         upkeep_contributions: upkeep.map(|c| t.u32(r, c)),
                         prerequisites: prereqs.map(|c| t.u32(r, c)),
                         prerequisite_tooltips: tips.map(|c| text(t.u32(r, c))),
+                        prerequisite_unlock: t.u32(r, unlock),
+                        upsell: t.u32(r, upsell),
                     };
                     (t.u32(r, id), row)
                 })
@@ -3815,6 +3817,9 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "currencyTypeId1SellToVendor",
         "currencyAmount0SellToVendor",
         "currencyAmount1SellToVendor",
+        "tradeskillAdditiveId",
+        "tradeskillCatalystId",
+        "housingDecorInfoId",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -3845,6 +3850,9 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             expiration_minutes: t.u32(r, c[23]),
             sell_currency: [t.u32(r, c[24]), t.u32(r, c[25])],
             sell_amount: [t.u32(r, c[26]), t.u32(r, c[27])],
+            tradeskill_additive: t.u32(r, c[28]),
+            tradeskill_catalyst: t.u32(r, c[29]),
+            housing_decor: t.u32(r, c[30]),
         })
         .collect()
 }

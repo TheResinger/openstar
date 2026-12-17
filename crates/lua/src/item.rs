@@ -111,6 +111,12 @@ pub struct Item2Row {
     pub sell_currency: [u32; 2],
     /// `currencyAmount0SellToVendor` / `currencyAmount1SellToVendor` (row `+0xa0` / `+0xa4`).
     pub sell_amount: [u32; 2],
+    /// `tradeskillAdditiveId` (record `+0x1c0`, `FUN_1404445d0`).
+    pub tradeskill_additive: u32,
+    /// `tradeskillCatalystId` (record `+0x1c4`).
+    pub tradeskill_catalyst: u32,
+    /// `housingDecorInfoId` (record `+0x1d0`): the `HousingDecorInfo.tbl` row the item places.
+    pub housing_decor: u32,
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
@@ -198,6 +204,12 @@ pub struct ItemDef {
     pub sell_currency: [u32; 2],
     /// `Item2.currencyAmount0SellToVendor` / `1`.
     pub sell_amount: [u32; 2],
+    /// `+0x1c0`: `Item2.tradeskillAdditiveId`.
+    pub tradeskill_additive: u32,
+    /// `+0x1c4`: `Item2.tradeskillCatalystId`.
+    pub tradeskill_catalyst: u32,
+    /// `+0x1d0`: `Item2.housingDecorInfoId`.
+    pub housing_decor: u32,
 }
 
 impl ItemDef {
@@ -259,6 +271,9 @@ impl ItemDef {
             expiration_minutes: row.expiration_minutes,
             sell_currency: row.sell_currency,
             sell_amount: row.sell_amount,
+            tradeskill_additive: row.tradeskill_additive,
+            tradeskill_catalyst: row.tradeskill_catalyst,
+            housing_decor: row.housing_decor,
         }
     }
 

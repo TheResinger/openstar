@@ -187,9 +187,11 @@ mod decor {
         ColorShiftRow, ContributionInfoRow, DecorInfoRow, HousingTables, PlugItemRow, WarplotPlugInfoRow,
     };
     use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
-    use openstar_lua::openstar_wire::{AnyMessage, CharacterInitialize, ItemAdd, ItemLocation, ItemRecord};
+    use openstar_lua::openstar_wire::{
+        AnyMessage, CharacterInitialize, HousingPlugCatalog, HousingPlugCatalogEntry, ItemAdd, ItemLocation, ItemRecord,
+    };
     use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
-    use openstar_lua::{HousingLib, Item2Row, ItemData, LuaRuntime, UnitState, Units};
+    use openstar_lua::{ClientRequest, HousingLib, Item2Row, ItemData, LuaRuntime, UnitState, Units};
 
     const PLAYER: u32 = 1;
     /// Passes at level 10 or more.
@@ -227,6 +229,8 @@ mod decor {
             decor(13, 22, "Red Door", 0),
             DecorInfoRow { prerequisite_unlock: LEVEL_50, ..decor(14, 63, "Locked Roof", 0) },
             DecorInfoRow { prerequisite_unlock: LEVEL_10, interior_buff: 901, ..decor(15, 63, "Blue Roof", 0) },
+            decor(16, 12, "Red Chair", 0),
+            decor(17, 54, "Lamp", 0),
         ];
         let plug = PlugItemRow {
             plot_type: 2,
@@ -239,6 +243,7 @@ mod decor {
             upkeep_contributions: [44, 0, 0, 0, 0],
             prerequisites: [LEVEL_10, 0, LEVEL_50],
             prerequisite_tooltips: ["Be level 10".into(), String::new(), "Be level 50".into()],
+            ..Default::default()
         };
         let contributions = HashMap::from([
             // Credits: 1000 / 4 with upkeep type 5.
@@ -256,14 +261,22 @@ mod decor {
             WarplotPlugInfoRow { plug_item: 30, maintenance_cost: 250, upgrade_costs: [1, 2, 3], abilities: [4, 5, 6] },
             WarplotPlugInfoRow { plug_item: 30, maintenance_cost: 999, ..Default::default() },
         ];
-        let plug_items = HashMap::from([(30, plug), (31, PlugItemRow { name: "Bare".into(), ..Default::default() })]);
+        let plug_items = HashMap::from([
+            (30, plug),
+            (31, PlugItemRow { name: "Bare".into(), ..Default::default() }),
+            (33, PlugItemRow { name: "Locked".into(), prerequisite_unlock: LEVEL_50, ..Default::default() }),
+        ]);
         HousingTables { color_shifts, decor, plug_items, contributions, warplot_plugs, ..Default::default() }
     }
 
     fn runtime(units: &Rc<Units>) -> LuaRuntime {
         let mut rt = LuaRuntime::new().unwrap();
         rt.attach_units(Rc::clone(units));
-        let rows = [Item2Row { id: 700, ..Default::default() }];
+        let rows = [
+            Item2Row { id: 700, ..Default::default() },
+            Item2Row { id: 701, housing_decor: 16, ..Default::default() },
+            Item2Row { id: 702, housing_decor: 99, ..Default::default() },
+        ];
         let data = ItemData::from_rows(&rows, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         rt.attach_items(Rc::new(data));
         rt.register(HousingLib).unwrap();
@@ -434,6 +447,92 @@ mod decor {
         totals[0] = 249;
         set_totals(totals);
         assert_eq!(met(), "MultiValue([Boolean(false)])");
+    }
+
+    #[test]
+    fn decor_catalog_and_type_lists() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        units.insert(PLAYER, UnitState { kind: 20, level: 12, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        let ids = |filter: &str| {
+            let code = "local s = '' for _, e in ipairs(require('HousingLib').GetDecorCatalogList(F)) do
+                s = s .. e.nId .. ',' end return s";
+            eval(&rt, &code.replace('F', filter))
+        };
+        // Hook type 0xc, then 0x36, then 0x16.
+        assert_eq!(ids("nil"), r#"MultiValue([String("16,17,13,")])"#);
+        assert_eq!(ids("'Red'"), r#"MultiValue([String("16,13,")])"#);
+        // No residence: no value at all.
+        assert_eq!(eval(&rt, "return select('#', require('HousingLib').GetDecorTypeList())"), "MultiValue([Integer(0)])");
+    }
+
+    #[test]
+    fn vendor_list_comes_from_the_plug_catalog() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        let ids = || {
+            let code = "local s = '' for _, p in ipairs(require('HousingLib').GetVendorList()) do
+                s = s .. p.nId .. ':' .. p.kUpsellLink .. ',' end return s";
+            eval(&rt, code)
+        };
+        assert_eq!(ids(), r#"MultiValue([String("")])"#);
+        let catalog = |ids: &[u32], selector| {
+            let entries = ids.iter().map(|&plug_item_id| HousingPlugCatalogEntry { plug_item_id, ..Default::default() });
+            AnyMessage::HousingPlugCatalog(HousingPlugCatalog { entries: entries.collect(), selector })
+        };
+        assert!(units.apply(&catalog(&[30, 31, 33, 99], 0)));
+        let events: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
+        assert_eq!(events, ["HousingVendorListRecieved"]);
+        // 30 is hidden (flag 2), 33 needs level 50 and has no store offer, 99 has no row.
+        assert_eq!(ids(), r#"MultiValue([String("31:0,")])"#);
+        units.insert(PLAYER, UnitState { kind: 20, level: 50, ..Default::default() });
+        units.set_player(Some(PLAYER));
+        assert_eq!(ids(), r#"MultiValue([String("31:0,33:0,")])"#);
+        // Only selector 0 is handled.
+        assert!(units.apply(&catalog(&[], 1)));
+        assert!(units.drain_ui_events().is_empty());
+        assert_eq!(ids(), r#"MultiValue([String("31:0,33:0,")])"#);
+        assert!(units.apply(&catalog(&[], 0)));
+        assert_eq!(ids(), r#"MultiValue([String("")])"#);
+    }
+
+    #[test]
+    fn crate_natives_without_a_residence() {
+        let units = units(Formulas::from_rows([]));
+        let rt = runtime(&units);
+        let add = |guid, item_id, slot| {
+            let item = ItemRecord {
+                item_guid: guid,
+                item_id,
+                location: ItemLocation { location: 1, slot },
+                stack_count: 1,
+                ..ItemRecord::default()
+            };
+            assert!(units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 49 })));
+        };
+        add(5, 701, 3);
+        add(6, 702, 4);
+        add(7, 700, 5);
+        // Location 1 slot 3 holds a decor item: 0x04E7 with its guid. Slot 4's decor id has no row, slot 5's item
+        // places none, slot 9 is empty and 0 does nothing.
+        rt.eval("t", "local H = require('HousingLib')
+            H.AddItemToCrate(0x103) H.AddItemToCrate(0x104) H.AddItemToCrate(0x105) H.AddItemToCrate(0x109)
+            H.AddItemToCrate(0) H.AddItemToCrate('x')").unwrap();
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::DepositDecorItem(m) => m.item_location,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, [5]);
+        let r = eval(&rt, "local H = require('HousingLib')
+            H.ShowMoveControls(true) H.ShowRotateControls(false) H.CrateAllDecor() H.PurchaseDecorIntoCrate(16, 1)
+            return H.CanCrateAllDecor()");
+        assert_eq!(r, "MultiValue([Boolean(false)])");
+        assert!(units.drain_requests().is_empty());
     }
 }
 

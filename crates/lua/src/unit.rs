@@ -482,6 +482,8 @@ pub struct Units {
     pub(crate) housing_random_residences: RefCell<Vec<openstar_wire::HousingSearchRecord>>,
     /// The random community list from 0x0526 (`DAT_140c659f0 + 0x220`).
     pub(crate) housing_random_communities: RefCell<Vec<openstar_wire::HousingSearchRecord>>,
+    /// The plug vendor list from 0x0508 (`DAT_140c659f0 + 0xf0`): its `HousingPlugItem.tbl` ids in message order.
+    pub(crate) housing_vendor_list: RefCell<Vec<u32>>,
     /// `ColorShift.tbl` and the housing decor and plug tables (`crate::housing`).
     pub(crate) housing_tables: crate::housing::HousingTables,
     /// `RewardTrack.tbl` types and `RewardTrackRewards.tbl` ids (`crate::reward_track`).
@@ -712,6 +714,8 @@ pub enum ClientRequest {
     /// 0x0531, from `HousingLib.RequestVisitPlayer` / `RequestVisitCommunityByName` (`FUN_1407367d0` /
     /// `FUN_140736890`), `VisitNeighborResidence`, `RequestRandomVisit` and `RequestRandomCommunityVisit`.
     VisitHousingResidence(openstar_wire::VisitHousingResidence),
+    /// 0x04E7, from `HousingLib.AddItemToCrate` (`FUN_140733280` -> `FUN_1404b99b0`).
+    DepositDecorItem(openstar_wire::DepositDecorItem),
     /// 0x0512, from `HousingLib.NeighborInviteByName` (`FUN_140735eb0`).
     InviteHousingNeighbor(openstar_wire::InviteHousingNeighbor),
     /// 0x0518, from `HousingLib.NeighborSetPermission` (`FUN_1407360b0`).
@@ -975,6 +979,7 @@ impl Units {
             housing_neighbors: RefCell::default(),
             housing_random_residences: RefCell::default(),
             housing_random_communities: RefCell::default(),
+            housing_vendor_list: RefCell::default(),
             housing_tables: Default::default(),
             reward_track_tables: Default::default(),
             reward_tracks: RefCell::default(),

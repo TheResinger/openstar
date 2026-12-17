@@ -420,6 +420,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::SetInteraction(m) => net.send(&m),
         ClientRequest::GuildInviteRespond(m) => net.send(&m),
         ClientRequest::VisitHousingResidence(m) => net.send(&m),
+        ClientRequest::DepositDecorItem(m) => net.send(&m),
         ClientRequest::InviteHousingNeighbor(m) => net.send(&m),
         ClientRequest::SetNeighborPermission(m) => net.send(&m),
         ClientRequest::RequestRandomResidenceList(m) => net.send(&m),
