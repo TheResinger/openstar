@@ -190,6 +190,14 @@ fn clearing_the_city_direction_fires_its_id() {
 }
 
 #[test]
+fn opening_fortunes_does_nothing_without_a_store_or_fortunes_manager() {
+    let (rt, units) = runtime();
+    assert_eq!(eval(&rt, "return GameLib.OpenFortunes()"), "");
+    assert_eq!(log(&rt), r#"String("")"#);
+    assert!(units.drain_requests().is_empty());
+}
+
+#[test]
 fn gear_score_and_attribute_points_come_from_character_initialize() {
     let (rt, units) = runtime();
     const GET: &str = "return GameLib.GetGearScore(), GameLib.GetAttributePoints()";

@@ -60,6 +60,12 @@
 //!   `{0, 0x65}`); it returns true. **PROVISIONAL:** nothing opens an interaction yet (the CityDirections list,
 //!   `FUN_1403a9da0` / `CityDirectionsList`, comes from `FUN_1403a71f0` opening type 0x51), so it returns false in
 //!   play.
+//! - `OpenFortunes` (`FUN_1407086a0` -> `FUN_1403fa280`, the same routine interaction type 0x58 runs) returns
+//!   nothing. It fires `StoreClosed` (`FUN_1404351e0`) when the store's screen state machine (world `+0x7fe0`) is
+//!   not in state 4 and none of its child states is anything but 4, then, when the controlled unit's `+0x2ac` is 0
+//!   (or there is none) and the Fortunes manager (`DAT_140c65a48`) exists with nothing at `+0x18`, switches the
+//!   screen to the Fortunes one (0xcd) and starts it (`FUN_1404d6290`). **PROVISIONAL:** neither the store screen
+//!   nor the Fortunes manager exists here, so it does nothing; what state 4 means is not known.
 //! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
 //!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
 //!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet`.
@@ -649,6 +655,11 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
             Ok(units(lua).is_some_and(|u| u.mark_city_direction(id)))
         })?,
     )?;
+    // FUN_1407086a0 -> FUN_1403fa280: closes the store screen (`StoreClosed`, FUN_1404351e0) when its state machine
+    // (world +0x7fe0) is in a state other than 4 with no child state but 4, then opens the Fortunes screen (0xcd)
+    // when the player controls no vehicle-like unit (+0x6490 +0x2ac) and the Fortunes manager (DAT_140c65a48)
+    // exists and is idle. Neither the store screen nor the Fortunes manager exists here, so it does nothing.
+    t.set("OpenFortunes", lua.create_function(|_, ()| Ok(()))?)?;
     t.set(
         "ShowNavPointHintArrow",
         lua.create_function(|lua, ()| {
