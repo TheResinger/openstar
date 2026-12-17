@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 649 of 1006 library natives built; 548 of the 730 the stock addons name.
+**Coverage:** 658 of 1006 library natives built; 555 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -30,9 +30,7 @@ The unbuilt natives the stock addons name most often.
 | `PlayerPathLib.GetInfrastructureStatusForMission` | `FUN_1406f0270` | 3 | PathSettlerContent, PathTracker |
 | `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
-| `Apollo.DPF` | `FUN_14011e190` | 2 | GroupFrame |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
-| `Apollo.SuspendAddon` | `FUN_14013ba70` | 2 | ErrorDialog |
 | `ChallengesLib.GetRewardTrackInfo` | `FUN_140711220` | 2 | Challenges |
 | `CommodityOrder.newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
 | `CommodityOrder.newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
@@ -59,23 +57,25 @@ The unbuilt natives the stock addons name most often.
 | `PublicEvent.GetActiveVote` | `FUN_140688eb0` | 2 | PublicEventVote |
 | `AbilityBook.ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | `AbilityBook.CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
-| `AbilityBook.CommitEldanAugmentationSpec` | `FUN_1407492b0` | 1 | AbilityVendor |
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
-| `AbilityBook.NextSpec` | `FUN_140748d40` | 1 | Abilities |
-| `AbilityBook.PrevSpec` | `FUN_140748dd0` | 1 | Abilities |
 | `AchievementsLib.GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |
 | `AchievementsLib.GetCategoryParent` | `FUN_14074d350` | 1 | Achievements |
 | `AchievementsLib.GetGuildAchievementPoints` | `FUN_14074feb0` | 1 | Achievements |
 | `Apollo.BeginClickStick` | `FUN_14011d590` | 1 | Macros |
-| `Apollo.DisableAddon` | `FUN_14013bbb0` | 1 | ErrorDialog |
-| `Apollo.GetMetaKeysDown` | `FUN_14011de30` | 1 | Keybinding |
 | `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
+| `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
+| `CREDDExchangeLib.GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
+| `ChallengesLib.AcceptSharedChallenge` | `FUN_140711ea0` | 1 | Challenges |
+| `ChallengesLib.GetTimeRemaining` | `FUN_140710e00` | 1 | Challenges |
+| `ChallengesLib.RejectSharedChallenge` | `FUN_140711f10` | 1 | Challenges |
+| `ChatSystemLib.PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
+| `CollectiblesLib.GetVanityPetList` | `FUN_140767e50` | 1 | VanityPets |
 
 ---
 
 ## By library
 
-### AbilityBook  (13/24 built)
+### AbilityBook  (18/24 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -85,12 +85,12 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | [x] | `UpdateSpellTier` | `FUN_140748390` | 4 | Abilities |
 | [x] | `ClearCachedLASUpdates` | `FUN_140748630` | 2 | Abilities |
-| [ ] | `IsLASChangeActive` | `FUN_1407486a0` |  |  |
+| [x] | `IsLASChangeActive` | `FUN_1407486a0` |  |  |
 | [ ] | `GetTagsForSpell` | `FUN_1407486e0` |  |  |
 | [ ] | `GetSpellTierLevelRequirements` | `FUN_1407489d0` |  |  |
-| [ ] | `SetCurrentSpec` | `FUN_140748c40` |  |  |
-| [ ] | `NextSpec` | `FUN_140748d40` | 1 | Abilities |
-| [ ] | `PrevSpec` | `FUN_140748dd0` | 1 | Abilities |
+| [x] | `SetCurrentSpec` | `FUN_140748c40` |  |  |
+| [x] | `NextSpec` | `FUN_140748d40` | 1 | Abilities |
+| [x] | `PrevSpec` | `FUN_140748dd0` | 1 | Abilities |
 | [x] | `GetCurrentSpec` | `FUN_140748e60` | 3 | Abilities, AbilityAMPs, AbilityVendor |
 | [x] | `GetNumUnlockedSpecs` | `FUN_140748ea0` | 1 | Abilities |
 | [x] | `GetTotalPower` | `FUN_140748f00` | 4 | Abilities, AbilityAMPs, AbilityVendor |
@@ -98,7 +98,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetAvailableLockedInPower` | `FUN_140748f80` | 1 | AbilityAMPs |
 | [ ] | `GetEldanAugmentationResetData` | `FUN_140748fc0` |  |  |
 | [ ] | `GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
-| [ ] | `CommitEldanAugmentationSpec` | `FUN_1407492b0` | 1 | AbilityVendor |
+| [x] | `CommitEldanAugmentationSpec` | `FUN_1407492b0` | 1 | AbilityVendor |
 | [x] | `RespecEldanAugmentations` | `FUN_140749330` | 4 | AbilityAMPs |
 | [x] | `GetEldanAugmentationRespecCost` | `FUN_140749450` | 5 | AbilityAMPs |
 | [x] | `ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
@@ -189,7 +189,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `SetLightColor` | `FUN_1404e9dd0` |  |  |
 | [ ] | `SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 
-### Apollo  (40/70 built)
+### Apollo  (44/70 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -214,7 +214,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `LoadGlobalAnchors` | `FUN_14011d270` |  |  |
 | [ ] | `BeginDragDrop` | `FUN_14011d310` | 8 | GuildBank, Macros, MountCustomization, NonCombatSpellbook, SupplySatchel, VanityPets, +1 |
 | [ ] | `BeginClickStick` | `FUN_14011d590` | 1 | Macros |
-| [ ] | `DPF` | `FUN_14011e190` | 2 | GroupFrame |
+| [x] | `DPF` | `FUN_14011e190` | 2 | GroupFrame |
 | [ ] | `GetGameFonts` | `FUN_14011fea0` |  |  |
 | [x] | `SetConsoleVariable` | `FUN_14011e290` | 25 | ActionBarFrame, ChatLog, CombatLog, Nameplates, OptionsInterface, QuestTracker, +1 |
 | [x] | `GetConsoleVariable` | `FUN_14011eb60` | 53 | ActionBarFrame, CastBar, ChatLog, CombatLog, FloatText, MiniMap, +9 |
@@ -233,7 +233,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `CloseEscapableWindows` | `FUN_14011c830` |  |  |
 | [x] | `FindWindowByName` | `FUN_14011c8c0` |  |  |
 | [x] | `SetGlobalAnchor` | `FUN_14011f020` | 8 | CastBar, ClassResources |
-| [ ] | `GetMetaKeysDown` | `FUN_14011de30` | 1 | Keybinding |
+| [x] | `GetMetaKeysDown` | `FUN_14011de30` | 1 | Keybinding |
 | [x] | `IsShiftKeyDown` | `FUN_14011dfc0` | 11 | ChatLog, ContractTracker, GalacticArchive, GuildBank, QuestLog, QuestTracker, +4 |
 | [x] | `IsControlKeyDown` | `FUN_14011e040` | 2 | Util, Vendor |
 | [x] | `IsAltKeyDown` | `FUN_14011e0c0` | 2 | Util, Vendor |
@@ -245,8 +245,8 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetTickCount` | `FUN_14011ada0` |  |  |
 | [x] | `RegisterAddon` | `FUN_14013b140` | 181 | Abilities, AbilityAMPs, AbilityVendor, AccountInventory, Achievements, ActionBarFrame, +140 |
 | [ ] | `RegisterPackage` | `FUN_14013a7a0` |  |  |
-| [ ] | `SuspendAddon` | `FUN_14013ba70` | 2 | ErrorDialog |
-| [ ] | `DisableAddon` | `FUN_14013bbb0` | 1 | ErrorDialog |
+| [x] | `SuspendAddon` | `FUN_14013ba70` | 2 | ErrorDialog |
+| [x] | `DisableAddon` | `FUN_14013bbb0` | 1 | ErrorDialog |
 | [x] | `LinkAddon` | `FUN_14013b810` | 3 | Mail, SuggestedMenu |
 | [x] | `UnlinkAddon` | `FUN_14013b940` | 3 | Mail, SuggestedMenu |
 | [x] | `GetAddonInfo` | `FUN_14013c8b0` |  |  |
