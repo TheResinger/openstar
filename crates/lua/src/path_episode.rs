@@ -46,6 +46,9 @@ pub struct PathEpisodeRow {
 /// A `PathMission.tbl` row.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PathMissionRow {
+    /// `pathTypeEnum` (`+0x08`), which a mission reward's unlock check compares with the unit's path
+    /// (`FUN_1406f1b00`).
+    pub path_type: u32,
     /// `pathMissionTypeEnum` (`+0x0c`).
     pub mission_type: u32,
     /// `pathMissionDisplayTypeEnum` (`+0x10`).
@@ -141,6 +144,8 @@ pub struct ExplorerNodeRow {
     pub id: u32,
     /// `worldLocation2Id` (`+0x08`).
     pub world_location: u32,
+    /// `spline2Id` (`+0x0c`), the spline an explorer hint plays along (`FUN_14077d110`, `FUN_14077cfc0`).
+    pub spline: u32,
     /// `questDirectionId`.
     pub quest_direction: u32,
     /// `localizedTextIdSettlerButton` as text, `None` when it is 0.
@@ -700,6 +705,111 @@ impl Units {
     }
 }
 
+/// `GameFormula.tbl` 474 (`0x1da`): `datafloat0` is how near the player must be to an explorer node for its hint
+/// (`FUN_14077d110`; 200 in the shipped table).
+const EXPLORER_HINT_RANGE_FORMULA: u32 = 0x1da;
+
+/// The Explorer path (`DAT_140c65970 + 0x08`).
+const EXPLORER: u32 = 3;
+
+/// `PathMission.tbl` `pathMissionFlags` 0x40: an optional mission, which an episode's completion skips.
+const OPTIONAL_MISSION: u32 = 0x40;
+
+impl Units {
+    /// `FUN_14077d110(?, node)`: with the Explorer path active and a local player, whether the node can show its
+    /// hint: its `WorldLocation2` row exists, its spline is loaded (`FUN_140633cb0(spline2Id)`, the world's spline
+    /// store at `world + 0x7aa8` / `+0x7ac0`) and the player (`unit + 0x11e0`) is strictly nearer to the location's
+    /// position than GameFormula 474 `datafloat0` (0 without the row), squared distances compared. The location's
+    /// radius and world are not read. **PROVISIONAL**: the world's splines are not kept, so a nonzero `spline2Id`
+    /// counts as loaded.
+    fn explorer_hint_in_range(&self, node: &ExplorerNodeRow) -> bool {
+        if self.paths().is_none_or(|p| p.active != EXPLORER) || self.player().is_none() {
+            return false;
+        }
+        let Some(loc) = self.path_data.world_locations.get(&node.world_location) else { return false };
+        if node.spline == 0 {
+            return false;
+        }
+        let range = self.formulas().float(EXPLORER_HINT_RANGE_FORMULA, 0, 0.0);
+        let from = self.player_position.get();
+        let d = [loc.position[0] - from[0], loc.position[1] - from[1], loc.position[2] - from[2]];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < range * range
+    }
+
+    /// The hint check `CanExplorerShowHint` (`FUN_1406ef590`) and `ExplorerShowHint` (`FUN_14077cfc0`) share: the
+    /// mission's record (`FUN_1403d7bc0`), not complete (vtable `+0x38`), its next node (`FUN_14077cce0`,
+    /// [`Units::next_explorer_node`]) and [`Units::explorer_hint_in_range`]. `None` when a record, an incomplete
+    /// mission or a next node is missing.
+    fn explorer_hint(&self, mission: u32) -> Option<bool> {
+        let record = self.mission_record(mission)?;
+        if record.complete {
+            return None;
+        }
+        let (_, node) = self.next_explorer_node(mission)?;
+        Some(self.explorer_hint_in_range(node))
+    }
+
+    /// `FUN_1406f1b00` for a mission reward (type 1): with a local player and a path manager, the mission's record
+    /// (`FUN_1403d7bc0`) is complete (vtable `+0x38`) and the mission's `pathTypeEnum` is the unit's path
+    /// (`unit + 0x3700`).
+    pub(crate) fn mission_reward_earned(&self, mission: u32, unit_path: u32) -> bool {
+        let Some(row) = self.path_data.mission(mission) else { return false };
+        self.mission_record(mission).is_some_and(|r| r.complete) && row.path_type == unit_path
+    }
+
+    /// `FUN_1406f1b00` for an episode reward (type 2): the player's episode (`FUN_1406849e0`, `mgr + 0x40`) whose
+    /// static episode's `pathTypeEnum` is the unit's path, and then `FUN_140573130`: every mission of the static
+    /// episode that the player sees (`FUN_1403d7c30(mission, unit, 1)`) and that is not optional (`pathMissionFlags`
+    /// 0x40) has a record in the episode that is complete (vtable `+0x38`). **PROVISIONAL**: a mission with a
+    /// prerequisite counts as seen, as prerequisites are not evaluated here.
+    pub(crate) fn episode_reward_earned(&self, episode: u32, unit_path: u32) -> bool {
+        let Some(row) = self.path_data.episode(episode) else { return false };
+        if row.path_type != unit_path {
+            return false;
+        }
+        let held = self.path_episodes.borrow();
+        let Some(records) = held.episodes.get(&episode) else { return false };
+        for (mission, m) in self.path_data.episode_missions(episode) {
+            if !self.mission_listed(mission, m).unwrap_or(true) || m.flags & OPTIONAL_MISSION != 0 {
+                continue;
+            }
+            if !records.get(&mission).is_some_and(|r| r.complete) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `FUN_140491a20(path, zone, 0)` then `FUN_140491bd0`: the static episode of `path` for `zone` (`world + 0x74ec`)
+    /// or, failing that, for each zone up its `parentZoneId` chain in turn: the first `PathEpisode.tbl` row (in `ID`
+    /// order) whose `worldZoneId` is the zone, whose `worldId` is the current world (the static data's vtable `+0x10`,
+    /// `0x140492960`) and whose `pathTypeEnum` is `path`. None for a path above 3. **PROVISIONAL**: the builder's
+    /// zone map (`DAT_140c65968 + 0x30`) is taken to list a zone's episodes in table order, which is `ID` order, and
+    /// its rows to have a `WorldZone.tbl` row as the builder requires.
+    pub(crate) fn path_episode_for_zone(&self, path: i64, zone: u32, world: u32) -> Option<u32> {
+        if path > 3 {
+            return None;
+        }
+        let mut z = zone;
+        for _ in 0..64 {
+            let row = self.world_zones.get(&z)?;
+            let mut found: Vec<u32> = self
+                .path_data
+                .episodes
+                .iter()
+                .filter(|(_, e)| e.world_zone == z && e.world == world && i64::from(e.path_type) == path)
+                .map(|(&id, _)| id)
+                .collect();
+            found.sort_unstable();
+            if let Some(&id) = found.first() {
+                return Some(id);
+            }
+            z = row.parent;
+        }
+        None
+    }
+}
+
 /// A `Game.PathEpisode`: the `PathEpisode.tbl` ID of a static episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaPathEpisode(pub u32);
@@ -1071,6 +1181,64 @@ pub(crate) fn current_episode(lua: &Lua) -> Option<LuaPathEpisode> {
     let u = units(lua).filter(|u| u.path_ready())?;
     let current = u.path_episodes.borrow().current?;
     Some(LuaPathEpisode(current))
+}
+
+/// `PlayerPathLib.CanExplorerShowHint(pmMission)` (`FUN_1406ef590`): false without a path manager, a living local
+/// player (`unit + 0x250`) or the Explorer path active; nil unless argument 1 is a `Game.PathMission` of the node
+/// engine's types (3, 15, 27) with an area (`FUN_140721ef0`, [`Units::explorer_area`]), a record, not complete, and a
+/// next node; else whether that node can show its hint ([`Units::explorer_hint`]).
+pub(crate) fn can_explorer_show_hint(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
+    let Some(u) = units(lua) else { return Ok(Value::Boolean(false)) };
+    let alive = u.player().and_then(|id| u.get(id)).is_some_and(|p| !p.dead);
+    if u.paths().is_none_or(|p| p.active != EXPLORER) || !alive {
+        return Ok(Value::Boolean(false));
+    }
+    let Some(id) = args.front().and_then(mission_of) else { return Ok(Value::Nil) };
+    let Some(row) = u.path_data().mission(id) else { return Ok(Value::Nil) };
+    if u.explorer_area(row).is_none() {
+        return Ok(Value::Nil);
+    }
+    Ok(u.explorer_hint(id).map_or(Value::Nil, Value::Boolean))
+}
+
+/// `PlayerPathLib.ExplorerShowHint(pmMission)` (`FUN_1406ef710`): with a path manager, a living local player and the
+/// Explorer path active, a `Game.PathMission` with a record (`FUN_14067b760`) of the node engine's types: the
+/// mission's vtable `+8` is called, then `FUN_14077cfc0` plays the next node's spline effect
+/// (`FUN_140487030(DAT_140c65920, spline2Id, ...)`, after stopping the one it played before) when
+/// [`Units::explorer_hint`] allows it, and the answer is whether it did (`result >= 0`). false otherwise.
+/// **PROVISIONAL**: there is no effect system here, so nothing is drawn and the effect counts as played whenever the
+/// hint check passes; what the mission's vtable `+8` does is not traced.
+pub(crate) fn explorer_show_hint(lua: &Lua, args: MultiValue) -> mlua::Result<bool> {
+    let Some(u) = units(lua) else { return Ok(false) };
+    let alive = u.player().and_then(|id| u.get(id)).is_some_and(|p| !p.dead);
+    if u.paths().is_none_or(|p| p.active != EXPLORER) || !alive {
+        return Ok(false);
+    }
+    let Some(id) = args.front().and_then(mission_of) else { return Ok(false) };
+    let Some(row) = u.path_data().mission(id) else { return Ok(false) };
+    if !is_node_mission(row.mission_type) || u.mission_record(id).is_none() {
+        return Ok(false);
+    }
+    Ok(u.explorer_hint(id) == Some(true))
+}
+
+/// `PlayerPathLib.GetPathEpisodeForZone([ePath])` (`FUN_1406ee560`): the static episode of the path (argument 1
+/// through `lua_tointeger`, else the active path) for the current zone (`world + 0x74ec`) or its parents
+/// ([`Units::path_episode_for_zone`]) in the current world; nil without a world, a local player or a path manager,
+/// or when there is none. The argument is the path, not a zone, whatever the name says.
+pub(crate) fn path_episode_for_zone(lua: &Lua, args: MultiValue) -> mlua::Result<Option<LuaPathEpisode>> {
+    let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(None) };
+    let active = u.paths().map_or(0, |p| i64::from(p.active));
+    let path = match args.front() {
+        Some(Value::Integer(i)) => *i,
+        Some(Value::Number(n)) => *n as i64,
+        Some(Value::String(s)) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()).map_or(0, |n| n as i64),
+        Some(Value::Nil) | None => active,
+        Some(_) => 0,
+    };
+    let path = i64::from(path as i32);
+    let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+    Ok(u.path_episode_for_zone(path, u.zone_state().current, world).map(LuaPathEpisode))
 }
 
 /// `PlayerPathLib.GetEpisodes([ePath])` (`FUN_1406edaa0`): for the path (the active one when argument 1 is not

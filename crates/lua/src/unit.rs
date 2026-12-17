@@ -394,6 +394,8 @@ pub struct Units {
     pub(crate) path_levels: crate::path::PathLevels,
     /// `PathScientistScanBotProfile.tbl` by `ID` (`path`).
     pub(crate) scanbot_profiles: crate::path::ScanBotProfiles,
+    /// `PathReward.tbl` in table order (`path`).
+    pub(crate) path_rewards: crate::path::PathRewards,
     /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
     pub(crate) path_data: crate::path_episode::PathData,
     pub(crate) quest_directions: crate::quest_direction::QuestDirectionTables,
@@ -689,6 +691,8 @@ pub enum ClientRequest {
     ScanBotSummon(openstar_wire::ScanBotSummon),
     /// 0x015F, from `PlayerPathLib.PathAction` with the scanbot out (`FUN_140571200`).
     ScanBotAction(openstar_wire::ScanBotAction),
+    /// 0x068C, from `PlayerPathLib.SetScannerName` (`FUN_1406f0800` -> `FUN_140398540`).
+    ScanBotName(openstar_wire::ScanBotName),
     /// 0x0831, from `GameLib.SupportStuck` (`FUN_140700450` -> `FUN_14053bcc0`).
     SupportStuck(openstar_wire::SupportStuck),
     /// 0x05DA, from `MatchingGameLib.LeaveGame` (`FUN_14076a9f0`).
@@ -817,6 +821,7 @@ impl Units {
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             scanbot_profiles: HashMap::new(),
+            path_rewards: Vec::new(),
             path_data: Default::default(),
             quest_directions: Default::default(),
             taxi_nodes: Default::default(),

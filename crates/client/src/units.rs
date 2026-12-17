@@ -416,6 +416,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_map_zones(map_zones)
             .with_path_levels(fs.map(path_levels).unwrap_or_default())
             .with_scanbot_profiles(fs.map(scanbot_profiles).unwrap_or_default())
+            .with_path_rewards(fs.map(path_rewards).unwrap_or_default())
             .with_path_data(path_data)
             .with_bug_categories(bug_categories)
             .with_ticket_tables(ticket_tables)
@@ -2405,6 +2406,44 @@ fn scanbot_profiles(fs: &FileSystem) -> openstar_lua::path::ScanBotProfiles {
         .collect()
 }
 
+/// `PathReward.tbl` in table order, each level reward with its `PathLevel.tbl` row's `(pathTypeEnum, pathLevel)`
+/// (`openstar_lua::path`).
+fn path_rewards(fs: &FileSystem) -> openstar_lua::path::PathRewards {
+    use openstar_lua::path::PathRewardRow;
+    let path = "ClientData://DB/PathReward.tbl";
+    let Some(t) = table(fs, path) else { return Vec::new() };
+    let cols = ["ID", "pathRewardTypeEnum", "objectId", "spell4Id", "item2Id", "quest2Id", "characterTitleId",
+        "prerequisiteId", "count", "pathScientistScanBotProfileId"];
+    let Some([id, kind, object, spell, item, quest, title, prereq, count, profile]) = columns(&t, path, cols) else {
+        return Vec::new();
+    };
+    let mut levels = HashMap::new();
+    if let Some(l) = table(fs, PATH_LEVEL) {
+        if let Some([lid, lpath, llevel]) = columns(&l, PATH_LEVEL, ["ID", "pathTypeEnum", "pathLevel"]) {
+            levels = (0..l.row_count).map(|r| (l.u32(r, lid), (l.u32(r, lpath), l.u32(r, llevel)))).collect();
+        }
+    }
+    (0..t.row_count)
+        .map(|r| {
+            let reward_type = t.u32(r, kind);
+            let object_id = t.u32(r, object);
+            PathRewardRow {
+                id: t.u32(r, id),
+                reward_type,
+                object_id,
+                spell: t.u32(r, spell),
+                item: t.u32(r, item),
+                quest: t.u32(r, quest),
+                title: t.u32(r, title),
+                prerequisite: t.u32(r, prereq),
+                count: t.u32(r, count),
+                scanbot_profile: t.u32(r, profile),
+                level: levels.get(&object_id).copied(),
+            }
+        })
+        .collect()
+}
+
 /// `PathEpisode.tbl` and `PathMission.tbl`, the static path data (`openstar_lua::path_episode`).
 fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::path_episode::PathData {
     use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
@@ -2440,12 +2479,14 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
         ];
         let places = ["worldLocation2Id00", "worldLocation2Id01", "worldLocation2Id02", "worldLocation2Id03", "questDirectionId"];
         let places = columns(&t, PATH_MISSION, places);
+        let path_type = columns(&t, PATH_MISSION, ["pathTypeEnum"]);
         if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq, unlock]) =
             columns(&t, PATH_MISSION, cols)
         {
             for r in 0..t.row_count {
                 let [l0, l1, l2, l3, qd] = places.map_or([0; 5], |c| c.map(|c| t.u32(r, c)));
                 let row = PathMissionRow {
+                    path_type: path_type.map_or(0, |[c]| t.u32(r, c)),
                     mission_type: t.u32(r, kind),
                     display_type: t.u32(r, display),
                     object_id: t.u32(r, object),
@@ -2579,14 +2620,22 @@ fn explorer_areas(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut open
     let mut by_area: HashMap<u32, Vec<ExplorerNodeRow>> =
         (0..areas.row_count).map(|r| (areas.u32(r, area_id), Vec::new())).collect();
     if let Some(t) = table(fs, node_path) {
-        let cols = ["ID", "pathExplorerAreaId", "worldLocation2Id", "questDirectionId", "localizedTextIdSettlerButton"];
-        if let Some([id, area, location, direction, button]) = columns(&t, node_path, cols) {
+        let cols = [
+            "ID",
+            "pathExplorerAreaId",
+            "worldLocation2Id",
+            "questDirectionId",
+            "localizedTextIdSettlerButton",
+            "spline2Id",
+        ];
+        if let Some([id, area, location, direction, button, spline]) = columns(&t, node_path, cols) {
             for r in 0..t.row_count {
                 let Some(nodes) = by_area.get_mut(&t.u32(r, area)) else { continue };
                 let button = t.u32(r, button);
                 nodes.push(ExplorerNodeRow {
                     id: t.u32(r, id),
                     world_location: t.u32(r, location),
+                    spline: t.u32(r, spline),
                     quest_direction: t.u32(r, direction),
                     settler_button: (button != 0).then(|| text(button)),
                 });
