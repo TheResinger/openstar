@@ -369,6 +369,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::TradeskillResetTalents(m) => net.send(&m),
         ClientRequest::ShowGuildHolomark(m) => net.send(&m),
         ClientRequest::RequestReturnHome(m) => net.send(&m),
+        ClientRequest::RequestHousingPlacedResidences(m) => net.send(&m),
         ClientRequest::AnswerNeighborInvite(m) => net.send(&m),
         ClientRequest::EvictHousingNeighbor(m) => net.send(&m),
         ClientRequest::PlayerLevelUpBroadcast(m) => net.send(&m),

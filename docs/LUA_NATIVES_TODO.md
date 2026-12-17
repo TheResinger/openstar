@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 808 of 1006 library natives built; 677 of the 730 the stock addons name.
+**Coverage:** 818 of 1006 library natives built; 687 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -44,20 +44,10 @@ The unbuilt natives the stock addons name most often.
 | `HazardsLib.GetHazardDisplayString` | `FUN_140754ce0` | 1 | Hazards |
 | `HousingLib.AddItemToCrate` | `FUN_140733280` | 1 | Housing |
 | `HousingLib.CanCrateAllDecor` | `FUN_140732410` | 1 | Housing |
-| `HousingLib.CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
-| `HousingLib.CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
-| `HousingLib.CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
-| `HousingLib.CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
 | `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
 | `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
-| `HousingLib.GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
 | `HousingLib.PrepareInfractionReport` | `FUN_140737ce0` | 1 | ReportPlayer |
 | `HousingLib.PurchaseDecorIntoCrate` | `FUN_140732390` | 1 | Housing |
-| `HousingLib.RemoveCommunityPlotReservation` | `FUN_140737400` | 1 | Housing |
-| `HousingLib.RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
-| `HousingLib.RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
-| `HousingLib.RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
-| `HousingLib.RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
 | `MacrosLib.CreateMacro` | `FUN_140747210` | 1 | Macros |
 | `MacrosLib.DeleteMacro` | `FUN_1407476c0` | 1 | Macros |
 | `MacrosLib.DoMacro` | `FUN_1407476f0` | 1 | Macros |
@@ -70,6 +60,9 @@ The unbuilt natives the stock addons name most often.
 | `MatchMakingLib.Queue` | `FUN_14076c770` | 1 | MatchMaker |
 | `MatchMakingLib.QueueAsGroup` | `FUN_14076c7d0` | 1 | MatchMaker |
 | `QuestLib.AbandonAllPvPQuests` | `FUN_14074a960` | 1 | ContextMenuPlayer |
+| `QuestLib.GetActivePvPQuestCount` | `FUN_14074a980` | 1 | ContextMenuPlayer |
+| `StorefrontLib.GetBanners` | `FUN_1404f0db0` | 1 | WelcomeWindow |
+| `StorefrontLib.OpenStoreFromBannerLink` | `FUN_1404f1650` | 1 | WelcomeWindow |
 
 ---
 
@@ -1028,7 +1021,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14069f710` | 1 | ZoneMap |
 
-### HousingLib  (49/76 built)
+### HousingLib  (59/76 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -1046,14 +1039,14 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RequestVendorList` | `FUN_1407363b0` | 2 | Housing |
 | [x] | `RequestRandomResidenceList` | `FUN_140736410` | 3 | Housing |
 | [x] | `RequestRandomCommunityList` | `FUN_140736500` | 2 | Housing |
-| [ ] | `RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
+| [x] | `RequestCommunityPlacedResidencesList` | `FUN_1407365f0` | 1 | Housing |
 | [x] | `RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
 | [x] | `RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
 | [x] | `RequestVisitPlayer` | `FUN_1407367d0` | 2 | ContextMenuPlayer, Housing |
 | [x] | `RequestVisitCommunityByName` | `FUN_140736890` | 1 | Housing |
-| [ ] | `RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
-| [ ] | `RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
-| [ ] | `RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
+| [x] | `RequestCommunityPlacement` | `FUN_140736950` | 1 | Housing |
+| [x] | `RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
+| [x] | `RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
 | [ ] | `GetVendorList` | `FUN_1407333a0` | 2 | Housing |
 | [x] | `GetRandomResidenceList` | `FUN_140733570` | 1 | Housing |
 | [x] | `GetRandomCommunityList` | `FUN_140733960` | 1 | Housing |
@@ -1096,17 +1089,17 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetWarplotValue` | `FUN_140736de0` |  |  |
 | [x] | `GetWarplotMaintenanceCost` | `FUN_140737060` | 4 | Housing |
 | [x] | `ReserveCommunityPlot` | `FUN_140737350` | 2 | Housing |
-| [ ] | `RemoveCommunityPlotReservation` | `FUN_140737400` | 1 | Housing |
-| [ ] | `GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
+| [x] | `RemoveCommunityPlotReservation` | `FUN_140737400` | 1 | Housing |
+| [x] | `GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
 | [x] | `GetDecorColorOptions` | `FUN_1407324b0` | 2 | Housing |
 | [x] | `GetDecorColorInfo` | `FUN_140732910` | 3 | Housing |
 | [x] | `GetDecorColorPrice` | `FUN_140732b20` | 4 | Housing |
 | [x] | `GetCommunityPrivacyLevel` | `FUN_140737680` | 1 | Housing |
 | [x] | `SetCommunityPrivacyLevel` | `FUN_1407376f0` | 2 | Housing |
-| [ ] | `CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
-| [ ] | `CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
-| [ ] | `CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
-| [ ] | `CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
+| [x] | `CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
+| [x] | `CanReserveCommunityPlot` | `FUN_1407378a0` | 1 | Housing |
+| [x] | `CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
+| [x] | `CanRenameCommunity` | `FUN_140737c70` | 1 | Housing |
 | [x] | `GetCommunityRenameCosts` | `FUN_1407379f0` | 3 | Housing |
 
 ### HousingPlot  (1/1 built)

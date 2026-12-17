@@ -680,6 +680,69 @@ mod neighbors {
         );
     }
 
+    #[test]
+    fn community_permissions_reservation_and_visits() {
+        use openstar_lua::openstar_wire::{GuildJoined, GuildMemberEntry, GuildRankData};
+        let (units, info, rt) = setup();
+        info.realm_id.set(REALM);
+        const CHECKS: &str = "local H = require('HousingLib') local r = H.GetReservedCommunityPlotIndex()
+            return H.CanRenameCommunity(), H.CanReserveCommunityPlot(), H.CanRevokeCommunityPlotReservations(),
+                H.CanSetCommunityPrivacyLevel(), r.bHasReservation, r.nPlotIndex";
+        assert_eq!(
+            eval(&rt, CHECKS),
+            "MultiValue([Boolean(false), Boolean(false), Boolean(false), Boolean(false), Boolean(false), Nil])"
+        );
+        const REQUESTS: &str = "local H = require('HousingLib') H.RequestCommunityVisit()
+            H.RemoveCommunityPlotReservation('Ann') H.RequestCommunityPlacedResidencesList()
+            H.RequestCommunityPlacement(1) H.RequestCommunityRemoveResidence()";
+        rt.eval("t", REQUESTS).unwrap();
+        assert!(units.drain_requests().is_empty());
+        // Rank 1 has bits 1 and 31; rank 0 (the leader) all three.
+        let joined = |rank, plot| {
+            let mut info = GuildInfo { guild_id: 44, guild_type: 7, ..Default::default() };
+            info.ranks = std::array::from_fn(|i| GuildRankData {
+                permissions: [0xffff_ffff, 1 << 1 | 1 << 31][..].get(i).copied().unwrap_or(0),
+                ..Default::default()
+            });
+            let self_member =
+                GuildMemberEntry { rank_index: rank, community_reserved_plot_index: plot, ..Default::default() };
+            AnyMessage::GuildJoined(GuildJoined { info, self_member, ..Default::default() })
+        };
+        units.apply(&joined(1, u32::MAX));
+        assert_eq!(
+            eval(&rt, CHECKS),
+            "MultiValue([Boolean(false), Boolean(true), Boolean(false), Boolean(true), Boolean(false), Nil])"
+        );
+        units.apply(&joined(0, 3));
+        assert_eq!(
+            eval(&rt, CHECKS),
+            "MultiValue([Boolean(true), Boolean(true), Boolean(true), Boolean(true), Boolean(true), Integer(3)])"
+        );
+        // A rank past the tenth has no permissions.
+        units.apply(&joined(12, 3));
+        assert_eq!(
+            eval(&rt, "return require('HousingLib').CanReserveCommunityPlot()"),
+            "MultiValue([Boolean(false)])"
+        );
+        rt.eval("t", REQUESTS).unwrap();
+        let sent: Vec<_> = units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::VisitHousingResidence(m) => format!("visit {}/{}", m.community.realm_id, m.community.id),
+                ClientRequest::GuildOperation(m) => {
+                    format!("op {:#x} {}/{} '{}'", m.op, m.guild.realm_id, m.guild.guild_id, m.arg_str.to_string_lossy())
+                }
+                other => panic!("unexpected request {other:?}"),
+            })
+            .collect();
+        // The placed residences list needs a player unit of kind 20.
+        assert_eq!(sent, ["visit 7/44", "op 0x2a 7/44 'Ann'"]);
+        with_player(&units);
+        rt.eval("t", "require('HousingLib').RequestCommunityPlacedResidencesList()").unwrap();
+        assert!(matches!(units.drain_requests()[..], [ClientRequest::RequestHousingPlacedResidences(_)]));
+    }
+
     fn visits(units: &Units) -> Vec<String> {
         units
             .drain_requests()

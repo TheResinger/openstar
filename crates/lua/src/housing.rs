@@ -80,6 +80,16 @@
 //!   index; `SetCommunityPrivacyLevel(e)` (`FUN_1407376f0`): 0x0538 for 0 or 3; `GetCommunityPrivacyLevel()`
 //!   (`FUN_140737680`): 3 when the community's flags (`+0x14`) have 0x10, else 0. All for the first guild of type
 //!   7; with none the requests send nothing and the level is 0.
+//! - `RemoveCommunityPlotReservation(str)` (`FUN_140737400` -> `FUN_14057ff10`): 0x04B1 op 0x2a with the string in
+//!   the text slot; `RequestCommunityVisit()` (`FUN_140736990`): 0x0531 with the community in the community slot.
+//!   Both need a community. `RequestCommunityPlacedResidencesList()` (`FUN_1407365f0`): 0x052A with a player unit
+//!   of kind 20. `RequestCommunityPlacement` / `RequestCommunityRemoveResidence` (`FUN_1404b6b90` /
+//!   `FUN_1404b6c80`) need a residence, so send nothing.
+//! - `CanRenameCommunity()` (`0x140737c70`): the player's rank in the community (`guild + 0x304`) is 0;
+//!   `CanReserveCommunityPlot()` / `CanRevokeCommunityPlotReservations()` / `CanSetCommunityPrivacyLevel()`
+//!   (`0x1407378a0` / `0x140737940` / `0x140737800`): the rank's permissions have bit 1 / 14 / 31 (none past rank
+//!   9). `GetReservedCommunityPlotIndex()` (`FUN_140737470`): `{ bHasReservation, nPlotIndex }` from the player's
+//!   roster entry (`+0x50`, 0xffffffff for none). All false / no reservation without a community.
 //!
 //! **PROVISIONAL**: the character details each neighbor handler requests (`FUN_1403f8660` / `FUN_1403ee6c0`,
 //! callback `FUN_1404bc210`) are not built, so the neighbors keep the constructor's name, realm, class (0x17), path
@@ -740,6 +750,8 @@ fn realm_id(lua: &Lua) -> u16 {
 const RESULT_NEIGHBOR_NOT_FOUND: i64 = 3;
 /// `GuildOperation`'s op for `ReserveCommunityPlot` (`FUN_14057fe90`).
 const OP_RESERVE_COMMUNITY_PLOT: u8 = 0x29;
+/// `GuildOperation`'s op for `RemoveCommunityPlotReservation` (`FUN_14057ff10`).
+const OP_REMOVE_COMMUNITY_PLOT_RESERVATION: u8 = 0x2a;
 /// The unit kind the random list requests need the player unit to be (`unit + 0x80`).
 const PLAYER_UNIT_KIND: u32 = 20;
 /// The least time between two sends of one random list request, in client ms.
@@ -981,6 +993,77 @@ fn add_community_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // FUN_140737400 -> FUN_14057ff10: with a community, 0x04B1 op 0x2a with the string argument in the text slot.
+    t.set(
+        "RemoveCommunityPlotReservation",
+        lua.create_function(|lua, v: Value| {
+            let who = opt_string(lua, v);
+            let (Some(u), Some((id, _))) = (units(lua), community(lua)) else { return Ok(()) };
+            u.push_request(ClientRequest::GuildOperation(openstar_wire::GuildOperation {
+                guild: openstar_wire::GuildIdentity { realm_id: realm_id(lua), guild_id: id },
+                arg_u32: 0,
+                arg_u64: 0,
+                arg_str: who.as_str().into(),
+                op: OP_REMOVE_COMMUNITY_PLOT_RESERVATION,
+            }));
+            Ok(())
+        })?,
+    )?;
+    // 0x140737c70: the player is the community's leader (rank 0, `guild + 0x304`). 0x1407378a0 / 0x140737940 /
+    // 0x140737800: the player's rank has `GuildPermission.tbl` bit 1 / 14 / 31. All false without a community.
+    t.set(
+        "CanRenameCommunity",
+        lua.create_function(|lua, ()| Ok(community_guild(lua).is_some_and(|g| g.my_rank == 0)))?,
+    )?;
+    for (name, bit) in [
+        ("CanReserveCommunityPlot", 1),
+        ("CanRevokeCommunityPlotReservations", 14),
+        ("CanSetCommunityPrivacyLevel", 31),
+    ] {
+        t.set(name, lua.create_function(move |lua, ()| Ok(community_guild(lua).is_some_and(|g| g.my_rank_has(bit))))?)?;
+    }
+    // FUN_140737470: `{ bHasReservation, nPlotIndex }`, the index only with a reservation: the player's roster
+    // entry in the community (`FUN_14057ff90`), its `+0x50` not 0xffffffff.
+    t.set(
+        "GetReservedCommunityPlotIndex",
+        lua.create_function(|lua, ()| {
+            let r = lua.create_table()?;
+            let plot = community_guild(lua).map_or(u32::MAX, |g| g.my_reserved_plot);
+            if plot != u32::MAX {
+                r.set("nPlotIndex", plot)?;
+            }
+            r.set("bHasReservation", plot != u32::MAX)?;
+            Ok(r)
+        })?,
+    )?;
+    // FUN_1407365f0: 0x052A with a player unit of kind 20.
+    t.set(
+        "RequestCommunityPlacedResidencesList",
+        lua.create_function(|lua, ()| {
+            let Some(u) = units(lua) else { return Ok(()) };
+            if u.player().and_then(|p| u.get(p)).is_some_and(|p| p.kind == PLAYER_UNIT_KIND) {
+                u.push_request(ClientRequest::RequestHousingPlacedResidences(Default::default()));
+            }
+            Ok(())
+        })?,
+    )?;
+    // FUN_140736990: with a community, 0x0531 with it in the community slot.
+    t.set(
+        "RequestCommunityVisit",
+        lua.create_function(|lua, ()| {
+            let (Some(u), Some((id, _))) = (units(lua), community(lua)) else { return Ok(()) };
+            u.push_request(ClientRequest::VisitHousingResidence(openstar_wire::VisitHousingResidence {
+                community: openstar_wire::HousingIdentity { realm_id: realm_id(lua), id },
+                ..Default::default()
+            }));
+            Ok(())
+        })?,
+    )?;
+    // FUN_140736950 -> FUN_1404b6b90 / FUN_1404b6c80: both need the residence the player stands in
+    // (`DAT_140c7dfd8`) or a listed residence of type 5, and no residences are listed, so they send nothing.
+    for name in ["RequestCommunityPlacement", "RequestCommunityRemoveResidence"] {
+        t.set(name, lua.create_function(|_, _: mlua::MultiValue| Ok(()))?)?;
+    }
     // FUN_1407376f0: with a community, 0x0538 for `Public` (0) or `Private` (3) only.
     t.set(
         "SetCommunityPrivacyLevel",
@@ -1015,6 +1098,13 @@ fn community(lua: &Lua) -> Option<(u64, u32)> {
     let u = units(lua)?;
     let g = u.guilds();
     g.list().iter().find(|g| g.kind == 7).map(|g| (g.id, g.flags))
+}
+
+/// The first community, as [`community`] finds it.
+fn community_guild(lua: &Lua) -> Option<crate::guild::Guild> {
+    let u = units(lua)?;
+    let g = u.guilds();
+    g.list().iter().find(|g| g.kind == 7).cloned()
 }
 
 impl ApiModule for HousingLib {

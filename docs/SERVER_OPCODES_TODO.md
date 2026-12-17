@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 68 implemented, 4 partial, 314 to do (of 386 client → server opcodes; 334 have a spec file).
+**Coverage:** 70 implemented, 4 partial, 312 to do (of 386 client → server opcodes; 334 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -206,7 +206,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](../spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](../spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 
-## Chat and social  (19/67 done)
+## Chat and social  (20/67 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -261,7 +261,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0481` | GuildCreate | `C2S` | `derived` | [`0x0481-GuildCreate.md`](../spec/protocol/0x0481-GuildCreate.md) |
 | [x] | `0x0490` | GuildInviteRespond | `C2S` | `derived` | [`0x0490-GuildInviteRespond.md`](../spec/protocol/0x0490-GuildInviteRespond.md) |
 | [ ] | `0x04A6` | GuildModifyStandard | `C2S` | `derived` | [`0x04A6-GuildModifyStandard.md`](../spec/protocol/0x04A6-GuildModifyStandard.md) |
-| [ ] | `0x04B1` | GuildOperation | `C2S` | `derived` | [`0x04B1-GuildOperation.md`](../spec/protocol/0x04B1-GuildOperation.md) |
+| [x] | `0x04B1` | GuildOperation | `C2S` | `derived` | [`0x04B1-GuildOperation.md`](../spec/protocol/0x04B1-GuildOperation.md) |
 | [ ] | `0x04B2` | GuildActivatePerk | `C2S` | `derived` | [`0x04B2-GuildActivatePerk.md`](../spec/protocol/0x04B2-GuildActivatePerk.md) |
 | [ ] | `0x04CF` | GuildSetStandard | `C2S` | `derived` | [`0x04CF-GuildSetStandard.md`](../spec/protocol/0x04CF-GuildSetStandard.md) |
 | [ ] | `0x0546` | ICCommJoinChannelRequest | `C2S` | `derived` | [`0x0546-ICCommJoinChannelRequest.md`](../spec/protocol/0x0546-ICCommJoinChannelRequest.md) |
@@ -320,7 +320,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x07B4` | ResetInstancesSlashRequest | `C2S` | `derived` | [`0x07B4-ResetInstancesSlashRequest.md`](../spec/protocol/0x07B4-ResetInstancesSlashRequest.md) |
 | [ ] | `0x0956` | WarPartyListBossTokensRequest | `C2S` | `derived` | [`0x0956-WarPartyListBossTokensRequest.md`](../spec/protocol/0x0956-WarPartyListBossTokensRequest.md) |
 
-## Housing  (6/30 done)
+## Housing  (7/30 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -344,7 +344,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0523` | HousingMessage0523 | `C2S` | `derived` | [`0x0523-HousingMessage0523.md`](../spec/protocol/0x0523-HousingMessage0523.md) |
 | [ ] | `0x0525` | RequestPlugCatalog | `C2S` | `verified` | [`0x0525-RequestPlugCatalog.md`](../spec/protocol/0x0525-RequestPlugCatalog.md) |
 | [ ] | `0x0529` | RenameResidence | `C2S` | `verified` | [`0x0529-RenameResidence.md`](../spec/protocol/0x0529-RenameResidence.md) |
-| [ ] | `0x052A` | RequestHousingPlacedResidences | `C2S` | `verified` | [`0x052A-RequestHousingPlacedResidences.md`](../spec/protocol/0x052A-RequestHousingPlacedResidences.md) |
+| [x] | `0x052A` | RequestHousingPlacedResidences | `C2S` | `verified` | [`0x052A-RequestHousingPlacedResidences.md`](../spec/protocol/0x052A-RequestHousingPlacedResidences.md) |
 | [ ] | `0x052B` | RequestCommunityPlacement | `C2S` | `verified` | [`0x052B-RequestCommunityPlacement.md`](../spec/protocol/0x052B-RequestCommunityPlacement.md) |
 | [x] | `0x052C` | RequestRandomCommunityList | `C2S` | `verified` | [`0x052C-RequestRandomCommunityList.md`](../spec/protocol/0x052C-RequestRandomCommunityList.md) |
 | [x] | `0x052D` | RequestRandomResidenceList | `C2S` | `verified` | [`0x052D-RequestRandomResidenceList.md`](../spec/protocol/0x052D-RequestRandomResidenceList.md) |

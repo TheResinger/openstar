@@ -21,13 +21,18 @@
 //! `GetHolomarkModifyCost`, `GetGuildInfluenceLimit`, `GetGuildInfluenceDailyBonus` and `GetBankWithdrawLimits`
 //! (`GameFormula.tbl`) and `Create` (0x0481); see the functions below.
 //!
-//! **PROVISIONAL / not built:** the roster, ranks, bank, perks, event log and the other guild messages (they decode
+//! Each guild keeps its ranks' permission masks and, from the own member entry the list messages carry (0x0497's
+//! `self_members`, 0x0493's `self_member`; `FUN_140580d70` copies `rank_index` to `+0x304`), the player's rank and
+//! reserved community plot, for the community natives in `HousingLib`.
+//!
+//! **PROVISIONAL / not built:** the roster, the rank names, bank, perks, event log and the other guild messages (they decode
 //! but are not applied), the guild chat channels `FUN_14057b840` joins, and every method not listed in
 //! `GUILD_NOT_BUILT`'s complement.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{
-    AnyMessage, GuildCharterData, GuildCreate, GuildInfo, GuildInviteRespond, GuildStandard, GuildStandardPartGroup,
+    AnyMessage, GuildCharterData, GuildCreate, GuildInfo, GuildInviteRespond, GuildMemberEntry, GuildStandard,
+    GuildStandardPartGroup,
 };
 
 use crate::module::ApiModule;
@@ -54,11 +59,26 @@ pub struct Guild {
     pub message_of_the_day: String,
     /// `+0x300`: shown on the player's nameplate.
     pub is_nameplate: bool,
+    /// The ranks' `GuildPermission.tbl` masks (`+0x20 + rank * 0x28`).
+    pub rank_permissions: [u32; 10],
+    /// `+0x304`: the player's 0-based rank, the own member entry's `rank_index` (`FUN_140580d70`).
+    pub my_rank: u32,
+    /// The own roster entry's `community_reserved_plot_index` (`member + 0x50`), `u32::MAX` for none.
+    /// **PROVISIONAL**: kept from the own member entry the list messages carry, as the roster is not built.
+    pub my_reserved_plot: u32,
 }
 
 impl Guild {
-    fn from_info(info: &GuildInfo, is_nameplate: bool) -> Guild {
+    /// Whether the player's rank has permission bit `bit` (`FUN_1407378a0`): false past the tenth rank.
+    pub fn my_rank_has(&self, bit: u32) -> bool {
+        self.rank_permissions.get(self.my_rank as usize).is_some_and(|p| p & (1 << bit) != 0)
+    }
+
+    fn from_info(info: &GuildInfo, me: Option<&GuildMemberEntry>, is_nameplate: bool) -> Guild {
         Guild {
+            rank_permissions: std::array::from_fn(|i| info.ranks[i].permissions),
+            my_rank: me.map_or(0, |m| m.rank_index),
+            my_reserved_plot: me.map_or(u32::MAX, |m| m.community_reserved_plot_index),
             id: info.guild_id,
             name: info.name.to_string_lossy(),
             kind: u32::from(info.guild_type),
@@ -185,7 +205,7 @@ impl Units {
                     for (i, info) in m.guilds.iter().enumerate() {
                         let nameplate = u32::try_from(i).is_ok_and(|i| i == m.nameplate_index);
                         let was = g.get(info.guild_id).is_some();
-                        g.upsert(Guild::from_info(info, nameplate));
+                        g.upsert(Guild::from_info(info, m.self_members.get(i), nameplate));
                         if !was && !added.contains(&info.guild_id) {
                             added.push(info.guild_id);
                         }
@@ -201,7 +221,7 @@ impl Units {
             }
             AnyMessage::GuildJoined(m) => {
                 let id = m.info.guild_id;
-                self.guilds.borrow_mut().upsert(Guild::from_info(&m.info, m.is_nameplate));
+                self.guilds.borrow_mut().upsert(Guild::from_info(&m.info, Some(&m.self_member), m.is_nameplate));
                 self.fire("GuildChange", vec![]);
                 self.motd_events(&[id]);
             }

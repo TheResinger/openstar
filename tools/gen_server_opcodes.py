@@ -88,6 +88,8 @@ DONE = {
     0x052E,  # RequestReturnHome (HousingLib.RequestTakeMeHome)
     0x0513,  # AnswerNeighborInvite (HousingLib.NeighborInviteAccept / NeighborInviteDecline)
     0x0515,  # EvictHousingNeighbor (HousingLib.NeighborEvict)
+    0x04B1,  # GuildOperation (HousingLib.ReserveCommunityPlot / RemoveCommunityPlotReservation)
+    0x052A,  # RequestHousingPlacedResidences (HousingLib.RequestCommunityPlacedResidencesList)
     0x0531,  # VisitHousingResidence (HousingLib.RequestVisitPlayer and the other visits)
     0x052C,  # RequestRandomCommunityList (HousingLib.RequestRandomCommunityList)
     0x052D,  # RequestRandomResidenceList (HousingLib.RequestRandomResidenceList)

@@ -640,6 +640,8 @@ pub enum ClientRequest {
     TradeskillPickTalent(openstar_wire::TradeskillPickTalent),
     /// 0x0858, from `CraftingLib.ResetTradeskillTalents` (`FUN_14059acb0`).
     TradeskillResetTalents(openstar_wire::TradeskillResetTalents),
+    /// 0x052A, from `HousingLib.RequestCommunityPlacedResidencesList` (`FUN_1407365f0`).
+    RequestHousingPlacedResidences(openstar_wire::RequestHousingPlacedResidences),
     /// 0x052E, from `HousingLib.RequestTakeMeHome` (`FUN_140736370`).
     RequestReturnHome(openstar_wire::RequestReturnHome),
     /// 0x0513, from `HousingLib.NeighborInviteAccept` / `NeighborInviteDecline` (`FUN_140736050` / `FUN_140736080`).
