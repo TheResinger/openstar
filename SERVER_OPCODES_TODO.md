@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 40 implemented, 3 partial, 343 to do (of 386 client → server opcodes; 333 have a spec file).
+**Coverage:** 46 implemented, 3 partial, 337 to do (of 386 client → server opcodes; 333 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -107,7 +107,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0805` | SpellInteractionResult | `C2S` | `derived` | [`0x0805-SpellInteractionResult.md`](spec/protocol/0x0805-SpellInteractionResult.md) |
 | [ ] | `0x094F` | SpellCastWithServiceToken | `C2S` | `derived` | [`0x094F-SpellCastWithServiceToken.md`](spec/protocol/0x094F-SpellCastWithServiceToken.md) |
 
-## Items, inventory, vendors and loot  (5/52 done)
+## Items, inventory, vendors and loot  (7/52 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -129,8 +129,8 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x017D` | ItemSplitRequest | `C2S` | `verified` | [`0x017D-ItemSplitRequest.md`](spec/protocol/0x017D-ItemSplitRequest.md) |
 | [ ] | `0x0182` | ItemMoveRequest | `C2S` | `verified` | [`0x0182-ItemMoveRequest.md`](spec/protocol/0x0182-ItemMoveRequest.md) |
 | [ ] | `0x0184` | ItemFromSupplySatchel | `C2S` | `verified` | [`0x0184-ItemFromSupplySatchel.md`](spec/protocol/0x0184-ItemFromSupplySatchel.md) |
-| [ ] | `0x018D` | P2PTradeAddItem | `C2S` | `derived` | [`0x018D-P2PTradeAddItem.md`](spec/protocol/0x018D-P2PTradeAddItem.md) |
-| [ ] | `0x0194` | P2PTradeRemoveItem | `C2S` | `derived` | [`0x0194-P2PTradeRemoveItem.md`](spec/protocol/0x0194-P2PTradeRemoveItem.md) |
+| [x] | `0x018D` | P2PTradeAddItem | `C2S` | `derived` | [`0x018D-P2PTradeAddItem.md`](spec/protocol/0x018D-P2PTradeAddItem.md) |
+| [x] | `0x0194` | P2PTradeRemoveItem | `C2S` | `derived` | [`0x0194-P2PTradeRemoveItem.md`](spec/protocol/0x0194-P2PTradeRemoveItem.md) |
 | [ ] | `0x01AD` | LootVacuumRequest | `C2S` | `verified` | [`0x01AD-LootVacuumRequest.md`](spec/protocol/0x01AD-LootVacuumRequest.md) |
 | [ ] | `0x0233` | ClaimPendingItemGroup | `C2S` | `derived` | [`0x0233-ClaimPendingItemGroup.md`](spec/protocol/0x0233-ClaimPendingItemGroup.md) |
 | [ ] | `0x0255` | CostumeSaveRequest | `C2S` | `derived` | [`0x0255-CostumeSaveRequest.md`](spec/protocol/0x0255-CostumeSaveRequest.md) |
@@ -206,7 +206,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 
-## Chat and social  (5/67 done)
+## Chat and social  (9/67 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -220,12 +220,12 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0126` | MailTakeAttachmentRequest | `C2S` | `derived` | [`0x0126-MailTakeAttachmentRequest.md`](spec/protocol/0x0126-MailTakeAttachmentRequest.md) |
 | [ ] | `0x0127` | MailTakeMoneyRequest | `C2S` | `derived` | [`0x0127-MailTakeMoneyRequest.md`](spec/protocol/0x0127-MailTakeMoneyRequest.md) |
 | [ ] | `0x0168` | MailSendRequest | `C2S` | `derived` | [`0x0168-MailSendRequest.md`](spec/protocol/0x0168-MailSendRequest.md) |
-| [ ] | `0x018C` | P2PTradeAcceptInvite | `C2S` | `derived` | [`0x018C-P2PTradeAcceptInvite.md`](spec/protocol/0x018C-P2PTradeAcceptInvite.md) |
+| [x] | `0x018C` | P2PTradeAcceptInvite | `C2S` | `derived` | [`0x018C-P2PTradeAcceptInvite.md`](spec/protocol/0x018C-P2PTradeAcceptInvite.md) |
 | [ ] | `0x018F` | P2PTradeCancel | `C2S` | `derived` | [`0x018F-P2PTradeCancel.md`](spec/protocol/0x018F-P2PTradeCancel.md) |
-| [ ] | `0x0190` | P2PTradeCommitToggle | `C2S` | `derived` | [`0x0190-P2PTradeCommitToggle.md`](spec/protocol/0x0190-P2PTradeCommitToggle.md) |
+| [x] | `0x0190` | P2PTradeCommitToggle | `C2S` | `derived` | [`0x0190-P2PTradeCommitToggle.md`](spec/protocol/0x0190-P2PTradeCommitToggle.md) |
 | [ ] | `0x0191` | P2PTradeDeclineInvite | `C2S` | `derived` | [`0x0191-P2PTradeDeclineInvite.md`](spec/protocol/0x0191-P2PTradeDeclineInvite.md) |
-| [ ] | `0x0192` | P2PTradeInitiate | `C2S` | `derived` | [`0x0192-P2PTradeInitiate.md`](spec/protocol/0x0192-P2PTradeInitiate.md) |
-| [ ] | `0x0197` | P2PTradeSetMoney | `C2S` | `derived` | [`0x0197-P2PTradeSetMoney.md`](spec/protocol/0x0197-P2PTradeSetMoney.md) |
+| [x] | `0x0192` | P2PTradeInitiate | `C2S` | `derived` | [`0x0192-P2PTradeInitiate.md`](spec/protocol/0x0192-P2PTradeInitiate.md) |
+| [x] | `0x0197` | P2PTradeSetMoney | `C2S` | `derived` | [`0x0197-P2PTradeSetMoney.md`](spec/protocol/0x0197-P2PTradeSetMoney.md) |
 | [ ] | `0x01BA` | ChatChannelJoinRequest | `C2S` | `derived` | [`0x01BA-ChatChannelJoinRequest.md`](spec/protocol/0x01BA-ChatChannelJoinRequest.md) |
 | [ ] | `0x01BD` | ChatChannelKick | `C2S` | `derived` | [`0x01BD-ChatChannelKick.md`](spec/protocol/0x01BD-ChatChannelKick.md) |
 | [ ] | `0x01BE` | ChatChannelLeave | `C2S` | `derived` | [`0x01BE-ChatChannelLeave.md`](spec/protocol/0x01BE-ChatChannelLeave.md) |

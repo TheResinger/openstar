@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 659 of 1006 library natives built; 556 of the 730 the stock addons name.
+**Coverage:** 669 of 1006 library natives built; 566 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -31,7 +31,6 @@ The unbuilt natives the stock addons name most often.
 | `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
-| `ChallengesLib.GetRewardTrackInfo` | `FUN_140711220` | 2 | Challenges |
 | `CommodityOrder.newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
 | `CommodityOrder.newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
 | `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
@@ -48,8 +47,6 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.ShowRotateControls` | `FUN_140736c30` | 2 | Housing |
 | `MarketplaceLib.GetAuctionableCategories` | `FUN_14075e0f0` | 2 | MarketplaceAuction |
 | `MarketplaceLib.GetAuctionableTypes` | `FUN_14075e390` | 2 | MarketplaceAuction |
-| `P2PTrading.AddItem` | `FUN_14074af50` | 2 | Trading |
-| `P2PTrading.SetMoney` | `FUN_14074b0c0` | 2 | Trading |
 | `PlayerPathLib.ExplorerShowHint` | `FUN_1406ef710` | 2 | PathExplorerContent, PathSettlerContent |
 | `PlayerPathLib.GetCurrentSettlerHubMission` | `FUN_1406eff70` | 2 | BuildMap |
 | `PlayerPathLib.GetSettlerHubValues` | `FUN_1406ef8d0` | 2 | BuildMap, PathSettlerContent |
@@ -64,12 +61,15 @@ The unbuilt natives the stock addons name most often.
 | `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
 | `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
 | `CREDDExchangeLib.GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
-| `ChallengesLib.AcceptSharedChallenge` | `FUN_140711ea0` | 1 | Challenges |
-| `ChallengesLib.GetTimeRemaining` | `FUN_140710e00` | 1 | Challenges |
-| `ChallengesLib.RejectSharedChallenge` | `FUN_140711f10` | 1 | Challenges |
 | `ChatSystemLib.PrepareInfractionReport` | `FUN_140731740` | 1 | ReportPlayer |
 | `CollectiblesLib.GetVanityPetList` | `FUN_140767e50` | 1 | VanityPets |
 | `CollectiblesLib.HasPurchasedAllStorePets` | `FUN_140768b80` | 1 | VanityPets |
+| `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
+| `CraftingLib.GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
+| `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
+| `CraftingLib.GetRuneSetSchematicFilters` | `FUN_140595cb0` | 1 | Runecrafting |
+| `CraftingLib.GetRuneSetSchematicList` | `FUN_140597500` | 1 | Runecrafting |
+| `CraftingLib.GetRuneSets` | `FUN_140597c90` | 1 | Runecrafting |
 
 ---
 
@@ -312,7 +312,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140684d90` | 1 | ZoneMap |
 
-### ChallengesLib  (6/13 built)
+### ChallengesLib  (10/13 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -320,15 +320,15 @@ The unbuilt natives the stock addons name most often.
 | [x] | `ActivateChallenge` | `FUN_140710c10` | 3 | Challenges |
 | [ ] | `ShowAbandonChallenge` | `FUN_140710ce0` |  |  |
 | [x] | `AbandonChallenge` | `FUN_140710d60` | 3 | Challenges |
-| [ ] | `GetTimeRemaining` | `FUN_140710e00` | 1 | Challenges |
+| [x] | `GetTimeRemaining` | `FUN_140710e00` | 1 | Challenges |
 | [x] | `ShowHintArrow` | `FUN_140710ec0` | 5 | Challenges |
 | [ ] | `AtChallengeStartLocation` | `FUN_140710f40` |  |  |
 | [x] | `GetRewardTrackPoints` | `FUN_140711110` | 3 | Challenges |
-| [ ] | `GetRewardTrackInfo` | `FUN_140711220` | 2 | Challenges |
+| [x] | `GetRewardTrackInfo` | `FUN_140711220` | 2 | Challenges |
 | [x] | `GetRewardTrackByZone` | `FUN_140711010` | 1 | Challenges |
 | [ ] | `GetTierName` | `FUN_140711dc0` |  |  |
-| [ ] | `AcceptSharedChallenge` | `FUN_140711ea0` | 1 | Challenges |
-| [ ] | `RejectSharedChallenge` | `FUN_140711f10` | 1 | Challenges |
+| [x] | `AcceptSharedChallenge` | `FUN_140711ea0` | 1 | Challenges |
+| [x] | `RejectSharedChallenge` | `FUN_140711f10` | 1 | Challenges |
 
 ### CharacterTitle  (5/5 built)
 
@@ -1295,19 +1295,19 @@ The unbuilt natives the stock addons name most often.
 | [x] | `is` | `FUN_140503260` |  |  |
 | [x] | `new` | `FUN_1405012a0` | 24 | AbilityAMPs, AccountInventory, ChatLog, Contracts, Costumes, Dialog, +4 |
 
-### P2PTrading  (10/17 built)
+### P2PTrading  (16/17 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `CanInitiateTrade` | `FUN_14074acc0` | 3 | ContextMenuPlayer, Trading |
 | [x] | `IsTrading` | `FUN_14074ac90` | 1 | Trading |
-| [ ] | `InitiateTrade` | `FUN_14074ada0` | 1 | Trading |
-| [ ] | `AcceptInvite` | `FUN_14074ae30` | 1 | Trading |
+| [x] | `InitiateTrade` | `FUN_14074ada0` | 1 | Trading |
+| [x] | `AcceptInvite` | `FUN_14074ae30` | 1 | Trading |
 | [x] | `DeclineInvite` | `FUN_14074aed0` | 3 | ReportPlayer, Trading |
-| [ ] | `AddItem` | `FUN_14074af50` | 2 | Trading |
-| [ ] | `RemoveItem` | `FUN_14074b020` | 1 | Trading |
-| [ ] | `SetMoney` | `FUN_14074b0c0` | 2 | Trading |
-| [ ] | `UnCommit` | `FUN_14074b160` | 1 | Trading |
+| [x] | `AddItem` | `FUN_14074af50` | 2 | Trading |
+| [x] | `RemoveItem` | `FUN_14074b020` | 1 | Trading |
+| [x] | `SetMoney` | `FUN_14074b0c0` | 2 | Trading |
+| [x] | `UnCommit` | `FUN_14074b160` | 1 | Trading |
 | [x] | `GetTradeItems` | `FUN_14074b8d0` | 2 | Trading |
 | [x] | `GetMyTradeMoney` | `FUN_14074b9c0` | 2 | Trading |
 | [x] | `GetPartnerTradeMoney` | `FUN_14074ba90` | 1 | Trading |
