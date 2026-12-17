@@ -1,5 +1,6 @@
 //! `AbilityBook.GetAbilitiesList` over the Ability Book.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
@@ -337,4 +338,129 @@ fn commit_sends_the_committed_and_staged_amps() {
     units.update(1, |u| u.in_combat = true);
     assert_eq!(ask(&rt, "A.CommitEldanAugmentationSpec()"), "MultiValue([Boolean(false)])");
     assert_eq!(units.pending_amps(), vec![13]);
+}
+
+const BOLT: u32 = 800; // Assault, not in the book, costs 100 credits to train
+const SCAN: u32 = 900; // Path
+
+/// The book of [`runtime`] plus BOLT (tier 0 in every spec) and a path ability, for a registered level 10 player of
+/// class 2 holding `credits`.
+fn activate_runtime(credits: u64) -> (LuaRuntime, Rc<Units>) {
+    use openstar_lua::openstar_wire::RegisterWorldUnit;
+    use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
+    let mut bolt = spell(BOLT, 1, 1, 0);
+    bolt.training_cost = 100;
+    let mut spells = SpellCasts::from_spells([
+        (5001, spell(STRIKE, 1, 1, 0)),
+        (5002, spell(STRIKE, 2, 1, 3)),
+        (5011, spell(STRIKE, 11, 1, 0)),
+        (6001, spell(RECALL, 1, 4, 0)),
+        (8001, bolt),
+        (9001, spell(SCAN, 1, 3, 0)),
+    ]);
+    for (base, tier, id) in [(STRIKE, 1, 5001), (STRIKE, 2, 5002), (STRIKE, 11, 5011), (RECALL, 1, 6001), (BOLT, 1, 8001), (SCAN, 1, 9001)] {
+        spells.add_tier(base, tier, id);
+    }
+    // Class 2: tier 1 at level 5, tier 2 at level 20 behind prerequisite 77 (level 30); class 3 needs level 40.
+    spells.add_spell_level(2, 5001, 5);
+    spells.add_spell_level_with_prerequisite(2, 5002, 20, 77);
+    spells.add_spell_level(3, 5001, 40);
+    let level_30 = PrerequisiteEntry { kind: 1, comparison: 4, object: 0, value: 30 };
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_spells(spells)
+            .with_prerequisites(HashMap::from([(77, PrerequisiteRow { flags: 0, entries: [level_30, Default::default(), Default::default()] })]))
+            .with_prerequisite_failure_texts(HashMap::from([(77, "Reach level 30".to_string())])),
+    );
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+    units.set_player(Some(1));
+    units.update(1, |u| {
+        u.level = 10;
+        u.class_id = 2;
+    });
+    let mut totals = [0u64; 15];
+    totals[0] = credits;
+    units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize { currency_totals: totals, ..Default::default() }));
+    // 0x025E also asks for the key sets.
+    units.drain_requests();
+    units.apply(&AnyMessage::AbilityBook(AbilityBook {
+        entries: [(STRIKE, 2), (RECALL, 0), (BOLT, 0)]
+            .into_iter()
+            .map(|(spell4_base_id, tier)| AbilityBookEntry { spell4_base_id, tier, spec_index: 4 })
+            .collect(),
+    }));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(AbilityBookLib).unwrap();
+    rt.eval("t", "A = require 'AbilityBook'").unwrap();
+    (rt, units)
+}
+
+#[test]
+fn activate_spell_sends_0x017a_or_refuses() {
+    use openstar_lua::openstar_wire::ActivateToggledSpell;
+    let sent = |spell_or_slot_id, activate| vec![ClientRequest::ActivateToggledSpell(ActivateToggledSpell { spell_or_slot_id, activate })];
+    let (rt, units) = activate_runtime(99);
+    // No tier-1 spell, or none of the tags 1, 2, 7: false.
+    assert_eq!(ask(&rt, "A.ActivateSpell(1234, true), A.ActivateSpell(600, true), A.ActivateSpell(600, false)"), "MultiValue([Boolean(false), Boolean(false), Boolean(false)])");
+    // Off: only an ability active in the current spec.
+    assert_eq!(ask(&rt, "A.ActivateSpell(800, false), A.ActivateSpell(800)"), "MultiValue([Boolean(false), Boolean(false)])");
+    assert!(units.drain_requests().is_empty());
+    assert_eq!(ask(&rt, "A.ActivateSpell(500, false)"), "MultiValue([])");
+    assert_eq!(units.drain_requests(), sent(STRIKE, false));
+    // On: only one not active, within the credits (any value but nil and false is on).
+    assert_eq!(ask(&rt, "A.ActivateSpell(500, true), A.ActivateSpell(800, true)"), "MultiValue([Boolean(false), Boolean(false)])");
+    assert!(units.drain_requests().is_empty());
+    let (rt, units) = activate_runtime(100);
+    assert_eq!(ask(&rt, "A.ActivateSpell(800, 0)"), "MultiValue([])");
+    assert_eq!(units.drain_requests(), sent(BOLT, true));
+    // The controlled unit (here the player) in combat: false.
+    units.update(1, |u| u.in_combat = true);
+    assert_eq!(ask(&rt, "A.ActivateSpell(800, true), A.ActivateSpell(500, false)"), "MultiValue([Boolean(false), Boolean(false)])");
+    assert!(units.drain_requests().is_empty());
+    // No player: false.
+    units.set_player(None);
+    assert_eq!(ask(&rt, "A.ActivateSpell(500, false)"), "MultiValue([Boolean(false)])");
+}
+
+#[test]
+fn spell_activate_requirements() {
+    let (rt, units) = activate_runtime(0);
+    let flags = "R.strPrereqFailure, R.bPrereq, R.bLevelReq, R.bTierLevelReq, R.bPathLevelReq";
+    let check = |call: &str| {
+        rt.eval("t", &format!("R = {call}")).unwrap();
+        ask(&rt, flags)
+    };
+    // Tier 1 (and tier 0, which resolves to it): level 5, no prerequisite.
+    let all_met = "MultiValue([Nil, Boolean(true), Boolean(true), Boolean(true), Boolean(true)])";
+    assert_eq!(check("A.CheckSpellActivateRequirements(500, 1)"), all_met);
+    assert_eq!(check("A.CheckSpellActivateRequirements(500, 0)"), all_met);
+    // Tier 2: level 20 and prerequisite 77 (level 30), with its failure text.
+    assert_eq!(
+        check("A.CheckSpellActivateRequirements(500, 2)"),
+        "MultiValue([String(\"Reach level 30\"), Boolean(false), Boolean(false), Boolean(true), Boolean(true)])"
+    );
+    units.update(1, |u| u.level = 30);
+    assert_eq!(check("A.CheckSpellActivateRequirements(500, 2)"), all_met);
+    // Tier index 11 is past the tier level table.
+    assert_eq!(
+        check("A.CheckSpellActivateRequirements(500, 11)"),
+        "MultiValue([Nil, Boolean(true), Boolean(true), Boolean(false), Boolean(true)])"
+    );
+    // No `SpellLevel` row for the class, and a path ability.
+    assert_eq!(check("A.CheckSpellActivateRequirements(800, 1)"), all_met);
+    assert_eq!(check("A.CheckSpellActivateRequirements(900, 1)"), all_met);
+    // Another class's row.
+    units.update(1, |u| u.class_id = 3);
+    assert_eq!(
+        check("A.CheckSpellActivateRequirements(500, 1)"),
+        "MultiValue([Nil, Boolean(true), Boolean(false), Boolean(true), Boolean(true)])"
+    );
+    // Base 0, no spell at the tier, a tier out of range: nil.
+    assert_eq!(
+        ask(&rt, "A.CheckSpellActivateRequirements(0, 1), A.CheckSpellActivateRequirements(500, 3), A.CheckSpellActivateRequirements(500, -1)"),
+        "MultiValue([Nil, Nil, Nil])"
+    );
+    units.set_player(None);
+    assert_eq!(ask(&rt, "A.CheckSpellActivateRequirements(500, 1)"), "MultiValue([Nil])");
 }

@@ -218,7 +218,7 @@ impl Units {
 
     /// `FUN_14047c450(unit)` for the local player: the level of the active path's XP (`FUN_140491d60`), 1 without a
     /// row; 1 for any other unit or without a manager.
-    fn unit_path_level(&self, unit: u32) -> u32 {
+    pub(crate) fn unit_path_level(&self, unit: u32) -> u32 {
         if self.player() != Some(unit) {
             return 1;
         }

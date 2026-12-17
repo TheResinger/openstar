@@ -259,8 +259,8 @@ pub struct SpellCasts {
     /// (`spell4IdToCast`, `thresholdDuration` in ms).
     thresholds: HashMap<u32, Vec<(u32, u32)>>,
     /// `SpellLevel` rows by `classId` (`FUN_140560b20`, `spellMgr + 0x58 + class * 0x10`), in table order:
-    /// (`spell4Id`, `characterLevel`).
-    spell_levels: HashMap<u32, Vec<(u32, u32)>>,
+    /// (`spell4Id`, `characterLevel`, `prerequisiteId`).
+    spell_levels: HashMap<u32, Vec<(u32, u32, u32)>>,
     /// `Spell4ServiceTokenCost.serviceTokenCost` by `spell4Id` (`FUN_1405a4d90`, the first row).
     service_token_costs: HashMap<u32, u32>,
 }
@@ -468,24 +468,36 @@ impl SpellCasts {
         let class = column(tbl, "classId")?;
         let level = column(tbl, "characterLevel")?;
         let spell = column(tbl, "spell4Id")?;
+        let prerequisite = column(tbl, "prerequisiteId")?;
         for r in 0..tbl.row_count {
             let (c, l, s) = (tbl.u32(r, class), tbl.u32(r, level), tbl.u32(r, spell));
             if c < 23 && l < 100 && self.spells.contains_key(&s) {
-                self.spell_levels.entry(c).or_default().push((s, l));
+                self.spell_levels.entry(c).or_default().push((s, l, tbl.u32(r, prerequisite)));
             }
         }
         Ok(())
     }
 
-    /// Adds a `SpellLevel` row.
+    /// Adds a `SpellLevel` row with no prerequisite.
     pub fn add_spell_level(&mut self, class_id: u32, spell4_id: u32, level: u32) {
-        self.spell_levels.entry(class_id).or_default().push((spell4_id, level));
+        self.add_spell_level_with_prerequisite(class_id, spell4_id, level, 0);
+    }
+
+    /// Adds a `SpellLevel` row.
+    pub fn add_spell_level_with_prerequisite(&mut self, class_id: u32, spell4_id: u32, level: u32, prerequisite: u32) {
+        self.spell_levels.entry(class_id).or_default().push((spell4_id, level, prerequisite));
     }
 
     /// `Spell:GetRequiredLevel` (`FUN_1405eb3c0`): the first `SpellLevel.characterLevel` of `class_id` for
     /// `spell4_id`.
     pub fn required_level(&self, class_id: u32, spell4_id: u32) -> Option<u32> {
-        self.spell_levels.get(&class_id)?.iter().find(|&&(s, _)| s == spell4_id).map(|&(_, l)| l)
+        self.spell_level(class_id, spell4_id).map(|(l, _)| l)
+    }
+
+    /// `FUN_1407a1630(class, spell4)`: the first `SpellLevel` row of `class_id` for `spell4_id`, as
+    /// (`characterLevel`, `prerequisiteId`) (entry `+0x08` and `+0x10`).
+    pub fn spell_level(&self, class_id: u32, spell4_id: u32) -> Option<(u32, u32)> {
+        self.spell_levels.get(&class_id)?.iter().find(|&&(s, _, _)| s == spell4_id).map(|&(_, l, p)| (l, p))
     }
 
     /// Reads `Spell4ServiceTokenCost.tbl`; the client's scan stops at the first row for a spell.

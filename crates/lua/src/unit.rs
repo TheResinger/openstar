@@ -498,6 +498,8 @@ pub struct Units {
     pub(crate) entitlements: RefCell<crate::entitlement::Entitlements>,
     /// `Prerequisite.tbl` (`prerequisite`).
     pub(crate) prerequisites: crate::prerequisite::Prerequisites,
+    /// `Prerequisite.localizedTextIdFailure`'s text by prerequisite id, where it is not empty (`prerequisite`).
+    pub(crate) prerequisite_failures: HashMap<u32, String>,
     /// Each class's innate tiers from `Class.tbl` (`innate`).
     pub(crate) class_innates: HashMap<u32, crate::innate::ClassInnate>,
     /// The innate record's current index (`world + 0x6d90` `+0x30`), [`crate::innate::UNSELECTED`] until 0x019F.
@@ -734,6 +736,8 @@ pub enum ClientRequest {
     SetSpec(openstar_wire::SetSpec),
     /// C2S 0x01A2 (`AbilityBook.CommitEldanAugmentationSpec`).
     CommitAmpSpec(openstar_wire::CommitAmpSpec),
+    /// 0x017A, from `AbilityBook.ActivateSpell` (`FUN_140748190`).
+    ActivateToggledSpell(openstar_wire::ActivateToggledSpell),
     /// 0x00B1, from `ActionSetLib.RequestActionSetChanges` (`FUN_1407580e0` -> `FUN_1403bb480`).
     RequestActionSetChanges(openstar_wire::RequestActionSetChanges),
     /// 0x00F0, from `PlayerPathLib.ScientistToggleScanBot` with the scanbot out (`FUN_1405712a0`).
@@ -925,6 +929,7 @@ impl Units {
             account_inventory: RefCell::default(),
             entitlements: RefCell::default(),
             prerequisites: Default::default(),
+            prerequisite_failures: HashMap::new(),
             class_innates: HashMap::new(),
             innate_index: Cell::new(crate::innate::UNSELECTED),
             mounts: Default::default(),

@@ -421,6 +421,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::RespecAmps(m) => net.send(&m),
         ClientRequest::SetSpec(m) => net.send(&m),
         ClientRequest::CommitAmpSpec(m) => net.send(&m),
+        ClientRequest::ActivateToggledSpell(m) => net.send(&m),
         ClientRequest::RequestActionSetChanges(m) => net.send(&m),
         ClientRequest::ScanBotDismiss(m) => net.send(&m),
         ClientRequest::ScanBotSummon(m) => net.send(&m),
