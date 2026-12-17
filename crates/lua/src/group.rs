@@ -23,11 +23,11 @@
 //!
 //! The manager also keeps the invite the player received (0x041F GroupInvited, `mgr + 0x00..+0x18`), which
 //! `GetInvite`, `AcceptInvite` and `DeclineInvite` read, and the join request or referral the player is asked about
-//! (0x0424 GroupJoinRequested, `mgr + 0x20..+0x38`), which `AcceptRequest` and `DenyRequest` answer. A member keeps
-//! its location (0x0467), prime levels (0x0468), phase masks (0x0466) and the member it mentors (0x0427's
-//! `mentor`).
+//! (0x0424 GroupJoinRequested and 0x044F GroupReferral, `mgr + 0x20..+0x38`), which `AcceptRequest` and
+//! `DenyRequest` answer. A member keeps its location (0x0467), prime levels (0x0468), phase masks (0x0466) and the
+//! member it mentors (0x0427's `mentor`).
 //!
-//! Not yet: member flags and stats (0x0437, the rest of 0x0466), referrals (0x044F), the mentoring changes (0x0441),
+//! Not yet: member flags and stats (0x0437, the rest of 0x0466), the mentoring changes (0x0441),
 //! and `PrepareInfractionReportInvite`, which needs the infraction report object no native builds yet.
 
 use mlua::{Lua, Table, Value};
@@ -37,7 +37,7 @@ use openstar_wire::{
     GroupJoinRequest, GroupJoinRequested, GroupJoined, GroupKick, GroupLeaderChanged, GroupLeave, GroupLeft,
     GroupLootRulesChanged, GroupMaxSizeChanged, GroupMember, GroupMemberAdded, GroupMemberInfo,
     GroupMemberMatchPenalties, GroupMemberPlace, GroupMemberPrimeLevels, GroupMemberRemoved, GroupMemberStats,
-    GroupMentorAreaDialogClosed, GroupPromote, GroupReadyCheckStart, GroupReadyCheckStarted, GroupRequestResponse,
+    GroupMentorAreaDialogClosed, GroupPromote, GroupReadyCheckStart, GroupReferral, GroupReadyCheckStarted, GroupRequestResponse,
     GroupRequestResult, GroupSetFlags, GroupSetInstanceDifficulty, GroupSetLootRules, GroupSetMemberFlags,
     GroupSetMemberOrder, GroupSwapMemberOrder, GroupTargetMarkerSet, ItemCharacterIdentity, WString,
 };
@@ -552,6 +552,25 @@ impl Units {
         self.fire("Group_JoinRequest", vec![EventArg::Str(name)]);
     }
 
+    /// 0x044F (`FUN_1406022c0`): stores the referral `{group_id, name, is_join_request = 0}` and fires
+    /// `Group_Referral(nMemberIdx, strName)` (format `"iS"`). The index is `FUN_140605420`'s: the referrer's 0-based
+    /// position in the primary group in [`member_at`]'s order (the player first), or -1 when there is no primary
+    /// group or the referrer is not in it. Neither the handler nor that lookup checks the message's group id.
+    pub(crate) fn group_referral(&self, m: &GroupReferral) {
+        let name = m.name.to_string_lossy();
+        let index = {
+            let mut groups = self.groups.borrow_mut();
+            groups.request = Some(Request { group_id: m.group_id, name: name.clone(), is_join_request: false });
+            let who = (m.referrer.realm_id, m.referrer.character_id);
+            groups.primary.as_ref().map_or(-1, |g| {
+                (0..g.members.len() as i64)
+                    .find(|&n| member_at(g, groups.me, n).is_some_and(|(_, mem, _)| mem.identity == who))
+                    .unwrap_or(-1)
+            })
+        };
+        self.fire("Group_Referral", vec![EventArg::Int(index), EventArg::Str(name)]);
+    }
+
     /// 0x0456 (`FUN_140602240`): `Group_Request_Result(strName, eResult, bIsJoin)`; result 10 forgets the pending
     /// request.
     pub(crate) fn group_request_result(&self, m: &GroupRequestResult) {
@@ -738,12 +757,13 @@ fn target_member(u: &Units, idx: i64) -> Option<(u64, Member)> {
 }
 
 /// `FUN_140601d20(mgr, nMemberIdx - 1, bOn, mask)`: the member's flags with `mask` set or cleared, sent as 0x0408
-/// with the changed bits; nothing is sent (false) without a primary group or the member, or when no bit changes
+/// with the changed bits; nothing is sent (false) without a primary group or the member. It is sent (true) even when
+/// no bit changes, with a changed mask of 0: `FUN_140601d20` has no such check
 /// (`spec/protocol/0x0408-GroupSetMemberFlags.md`). `bOn` is anything but nil and false. For `bReady` (0x800) the
 /// new flags also get `bHasSetReady` (0x4000), as `SetReady` sends them.
 ///
 /// PROVISIONAL: the 0x4000 rule is in `FUN_140601d20` by the reading this was built from; no `GroupLib` native
-/// passes 0x800 (only `/psetready`), and whether the unchanged check sees the 0x4000 bit is not confirmed.
+/// passes 0x800 (only `/psetready`).
 fn set_member_flag(lua: &Lua, idx: &Value, on: &Value, mask: u32) -> bool {
     let Some(u) = units(lua) else { return false };
     let Some((group_id, m)) = target_member(&u, index_arg(idx)) else { return false };
@@ -752,9 +772,6 @@ fn set_member_flag(lua: &Lua, idx: &Value, on: &Value, mask: u32) -> bool {
         flags |= FLAG_HAS_SET_READY;
     }
     let changed = flags ^ m.flags;
-    if changed == 0 {
-        return false;
-    }
     let target = wire_identity(m.identity);
     u.push_request(ClientRequest::GroupSetMemberFlags(GroupSetMemberFlags { group_id, target, flags, changed }));
     true

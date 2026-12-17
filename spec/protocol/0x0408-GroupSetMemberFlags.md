@@ -23,7 +23,7 @@ Requests updating a group member's 32-bit role/permission/ready flag word along 
 | 0 | 64 | u64 | `group_id` | active primary group ID (`+0x00`, `group + 0x48`) `[code]` |
 | 1 | struct | ItemCharacterIdentity | `target` | member `(realm_id, character_id)` (`+0x08..+0x17`, `member + 0x10/+0x18`) `[code]` |
 | 2 | 32 | u32 | `flags` | full requested member flag bitmask (`+0x18`, computed from `*(uint32_t *)(member + 0x08)` with the target bit set/cleared; `SetReady` also sets `bHasSetReady = 0x4000`) `[code]` |
-| 3 | 32 | u32 | `changed_mask` | `old_flags ^ flags` bitmask of modified bits (`+0x1c`; `FUN_140601d20` suppresses sending when `changed_mask == 0`) `[code]` |
+| 3 | 32 | u32 | `changed_mask` | `old_flags ^ flags` bitmask of modified bits (`+0x1c`; `FUN_140601d20` has no check on it and sends even when `changed_mask == 0`, returning 1 whenever the group and member exist) `[code]` |
 
 ### Client senders & flag bits (`0x140c39100`) `[code][table][lua]`
 

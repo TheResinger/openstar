@@ -391,11 +391,14 @@ fn set_role_sends_the_new_flags_and_the_changed_bits() {
     let flags = |target, flags, changed| {
         ClientRequest::GroupSetMemberFlags(GroupSetMemberFlags { group_id: 7, target: who(target), flags, changed })
     };
-    // Index 0 and past the end fail; a bit already as asked sends nothing.
-    let none = "return GroupLib.SetRoleTank(0, true), GroupLib.SetRoleTank(3, true), GroupLib.SetRoleDPS(1, true), \
-                GroupLib.SetRoleHealer(2, false), GroupLib.SetRoleHealer(2)";
-    assert_eq!(eval(&rt, none), "Boolean(false) Boolean(false) Boolean(false) Boolean(false) Boolean(false)");
+    // Index 0 and past the end fail.
+    let none = "return GroupLib.SetRoleTank(0, true), GroupLib.SetRoleTank(3, true)";
+    assert_eq!(eval(&rt, none), "Boolean(false) Boolean(false)");
     assert!(units.drain_requests().is_empty());
+    // A bit already as asked is still sent, with no changed bits.
+    let same = "return GroupLib.SetRoleDPS(1, true), GroupLib.SetRoleHealer(2, false), GroupLib.SetRoleHealer(2)";
+    assert_eq!(eval(&rt, same), "Boolean(true) Boolean(true) Boolean(true)");
+    assert_eq!(units.drain_requests(), [flags(1, 0x82, 0), flags(2, 0, 0), flags(2, 0, 0)]);
     // Anything but nil and false turns the bit on.
     let sent = "return GroupLib.SetRoleTank(2, 0), GroupLib.SetRoleDPS(1, false), GroupLib.SetRoleHealer(1, 'yes')";
     assert_eq!(eval(&rt, sent), "Boolean(true) Boolean(true) Boolean(true)");
@@ -459,7 +462,7 @@ use openstar_lua::player_info::ClassNames;
 use openstar_lua::{ClientRequest, GameInfo, GameLib};
 
 const EVENTS: &str = "'Group_Invited', 'Group_Invite_Result', 'Group_AcceptInvite', 'Group_DeclineInvite', \
-     'HideInstanceGameModeDialog', 'Group_JoinRequest', 'Group_Request_Result', 'Group_Operation_Result'";
+     'HideInstanceGameModeDialog', 'Group_JoinRequest', 'Group_Referral', 'Group_Request_Result', 'Group_Operation_Result'";
 
 /// A runtime whose world 870 is open world (`World.tbl` type 0), 1000 a dungeon (type 2, which the group instance
 /// check refuses) and 2000 a type-3 instance; class 1 has the texts 10 / 11.
@@ -583,6 +586,37 @@ fn join_requests_are_answered_once() {
     assert_eq!(eval(&rt, "return GroupLib.DenyRequest()"), "Boolean(false)");
 }
 
+// 0x044F (FUN_1406022c0): the referral is stored like a join request with is_join_request false, and the event
+// names the referrer by FUN_140605420's 0-based index (the player first), -1 when not in the primary group.
+#[test]
+fn referrals_name_the_referrer_and_are_answered_as_referrals() {
+    use openstar_lua::openstar_wire::GroupReferral;
+    let (rt, units, _) = full_runtime();
+    let referral = |id| {
+        let referrer = ItemCharacterIdentity { realm_id: 1, character_id: id };
+        AnyMessage::GroupReferral(GroupReferral { group_id: 7, referrer, name: WString::from("Eve") })
+    };
+    units.apply(&referral(2));
+    let group = GroupInfo {
+        group_id: 7,
+        max_size: 5,
+        members: vec![member(2, "Bob", 166), member(3, "Cat", 166), member(4, "Dan", 166)],
+        leader: who(2),
+        ..Default::default()
+    };
+    units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: who(3), group }));
+    units.apply(&referral(2));
+    units.apply(&referral(3));
+    units.apply(&referral(4));
+    assert_eq!(
+        log(&rt),
+        r#"String("Group_Referral:-1:Eve Group_Referral:1:Eve Group_Referral:0:Eve Group_Referral:2:Eve")"#
+    );
+    assert_eq!(eval(&rt, "return GroupLib.AcceptRequest(), GroupLib.AcceptRequest()"), "Boolean(true) Boolean(false)");
+    let m = GroupRequestResponse { group_id: 7, accept: true, name: WString::from("Eve"), is_join_request: false };
+    assert_eq!(units.drain_requests(), [ClientRequest::GroupRequestResponse(m)]);
+}
+
 // DisbandGroup (0x140742af0) and Join (0x1407427b0).
 #[test]
 fn disband_and_join() {
@@ -619,7 +653,8 @@ fn member_flag_setters_and_ready() {
     let calls = "return GroupLib.SetKickPermission(2, true), GroupLib.SetInvitePermission(1, false), \
                  GroupLib.SetRaidAssistant(2, 1), GroupLib.SetMainTank(2, true), GroupLib.SetMainAssist(2, true), \
                  GroupLib.SetRoleLocked(2, true), GroupLib.SetCanMark(2, true), GroupLib.SetInvitePermission(1, true)";
-    assert_eq!(eval(&rt, calls), ["Boolean(true)"; 7].join(" ") + " Boolean(false)");
+    // The last asks for a bit the player already has: still sent, with no changed bits.
+    assert_eq!(eval(&rt, calls), ["Boolean(true)"; 8].join(" "));
     let flags = |target, flags, changed| {
         ClientRequest::GroupSetMemberFlags(GroupSetMemberFlags { group_id: 7, target: who(target), flags, changed })
     };
@@ -627,7 +662,8 @@ fn member_flag_setters_and_ready() {
     let sent = units.drain_requests();
     assert_eq!(sent[0], expected[0]);
     assert_eq!(sent[1], flags(1, 0x0, 0x2));
-    assert_eq!(sent[2..], expected[1..]);
+    assert_eq!(sent[2..7], expected[1..]);
+    assert_eq!(sent[7..], [flags(1, 0x2, 0)]);
     // SetReady always sends for the player's own row, with bHasSetReady.
     assert_eq!(eval(&rt, "return GroupLib.SetReady(true), GroupLib.SetReady(false)"), "Boolean(true) Boolean(true)");
     assert_eq!(units.drain_requests(), [flags(1, 0x4802, 0x4800), flags(1, 0x4002, 0x4000)]);
