@@ -36,7 +36,7 @@ pub const EQUIPPED_LOCATION: u16 = 0;
 pub const INVENTORY_LOCATION: u16 = 1;
 
 /// The containers `GetItemFromInventoryLoc` looks in (`FUN_140416080`).
-const LOOKUP_LOCATIONS: [u16; 7] = [0, 1, 2, 10, 5, 8, 9];
+pub(crate) const LOOKUP_LOCATIONS: [u16; 7] = [0, 1, 2, 10, 5, 8, 9];
 
 /// `GameFormula` row whose `dataint01` is added to an item's level for its maximum durability (`FUN_1403b5400`).
 pub const DURABILITY_FORMULA: u32 = 559;

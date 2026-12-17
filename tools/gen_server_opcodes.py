@@ -82,6 +82,7 @@ DONE = {
     0x0153,  # ResetSingleInstance (GameLib.ResetSingleInstance)
     0x00D2,  # CloseInstanceSettings (GameLib.OnClosedInstanceSettings)
     0x0093,  # CancelCommodityOrder (CommodityOrder:Cancel)
+    0x011E,  # MailDelete (MailSystemLib.DeleteMultipleMessages)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive

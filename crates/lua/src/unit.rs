@@ -584,6 +584,8 @@ pub enum ClientRequest {
     MailMarkRead(openstar_wire::MailMarkRead),
     /// 0x0125, from `MailSystemLib.TakeAllAttachmentsFromMultipleMessages` (`FUN_1406b56f0` -> `FUN_14062aa70`).
     MailTakeAll(openstar_wire::MailTakeAll),
+    /// 0x011E, from `MailSystemLib.DeleteMultipleMessages` (`FUN_1406b53a0` -> `FUN_14062ad80`).
+    MailDelete(openstar_wire::MailDelete),
     /// 0x01C3, from `ChatChannel:Send` and the channel slash commands (`FUN_140401e40`; `chat`).
     ChatSend(openstar_wire::ChatSend),
     /// 0x01D4, the same on the Whisper channel (`FUN_140401e40`; `chat`).
