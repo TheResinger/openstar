@@ -105,6 +105,8 @@ const ITEM2_CATEGORY: &str = "ClientData://DB/Item2Category.tbl";
 const ITEM2_FAMILY: &str = "ClientData://DB/Item2Family.tbl";
 const ITEM_SLOT: &str = "ClientData://DB/ItemSlot.tbl";
 const ITEM_RUNE_INSTANCE: &str = "ClientData://DB/ItemRuneInstance.tbl";
+const ITEM_QUALITY: &str = "ClientData://DB/ItemQuality.tbl";
+const ITEM_SPECIAL: &str = "ClientData://DB/ItemSpecial.tbl";
 const ITEM_STAT: &str = "ClientData://DB/ItemStat.tbl";
 const ITEM_BUDGET: &str = "ClientData://DB/ItemBudget.tbl";
 const ITEM_SET: &str = "ClientData://DB/ItemSet.tbl";
@@ -342,6 +344,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 for &id in openstar_lua::matching::QUEUE_RESULT_TEXTS {
+                    ui_texts.insert(id, text(id));
+                }
+                for (_, id) in openstar_lua::runecrafting::RUNE_ERROR_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
                 let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
@@ -3338,6 +3343,8 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "prerequisiteId",
         "requiredItemLevel",
         "itemDisplayId",
+        "itemRuneInstanceId",
+        "itemSpecialId00",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -3363,6 +3370,8 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             prerequisite: t.u32(r, c[18]),
             required_item_level: t.u32(r, c[19]),
             item_display: t.u32(r, c[20]),
+            rune_instance: t.u32(r, c[21]),
+            special: t.u32(r, c[22]),
         })
         .collect()
 }
@@ -3422,6 +3431,48 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
                         item_type: t.u32(r, kind),
                         name_text: t.u32(r, name),
                         flavor_text: t.u32(r, flavor),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    // The rune slot counts and runecrafting costs (`FUN_14040efb0`, `FUN_140513cc0`, `openstar_lua::runecrafting`).
+    if let Some(t) = table(fs, ITEM_QUALITY) {
+        let cols = ["ID", "runeCostMultiplier", "defaultRunes", "maxRunes"];
+        if let Some([id, cost, default, max]) = columns(&t, ITEM_QUALITY, cols) {
+            data.qualities = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::item::QualityRow {
+                        rune_cost_multiplier: t.f32(r, cost),
+                        default_runes: t.u32(r, default),
+                        max_runes: t.u32(r, max),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_RUNE_INSTANCE) {
+        if let Some([id, count, max]) = columns(&t, ITEM_RUNE_INSTANCE, ["ID", "definedSocketCount", "socketCountMax"]) {
+            data.rune_instances = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::item::RuneInstanceRow {
+                        defined_socket_count: t.u32(r, count),
+                        socket_count_max: t.u32(r, max),
+                    };
+                    (t.u32(r, id), row)
+                })
+                .collect();
+        }
+    }
+    if let Some(t) = table(fs, ITEM_SPECIAL) {
+        if let Some([id, equip, activate]) = columns(&t, ITEM_SPECIAL, ["ID", "spell4IdOnEquip", "spell4IdOnActivate"]) {
+            data.specials = (0..t.row_count)
+                .map(|r| {
+                    let row = openstar_lua::item::ItemSpecialRow {
+                        spell_on_activate: t.u32(r, activate),
+                        spell_on_equip: t.u32(r, equip),
                     };
                     (t.u32(r, id), row)
                 })

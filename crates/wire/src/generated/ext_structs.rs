@@ -1009,7 +1009,7 @@ pub struct ItemAuctionRecord {
     /// per-instance stat/special roll (`+0x50`, low 56 bits + top 8 bits unpacked in `FUN_1406a1530`, same as `ItemRecord.unknown_28`)
     /// Wire: 64 bits.
     pub random_stat_data: u64,
-    /// packed rune socket layout (`+0x58`, bits `0..2`, `3..5`, bit `6`, and `8 x 3`b socket types `7..30`, same as `ItemRecord.unknown_30`)
+    /// packed rune socket layout (`+0x58`, bits `0..2`, `3..5`, bit `6`, and `8 x 3`b socket types `7..30`, same as `ItemRecord.rune_layout`)
     /// Wire: 32 bits.
     pub rune_socket_types: u32,
     /// packed dyes (`+0x60`, 4-bit mask + `3 x 10`b dye IDs, same as `ItemRecord.unknown_38`)
