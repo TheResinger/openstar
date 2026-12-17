@@ -549,3 +549,12 @@ fn complete_craft_needs_a_craft_and_a_station() {
     // A craft runs, but no crafting station is in range.
     assert_eq!(eval(&rt, "return CraftingLib.CompleteCraft()"), "MultiValue([Boolean(false)])");
 }
+
+#[test]
+fn the_preview_is_the_output_item_short_of_a_circuit_board() {
+    let (_units, rt) = power_core_setup();
+    assert_eq!(eval(&rt, &format!("return CraftingLib.GetPreviewInfo({ROOT}):GetName()")), "MultiValue([String(\"Soup\")])");
+    // A circuit board's stat simulation is not built: nil, as when it fails.
+    assert_eq!(eval(&rt, &format!("return CraftingLib.GetPreviewInfo({BOARD})")), "MultiValue([Nil])");
+    assert_eq!(eval(&rt, "return CraftingLib.GetPreviewInfo(999)"), "MultiValue([Nil])");
+}

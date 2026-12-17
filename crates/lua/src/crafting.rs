@@ -42,6 +42,8 @@
 //! - The schematic argument of these (`FUN_1405925d0`) is an id or the `Game.ItemData` of a one-use schematic.
 //! - `GetAvailableProperties(schematic)` (`FUN_14059c210`): a circuit board's crafting groups and their properties.
 //! - `CompleteCraft(tSocketInfo)` (`FUN_14059bb60`): false short of a crafting station, like `CraftItem`.
+//! - `GetPreviewInfo(schematic, tSocketInfo)` (`FUN_14059ada0`): the output's `Game.ItemData`; nil for a circuit
+//!   board, whose stat simulation is not built.
 //! - `CraftItem(id, itemCatalyst, nCount)` (`FUN_14059bb20` -> `FUN_1405a1970`): returns nothing and fires
 //!   `CraftingInterrupted` when the craft cannot start; the station check always fails here (see `at_station`),
 //!   so it never sends.
@@ -190,6 +192,10 @@ impl ApiModule for CraftingLib {
             lua.create_function(|lua, args: MultiValue| available_properties(lua, schematic_arg(lua, args.front())?))?,
         )?;
         t.set("CompleteCraft", lua.create_function(|lua, _: MultiValue| Ok(complete_craft(lua)))?)?;
+        t.set(
+            "GetPreviewInfo",
+            lua.create_function(|lua, args: MultiValue| preview_info(lua, schematic_arg(lua, args.front())?))?,
+        )?;
         t.set(
             "CraftItem",
             lua.create_function(|lua, args: MultiValue| {
@@ -673,6 +679,25 @@ fn complete_craft(lua: &Lua) -> bool {
     }
     // Past the station the client casts spell 70386 and sends 0x0850 / 0x084F (not built).
     false
+}
+
+/// `FUN_14059ada0`: `CraftingLib.GetPreviewInfo(schematic, tSocketInfo)`. Nil unless the schematic has a row and its
+/// output item exists; for a tradeskill without `flags & 4` (or without a `Tradeskill.tbl` row) a `Game.ItemData` of
+/// the output item (`FUN_140415bb0` over a copy of its record). A circuit board's preview applies the socket choices
+/// (`FUN_14059d660`, argument 2) and the current craft's state through the stat budget (`FUN_1405918a0`,
+/// `FUN_140412570`), nil when that fails. **Not built**: that simulation, so a circuit board gives nil here (the
+/// stock `Crafting` addon then shows the schematic's `itemOutput`).
+fn preview_info(lua: &Lua, id: u32) -> mlua::Result<Option<LuaItem>> {
+    let Some(u) = units(lua) else { return Ok(None) };
+    let tables = u.tradeskill_tables();
+    let Some(row) = tables.schematics.get(&id) else { return Ok(None) };
+    if !item_exists(lua, row.output) {
+        return Ok(None);
+    }
+    if tables.tradeskills.get(&row.tradeskill).is_some_and(|t| t.flags & TRADESKILL_CIRCUIT != 0) {
+        return Ok(None);
+    }
+    Ok(Some(LuaItem::Data(row.output)))
 }
 
 /// `FUN_14059c210`: `CraftingLib.GetAvailableProperties(schematic)`, the current craft's schematic for 0. Nil unless

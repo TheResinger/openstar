@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 781 of 1006 library natives built; 650 of the 730 the stock addons name.
+**Coverage:** 782 of 1006 library natives built; 651 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -23,7 +23,6 @@ The unbuilt natives the stock addons name most often.
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
 | `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
-| `CraftingLib.GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
 | `HousingLib.GetDecorCatalogList` | `FUN_140735880` | 2 | Housing |
 | `HousingLib.GetVendorList` | `FUN_1407333a0` | 2 | Housing |
 | `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
@@ -70,6 +69,7 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.GetReservedCommunityPlotIndex` | `FUN_140737470` | 1 | Housing |
 | `HousingLib.NeighborEvict` | `FUN_140735fb0` | 1 | ContextMenuPlayer |
 | `HousingLib.NeighborInviteAccept` | `FUN_140736050` | 1 | NeighborList |
+| `HousingLib.NeighborInviteDecline` | `FUN_140736080` | 1 | NeighborList |
 
 ---
 
@@ -465,7 +465,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetUnlockItemCount` | `FUN_140763690` | 7 | Costumes |
 | [ ] | `GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 
-### CraftingLib  (27/39 built)
+### CraftingLib  (28/39 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -488,7 +488,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
 | [x] | `GetAvailablePowerCores` | `FUN_14059c630` | 5 | Crafting, Tradeskills |
 | [x] | `CraftItem` | `FUN_14059bb20` | 5 | Crafting, CraftingGrid, MasterCraftsman, Runecrafting, Tradeskills |
-| [ ] | `GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
+| [x] | `GetPreviewInfo` | `FUN_14059ada0` | 2 | Crafting |
 | [x] | `GetCurrentCraft` | `FUN_14059b2f0` | 29 | Crafting, CraftingGrid, CraftingResume, CraftingSummaryScreen, MasterCraftsman, TradeskillTrainer, +1 |
 | [ ] | `AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
 | [x] | `CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
