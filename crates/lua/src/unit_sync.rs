@@ -248,6 +248,7 @@ impl Units {
             AnyMessage::StanceChanged(m) => self.stance_changed(m.stance_index),
             AnyMessage::PendingWorldRemovalWarning(m) => self.pending_world_removal(m),
             AnyMessage::InstanceSettingsDialog(m) => self.instance_settings_dialog(m),
+            AnyMessage::OwnedCommodityOrders(m) => self.owned_commodity_orders(&m.orders),
             AnyMessage::InstanceResetSingleResult(m) => self.instance_reset_result(m.succeeded),
             AnyMessage::InstanceResetError(_) => self.instance_reset_result(false),
             AnyMessage::CancelPendingWorldRemoval0687(_) | AnyMessage::CancelPendingWorldRemoval0688(_) => {

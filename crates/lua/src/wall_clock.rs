@@ -76,6 +76,41 @@ pub fn civil_from_filetime(ft: u64) -> Option<CivilTime> {
     })
 }
 
+/// A `Time` (`FUN_140184510`): a `FILETIME`. `__eq` / `__lt` (`FUN_140184850` / `FUN_1401848d0`) compare it as an
+/// unsigned number; `__tostring` (`FUN_1401846b0`) is the local date and time in the user's locale
+/// (`FileTimeToLocalFileTime`, `GetDateFormatW` + " " + `GetTimeFormatW`).
+/// **PROVISIONAL:** the string is the UTC time, the date as `M/D/YYYY` (the en-US short date) and the time through
+/// the host's [`WallClock::format_time`] (`H:MM:SS` without a clock); the host's time zone is not applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaTime(pub u64);
+
+impl mlua::UserData for LuaTime {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+        fn time_of(v: &mlua::Value) -> Option<u64> {
+            match v {
+                mlua::Value::UserData(ud) => ud.borrow::<LuaTime>().ok().map(|t| t.0),
+                _ => None,
+            }
+        }
+        m.add_meta_function(mlua::MetaMethod::Eq, |_, (a, b): (mlua::Value, mlua::Value)| {
+            Ok(matches!((time_of(&a), time_of(&b)), (Some(a), Some(b)) if a == b))
+        });
+        m.add_meta_function(mlua::MetaMethod::Lt, |_, (a, b): (mlua::Value, mlua::Value)| {
+            Ok(matches!((time_of(&a), time_of(&b)), (Some(a), Some(b)) if a < b))
+        });
+        m.add_meta_method(mlua::MetaMethod::ToString, |lua, this, ()| {
+            let Some(t) = civil_from_filetime(this.0) else {
+                return Err(mlua::Error::runtime("Could not convert time to a SDateTime"));
+            };
+            let clock = crate::unit::units(lua).and_then(|u| u.wall_clock.borrow().clone());
+            let time = clock.and_then(|c| c.format_time(&t)).unwrap_or_else(|| {
+                format!("{}:{:02}:{:02}", t.hour, t.minute, t.second)
+            });
+            Ok(format!("{}/{}/{} {time}", t.month, t.day, t.year))
+        });
+    }
+}
+
 impl crate::unit::Units {
     /// Gives the store the host's wall clock, which the path manager's last change (0x06BC, `mgr + 0x30`) is
     /// timed by.

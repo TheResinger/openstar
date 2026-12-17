@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 773 of 1006 library natives built; 642 of the 730 the stock addons name.
+**Coverage:** 775 of 1006 library natives built; 644 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -24,8 +24,6 @@ The unbuilt natives the stock addons name most often.
 | `AchievementsLib.GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `Apollo.SetNavTextAnchor` | `FUN_14011be80` | 2 | ToolTips |
-| `CommodityOrder.newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
-| `CommodityOrder.newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
 | `CostumesLib.GetActiveMannequinCostume` | `FUN_140763b90` | 2 | Costumes |
 | `CraftingLib.CompleteCraft` | `FUN_14059bb60` | 2 | Crafting, CraftingGrid |
 | `CraftingLib.GetAvailableProperties` | `FUN_14059c210` | 2 | Crafting |
@@ -70,6 +68,8 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.CanRevokeCommunityPlotReservations` | `FUN_140737940` | 1 | Housing |
 | `HousingLib.CanSetCommunityPrivacyLevel` | `FUN_140737800` | 1 | Housing |
 | `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
+| `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
+| `HousingLib.GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
 
 ---
 
@@ -399,13 +399,13 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140741dd0` |  |  |
 
-### CommodityOrder  (1/3 built)
+### CommodityOrder  (3/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406a00b0` |  |  |
-| [ ] | `newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
-| [ ] | `newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
+| [x] | `newBuyOrder` | `FUN_1406a0a30` | 2 | MarketplaceCommodity |
+| [x] | `newSellOrder` | `FUN_1406a0a40` | 2 | MarketplaceCommodity |
 
 ### CommunicatorLib  (11/11 built)
 

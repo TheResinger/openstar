@@ -710,6 +710,8 @@ pub enum ClientRequest {
     FriendshipSetPublicDisplayName(openstar_wire::FriendshipSetPublicDisplayName),
     /// 0x039D, from `FriendshipLib.SetFriendPrivateData` (`FUN_14070ef80` -> `FUN_1405df990`).
     FriendshipAccountSetPrivateData(openstar_wire::FriendshipAccountSetPrivateData),
+    /// 0x0093, from `CommodityOrder:Cancel` (`FUN_1406a1270`).
+    CancelCommodityOrder(openstar_wire::CancelCommodityOrder),
     /// 0x0163, from `GameLib.SetInstanceSettings` (`FUN_140701650`).
     SelectInstanceSettings(openstar_wire::SelectInstanceSettings),
     /// 0x0153, from `GameLib.ResetSingleInstance` (`FUN_1407017d0`).

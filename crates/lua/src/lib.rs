@@ -69,6 +69,7 @@ pub mod character_title;
 pub mod csi;
 pub mod marketplace;
 pub mod friendship;
+pub mod commodity_order;
 pub mod incident_report;
 pub mod communicator;
 pub mod customer_survey;

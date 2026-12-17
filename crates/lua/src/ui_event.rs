@@ -66,6 +66,8 @@ pub enum EventArg {
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
     List(Vec<EventArg>),
+    /// A `Game.CommodityOrder` over its own copy of the record.
+    CommodityOrder(Box<openstar_wire::CommodityOrderRecord>),
 }
 
 impl EventArg {
@@ -107,6 +109,7 @@ impl EventArg {
             EventArg::SoldierEvent(id) => {
                 Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)
             }
+            EventArg::CommodityOrder(o) => crate::commodity_order::order_value(lua, *o)?,
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;
                 for (k, v) in fields {
