@@ -1139,6 +1139,15 @@ impl Arb for CostumeItemUnlockBatchResult {
     }
 }
 
+impl Arb for CancelCREDDOrder {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unknown_0 = g.uint(14) as u16;
+        let f_unknown_8 = g.uint(64);
+        let f_order_id = g.uint(64);
+        Self { unknown_0: f_unknown_0, unknown_8: f_unknown_8, order_id: f_order_id }
+    }
+}
+
 impl Arb for RequestCREDDExchangeInfo {
     fn arb(g: &mut Gen) -> Self {
         let _ = g;

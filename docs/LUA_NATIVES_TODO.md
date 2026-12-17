@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 854 of 1006 library natives built; 723 of the 730 the stock addons name.
+**Coverage:** 858 of 1006 library natives built; 725 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -20,11 +20,9 @@ The unbuilt natives the stock addons name most often.
 
 | Native | Client | Uses | Addons |
 |---|---|---|---|
-| `AlienFxLib.SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 | `HousingLib.PreviewCrateDecor` | `FUN_140732d70` | 2 | Housing |
 | `HousingLib.PreviewVendorDecor` | `FUN_140731eb0` | 2 | Housing |
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
-| `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
 
@@ -130,7 +128,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `RequestActionSetChanges` | `FUN_1407580e0` | 2 | Abilities, PathFrame |
 | [x] | `GetCurrentActionSet` | `FUN_140758510` | 3 | Abilities, PathFrame |
 
-### AlienFxLib  (2/11 built)
+### AlienFxLib  (3/11 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -144,7 +142,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetLightLocation` | `FUN_1404e9a00` |  |  |
 | [ ] | `GetLightColor` | `FUN_1404e9c70` |  |  |
 | [ ] | `SetLightColor` | `FUN_1404e9dd0` |  |  |
-| [ ] | `SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
+| [x] | `SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 
 ### Apollo  (48/70 built)
 
@@ -235,21 +233,21 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `GetAttributeMilestoneInfo` | `FUN_140758ce0` |  |  |
 
-### CREDDExchangeLib  (2/3 built)
+### CREDDExchangeLib  (3/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `RequestExchangeInfo` | `FUN_1407123c0` | 5 | MarketplaceCREDD, MarketplaceListings |
-| [ ] | `CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
+| [x] | `CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
 | [x] | `GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
 
-### CREDDExchangeOrder  (1/3 built)
+### CREDDExchangeOrder  (3/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `is` | `FUN_1406f2430` |  |  |
-| [ ] | `newBuyOrder` | `FUN_1406f1e00` |  |  |
-| [ ] | `newSellOrder` | `FUN_1406f1e50` |  |  |
+| [x] | `newBuyOrder` | `FUN_1406f1e00` |  |  |
+| [x] | `newSellOrder` | `FUN_1406f1e50` |  |  |
 
 ### CSIsLib  (7/7 built)
 

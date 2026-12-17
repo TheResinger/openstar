@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 79 implemented, 4 partial, 303 to do (of 386 client → server opcodes; 334 have a spec file).
+**Coverage:** 80 implemented, 4 partial, 302 to do (of 386 client → server opcodes; 334 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -411,7 +411,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](../spec/protocol/0x0571-SetCurrentInputKeySet.md) |
 | [ ] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
 
-## Not yet specified  (0/49 done)
+## Not yet specified  (1/49 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -435,7 +435,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x01C4` | - | `BOTH` | `unreversed` | [`_STRUCTS.md`](../spec/protocol/_STRUCTS.md) |
 | [ ] | `0x0253` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x0265` | - | `C2S` | `unreversed` | - |
-| [ ] | `0x0267` | - | `C2S` | `unreversed` | - |
+| [x] | `0x0267` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x026B` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x038F` | - | `BOTH` | `unreversed` | - |
 | [ ] | `0x03E8` | - | `C2S` | `unreversed` | - |

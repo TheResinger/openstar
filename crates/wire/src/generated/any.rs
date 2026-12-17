@@ -735,6 +735,7 @@ pub enum AnyMessage {
     CommunityRenameResult(CommunityRenameResult),
     ContractGoodQualityChanged(ContractGoodQualityChanged),
     CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult),
+    CancelCREDDOrder(CancelCREDDOrder),
     RequestCREDDExchangeInfo(RequestCREDDExchangeInfo),
     CustomerSurveyRequest(CustomerSurveyRequest),
     CustomerSurveySendResult(CustomerSurveySendResult),
@@ -1692,6 +1693,7 @@ impl AnyMessage {
             CommunityRenameResult::OPCODE => Self::CommunityRenameResult(CommunityRenameResult::decode(&mut r)?),
             ContractGoodQualityChanged::OPCODE => Self::ContractGoodQualityChanged(ContractGoodQualityChanged::decode(&mut r)?),
             CostumeItemUnlockBatchResult::OPCODE => Self::CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult::decode(&mut r)?),
+            CancelCREDDOrder::OPCODE => Self::CancelCREDDOrder(CancelCREDDOrder::decode(&mut r)?),
             RequestCREDDExchangeInfo::OPCODE => Self::RequestCREDDExchangeInfo(RequestCREDDExchangeInfo::decode(&mut r)?),
             CustomerSurveyRequest::OPCODE => Self::CustomerSurveyRequest(CustomerSurveyRequest::decode(&mut r)?),
             CustomerSurveySendResult::OPCODE => Self::CustomerSurveySendResult(CustomerSurveySendResult::decode(&mut r)?),
@@ -2650,6 +2652,7 @@ impl AnyMessage {
             Self::CommunityRenameResult(_) => CommunityRenameResult::OPCODE,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::OPCODE,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::OPCODE,
+            Self::CancelCREDDOrder(_) => CancelCREDDOrder::OPCODE,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::OPCODE,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::OPCODE,
             Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::OPCODE,
@@ -3605,6 +3608,7 @@ impl AnyMessage {
             Self::CommunityRenameResult(_) => CommunityRenameResult::NAME,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::NAME,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::NAME,
+            Self::CancelCREDDOrder(_) => CancelCREDDOrder::NAME,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::NAME,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::NAME,
             Self::CustomerSurveySendResult(_) => CustomerSurveySendResult::NAME,
@@ -4561,6 +4565,7 @@ impl AnyMessage {
             Self::CommunityRenameResult(m) => m.encode(&mut w)?,
             Self::ContractGoodQualityChanged(m) => m.encode(&mut w)?,
             Self::CostumeItemUnlockBatchResult(m) => m.encode(&mut w)?,
+            Self::CancelCREDDOrder(m) => m.encode(&mut w)?,
             Self::RequestCREDDExchangeInfo(m) => m.encode(&mut w)?,
             Self::CustomerSurveyRequest(m) => m.encode(&mut w)?,
             Self::CustomerSurveySendResult(m) => m.encode(&mut w)?,
@@ -9137,6 +9142,12 @@ impl From<ContractGoodQualityChanged> for AnyMessage {
 impl From<CostumeItemUnlockBatchResult> for AnyMessage {
     fn from(m: CostumeItemUnlockBatchResult) -> Self {
         Self::CostumeItemUnlockBatchResult(m)
+    }
+}
+
+impl From<CancelCREDDOrder> for AnyMessage {
+    fn from(m: CancelCREDDOrder) -> Self {
+        Self::CancelCREDDOrder(m)
     }
 }
 

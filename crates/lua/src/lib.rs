@@ -187,7 +187,7 @@ pub use storefront::StorefrontLib;
 pub use ability_book::AbilityBookLib;
 pub use action_set::ActionSetLib;
 pub use challenge::{ChallengesLib, ChallengesTypeLib};
-pub use credd::CreddExchangeLib;
+pub use credd::{CreddExchangeLib, CreddOrder, LuaCreddOrder};
 pub use contracts::ContractsLib;
 pub use crafting::CraftingLib;
 pub use datacube::DatacubeLib;

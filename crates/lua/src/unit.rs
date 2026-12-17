@@ -299,8 +299,8 @@ pub struct Units {
     pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
     /// `GameLib.ReplayLevelUp`'s send limit (statics at `DAT_140dc4c28..`), made on its first use.
     pub(crate) level_up_replay_limit: Cell<Option<crate::reward_rotation::SendLimit>>,
-    /// `CREDDExchangeLib.GetCREDDHistory`'s send limit (the exchange manager's `+0x16c`).
-    pub(crate) credd_history_limit: Cell<Option<crate::reward_rotation::SendLimit>>,
+    /// The C.R.E.D.D. exchange manager's send limit (`+0x16c`), shared by `GetCREDDHistory` and `CancelOrder`.
+    pub(crate) credd_send_limit: Cell<Option<crate::reward_rotation::SendLimit>>,
     /// The frame rate `GameLib.GetFrameRate` reads, as the host measures it.
     pub(crate) frame_rate: Cell<f32>,
     /// The reward rotation manager's send limits per content type (`DAT_140c65c20 + 0x150`).
@@ -666,6 +666,8 @@ pub enum ClientRequest {
     PlayerLevelUpBroadcast(openstar_wire::PlayerLevelUpBroadcastRequest),
     /// 0x03E7, from `CREDDExchangeLib.GetCREDDHistory` (`FUN_140712490`).
     RequestCreddHistory(openstar_wire::RequestCREDDHistory),
+    /// 0x0267, from `CREDDExchangeLib.CancelOrder` (`FUN_140712400`).
+    CancelCreddOrder(openstar_wire::CancelCREDDOrder),
     /// 0x0416, from `GroupLib.Invite` (`FUN_140742950`).
     GroupInvite(openstar_wire::GroupInvite),
     /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
@@ -888,7 +890,7 @@ impl Units {
             level_up_unlock_types: None,
             level_up_state: RefCell::default(),
             level_up_replay_limit: Cell::new(None),
-            credd_history_limit: Cell::new(None),
+            credd_send_limit: Cell::new(None),
             frame_rate: Cell::new(0.0),
             reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
             reward_rotation_tables: Default::default(),

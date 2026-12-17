@@ -2421,6 +2421,48 @@ impl Message for CostumeItemUnlockBatchResult {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0267 CancelCREDDOrder (C2S).
+///
+/// Spec: `spec/protocol/0x0267-CancelCREDDOrder.md` (status derived).
+///
+/// Client functions: write `FUN_1400919b0`; sender `FUN_140712400 (CREDDExchangeLib.CancelOrder)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CancelCREDDOrder {
+    /// `+0x00`, written by `FUN_140085170` with the next field; `CancelOrder` always sends 0. The same `(14, 64)` pair codec carries `ChatChannelId` and the character identity (`realm_id`, `character_id`) elsewhere `[unproven]`
+    /// Wire: 14 bits.
+    pub unknown_0: u16,
+    /// `+0x08`; `CancelOrder` always sends 0 `[unproven]`
+    /// Wire: 64 bits.
+    pub unknown_8: u64,
+    /// `+0x10`: the order's 64-bit id, `*(u64 *)(order + 8)` of the `Game.CREDDExchangeOrder` userdata's object
+    /// Wire: 64 bits.
+    pub order_id: u64,
+}
+
+impl Wire for CancelCREDDOrder {
+    const MIN_BITS: usize = 14 + 64 + 64;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.unknown_0 as u64, 14, "CancelCREDDOrder.unknown_0")?;
+        w.put(self.unknown_8, 64);
+        w.put(self.order_id, 64);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_unknown_0 = r.read_bits(14)? as u16;
+        let f_unknown_8 = r.read_bits(64)?;
+        let f_order_id = r.read_bits(64)?;
+        Ok(Self { unknown_0: f_unknown_0, unknown_8: f_unknown_8, order_id: f_order_id })
+    }
+}
+
+impl Message for CancelCREDDOrder {
+    const OPCODE: u16 = 0x0267;
+    const NAME: &'static str = "CancelCREDDOrder";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x0269 RequestCREDDExchangeInfo (C2S).
 ///
 /// Spec: `spec/protocol/0x0269-RequestCREDDExchangeInfo.md` (status derived).

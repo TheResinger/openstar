@@ -586,6 +586,11 @@ fn roundtrip_0258_costume_item_unlock_batch_result() {
 }
 
 #[test]
+fn roundtrip_0267_cancel_c_r_e_d_d_order() {
+    roundtrip::<CancelCREDDOrder>();
+}
+
+#[test]
 fn roundtrip_0269_request_c_r_e_d_d_exchange_info() {
     roundtrip::<RequestCREDDExchangeInfo>();
 }

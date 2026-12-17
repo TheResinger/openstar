@@ -88,6 +88,7 @@ DONE = {
     0x010C,  # ShowGuildHolomark (GameLib.ShowGuildHolomark)
     0x07A5,  # PlayerLevelUpBroadcastRequest (GameLib.ReplayLevelUp)
     0x03E7,  # RequestCREDDHistory (CREDDExchangeLib.GetCREDDHistory)
+    0x0267,  # CancelCREDDOrder (CREDDExchangeLib.CancelOrder)
     0x052E,  # RequestReturnHome (HousingLib.RequestTakeMeHome)
     0x0513,  # AnswerNeighborInvite (HousingLib.NeighborInviteAccept / NeighborInviteDecline)
     0x0515,  # EvictHousingNeighbor (HousingLib.NeighborEvict)
