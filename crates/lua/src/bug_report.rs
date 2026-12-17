@@ -13,10 +13,16 @@
 //! `PlayerTicket_GetSubtype(id)` (`FUN_14050e4b0`) gives nothing for a missing or 0 `id`, else the
 //! `TicketSubCategory.tbl` rows whose `ticketCategoryId` is `id` and that have a text, numbered from 1, the same
 //! way. **PROVISIONAL:** a row "has a text" when its text is not empty.
+//!
+//! `GameLib.ReportBug(nCategory, unitTarget, nContextId, strDescription)` (`FUN_140700340`) sends 0x0830 ReportBug
+//! (`spec/protocol/0x0830-ReportBug.md`) on every call, with no checks and no event, and returns nothing: argument 1
+//! an integer when not nil (`FUN_140056d60`), truncated to 16 bits, else 0; argument 2 the unit id of a `Game.Unit`
+//! (`FUN_1406622c0`), 0 for anything else; argument 3 an integer when not nil, else 0; argument 4 a string
+//! (`FUN_140056bb0`: numbers as Lua formats them, "" for anything else).
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
 /// A `BugCategory.tbl` row that `BugSubcategory.tbl` names, with its subcategories.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -86,8 +92,43 @@ pub(crate) fn ticket_subcategories(lua: &Lua, category: Option<f64>) -> mlua::Re
     mlua::IntoLuaMulti::into_lua_multi(out, lua)
 }
 
-/// Adds `GetErrorCategories` to `GameLib`.
+/// `FUN_140056d60` on an argument the client reads only when it is not nil: a number (or numeric string) as an
+/// integer, an error for anything else; 0 for nil.
+fn opt_integer(v: &Value, arg: usize) -> mlua::Result<i64> {
+    match v {
+        Value::Nil => Ok(0),
+        v => crate::chat::check_integer(v, arg, "ReportBug"),
+    }
+}
+
+/// `FUN_140700340`: `GameLib.ReportBug` (module docs).
+fn report_bug(lua: &Lua, (category, unit, context, text): (Value, Value, Value, Value)) -> mlua::Result<()> {
+    let category_id = opt_integer(&category, 1)? as u16;
+    let target_unit_id = match &unit {
+        Value::UserData(ud) => ud.borrow::<LuaUnit>().map_or(0, |u| u.0),
+        _ => 0,
+    };
+    let context_id = opt_integer(&context, 3)? as u32;
+    let description = match text {
+        Value::String(s) => s.to_string_lossy(),
+        v @ (Value::Integer(_) | Value::Number(_)) => {
+            lua.coerce_string(v)?.map(|s| s.to_string_lossy()).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    let Some(u) = units(lua) else { return Ok(()) };
+    u.push_request(ClientRequest::ReportBug(openstar_wire::ReportBug {
+        category_id,
+        target_unit_id,
+        context_id,
+        description: openstar_wire::WString::from(description.as_str()),
+    }));
+    Ok(())
+}
+
+/// Adds `GetErrorCategories` and `ReportBug` to `GameLib`.
 pub(crate) fn add_bug_report_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set("ReportBug", lua.create_function(report_bug)?)?;
     t.set(
         "GetErrorCategories",
         lua.create_function(|lua, ()| {

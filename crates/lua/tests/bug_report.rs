@@ -1,5 +1,5 @@
-//! `GameLib.GetErrorCategories` (`FUN_1406ffbf0`) and the `PlayerTicket_*` globals (`FUN_14050e160`,
-//! `FUN_14050e4b0`).
+//! `GameLib.GetErrorCategories` (`FUN_1406ffbf0`), `GameLib.ReportBug` (`FUN_140700340`) and the `PlayerTicket_*`
+//! globals (`FUN_14050e160`, `FUN_14050e4b0`).
 
 use std::rc::Rc;
 
@@ -60,4 +60,39 @@ fn ticket_categories_and_their_subtypes() {
         ["Integer(2)", "Integer(1)", "Integer(6)", "String(\"Billing\")"]
     );
     assert_eq!(eval("return select('#', PlayerTicket_GetSubtype(0))"), ["Integer(0)"]);
+}
+
+/// `GameLib.ReportBug` sends 0x0830 on every call: the category truncated to 16 bits, a unit's id (0 for anything
+/// else), the context id (0 when nil) and the description.
+#[test]
+fn report_bug_sends_0x0830() {
+    use openstar_lua::openstar_wire::ReportBug;
+    use openstar_lua::ClientRequest;
+
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval(
+        "t",
+        "local G = require('GameLib') \
+         G.ReportBug(0x10005, 'not a unit', 42, 'falls through the floor') \
+         G.ReportBug(nil, nil, nil, 12) \
+         G.ReportBug('3', nil, nil, {})",
+    )
+    .unwrap();
+    let report = |category_id, context_id, text: &str| {
+        ClientRequest::ReportBug(ReportBug {
+            category_id,
+            target_unit_id: 0,
+            context_id,
+            description: text.into(),
+        })
+    };
+    assert_eq!(
+        units.drain_requests(),
+        [report(5, 42, "falls through the floor"), report(0, 0, "12"), report(3, 0, "")]
+    );
+    // A non-number category is an argument error.
+    assert!(rt.eval("t", "require('GameLib').ReportBug({})").is_err());
 }

@@ -328,6 +328,8 @@ pub struct Units {
     pub(crate) ticket_tables: crate::bug_report::TicketTables,
     /// `GetTutorialLayouts`'s rows (`tutorial`).
     pub(crate) tutorial_layouts: Vec<crate::tutorial::TutorialLayout>,
+    /// `TutorialAnchor.tbl` by `ID` (`tutorial`).
+    pub(crate) tutorial_anchors: std::collections::HashMap<u32, crate::tutorial::TutorialAnchor>,
     /// The tutorial manager's tutorials (`DAT_140c658d8 + 0x08`) by id (`tutorial`).
     pub(crate) tutorials: std::collections::BTreeMap<u32, crate::tutorial::Tutorial>,
     /// The tutorial sound playing (`DAT_140c658d8 + 0x60`): its `soundEventId` (`tutorial`).
@@ -777,6 +779,8 @@ pub enum ClientRequest {
     QuestRetry(openstar_wire::QuestRetry),
     /// 0x035D, from `DialogResponse:Select` on a QuestComplete response (`FUN_140557000`).
     QuestComplete(openstar_wire::QuestComplete),
+    /// 0x0830, from `GameLib.ReportBug` (`FUN_140700340`).
+    ReportBug(openstar_wire::ReportBug),
 }
 
 impl Units {
@@ -841,6 +845,7 @@ impl Units {
             bug_categories: Vec::new(),
             ticket_tables: Default::default(),
             tutorial_layouts: Vec::new(),
+            tutorial_anchors: Default::default(),
             tutorials: Default::default(),
             tutorial_sound: Cell::new(None),
             shortcut_mount: Cell::new(0),

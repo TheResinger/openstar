@@ -442,6 +442,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::QuestAccept(m) => net.send(&m),
         ClientRequest::QuestRetry(m) => net.send(&m),
         ClientRequest::QuestComplete(m) => net.send(&m),
+        ClientRequest::ReportBug(m) => net.send(&m),
     }
 }
 

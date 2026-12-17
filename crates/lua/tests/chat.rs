@@ -178,6 +178,7 @@ fn send_runtime() -> (LuaRuntime, Rc<Units>) {
         Units::new(Formulas::from_rows([]))
             .with_chat_channels(rows)
             .with_say_command("say".into())
+            .with_ui_texts([(openstar_lua::chat::UNKNOWN_COMMAND_TEXT, "Unknown command".into())].into())
             .with_emotes(vec!["wave".into(), String::new()])
             .with_emote_universal_commands(vec![["Bow".into(), String::new()], Default::default()]),
     );
@@ -284,6 +285,27 @@ fn commands_send_on_their_channels() {
     units.set_clock(30_000);
     rt.eval("t", "ChatSystemLib.Command('later')").unwrap();
     assert_eq!(sent(&units), [r#"send 4 0 #1 "later" 0"#]);
+}
+
+/// `Apollo.ParseInput` (`FUN_14011b630`) runs the line as `Command` does and returns `FUN_14011b780`'s answer: text
+/// 0x16 only for a command neither the map nor a `SlashCmd_` handler has.
+#[test]
+fn parse_input_returns_the_command_answer() {
+    let (rt, units) = send_runtime();
+    assert_eq!(
+        eval(&rt, "return Apollo.ParseInput('/nope x'), Apollo.ParseInput('/foo y'), Apollo.ParseInput('/bow')"),
+        r#"MultiValue([String("Unknown command"), String(""), String("")])"#
+    );
+    assert_eq!(log(&rt), r#"MultiValue([String("foo foo [y]")])"#);
+    assert_eq!(
+        eval(&rt, "local P = Apollo.ParseInput return P('hi'), P(''), P('/  '), P()"),
+        r#"MultiValue([String(""), String(""), String(""), String("")])"#
+    );
+    assert_eq!(sent(&units), [r#"send 4 0 #1 "hi" 0"#]);
+    // A number reads as its text; a table as "".
+    let got = eval(&rt, "return Apollo.ParseInput({}), Apollo.ParseInput(5)");
+    assert_eq!(got, r#"MultiValue([String(""), String("")])"#);
+    assert_eq!(sent(&units), [r#"send 4 0 #2 "5" 0"#]);
 }
 
 #[test]

@@ -147,7 +147,7 @@ pub mod relationship;
 pub mod xp;
 
 pub use addon::{AddonSource, Toc};
-pub use apollo::{Apollo, ApolloTimerLib};
+pub use apollo::{Apollo, ApolloTimerLib, NavTextAnchor};
 pub use color::{ApolloColor, ApolloColorLib};
 pub use error::{Error, Result};
 pub use host::{AddonRecord, AddonStatus, CVar, KeyMods, LinkedTable};
