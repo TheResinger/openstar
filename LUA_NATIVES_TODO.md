@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 669 of 1006 library natives built; 566 of the 730 the stock addons name.
+**Coverage:** 672 of 1006 library natives built; 569 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -54,9 +54,6 @@ The unbuilt natives the stock addons name most often.
 | `AbilityBook.ActivateSpell` | `FUN_140748190` | 1 | AbilityVendor |
 | `AbilityBook.CheckSpellActivateRequirements` | `FUN_140747a80` | 1 | Abilities |
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
-| `AchievementsLib.GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |
-| `AchievementsLib.GetCategoryParent` | `FUN_14074d350` | 1 | Achievements |
-| `AchievementsLib.GetGuildAchievementPoints` | `FUN_14074feb0` | 1 | Achievements |
 | `Apollo.BeginClickStick` | `FUN_14011d590` | 1 | Macros |
 | `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
 | `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
@@ -70,6 +67,9 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.GetRuneSetSchematicFilters` | `FUN_140595cb0` | 1 | Runecrafting |
 | `CraftingLib.GetRuneSetSchematicList` | `FUN_140597500` | 1 | Runecrafting |
 | `CraftingLib.GetRuneSets` | `FUN_140597c90` | 1 | Runecrafting |
+| `CraftingLib.GetRunecraftingLevels` | `FUN_140597a20` | 1 | Runecrafting |
+| `CraftingLib.GetRunecraftingSchematicList` | `FUN_140596fb0` | 1 | Runecrafting |
+| `CraftingLib.GetTradeskillTalentRespecCost` | `FUN_14059aaa0` | 1 | Tradeskills |
 
 ---
 
@@ -147,13 +147,13 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_140693150` |  |  |
 
-### AchievementsLib  (4/13 built)
+### AchievementsLib  (7/13 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [ ] | `GetAchievements` | `FUN_14074ce20` |  |  |
 | [x] | `GetRecentCompletedAchievements` | `FUN_14074d090` | 1 | Achievements |
-| [ ] | `GetCategoryParent` | `FUN_14074d350` | 1 | Achievements |
+| [x] | `GetCategoryParent` | `FUN_14074d350` | 1 | Achievements |
 | [x] | `GetAchievementsForCategory` | `FUN_14074d400` | 3 | Achievements, MatchMaker |
 | [ ] | `GetAchievementZones` | `FUN_14074d6e0` |  |  |
 | [ ] | `GetTradeskillAchievements` | `FUN_14074e150` |  |  |
@@ -161,8 +161,8 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetTradeskillAchievementCategoryTree` | `FUN_14074f1e0` | 3 | Tradeskills |
 | [ ] | `GetTradeskillAchievementLayout` | `FUN_14074fa90` | 2 | Tradeskills |
 | [x] | `GetAchievementPoints` | `FUN_14074fe60` | 3 | Achievements |
-| [ ] | `GetGuildAchievementPoints` | `FUN_14074feb0` | 1 | Achievements |
-| [ ] | `GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |
+| [x] | `GetGuildAchievementPoints` | `FUN_14074feb0` | 1 | Achievements |
+| [x] | `GetCategoryForMatchingGame` | `FUN_14074dd70` | 1 | MatchMaker |
 | [ ] | `GetCategoriesForZone` | `FUN_14074d930` |  |  |
 
 ### ActionSetLib  (3/3 built)
