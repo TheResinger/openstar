@@ -4,7 +4,7 @@
 > (`crates/lua/src/generated/lua_libs.rs`, every library the client registers in game) and the stock
 > in-game addons in the game data. A native is unticked while `openstar-lua` registers it as an error naming
 > it (`catalog::unimplemented`); a ticked one is built, though it may still raise for states it does not
-> model yet (see `LUA_API.md`). **Uses** counts `Lib.Name` in the stock addons' scripts (a text scan:
+> model yet (see `docs/LUA_API.md`). **Uses** counts `Lib.Name` in the stock addons' scripts (a text scan:
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 

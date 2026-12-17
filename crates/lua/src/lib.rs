@@ -5,7 +5,7 @@
 //! crate hosts that interpreter: it owns the Lua state, installs the native
 //! libraries ([`ApiModule`]) and runs addon source.
 //!
-//! The client embeds stock Lua 5.1.4 (`LUA_API.md` section 1); mlua's `lua51`
+//! The client embeds stock Lua 5.1.4 (`docs/LUA_API.md` section 1); mlua's `lua51`
 //! feature (5.1.5, a bug-fix release) matches. The library set is reproduced in
 //! [`stdlib`](crate::stdlib).
 //!

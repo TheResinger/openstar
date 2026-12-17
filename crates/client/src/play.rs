@@ -8,7 +8,7 @@
 //! What is real and what is not:
 //! - World.tbl, the tiles, the props and the cell's sky are the client's data.
 //! - The movement messages are the headless client's, verified against the
-//!   test server (WORLD_LOADING.md).
+//!   test server (docs/WORLD_LOADING.md).
 //! - The player is drawn as its costume, the one character select showed,
 //!   playing the `ModelSequence.tbl` sequence for how it moves (stand, run,
 //!   walk backwards, strafe; see [`Motion`]).

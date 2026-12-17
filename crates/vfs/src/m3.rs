@@ -12,7 +12,7 @@
 //! and the only supported version is `100`.
 //!
 //! Format knowledge was reconstructed from WildStar's own files; see
-//! `ARCHIVE_FORMAT.md` for the container the models live in.
+//! `docs/ARCHIVE_FORMAT.md` for the container the models live in.
 
 use std::convert::TryInto;
 

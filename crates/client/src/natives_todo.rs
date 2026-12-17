@@ -142,7 +142,7 @@ fn render(by_lib: &BTreeMap<&'static str, Vec<Native>>) -> String {
          > (`crates/lua/src/generated/lua_libs.rs`, every library the client registers in game) and the stock\n\
          > in-game addons in the game data. A native is unticked while `openstar-lua` registers it as an error naming\n\
          > it (`catalog::unimplemented`); a ticked one is built, though it may still raise for states it does not\n\
-         > model yet (see `LUA_API.md`). **Uses** counts `Lib.Name` in the stock addons' scripts (a text scan:\n\
+         > model yet (see `docs/LUA_API.md`). **Uses** counts `Lib.Name` in the stock addons' scripts (a text scan:\n\
          > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by\n\
          > hand: regenerate after building natives.\n\n",
     );

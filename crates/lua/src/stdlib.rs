@@ -1,6 +1,6 @@
 //! The addon environment's standard libraries, matched to the real client.
 //!
-//! Confirmed in `WildStar64.exe` (`LUA_API.md` section 1): stock Lua 5.1.4
+//! Confirmed in `WildStar64.exe` (`docs/LUA_API.md` section 1): stock Lua 5.1.4
 //! whose `luaL_openlibs` (FUN_14078b630, list @0x140b50620) opens base,
 //! package, table, io, os, string, bit32, math and debug, with:
 //! - `io` removed: its opener is a stub (@0x140001ba0);

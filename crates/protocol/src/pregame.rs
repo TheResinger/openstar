@@ -130,7 +130,7 @@ pub fn decode_character_list(payload: &[u8]) -> Result<(Vec<CharacterEntry>, boo
 
 /// 0x00AD WorldEntryPrepare: the `World.tbl` world to load and where the
 /// player stands in it (`spec/protocol/0x00AD-WorldEntryPrepare.md`). The
-/// client resolves the id through `DB\World.tbl` (see `WORLD_LOADING.md`).
+/// client resolves the id through `DB\World.tbl` (see `docs/WORLD_LOADING.md`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChangeWorld {
     /// `World.tbl` row id.

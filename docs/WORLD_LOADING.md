@@ -25,7 +25,7 @@ water settings, splines) the client derives from its own data, mainly
 
 ## Wire: what arrives after ClientCharacterSelect
 
-Source: [`spec/protocol/_WORLD-ENTRY.md`](spec/protocol/_WORLD-ENTRY.md) (the
+Source: [`spec/protocol/_WORLD-ENTRY.md`](../spec/protocol/_WORLD-ENTRY.md) (the
 client's load state machine `FUN_1403e8000`, the world dispatcher and the
 world send helper), which is the authority on the order; this is a summary.
 All are wrapped in 0x03DC with the session cipher. What the client needs, in
@@ -33,12 +33,12 @@ order (the client's names, then the spec's, which the code uses):
 
 | Packet | What it carries |
 |---|---|
-| `ServerChangeWorld` (0x00AD, [WorldEntryPrepare](spec/protocol/0x00AD-WorldEntryPrepare.md)) | world id (15 bits), position x/y/z, yaw, pitch (5 × f32, continuing the bit stream) |
-| `ServerEntityCreate` (0x0262, [RegisterWorldUnit](spec/protocol/0x0262-RegisterWorldUnit.md)) | the player's own unit |
-| `ServerPlayerChanged` (0x019B, [AssignLocalPlayer](spec/protocol/0x019B-AssignLocalPlayer.md)) | "this unit is you" |
-| `ServerPlayerCreate` (0x025E, [CharacterInitialize](spec/protocol/0x025E-CharacterInitialize.md)) | inventory, money, xp, reputations; first entry only. Fires the Lua `CharacterCreated` event (`0x1403b5f80`) |
-| `ServerInstanceSettings` (0x00F1, [WorldSettings](spec/protocol/0x00F1-WorldSettings.md)) | difficulty / prime level / flags / movement send interval. **The loading screen waits for this**: its handler `FUN_1403b67e0` sets world+0x6420 |
-| `ServerMovementControl` (0x0636, [SetControlledUnit](spec/protocol/0x0636-SetControlledUnit.md)) | movement control |
+| `ServerChangeWorld` (0x00AD, [WorldEntryPrepare](../spec/protocol/0x00AD-WorldEntryPrepare.md)) | world id (15 bits), position x/y/z, yaw, pitch (5 × f32, continuing the bit stream) |
+| `ServerEntityCreate` (0x0262, [RegisterWorldUnit](../spec/protocol/0x0262-RegisterWorldUnit.md)) | the player's own unit |
+| `ServerPlayerChanged` (0x019B, [AssignLocalPlayer](../spec/protocol/0x019B-AssignLocalPlayer.md)) | "this unit is you" |
+| `ServerPlayerCreate` (0x025E, [CharacterInitialize](../spec/protocol/0x025E-CharacterInitialize.md)) | inventory, money, xp, reputations; first entry only. Fires the Lua `CharacterCreated` event (`0x1403b5f80`) |
+| `ServerInstanceSettings` (0x00F1, [WorldSettings](../spec/protocol/0x00F1-WorldSettings.md)) | difficulty / prime level / flags / movement send interval. **The loading screen waits for this**: its handler `FUN_1403b67e0` sets world+0x6420 |
+| `ServerMovementControl` (0x0636, [SetControlledUnit](../spec/protocol/0x0636-SetControlledUnit.md)) | movement control |
 
 Other messages a server sends around these (character flags, time of day,
 path, housing, titles, abilities, quests, reward properties, tradeskills,
@@ -50,7 +50,7 @@ then joins the player to the zone, sends nearby entities, and finally
 
 `ServerLoadingScreen` (0x083C, empty) shows the loading screen for the current
 world without the ChangeWorld teardown (same-world teleports): handler
-`FUN_14043e580` ([`0x083C`](spec/protocol/0x083C-WorldSessionResetTrigger.md)).
+`FUN_14043e580` ([`0x083C`](../spec/protocol/0x083C-WorldSessionResetTrigger.md)).
 **PROVISIONAL**: the same-world-teleport use is not confirmed.
 
 ## Client: ServerChangeWorld handler, `FUN_1403b6de0`
@@ -183,7 +183,7 @@ probably stands on a structure.
   height and `chunkBounds`; `--dump-change-world` prints the same for the
   server's spawn.
 - 0x00AD is decoded by the generated codec (layout in
-  [`0x00AD-WorldEntryPrepare.md`](spec/protocol/0x00AD-WorldEntryPrepare.md),
+  [`0x00AD-WorldEntryPrepare.md`](../spec/protocol/0x00AD-WorldEntryPrepare.md),
   decoded from the test server on the wire, see "Headless client"; not checked
   against a capture of the original servers); `net` emits
   `NetEvent::ChangeWorld` and answers with 0x00F2; the client keeps the last
@@ -217,10 +217,10 @@ Verified against the test server (on localhost, 2026-12-13):
   `ServerChat`) returns exactly the position we walked to, and the next login
   starts there (the position is saved).
 - Facing: `yaw = atan2(-dx, -dz)` (`FUN_1401b3170`,
-  [`0x00DE-Dash.md`](spec/protocol/0x00DE-Dash.md)), sent as
+  [`0x00DE-Dash.md`](../spec/protocol/0x00DE-Dash.md)), sent as
   `SetRotation (yaw, pitch, roll)`. Yaw 0 faces −z.
 - We send at `ServerInstanceSettings.client_entity_send_update_interval` (125 ms; the client clamps it to 25..1000 ms,
-  [`0x0070`](spec/protocol/0x0070-MovementSendIntervalUpdate.md)) and walk at
+  [`0x0070`](../spec/protocol/0x0070-MovementSendIntervalUpdate.md)) and walk at
   7 m/s, which the test server accepts.
 - Not exercised live: a server's movement correction (the local test server
   accepted a 60 m/s walk). The client handles the

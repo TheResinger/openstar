@@ -1,5 +1,5 @@
 //! `PreGameLib` (registered by FUN_14003e5b0 in every PreGame screen; table
-//! @0x140c566b0, 18 functions). See `LUA_API.md` section 5.
+//! @0x140c566b0, 18 functions). See `docs/LUA_API.md` section 5.
 //!
 //! Implemented: `Event_FireGenericEvent`, `IsDemo`, `GetDemoType`,
 //! `GetGameMode`, `GetVersionString`, `GetTimeBasedSeed`,

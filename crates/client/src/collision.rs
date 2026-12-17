@@ -1,7 +1,7 @@
 //! Collision for walking in the world: the triangles near the player and a
 //! swept ellipsoid that slides along them.
 //!
-//! What the client does (traced in `WildStar64.exe`, see WORLD_LOADING.md,
+//! What the client does (traced in `WildStar64.exe`, see docs/WORLD_LOADING.md,
 //! "Collision (traced)"):
 //!
 //! - The land renderer answers "which triangles are in this box" (vtable

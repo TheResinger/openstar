@@ -13,7 +13,7 @@
 //! are dispatched by [`dispatch`]: each event goes to the first window from
 //! the target up whose form binds it (`<Event Name Function/>`), and calls
 //! `tHandler[Function](tHandler, wndHandler, wndControl, ...)`, where
-//! `tHandler` is the table given to `Apollo.LoadForm` (LUA_API.md section 3.5,
+//! `tHandler` is the table given to `Apollo.LoadForm` (docs/LUA_API.md section 3.5,
 //! FUN_14011cf30).
 //!
 //! Methods of the other window classes (`CostumeWindow`, `ComboBox`, ...) are

@@ -105,7 +105,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   - camera collision;
   - the client's own camera and controls (ours are stand-ins).
 - **Login extras:** two-step verification. Character rendering also has open
-  issues per race ([`CHARACTERS.md`](CHARACTERS.md#render-issues)).
+  issues per race ([`docs/CHARACTERS.md`](docs/CHARACTERS.md#render-issues)).
 - The windowed in-world client has been tested offline and against a local
   test server, but not against the LAN test server yet.
 
@@ -183,10 +183,10 @@ and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 |---|---|
 | [`spec/`](spec/README.md) | The protocol (one file per message) and the client's game rules: the source of truth. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | The binary's subsystems, where the protocol lives in the code, and the renderer's materials and lighting. |
-| [`WORLD_LOADING.md`](WORLD_LOADING.md) | Entering a world: World.tbl, map tiles, terrain, streaming, player animation, collision. |
-| [`LUA_API.md`](LUA_API.md) | The client's Lua sandbox, addon lifecycle, events and the window bindings. |
-| [`ARCHIVE_FORMAT.md`](ARCHIVE_FORMAT.md) | The `.index`/`.archive` format. |
-| [`CHARACTERS.md`](CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
+| [`docs/WORLD_LOADING.md`](docs/WORLD_LOADING.md) | Entering a world: World.tbl, map tiles, terrain, streaming, player animation, collision. |
+| [`docs/LUA_API.md`](docs/LUA_API.md) | The client's Lua sandbox, addon lifecycle, events and the window bindings. |
+| [`docs/ARCHIVE_FORMAT.md`](docs/ARCHIVE_FORMAT.md) | The `.index`/`.archive` format. |
+| [`docs/CHARACTERS.md`](docs/CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
 | [`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
 | [`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md) | The Lua library natives, as a roadmap with how often the stock addons call each (generated). |
 | [`AGENTS.md`](AGENTS.md) | Conventions, build commands and debug switches for contributors. |

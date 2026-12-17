@@ -59,7 +59,7 @@
 //! fields of bits 0..31 plus a trailing list of tagged sub-chunks (`PROP`,
 //! `WAtG`, `curD`, `wbsP`) add up to each cell's size exactly (33 479 cells
 //! of 153 tiles checked). The ones the land renderer uses, from that trace
-//! (layouts in WORLD_LOADING.md): 9 the `_Low` tiles' 33 × 33 heightmap,
+//! (layouts in docs/WORLD_LOADING.md): 9 the `_Low` tiles' 33 × 33 heightmap,
 //! 13 the colour map (DXT5), 17 the blend map of the four layers (DXT1),
 //! 18 a second DXT1 map, 19/20/31 the same for the water layers, 22 four
 //! `WorldWaterLayer` ids, 28 four zone ids. Until all bits are read, the

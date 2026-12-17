@@ -2,7 +2,7 @@ use mlua::{Lua, Table};
 
 /// A native library exposed to addons, e.g. `Apollo` or `CharacterScreenLib`.
 ///
-/// The client registers libraries in two ways (`LUA_API.md` section 2):
+/// The client registers libraries in two ways (`docs/LUA_API.md` section 2):
 /// - eagerly with `luaL_register` (FUN_140057020), which sets the global and
 ///   `package.loaded.Name`;
 /// - lazily via `package.preload[Name]` (FUN_1400f2440, 92 names), built on

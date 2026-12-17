@@ -19,7 +19,7 @@ use openstar_ui::{UiFiles, UiResources, WindowId, WindowTree};
 
 /// One Lua state with the addon API installed: one per UI environment, as in
 /// the client, where each CUIMgr (PreGame, in-game, Options, ...) owns its own
-/// `lua_State` and all of that environment's addons share it (`LUA_API.md`
+/// `lua_State` and all of that environment's addons share it (`docs/LUA_API.md`
 /// sections 2 and 3).
 ///
 /// Every entry from native code into Lua should go through
