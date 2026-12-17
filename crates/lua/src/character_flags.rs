@@ -12,16 +12,23 @@
 //!   visible while bit 7 is clear; any other raises "bad GuildHolomark".
 //! - `CanShowGuildHolomark(eHolomark)` (`FUN_1406f9db0`): that property for 0 and 1, true for 2.
 //! - `GetGuildHolomarkDistance()` (`0x1406f9fb0`): bit 9.
+//! - `ShowGuildHolomark(bLeft, bRight, bBack, bNear)` (`FUN_1406f9c40` -> `FUN_1403cc480`): each argument counts
+//!   unless nil, false or missing. The first three are negated into the hide bits 5, 6 and 7, the fourth is bit 9;
+//!   0x010C goes out only when that changes the flags, which change when the server answers with 0x00FE.
 //!
 //! Bit 1 is the friend-request lock (`spec/protocol/0x00B8-FriendshipSetLock.md`); `FriendshipLib` is not built.
 
-use mlua::{Lua, Table, Value};
-use openstar_wire::{CharacterFlagsUpdate, SetIgnoreDuelRequests};
+use mlua::{Lua, MultiValue, Table, Value};
+use openstar_wire::{CharacterFlagsUpdate, SetIgnoreDuelRequests, ShowGuildHolomark};
 
 use crate::unit::{units, ClientRequest, Units};
 
 /// Bit 3: incoming duel requests are refused.
 pub const IGNORE_DUELS: u32 = 0x08;
+/// Bits 5, 6 and 7: the left, right and back guild holomarks are hidden.
+pub const HIDE_HOLOMARKS: [u32; 3] = [0x20, 0x40, 0x80];
+/// Bit 9: the guild holomark shows at close camera distance.
+pub const HOLOMARK_NEAR: u32 = 0x200;
 
 impl Units {
     /// The character flags (`world + 0x6328`).
@@ -88,6 +95,34 @@ pub(crate) fn add_character_flag_natives(lua: &Lua, t: &Table) -> mlua::Result<(
                 let wanted = if ignore { flags | IGNORE_DUELS } else { flags & !IGNORE_DUELS };
                 if wanted != flags {
                     u.push_request(ClientRequest::IgnoreDuels(SetIgnoreDuelRequests { ignore_duels: ignore }));
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "ShowGuildHolomark",
+        lua.create_function(|lua, args: MultiValue| {
+            let truthy = |i: usize| !matches!(args.get(i), None | Some(Value::Nil) | Some(Value::Boolean(false)));
+            let m = ShowGuildHolomark {
+                hide_left: !truthy(0),
+                hide_right: !truthy(1),
+                hide_back: !truthy(2),
+                display_near: truthy(3),
+            };
+            if let Some(u) = units(lua) {
+                let flags = u.character_flags();
+                let mut wanted = flags & !(HIDE_HOLOMARKS[0] | HIDE_HOLOMARKS[1] | HIDE_HOLOMARKS[2] | HOLOMARK_NEAR);
+                for (bit, on) in HIDE_HOLOMARKS.into_iter().zip([m.hide_left, m.hide_right, m.hide_back]) {
+                    if on {
+                        wanted |= bit;
+                    }
+                }
+                if m.display_near {
+                    wanted |= HOLOMARK_NEAR;
+                }
+                if wanted != flags {
+                    u.push_request(ClientRequest::ShowGuildHolomark(m));
                 }
             }
             Ok(())

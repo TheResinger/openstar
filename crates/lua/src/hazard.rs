@@ -21,8 +21,10 @@
 //! **PROVISIONAL:** the scale/offset arrays' contents before any 0x010B (the manager's constructor was not
 //! read): taken as scale 1, offset 0, so that `fMaxValue` is the entry's max.
 //!
-//! Not yet: `GetHazardDisplayString` (`FUN_140754ce0`, a name map at `+0x68` not traced), the `HazardEnabled`,
-//! `HazardRemoved` and minimap events of 0x0109, and the countdown of `FUN_1404a6190`.
+//! Not yet: the `HazardEnabled`, `HazardRemoved` and minimap events of 0x0109, the countdown of `FUN_1404a6190`, and
+//! `GetHazardDisplayString` (`FUN_140754ce0`). That native reads a map at `+0x68`, which the constructor
+//! (`FUN_1404a5a30`) makes empty and `FUN_1404a6340` reads for `HazardEnabled`'s text. Its writer is not among the
+//! manager's global references, so it is likely a virtual method.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

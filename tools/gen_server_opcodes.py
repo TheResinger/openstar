@@ -82,6 +82,9 @@ DONE = {
     0x0153,  # ResetSingleInstance (GameLib.ResetSingleInstance)
     0x00D2,  # CloseInstanceSettings (GameLib.OnClosedInstanceSettings)
     0x0093,  # CancelCommodityOrder (CommodityOrder:Cancel)
+    0x010C,  # ShowGuildHolomark (GameLib.ShowGuildHolomark)
+    0x07A5,  # PlayerLevelUpBroadcastRequest (GameLib.ReplayLevelUp)
+    0x03E7,  # RequestCREDDHistory (CREDDExchangeLib.GetCREDDHistory)
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive

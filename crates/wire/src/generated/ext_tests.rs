@@ -776,6 +776,11 @@ fn roundtrip_03e6_request_commodity_info() {
 }
 
 #[test]
+fn roundtrip_03e7_request_c_r_e_d_d_history() {
+    roundtrip::<RequestCREDDHistory>();
+}
+
+#[test]
 fn roundtrip_03ec_request_owned_commodity_orders() {
     roundtrip::<RequestOwnedCommodityOrders>();
 }

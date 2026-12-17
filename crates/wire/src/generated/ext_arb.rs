@@ -717,11 +717,11 @@ impl Arb for GalacticArchiveSetViewed {
 
 impl Arb for ShowGuildHolomark {
     fn arb(g: &mut Gen) -> Self {
-        let f_visible_left = g.bool();
-        let f_visible_right = g.bool();
-        let f_visible_back = g.bool();
+        let f_hide_left = g.bool();
+        let f_hide_right = g.bool();
+        let f_hide_back = g.bool();
         let f_display_near = g.bool();
-        Self { visible_left: f_visible_left, visible_right: f_visible_right, visible_back: f_visible_back, display_near: f_display_near }
+        Self { hide_left: f_hide_left, hide_right: f_hide_right, hide_back: f_hide_back, display_near: f_display_near }
     }
 }
 
@@ -1442,6 +1442,13 @@ impl Arb for RequestCommodityInfo {
     fn arb(g: &mut Gen) -> Self {
         let f_item_id = g.uint(18) as u32;
         Self { item_id: f_item_id }
+    }
+}
+
+impl Arb for RequestCREDDHistory {
+    fn arb(g: &mut Gen) -> Self {
+        let _ = g;
+        Self {  }
     }
 }
 

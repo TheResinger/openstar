@@ -43,6 +43,14 @@
 //! `ResetLevelUpUnlocks()` (`FUN_140703b10` -> `FUN_1404b11b0`) empties the viewed set and drops every character's
 //! pending set. Both then save (`FUN_1404b2680`), which is not done here.
 //!
+//! `ReplayLevelUp(nLevel)` (`FUN_140703b30`) does nothing for a level above the player's (`unit + 0x38`, 0 without a
+//! player). Otherwise it checks a send limit of its own (statics made on the first call: the window begun 1000 ms
+//! before the clock, one send per 1000 ms window, reset after 1000 ms; the same check as `FUN_1400a7fd0`). Over the
+//! limit, it raises generic error 2 (`FUN_1403cc530`: `GenericError(2, text 0x12002)`). Within it, it queues
+//! `FUN_1403c9df0` (`FUN_1403c9e60`), which sends 0x07A5 PlayerLevelUpBroadcastRequest with the level unless the
+//! task was cancelled or ran past its expiry. **PROVISIONAL**: the request is sent at once; the task queue
+//! (`DAT_140c65a28`, `FUN_1404cfc10`) and the expiry object from `FUN_140225140(1)` are not modelled.
+//!
 //! `GetLevelUpUnlockTypes()` (`FUN_140702f30`) walks `LevelUpUnlockType.tbl` in row order and gives
 //! `{ [i] = { nTypeId, strHeader } }`: the row's `ID` and its `localizedTextId` as text. Without the table it
 //! returns nothing.
@@ -51,7 +59,11 @@ use std::collections::{BTreeSet, HashMap};
 
 use mlua::{IntoLuaMulti, Lua, MultiValue, Table};
 
-use crate::unit::{units, Units};
+use openstar_wire::PlayerLevelUpBroadcastRequest;
+
+use crate::reward_rotation::SendLimit;
+use crate::ui_event::EventArg;
+use crate::unit::{units, ClientRequest, Units};
 
 /// One `LevelUpUnlock.tbl` row, with its texts.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -209,6 +221,9 @@ fn unlock_table(lua: &Lua, units: &Units, r: &LevelUpUnlockRow) -> mlua::Result<
 /// `GameFormula` row of the level-up fanfare's length (`FUN_140703c60`).
 pub const FANFARE_FORMULA: u32 = 990;
 
+/// The generic error `ReplayLevelUp` raises over its send limit, and its `LocalizedText` id (`FUN_1403cc530` case 2).
+pub const REPLAY_LIMITED_ERROR: (i64, u32) = (2, 0x12002);
+
 pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // FUN_140703c60: the row's `dataint0` (5000 without the row) in seconds, as the client's f32.
     t.set(
@@ -216,6 +231,34 @@ pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let ms = units(lua).map_or(5000, |u| u.formulas().int(FANFARE_FORMULA, 0, 5000));
             Ok(f64::from(ms as i32 as f32 * 0.001))
+        })?,
+    )?;
+    t.set(
+        "ReplayLevelUp",
+        lua.create_function(|lua, v: mlua::Value| {
+            // FUN_140056d60(L, 1): a number as an integer, 0 for anything else.
+            let level = match v {
+                mlua::Value::Integer(n) => n as u32,
+                mlua::Value::Number(n) => n as i64 as u32,
+                _ => 0,
+            };
+            let Some(u) = units(lua) else { return Ok(()) };
+            let player_level = u.player().and_then(|p| u.get(p).map(|s| s.level)).unwrap_or(0);
+            if level > player_level {
+                return Ok(());
+            }
+            let now = u.clock();
+            let mut limit = u.level_up_replay_limit.get().unwrap_or_else(|| SendLimit::with(now, 1000, 1, 1000));
+            let allowed = limit.allow(now);
+            u.level_up_replay_limit.set(Some(limit));
+            if allowed {
+                u.push_request(ClientRequest::PlayerLevelUpBroadcast(PlayerLevelUpBroadcastRequest { level }));
+            } else {
+                let (code, text) = REPLAY_LIMITED_ERROR;
+                let text = u.ui_texts.get(&text).cloned().unwrap_or_default();
+                u.fire("GenericError", vec![EventArg::Int(code), EventArg::Str(text)]);
+            }
+            Ok(())
         })?,
     )?;
     t.set(

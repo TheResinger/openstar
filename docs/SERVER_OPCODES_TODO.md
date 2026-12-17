@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 59 implemented, 4 partial, 323 to do (of 386 client → server opcodes; 333 have a spec file).
+**Coverage:** 62 implemented, 4 partial, 320 to do (of 386 client → server opcodes; 334 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -164,7 +164,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x090F` | CostumeUnlockItemFromInventory | `C2S` | `derived` | [`0x090F-CostumeUnlockItemFromInventory.md`](../spec/protocol/0x090F-CostumeUnlockItemFromInventory.md) |
 | [ ] | `0x0943` | ItemUseRequest | `C2S` | `verified` | [`0x0943-ItemUseRequest.md`](../spec/protocol/0x0943-ItemUseRequest.md) |
 
-## Quests, paths, challenges and events  (3/37 done)
+## Quests, paths, challenges and events  (4/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -201,17 +201,17 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0721` | CinematicTransitionReady | `C2S` | `derived` | [`0x0721-CinematicTransitionReady.md`](../spec/protocol/0x0721-CinematicTransitionReady.md) |
 | [ ] | `0x0754` | GenericMapNodeSelect | `C2S` | `derived` | [`0x0754-GenericMapNodeSelect.md`](../spec/protocol/0x0754-GenericMapNodeSelect.md) |
 | [ ] | `0x0793` | OpenFortunesWorldNotify | `C2S` | `derived` | [`0x0793-OpenFortunesWorldNotify.md`](../spec/protocol/0x0793-OpenFortunesWorldNotify.md) |
-| [ ] | `0x07A5` | PlayerLevelUpBroadcastRequest | `C2S` | `derived` | [`0x07A5-PlayerLevelUpBroadcastRequest.md`](../spec/protocol/0x07A5-PlayerLevelUpBroadcastRequest.md) |
+| [x] | `0x07A5` | PlayerLevelUpBroadcastRequest | `C2S` | `derived` | [`0x07A5-PlayerLevelUpBroadcastRequest.md`](../spec/protocol/0x07A5-PlayerLevelUpBroadcastRequest.md) |
 | [x] | `0x07CC` | RequestRewardRotationUpdate | `C2S` | `derived` | [`0x07CC-RequestRewardRotationUpdate.md`](../spec/protocol/0x07CC-RequestRewardRotationUpdate.md) |
 | [ ] | `0x07CE` | ClaimRewardTrackPoint | `C2S` | `derived` | [`0x07CE-ClaimRewardTrackPoint.md`](../spec/protocol/0x07CE-ClaimRewardTrackPoint.md) |
 | [ ] | `0x07CF` | ChooseActiveRewardTrack | `C2S` | `derived` | [`0x07CF-ChooseActiveRewardTrack.md`](../spec/protocol/0x07CF-ChooseActiveRewardTrack.md) |
 
-## Chat and social  (18/67 done)
+## Chat and social  (19/67 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [x] | `0x00B8` | FriendshipSetLock | `C2S` | `derived` | [`0x00B8-FriendshipSetLock.md`](../spec/protocol/0x00B8-FriendshipSetLock.md) |
-| [ ] | `0x010C` | ShowGuildHolomark | `C2S` | `derived` | [`0x010C-ShowGuildHolomark.md`](../spec/protocol/0x010C-ShowGuildHolomark.md) |
+| [x] | `0x010C` | ShowGuildHolomark | `C2S` | `derived` | [`0x010C-ShowGuildHolomark.md`](../spec/protocol/0x010C-ShowGuildHolomark.md) |
 | [ ] | `0x011E` | MailDeleteRequest | `C2S` | `derived` | [`0x011E-MailDeleteRequest.md`](../spec/protocol/0x011E-MailDeleteRequest.md) |
 | [ ] | `0x0122` | MailMarkReadRequest | `C2S` | `derived` | [`0x0122-MailMarkReadRequest.md`](../spec/protocol/0x0122-MailMarkReadRequest.md) |
 | [ ] | `0x0123` | MailPayCoDRequest | `C2S` | `derived` | [`0x0123-MailPayCoDRequest.md`](../spec/protocol/0x0123-MailPayCoDRequest.md) |
@@ -367,13 +367,14 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0857` | LearnTradeskillRequest | `C2S` | `verified` | [`0x0857-LearnTradeskillRequest.md`](../spec/protocol/0x0857-LearnTradeskillRequest.md) |
 | [ ] | `0x0858` | ResetTradeskillTalents | `C2S` | `verified` | [`0x0858-ResetTradeskillTalents.md`](../spec/protocol/0x0858-ResetTradeskillTalents.md) |
 
-## Marketplace, store and account  (1/12 done)
+## Marketplace, store and account  (2/13 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [x] | `0x0093` | CancelCommodityOrder | `C2S` | `derived` | [`0x0093-CancelCommodityOrder.md`](../spec/protocol/0x0093-CancelCommodityOrder.md) |
 | [ ] | `0x0269` | RequestCREDDExchangeInfo | `C2S` | `derived` | [`0x0269-RequestCREDDExchangeInfo.md`](../spec/protocol/0x0269-RequestCREDDExchangeInfo.md) |
 | [ ] | `0x03E6` | RequestCommodityInfo | `C2S` | `derived` | [`0x03E6-RequestCommodityInfo.md`](../spec/protocol/0x03E6-RequestCommodityInfo.md) |
+| [x] | `0x03E7` | RequestCREDDHistory | `C2S` | `derived` | [`0x03E7-RequestCREDDHistory.md`](../spec/protocol/0x03E7-RequestCREDDHistory.md) |
 | [ ] | `0x03EC` | RequestOwnedCommodityOrders | `C2S` | `derived` | [`0x03EC-RequestOwnedCommodityOrders.md`](../spec/protocol/0x03EC-RequestOwnedCommodityOrders.md) |
 | [ ] | `0x06DA` | PostCommodityOrder | `C2S` | `derived` | [`0x06DA-PostCommodityOrder.md`](../spec/protocol/0x06DA-PostCommodityOrder.md) |
 | [ ] | `0x0770` | RedeemCREDD | `C2S` | `derived` | [`0x0770-RedeemCREDD.md`](../spec/protocol/0x0770-RedeemCREDD.md) |
@@ -410,7 +411,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](../spec/protocol/0x0571-SetCurrentInputKeySet.md) |
 | [ ] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
 
-## Not yet specified  (0/50 done)
+## Not yet specified  (0/49 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -437,7 +438,6 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0267` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x026B` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x038F` | - | `BOTH` | `unreversed` | - |
-| [ ] | `0x03E7` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x03E8` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x03F0` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x0439` | - | `C2S` | `unreversed` | [`_GROUPS.md`](../spec/protocol/_GROUPS.md) |

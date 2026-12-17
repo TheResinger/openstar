@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 792 of 1006 library natives built; 661 of the 730 the stock addons name.
+**Coverage:** 796 of 1006 library natives built; 665 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -33,17 +33,13 @@ The unbuilt natives the stock addons name most often.
 | `AbilityBook.GetEldanAugmentationData` | `FUN_1407490e0` | 1 | AbilityAMPs |
 | `Apollo.ParseInput` | `FUN_14011b630` | 1 | GroupFrame |
 | `CREDDExchangeLib.CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
-| `CREDDExchangeLib.GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
 | `CraftingLib.AddAdditive` | `FUN_14059b7c0` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableAdditives` | `FUN_14059bc00` | 1 | CraftingGrid |
 | `CraftingLib.GetAvailableCatalysts` | `FUN_14059be70` | 1 | CraftingGrid |
-| `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
 | `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
-| `GameLib.ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
 | `GameLib.ReportBug` | `FUN_140700340` | 1 | ErrorDialog |
-| `GameLib.ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
 | `GuildLib.PrepareInfractionReportInvite` | `FUN_14075d640` | 1 | ReportPlayer |
 | `HazardsLib.GetHazardDisplayString` | `FUN_140754ce0` | 1 | Hazards |
 | `HousingLib.AddItemToCrate` | `FUN_140733280` | 1 | Housing |
@@ -70,6 +66,10 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.RequestCommunityRemoveResidence` | `FUN_140736a40` | 1 | Housing |
 | `HousingLib.RequestCommunityVisit` | `FUN_140736990` | 1 | Housing |
 | `HousingLib.RequestRandomCommunityVisit` | `FUN_140736700` | 1 | Housing |
+| `HousingLib.RequestRandomVisit` | `FUN_140736630` | 1 | Housing |
+| `HousingLib.RequestTakeMeHome` | `FUN_140736370` | 1 | Housing |
+| `HousingLib.SetMannequinPose` | `FUN_140736b40` | 1 | Costumes |
+| `HousingLib.VisitNeighborResidence` | `FUN_140736180` | 1 | NeighborList |
 
 ---
 
@@ -278,13 +278,13 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [ ] | `GetAttributeMilestoneInfo` | `FUN_140758ce0` |  |  |
 
-### CREDDExchangeLib  (1/3 built)
+### CREDDExchangeLib  (2/3 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `RequestExchangeInfo` | `FUN_1407123c0` | 5 | MarketplaceCREDD, MarketplaceListings |
 | [ ] | `CancelOrder` | `FUN_140712400` | 1 | MarketplaceListings |
-| [ ] | `GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
+| [x] | `GetCREDDHistory` | `FUN_140712490` | 1 | MarketplaceCREDD |
 
 ### CREDDExchangeOrder  (1/3 built)
 
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (200/241 built)
+### GameLib  (203/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -729,7 +729,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetInputActionNameByEnum` | `FUN_1406f53a0` | 1 | LevelUpUnlocks |
 | [x] | `GetPendingRemovalWarningRemaining` | `FUN_1406f5690` | 1 | InstanceSettings |
 | [x] | `LeavePendingRemovalInstance` | `FUN_1406f56f0` | 1 | InstanceSettings |
-| [ ] | `GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
+| [x] | `GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
 | [ ] | `GetLatency` | `FUN_1406f6150` |  |  |
 | [ ] | `GetPingTime` | `FUN_1406f61c0` |  |  |
 | [x] | `ToggleQuestUnitCallouts` | `FUN_1406f6230` | 3 | OptionsInterface |
@@ -755,7 +755,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetUnknownDyes` | `FUN_1406f9320` |  |  |
 | [x] | `GetDyeCost` | `FUN_1406f96c0` |  |  |
 | [x] | `GetGearScore` | `FUN_1406f9c10` |  |  |
-| [ ] | `ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
+| [x] | `ShowGuildHolomark` | `FUN_1406f9c40` | 1 | Character |
 | [x] | `CanShowGuildHolomark` | `FUN_1406f9db0` | 1 | Character |
 | [x] | `GetGuildHolomarkVisible` | `FUN_1406f9e90` | 3 | Character |
 | [x] | `GetGuildHolomarkDistance` | `FUN_1406f9fb0` | 1 | Character |
@@ -847,7 +847,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsLevelUpUnlockViewed` | `FUN_140703a00` |  |  |
 | [x] | `MarkLevelUpUnlockViewed` | `FUN_140703aa0` | 2 | LevelUpUnlocks |
 | [x] | `ResetLevelUpUnlocks` | `FUN_140703b10` |  |  |
-| [ ] | `ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
+| [x] | `ReplayLevelUp` | `FUN_140703b30` | 1 | LevelUpUnlocks |
 | [x] | `GetLevelUpFanfareDuration` | `FUN_140703c60` |  |  |
 | [x] | `GetZoneCompletionTypes` | `FUN_140703d60` | 1 | ZoneCompletion |
 | [x] | `GetZoneCompletion` | `FUN_140704190` | 1 | ZoneCompletion |

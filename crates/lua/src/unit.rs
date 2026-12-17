@@ -297,6 +297,12 @@ pub struct Units {
     pub(crate) level_up_unlock_types: Option<Vec<(u32, String)>>,
     /// The level-up unlocks' viewed set (`DAT_140c659d8 + 0x60`) and this character's pending set (`+0x88`).
     pub(crate) level_up_state: RefCell<crate::level_up::LevelUpState>,
+    /// `GameLib.ReplayLevelUp`'s send limit (statics at `DAT_140dc4c28..`), made on its first use.
+    pub(crate) level_up_replay_limit: Cell<Option<crate::reward_rotation::SendLimit>>,
+    /// `CREDDExchangeLib.GetCREDDHistory`'s send limit (the exchange manager's `+0x16c`).
+    pub(crate) credd_history_limit: Cell<Option<crate::reward_rotation::SendLimit>>,
+    /// The frame rate `GameLib.GetFrameRate` reads, as the host measures it.
+    pub(crate) frame_rate: Cell<f32>,
     /// The reward rotation manager's send limits per content type (`DAT_140c65c20 + 0x150`).
     pub(crate) reward_send_limits: RefCell<[crate::reward_rotation::SendLimit; crate::reward_rotation::CONTENT_TYPES]>,
     /// The reward rotation tables and content index (`crate::reward_rotation`).
@@ -630,6 +636,12 @@ pub enum ClientRequest {
     TradeskillPickTalent(openstar_wire::TradeskillPickTalent),
     /// 0x0858, from `CraftingLib.ResetTradeskillTalents` (`FUN_14059acb0`).
     TradeskillResetTalents(openstar_wire::TradeskillResetTalents),
+    /// 0x010C, from `GameLib.ShowGuildHolomark` (`FUN_1406f9c40` -> `FUN_1403cc480`).
+    ShowGuildHolomark(openstar_wire::ShowGuildHolomark),
+    /// 0x07A5, from `GameLib.ReplayLevelUp` (`FUN_140703b30` -> `FUN_1403c9e60` -> `FUN_1403c9df0`).
+    PlayerLevelUpBroadcast(openstar_wire::PlayerLevelUpBroadcastRequest),
+    /// 0x03E7, from `CREDDExchangeLib.GetCREDDHistory` (`FUN_140712490`).
+    RequestCreddHistory(openstar_wire::RequestCREDDHistory),
     /// 0x0416, from `GroupLib.Invite` (`FUN_140742950`).
     GroupInvite(openstar_wire::GroupInvite),
     /// 0x042E, from `GroupLib.SetLootRules` (`FUN_140743ff0`).
@@ -837,6 +849,9 @@ impl Units {
             level_up_unlocks: HashMap::new(),
             level_up_unlock_types: None,
             level_up_state: RefCell::default(),
+            level_up_replay_limit: Cell::new(None),
+            credd_history_limit: Cell::new(None),
+            frame_rate: Cell::new(0.0),
             reward_send_limits: RefCell::new([crate::reward_rotation::SendLimit::new(0); crate::reward_rotation::CONTENT_TYPES]),
             reward_rotation_tables: Default::default(),
             reward_rotations: RefCell::default(),
@@ -1032,6 +1047,11 @@ impl Units {
             Some(c) => c.base_properties(creature_id, unit_kind, level),
             None => self.defaults.clone(),
         }
+    }
+
+    /// Sets the frame rate `GameLib.GetFrameRate` gives.
+    pub fn set_frame_rate(&self, fps: f32) {
+        self.frame_rate.set(fps);
     }
 
     /// The client clock in ms (`DAT_140c636a8`).

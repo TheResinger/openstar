@@ -353,6 +353,13 @@ impl ApiModule for GameLib {
         t.set("GetTickCount", lua.create_function(move |_, ()| Ok(started.elapsed().as_millis() as i32))?)?;
         // 0x140027fc0: `DAT_140c635f0 + 0x1708`; Openstar is the West build (`CodeEnumGameMode.West`).
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
+        // 0x1406f6110: the float at `+0x20` of the object at `DAT_140c635f0 + 0x150` (0 without it) as a number.
+        // PROVISIONAL: that object was not traced; the value is the frame rate the host measures
+        // (`Units::set_frame_rate`), 0 until it sets one.
+        t.set(
+            "GetFrameRate",
+            lua.create_function(|lua, ()| Ok(f64::from(units(lua).map_or(0.0, |u| u.frame_rate.get()))))?,
+        )?;
         crate::level_up::add_level_up_natives(lua, &t)?;
         crate::reward_rotation::add_reward_rotation_natives(lua, &t)?;
         crate::wall_clock::add_time_natives(lua, &t, Rc::clone(&self.info))?;

@@ -99,6 +99,12 @@ impl SendLimit {
         SendLimit { start: clock.wrapping_sub(1000), count: 0, reset_ms: 1000, max: 1, window_ms: 1000 }
     }
 
+    /// A limit with these settings, its window begun `reset_ms` before `clock` (as the client's constructors set
+    /// it), so that the first send starts a new window.
+    pub fn with(clock: u32, reset_ms: u32, max: u32, window_ms: u32) -> SendLimit {
+        SendLimit { start: clock.wrapping_sub(reset_ms), count: 0, reset_ms, max, window_ms }
+    }
+
     /// `FUN_140636ba0`'s check: whether a send at `now` is allowed, counting it.
     pub fn allow(&mut self, now: u32) -> bool {
         let elapsed = now.wrapping_sub(self.start);

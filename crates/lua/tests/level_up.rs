@@ -260,3 +260,49 @@ fn unlock_types_in_row_order() {
     let rows = vec![(3, "New Zone".to_string()), (1, "New Ability".to_string())];
     assert_eq!(types(Some(rows)), [r#"String("2 3=New Zone,1=New Ability")"#]);
 }
+
+#[test]
+fn replay_level_up_sends_once_a_second_up_to_the_players_level() {
+    use openstar_lua::ClientRequest;
+    let texts = [(0x12002, "Too soon.".to_string())].into_iter().collect();
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_ui_texts(texts));
+    units.insert(1, UnitState { level: 10, ..UnitState::default() });
+    units.set_player(Some(1));
+    units.set_clock(50_000);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval(
+        "t",
+        "require 'GameLib' Log = {} Obj = { Err = function(_, e, s) Log[#Log + 1] = e .. ':' .. s end } \
+         Apollo.RegisterEventHandler('GenericError', 'Err', Obj)",
+    )
+    .unwrap();
+    let levels = |units: &Units| {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::PlayerLevelUpBroadcast(m) => m.level,
+                other => panic!("unexpected request {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let log = |rt: &LuaRuntime| {
+        rt.fire_unit_events();
+        format!("{:?}", rt.eval("t", "local s = table.concat(Log, ',') Log = {} return s").unwrap())
+    };
+    // A level above the player's does nothing, not even counting against the limit.
+    rt.eval("t", "GameLib.ReplayLevelUp(11)").unwrap();
+    assert!(levels(&units).is_empty());
+    rt.eval("t", "GameLib.ReplayLevelUp(10) GameLib.ReplayLevelUp(4)").unwrap();
+    assert_eq!(levels(&units), [10]);
+    assert_eq!(log(&rt), r#"MultiValue([String("2:Too soon.")])"#);
+    units.set_clock(50_999);
+    rt.eval("t", "GameLib.ReplayLevelUp(4)").unwrap();
+    assert!(levels(&units).is_empty());
+    units.set_clock(51_000);
+    rt.eval("t", "GameLib.ReplayLevelUp(4)").unwrap();
+    assert_eq!(levels(&units), [4]);
+    assert_eq!(log(&rt), r#"MultiValue([String("2:Too soon.")])"#);
+}

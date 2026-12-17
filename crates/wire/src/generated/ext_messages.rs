@@ -479,13 +479,13 @@ impl Message for GalacticArchiveSetViewed {
 /// Client functions: write `FUN_140089710`; sender `FUN_1403cc480 (GameLib.ShowGuildHolomark)`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShowGuildHolomark {
-    /// `1` to display the left-shoulder guild holomark (`+0x00`, `GameLib.GuildHolomark.Left`)
-    pub visible_left: bool,
-    /// `1` to display the right-shoulder guild holomark (`+0x04`, `GameLib.GuildHolomark.Right`)
-    pub visible_right: bool,
-    /// `1` to display the back/center guild holomark (`+0x08`, `GameLib.GuildHolomark.Back`)
-    pub visible_back: bool,
-    /// `1` to display holomarks at close camera distance (`+0x0c`, `GameLib.GetGuildHolomarkDistance`)
+    /// `1` to hide the left-shoulder guild holomark (`+0x00`, `GameLib.GuildHolomark.Left`; character flag bit 5)
+    pub hide_left: bool,
+    /// `1` to hide the right-shoulder guild holomark (`+0x04`, `GameLib.GuildHolomark.Right`; character flag bit 6)
+    pub hide_right: bool,
+    /// `1` to hide the back/center guild holomark (`+0x08`, `GameLib.GuildHolomark.Back`; character flag bit 7)
+    pub hide_back: bool,
+    /// `1` to display holomarks at close camera distance (`+0x0c`, `GameLib.GetGuildHolomarkDistance`; character flag bit 9)
     pub display_near: bool,
 }
 
@@ -493,19 +493,19 @@ impl Wire for ShowGuildHolomark {
     const MIN_BITS: usize = 1 + 1 + 1 + 1;
 
     fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
-        w.write_bool(self.visible_left);
-        w.write_bool(self.visible_right);
-        w.write_bool(self.visible_back);
+        w.write_bool(self.hide_left);
+        w.write_bool(self.hide_right);
+        w.write_bool(self.hide_back);
         w.write_bool(self.display_near);
         Ok(())
     }
 
     fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
-        let f_visible_left = r.read_bool()?;
-        let f_visible_right = r.read_bool()?;
-        let f_visible_back = r.read_bool()?;
+        let f_hide_left = r.read_bool()?;
+        let f_hide_right = r.read_bool()?;
+        let f_hide_back = r.read_bool()?;
         let f_display_near = r.read_bool()?;
-        Ok(Self { visible_left: f_visible_left, visible_right: f_visible_right, visible_back: f_visible_back, display_near: f_display_near })
+        Ok(Self { hide_left: f_hide_left, hide_right: f_hide_right, hide_back: f_hide_back, display_near: f_display_near })
     }
 }
 
@@ -3829,6 +3829,35 @@ impl Wire for RequestCommodityInfo {
 impl Message for RequestCommodityInfo {
     const OPCODE: u16 = 0x03E6;
     const NAME: &'static str = "RequestCommodityInfo";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x03E7 RequestCREDDHistory (C2S).
+///
+/// Spec: `spec/protocol/0x03E7-RequestCREDDHistory.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_140712490 (CREDDExchangeLib.GetCREDDHistory)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestCREDDHistory {
+}
+
+impl Wire for RequestCREDDHistory {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RequestCREDDHistory {
+    const OPCODE: u16 = 0x03E7;
+    const NAME: &'static str = "RequestCREDDHistory";
     const DIRECTION: Direction = Direction::C2s;
 }
 

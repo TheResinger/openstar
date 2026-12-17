@@ -77,3 +77,33 @@ fn guild_holomarks_follow_the_flags_and_the_reward_property() {
     let err = rt.eval("t", "return G.GetGuildHolomarkVisible(3)").unwrap_err().to_string();
     assert!(err.contains("bad GuildHolomark"), "{err}");
 }
+
+#[test]
+fn show_guild_holomark_sends_the_hide_bits_when_they_change() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval("t", "G = require 'GameLib'").unwrap();
+    let sent = |units: &Units| {
+        units
+            .drain_requests()
+            .into_iter()
+            .map(|r| match r {
+                ClientRequest::ShowGuildHolomark(m) => [m.hide_left, m.hide_right, m.hide_back, m.display_near],
+                other => panic!("unexpected request {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    // With no flags set, all three showing and far is no change; missing arguments count as false.
+    rt.eval("t", "G.ShowGuildHolomark(true, 1, 0, false)").unwrap();
+    assert!(sent(&units).is_empty());
+    rt.eval("t", "G.ShowGuildHolomark(true)").unwrap();
+    assert_eq!(sent(&units), vec![[false, true, true, false]]);
+    // The flags change only when the server answers; bits outside 5, 6, 7 and 9 are not compared.
+    units.apply(&AnyMessage::CharacterFlagsUpdate(CharacterFlagsUpdate { character_flags: 0x0c8 }));
+    rt.eval("t", "G.ShowGuildHolomark(true, false, nil)").unwrap();
+    assert!(sent(&units).is_empty());
+    rt.eval("t", "G.ShowGuildHolomark(true, false, nil, true)").unwrap();
+    assert_eq!(sent(&units), vec![[false, true, true, true]]);
+}
