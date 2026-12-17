@@ -28,7 +28,12 @@
 //!
 //! The personal PvP ratings (`+0x20`) and `GetPvpRatingByType` are in [`crate::pvp_rating`].
 //!
-//! Not yet: `Queue` / `QueueAsGroup` (`FUN_14076c830`) and the PvP match state. The chat lines of 0x05DF (text
+//! `MatchMakingLib.Queue` / `QueueAsGroup` (`FUN_14076c830`) send 0x05F8 / 0x05F9 for random entries and 0x05EF /
+//! 0x05F3 for maps and game types, after the checks of `FUN_1405c48e0` and `DoesGroupMeetRequirements`
+//! (`FUN_1405c2fd0`), with the options masked by the per-`MatchType` capability table `DAT_140b51560`
+//! ([`behavior_flags`], [`option_mask`]).
+//!
+//! Not yet: the PvP match state, 0x05B0 (`mgr + 0x1b0`) and arena teams. The chat lines of 0x05DF (text
 //! 0x57e58), 0x05BC (0x57e59), 0x05E1 (`FUN_1405c42c0`), 0x0621 (0x6be7b / 0x79241), 0x061F (0x6bd48 / 0x79242) and
 //! 0x0623 (`FUN_1405c1fc0`), posted through `FUN_140003890`, the flag at `world + 0x558` they set, and
 //! 0x05DF's unit check against `GameFormula` 0x346 (`FUN_14039cce0`) are not done.
@@ -40,11 +45,12 @@ use openstar_wire::{
     ItemCharacterIdentity, LeaveAllQueues, LeaveGame, LookForMatchReplacements, MatchCastVoteKick,
     MatchCastVoteSurrender, MatchEntered, MatchJoined, MatchReady, MatchReadyInProgress, MatchVoteKickBegin,
     MatchVoteKickInitiate, MatchVoteSurrenderInitiate, MatchVoteSurrenderResult, MatchingPenaltyUpdate,
-    MatchingRoleCheckResponse, PendingMemberUpdate, QueueJoined, QueueResult, QueueState,
-    StopLookingForMatchReplacements, TransferIntoMatch, WarplotBattleStateUpdate,
+    MatchingRoleCheckResponse, PendingMemberUpdate, QueueForMatch, QueueJoined, QueuePartyForMatch,
+    QueueRandomMatch, QueueRandomPartyMatch, QueueResult, QueueState, StopLookingForMatchReplacements,
+    TransferIntoMatch, WarplotBattleStateUpdate,
 };
 
-use crate::content_finder::{is_pvp_type, MatchEntry, MatchingGameMapRow, MatchingGameTypeRow};
+use crate::content_finder::{entry_of, is_pvp_type, MatchEntry, MatchingGameMapRow, MatchingGameTypeRow};
 use crate::ui_event::EventArg;
 
 use crate::module::ApiModule;
@@ -78,20 +84,36 @@ const PVP_SEASON_FORMULA: u32 = 0x4ba;
 const SURRENDER_TYPES: u32 = 0x116;
 
 /// `behavior_flags` (`+0x0c`) of the per-`MatchType` capability rows at `DAT_140b51560` (spec/rules/group-finder.md
-/// §2.1): 0x001 `TransferIntoMatch`, 0x002 `LookForReplacements`. A type of 16 or more reads the row before the table
-/// (`DAT_140b51550`), whose bytes are not known; [`behavior_flags`] gives 0 for it. **PROVISIONAL**: the spec's table
-/// has no row for `MatchType` 13, taken as 0.
+/// §2.1, read from the binary's `.rdata`; 16-byte rows `{matchType, category, option_mask, behavior_flags}`): 0x001
+/// `TransferIntoMatch`, 0x002 `LookForReplacements`, 0x100 queueing again from a finished match (`FUN_1405c2fd0`),
+/// 0x200 the queue checks of `mgr + 0x1b0` ([`Matching::unknown_1b0`]). A type of 16 or more reads the row before
+/// the table (`DAT_140b51550`: `{0x10, 0, 0, 0}`), so [`behavior_flags`] gives 0 for it.
 const BEHAVIOR_FLAGS: [u32; 16] =
-    [0x00a, 0x50b, 0x10b, 0x222, 0x200, 0x200, 0x200, 0x20a, 0x10b, 0x001, 0x50b, 0x10b, 0x000, 0x000, 0x50b, 0x10b];
+    [0x030, 0x50b, 0x00b, 0x00c, 0x074, 0x030, 0x028, 0x030, 0x101, 0x001, 0x209, 0x001, 0x209, 0x00b, 0x10b, 0x101];
+
+/// `option_mask` (`+0x08`) of the same rows: the queue options (0x20 / 0x40 mercenary or not, 0x80 do not find
+/// others, 0x100 veteran) a queue request of the type may carry (`FUN_14076c830`). 0 past the table.
+const OPTION_MASK: [u32; 16] =
+    [0x005, 0x115, 0x115, 0x004, 0x066, 0x005, 0x004, 0x005, 0x185, 0x185, 0x184, 0x184, 0x184, 0x115, 0x115, 0x185];
 
 /// `behavior_flags` bit 0x001: `TransferIntoMatch` sends 0x0606.
 const BEHAVIOR_TRANSFER: u32 = 0x001;
 /// `behavior_flags` bit 0x002: the match may look for replacements.
 const BEHAVIOR_REPLACEMENTS: u32 = 0x002;
+/// `behavior_flags` bit 0x100: a group may queue again from a finished match of the type (`FUN_1405c2fd0`).
+const BEHAVIOR_REQUEUE: u32 = 0x100;
+/// `behavior_flags` bit 0x200: queueing needs `mgr + 0x1b0` (solo) or a full group (`FUN_1405c47e0`, `FUN_1405c4690`,
+/// `FUN_1405c2fd0`).
+const BEHAVIOR_NEEDS_1B0: u32 = 0x200;
 
 /// A `MatchType`'s `behavior_flags`, 0 past the table.
 pub fn behavior_flags(match_type: u32) -> u32 {
     BEHAVIOR_FLAGS.get(match_type as usize).copied().unwrap_or(0)
+}
+
+/// A `MatchType`'s `option_mask`, 0 past the table.
+pub fn option_mask(match_type: u32) -> u32 {
+    OPTION_MASK.get(match_type as usize).copied().unwrap_or(0)
 }
 
 /// The class's role mask (`FUN_14076b770`, `FUN_1405c36e0`; bit 0 Tank, 1 Healer, 2 DPS): Warrior, Engineer and
@@ -226,6 +248,11 @@ pub struct Matching {
     pub warplot_plugs: BTreeMap<u8, WarplotPlug>,
     /// `+0x20`: the personal PvP ratings by season, then by `MatchMakingLib.RatingType` (`crate::pvp_rating`).
     pub pvp_ratings: BTreeMap<u32, BTreeMap<u32, crate::pvp_rating::PvpRating>>,
+    /// `+0x1b0`: set by 0x05B0 (`0x1403f12bf`, spec/protocol/0x05B0). With it clear, a `MatchType` whose
+    /// `behavior_flags` has 0x200 (10 and 12) cannot be queued solo (7) and needs a group of its game type's
+    /// `teamSize` (51). **PROVISIONAL**: what the flag means is not known, and 0x05B0 is not handled yet (the wire
+    /// generator skips it: no in-world handler in `spec/INDEX-opcodes.tsv`), so it stays clear.
+    pub unknown_1b0: bool,
 }
 
 impl Default for Matching {
@@ -247,6 +274,7 @@ impl Default for Matching {
             looking_for_replacements: false,
             warplot_plugs: BTreeMap::new(),
             pvp_ratings: BTreeMap::new(),
+            unknown_1b0: false,
         }
     }
 }
@@ -296,6 +324,26 @@ impl Matching {
     /// `FUN_1405bed30(mgr, type)`: the type's entry exists and was queued as a group.
     pub fn is_type_queued_as_group(&self, match_type: u32) -> bool {
         self.queues.get(&match_type).is_some_and(|e| e.options & QUEUED_AS_GROUP != 0)
+    }
+
+    /// No current match or it finished (`+0x10c` 16 or `+0x154`), the test the queue natives make before the
+    /// group-leader check (`FUN_14076c830`).
+    pub fn match_over(&self) -> bool {
+        self.match_type == NO_MATCH_TYPE || self.finished
+    }
+
+    /// [`match_over`](Self::match_over) with no pending game (`+0xd0`, `+0xac`, `+0xb4`): free to queue
+    /// (`FUN_14076c830`, `FUN_1405c48e0`); else `MatchQueueResult.InGame`.
+    pub fn free_to_queue(&self) -> bool {
+        self.match_over()
+            && self.ready_timer.is_none()
+            && self.pending.waiting_allies == 0
+            && self.pending.waiting_enemies == 0
+    }
+
+    /// `FUN_1405bfb30(mgr, type)`: the type has an entry that is not the current match's.
+    pub fn is_type_queued(&self, match_type: u32) -> bool {
+        self.queues.get(&match_type).is_some_and(|e| !e.current)
     }
 
     /// `0x14076a980`: a vote kick runs (`+0x138` and `+0x140` both non-zero).
@@ -967,6 +1015,480 @@ impl Units {
     }
 }
 
+/// `GameLib.CodeEnumGenericError` 0x57 and its `LocalizedText` id (`FUN_1403cc530(world, 0x57)`): what `Queue` /
+/// `QueueAsGroup` raise with `MatchQueueResult.Role` (6).
+pub const QUEUE_ROLE_ERROR: (i64, u32) = (0x57, 0x4b204);
+
+/// `tQueueOptions` as `FUN_1405bf1d0` reads it (every field 0 when missing or of another type).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QueueOptions {
+    /// `+0x00`: `arRoles` as a mask, bit `n` for each value `n` below 3.
+    pub roles: u32,
+    /// `+0x04`: `nPrimeLevel` (a number).
+    pub prime_level: u32,
+    /// `+0x08`: `bAsMercenary` (a boolean).
+    pub mercenary: bool,
+    /// `+0x0c`: not `bFindOthers` (when it is a boolean).
+    pub dont_find_others: bool,
+    /// `+0x10`: `bVeteran` (a boolean).
+    pub veteran: bool,
+}
+
+/// `MatchQueueResult.Success`.
+const SUCCESS: u32 = 0;
+/// `MatchQueueResult.InGame`.
+const IN_GAME: u32 = 1;
+/// `MatchQueueResult.Level`.
+const LEVEL: u32 = 2;
+/// `MatchQueueResult.GroupSize`.
+const GROUP_SIZE: u32 = 3;
+/// `MatchQueueResult.TypeMismatch`.
+const TYPE_MISMATCH: u32 = 4;
+/// `MatchQueueResult.OfflineGroupMember`.
+const OFFLINE_MEMBER: u32 = 5;
+/// `MatchQueueResult.Role`.
+pub const ROLE: u32 = 6;
+/// `MatchQueueResult.NotInGroup`.
+const NOT_IN_GROUP: u32 = 7;
+/// `MatchQueueResult.InvalidGame`.
+pub const INVALID_GAME: u32 = 9;
+/// `MatchQueueResult.InvalidTeamMember`.
+const INVALID_TEAM_MEMBER: u32 = 10;
+/// `MatchQueueResult.UnableToQueue`.
+const UNABLE_TO_QUEUE: u32 = 14;
+/// `MatchQueueResult.DungeonPrerequisite`.
+const DUNGEON_PREREQUISITE: u32 = 38;
+/// `MatchQueueResult.InvalidRequeueType`.
+const INVALID_REQUEUE_TYPE: u32 = 47;
+/// `MatchQueueResult.CannotQueueCrossFaction`.
+const CROSS_FACTION: u32 = 50;
+/// `MatchQueueResult.RequiresFullGroup`.
+const REQUIRES_FULL_GROUP: u32 = 51;
+
+/// `matchingGameTypeEnumFlags` 0x80: the game type takes cross-faction groups (`FUN_1405c2fd0`).
+const TYPE_CROSS_FACTION: u32 = 0x80;
+/// Group member flag 0x8: disconnected.
+const MEMBER_OFFLINE: u32 = 0x8;
+
+/// The queue options `FUN_14076c830` sends for `match_type`: 0x20 as a mercenary else 0x40, 0x100 veteran, 0x80 not
+/// finding others, within the type's [`option_mask`].
+pub fn queue_option_bits(match_type: u32, mercenary: bool, veteran: bool, dont_find_others: bool) -> u32 {
+    let bits = if mercenary { 0x20 } else { 0x40 };
+    let bits = bits | if veteran { 0x100 } else { 0 } | if dont_find_others { 0x80 } else { 0 };
+    bits & option_mask(match_type)
+}
+
+/// `FUN_14076d340`, the order `FUN_14076d3a0` sorts the entries in: `MatchType`, then the veteran flag, then whether
+/// the entry has a map, then whether it has a game type (each without before with).
+fn entry_order(a: &MatchEntry, b: &MatchEntry) -> std::cmp::Ordering {
+    let key = |e: &MatchEntry| (e.match_type as i32, e.veteran != 0, e.map.is_some(), e.game_type.is_some());
+    key(a).cmp(&key(b))
+}
+
+impl Units {
+    /// `MatchMakingLib.Queue` / `QueueAsGroup` (`FUN_14076c830(L, asGroup)`) over the entries argument 1 held (in
+    /// its order, the non-entries skipped) and the options of argument 2; the `MatchQueueResult`.
+    ///
+    /// With two entries or more they are sorted ([`entry_order`]). Then, in two passes over them:
+    /// 1. Each random entry (no map, no game type) of a `MatchType` no earlier random entry had: its veteran flag
+    ///    replaces `bVeteran` for everything after it; solo, a match not over or a pending game gives `InGame` (1),
+    ///    a queued type `UnableToQueue` (14), Dungeon or Adventure (1, 2) with no roles `Role` (6), else 0x05F8; as
+    ///    a group, not leading the primary group (or a match not over) gives `NotInGroup` (7), then as solo, sending
+    ///    0x05F9.
+    /// 2. The other entries of the `MatchType`s pass 1 did not take, in runs of one `MatchType`: Arena, Warplot and
+    ///    OpenArena (3, 4, 6) keep the last game type's id, the others collect their maps' ids (no duplicates);
+    ///    each run is validated ([`validate_queue`](Self::validate_queue)) and sent as 0x05EF / 0x05F3, the prime
+    ///    level being `nPrimeLevel` at most the maps' lowest highest prime level ([`queue_prime_cap`]).
+    ///
+    /// The result is the last request's failure (each failure is kept, later successes do not clear it), or the
+    /// last run's own failure; with nothing sent and the last outcome 0, `UnableToQueue`.
+    ///
+    /// Quirk kept from the binary: the last outcome starts as `bVeteran` (`EBX` at `0x14076c908`), so when no entry
+    /// leads to a request and `bVeteran` is true the result is 0 although nothing was sent.
+    ///
+    /// **PROVISIONAL**: how `FUN_14001fec0` orders entries the comparator holds equal is not read; they keep their
+    /// order (a stable sort).
+    pub fn queue_for_match(&self, mut entries: Vec<MatchEntry>, opts: QueueOptions, as_group: bool) -> u32 {
+        if entries.len() > 1 {
+            entries.sort_by(entry_order);
+        }
+        let mut veteran = opts.veteran;
+        let mut last = u32::from(opts.veteran);
+        let mut failure = SUCCESS;
+        let mut sent = false;
+        let record = |r: u32, last: &mut u32, failure: &mut u32, sent: &mut bool| {
+            *last = r;
+            if r == SUCCESS {
+                *sent = true;
+            } else {
+                *failure = r;
+            }
+        };
+        let mut random_types = std::collections::BTreeSet::new();
+        for e in &entries {
+            if random_types.contains(&e.match_type) || e.map.is_some() || e.game_type.is_some() {
+                continue;
+            }
+            veteran = e.veteran != 0;
+            let r = self.queue_random(e.match_type, &opts, veteran, as_group);
+            record(r, &mut last, &mut failure, &mut sent);
+            random_types.insert(e.match_type);
+        }
+
+        let mut run_type = NO_MATCH_TYPE;
+        let mut game_id = 0;
+        let mut maps: Vec<u32> = Vec::new();
+        for e in &entries {
+            if random_types.contains(&e.match_type) || (e.map.is_none() && e.game_type.is_none()) {
+                continue;
+            }
+            if run_type != NO_MATCH_TYPE && run_type != e.match_type {
+                let r = self.queue_run(game_id, &maps, &opts, veteran, as_group);
+                record(r, &mut last, &mut failure, &mut sent);
+                game_id = 0;
+                maps.clear();
+                run_type = NO_MATCH_TYPE;
+            }
+            if matches!(e.match_type, 3 | 4 | 6) {
+                if let Some(t) = &e.game_type {
+                    game_id = t.id;
+                    run_type = e.match_type;
+                }
+            } else if let Some(m) = &e.map {
+                run_type = e.match_type;
+                if !maps.contains(&m.id) {
+                    maps.push(m.id);
+                }
+            }
+        }
+        if run_type == NO_MATCH_TYPE {
+            return if !sent && last == SUCCESS { UNABLE_TO_QUEUE } else { failure };
+        }
+        match self.queue_run(game_id, &maps, &opts, veteran, as_group) {
+            SUCCESS => failure,
+            r => r,
+        }
+    }
+
+    /// One random entry of pass 1 (`0x14076c980..0x14076cbe9`).
+    fn queue_random(&self, match_type: u32, opts: &QueueOptions, veteran: bool, as_group: bool) -> u32 {
+        {
+            let s = self.matching.borrow();
+            if as_group && !(s.match_over() && self.groups().player_is_leader()) {
+                return NOT_IN_GROUP;
+            }
+            if !s.free_to_queue() {
+                return IN_GAME;
+            }
+            if s.is_type_queued(match_type) {
+                return UNABLE_TO_QUEUE;
+            }
+        }
+        let options = queue_option_bits(match_type, opts.mercenary, veteran, opts.dont_find_others);
+        if match_type.wrapping_sub(1) < 2 && opts.roles == 0 {
+            return ROLE;
+        }
+        let (match_type, roles) = (match_type as u8, opts.roles);
+        self.push_request(if as_group {
+            ClientRequest::QueueRandomPartyMatch(QueueRandomPartyMatch { match_type, options, roles })
+        } else {
+            ClientRequest::QueueRandomMatch(QueueRandomMatch { match_type, options, roles })
+        });
+        SUCCESS
+    }
+
+    /// One run of pass 2: a game type id or a list of maps, validated and sent (`0x14076ccc8..0x14076cf45` and the
+    /// last run at `0x14076cfd2`). The `MatchType` sent is the one validation takes from the game type rows.
+    fn queue_run(&self, game_id: u32, maps: &[u32], opts: &QueueOptions, veteran: bool, as_group: bool) -> u32 {
+        if as_group && !(self.matching.borrow().match_over() && self.groups().player_is_leader()) {
+            return NOT_IN_GROUP;
+        }
+        let mut match_type = NO_MATCH_TYPE;
+        let r = self.validate_queue(&mut match_type, game_id, maps, as_group);
+        if r != SUCCESS {
+            return r;
+        }
+        let options = queue_option_bits(match_type, opts.mercenary, veteran, opts.dont_find_others);
+        let prime_level = self.queue_prime_cap(maps).min(opts.prime_level);
+        if match_type.wrapping_sub(1) < 2 && opts.roles == 0 {
+            return ROLE;
+        }
+        let (match_type, game_map_ids, unknown_14, roles) =
+            (match_type as u8, maps.to_vec(), game_id as u16, opts.roles);
+        self.push_request(if as_group {
+            ClientRequest::QueuePartyForMatch(QueuePartyForMatch {
+                match_type,
+                game_map_ids,
+                unknown_14,
+                options,
+                roles,
+                unknown_last: prime_level,
+            })
+        } else {
+            ClientRequest::QueueForMatch(QueueForMatch {
+                match_type,
+                game_map_ids,
+                unknown_14,
+                options,
+                roles,
+                unknown_last: prime_level,
+            })
+        });
+        SUCCESS
+    }
+
+    /// `FUN_1405c3360`: the lowest, over the maps, of each map's world's highest prime level
+    /// ([`Units::max_prime_level`], whose per-scaling-type maxima are `DAT_140c7e6a4`, filled by `FUN_1406454b0`)
+    /// when its game type is a prime-level one (`MatchType` 10..12), else 0; 0 without maps (or a missing row).
+    pub fn queue_prime_cap(&self, maps: &[u32]) -> u32 {
+        let data = &self.content_finder;
+        maps.iter()
+            .map(|id| {
+                let Some(m) = data.maps.iter().find(|m| m.id == *id) else { return 0 };
+                match data.types.get(&m.game_type_id) {
+                    Some(t) if (10..=12).contains(&t.match_type) => self.max_prime_level(m.world_id),
+                    _ => 0,
+                }
+            })
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// `FUN_1405c48e0(mgr, &type, gameId, maps, asGroup)`: the game type ([`check_queue_game`]) when there is one,
+    /// then each map ([`check_queue_map`]), each setting `match_type` when it is still 16; then a match not over or
+    /// a pending game gives `InGame`, an entry of the type already queued `UnableToQueue`.
+    ///
+    /// [`check_queue_game`]: Self::check_queue_game
+    /// [`check_queue_map`]: Self::check_queue_map
+    pub fn validate_queue(&self, match_type: &mut u32, game_id: u32, maps: &[u32], as_group: bool) -> u32 {
+        if game_id != 0 {
+            let r = self.check_queue_game(game_id, as_group, match_type);
+            if r != SUCCESS {
+                return r;
+            }
+        }
+        for &id in maps {
+            let r = self.check_queue_map(id, as_group, match_type);
+            if r != SUCCESS {
+                return r;
+            }
+        }
+        let s = self.matching.borrow();
+        if !s.free_to_queue() {
+            IN_GAME
+        } else if s.is_type_queued(*match_type) {
+            UNABLE_TO_QUEUE
+        } else {
+            SUCCESS
+        }
+    }
+
+    /// The solo tests of `FUN_1405c47e0` / `FUN_1405c4690` on a game type: the player's level (`unit + 0x38`, 0
+    /// with no player) outside its range is `Level`.
+    fn solo_level_fails(&self, row: &MatchingGameTypeRow) -> bool {
+        let level = self.player_level();
+        level > row.max_level || level < row.min_level
+    }
+
+    /// The last solo test: behaviour 0x200 without `mgr + 0x1b0` is `NotInGroup`.
+    fn solo_needs_1b0(&self, match_type: u32) -> bool {
+        behavior_flags(match_type) & BEHAVIOR_NEEDS_1B0 != 0 && !self.matching.borrow().unknown_1b0
+    }
+
+    /// `FUN_1405c47e0(mgr, gameTypeId, asGroup, &type)`: one `MatchingGameType` row (+0x18 entries).
+    fn check_queue_game(&self, id: u32, as_group: bool, match_type: &mut u32) -> u32 {
+        let Some(row) = self.content_finder.types.get(&id).filter(|t| t.flags & 1 != 0) else { return INVALID_GAME };
+        if *match_type == NO_MATCH_TYPE {
+            *match_type = row.match_type;
+        }
+        if !as_group {
+            if self.solo_level_fails(row) {
+                return LEVEL;
+            }
+            if self.solo_needs_1b0(*match_type) {
+                return NOT_IN_GROUP;
+            }
+        } else {
+            let r = self.group_meets_requirements(*match_type, Some(row), None);
+            if r != SUCCESS {
+                return r;
+            }
+        }
+        if *match_type == 3 && !as_group {
+            return NOT_IN_GROUP;
+        }
+        if *match_type != row.match_type {
+            TYPE_MISMATCH
+        } else {
+            SUCCESS
+        }
+    }
+
+    /// `FUN_1405c4690(mgr, mapId, asGroup, &type)`: one `MatchingGameMap` row and its game type. Solo, after the
+    /// level, the map's prerequisite (`FUN_1405beda0`, else `DungeonPrerequisite`) and the manager's hold-back
+    /// (`FUN_1405c3960`, else 44 `PrivilegeRestricted`; `MatchingMapPrerequisite.tbl` has no rows in 16042, so it
+    /// holds nothing back) come before the 0x200 test.
+    fn check_queue_map(&self, id: u32, as_group: bool, match_type: &mut u32) -> u32 {
+        let data = &self.content_finder;
+        let Some(map) = data.maps.iter().find(|m| m.id == id) else { return INVALID_GAME };
+        let Some(row) = data.types.get(&map.game_type_id).filter(|t| t.flags & 1 != 0) else { return INVALID_GAME };
+        if *match_type == NO_MATCH_TYPE {
+            *match_type = row.match_type;
+        }
+        if !as_group {
+            if self.solo_level_fails(row) {
+                return LEVEL;
+            }
+            if !self.map_prerequisite_ok(map) {
+                return DUNGEON_PREREQUISITE;
+            }
+            if self.solo_needs_1b0(*match_type) {
+                return NOT_IN_GROUP;
+            }
+        } else {
+            let r = self.group_meets_requirements(*match_type, Some(row), Some(map));
+            if r != SUCCESS {
+                return r;
+            }
+        }
+        if *match_type == 3 && !as_group {
+            return NOT_IN_GROUP;
+        }
+        if *match_type != row.match_type {
+            TYPE_MISMATCH
+        } else {
+            SUCCESS
+        }
+    }
+
+    /// `FUN_1405c2fd0(mgr, type, gameType, map)` (`DoesGroupMeetRequirements`): the primary group may queue for
+    /// the type. No group `NotInGroup`; a game type of another type `TypeMismatch`; a cross-faction group (flag
+    /// 0x100) for a game type without `matchingGameTypeEnumFlags` 0x80, or for any Adventure (2),
+    /// `CannotQueueCrossFaction`; fewer than two members `GroupSize`, unless a Shiphand (8) queued from a finished
+    /// match; behaviour 0x200 without `mgr + 0x1b0` and not exactly `teamSize` members `RequiresFullGroup`; more
+    /// members than `teamSize` `GroupSize` (an Arena, 3, needs exactly `teamSize`, then the arena team); the map's
+    /// prerequisite `DungeonPrerequisite`; then per member in [`crate::group`]'s order, a missing one
+    /// `InvalidTeamMember`, a disconnected one (flag 0x8) `OfflineGroupMember`, one outside the level range `Level`;
+    /// finally, from a finished match, a type without behaviour 0x100 `InvalidRequeueType`.
+    ///
+    /// **PROVISIONAL**:
+    /// - An Arena group of the right size needs its arena team (`FUN_1405846c0` by team size, `+0x2fc`, and each
+    ///   member in it, `FUN_14057ff90`); arena teams are not kept, so it gets `InvalidTeamMember`.
+    /// - The members' level is the group record's (`member + 0x78`); the client prefers the member's live unit's
+    ///   (`FUN_1403d9500` by identity), which is not looked up.
+    /// - `FUN_1405beda0`'s arguments are lost in the decompilation; it is read as the player's prerequisite for the
+    ///   map, as in `FUN_1405c4690`. The per-member hold-back mask (`FUN_1405c2e10(mgr + 0x1b8, map)` against
+    ///   `member + 0x98`, `GroupMemberPrivilegeRestricted`) comes from `MatchingMapPrerequisite.tbl`, which has no
+    ///   rows, so it is never tested.
+    pub fn group_meets_requirements(
+        &self,
+        match_type: u32,
+        row: Option<&MatchingGameTypeRow>,
+        map: Option<&MatchingGameMapRow>,
+    ) -> u32 {
+        let groups = self.groups();
+        let Some(g) = groups.primary.as_ref() else { return NOT_IN_GROUP };
+        if row.is_some_and(|r| r.match_type != match_type) {
+            return TYPE_MISMATCH;
+        }
+        if map.is_some() && row.is_none() {
+            return INVALID_GAME;
+        }
+        let cross = g.flags & crate::group::FLAG_CROSS_FACTION != 0;
+        if cross && (row.is_some_and(|r| r.flags & TYPE_CROSS_FACTION == 0) || match_type == 2) {
+            return CROSS_FACTION;
+        }
+        let count = g.members.len() as u32;
+        let (current, finished, unknown_1b0) = {
+            let s = self.matching.borrow();
+            (s.match_type, s.finished, s.unknown_1b0)
+        };
+        if count < 2 && !(match_type == 8 && current != NO_MATCH_TYPE && finished) {
+            return GROUP_SIZE;
+        }
+        let flags = behavior_flags(match_type);
+        if flags & BEHAVIOR_NEEDS_1B0 != 0 && !unknown_1b0 && row.is_some_and(|r| count != r.team_size) {
+            return REQUIRES_FULL_GROUP;
+        }
+        if let Some(r) = row {
+            if match_type == 3 {
+                return if count == r.team_size { INVALID_TEAM_MEMBER } else { GROUP_SIZE };
+            }
+            if count > r.team_size {
+                return GROUP_SIZE;
+            }
+        }
+        if map.is_some_and(|m| !self.map_prerequisite_ok(m)) {
+            return DUNGEON_PREREQUISITE;
+        }
+        for i in 0..i64::from(count) {
+            let Some((_, m, _)) = crate::group::member_at(g, groups.me, i) else { return INVALID_TEAM_MEMBER };
+            if m.flags & MEMBER_OFFLINE != 0 {
+                return OFFLINE_MEMBER;
+            }
+            if row.is_some_and(|r| m.level > r.max_level || m.level < r.min_level) {
+                return LEVEL;
+            }
+        }
+        if current != NO_MATCH_TYPE && finished && flags & BEHAVIOR_REQUEUE == 0 {
+            return INVALID_REQUEUE_TYPE;
+        }
+        SUCCESS
+    }
+}
+
+/// `FUN_1405bf1d0`: `tQueueOptions`, `None` when argument 2 is not a table (`MatchQueueResult.InvalidGame`).
+/// `bAsMercenary`, `bVeteran` and `bFindOthers` count only as booleans, `nPrimeLevel` only as a number (truncated),
+/// `arRoles` only as a table (its values below 3).
+fn queue_options(v: &Value) -> mlua::Result<Option<QueueOptions>> {
+    let Value::Table(t) = v else { return Ok(None) };
+    let flag = |k: &str| -> mlua::Result<Option<bool>> {
+        Ok(match t.get::<Value>(k)? {
+            Value::Boolean(b) => Some(b),
+            _ => None,
+        })
+    };
+    let prime_level = match t.get::<Value>("nPrimeLevel")? {
+        Value::Integer(i) => i as i32 as u32,
+        Value::Number(n) => n as i32 as u32,
+        _ => 0,
+    };
+    Ok(Some(QueueOptions {
+        roles: role_mask(&t.get::<Value>("arRoles")?)?,
+        prime_level,
+        mercenary: flag("bAsMercenary")?.unwrap_or(false),
+        dont_find_others: flag("bFindOthers")?.is_some_and(|b| !b),
+        veteran: flag("bVeteran")?.unwrap_or(false),
+    }))
+}
+
+/// `FUN_14073a630`: the `Game.MatchMakingEntry` userdata of argument 1's array part, in order, others skipped.
+fn queue_entries(v: &Value) -> mlua::Result<Vec<MatchEntry>> {
+    let Value::Table(t) = v else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for value in t.clone().sequence_values::<Value>() {
+        out.extend(entry_of(&value?));
+    }
+    Ok(out)
+}
+
+/// `FUN_14076c770` / `FUN_14076c7d0`: `FUN_14076c830(L, asGroup)`, raising generic error 0x57
+/// ([`QUEUE_ROLE_ERROR`], `FUN_1403cc530`) on `Role`; the result as a number.
+///
+/// **PROVISIONAL**: outside a world (no unit store) nothing can be checked or sent; the result is `InvalidGame`.
+fn queue_native(lua: &Lua, entries: Value, options: Value, as_group: bool) -> mlua::Result<u32> {
+    let list = queue_entries(&entries)?;
+    let opts = queue_options(&options)?;
+    let (Some(u), false, Some(opts)) = (units(lua), list.is_empty(), opts) else { return Ok(INVALID_GAME) };
+    let result = u.queue_for_match(list, opts, as_group);
+    if result == ROLE {
+        let (code, text) = QUEUE_ROLE_ERROR;
+        let text = u.ui_texts.get(&text).cloned().unwrap_or_default();
+        u.fire("GenericError", vec![EventArg::Int(code), EventArg::Str(text)]);
+    }
+    Ok(result)
+}
+
 /// `FUN_1405c0760`'s update-code resets: 1 and 6 end the role check; 0 and 10..15 leave the match (`MatchLeft`)
 /// and end the role check; `MatchingRoleCheckCanceled` when one was active.
 fn update_code_resets(s: &mut Matching, code: u8, events: &mut Vec<(&'static str, Vec<EventArg>)>) {
@@ -1363,6 +1885,10 @@ impl ApiModule for MatchMakingLib {
                 Ok(u.ui_texts.get(&id).cloned().unwrap_or_default())
             })?,
         )?;
+        // FUN_14076c770 / FUN_14076c7d0: the `MatchQueueResult` of queueing the entries of argument 1 with the
+        // options of argument 2, solo or as the group.
+        t.set("Queue", lua.create_function(|lua, (e, o): (Value, Value)| queue_native(lua, e, o, false))?)?;
+        t.set("QueueAsGroup", lua.create_function(|lua, (e, o): (Value, Value)| queue_native(lua, e, o, true))?)?;
         crate::pvp_rating::add_pvp_rating_natives(lua, &t)?;
         crate::catalog::set_library_constants(lua, &t, "MatchMakingLib")?;
         Ok(t)

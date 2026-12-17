@@ -185,7 +185,7 @@ impl Units {
         (s >> 16) & 0x7fff
     }
 
-    fn player_level(&self) -> u32 {
+    pub(crate) fn player_level(&self) -> u32 {
         self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0)
     }
 
@@ -232,7 +232,7 @@ impl Units {
         })
     }
 
-    fn map_prerequisite_ok(&self, m: &MatchingGameMapRow) -> bool {
+    pub(crate) fn map_prerequisite_ok(&self, m: &MatchingGameMapRow) -> bool {
         m.prerequisite_id == 0
             || self.player().is_some_and(|p| self.check_prerequisite(p, m.prerequisite_id) == Some(true))
     }

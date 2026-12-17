@@ -799,6 +799,14 @@ pub enum ClientRequest {
     MatchVoteSurrenderInitiate(openstar_wire::MatchVoteSurrenderInitiate),
     /// 0x05B4, from `MatchMakingLib.LeaveAllQueues` (`FUN_14076c730`).
     LeaveAllQueues(openstar_wire::LeaveAllQueues),
+    /// 0x05EF, from `MatchMakingLib.Queue` (`FUN_14076c830(L, 0)`): maps or a game type.
+    QueueForMatch(openstar_wire::QueueForMatch),
+    /// 0x05F3, from `MatchMakingLib.QueueAsGroup` (`FUN_14076c830(L, 1)`): maps or a game type.
+    QueuePartyForMatch(openstar_wire::QueuePartyForMatch),
+    /// 0x05F8, from `MatchMakingLib.Queue`: a random entry.
+    QueueRandomMatch(openstar_wire::QueueRandomMatch),
+    /// 0x05F9, from `MatchMakingLib.QueueAsGroup`: a random entry.
+    QueueRandomPartyMatch(openstar_wire::QueueRandomPartyMatch),
     /// 0x0606, from `MatchingGameLib.TransferIntoMatch` (`FUN_14076ac30`).
     TransferIntoMatch(openstar_wire::TransferIntoMatch),
     /// 0x05D5, from `MatchingGameLib.LookForReplacements` (`FUN_14076aa30`).

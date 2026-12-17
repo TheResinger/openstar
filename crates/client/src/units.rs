@@ -377,6 +377,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for &id in openstar_lua::matching::QUEUE_RESULT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
+                ui_texts.insert(openstar_lua::matching::QUEUE_ROLE_ERROR.1, text(openstar_lua::matching::QUEUE_ROLE_ERROR.1));
                 ui_texts.insert(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1, text(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1));
                 for (_, id) in openstar_lua::runecrafting::RUNE_ERROR_TEXTS {
                     ui_texts.insert(id, text(id));
