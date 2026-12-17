@@ -152,6 +152,8 @@ impl Units {
                 a.spec = m.unknown_a4;
                 // `+0xe4` / `+0xe8`: the unlocked AMPs (`world + 0x6DF0` / `+0x6DF4`).
                 a.unlocked_amps = m.words_e8.clone();
+                // `+0xb0`: the reputations (`FUN_1403cab70`, `crate::reputation`).
+                self.load_reputations(&m.record_b0.pairs);
                 // `+0x500`: the character's entitlements (`crate::entitlement`).
                 self.load_character_entitlements(&m.records_500);
                 // `+0xf0`: the supply satchel (world `+0x148`, `crate::tradeskill`).

@@ -345,7 +345,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in openstar_lua::incident_report::REPORT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
-                for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS {
+                for id in openstar_lua::reputation::REPUTATION_LEVEL_TEXTS
+                    .into_iter()
+                    .chain([openstar_lua::reputation::FACTION_FLOATER_TEXT])
+                {
                     ui_texts.insert(id, text(id));
                 }
                 for id in openstar_lua::leaderboard::LEADERBOARD_TEXTS {
@@ -3287,18 +3290,24 @@ fn quest_text_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32
         .collect()
 }
 
-/// `Faction2.tbl`: `flags` and `localizedTextIdName` as text by `ID`, for the quests' reputation rewards.
+/// `Faction2.tbl`: `flags`, `localizedTextIdName` (as text), `orderIndex` and `archiveArticleId` by `ID`, for the
+/// quests' reputation rewards and the reputations.
 fn reward_faction_rows(
     fs: &FileSystem,
     text: &dyn Fn(u32) -> String,
 ) -> HashMap<u32, openstar_lua::quest_log::RewardFaction> {
     let Some(t) = table(fs, FACTION2) else { return HashMap::new() };
-    let Some([id, flags, name]) = columns(&t, FACTION2, ["ID", "flags", "localizedTextIdName"]) else {
-        return HashMap::new();
-    };
+    let cols = ["ID", "flags", "localizedTextIdName", "orderIndex", "archiveArticleId"];
+    let Some([id, flags, name, order, article]) = columns(&t, FACTION2, cols) else { return HashMap::new() };
     (0..t.row_count)
         .map(|r| {
-            let row = openstar_lua::quest_log::RewardFaction { flags: t.u32(r, flags), name: text(t.u32(r, name)) };
+            let row = openstar_lua::quest_log::RewardFaction {
+                flags: t.u32(r, flags),
+                name: text(t.u32(r, name)),
+                name_id: t.u32(r, name),
+                order: t.u32(r, order),
+                archive_article: t.u32(r, article),
+            };
             (t.u32(r, id), row)
         })
         .collect()

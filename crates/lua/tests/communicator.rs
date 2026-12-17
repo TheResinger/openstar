@@ -132,7 +132,7 @@ fn evaluator_checks_each_condition() {
     assert!(holds(CommRow { race: 1, class: 2, ..row(1) }));
     assert!(!holds(CommRow { race: 3, ..row(1) }));
     assert!(!holds(CommRow { class: 5, ..row(1) }));
-    // Reputations are not tracked: a range never holds.
+    // Without the faction manager the player has no faction object, so a reputation range fails (code 8).
     assert!(!holds(CommRow { reputation_faction: 166, reputation_max: 100, ..row(1) }));
     assert!(holds(CommRow { prerequisite: 77, ..row(1) }));
     assert!(!holds(CommRow { prerequisite: 78, ..row(1) }));

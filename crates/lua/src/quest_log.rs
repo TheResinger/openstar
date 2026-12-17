@@ -127,13 +127,20 @@ pub struct LevelDifferentialRow {
     pub quest_xp: f32,
 }
 
-/// What the quest rewards read of a `Faction2.tbl` row.
+/// What the quest rewards and the reputations (`crate::reputation`) read of a `Faction2.tbl` row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RewardFaction {
-    /// `flags` (`+0x08`): 0x1 keeps a reputation reward out of the fixed rewards.
+    /// `flags` (`+0x08`): 0x1 keeps a reputation reward out of the fixed rewards and the faction out of the
+    /// reputations, 0x2 a label in the reputation list, 0x4 its standing shown, 0x10 `bIgnoresBonuses`.
     pub flags: u32,
-    /// `localizedTextIdName` (`+0x0c`).
+    /// `localizedTextIdName` (`+0x0c`) as text.
     pub name: String,
+    /// `localizedTextIdName` (`+0x0c`): 0x01A5 shows nothing for a faction without one.
+    pub name_id: u32,
+    /// `orderIndex` (`+0x14`).
+    pub order: u32,
+    /// `archiveArticleId` (`+0x18`).
+    pub archive_article: u32,
 }
 
 /// A `Quest2.tbl` row's texts.

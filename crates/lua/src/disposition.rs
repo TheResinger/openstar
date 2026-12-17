@@ -13,6 +13,10 @@
 //!    manager's vtable `+0x48` (`FUN_140561e60`) finds the two controllers the same or in the same group (`+0x18a0`);
 //!    else `unit`'s faction toward `other`'s controller's ([`openstar_rules::faction`]).
 //!
+//! The local player's faction object carries the reputation callback (`crate::reputation`). **PROVISIONAL**: its
+//! effective faction (`unit + 0x118`) is taken to be the same object as the base one (`+0x110`) when their ids
+//! match, so the reputations apply then.
+//!
 //! A unit's faction is set at 0x0262 only (`unit_sync`). **PROVISIONAL**: the `Creature2` prerequisite faction
 //! overrides (`FUN_14046c580`, spec/rules/creature-presentation.md §3.4) are not applied.
 
@@ -65,11 +69,18 @@ impl Units {
             return HOSTILE;
         }
         let player = self.player();
-        let toward = |own: u32| self.factions.as_ref().map_or(NEUTRAL, |f| f.disposition(own, them_faction));
+        // The player's faction object asks the reputations first (`crate::reputation`); see the module docs.
+        let toward = |holder: u32, own: u32| {
+            let Some(f) = self.factions.as_ref() else { return NEUTRAL };
+            if self.player() == Some(holder) && self.player_faction_object() == Some(own) {
+                return f.disposition_with(own, them_faction, &|id| self.reputation(id));
+            }
+            f.disposition(own, them_faction)
+        };
         if let Some(p) = player.and_then(|p| self.get(p).map(|s| (p, s))) {
             let ctl_faction = self.get(me_ctl).map_or(0, |u| u.faction);
             if p.1.pvp_flags & 1 != 0 && p.0 == me_ctl && ctl_faction != 0 {
-                return toward(ctl_faction);
+                return toward(me_ctl, ctl_faction);
             }
         }
         if me.faction == 0 {
@@ -78,7 +89,7 @@ impl Units {
         if player == Some(unit) && self.same_party(unit, them_ctl) {
             return FRIENDLY;
         }
-        toward(me.faction)
+        toward(unit, me.faction)
     }
 
     /// `FUN_140561e60(player, other)`: both units have controllers that are the same unit or share a group id.

@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 775 of 1006 library natives built; 644 of the 730 the stock addons name.
+**Coverage:** 776 of 1006 library natives built; 645 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -52,7 +52,6 @@ The unbuilt natives the stock addons name most often.
 | `CraftingLib.ResetTradeskillTalents` | `FUN_14059acb0` | 1 | Tradeskills |
 | `CraftingLib.ShowTradeskillTutorial` | `FUN_1405926d0` | 1 | Crafting |
 | `GameLib.GetFrameRate` | `FUN_1406f6110` | 1 | FloatText |
-| `GameLib.GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
 | `GameLib.GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
 | `GameLib.MarkCityDirection` | `FUN_140704d70` | 1 | ZoneMap |
 | `GameLib.OpenFortunes` | `FUN_1407086a0` | 1 | InterfaceMenuList |
@@ -70,6 +69,7 @@ The unbuilt natives the stock addons name most often.
 | `HousingLib.CrateAllDecor` | `FUN_140732450` | 1 | Housing |
 | `HousingLib.GetDecorTypeList` | `FUN_140735980` | 1 | Housing |
 | `HousingLib.GetMannequinPose` | `FUN_140736b00` | 1 | Costumes |
+| `HousingLib.GetMannequinPoseList` | `FUN_140733d50` | 1 | Costumes |
 
 ---
 
@@ -661,7 +661,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (199/241 built)
+### GameLib  (200/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -795,7 +795,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `StopTutorialSound` | `FUN_1406fdb80` | 4 | Tutorial |
 | [x] | `HasTutorialSound` | `FUN_1406fdbb0` | 2 | Tutorial |
 | [ ] | `GetTutorialAnchorInfo` | `FUN_1406fdcd0` | 1 | Tutorial |
-| [ ] | `GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
+| [x] | `GetReputationInfo` | `FUN_1406fe110` | 1 | Reputation |
 | [x] | `GetReputationLevels` | `FUN_1406fe760` | 1 | Reputation |
 | [x] | `GetAbilityPoints` | `FUN_1406feb50` | 2 | Abilities |
 | [x] | `GetTotalAbilityPoints` | `FUN_1406feb90` | 1 | Abilities |

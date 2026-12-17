@@ -577,8 +577,8 @@ fn reward_data_offers_the_choices_the_player_can_use_and_sums_reputation() {
     d.quests.insert(200, QuestRow { con_level: 3, difficulty: 1, ..QuestRow::default() });
     d.quests.insert(201, QuestRow { cash_override: 77, ..QuestRow::default() });
     d.difficulties.insert(1, QuestDifficultyRow { cash: 10.0, ..QuestDifficultyRow::default() });
-    d.factions.insert(50, RewardFaction { flags: 0, name: "Dominion".into() });
-    d.factions.insert(51, RewardFaction { flags: 1, name: "Hidden".into() });
+    d.factions.insert(50, RewardFaction { flags: 0, name: "Dominion".into(), ..Default::default() });
+    d.factions.insert(51, RewardFaction { flags: 1, name: "Hidden".into(), ..Default::default() });
     let reward = |id, kind, object, amount, flags| QuestRewardRow { id, kind, object, amount, flags };
     d.rewards.insert(
         200,

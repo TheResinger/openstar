@@ -57,7 +57,6 @@
 //! **PROVISIONAL / not built:**
 //! - Only pass / fail is kept, not the return codes (1..0x13).
 //! - `factionId` is compared with the player's registered faction (`unit + 0x110`), 0 and 2 meaning any.
-//! - The player's reputations are not tracked, so a row with `factionIdReputation` fails.
 //! - A prerequisite with a condition `crate::prerequisite` does not build fails.
 //! - No player unit fails every row that needs the player (level, faction, race, class, prerequisite).
 //! - `FUN_140552550` (the accept checks the inactive-quest delivery check runs with mask `0xfffffdff`) is built for
@@ -65,8 +64,8 @@
 //!   `preq_flags` OR) and the active-quest cap (bit 13, `GameFormula` 655, code 15); its other checks pass.
 //! - The scan indexes (`FUN_14043add0`, flag-1 rows left out): `worldZoneId` (`DAT_140c7ccb0`, the zone hook walks
 //!   the zone and its parents), `minLevel` (`DAT_140c7ccd0`, the level hook looks up the new level),
-//!   `factionIdReputation` (`DAT_140c7ccf0`, the reputation hook `FUN_1403cae70`, not built: reputations are not
-//!   tracked) and `quest00..02` (`DAT_140c7cd10`). `questIdDelivered` (`DAT_140c7cd30`) lists every row.
+//!   `factionIdReputation` (`DAT_140c7ccf0`, the reputation hook in 0x01A5's `FUN_1403cae70`,
+//!   [`Units::communicator_reputation_changed`]) and `quest00..02` (`DAT_140c7cd10`). `questIdDelivered` (`DAT_140c7cd30`) lists every row.
 //! - The level hook runs when an applied message changes the registered player's level; the zone hook from
 //!   [`Units::set_player_zone`] when the zone changes.
 //! - A row scheduled while it is already waiting is not scheduled again.
@@ -408,9 +407,16 @@ impl Units {
         if row.class != 0 && player.is_none_or(|(.., c)| c != row.class) {
             return false;
         }
-        // PROVISIONAL: the player's reputations are not tracked, so a reputation range never holds.
+        // Code 8: the player's faction object's standing (vtable +0x20, `crate::reputation`) with
+        // `factionIdReputation`, within `reputationMin` / `reputationMax` where they are not 0.
         if row.reputation_faction != 0 {
-            return false;
+            let Some(own) = self.player_faction_object() else { return false };
+            let v = self.player_standing(own, row.reputation_faction);
+            if (row.reputation_min != 0 && v < row.reputation_min as f32)
+                || (row.reputation_max != 0 && v > row.reputation_max as f32)
+            {
+                return false;
+            }
         }
         if row.prerequisite != 0 {
             let Some(p) = self.player() else { return false };
@@ -715,6 +721,16 @@ impl Units {
             .filter(|r| r.zone != 0 && self.is_zone_in_zone(zone, r.zone))
             .map(|r| r.id)
             .collect();
+        self.auto_scan(candidates);
+    }
+
+    /// The reputation hook (0x01A5 `FUN_1403cae70` -> `FUN_14043b4e0` on `DAT_140c7ccf0`, keyed by
+    /// `factionIdReputation`): the faction's rows whose `reputationMin` is above `old`, the reputation before the
+    /// change (the filter `0x14043db00`).
+    pub(crate) fn communicator_reputation_changed(&self, faction: u32, old: f32) {
+        let rows = self.communicator_data.rows.values();
+        let candidates =
+            rows.filter(|r| r.reputation_faction == faction && old < r.reputation_min as f32).map(|r| r.id).collect();
         self.auto_scan(candidates);
     }
 

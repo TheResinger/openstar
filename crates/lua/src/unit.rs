@@ -431,6 +431,10 @@ pub struct Units {
     pub(crate) quest_data: crate::quest_log::QuestData,
     /// The quest log and its episodes (`quest_log`).
     pub(crate) quest_log: RefCell<crate::quest_log::QuestLog>,
+    /// The local player's reputation per `Faction2` id (`world + 0x1b90`, `crate::reputation`).
+    pub(crate) reputations: RefCell<std::collections::BTreeMap<u32, f32>>,
+    /// The reputations `GetReputationInfo` lists, by `Faction2` id (`world + 0x1bd0`, `crate::reputation`).
+    pub(crate) reputation_list: RefCell<std::collections::BTreeMap<u32, f32>>,
     /// The joined public events (`DAT_140c65980`).
     pub(crate) public_events: RefCell<std::collections::BTreeMap<u32, crate::public_event::PublicEventState>>,
     /// The zone's active public events (`DAT_140c65988 + 0xd0`, `crate::public_event`).
@@ -892,6 +896,8 @@ impl Units {
             settler: RefCell::default(),
             quest_data: Default::default(),
             quest_log: RefCell::default(),
+            reputations: RefCell::default(),
+            reputation_list: RefCell::default(),
             groups: RefCell::new(crate::group::Groups::default()),
             phase_masks: Cell::new((1, 1)),
             matching: RefCell::new(crate::matching::Matching::default()),
@@ -1083,6 +1089,9 @@ impl Units {
         if let Some(faction) = id.and_then(|p| self.get(p)).map(|u| u.initial_faction) {
             self.build_zone_completion(faction);
         }
+        // 0x019B gives the player's faction object the reputation callback and rebuilds the reputation list
+        // (`FUN_1403cacd0`, `crate::reputation`).
+        self.rebuild_reputations();
     }
 
     /// How many units are known.
