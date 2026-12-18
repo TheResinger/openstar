@@ -207,6 +207,8 @@ pub struct Window {
     pub sprite_start: f64,
     pub template: String,
     pub border: bool,
+    /// `UseTemplateBG` (flag bit 23): the template fills the window, not only its border.
+    pub template_bg: bool,
     pub flags: TextFlags,
     pub ignore_mouse: bool,
     pub no_clip: bool,
@@ -303,6 +305,7 @@ impl Window {
             sprite_start: 0.0,
             template: String::new(),
             border: false,
+            template_bg: false,
             flags: TextFlags::default(),
             ignore_mouse: false,
             no_clip: false,
@@ -339,6 +342,21 @@ impl Window {
             styles: HashSet::new(),
             attrs: Arc::default(),
             transition: None,
+        }
+    }
+
+    /// Whether the window has the flag `name` (one of [`crate::template::WINDOW_FLAGS`]).
+    pub fn has_flag(&self, name: &str) -> bool {
+        match name {
+            "IgnoreMouse" => self.ignore_mouse,
+            "Escapable" => self.escapable,
+            "NoClip" => self.no_clip,
+            "Picture" => self.draw_sprite,
+            "Border" => self.border,
+            "UseTemplateBG" => self.template_bg,
+            "VScroll" => self.vscroll_enabled,
+            "HScroll" => self.hscroll_enabled,
+            _ => self.styles.contains(name) || self.attrs.get(name).is_some_and(|v| v.trim() == "1"),
         }
     }
 
@@ -746,7 +764,15 @@ impl WindowTree {
         handler: Option<u32>,
         res: &UiResources,
     ) -> WindowId {
-        let w = window_from_node(node, handler, res, self.time);
+        // FUN_1400f6b10: a window whose `Template` is absent or unknown has its parent's, a top-level one "Default".
+        let own = node.attr("Template").filter(|t| res.templates.get(t).is_some());
+        let template = match (own, parent) {
+            (Some(t), _) => t.to_owned(),
+            (None, Parent::Window(p)) => self.get(p).map(|p| p.template.clone()).unwrap_or_default(),
+            (None, _) => String::new(),
+        };
+        let template = if template.is_empty() { DEFAULT_TEMPLATE.to_owned() } else { template };
+        let w = window_from_node(node, handler, template, res, self.time);
         let id = self.insert(w, parent);
         for child in &node.children {
             self.create_form(child, Parent::Window(id), handler, res);
@@ -1172,14 +1198,7 @@ impl WindowTree {
                 }
             }
         }
-        let margins = if w.border {
-            res.templates
-                .get(&w.template)
-                .and_then(|t| t.margins)
-                .unwrap_or([0.0; 4])
-        } else {
-            [0.0; 4]
-        };
+        let margins = if w.border { res.template_margins(&w.template) } else { [0.0; 4] };
         let client = rect.inset(margins[0], margins[1], margins[2], margins[3]);
         let children = w.children.clone();
         let child_scroll = (w.hscroll, w.vscroll);
@@ -1394,11 +1413,13 @@ fn grid_extent(w: &Window, children: (f32, f32)) -> (f32, f32) {
     }
 }
 
-fn button_base(node: &FormNode, res: &UiResources) -> String {
+/// The template of a top-level window that names none (UI manager `+0xb70`, set at 0x1400e57cb).
+const DEFAULT_TEMPLATE: &str = "Default";
+
+fn button_base(node: &FormNode, template: &str, res: &UiResources) -> String {
     let a = |k: &str| node.attr(k);
     let base = a("Base").unwrap_or("");
-    let template = a("Template").and_then(|t| res.templates.get(t));
-    let Some(t) = template.filter(|_| base.is_empty()) else { return base.to_owned() };
+    let Some(t) = res.templates.get(template).filter(|_| base.is_empty()) else { return base.to_owned() };
     let checkbox = a("ButtonType") == Some("Check") && a("DrawAsCheckbox").is_some_and(|v| v.trim() == "1");
     let skin = match (checkbox, a("RadioGroup").is_some_and(|g| !g.is_empty())) {
         (true, true) => &t.radio_button,
@@ -1408,7 +1429,7 @@ fn button_base(node: &FormNode, res: &UiResources) -> String {
     skin.clone().unwrap_or_default()
 }
 
-fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, time: f64) -> Window {
+fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res: &UiResources, time: f64) -> Window {
     let a = |k: &str| node.attr(k);
     let flag = |k: &str| a(k).is_some_and(|v| v.trim() == "1");
     let num = |k: &str| a(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
@@ -1429,8 +1450,8 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
     ];
     w.original_points = w.anchor_points;
     w.original_offsets = w.anchor_offsets;
-    // PROVISIONAL: absent RelativeToClient anchors to the client area.
-    w.relative_to_client = a("RelativeToClient").is_none_or(|v| v.trim() != "0");
+    // Absent means the parent's whole window rect (flag bit 8 unset, FUN_1400cb890).
+    w.relative_to_client = flag("RelativeToClient");
     w.shown = a("Visible").is_none_or(|v| v.trim() != "0");
     w.enabled = a("Enabled").is_none_or(|v| v.trim() != "0");
     let text_id = a("TextId").unwrap_or("");
@@ -1442,11 +1463,12 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
     w.text_color = color("TextColor").unwrap_or(Color::WHITE);
     w.bg_color = color("BGColor").unwrap_or(Color::WHITE);
     w.sprite = a("Sprite").unwrap_or("").to_owned();
-    // PROVISIONAL: an absent Picture attribute draws the sprite if one is set.
-    w.draw_sprite = a("Picture").map_or(!w.sprite.is_empty(), |v| v.trim() == "1");
+    // FUN_1400f6b10 sets a flag only from an attribute that is there, so a window without `Picture` draws no sprite.
+    w.draw_sprite = flag("Picture");
     w.sprite_start = time;
-    w.template = a("Template").unwrap_or("").to_owned();
+    w.template = template;
     w.border = flag("Border");
+    w.template_bg = flag("UseTemplateBG");
     w.flags = TextFlags::from_attrs(&flag);
     w.ignore_mouse = flag("IgnoreMouse");
     w.no_clip = flag("NoClip");
@@ -1472,7 +1494,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
         "Button" | "ActionConfirmButton" => {
             let tc = |k: &str| color(k);
             w.button = Some(ButtonData {
-                base: button_base(node, res),
+                base: button_base(node, &w.template, res),
                 check: a("ButtonType") == Some("Check"),
                 checked: false,
                 radio_group: a("RadioGroup").unwrap_or("").to_owned(),
@@ -1876,5 +1898,30 @@ mod tests {
         assert_eq!(incremental, snapshot(&tree));
         assert_eq!(tree.get(list).unwrap().content, (100.0, 80.0));
         assert_eq!(tree.get(list).unwrap().vscroll, 0.0);
+    }
+
+    /// FUN_1400cb890: the parent's client rect with `RelativeToClient`, else its whole rect. A window without a
+    /// `Template` has its parent's, a top-level one `Default`.
+    #[test]
+    fn client_relative_anchors_and_inherited_templates() {
+        let mut res = UiResources::empty();
+        let margins = r#"UseMargins="1" LeftMargin="10" TopMargin="20" RightMargin="30" BottomMargin="40""#;
+        res.templates.load_xml(&format!(r#"<WindowTemplates><WindowTemplate Name="M" {margins}/></WindowTemplates>"#)).unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" Template="M" Border="1" RAnchorOffset="200" BAnchorOffset="200">
+                <Control Name="Inside" RelativeToClient="1" RAnchorPoint="1" BAnchorPoint="1"/>
+                <Control Name="Whole" RAnchorPoint="1" BAnchorPoint="1"/>
+            </Form><Form Name="Bare"/></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let bare = tree.create_form(&doc.forms[1], Parent::Default, None, &res);
+        tree.layout(&res);
+        let child = |name: &str| tree.get(tree.find_child(p, name).unwrap()).unwrap();
+        assert_eq!(child("Inside").rect, Rect::new(10.0, 20.0, 170.0, 160.0));
+        assert_eq!(child("Whole").rect, Rect::new(0.0, 0.0, 200.0, 200.0));
+        assert_eq!(child("Whole").template, "M");
+        assert_eq!(tree.get(bare).unwrap().template, "Default");
     }
 }

@@ -1,9 +1,12 @@
 //! Turning the window tree into a [`DrawList`].
 //!
-//! Per window, back to front (**PROVISIONAL** order and rules, from how the
-//! forms combine their attributes rather than from the client's draw code):
-//! 1. the template's `SingleBorderFrame`, when `Border="1"`;
-//! 2. the window sprite (`Sprite`, when `Picture="1"`), tinted by `BGColor`;
+//! Per window, back to front (1 and 2 are FUN_1400cf460; the rest is
+//! **PROVISIONAL**, from how the forms combine their attributes rather than
+//! from the client's draw code):
+//! 1. the template's border, with `Border="1"`, and its adornments
+//!    ([`draw_template`]);
+//! 2. the window sprite (`Sprite`, when `Picture="1"`) over the client rect,
+//!    tinted by `BGColor`;
 //! 3. a button's `Base` AutoButton skin in its current state, or an
 //!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]);
 //! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
@@ -15,7 +18,8 @@
 //! and its ancestors' clip; a `NoClip="1"` window only to its own rect
 //! (FUN_1400d0a00).
 //!
-//! `Opacity` multiplies down the tree; `BGOpacity` applies to 1–4.
+//! `Opacity` multiplies down the tree; `BGOpacity` applies to 2–4 and
+//! `NCOpacity` to the border.
 
 use crate::aml::Align;
 use crate::color::Color;
@@ -25,7 +29,7 @@ use crate::geom::Rect;
 use crate::grid::{fit_image, GridData};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
-use crate::sprite::{slice, ButtonState};
+use crate::sprite::{slice, ButtonState, STATE_NAMES};
 use crate::tree::{anchor_rect, TextFlags, Window, WindowId, WindowTree};
 
 /// Caret blink half-period in seconds.
@@ -73,19 +77,11 @@ impl WindowTree {
         let bg_alpha = opacity * w.bg_opacity;
         let t = (self.time - w.sprite_start) as f32;
 
-        // 1. Template frame.
-        if w.border {
-            if let Some(frame) = res
-                .templates
-                .get(&w.template)
-                .and_then(|t| t.single_border_frame.clone())
-            {
-                draw_sprite(res, &frame, rect, Color::WHITE, bg_alpha * w.nc_opacity, t, None, &own_clip, out);
-            }
-        }
+        // 1. Template.
+        draw_template(w, res, opacity, t, &own_clip, out);
         // 2. Window sprite.
         if w.draw_sprite && !w.sprite.is_empty() {
-            draw_sprite(res, &w.sprite, rect, w.bg_color, bg_alpha, t, None, &own_clip, out);
+            draw_sprite(res, &w.sprite, w.client, w.bg_color, bg_alpha, t, None, &own_clip, out);
         }
         // 3. Button skin.
         let state = self.button_state(id, w);
@@ -309,6 +305,46 @@ impl WindowTree {
     }
 }
 
+/// A window's template (FUN_1400cf460). With `Border`:
+/// - the `SingleBorderFrame` over the window's rect. It is drawn whole only as the window's background, with
+///   `UseTemplateBG` and no `ClientFrame`; otherwise only its outer ring;
+/// - without one, the eight border pieces (FUN_14010d430);
+/// - with `UseTemplateBG`, the `ClientFrame` over the client rect.
+///
+/// Then, with or without `Border`, the adornments whose flags the window has (FUN_14010bca0). **PROVISIONAL**: one
+/// with a `ResizeHandle` belongs above the window sprite, and is drawn below it like the others.
+fn draw_template(w: &Window, res: &UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    let Some(template) = res.templates.get(&w.template) else { return };
+    let (rect, white) = (w.rect, Color::WHITE);
+    if w.border {
+        let alpha = opacity * w.nc_opacity;
+        if let Some(frame) = &template.single_border_frame {
+            let hollow = !w.template_bg || template.client_frame.is_some();
+            draw_sprite_at(res, frame, rect, white, alpha, t, None, hollow, clip, out, 0);
+        } else {
+            let [left, top, right, bottom] = res.border_size(template);
+            let x = [rect.left, rect.left + left, rect.right - right, rect.right];
+            let y = [rect.top, rect.top + top, rect.bottom - bottom, rect.bottom];
+            // Column and row of each piece, clockwise from the top left.
+            let cells = [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+            for (piece, (c, r)) in template.border_pieces.iter().zip(cells) {
+                if let Some(piece) = piece {
+                    let dst = Rect::new(x[c], y[r], x[c + 1], y[r + 1]);
+                    draw_sprite(res, piece, dst, white, alpha, t, None, clip, out);
+                }
+            }
+        }
+        if let Some(frame) = template.client_frame.as_ref().filter(|_| w.template_bg) {
+            draw_sprite(res, frame, w.client, white, alpha, t, None, clip, out);
+        }
+    }
+    for a in &template.adornments {
+        if !a.sprite.is_empty() && a.flags.iter().all(|f| w.has_flag(f)) {
+            draw_sprite(res, &a.sprite, anchor_rect(rect, a.points, a.offsets), white, opacity, t, None, clip, out);
+        }
+    }
+}
+
 /// Draw `name` into `dst`, tinted. `state` selects an AutoButton cell.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_sprite(
@@ -322,7 +358,7 @@ pub fn draw_sprite(
     clip: &Rect,
     out: &mut DrawList,
 ) {
-    draw_sprite_at(res, name, dst, tint, alpha, t, state, clip, out, 0);
+    draw_sprite_at(res, name, dst, tint, alpha, t, state, false, clip, out, 0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -334,6 +370,7 @@ fn draw_sprite_at(
     alpha: f32,
     t: f32,
     state: Option<ButtonState>,
+    hollow: bool,
     clip: &Rect,
     out: &mut DrawList,
     depth: usize,
@@ -345,8 +382,11 @@ fn draw_sprite_at(
     // rect at the same time.
     if sprite.frames.is_empty() {
         if depth < crate::sprite::MAX_LAYER_DEPTH {
-            for layer in &sprite.layers {
-                draw_sprite_at(res, layer, dst, tint, alpha, t, state, clip, out, depth + 1);
+            let skin = state
+                .filter(|_| sprite.icon_button)
+                .and_then(|s| res.sprites.get(&format!("{name}{}", STATE_NAMES[s as usize])));
+            for layer in &skin.as_ref().unwrap_or(&sprite).layers {
+                draw_sprite_at(res, layer, dst, tint, alpha, t, state, hollow, clip, out, depth + 1);
             }
         }
         return;
@@ -364,7 +404,7 @@ fn draw_sprite_at(
     };
     let c = tint.tint(frame_color);
     let color = [c.r, c.g, c.b, c.a * alpha];
-    for (d, s) in slice(&x, &y, dst) {
+    for (d, s) in slice(&x, &y, dst, hollow) {
         out.push_clipped(
             Quad {
                 dst: d,
@@ -819,5 +859,50 @@ mod tests {
         // Clipped to the panel (past the dialog's bottom at 100), not beyond it.
         assert_eq!(list.quads.len(), 1, "{:#?}", list.quads);
         assert_eq!(list.quads[0].dst, Rect::new(0.0, 50.0, 100.0, 150.0));
+    }
+
+    /// A frame with 4-pixel corners, a `ClientFrame` box and an adornment for `Sizable` windows.
+    fn templated(attrs: &str) -> (WindowTree, WindowId, DrawList) {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites>
+            <Sprite Name="Ring"><Frame Texture="ring.tga" x0="0" x1="4" x2="16" x3="16" x4="16" x5="20" y0="0" y1="4" y2="16" y3="16" y4="16" y5="20"/></Sprite>
+            <Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite>
+        </Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let templates = r#"<WindowTemplates>
+            <WindowTemplate Name="Single" SingleBorderFrame="S:Ring">
+                <Adornment Sprite="S:Box" RAnchorOffset="7" BAnchorOffset="7" Sizable="1"/>
+            </WindowTemplate>
+            <WindowTemplate Name="Client" SingleBorderFrame="S:Ring" ClientFrame="S:Box"/>
+        </WindowTemplates>"#;
+        res.templates.load_xml(templates).unwrap();
+        let xml = format!(r#"<Forms><Form Name="P" {attrs} RAnchorOffset="100" BAnchorOffset="100"/></Forms>"#);
+        let mut tree = WindowTree::default();
+        let p = tree.create_form(&FormDoc::parse(&xml).unwrap().forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        (tree, p, list)
+    }
+
+    #[test]
+    fn templates_draw_their_border_and_background() {
+        let count = |attrs: &str| templated(attrs).2.quads.len();
+        assert_eq!(count(r#"Template="Single""#), 0);
+        // Only the ring, until the template is the background too.
+        assert_eq!(count(r#"Template="Single" Border="1""#), 8);
+        assert_eq!(count(r#"Template="Single" Border="1" UseTemplateBG="1""#), 9);
+        // An adornment needs the flags it names, not a border.
+        assert_eq!(count(r#"Template="Single" Sizable="1""#), 1);
+        // A client frame takes the middle's place, inside the border.
+        let (_, _, list) = templated(r#"Template="Client" Border="1" UseTemplateBG="1""#);
+        assert_eq!(list.quads.len(), 9);
+        assert_eq!(list.quads[8].dst, Rect::new(4.0, 4.0, 96.0, 96.0));
+    }
+
+    #[test]
+    fn the_window_sprite_fills_the_client_rect() {
+        let (tree, p, list) = templated(r#"Template="Single" Border="1" Picture="1" Sprite="S:Box""#);
+        assert_eq!(tree.get(p).unwrap().client, Rect::new(4.0, 4.0, 96.0, 96.0));
+        assert_eq!(list.quads.last().unwrap().dst, Rect::new(4.0, 4.0, 96.0, 96.0));
     }
 }

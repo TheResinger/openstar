@@ -3,23 +3,71 @@
 //! both loaded at UI start-up per the path strings near 0x1409ed58c).
 //!
 //! A form's `Template="Holo_InputBox"` picks one. What is used here:
-//! - `SingleBorderFrame`: a sprite drawn over the whole window when the window
-//!   has `Border="1"`.
-//! - `UseMargins` + `Left/Top/Right/BottomMargin`: the client rect inset.
-//!
+//! - `SingleBorderFrame`, or without one the eight `Border*` pieces: drawn
+//!   around the window when it has `Border="1"` (FUN_1400cf460).
+//! - `ClientFrame`: the client rect's background, drawn with `Border` and
+//!   `UseTemplateBG`.
+//! - `UseMargins` + `Left/Top/Right/BottomMargin`: the client rect inset of a
+//!   `Border` window; without `UseMargins` the border's own thickness
+//!   ([`crate::resources::UiResources::template_margins`]).
+//! - `Adornment`s: sprites anchored to the window, drawn when the window has
+//!   the flags the adornment names.
 //! - `HScroll`'s `Thumb`, `DecButton` and `IncButton`: a SliderBar's skins.
 //! - `BlankButton`, `CheckButton`, `RadioButton`: a button's skin when its
 //!   `Base` is empty.
 //!
-//! **PROVISIONAL**: the legacy piecewise borders (`BorderTop`, `BorderLeft`,
-//! ...), `ClientFrame`, adornments and scroll-bar skins are not drawn.
+//! Templates are also read from the sprite folders' sheets: the client feeds
+//! every file there to both loaders (FUN_1400e4e80), and
+//! `UI/SpriteDocs/CRB_WindowTemplates.xml` holds the `CRB_*` templates.
+//!
+//! **PROVISIONAL**: scroll-bar skins and the adornments' resize handles are
+//! not drawn or acted on.
 
 use std::collections::HashMap;
+
+/// The border piece attributes, in the client's order (0x140a33250): clockwise from the top left.
+pub const BORDER_PIECES: [&str; 8] = [
+    "BorderTopLeft",
+    "BorderTop",
+    "BorderTopRight",
+    "BorderRight",
+    "BorderBottomRight",
+    "BorderBottom",
+    "BorderBottomLeft",
+    "BorderLeft",
+];
+
+/// The window flag attributes, by flag bit (0x140c3c8b0). An adornment names the ones it needs the same way.
+#[rustfmt::skip]
+pub const WINDOW_FLAGS: [&str; 37] = [
+    "NotRelative", "VScroll", "HScroll", "Border", "Picture", "Moveable", "Sizable", "CloseOnExternalClick",
+    "RelativeToClient", "AutoFade", "AutoFadeNC", "AutoFadeBG", "UseParentOpacity", "AutoHideScroll", "IgnoreMouse",
+    "TabStop", "NoClip", "Escapable", "NeverBringToFront", "AutoScaleTextOff", "Overlapped", "TestAlpha",
+    "RequireMetaKeyToMove", "UseTemplateBG", "DoNotBlockTooltip", "UseRadialClipping", "BlockOutIfDisabled",
+    "NewWindowDepth", "IgnoreTooltipDelay", "TransitionShowHide", "MaintainAspectRatio", "ScaleOnShowHide",
+    "UseTransitionSprite", "VScrollLeftSide", "InterruptControl", "ShowDisabledTooltips", "DefaultDisabled",
+];
+
+/// An `<Adornment>` (FUN_14010ba60): a sprite anchored to the window's rect.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Adornment {
+    pub sprite: String,
+    /// Left, top, right, bottom.
+    pub points: [f32; 4],
+    pub offsets: [f32; 4],
+    /// The [`WINDOW_FLAGS`] the window must have for it to be drawn (`+0x08`). **PROVISIONAL**: the flags it must
+    /// not have (`+0x10`, FUN_1400f6670) are not read.
+    pub flags: Vec<&'static str>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowTemplate {
     pub name: String,
     pub single_border_frame: Option<String>,
+    /// The sprites named by [`BORDER_PIECES`], used without a `single_border_frame`.
+    pub border_pieces: [Option<String>; 8],
+    pub client_frame: Option<String>,
+    pub adornments: Vec<Adornment>,
     /// Left, top, right, bottom.
     pub margins: Option<[f32; 4]>,
     /// `<VScroll><Thumb Auto=...>`: the scroll thumb button skin.
@@ -80,14 +128,19 @@ impl Templates {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             };
+            let sprite = |a: &str| node.attribute(a).filter(|s| !s.is_empty()).map(str::to_owned);
             self.map.insert(
                 name.to_ascii_lowercase(),
                 WindowTemplate {
                     name: name.to_owned(),
-                    single_border_frame: node
-                        .attribute("SingleBorderFrame")
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
+                    single_border_frame: sprite("SingleBorderFrame"),
+                    border_pieces: BORDER_PIECES.map(sprite),
+                    client_frame: sprite("ClientFrame"),
+                    adornments: node
+                        .children()
+                        .filter(|c| c.has_tag_name("Adornment"))
+                        .map(|a| parse_adornment(&a))
+                        .collect(),
                     margins,
                     vscroll_thumb: skin("VScroll", "Thumb"),
                     hscroll_thumb: skin("HScroll", "Thumb"),
@@ -105,6 +158,16 @@ impl Templates {
 
     pub fn get(&self, name: &str) -> Option<&WindowTemplate> {
         self.map.get(&name.trim().to_ascii_lowercase())
+    }
+}
+
+fn parse_adornment(node: &roxmltree::Node) -> Adornment {
+    let num = |a: String| node.attribute(a.as_str()).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+    Adornment {
+        sprite: node.attribute("Sprite").unwrap_or("").to_owned(),
+        points: ["L", "T", "R", "B"].map(|e| num(format!("{e}AnchorPoint"))),
+        offsets: ["L", "T", "R", "B"].map(|e| num(format!("{e}AnchorOffset"))),
+        flags: WINDOW_FLAGS.into_iter().filter(|f| node.attribute(*f).is_some_and(|v| v.trim() == "1")).collect(),
     }
 }
 

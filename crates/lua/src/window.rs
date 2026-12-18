@@ -445,6 +445,7 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
         "NoClip" => w.no_clip = on,
         "Picture" => w.draw_sprite = on,
         "Border" => w.border = on,
+        "UseTemplateBG" => w.template_bg = on,
         "VScroll" => w.vscroll_enabled = on,
         "HScroll" => w.hscroll_enabled = on,
         _ => {
@@ -459,16 +460,7 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
 }
 
 fn style_on(w: &Window, name: &str) -> bool {
-    match name {
-        "IgnoreMouse" => w.ignore_mouse,
-        "Escapable" => w.escapable,
-        "NoClip" => w.no_clip,
-        "Picture" => w.draw_sprite,
-        "Border" => w.border,
-        "VScroll" => w.vscroll_enabled,
-        "HScroll" => w.hscroll_enabled,
-        _ => w.styles.contains(name) || w.attr(name).is_some_and(|v| v.trim() == "1"),
-    }
+    w.has_flag(name)
 }
 
 // --- WindowLocation ---
@@ -1749,10 +1741,8 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         with_tree(lua, |t, _| {
             let now = t.time();
             if let Some(w) = t.get_mut(this.0) {
-                let s = sprite.unwrap_or_default();
-                // PROVISIONAL: setting a sprite makes the window draw it.
-                w.draw_sprite = !s.is_empty();
-                w.sprite = s;
+                // FUN_1400d2d60 only sets the sprite: whether the window draws it stays up to its `Picture` flag.
+                w.sprite = sprite.unwrap_or_default();
                 w.sprite_start = now;
             }
         })
