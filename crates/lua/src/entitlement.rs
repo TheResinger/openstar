@@ -138,7 +138,7 @@ impl Units {
         match self.account_item_tables.entitlements.get(&id) {
             Some(row) if row.flags & ENTITLEMENT_HIDDEN == 0 => {
                 let format = self.ui_texts.get(&UNLOCK_ANNOUNCEMENT_TEXT).map_or("", String::as_str);
-                crate::pregame::weasel(format, &[row.name.clone()])
+                crate::weasel::format_texts(format, std::slice::from_ref(&row.name))
             }
             _ => String::new(),
         }

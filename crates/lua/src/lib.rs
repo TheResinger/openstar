@@ -58,6 +58,8 @@ pub mod taxi;
 pub mod game_command;
 pub mod gc_bar;
 pub mod user_text;
+pub mod spell_tokens;
+pub mod weasel;
 pub mod vehicle;
 pub mod tooltip;
 pub mod housing;
@@ -231,7 +233,7 @@ pub use sound::{SoundLib, SoundRequest};
 pub use unit_identity::UNKNOWN_NAME_TEXT;
 pub use catalog::CatalogLib;
 pub use quest::{LuaQuest, QuestLib};
-pub use unit_lib::UnitLib;
+pub use unit_lib::{class_vital_names, UnitLib, CLASS_RESOURCES};
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
 /// Re-exported: the window system the `Window` API drives.

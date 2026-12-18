@@ -68,65 +68,6 @@ pub struct PreGameLib {
     pub requests: Rc<RefCell<Vec<PreGameRequest>>>,
 }
 
-/// A text with named variables (`$n(unit)`, `$c(XP)`), as the client's text builder (`FUN_1400b7090` and the
-/// variables `FUN_1400b7480` adds) renders it: each `$<letter>(<name>)` becomes the variable of that name, ignoring
-/// case. **PROVISIONAL**: as [`weasel`], the letter's grammar is not applied; an unknown variable becomes "".
-pub fn weasel_named(format: &str, vars: &[(&str, String)]) -> String {
-    let mut out = String::with_capacity(format.len());
-    let mut rest = format;
-    while let Some(i) = rest.find('$') {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let mut chars = after.char_indices();
-        let named = match (chars.next(), chars.next()) {
-            (Some((_, l)), Some((open, '('))) if l.is_ascii_alphabetic() => {
-                after[open + 1..].find(')').map(|close| (&after[open + 1..open + 1 + close], open + 1 + close + 1))
-            }
-            _ => None,
-        };
-        match named {
-            Some((name, end)) => {
-                if let Some((_, v)) = vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
-                    out.push_str(v);
-                }
-                rest = &after[end..];
-            }
-            None => {
-                out.push('$');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `String_GetWeaselString(strFormat, ...)` (0x140040ea0): `$1n`, `$2c`, ...
-/// are replaced by the arguments (`n` noun, `c` count, `f` float, `t`, `p`,
-/// `s`, or no letter). **PROVISIONAL**: every argument is inserted with
-/// `tostring`; the client's grammar rules (plurals, articles) and `<...>`
-/// modifiers after a placeholder are not applied.
-pub fn weasel(format: &str, args: &[String]) -> String {
-    let mut out = String::with_capacity(format.len());
-    let mut chars = format.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '$' {
-            if let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
-                chars.next();
-                if chars.peek().is_some_and(|l| "ncftps".contains(*l)) {
-                    chars.next();
-                }
-                if let Some(a) = (d as usize).checked_sub(1).and_then(|i| args.get(i)) {
-                    out.push_str(a);
-                }
-                continue;
-            }
-        }
-        out.push(c);
-    }
-    out
-}
-
 impl ApiModule for PreGameLib {
     fn name(&self) -> &'static str {
         "PreGameLib"
@@ -162,15 +103,10 @@ impl ApiModule for PreGameLib {
                 Ok((secs % 0x7fff_ffff) as i64)
             })?,
         )?;
-        let tostring: mlua::Function = lua.globals().get("tostring")?;
         t.set(
             "String_GetWeaselString",
-            lua.create_function(move |_, (format, args): (Option<String>, Variadic<Value>)| {
-                let args = args
-                    .into_iter()
-                    .map(|v| tostring.call::<String>(v))
-                    .collect::<mlua::Result<Vec<_>>>()?;
-                Ok(weasel(&format.unwrap_or_default(), &args))
+            lua.create_function(|lua, (format, args): (Option<String>, Variadic<Value>)| {
+                Ok(crate::spell_tokens::format(lua, &format.unwrap_or_default(), &crate::weasel::lua_args(lua, &args)?))
             })?,
         )?;
         let messages = self.realm_messages.clone();
@@ -220,23 +156,5 @@ mod tests {
         assert!(find("CodeEnumFaction").contains(&("Exile", 167)));
         assert!(find("CodeEnumClass").contains(&("Spellslinger", 7)));
         assert_eq!(super::ENUMS.len(), 20);
-    }
-
-    #[test]
-    fn named_texts() {
-        let v = |n: &str| ("xp", n.to_string());
-        assert_eq!(super::weasel_named("+$c(XP) Path XP", &[v("5")]), "+5 Path XP");
-        assert_eq!(super::weasel_named("$n(unit)", &[("unit", "Tess".into())]), "Tess");
-        assert_eq!(super::weasel_named("$p(owner) Scanbot", &[]), " Scanbot");
-        assert_eq!(super::weasel_named("cost $5 $", &[]), "cost $5 $");
-    }
-
-    #[test]
-    fn weasel_strings() {
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(super::weasel("#$1c in $2n", &a(&["3", "Thayd"])), "#3 in Thayd");
-        assert_eq!(super::weasel("$1 and $3n", &a(&["x"])), "x and ");
-        assert_eq!(super::weasel("cost $5", &a(&[])), "cost ");
-        assert_eq!(super::weasel("$ sign", &a(&[])), "$ sign");
     }
 }

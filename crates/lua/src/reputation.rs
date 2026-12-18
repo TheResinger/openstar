@@ -160,7 +160,7 @@ impl Units {
             let delta = if m.delta.abs() < 1.0 { format_g1(m.delta) } else { format!("{:.0}", m.delta) };
             let format = self.ui_texts.get(&FACTION_FLOATER_TEXT).cloned().unwrap_or_default();
             // The text ("$1n $2n ($3n)") takes the variables in the order they are added.
-            let message = crate::pregame::weasel(&format, &[name.clone(), delta, (new as i32).to_string()]);
+            let message = crate::weasel::format_texts(&format, &[name.clone(), delta, (new as i32).to_string()]);
             self.fire(
                 "FactionFloater",
                 vec![

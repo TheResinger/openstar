@@ -218,8 +218,11 @@ pub struct Window {
     pub nc_opacity: f32,
     pub rotation: f32,
     pub scale: f32,
-    pub tooltip: String,
-    pub tooltip_type: String,
+    /// The window's tooltip ([`crate::tooltip`]).
+    pub tooltip: crate::tooltip::Tooltip,
+    pub tooltip_type: crate::tooltip::TooltipType,
+    /// This is a window's tooltip form (flag 0x10): drawn only as the tooltip, and it takes no mouse.
+    pub tooltip_form: bool,
 
     pub button: Option<ButtonData>,
     /// A button's `ContentType` (`+0x5b8`) and `ContentId` (`+0x5d8`): from its form, `SetContentType` and
@@ -227,8 +230,11 @@ pub struct Window {
     pub content_type: String,
     pub content_id: i32,
     /// An ActionBarButton's shortcut icon (`+0x708`): the sprite its update (`FUN_1406c7e60`) loads each frame from
-    /// its shortcut's icon name, which its paint (`FUN_1406c7400`) draws. Empty without a shortcut.
+    /// its shortcut's icon name, which its paint (`FUN_1406c7400`) draws. Empty without a shortcut. An
+    /// AbilityItemWindow's ability icon (`+0x410`) is kept here too.
     pub shortcut_icon: String,
+    /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
+    pub ability_id: u32,
     pub edit: Option<EditData>,
     /// MLWindow content.
     pub ml: Option<Vec<Paragraph>>,
@@ -315,12 +321,14 @@ impl Window {
             nc_opacity: 1.0,
             rotation: 0.0,
             scale: 1.0,
-            tooltip: String::new(),
-            tooltip_type: String::new(),
+            tooltip: Default::default(),
+            tooltip_type: Default::default(),
+            tooltip_form: false,
             button: None,
             content_type: String::new(),
             content_id: 0,
             shortcut_icon: String::new(),
+            ability_id: 0,
             edit: None,
             ml: None,
             ml_source: String::new(),
@@ -451,11 +459,15 @@ pub struct WindowTree {
     pub(crate) drag_actions: Vec<crate::drag::DragAction>,
     /// `QueryBeginDragDrop` was queued for the current left press.
     pub(crate) drag_query_sent: bool,
+    /// The tooltip showing ([`crate::tooltip`]).
+    pub(crate) tip: crate::tooltip::TooltipState,
     /// Lay every window out on the next layout (screen size, explicit marks).
     dirty_all: bool,
     /// Windows changed since the last layout: each one's subtree is laid out
     /// again, and its ancestors' content extents updated.
     dirty: Vec<WindowId>,
+    /// Windows placed on their own since [`Self::layout_followers`].
+    moved: Vec<WindowId>,
     layout_pass: u32,
     /// The named anchors top-level windows define (the system's `+0xa58`
     /// registry): name to the window and edge that controls it.
@@ -507,7 +519,9 @@ impl WindowTree {
             drag: None,
             drag_actions: Vec::new(),
             drag_query_sent: false,
+            tip: Default::default(),
             dirty_all: true,
+            moved: Vec::new(),
             dirty: Vec::new(),
             layout_pass: 0,
             root_anchors: HashMap::new(),
@@ -537,6 +551,7 @@ impl WindowTree {
     /// Advance the tree clock (sprite animation, caret blink, double clicks).
     pub fn advance(&mut self, dt: f64) {
         self.time += dt;
+        self.tip.advance(dt);
         let now = self.time;
         let mut moved = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
@@ -887,7 +902,7 @@ impl WindowTree {
         out
     }
 
-    /// Destroy a window and its descendants. Returns every destroyed id
+    /// Destroy a window, its descendants and their tooltip forms. Returns every destroyed id
     /// (deepest first) so the script host can drop their Lua state.
     pub fn destroy(&mut self, id: WindowId) -> Vec<WindowId> {
         let Some(w) = self.get(id) else {
@@ -904,6 +919,10 @@ impl WindowTree {
         }
         let mut out = Vec::new();
         self.collect_destroy(id, &mut out);
+        for s in &mut self.strata {
+            s.roots.retain(|r| !out.contains(r));
+        }
+        self.tip.forget(&out);
         for d in &out {
             let slot = &mut self.slots[d.index as usize];
             slot.window = None;
@@ -924,9 +943,12 @@ impl WindowTree {
     }
 
     fn collect_destroy(&self, id: WindowId, out: &mut Vec<WindowId>) {
-        if let Some(w) = self.get(id) {
+        if let Some(w) = self.get(id).filter(|_| !out.contains(&id)) {
             for &c in &w.children {
                 self.collect_destroy(c, out);
+            }
+            for f in [w.tooltip.form, w.tooltip.form2].into_iter().flatten() {
+                self.collect_destroy(f, out);
             }
             out.push(id);
         }
@@ -1067,6 +1089,7 @@ impl WindowTree {
         }
         if self.dirty_all {
             self.dirty_all = false;
+            self.moved.clear();
             let screen = self.screen;
             let roots = self.roots();
             for r in self.layout_order(None, &roots) {
@@ -1083,16 +1106,34 @@ impl WindowTree {
             if self.placed_this_pass(id) {
                 continue;
             }
+            // Only the window and what is in it: siblings whose named edges follow it keep their
+            // rects until their parent is placed again (`FUN_1400cb690` invalidates the children
+            // list alone). `ToolTips.lua` relies on it: it reads a follower's height from before.
             self.layout_subtree(id, res);
-            for d in self.anchor_dependents(id) {
-                self.layout_subtree(d, res);
-            }
+            self.moved.push(id);
             let mut child = id;
             while let Some(p) = self.get(child).and_then(|w| w.parent) {
                 if self.update_extent(p) {
                     self.layout_subtree(p, res);
                 }
                 child = p;
+            }
+        }
+    }
+
+    /// Lay out, and place the siblings whose named edges follow a window placed since the last
+    /// call. PROVISIONAL: the stock UI needs them to catch up on screen (the objective tracker's
+    /// buttons follow its list), but what makes the client place them again is not found.
+    pub fn layout_followers(&mut self, res: &UiResources) {
+        self.layout(res);
+        for id in std::mem::take(&mut self.moved) {
+            for d in self.anchor_dependents(id) {
+                self.layout_subtree(d, res);
+                if let Some(p) = self.get(d).and_then(|w| w.parent) {
+                    if self.update_extent(p) {
+                        self.layout_subtree(p, res);
+                    }
+                }
             }
         }
     }
@@ -1475,8 +1516,10 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     w.escapable = flag("Escapable");
     w.vscroll_enabled = flag("VScroll");
     w.hscroll_enabled = flag("HScroll");
-    w.tooltip = a("Tooltip").unwrap_or("").to_owned();
-    w.tooltip_type = a("TooltipType").unwrap_or("").to_owned();
+    let tooltip = a("TooltipId").and_then(|id| res.string(id)).or(a("Tooltip")).unwrap_or("");
+    let (tip_font, tip_color) = (a("TooltipFont").unwrap_or(""), a("TooltipColor").unwrap_or(""));
+    w.tooltip = crate::tooltip::Tooltip::from_attrs(tooltip, tip_font, tip_color);
+    w.tooltip_type = crate::tooltip::TooltipType::from_attr(a("TooltipType").unwrap_or(""));
     if let Some(o) = a("BGOpacity").and_then(|v| v.trim().parse().ok()) {
         w.bg_opacity = o;
     }
@@ -1764,10 +1807,17 @@ mod tests {
         assert_eq!(tree.get(conf).unwrap().rect, Rect::new(103.0, 380.0, 327.0, 390.0));
         assert_eq!(tree.get(conf).unwrap().anchor_points[1], 0.0);
 
-        // Moving the controller moves the dependent edge on the next layout.
+        // Moving the controller leaves the follower's rect until the next frame, or their parent is placed again.
         tree.get_mut(list).unwrap().anchor_offsets[3] = 200.0;
         tree.layout(&res);
+        assert_eq!(tree.get(conf).unwrap().rect.top, 380.0);
+        tree.layout_followers(&res);
         assert_eq!(tree.get(conf).unwrap().rect.top, 50.0 + 200.0 + 4.0);
+        tree.get_mut(list).unwrap().anchor_offsets[3] = 210.0;
+        tree.layout(&res);
+        tree.get_mut(d).unwrap(); // queues the dialog
+        tree.layout(&res);
+        assert_eq!(tree.get(conf).unwrap().rect.top, 50.0 + 210.0 + 4.0);
 
         // With the controller gone the anchor sits at 0 in the dialog.
         tree.destroy(list);

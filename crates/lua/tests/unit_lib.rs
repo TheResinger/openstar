@@ -1,11 +1,13 @@
 //! The `Unit` library beside the `Game.Unit` class, the `PathMission` and `P2PTrading` libraries `TargetFrame`
 //! requires, and `Apollo.RegisterSlashCommand`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
-use openstar_lua::{LuaRuntime, LuaUnit, MoneyLib, P2PTradingLib, PathMissionLib, UnitLib, Units};
+use openstar_lua::{
+    class_vital_names, LuaRuntime, LuaUnit, MoneyLib, P2PTradingLib, PathMissionLib, UnitLib, UnitState, Units,
+};
 
 fn runtime() -> LuaRuntime {
     let vitals = BTreeMap::from([(1, "Health".to_string()), (5, "Focus".to_string())]);
@@ -50,6 +52,32 @@ fn unit_is_and_vital_table() {
         ),
         ["Boolean(true)", "Boolean(false)", "Boolean(false)", "String(\"Health\")", "String(\"Focus\")", "Nil"]
     );
+}
+
+/// A resource vital is named after the player's class: the vital its `Class.tbl` column holds, or a Warrior's and an
+/// Engineer's fixed texts. The other vitals, and columns without a vital, keep the vital's own name.
+#[test]
+fn vital_table_names_the_players_class_resources() {
+    let name = |id: u32, n: &str| (id, n.to_string());
+    let vitals =
+        BTreeMap::from([name(1, "Health"), name(5, "Focus"), name(6, "Resource1"), name(8, "Resource3"), name(12, "Suit Power")]);
+    let resources = HashMap::from([(5, [5, 13, 13, 12, 9, 10, 11, 16]), (1, [5, 4, 6, 6, 4, 4, 4, 16])]);
+    let names = class_vital_names(&resources, &vitals, &|id| format!("text {id:#x}"));
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_vital_names(vitals).with_class_vital_names(names));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(UnitLib).unwrap();
+    let table = "require 'Unit' local t = Unit.GetVitalTable() \
+                 return t[1].strName .. ',' .. t[5].strName .. ',' .. t[6].strName .. ',' .. t[8].strName";
+    let names = || eval(&rt, table).remove(0);
+    assert_eq!(names(), "String(\"Health,Focus,Resource1,Resource3\")");
+    for (id, class_id, expected) in
+        [(7, 5, "Health,Focus,Resource1,Suit Power"), (8, 1, "Health,text 0x109c,text 0x80f2,Resource3")]
+    {
+        units.insert(id, UnitState { class_id, ..UnitState::default() });
+        units.set_player(Some(id));
+        assert_eq!(names(), format!("String(\"{expected}\")"));
+    }
 }
 
 #[test]

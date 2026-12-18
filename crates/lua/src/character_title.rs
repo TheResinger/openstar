@@ -39,7 +39,7 @@ use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value}
 use openstar_wire::{AnyMessage, SetCharacterTitle};
 
 use crate::module::ApiModule;
-use crate::pregame::weasel_named;
+use crate::weasel::format_named;
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
 
@@ -187,7 +187,7 @@ impl Units {
             return;
         }
         u.title = title;
-        let text = self.titles.borrow().rows.get(&title).map(|r| weasel_named(&r.name, &[("self", u.name.clone())]));
+        let text = self.titles.borrow().rows.get(&title).map(|r| format_named(&r.name, &[("self", u.name.clone())]));
         u.title_text = Some(text.unwrap_or_default());
     }
 
@@ -217,7 +217,7 @@ fn first(args: &MultiValue) -> Option<u32> {
 pub(crate) fn title_text(lua: &Lua, id: u32) -> String {
     let Some(u) = units(lua) else { return String::new() };
     let name = u.player().and_then(|p| u.get(p)).map(|p| p.name.clone()).unwrap_or_default();
-    u.player_title_text(id, |_, row| weasel_named(&row.title, &[("self", name)]))
+    u.player_title_text(id, |_, row| format_named(&row.title, &[("self", name)]))
 }
 
 /// `FUN_14072cc20`.

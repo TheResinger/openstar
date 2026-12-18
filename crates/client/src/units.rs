@@ -5,9 +5,11 @@
 //! `Creature2.tbl` the creatures that tag openly, and with `CreatureLevel.tbl`, `Creature2ArcheType.tbl`,
 //! `Creature2Difficulty.tbl`, `Creature2Tier.tbl` and `Creature2OverrideProperties.tbl` the base properties of each
 //! creature (`spec/rules/creature-stats.md`). `CCStates.tbl` and `Spell4CastResult.tbl` name the crowd-control
-//! states and cast results the combat events show.
+//! states and cast results the combat events show. The values in the spells' texts come from these and the tables of
+//! [`TooltipData`].
 
 use openstar_lua::openstar_rules::{
+    tooltip_data::{effect_ids, TooltipData, TooltipTbls},
     CreatureStats, CreatureTables, EffectTimings, Factions, Formulas, SpellCasts, UnitProperties,
 };
 use openstar_lua::{CastResultRow, CcStateNames, CurrencyData, CurrencyRow, Item2Row, ItemData, ItemKindRow, Units};
@@ -22,6 +24,13 @@ const SPELL4_BASE: &str = "ClientData://DB/Spell4Base.tbl";
 const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl";
 const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
 const SPELL4_THRESHOLDS: &str = "ClientData://DB/Spell4Thresholds.tbl";
+/// What the values in the spells' texts read ([`openstar_lua::openstar_rules::tooltip_data`]).
+const SPELL4_AOE: &str = "ClientData://DB/Spell4AoeTargetConstraints.tbl";
+const SPELL4_STACK_GROUP: &str = "ClientData://DB/Spell4StackGroup.tbl";
+const SPELL_PHASE: &str = "ClientData://DB/SpellPhase.tbl";
+const CC_STATE_DATA: &str = "ClientData://DB/CCStateAdditionalData.tbl";
+const SPELL4_MODIFICATION: &str = "ClientData://DB/Spell4Modification.tbl";
+const SPELL4_EFFECT_MODIFICATION: &str = "ClientData://DB/Spell4EffectModification.tbl";
 const SPELL_LEVEL: &str = "ClientData://DB/SpellLevel.tbl";
 const XP_PER_LEVEL: &str = "ClientData://DB/XpPerLevel.tbl";
 const SPELL4_SERVICE_TOKEN_COST: &str = "ClientData://DB/Spell4ServiceTokenCost.tbl";
@@ -220,13 +229,16 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         .and_then(|fs| table(fs, UNIT_PROPERTY))
         .and_then(|t| UnitProperties::defaults(&t).map_err(|e| log::warn!("{UNIT_PROPERTY}: {e}")).ok())
         .unwrap_or_else(UnitProperties::zeroed);
-    let mut spells = fs
-        .and_then(|fs| Some((table(fs, SPELL4)?, table(fs, SPELL4_BASE)?, table(fs, SPELL4_TARGET_MECHANICS)?)))
-        .and_then(|(s, b, m)| SpellCasts::from_tbls(&s, &b, &m).map_err(|e| log::warn!("{SPELL4}: {e}")).ok())
+    let load = |path| fs.and_then(|fs| table(fs, path));
+    let (spell4, spell4_base, spell4_effects) = (load(SPELL4), load(SPELL4_BASE), load(SPELL4_EFFECTS));
+    let thresholds = load(SPELL4_THRESHOLDS);
+    let mut spells = load(SPELL4_TARGET_MECHANICS)
+        .and_then(|m| Some((spell4.as_ref()?, spell4_base.as_ref()?, m)))
+        .and_then(|(s, b, m)| SpellCasts::from_tbls(s, b, &m).map_err(|e| log::warn!("{SPELL4}: {e}")).ok())
         .unwrap_or_default();
     if let Some(fs) = fs {
-        if let Some(t) = table(fs, SPELL4_THRESHOLDS) {
-            spells.read_thresholds(&t).unwrap_or_else(|e| log::warn!("{SPELL4_THRESHOLDS}: {e}"));
+        if let Some(t) = &thresholds {
+            spells.read_thresholds(t).unwrap_or_else(|e| log::warn!("{SPELL4_THRESHOLDS}: {e}"));
         }
         if let Some(t) = table(fs, SPELL_LEVEL) {
             spells.read_spell_levels(&t).unwrap_or_else(|e| log::warn!("{SPELL_LEVEL}: {e}"));
@@ -235,9 +247,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             spells.read_service_token_costs(&t).unwrap_or_else(|e| log::warn!("{SPELL4_SERVICE_TOKEN_COST}: {e}"));
         }
     }
-    let effect_timings = fs
-        .and_then(|fs| table(fs, SPELL4_EFFECTS))
-        .and_then(|t| EffectTimings::from_tbl(&t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
+    let effect_timings = spell4_effects
+        .as_ref()
+        .and_then(|t| EffectTimings::from_tbl(t).map_err(|e| log::warn!("{SPELL4_EFFECTS}: {e}")).ok())
         .unwrap_or_default();
     let mut spell_texts = HashMap::new();
     let mut ui_texts = HashMap::new();
@@ -293,6 +305,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
     let class_names = fs.map(class_names).unwrap_or_default();
+    let mut class_vitals = HashMap::new();
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
         match language(fs) {
@@ -306,6 +319,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cc_states = cc_state_names(fs, &text);
                 cast_results = cast_result_rows(fs, &text);
                 vitals = vital_names(fs, &text);
+                class_vitals = openstar_lua::class_vital_names(&class_resources(fs), &vitals, &text);
                 level_up_unlocks = level_up_unlock_rows(fs, &text);
                 level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
@@ -412,6 +426,28 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
     }
+    let tooltip_data = {
+        let mut effects = std::collections::HashSet::new();
+        spell_texts.values().for_each(|t: &String| effect_ids(t, &mut effects));
+        let (aoe, stack_groups, phases) = (load(SPELL4_AOE), load(SPELL4_STACK_GROUP), load(SPELL_PHASE));
+        let (cc, modifications) = (load(CC_STATE_DATA), load(SPELL4_MODIFICATION));
+        let effect_modifications = load(SPELL4_EFFECT_MODIFICATION);
+        let tables = TooltipTbls {
+            spell4: spell4.as_ref(),
+            base: spell4_base.as_ref(),
+            effects: spell4_effects.as_ref(),
+            aoe: aoe.as_ref(),
+            stack_groups: stack_groups.as_ref(),
+            phases: phases.as_ref(),
+            cc: cc.as_ref(),
+            modifications: modifications.as_ref(),
+            effect_modifications: effect_modifications.as_ref(),
+            thresholds: thresholds.as_ref(),
+        };
+        TooltipData::from_tbls(tables, &effects)
+            .map_err(|e| log::warn!("the spell texts' values: {e}"))
+            .unwrap_or_default()
+    };
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
     log::info!(
@@ -433,9 +469,11 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         u.with_spells(spells)
             .with_effect_timings(effect_timings)
             .with_spell_texts(spell_texts)
+            .with_tooltip_data(tooltip_data)
             .with_cc_state_names(cc_states)
             .with_cast_results(cast_results)
             .with_vital_names(vitals)
+            .with_class_vital_names(class_vitals)
             .with_open_tag_creatures(open_tag)
             .with_ui_texts(ui_texts)
             .with_creature_names(creature_names)
@@ -964,6 +1002,24 @@ fn class_names(fs: &FileSystem) -> HashMap<u32, openstar_lua::player_info::Class
     };
     let row = |r| openstar_lua::player_info::ClassNames { name: t.u32(r, name), female: t.u32(r, female) };
     (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect()
+}
+
+/// `Class.tbl`'s `vitalEnumResource00`..`07` by `ID`, for `Unit.GetVitalTable`'s names.
+fn class_resources(fs: &FileSystem) -> HashMap<u32, [u32; openstar_lua::CLASS_RESOURCES]> {
+    let Some(t) = table(fs, CLASS) else { return HashMap::new() };
+    let cols = [
+        "ID",
+        "vitalEnumResource00",
+        "vitalEnumResource01",
+        "vitalEnumResource02",
+        "vitalEnumResource03",
+        "vitalEnumResource04",
+        "vitalEnumResource05",
+        "vitalEnumResource06",
+        "vitalEnumResource07",
+    ];
+    let Some([id, resources @ ..]) = columns(&t, CLASS, cols) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), resources.map(|c| t.u32(r, c)))).collect()
 }
 
 /// `DyeColorRamp.tbl` (`ID`, `localizedTextIdName`, `rampIndex`, `costMultiplier`, `componentMapEnum`, `flags`,

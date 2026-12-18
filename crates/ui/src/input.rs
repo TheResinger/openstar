@@ -67,12 +67,14 @@ impl WindowTree {
         None
     }
 
-    /// Roots ordered for hit testing: topmost stratum first, last-drawn first.
-    fn roots_topmost_first(&self) -> Vec<WindowId> {
+    /// Roots ordered for hit testing: topmost stratum first, last-drawn first, without the tooltip forms
+    /// (FUN_140157780).
+    pub(crate) fn roots_topmost_first(&self) -> Vec<WindowId> {
         let mut out = Vec::new();
         for s in self.strata_roots() {
             out.extend(s.iter().rev().copied());
         }
+        out.retain(|r| self.get(*r).is_some_and(|w| !w.tooltip_form));
         out
     }
 
@@ -120,6 +122,7 @@ impl WindowTree {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         self.mouse = (x, y);
+        self.tip.mouse_moved();
         let hit = self.hit_test(x, y);
         if hit != self.hover {
             if let Some(old) = self.hover.filter(|o| self.contains(*o)) {
@@ -297,7 +300,7 @@ impl WindowTree {
     }
 
     /// The cell under the mouse in grid `id`, if it is one.
-    fn grid_hit(&self, id: WindowId) -> Option<(Option<usize>, usize)> {
+    pub fn grid_hit(&self, id: WindowId) -> Option<(Option<usize>, usize)> {
         let w = self.get(id)?;
         let g = w.grid.as_ref()?;
         g.hit(self.mouse.0, self.mouse.1, w.client, (w.hscroll, w.vscroll))

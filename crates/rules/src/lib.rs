@@ -29,6 +29,7 @@ pub mod formula;
 pub mod item;
 pub mod locomotion;
 pub mod spell;
+pub mod tooltip_data;
 pub mod unit;
 
 pub use buff::{EffectTiming, EffectTimings};

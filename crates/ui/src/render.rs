@@ -38,18 +38,19 @@ const CARET_BLINK: f64 = 0.5;
 impl WindowTree {
     /// Lay out and draw every shown window, bottom stratum first.
     pub fn draw(&mut self, res: &mut UiResources, out: &mut DrawList) {
-        self.layout(res);
+        self.layout_followers(res);
         let screen = self.screen;
         let strata: Vec<Vec<WindowId>> = self.strata_roots().cloned().collect();
         for roots in strata.iter().rev() {
-            for &r in roots {
+            for &r in roots.iter().filter(|r| self.get(**r).is_some_and(|w| !w.tooltip_form)) {
                 self.draw_window(r, res, out, screen, 1.0);
             }
         }
+        self.draw_tooltip(res, out);
         self.draw_drag(res, out);
     }
 
-    fn draw_window(
+    pub(crate) fn draw_window(
         &self,
         id: WindowId,
         res: &mut UiResources,
@@ -113,6 +114,10 @@ impl WindowTree {
         }
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
             draw_shortcut_icon(w, res, opacity, t, &own_clip, out);
+        }
+        // FUN_1406da3b0: an AbilityItemWindow's icon over its client rect.
+        if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
+            draw_sprite(res, &w.shortcut_icon, w.client, Color::WHITE, opacity, t, None, &own_clip, out);
         }
         // 4. Pixies.
         for p in &w.pixies {
@@ -313,7 +318,7 @@ impl WindowTree {
 ///
 /// Then, with or without `Border`, the adornments whose flags the window has (FUN_14010bca0). **PROVISIONAL**: one
 /// with a `ResizeHandle` belongs above the window sprite, and is drawn below it like the others.
-fn draw_template(w: &Window, res: &UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+pub(crate) fn draw_template(w: &Window, res: &UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     let Some(template) = res.templates.get(&w.template) else { return };
     let (rect, white) = (w.rect, Color::WHITE);
     if w.border {
@@ -596,7 +601,7 @@ fn line_x(layout: &Layout, line: usize, rect: Rect, align: Align) -> f32 {
     }
 }
 
-fn emit_layout(
+pub(crate) fn emit_layout(
     layout: &Layout,
     rect: Rect,
     top: f32,
