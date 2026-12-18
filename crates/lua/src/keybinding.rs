@@ -678,7 +678,8 @@ fn us_key_name(code: u32) -> Option<&'static str> {
 /// eModifier}`.
 ///
 /// PROVISIONAL: the list's order is not known (the manager keeps three, `+0x68` / `+0x78` / `+0x88`); the table's
-/// is used. `iInputKeyLookupGroup` (record `+0x98`) is not read from the data yet and is 0.
+/// is used. `iInputKeyLookupGroup` is the record's `+0x98`: 1 for the Stun Breakout actions 200..203, 0 for the rest
+/// (§6.2); the Keybind addon unbinds a duplicate key only within one group.
 fn get_key_bindings(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
     match units(lua) {
         Some(u) => binding_list(lua, &u.key_bindings, &u.key_bindings.active.borrow()),
@@ -697,7 +698,7 @@ fn binding_list(lua: &Lua, b: &KeyBindings, map: &HashMap<String, Vec<Key>>) -> 
         t.set("idAction", a.id)?;
         t.set("idCategory", a.category)?;
         t.set("nDisplayIndex", a.display_index)?;
-        t.set("iInputKeyLookupGroup", 0)?;
+        t.set("iInputKeyLookupGroup", crate::input_dispatch::group_of(a.id))?;
         let inputs = lua.create_table()?;
         for slot in 0..BINDING_SLOTS {
             let k = slot_of(map, &a.name, slot).unwrap_or_default();

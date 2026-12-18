@@ -107,7 +107,7 @@ impl Default for InputState {
 }
 
 /// The lookup group of an action (record `+0x98`): 1 for actions 200..203, 0 for the rest.
-fn group_of(action: u32) -> u8 {
+pub(crate) fn group_of(action: u32) -> u8 {
     (200..=203).contains(&action) as u8
 }
 
