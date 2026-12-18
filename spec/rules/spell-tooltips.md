@@ -233,7 +233,7 @@ Unknown spell or no text record -> **nil**. Else a table with four string fields
 4. `strSecondaryTargetTooltip` (`0x140b23618`) = `...SecondaryTargetIconSpellText` (rec `+0x2c`)
 
 The null checks after `FUN_14034bdd0` never fail (it returns `""` for a missing id), so all four keys are always
-present (possibly `""`). Weasel `$` token evaluation: `spec/rules/combat-formulas.md` §4.
+present (possibly `""`). Weasel `$` token evaluation: `spec/rules/text-formatter.md`.
 UI: `strLASTooltip` is the general description.
 
 ## 14. IsFreeformTarget — `0x1405ee640`
@@ -290,8 +290,8 @@ UI: tier 5 and tier 9 bonus lines from `AbilityBook.GetAbilityInfo(...).tTiers[5
 ## 20. GetLasBonusEachTierDesc — `0x1405eeab0`
 
 Same with **`Spell4Base.localizedTextIdLASTierPoint`** (text record `+0x38`). UI: "next tier bonus" from tier 1's
-spell. (The `lasTierPointTooltipData00..09` floats at rec `+0x40` are presumably the formatter's arguments elsewhere;
-this native passes none.)
+spell. The `lasTierPointTooltipData00..09` floats at rec `+0x40` are what its `$(spell=<id>.lasDataNN)` tokens read
+(`text-formatter.md` §4).
 
 ## Open points
 

@@ -10,7 +10,6 @@ use mlua::{Function, Lua, MultiValue, Value, Variadic};
 use crate::catalog::unimplemented;
 use crate::generated::lua_libs::{INGAME_EVENT_GLOBALS, INGAME_GLOBALS};
 use crate::host::host;
-use crate::pregame::weasel;
 use crate::unit::{units, LuaUnit};
 
 /// Install every in-game global on `lua`'s globals.
@@ -40,14 +39,10 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
             host(lua).fire(lua, &event, &args);
             Ok(())
         })?,
-        // FUN_14050da00: PreGame's formatter (FUN_140040ea0) over the arguments from 2 on; it also takes units,
-        // items and text objects. PROVISIONAL: like PreGame's ([`weasel`]), every argument is inserted with
-        // `tostring`, so a unit or item does not give its name yet.
+        // FUN_14050da00: the text formatter ([`crate::weasel`]) over the arguments from 2 on.
         "String_GetWeaselString" => {
-            let tostring: Function = lua.globals().get("tostring")?;
-            lua.create_function(move |_, (format, args): (Option<String>, Variadic<Value>)| {
-                let args = args.into_iter().map(|v| tostring.call::<String>(v)).collect::<mlua::Result<Vec<_>>>()?;
-                Ok(weasel(&format.unwrap_or_default(), &args))
+            lua.create_function(|lua, (format, args): (Option<String>, Variadic<Value>)| {
+                Ok(crate::spell_tokens::format(lua, &format.unwrap_or_default(), &crate::weasel::lua_args(lua, &args)?))
             })?
         }
         // FUN_140512010: argument 1 (`tolstring`, else "") into the chat log's channel 3 (`FUN_140003890`). No

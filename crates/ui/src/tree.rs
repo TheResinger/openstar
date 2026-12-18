@@ -230,8 +230,11 @@ pub struct Window {
     pub content_type: String,
     pub content_id: i32,
     /// An ActionBarButton's shortcut icon (`+0x708`): the sprite its update (`FUN_1406c7e60`) loads each frame from
-    /// its shortcut's icon name, which its paint (`FUN_1406c7400`) draws. Empty without a shortcut.
+    /// its shortcut's icon name, which its paint (`FUN_1406c7400`) draws. Empty without a shortcut. An
+    /// AbilityItemWindow's ability icon (`+0x410`) is kept here too.
     pub shortcut_icon: String,
+    /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
+    pub ability_id: u32,
     pub edit: Option<EditData>,
     /// MLWindow content.
     pub ml: Option<Vec<Paragraph>>,
@@ -325,6 +328,7 @@ impl Window {
             content_type: String::new(),
             content_id: 0,
             shortcut_icon: String::new(),
+            ability_id: 0,
             edit: None,
             ml: None,
             ml_source: String::new(),

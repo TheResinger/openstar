@@ -198,6 +198,14 @@ pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
         .ok_or_else(|| mlua::Error::runtime("the window system is not attached to this Lua state"))
 }
 
+/// The `Spell4` row an AbilityItemWindow shows of ability `base_id` (`FUN_1403bad30`): its tier in the current spec,
+/// or tier 1 of one not active in it; `None` when the Ability Book lacks it. **PROVISIONAL**: the innate variant
+/// `FUN_1405a4b80` takes for its tooltip (`FUN_140565020`) is not modelled.
+fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
+    let tier = crate::ability_book::record_tier(u, base_id).filter(|_| base_id != 0)?;
+    u.spells.spell4_for(base_id, tier)
+}
+
 /// Each ActionBarButton's frame update (`FUN_1406c7e60`), the part that loads its icon: with a shortcut
 /// (FUN_1406c5440, [`crate::unit::Units::button_shortcut`]) the shortcut refreshes (vtable `+0x30`; for a `GCBar`
 /// built-in, [`crate::gc_bar::refresh`]) and the icon sprite (`+0x708`) is loaded
@@ -213,6 +221,15 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
     let units = crate::unit::units(lua);
     let mut changed = Vec::new();
     ui.tree.borrow_mut().for_each_window_mut(|id, w| {
+        // FUN_1406da8d0: an AbilityItemWindow whose ability is not in the Ability Book loses its icon and text.
+        if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
+            if units.as_deref().and_then(|u| ability_spell(u, w.ability_id)).is_none() {
+                w.shortcut_icon.clear();
+                set_text(w, String::new());
+                changed.push(id);
+            }
+            return;
+        }
         if w.class != "ActionBarButton" {
             return;
         }
@@ -1035,6 +1052,7 @@ mod generate {
 /// - the mouse in the window (`FUN_1400cde40`), unless it has a tooltip;
 /// - an ActionBarButton's spell, or the game command of a built-in shortcut without one (`FUN_1406c8860`,
 ///   `FUN_1405c8bb0`, `FUN_1405b31f0`), unless it has a tooltip; without a shortcut its tooltip goes;
+/// - an AbilityItemWindow's spell, also when it has a tooltip (`FUN_1406da6a0`), and nothing without an ability;
 /// - a grid's row and column from 0 when the mouse enters another cell (`FUN_1401625a0`); over the header its
 ///   tooltip goes. **PROVISIONAL**: the tooltips of a cell's own document and of a cut-off text are not built;
 /// - a CashWindow's two amounts, once for each (`FUN_140505e40`).
@@ -1045,6 +1063,7 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
     enum Kind {
         Plain,
         Button(String, i32),
+        Ability(u32),
         Grid(Option<(i64, i64)>),
         Cash([openstar_ui::tree::CashSlot; 2]),
     }
@@ -1054,6 +1073,8 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         let Some(w) = t.get(id) else { return Ok(0) };
         let kind = if w.class == "ActionBarButton" {
             Kind::Button(w.content_type.clone(), w.content_id)
+        } else if w.class == "AbilityItemWindow" {
+            Kind::Ability(w.ability_id)
         } else if w.grid.is_some() {
             match t.grid_hit(id) {
                 Some((row, col)) => Kind::Grid(row.map(|r| (r as i64, col as i64))),
@@ -1074,6 +1095,12 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         Kind::Plain if has => return Ok(0),
         Kind::Plain => {
             vec![Value::Integer(generate::DEFAULT), Value::Integer(x as i64), Value::Integer(y as i64)]
+        }
+        Kind::Ability(base_id) => {
+            let spell = crate::unit::units(lua).and_then(|u| ability_spell(&u, base_id));
+            let Some(spell) = spell else { return Ok(0) };
+            let spell = lua.create_userdata(crate::buff::LuaSpell(spell))?;
+            vec![Value::Integer(generate::SPELL), Value::UserData(spell)]
         }
         Kind::Button(content_type, content_id) => {
             let units = crate::unit::units(lua);
@@ -1685,6 +1712,7 @@ impl UserData for Wnd {
         add_cash_methods(m);
         add_zone_map_methods(m);
         add_matrix_methods(m);
+        add_ability_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
@@ -2511,6 +2539,62 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         Ok(t)
     });
     stub(m, "Button", "SetInnerMargin");
+}
+
+/// `Apollo.AbilityItemWindow` (methods table `0x140c5e830`): an ability's icon in the ability builder.
+/// **PROVISIONAL**: `SetSelected` and its highlight (`+0x440`), the `AbilitySelected` event a click on a `ListItem`
+/// one raises, and dragging an ability out of one (`DDSpellbookItem`) are not built.
+fn add_ability_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // FUN_1406daa20 (FUN_1406da200): 0 empties the window. Without `ListItem` the tier becomes its text.
+    m.add_method("SetAbilityId", |lua, this, id: Option<f64>| {
+        let id = id.unwrap_or(-1.0) as i64 as u32;
+        let found = crate::unit::units(lua).and_then(|u| {
+            let s = ability_spell(&u, id)?;
+            Some((u.spells.get(s)?.base_id, u.spells.icon(s).to_string(), u.spells.get(s)?.tier))
+        });
+        write(lua, this.0, |w| {
+            w.ability_id = 0;
+            match found {
+                Some((base, icon, tier)) => {
+                    w.ability_id = base;
+                    w.shortcut_icon = icon;
+                    if w.attrs.get("ListItem").map(|v| v.trim()) != Some("1") {
+                        set_text(w, tier.to_string());
+                    }
+                }
+                None if id == 0 => w.shortcut_icon.clear(),
+                None => {}
+            }
+        })?;
+        let ui = ui(lua)?;
+        let gone = ui.tree.borrow_mut().set_tooltip_doc(this.0, false, None);
+        ui.forget(&gone);
+        Ok(())
+    });
+    // FUN_1406daa90.
+    m.add_method("GetAbilityId", |lua, this, ()| Ok(read(lua, this.0, |w| w.ability_id)?.unwrap_or(0)));
+    // FUN_1406daae0: the `Spell4` id, 0 without an ability.
+    m.add_method("GetAbilityTierId", |lua, this, ()| {
+        let id = read(lua, this.0, |w| w.ability_id)?.unwrap_or(0);
+        Ok(crate::unit::units(lua).and_then(|u| ability_spell(&u, id)).unwrap_or(0))
+    });
+    // FUN_1406dab50 / FUN_1406dac50: "" without an ability.
+    m.add_method("GetAbilityName", |lua, this, ()| {
+        ability_text(lua, this.0, |u, s| u.spell_text(s.name_text_id).to_string())
+    });
+    m.add_method("GetAbilityDescription", |lua, this, ()| {
+        ability_text(lua, this.0, |u, s| u.spell_text_formatted(s.description_text_id))
+    });
+}
+
+fn ability_text(
+    lua: &Lua,
+    id: WindowId,
+    f: impl FnOnce(&crate::unit::Units, &openstar_rules::cast::SpellCast) -> String,
+) -> mlua::Result<String> {
+    let id = read(lua, id, |w| w.ability_id)?.unwrap_or(0);
+    let Some(u) = crate::unit::units(lua) else { return Ok(String::new()) };
+    Ok(ability_spell(&u, id).and_then(|s| u.spells.get(s)).map_or(String::new(), |s| f(&u, s)))
 }
 
 fn add_edit_methods<M: UserDataMethods<Wnd>>(m: &mut M) {

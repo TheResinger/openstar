@@ -82,7 +82,7 @@ impl Units {
     }
 
     /// The bind point's row name, `None` when there is no such row.
-    fn bind_point_name(&self) -> Option<&str> {
+    pub(crate) fn bind_point_name(&self) -> Option<&str> {
         self.bind_points.get(&self.bind_point.get()).map(String::as_str)
     }
 }

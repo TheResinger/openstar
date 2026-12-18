@@ -81,7 +81,7 @@ fn the_last_targeted_players() {
     // A slot as the input: source 4 (InWorld), reason 1 (Bot) by default.
     assert_eq!(
         eval(&rt, "return show(GameLib.PrepareInfractionReport(1)), show(GameLib.PrepareInfractionReport(2, 3))"),
-        r#"String("Ann|4|1|Report Ann for Botting? \\n\\n") String("Bob|4|3|Report Bob for being AFK? \\n\\n")"#
+        r#"String("Ann|4|1|Report Ann for Botting? \n\n") String("Bob|4|3|Report Bob for being AFK? \n\n")"#
     );
     assert_eq!(eval(&rt, "return GameLib.PrepareInfractionReport(3)"), "Nil");
 }
@@ -91,7 +91,7 @@ fn a_name_or_nothing_as_the_input() {
     let (rt, _) = runtime();
     assert_eq!(
         eval(&rt, "return show(GameLib.PrepareInfractionReport('Zed')), show(GameLib.PrepareInfractionReport())"),
-        r#"String("Zed|0|1|Report Zed for Botting? \\n\\n") String("nil|0|1|Report Unknown for Botting? \\n\\n")"#
+        r#"String("Zed|0|1|Report Zed for Botting? \n\n") String("nil|0|1|Report Unknown for Botting? \n\n")"#
     );
     assert_eq!(eval(&rt, "return GameLib.PrepareInfractionReport('')"), "Nil");
 }
@@ -104,7 +104,7 @@ fn the_report_methods() {
         "Integer(4) Boolean(true) Boolean(false)");
     // Reasons past 3 are ignored.
     rt.eval("t", "r:SetReason(2) r:SetReason(7)").unwrap();
-    assert_eq!(eval(&rt, "return show(r)"), r#"String("Zed|0|2|Report Zed for hacks or cheats? \\n\\n")"#);
+    assert_eq!(eval(&rt, "return show(r)"), r#"String("Zed|0|2|Report Zed for hacks or cheats? \n\n")"#);
     assert_eq!(eval(&rt, "return r:SetName('Kim'), r:GetName()"), r#"Boolean(true) String("Kim")"#);
     assert_eq!(eval(&rt, "return r:GetPermanentIgnore()"), "Nil");
     rt.eval("t", "r:SetPermanentIgnore(true)").unwrap();
@@ -125,7 +125,7 @@ fn chat_lines() {
     // Chat offers only Spam, and its name cannot be changed.
     assert_eq!(
         eval(&rt, &format!("{r} return show(r), #r:GetAvailableReasons(), r:SetName('x')")),
-        r#"String("Spammer|5|0|Report Spammer for Spam? \\n\\nbuy gold") Integer(1) Boolean(false)"#
+        r#"String("Spammer|5|0|Report Spammer for Spam? \n\nbuy gold") Integer(1) Boolean(false)"#
     );
     assert_eq!(eval(&rt, &format!("{r} r:SetReason(1) return r:GetReason()")), "Integer(0)");
 }
@@ -159,7 +159,7 @@ fn friend_invites() {
                  show(FriendshipLib.PrepareInfractionReportInvite(b)), FriendshipLib.PrepareInfractionReportInvite(999)"
             )
         ),
-        r#"String("Bob|2|0|Report Bob for Spam? \\n\\nhi") String("Stranger|9|0|Report Stranger for Spam? \\n\\nadd me") Nil"#
+        r#"String("Bob|2|0|Report Bob for Spam? \n\nhi") String("Stranger|9|0|Report Stranger for Spam? \n\nadd me") Nil"#
     );
 }
 
@@ -176,12 +176,12 @@ fn group_invites_and_trades() {
     }));
     assert_eq!(
         eval(&rt, "return show(GroupLib.PrepareInfractionReportInvite())"),
-        r#"String("Ivy|3|0|Report Ivy for Spam? \\n\\n")"#
+        r#"String("Ivy|3|0|Report Ivy for Spam? \n\n")"#
     );
     units.apply(&AnyMessage::P2PTradeInvite(P2PTradeInvite { initiator_unit_id: ANN }));
     assert_eq!(
         eval(&rt, "return show(P2PTrading.PrepareInfractionReport())"),
-        r#"String("Ann|8|0|Report Ann for Spam? \\n\\n")"#
+        r#"String("Ann|8|0|Report Ann for Spam? \n\n")"#
     );
 }
 
@@ -208,7 +208,7 @@ fn guild_invites() {
     // Source 6 (GuildRequest): the inviter's name, the guild's name as the text.
     let report = "local r = GuildLib.PrepareInfractionReportInvite() \
         return show(r), #r:GetAvailableReasons()";
-    assert_eq!(eval(&rt, report), r#"String("Ivy|6|0|Report Ivy for Spam? \\n\\nNexus Watch") Integer(1)"#);
+    assert_eq!(eval(&rt, report), r#"String("Ivy|6|0|Report Ivy for Spam? \n\nNexus Watch") Integer(1)"#);
     // Answering sends 0x0490 and leaves the invite pending.
     rt.eval("t", "GuildLib.Decline()").unwrap();
     let sent: Vec<_> = units.drain_requests().iter().map(|r| format!("{r:?}")).collect();
@@ -241,7 +241,7 @@ fn neighbor_invites() {
     // Source 10 (NeighborRequest): no reasons to choose from.
     assert_eq!(
         eval(&rt, "local r = HousingLib.PrepareInfractionReport() return show(r), #r:GetAvailableReasons()"),
-        r#"String("Ivy|10|0|Report Ivy for Spam? \\n\\n") Integer(0)"#
+        r#"String("Ivy|10|0|Report Ivy for Spam? \n\n") Integer(0)"#
     );
     rt.eval("t", "HousingLib.NeighborInviteAccept()").unwrap();
     assert_eq!(eval(&rt, "return HousingLib.PrepareInfractionReport():GetName()"), r#"String("Ivy")"#);

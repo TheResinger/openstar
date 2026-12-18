@@ -104,7 +104,7 @@ Window event 0x38, sent through vtable `+0x78` (`FUN_1400cde00`).
 | CashWindow (`FUN_140505e40`) | 10 Money | both amounts | once, until flag `+0x434` is cleared |
 | BuffContainerWindow (`FUN_1405b9fa0`) | 4 Spell | the buff's spell | |
 | vtable `0x140b70e40` (`FUN_1406cde90`) | 2, 10, 4, 12 Xp, 11 TradeSkill, 9 Reputation | by what it shows | at most once a second |
-| vtable `0x140b717b0` (`FUN_1406da6a0`) | 4 Spell | the spell | |
+| AbilityItemWindow (vtable `0x140b717b0`, `FUN_1406da6a0`) | 4 Spell | its ability's `Spell4` at the current tier (`FUN_1403bad30`), tier 1 when not in the action set | also with a tooltip; nothing without an ability |
 | the world tooltip container (`FUN_140425570`) | 7 UnitOrProp | the unit under the mouse, the prop's name or "" | each frame, below |
 
 An ActionBarButton without a shortcut clears its tooltip. A grid clears its own over the header; a cell with a document

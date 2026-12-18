@@ -115,6 +115,10 @@ impl WindowTree {
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
             draw_shortcut_icon(w, res, opacity, t, &own_clip, out);
         }
+        // FUN_1406da3b0: an AbilityItemWindow's icon over its client rect.
+        if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
+            draw_sprite(res, &w.shortcut_icon, w.client, Color::WHITE, opacity, t, None, &own_clip, out);
+        }
         // 4. Pixies.
         for p in &w.pixies {
             let pr = anchor_rect(rect, p.points, p.offsets);

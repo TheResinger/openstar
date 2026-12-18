@@ -583,12 +583,10 @@ fn globals(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> {
         })?,
     ));
     // 0x14050da00, the in-game formatter.
-    let tostring: Function = lua.globals().get("tostring")?;
     out.push((
         "String_GetWeaselString",
-        lua.create_function(move |_, (format, args): (Option<String>, mlua::Variadic<Value>)| {
-            let args = args.into_iter().map(|v| tostring.call::<String>(v)).collect::<mlua::Result<Vec<_>>>()?;
-            Ok(crate::pregame::weasel(&format.unwrap_or_default(), &args))
+        lua.create_function(|lua, (format, args): (Option<String>, mlua::Variadic<Value>)| {
+            Ok(crate::spell_tokens::format(lua, &format.unwrap_or_default(), &crate::weasel::lua_args(lua, &args)?))
         })?,
     ));
     // 0x140019200 .. 0x1400192b0: never the demo build.

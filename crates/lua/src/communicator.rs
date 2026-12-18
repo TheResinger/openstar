@@ -74,8 +74,8 @@
 //! - The record text is the row's `localizedTextIdMessage` with the variable `target` bound to the player's name
 //!   (as `PathMission:GetSummary` does); the second token (`DAT_140b0a7c8`, perhaps the caller) is not bound. A
 //!   0x073A text is its `LocalizedMessage` formatted with each argument under `self` / `target`, its name and its
-//!   index ([`crate::pregame::weasel_named`] / [`crate::pregame::weasel`]); the client's formatter
-//!   (`FUN_1406416d0`) is not reproduced in full.
+//!   index ([`Units::format_text`]); how the client builds those arguments (`FUN_1406416d0`) is not reproduced in
+//!   full.
 //! - The VO id (record `+0x38`) is not resolved: no VO plays, so `PlaySpamVO` is false and
 //!   `Communicator_SpamVOEnded` never fires.
 //! - Sounds (call 0x3e, ring 0x38, end 0x92, ignore 0xb1) are logged, not played.
@@ -505,7 +505,7 @@ impl Units {
         CallRecord {
             row: row.id,
             creature: row.creature,
-            text: crate::pregame::weasel_named(&row.text, &[("target", self.player_name())]),
+            text: self.format_text(&row.text, &[("target", self.player_name())]),
             quest: row.quest_delivered,
             duration: row.display_duration,
             background: row.background,
@@ -663,18 +663,10 @@ impl Units {
             })
             .collect();
         let names: Vec<String> = msg.args.iter().map(|a| ascii(&a.name)).collect();
-        let mut vars: Vec<(&str, String)> = Vec::new();
-        for (i, v) in values.iter().enumerate() {
-            match i {
-                0 => vars.push(("self", v.clone())),
-                1 => vars.push(("target", v.clone())),
-                _ => {}
-            }
-            if !names[i].is_empty() {
-                vars.push((names[i].as_str(), v.clone()));
-            }
-        }
-        crate::pregame::weasel(&crate::pregame::weasel_named(&format, &vars), &values)
+        // Each argument at its position under its own name, then the first two as `self` and `target`.
+        let named = names.iter().map(String::as_str).zip(values.iter().cloned());
+        let aliases = ["self", "target"].into_iter().zip(values.iter().cloned());
+        self.format_text(&format, &named.chain(aliases).collect::<Vec<_>>())
     }
 
     /// S2C 0x073A (`FUN_14043b880`): a rowless spam record.

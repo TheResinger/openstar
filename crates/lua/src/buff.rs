@@ -364,9 +364,8 @@ fn flag_spell<'a>(u: &'a Units, id: u32, s: &'a SpellCast) -> &'a SpellCast {
     u.spells.thresholds(id).first().and_then(|&(c, _)| u.spells.get(c)).unwrap_or(s)
 }
 
-/// The `Spell` tooltip getters `ToolTips.lua` reads. Text goes out as the string table has it. **PROVISIONAL**:
-/// the client runs it through the Weasel formatter (`FUN_1400b7660`) with no arguments first, which is not
-/// modelled.
+/// The `Spell` tooltip getters `ToolTips.lua` reads. Their texts go through the formatter with no arguments
+/// (`FUN_1400b7660`, [`Units::spell_text_formatted`]).
 fn add_tooltip_methods<M: UserDataMethods<LuaSpell>>(m: &mut M) {
     // 0x1405e9d50: `Spell4.castTime`. PROVISIONAL: the Creature2 activate override (`spellMgr + 0x598`) for a unit
     // with an activate record is not modelled; the player has none.
@@ -377,11 +376,11 @@ fn add_tooltip_methods<M: UserDataMethods<LuaSpell>>(m: &mut M) {
     });
     // 0x1405e9f00 / 0x1405ea130: the cast and cost info texts, "" without one; the number 0 for an unknown spell.
     m.add_method("GetCastInfoString", |lua, this, ()| match units(lua).filter(|u| u.spells.get(this.0).is_some()) {
-        Some(u) => mlua::IntoLua::into_lua(u.spell_text(u.spells.get(this.0).unwrap().cast_info_text_id), lua),
+        Some(u) => mlua::IntoLua::into_lua(u.spell_text_formatted(u.spells.get(this.0).unwrap().cast_info_text_id), lua),
         None => Ok(Value::Integer(0)),
     });
     m.add_method("GetCostInfoString", |lua, this, ()| match units(lua).filter(|u| u.spells.get(this.0).is_some()) {
-        Some(u) => mlua::IntoLua::into_lua(u.spell_text(u.spells.get(this.0).unwrap().cost_info_text_id), lua),
+        Some(u) => mlua::IntoLua::into_lua(u.spell_text_formatted(u.spells.get(this.0).unwrap().cost_info_text_id), lua),
         None => Ok(Value::Integer(0)),
     });
     // 0x1405ea360: `Spell4.thresholdTime`, or for `ChargeRelease` the sum of its `Spell4Thresholds` durations.
@@ -477,10 +476,10 @@ fn add_tooltip_methods<M: UserDataMethods<LuaSpell>>(m: &mut M) {
         let Some(u) = units(lua) else { return Ok(Value::Nil) };
         let Some(s) = u.spells.get(this.0) else { return Ok(Value::Nil) };
         let t = lua.create_table()?;
-        t.set("strLASTooltip", u.spell_text(s.description_text_id))?;
-        t.set("strCasterTooltip", u.spell_text(s.icon_text_ids[0]))?;
-        t.set("strPrimaryTargetTooltip", u.spell_text(s.icon_text_ids[1]))?;
-        t.set("strSecondaryTargetTooltip", u.spell_text(s.icon_text_ids[2]))?;
+        t.set("strLASTooltip", u.spell_text_formatted(s.description_text_id))?;
+        t.set("strCasterTooltip", u.spell_text_formatted(s.icon_text_ids[0]))?;
+        t.set("strPrimaryTargetTooltip", u.spell_text_formatted(s.icon_text_ids[1]))?;
+        t.set("strSecondaryTargetTooltip", u.spell_text_formatted(s.icon_text_ids[2]))?;
         Ok(Value::Table(t))
     });
     // 0x1405ee640: `propertyFlags` bit 26 (of the first threshold spell for `ChargeRelease`).
@@ -519,16 +518,16 @@ fn add_tooltip_methods<M: UserDataMethods<LuaSpell>>(m: &mut M) {
     });
     // 0x1405ee870 / 0x1405eeab0: the LAS tier and per-tier-point texts; nil for an unknown spell.
     m.add_method("GetLasTierDesc", |lua, this, ()| {
-        with_spell(lua, this.0, None, |u, s| Some(u.spell_text(s.las_tier_text_id).to_string()))
+        with_spell(lua, this.0, None, |u, s| Some(u.spell_text_formatted(s.las_tier_text_id)))
     });
     m.add_method("GetLasBonusEachTierDesc", |lua, this, ()| {
-        with_spell(lua, this.0, None, |u, s| Some(u.spell_text(s.las_tier_point_text_id).to_string()))
+        with_spell(lua, this.0, None, |u, s| Some(u.spell_text_formatted(s.las_tier_point_text_id)))
     });
 }
 
 /// One buff as `FUN_1405bc680` builds its table: `idBuff`, `unitCaster` and `unitTarget` (when the client knows
-/// them), `splEffect`, `strTooltip`, `fTimeRemaining` (seconds) and `nCount`. **PROVISIONAL**: `strTooltip` is the
-/// text as it is, without the tooltip formatter's substitutions (`CasterItemLevel` and the rest).
+/// them), `splEffect`, `strTooltip`, `fTimeRemaining` (seconds) and `nCount`. **PROVISIONAL**: `strTooltip` is
+/// formatted without the arguments the client adds (`CasterItemLevel` and the rest).
 fn buff_table(lua: &Lua, u: &Units, b: &Buff) -> mlua::Result<Value> {
     EventArg::Table(u.buff_fields(b)).into_value(lua)
 }
@@ -541,7 +540,7 @@ impl Units {
             ("unitCaster", self.unit_arg(b.caster)),
             ("unitTarget", self.unit_arg(b.target)),
             ("splEffect", self.spell_arg(b.spell4_id)),
-            ("strTooltip", EventArg::Str(self.spell_text(b.text_id).to_owned())),
+            ("strTooltip", EventArg::Str(self.spell_text_formatted(b.text_id))),
             ("fTimeRemaining", EventArg::Float(self.buff_time_remaining_ms(b) as f32 as f64 * 0.001)),
             ("nCount", EventArg::Int(b.count.into())),
         ]

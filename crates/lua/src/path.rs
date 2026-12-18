@@ -432,7 +432,7 @@ impl Units {
         };
         let text = |id, var, value: String| {
             let format = self.ui_texts.get(&id).map_or("", String::as_str);
-            EventArg::Str(crate::pregame::weasel_named(format, &[(var, value)]))
+            EventArg::Str(crate::weasel::format_named(format, &[(var, value)]))
         };
         self.fire("UpdatePathXp", vec![EventArg::Int(gained.into()), text(PATH_XP_TEXT, "xp", gained.to_string())]);
         if before < after {

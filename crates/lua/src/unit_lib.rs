@@ -7,11 +7,62 @@
 //! `CodeEnumArchetype`, `CodeEnumRewardInfoType` and `CreatureRisk` by `FUN_1400f0490` over `0x140c33200`,
 //! `0x140c31a20` and `0x140c33e40`. All read from the binary, through the generated catalogue ([`crate::catalog`]).
 
+use std::collections::{BTreeMap, HashMap};
+
 use mlua::{Lua, Table, Value};
 
 use crate::module::ApiModule;
-use crate::unit::{units, LuaUnit};
+use crate::unit::{units, LuaUnit, Units};
 
+/// `Class.tbl`'s resource columns (`vitalEnumResource00`..`07`).
+pub const CLASS_RESOURCES: usize = 8;
+/// The text ids a Warrior (class 1, vtable `0x140b6e570`, `FUN_1405e7cd0`) and an Engineer (class 2, `0x140b6e3d0`,
+/// `FUN_1405e7cf0`) name their resources 0 and 1 with, in place of their `Class.tbl` columns.
+const FIXED_RESOURCE_TEXTS: [(u32, [u32; 2]); 2] = [(1, [0x109c, 0x80f2]), (2, [0x109c, 0x80f3])];
+
+/// The class resource a vital is (`FUN_1406621f0`). Vitals 27 to 29 are resources 8 to 10, past the columns: the
+/// client reads the `localizedTextIdResourceAlert` ids there, which are no vital, so they keep their own names.
+fn vital_resource(vital: u32) -> Option<usize> {
+    match vital {
+        5..=11 => Some(vital as usize - 5),
+        16 => Some(7),
+        27..=29 => Some(vital as usize - 19),
+        _ => None,
+    }
+}
+
+/// The vitals each class names itself, by class and vital: `resources` are the `Class.tbl` rows' resource columns,
+/// `names` the vitals' own names and `text` the language file. A class resource object (`world + 0x6d90`, vtable
+/// `+0x48`) gives the name of the `Vital.tbl` row its class's column holds (`FUN_1405e7770`).
+pub fn class_vital_names(
+    resources: &HashMap<u32, [u32; CLASS_RESOURCES]>,
+    names: &BTreeMap<u32, String>,
+    text: &dyn Fn(u32) -> String,
+) -> HashMap<u32, BTreeMap<u32, String>> {
+    let class_names = |class: u32, row: &[u32; CLASS_RESOURCES]| {
+        let fixed = FIXED_RESOURCE_TEXTS.iter().find(|(c, _)| *c == class);
+        let name = |resource: usize| match fixed {
+            Some((_, texts)) => texts.get(resource).map(|&id| text(id)),
+            None => names.get(row.get(resource)?).cloned(),
+        };
+        names.keys().filter_map(|&vital| Some((vital, name(vital_resource(vital)?)?))).collect()
+    };
+    resources.iter().map(|(&class, row)| (class, class_names(class, row))).collect()
+}
+
+impl Units {
+    /// The same store with these names for the player's class resources ([`class_vital_names`]).
+    pub fn with_class_vital_names(mut self, names: HashMap<u32, BTreeMap<u32, String>>) -> Units {
+        self.class_vital_names = names;
+        self
+    }
+
+    /// The vitals the player's class names itself.
+    fn player_vital_names(&self) -> Option<&BTreeMap<u32, String>> {
+        let class = self.player().and_then(|id| self.get(id))?.class_id;
+        self.class_vital_names.get(&class)
+    }
+}
 
 /// `Unit`. `GetVitalTable` reads the vital names of the attached [`Units`](crate::Units).
 #[derive(Default)]
@@ -35,15 +86,17 @@ impl ApiModule for UnitLib {
             lua.create_function(|_, v: Value| Ok(v.as_userdata().is_some_and(|u| u.is::<LuaUnit>())))?,
         )?;
         // FUN_140660680: `{ [Vital.ID] = { strName = <localizedTextIdDisplayText> } }` for every `Vital.tbl` row.
-        // PROVISIONAL: the client names a vital from the player's class resource instead when the resource object
-        // at `world + 0x6d90` has one for it (`FUN_1406621f0` maps the vital to the resource), and in one game mode
-        // (`+0x10c == 4`) gives vital 22, 23 or 24 (by GameFormula 0x363) text 0x899de; neither is modelled.
+        // A vital that is a resource of the player's class takes that class's name for it (`class_vital_names`).
+        // PROVISIONAL: in one game mode (`+0x10c == 4`) the client gives vital 22, 23 or 24 (by GameFormula 0x363)
+        // text 0x899de, which is not modelled.
         t.set(
             "GetVitalTable",
             lua.create_function(|lua, ()| {
                 let t = lua.create_table()?;
                 if let Some(u) = units(lua) {
+                    let class = u.player_vital_names();
                     for (id, name) in u.vital_names() {
+                        let name = class.and_then(|c| c.get(id)).unwrap_or(name);
                         let e = lua.create_table()?;
                         e.set("strName", name.as_str())?;
                         t.raw_set(*id, e)?;

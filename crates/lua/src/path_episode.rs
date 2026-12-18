@@ -1075,8 +1075,8 @@ impl UserData for LuaPathMission {
         });
         // FUN_14067b9c0: once the mission shows (state 2 or more), `localizedTextIdSummary` through the text builder
         // with the variable `target` bound to the player; else "". PROVISIONAL: the builder's `target` is the player
-        // unit's text object (`FUN_1404db7e0`), taken here as its name; the summaries' creature and faction
-        // variables (`$(creature=N)`, `$?f/.../`) are not expanded ([`crate::pregame::weasel_named`]).
+        // unit's text object (`FUN_1404db7e0`), taken here as its name, so the summaries' faction
+        // choices (`$?f/.../`) take their first part ([`crate::weasel`]).
         m.add_function("GetSummary", |lua, this: Value| {
             let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(String::new()) };
             if s < 2 {
@@ -1084,17 +1084,17 @@ impl UserData for LuaPathMission {
             }
             let Some(row) = u.path_data().mission(id) else { return Ok(String::new()) };
             let player = u.player().and_then(|p| u.get(p)).map(|p| p.name.clone()).unwrap_or_default();
-            Ok(crate::pregame::weasel_named(&row.summary, &[("target", player)]))
+            Ok(u.format_text(&row.summary, &[("target", player)]))
         });
         // FUN_14067c550: as `GetSummary`, with `localizedTextIdUnlock` and no variable bound by name (the builder
-        // has the player unit only as its argument); the same variables are left unexpanded.
+        // has the player unit only as its argument).
         m.add_function("GetUnlockString", |lua, this: Value| {
             let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(String::new()) };
             if s < 2 {
                 return Ok(String::new());
             }
             let Some(row) = u.path_data().mission(id) else { return Ok(String::new()) };
-            Ok(crate::pregame::weasel_named(&row.unlock, &[]))
+            Ok(u.format_text(&row.unlock, &[]))
         });
         // FUN_14067bcb0 / FUN_14067be10: `pathMissionTypeEnum` / `pathMissionDisplayTypeEnum` once the mission
         // shows, else 28 / -1.

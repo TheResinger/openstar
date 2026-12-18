@@ -149,7 +149,7 @@ impl IncidentReport {
             1..=3 => REASON_TEXTS[self.reason as usize],
             _ => REASON_TEXTS[0],
         };
-        self.description = crate::pregame::weasel(&text(DESCRIPTION_TEXT), &[name, text(reason), self.text.clone()]);
+        self.description = crate::weasel::format_texts(&text(DESCRIPTION_TEXT), &[name, text(reason), self.text.clone()]);
     }
 
     /// `GetAvailableReasons` (`FUN_14073edb0`): all four for sources 0, 4 and 7 (`Default`, `InWorld`,
