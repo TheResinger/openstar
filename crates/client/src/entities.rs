@@ -12,6 +12,11 @@
 //!   figure (the model faces +z).
 //! - Between commands the unit moves along its position track, on the client's clock, eased toward each new
 //!   key ([`crate::unit_track`]); [`Entities::tick`] plays it each frame.
+//! - Each unit's legs follow its `SetState` and `SetMove`: with the moving bit (0x2) its move, turned into the
+//!   unit's frame, picks a gear at its display's land speeds (`Creature2DisplayInfo.walkLand` / `runLand`, a
+//!   player's 3 and 8 m/s) and the gear a sequence ([`openstar_rules::locomotion`]); airborne (0x4) it plays the
+//!   jump loop. **PROVISIONAL**: a unit that has sent no `SetState` (the `*Defaults` commands derive it from the
+//!   track) takes its track's speed as its move; the client's jump, land and start states are not run.
 //!
 //! - A display row with no `assetPath` (dressed NPCs), or no display at all with a race (players), is a humanoid:
 //!   the `Race.tbl` rig of its race and sex (the row's `raceId` / `sex`, else the unit's own from the 0x0262
@@ -39,6 +44,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
+use openstar_lua::openstar_rules::locomotion;
 use openstar_lua::registered_creature_id;
 use openstar_net::NetEvent;
 use openstar_protocol::wire::{AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody};
@@ -91,7 +97,23 @@ pub struct DisplayTables {
     pub outfits: HashMap<u32, Vec<(u32, u32)>>,
     /// `ItemDisplay` id → item slot (`item2TypeId` → `Item2Type.itemSlotId`).
     pub item_slots: HashMap<u32, u16>,
+    /// `Creature2DisplayInfo` `walkLand` / `runLand` by id.
+    pub land_speeds: HashMap<u32, (f32, f32)>,
 }
+
+/// One unit to draw this frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitPlacement {
+    pub unit: u32,
+    /// The model or figure key ([`model_key`], [`costume_key`]).
+    pub key: String,
+    pub world: Mat4,
+    /// The sequences to play, the first the model carries (each before its own `FallBackID`s).
+    pub sequences: Vec<u16>,
+}
+
+/// `Default_JumpLoop`.
+const SEQ_JUMP_LOOP: u16 = 167;
 
 impl DisplayTables {
     pub fn load(fs: &FileSystem) -> DisplayTables {
@@ -100,6 +122,9 @@ impl DisplayTables {
             let mesh: Vec<usize> = (0..16).filter_map(|i| t.column_index(&format!("modelMeshId{i:02}"))).collect();
             let items: Vec<usize> = (0..20).filter_map(|i| t.column_index(&format!("itemDisplayId{i:02}"))).collect();
             let rig = crate::units::columns(&t, DISPLAY_INFO, ["raceId", "sex"]);
+            if let Some([id, walk, run]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "walkLand", "runLand"]) {
+                out.land_speeds = (0..t.row_count).map(|r| (t.u32(r, id), (t.f32(r, walk), t.f32(r, run)))).collect();
+            }
             if let Some([id, path, scale]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "assetPath", "scale"]) {
                 for r in 0..t.row_count {
                     let asset = t.str(r, path);
@@ -239,6 +264,11 @@ struct Entity {
     clock: ClockFit,
     track: PositionTrack,
     yaw_target: f32,
+    /// The last `SetState` (unit `+0x1070`) and `SetMove` (world, m/s), and the track's own speed for a unit that
+    /// sends no state.
+    state: Option<u32>,
+    moving_to: Vec3,
+    track_velocity: Vec3,
 }
 
 /// Assembles costumes off the render thread: appearances in, `(key, costume)` out.
@@ -448,13 +478,13 @@ impl Entities {
             .collect()
     }
 
-    /// Each drawn unit's model or figure key and model-to-world transform.
-    pub fn placements(&self) -> Vec<(String, Mat4)> {
+    /// Each drawn unit's model or figure key, model-to-world transform and sequences.
+    pub fn placements(&self) -> Vec<UnitPlacement> {
         let Some(tables) = &self.tables else { return Vec::new() };
         self.units
-            .values()
-            .filter(|e| e.drawn() || e.race != 0)
-            .filter_map(|e| {
+            .iter()
+            .filter(|(_, e)| e.drawn() || e.race != 0)
+            .filter_map(|(&unit, e)| {
                 let position = e.position?;
                 let (key, scale) = match tables.resolve(e.creature_id, e.display_id) {
                     Some((_, scale)) if e.drawn() => (model_key(e.display_id), scale),
@@ -469,7 +499,8 @@ impl Entities {
                     Quat::from_rotation_y(e.yaw + std::f32::consts::PI),
                     position,
                 );
-                Some((key, world))
+                let speeds = tables.land_speeds.get(&e.display_id).copied().unwrap_or(locomotion::PLAYER_LAND_SPEEDS);
+                Some(UnitPlacement { unit, key, world, sequences: e.sequences(speeds) })
             })
             .collect()
     }
@@ -539,6 +570,10 @@ impl Entity {
             match &c.body {
                 EntityCommandBody::SetTime(t) => time = self.clock.to_client(t.value).unwrap_or(now),
                 EntityCommandBody::SetPosition(p) => self.track.set(time, Vec3::new(p.x, p.y, p.z), p.blend),
+                EntityCommandBody::SetState(v) => self.state = Some(v.value),
+                EntityCommandBody::SetMove(m) => {
+                    self.moving_to = Vec3::new(m.value.x.to_f32(), m.value.y.to_f32(), m.value.z.to_f32());
+                }
                 EntityCommandBody::SetRotation(r) => {
                     self.yaw_target = r.x;
                     // PROVISIONAL: an unblended rotation turns the unit at once, as a new position track does.
@@ -554,10 +589,44 @@ impl Entity {
         }
     }
 
+    /// The sequences the unit's legs play, best first (`spec/rules/locomotion.md` §4–5).
+    fn sequences(&self, (walk, run): (f32, f32)) -> Vec<u16> {
+        let (moving, airborne, moving_to) = match self.state {
+            Some(state) => (state & 0x2 != 0, state & 0x4 != 0, self.moving_to),
+            None => (self.track_velocity.length_squared() > 1e-4, false, self.track_velocity),
+        };
+        if airborne {
+            return vec![SEQ_JUMP_LOOP, locomotion::SEQ_STAND];
+        }
+        if !moving {
+            return vec![locomotion::SEQ_STAND];
+        }
+        // The move in the unit's frame: +x to its right, +z ahead (yaw 0 faces −z).
+        let (sy, cy) = self.yaw.sin_cos();
+        let ahead = moving_to.dot(Vec3::new(-sy, 0.0, -cy));
+        let right = moving_to.dot(Vec3::new(cy, 0.0, -sy));
+        let gear = locomotion::gear(&locomotion::gear_speeds(walk, run), right, ahead);
+        let mut out = Vec::new();
+        if gear != locomotion::GEAR_IDLE && right.abs() > ahead.abs() {
+            out.push(if right < 0.0 { locomotion::SEQ_STRAFE_LEFT } else { locomotion::SEQ_STRAFE_RIGHT });
+        }
+        let sequence = locomotion::gear_sequence(gear);
+        out.push(sequence);
+        // A model without the backward walk walks forward (`unit + 0x12fc`).
+        if sequence == locomotion::SEQ_WALK_BACKWARDS {
+            out.push(locomotion::SEQ_WALK);
+        }
+        out
+    }
+
     /// Move along the track to client time `now`, `dt` seconds after the last frame.
     fn advance(&mut self, now: u32, dt: f32) {
         if self.track.is_set() {
-            self.position = Some(self.track.eval(now));
+            let next = self.track.eval(now);
+            if let (Some(before), true) = (self.position, dt > 0.0) {
+                self.track_velocity = (next - before) / dt;
+            }
+            self.position = Some(next);
         }
         self.yaw = ease_yaw(self.yaw, self.yaw_target, dt);
     }
@@ -583,6 +652,7 @@ mod tests {
             outfits: HashMap::from([(8991, vec![(3073, 40), (3075, 41)])]),
             // Skin, face, the display's own legs and the outfit's chest and boots.
             item_slots: HashMap::from([(5205, 24), (5369, 25), (3074, 2), (3073, 1), (3075, 5), (3080, 5)]),
+            land_speeds: HashMap::from([(21312, (3.0, 10.0))]),
         }
     }
 
@@ -607,7 +677,7 @@ mod tests {
         assert_eq!(e.models(), [("display:21312".to_string(), "Art\\Creature\\Dagun\\Dagun.m3".to_string(), vec![74])]);
         let p = e.placements();
         assert_eq!(p.len(), 1);
-        let (scale, rot, pos) = p[0].1.to_scale_rotation_translation();
+        let (scale, rot, pos) = p[0].world.to_scale_rotation_translation();
         assert!((scale - Vec3::splat(3.0)).length() < 1e-5, "{scale}");
         assert!((pos - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
         assert!((rot.angle_between(Quat::from_rotation_y(0.5 + std::f32::consts::PI))) < 1e-4);
@@ -616,7 +686,7 @@ mod tests {
         e.on_net_event(&NetEvent::EntityCommand(cmd));
         // The blended position is a key on the unit's track: it is reached by playing the track.
         e.tick_at(e.now_ms() + 5000);
-        assert!((e.placements()[0].1.w_axis.truncate() - Vec3::new(5.0, 6.0, 7.0)).length() < 1e-4);
+        assert!((e.placements()[0].world.w_axis.truncate() - Vec3::new(5.0, 6.0, 7.0)).length() < 1e-4);
 
         let destroy = AnyMessage::UnitDestroy(UnitDestroy { unit_id: 7, ..Default::default() });
         e.on_net_event(&NetEvent::Message(Box::new(destroy)));
@@ -648,8 +718,8 @@ mod tests {
         assert_eq!(slots, [(1, 3073, 40, 0), (5, 3080, 7, 0x8000_0001), (24, 5205, 0, 0), (25, 5369, 0, 0)]);
         let p = e.placements();
         assert_eq!(p.len(), 1);
-        assert_eq!(&p[0].0, key);
-        assert!((p[0].1.to_scale_rotation_translation().0 - Vec3::splat(1.5)).length() < 1e-5);
+        assert_eq!(&p[0].key, key);
+        assert!((p[0].world.to_scale_rotation_translation().0 - Vec3::splat(1.5)).length() < 1e-5);
     }
 
     #[test]
@@ -682,11 +752,38 @@ mod tests {
         let mut last = 0.0;
         for i in 1..=40 {
             e.tick_at(now + i * 16);
-            let x = e.placements()[0].1.w_axis.x;
+            let x = e.placements()[0].world.w_axis.x;
             assert!(x >= last - 1e-5 && x - last < 0.1, "frame {i}: {last} -> {x}");
             last = x;
         }
         assert!((0.9..=1.0001).contains(&last), "{last}");
+    }
+
+    #[test]
+    fn a_unit_plays_the_gear_its_state_and_move_pick() {
+        use openstar_protocol::wire::{CommandHalfVector, CommandU32, HalfVector3, F16};
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&register(7, 21312, [0.0; 3]));
+        assert_eq!(e.placements()[0].sequences, [150]);
+        // Facing yaw 0.5; a move at 8 m/s straight ahead, then 3 m/s back, then to its left.
+        let (sy, cy) = 0.5f32.sin_cos();
+        let mut send = |state: u32, m: Vec3| {
+            let half = HalfVector3 { x: F16::from_f32(m.x), y: F16::from_f32(m.y), z: F16::from_f32(m.z) };
+            let commands = vec![
+                EntityCommand { body: EntityCommandBody::SetState(CommandU32 { value: state }) },
+                EntityCommand { body: EntityCommandBody::SetMove(CommandHalfVector { value: half, blend: true }) },
+            ];
+            e.on_net_event(&NetEvent::EntityCommand(UnitCommands { unit_id: 7, commands, ..Default::default() }));
+            e.placements()[0].sequences.clone()
+        };
+        let ahead = Vec3::new(-sy, 0.0, -cy);
+        let right = Vec3::new(cy, 0.0, -sy);
+        assert_eq!(send(0x102, ahead * 8.0), [152]);
+        assert_eq!(send(0x102, ahead * 3.0), [153]);
+        assert_eq!(send(0x102, ahead * -3.0), [154, 153]);
+        assert_eq!(send(0x102, right * -8.0), [7544, 152]);
+        assert_eq!(send(0x146, ahead * 8.0), [167, 150]);
+        assert_eq!(send(0x101, Vec3::ZERO), [150]);
     }
 
     #[test]

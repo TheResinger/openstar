@@ -47,6 +47,7 @@ use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
+use crate::scene::UnitDraw;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
@@ -591,7 +592,13 @@ impl WorldSession {
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 self.entities.tick();
-                scene.set_world_units(self.entities.placements());
+                let units = self.entities.placements().into_iter().map(|p| UnitDraw {
+                    unit: p.unit,
+                    key: p.key,
+                    world: p.world,
+                    sequences: p.sequences.iter().flat_map(|&id| sequence_chain(&self.fallbacks, id)).collect(),
+                });
+                scene.set_world_units(units.collect());
             }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
