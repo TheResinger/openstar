@@ -7,7 +7,7 @@
 //! file's base name (`BK3:btnHolo_Blue_Med` lives in `BK3.xml`); the forms
 //! write sheet names in any case (`bk3:`, `BK3:`), so lookups ignore case.
 //!
-//! Two element kinds matter for drawing:
+//! The element kinds:
 //!
 //! - `<Sprite Name Cycle><Frame Texture x0..x5 y0..y5 Stretchy Duration
 //!   StartColor EndColor/>...</Sprite>`: one or more animation frames.
@@ -15,6 +15,16 @@
 //!   skin whose states are laid side by side (`Across`) or stacked (`Down`).
 //!   Verified on `BK3:btnHolo_Blue_Med`: x0..x5 span 108 px, the texture is
 //!   540 px wide = 5 states with StateBits 31.
+//! - `<Composite Name Cycle><Layer Name/>...</Composite>`: other sprites
+//!   drawn over each other in the same rect, in order, each on its own
+//!   frames at the same animation time (FUN_1401039e0 draws a sprite with no
+//!   frames as its layers). Layers are bare names in any sheet
+//!   (`CRB_ActionBarIconSprites:sprAS_GCD_Fill` = `sprAS_GCD_FillBase` +
+//!   `sprAS_GCD_Edge`).
+//! - `<Folder Name Path Width Height HotspotX HotspotY/>`: every `.tex` in
+//!   `Path` is a sprite `Name` + file stem (FUN_1401070b0 parses it,
+//!   FUN_1401074d0 expands it). `IconSprites.xml` names every ability, item
+//!   and buff icon this way (`Spell4Base.icon` = `Icon_SkillEnergy_UI_srcr_shckcntrp`).
 //!
 //! # Slicing
 //!
@@ -75,6 +85,9 @@ pub struct Sprite {
     /// `Cycle="1"`: the animation loops.
     pub cycle: bool,
     pub button: Option<ButtonLayout>,
+    /// A `<Composite>`'s layers: the sprites it draws in order, by name, looked up when drawn. Empty for
+    /// every other sprite; a composite has no frames of its own.
+    pub layers: Vec<String>,
 }
 
 impl Sprite {
@@ -196,21 +209,29 @@ impl SpriteLibrary {
     }
 
     /// Parse a `<Sprites>` file as sheet `sheet`. Returns the number of
-    /// sprites added. Unsupported elements (`Composite`, `Folder`) are skipped.
+    /// sprites added and the sheet's `<Folder>` entries, which the caller
+    /// expands with [`add_folder`](Self::add_folder) once it has listed their
+    /// files. `Composite` elements are skipped.
     pub fn load_sheet(
         &mut self,
         sheet: &str,
         xml: &str,
         colors: &ColorTable,
-    ) -> Result<usize, roxmltree::Error> {
+    ) -> Result<LoadedSheet, roxmltree::Error> {
         let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
         let map = self.sheets.entry(sheet.to_ascii_lowercase()).or_default();
-        let mut n = 0;
+        let mut loaded = LoadedSheet::default();
         for node in doc.root_element().children().filter(|n| n.is_element()) {
             let Some(name) = node.attribute("Name") else {
                 continue;
             };
             let sprite = match node.tag_name().name() {
+                "Folder" => {
+                    if let Some(folder) = parse_folder(&node, name) {
+                        loaded.folders.push(folder);
+                    }
+                    continue;
+                }
                 "Sprite" => {
                     let frames: Vec<Frame> = node
                         .children()
@@ -225,6 +246,28 @@ impl SpriteLibrary {
                         frames,
                         cycle: node.attribute("Cycle") != Some("0"),
                         button: None,
+                        layers: Vec::new(),
+                    }
+                }
+                // FUN_140106740: `Name`, `Cycle` (default 1) and each `<Layer Name>`, a layer naming the
+                // composite itself left out. FUN_140106d70 resolves the names in every sheet, the first
+                // sheet that has one winning; names not found are dropped.
+                "Composite" => {
+                    let layers: Vec<String> = node
+                        .children()
+                        .filter(|c| c.has_tag_name("Layer"))
+                        .filter_map(|l| l.attribute("Name"))
+                        .filter(|l| !l.is_empty() && *l != name)
+                        .map(str::to_owned)
+                        .collect();
+                    // The composite's own `Cycle` (`+0x38`) is kept, but the draw goes by each layer's: FUN_140106d70
+                    // does not carry it into the sprite it builds.
+                    Sprite {
+                        name: name.to_owned(),
+                        frames: Vec::new(),
+                        cycle: node.attribute("Cycle").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(1) != 0,
+                        button: None,
+                        layers,
                     }
                 }
                 "AutoButton" => {
@@ -242,14 +285,64 @@ impl SpriteLibrary {
                                 .unwrap_or(1),
                             down: node.attribute("Direction") == Some("Down"),
                         }),
+                        layers: Vec::new(),
                     }
                 }
                 _ => continue,
             };
             map.insert(name.to_ascii_lowercase(), Arc::new(sprite));
-            n += 1;
+            loaded.sprites += 1;
         }
-        Ok(n)
+        Ok(loaded)
+    }
+
+    /// Add one sprite per texture file of `folder` to sheet `sheet`
+    /// (FUN_1401074d0, called by FUN_1401073a0 with `tex`): the sprite is
+    /// the folder's `Name` followed by the file's name up to its first `.`
+    /// (`Icon_SkillEnergy_` + `UI_srcr_shckcntrp`), drawn from
+    /// `Path\<stem>.tex` as one `Width` x `Height` frame with the folder's
+    /// hotspot. `files` are the folder's file names or paths; only `.tex`
+    /// files count (the client also globs `*.bmp` and `*.tga` for sheets in
+    /// the user's Addons folder). Returns the number of sprites added.
+    pub fn add_folder<'a>(&mut self, sheet: &str, folder: &Folder, files: impl IntoIterator<Item = &'a str>) -> usize {
+        let map = self.sheets.entry(sheet.to_ascii_lowercase()).or_default();
+        let (w, h) = (folder.width as f32, folder.height as f32);
+        let mut n = 0;
+        for file in files {
+            let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
+            if !base.to_ascii_lowercase().ends_with(".tex") {
+                continue;
+            }
+            let stem = base.split('.').next().unwrap_or(base);
+            if stem.is_empty() {
+                continue;
+            }
+            let name = format!("{}{stem}", folder.name);
+            let sprite = Sprite {
+                name: name.clone(),
+                frames: vec![Frame {
+                    texture: format!("{}/{stem}.tex", folder.path).into(),
+                    x: [0.0, 0.0, w, w, w, w],
+                    y: [0.0, 0.0, h, h, h, h],
+                    stretchy: true,
+                    hotspot: folder.hotspot,
+                    duration: 1.0,
+                    start_color: Color::WHITE,
+                    end_color: Color::WHITE,
+                }],
+                cycle: true,
+                button: None,
+                layers: Vec::new(),
+            };
+            // PROVISIONAL: a sprite the sheet names itself wins over a folder file of the same name
+            // (`Icon_MapNode_Map_QuestMarkerAbove` sits beside the `Icon_MapNode_` folder); the client's
+            // order is not confirmed.
+            if let std::collections::hash_map::Entry::Vacant(e) = map.entry(name.to_ascii_lowercase()) {
+                e.insert(Arc::new(sprite));
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Look up `"Sheet:Name"`; when that sprite is not found, the part after
@@ -275,6 +368,66 @@ impl SpriteLibrary {
             None => bare(full),
         }
     }
+
+    /// The size of `name`'s first frame (an AutoButton's one state); for a composite, its first layer that
+    /// has one. `None` when the sprite is unknown.
+    pub fn cell_size(&self, name: &str) -> Option<(f32, f32)> {
+        self.cell_size_at(name, 0)
+    }
+
+    fn cell_size_at(&self, name: &str, depth: usize) -> Option<(f32, f32)> {
+        let s = self.get(name)?;
+        match s.frames.first() {
+            Some(f) => Some((f.x[5] - f.x[0], f.y[5] - f.y[0])),
+            None if depth < MAX_LAYER_DEPTH => s.layers.iter().find_map(|l| self.cell_size_at(l, depth + 1)),
+            None => None,
+        }
+    }
+}
+
+/// How deep composites are followed into composites. The stock sheets never nest them; the limit only stops
+/// a cycle (`A` layering `B` layering `A`), which the client's loader does not guard against beyond a layer
+/// naming its own composite.
+pub const MAX_LAYER_DEPTH: usize = 4;
+
+/// What [`SpriteLibrary::load_sheet`] found in a sheet.
+#[derive(Debug, Default)]
+pub struct LoadedSheet {
+    /// `<Sprite>` and `<AutoButton>` entries added.
+    pub sprites: usize,
+    pub folders: Vec<Folder>,
+}
+
+/// A `<Folder Name Path Width Height HotspotX HotspotY/>` entry: every
+/// texture in `Path` is a sprite named `Name` + its file name
+/// (`IconSprites.xml`: `Icon_SkillWarrior_` → `UI\Icon\Skill\Warrior`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Folder {
+    /// The sprite name prefix, as written (`Icon_Archetype` has no `_`).
+    pub name: String,
+    /// The folder, `/`-separated.
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub hotspot: (f32, f32),
+}
+
+/// FUN_1401070b0: `Name` and `Path` are required; `Width` and `Height` are
+/// 64 unless both parse; `HotspotX` / `HotspotY` default to 0.
+fn parse_folder(node: &roxmltree::Node, name: &str) -> Option<Folder> {
+    let path = node.attribute("Path")?.trim().replace('\\', "/").trim_end_matches('/').to_owned();
+    let int = |attr: &str| node.attribute(attr).and_then(|v| v.trim().parse::<i32>().ok());
+    let (width, height) = match (int("Width"), int("Height")) {
+        (Some(w), Some(h)) => (w.max(0) as u32, h.max(0) as u32),
+        _ => (64, 64),
+    };
+    Some(Folder {
+        name: name.to_owned(),
+        path,
+        width,
+        height,
+        hotspot: (int("HotspotX").unwrap_or(0) as f32, int("HotspotY").unwrap_or(0) as f32),
+    })
 }
 
 fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
@@ -332,7 +485,7 @@ mod tests {
 
     fn lib() -> SpriteLibrary {
         let mut lib = SpriteLibrary::new();
-        assert_eq!(lib.load_sheet("PreGame", SHEET, &ColorTable::new()).unwrap(), 3);
+        assert_eq!(lib.load_sheet("PreGame", SHEET, &ColorTable::new()).unwrap().sprites, 3);
         lib
     }
 
@@ -382,6 +535,43 @@ mod tests {
         // Smaller than the fixed parts: everything scales down.
         let small = slice_axis(&[0.0, 628.0, 628.0, 628.0, 628.0, 628.0], 0.0, 314.0);
         assert_eq!(small[0].1 - small[0].0, 314.0);
+    }
+
+    // Shaped like `UI/Assets/Docs/Sprites/IconSprites.xml`.
+    #[test]
+    fn folders_name_a_sprite_per_texture() {
+        let mut lib = SpriteLibrary::new();
+        let loaded = lib
+            .load_sheet(
+                "IconSprites",
+                r#"<Sprites>
+                <Folder Name="Icon_SkillWarrior_" Path="UI\Icon\Skill\Warrior" Width="64" Height="64"/>
+                <Folder Name="Icon_MapNode_" Path="UI\Icon\Map\Node" Width="32" Height="32" HotspotX="16" HotspotY="16"/>
+                <Folder Name="Icon_Archetype" Path="UI\Icon\Archetype" Width="32"/>
+                <Sprite Name="Icon_MapNode_Map_Quest"><Frame Texture="q.tga" x0="0" x1="0" x2="8" x3="8" x4="8" x5="8" y0="0" y1="0" y2="8" y3="8" y4="8" y5="8"/></Sprite>
+            </Sprites>"#,
+                &ColorTable::new(),
+            )
+            .unwrap();
+        assert_eq!(loaded.sprites, 1);
+        let [warrior, node, archetype] = &loaded.folders[..] else { panic!("{:?}", loaded.folders) };
+        assert_eq!(warrior.path, "UI/Icon/Skill/Warrior");
+        // Width without Height falls back to 64 x 64 (FUN_1401070b0).
+        assert_eq!((archetype.width, archetype.height), (64, 64));
+
+        let files = ["UI/Icon/Skill/Warrior/atomic_slash.tex", "UI/Icon/Skill/Warrior/Bulwark.tex", "UI/Icon/Skill/Warrior/notes.txt"];
+        assert_eq!(lib.add_folder("IconSprites", warrior, files), 2);
+        let s = lib.get("Icon_SkillWarrior_Bulwark").unwrap();
+        assert_eq!(&*s.frames[0].texture, "UI/Icon/Skill/Warrior/Bulwark.tex");
+        assert_eq!(s.frames[0].x, [0.0, 0.0, 64.0, 64.0, 64.0, 64.0]);
+        assert!(lib.get("IconSprites:icon_skillwarrior_atomic_slash").is_some());
+
+        assert_eq!(lib.add_folder("IconSprites", node, ["Map_Quest.tex", "Vendor.tex"]), 1);
+        assert_eq!(&*lib.get("Icon_MapNode_Map_Quest").unwrap().frames[0].texture, "q.tex");
+        assert_eq!(lib.get("Icon_MapNode_Vendor").unwrap().frames[0].hotspot, (16.0, 16.0));
+
+        lib.add_folder("IconSprites", archetype, ["UI_CRB_Tank.tex"]);
+        assert!(lib.get("Icon_ArchetypeUI_CRB_Tank").is_some());
     }
 
     #[test]

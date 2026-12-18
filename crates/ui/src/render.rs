@@ -94,11 +94,7 @@ impl WindowTree {
                 let skin_rect = if b.draw_as_checkbox {
                     // The box keeps its cell size, at the left (or right) edge,
                     // vertically centred; the text goes beside it.
-                    let (cw, ch) = res
-                        .sprites
-                        .get(&b.base)
-                        .and_then(|s| s.frames.first().map(|f| (f.x[5] - f.x[0], f.y[5] - f.y[0])))
-                        .unwrap_or((rect.height(), rect.height()));
+                    let (cw, ch) = res.sprites.cell_size(&b.base).unwrap_or((rect.height(), rect.height()));
                     let top = rect.top + (rect.height() - ch) / 2.0;
                     let r = if b.checkbox_right {
                         Rect::new(rect.right - cw, top, rect.right, top + ch)
@@ -322,9 +318,35 @@ pub fn draw_sprite(
     clip: &Rect,
     out: &mut DrawList,
 ) {
+    draw_sprite_at(res, name, dst, tint, alpha, t, state, clip, out, 0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sprite_at(
+    res: &UiResources,
+    name: &str,
+    dst: Rect,
+    tint: Color,
+    alpha: f32,
+    t: f32,
+    state: Option<ButtonState>,
+    clip: &Rect,
+    out: &mut DrawList,
+    depth: usize,
+) {
     let Some(sprite) = res.sprites.get(name) else {
         return;
     };
+    // FUN_1401039e0: a sprite without frames (a Composite) draws each of its layers, in order, into the same
+    // rect at the same time.
+    if sprite.frames.is_empty() {
+        if depth < crate::sprite::MAX_LAYER_DEPTH {
+            for layer in &sprite.layers {
+                draw_sprite_at(res, layer, dst, tint, alpha, t, state, clip, out, depth + 1);
+            }
+        }
+        return;
+    }
     let (x, y, texture, frame_color) = match state.filter(|_| sprite.button.is_some()) {
         Some(s) => {
             let Some((x, y)) = sprite.button_cell(s) else { return };
@@ -641,6 +663,57 @@ mod tests {
         assert_eq!(list.quads[1].src, Rect::new(0.0, 0.0, 5.0, 5.0));
         // Disabled state is the fifth cell.
         assert_eq!(list.quads[2].src.left, 40.0);
+    }
+
+    // Shaped like `CRB_ActionBarIconSprites:sprAS_GCD_Fill`, with a layer from another sheet, one that does
+    // not exist and one naming a composite that layers the first back.
+    #[test]
+    fn composites_draw_their_layers_in_order() {
+        let mut res = UiResources::empty();
+        let colors = res.colors.clone();
+        res.sprites
+            .load_sheet(
+                "Other",
+                r#"<Sprites><Sprite Name="Edge"><Frame Texture="edge.tga" x0="0" x1="0" x2="4" x3="4" x4="4" x5="4" y0="0" y1="0" y2="4" y3="4" y4="4" y5="4"/></Sprite></Sprites>"#,
+                &colors,
+            )
+            .unwrap();
+        res.sprites
+            .load_sheet(
+                "S",
+                r#"<Sprites><Sprite Name="Base"><Frame Texture="base.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="20" y3="20" y4="20" y5="20"/></Sprite>
+                <Composite Name="Fill" Cycle="0"><Layer Name="Missing"/><Layer Name="Base"/><Layer Name="Fill"/><Layer Name="Edge"/></Composite>
+                <Composite Name="Loop"><Layer Name="Back"/></Composite>
+                <Composite Name="Back"><Layer Name="Loop"/></Composite></Sprites>"#,
+                &colors,
+            )
+            .unwrap();
+        let fill = res.sprites.get("S:Fill").unwrap();
+        assert!(fill.frames.is_empty() && !fill.cycle);
+        // The self-reference is dropped when the sheet loads; the missing one when drawn.
+        assert_eq!(fill.layers, ["Missing", "Base", "Edge"]);
+        assert_eq!(res.sprites.cell_size("S:Fill"), Some((10.0, 20.0)));
+        assert_eq!(res.sprites.cell_size("Loop"), None);
+
+        let clip = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let dst = Rect::new(0.0, 0.0, 40.0, 40.0);
+        let mut list = DrawList::default();
+        draw_sprite(&res, "S:Fill", dst, Color::WHITE, 1.0, 0.0, None, &clip, &mut list);
+        let textures: Vec<_> = list
+            .quads
+            .iter()
+            .map(|q| match &q.tex {
+                TexRef::Texture(t) => t.to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(textures, ["base.tex", "edge.tex"]);
+        assert!(list.quads.iter().all(|q| q.dst == dst));
+
+        // A cycle of composites stops at the depth limit and draws nothing.
+        let mut list = DrawList::default();
+        draw_sprite(&res, "Loop", dst, Color::WHITE, 1.0, 0.0, None, &clip, &mut list);
+        assert!(list.quads.is_empty());
     }
 
     #[test]
