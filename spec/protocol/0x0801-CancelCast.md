@@ -21,7 +21,7 @@ Cancels or releases a cast in progress, identified by the server's `casting_id`.
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 32 | u32 | `casting_id` | server cast ID (`+0x00`: `cast+0x5c` from [0x07FD](0x07FD-SpellStartOwn.md) / [0x07FF](0x07FF-SpellStart.md) in `FUN_14039cce0`, or `threshold_entry+0x18` from [0x0816](0x0816-SpellThresholdStart.md) in `FUN_14039cc30`) `[code]` |
-| 1 | 9 | bits | `reason` | `Spell4CastResult.tbl` row ID (`+0x04`, `< 0x14C` via `FUN_140237240`): `0` `Ok` (`FUN_1403bef30` threshold release), `6` `SpellCancelled` (`FUN_1403981c0`, `FUN_1403be120`, `FUN_14045e740`, `FUN_14055afc0`), `11` `SpellInterrupted` (`FUN_1404d8a90`, `FUN_1404d9f20`) `[code][table]` |
+| 1 | 9 | bits | `reason` | `Spell4CastResult.tbl` row ID (`+0x04`, `< 0x14C` via `FUN_140237240`): `0` `Ok` (`FUN_1403bef30` threshold release), `6` `SpellCancelled` (`FUN_1403981c0`, `FUN_1403be120`, `FUN_14045e740`, `FUN_14055afc0`, and Escape's `FUN_1404d8a90`: `mov r8d, 6` at `0x1404d8be9`), `11` `SpellInterrupted` (`FUN_1404d9f20`) `[code][table]` |
 | 2 | 1 | bool | `unknown_8` | `1` when sent by `FUN_14039cce0` (direct cast cancel); `0` when sent by `FUN_14039cc30` (threshold cancel/release; server-side distinction `[unproven]`) `[code][unproven]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; nested `struct`s are in `_STRUCTS.md`. Offsets in the `unknown_<hex>` names are the field's offset in the client's in-memory struct.

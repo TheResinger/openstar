@@ -305,7 +305,7 @@ the action id `[code]`:
   - Up: clears the flag and stops the timer.
 
   The motion itself is made by the player's movement update `FUN_1403a25c0` (§6.7).
-- 7 Escape (`FUN_1404d8a90`); 9 Control; 10 Select; 11..13 interact; 14..18 target self and party; 19..22
+- 7 Escape (`FUN_1404d8a90`, §6.8); 9 Control; 10 Select; 11..13 interact; 14..18 target self and party; 19..22
   tab-targeting (`FUN_1404d9fd0`); 23 assist; 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
   `FUN_1404daf50` / `FUN_1404daeb0`; the release ends it, `FUN_1404d7830`); 34 VacuumLoot; 35 PathAction;
   36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
@@ -390,6 +390,33 @@ flags into a move `[code]`:
 - **Sprint.** `player.moveSpeed` 1 has `FUN_1403980a0` cast the sprint spell (`FUN_1403982a0(world, 0)`), with
   state 1 while the player rides a unit of kind 7.
 
+### 6.8 Escape (`FUN_1404d8a90`)
+
+The handler takes the first step that applies `[code]`:
+
+1. The modal state at `world + 0x7198` (`+0x18 != 0`, kind `+0xc`): kind 1 with `*(*state + 8)` calls
+   `FUN_14062cf20(*state)`, kind 2 calls `FUN_1405ce500()`; then it returns. If `FUN_1405ccde0` still reports a
+   modal state, nothing else happens.
+2. An edit box with the focus (`ui = world + 0x7340`, `ui + 0xd38`) is offered the key (`vtable + 0x178`) and, if it
+   does not take it, loses the focus (`FUN_1400e9a00`, which raises window event `0x1b` with its text).
+3. `world + 0x6ce8` set: `FUN_1403a1510` clears that pending state and its list at `world + 0x6348`.
+4. `world + 0x6648 < 11`: it is set to 11.
+5. `FUN_1400ed670(ui)` closes every shown escapable window: for each stratum (`ui + 0xc80`, count `+0xc88`) and each
+   window in it, `FUN_1400cb050` walks a window that is shown (`+0x288 > 0` and `+0x1c` bit 0), its children first,
+   and closes it with `FUN_1400ca0f0` when it has the `Escapable` flag (`+0x290` bit 17). It returns whether any
+   window closed. If one did, the input manager's `+0x5c` is cleared (`vtable + 0x90`) and, with a trade open
+   (`world + 0x6718`), [0x018F P2PTradeCancel](../protocol/0x018F-P2PTradeCancel.md) is sent
+   (`FUN_1403f4900(world, 399, {0})`).
+6. Otherwise, the player's cast (`FUN_1404695e0(player)`, `+0x50 != 0`) is cancelled:
+   `FUN_14039cce0(world, cast + 0x5c, 6)` sends [0x0801 CancelCast](../protocol/0x0801-CancelCast.md) with
+   `Spell4CastResult` 6 and stops the cast bar.
+7. Otherwise, a target (`player + 0x108`) is cleared: `FUN_14055b0e0(world, 0)`.
+8. Otherwise, `DAT_140c659f8 + 200` set: `FUN_1404b8050()`.
+9. Otherwise, on the press only: the input manager disables every action (`vtable + 0xa0(0)`, the 223 flags at
+   `+0x6a888`) but 205 (`vtable + 0xa8(205, 1)`) and drops the held state of all others (`vtable + 0x78`,
+   `FUN_1407ac5b0`, clearing each action's `+0x17c`); `world + 0x14e8` is told 3 (or, by `DAT_140c45e50`, other
+   calls); and `FUN_140016560(DAT_140c635f0, 0)` opens the Options screen (`OpenOptions`).
+
 ## Open questions
 
 - Which keyset `world + 0x7590` holds before 0x025E CharacterInitialize sets it, and whether keysets 0..2 match
@@ -398,4 +425,6 @@ flags into a move `[code]`:
   `+0x1b0` loader, and which context bits `MouseOverInteractive` / `MouseOverHostile` / `AutomaticMouseMode` set.
 - What the held-flag timers of §6.6 (GameFormula 493) change in §6.7's directions, and the name of the bool
   console variable at `0x140c44a80` that walks while action 9 is down.
+- Escape's steps that touch `world + 0x6ce8`, `world + 0x6648` and `DAT_140c659f8 + 200` (§6.8): what those
+  states are, and what action 205 is.
 - The `KeyBindingEntry` records of 0x056F: the generated codec (`InputKeySet`) does not decode them yet.

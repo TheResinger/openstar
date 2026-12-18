@@ -523,7 +523,25 @@ impl LuaHost {
             tree_event(&mut options.tree.borrow_mut(), self.keys, event);
             return true;
         }
+        // In the world Escape is the game's (`InputAction.tbl` 7, [`LuaHost::escape`]) unless an edit box has the
+        // focus.
+        if self.screen == Screen::InGame && is_escape_press(event) && !self.tree.borrow().edit_focused() {
+            return false;
+        }
         tree_event(&mut self.tree.borrow_mut(), self.keys, event)
+    }
+
+    /// The world's Escape action going down or up (`FUN_1404d8a90`, [`openstar_lua::escape`]): closes the in-game
+    /// windows, cancels the player's cast or clears the target, else opens the Options screen.
+    pub fn escape(&mut self, down: bool) {
+        let Some(units) = self.ingame_units.clone().filter(|_| self.screen == Screen::InGame) else { return };
+        let step = openstar_lua::escape::escape(&units, &mut self.tree.borrow_mut(), down);
+        log::debug!(target: "ui", "Escape: {step:?}");
+        if step == openstar_lua::escape::Escape::OpenOptions {
+            if let Some(options) = &self.options {
+                options.open();
+            }
+        }
     }
 
     /// Keep the settings layers in step with the session `id` names (its account, realm and character), and return
@@ -769,6 +787,12 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent) -> bool
         }
         _ => false,
     }
+}
+
+/// Escape going down.
+fn is_escape_press(event: &WindowEvent) -> bool {
+    matches!(event, WindowEvent::KeyboardInput { event: k, .. }
+        if k.state == ElementState::Pressed && k.logical_key == WKey::Named(NamedKey::Escape))
 }
 
 /// The display modes `EnumerateDisplayModes` lists. **PROVISIONAL**: the client enumerates the adapter's modes

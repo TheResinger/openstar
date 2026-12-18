@@ -331,6 +331,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::DuelDecline(m) => net.send(&m),
         ClientRequest::DuelForfeit(m) => net.send(&m),
         ClientRequest::SummonVanityPet(m) => net.send(&m),
+        ClientRequest::CancelCast(m) => net.send(&m),
         ClientRequest::CancelTrade(m) => net.send(&m),
         ClientRequest::DeclineTrade(m) => net.send(&m),
         ClientRequest::InitiateTrade(m) => net.send(&m),

@@ -593,6 +593,8 @@ pub enum ClientRequest {
     DuelForfeit(openstar_wire::DuelForfeit),
     /// 0x082F, from `GameLib.SummonVanityPet` (`FUN_140705f90`).
     SummonVanityPet(openstar_wire::SummonVanityPet),
+    /// 0x0801, from Escape (`FUN_1404d8a90` -> `FUN_14039cce0`, [`crate::escape`]).
+    CancelCast(openstar_wire::CancelCast),
     /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
     CancelTrade(openstar_wire::P2PTradeCancel),
     /// 0x0191, from `P2PTrading.DeclineInvite` (`FUN_14074aed0`), and for an invite the client cannot take

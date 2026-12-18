@@ -585,6 +585,40 @@ impl WindowTree {
         true
     }
 
+    /// Whether an edit box has the keyboard focus (the client's `ui + 0xd38`).
+    pub fn edit_focused(&self) -> bool {
+        self.focus.filter(|f| self.contains(*f)).is_some_and(|f| self.get(f).is_some_and(|w| w.edit.is_some()))
+    }
+
+    /// The world's Escape (`FUN_1400ed670`): every shown escapable window closes, each stratum's roots and, through
+    /// shown windows, their descendants (`FUN_1400cb050`: a window with the `Escapable` flag, `+0x290` bit 17, is
+    /// closed by `FUN_1400ca0f0`, raising `WindowClosed`). Returns whether any closed.
+    pub fn close_escapable(&mut self) -> bool {
+        let mut closed = false;
+        let roots: Vec<WindowId> = self.strata_roots().flatten().copied().collect();
+        for root in roots {
+            closed |= self.close_escapable_in(root);
+        }
+        closed
+    }
+
+    fn close_escapable_in(&mut self, id: WindowId) -> bool {
+        let Some(w) = self.get(id).filter(|w| w.shown) else { return false };
+        let (children, escapable) = (w.children().to_vec(), w.escapable);
+        let mut closed = false;
+        for child in children {
+            closed |= self.close_escapable_in(child);
+        }
+        if escapable {
+            if let Some(w) = self.get_mut(id) {
+                w.shown = false;
+            }
+            self.push_event("WindowClosed", id, vec![]);
+            closed = true;
+        }
+        closed
+    }
+
     /// Escape with nothing focused: tell the topmost shown escapable window.
     fn escape_topmost(&mut self) -> bool {
         let target = self
@@ -818,5 +852,26 @@ mod tests {
         click(&mut tree, 700.0, 590.0);
         assert_eq!(tree.focus(), None);
         assert!(!tree.text_input("z"));
+    }
+
+    #[test]
+    fn escape_closes_every_shown_escapable_window() {
+        let (mut tree, root, _) = setup();
+        let (a, b, deco) = (
+            tree.find_child(root, "A").unwrap(),
+            tree.find_child(root, "B").unwrap(),
+            tree.find_child(root, "Deco").unwrap(),
+        );
+        tree.get_mut(a).unwrap().escapable = true;
+        tree.get_mut(b).unwrap().escapable = true;
+        tree.get_mut(b).unwrap().shown = false;
+        tree.get_mut(deco).unwrap().escapable = true;
+        tree.take_events();
+        assert!(tree.close_escapable());
+        let closed: Vec<_> = names(&mut tree).into_iter().filter(|(e, _)| e == "WindowClosed").map(|(_, n)| n).collect();
+        // The hidden one stays as it was and raises nothing; the root, not escapable, stays shown.
+        assert_eq!(closed, ["A", "Deco"]);
+        assert!(!tree.get(a).unwrap().shown && tree.get(root).unwrap().shown);
+        assert!(!tree.close_escapable());
     }
 }

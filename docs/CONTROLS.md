@@ -41,6 +41,11 @@ The chain from a physical key to an input action follows the client and uses the
      - Moving, the figure faces the camera's direction, on the ground and in the air, as the client's unit does.
      - On the ground the speed reaches the move within about a tenth of a second. In the air the figure keeps its
        velocity: the move steers it and ramps it up, and a light drag (0.25 /s) slows it.
+   - Escape (7) follows `FUN_1404d8a90` ([escape.rs](../crates/lua/src/escape.rs), spec §6.8). A focused edit box
+     keeps the key. Otherwise every shown escapable window closes, cancelling an open trade. Failing that, the
+     player's cast is cancelled (0x0801 with reason 6), else the target is cleared (0x0185), else the press opens
+     the Options screen. The modal state, the pending state at `world + 0x6ce8` and two other steps are not
+     modelled.
    - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
      ([interface.rs](../crates/lua/src/interface.rs)). The scene is still drawn.
 6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It
@@ -56,7 +61,6 @@ today, but nothing acts on them:
 | Actions | What the client does | What it needs |
 |---|---|---|
 | 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
-| 7 Escape | `FUN_1404d8a90`: closes windows, then the game menu | the order in which Escapable windows close, then the menu |
 | 38 ToggleSit, 37 Dismount | sit (`FUN_1404db6d0`), dismount | the requests to the server, and sitting and mounts in `play.rs` |
 | 9–23 targeting | select, interact, target self or party, tab-targeting (`FUN_1404d9fd0`), assist | a client-side targeting system |
 | double-tapped movement, 154–165 dashes | dodge (`FUN_14039eff0`), after GameFormula 493's `dataint0` (250 ms) hold timer | dodge and dash, following the locomotion spec |
@@ -115,8 +119,8 @@ needs:
 
 ## Recommended order
 
-1. **Actions whose systems already exist.** Action-bar casting, ToggleInterface, autorun, walk and jump are done.
-   Escape remains. This gives the most playable result for the least work.
+1. **Actions whose systems already exist.** Action-bar casting, ToggleInterface, autorun, walk, jump and Escape are
+   done.
 2. **Saving rebinds.** Build the `SaveKeyBinding` confirm button, and decode 0x056F's entries so the bindings
    round-trip through the server.
 3. **Targeting and mouse context.** This needs a client-side targeting system. Tab-targeting and click-to-target

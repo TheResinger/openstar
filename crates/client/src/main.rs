@@ -812,6 +812,7 @@ impl ApplicationHandler for App {
                         match ev.action {
                             openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
                             play::ACTION_TOGGLE_WALK => play::toggle_walk(self.lua.cvars()),
+                            openstar_lua::input_dispatch::ACTION_ESCAPE => self.lua.escape(ev.down),
                             _ => {}
                         }
                         if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
