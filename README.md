@@ -156,11 +156,11 @@ OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_FAKE_CHARACTERS=1 
 In the world: W/A/S/D walk relative to the camera, a mouse drag turns it,
 and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 
-[`AGENTS.md`](AGENTS.md) lists every developer switch:
+[`docs/agents/debugging.md`](docs/agents/debugging.md) lists every developer switch:
 - headless screenshots (`OPENSTAR_CAPTURE`);
 - the `--dump-*` tools;
 - the headless client's options;
-- the `vfs_ls` data browser.
+- the `vfs_ls` data browser (in [`AGENTS.md`](AGENTS.md)).
 
 ## Workspace
 
@@ -189,7 +189,7 @@ and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 | [`docs/CHARACTERS.md`](docs/CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
 | [`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
 | [`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md) | The Lua library natives, as a roadmap with how often the stock addons call each (generated). |
-| [`AGENTS.md`](AGENTS.md) | Conventions, build commands and debug switches for contributors. |
+| [`AGENTS.md`](AGENTS.md) | Conventions and build commands for contributors, with an index of the details in `docs/agents/`. |
 
 ## License and credits
 

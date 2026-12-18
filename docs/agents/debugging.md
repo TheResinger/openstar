@@ -1,0 +1,78 @@
+# Headless verification and debug switches
+
+Environment variables and command-line modes for checking the client without anyone looking at the screen.
+Document any `OPENSTAR_*` variable you add for others to use here.
+
+The renderer can be checked without anyone looking at the screen:
+
+- `OPENSTAR_CAPTURE=<file.ppm>` (+ `OPENSTAR_CAPTURE_FRAME=<n>`) renders that
+  frame to a PPM and exits. Frames are counted only while nothing holds the
+  capture (the character, UI textures or the world still loading), so `<n>`
+  is that many frames after the wait. `OPENSTAR_SCENE_ONLY=1` hides the UI. `OPENSTAR_NO_POST=1` skips the bloom and colour
+  grade (`post.rs`), to compare the scene as drawn.
+- `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
+  `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
+  `OPENSTAR_CHAR_ZOOM=<0..1>` sets the char-select camera slider (1 = the
+  client's face close-up). `OPENSTAR_HIDE_PROPS=<substr>,...` drops map props
+  by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;
+  `OPENSTAR_SHOW_ALL_PROPS=1` also draws the ones held back until their
+  materials can be shaded (`backdrop::is_unshaded_prop`).
+- `OPENSTAR_WINDOW_SIZE=<w>x<h>` sets the window size in physical pixels (to
+  match a reference screenshot's aspect); `OPENSTAR_SCENE_TIME=<seconds>`
+  starts the scene clock (camera loop, animated props) that far in, so
+  captures are reproducible.
+- `openstar --dump-backdrop [<race> <sex> <faction>]` prints both PreGame
+  scenes' cameras, the char-select stage layout and the nearby map props.
+- `openstar --dump-costume <race> <sex>` prints an assembled costume;
+  `--dump-atlas <race> <sex> <out_dir>` writes the composited skin atlas;
+  `--dump-account <email> <password>` logs in to the live server and dumps
+  each character's real costume. `OPENSTAR_ATLAS_SKIP=<slot>,...` drops atlas layers.
+  `--dump-change-world <email> <password> [<index>]` enters the world with
+  that character and prints the decoded `ServerChangeWorld`, its World.tbl row
+  and the terrain under the spawn. `--dump-spawn <world> <x> <y> <z>` prints
+  that spawn report offline for any position.
+- Frame profiling (`crates/client/src/frame_profile.rs`, log target `perf`):
+  `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
+  average and worst time (world tick, Lua, egui, and the renderer's fence
+  wait, scene update, recording, submit) every N frames.
+- Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
+  `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
+  `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning
+  thresholds; `OPENSTAR_LUA_WATCHDOG_ABORT_MS` aborts runaway calls.
+  In the client, F9 toggles the profiler overlay (`OPENSTAR_LUA_OVERLAY=1`
+  opens it at startup) and `OPENSTAR_LUA_SCRIPT=<file.lua>` runs a Lua file at
+  startup (`crates/client/src/lua_host.rs`); `OPENSTAR_OPTIONS_SCRIPT=<file.lua>`
+  runs one in the Options screen's environment each time it opens, e.g. to pick
+  a page for a capture (`crates/client/src/options_ui.rs`). F8 toggles the dev log
+  (`OPENSTAR_LOG_OVERLAY=1` opens it at startup).
+- `openstar --headless [<email> <password>] [--host <h>] [--char <i|name>]
+  [--cmd "a; b"] [--script <file>] [--verify [<m>]] [--no-ui] [--interactive]`
+  enters the world with no window, loads the in-game addons and takes movement
+  commands (`help`); `--verify` walks and checks the server followed via the
+  server's `!where` command (exit code 1 on failure). Credentials can come from
+  `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`.
+- `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
+  server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
+  <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
+  from behind the player). Captures wait for the loading screen
+  and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
+  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`) presses
+  those keys through the bindings from the start, to capture the figure moving.
+  An offline world also runs the in-game addons, with no player unit.
+  `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
+  world, to compare captures.
+- `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
+  with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
+  character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).
+- `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
+  next to the Windows config).
+- `OPENSTAR_USER_DIR=<dir>` overrides the user folder the in-game addons'
+  `Addons`, `Addons.xml` and `AddonSaveData` come from (the real client's
+  `%APPDATA%\NCSOFT\WildStar`, `~/.local/share/Wildstar` on Linux); point it at
+  a copy to test without touching the real client's settings.
+  `OPENSTAR_NO_ADDON_SAVE=1` restores addon data and reads the settings `.ini` files but never writes them, nor `Addons.xml`.
+- Other `OPENSTAR_*` variables in `crates/client/src` are ad-hoc debug switches;
+  grep for them before adding a new one, and document any you add for others to use.
+
+Live-server testing needs the test server on the LAN (`192.168.1.11` by default);
+the user provides test credentials. Don't hard-code credentials in source or tests.
