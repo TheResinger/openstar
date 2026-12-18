@@ -1,0 +1,259 @@
+//! The ActionBarButton's shortcut: `ContentType` / `ContentId` from the form and `SetContentId` (FUN_1406ca350),
+//! the shortcut lookup (FUN_1406c5440) over the current action set, the icon its frame update loads
+//! (FUN_1406c7e60) and `GetContent` (FUN_1406ca170).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
+use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::gc_bar::DEFAULT_ICON;
+use openstar_lua::innate::ClassInnate;
+use openstar_lua::openstar_wire::{
+    ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd, ItemLocation,
+    ItemRecord, RegisterWorldUnit, StanceChanged,
+};
+use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
+
+const PLAYER: u32 = 1;
+const STRIKE_BASE: u32 = 500;
+const STRIKE: u32 = 5001;
+const SHIELD_BASE: u32 = 510;
+const SHIELD: u32 = 5101;
+const GADGET_BASE: u32 = 600;
+const GADGET: u32 = 6001;
+/// The test class's innate tiers: two actives (with their `Spell4Base` ids) and their passives.
+const CLASS: u32 = 2;
+const INNATE_BASE: [u32; 2] = [800, 810];
+const INNATE: [u32; 2] = [8001, 8101];
+const PASSIVE_BASE: [u32; 2] = [900, 910];
+const PASSIVE: [u32; 2] = [9001, 9101];
+/// In the action set but not in the ability list.
+const UNKNOWN_BASE: u32 = 700;
+const UNKNOWN: u32 = 7001;
+
+struct Files(HashMap<String, String>);
+
+impl UiFiles for Files {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.0.iter().find(|(k, _)| k.eq_ignore_ascii_case(path)).map(|(_, v)| v.as_bytes().to_vec())
+    }
+    fn list(&self, _dir: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+const FORMS: &str = r#"<Forms>
+  <Form Class="Window" Name="Main" LAnchorPoint="0" TAnchorPoint="0" RAnchorPoint="1" BAnchorPoint="1">
+    <Control Class="ActionBarButton" Name="Big" ContentType="LASBar" ContentId="0" RAnchorOffset="50" BAnchorOffset="50"/>
+    <Control Class="ActionBarButton" Name="Wrapped" ContentType="LASBar" ContentId="13"/>
+    <Control Class="ActionBarButton" Name="Gadget" ContentType="LASBar" ContentId="8"/>
+    <Control Class="ActionBarButton" Name="Small" ContentType="ABar" ContentId="0"/>
+    <Control Class="ActionBarButton" Name="Unknown" ContentType="LASBar" ContentId="2"/>
+    <Control Class="ActionBarButton" Name="Empty" ContentType="LASBar" ContentId="3"/>
+    <Control Class="ActionBarButton" Name="Innate" ContentType="GCBar" ContentId="2"/>
+    <Control Class="Button" Name="Plain" ContentId="2"/>
+  </Form>
+</Forms>"#;
+
+fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
+    let spell = |base_id, spell_type| SpellCast { base_id, tier: 1, spell_type, ..Default::default() };
+    let mut spells = SpellCasts::from_spells([
+        (STRIKE, spell(STRIKE_BASE, 5)),
+        (SHIELD, spell(SHIELD_BASE, 5)),
+        (GADGET, spell(GADGET_BASE, 6)),
+        (UNKNOWN, spell(UNKNOWN_BASE, 5)),
+        (INNATE[0], spell(INNATE_BASE[0], 5)),
+        (INNATE[1], spell(INNATE_BASE[1], 5)),
+        (PASSIVE[0], spell(PASSIVE_BASE[0], 5)),
+        (PASSIVE[1], spell(PASSIVE_BASE[1], 5)),
+    ]);
+    for (base, id, icon) in [
+        (STRIKE_BASE, STRIKE, "IconSprites:Icon_Strike"),
+        (SHIELD_BASE, SHIELD, "IconSprites:Icon_Shield"),
+        (GADGET_BASE, GADGET, "IconSprites:Icon_Gadget"),
+        (UNKNOWN_BASE, UNKNOWN, "IconSprites:Icon_Unknown"),
+        (INNATE_BASE[0], INNATE[0], "IconSprites:Icon_Stance1"),
+        (INNATE_BASE[1], INNATE[1], "IconSprites:Icon_Stance2"),
+        (PASSIVE_BASE[0], PASSIVE[0], "IconSprites:Icon_Passive1"),
+        (PASSIVE_BASE[1], PASSIVE[1], "IconSprites:Icon_Passive2"),
+    ] {
+        spells.add_tier(base, 1, id);
+        spells.set_icon(base, icon);
+    }
+    let innate = ClassInnate::from_row([INNATE[0], INNATE[1], 0], [PASSIVE[0], PASSIVE[1], 0], [0; 3]);
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_spells(spells)
+            .with_class_innates(HashMap::from([(CLASS, innate)])),
+    );
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: PLAYER, ..Default::default() }));
+    units.set_player(Some(PLAYER));
+    // The ability list (inventory location 4).
+    let record = |slot, item_id| CharacterInitializeItem {
+        record: ItemRecord { item_id, location: ItemLocation { location: 4, slot }, ..Default::default() },
+        reason: 0,
+    };
+    units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize {
+        items: vec![record(0, STRIKE_BASE), record(1, SHIELD_BASE)],
+        ..Default::default()
+    }));
+    let entry = |shortcut_type, slot, object_id| ActionSetEntry {
+        shortcut_type,
+        location: ItemLocation { location: 0, slot },
+        object_id,
+    };
+    units.apply(&AnyMessage::ActionSet(ActionSet {
+        action_set_index: 0,
+        set_flags: 1,
+        result: 1,
+        entries: vec![
+            entry(4, 0, STRIKE_BASE),
+            entry(4, 1, SHIELD_BASE),
+            entry(4, 2, UNKNOWN_BASE),
+            entry(6, 8, GADGET),
+            entry(4, 13, SHIELD_BASE),
+        ],
+    }));
+
+    let mut rt = LuaRuntime::new().unwrap();
+    let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
+    let res = Rc::new(RefCell::new(UiResources::empty()));
+    let files = Files(HashMap::from([("UI/Test/Test.xml".to_owned(), FORMS.to_owned())]));
+    rt.attach_ui(Rc::clone(&tree), Rc::clone(&res), Rc::new(files));
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.exec("Test", "t.lua", br#"W = Apollo.LoadForm(XmlDoc.CreateFromFile("UI/Test/Test.xml"), "Main", nil, {})"#)
+        .unwrap();
+    (rt, tree, units)
+}
+
+/// Each ActionBarButton's shortcut icon, by name.
+fn icons(tree: &RefCell<WindowTree>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    tree.borrow_mut().for_each_window_mut(|_, w| {
+        if w.class == "ActionBarButton" {
+            out.insert(w.name.clone(), w.shortcut_icon.clone());
+        }
+    });
+    out
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> String {
+    match rt.eval("t", code).unwrap().into_iter().next() {
+        Some(mlua::Value::String(s)) => s.to_str().unwrap().to_string(),
+        v => format!("{v:?}"),
+    }
+}
+
+/// A button's `GetContent` as `type|icon|text|ready|spell id`.
+fn content(rt: &LuaRuntime, name: &str) -> String {
+    eval(
+        rt,
+        &format!(
+            "local c = W:FindChild('{name}'):GetContent() \
+             return table.concat({{tostring(c.strType), c.strIcon, c.strText, tostring(c.bReady), \
+               c.spell and c.spell:GetId() or '-'}}, '|')"
+        ),
+    )
+}
+
+#[test]
+fn the_form_gives_the_content_type_and_id() {
+    let (rt, _, _) = runtime();
+    let get = |name: &str| {
+        eval(&rt, &format!("local b = W:FindChild('{name}') return tostring(b:GetContentType()) .. ' ' .. b:GetContentId()"))
+    };
+    assert_eq!(get("Big"), "LASBar 0");
+    assert_eq!(get("Gadget"), "LASBar 8");
+    assert_eq!(get("Innate"), "GCBar 2");
+    assert_eq!(get("Plain"), "nil 2");
+}
+
+#[test]
+fn an_abar_button_takes_no_id_below_12() {
+    let (rt, _, _) = runtime();
+    let set = |n: i32| eval(&rt, &format!("local b = W:FindChild('Small') b:SetContentId({n}) return tostring(b:GetContentId())"));
+    assert_eq!(set(13), "13");
+    assert_eq!(set(5), "0");
+    assert_eq!(set(12), "12");
+    // A plain button keeps any number.
+    assert_eq!(eval(&rt, "local b = W:FindChild('Plain') b:SetContentId(5) return tostring(b:GetContentId())"), "5");
+}
+
+#[test]
+fn the_frame_update_loads_each_buttons_icon() {
+    let (rt, tree, units) = runtime();
+    assert!(icons(&tree).values().all(String::is_empty), "nothing loads before the first frame");
+    rt.exec("Test", "t.lua", b"W:FindChild('Small'):SetContentId(13)").unwrap();
+    rt.update(0.0);
+    let got = icons(&tree);
+    assert_eq!(got["Big"], "IconSprites:Icon_Strike");
+    // LASBar wraps at 12: id 13 shows slot 1.
+    assert_eq!(got["Wrapped"], "IconSprites:Icon_Shield");
+    // The gadget slot holds a spell shortcut (type 6) that is not a class ability.
+    assert_eq!(got["Gadget"], "IconSprites:Icon_Gadget");
+    // ABar shows the slot itself.
+    assert_eq!(got["Small"], "IconSprites:Icon_Shield");
+    // An ability missing from the ability list has no spell, so no icon; nor does an empty slot.
+    assert_eq!(got["Unknown"], "");
+    assert_eq!(got["Empty"], "");
+    // The innate built-in has no spell bound (the player has no class innates) and keeps its default icon.
+    assert_eq!(got["Innate"], DEFAULT_ICON);
+
+    // Without a player the action set's shortcuts go, and their icons with them.
+    units.set_player(None);
+    rt.update(0.0);
+    let got = icons(&tree);
+    assert!(got.iter().filter(|(k, _)| *k != "Innate").all(|(_, v)| v.is_empty()));
+}
+
+#[test]
+fn get_content_answers_the_shortcut() {
+    let (rt, _, _) = runtime();
+    assert_eq!(content(&rt, "Big"), format!("LASBar|IconSprites:Icon_Strike||true|{STRIKE}"));
+    assert_eq!(content(&rt, "Gadget"), format!("LASBar|IconSprites:Icon_Gadget||true|{GADGET}"));
+    assert_eq!(content(&rt, "Empty"), "LASBar|||false|-");
+    assert_eq!(content(&rt, "Unknown"), "LASBar|||false|-");
+}
+
+/// Adds `base` to the ability list (inventory location 4) at `slot`, as 0x0111 ItemAdd does.
+fn add_ability(units: &Units, slot: u32, base: u32) {
+    let record = ItemRecord { item_id: base, location: ItemLocation { location: 4, slot }, ..Default::default() };
+    units.apply(&AnyMessage::ItemAdd(ItemAdd { item: record, reason: 49 }));
+}
+
+#[test]
+fn the_innate_button_shows_the_stance_listed_as_an_ability() {
+    let (rt, tree, units) = runtime();
+    let innate = |rt: &LuaRuntime| {
+        rt.update(0.0);
+        icons(&tree)["Innate"].clone()
+    };
+    // A class without innates binds nothing: the built-in keeps its default icon.
+    assert_eq!(innate(&rt), DEFAULT_ICON);
+    assert_eq!(content(&rt, "Innate"), format!("GCBar|{DEFAULT_ICON}||false|-"));
+
+    // Before any 0x019F the record's index (4) reads the second passive, which the refresh binds; it is not in
+    // the ability list, so its icon is wiped.
+    units.update(PLAYER, |u| u.class_id = CLASS);
+    assert_eq!(innate(&rt), "");
+    assert_eq!(content(&rt, "Innate"), format!("GCBar|||true|{}", PASSIVE[1]));
+
+    // 0x019F binds tier 1's active: still no icon until the server lists it as an ability.
+    units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
+    assert_eq!(innate(&rt), "");
+    add_ability(&units, 2, INNATE_BASE[0]);
+    assert_eq!(innate(&rt), "IconSprites:Icon_Stance1");
+    assert_eq!(content(&rt, "Innate"), format!("GCBar|IconSprites:Icon_Stance1||true|{}", INNATE[0]));
+
+    // Selecting tier 2 rebinds the button.
+    add_ability(&units, 3, INNATE_BASE[1]);
+    assert_eq!(eval(&rt, "require 'GameLib' return tostring(GameLib.SetCurrentClassInnateAbilityIndex(2))"), "2");
+    assert_eq!(innate(&rt), "IconSprites:Icon_Stance2");
+
+    // The shortcut is the world's: a new player record keeps the binding.
+    units.set_player(Some(PLAYER));
+    assert_eq!(innate(&rt), "IconSprites:Icon_Stance2");
+}

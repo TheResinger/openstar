@@ -56,6 +56,7 @@ pub mod duel;
 pub mod shortcut;
 pub mod taxi;
 pub mod game_command;
+pub mod gc_bar;
 pub mod user_text;
 pub mod vehicle;
 pub mod tooltip;

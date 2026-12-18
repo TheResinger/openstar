@@ -88,8 +88,8 @@ impl Units {
     }
 
     /// 0x019F StanceChanged (`FUN_1403b9530`): with a record, an index below the tier count selects that tier when
-    /// it differs from the current one and its active is non-zero (an active of 0 ends the handler), then
-    /// `StanceChanged` fires. Binding the active onto the innate bar (`FUN_1405c7960`) is not modelled.
+    /// it differs from the current one and its active is non-zero (an active of 0 ends the handler), binds the
+    /// active onto the innate bar (`FUN_1405c7960`, [`Units::bind_gc_bar`]), then `StanceChanged` fires.
     pub(crate) fn stance_changed(&self, index: u8) {
         let Some(innate) = self.player_innate() else { return };
         let index = usize::from(index);
@@ -101,6 +101,7 @@ impl Units {
                 return;
             }
             self.innate_index.set(index);
+            self.bind_gc_bar(crate::gc_bar::INNATE, innate.slot(index));
         }
         self.fire("StanceChanged", Vec::new());
     }
@@ -145,9 +146,10 @@ impl Units {
     /// [`openstar_wire::SetClassInnateAbilityIndex`]. Nothing happens (false) without a record, for an index not
     /// below the tier count (a negative one reads as past it), for a tier whose active is 0, without a player, or
     /// while the global cooldown runs (a kind-0 entry of the player's cooldowns) when the tier's passive spell uses
-    /// it (`Spell4.globalCooldownEnum` 0 or 2). The current index answers true and sends nothing. Binding the active
-    /// onto the innate bar (`FUN_1405c7960`) is not modelled. **PROVISIONAL**: the passive is looked up in the static
-    /// spells, not the player's own copies (`FUN_1403acd90` -> `FUN_1405a5b90`); an unknown one skips the check.
+    /// it (`Spell4.globalCooldownEnum` 0 or 2). The current index answers true and sends nothing. A new index binds
+    /// its active onto the innate bar (`FUN_1405c7960`, [`Units::bind_gc_bar`]). **PROVISIONAL**: the passive is
+    /// looked up in the static spells, not the player's own copies (`FUN_1403acd90` -> `FUN_1405a5b90`); an unknown
+    /// one skips the check.
     pub fn set_innate_index(&self, index: i64) -> bool {
         let Some(innate) = self.player_innate() else { return false };
         let Ok(index) = usize::try_from(index) else { return false };
@@ -168,9 +170,23 @@ impl Units {
             }
         }
         self.innate_index.set(index);
+        self.bind_gc_bar(crate::gc_bar::INNATE, innate.slot(index));
         let innate_index = index as u8;
         self.push_request(ClientRequest::SetInnateIndex(openstar_wire::SetClassInnateAbilityIndex { innate_index }));
         true
+    }
+
+    /// The innate bar built-in's refresh (`GCBar 2`, vtable `+0x30`, `FUN_14077e040`), the part before the generic
+    /// refresh ([`crate::gc_bar`]): with no spell bound, it binds the record's entry at its current index when that
+    /// is non-zero, which before any 0x019F is past the actives (a passive, as [`Units::is_current_innate_active`]
+    /// reads it).
+    pub(crate) fn refresh_innate_shortcut(&self) {
+        if self.gc_bar_spell(crate::gc_bar::INNATE) != 0 {
+            return;
+        }
+        if let Some(innate) = self.player_innate() {
+            self.bind_gc_bar(crate::gc_bar::INNATE, innate.slot(self.innate_index.get()));
+        }
     }
 
     /// Sets each class's innate tiers by `Class.tbl` id.

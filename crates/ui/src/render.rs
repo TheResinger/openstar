@@ -4,7 +4,8 @@
 //! forms combine their attributes rather than from the client's draw code):
 //! 1. the template's `SingleBorderFrame`, when `Border="1"`;
 //! 2. the window sprite (`Sprite`, when `Picture="1"`), tinted by `BGColor`;
-//! 3. a button's `Base` AutoButton skin in its current state;
+//! 3. a button's `Base` AutoButton skin in its current state, or an
+//!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]);
 //! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
 //!    grid's header and rows;
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
@@ -113,6 +114,9 @@ impl WindowTree {
                 draw_sprite(res, &b.base, skin_rect, w.bg_color, bg_alpha, t, state, &own_clip, out);
             }
             text_rect = text_rect.inset(b.text_margin.0, b.text_margin.1, b.text_margin.0, b.text_margin.1);
+        }
+        if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
+            draw_shortcut_icon(w, res, opacity, t, &own_clip, out);
         }
         // 4. Pixies.
         for p in &w.pixies {
@@ -371,6 +375,35 @@ fn draw_sprite_at(
             clip,
         );
     }
+}
+
+/// An ActionBarButton's shortcut icon, as its paint (`FUN_1406c7400`) draws it when the button has a shortcut and no
+/// `UseBaseButtonArt` (class flag bit 11): the icon sprite (`+0x708`) over the content rect (`FUN_1406c5d70`), white,
+/// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`).
+///
+/// The content rect is the client rect (`+0x2cc..+0x2d8`), its bottom raised by the hotkey font's line height
+/// (font `+0x5c`) with `DrawShortcutBottom` (class flag bit 13): the long hotkey font (`+0xbf0`) for a hotkey text
+/// (`+0x5e8`) longer than one character, else the short one (`+0xbf8`).
+///
+/// **PROVISIONAL**:
+/// - The hotkey text is not modelled, so the short font (`ShortHotkeyFontAttribute`) is always the one taken.
+/// - The rect's scale about its centre (the `+0x620` animation) and the jitter (`+0x6c0`) are taken as at rest.
+/// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the pressed brightening
+///   (`+0x1c` bit 7) and the overlays drawn after the icon (`+0x798`, `+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
+///   `+0x858`), the cooldown (`FUN_1406c5a40`) and the hotkey and count texts (`FUN_1406c6db0`) are not drawn.
+fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    const DISABLED: Color = Color::rgba(0.4, 0.4, 0.4, 1.0);
+    let attr = |k: &str| w.attrs.get(k).map(String::as_str).unwrap_or("");
+    let mut rect = w.client;
+    if attr("DrawShortcutBottom").trim() == "1" {
+        let font = attr("ShortHotkeyFontAttribute");
+        if !font.is_empty() {
+            let def = res.fonts.table.resolve(font);
+            rect.bottom -= res.fonts.line_metrics(&def).2;
+        }
+    }
+    let tint = if w.enabled { Color::WHITE } else { DISABLED };
+    draw_sprite(res, &w.shortcut_icon, rect, tint, opacity, t, None, clip, out);
 }
 
 /// A Grid's header and rows (see [`crate::grid`]).
@@ -663,6 +696,49 @@ mod tests {
         assert_eq!(list.quads[1].src, Rect::new(0.0, 0.0, 5.0, 5.0));
         // Disabled state is the fifth cell.
         assert_eq!(list.quads[2].src.left, 40.0);
+    }
+
+    #[test]
+    fn action_bar_buttons_draw_their_shortcut_icon() {
+        let mut res = UiResources::empty();
+        res.sprites
+            .load_sheet(
+                "IconSprites",
+                r#"<Sprites><Sprite Name="Icon"><Frame Texture="icon.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#,
+                &res.colors.clone(),
+            )
+            .unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="200">
+                <Control Class="ActionBarButton" Name="A" Base="S:Missing" RAnchorOffset="40" BAnchorOffset="40"/>
+                <Control Class="ActionBarButton" Name="B" LAnchorOffset="50" RAnchorOffset="90" BAnchorOffset="40"
+                    DrawShortcutBottom="1" ShortHotkeyFontAttribute="CRB_Pixel_O"/>
+                <Control Class="ActionBarButton" Name="Empty" LAnchorOffset="100" RAnchorOffset="140" BAnchorOffset="40"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let (a, b) = (tree.find_child(p, "A").unwrap(), tree.find_child(p, "B").unwrap());
+        for id in [a, b] {
+            tree.get_mut(id).unwrap().shortcut_icon = "IconSprites:Icon".into();
+        }
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        // One icon each over the client rect, none for the button without a shortcut.
+        assert_eq!(list.quads.len(), 2, "{:#?}", list.quads);
+        assert_eq!(list.quads[0].dst, Rect::new(0.0, 0.0, 40.0, 40.0));
+        assert_eq!(list.quads[0].color, [1.0; 4]);
+        // DrawShortcutBottom leaves the hotkey font's line below the icon.
+        let line = res.fonts.line_metrics(&res.fonts.table.resolve("CRB_Pixel_O")).2;
+        assert!(line > 0.0);
+        assert_eq!(list.quads[1].dst, Rect::new(50.0, 0.0, 90.0, 40.0 - line));
+
+        // A disabled button greys its icon.
+        tree.get_mut(a).unwrap().enabled = false;
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        assert_eq!(list.quads[0].color, [0.4, 0.4, 0.4, 1.0]);
     }
 
     // Shaped like `CRB_ActionBarIconSprites:sprAS_GCD_Fill`, with a layer from another sheet, one that does

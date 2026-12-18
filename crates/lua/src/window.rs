@@ -189,6 +189,33 @@ pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
         .ok_or_else(|| mlua::Error::runtime("the window system is not attached to this Lua state"))
 }
 
+/// Each ActionBarButton's frame update (`FUN_1406c7e60`), the part that loads its icon: with a shortcut
+/// (FUN_1406c5440, [`crate::unit::Units::button_shortcut`]) the shortcut refreshes (vtable `+0x30`; for a `GCBar`
+/// built-in, [`crate::gc_bar::refresh`]) and the icon sprite (`+0x708`) is loaded
+/// (`FUN_140109710`) from the shortcut's icon name (display `+0x08`); without one it is dropped. Nothing happens
+/// without a window system or for windows of other classes.
+///
+/// **PROVISIONAL**: the rest of the update (the shortcut's refresh through vtable `+0x30`, the flash, proc and
+/// charge animations, the shortcut's text as the window's text and its colour) is not modelled, nor the condition
+/// on `+0x718` that keeps the sprite of a button without a shortcut.
+pub(crate) fn update_action_buttons(lua: &Lua) {
+    let Ok(ui) = ui(lua) else { return };
+    let units = crate::unit::units(lua);
+    ui.tree.borrow_mut().for_each_window_mut(|_, w| {
+        if w.class != "ActionBarButton" {
+            return;
+        }
+        if let Some(u) = units.as_deref().filter(|_| w.content_type == "GCBar") {
+            crate::gc_bar::refresh(lua, u, w.content_id);
+        }
+        let icon = units.as_deref().and_then(|u| u.button_shortcut(&w.content_type, w.content_id)).map(|s| s.icon);
+        let icon = icon.unwrap_or_default();
+        if w.shortcut_icon != icon {
+            w.shortcut_icon = icon;
+        }
+    });
+}
+
 // --- window handles ---
 
 /// A window userdata.
@@ -2169,23 +2196,54 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             })
         });
     }
-    for (get, set, key) in [
-        ("GetContentType", "SetContentType", "content_type"),
-        ("GetContentId", "SetContentId", "content_id"),
-    ] {
-        m.add_method(get, move |lua, this, ()| get_prop(lua, this.0, key));
-        m.add_method(set, move |lua, this, v: Value| set_prop(lua, this.0, key, v));
-    }
-    // FUN_1406ca170 (`ActionBarButton:GetContent`): `strType` is the content type string (window `+0x5c0`, as
-    // `GetContentType` reads it). With a shortcut (FUN_1406c5440) the client adds its `strText`, `strIcon`, `bReady`
-    // and `spell`; without one, empty `strIcon` / `strText` and `bReady = false`. **PROVISIONAL**: the shortcut
-    // lookup is not modelled, so every button answers as having none.
+    // FUN_1401316d0 / FUN_1401317d0: the content type (`+0x5b8`, nil while empty) and id (`+0x5d8`, a number).
+    m.add_method("GetContentType", |lua, this, ()| {
+        let t = read(lua, this.0, |w| w.content_type.clone())?.unwrap_or_default();
+        Ok((!t.is_empty()).then_some(t))
+    });
+    m.add_method("GetContentId", |lua, this, ()| Ok(read(lua, this.0, |w| w.content_id)?.unwrap_or(0)));
+    m.add_method("SetContentType", |lua, this, t: Option<String>| {
+        write(lua, this.0, |w| w.content_type = t.unwrap_or_default())
+    });
+    // FUN_140131810 (`Button:SetContentId`) sets the id. FUN_1406ca350 (`ActionBarButton:SetContentId`) clears it
+    // first and, for a number, sets it unless the button is an `ABar` one and the number is below 12.
+    // **PROVISIONAL**: the ActionBarButton's other arguments (a unit, item or pet, which also change the content
+    // type to `SBar`, `TSPEOBar`, ...) are not modelled and leave the id 0.
+    m.add_method("SetContentId", |lua, this, v: Value| {
+        let n = match v {
+            Value::Integer(i) => Some(i as i32),
+            Value::Number(f) => Some(f as i64 as i32),
+            _ => None,
+        };
+        write(lua, this.0, |w| {
+            if w.class == "ActionBarButton" {
+                w.content_id = 0;
+                if let Some(n) = n.filter(|&n| w.content_type != "ABar" || n as u32 > 11) {
+                    w.content_id = n;
+                }
+            } else {
+                w.content_id = n.unwrap_or(0);
+            }
+        })
+    });
+    // FUN_1406ca170 (`ActionBarButton:GetContent`): `strType` is the content type (`+0x5b8`, as `GetContentType`
+    // reads it). With a shortcut (FUN_1406c5440, [`Units::button_shortcut`]) it adds the shortcut's display
+    // record (vtable `+0x78`, the shortcut's `+0x10`): `strText` (`+0x28`), `strIcon` (`+0x08`, the
+    // `Spell4Base.icon` the refresh FUN_1405c8600 copies in through FUN_1405645b0) and `bReady` (`+0xac` clear),
+    // then `spell`, its spell (vtable `+0x80` with 0) as a `Game.Spell`. Without one: empty `strIcon` / `strText`
+    // and `bReady = false`. **PROVISIONAL**: an ability shortcut's text is taken as empty and `+0xac` as clear.
     m.add_method("GetContent", |lua, this, ()| {
         let t = lua.create_table()?;
-        t.set("strType", get_prop(lua, this.0, "content_type")?)?;
-        t.set("strIcon", "")?;
+        let (kind, id) = read(lua, this.0, |w| (w.content_type.clone(), w.content_id))?.unwrap_or_default();
+        let shortcut = crate::unit::units(lua).and_then(|u| u.button_shortcut(&kind, id));
+        t.set("strType", (!kind.is_empty()).then_some(kind))?;
         t.set("strText", "")?;
-        t.set("bReady", false)?;
+        let spell = shortcut.as_ref().and_then(|s| s.spell4_id);
+        t.set("strIcon", shortcut.map(|s| s.icon).unwrap_or_default())?;
+        t.set("bReady", spell.is_some())?;
+        if let Some(spell4_id) = spell {
+            t.set("spell", crate::buff::LuaSpell(spell4_id))?;
+        }
         Ok(t)
     });
     stub(m, "Button", "SetInnerMargin");

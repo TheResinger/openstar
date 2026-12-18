@@ -220,6 +220,13 @@ pub struct Window {
     pub tooltip_type: String,
 
     pub button: Option<ButtonData>,
+    /// A button's `ContentType` (`+0x5b8`) and `ContentId` (`+0x5d8`): from its form, `SetContentType` and
+    /// `SetContentId`. An ActionBarButton finds its shortcut from them ([`crate::render`]).
+    pub content_type: String,
+    pub content_id: i32,
+    /// An ActionBarButton's shortcut icon (`+0x708`): the sprite its update (`FUN_1406c7e60`) loads each frame from
+    /// its shortcut's icon name, which its paint (`FUN_1406c7400`) draws. Empty without a shortcut.
+    pub shortcut_icon: String,
     pub edit: Option<EditData>,
     /// MLWindow content.
     pub ml: Option<Vec<Paragraph>>,
@@ -308,6 +315,9 @@ impl Window {
             tooltip: String::new(),
             tooltip_type: String::new(),
             button: None,
+            content_type: String::new(),
+            content_id: 0,
+            shortcut_icon: String::new(),
             edit: None,
             ml: None,
             ml_source: String::new(),
@@ -608,6 +618,16 @@ impl WindowTree {
 
     pub fn len(&self) -> usize {
         self.slots.iter().filter(|s| s.window.is_some()).count()
+    }
+
+    /// Runs `f` on every live window without queueing it for layout, for state that does not move a window (an
+    /// ActionBarButton's shortcut icon).
+    pub fn for_each_window_mut(&mut self, mut f: impl FnMut(WindowId, &mut Window)) {
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(w) = slot.window.as_mut() {
+                f(WindowId { index: index as u32, generation: slot.generation }, w);
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1438,6 +1458,10 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
     if let Some(o) = a("BGOpacity").and_then(|v| v.trim().parse().ok()) {
         w.bg_opacity = o;
     }
+    // PROVISIONAL: read for every class; only buttons expose them (`Button:GetContentType`, FUN_1401316d0). A
+    // `ContentId` that is not a number reads as 0.
+    w.content_type = a("ContentType").unwrap_or("").to_owned();
+    w.content_id = a("ContentId").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
     w.events = node.events.clone();
     w.handler = handler;
     w.attrs = Arc::new(node.attrs.clone());

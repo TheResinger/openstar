@@ -588,6 +588,7 @@ impl LuaRuntime {
         }
         self.host.advance_timers(&self.lua, dt);
         self.poll_async_loads();
+        crate::window::update_action_buttons(&self.lua);
     }
 
     /// Poll `GetAsyncLoadStatus` (`Apollo.AddonLoadStatus`: LoadingError -1,
