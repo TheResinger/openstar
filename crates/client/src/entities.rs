@@ -670,8 +670,9 @@ impl Entity {
             None if self.track_velocity.length_squared() > 1e-4 => (0x102, self.track_velocity),
             None => (0x101, Vec3::ZERO),
         };
-        // The move in the unit's frame: +x to its right, +z ahead (yaw 0 faces −z).
-        let (sy, cy) = self.yaw.sin_cos();
+        // The move in the unit's frame: +x to its right, +z ahead (yaw 0 faces −z). The frame is the facing the
+        // unit was sent, not the eased one shown, which lags a turn and would make a run look like a strafe.
+        let (sy, cy) = self.yaw_target.sin_cos();
         let ahead = moving_to.dot(Vec3::new(-sy, 0.0, -cy));
         let right = moving_to.dot(Vec3::new(cy, 0.0, -sy));
         Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead)
