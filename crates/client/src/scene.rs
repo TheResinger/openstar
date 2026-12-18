@@ -1826,6 +1826,14 @@ impl Scene {
         self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms, transitions, lead_in, blend_ms)
     }
 
+    /// Play the first of `lead_in` the character carries again, then the
+    /// first of `ids`, even when that one is already playing (a double jump's
+    /// start in the middle of the jump loop). `None` when it carries neither.
+    pub fn replay_character_lead_in(&mut self, lead_in: &[u16], ids: &[u16]) -> Option<u16> {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        self.character.as_mut()?.animator.as_mut()?.interject(lead_in, ids, now_ms)
+    }
+
     /// Whether the shown character carries sequence `id`; `None` without a
     /// character (or without an animator).
     pub fn character_has_sequence(&self, id: u16) -> Option<bool> {
@@ -3077,6 +3085,17 @@ impl Animator {
                 self.start_sequence(target, now_ms, blend_ms);
             }
         }
+        Some(target)
+    }
+
+    /// Play the first of `lead_in` the model carries once, then the first of
+    /// `ids`, whatever is playing now. Returns the sequence aimed at.
+    fn interject(&mut self, lead_in: &[u16], ids: &[u16], now_ms: f32) -> Option<u16> {
+        let target = ids.iter().find_map(|&id| self.sequence(id))?.sequence_id;
+        let a = lead_in.iter().find_map(|&id| self.sequence(id))?;
+        let (clip, blend) = (Clip::new(a, now_ms, false), a.blend_ms as f32);
+        self.queued = Some((target, None));
+        self.push(clip, blend, now_ms);
         Some(target)
     }
 

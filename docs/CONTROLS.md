@@ -35,7 +35,9 @@ The chain from a physical key to an input action follows the client and uses the
      - ToggleWalk (39) steps `player.moveSpeed` from run to walk to sprint, as game command 6 does (sprint runs, as
        the sprint spell is not cast yet);
      - Jump (36) launches at the speed that peaks at the JumpHeight property (2.5 m) under the controller's gravity
-       of 32 m/s², and waits half an air time after landing. The figure plays the jump start, loop and land.
+       of 32 m/s², and waits half an air time from the last jump. The figure plays the jump start, loop and land.
+     - A second Jump within 1.35 air times of the first jumps again, once: a quarter of the speed still rising plus
+       the launch, or the launch alone when falling. The figure plays `Default_DoubleJump_Start` (5472).
    - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
      ([interface.rs](../crates/lua/src/interface.rs)). The scene is still drawn.
 6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It
@@ -101,7 +103,7 @@ needs:
 ### 5. How movement and the camera feel
 
 - The client's movement handlers only time the held flags (§6.6); its movement update (§6.7) turns them into a
-  move. `play.rs` follows its directions, speeds, autorun, walk and jump, but reads the down flags directly: the
+  move. `play.rs` follows its directions, speeds, autorun, walk, jump and double jump, but reads the down flags directly: the
   GameFormula 493 timers, both mouse buttons moving forward, swimming, flying and dashes are not modelled.
 - Turning speed, inverted mouse and the field of view now come from their console variables (`play.rs`'s
   `PlaySettings`, docs/OPTIONS_SETTINGS.md). `input.cascadeModifiers` and `input.doubleClickTime` still keep their

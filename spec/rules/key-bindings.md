@@ -353,10 +353,24 @@ flags into a move `[code]`:
 - **The jump.** With `g = gravity * 0.03125 * prop[130] * (1 - modifiers)`, where gravity is `DAT_140c44ad0` (32,
   `spec/rules/forced-movement.md`) and `prop[130]` is GravityMultiplier at unit `+0x9d4` (the mount's too when it
   is not the player), the height is `h = prop[129] * sqrt(1 / g)` (JumpHeight at `+0x9cc`), the air time
-  `T = sqrt(8 h / (32 g))` and the launch speed `4 h / T` (`0x1403a4600..0x1403a4690`). The jump flag (`+0x75d8`)
-  is cleared while airborne (state `0x40`, with the conditions at `0x1403a46f0`) and, on the ground, until
-  `T * 500` ms after the landing time `world + 0x70a0`. Near the ground (within twice the unit's `+0x570` scale) and
-  not rising, a set flag launches the jump and is cleared.
+  `T = sqrt(8 h / (32 g))` and the launch speed `4 h / T` (`0x1403a4600..0x1403a4690`). The physics controller
+  (`(world + 0x6fc0)->vt + 0x18`) keeps the velocity at `+0x40`, the jump impulse at `+0x60`, "jumping" at `+0xa0`
+  (state bit `0x40`) and "double jumped" at `+0xb0` (state bit `0x800`).
+  - **Spent.** After the physics step, a set jump flag (`+0x75d8`) whose impulse is spent (length² below epsilon)
+    is cleared and `world + 0x70a0` is set to now: `+0x70a0` is the time of the last jump, from the ground or in
+    the air.
+  - **On the ground** (no `0x40`) the flag is cleared while `now − T * 500 ms < +0x70a0`, or with state bit `0x20`.
+    Near the ground (within twice the unit's `+0x570` scale) and not rising, a set flag sets the impulse to
+    `(4 h / T) * up / scale`.
+  - **In the air** (`0x40`) the flag is cleared when the unit has already double jumped (`0x800`), when
+    `now − T * 1350 ms ≥ +0x70a0`, or when the player drives a vehicle (`FUN_14039e0e0`: the unit at `player + 0xc0`
+    exists and its `vt + 0x20` is nonzero) that does not allow it (`FUN_14039e210`: `FUN_14047be40(player)`, or bit
+    `0x40000` of the vehicle record `FUN_14039e000` `+0x60`).
+  - **Double jump.** A flag still set while jumping (`+0xa0`) zeroes the impulse, sets `+0xb0` and raises the
+    vertical velocity to `max(vy, max(vy / 4, 0) + [+0x74])`; with the controller's `+0xa4` set, to
+    `max(vy, min(vy, vy / 4) + [+0x74])`. **PROVISIONAL**: `+0x74` is taken as the jump's launch speed. So on foot a
+    second press within 1.35 air times of the jump jumps again, once.
+  - In water (mode 1) a jump out of it adds the velocity directly and sets `+0xa0`, clearing `+0xb0`.
 - **Sprint.** `player.moveSpeed` 1 has `FUN_1403980a0` cast the sprint spell (`FUN_1403982a0(world, 0)`), with
   state 1 while the player rides a unit of kind 7.
 

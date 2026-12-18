@@ -113,6 +113,7 @@ const SEQ_JUMP_START: u16 = 166; // Default_JumpStart
 const SEQ_JUMP_LOOP: u16 = 167; // Default_JumpLoop
 const SEQ_JUMP_LAND: u16 = 159; // Default_JumpLand
 const SEQ_JUMP_LAND_RUN: u16 = 266; // Default_JumpLand_Run
+const SEQ_DOUBLE_JUMP_START: u16 = 5472; // Default_DoubleJump_Start, falling back to 166
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
 /// Played once when the figure starts running from standing, before the
@@ -318,8 +319,15 @@ pub struct WorldSession {
     autorun: bool,
     /// Jump's flag (world `+0x75d8`): set while the key is down, spent by the jump.
     jump: bool,
-    /// When the figure last landed, for the wait before the next jump.
-    landed: Instant,
+    /// When the figure last jumped, from the ground or in the air (world `+0x70a0`): the double jump's window and
+    /// the wait before the next jump run from it.
+    jumped_at: Instant,
+    /// In the air after a jump from the ground (controller `+0xa0`, state bit 0x40), until it lands.
+    jumping: bool,
+    /// Jumped again in the air (controller `+0xb0`, state bit 0x800): one double jump per jump.
+    double_jumped: bool,
+    /// The double jump's start to play over the jump loop.
+    replay_jump_start: bool,
 
     unit: Option<u32>,
     control: bool,
@@ -412,7 +420,10 @@ impl WorldSession {
             cursor: None,
             autorun: false,
             jump: false,
-            landed: now,
+            jumped_at: now,
+            jumping: false,
+            double_jumped: false,
+            replay_jump_start: false,
             unit: None,
             control: false,
             interval: DEFAULT_INTERVAL,
@@ -584,6 +595,12 @@ impl WorldSession {
             };
             let blend = (self.motion == Motion::Stand).then_some(self.stand_blend_ms).flatten();
             scene.play_character_sequence(&chain, &self.transitions, lead_in, blend);
+            // A double jump plays Default_DoubleJump_Start (or its fallback, the jump start) over the loop.
+            // **PROVISIONAL**: the data names the sequence; where the client starts it is not traced.
+            if std::mem::take(&mut self.replay_jump_start) && self.motion == Motion::Jump {
+                let start = sequence_chain(&self.fallbacks, SEQ_DOUBLE_JUMP_START);
+                scene.replay_character_lead_in(&start, &chain);
+            }
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();
@@ -689,7 +706,7 @@ impl WorldSession {
     /// and walks backwards; sideways it faces away from the camera and
     /// strafes, or turns and runs when its model has no strafe sequences.
     /// Autorun moves forward as MoveForward does, and the jump flag jumps
-    /// from the ground (`FUN_1403a25c0`).
+    /// from the ground and once more in the air (`FUN_1403a25c0`).
     /// **PROVISIONAL**: our motion, not the client's (its turning rate, its
     /// strafing on a held mouse button, both mouse buttons moving forward
     /// (world `+0x70ac`) and the held-key timers of §6.6 are not modelled).
@@ -712,17 +729,28 @@ impl WorldSession {
         let backward = dir.dot(-forward) > 0.5;
         let walking = self.settings.move_speed == MOVE_SPEED_WALK;
         let speed = move_speed(backward, walking);
-        // The jump flag leaves the ground at the speed that reaches the jump height, once the wait since the last
-        // landing is over; in the air or during the wait it is dropped, not kept for later.
+        // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
+        // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
+        // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
         let (launch, airtime) = jump_launch(JUMP_HEIGHT, GRAVITY);
         let mut jumped = false;
-        if self.jump {
-            if self.body.grounded && self.landed.elapsed().as_secs_f32() >= airtime * 0.5 {
-                self.body.grounded = false;
-                self.body.fall_speed = launch;
-                jumped = true;
+        if std::mem::take(&mut self.jump) {
+            let since = self.jumped_at.elapsed().as_secs_f32();
+            if self.body.grounded {
+                if since >= airtime * 0.5 {
+                    self.body.grounded = false;
+                    self.body.fall_speed = launch;
+                    self.jumping = true;
+                    self.double_jumped = false;
+                    self.jumped_at = Instant::now();
+                    jumped = true;
+                }
+            } else if self.jumping && !self.double_jumped && since < airtime * 1.35 {
+                self.body.fall_speed = double_jump_speed(self.body.fall_speed, launch);
+                self.double_jumped = true;
+                self.replay_jump_start = true;
+                self.jumped_at = Instant::now();
             }
-            self.jump = false;
         }
         // Hold still while the ground under us is not loaded, or we would
         // fall through it.
@@ -733,7 +761,8 @@ impl WorldSession {
             self.position = self.body.position;
         }
         if self.body.grounded && !was_grounded {
-            self.landed = Instant::now();
+            self.jumping = false;
+            self.double_jumped = false;
         }
         // In the air after a jump; a fall off a ledge keeps the ground motion.
         // **PROVISIONAL**: the client plays the jump loop whenever its unit is
@@ -840,13 +869,21 @@ fn move_speed(backward: bool, walking: bool) -> f32 {
 /// A jump's upward speed and time in the air, for a jump `height` under `gravity` (`FUN_1403a25c0`,
 /// `0x1403a4600..0x1403a4690`). The client normalises its gravity to 32 (`* 0.03125`) and divides the height by the
 /// square root of that, so at the default gravity of 32 (`DAT_140c44ad0`, `spec/rules/forced-movement.md`) the jump
-/// peaks at `height`: the air time is `sqrt(8 h / g)` and the launch `4 h / time`, `sqrt(2 g h)`. The wait after
-/// landing before the next jump is half the air time (`* 500` ms). **PROVISIONAL**: the gravity multiplier
+/// peaks at `height`: the air time is `sqrt(8 h / g)` and the launch `4 h / time`, `sqrt(2 g h)`. The wait from
+/// the last jump (world `+0x70a0`, set when the jump is spent) before the next is half the air time (`* 500` ms). **PROVISIONAL**: the gravity multiplier
 /// (`prop[130]`) and the mount's are taken as 1, and the low-gravity clamp (`prop[110]`) is not applied.
 fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
     let h = height / (gravity / 32.0).sqrt();
     let airtime = (8.0 * h / gravity).sqrt();
     (4.0 * h / airtime, airtime)
+}
+
+/// The upward speed after a double jump from `vy` (`FUN_1403a25c0`): a quarter of the speed still rising plus the
+/// launch, or the launch alone when falling, and never less than `vy`. **PROVISIONAL**: the added speed is the
+/// controller's `+0x74`, taken as the ground jump's launch; the other form for a controller whose `+0xa4` is set
+/// (`max(vy, min(vy, vy / 4) + launch)`) is not modelled.
+fn double_jump_speed(vy: f32, launch: f32) -> f32 {
+    vy.max((0.25 * vy).max(0.0) + launch)
 }
 
 /// ToggleWalk (input action 39): game command 6 (`DAT_140c89db0`, activate `FUN_14077ef10`) steps
@@ -897,6 +934,14 @@ mod tests {
         // Half the gravity: the height is scaled by sqrt(2).
         let (v, _) = jump_launch(2.5, 16.0);
         assert!((v * v / 32.0 - 2.5 * 2f32.sqrt()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn double_jump_adds_to_a_rise_and_restarts_a_fall() {
+        let (v, _) = jump_launch(2.5, 32.0);
+        assert!((double_jump_speed(0.5 * v, v) - 1.125 * v).abs() < 1e-5);
+        assert_eq!(double_jump_speed(-3.0 * v, v), v);
+        assert_eq!(double_jump_speed(0.0, v), v);
     }
 
     #[test]
