@@ -223,9 +223,38 @@ impl Units {
     }
 
     /// The ability list's entry with `base_id`: its index and the spell it casts at its tier.
-    fn ability_by_base(&self, base_id: u32) -> Option<(u16, u32)> {
+    pub(crate) fn ability_by_base(&self, base_id: u32) -> Option<(u16, u32)> {
         let a = self.abilities().into_iter().find(|a| a.spell4_base_id == base_id)?;
         Some((a.index, a.spell4_id?))
+    }
+
+    /// `FUN_1406c5440` then the shortcut's spell (vtable `+0x80`, `FUN_1405c8450`): the `Spell4` id of the shortcut
+    /// an ActionBarButton with `content_type` and `content_id` shows, if it has one.
+    ///
+    /// - `LASBar` shows slot `content_id % 12` and `ABar` slot `content_id` of the current spec's action set, as
+    ///   `FUN_1403c1ea0` filters it ([`crate::action_set::slot_base_id`]).
+    /// - An ability shortcut (types 4 and 13) casts its ability's spell (`FUN_1403c1780` then `FUN_1405a4b80`), and
+    ///   has none while the ability list lacks it; a spell shortcut (type 6) casts its `Spell4` id.
+    ///
+    /// **PROVISIONAL**: `FUN_1405a4b80`'s tier argument (1 from the refresh, 0 from `GetContent`) is taken as the
+    /// ability's current tier either way; the other content types (`GCBar`, `RMSBar`, `SBar`, `QBar`, `BTBar` and
+    /// the `TS*Bar`s) and the player's override spells (`world + 0x6d90`, `FUN_1405a5b90`) are not modelled.
+    pub(crate) fn button_shortcut_spell(&self, content_type: &str, content_id: i32) -> Option<u32> {
+        self.player()?;
+        let id = content_id as u32;
+        let slot = match content_type {
+            "LASBar" => id % 12,
+            "ABar" => id,
+            _ => return None,
+        };
+        let slot = u8::try_from(slot).ok().filter(|&s| u32::from(s) < SLOTS)?;
+        let spec = self.current_spec();
+        let base_id = crate::action_set::slot_base_id(self, spec, slot)?;
+        match self.action_set_slot(spec, slot)? {
+            (4 | 13, _) => self.ability_by_base(base_id).map(|(_, spell4_id)| spell4_id),
+            (6, spell4_id) => Some(spell4_id),
+            _ => None,
+        }
     }
 
     /// The controlled unit's target, 0 for none.
