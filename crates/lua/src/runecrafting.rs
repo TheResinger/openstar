@@ -35,9 +35,7 @@
 //! - `GetRunecraftingPropertyIds(eElement)` (`FUN_140598110`): the first 197 `UnitProperty2.tbl` rows (table index
 //!   0..0xc4) with `flags & 4` and a crafting group mask, split by whether the mask shares the element's bit.
 //!
-//! **PROVISIONAL / not built:** `splBonus` is the bonus's `Spell4` as a `Game.Spell` (the key is the stock
-//! `RuneSets` addon's; whether the client drops a spell it cannot resolve is not traced). `can_craft` counts the
-//! schematic's own materials: the profession's material substitution (`FUN_14079e710`, profession `+0x220`) is not
+//! **PROVISIONAL / not built:** `can_craft` counts the schematic's own materials: the profession's material substitution (`FUN_14079e710`, profession `+0x220`) is not
 //! traced and the talent reduction (`FUN_1405e6300` type 6) is none.
 //!
 //! **Rune slots** (`item.rs`: [`RuneLayout`], [`ItemLevels`], [`ItemData::rune_slot_limits`]): each item instance
@@ -57,11 +55,11 @@ use mlua::{Lua, MultiValue, Table, Value};
 use openstar_rules::Formulas;
 use openstar_wire::RuneInstall;
 
-use crate::buff::LuaSpell;
 use crate::item::{
     item_of, socket_type_bit, use_error, ItemData, ItemDef, ItemInstance, ItemLevels, LuaItem, RuneLayout,
     EQUIPPED_LOCATION, INVENTORY_LOCATION,
 };
+use crate::item_tooltip::{spell_fields, SpellSource};
 use crate::money::Money;
 use crate::ui_event::EventArg;
 use crate::unit::ClientRequest;
@@ -170,6 +168,16 @@ impl RuneTables {
         }
         self.levels = levels.into_iter().collect();
         self.sets = sets.into_iter().collect();
+    }
+
+    /// A set's bonuses that have a spell or a property.
+    fn bonuses_of<'a>(&'a self, set: &'a ItemSetRow) -> impl Iterator<Item = &'a SetBonusRow> {
+        set.bonuses.iter().filter_map(|b| self.set_bonuses.get(b)).filter(|b| b.spell != 0 || b.property != 0)
+    }
+
+    /// The largest `requiredPower` of a set's bonuses.
+    pub(crate) fn set_max_power(&self, set: &ItemSetRow) -> u32 {
+        self.bonuses_of(set).map(|b| b.required_power).max().unwrap_or(0)
     }
 
     fn property(&self, id: u32) -> Option<&RuneProperty> {
@@ -350,70 +358,99 @@ fn rune_sets(lua: &Lua, class: i64) -> mlua::Result<Table> {
         ids.into_iter().collect()
     };
     for id in ids {
-        if let Some(e) = set_info(lua, tables, id)? {
+        if let Some(e) = set_info(lua, &u, id, None)? {
             list.raw_push(e)?;
         }
     }
     Ok(list)
 }
 
-/// `FUN_140677330(ctx, t, setId, power 0, no active flags)`: `{ nSetId, strName, arBonuses, nMaxPower }`, nil
-/// without an `ItemSet.tbl` row. Each bonus row with a spell or a property gives `{ nPower, splBonus }` or
-/// `{ nPower, ... }` with the property's fields (`FUN_1406769c0`); `nMaxPower` is the largest `requiredPower`.
-fn set_info(lua: &Lua, tables: &RuneTables, id: u32) -> mlua::Result<Option<Table>> {
+/// The power of a set in use, for [`set_info`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SetPower {
+    /// `nPower`, left out when 0.
+    pub power: u32,
+    /// Whether each bonus says if that power reaches it (`bIsActive`).
+    pub active: bool,
+}
+
+/// `FUN_140677330(ctx, t, setId, power, active flags)`: `{ nSetId, strName, [nPower], arBonuses, nMaxPower }`,
+/// nil without an `ItemSet.tbl` row. Each bonus row with a spell or a property gives `{ [bIsActive], nPower }` with
+/// the spell's fields ([`spell_fields`]) and the property's (`FUN_1406769c0`); `nMaxPower` is the largest
+/// `requiredPower`.
+pub(crate) fn set_info(
+    lua: &Lua,
+    u: &Units,
+    id: u32,
+    power: Option<SetPower>,
+) -> mlua::Result<Option<Table>> {
+    let tables = u.rune_tables();
     let Some(set) = tables.item_sets.get(&id) else { return Ok(None) };
     let t = lua.create_table()?;
     t.set("nSetId", id)?;
     t.set("strName", set.name.as_str())?;
+    if let Some(p) = power.filter(|p| p.power != 0) {
+        t.set("nPower", p.power)?;
+    }
     let bonuses = lua.create_table()?;
-    let mut max_power = 0;
-    for b in set.bonuses.iter().filter_map(|b| tables.set_bonuses.get(b)) {
-        if b.spell == 0 && b.property == 0 {
-            continue;
-        }
+    for b in tables.bonuses_of(set) {
         let e = lua.create_table()?;
+        if let Some(p) = power.filter(|p| p.active) {
+            e.set("bIsActive", b.required_power <= p.power)?;
+        }
         e.set("nPower", b.required_power)?;
         if b.spell != 0 {
-            e.set("splBonus", LuaSpell(b.spell))?;
+            spell_fields(u, &e, b.spell, SpellSource::OnEquip)?;
         }
         if b.property != 0 {
-            property_bonus(tables, &e, b.property, b.offset, b.scalar)?;
+            property_bonus(tables, &e, b.property, b.offset, b.scalar, None)?;
         }
-        max_power = max_power.max(b.required_power);
         bonuses.raw_push(e)?;
     }
     t.set("arBonuses", bonuses)?;
-    t.set("nMaxPower", max_power)?;
+    t.set("nMaxPower", tables.set_max_power(set))?;
     Ok(Some(t))
 }
 
-/// `FUN_1406769c0(prop, value, scalar, no diff)`: a property bonus's fields. Properties 0xaf and 0xb0 are
+/// `FUN_1406769c0(prop, value, scalar, compared, other)`: a property bonus's fields, none without a `UnitProperty2`
+/// row. `other` is the compared item's value: it adds `nDiff`, how much more this one has. Properties 0xaf and 0xb0 are
 /// percentages (the value times 100), 0xb2 milliseconds shown as seconds (times 0.001, compared inversely), the
-/// others plain. `nValue` only when the value is not 0 (0x54 ulps).
-fn property_bonus(tables: &RuneTables, e: &Table, property: u32, value: f32, scalar: f32) -> mlua::Result<()> {
-    let p = tables.property(property);
-    e.set("strName", p.map_or("", |p| p.name.as_str()))?;
-    let value = match property {
+/// others plain. `nValue` only when the value is not 0 (0x54 ulps) or there is something to compare.
+pub(crate) fn property_bonus(
+    tables: &RuneTables,
+    e: &Table,
+    property: u32,
+    value: f32,
+    scalar: f32,
+    other: Option<f32>,
+) -> mlua::Result<()> {
+    let Some(p) = tables.property(property) else { return Ok(()) };
+    e.set("strName", p.name.as_str())?;
+    let shown = match property {
         0xaf | 0xb0 => {
             e.set("bPercentage", true)?;
-            value * 100.0
+            100.0
         }
         0xb2 => {
             e.set("bSeconds", true)?;
             e.set("bInverseCompare", true)?;
-            value * 0.001
+            0.001
         }
         _ => {
             e.set("bDefault", true)?;
-            value
+            1.0
         }
     };
-    e.set("nSortOrder", p.map_or(0, |p| p.tooltip_order))?;
+    let value = value * shown;
+    e.set("nSortOrder", p.tooltip_order)?;
     e.set("eProperty", property)?;
-    if !near(value, 0.0) {
+    if !near(value, 0.0) || other.is_some() {
         e.set("nValue", value)?;
     }
     e.set("nScalar", scalar)?;
+    if let Some(other) = other {
+        e.set("nDiff", value - other * shown)?;
+    }
     Ok(())
 }
 

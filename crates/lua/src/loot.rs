@@ -56,6 +56,10 @@ pub struct LootDrop {
     pub deadline: u32,
     /// `entry + 0x50`: `GetMasterLoot`'s `bIsMaster`.
     pub is_master: bool,
+    /// `entry + 0x44`: the stack size, or an amount of money.
+    pub count: u32,
+    /// `entry + 0x4c`: `bCanLoot`.
+    pub can_loot: bool,
 }
 
 /// A character identity (`realm`, `character id`).
@@ -97,6 +101,8 @@ impl Units {
                         static_id: item.static_id,
                         deadline: now.wrapping_add(item.time_left_ms),
                         is_master: item.unknown_18,
+                        count: item.count,
+                        can_loot: item.can_loot,
                     },
                 );
                 if item.unknown_14 {

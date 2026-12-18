@@ -190,11 +190,11 @@ Each of the 5 stat slots (`00..04`) on `ItemBudget.tbl` (`budget00..04` weights,
 
 3. **Shield Capacity & Modifiers (`FUN_14041d850`, `GF[548]`, `GF[1260]`, `GF[1261]`)** `[code][table]`:
    $$\text{baseShieldCapacity}(P) = 225.0 \cdot P \qquad (\text{at } P = 50:\; \mathbf{11,250}\text{; at } P = 100:\; \mathbf{22,500})$$
-   `GF[1260]` (`f0=0.75, f1=1.25, f2=0.05, f3=0.25`) and `GF[1261]` (`i0=10000` ms, `i1=250` ms, `f0=0.25, f1=1.0`) parameterize low-capacity/fast-reboot (`0.75x`) vs. high-capacity/slow-reboot (`1.25x`) shield item variants.
+   `GF[1260]` (`f0=0.75, f1=1.25, f2=0.05, f3=0.25`) and `GF[1261]` (`i0=10000` ms, `i1=250` ms, `f0=0.25, f1=1.0`) parameterize low-capacity/fast-reboot (`0.75x`) vs. high-capacity/slow-reboot (`1.25x`) shield item variants: `GF[1260]` `f0..f1` is the capacity range and `f2..f3` the regeneration's, `GF[1261]` `f0..f1` the mitigation's and `i0..i1` the reboot time's (ms).
 
 4. **Weapon Power (`FUN_14040df10`, `GF[1288]`, `GF[549]`, `GF[1265]`)** `[code][table]`:
-   - Primary rating curve `GF[1288]`: $132.0 \cdot P \times \text{Item2Category.weaponPowerModifier}$ (`6,600` Assault/Support Rating = **`1,650` AP/SP** at $P = 50$; `13,200` Rating = **`3,300` AP/SP** at $P = 100$).
-   - Secondary/legacy curve `GF[549]`: $3.6 \cdot P$; `GF[1265]` (`f0=0.25, f1=0.01, f2=25.0, f3=25.0`) governs AP/SP/PvP weapon split.
+   - Weapons (family 2) use `GF[1288]`: $132.0 \cdot P$ times the slot's `armorModifier` (`FUN_14040df10` reads no `weaponPowerModifier`) (`6,600` Assault/Support Rating = **`1,650` AP/SP** at $P = 50$; `13,200` Rating = **`3,300` AP/SP** at $P = 100$).
+   - Armor and the other slots use `GF[549]`: $3.6 \cdot P$; `GF[1265]` (`f0=0.25, f1=0.01, f2=25.0, f3=25.0`) governs AP/SP/PvP weapon split.
 
 ### 2.3 Player Effective Item Level (`ItemSlot.itemLevelModifier`) `[table]`
 

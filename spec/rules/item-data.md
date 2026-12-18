@@ -31,6 +31,34 @@ client_functions:
   - FUN_1403b5400
   - FUN_14040c610
   - FUN_1404445d0
+  - FUN_14040c310
+  - FUN_14040d3d0
+  - FUN_14040db30
+  - FUN_14040df10
+  - FUN_14040e610
+  - FUN_14040f660
+  - FUN_140417de0
+  - FUN_14066dd50
+  - FUN_14066de30
+  - FUN_14066e6d0
+  - FUN_14066e860
+  - FUN_14066f750
+  - FUN_14066fb50
+  - FUN_1406701f0
+  - FUN_140673160
+  - FUN_140673b80
+  - FUN_140674210
+  - FUN_140675bb0
+  - FUN_140675e20
+  - FUN_1406769c0
+  - FUN_140677330
+  - FUN_140677950
+  - FUN_140649c40
+  - FUN_140654ff0
+  - FUN_140659190
+  - FUN_140660290
+  - FUN_140660ed0
+  - FUN_140661000
 ---
 
 # The Item library, `Game.ItemData` and the item record
@@ -141,3 +169,101 @@ guid; unknown guids are ignored.
 **Checked on the test server (2026-12-14, Openstar headless):** a level 3 character's 7 equipped items arrived in
 0x025E at location 0 with durability 0.70; `GetSlotName` gave "Chest", "Legs", "Shoulder", "Hands" and "Primary
 Weapon" for slots 0, 1, 3, 5 and 16; item level 2 gave `GetMaxDurability` 22 and `GetDurability` 15.
+
+## 6. An item's stats (`FUN_14040c310`) `[code][table]`
+
+The levels block holds at most 15 properties, ids at `+0x94` and values at `+0xd0`. `FUN_14040e610` adds a value to a
+property, ignoring one within 0x54 float steps of 0; PvP Offense (0x30) or Defense (0x31) sets the block's flag 1.
+The curves are in `money-and-loot.md` §2. Implemented in `crates/rules/src/item.rs`.
+
+1. The item's power (`+0x14`) is its budget points (`FUN_14040f660`: the rune, gear or own-quality curve) times the
+   `armorModifier` of its type's `ItemSlot`. Runes (family 0x21) and category 0x8f take no slot.
+2. With an `ItemStat` and an `ItemBudget` row, `+0x1c` is the share of the budget its type-1 stats use
+   (`FUN_14040d3d0`), and each type-1 stat adds `budget * power * valuePerPoint` (`FUN_14040db30`).
+   `itemStatTypeEnum` is 1 for a property, 2 for a random one and 4 for one a power core picks; the last two are the
+   instance's.
+3. By slot it then gets weapon and support power, armour and health, or a shield's capacity, mitigation, regeneration
+   and reboot time.
+
+**Checked on the test server (2026-12-18):** a level 2 light chest piece has 150 health (`60 * 2 * 1.25`), 37.5 armour
+(`20 * 2 * 1.25 * 0.75`) and 9 assault rating (`3.6 * 2 * 1.25`), and a level 2 shield 450 capacity (`225 * 2`).
+
+## 7. What a tooltip reads `[code]`
+
+### 7.1 `GetDetailedInfo(source, [compare])` (`FUN_140417de0` -> `FUN_14066dd50` -> `FUN_14066de30`)
+
+Always a table, `{ tPrimary, [tCompare] }`, each left out when its argument names no item. An argument is an item, an
+`Item2` id, or a table whose values are told apart by type: the item, a table of up to 8 rune ids, the maker's name and
+a vendor's unique id. Each side (`FUN_14066e6d0`) has:
+
+| Field | When | Value |
+|---|---|---|
+| `nId`, `strName`, `eFamily`, `eCategory`, `eType`, `eQuality` | always | |
+| `strFlavor` | not empty | `localizedTextIdTooltip`, trimmed of spaces and line ends |
+| `nItemLevel`, `nInstalledMinimumItemLevel` | runes | item level, `requiredItemLevel` |
+| `nPowerCoreMaximumLevel` | a data item with a type-4 stat | `requiredItemLevel` |
+| `nItemLevel`, `nEffectiveLevel`, `nCraftedMultiplier` | any other | the last is the used share of the budget (§6) |
+| `bPveOnlyRune`; `bPvpOnlyRune` / `bPvpGear` | `flags & 0x800` on a rune; `flags & 0x8000` or PvP stats | |
+| `strMakersMark` | the source names a maker | |
+| `tStack`, `tCharge` | always; `maxCharges` not 0 | `{ nMaxCount, [nCount] }`, the count an instance's |
+| `bCantDelete`, `nBagSlots` | `flags & 0x10000`; kind flag 0x100 | `maxStackCount` |
+| `tBind` (`FUN_14066f750`) | always | `bOnPickup` for `bindFlags & 8`, `flags & 0xc0`, an expiry or no kind flag 0x80, else `bOnEquip` for `bindFlags & 0x10`; an instance's `bSoulbound` (the first, or instance flag 1) and `bNoTrade` (flag 0x80) |
+| `tUnique` | `bindFlags & 3` | `bUnique` with `nCount`, `bEquipped` |
+| `tCost` (`FUN_14066fb50`) | always | `arMonBuy`, `arMonSell` (credits less the repairs; none from containers 2 and 3, an equipped bag or instance flag 0x20), an instance's `monRepair` |
+| `tDurability` | it has any | `{ nMax, [nCurrent] }` |
+| `bSalvagable`, `bAutoSalvage` | not `flags & 0x100`, a `Salvage` row of its type up to its level or a `SalvageException` row, and the player at `GameFormula[0x40a].dataint0` | |
+| `bCanCostumeUnlock`, `bCostumeUnlocked` | `ItemSlot` 1..6 or 0x14 | |
+| `bDestroyOnLogout`, `bDestroyOnZone`, `nExpirationTimeSeconds` | `flags & 0x40`, `0x80`; an expiry | |
+
+Requirements (`FUN_1406701f0`), each `{ ..., bRequirementMet }`: `tLevelRequirement.nLevelRequired` (not with
+`flags & 1` or an open power core), `tClassRequirement.arClasses`, `tRaceRequirement.arRaces`,
+`tFactionRequirement.strFactionName`, `tProfRequirement` (`nId`, `strName`); `tUseRequirement.strFailure` only while it
+fails and has a text; a rune's `arAllowedSlots`; `nQuestMinLevel`; `strSpecialFailures`.
+
+- **Stats** (`FUN_140673160`, `FUN_1406769c0`): by property id, 7, 0x23, 0x24, 0x29 and 0x2a in `arInnateProperties`
+  (never a rune's), the others in `arBudgetBasedProperties`. Compared, each side lists both sides' properties and has
+  `nDiff`, its value less the other's. `tUndefinedProperties` counts a data item's random and crafted stats.
+- **Spells** (`FUN_140675bb0`, `FUN_140675e20`): `arSpells` of `{ strName, strFlavor, strFailure, bActivate, bOnEquip,
+  splData }`. A set bonus's spell has the same fields straight in its bonus; there is no `splBonus` in the binary.
+- **Rune slots** (`FUN_140673b80`, also `GetRuneSlots`): `tRunes = { nMaximum, nAbsoluteMax, nMinimum, arRuneSlots }`.
+  An instance lists its layout's slots, a data item its least count and the `ItemRuneInstance` row's. A slot
+  (`FUN_140677950`) is `eElement` and, with a rune, its levels, `itemRune`, `arProperties`, `arSpells` and `arSets`.
+- **Runes** (`FUN_140674210`): `arRuneTypes` and `tRuneSet`. An item with set runes has `arSets` (`FUN_140677330`), each
+  bonus with `bIsActive`.
+- `bGrantsGenericUnlock`, `bAccountUnlock` (scope 0) and `arUnlocks` for `genericUnlockSetId`; `tAdditive`.
+
+`[unproven]` / not modelled: `nPrimeTier` and `bScalable` (levels flag 8), the random and crafted stats an instance
+picked, the return timer, disabled runes, `arTradeskillReqs`, `tCatalyst`, `strMaterialCategory`, `arImbuements`.
+
+### 7.2 Other item methods
+
+| Method | Address | Value |
+|---|---|---|
+| `GetEquippedItemForItemType` | `0x140417ed0` | the item worn in the lowest of its slots; nil |
+| `GetMaxSupplySatchelStackCount` | `0x14041bb20` | reward property 0x19 for a `TradeskillMaterial`; `0` |
+| `IsAlwaysTradeable` | `0x14041cad0` | the instance's vtable `+0x60` `[unproven]`; nil without one |
+| `IsAccountTradeable` | `0x140419cb0` | an instance with flag 0x40 or `flags & 0x40000` |
+| `IsSalvagedLootSoulbound` | `0x1404181e0` | `flags & 0x2000`; nil |
+| `DoesSalvageRequireKey` | `0x140418350` | a `SalvageException` row with `flags & 4` |
+
+### 7.3 `Money:AppendToTooltip(xml)` (`0x1405018b0`), `AddToTooltip(xml, prefix, color, font, align)` (`0x140501380`)
+
+Each denomination there is some of, largest first, as its count and icon onto the document's last line; the second
+starts a line with the prefix. Neither returns anything.
+
+### 7.4 The unit tooltip's methods
+
+| Method | Address | Value |
+|---|---|---|
+| `GetFaction` | `0x1406533d0` | `unit + 0x110`; nil |
+| `ShouldShowNamePlate` | `0x140649c40` | false for no unit, a creature with unit flag 0x20, or a mount (type 7) whose seat (0, 0) is taken |
+| `GetCreatureRisk` | `0x140654ff0` | rank 0, 1 -> 1; 2, 3 -> 2; 4, 5 -> 3; else nil |
+| `GetInstancePortalLevelRange`, `GetInstancePortalCompletionTime` | | type 14: `Creature2.instancePortalId`'s `minLevel`, `maxLevel`, `expectedCompletionTime` |
+| `GetHarvestRequiredTradeskillName`, `GetHarvestRequiredTradeskillTier` | | type 5: `tradeskillHarvestingInfoId` -> `tradeSkillTierId` |
+| `IsFriend`, `IsRival` | `0x140661000`, `0x140660ed0` | friend kind 0 or 4; 3 or 4, by character identity |
+| `IsInstanceLockbox`, `IsWorldLockbox` | `0x140662030`, `0x1406620a0` | `unit + 0x28` bits 20, 21 |
+| `GetLoot` | `0x140659190` | the drop whose id is the unit's: `eLootItemType`, `bCanLoot`, `nTimeLeft` and `itemLoot` + `nCount` (0), `monCurrency` (2, 9), `tVirtualItem` (6), `tAbility` (7) or `tAccountItem` (8) |
+| `GetPrereqInfo(id)` | `0x140660290` | `{ bIsMet, strText }`; nil |
+| `GetRewardInfo` | `0x140655100` | nil without a creature record, else a list of `{ strType, strTitle, ... }` for what the unit counts for |
+| the warplot methods | `0x140658400`, `0x1406584a0`, `0x140658550`, `0x140658610` | type 0x11 only |
+| `GetSettlerImprovementInfo` | `0x140657e40` | settler improvements only |

@@ -13,14 +13,17 @@
 //! and 0x056D ItemSlotValues ([`RuneLayout`], [`ItemLevels`]; read by `runecrafting`).
 //!
 //! Not here: prices (`GetBuyPrice`, `GetSellPrice`), item power (`GetItemPower`, curve `FUN_14040f660`), the rune
-//! getters of `Game.ItemData`, imbuements, stats, tooltips and the other ~50 methods, and template items (`Item2.flags & 0x4000`, whose data
-//! comes from a per-character row picked through `GameFormula` 0x4be): those use their own row (PROVISIONAL).
+//! getters of `Game.ItemData`, imbuements and the other ~40 methods, and template items (`Item2.flags & 0x4000`, whose
+//! data comes from a per-character row picked through `GameFormula` 0x4be): those use their own row (PROVISIONAL).
+//! `GetDetailedInfo`, `GetRuneSlots` and the other getters item tooltips use are in [`crate::item_tooltip`].
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, ItemRecord};
+
+use openstar_rules::item::StatProperty;
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -117,6 +120,17 @@ pub struct Item2Row {
     pub tradeskill_catalyst: u32,
     /// `housingDecorInfoId` (record `+0x1d0`): the `HousingDecorInfo.tbl` row the item places.
     pub housing_decor: u32,
+    /// `itemStatId` / `itemBudgetId`: the rows its stats come from.
+    pub stat: u32,
+    pub budget: u32,
+    /// `supportPowerPercentage`: -1 all assault power, 1 all support power.
+    pub support_power: f32,
+    /// `localizedTextIdTooltip`.
+    pub tooltip_text: u32,
+    /// `currencyTypeId0` / `currencyTypeId1`, what a vendor asks for it.
+    pub buy_currency: [u32; 2],
+    /// `currencyAmount0` / `currencyAmount1`.
+    pub buy_amount: [u32; 2],
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
@@ -136,6 +150,8 @@ pub struct ItemKindRow {
     /// The kind above: `Item2Type.Item2CategoryId` (row `+0x20`), `Item2Category.item2FamilyId` (row `+0x30`);
     /// 0 for a family.
     pub parent: u32,
+    /// `Item2Category.armorModifier` (`+0x20`); 0 for the others.
+    pub armor_modifier: f32,
 }
 
 /// An item's data, as the record `FUN_1404445d0` builds (offsets in it).
@@ -210,6 +226,18 @@ pub struct ItemDef {
     pub tradeskill_catalyst: u32,
     /// `+0x1d0`: `Item2.housingDecorInfoId`.
     pub housing_decor: u32,
+    /// `+0x16c`: `Item2.itemStatId`.
+    pub stat: u32,
+    /// `+0x168`: `Item2.itemBudgetId`.
+    pub budget: u32,
+    /// `+0x178`: `Item2.supportPowerPercentage`.
+    pub support_power: f32,
+    /// `+0x1e0`: `Item2.localizedTextIdTooltip`.
+    pub tooltip_text: u32,
+    /// `Item2.currencyTypeId0` / `1`, read from the row by `FUN_14040d160`.
+    pub buy_currency: [u32; 2],
+    /// `Item2.currencyAmount0` / `1`.
+    pub buy_amount: [u32; 2],
 }
 
 impl ItemDef {
@@ -274,6 +302,12 @@ impl ItemDef {
             tradeskill_additive: row.tradeskill_additive,
             tradeskill_catalyst: row.tradeskill_catalyst,
             housing_decor: row.housing_decor,
+            stat: row.stat,
+            budget: row.budget,
+            support_power: row.support_power,
+            tooltip_text: row.tooltip_text,
+            buy_currency: row.buy_currency,
+            buy_amount: row.buy_amount,
         }
     }
 
@@ -491,6 +525,20 @@ pub struct ItemData {
     pub rune_instances: HashMap<u32, RuneInstanceRow>,
     /// `ItemSpecial.tbl` rows by `ID`.
     pub specials: HashMap<u32, ItemSpecialRow>,
+    /// `ItemStat.tbl` rows by `ID`: `itemStatTypeEnum00..04`, `itemStatData00..04`.
+    pub stats: HashMap<u32, ([u32; 5], [u32; 5])>,
+    /// `ItemBudget.tbl` rows by `ID`: `budget00..04`.
+    pub budgets: HashMap<u32, [f32; 5]>,
+    /// What the stat formulas read of `UnitProperty2.tbl`, by `ID`.
+    pub stat_properties: HashMap<u32, StatProperty>,
+    /// `ItemProficiency.tbl` `localizedTextIdString` by `ID`.
+    pub proficiency_texts: HashMap<u32, u32>,
+    /// `Faction2.tbl` `localizedTextIdName` by `ID`.
+    pub faction_texts: HashMap<u32, u32>,
+    /// `Salvage.tbl` `level`s by `item2TypeId`.
+    pub salvage: HashMap<u32, Vec<u32>>,
+    /// `SalvageException.tbl` `flags` by `item2Id`.
+    pub salvage_exceptions: HashMap<u32, u32>,
 }
 
 /// What the rune slot and runecrafting cost helpers read of an `ItemQuality.tbl` row.
@@ -511,6 +559,8 @@ pub struct RuneInstanceRow {
     pub defined_socket_count: u32,
     /// `socketCountMax` (`+0x30`).
     pub socket_count_max: u32,
+    /// `definedSocketType00..07` (`+0x08`): `Item.CodeEnumRuneType`s.
+    pub defined_socket_types: [u32; 8],
 }
 
 /// An `ItemSpecial.tbl` row's spells, which go to the levels block's `+0x114` / `+0x118` (`FUN_14040c310`).
@@ -520,6 +570,8 @@ pub struct ItemSpecialRow {
     pub spell_on_activate: u32,
     /// `spell4IdOnEquip` (`+0x0c`, levels block `+0x118`).
     pub spell_on_equip: u32,
+    /// `prerequisiteIdGeneric00` (`+0x04`, levels block `+0x110` when there is an activate spell).
+    pub prerequisite: u32,
 }
 
 /// A `VirtualItem.tbl` row: a quest token shown in the inventory's virtual list.
@@ -565,7 +617,9 @@ impl ItemData {
         let kinds = self.types.values().chain(self.categories.values()).chain(self.families.values());
         self.items
             .values()
-            .map(|d| d.name_text)
+            .flat_map(|d| [d.name_text, d.tooltip_text])
+            .chain(self.proficiency_texts.values().copied())
+            .chain(self.faction_texts.values().copied())
             .chain(kinds.map(|k| k.text_id))
             .chain(self.properties.values().copied())
             .chain(SLOT_NAMES.iter().map(|&(_, t)| t))
@@ -929,32 +983,18 @@ pub(crate) fn data_id(lua: &Lua, v: &Value) -> Option<u32> {
 }
 
 /// The data a value names.
-fn def_of(lua: &Lua, v: &Value) -> Option<(Rc<ItemData>, u32)> {
+pub(crate) fn def_of(lua: &Lua, v: &Value) -> Option<(Rc<ItemData>, u32)> {
     let id = item_id_of(lua, v)?;
     let d = data(lua);
     d.items.contains_key(&id).then_some((d, id))
 }
 
 /// Runs `f` on the data a value names, or answers `none`.
-fn with_def<R>(lua: &Lua, v: &Value, none: R, f: impl FnOnce(&ItemData, &ItemDef) -> R) -> R {
+pub(crate) fn with_def<R>(lua: &Lua, v: &Value, none: R, f: impl FnOnce(&ItemData, &ItemDef) -> R) -> R {
     match def_of(lua, v) {
         Some((d, id)) => f(&d, &d.items[&id]),
         None => none,
     }
-}
-
-/// One side of `GetDetailedInfo` (FUN_14066e860's first fields), or `None` for a value that names no item.
-fn detailed_info(lua: &Lua, v: &Value) -> mlua::Result<Option<Table>> {
-    let Some((d, id)) = def_of(lua, v) else { return Ok(None) };
-    let i = &d.items[&id];
-    let t = lua.create_table()?;
-    t.set("nId", id)?;
-    t.set("strName", d.text(i.name_text))?;
-    t.set("eFamily", i.family)?;
-    t.set("eCategory", i.category)?;
-    t.set("eType", i.item_type)?;
-    t.set("eQuality", i.quality)?;
-    Ok(Some(t))
 }
 
 /// A kind's name ("" when the kind or its string is unknown).
@@ -1001,21 +1041,7 @@ impl UserData for LuaItem {
         m.add_function("GetEffectiveLevel", |lua, this: Value| {
             Ok(with_def(lua, &this, None, |_, i| Some(i.power_level)))
         });
-        // FUN_140417de0 -> FUN_14066de30: `{tPrimary, tCompare}`, each built by FUN_14066e6d0 in sections
-        // chosen by a flag word (all set here). Only the first part of the base section (FUN_14066e860) is
-        // built: `nId`, `strName`, `eFamily`, `eCategory`, `eType` from the Item2 row and `eQuality`.
-        // PROVISIONAL: `eQuality` comes from the client's per-item info block (+0xc0), taken here as the
-        // Item2 quality; the level, flavour, stat, rune, price and other sections are not built.
-        m.add_function("GetDetailedInfo", |lua, (this, compare): (Value, Value)| {
-            let t = lua.create_table()?;
-            if let Some(p) = detailed_info(lua, &this)? {
-                t.set("tPrimary", p)?;
-            }
-            if let Some(c) = detailed_info(lua, &compare)? {
-                t.set("tCompare", c)?;
-            }
-            Ok(t)
-        });
+        crate::item_tooltip::add_methods(m);
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
@@ -1219,21 +1245,27 @@ fn get_virtual_items(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
         if count == 0 {
             continue;
         }
-        let Some(row) = data.virtual_items.get(&id) else { continue };
-        let t = lua.create_table()?;
-        t.set("strName", data.text(row.name_text))?;
-        t.set("strFlavor", data.text(row.flavor_text))?;
-        t.set("nCount", count)?;
-        t.set("strIcon", row.icon.as_str())?;
-        if let Some(kind) = data.types.get(&row.item_type) {
-            t.set("eType", data.text(kind.text_id))?;
-        }
+        let Some(t) = virtual_item_table(lua, &data, id, count)? else { continue };
         if units.quest_data.quests.contains_key(&quest) {
             t.set("queOwner", crate::quest::LuaQuest(quest))?;
         }
         out.raw_push(t)?;
     }
     Ok(out)
+}
+
+/// `FUN_140416130`: a virtual item's fields with its count, `None` without its `VirtualItem.tbl` row.
+pub(crate) fn virtual_item_table(lua: &Lua, data: &ItemData, id: u32, count: u32) -> mlua::Result<Option<Table>> {
+    let Some(row) = data.virtual_items.get(&id) else { return Ok(None) };
+    let t = lua.create_table()?;
+    t.set("strName", data.text(row.name_text))?;
+    t.set("strFlavor", data.text(row.flavor_text))?;
+    t.set("nCount", count)?;
+    t.set("strIcon", row.icon.as_str())?;
+    if let Some(kind) = data.types.get(&row.item_type) {
+        t.set("eType", data.text(kind.text_id))?;
+    }
+    Ok(Some(t))
 }
 
 /// `Unit:GetInventoryItems` (`FUN_14065ccd0`): for the local player, `{ { itemInBag = <Game.ItemData> }, ... }` with

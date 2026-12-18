@@ -261,7 +261,7 @@ impl Units {
 }
 
 /// `FUN_140451eb0`: one entry's table, empty without its `GenericUnlockEntry` row.
-fn unlock_table(lua: &Lua, g: &GenericUnlocks, f: &UnlockFlags) -> mlua::Result<Table> {
+pub(crate) fn unlock_table(lua: &Lua, g: &GenericUnlocks, f: &UnlockFlags) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let Some(row) = g.entries.get(&f.entry) else { return Ok(t) };
     t.set("eGenericUnlockType", row.unlock_type)?;

@@ -54,10 +54,10 @@ fn item_data() -> ItemData {
     d.items.insert(23, ItemDef { bind_flags: 2, ..rune(23) });
     d.items.insert(24, ItemDef { required_item_level: 30, ..rune(24) });
     d.items.insert(26, ItemDef { special: 5, ..rune(26) });
-    d.specials.insert(5, ItemSpecialRow { spell_on_activate: 0, spell_on_equip: 9000 });
+    d.specials.insert(5, ItemSpecialRow { spell_on_activate: 0, spell_on_equip: 9000, prerequisite: 0 });
     d.qualities.insert(3, QualityRow { rune_cost_multiplier: 1.0, default_runes: 1, max_runes: 2 });
     d.qualities.insert(4, QualityRow { rune_cost_multiplier: 7.5, default_runes: 2, max_runes: 3 });
-    d.rune_instances.insert(50, RuneInstanceRow { defined_socket_count: 1, socket_count_max: 4 });
+    d.rune_instances.insert(50, RuneInstanceRow { defined_socket_count: 1, socket_count_max: 4, ..Default::default() });
     d
 }
 

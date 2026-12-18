@@ -394,6 +394,19 @@ pub(crate) fn money_of(v: &Value) -> Option<Money> {
     ud.borrow::<Money>().ok().map(|m| *m)
 }
 
+fn doc_of(v: &Value) -> Option<mlua::UserDataRef<crate::window::XmlDoc>> {
+    let Value::UserData(ud) = v else { return None };
+    ud.borrow().ok()
+}
+
+/// The count of each denomination there is some of, largest first, onto the document's last line. PROVISIONAL: the
+/// client follows each with its icon; a document holds no images yet (`XmlDoc:AppendImage`), so its name stands in.
+fn append_to_tooltip(lua: &Lua, money: &Value, doc: &Value) {
+    if let (Some(money), Some(doc)) = (money_of(money), doc_of(doc)) {
+        doc.append_text(&money.money_string(&data(lua), true));
+    }
+}
+
 /// Changes the `Game.Money` a value is; false if it is not one.
 fn update(v: &Value, f: impl FnOnce(&mut Money)) -> bool {
     let Value::UserData(ud) = v else { return false };
@@ -529,6 +542,21 @@ impl UserData for Money {
             let Some(money) = args.front().and_then(money_of) else { return Ok(None) };
             let skip_zero = !matches!(args.get(1), Some(Value::Nil | Value::Boolean(false)));
             Ok(Some(money.money_string(&data(lua), skip_zero)))
+        });
+        // 0x1405018b0: the amount onto the document's last line; nothing for anything else than money and an `XmlDoc`.
+        m.add_function("AppendToTooltip", |lua, (this, doc): (Value, Value)| {
+            append_to_tooltip(lua, &this, &doc);
+            Ok(())
+        });
+        // 0x140501380: the same on a line of its own, after a prefix. PROVISIONAL: the line's colour, font and
+        // alignment arguments are dropped, as `XmlDoc:AddLine` drops them.
+        m.add_function("AddToTooltip", |lua, (this, doc, prefix): (Value, Value, Option<String>)| {
+            if let (Some(_), Some(xml)) = (money_of(&this), doc_of(&doc)) {
+                xml.add_line(&prefix.unwrap_or_default());
+                drop(xml);
+                append_to_tooltip(lua, &this, &doc);
+            }
+            Ok(())
         });
         m.add_function("GetTypeString", |lua, this: Value| {
             Ok(money_of(&this).and_then(|m| m.type_string(&data(lua))))

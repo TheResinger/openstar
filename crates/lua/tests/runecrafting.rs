@@ -135,7 +135,7 @@ fn rune_sets_with_their_bonuses() {
         &rt,
         "local s = C.GetRuneSets() local b = s[1].arBonuses \
          return #s, s[1].nSetId, s[1].strName, s[1].nMaxPower, #b, b[1].nPower, b[1].strName, b[1].bPercentage, \
-         b[1].nValue, b[1].nScalar, b[1].eProperty, b[1].nSortOrder, b[2].nPower, b[2].splBonus ~= nil, s[1].nPower",
+         b[1].nValue, b[1].nScalar, b[1].eProperty, b[1].nSortOrder, b[2].nPower, b[2].splData ~= nil, s[1].nPower",
     );
     assert_eq!(
         r,
