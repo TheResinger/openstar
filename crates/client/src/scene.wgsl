@@ -83,7 +83,8 @@ fn vs_main(
 }
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
+// Every texture of the scene is read through set 3's sampler (`samp`, below),
+// which follows the texture filter setting (`graphics.rs`).
 
 // Layered material constants, laid out like the client's per-draw layer
 // constant buffer (`FUN_1403283c0`, `ModelPS` cb1), plus a header.
@@ -153,6 +154,9 @@ struct Lighting {
 // deferred light's t7.
 @group(3) @binding(2) var env_map: texture_cube<f32>;
 @group(3) @binding(3) var env_sampler: sampler;
+// The scene's textures' sampler: `lod.textureFilter` and `lod.texLodBias`
+// (`graphics.rs`), rewritten in place when they change.
+@group(3) @binding(4) var samp: sampler;
 
 // The sky dome's colour toward world direction `d` (`SkyVS`: SH at the vertex
 // direction plus its gradient band, which we leave out; `SkyPS`: min 1.5).

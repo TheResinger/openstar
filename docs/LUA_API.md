@@ -111,7 +111,7 @@ All callers of the CUIMgr constructor:
 | Console | FUN_14002a3d0 | console callbacks (OnConsoleInputReturn ...) |
 | ErrorScreen | FUN_140033780 | stratum ErrorScreen |
 | **PreGame** | FUN_14003e2c0 (singleton DAT_140c63618), FUN_140040310 | see section 5 |
-| Options | FUN_140042520 | 35 globals @0x140c567e0 (CallConfigure..DoAddonsHaveErrors), OptionsScreen lib, DemoSummary (preload), AlienFxLib, AccountItemLib; addon `ProtectedAddons\Options` |
+| Options | FUN_140042520 | 35 globals @0x140c567e0 (CallConfigure..DoAddonsHaveErrors), OptionsScreen lib, DemoSummary (preload), AlienFxLib, AccountItemLib; addon `ProtectedAddons\Options` (section 3, item 8) |
 | In-game (GameMgr) | FUN_1404218a0 | 68 globals @0x140c59af0 (Print, ...), 38 `Event_*` globals @0x140c59100 (callback FUN_140422f30), class preloads FUN_14050a3c0, lib preloads FUN_14050b520 (GameLib, ...) |
 | Storefront | FUN_140434a00 | 7 globals @0x140c59360 |
 | Gacha | FUN_140727a70 | 5 globals @0x140c5ebf0 |
@@ -129,12 +129,51 @@ All of it is listed in `docs/lua_api_catalogue.md`.
 
 ## 3. Addon loading and lifecycle
 
-1. **Discovery.** Addon folders come from `Addons.xml` (FUN_1401380c0 and
-   FUN_140138940; attributes `Addon`, `Folder`, `Carbine`, `LoadOnStart`,
-   `LoadCondition`, `IgnoreVersionForceLoad`, `SubLoc`, `APIVersion`). User
-   addons are under `%APPDATA%\NCSOFT\WildStar\Addons`, built with path format
-   `L"%s\\%s\\%s\\%s"` in FUN_1400446d0 and FUN_140135ad0. The engine adds
-   built-in addons itself with FUN_1401395d0(addonMgr, folder, name, flag, 2, 0, 0).
+1. **Discovery.** The in-game setup (FUN_140538fd0) first reads the user's
+   `Addons.xml` (FUN_1401380c0), then lists `UI\Addons\*` and `UI\*` (FUN_1401396e0
+   with flag 1: these records are Carbine, `+0x108`) and the user's
+   `%APPDATA%\NCSOFT\WildStar\Addons\*` (flag 0). User addon paths are built
+   with `L"%s\\%s\\%s\\%s"` in FUN_1400446d0 and FUN_140135ad0.
+   `Addons.xml` is `<Addons APIVersion="..">` with one `<Addon>` per folder:
+   `Folder`, `SubLoc`, `Carbine`, `LoadOnStart` (`OptionsScreen.CodeEnumLoadType`:
+   No 0, Yes 1, Default 2; 2 when absent), `IgnoreVersionForceLoad`, and
+   `<LoadCondition Condition=".." LoadOnStart=".."/>` children. A condition's key
+   is the account name, then `::` and the realm name, then `::` and the character
+   name, for the Account, Realm and Character levels (FUN_1404326c0;
+   `CodeEnumLoadLevel` Machine 1 is the entry's own `LoadOnStart`). The client
+   skips the file when its `APIVersion` is below the addon manager's `+0x48`,
+   the current API version 16 (the manager is at `+0x9c0` of the object whose
+   `+0xa08` FUN_1404218a0 sets; `AddonsXml::is_current`).
+   **Writing it** (FUN_140138940, when the in-game UI closes in FUN_140539640,
+   and before the Options screen's `ReloadUI` in FUN_1400446d0): the file has no
+   XML declaration. The root is `<Addons APIVersion="16">`. Each addon record
+   then gets one self-closing `<Addon Folder SubLoc Carbine LoadOnStart
+   IgnoreVersionForceLoad/>`, indented four spaces, numbers as `%d` and flags
+   as 0/1. Inside it go its load conditions whose value is not Default, in the
+   conditions map's order. Lines end in `\n`. Every record is written,
+   including the ones that did not load: records whose folder is gone were
+   never kept (FUN_1401395d0 drops a record that is not valid, `+0x138`). The
+   records of `Addons.xml`'s entries come first, in the file's order, then the
+   ones the folder scan added. `LuaRuntime::addons_xml` builds this and
+   `AddonsXml::to_xml` writes it. Checked against a file the real client wrote:
+   Openstar's output for the 147 stock addons is byte-identical.
+   **Whether an addon loads** (FUN_140139ae0's first pass):
+   - its load condition (FUN_140421470): never for a PreGame (`FrontEndScreen`),
+     options-screen or external-tool addon; otherwise the most specific condition
+     (Character, then Realm, then Account) whose value is not Default decides;
+   - else its own settings (FUN_140136b00): not when `LoadOnStart` is No; not when
+     it is a user addon whose toc `APIVersion` differs from the environment's
+     (16 in game: FUN_1404218a0 stores it at `+0xa08`), unless
+     `IgnoreVersionForceLoad` is set or the console variable
+     `ui.ignoreAPIVersionMismatchThresh` (FUN_1409388c0, default 0; the name is
+     cut short in the binary) is at least
+     the current version; yes when `LoadOnStart` is Yes; otherwise unless the toc
+     says `NoDefaultLoad="1"`.
+   Every addon that loads adds its `<ReplaceAddon>` names to a set; the second pass
+   skips any addon so named and runs the others' scripts in list order. The
+   Options screen's `WillAddonLoad` (FUN_140043a20) gives the same answer.
+   Openstar: `openstar_lua::addon` (`AddonsXml`, `will_load`) and
+   `LuaRuntime::add_addons`.
 2. **toc.xml.** Parsed by FUN_140135ad0. Root `<Addon>` has the attributes
    `APIVersion`, `Author` (default `[Unknown]`), `Version`, and
    `FrontEndScreen` (PreGame addons) / `ExternalTool` / `OptionsScreen`.
@@ -163,15 +202,47 @@ All of it is listed in `docs/lua_api_catalogue.md`.
    <dependency>: <error>". That is how the stock Nameplates loads: it asks
    for `Tooltips` while the addon is `ToolTips`, and its `OnDependencyError`
    returns true. Openstar's loader (`runtime.rs` `load_addons`) does the same.
-4. **Load all.** FUN_140139ae0 calls `OnLoad` once every script has run, in
-   dependency order (**PROVISIONAL**: ordering details not traced).
-   `GetAsyncLoadStatus` is polled when present. `Apollo.GetAddonInfo` exposes
-   the record fields `arErrors`, `arReplacedAddons`, `bCarbine`,
-   `bHasConfigure`, `bIgnoreVersion`, `bLoadOnStart`, `bRunning`, `eStatus`,
-   `fCallTimePerFrame`, `fCallTimePerSecond`, `fLastModified`,
-   `fLongestCall`, `fTotalTime`, `nAPIVersion`, `nMemoryUsage` and
-   `nTotalCalls` (FUN_14013bd30).
-5. **Forms.**
+4. **Load all.** Once every script has run, FUN_140139ae0 fires the built-in
+   `ModuleLoaded` (index 60, no arguments; no addon is running yet, so no addon
+   handler gets it), then walks the addon-node map, which is keyed by name (UTF-16
+   compare, FUN_1400454d0), in order: a placeholder for a missing dependency fails
+   with "Package not found"; a node with no pending dependencies loads
+   (FUN_140185550: `OnLoad` for an addon whose status is Loaded), and a node that
+   loads at once loads each dependent it was the last dependency of, in name
+   order (FUN_140185040 -> FUN_140185160). A second walk calls `OnRestore`
+   (FUN_140185b10). `GetAsyncLoadStatus` is polled when present.
+   `Apollo.GetAddonInfo` (FUN_14013c8b0) and the Options screen build the same
+   table (FUN_14013bd30): `strName`, `strFolder`, `strAuthor` (`"Carbine"` for
+   a Carbine addon), `bCarbine`, `strConfigureButtonText`, `bLoadOnStart` (the
+   addon's own rule FUN_140136b00 at API version 0, so without the version
+   check), `nMemoryUsage`, `nTotalCalls`, `fTotalTime` and `fLongestCall` in
+   seconds, `fCallTimePerSecond` (FUN_140136e20), `fCallTimePerFrame`,
+   `bRunning` (a number: 1 above status 5, else 0), `eStatus`,
+   `fLastModified` (folder time / 1e7), `bIgnoreVersion`, `nAPIVersion` (16 for
+   a Carbine addon, else its toc.xml's), `bHasConfigure` (its first
+   registration has a configure function and its status is at least 6),
+   `arErrors`, `strLastModified` (`%d/%d/%d %d:%02d`, month first),
+   `strLastModifiedSort` (`%02d%02d%4d%02d%02d`) and `arReplacedAddons`.
+   **PROVISIONAL**: no folder times are kept, so `fLastModified` is 0 and both
+   texts are empty; `fCallTimePerSecond` is the total time over the session's
+   seconds. `eStatus` is the record's `+0x218`,
+   `OptionsScreen.CodeEnumAddonStatus`: Invalid 1, NotLoaded 2, ParsingError 3,
+   Loaded 4, Suspended 5, RunningWithError 6, RunningWithDeprecation 7,
+   RunningOk 8. The client skips the event handlers of addons at 5 or below.
+5. **Errors.** Every call into an addon goes through the `pcall` wrapper
+   FUN_1400f2730, whose error handler (FUN_1400f3ff0) appends a `stack trace:`.
+   On an error it records the text on the addon and sets its status to 6
+   (FUN_140137120); an addon's 11th error suspends it instead (status 5, its
+   windows destroyed by FUN_1400ed370). Then FUN_1400ea7b0 fires the built-in
+   `LuaError` (index 63, `"TSb"`): `tAddon` (`eStatus`, `strName`, `bCarbine`,
+   `strAuthor`, `arErrors`), the error text and `bCanIgnore` (false once
+   suspended for its errors). A flag at `+0x68` keeps an error in a `LuaError`
+   handler from firing it again. The stock ErrorDialog shows its "AddonError"
+   popup for it. `Apollo.SuspendAddon` (FUN_14013ba70) and `Apollo.DisableAddon`
+   (FUN_14013bbb0) only act on an addon that has recorded an error: Suspend sets
+   status 5, Disable clears its load conditions and sets `LoadOnStart` to No;
+   both destroy its windows.
+6. **Forms.**
    - **XmlDoc.CreateFromFile(path)** (FUN_14012d680) resolves `path` relative
      to the running addon's folder (current addon at DAT_140c63650+0x310,
      joined with `\`). It returns nil and logs `"Asset does not exist"` if the
@@ -192,8 +263,82 @@ All of it is listed in `docs/lua_api_catalogue.md`.
      - Returns the new window userdata, or nil.
      - The XML event names (`<Event Name="ButtonSignal" Function="OnX"/>`)
        resolve against the handler table.
-6. **Reload/diagnostics.** The console commands `pregamereloadui` and
-   `pregameGetLuaErrors` exist (FUN_14003d9b0).
+7. **Reload/diagnostics.** The console commands `pregamereloadui` and
+   `pregameGetLuaErrors` exist (FUN_14003d9b0). In game, `RequestReloadUI()`
+   (0x14050bd50; the stock Macros addon's `/reloadui` slash command) only sets
+   the world's flag `+0x7328`. The per-frame UI update (FUN_14053a990) checks
+   it first. When it is set, the update reloads (FUN_14053b4a0), clears the
+   flag and skips the rest of that frame's UI work. The reload closes the
+   in-game UI (FUN_140539640: the addons save their data and `Addons.xml` is
+   written), then builds it again (FUN_140538fd0: `Addons.xml` read, the
+   folders listed, the addons loaded and restored). Next frame it fires
+   `ShowActionBarShortcut` for the bars (`+0x732c`). Openstar keeps the flag
+   in `Host::reload_ui` and reads it with `LuaRuntime::take_reload_request`.
+   The window client (`LuaHost::frame`) and headless rebuild the Lua state and
+   window tree. The console variables live outside every UI environment, so
+   all the runtimes of a session share one store (`ConsoleVariables`,
+   `LuaRuntime::with_console_variables`). **Not yet**: the `+0x732c` re-fire of
+   `ShowActionBarShortcut`, and the other systems FUN_14053b4a0 resets
+   (FUN_1403fa730, FUN_140434900, the Storefront environment).
+
+8. **The Options screen** (FUN_140042520, `openstar_lua::options`,
+   `crates/client/src/options_ui.rs`). It is its own environment, built once
+   at startup (FUN_14000b690 at `0x14000d1a1`) with the strata
+   `OptionsDialogs` and `DefaultStratum`, one addon
+   (`ProtectedAddons\Options`, `FUN_1401395d0(mgr, L"ProtectedAddons",
+   L"Options", 1, 2)`) under a manager of API version 0, and the 35 globals of
+   `PTR_s_CallConfigure_140c567e0`. Most of them act on the in-game addon
+   manager (world `+0x7340`, `+0x9c0`; addons found by toc.xml `Name`,
+   FUN_14013a630):
+   - `GetAddons` (0x140043370): the info table of every addon but the
+     options-screen, front-end and external-tool ones, plus
+     `arLoadConditions` (FUN_1400430b0): [1] Machine, whether the addon's own
+     rule loads it (0/1); [2..4] the condition under the Account, Realm and
+     Character key, Default (2) when unset. `GetAddonInfo` (0x1400445e0) is
+     one of these.
+   - `SetAddonLoadOnStart` (0x140043da0: `+0x10c` Yes/No),
+     `SetAddonLoadCondition` (0x1400435d0: level 1 the `LoadOnStart`, 2..4 the
+     condition under that level's key), `SetAddonIgnoreVersion` (0x140043ec0:
+     `+0x110`). Each rebuilds the replaced set (FUN_1400437c0: the
+     `ReplaceAddon`s of every user addon whose condition is Yes, or not No
+     with its own rule loading it at the manager's version).
+   - `WillAddonLoad` (FUN_140043a20): condition Yes, or not No and its own
+     rule at version 16; then false for a Carbine addon in the replaced set.
+   - `SetGlobalAddonIgnoreVersion` / `GetGlobalAddonIgnoreVersion`
+     (FUN_140043fd0 / 0x140044060): the cvar
+     `ui.ignoreAPIVersionMismatchThresh` set to the current version or 0;
+     whether it reaches the current version.
+   - `ResetToDefaultAddons` (FUN_1400440c0): renames the user `Addons` folder
+     to `Addons.disabled.%4d_%02d_%2d` (with `_%04d` when taken), sets every
+     user addon to No at the Character level and to heed its version, every
+     Carbine addon to Default there, then writes `Addons.xml` and reloads
+     (FUN_1400446d0, as `ReloadUI` does); returns whether the rename worked.
+   - `DoAddonsHaveErrors` (0x140044a70): a listed addon at status 3 or 5..7.
+     `GetAccountRealmCharacter` (0x1400434f0): `strAccount`, `strRealm`,
+     `strCharacter`. `CallConfigure` (0x140043c90): stores the name at the
+     manager's `+0xe60` and closes the screen.
+   - The screen: `OpenOptions` / `OpenAddons` link it and fire the event of
+     that name in the Options environment (FUN_140016560 / FUN_1400166a0);
+     `Close` / `CloseOptions` unlink it (FUN_140016480); `IsScreenVisible`
+     (`DAT_140c63620 + 0x18`); `IsInGame` (0x140044a40, a world exists);
+     `Is64BitClient` (true). `RequestCamp` / `ExitGame` quit with no world,
+     else close and ask the exit manager; `ShowStuckUI` fires
+     `ToggleStuckWindow` in game; `OpenStore` / `OpenFortunes` close first.
+   - In game, `InvokeOptionsScreen` (0x140511f40) opens it; the stock
+     `InterfaceMenuList` calls it.
+
+   The host draws the Options tree over the screen's and gives it all input
+   while it is open, Escape and Enter also as `SystemKeyDown` (27, 13).
+   **PROVISIONAL**: that it is modal; `CallConfigure`'s consumer is not
+   traced, so the host calls the addon's `OnConfigure`; one display mode
+   (1920x1080@60) is listed; the `DemoSummary` window class, the two unnamed
+   libraries (FUN_1405271c0, FUN_1405379e0) and `AccountItemLib`'s extra enums
+   are not built. With the client's console variables (`cvars.rs`, below)
+   Options.lua loads and opens without errors. **Not yet**: the exit manager
+   (camp, exit), the store and Fortunes; nothing acts on the video, sound and
+   control settings it changes. Its pages stack their panels with named
+   anchors (`openstar-ui` `tree.rs`, `parse_anchor_point`), as most stock forms
+   do.
 
 ## 4. Event dispatch
 
@@ -400,7 +545,7 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | toc.xml, script loading, `RegisterAddon`, `OnLoad` in dependency order, `OnDependencyError` (a true result loads the addon anyway), `GetAsyncLoadStatus` polling | Done (`addon.rs`, `runtime.rs`); ordering details **PROVISIONAL** |
 | Event multimap, dispatch to running addons under a caught error, global handlers, `RemoveEventHandler` | Done (`host.rs`) |
 | Named timers and `ApolloTimer` (start on creation) | Done; timer callbacks get no arguments (**PROVISIONAL**). `ApolloTimer` follows the client: `Create(period, repeat, fn, target)` (`FUN_1401335b0`, `FUN_140132d40`) and `Set(period, repeat, catch_up)` (`FUN_140133810`) take a non-boolean flag as true, keep the period in whole milliseconds and start the timer; `Set` keeps the callback; `Start` (`FUN_140133080`) leaves a running timer alone; a late repeating timer with catch-up (the default) fires once per period it missed, one without starts its next period afresh (`FUN_1401330e0`) |
-| `Apollo`: addon/event/timer/console-variable/string/key-state functions, `GetAddonInfo`, `GetAddon` (`FUN_14011a720`: the first table the named addon registered, else nil), `LinkAddon` / `UnlinkAddon` (see below), `RegisterWindowSubclass` / `IsWindowSubclassRegistered` (see window subclasses below), `SetGlobalAnchor`, `SetNavTextAnchor`, `ParseInput`, `FormatNumber`, enums | Done (`apollo.rs`). `FormatNumber(value, nDigits, bGroup)` (`FUN_14011f4f0` -> `FUN_14034c610` / `FUN_14034c240`): `%.*lf` through `GetNumberFormatW` with `nDigits` decimals and grouping only for a truthy `bGroup`; a non-number gives ""; **PROVISIONAL**: en-US separators stand in for the client's locale. `LinkAddon(tOwner, tLinked)` (`FUN_14013b810` -> `FUN_140137c20`) adds `tLinked` to the instance list of the addon that owns `tOwner` (`FUN_14013a580`: an addon one of whose registered or linked tables is `tOwner`, raw equality), named `<addon>_<n>` and with no callbacks (no `OnLoad`/`OnSave`/...); linking twice adds it twice. `UnlinkAddon(tOwner, tLinked)` (`FUN_14013b940` -> `FUN_140137d70`) removes the first matching instance after the first, so never the registration. Non-table arguments or an owner of no addon do nothing. Effect here: `AddAddonErrorText` (`FUN_14013c9c0`, the other caller of that lookup) credits a linked table's errors to the owner; **PROVISIONAL**: what `FUN_14013a390` (registry ref -> addon) feeds is not mapped, so event handler and profiler attribution still follow the addon running when the handler was registered, and a second `RegisterAddon` of the same table is not removable by `UnlinkAddon` as the client's walk would allow. `SetGlobalAnchor(name, x, y, bUpdate)` (`FUN_14011f020` -> `FUN_14014e400`) adds a named anchor or, when the flag is true (a non-boolean is true), moves an existing one; the host reads them with `LuaRuntime::global_anchor`; nothing draws from them yet. `SetNavTextAnchor(nX, bX, nY, bY)` (`FUN_14011be80`) stores the environment's nav text anchor (UI context `+0xb80..+0xbd0`): points all 0.0, offsets `{ nX, nY, nX, nY }` (numbers or numeric strings as ints, else 0), flags 0x100 for a truthy `bX` and 0x200 for a truthy `bY`; the host reads it with `LuaRuntime::nav_text_anchor` (**PROVISIONAL**: what reads it in the client is not traced). `ParseInput(strText)` (`FUN_14011b630`) runs the line through the slash-command routine of `ChatSystemLib.Command` (`FUN_14011b780`) and returns its answer: `""`, or text 0x16 when the command is not in the map and no `SlashCmd_<command>` handler ran (`FUN_1400ea3e0`; **PROVISIONAL**: a handler that raised an error counts as run). `SuspendAddon(strName)` (`FUN_14013ba70`) / `DisableAddon(strName)` (`FUN_14013bbb0`): the addon of that exact name (a number is converted, other values name none) that registered something is suspended (record `+0x218` = 5; its event handlers stop) or has its `+0x10c` cleared (`AddonRecord::load_on_start`, **PROVISIONAL**: taken to be `Addons.xml` `LoadOnStart`, not written, so it lasts the session; the `+0x118` set it also clears is not modelled), then each top-level window whose `LoadForm` handler is one of its tables is destroyed (`FUN_1400ed370`). `GetMetaKeysDown()` (`FUN_14011de30`): the held modifiers as `CodeEnumInputModifier` (Shift 1, Control 2, Alt 4), which the client rebuilds from `GetAsyncKeyState` on each window message (`FUN_1400e67a0`). `DPF(...)` (`FUN_14011e190`): with the log level above 1, the arguments as strings, joined, to the log; returns nothing (**PROVISIONAL**: logged at debug level through `tostring`) |
+| `Apollo`: addon/event/timer/console-variable/string/key-state functions, `GetAddonInfo`, `GetAddon` (`FUN_14011a720`: the first table the named addon registered, else nil), `LinkAddon` / `UnlinkAddon` (see below), `RegisterWindowSubclass` / `IsWindowSubclassRegistered` (see window subclasses below), `SetGlobalAnchor`, `SetNavTextAnchor`, `ParseInput`, `FormatNumber`, enums | Done (`apollo.rs`). `FormatNumber(value, nDigits, bGroup)` (`FUN_14011f4f0` -> `FUN_14034c610` / `FUN_14034c240`): `%.*lf` through `GetNumberFormatW` with `nDigits` decimals and grouping only for a truthy `bGroup`; a non-number gives ""; **PROVISIONAL**: en-US separators stand in for the client's locale. `LinkAddon(tOwner, tLinked)` (`FUN_14013b810` -> `FUN_140137c20`) adds `tLinked` to the instance list of the addon that owns `tOwner` (`FUN_14013a580`: an addon one of whose registered or linked tables is `tOwner`, raw equality), named `<addon>_<n>` and with no callbacks (no `OnLoad`/`OnSave`/...); linking twice adds it twice. `UnlinkAddon(tOwner, tLinked)` (`FUN_14013b940` -> `FUN_140137d70`) removes the first matching instance after the first, so never the registration. Non-table arguments or an owner of no addon do nothing. Effect here: `AddAddonErrorText` (`FUN_14013c9c0`, the other caller of that lookup) credits a linked table's errors to the owner; **PROVISIONAL**: what `FUN_14013a390` (registry ref -> addon) feeds is not mapped, so event handler and profiler attribution still follow the addon running when the handler was registered, and a second `RegisterAddon` of the same table is not removable by `UnlinkAddon` as the client's walk would allow. `SetGlobalAnchor(name, x, y, bUpdate)` (`FUN_14011f020` -> `FUN_14014e400`) adds a named anchor or, when the flag is true (a non-boolean is true), moves an existing one; the host reads them with `LuaRuntime::global_anchor`; nothing draws from them yet. `SetNavTextAnchor(nX, bX, nY, bY)` (`FUN_14011be80`) stores the environment's nav text anchor (UI context `+0xb80..+0xbd0`): points all 0.0, offsets `{ nX, nY, nX, nY }` (numbers or numeric strings as ints, else 0), flags 0x100 for a truthy `bX` and 0x200 for a truthy `bY`; the host reads it with `LuaRuntime::nav_text_anchor` (**PROVISIONAL**: what reads it in the client is not traced). `ParseInput(strText)` (`FUN_14011b630`) runs the line through the slash-command routine of `ChatSystemLib.Command` (`FUN_14011b780`) and returns its answer: `""`, or text 0x16 when the command is not in the map and no `SlashCmd_<command>` handler ran (`FUN_1400ea3e0`; **PROVISIONAL**: a handler that raised an error counts as run). `SuspendAddon(strName)` (`FUN_14013ba70`) / `DisableAddon(strName)` (`FUN_14013bbb0`): the addon of that exact name (a number is converted, other values name none) that has recorded an error (its error list `+0x200..+0x208`) is suspended (record `+0x218` = 5; its event handlers stop) or has its load conditions (`+0x118`) cleared and its `LoadOnStart` (`+0x10c`) set to No (`AddonRecord::load_on_start`, written to `Addons.xml` when the in-game UI closes), then each top-level window whose `LoadForm` handler is one of its tables is destroyed (`FUN_1400ed370`). `GetAddonInfo` gives `eStatus` (section 3), `bCarbine`, `bLoadOnStart` and `bIgnoreVersion`; **PROVISIONAL**: no `fLastModified`. Handler and script errors fire `LuaError` and suspend an addon past 10 errors (section 3, `Host::report_error`). `GetMetaKeysDown()` (`FUN_14011de30`): the held modifiers as `CodeEnumInputModifier` (Shift 1, Control 2, Alt 4), which the client rebuilds from `GetAsyncKeyState` on each window message (`FUN_1400e67a0`). `DPF(...)` (`FUN_14011e190`): with the log level above 1, the arguments as strings, joined, to the log; returns nothing (**PROVISIONAL**: logged at debug level through `tostring`) |
 | `ApolloColor` | Done (`color.rs`); named colours resolve through the UI colour table (`ApolloColors.xml` + the built-in names) |
 | `PreGameLib`: `Event_FireGenericEvent`, `IsDemo`, `GetGameMode`, all enums, `GetVersionString`, `GetTimeBasedSeed`, `String_GetWeaselString`, `GetLastRealmMessages`, `SetMusic`/`InvokeOptions`/`OnEULA`/`OnCredits` (queued as requests for the client) | Done (`pregame.rs`); `uScene` is a logging stub (no 3D bindings yet) |
 | `GameLib` (preloaded, `FUN_140709460`): `GetPlayerUnit`, `GetControlledUnit`, `IsControlledUnit`, `GetTargetUnit`, `SetTargetUnit` (queues 0x0185 for the host), `GetUnitById`, `GetPlayerLevel`, `GetPlayerCurrency` (`0x1406f7b60`), `GetPlayerDeathState`, `IsCharacterLoaded`, `GetPlayerCharacterName`, `GetRealmName`, `GetCurrentWorldId`, `GetGameTime`, `GetTickCount`, `GetGameMode`, and every constant `FUN_140709460` sets (from the catalogue, `catalog.rs`) | Done (`gamelib.rs`), each from its binding (`0x1406f6560` ...); session facts come from the host through `GameInfo`. PROVISIONAL: `GetTickCount` counts from when the library was built; `GetPlayerCurrency` of war coins is 0 (the group entry it reads is not modelled). Not yet: key bindings, zones and maps, tutorials and the other ~225 functions (they raise "not implemented" errors). `MapZone` is filled from the map zones' rows at runtime and stays empty; `CodeEnumPetStance`, also set in a loop, is read by luaregs |
@@ -644,7 +789,7 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | `GameLib.GetPlayerPets` / `GetPetDismissCommand` / `SummonVanityPet` (`FUN_1406f80e0` / `FUN_1406f8230` / `FUN_140705f90`), `_G.Pet_GetValidStances` / `Pet_GetStance` (`FUN_14050a030` / `FUN_14050a130`) | Done (`pet.rs`): the pet map (`world + 0x6fa0`) from 0x0068 / 0x077F with `PetSpawned` / `PetDespawned` (`"U"`); `GetPlayerPets` lists its known units in id order (nothing without a world). `GetPetDismissCommand(unit)` walks the shortcuts of bars 2..6 (`PetMiniBar0..4`, from 0x016C's `ActionBarShortcutSet.tbl` row or 0x016B's list): a slot bound to another unit ends its bar, the first unit pet command (type 11) with command 2 gives `bar * 12 + slot`; -1 otherwise or with no player unit. `SummonVanityPet(nId)` needs the base's tier-1 `Spell4` with tag 10 and the base known in the Ability Book, then sends 0x082F at most once per 3000 ms and returns whether it sent. Each pet keeps 0x0068's valid stance and stance masks; 0x068F sets the stance mask and fires `PetStanceChanged` (`"U"`) even for a pet the map lacks. `Pet_GetValidStances(id)` is the valid mask; `Pet_GetStance(id)` (0: the first pet) maps the stance mask's lowest set bit through `DAT_140b6a860` `{4, 5, 3, 2, 1}` (no bit set reads as bit 0); both return nothing without the pet. **PROVISIONAL**: the shortcuts' other state is not kept; the static spell stands in for the player's spell copy. |
 | `GameLib.GetGuildHolomarkVisible` / `CanShowGuildHolomark` / `GetGuildHolomarkDistance` (`FUN_1406f9e90` / `FUN_1406f9db0` / `0x1406f9fb0`) | Done (`character_flags.rs`): holomarks 0 and 1 need the integer reward property 28 (`FUN_1403abfe0`), then show while character flag bit 5 / 6 is clear; holomark 2 shows while bit 7 is clear; others raise "bad GuildHolomark". `CanShowGuildHolomark` is the property for 0 and 1, true for 2; the distance is bit 9 |
 | `GameLib.ShowGuildHolomark` (`FUN_1406f9c40` -> `FUN_1403cc480`) | Done (`character_flags.rs`): nil, false or a missing argument is false; the three visibility arguments are negated into the hide bits 5, 6, 7 and the fourth is bit 9; 0x010C goes out (with the hide bits, `spec/protocol/0x010C-ShowGuildHolomark.md`, corrected) only when that changes the flags |
-| `Apollo.GetConsoleVariable` (`FUN_14011eb60`) built-in variables; `Unit:GetPlayerMovementSpeed` (`FUN_140661c40`) | Done for the `hud.*` group, `path.scientistScanbotProfile` (`FUN_140947b40`, default 1, `path.rs`) and `player.moveSpeed` (`FUN_14093ddc0`, default 2 `Sprint`, which `GetPlayerMovementSpeed` answers for any known unit, nil otherwise) (`cvars.rs`): the defaults their static initializers set (`FUN_140942280` .. `FUN_140942ba0`): `hud.myUnitFrameDisplay` 1, `hud.healthTextOnMouseOver` true, the other `hud.*Display` options 0. Other names stay nil until traced; the player's saved settings are not loaded |
+| `Apollo.GetConsoleVariable` / `SetConsoleVariable` / `ResetConsoleVariable` (`FUN_14011eb60` / `FUN_14011e290` / `FUN_14011ee70`) and the built-in variables; `Unit:GetPlayerMovementSpeed` (`FUN_140661c40`) | Done (`cvars.rs`). The 265 bool, int, uint and float variables and their defaults are generated from their static initializers (`crates/lua/src/generated/cvar_defaults.rs`, `python tools/gen_cvar_defaults.py Client64/WildStar64.exe crates/lua/src/generated/cvar_defaults.rs`, which needs `pip install capstone pefile`), plus the vector `video.exclusiveDisplayMode` (`FUN_140937050`, zero). Names fold case (`FUN_14018e2c0`); an unknown name reads as nothing and is not set. Set converts to the variable's type: `(float)n != 0` for a bool, truncation for an int or uint, `f32` for a float, a table's `x`/`y`/`z` truncated for a vector. Reset restores the default (`+0x27` / `+0x3c` / `+0x74`). Every environment of a session shares one store. Examples: `player.moveSpeed` 2 (`Sprint`, which `GetPlayerMovementSpeed` answers for any known unit, nil otherwise), `hud.myUnitFrameDisplay` 1, `sound.volumeMaster` 0.9. Each variable keeps the client's settings layers (0 Machine to 4 Character; home layer and don't-save flag generated too) and the hosts read and write the settings files (`User.ini`, `Account.*.ini`, `Realm.*.ini`, `Character.*.ini`) as the session's account, realm and character change (`ConsoleVars::load_ini` / `save_ini`, the client's `SettingsFiles`). A number with its clamp flag set keeps to its range (generated with the rest). `video.windowPos` / `video.windowSize` (type 7, two ints) are kept for the host and do not reach Lua. **PROVISIONAL**: the colour variable and type 8 are not kept; values the client parses from a string (nil, a non-numeric string for a number) leave the variable as it is |
 | `Unit:GetBasicStats` (`0x1406505d0`) | Done (`unit.rs` `basic_stats`): nil unless the unit is known and of kind 3, 7, 20 or 23; else `strName`, `nLevel` (`+0x38`), `nEffectiveLevel` (`+0x3c`), `nHealth` / `nMaxHealth` (not for kind 23), `nResource0..10` (`+0x21c`), `nResource*min` 0 and `nResource*max` (`ResourceMax_i`), and the death penalty from `world + 0x1b48/0x1b50` (`FUN_1403c9640` / `FUN_1403c9740`): `bShouldShowDeathPenalty`, `nPercentageOfDeathPenaltyTimer`, and `nDeathPenaltyMinutes` / `nDeathPenaltySeconds`, which the client takes as the ms left / 60 and % 60. PROVISIONAL: the `unit + 0x28` flags that hide the levels, health or resources are not modelled |
 | `Unit:IsRallied` (`0x140654160`), `Unit:IsMentoring` (`0x1406540c0`) | Done (`unit.rs`): false for a missing unit or one with no effective level (`unit + 0x3c`); else whether the current world's `World.tbl` `type` (the row `FUN_1403e70d0` stores at `world + 0x7258`, `+0x14`) is non-zero (rallied) or zero / unknown (mentoring). The world id is `GameInfo::world_id`, which `GameLib` attaches as Lua app data when it is registered (`ApiModule::attach`) |
 | `GetXp` (`0x14050cac0`), `GetXpToCurrentLevel`, `GetXpToNextLevel`, `GetXpPercentToNextLevel`, `GetRestXp`, `GetRestXpKillCreaturePool` (`FUN_14050cbf0`), `GetElderPoints`, `GetPeriodicElderPoints` | Done (`xp.rs`): `world + 0x1678..+0x1690` from 0x025E (`+0x90..+0xa0`), 0x01AC (`FUN_1403c8760`: XP added, rested part taken from the pool) and 0x01A4 (both Elder Point totals, `ElderPointsGained(base, rested)`); the level progress as `FUN_1403c6d80` recomputes it over `XpPerLevel.tbl` (`FUN_140029820`'s binary search over rows `0..=GameFormula[145]`), firing `UI_XPChanged(xp, levelStart, toNext, restXp)`; the kill pool is the rest pool times `1 / GameFormula[341].datafloat0 + 1`. **PROVISIONAL**: 0x01AC's `ExperienceGained` events and both messages' floaters are not raised |
@@ -681,8 +826,8 @@ and `Item.CodeEnumItem2Family`, which Util defines in Lua.
 | `Item.GetVirtualItems` (`FUN_1404165e0`) | Partial (`item.rs`, `quest_log.rs`): one `{strName, strFlavor, nCount, strIcon, eType, queOwner}` per `VirtualItem.tbl` token the quest manager holds (`FUN_1405fcd70`). These are each active quest's `virtualItemIdPushed00..03` with a count: while Achieved when its `virtualItemPushedObjectiveFlagsEnum` has 0x40, else when a flagged objective is incomplete and open (`FUN_140553790`). Then its type-32 objectives (from the last back, a completed 0x800 one ends the scan) that can be worked on (`FUN_140550f70`), with the objective's `data` and progress. **PROVISIONAL**: the progress is 0x035F's (0x0361 is not handled), and the path missions', challenges' and public events' tokens (`pmOwner`, `clgOwner`, `peoOwner`) are not built |
 | `RealmSelectScreenLib`, the other window classes (TreeControl, ComboBox, ModelWindow, ...) | Not started |
 | Saved variables (`OnSave` / `OnRestore`) | Done for the in-game addons (`saved_data.rs`, `crates/client/src/user_data.rs`), in the real client's files so both clients share them. Restore (FUN_140185b10 / FUN_140134e60, from the load-all FUN_140139ae0 after the `OnLoad` pass): per level General=1, Account=2, Realm=3, Character=4 (`CodeEnumAddonSaveLevel`), the file at the current path, else at the legacy one, is read and passed as `OnRestore(self, level, t)`. Save (FUN_140135120 / FUN_140185f30, all addons from FUN_14013a1d0 when the in-game UI is torn down, FUN_140539640): `OnSave(self, level)`, written only when it returns a table. Path (FUN_1404240b0, legacy FUN_140423060): `<user dir>/AddonSaveData/[account]/[realm]/[character]/<toc Name>_<registration index>` (`%s_%d`, FUN_140137c20) + `_Gen` / `_Acct` / `_Rlm` / `_Char` `.xml`. The account folder is the account name up to `min(3, index of '@')` characters plus `%08x` of the realm token (0x03DB) in letters; the character folder is `<name>_` plus `%016llx` of the character id (legacy: the name alone). Each 8-digit half is reordered c7 c0 c2 c1 c6 c3 c5 c4 (c6 and c7 swapped in both halves when the first half's c7 is '0') and mapped by FUN_140011b20 (`0-9` -> `bdfcbajlq7`, `a-f` -> `123456`). XML (writer FUN_14012e780 / FUN_14012e140, reader FUN_14012e920): `<Document>` of `<N K=|F= T=b|n|s|t V=>`, booleans `+` / `-`, numbers `%.0f` when whole else `%.13f` with trailing zeros trimmed (FUN_14012ce60), other types skipped. Deviations: the save skips the files of an addon that raised an error this session, and `OPENSTAR_NO_ADDON_SAVE=1` turns saving off, as an addon whose natives are missing can also drop settings without an error (Interface forgets the positions of windows not registered this session). **PROVISIONAL**: the nesting limit (0x1f41 stack slots taken as 3998 levels) and the escapes of control characters. Not yet: the PreGame addons' data, the `.ini` files and `LevelUpUnlocks.xml` |
-| User addons and `Addons.xml` | Done for loading (`crates/client/src/user_data.rs`): the user dir is `%APPDATA%\NCSOFT\WildStar` on Windows (`%s\%s\%s\%s` with the product name `WildStar`), `$XDG_DATA_HOME/Wildstar` or `~/.local/share/Wildstar` elsewhere, `OPENSTAR_USER_DIR` overrides it. Its `Addons` folders are loaded after the stock ones (files are read from disk, names matched case-insensitively), and `Addons.xml` `LoadOnStart` (FUN_140136b00) turns any addon on or off: 0 off, 1 on, 2 on unless the toc root has `NoDefaultLoad="1"`. **PROVISIONAL**: the API version check (`IgnoreVersionForceLoad`) and `<LoadCondition>`s are not modelled. Not yet: writing `Addons.xml` back (FUN_140138940), `.tga` textures of user addons |
-| In-game addons | Loaded by the window client on entering the world and drawn over it, and by `openstar --headless` (both through `crates/client/src/ingame_ui.rs`): each folder directly under `UI` or `UI/Addons` with a `toc.xml` and no `FrontEndScreen` / `ExternalTool` / `OptionsScreen`, `UI/Util` first. The in-game setup (FUN_140538fd0) reads the per-user `Addons.xml` (FUN_1401380c0: `<Addons APIVersion>` of `<Addon Folder SubLoc Carbine LoadOnStart IgnoreVersionForceLoad>` with `<LoadCondition>`s), then lists `UI\Addons\*`, `UI\*` and the user's `Addons` folder one level deep (FUN_1401396e0), so `UI/PreGame/*` is never loaded in-game. **PROVISIONAL** order. 146 addons, all running; `addons` prints the missing natives, most hit first |
+| User addons and `Addons.xml` | Done for loading (`crates/client/src/user_data.rs`, `openstar_lua::addon`): the user dir is `%APPDATA%\NCSOFT\WildStar` on Windows (`%s\%s\%s\%s` with the product name `WildStar`), `$XDG_DATA_HOME/Wildstar` or `~/.local/share/Wildstar` elsewhere, `OPENSTAR_USER_DIR` overrides it. Its `Addons` folders are listed after the stock ones (files are read from disk, names matched case-insensitively). `Addons.xml` is parsed whole (`AddonsXml`), and each addon loads by the client's rules (section 3: load conditions per account, realm and character, `LoadOnStart`, the API version 16 check with `IgnoreVersionForceLoad` and `ui.ignoreAPIVersionMismatchThresh`, `NoDefaultLoad`, `<ReplaceAddon>`); the others stay as NotLoaded records. A file older than API version 16 is not read. When the in-game UI closes (leaving the world, quitting, `RequestReloadUI`), `Addons.xml` is written back (FUN_140138940, section 3), unless `OPENSTAR_NO_ADDON_SAVE=1`. The Options screen (section 3, item 8) changes the settings, and its `ResetToDefaultAddons` renames the `Addons` folder aside. **PROVISIONAL**: folders match `Addons.xml` entries ignoring case. Not yet: `.tga` textures of user addons |
+| In-game addons | Loaded by the window client on entering the world and drawn over it, and by `openstar --headless` (both through `crates/client/src/ingame_ui.rs` and `LuaRuntime::add_addons`): each folder directly under `UI` or `UI/Addons` with a `toc.xml` (Carbine), then the user's, `UI/Util` first. The in-game setup (FUN_140538fd0) reads the per-user `Addons.xml` (FUN_1401380c0), then lists `UI\Addons\*`, `UI\*` and the user's `Addons` folder one level deep (FUN_1401396e0), so `UI/PreGame/*` and `UI/ProtectedAddons/*` are never in-game addons; PreGame, external-tool and options-screen addons found there are recorded but never load. `OnLoad` runs in name order, dependents depth first (section 3). **PROVISIONAL** script order. 147 records, 146 running and HoustonSprEd (an external tool) not loaded; `addons` prints the missing natives, most hit first |
 
 The client runs the PreGame addons from the game data
 (`crates/client/src/lua_host.rs`), one fresh Lua state per screen:
@@ -741,9 +886,55 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   OnCharacterDeleteYes/No. We implement Return (log in with the Account and
   Password edit boxes), Tab and Escape; the others log. `CapsLockIndicator`
   is shown while Caps Lock is on.
+- **Clipping and the mouse.** A window, its children included, is drawn
+  clipped to its rect and to its ancestors' clip. A `NoClip="1"` window
+  (window flag bit 16 at `+0x290`) replaces that clip with its own rect
+  (`FUN_1400d0a00`: renderer `+0x60` rather than `+0x68`'s intersection),
+  but its children are still clipped to it. The Video page's `ScrollPanel`
+  is NoClip and clips its 1160-pixel control list to itself. The hit test
+  (`FUN_1400d0f30`) matches the drawing: a window has the mouse only when it
+  is inside its rect and its parent has the mouse, unless the window is
+  NoClip.
+- **Attached windows.** `Button:AttachWindow(wnd)` (`FUN_140131e90`) only
+  records the window (`+0x618`). Every write of the check state then calls
+  `Show(bChecked)` on it, even when the state does not change: `SetCheck`
+  (`FUN_140131880`), the ButtonCheck / ButtonUncheck toggle and the radio
+  groups. ObjectiveTracker relies on this. It attaches its NoClip settings
+  menu, which the form marks `Visible="1"`, then calls `SetCheck(false)` to
+  hide it.
+- **Template skins.** A button with an empty `Base` takes its template's
+  `BlankButton`. A `Check` button with `DrawAsCheckbox` (the button class's
+  flag bit 0) takes `RadioButton` when it has a `RadioGroup`, else
+  `CheckButton` (around `0x14012fb70`; template `+0x288` / `+0x2d0` /
+  `+0x318`). A sprite named `Sheet:Name` that is not found is looked up by
+  its bare name (`FUN_140108e80`). The templates name the sheet
+  `Basekit3:`, which does not exist, so this fallback finds those skins (the
+  Sound page's "Mute All" box).
 - **MLWindow `SetText`** parses markup: CharacterSelect.lua:306 passes
   `<P Align="Center"><T ...>` to `RealmLabel:SetText`.
-- Not done: grids, tooltips, easing curves for `TransitionMove`
+- **Grids** (`openstar_ui::grid`). Loaded as FUN_140163d90 reads the form:
+  the class flags MultiColumn, HeaderRow, VariableHeight, SelectWholeRow,
+  MultiSelect, FocusOnMouseOver, AutoSizeX, AutoSizeY and FocusOnClick
+  (table at `0x140a32f40`); `CellBGBase` (a skin with the button states, or
+  `WhiteFill` without one); `HeaderBG`; `HeaderFont`; `RowHeight`; `HeaderHeight`;
+  the margins; and the five `CellBG*Color` / `Text*Color` pairs (Normal,
+  Selected, NormalFocus, SelectedFocus, Disabled). With a `CellBGBase` every
+  colour starts white. Drawn as FUN_1401618e0 draws them. The header is fixed
+  above the rows and scrolls only sideways. The rows are clipped below it.
+  With SelectWholeRow one skin spans the row; otherwise each cell draws its
+  own. The state is Disabled for a disabled row; otherwise it comes from
+  selected and focus: Pressed, Flyby or PressedFlyby. A cell's image is
+  fitted at its left, and its text follows after `ImageTextSpacing`. The
+  only column, or the first one without MultiColumn, spans the client area.
+  The "focus" cell is set by a click. A mouse move over a cell sets it only
+  with FocusOnMouseOver, and a move over no cell clears it. **PROVISIONAL**:
+  - the default row and header heights;
+  - the colours without a `CellBGBase`;
+  - a cell's own text colour, taken as its column's `TextColor`;
+  - the hit test (FUN_140161cd0 not read).
+  Not built: sorting, the header's sort arrows, `MultiSelect` clicks, cell
+  docs, and `AutoSize*`.
+- Not done: tooltips, easing curves for `TransitionMove`
   (linear, **PROVISIONAL**), drag and drop, the 3D model windows.
 
 ## 6. Open questions
@@ -756,8 +947,8 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   `AccountItemLib.CodeEnum*` and `Sound.PlayUI*` are filled at run time from
   engine data. Their values need game data or a capture of the real client
   (e.g. a Frida dump of the tables after login).
-- The exact order and timing of OnLoad, OnDocLoaded and
-  GetAsyncLoadStatus.
+- The exact timing of OnDocLoaded and GetAsyncLoadStatus relative to OnLoad
+  (the OnLoad order is in section 3).
 - The arguments and return shapes of most natives are not decompiled; only
   names and addresses are. Decompile on demand, starting with the PreGame
   minimum set.
@@ -816,14 +1007,14 @@ the documentation says. The right column is what `openstar-ui`
 | `EditBoxTab` | `strText` | **sent with no argument** |
 | `EditBoxEscape`, `EditBoxTextTooLarge` | none | Escape only |
 | `EditBoxChanging` | `strNewText, strOldText, bAllowed` | not sent |
-| `SliderBarChanged` / `SliderBarChanging` | `fNewValue, fOldValue` / `+ bOkToChange` | not sent |
+| `SliderBarChanged` / `SliderBarChanging` | `fNewValue, fOldValue` / `+ bOkToChange` | Both (`openstar_ui::slider`, FUN_1401749f0). Changing is sent with `fNewValue, fOldValue` (format `ff>b`): its handler's return is `bOkToChange`, and with no handler the change is allowed. An allowed change is stored, then Changed is sent. They fire when the thumb is dragged and when the Dec/Inc buttons are pressed. **PROVISIONAL**: a handler that returns nothing refuses the change; the buttons do not auto-repeat |
 | `WindowKeyDown` | `strKeyName, nScanCode, nMetakeys` | not sent |
 | `WindowKeyReturn`, `WindowKeyTab`, `WindowKeyEscape` | none | Return and Escape |
 | `WindowMove` | `nOldLeft, nOldTop, nOldRight, nOldBottom` | not sent |
 | `WindowToFront` | `bOkToBringToFront` | not sent |
 | `GenerateTooltip` | `eToolTipType, x, y` | not sent |
 | `AnimStarted`, `AnimStopped`, `AnimEnded` | `strAnimDataId` | not sent |
-| `GridSelChange`, `GridDoubleClick` / `GridSelChanging` / `GridSort` | `iRow, iCol` / `iRow, iCol, iCurrRow, iCurrCol, bAllowChange` / `iCol` | not sent (no grids) |
+| `GridSelChange`, `GridDoubleClick` / `GridSelChanging` / `GridSort` | `iRow, iCol, eMouseButton` / `iRow, iCol, iCurrRow, iCurrCol, eMouseButton` (returns `bAllowChange`) / `iCol` | `GridSelChanging`, `GridSelChange`, `GridDoubleClick` (`openstar_ui::grid`, FUN_140161f20). A left or right press on an enabled row's cell sends `GridSelChanging` (format `iiiii>b`); without `SelectWholeRow` the client passes the current cell first and the clicked one after. No handler, or one returning true, allows it: the cell becomes current and focused and `GridSelChange` follows. A double click then sends `GridDoubleClick`, allowed or not. `GridSort` (a header click) is not sent |
 | `TreeSelectionChanged` / `TreeNodeExpand`, `TreeNodeCollapse`, `TreeDoubleClick` | `hSelected, hPrevSelected` / `hNode` | not sent |
 | Drag and drop (`openstar_ui::drag`, `window.rs`): `QueryBeginDragDrop` / `QueryDragDrop`, `DragDrop` / `DragDropEnd`, `DragDropClear` / `DragDropCancel` | `nX, nY` / `nX, nY, wndSource, strType, iData` (returns an `Apollo.DragDropQueryResult`, or a bool for `DragDrop`) / `strType, iData` (`DragDropEnd` returns a bool) / `strType, iData, eReason` (returns a bool) | All. `Apollo.BeginDragDrop` / `BeginClickStick` (`FUN_14011d310` / `FUN_14011d590` -> `FUN_1400e9500` / `FUN_1400e9780`) take `(wndSource, strType, strSprite, iData[, strText])` (`iData` by `lua_tointeger`), end any current drag, start one whose target is the source with result `Invalid` (a click-stick one already stuck) and fire Apollo `DragDropSysBegin(wndSource, strType, iData)`. While it lasts the hovered window and its ancestors are asked `QueryDragDrop` (`FUN_1400d0f30`, deepest first, when the mouse or hover changes): no handler number gives `Ignore`, or `PassOn` for an IgnoreMouse window; outside its rect a window ignores; the first result other than `PassOn` sets the target. The mouse (`FUN_1400e67a0`): left up on a drag not stuck drops on the target, sticks on an `Ignore` target, and cancels (`DroppedOnNothing`) with none; left down sticks it and drops, passes the click on to an `Ignore` target, or cancels (`ClickedOnWorld`); right down on a stuck drag cancels (`ClickedOnNothing`). A drop sends the target `DragDrop`; unless that returns true, the source's `DragDropEnd`, and unless that returns true, the drag ends. A cancel sends the source `DragDropCancel`; unless it returns true, the drag ends. Ending (`FUN_1400e9a00`): the source's `DragDropClear`, then Apollo `DragDropSysEnd(strType, iData)`. The sprite is drawn at the mouse. **PROVISIONAL**: `QueryBeginDragDrop` is queued once per left press at the first move (where the client sends it is not traced); a cancel always cancels (the client makes the drag stick when the UI did not take the click); the Escape key's cancel, the start checks (`window + 0x1d & 0x78`, `mgr + 0xb48`) and the cursor sprites by result (`DragDropInvalid` / `DragDropIgnore` / `DragDropValid`) are not built; the dragged sprite is centred on the mouse at the source's size |
 | `WindowLoad`, `WindowShow`, `WindowHide`, `WindowClosed`, `WindowSizeChanged`, `WindowGainedFocus`, `WindowLostFocus`, `WindowTransitionComplete` | none | `WindowLoad` only |

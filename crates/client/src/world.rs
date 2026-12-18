@@ -12,7 +12,8 @@
 //!
 //! The client keeps the terrain cells within `lod.viewDistance` of its focus
 //! (the camera) loaded, 640 units by default ([`LOAD_RADIUS`]); we stream
-//! whole tiles by the same distance. The `_Low` tiles out to
+//! whole tiles by the same distance, the setting's value
+//! ([`crate::graphics`]). The `_Low` tiles out to
 //! `lod.farFogDistance` are not drawn yet (docs/WORLD_LOADING.md).
 
 use std::borrow::Cow;
@@ -32,16 +33,16 @@ use openstar_vfs::FileSystem;
 use crate::backdrop;
 use crate::scene::TextureSource;
 
-/// Tiles whose square comes within this many units (in X/Z) of the camera
-/// are loaded: the client's default `lod.viewDistance` (settings defaults at
+/// Tiles whose square comes within `lod.viewDistance` units (in X/Z) of the
+/// camera are loaded; this is the client's default (settings defaults at
 /// `0x140c42a08`, read by `FUN_14043ddb0`). The client tests each 32-unit
 /// cell's bounding box against it (`FUN_140368740`); we load whole tiles, so
 /// we hold a little more. The setting varies with the quality level.
 pub const LOAD_RADIUS: f32 = 640.0;
-/// Loaded tiles are dropped once their square is this far away, a margin
-/// past [`LOAD_RADIUS`] so a tile on the edge does not load and unload as
-/// the camera moves along it.
-pub const UNLOAD_RADIUS: f32 = LOAD_RADIUS + 256.0;
+/// Loaded tiles are dropped once their square is this far past the load
+/// radius, so a tile on the edge does not load and unload as the camera
+/// moves along it.
+pub const UNLOAD_MARGIN: f32 = 256.0;
 
 /// Background threads reading tiles and models.
 const WORKERS: usize = 3;
@@ -566,16 +567,16 @@ impl Streamer {
         Streamer { shared, rx, workers, requested: HashSet::new(), models_delivered: 0 }
     }
 
-    /// Request the tiles around `(x, z)` that are not loaded yet, nearest
-    /// first, and return the loaded ones now too far away, which the caller
-    /// should drop. Their queued reads are cancelled.
-    pub fn update(&mut self, x: f32, z: f32) -> Vec<TileId> {
-        let wanted = tiles_within(x, z, LOAD_RADIUS);
+    /// Request the tiles within `radius` of `(x, z)` that are not loaded
+    /// yet, nearest first, and return the loaded ones now too far away, which
+    /// the caller should drop. Their queued reads are cancelled.
+    pub fn update(&mut self, x: f32, z: f32, radius: f32) -> Vec<TileId> {
+        let wanted = tiles_within(x, z, radius);
         let far: Vec<TileId> = self
             .requested
             .iter()
             .copied()
-            .filter(|&t| tile_distance(t, x, z) > UNLOAD_RADIUS)
+            .filter(|&t| tile_distance(t, x, z) > radius + UNLOAD_MARGIN)
             .collect();
         let mut queue = self.shared.queue.lock().unwrap();
         for t in &far {

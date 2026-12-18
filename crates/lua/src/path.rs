@@ -745,7 +745,7 @@ impl ApiModule for PlayerPathLib {
                 if id != 0 {
                     let host = crate::host::host(lua);
                     let value = CVar::Number(f64::from(id));
-                    host.cvars.borrow_mut().insert(crate::cvars::SCANBOT_PROFILE.to_string(), value);
+                    host.cvars.borrow_mut().set(crate::cvars::SCANBOT_PROFILE, value);
                 }
                 u.toggle_scanbot(scanbot_profile(lua));
                 Ok(())
@@ -917,7 +917,7 @@ impl ApiModule for PlayerPathLib {
                 let Ok(profile) = ud.borrow::<ScientistScanBotProfile>().map(|p| p.id) else { return Ok(()) };
                 if u.scanbot_profile_unlocked(profile) {
                     let value = CVar::Number(f64::from(profile));
-                    crate::host::host(lua).cvars.borrow_mut().insert(crate::cvars::SCANBOT_PROFILE.to_string(), value);
+                    crate::host::host(lua).cvars.borrow_mut().set(crate::cvars::SCANBOT_PROFILE, value);
                 }
                 Ok(())
             })?,

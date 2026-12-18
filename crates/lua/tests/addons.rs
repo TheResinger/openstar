@@ -599,3 +599,133 @@ Apollo.RegisterAddon(B)
     let log: Vec<String> = global(&rt, "Log");
     assert_eq!(log, ["OnLoad", "OnRestore:4:3:0.5:true"]);
 }
+
+fn logger(name: &str, deps: &str) -> String {
+    format!(
+        r#"Log = Log or {{}}
+           local T = {{}}
+           function T:OnLoad() Log[#Log + 1] = "{name}" end
+           Apollo.RegisterAddon(T, false, "", {deps})"#
+    )
+}
+
+#[test]
+fn onload_walks_names_and_loads_dependents_depth_first() {
+    // Scripts run in folder order; OnLoad goes by name (FUN_140139ae0's node map), and an addon that loads
+    // loads the dependents it was waiting for right away (FUN_140185040).
+    let files = Files::new(&[
+        ("UI/1/toc.xml", &toc("Zed", &["s.lua"])),
+        ("UI/1/s.lua", &logger("Zed", "{ 'Base' }")),
+        ("UI/2/toc.xml", &toc("Mid", &["s.lua"])),
+        ("UI/2/s.lua", &logger("Mid", "nil")),
+        ("UI/3/toc.xml", &toc("Base", &["s.lua"])),
+        ("UI/3/s.lua", &logger("Base", "nil")),
+        ("UI/4/toc.xml", &toc("Alpha", &["s.lua"])),
+        ("UI/4/s.lua", "Log = Log or {} Apollo.RegisterEventHandler('ModuleLoaded', 'OnModuleLoaded', nil)\nfunction OnModuleLoaded() Log[#Log + 1] = 'ModuleLoaded' end\n"),
+    ]);
+    let rt = runtime();
+    for f in ["UI/1", "UI/2", "UI/3", "UI/4"] {
+        rt.add_addon(&files.source(), f).unwrap();
+    }
+    rt.load_addons();
+    // ModuleLoaded fires before any OnLoad, while every addon is only Loaded, so none of their handlers run.
+    assert_eq!(global::<String>(&rt, "table.concat(Log, ',')"), "Base,Zed,Mid");
+}
+
+#[test]
+fn add_addons_applies_settings_and_replacements() {
+    use openstar_lua::{AddonEntry, AddonsXml, LoadContext};
+    let current = r#"<Addon Name="NewBag" APIVersion="16" Version="1"><Script Name="s.lua"/><ReplaceAddon Name="Bag"/></Addon>"#;
+    let files = Files::new(&[
+        ("UI/Bag/toc.xml", &toc("Bag", &["s.lua"])),
+        ("UI/Bag/s.lua", &logger("Bag", "nil")),
+        ("UI/Off/toc.xml", &toc("Off", &["s.lua"])),
+        ("UI/Off/s.lua", &logger("Off", "nil")),
+        ("User/Addons/NewBag/toc.xml", current),
+        ("User/Addons/NewBag/s.lua", &logger("NewBag", "nil")),
+        // No APIVersion: out of date for a user addon.
+        ("User/Addons/Old/toc.xml", &toc("Old", &["s.lua"])),
+        ("User/Addons/Old/s.lua", &logger("Old", "nil")),
+    ]);
+    let xml = AddonsXml::parse(
+        r#"<Addons APIVersion="16"><Addon Folder="Off" Carbine="1" LoadOnStart="0"/></Addons>"#,
+    )
+    .unwrap();
+    let ctx = LoadContext { api_version: 16, ..Default::default() };
+    let entry = |folder: &str, carbine| AddonEntry { folder: folder.into(), carbine };
+    let rt = runtime();
+    let ids = rt.add_addons(
+        &files.source(),
+        &[entry("UI/Bag", true), entry("UI/Off", true), entry("User/Addons/NewBag", false), entry("User/Addons/Old", false)],
+        &xml,
+        &ctx,
+    );
+    rt.load_addons();
+    assert_eq!(global::<String>(&rt, "table.concat(Log, ',')"), "NewBag");
+    let addons = rt.addons();
+    let status: Vec<_> = ids.iter().map(|&i| (addons[i].name.as_str(), addons[i].status, addons[i].carbine)).collect();
+    assert_eq!(
+        status,
+        [
+            ("Bag", AddonStatus::NotLoaded, true),
+            ("Off", AddonStatus::NotLoaded, true),
+            ("NewBag", AddonStatus::Running, false),
+            ("Old", AddonStatus::NotLoaded, false),
+        ]
+    );
+    assert_eq!(addons[ids[1]].load_on_start, 0);
+    // GetAddonInfo carries the client's status codes.
+    let codes: (i64, i64, bool) = rt
+        .lua()
+        .load("return Apollo.GetAddonInfo('Bag').eStatus, Apollo.GetAddonInfo('NewBag').eStatus, Apollo.GetAddonInfo('Bag').bCarbine")
+        .eval()
+        .unwrap();
+    assert_eq!(codes, (2, 8, true));
+}
+
+#[test]
+fn addons_xml_keeps_the_files_order_and_drops_default_conditions() {
+    use openstar_lua::{AddonEntry, AddonsXml, LoadContext};
+    let files = Files::new(&[
+        ("UI/Bag/toc.xml", &toc("Bag", &[])),
+        ("UI/Map/toc.xml", &toc("Map", &[])),
+        ("User/Addons/Mine/toc.xml", &toc("Mine", &[])),
+    ]);
+    let old = AddonsXml::parse(
+        r#"<Addons APIVersion="16">
+    <Addon Folder="Gone" Carbine="0"/>
+    <Addon Folder="Mine" SubLoc="s" Carbine="0" LoadOnStart="0">
+        <LoadCondition Condition="z" LoadOnStart="1"/>
+        <LoadCondition Condition="y" LoadOnStart="2"/>
+        <LoadCondition Condition="x" LoadOnStart="0"/>
+    </Addon>
+</Addons>"#,
+    )
+    .unwrap();
+    let entry = |folder: &str, carbine| AddonEntry { folder: folder.into(), carbine };
+    let rt = runtime();
+    rt.add_addons(
+        &files.source(),
+        &[entry("UI/Bag", true), entry("UI/Map", true), entry("User/Addons/Mine", false)],
+        &old,
+        &LoadContext { api_version: 16, ..Default::default() },
+    );
+    let xml = rt.addons_xml(16, &old);
+    let names: Vec<_> = xml.entries.iter().map(|e| e.folder.as_str()).collect();
+    // The file's own entries first (an addon no longer found is dropped), then the rest in record order.
+    assert_eq!(names, ["Mine", "Bag", "Map"]);
+    let mine = &xml.entries[0];
+    assert_eq!((mine.sub_loc.as_str(), mine.carbine, mine.load_on_start), ("s", false, 0));
+    assert_eq!(mine.conditions, [("x".to_string(), 0), ("z".to_string(), 1)]);
+    assert!(xml.entries[1].carbine && xml.entries[1].load_on_start == 2);
+}
+
+#[test]
+fn request_reload_ui_raises_the_hosts_flag_once() {
+    let rt = runtime();
+    openstar_lua::ingame::install_ingame_globals(rt.lua()).unwrap();
+    assert!(!rt.take_reload_request());
+    rt.eval("t", "RequestReloadUI()").unwrap();
+    assert!(rt.take_reload_request());
+    assert!(!rt.take_reload_request());
+}

@@ -25,11 +25,13 @@ const SCRIPT: &str = r#"
 Bag = {}
 function Bag:OnLoad()
     Apollo.RegisterEventHandler("Ping", "OnPing", self)
+    Apollo.RegisterEventHandler("Boom", "OnBoom", self)
     local xml = XmlDoc.CreateFromFile("UI/Bag/Bag.xml")
     self.wnd = Apollo.LoadForm(xml, "Main", nil, self)
     self.other = Apollo.LoadForm(xml, "Main", nil, {})
 end
 function Bag:OnPing() Pings = (Pings or 0) + 1 end
+function Bag:OnBoom() error("boom") end
 Apollo.RegisterAddon(Bag)
 "#;
 
@@ -60,6 +62,10 @@ fn suspend_stops_handlers_and_destroys_the_addons_windows() {
     rt.fire_event("Ping", ()).unwrap();
     assert_eq!(pings(&rt), 1);
     assert_eq!(tree.borrow().roots().len(), 2);
+    // An addon without errors is left alone (FUN_14013ba70 checks its error list).
+    run(&rt, r#"Apollo.SuspendAddon("Bag")"#);
+    assert_eq!(rt.addons()[id].status, AddonStatus::Running);
+    rt.fire_event("Boom", ()).unwrap();
     // Unknown names, wrong case and non-strings do nothing.
     run(&rt, r#"Apollo.SuspendAddon("bag"); Apollo.SuspendAddon("Nope"); Apollo.SuspendAddon({})"#);
     assert_eq!(rt.addons()[id].status, AddonStatus::Running);
@@ -72,14 +78,48 @@ fn suspend_stops_handlers_and_destroys_the_addons_windows() {
 }
 
 #[test]
-fn disable_clears_load_on_start_and_destroys_the_windows() {
+fn disable_turns_load_on_start_off_and_destroys_the_windows() {
     let (rt, tree, id) = runtime();
-    assert!(rt.addons()[id].load_on_start);
+    assert_eq!(rt.addons()[id].load_on_start, 2);
+    run(&rt, r#"Apollo.DisableAddon("Bag")"#);
+    assert_eq!(rt.addons()[id].load_on_start, 2, "no errors: unchanged");
+    rt.fire_event("Boom", ()).unwrap();
     run(&rt, r#"Apollo.DisableAddon("Bag")"#);
     let a = &rt.addons()[id];
-    assert!(!a.load_on_start);
+    assert_eq!(a.load_on_start, 0);
     assert_eq!(a.status, AddonStatus::Running);
     assert_eq!(tree.borrow().roots().len(), 1);
+}
+
+#[test]
+fn errors_fire_lua_error_and_suspend_after_ten() {
+    let (rt, tree, id) = runtime();
+    run(
+        &rt,
+        r#"Seen = {}
+           Catcher = {}
+           function Catcher:OnLuaError(tAddon, strError, bCanIgnore)
+               Seen[#Seen + 1] = { tAddon.strName, tAddon.eStatus, #tAddon.arErrors, bCanIgnore, strError }
+               error("not reported again")
+           end
+           Apollo.RegisterEventHandler("LuaError", "OnLuaError", Catcher)"#,
+    );
+    rt.fire_event("Boom", ()).unwrap();
+    let first: (String, i64, i64, bool, String) =
+        rt.lua().load("local s = Seen[1] return s[1], s[2], s[3], s[4], s[5]").eval().unwrap();
+    assert_eq!((first.0.as_str(), first.1, first.2, first.3), ("Bag", 6, 1, true));
+    assert!(first.4.contains("boom"), "{}", first.4);
+    assert_eq!(rt.addons()[id].status_code(), 6);
+    for _ in 0..10 {
+        rt.fire_event("Boom", ()).unwrap();
+    }
+    // The 11th error suspends it: its windows go and the event says it cannot be ignored.
+    let a = &rt.addons()[id];
+    assert_eq!(a.status, AddonStatus::Suspended);
+    assert_eq!(a.status_code(), 5);
+    assert_eq!(tree.borrow().roots().len(), 1);
+    let last: (i64, bool) = rt.lua().load("local s = Seen[#Seen] return #Seen, s[4]").eval().unwrap();
+    assert_eq!(last, (11, false));
 }
 
 #[test]

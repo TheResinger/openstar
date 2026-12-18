@@ -24,6 +24,7 @@ use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
 use crate::costume::Costume;
 use crate::env_map::{self, EnvMap, ENV_SIZE};
+use crate::graphics::{SamplerSettings, TextureFilter};
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
@@ -520,6 +521,7 @@ const DOME_SH_VEC4: usize = 12;
 const TABLE_SIZES_VEC4: usize = 21;
 
 impl SceneLighting {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         device: &ash::Device,
         allocator: &Arc<Mutex<Allocator>>,
@@ -528,6 +530,7 @@ impl SceneLighting {
         capacity: usize,
         tables: Option<&LightingTables>,
         env_map: &EnvMap,
+        texture_sampler: vk::Sampler,
     ) -> Result<SceneLighting> {
         // One copy per frame in flight, bound at `slot * stride`.
         let (bytes, stride) = per_frame_copies(&vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * 16) * 4]);
@@ -562,6 +565,7 @@ impl SceneLighting {
             .image_view(env_map.cube_view)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let env_sampler_info = [vk::DescriptorImageInfo::default().sampler(env_map.sampler)];
+        let texture_sampler_info = [vk::DescriptorImageInfo::default().sampler(texture_sampler)];
         let writes = [
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -583,6 +587,11 @@ impl SceneLighting {
                 .dst_binding(3)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .image_info(&env_sampler_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(4)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .image_info(&texture_sampler_info),
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
         Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride })
@@ -960,7 +969,17 @@ pub struct Scene {
     skin_set_layout: vk::DescriptorSetLayout,
     material_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
+    /// Written into every texture set's binding 1, which the shader no longer
+    /// reads (see `texture_sampler`).
     sampler: vk::Sampler,
+    /// The sampler every texture of the scene is read through, in set 3
+    /// (binding 4), made from `sampler_settings` ([`crate::graphics`]).
+    texture_sampler: vk::Sampler,
+    sampler_settings: SamplerSettings,
+    /// The device's largest anisotropy, if it can filter anisotropically.
+    max_anisotropy: Option<f32>,
+    /// `lod.viewDistance`: the world's far plane and draw distance.
+    view_distance: f32,
 
     /// Shared white 1×1 fallback (used when a texture is missing).
     white: GpuImage,
@@ -1143,6 +1162,7 @@ impl Scene {
     /// Build both PreGame backdrops from the mounted data: the map props near
     /// each screen, both skies and the actor rigs. Missing pieces are logged and
     /// skipped; missing textures fall back to white.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &ash::Device,
         allocator: &Arc<Mutex<Allocator>>,
@@ -1151,6 +1171,8 @@ impl Scene {
         color_format: vk::Format,
         depth_format: vk::Format,
         fs: &FileSystem,
+        max_anisotropy: Option<f32>,
+        sampler_settings: SamplerSettings,
     ) -> Result<Scene> {
         let (vs_module, fs_module) = compile_shaders(device)?;
 
@@ -1219,6 +1241,7 @@ impl Scene {
             (1, vk::DescriptorType::STORAGE_BUFFER),
             (2, vk::DescriptorType::SAMPLED_IMAGE),
             (3, vk::DescriptorType::SAMPLER),
+            (4, vk::DescriptorType::SAMPLER),
         ]
         .map(|(b, ty)| {
             vk::DescriptorSetLayoutBinding::default()
@@ -1471,9 +1494,10 @@ impl Scene {
         // costume pieces.
         let tables = LightingTables::load(fs);
         let env_map = EnvMap::new(device, allocator, color_format, depth_format)?;
+        let texture_sampler = create_texture_sampler(device, sampler_settings, max_anisotropy)?;
         let lighting = SceneLighting::new(
             device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256, tables.as_ref(),
-            &env_map,
+            &env_map, texture_sampler,
         )?;
 
         let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
@@ -1494,6 +1518,10 @@ impl Scene {
             material_set_layout,
             descriptor_pool,
             sampler,
+            texture_sampler,
+            sampler_settings,
+            max_anisotropy,
+            view_distance: crate::world::LOAD_RADIUS,
             white,
             white_set,
             identity_skin,
@@ -1537,6 +1565,38 @@ impl Scene {
         }
         let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
         self.sky_light[screen].post
+    }
+
+    /// Whether `settings` differ from the texture sampler's, so that
+    /// [`Scene::set_sampler`] has something to do.
+    pub fn sampler_differs(&self, settings: SamplerSettings) -> bool {
+        self.sampler_settings != settings
+    }
+
+    /// Read every texture through a sampler made for `settings`. The GPU must
+    /// be idle (`GfxContext::scene_idle`): set 3 is rewritten in place.
+    pub fn set_sampler(&mut self, settings: SamplerSettings) -> Result<()> {
+        if self.sampler_settings == settings {
+            return Ok(());
+        }
+        let sampler = create_texture_sampler(&self.device, settings, self.max_anisotropy)?;
+        write_texture_sampler(&self.device, self.lighting.lock().unwrap().set, sampler);
+        if let Some(world) = &self.world {
+            write_texture_sampler(&self.device, world.lighting_set(), sampler);
+        }
+        unsafe { self.device.destroy_sampler(self.texture_sampler, None) };
+        self.texture_sampler = sampler;
+        self.sampler_settings = settings;
+        log::info!(target: "cvars", "texture filter {:?}, mip bias {}", settings.filter, settings.lod_bias);
+        Ok(())
+    }
+
+    /// `lod.viewDistance`: how far the world is drawn.
+    pub fn set_view_distance(&mut self, distance: f32) {
+        self.view_distance = distance;
+        if let Some(world) = self.world.as_mut() {
+            world.view_distance = distance;
+        }
     }
 
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
@@ -2285,6 +2345,7 @@ impl Drop for Scene {
             }
             self.env_map.destroy(&self.device, &self.allocator);
             self.device.destroy_sampler(self.sampler, None);
+            self.device.destroy_sampler(self.texture_sampler, None);
             self.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);
             self.device
@@ -3733,7 +3794,7 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
             .descriptor_count(count),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLER)
-            .descriptor_count(count),
+            .descriptor_count(count * 2),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
             .descriptor_count(count),
@@ -3749,6 +3810,47 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
             None,
         )?
     })
+}
+
+/// The scene's texture sampler for the texture filter settings ([`crate::graphics`]). **PROVISIONAL**: bilinear
+/// reads the nearest mip level, trilinear blends two, anisotropic adds the device's largest anisotropy (at most 16)
+/// where the device has it; the client's own sampler states are not traced.
+fn create_texture_sampler(
+    device: &ash::Device,
+    settings: SamplerSettings,
+    max_anisotropy: Option<f32>,
+) -> Result<vk::Sampler> {
+    let mip = match settings.filter {
+        TextureFilter::Bilinear => vk::SamplerMipmapMode::NEAREST,
+        TextureFilter::Trilinear | TextureFilter::Anisotropic => vk::SamplerMipmapMode::LINEAR,
+    };
+    let anisotropy = match (settings.filter, max_anisotropy) {
+        (TextureFilter::Anisotropic, Some(max)) => Some(max.min(16.0)),
+        _ => None,
+    };
+    let info = vk::SamplerCreateInfo::default()
+        .mag_filter(vk::Filter::LINEAR)
+        .min_filter(vk::Filter::LINEAR)
+        .mipmap_mode(mip)
+        .address_mode_u(vk::SamplerAddressMode::REPEAT)
+        .address_mode_v(vk::SamplerAddressMode::REPEAT)
+        .address_mode_w(vk::SamplerAddressMode::REPEAT)
+        .mip_lod_bias(settings.lod_bias)
+        .anisotropy_enable(anisotropy.is_some())
+        .max_anisotropy(anisotropy.unwrap_or(1.0))
+        .max_lod(vk::LOD_CLAMP_NONE);
+    Ok(unsafe { device.create_sampler(&info, None)? })
+}
+
+/// Point set 3's texture sampler (binding 4) at `sampler`. The set must not be in use by a frame in flight.
+fn write_texture_sampler(device: &ash::Device, set: vk::DescriptorSet, sampler: vk::Sampler) {
+    let info = [vk::DescriptorImageInfo::default().sampler(sampler)];
+    let write = vk::WriteDescriptorSet::default()
+        .dst_set(set)
+        .dst_binding(4)
+        .descriptor_type(vk::DescriptorType::SAMPLER)
+        .image_info(&info);
+    unsafe { device.update_descriptor_sets(&[write], &[]) };
 }
 
 /// Allocate a descriptor set pointing at `view` sampled through `sampler`.

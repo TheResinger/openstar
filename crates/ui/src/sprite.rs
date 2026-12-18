@@ -252,23 +252,27 @@ impl SpriteLibrary {
         Ok(n)
     }
 
-    /// Look up `"Sheet:Name"`. A bare name is searched in every sheet
-    /// (**PROVISIONAL**: the client's rule for unqualified names is unknown).
+    /// Look up `"Sheet:Name"`; when that sprite is not found, the part after
+    /// the first `:` as a bare name (FUN_140108e80: WindowTemplates.xml names
+    /// `Basekit3:btnHolo_Check`, and no `Basekit3` sheet exists). A bare name
+    /// is searched in every sheet (**PROVISIONAL**: which sheet wins when two
+    /// share a name is unknown).
     pub fn get(&self, full: &str) -> Option<Arc<Sprite>> {
         let full = full.trim();
         if full.is_empty() {
             return None;
         }
+        let bare = |name: &str| {
+            let key = name.to_ascii_lowercase();
+            self.sheets.values().find_map(|m| m.get(&key).cloned())
+        };
         match full.split_once(':') {
             Some((sheet, name)) => self
                 .sheets
-                .get(&sheet.to_ascii_lowercase())?
-                .get(&name.to_ascii_lowercase())
-                .cloned(),
-            None => {
-                let key = full.to_ascii_lowercase();
-                self.sheets.values().find_map(|m| m.get(&key).cloned())
-            }
+                .get(&sheet.to_ascii_lowercase())
+                .and_then(|m| m.get(&name.to_ascii_lowercase()).cloned())
+                .or_else(|| bare(name)),
+            None => bare(full),
         }
     }
 }
@@ -339,7 +343,9 @@ mod tests {
         assert_eq!(&*s.frames[0].texture, "UI/Assets/Textures/UI_Login_Input_BG.tex");
         assert!(lib.get("PreGame:btnHolo_Blue_Med").unwrap().button.is_some());
         assert!(lib.get("btnHolo_Blue_Med").is_some());
-        assert!(lib.get("Other:btnHolo_Blue_Med").is_none());
+        // An unknown sheet falls back to the bare name (FUN_140108e80).
+        assert!(lib.get("Basekit3:btnHolo_Blue_Med").is_some());
+        assert!(lib.get("PreGame:NoSuchSprite").is_none());
     }
 
     #[test]
