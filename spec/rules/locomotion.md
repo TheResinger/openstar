@@ -95,6 +95,14 @@ Every world unit (`CUnit`, constructed by `FUN_140454380`) runs the same per-fra
 4. **Animation State Machine & Sequence Resolution (`FUN_14046cdc0` -> `FUN_14046ecc0` -> `FUN_1401db470`):**
    - Advances `unit + 0x1344` (`0x00..0x2b`) from `unit + 0x1070` (state bits), `unit + 0x1088` (mode), and `unit + 0x1320` (gear), selects a base `ModelSequence.tbl` ID (`FUN_14046ecc0` for walk/run/sprint/backpedal/strafe, `FUN_14046e720` for stand/ready/posture), remaps it across mode/seat/weapon/race (`FUN_1401db470`), follows `.m3` `FallBackID` chains, and enables stride-synchronized playback scaling (`local_d4 |= 0x04`) whenever the `.m3` clip defines a non-zero authored locomotion speed (`piVar11[7] != 0.0f`) `[code][table]`.
 
+### 1.1 Command Times, the Clock Estimator and `SetPosition` Easing `[code]`
+
+- **Clock estimator (`FUN_14079ab90`, `unit + 0xd5c`):** each `0x0638` pairs its server `time` with the client's millisecond clock at arrival (`DAT_140c636a8`). A pair is added only when the server time has advanced by at least `DAT_140c3a004 / 2` (`DAT_140c3a004 = 125`) since the newest pair; at most 16 pairs are kept. The fit is least squares relative to the oldest pair `(s0, c0)`: `slope = cov / var`, `intercept = meanC − slope · meanS + 0.5`. `reset_commands` restarts it (`FUN_14057a830`), and `0x0262` seeds it from `unknown_90` (`FUN_1404586e0`) `[code]`.
+- **Command times (`FUN_1405b4ab0`):** commands start at the arrival time; a `SetTime` (type `0`) moves the ones after it to `(server − s0) · slope + intercept + c0` `[code]`.
+- **`SetPosition` track (`FUN_1407138f0`, `FUN_1407834b0`):** with `blend = 1` the key is appended to the newest channel-1 track of the same kind, its time clamped to no earlier than the last key's; otherwise a new track starts. A track's first key sets its last-evaluated time and shown value `[code]`.
+- **Track value (`FUN_140787150`):** one key gives that key; otherwise leading keys are dropped while more than two remain and the time has reached key 1, then the value is key 0 before it, the linear interpolation between keys 0 and 1, and key 1 after `[code]`.
+- **Shown position (`FUN_140783690`):** unless `unit + 0xd54` is set (raw value), `shown = (shown − value(last)) · exp(−dt · ln2 · 6.0240965) + value(now)`, then `last = now`: a correction halves every ~0.166 s, and a key that has just arrived moves the unit only by the part of its segment already due `[code]`.
+
 ---
 
 ## 2. What Sets `unit + 0x1070` (and Why Units Idle-Slide) `[code]`

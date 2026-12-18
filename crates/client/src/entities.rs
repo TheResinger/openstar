@@ -10,6 +10,8 @@
 //!   Creature2DisplayInfo.scale` (`FUN_14047a940`).
 //! - The facing is `SetRotation`'s `x`, the yaw (0 faces −z, `spec/protocol/_STRUCTS.md`), turned like the player's
 //!   figure (the model faces +z).
+//! - Between commands the unit moves along its position track, on the client's clock, eased toward each new
+//!   key ([`crate::unit_track`]); [`Entities::tick`] plays it each frame.
 //!
 //! - A display row with no `assetPath` (dressed NPCs), or no display at all with a race (players), is a humanoid:
 //!   the `Race.tbl` rig of its race and sex (the row's `raceId` / `sex`, else the unit's own from the 0x0262
@@ -23,8 +25,10 @@
 //! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
 //! `modelTextureId00..05`) and skin FX; the item displays of creature (non-humanoid) displays;
 //! `Creature2.itemIdDisplayItemRight` and every other weapon or held item (no attached models yet); the player
-//! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; movement between
-//! commands (velocities, position keys, paths), so a unit jumps to each new position; the hover and fly ground
+//! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; the other movement
+//! commands (velocities, moves, position keys, paths, splines), which leave a unit where its last position put it;
+//! the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
+//! and fly ground
 //! offsets; each unit's own animation (every unit of a model or appearance plays its idle loop together); and the
 //! AOI fade.
 
@@ -32,12 +36,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
 use openstar_lua::registered_creature_id;
 use openstar_net::NetEvent;
 use openstar_protocol::wire::{AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody};
 use openstar_vfs::FileSystem;
+
+use crate::unit_track::{ease_yaw, ClockFit, PositionTrack};
 
 use crate::costume::{self, Appearance, Costume, Visual};
 
@@ -225,8 +232,13 @@ struct Entity {
     sex: u8,
     /// The wire visuals by item slot (display 0: emptied).
     visuals: BTreeMap<u16, Visual>,
+    /// The position and facing shown this frame.
     position: Option<Vec3>,
     yaw: f32,
+    /// The server's clock mapped to ours, the position track and the facing it turns to.
+    clock: ClockFit,
+    track: PositionTrack,
+    yaw_target: f32,
 }
 
 /// Assembles costumes off the render thread: appearances in, `(key, costume)` out.
@@ -269,6 +281,10 @@ pub struct Entities {
     tables: Option<DisplayTables>,
     pending_tables: Option<Receiver<DisplayTables>>,
     costumes: Option<CostumeWorker>,
+    /// The client's millisecond clock (`DAT_140c636a8`) counts from here.
+    started: Instant,
+    /// The clock at the last [`Entities::tick`].
+    ticked: u32,
 }
 
 impl Entities {
@@ -282,13 +298,48 @@ impl Entities {
         if let Err(e) = spawned {
             log::warn!("entities: cannot read the display tables: {e}");
         }
-        Entities { player: None, units: HashMap::new(), tables: None, pending_tables: Some(rx), costumes }
+        Entities {
+            player: None,
+            units: HashMap::new(),
+            tables: None,
+            pending_tables: Some(rx),
+            costumes,
+            started: Instant::now(),
+            ticked: 0,
+        }
     }
 
     /// With the tables given (tests).
     #[cfg(test)]
     pub fn with_tables(tables: DisplayTables) -> Entities {
-        Entities { player: None, units: HashMap::new(), tables: Some(tables), pending_tables: None, costumes: None }
+        Entities {
+            player: None,
+            units: HashMap::new(),
+            tables: Some(tables),
+            pending_tables: None,
+            costumes: None,
+            started: Instant::now(),
+            ticked: 0,
+        }
+    }
+
+    /// The client's millisecond clock.
+    fn now_ms(&self) -> u32 {
+        self.started.elapsed().as_millis() as u32
+    }
+
+    /// Move every unit along its track to the present (`FUN_1405b5070` each frame).
+    pub fn tick(&mut self) {
+        let now = self.now_ms();
+        self.tick_at(now);
+    }
+
+    fn tick_at(&mut self, now: u32) {
+        let dt = now.wrapping_sub(self.ticked) as i32 as f32 * 0.001;
+        self.ticked = now;
+        for e in self.units.values_mut() {
+            e.advance(now, dt.max(0.0));
+        }
     }
 
     pub fn on_net_event(&mut self, ev: &NetEvent) {
@@ -299,8 +350,14 @@ impl Entities {
                 self.units.remove(u);
             }
             NetEvent::EntityCommand(c) => {
+                let now = self.now_ms();
                 if let Some(e) = self.units.get_mut(&c.unit_id) {
-                    e.apply(&c.commands);
+                    // `FUN_14057a830`: a reset restarts the clock, then the packet's time is a clock sample.
+                    if c.reset_commands {
+                        e.clock.reset();
+                    }
+                    e.clock.sample(c.time, now);
+                    e.apply(&c.commands, now);
                 }
             }
             NetEvent::Message(m) => self.on_message(m),
@@ -325,7 +382,10 @@ impl Entities {
                     ..Default::default()
                 };
                 e.set_visuals(&r.entries_b8);
-                e.apply(&r.entries_98);
+                // `FUN_1404586e0`: the spawn's server time seeds the clock.
+                let now = self.now_ms();
+                e.clock.sample(r.unknown_90, now);
+                e.apply(&r.entries_98, now);
                 self.units.insert(r.unit_id, e);
             }
             AnyMessage::UnitModelUpdate(u) => {
@@ -471,15 +531,35 @@ impl Entity {
         self.visuals.insert(slot, Visual { slot, display: v.value_1 as u32, color_set: v.value_2 as u32, dye: v.value_3 });
     }
 
-    /// The last `SetPosition` and `SetRotation` in `commands`.
-    fn apply(&mut self, commands: &[EntityCommand]) {
+    /// Apply commands arrived at client time `now` (`FUN_1405b4ab0`): each runs at `now`, or at the last
+    /// `SetTime` before it mapped to the client's clock; positions go on the track, rotations set the facing.
+    fn apply(&mut self, commands: &[EntityCommand], now: u32) {
+        let mut time = now;
         for c in commands {
             match &c.body {
-                EntityCommandBody::SetPosition(p) => self.position = Some(Vec3::new(p.x, p.y, p.z)),
-                EntityCommandBody::SetRotation(r) => self.yaw = r.x,
+                EntityCommandBody::SetTime(t) => time = self.clock.to_client(t.value).unwrap_or(now),
+                EntityCommandBody::SetPosition(p) => self.track.set(time, Vec3::new(p.x, p.y, p.z), p.blend),
+                EntityCommandBody::SetRotation(r) => {
+                    self.yaw_target = r.x;
+                    // PROVISIONAL: an unblended rotation turns the unit at once, as a new position track does.
+                    if !r.blend || self.position.is_none() {
+                        self.yaw = r.x;
+                    }
+                }
                 _ => {}
             }
         }
+        if self.position.is_none() && self.track.is_set() {
+            self.position = Some(self.track.eval(now));
+        }
+    }
+
+    /// Move along the track to client time `now`, `dt` seconds after the last frame.
+    fn advance(&mut self, now: u32, dt: f32) {
+        if self.track.is_set() {
+            self.position = Some(self.track.eval(now));
+        }
+        self.yaw = ease_yaw(self.yaw, self.yaw_target, dt);
     }
 }
 
@@ -534,7 +614,9 @@ mod tests {
 
         let cmd = UnitCommands { unit_id: 7, commands: vec![set_position([5.0, 6.0, 7.0], true)], ..Default::default() };
         e.on_net_event(&NetEvent::EntityCommand(cmd));
-        assert!((e.placements()[0].1.w_axis.truncate() - Vec3::new(5.0, 6.0, 7.0)).length() < 1e-5);
+        // The blended position is a key on the unit's track: it is reached by playing the track.
+        e.tick_at(e.now_ms() + 5000);
+        assert!((e.placements()[0].1.w_axis.truncate() - Vec3::new(5.0, 6.0, 7.0)).length() < 1e-4);
 
         let destroy = AnyMessage::UnitDestroy(UnitDestroy { unit_id: 7, ..Default::default() });
         e.on_net_event(&NetEvent::Message(Box::new(destroy)));
@@ -586,6 +668,25 @@ mod tests {
         assert_eq!(figures.len(), 1);
         assert_eq!((figures[0].1.race, figures[0].1.sex), (4, 1));
         assert_eq!(figures[0].1.visuals.len(), 1);
+    }
+
+    #[test]
+    fn a_unit_walks_between_its_positions() {
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&register(7, 21312, [0.0; 3]));
+        let start = e.now_ms();
+        e.tick_at(start);
+        // A key 1 m on, half a second ahead of now (a SetTime the clock maps there).
+        let now = e.now_ms();
+        e.units.get_mut(&7).unwrap().track.set(now + 500, Vec3::new(1.0, 0.0, 0.0), true);
+        let mut last = 0.0;
+        for i in 1..=40 {
+            e.tick_at(now + i * 16);
+            let x = e.placements()[0].1.w_axis.x;
+            assert!(x >= last - 1e-5 && x - last < 0.1, "frame {i}: {last} -> {x}");
+            last = x;
+        }
+        assert!((0.9..=1.0001).contains(&last), "{last}");
     }
 
     #[test]

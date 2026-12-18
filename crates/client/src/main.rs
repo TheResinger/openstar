@@ -31,6 +31,7 @@ mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
 mod ui_render;
+mod unit_track;
 mod units;
 mod user_data;
 mod video;

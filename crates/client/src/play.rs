@@ -578,6 +578,7 @@ impl WorldSession {
             scene.set_world_player(self.position, self.yaw);
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
+                self.entities.tick();
                 scene.set_world_units(self.entities.placements());
             }
             if self.can_strafe.is_none() {
