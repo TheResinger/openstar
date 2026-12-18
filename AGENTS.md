@@ -80,6 +80,8 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
   addons call it. It is **generated**: regenerate with
   `cargo run -p openstar-client -- --gen-natives-todo docs/LUA_NATIVES_TODO.md` (needs the game data) instead of
   hand-editing it, after building natives. The headless `unbuilt` command lists the same natives in a live session.
+- `docs/OPTIONS_SETTINGS.md`: how the Options screen's console variables are to reach the game: the shared
+  plumbing, saving and loading, what each setting drives, and the recommended order.
 - `tools/frida/`: Frida scripts for capturing the real client's traffic.
 
 Update these docs when your change confirms, corrects or extends what they say.
