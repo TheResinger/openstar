@@ -8,9 +8,15 @@
 //!   (toward 5) while the move's horizontal speed exceeds the next gear's cut-off, `S[g] + w[g+1] · (S[g+1] − S[g])`
 //!   with `w = [0.75, 0.10, 0, 0.10, 0.50, 0.75]` (`0x140b6d840`), or backward (toward 0) when the move is mostly
 //!   backward (`m_z < 0` and `|m_z| > |m_x|`).
+//! - **The body's turn** (`FUN_1405b5070`, `0x1405b7200..0x1405b7340`, unit `+0x12c8`): moving, the body turns
+//!   from the facing toward the move, or away from it when the move is more than 120° from the facing (a
+//!   backpedal). A model with both strafes (`+0x12e8`) strafes instead when the move is within about 27° of sideways
+//!   (`|ahead| < |right| / 2`, judged in the facing's frame, `+0x138c`), its body turned only by the move's
+//!   deviation from sideways. The gear is then read from the move in the body's frame, so a diagonal runs forward
+//!   with the body turned 45°.
 //! - **The sequence** (`FUN_14046ecc0`, sheathed and out of combat, state `0x24`): backward gears `154`
-//!   (`Default_WalkBackwards`), walk `153`, run `152`, sprint `282`; idle `150` (`Default_Stand`). A strafing
-//!   model (one with `7544` / `7545`) plays `Default_StrafeLeft` / `Right` when the move is mostly sideways.
+//!   (`Default_WalkBackwards`), walk `153`, run `152`, sprint `282`; idle `150` (`Default_Stand`); strafing,
+//!   `Default_StrafeLeft` / `Right` (`7544` / `7545`).
 //!
 //! - **The motion and its one-shots** (`FUN_14046cdc0`, unit `+0x1344`): a double jump (state `0x800`) plays
 //!   `Default_DoubleJump_Start` (`5472`) then the jump loop (`167`); a jump (`0x40`) `Default_JumpStart` (`166`)
@@ -22,7 +28,9 @@
 //!
 //! **PROVISIONAL**: the combat and stealth sequences, the other modes (swim, hover, fly) and the mount and
 //! hoverboard scale are not applied; a landing into the walk gear (3) plays no one-shot, the spec naming none;
-//! moving off into a strafe plays no start.
+//! moving off into a strafe plays no start. The body's turn eases at `exp(−dt · ln 2 · 4)` (read from the register
+//! the call at `0x1405b75ef` passes, not traced through every branch); standing, it eases back to the facing (the
+//! held turn of a unit with `+0x12e0` is not modelled), and the ±45° upper-body twist of `+0x12f0` is not applied.
 
 /// `Default_Stand`, `Default_Run`, `Default_Walk`, `Default_WalkBackwards`, `Default_Sprint`.
 pub const SEQ_STAND: u16 = 150;
@@ -107,8 +115,9 @@ impl Motion {
         matches!(self, Motion::Jump | Motion::DoubleJump | Motion::Fall)
     }
 
-    /// The motion of a unit with state flags `state` whose move, in its frame, is `m_x` right and `m_z` ahead.
-    pub fn of(state: u32, speeds: &[f32; 6], m_x: f32, m_z: f32) -> Motion {
+    /// The motion of a unit with state flags `state` whose move, in its body's frame, is `m_x` right and `m_z`
+    /// ahead; `strafe` is [`body_turn`]'s.
+    pub fn of(state: u32, speeds: &[f32; 6], m_x: f32, m_z: f32, strafe: Option<bool>) -> Motion {
         if state & 0x800 != 0 {
             return Motion::DoubleJump;
         }
@@ -123,10 +132,7 @@ impl Motion {
         }
         match gear(speeds, m_x, m_z) {
             GEAR_IDLE => Motion::Idle,
-            g => {
-                let strafe = (m_x.abs() > m_z.abs()).then_some(m_x > 0.0);
-                Motion::Move { gear: g, strafe }
-            }
+            g => Motion::Move { gear: g, strafe },
         }
     }
 
@@ -150,6 +156,37 @@ impl Motion {
             }
         }
     }
+}
+
+/// Below this squared speed a move has no direction (`DAT_140c4a548`). PROVISIONAL: the value is not read.
+const STILL_SQ: f32 = 1e-6;
+
+/// How far the body turns from the facing (radians, positive to the left) for a move of `m_x` right and `m_z` ahead
+/// in the facing's frame, and whether it strafes (`Some(true)` to the right); `can_strafe` is a model with both
+/// strafes (`FUN_1405b5070`, `0x1405b7200..0x1405b7340`).
+pub fn body_turn(m_x: f32, m_z: f32, can_strafe: bool) -> (f32, Option<bool>) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let len_sq = m_x * m_x + m_z * m_z;
+    if len_sq <= STILL_SQ {
+        return (0.0, None);
+    }
+    let wrap = |a: f32| (a + PI).rem_euclid(std::f32::consts::TAU) - PI;
+    let mut turn = (-m_x).atan2(m_z);
+    // Moving more than 120° from the facing, the body backs along the move.
+    if m_z <= -0.5 * len_sq.sqrt() {
+        turn = wrap(turn + PI);
+    }
+    // Ahead by more than half the sideways move: no strafe.
+    if !can_strafe || m_z > 0.5 * m_x.abs() {
+        return (turn, None);
+    }
+    if m_x > 1e-5 && m_x > -2.0 * m_z {
+        return (wrap(turn + FRAC_PI_2), Some(true));
+    }
+    if -m_x > 1e-5 && -m_x > -2.0 * m_z {
+        return (wrap(turn - FRAC_PI_2), Some(false));
+    }
+    (turn, None)
 }
 
 /// The one-shot played going from `from` to `to`, and whether it plays again over a loop already playing (the
@@ -206,11 +243,11 @@ mod tests {
     #[test]
     fn jumps_and_landings_play_their_one_shots() {
         let s = gear_speeds(PLAYER_LAND_SPEEDS.0, PLAYER_LAND_SPEEDS.1);
-        let run = Motion::of(0x102, &s, 0.0, 8.0);
+        let run = Motion::of(0x102, &s, 0.0, 8.0, None);
         assert_eq!(run, Motion::Move { gear: 4, strafe: None });
-        assert_eq!(Motion::of(0x854, &s, 0.0, 8.0), Motion::DoubleJump);
-        assert_eq!(Motion::of(0x54, &s, 0.0, 8.0), Motion::Jump);
-        assert_eq!(Motion::of(0x100, &s, 0.0, 0.0), Motion::Idle);
+        assert_eq!(Motion::of(0x854, &s, 0.0, 8.0, None), Motion::DoubleJump);
+        assert_eq!(Motion::of(0x54, &s, 0.0, 8.0, None), Motion::Jump);
+        assert_eq!(Motion::of(0x100, &s, 0.0, 0.0, None), Motion::Idle);
         assert_eq!(one_shot(Motion::Idle, run, false), Some((SEQ_RUN_START, false)));
         assert_eq!(one_shot(run, Motion::Jump, false), Some((SEQ_JUMP_START, false)));
         assert_eq!(one_shot(Motion::Jump, Motion::DoubleJump, false), Some((SEQ_DOUBLE_JUMP_START, true)));
@@ -218,6 +255,26 @@ mod tests {
         assert_eq!(one_shot(Motion::Jump, Motion::Idle, false), Some((SEQ_JUMP_LAND, false)));
         assert_eq!(one_shot(Motion::Jump, Motion::Idle, true), None);
         assert_eq!(one_shot(run, Motion::Idle, false), None);
-        assert_eq!(Motion::of(0x102, &s, -8.0, 1.0).sequences(), [SEQ_STRAFE_LEFT, SEQ_RUN]);
+        assert_eq!(Motion::of(0x102, &s, 0.0, 8.0, Some(false)).sequences(), [SEQ_STRAFE_LEFT, SEQ_RUN]);
+    }
+
+    #[test]
+    fn diagonals_turn_the_body_and_sideways_strafes() {
+        use std::f32::consts::{FRAC_PI_4, PI};
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        // Forward and right at 45°: no strafe, the body turned right (negative) by 45°.
+        let (turn, strafe) = body_turn(5.0, 5.0, true);
+        assert!(near(turn, -FRAC_PI_4) && strafe.is_none(), "{turn} {strafe:?}");
+        // Backward and left at 45° (135° from the facing): the body backs along it, turned right by 45°.
+        let (turn, strafe) = body_turn(-5.0, -5.0, true);
+        assert!(near(turn, -FRAC_PI_4) && strafe.is_none(), "{turn} {strafe:?}");
+        // Sideways and a little forward: a strafe, the body turned by the deviation.
+        let (turn, strafe) = body_turn(8.0, 2.0, true);
+        assert!(near(turn, (2.0f32).atan2(8.0)) && strafe == Some(true), "{turn} {strafe:?}");
+        let (turn, strafe) = body_turn(-8.0, 0.0, true);
+        assert!(near(turn, 0.0) && strafe == Some(false), "{turn} {strafe:?}");
+        // A model with no strafes faces the move.
+        assert!(near(body_turn(-8.0, 0.0, false).0, PI / 2.0));
+        assert_eq!(body_turn(0.0, 0.0, true), (0.0, None));
     }
 }

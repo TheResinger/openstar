@@ -52,7 +52,11 @@ use openstar_net::NetEvent;
 use openstar_protocol::wire::{AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody};
 use openstar_vfs::FileSystem;
 
-use crate::unit_track::{ease_yaw, ClockFit, PositionTrack};
+use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
+
+/// Halvings a second of the body's turn toward its move (`FUN_1405b5070`'s `exp(−dt · ln 2 · 4)`). PROVISIONAL: the
+/// register passed at `0x1405b75ef` was traced only on the land path.
+const BODY_TURN_RATE: f32 = 4.0;
 
 use crate::costume::{self, Appearance, Costume, Visual};
 
@@ -270,6 +274,8 @@ struct Entity {
     clock: ClockFit,
     track: PositionTrack,
     yaw_target: f32,
+    /// How far the body is turned from the facing toward its move (unit `+0x12c8`, positive to the left).
+    body_turn: f32,
     /// The last `SetState` (unit `+0x1070`) and `SetMove` (world, m/s), and the track's own speed for a unit that
     /// sends no state.
     state: Option<u32>,
@@ -392,7 +398,8 @@ impl Entities {
             let before = e.position;
             e.advance(now, dt.max(0.0));
             let speeds = speeds.and_then(|s| s.get(&e.display_id)).copied().unwrap_or(locomotion::PLAYER_LAND_SPEEDS);
-            e.set_motion(e.motion(speeds));
+            let motion = e.motion(speeds, dt.max(0.0));
+            e.set_motion(motion);
             if let (true, Some(b), Some(p)) = (shown, before, e.position) {
                 if b != p {
                     log::debug!(target: "entities::shown", "unit {unit} now {now} at ({:.2},{:.2},{:.2}) step {:.3}",
@@ -425,6 +432,7 @@ impl Entities {
                             }
                             EntityCommandBody::SetPosition(p) => format!("pos ({:.2},{:.2},{:.2}) b{}", p.x, p.y, p.z, p.blend as u8),
                             EntityCommandBody::SetState(v) => format!("state {:#x}", v.value),
+                            EntityCommandBody::SetRotation(r) => format!("rot {:.3}", r.x),
                             EntityCommandBody::SetMove(m) => format!("move ({:.1},{:.1})", m.value.x.to_f32(), m.value.z.to_f32()),
                             b => b.name().to_string(),
                         }).collect();
@@ -546,7 +554,7 @@ impl Entities {
                 };
                 let world = Mat4::from_scale_rotation_translation(
                     Vec3::splat(scale.max(0.001)),
-                    Quat::from_rotation_y(e.yaw + std::f32::consts::PI),
+                    Quat::from_rotation_y(e.yaw + e.body_turn + std::f32::consts::PI),
                     position,
                 );
                 Some(UnitPlacement {
@@ -662,8 +670,9 @@ impl Entity {
         }
     }
 
-    /// What the unit's legs are doing (`spec/rules/locomotion.md` §4–5), at land speeds `(walk, run)`.
-    fn motion(&self, (walk, run): (f32, f32)) -> Motion {
+    /// What the unit's legs are doing (`spec/rules/locomotion.md` §4–5), at land speeds `(walk, run)`, turning its
+    /// body toward the move over the `dt` seconds since the last frame.
+    fn motion(&mut self, (walk, run): (f32, f32), dt: f32) -> Motion {
         let (state, moving_to) = match self.state {
             Some(state) => (state, self.moving_to),
             // PROVISIONAL: no state yet, as from the `*Defaults` commands: moving while the track moves.
@@ -672,10 +681,19 @@ impl Entity {
         };
         // The move in the unit's frame: +x to its right, +z ahead (yaw 0 faces −z). The frame is the facing the
         // unit was sent, not the eased one shown, which lags a turn and would make a run look like a strafe.
-        let (sy, cy) = self.yaw_target.sin_cos();
-        let ahead = moving_to.dot(Vec3::new(-sy, 0.0, -cy));
-        let right = moving_to.dot(Vec3::new(cy, 0.0, -sy));
-        Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead)
+        let frame = |yaw: f32| {
+            let (sy, cy) = yaw.sin_cos();
+            (moving_to.dot(Vec3::new(cy, 0.0, -sy)), moving_to.dot(Vec3::new(-sy, 0.0, -cy)))
+        };
+        let (right, ahead) = frame(self.yaw_target);
+        // `FUN_1405b5070`: the body turns toward the move unless it strafes; standing, it turns back. Every figure
+        // drawn has both strafes (`+0x12e8`).
+        let moving = state & 0x2 != 0;
+        let (turn, strafe) = if moving { locomotion::body_turn(right, ahead, true) } else { (0.0, None) };
+        self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
+        // The gear comes from the move in the body's frame, so a diagonal runs forward.
+        let (right, ahead) = frame(self.yaw_target + turn);
+        Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead, strafe)
     }
 
     /// Move on to `next`, noting the one-shot the change plays for this frame.

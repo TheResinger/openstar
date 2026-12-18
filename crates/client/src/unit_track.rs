@@ -174,9 +174,14 @@ impl PositionTrack {
 
 /// The facing eased toward `target` over `dt` seconds at the track's rate, the short way round.
 pub fn ease_yaw(shown: f32, target: f32, dt: f32) -> f32 {
+    ease_angle(shown, target, dt, EASE_RATE)
+}
+
+/// Turns angle `shown` toward `target` the short way, `rate` halvings of the gap a second.
+pub fn ease_angle(shown: f32, target: f32, dt: f32, rate: f32) -> f32 {
     let tau = std::f32::consts::TAU;
     let diff = (target - shown + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
-    let ease = (-dt * EASE_RATE * std::f32::consts::LN_2).exp();
+    let ease = (-dt * rate * std::f32::consts::LN_2).exp();
     target - diff * ease
 }
 
