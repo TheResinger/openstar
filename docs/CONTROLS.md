@@ -38,6 +38,8 @@ The chain from a physical key to an input action follows the client and uses the
        of 32 m/s², and waits half an air time from the last jump. The figure plays the jump start, loop and land.
      - A second Jump within 1.35 air times of the first jumps again, once: a quarter of the speed still rising plus
        the launch, or the launch alone when falling. The figure plays `Default_DoubleJump_Start` (5472).
+     - In the air the figure keeps its velocity: the move steers it and ramps it up, and a light drag (0.25 /s)
+       slows it. Steered in the air, the figure turns to the camera's facing.
    - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
      ([interface.rs](../crates/lua/src/interface.rs)). The scene is still drawn.
 6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It

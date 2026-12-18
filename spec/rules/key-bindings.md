@@ -371,6 +371,22 @@ flags into a move `[code]`:
     `max(vy, min(vy, vy / 4) + [+0x74])`. **PROVISIONAL**: `+0x74` is taken as the jump's launch speed. So on foot a
     second press within 1.35 air times of the jump jumps again, once.
   - In water (mode 1) a jump out of it adds the velocity directly and sets `+0xa0`, clearing `+0xb0`.
+- **Facing.** While the unit moves (or turns with the mouse), its facing (`local_428`, from unit `+0x12c0`) is set
+  to the camera's yaw (camera `world + 0x71a0`, `+0x34`), on the ground and in the air, unless `camera.reorient`
+  (`0x140c44700`) is set with `world + 0x722c`. The move is then turned by that facing.
+- **The controller's inputs.** The physics controller is the object `FUN_1407b6140` makes (vtable `0x140b795f0`,
+  stepped by `vt + 0x28`, `FUN_1407ba850`); `vt + 0x18` returns its state at `+0x20` (the offsets above are
+  relative to it) and `vt + 0x20` its parameters at `+0xe0`. `FUN_1403a25c0` fills the parameters: a target
+  velocity (water current, else 0) at `+0xe0`, gravity at `+0xf0`, and the control value at `+0x118`. That is
+  the object at `0x140c44860` on land (static 0.25, clamped to 0..2), `0x140c44920` in a vehicle, blending toward
+  `0x140c448d0` (3.0) in water. `+0x11c` is that value over unit `+0xb64`.
+- **In the air** (`FUN_1407ba940`, controller `+0xa8` set when no ground is found) the acceleration is
+  `(target − v) * k + gravity`, with `k` the control value, blended toward `+0x11c` as the velocity points along
+  gravity and clamped to 10 (`DAT_140c54a08`). For each horizontal axis with a move `m` (|m| > 1e-5) it adds
+  `2 m clamp(1 − v / m, 0, 1)`. So the velocity is kept through the jump and the move steers it, ramping up. With
+  `k` 0.25 a held move levels off at `m / 1.125` (7.1 m/s for a run). Within half a second of leaving the ground
+  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well. On
+  the ground the move is reached at `(m − v) * 10`.
 - **Sprint.** `player.moveSpeed` 1 has `FUN_1403980a0` cast the sprint spell (`FUN_1403982a0(world, 0)`), with
   state 1 while the player rides a unit of kind 7.
 

@@ -114,6 +114,9 @@ const SEQ_JUMP_LOOP: u16 = 167; // Default_JumpLoop
 const SEQ_JUMP_LAND: u16 = 159; // Default_JumpLand
 const SEQ_JUMP_LAND_RUN: u16 = 266; // Default_JumpLand_Run
 const SEQ_DOUBLE_JUMP_START: u16 = 5472; // Default_DoubleJump_Start, falling back to 166
+/// The movement controller's drag, the control value it is given on land (`FUN_1403a25c0` from the object at
+/// `0x140c44860`, a static 0.25 clamped to 0..2): the velocity eases toward the (still) air at this rate.
+const AIR_DRAG: f32 = 0.25;
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
 /// Played once when the figure starts running from standing, before the
@@ -328,6 +331,8 @@ pub struct WorldSession {
     double_jumped: bool,
     /// The double jump's start to play over the jump loop.
     replay_jump_start: bool,
+    /// The figure's horizontal velocity: the move itself on the ground, carried and steered in the air.
+    velocity: Vec3,
 
     unit: Option<u32>,
     control: bool,
@@ -424,6 +429,7 @@ impl WorldSession {
             jumping: false,
             double_jumped: false,
             replay_jump_start: false,
+            velocity: Vec3::ZERO,
             unit: None,
             control: false,
             interval: DEFAULT_INTERVAL,
@@ -754,11 +760,30 @@ impl WorldSession {
         }
         // Hold still while the ground under us is not loaded, or we would
         // fall through it.
+        // On the ground the figure moves as it is steered. In the air it keeps its velocity and the move only
+        // steers it, ramping up (`air_velocity`); the drag slows the fall and the rise as well.
         let was_grounded = self.body.grounded;
+        let target = dir * speed;
+        if was_grounded {
+            self.velocity = target;
+        } else {
+            self.velocity = air_velocity(self.velocity, target, dt);
+            self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
+        }
         if self.height_at(self.body.position.x, self.body.position.z).is_some() {
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
-            self.mover.advance(&mut self.body, dir * speed * dt, dt, &triangles);
+            let before = self.body.position;
+            self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
             self.position = self.body.position;
+            // A wall the figure meets in the air takes the speed it stops.
+            if !self.body.grounded && dt > 0.0 {
+                let moved = (self.body.position - before) / dt;
+                for (v, m) in [(&mut self.velocity.x, moved.x), (&mut self.velocity.z, moved.z)] {
+                    if v.abs() > m.abs() {
+                        *v = m;
+                    }
+                }
+            }
         }
         if self.body.grounded && !was_grounded {
             self.jumping = false;
@@ -768,6 +793,11 @@ impl WorldSession {
         // **PROVISIONAL**: the client plays the jump loop whenever its unit is
         // airborne (state 0x40); our mover's brief drops would flicker it.
         if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
+            // Steered in the air, the figure turns to the camera's facing: the client sets the unit's facing to
+            // the camera's yaw (camera `+0x34`) whenever it moves (`FUN_1403a25c0`, unless `camera.reorient`).
+            if ahead != 0 || side != 0 {
+                self.yaw = self.cam_yaw;
+            }
             return Motion::Jump;
         }
         if ahead == 0 && side == 0 {
@@ -878,6 +908,19 @@ fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
     (4.0 * h / airtime, airtime)
 }
 
+/// One step of the horizontal velocity `v` in the air toward the move `target` (`FUN_1407ba940`, airborne):
+/// along each world axis the drag pulls it toward rest and the move adds twice its own speed per second, less as
+/// `v` nears it (`2 m clamp(1 - v/m, 0, 1)`), so a jump keeps its run-up and a move from a standing jump ramps up
+/// over about half a second. **PROVISIONAL**: the controller's drag toward the falling direction
+/// (`+0x11c`, the control value over unit `+0xb64`) and the ground's own ramp (`(m - v) * 10`) are not modelled.
+fn air_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
+    let axis = |v: f32, m: f32| {
+        let steer = if m.abs() > 1e-5 { 2.0 * m * (1.0 - v / m).clamp(0.0, 1.0) } else { 0.0 };
+        v + (steer - AIR_DRAG * v) * dt
+    };
+    Vec3::new(axis(v.x, target.x), v.y, axis(v.z, target.z))
+}
+
 /// The upward speed after a double jump from `vy` (`FUN_1403a25c0`): a quarter of the speed still rising plus the
 /// launch, or the launch alone when falling, and never less than `vy`. **PROVISIONAL**: the added speed is the
 /// controller's `+0x74`, taken as the ground jump's launch; the other form for a controller whose `+0xa4` is set
@@ -942,6 +985,23 @@ mod tests {
         assert!((double_jump_speed(0.5 * v, v) - 1.125 * v).abs() < 1e-5);
         assert_eq!(double_jump_speed(-3.0 * v, v), v);
         assert_eq!(double_jump_speed(0.0, v), v);
+    }
+
+    #[test]
+    fn air_velocity_ramps_toward_the_move_and_keeps_momentum() {
+        let target = Vec3::new(8.0, 0.0, 0.0);
+        let mut v = Vec3::ZERO;
+        for _ in 0..30 {
+            v = air_velocity(v, target, 1.0 / 60.0);
+        }
+        // Half a second in: on its way, short of the move's speed.
+        assert!(v.x > 4.0 && v.x < 8.0, "{v}");
+        // No move: the run-up is kept, only the drag slows it.
+        let kept = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::ZERO, 0.1);
+        assert!((kept.x - 7.8).abs() < 1e-4);
+        // Steering against the motion brakes it at twice the move's speed.
+        let back = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::new(-8.0, 0.0, 0.0), 0.1);
+        assert!((back.x - (8.0 - 1.6 - 0.2)).abs() < 1e-4);
     }
 
     #[test]
