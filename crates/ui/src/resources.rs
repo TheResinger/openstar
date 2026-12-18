@@ -123,7 +123,15 @@ fn load_sheet_file(sprites: &mut SpriteLibrary, files: &dyn UiFiles, path: &str,
         .trim_end_matches(".xml")
         .trim_end_matches(".XML");
     match files.read(path).map(|b| sprites.load_sheet(sheet, &text(&b), colors)) {
-        Some(Ok(_)) => {}
+        Some(Ok(loaded)) => {
+            for folder in &loaded.folders {
+                let listed = files.list(&folder.path);
+                let n = sprites.add_folder(sheet, folder, listed.iter().map(String::as_str));
+                if n == 0 {
+                    log::debug!(target: "ui", "sprite folder {} ({}) has no textures", folder.name, folder.path);
+                }
+            }
+        }
         Some(Err(e)) => log::warn!(target: "ui", "sprite sheet {path}: {e}"),
         None => log::warn!(target: "ui", "sprite sheet {path} missing"),
     }
