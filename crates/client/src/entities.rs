@@ -15,8 +15,10 @@
 //! - Each unit's legs follow its `SetState` and `SetMove`: with the moving bit (0x2) its move, turned into the
 //!   unit's frame, picks a gear at its display's land speeds (`Creature2DisplayInfo.walkLand` / `runLand`, a
 //!   player's 3 and 8 m/s) and the gear a sequence ([`openstar_rules::locomotion`]); airborne (0x4) it plays the
-//!   jump loop. **PROVISIONAL**: a unit that has sent no `SetState` (the `*Defaults` commands derive it from the
-//!   track) takes its track's speed as its move; the client's jump, land and start states are not run.
+//!   jump loop. A change of motion plays the client's one-shot first (take-off, double jump, landing, start), and
+//!   the figure blends between sequences through `ModelSequenceTransition.tbl` and back to standing over
+//!   `GameFormula` 270 (`locomotion::one_shot`). **PROVISIONAL**: a unit that has sent no `SetState` (the
+//!   `*Defaults` commands derive it from the track) takes its track's speed as its move.
 //!
 //! - A display row with no `assetPath` (dressed NPCs), or no display at all with a race (players), is a humanoid:
 //!   the `Race.tbl` rig of its race and sex (the row's `raceId` / `sex`, else the unit's own from the 0x0262
@@ -44,7 +46,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
-use openstar_lua::openstar_rules::locomotion;
+use openstar_lua::openstar_rules::locomotion::{self, Motion};
 use openstar_lua::registered_creature_id;
 use openstar_net::NetEvent;
 use openstar_protocol::wire::{AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody};
@@ -110,10 +112,14 @@ pub struct UnitPlacement {
     pub world: Mat4,
     /// The sequences to play, the first the model carries (each before its own `FallBackID`s).
     pub sequences: Vec<u16>,
+    /// A one-shot to play first, raised by the change of motion this frame, and whether it plays again over the
+    /// loop already playing.
+    pub one_shot: Option<(u16, bool)>,
+    /// Back to standing: the stand blends in over `GameFormula` 270's time.
+    pub standing: bool,
 }
 
-/// `Default_JumpLoop`.
-const SEQ_JUMP_LOOP: u16 = 167;
+
 
 impl DisplayTables {
     pub fn load(fs: &FileSystem) -> DisplayTables {
@@ -271,6 +277,9 @@ struct Entity {
     track_velocity: Vec3,
     /// State, move and rotation commands waiting for their time on the client's clock, oldest first.
     pending: VecDeque<(u32, Change)>,
+    /// What its legs are doing, and the one-shot the last change of it raised (for one frame).
+    motion: Motion,
+    one_shot: Option<(u16, bool)>,
 }
 
 /// A command that takes effect at its time (the client keeps each on its own channel's track).
@@ -378,9 +387,12 @@ impl Entities {
         let dt = now.wrapping_sub(self.ticked) as i32 as f32 * 0.001;
         self.ticked = now;
         let shown = log::log_enabled!(target: "entities::shown", log::Level::Debug);
+        let speeds = self.tables.as_ref().map(|t| &t.land_speeds);
         for (unit, e) in self.units.iter_mut() {
             let before = e.position;
             e.advance(now, dt.max(0.0));
+            let speeds = speeds.and_then(|s| s.get(&e.display_id)).copied().unwrap_or(locomotion::PLAYER_LAND_SPEEDS);
+            e.set_motion(e.motion(speeds));
             if let (true, Some(b), Some(p)) = (shown, before, e.position) {
                 if b != p {
                     log::debug!(target: "entities::shown", "unit {unit} now {now} at ({:.2},{:.2},{:.2}) step {:.3}",
@@ -537,8 +549,14 @@ impl Entities {
                     Quat::from_rotation_y(e.yaw + std::f32::consts::PI),
                     position,
                 );
-                let speeds = tables.land_speeds.get(&e.display_id).copied().unwrap_or(locomotion::PLAYER_LAND_SPEEDS);
-                Some(UnitPlacement { unit, key, world, sequences: e.sequences(speeds) })
+                Some(UnitPlacement {
+                    unit,
+                    key,
+                    world,
+                    sequences: e.motion.sequences(),
+                    one_shot: e.one_shot,
+                    standing: e.motion == Motion::Idle,
+                })
             })
             .collect()
     }
@@ -644,34 +662,29 @@ impl Entity {
         }
     }
 
-    /// The sequences the unit's legs play, best first (`spec/rules/locomotion.md` §4–5).
-    fn sequences(&self, (walk, run): (f32, f32)) -> Vec<u16> {
-        let (moving, airborne, moving_to) = match self.state {
-            Some(state) => (state & 0x2 != 0, state & 0x4 != 0, self.moving_to),
-            None => (self.track_velocity.length_squared() > 1e-4, false, self.track_velocity),
+    /// What the unit's legs are doing (`spec/rules/locomotion.md` §4–5), at land speeds `(walk, run)`.
+    fn motion(&self, (walk, run): (f32, f32)) -> Motion {
+        let (state, moving_to) = match self.state {
+            Some(state) => (state, self.moving_to),
+            // PROVISIONAL: no state yet, as from the `*Defaults` commands: moving while the track moves.
+            None if self.track_velocity.length_squared() > 1e-4 => (0x102, self.track_velocity),
+            None => (0x101, Vec3::ZERO),
         };
-        if airborne {
-            return vec![SEQ_JUMP_LOOP, locomotion::SEQ_STAND];
-        }
-        if !moving {
-            return vec![locomotion::SEQ_STAND];
-        }
         // The move in the unit's frame: +x to its right, +z ahead (yaw 0 faces −z).
         let (sy, cy) = self.yaw.sin_cos();
         let ahead = moving_to.dot(Vec3::new(-sy, 0.0, -cy));
         let right = moving_to.dot(Vec3::new(cy, 0.0, -sy));
-        let gear = locomotion::gear(&locomotion::gear_speeds(walk, run), right, ahead);
-        let mut out = Vec::new();
-        if gear != locomotion::GEAR_IDLE && right.abs() > ahead.abs() {
-            out.push(if right < 0.0 { locomotion::SEQ_STRAFE_LEFT } else { locomotion::SEQ_STRAFE_RIGHT });
+        Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead)
+    }
+
+    /// Move on to `next`, noting the one-shot the change plays for this frame.
+    fn set_motion(&mut self, next: Motion) {
+        self.one_shot = None;
+        if next != self.motion {
+            let pitch_3d = self.state.is_some_and(|s| s & 0x80 != 0);
+            self.one_shot = locomotion::one_shot(self.motion, next, pitch_3d);
+            self.motion = next;
         }
-        let sequence = locomotion::gear_sequence(gear);
-        out.push(sequence);
-        // A model without the backward walk walks forward (`unit + 0x12fc`).
-        if sequence == locomotion::SEQ_WALK_BACKWARDS {
-            out.push(locomotion::SEQ_WALK);
-        }
-        out
     }
 
     /// Move along the track to client time `now`, `dt` seconds after the last frame.
@@ -823,23 +836,28 @@ mod tests {
         assert_eq!(e.placements()[0].sequences, [150]);
         // Facing yaw 0.5; a move at 8 m/s straight ahead, then 3 m/s back, then to its left.
         let (sy, cy) = 0.5f32.sin_cos();
-        let mut send = |state: u32, m: Vec3| {
+        let mut send = |state: u32, m: Vec3, one_shot: Option<(u16, bool)>| {
             let half = HalfVector3 { x: F16::from_f32(m.x), y: F16::from_f32(m.y), z: F16::from_f32(m.z) };
             let commands = vec![
                 EntityCommand { body: EntityCommandBody::SetState(CommandU32 { value: state }) },
                 EntityCommand { body: EntityCommandBody::SetMove(CommandHalfVector { value: half, blend: true }) },
             ];
             e.on_net_event(&NetEvent::EntityCommand(UnitCommands { unit_id: 7, commands, ..Default::default() }));
-            e.placements()[0].sequences.clone()
+            e.tick();
+            let p = &e.placements()[0];
+            assert_eq!(p.one_shot, one_shot);
+            p.sequences.clone()
         };
         let ahead = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
-        assert_eq!(send(0x102, ahead * 8.0), [152]);
-        assert_eq!(send(0x102, ahead * 3.0), [153]);
-        assert_eq!(send(0x102, ahead * -3.0), [154, 153]);
-        assert_eq!(send(0x102, right * -8.0), [7544, 152]);
-        assert_eq!(send(0x146, ahead * 8.0), [167, 150]);
-        assert_eq!(send(0x101, Vec3::ZERO), [150]);
+        // Moving off from standing plays the run's start, a jump its start and the landing its land.
+        assert_eq!(send(0x102, ahead * 8.0, Some((1589, false))), [152]);
+        assert_eq!(send(0x102, ahead * 3.0, None), [153]);
+        assert_eq!(send(0x102, ahead * -3.0, None), [154, 153]);
+        assert_eq!(send(0x102, right * -8.0, None), [7544, 152]);
+        assert_eq!(send(0x146, ahead * 8.0, Some((166, false))), [167, 150]);
+        assert_eq!(send(0x946, ahead * 8.0, Some((5472, true))), [167, 150]);
+        assert_eq!(send(0x101, Vec3::ZERO, Some((159, false))), [150]);
     }
 
     #[test]

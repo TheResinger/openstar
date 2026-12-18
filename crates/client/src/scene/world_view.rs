@@ -65,6 +65,8 @@ pub(super) struct WorldView {
     poses: HashMap<u32, UnitPose>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
+    /// `ModelSequenceTransition.tbl`, for the units' moves between sequences.
+    transitions: HashMap<(u16, u16), u16>,
 }
 
 /// A unit to draw: its model or figure key (in `models` or `characters`),
@@ -76,6 +78,12 @@ pub struct UnitDraw {
     pub key: String,
     pub world: Mat4,
     pub sequences: Vec<u16>,
+    /// A one-shot to play before them, the first the model carries (empty: none), and whether it plays again
+    /// over the loop already playing (a double jump's start).
+    pub one_shot: Vec<u16>,
+    pub replay: bool,
+    /// The blend (ms) the target fades in over, instead of its own.
+    pub blend_ms: Option<f32>,
 }
 
 /// A skin buffer of a unit's own, and its set 1.
@@ -100,6 +108,9 @@ struct UnitPose {
     pieces: Vec<Option<SkinCopy>>,
     state: AnimState,
     sequences: Vec<u16>,
+    blend_ms: Option<f32>,
+    /// A one-shot asked for and not played yet, and whether it replays.
+    one_shot: Option<(Vec<u16>, bool)>,
 }
 
 /// `Default_Stand`, the idle the world's costumed figures loop.
@@ -128,6 +139,8 @@ fn new_pose(
         pieces: Vec::new(),
         state: anim.state(),
         sequences: Vec::new(),
+        blend_ms: None,
+        one_shot: None,
     };
     let copy = |count: usize| -> Result<SkinCopy> {
         let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
@@ -234,6 +247,7 @@ impl Scene {
             characters: HashMap::new(),
             poses: HashMap::new(),
             retired: Vec::new(),
+            transitions: HashMap::new(),
         });
         Ok(())
     }
@@ -306,9 +320,13 @@ impl Scene {
     /// The other units to draw this frame (see [`UnitDraw`]). A unit whose
     /// model has not arrived yet is skipped. Each humanoid unit gets its own
     /// pose of its figure, so it plays its own sequences.
-    pub fn set_world_units(&mut self, units: Vec<UnitDraw>) {
+    /// `transitions` is `ModelSequenceTransition.tbl` (from, to → transition), read once per world.
+    pub fn set_world_units(&mut self, units: Vec<UnitDraw>, transitions: &HashMap<(u16, u16), u16>) {
         let (device, allocator, layout) = (&self.device, &self.allocator, self.skin_set_layout);
         let Some(w) = &mut self.world else { return };
+        if w.transitions.is_empty() && !transitions.is_empty() {
+            w.transitions = transitions.clone();
+        }
         // Free the poses no frame in flight reads any more.
         for (left, pose) in std::mem::take(&mut w.retired) {
             if left <= 1 {
@@ -339,6 +357,10 @@ impl Scene {
             }
             if let Some(pose) = w.poses.get_mut(&u.unit) {
                 pose.sequences.clone_from(&u.sequences);
+                pose.blend_ms = u.blend_ms;
+                if !u.one_shot.is_empty() {
+                    pose.one_shot = Some((u.one_shot.clone(), u.replay));
+                }
             }
         }
         let gone: Vec<u32> = w.poses.keys().copied().filter(|u| !seen.contains(u)).collect();
@@ -694,12 +716,20 @@ impl WorldView {
             write_character_pose(c, &body_skin, slot);
         }
         // Each unit's own pose: its play state swapped into its figure's animator for the play, advance and pose.
-        let no_transitions = HashMap::new();
+        // A one-shot plays first (its transition row, if any, before it), or again over the loop for a replay.
         for pose in self.poses.values_mut() {
             let Some(c) = self.characters.get_mut(&pose.key) else { continue };
             let Some(anim) = &mut c.animator else { continue };
             anim.swap_state(&mut pose.state);
-            anim.play(&pose.sequences, elapsed_ms, &no_transitions, None, None);
+            match pose.one_shot.take() {
+                Some((one_shot, true)) => {
+                    anim.interject(&one_shot, &pose.sequences, elapsed_ms);
+                }
+                one_shot => {
+                    let lead_in = one_shot.and_then(|(ids, _)| ids.into_iter().find(|&id| anim.sequence(id).is_some()));
+                    anim.play(&pose.sequences, elapsed_ms, &self.transitions, lead_in, pose.blend_ms);
+                }
+            }
             anim.advance(elapsed_ms);
             let body_skin = anim.pose(elapsed_ms);
             anim.swap_state(&mut pose.state);

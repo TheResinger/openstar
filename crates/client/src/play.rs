@@ -592,13 +592,17 @@ impl WorldSession {
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 self.entities.tick();
+                // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let units = self.entities.placements().into_iter().map(|p| UnitDraw {
                     unit: p.unit,
                     key: p.key,
                     world: p.world,
                     sequences: p.sequences.iter().flat_map(|&id| sequence_chain(&self.fallbacks, id)).collect(),
+                    one_shot: p.one_shot.map(|(id, _)| sequence_chain(&self.fallbacks, id)).unwrap_or_default(),
+                    replay: p.one_shot.is_some_and(|(_, replay)| replay),
+                    blend_ms: p.standing.then_some(self.stand_blend_ms).flatten(),
                 });
-                scene.set_world_units(units.collect());
+                scene.set_world_units(units.collect(), &self.transitions);
             }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
