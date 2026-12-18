@@ -1,0 +1,108 @@
+# Controls: from the game's key bindings to what the player does
+
+This document covers how a key or mouse button reaches the game in Openstar today, what the real client does with
+it that we do not yet, and the recommended order to close the gaps. The client's rules are in
+`spec/rules/key-bindings.md`; section numbers below refer to it.
+
+## What works today
+
+The chain from a physical key to an input action follows the client and uses the game's own bindings:
+
+1. **Scan codes.** [scancode.rs](../crates/client/src/scancode.rs) turns winit's physical keys into the scan codes
+   the client's input manager binds (§6.1): `(lParam >> 16) & 0x1ff` of `WM_KEYDOWN`.
+2. **Bindings.** [keybinding.rs](../crates/lua/src/keybinding.rs) loads `UI\InputMap_Base.xml`. Each `<Input>`
+   names an `InputAction.tbl` action, and its `<Key>` entries are the action's binding slots.
+3. **Lookup.** [input_dispatch.rs](../crates/lua/src/input_dispatch.rs) follows the client's press and release
+   lookup (§6.3–6.5) to decide which actions go down and up. It keeps each action's down flag for code that polls
+   it.
+4. **Routing.** [world_input.rs](../crates/client/src/world_input.rs) feeds it:
+   - the keyboard, with auto-repeat dropped;
+   - the mouse buttons;
+   - the wheel, as buttons 5 and 6.
+
+   A press an in-game window used goes no further. A release always does, so whatever went down comes up.
+5. **Actions with an effect:**
+   - The 33 window toggles fire their Apollo events (`input_dispatch::apollo_event`), so the addons open their
+     windows. Examples are `ToggleInventory`, `InvokeOptionsDialog` and `ToggleZoneMap`.
+   - Movement (actions 24–29), mouse turn (32), mouse look (47) and camera zoom (45, 46) are handled in
+     [play.rs](../crates/client/src/play.rs).
+6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It
+   can also switch keysets (`SetCurrInputKeySet`, which sends 0x0571).
+
+## What is missing
+
+### 1. Actions that arrive but do nothing
+
+The world's action listener (`FUN_1404d7a10`, §6.6) handles far more than we do. These actions are dispatched
+today, but nothing acts on them:
+
+| Actions | What the client does | What it needs |
+|---|---|---|
+| 49–96 action bars, 57 gadget, 103–105 stances | casts the slot's ability (`FUN_1404da740`, slot `id − 49`) | `Units::request_cast` already builds the cast request ([ability.rs](../crates/lua/src/ability.rs)). Only headless mode uses it, so the window client still has to call it. |
+| 7 Escape | `FUN_1404d8a90`: closes windows, then the game menu | the order in which Escapable windows close, then the menu |
+| 36 Jump, 38 ToggleSit, 39 ToggleWalk, 40 ToggleAutoRun, 37 Dismount | jump flag (world `+0x75d8`), sit, walk, autorun (`DAT_140c89aa0`), dismount | movement state in `play.rs`, and the matching requests to the server |
+| 109 ToggleInterface | flips `DAT_140c89bb4` | hiding the in-game UI |
+| 9–23 targeting | select, interact, target self or party, tab-targeting (`FUN_1404d9fd0`), assist | a client-side targeting system |
+| double-tapped movement, 154–165 dashes | dodge (`FUN_14039eff0`), after GameFormula 493's `dataint0` (250 ms) hold timer | dodge and dash, following the locomotion spec |
+| 34 VacuumLoot, 35 PathAction, 48 CastObjectiveAbility | loot, the path ability, the objective ability | the matching requests |
+| 168 ChatReply, 169 ChatReWhisper (on release) | reply and re-whisper in chat | the chat input |
+
+The client also drops every action but Escape while `FUN_1405ccde0(world + 0x7198)` reports a modal state. We do
+not model that state yet.
+
+### 2. Saving rebinds
+
+The Keybinding addon saves through a protected confirm button. It calls
+`SetActionData(GameLib.CodeEnumConfirmButtonType.SaveKeyBinding, arKeyBindings)` on its Save buttons. In our window
+bindings `SetActionData` is a logged no-op (`window_methods.rs`), so any rebind is lost.
+
+What this needs:
+
+1. Reverse-engineer what the client does when such a button is pressed. It most likely applies the bindings to the
+   input manager, sends them to the server, and possibly writes the keyset file.
+2. Build the confirm-button path, then the save.
+
+### 3. The player's own bindings
+
+Today everyone gets the defaults from `InputMap_Base.xml`.
+
+- **The server's keysets.** 0x056F carries them, but the generated codec (`InputKeySet`) does not decode its
+  `KeyBindingEntry` records yet. Extend `tools/gen_wire.py` or the spec until it does, then lay them over the base
+  map.
+- **The user's copy.** A copy of the input map under the user's `NCSOFT\WildStar` folder takes the place of the
+  archive's in the client. We don't read it.
+- **The other keyset files.** `InputMap_Default1..3.xml`, `InputMap_Acc_%s.xml` and `InputMap_Char_%s.xml` are not
+  loaded (table at `0x140b0a648`). §5 and the open questions in the spec cover which keyset is current when.
+- **Key names.** Keys the client names through `GetKeyNameTextW` follow the player's keyboard layout. We give the
+  US layout's names (**PROVISIONAL**).
+
+### 4. Mouse context
+
+Every lookup passes context 0. The client sets context bits such as `MouseOverInteractive`, `MouseOverHostile` and
+`AutomaticMouseMode`, and bindings that depend on them let a click on a unit target it or interact with it. This
+needs:
+
+- the client's mouse press and release functions read (`FUN_1407aaf60`, `FUN_1407ab3a0`; an open question in the
+  spec). Today they are taken to work like the keyboard's (**PROVISIONAL**);
+- the `EventType` / context parser of the input map loader;
+- a test of what is under the cursor in the world, to set the bits.
+
+### 5. How movement and the camera feel
+
+- The client's movement handlers only time the held flags (§6.6). What actually moves the player is an open
+  question in the spec. `play.rs` reads the down flags directly, with no autorun, walk or jump.
+- Mouse-look sensitivity, turning speed, inverted mouse and the field of view come from console variables
+  (`player.turningSpeed*`, `camera.invertMouse`, `camera.fovY`, …). So do `input.cascadeModifiers` and
+  `input.doubleClickTime`, which keep their defaults today. They all need the console-variable plumbing the Options
+  screen work describes.
+- The cursor should be hidden and held in place during mouse look.
+
+## Recommended order
+
+1. **Actions whose systems already exist.** Action-bar casting through `Units::request_cast`, Escape,
+   ToggleInterface, autorun, walk and jump. This gives the most playable result for the least work.
+2. **Saving rebinds.** Build the `SaveKeyBinding` confirm button, and decode 0x056F's entries so the bindings
+   round-trip through the server.
+3. **Targeting and mouse context.** This needs a client-side targeting system. Tab-targeting and click-to-target
+   come with it.
+4. **Dodge and dash**, once movement follows the locomotion spec.
