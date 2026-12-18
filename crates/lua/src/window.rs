@@ -190,8 +190,8 @@ pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
 }
 
 /// Each ActionBarButton's frame update (`FUN_1406c7e60`), the part that loads its icon: with a shortcut
-/// (FUN_1406c5440, [`crate::unit::Units::button_shortcut`]) the shortcut refreshes (vtable `+0x30`; for the innate
-/// bar's `GCBar 2`, [`crate::unit::Units::refresh_innate_shortcut`]) and the icon sprite (`+0x708`) is loaded
+/// (FUN_1406c5440, [`crate::unit::Units::button_shortcut`]) the shortcut refreshes (vtable `+0x30`; for a `GCBar`
+/// built-in, [`crate::gc_bar::refresh`]) and the icon sprite (`+0x708`) is loaded
 /// (`FUN_140109710`) from the shortcut's icon name (display `+0x08`); without one it is dropped. Nothing happens
 /// without a window system or for windows of other classes.
 ///
@@ -205,13 +205,13 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         if w.class != "ActionBarButton" {
             return;
         }
-        if let Some(u) = units.as_deref().filter(|_| w.content_type == "GCBar" && w.content_id == 2) {
-            u.refresh_innate_shortcut();
+        if let Some(u) = units.as_deref().filter(|_| w.content_type == "GCBar") {
+            crate::gc_bar::refresh(lua, u, w.content_id);
         }
-        let icon =
-            units.as_deref().and_then(|u| u.button_shortcut(&w.content_type, w.content_id)).map_or("", |(_, i)| i);
+        let icon = units.as_deref().and_then(|u| u.button_shortcut(&w.content_type, w.content_id)).map(|s| s.icon);
+        let icon = icon.unwrap_or_default();
         if w.shortcut_icon != icon {
-            w.shortcut_icon = icon.to_owned();
+            w.shortcut_icon = icon;
         }
     });
 }
@@ -2235,20 +2235,14 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("GetContent", |lua, this, ()| {
         let t = lua.create_table()?;
         let (kind, id) = read(lua, this.0, |w| (w.content_type.clone(), w.content_id))?.unwrap_or_default();
-        let spell = crate::unit::units(lua)
-            .and_then(|u| u.button_shortcut(&kind, id).map(|(s, icon)| (s, icon.to_owned())));
+        let shortcut = crate::unit::units(lua).and_then(|u| u.button_shortcut(&kind, id));
         t.set("strType", (!kind.is_empty()).then_some(kind))?;
         t.set("strText", "")?;
-        match spell {
-            Some((spell4_id, icon)) => {
-                t.set("strIcon", icon)?;
-                t.set("bReady", true)?;
-                t.set("spell", crate::buff::LuaSpell(spell4_id))?;
-            }
-            None => {
-                t.set("strIcon", "")?;
-                t.set("bReady", false)?;
-            }
+        let spell = shortcut.as_ref().and_then(|s| s.spell4_id);
+        t.set("strIcon", shortcut.map(|s| s.icon).unwrap_or_default())?;
+        t.set("bReady", spell.is_some())?;
+        if let Some(spell4_id) = spell {
+            t.set("spell", crate::buff::LuaSpell(spell4_id))?;
         }
         Ok(t)
     });

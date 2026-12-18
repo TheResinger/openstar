@@ -536,9 +536,8 @@ pub struct Units {
     pub(crate) class_innates: HashMap<u32, crate::innate::ClassInnate>,
     /// The innate record's current index (`world + 0x6d90` `+0x30`), [`crate::innate::UNSELECTED`] until 0x019F.
     pub(crate) innate_index: Cell<usize>,
-    /// The `Spell4` id bound to the innate bar's shortcut (`GCBar 2`, `DAT_140c89d90 + 0x114`), 0 for none. The
-    /// shortcut is the world's, so it outlives the innate record (`innate`).
-    pub(crate) innate_shortcut: Cell<u32>,
+    /// The world's built-in shortcuts (`GCBar`, `DAT_140c89d80`), which outlive the player's records (`gc_bar`).
+    pub(crate) gc_bar: RefCell<crate::gc_bar::GcBar>,
     pub(crate) mounts: crate::collectibles::MountData,
     pub(crate) action_slot_prerequisites: Vec<u32>,
     /// The local player's XP and Elder Points (`crate::xp`).
@@ -1030,7 +1029,7 @@ impl Units {
             prerequisite_failures: HashMap::new(),
             class_innates: HashMap::new(),
             innate_index: Cell::new(crate::innate::UNSELECTED),
-            innate_shortcut: Cell::new(0),
+            gc_bar: RefCell::default(),
             mounts: Default::default(),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),

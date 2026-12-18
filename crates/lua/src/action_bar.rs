@@ -261,16 +261,14 @@ impl Units {
     /// the icon its refresh leaves (display `+0x08`), `None` without one.
     ///
     /// - `LASBar` and `ABar`: [`Units::button_shortcut_spell`] and that spell's `Spell4Base.icon` (`FUN_1405c8600`).
-    /// - `GCBar` shows the world's built-in shortcut `content_id` (`DAT_140c89d80[id]`, ids below 36). Of those only
-    ///   the innate bar's (2, `DAT_140c89d90`) is modelled: [`Units::innate_shortcut_icon`].
-    ///
-    /// **PROVISIONAL**: a `GCBar` shortcut with no spell bound is answered as none, as are the other built-ins.
-    pub(crate) fn button_shortcut(&self, content_type: &str, content_id: i32) -> Option<(u32, &str)> {
+    /// - `GCBar` shows the world's built-in shortcut `content_id` (`DAT_140c89d80[id]`, ids below 36), as its last
+    ///   refresh left it ([`Units::gc_bar`]).
+    pub(crate) fn button_shortcut(&self, content_type: &str, content_id: i32) -> Option<crate::gc_bar::Builtin> {
         if content_type == "GCBar" {
-            return if content_id == 2 { self.innate_shortcut_icon() } else { None };
+            return self.gc_bar(content_id);
         }
         let spell4_id = self.button_shortcut_spell(content_type, content_id)?;
-        Some((spell4_id, self.spells.icon(spell4_id)))
+        Some(crate::gc_bar::Builtin { spell4_id: Some(spell4_id), icon: self.spells.icon(spell4_id).to_owned() })
     }
 
     /// The controlled unit's target, 0 for none.

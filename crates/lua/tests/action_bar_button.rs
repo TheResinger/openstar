@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::gc_bar::DEFAULT_ICON;
 use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_wire::{
     ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd, ItemLocation,
@@ -195,16 +196,17 @@ fn the_frame_update_loads_each_buttons_icon() {
     assert_eq!(got["Gadget"], "IconSprites:Icon_Gadget");
     // ABar shows the slot itself.
     assert_eq!(got["Small"], "IconSprites:Icon_Shield");
-    // An ability missing from the ability list has no spell, so no icon; nor does an empty slot or a content type
-    // not modelled.
+    // An ability missing from the ability list has no spell, so no icon; nor does an empty slot.
     assert_eq!(got["Unknown"], "");
     assert_eq!(got["Empty"], "");
-    assert_eq!(got["Innate"], "");
+    // The innate built-in has no spell bound (the player has no class innates) and keeps its default icon.
+    assert_eq!(got["Innate"], DEFAULT_ICON);
 
-    // Without a player the shortcuts go, and the icons with them.
+    // Without a player the action set's shortcuts go, and their icons with them.
     units.set_player(None);
     rt.update(0.0);
-    assert!(icons(&tree).values().all(String::is_empty));
+    let got = icons(&tree);
+    assert!(got.iter().filter(|(k, _)| *k != "Innate").all(|(_, v)| v.is_empty()));
 }
 
 #[test]
@@ -229,8 +231,9 @@ fn the_innate_button_shows_the_stance_listed_as_an_ability() {
         rt.update(0.0);
         icons(&tree)["Innate"].clone()
     };
-    // A class without innates binds nothing.
-    assert_eq!(innate(&rt), "");
+    // A class without innates binds nothing: the built-in keeps its default icon.
+    assert_eq!(innate(&rt), DEFAULT_ICON);
+    assert_eq!(content(&rt, "Innate"), format!("GCBar|{DEFAULT_ICON}||false|-"));
 
     // Before any 0x019F the record's index (4) reads the second passive, which the refresh binds; it is not in
     // the ability list, so its icon is wiped.
