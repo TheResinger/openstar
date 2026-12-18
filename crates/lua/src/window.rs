@@ -853,7 +853,17 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
         }
         for ev in events {
             let extra = ev.args.iter().map(|a| arg_value(lua, a)).collect::<mlua::Result<Vec<_>>>()?;
-            calls += deliver(lua, ev.target, &ev.name, extra)?.0;
+            let (n, out) = deliver(lua, ev.target, &ev.name, extra)?;
+            calls += n;
+            match ev.name.as_str() {
+                "SliderBarChanging" => slider_changing_done(lua, &ev, out)?,
+                // FUN_140161f20, arguments `iiiii>b`: the return is bAllowChange, as for the slider.
+                "GridSelChanging" => {
+                    let ok = out.is_none() || returned_true(&out);
+                    ui.tree.borrow_mut().grid_select_done(ev.target, ok);
+                }
+                _ => {}
+            }
         }
     }
     Ok(calls)
@@ -897,6 +907,24 @@ fn deliver(lua: &Lua, target: WindowId, name: &str, extra: Vec<Value>) -> mlua::
     let label = format!("{name}:{function}");
     let out = h.invoke(lua, addon, &label, Some(&table), &function, &MultiValue::from_vec(args));
     Ok((calls + 1, out))
+}
+
+/// After `SliderBarChanging` (FUN_1401749f0, arguments `ff>b`): the handler's return is `bOkToChange`, true
+/// with no handler; an allowed change is stored and `SliderBarChanged` queued. **PROVISIONAL**: a handler that
+/// returns nothing refuses, as `lua_toboolean(nil)` would (the stock handler returns true).
+fn slider_changing_done(lua: &Lua, ev: &openstar_ui::UiEvent, out: Option<MultiValue>) -> mlua::Result<()> {
+    let ok = match &out {
+        None => true,
+        Some(_) => returned_true(&out),
+    };
+    let num = |i: usize| match ev.args.get(i) {
+        Some(EventArg::Num(n)) => *n,
+        _ => 0.0,
+    };
+    if ok {
+        ui(lua)?.tree.borrow_mut().apply_slider_change(ev.target, num(0), num(1));
+    }
+    Ok(())
 }
 
 // --- drag and drop (`openstar_ui::drag`) ---
@@ -1292,9 +1320,7 @@ fn radio_sel(t: &WindowTree, buttons: &[WindowId]) -> Option<(usize, WindowId)> 
 
 fn radio_set(t: &mut WindowTree, buttons: &[WindowId], sel: Option<WindowId>) {
     for id in buttons {
-        if let Some(b) = t.get_mut(*id).and_then(|w| w.button.as_mut()) {
-            b.checked = Some(*id) == sel;
-        }
+        t.set_checked(*id, Some(*id) == sel);
     }
 }
 
@@ -2102,10 +2128,15 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             }
         })
     });
-    m.add_method("SetCheck", |lua, this, on: bool| {
+    // FUN_140131880: the state, then the attached window shown to match.
+    m.add_method("SetCheck", |lua, this, on: bool| with_tree(lua, |t, _| t.set_checked(this.0, on)));
+    // FUN_140131e90: a different window replaces the attached one; nothing
+    // else changes until the check state is next set.
+    m.add_method("AttachWindow", |lua, this, wnd: Value| {
+        let Some(other) = wnd_arg(&wnd).filter(|o| *o != this.0) else { return Ok(()) };
         write(lua, this.0, |w| {
             if let Some(b) = &mut w.button {
-                b.checked = on;
+                b.attached = Some(other);
             }
         })
     });
@@ -2147,7 +2178,6 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         t.set("bReady", false)?;
         Ok(t)
     });
-    stub(m, "Button", "AttachWindow");
     stub(m, "Button", "SetInnerMargin");
 }
 
@@ -2277,10 +2307,10 @@ fn grid_cell<R>(
     let Some(g) = t.get_mut(id).and_then(|w| w.grid.as_mut()) else { return Ok(None) };
     let cols = g.columns.len().max(col);
     let Some(r) = row.checked_sub(1).and_then(|r| g.rows.get_mut(r)) else { return Ok(None) };
-    if r.len() < cols {
-        r.resize(cols, Default::default());
+    if r.cells.len() < cols {
+        r.cells.resize(cols, Default::default());
     }
-    Ok(col.checked_sub(1).and_then(|c| r.get_mut(c)).map(f))
+    Ok(col.checked_sub(1).and_then(|c| r.cells.get_mut(c)).map(f))
 }
 
 fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
@@ -2293,7 +2323,7 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 let c: &mut openstar_ui::tree::GridCell = &mut cells[0];
                 c.text = text.unwrap_or_default();
                 c.image = image.unwrap_or_default();
-                g.rows.push(cells);
+                g.rows.push(openstar_ui::tree::GridRow::new(cells, g.row_height));
                 Some(g.rows.len())
             })?;
             if let (Some(r), false) = (row, data.is_nil()) {
@@ -2305,7 +2335,8 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("AddCol", |lua, this, (title, width): (Option<String>, Option<f32>)| {
         write(lua, this.0, |w| {
             if let Some(g) = &mut w.grid {
-                g.columns.push((title.unwrap_or_default(), width.unwrap_or(100.0)));
+                let col = openstar_ui::tree::GridColumn::new(title.unwrap_or_default(), width.unwrap_or(100.0));
+                g.columns.push(col);
             }
         })
     });
@@ -2314,8 +2345,7 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             ui(lua)?.cells.borrow_mut().retain(|k, _| k.0 != this.0);
             write(lua, this.0, |w| {
                 if let Some(g) = &mut w.grid {
-                    g.rows.clear();
-                    g.current_row = None;
+                    g.clear_rows();
                     if cols {
                         g.columns.clear();
                     }
@@ -2329,7 +2359,10 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let ui = ui(lua)?;
         let removed = with_tree(lua, |t, _| {
             let g = t.get_mut(this.0)?.grid.as_mut()?;
-            (row >= 1 && row <= g.rows.len()).then(|| g.rows.remove(row - 1))
+            (row >= 1 && row <= g.rows.len()).then(|| {
+                g.row_removed(row - 1);
+                g.rows.remove(row - 1)
+            })
         })?;
         if removed.is_some() {
             let mut cells = ui.cells.borrow_mut();
@@ -2357,21 +2390,21 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     m.add_method("GetColumnWidth", |lua, this, col: usize| {
         Ok(read(lua, this.0, |w| {
-            w.grid.as_ref().and_then(|g| g.columns.get(col.wrapping_sub(1))).map(|c| c.1)
+            w.grid.as_ref().and_then(|g| g.columns.get(col.wrapping_sub(1))).map(|c| c.width)
         })?
         .flatten())
     });
     m.add_method("SetColumnWidth", |lua, this, (col, width): (usize, f32)| {
         write(lua, this.0, |w| {
             if let Some(c) = w.grid.as_mut().and_then(|g| g.columns.get_mut(col.wrapping_sub(1))) {
-                c.1 = width;
+                c.width = width;
             }
         })
     });
     m.add_method("SetColumnText", |lua, this, (col, text): (usize, String)| {
         write(lua, this.0, |w| {
             if let Some(c) = w.grid.as_mut().and_then(|g| g.columns.get_mut(col.wrapping_sub(1))) {
-                c.0 = text;
+                c.title = text;
             }
         })
     });
@@ -2399,7 +2432,28 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })?
         .unwrap_or(false))
     });
-    m.add_method("GetCurrentColumn", |_, _, ()| Ok(1));
+    m.add_method("GetCurrentColumn", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().and_then(|g| g.current_col).map(|c| c + 1))?
+            .flatten())
+    });
+    m.add_method("SetCurrentColumn", |lua, this, col: Option<usize>| {
+        write(lua, this.0, |w| {
+            if let Some(g) = &mut w.grid {
+                g.current_col = col.and_then(|c| c.checked_sub(1)).filter(|c| *c < g.columns.len());
+            }
+        })
+    });
+    m.add_method("EnableRow", |lua, this, (row, on): (usize, Option<bool>)| {
+        write(lua, this.0, |w| {
+            if let Some(r) = w.grid.as_mut().and_then(|g| g.rows.get_mut(row.wrapping_sub(1))) {
+                r.enabled = on.unwrap_or(false);
+            }
+        })
+    });
+    m.add_method("SetCellImageColor", |lua, this, (row, col, color): (usize, usize, Value)| {
+        let c = color_arg(lua, &color);
+        grid_cell(lua, this.0, row, col, |cell| cell.image_color = c).map(|_| ())
+    });
     m.add_method("GetSortColumn", |lua, this, ()| {
         Ok(read(lua, this.0, |w| w.grid.as_ref().and_then(|g| g.sort_column).map(|c| c + 1))?
             .flatten())
@@ -2458,20 +2512,22 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     for name in [
         "DeleteRowsByData",
         "EnableCell",
-        "EnableRow",
         "EnsureCellVisible",
         "SelectCellByData",
         "SetCellIconOverlays",
         "SetCellDoc",
-        "SetCellImageColor",
-        "SetCurrentColumn",
+
         "SetCellBGBase",
         "SetHeaderBGBase",
     ] {
         stub(m, "GridWindow", name);
     }
-    m.add_method("GetFocusRow", |_, _, ()| Ok(Value::Nil));
-    m.add_method("GetFocusColumn", |_, _, ()| Ok(Value::Nil));
+    m.add_method("GetFocusRow", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().and_then(|g| g.focus_row).map(|r| r + 1))?.flatten())
+    });
+    m.add_method("GetFocusColumn", |lua, this, ()| {
+        Ok(read(lua, this.0, |w| w.grid.as_ref().and_then(|g| g.focus_col).map(|c| c + 1))?.flatten())
+    });
 }
 
 fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
@@ -2560,11 +2616,14 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetValue", |lua, this, v: f64| {
         write(lua, this.0, |w| {
             if let Some(s) = &mut w.slider {
-                s.value = v.clamp(s.min.min(s.max), s.max.max(s.min));
+                // FUN_140174900: clamped, then snapped with DiscreteTicks.
+                s.set_value(v);
             }
         })
     });
-    m.add_method("IsThumbDragging", |_, _, ()| Ok(false));
+    m.add_method("IsThumbDragging", |lua, this, ()| {
+        read(lua, this.0, |w| w.slider.as_ref().is_some_and(|s| s.is_thumb_dragging()))
+    });
 }
 
 // --- CashWindow ---

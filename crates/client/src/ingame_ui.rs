@@ -1,10 +1,10 @@
 //! The in-game UI's Lua state, shared by the window client ([`crate::lua_host`]) and the headless client
 //! ([`crate::headless`]): which addon folders it loads and the libraries it registers before them.
 //!
-//! The addon set is every folder directly under `UI` or `UI/Addons` with a `toc.xml` that is not a PreGame,
-//! external-tool or options-screen addon: the folders the client's in-game setup (FUN_140538fd0) lists with
-//! FUN_1401396e0, then the user's own `Addons` folder ([`crate::user_data`]), keeping those `Addons.xml` lets load
-//! (FUN_1401380c0, FUN_140136b00). **PROVISIONAL**: the load order.
+//! The addon set is every folder directly under `UI` or `UI/Addons` with a `toc.xml`: the folders the client's in-game
+//! setup (FUN_140538fd0) lists with FUN_1401396e0, marked Carbine, then the user's own `Addons` folder
+//! ([`crate::user_data`]). `openstar_lua::LuaRuntime::add_addons` decides which of them load from `Addons.xml`, the
+//! player's names and the API version (FUN_140139ae0). **PROVISIONAL**: the order (`UI/Util` first, then by path).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,11 +13,11 @@ use std::time::Instant;
 use openstar_lua::{
     AccountItemLib, ChallengesLib, ChallengesTypeLib, ChatSystemLib, CombatFloaterLib, ContentFinderLib, CostumesLib,
     CostumeLib, AchievementsLib, CharacterTitleLib, ContractsLib, CraftingLib, CreddExchangeLib, CsisLib, CustomerSurveyLib, CustomerSurveyTypeLib, DialogSysLib, EpisodeLib,
-    CommunicatorLib, FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
+    AddonEntry, CommunicatorLib, FriendshipLib, GalacticArchiveArticleLib, GalacticArchiveEntryLib, GameInfo, GameLib, GroupLib, GuildLib,
     GuildTypeLib, HazardsLib, HousingLib, ItemLib, LeaderboardLib, LiveEventsLib, LuaRuntime, MailSystemLib, MarketplaceLib,
     MatchMakingEntryLib, MatchMakingLib, MatchingGameLib, MoneyLib, P2PTradingLib, PathEpisodeLib, PathMissionLib,
     PlayerPathLib, PublicEventLib, PublicEventsLib, QuestCategoryLib, QuestLib, QuestLogLib, RewardTrackLib, RewardTrackTypeLib,
-    SpellLib, StorefrontLib, TooltipLib, UnitLib, Units, ClientRequest,
+    SpellLib, StorefrontLib, TooltipLib, UnitLib, Units, ClientRequest, LoadContext,
 };
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_vfs::FileSystem;
@@ -32,32 +32,18 @@ pub(crate) const INGAME_STRATA: &[&str] = &["DefaultStratum"];
 /// Addon folders loaded before the others (the shared helpers).
 const BASE_ADDONS: &[&str] = &["UI/Util"];
 
-/// Every in-game addon folder: `UI/*` and `UI/Addons/*` with a `toc.xml`, then the user's addons
-/// ([`crate::user_data::USER_ADDONS`]), minus PreGame, external-tool and options-screen addons and those `Addons.xml`
-/// turns off, `UI/Util` first, then the stock ones by path. **PROVISIONAL** order (module docs).
-pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<String> {
-    let mut found = stock_addon_folders(fs);
-    found.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
-    found.extend(crate::user_data::user_addon_folders());
-    let addons_xml = crate::user_data::AddonsXml::load();
-    found.retain(|folder| {
-        let Some(bytes) = read_ui_file(fs, &format!("{folder}/toc.xml")) else { return false };
-        match openstar_lua::addon::parse_toc(&bytes) {
-            Ok(toc) if toc.front_end_screen || toc.external_tool || toc.options_screen => false,
-            Ok(toc) => {
-                let on = addons_xml.loads(folder, &toc);
-                if !on {
-                    log::info!("{folder}: off in Addons.xml");
-                }
-                on
-            }
-            Err(e) => {
-                log::warn!("{folder}/toc.xml: {e}");
-                false
-            }
-        }
-    });
-    found
+/// Every in-game addon folder: `UI/*` and `UI/Addons/*` with a `toc.xml` (Carbine), then the user's addons
+/// ([`crate::user_data::USER_ADDONS`]), `UI/Util` first, then the stock ones by path. Which of them load is
+/// `add_addons`' decision. **PROVISIONAL** order (module docs).
+pub(crate) fn ingame_addon_folders(fs: &FileSystem) -> Vec<AddonEntry> {
+    let mut stock = stock_addon_folders(fs);
+    stock.sort_by_key(|f| (!BASE_ADDONS.iter().any(|b| b.eq_ignore_ascii_case(f)), f.to_lowercase()));
+    let user = crate::user_data::user_addon_folders();
+    stock
+        .into_iter()
+        .map(|folder| AddonEntry { folder, carbine: true })
+        .chain(user.into_iter().map(|folder| AddonEntry { folder, carbine: false }))
+        .collect()
 }
 
 /// The game's own addon folders with a `toc.xml`, in archive order: `UI/*` and `UI/Addons/*`, one level each. The
@@ -303,16 +289,24 @@ pub(crate) fn register_ingame_libs(
     sound
 }
 
-/// Adds every in-game addon folder to `runtime` (not loaded yet: the caller runs `load_addons`). Returns how many.
-pub(crate) fn add_ingame_addons(runtime: &mut LuaRuntime, fs: &FileSystem) -> usize {
-    let folders = ingame_addon_folders(fs);
+/// Adds every in-game addon folder to `runtime` and runs the scripts of those that load (not `OnLoad` yet: the caller
+/// runs `load_addons`), with the user's `Addons.xml` and the session's names (`info`). Returns how many it recorded.
+pub(crate) fn add_ingame_addons(runtime: &LuaRuntime, fs: &FileSystem, info: &GameInfo) -> usize {
+    let entries = ingame_addon_folders(fs);
+    let settings = crate::user_data::load_addons_xml();
+    let threshold = match runtime.console_variable(openstar_lua::addon::IGNORE_API_VERSION_CVAR) {
+        Some(openstar_lua::CVar::Number(n)) => n as i64,
+        _ => 0,
+    };
+    let ctx = LoadContext {
+        account: info.account_name.borrow().clone(),
+        realm: info.realm_name.borrow().clone().unwrap_or_default(),
+        character: info.character_name.borrow().clone(),
+        api_version: openstar_lua::addon::INGAME_API_VERSION,
+        ignore_version_threshold: threshold,
+    };
     let source = |path: &str| read_ui_file(fs, path);
-    for folder in &folders {
-        if let Err(e) = runtime.add_addon(&source, folder) {
-            log::warn!("addon {folder}: {e}");
-        }
-    }
-    folders.len()
+    runtime.add_addons(&source, &entries, &settings, &ctx).len()
 }
 
 /// Sends a request the in-game libraries queued (`Units::drain_requests`) to the server.

@@ -50,8 +50,13 @@ use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// Walking speed, the headless client's (one the test server accepts).
 const WALK_SPEED: f32 = 7.0;
-/// Keyboard turning, radians a second. **PROVISIONAL**: the client's rate is not traced.
+/// Keyboard turning, radians a second at `player.turningSpeedKeyboard` 1. **PROVISIONAL**: the client's rate is not
+/// traced.
 const TURN_RATE: f32 = std::f32::consts::PI;
+/// Camera drag, radians a pixel at `player.turningSpeedMouse` 1. **PROVISIONAL**: not traced.
+const DRAG_RATE: f32 = 0.005;
+/// The closest the camera zooms in. **PROVISIONAL**: not traced; the farthest is `camera.distanceMax`.
+const CAMERA_DISTANCE_MIN: f32 = 2.0;
 
 // `InputAction.tbl` IDs the world reads.
 const ACTION_MOVE_FORWARD: u32 = 24;
@@ -71,8 +76,6 @@ const ACTION_MOUSE_LOOK: u32 = 47;
 const PLAYER_HALF_WIDTH: f32 = 0.4;
 const PLAYER_HEIGHT: f32 = 1.8;
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
-/// The camera's vertical field of view. **PROVISIONAL**: not traced.
-const FOV_Y_DEG: f32 = 60.0;
 /// The point the camera orbits, above the player's feet.
 const EYE_HEIGHT: f32 = 1.8;
 /// Time per frame spent uploading prop models once the world is shown; the
@@ -96,6 +99,60 @@ const SEQ_RUN_START: u16 = 1589; // Default_Run_Start
 /// `GameFormula.tbl` row whose `dataint0` is the blend (ms) back to
 /// Default_Stand (`FUN_14046cdc0`, stand state 0x28; 250 in the data).
 const FORMULA_STAND_BLEND: u32 = 270;
+
+/// The Options screen's camera and turning settings, from the console variables.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaySettings {
+    /// `camera.fovY`: the vertical field of view in degrees, 30..120. The client's camera turns it into radians as
+    /// it is made (`0x1405cfcb0`: `fovY * pi * (1/180)` into the camera's `+0x10` / `+0x14`).
+    pub fov_y_deg: f32,
+    /// `camera.distanceMax`: how far the camera zooms out, 8..32.
+    pub distance_max: f32,
+    /// `camera.invertMouse`: dragging up looks up. **PROVISIONAL**: applied to our camera drag.
+    pub invert_mouse: bool,
+    /// `player.turningSpeedKeyboard` (0.2..5) and `player.turningSpeedMouse` (0.1..2.5) scale keyboard turning and
+    /// the camera drag. **PROVISIONAL**: applied to our rates, which are not the client's.
+    pub turn_keyboard: f32,
+    pub turn_mouse: f32,
+}
+
+impl Default for PlaySettings {
+    /// The client's defaults.
+    fn default() -> Self {
+        PlaySettings { fov_y_deg: 50.0, distance_max: 32.0, invert_mouse: false, turn_keyboard: 1.0, turn_mouse: 1.0 }
+    }
+}
+
+impl PlaySettings {
+    /// The variables a change of which is read again.
+    pub fn affected_by(name: &str) -> bool {
+        const NAMES: [&str; 5] = [
+            "camera.fovY",
+            "camera.distanceMax",
+            "camera.invertMouse",
+            "player.turningSpeedKeyboard",
+            "player.turningSpeedMouse",
+        ];
+        NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    pub fn read(cvars: &openstar_lua::ConsoleVariables) -> PlaySettings {
+        use openstar_lua::CVar;
+        let cvars = cvars.borrow();
+        let d = PlaySettings::default();
+        let num = |name: &str, default: f32| match cvars.value(name) {
+            Some(CVar::Number(n)) => *n as f32,
+            _ => default,
+        };
+        PlaySettings {
+            fov_y_deg: num("camera.fovY", d.fov_y_deg),
+            distance_max: num("camera.distanceMax", d.distance_max),
+            invert_mouse: matches!(cvars.value("camera.invertMouse"), Some(CVar::Bool(true))),
+            turn_keyboard: num("player.turningSpeedKeyboard", d.turn_keyboard),
+            turn_mouse: num("player.turningSpeedMouse", d.turn_mouse),
+        }
+    }
+}
 
 /// What the player's figure is doing, which picks its sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +265,10 @@ pub struct WorldSession {
     cam_yaw: f32,
     cam_pitch: f32,
     cam_distance: f32,
+    /// The Options screen's camera and turning settings.
+    pub settings: PlaySettings,
+    /// `lod.viewDistance`: tiles are streamed within it ([`crate::graphics`]).
+    pub view_distance: f32,
     /// Scan codes `OPENSTAR_WORLD_HOLD` presses once the bindings are at hand.
     hold: Vec<u32>,
     dragging: bool,
@@ -238,7 +299,14 @@ pub struct WorldSession {
 impl WorldSession {
     /// Start loading `def` with the player at `position` facing `yaw`.
     /// `offline`: no server to wait for (`OPENSTAR_WORLD`).
-    pub fn new(fs: Arc<FileSystem>, def: WorldDef, position: [f32; 3], yaw: f32, offline: bool) -> WorldSession {
+    pub fn new(
+        fs: Arc<FileSystem>,
+        def: WorldDef,
+        position: [f32; 3],
+        yaw: f32,
+        offline: bool,
+        view_distance: f32,
+    ) -> WorldSession {
         let position = Vec3::from_array(position);
         let streamer = Streamer::new(fs.clone(), def.asset_path.clone());
         let loading_screen = loading_screen(&fs, def.loading_screen());
@@ -253,7 +321,8 @@ impl WorldSession {
             .filter_map(|s| s.parse().ok())
             .collect();
         WorldSession {
-            spawn_tiles: world::tiles_within(position.x, position.z, world::LOAD_RADIUS),
+            spawn_tiles: world::tiles_within(position.x, position.z, view_distance),
+            view_distance,
             def,
             fs,
             streamer,
@@ -273,6 +342,7 @@ impl WorldSession {
             cam_yaw: yaw + orbit.get(2).copied().unwrap_or(0.0),
             cam_pitch: orbit.get(1).copied().unwrap_or(0.3),
             cam_distance: orbit.first().copied().unwrap_or(8.0),
+            settings: PlaySettings::default(),
             // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e) holds those
             // keys from the start, to capture the figure moving: pressed through
             // the bindings like any key (W forward, A / D turn, Q / E strafe).
@@ -331,7 +401,7 @@ impl WorldSession {
             eye,
             forward: (target - eye).normalize_or(forward),
             up: Vec3::Y,
-            fov_y: FOV_Y_DEG.to_radians(),
+            fov_y: self.settings.fov_y_deg.to_radians(),
         }
     }
 
@@ -384,7 +454,8 @@ impl WorldSession {
 
     /// Zoom the camera by `notches` of the wheel (in: positive).
     fn zoom(&mut self, notches: f32) {
-        self.cam_distance = (self.cam_distance * 0.9f32.powf(notches)).clamp(2.0, 80.0);
+        self.cam_distance =
+            (self.cam_distance * 0.9f32.powf(notches)).clamp(CAMERA_DISTANCE_MIN, self.settings.distance_max);
     }
 
     /// The cursor, for the camera drag. Returns whether the event was used.
@@ -393,8 +464,10 @@ impl WorldSession {
             WindowEvent::CursorMoved { position, .. } => {
                 let now = (position.x, position.y);
                 if let (true, Some(last)) = (self.dragging, self.cursor) {
-                    self.cam_yaw -= (now.0 - last.0) as f32 * 0.005;
-                    self.cam_pitch = (self.cam_pitch + (now.1 - last.1) as f32 * 0.005).clamp(-1.2, 1.4);
+                    let rate = DRAG_RATE * self.settings.turn_mouse;
+                    let dy = (now.1 - last.1) as f32 * if self.settings.invert_mouse { -1.0 } else { 1.0 };
+                    self.cam_yaw -= (now.0 - last.0) as f32 * rate;
+                    self.cam_pitch = (self.cam_pitch + dy * rate).clamp(-1.2, 1.4);
                 }
                 self.cursor = Some(now);
                 true
@@ -467,7 +540,7 @@ impl WorldSession {
     }
 
     fn stream(&mut self, gfx: &mut GfxContext) {
-        let far = self.streamer.update(self.position.x, self.position.z);
+        let far = self.streamer.update(self.position.x, self.position.z, self.view_distance);
         if !far.is_empty() {
             if let Some(scene) = gfx.scene_idle() {
                 for t in &far {
@@ -556,7 +629,7 @@ impl WorldSession {
         let side = held(ACTION_STRAFE_RIGHT) - held(ACTION_STRAFE_LEFT);
         let turn = held(ACTION_TURN_LEFT) - held(ACTION_TURN_RIGHT);
         if turn != 0 {
-            self.cam_yaw += turn as f32 * TURN_RATE * dt;
+            self.cam_yaw += turn as f32 * TURN_RATE * self.settings.turn_keyboard * dt;
             if ahead == 0 && side == 0 {
                 self.yaw = self.cam_yaw;
             }

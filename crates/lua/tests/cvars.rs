@@ -9,9 +9,21 @@ fn hud_display_defaults() {
     assert_eq!(ask("Apollo.GetConsoleVariable('hud.myUnitFrameDisplay')"), "MultiValue([Integer(1)])");
     assert_eq!(ask("Apollo.GetConsoleVariable('hud.minimapDisplay')"), "MultiValue([Integer(0)])");
     assert_eq!(ask("Apollo.GetConsoleVariable('hud.healthTextOnMouseOver')"), "MultiValue([Boolean(true)])");
-    assert_eq!(ask("Apollo.GetConsoleVariable('hud.noSuchVariable')"), "MultiValue([Nil])");
+    // An unknown name pushes nothing (FUN_14011eb60); names fold case (FUN_14018e2c0).
+    assert_eq!(ask("Apollo.GetConsoleVariable('hud.noSuchVariable')"), "MultiValue([])");
+    assert_eq!(ask("Apollo.GetConsoleVariable('HUD.MyUnitFrameDisplay')"), "MultiValue([Integer(1)])");
     rt.eval("t", "Apollo.SetConsoleVariable('hud.minimapDisplay', 2)").unwrap();
     assert_eq!(ask("Apollo.GetConsoleVariable('hud.minimapDisplay')"), "MultiValue([Integer(2)])");
+    rt.eval("t", "Apollo.ResetConsoleVariable('hud.minimapDisplay')").unwrap();
+    assert_eq!(ask("Apollo.GetConsoleVariable('hud.minimapDisplay')"), "MultiValue([Integer(0)])");
+    // A vector variable reads as a Vector3 and takes a table's x, y and z, truncated.
+    rt.eval("t", "Apollo.SetConsoleVariable('video.exclusiveDisplayMode', Vector3.New(1920.7, 1080, 60))").unwrap();
+    assert_eq!(
+        ask("Apollo.GetConsoleVariable('video.exclusiveDisplayMode').x, Apollo.GetConsoleVariable('video.exclusiveDisplayMode').z"),
+        "MultiValue([Integer(1920), Integer(60)])"
+    );
+    // A float keeps f32 precision.
+    assert_eq!(ask("Apollo.GetConsoleVariable('sound.volumeMaster')"), format!("MultiValue([Number({:?})])", f64::from(0.9f32)));
 }
 
 #[test]

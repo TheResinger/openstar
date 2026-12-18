@@ -11,10 +11,10 @@ use crate::world::{self, LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 const WORLD_NEAR: f32 = 0.25;
-/// Far plane in the world: the view distance ([`world::LOAD_RADIUS`]).
-/// **PROVISIONAL**: the client draws `_Low` terrain further, out to
-/// `lod.farFogDistance` (1536), and its far plane is not traced.
-const WORLD_FAR: f32 = world::LOAD_RADIUS;
+// The far plane in the world is the view distance (`lod.viewDistance`,
+// `WorldView::view_distance`). **PROVISIONAL**: the client draws `_Low`
+// terrain further, out to `lod.farFogDistance` (1536), and its far plane is
+// not traced.
 
 /// Item matrices set 3 holds in the world (terrain tiles, props, sky models).
 /// Items past it are drawn with an identity matrix's lighting.
@@ -31,6 +31,8 @@ pub(super) struct WorldView {
     /// Descriptor pools for everything below, with the sets left in the last.
     pools: Vec<vk::DescriptorPool>,
     sets_left: u32,
+    /// `lod.viewDistance`: the far plane, and nothing further is drawn.
+    pub(super) view_distance: f32,
     terrain: HashMap<TileId, Mesh>,
     /// Each terrain tile's world-space bounding sphere, for culling.
     terrain_bounds: HashMap<TileId, (Vec3, f32)>,
@@ -102,7 +104,7 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
             &self.device, &self.allocator, pool, self.lighting_set_layout, WORLD_ITEM_CAPACITY,
-            tables.as_ref(), &self.env_map,
+            tables.as_ref(), &self.env_map, self.texture_sampler,
         );
         let lighting = match lighting {
             Ok(l) => l,
@@ -116,6 +118,7 @@ impl Scene {
             def,
             pools: vec![pool],
             sets_left: WORLD_POOL_SETS - 1,
+            view_distance: self.view_distance,
             terrain: HashMap::new(),
             terrain_bounds: HashMap::new(),
             ground: HashMap::new(),
@@ -437,12 +440,18 @@ fn sets_needed(model: &Model) -> u32 {
 }
 
 impl WorldView {
+    /// Set 3, for rewriting its texture sampler.
+    pub(super) fn lighting_set(&self) -> vk::DescriptorSet {
+        self.lighting.lock().unwrap().set
+    }
+
     /// This frame's camera, the items in range and the sky, with set 3
     /// written for them (see [`Scene::frame`]).
     pub(super) fn frame<'a>(&'a self, character: Option<&'a Character>, aspect: f32, slot: usize) -> Frame<'a> {
         let camera = self.camera;
+        let far = self.view_distance;
         // Terrain and props wholly outside the view are not drawn.
-        let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, WORLD_FAR));
+        let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags)> = Vec::new();
         // The player's character, culled as on the stage (`Scene::frame`).
         if let (Some(c), Some(at)) = (character, self.player) {
@@ -466,7 +475,7 @@ impl WorldView {
             let scale = prop.world.x_axis.truncate().length();
             let center = prop.world.transform_point3(pm.center);
             let radius = pm.radius * scale;
-            if (center - camera.eye).length() - radius > WORLD_FAR || !frustum.intersects_sphere(center, radius) {
+            if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
             items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE));
@@ -478,7 +487,7 @@ impl WorldView {
             let pm = &self.meshes[i];
             let center = world.transform_point3(pm.center);
             let radius = pm.radius * world.x_axis.truncate().length();
-            if (center - camera.eye).length() - radius > WORLD_FAR || !frustum.intersects_sphere(center, radius) {
+            if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
             items.push((&pm.mesh, *world, vk::CullModeFlags::NONE));
@@ -488,7 +497,7 @@ impl WorldView {
             let Some(c) = self.characters.get(key) else { continue };
             let center = world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y);
             let radius = FIGURE_RADIUS * world.x_axis.truncate().length();
-            if (center - camera.eye).length() - radius > WORLD_FAR || !frustum.intersects_sphere(center, radius) {
+            if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
             items.push((&c.mesh, *world, vk::CullModeFlags::BACK));
@@ -507,7 +516,7 @@ impl WorldView {
             let offset = lighting.write(&self.light, &worlds, slot);
             (lighting.set, offset)
         };
-        Frame { camera, items, skies: &self.sky, lighting_set, near: WORLD_NEAR, far: WORLD_FAR }
+        Frame { camera, items, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
     }
 
     /// Advance animated props and sky models (see [`Scene::update`]).

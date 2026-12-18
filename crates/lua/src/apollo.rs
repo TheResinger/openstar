@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use mlua::{AnyUserData, Lua, MetaMethod, Table, UserData, UserDataMethods, Value, Variadic};
 
-use crate::host::{host, CVar, Handler, NamedTimer, ObjectTimer, Registration};
+use crate::host::{host, CVar, Handler, Host, NamedTimer, ObjectTimer, Registration};
 use crate::ApiModule;
 
 /// `Apollo` (eager: `luaL_register` from FUN_140119250).
@@ -113,8 +113,9 @@ impl ApiModule for Apollo {
             })?,
         )?;
 
-        // FUN_14013ba70: the named addon (exact name, FUN_14013a630), when it registered something, is suspended
-        // (`+0x218` = 5: its handlers stop) and its top-level windows destroyed (FUN_1400ed370).
+        // FUN_14013ba70: the named addon (exact name, FUN_14013a630), when it has recorded an error (its error list,
+        // `+0x200..+0x208`, is not empty), is suspended (`+0x218` = 5: its handlers stop) and its top-level windows
+        // destroyed (FUN_1400ed370). ErrorDialog calls it from its Lua error popup.
         t.set(
             "SuspendAddon",
             lua.create_function(|lua, name: Value| {
@@ -122,12 +123,16 @@ impl ApiModule for Apollo {
                 Ok(())
             })?,
         )?;
-        // FUN_14013bbb0: likewise, clearing the addon's `+0x10c` (`load_on_start`) and its `+0x118` set (PROVISIONAL:
-        // not modelled, its contents are not known) instead; ErrorDialog suspends first. Its status is unchanged.
+        // FUN_14013bbb0: likewise, but instead of suspending it clears the addon's load conditions (`+0x118`) and sets
+        // its `LoadOnStart` (`+0x10c`) to No, so it stays off next time; ErrorDialog suspends first. Its status is
+        // unchanged.
         t.set(
             "DisableAddon",
             lua.create_function(|lua, name: Value| {
-                addon_control(lua, &name, |a| a.load_on_start = false);
+                addon_control(lua, &name, |a| {
+                    a.conditions.clear();
+                    a.load_on_start = crate::addon::load_type::NO;
+                });
                 Ok(())
             })?,
         )?;
@@ -261,16 +266,24 @@ impl ApiModule for Apollo {
             })?,
         )?;
 
-        // --- console variables (FUN_14011eb60 / FUN_14011e290) ---
+        // --- console variables (FUN_14011eb60 / FUN_14011e290 / FUN_14011ee70, `crate::cvars`) ---
+        // An unknown name answers nothing and changes nothing.
         t.set(
             "GetConsoleVariable",
             lua.create_function(|lua, name: String| {
-                Ok(match host(lua).cvars.borrow().get(&name) {
-                    Some(CVar::Bool(b)) => Value::Boolean(*b),
-                    Some(CVar::Number(n)) => Value::Number(*n),
-                    Some(CVar::String(s)) => Value::String(lua.create_string(s)?),
-                    None => Value::Nil,
-                })
+                let value = host(lua).cvars.borrow().get(&name).cloned();
+                let v = match value {
+                    Some(CVar::Bool(b)) => Value::Boolean(b),
+                    Some(CVar::Number(n)) => Value::Number(n),
+                    Some(CVar::String(s)) => Value::String(lua.create_string(&s)?),
+                    // A `Vector3` (`FUN_140058900`).
+                    Some(CVar::Vector([x, y, z])) => {
+                        let new: mlua::Function = lua.globals().get::<Table>("Vector3")?.get("New")?;
+                        new.call::<Value>((x, y, z))?
+                    }
+                    None => return Ok(mlua::MultiValue::new()),
+                };
+                Ok(mlua::MultiValue::from_vec(vec![v]))
             })?,
         )?;
         t.set(
@@ -281,14 +294,22 @@ impl ApiModule for Apollo {
                     Value::Integer(i) => CVar::Number(i as f64),
                     Value::Number(n) => CVar::Number(n),
                     Value::String(s) => CVar::String(s.to_str()?.to_owned()),
-                    other => {
-                        return Err(mlua::Error::runtime(format!(
-                            "SetConsoleVariable: unsupported value type {}",
-                            other.type_name()
-                        )))
+                    // A table's `x`, `y`, `z` for a vector variable.
+                    Value::Table(t) => {
+                        let c = |k: &str| t.get::<Option<f64>>(k).ok().flatten().unwrap_or(0.0);
+                        CVar::Vector([c("x"), c("y"), c("z")])
                     }
+                    // PROVISIONAL: the client hands anything else to the type's string parser (see `crate::cvars`).
+                    _ => return Ok(()),
                 };
-                host(lua).cvars.borrow_mut().insert(name, v);
+                host(lua).cvars.borrow_mut().set(&name, v);
+                Ok(())
+            })?,
+        )?;
+        t.set(
+            "ResetConsoleVariable",
+            lua.create_function(|lua, name: String| {
+                host(lua).cvars.borrow_mut().reset(&name);
                 Ok(())
             })?,
         )?;
@@ -446,7 +467,7 @@ impl ApiModule for Apollo {
 }
 
 /// `SuspendAddon` / `DisableAddon`: the addon named by a string (or a number, as `lua_tolstring` converts it; other
-/// values name none), if it registered something, gets `change`, then its windows are destroyed.
+/// values name none), if it has recorded an error, gets `change`, then its windows are destroyed.
 fn addon_control(lua: &Lua, name: &Value, change: impl FnOnce(&mut crate::host::AddonRecord)) {
     let name = match name {
         Value::String(s) => s.to_string_lossy(),
@@ -457,40 +478,82 @@ fn addon_control(lua: &Lua, name: &Value, change: impl FnOnce(&mut crate::host::
     let h = host(lua);
     let tables: Vec<Table> = {
         let mut addons = h.addons.borrow_mut();
-        let Some(a) = addons.iter_mut().find(|a| a.name == name && !a.registrations.is_empty()) else { return };
+        let Some(a) = addons.iter_mut().find(|a| a.name == name && !a.errors.is_empty()) else { return };
         change(a);
         a.registrations.iter().map(|r| r.table.clone()).chain(a.links.iter().map(|l| l.table.clone())).collect()
     };
     crate::window::destroy_windows_of(lua, &tables);
 }
 
-/// `Apollo.GetAddonInfo` (FUN_14013c8b0): the addon record plus its profile.
-/// `eStatus` is left out until the client's status values are mapped.
+/// `Apollo.GetAddonInfo` (FUN_14013c8b0): the named addon's info table ([`addon_info_table`]), or nil.
 fn addon_info(lua: &Lua, name: &str) -> mlua::Result<Value> {
     let h = host(lua);
     let addons = h.addons.borrow();
-    let Some(a) = addons.iter().find(|a| a.name == name) else {
-        return Ok(Value::Nil);
-    };
+    match addons.iter().find(|a| a.name == name) {
+        Some(a) => Ok(Value::Table(addon_info_table(lua, &h, a)?)),
+        None => Ok(Value::Nil),
+    }
+}
+
+/// An addon's info table, as FUN_14013bd30 builds it for `Apollo.GetAddonInfo` and the Options screen's
+/// `GetAddons` / `GetAddonInfo` (which add `arLoadConditions`). `h` is the host whose records and profile it reads,
+/// which for the Options screen is the in-game one.
+///
+/// - `strName`, `strFolder`, `strAuthor`; `bCarbine` (`+0x108`); `strConfigureButtonText`.
+/// - `bLoadOnStart`: the addon's own rule (FUN_140136b00) judged with API version 0, so without the version check:
+///   not for `LoadOnStart` No, nor for Default with `NoDefaultLoad`.
+/// - `nMemoryUsage`, `nTotalCalls`; `fTotalTime` and `fLongestCall` in seconds; `fCallTimePerSecond`,
+///   `fCallTimePerFrame`.
+/// - `bRunning`: a number, 1 for a status above Suspended (5), else 0.
+/// - `eStatus` (`+0x218`, [`crate::host::AddonRecord::status_code`]); `bIgnoreVersion` (`+0x110`).
+/// - `nAPIVersion`: 16 for a Carbine addon, else its toc.xml's (`+0xf8`).
+/// - `bHasConfigure`: its first registration passed a configure function and its status is at least 6.
+/// - `arErrors`; `strLastModified` (`%d/%d/%d %d:%02d`, month first) and `strLastModifiedSort`; `fLastModified`;
+///   `arReplacedAddons`.
+///
+/// **PROVISIONAL**: the client times stamp its folder (`+0x100`); no file time is kept, so `fLastModified` is 0 and
+/// both texts are empty. `fCallTimePerSecond` (FUN_140136e20) is the total time over the session's seconds.
+/// `strAuthor` is the client's `"Carbine"` (a wide string among this function's) for a Carbine addon, else its
+/// toc.xml's `Author`.
+pub(crate) fn addon_info_table(lua: &Lua, h: &Host, a: &crate::host::AddonRecord) -> mlua::Result<Table> {
+    use crate::addon::{default_load, LoadContext, LoadFacts};
     let p = h.profiler.borrow();
-    let stats = p.addon(name).cloned().unwrap_or_default();
+    let stats = p.addon(&a.name).cloned().unwrap_or_default();
+    let status = a.status_code();
+    let facts = LoadFacts {
+        toc: &a.toc,
+        carbine: a.carbine,
+        load_on_start: a.load_on_start,
+        ignore_version: a.ignore_version,
+        conditions: &a.conditions,
+    };
+    let first = a.registrations.first();
     let t = lua.create_table()?;
     t.set("strName", a.name.as_str())?;
-    t.set("strAuthor", a.author.as_str())?;
-    t.set("nAPIVersion", a.api_version)?;
-    t.set("arErrors", a.errors.clone())?;
-    t.set("arReplacedAddons", a.replaces.clone())?;
-    t.set(
-        "bHasConfigure",
-        a.registrations.iter().any(|r| r.has_configure),
-    )?;
-    t.set("bRunning", a.running())?;
+    t.set("strFolder", a.folder.rsplit('/').next().unwrap_or(&a.folder))?;
+    t.set("strAuthor", if a.carbine { "Carbine" } else { a.author.as_str() })?;
+    t.set("bCarbine", a.carbine)?;
+    t.set("strConfigureButtonText", first.map_or("", |r| r.configure_text.as_str()))?;
+    t.set("bLoadOnStart", default_load(&facts, &LoadContext::default()))?;
     t.set("nMemoryUsage", stats.memory_bytes)?;
     t.set("nTotalCalls", stats.total_calls)?;
     t.set("fTotalTime", stats.total_time.as_secs_f64())?;
     t.set("fLongestCall", stats.longest_call.as_secs_f64())?;
+    let elapsed = h.start.elapsed().as_secs_f64();
+    t.set("fCallTimePerSecond", if elapsed > 0.0 { stats.total_time.as_secs_f64() / elapsed } else { 0.0 })?;
     t.set("fCallTimePerFrame", stats.call_time_per_frame.as_secs_f64())?;
-    Ok(Value::Table(t))
+    t.set("bRunning", i32::from(status > crate::host::addon_status::SUSPENDED))?;
+    t.set("eStatus", status)?;
+    t.set("fLastModified", 0)?;
+    t.set("bIgnoreVersion", a.ignore_version)?;
+    t.set("nAPIVersion", if a.carbine { crate::addon::INGAME_API_VERSION } else { a.api_version.unwrap_or(0) })?;
+    let configure = first.is_some_and(|r| r.has_configure) && status >= crate::host::addon_status::RUNNING_WITH_ERROR;
+    t.set("bHasConfigure", configure)?;
+    t.set("arErrors", a.errors.clone())?;
+    t.set("strLastModified", "")?;
+    t.set("strLastModifiedSort", "")?;
+    t.set("arReplacedAddons", a.replaces.clone())?;
+    Ok(t)
 }
 
 /// The anchor `Apollo.SetNavTextAnchor(nX, bX, nY, bY)` (`FUN_14011be80`) stores on the calling environment's UI

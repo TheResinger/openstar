@@ -57,7 +57,8 @@ pub struct FormDoc {
 
 impl FormDoc {
     pub fn parse(xml: &str) -> Result<FormDoc, roxmltree::Error> {
-        let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
+        let xml = loose_comments(xml.trim_start_matches('\u{feff}'));
+        let doc = roxmltree::Document::parse(&xml)?;
         let forms = doc
             .root_element()
             .children()
@@ -72,6 +73,28 @@ impl FormDoc {
     pub fn form(&self, name: &str) -> Option<Arc<FormNode>> {
         self.forms.iter().find(|f| f.name == name).cloned()
     }
+}
+
+/// `xml` with the dashes inside its comments blanked, so a comment that holds `--` (or ends in `--->`) parses.
+/// Strict XML forbids both, but the client loads stock forms with them (`ProtectedAddons/Options/OptionsForms.xml`:
+/// `<!---------- Render Quality Window ---------->`), so its parser ends a comment at the first `-->` only.
+/// Blanking keeps every byte offset, so error positions still point into the file.
+fn loose_comments(xml: &str) -> std::borrow::Cow<'_, str> {
+    if !xml.contains("<!--") {
+        return xml.into();
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        let body_start = start + 4;
+        let Some(len) = rest[body_start..].find("-->") else { break };
+        out.push_str(&rest[..body_start]);
+        out.extend(rest[body_start..body_start + len].chars().map(|c| if c == '-' { ' ' } else { c }));
+        out.push_str("-->");
+        rest = &rest[body_start + len + 3..];
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 fn attrs_of(n: &roxmltree::Node) -> HashMap<String, String> {
@@ -107,6 +130,17 @@ fn parse_node(n: &roxmltree::Node) -> FormNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_with_double_dashes_parse() {
+        // As in ProtectedAddons/Options/OptionsForms.xml.
+        let doc = FormDoc::parse(
+            "<Forms>\n<!---------- Render Quality Window ---------->\n<!---------- Material LOD ----\n<Control Name=\"Gone\"/>\n-->\n<Form Name=\"A\" Class=\"Window\"/>\n</Forms>",
+        )
+        .unwrap();
+        assert_eq!(doc.forms.len(), 1);
+        assert_eq!(doc.forms[0].name, "A");
+    }
 
     #[test]
     fn parses_nested_forms() {

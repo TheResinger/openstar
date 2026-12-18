@@ -31,7 +31,12 @@
 //!   `exp(−x²/2σ²)`, and the bilinear pair offsets are the standard ones.
 //! - `WorldPS` #1's 3D colour LUT (sky +0x60, enabled at the login's quality
 //!   level) is not applied.
-//! - Gamma is the user setting (`DAT_140c40120`); its default is 1.
+//!
+//! The gamma is the user setting `ppp.gamma` (`DAT_140c40120`, default 1),
+//! which `FUN_140258cc0` writes into the grade's first constant
+//! ([`crate::graphics`]). The scene target may be smaller than the frame
+//! (`lod.renderTargetScale`); the bloom levels follow it and the grade
+//! stretches it over the frame.
 
 use anyhow::{anyhow, Result};
 use ash::vk;
@@ -351,7 +356,14 @@ impl PostChain {
 
     /// After the scene pass: bloom, then the grade into `output` (a colour
     /// attachment of `extent`, left in that layout for the UI pass).
-    pub fn run(&self, cb: vk::CommandBuffer, post: &PostProcess, output: vk::ImageView, extent: vk::Extent2D) {
+    pub fn run(
+        &self,
+        cb: vk::CommandBuffer,
+        post: &PostProcess,
+        gamma: f32,
+        output: vk::ImageView,
+        extent: vk::Extent2D,
+    ) {
         let t = self.targets.as_ref().expect("targets exist after new");
         let p = &self.pipelines;
         to_read(&self.device, cb, t.scene.image);
@@ -385,7 +397,7 @@ impl PostChain {
 
         let grade = Push {
             a: [post.saturation, post.contrast, post.brightness, post.exponent],
-            b: [post.tint[0], post.tint[1], post.tint[2], 1.0],
+            b: [post.tint[0], post.tint[1], post.tint[2], gamma],
             c: [
                 post.tint[0] * post.pivot_scale,
                 post.tint[1] * post.pivot_scale,

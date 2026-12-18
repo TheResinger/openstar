@@ -5,9 +5,14 @@
 //! 1. the template's `SingleBorderFrame`, when `Border="1"`;
 //! 2. the window sprite (`Sprite`, when `Picture="1"`), tinted by `BGColor`;
 //! 3. a button's `Base` AutoButton skin in its current state;
-//! 4. pixies, in order;
+//! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
+//!    grid's header and rows;
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
-//! 6. children, clipped to the window unless they have `NoClip="1"`.
+//! 6. children.
+//!
+//! Everything a window draws, its children included, is clipped to its rect
+//! and its ancestors' clip; a `NoClip="1"` window only to its own rect
+//! (FUN_1400d0a00).
 //!
 //! `Opacity` multiplies down the tree; `BGOpacity` applies to 1–4.
 
@@ -16,7 +21,9 @@ use crate::color::Color;
 use crate::draw::{DrawList, Quad, TexRef};
 use crate::font::{Layout, TextStyle};
 use crate::geom::Rect;
+use crate::grid::{fit_image, GridData};
 use crate::resources::UiResources;
+use crate::slider::{sprite_size, SliderPart};
 use crate::sprite::{slice, ButtonState};
 use crate::tree::{anchor_rect, TextFlags, Window, WindowId, WindowTree};
 
@@ -54,10 +61,12 @@ impl WindowTree {
             return;
         }
         let rect = w.rect;
-        // A window's own content is clipped by what its parent allows (the
-        // parent's rect unless this window is NoClip, decided by the caller).
-        let own_clip = clip;
-        if rect.intersect(&own_clip).is_empty() && !w.no_clip && w.children().is_empty() {
+        // FUN_1400d0a00: a window and its children are clipped to its rect,
+        // within what its ancestors allow; a NoClip window (flag bit 16) only
+        // to its own rect, whatever its ancestors' (renderer +0x60 against
+        // +0x68's intersection).
+        let own_clip = if w.no_clip { rect } else { clip.intersect(&rect) };
+        if own_clip.is_empty() {
             return;
         }
         let bg_alpha = opacity * w.bg_opacity;
@@ -143,6 +152,13 @@ impl WindowTree {
             }
         }
 
+        if let Some(s) = &w.slider {
+            self.draw_slider(id, w, s, res, bg_alpha, t, &own_clip, out);
+        }
+        if let Some(g) = &w.grid {
+            draw_grid(w, g, res, opacity, t, &own_clip, out);
+        }
+
         // 5. Text.
         let text_color = match (&w.button, state) {
             (Some(b), Some(s)) => b.text_colors[s as usize].unwrap_or(w.text_color),
@@ -161,10 +177,8 @@ impl WindowTree {
         }
 
         // 6. Children.
-        let child_clip = if w.no_clip { clip } else { clip.intersect(&rect) };
         for &c in w.children() {
-            let no_clip = self.get(c).is_some_and(|cw| cw.no_clip);
-            self.draw_window(c, res, out, if no_clip { clip } else { child_clip }, opacity);
+            self.draw_window(c, res, out, own_clip, opacity);
         }
     }
 
@@ -182,6 +196,62 @@ impl WindowTree {
             (false, true) => ButtonState::Flyby,
             (false, false) => ButtonState::Normal,
         })
+    }
+
+    /// A SliderBar's caps or buttons, middle, ticks and thumb (FUN_1401752f0,
+    /// see [`crate::slider`]). Keeps where the parts went for input.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_slider(
+        &self,
+        id: WindowId,
+        w: &Window,
+        s: &crate::slider::SliderData,
+        res: &mut UiResources,
+        alpha: f32,
+        t: f32,
+        clip: &Rect,
+        out: &mut DrawList,
+    ) {
+        let client = w.client;
+        if client.width() < 1.0 {
+            s.geometry.set(None);
+            return;
+        }
+        let g = s.geometry(res, client);
+        s.geometry.set(Some(g));
+        let enabled = self.enabled_in_tree(id);
+        let over = |r: &Rect| self.hover == Some(id) && r.contains(self.mouse.0, self.mouse.1);
+        let state = |part: SliderPart, r: &Rect| {
+            let held = s.held == Some(part);
+            Some(match (enabled, held, over(r)) {
+                (false, _, _) => ButtonState::Disabled,
+                (true, true, true) => ButtonState::PressedFlyby,
+                (true, true, false) => ButtonState::Pressed,
+                (true, false, true) => ButtonState::Flyby,
+                (true, false, false) => ButtonState::Normal,
+            })
+        };
+        let white = Color::WHITE;
+        if let (Some(dec), Some(inc)) = (g.dec, g.inc) {
+            draw_sprite(res, &s.dec_button, dec, white, alpha, t, state(SliderPart::Dec, &dec), clip, out);
+            draw_sprite(res, &s.inc_button, inc, white, alpha, t, state(SliderPart::Inc, &inc), clip, out);
+        } else {
+            let lw = sprite_size(res, &s.left_cap).0;
+            let rw = sprite_size(res, &s.right_cap).0;
+            let l = Rect::new(client.left, client.top, client.left + lw, client.bottom);
+            let r = Rect::new(client.right - rw, client.top, client.right, client.bottom);
+            draw_sprite(res, &s.left_cap, l, white, alpha, t, None, clip, out);
+            draw_sprite(res, &s.right_cap, r, white, alpha, t, None, clip, out);
+        }
+        draw_sprite(res, &s.middle, g.track, white, alpha, t, None, clip, out);
+        let Some(thumb) = s.thumb_rect(&g) else { return };
+        if s.draw_ticks {
+            for r in s.tick_rects(&g) {
+                draw_sprite(res, &s.tick_sprite, r, s.tick_color, alpha, t, None, clip, out);
+            }
+        }
+        let st = if s.grab.is_some() { Some(ButtonState::Pressed) } else { state(SliderPart::Thumb, &thumb) };
+        draw_sprite(res, &s.thumb, thumb, white, alpha, t, st, clip, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -278,6 +348,115 @@ pub fn draw_sprite(
             },
             clip,
         );
+    }
+}
+
+/// A Grid's header and rows (see [`crate::grid`]).
+fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    let client = w.client;
+    let scroll = (w.hscroll, w.vscroll);
+    // FUN_140160a20: each header cell spans its column and the MergeLeft
+    // columns after it; HeaderBG in its Normal state, then the column's
+    // image and title, inset 4 by 2, vertically centred.
+    if g.header_row {
+        let header_clip = Rect::new(client.left, client.top, client.right, client.top + g.header_height).intersect(clip);
+        let font = res.fonts.table.resolve(&g.header_font);
+        let mut c = 0;
+        while c < g.columns.len() {
+            let left = g.col_left(c, client, scroll.0);
+            let mut right = left + g.col_w(c, client);
+            let mut next = c + 1;
+            while next < g.columns.len() && g.columns[next].merge_left {
+                right += g.col_w(next, client);
+                next += 1;
+            }
+            let cell = Rect::new(left, client.top, right, client.top + g.header_height);
+            if !g.header_bg.is_empty() {
+                let state = Some(ButtonState::Normal);
+                draw_sprite(res, &g.header_bg, cell, Color::WHITE, opacity, t, state, &header_clip, out);
+            }
+            let col = &g.columns[c];
+            let style = TextStyle { font: font.clone(), color: col.text_color.unwrap_or(Color::WHITE) };
+            let flags = TextFlags { vcenter: true, ..Default::default() };
+            let inner = cell.inset(4.0, 2.0, 4.0, 2.0);
+            grid_content(res, inner, &col.image, Color::WHITE, &col.title, &style, flags, g, opacity, t, &header_clip, out);
+            c = next;
+        }
+    }
+    // FUN_1401618e0: the rows below the header, clipped to it.
+    let rows_clip = g.rows_clip(client).intersect(clip);
+    if rows_clip.is_empty() {
+        return;
+    }
+    let font = res.fonts.table.resolve(&w.font);
+    let mut top = g.row_top(0, client, scroll.1);
+    for (r, row) in g.rows.iter().enumerate() {
+        let h = g.row_h(r);
+        if top > rows_clip.bottom {
+            break;
+        }
+        if top + h > rows_clip.top {
+            // With SelectWholeRow one skin spans the row; otherwise each cell
+            // has its own (FUN_1401610d0).
+            if g.select_whole_row {
+                let s = g.state(r, 0);
+                let rect = Rect::new(client.left, top, client.right, top + h);
+                let tint = g.cell_bg_colors[s as usize];
+                draw_sprite(res, &g.cell_bg, rect, tint, opacity, t, Some(s), &rows_clip, out);
+            }
+            for (c, cell) in row.cells.iter().enumerate().take(g.columns.len()) {
+                let rect = g.cell_rect(r, c, client, scroll);
+                if !g.select_whole_row {
+                    let s = g.state(r, c);
+                    let tint = g.cell_bg_colors[s as usize];
+                    draw_sprite(res, &g.cell_bg, rect, tint, opacity, t, Some(s), &rows_clip, out);
+                }
+                let mut inner = rect.inset(g.horz_cell_margin, g.vert_row_margin, g.horz_cell_margin, g.vert_row_margin);
+                if c == 0 {
+                    inner.left += g.horz_row_margin;
+                }
+                let col = &g.columns[c];
+                // PROVISIONAL: a cell's own colour (`cell + 0xa0`) is its
+                // column's TextColor, else TextNormalColor.
+                let own = col.text_color.unwrap_or(g.text_colors[0]);
+                let style = TextStyle { font: font.clone(), color: g.text_color(r, c, own) };
+                let image_color = cell.image_color.unwrap_or(Color::WHITE);
+                let (text, image) = (&cell.text, &cell.image);
+                grid_content(res, inner, image, image_color, text, &style, col.flags, g, opacity, t, &rows_clip, out);
+            }
+        }
+        top += h;
+    }
+}
+
+/// A grid cell's image and text (FUN_1401606f0): the image fitted at the
+/// left (FUN_140160560), then the text after it and `ImageTextSpacing`.
+#[allow(clippy::too_many_arguments)]
+fn grid_content(
+    res: &mut UiResources,
+    rect: Rect,
+    image: &str,
+    image_color: Color,
+    text: &str,
+    style: &TextStyle,
+    flags: TextFlags,
+    g: &GridData,
+    opacity: f32,
+    t: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    let mut text_rect = rect;
+    let fitted = (!image.is_empty())
+        .then(|| sprite_size(res, image))
+        .and_then(|size| fit_image(rect, size, g.image_text_spacing));
+    if let Some(r) = fitted {
+        draw_sprite(res, image, r, image_color, opacity, t, None, clip, out);
+        text_rect.left = r.right;
+    }
+    text_rect.left += g.image_text_spacing;
+    if !text.is_empty() {
+        draw_text(res, &[(text, style)], text_rect, flags, opacity, clip, out);
     }
 }
 
@@ -462,5 +641,34 @@ mod tests {
         assert_eq!(list.quads[1].src, Rect::new(0.0, 0.0, 5.0, 5.0));
         // Disabled state is the fifth cell.
         assert_eq!(list.quads[2].src.left, 40.0);
+    }
+
+    #[test]
+    fn no_clip_frees_a_window_from_its_ancestors_but_not_its_children() {
+        let mut res = UiResources::empty();
+        res.sprites
+            .load_sheet(
+                "S",
+                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#,
+                &res.colors.clone(),
+            )
+            .unwrap();
+        // Shaped like the Video page: a NoClip scroll panel whose list is
+        // taller than it, inside a dialog it pokes out of.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="Dialog" RAnchorOffset="100" BAnchorOffset="100">
+                <Control Name="Panel" NoClip="1" LAnchorOffset="0" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="150">
+                    <Control Name="List" Sprite="S:Box" Picture="1" RAnchorOffset="100" BAnchorOffset="300"/>
+                </Control>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        // Clipped to the panel (past the dialog's bottom at 100), not beyond it.
+        assert_eq!(list.quads.len(), 1, "{:#?}", list.quads);
+        assert_eq!(list.quads[0].dst, Rect::new(0.0, 50.0, 100.0, 150.0));
     }
 }

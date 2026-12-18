@@ -1,0 +1,148 @@
+# Options screen settings: from console variables to the game
+
+This document covers how the Options screen's settings could start changing what the game does. It describes what
+exists today, what is missing and the recommended order to build it in.
+
+## Where things stand
+
+The Options addon (`ProtectedAddons/Options`) keeps its settings in about 200 console variables. It reads and writes
+them through `Apollo.GetConsoleVariable` / `SetConsoleVariable` / `ResetConsoleVariable`, about 190 calls in total.
+Examples are `sound.volumeMaster`, `video.verticalSync`, `camera.fovY` and `spell.enemyTelegraphDisplay`.
+
+In Openstar those calls read and write one shared `ConsoleVariables` store (`crates/lua/src/cvars.rs`). Its defaults
+are generated from the client by `tools/gen_cvar_defaults.py`. The pre-game screens, the in-game addons and the
+Options screen all share this one store. The store keeps the client's settings layers and reads and writes the
+real client's settings files (section 1, done). The window and display settings act on the window (step 2,
+done). The rest are stored and saved but nothing acts on them yet: changes are recorded and logged (target `cvars`)
+for the systems still to be wired in.
+
+## What is needed
+
+### 1. Shared plumbing (done)
+
+Everything else depends on this layer. What the binary showed, and where it is built:
+
+- **Layers.** The client keeps five settings layers: 0 Machine, 1 User, 2 Account, 3 Realm and 4 Character. Each
+  variable has a home layer and a value per layer, and reads and writes go to `min(home, current layer)`. For
+  example, `camera.fovY` lives on User and `hud.xpBarDisplay` on Character. Setting a value at a layer fills that
+  layer and the ones above it. Dropping to a lower layer forgets what the higher ones set. `tools/gen_cvar_defaults.py`
+  now emits each variable's home layer and its don't-save flag. `cvars.rs` cites the functions.
+- **Files.** The user folder (`%APPDATA%\NCSOFT\WildStar`) holds one file per layer: `User.ini`,
+  `Account.<account>.ini`, `Realm.<account>.<realm>.ini` and `Character.<account>.<realm>.<name>.<id>.ini`. Each line
+  is `name=value`, with CRLF line endings. A layer's file gets only the variables set at that layer. Lines naming
+  variables Openstar does not keep (`login.account`, `video.fullscreen`, ...) are carried over as they are.
+  `user_data.rs`'s `SettingsFiles` reads `User.ini` at startup. It opens and closes the other files as the session's
+  account, realm and character change, the way the client's own switches do, and saves the rest on exit.
+  `OPENSTAR_NO_ADDON_SAVE=1` reads them but never writes. A login with the real client's files leaves them
+  byte-identical.
+- **Change notification.** `ConsoleVars::take_changed` lists the variables whose value moved: set from Lua, read
+  from a file or dropped with a layer. This is where the client calls a variable's change callback.
+  `LuaHost::follow_settings` drains the list every frame and only logs it for now. Steps 2–5 hang their handlers
+  there.
+- **Ranges.** A number with its clamp flag set keeps to its range whenever it is set or loaded (`camera.fovY` 30–120,
+  `video.framerateMax` 15–180). The generator emits the ranges too.
+- **Still open.** Which variables have change callbacks, and so apply at once, is to be read per
+  variable as each system is wired in. `Machine.ini` lives under another base folder in the client, and here it
+  sits next to `User.ini`.
+
+### 2. Settings that can work once the plumbing exists
+
+**Window and display (done, `crates/client/src/video.rs`).**
+- **Window mode.** `video.fullscreen` and `video.exclusive` pick windowed, borderless full screen or exclusive full
+  screen at `video.exclusiveDisplayMode`. The window is made in that mode and switches whenever a variable changes.
+  The Options addon's 15-second confirm reverts the change through the same variables.
+- **Window size and position.** `video.windowSize` and `video.windowPos` (type 7, two ints, now kept) restore the
+  windowed size and position. They are written back as the window moves or is resized, and so is
+  `video.windowMaximized`.
+- **Vertical sync.** `video.verticalSync` rebuilds the swapchain with FIFO; with it off, mailbox, or immediate where
+  mailbox is missing.
+- **Frame cap.** `video.framerateMax` caps the frame rate.
+- **Mode list.** `EnumerateDisplayModes` lists the window's monitor's modes, with the current one marked.
+- **Dev switches.** `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE` keep a plain window and leave these settings
+  alone.
+- **PROVISIONAL.** The windowed rectangle is taken as the outer one, and the time the client writes it is not
+  traced. The renderer's own mode enumeration and its order are not traced either.
+
+**Camera and turning (done in part, `crates/client/src/play.rs`'s `PlaySettings`).**
+- **Field of view.** `camera.fovY` is the world camera's vertical field of view in degrees. The client's camera turns
+  it into radians as it is made (`0x1405cfcb0`: `fovY * pi / 180`). The default is 50°, where the camera before used
+  a guessed 60°.
+- **Zoom.** `camera.distanceMax` is the farthest the camera zooms out.
+- **Mouse.** `camera.invertMouse` inverts the camera drag's vertical direction.
+- **Turning.** `player.turningSpeedKeyboard` and `player.turningSpeedMouse` scale keyboard turning and the camera
+  drag.
+- **Updates.** They are read as the world starts and again whenever one changes.
+- **PROVISIONAL.** The camera they act on is still our own. Its turn rate, drag rate and closest zoom are not the
+  client's, which are not traced.
+- **Not built.** `camera.shake`, `camera.lean`, `camera.reorient` and the `player.mouseLook*` modes need the
+  client's camera and mouse-look behaviour, which are not traced yet.
+
+**Graphics quality (done in part, `crates/client/src/graphics.rs`).**
+- **View distance.** `lod.viewDistance` is how far the world's tiles are streamed and the world's far plane. The
+  client packs the value into its LOD settings (`FUN_14043ddb0`, renderer `+0x72f0`), lowering it only while
+  virtual memory runs short, which we do not.
+- **Gamma.** `ppp.gamma` is the exponent of the final grade (`x^gamma`). `FUN_140258cc0` writes the value
+  (`DAT_140c40120`) into the grade's first constant, so a higher value darkens the frame, as in the client.
+- **Texture filtering.** `lod.textureFilter` is 0 bilinear, 1 trilinear, 2 anisotropic (the Options addon's
+  `OnTextureFilteringRadio` and its `CRB_Bilinear` / `CRB_Trilinear` / `CRB_Anisotropic` labels). `lod.texLodBias`
+  is taken as the mip bias. Every scene texture now reads through one sampler in set 3 (binding 4). A change
+  rewrites that binding once the frames in flight finish.
+- **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
+  buffer and the bloom chain against the window. The grade stretches the scene over the frame, and the UI stays
+  at full size.
+- **Updates.** All are read at startup and whenever one changes. Checked with offline world captures at each value
+  and with a change made at runtime.
+- **PROVISIONAL.**
+  - Where the renderer turns the filter into sampler states is not traced. Anisotropic uses the device's largest
+    anisotropy, at most 16.
+  - Where the render scale is applied is not traced.
+- **Nothing to drive.**
+  - `ppp.cc` picks `WorldPS` #1, the grade with the sky's colour LUT (`DAT_140c400e0`), which is not applied yet.
+  - `lod.farFogDistance` needs the `_Low` tiles and fog.
+  - `fxaa.*` needs an FXAA pass.
+  - `lod.textureLodMin` needs a texture loader that skips the top mip levels.
+  - `lod.defaults`, the quality preset, is chosen by `FUN_140017250` from the machine's cores, memory and GPU, which
+    then sets the LOD variables. It is not ported.
+
+The rest of the table is still to do:
+
+
+| Area | Variables | What they would drive |
+|---|---|---|
+| Window and display | `video.fullscreen`, `video.exclusive`, `video.exclusiveDisplayMode`, `video.verticalSync`, `video.framerateMax` | winit's window or fullscreen mode; the swapchain's present mode in `renderer.rs`; a frame limiter; a real resolution list from the monitor's video modes, replacing `display_modes()` |
+| Graphics quality | `lod.viewDistance`, `lod.farFogDistance`, `lod.renderTargetScale`, `lod.textureFilter`, `lod.texLodBias`, `fxaa.enable`, `fxaa.preset`, `ppp.gamma` | the world streaming radius (`world.rs`); fog; render scale; sampler filtering; the post pass (`post.rs`) |
+| Camera | `camera.fovY`, `camera.distanceMax`, `camera.invertMouse`, `camera.shake`, `camera.reorient` | the world camera in `play.rs`, where the field of view is a constant today |
+| Movement and mouse look | `player.mouseLookWhile*`, `player.turningSpeedKeyboard`, `player.turningSpeedMouse`, `player.doubleTapToDash`, `player.directionalDashBackward`, `player.clickToMove`, `player.moveToActivate` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
+
+Before wiring up each variable, confirm from the binary what its values mean: units, enum values, ranges. Mark
+anything not confirmed **PROVISIONAL**, as elsewhere.
+
+### 3. Settings with no system to drive yet
+
+These settings can be stored and saved, but they do nothing until the feature behind them is built.
+
+- **Sound.** All of `sound.*`: the master, music, effects, UI, voice and ambient volumes, `sound.mute` and
+  `sound.playInBackground`. The client has no audio engine. The `Sound` library queues play requests (`sound.rs`),
+  but nothing plays them. This is the largest separate project.
+- **Combat.** `spell.*TelegraphDisplay`, the telegraph colour sets and their fill and outline opacities need
+  telegraph drawing, which is not built. `player.abilityQueueMax`, `spell.useButtonDownForAbilities`,
+  `spell.holdToContinueCasting` and `spell.disableAutoTargeting` need casting and targeting input to match them.
+- **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
+  `particle.envParticleScale` have no shadows, ground clutter or particles to control yet.
+- **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
+
+Key bindings are separate. The in-game Keybind addon handles them, not the Options addon. `crates/lua/src/keybinding.rs`
+already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live session that a rebind reaches
+`world_input.rs`.
+
+## Recommended order
+
+1. **Plumbing and saving/loading** (section 1). Done: the Options screen's settings survive a restart and are shared
+   with the real client.
+2. **Window and display.** Done (section 2).
+3. **Camera, movement and mouse look.** Field of view, zoom, mouse inversion and turning speeds are done (section 2).
+   Shake, lean, reorient, the mouse-look modes and the movement options wait on tracing the client's camera and
+   mover.
+4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
+   render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
+5. **Sound and combat telegraphs**, as projects of their own. Wire their settings in as each system lands.

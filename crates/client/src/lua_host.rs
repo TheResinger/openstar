@@ -15,6 +15,11 @@
 //!   over the session's [`Units`] and [`GameInfo`], started once the server
 //!   has put the player in the world.
 //!
+//! Beside them, the Options screen ([`crate::options_ui`]) has its own
+//! environment and window tree for the whole run, drawn over the screen's and
+//! taking the input while it is open. Every environment shares one set of
+//! console variables.
+//!
 //! Shared UI data (sprites, fonts, colours, templates, strings) loads once.
 //!
 //! Debug switches:
@@ -35,7 +40,8 @@ use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::{
-    AddonStatus, FrameSample, GameInfo, KeyMods, LuaRuntime, PreGameLib, PreGameRequest, SoundLib, Units,
+    AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, PreGameLib, PreGameRequest, SoundLib,
+    Units,
 };
 use openstar_net::Character;
 use openstar_vfs::FileSystem;
@@ -188,12 +194,21 @@ pub struct LuaHost {
     sound: Option<SoundLib>,
     /// In game: the session the addons save their data for when the in-game UI closes.
     ingame_info: Option<Rc<GameInfo>>,
+    /// In game: the unit store the in-game UI was built over, for `RequestReloadUI` to build it again.
+    ingame_units: Option<Rc<Units>>,
+    /// The console variables, which the client keeps outside every UI environment.
+    cvars: ConsoleVariables,
+    /// The Options screen, built once like the client's (FUN_140042520); `None` without game data.
+    options: Option<crate::options_ui::OptionsUi>,
+    /// The console variables' settings files in the user folder.
+    settings: crate::user_data::SettingsFiles,
 }
 
 /// Quitting from the world closes the in-game UI too, so its addons save.
 impl Drop for LuaHost {
     fn drop(&mut self) {
         self.save_ingame_data();
+        self.settings.close(&self.cvars);
     }
 }
 
@@ -205,12 +220,20 @@ impl LuaHost {
             Some(fs) => load_ui_resources(fs, &mut log_line),
             None => UiResources::empty(),
         };
+        let res = Rc::new(RefCell::new(res));
+        let cvars = openstar_lua::new_console_variables();
+        let settings = crate::user_data::SettingsFiles::open(&cvars);
+        cvars.borrow_mut().take_changed();
+        let options = fs.as_ref().and_then(|fs| {
+            // The display modes follow once the window knows its monitor (`set_display_modes`).
+            crate::options_ui::OptionsUi::new(fs, Rc::clone(&res), Rc::clone(&cvars), Vec::new(), &mut log_line)
+        });
         Self {
             files: fs.as_ref().map(|fs| Rc::new(VfsFiles(Arc::clone(fs)))),
             fs,
             runtime: None,
             tree: Rc::new(RefCell::new(WindowTree::default())),
-            res: Rc::new(RefCell::new(res)),
+            res,
             draw: DrawList::default(),
             actions: Rc::default(),
             requests: Rc::default(),
@@ -223,6 +246,10 @@ impl LuaHost {
             version: format!("Openstar {}", env!("CARGO_PKG_VERSION")),
             sound: None,
             ingame_info: None,
+            ingame_units: None,
+            cvars,
+            options,
+            settings,
         }
     }
 
@@ -237,7 +264,7 @@ impl LuaHost {
         &mut self,
         screen: Screen,
         strata: &[&str],
-        addons: &[String],
+        addons: ScreenAddons<'_>,
         setup: impl FnOnce(&mut LuaRuntime, &Self) -> mlua::Result<()>,
         log_line: &mut dyn FnMut(String),
     ) {
@@ -249,7 +276,7 @@ impl LuaHost {
         self.caps_indicator = None;
         self.sound = None;
 
-        let mut runtime = match LuaRuntime::new() {
+        let mut runtime = match LuaRuntime::with_console_variables(Rc::clone(&self.cvars)) {
             Ok(rt) => rt,
             Err(e) => {
                 log_line(format!("Lua runtime unavailable: {e}"));
@@ -267,25 +294,43 @@ impl LuaHost {
             log_line(format!("screen setup failed: {e}"));
         }
         if let Some(fs) = &self.fs {
-            let source = |path: &str| read_ui_file(fs, path);
-            for folder in addons {
-                if let Err(e) = runtime.add_addon(&source, folder) {
-                    log_line(format!("addon {folder}: {e}"));
+            match addons {
+                ScreenAddons::Folders(folders) => {
+                    let source = |path: &str| read_ui_file(fs, path);
+                    for folder in folders {
+                        if let Err(e) = runtime.add_addon(&source, folder) {
+                            log_line(format!("addon {folder}: {e}"));
+                        }
+                    }
+                }
+                ScreenAddons::InGame(info) => {
+                    crate::ingame_ui::add_ingame_addons(&runtime, fs, info);
                 }
             }
             runtime.load_addons();
-            let mut clean = 0;
+            let (mut clean, mut off) = (0, 0);
             for a in runtime.addons() {
                 let state = match a.status {
                     AddonStatus::Running if a.errors.is_empty() => {
                         clean += 1;
                         continue;
                     }
+                    AddonStatus::NotLoaded if a.errors.is_empty() => {
+                        off += 1;
+                        continue;
+                    }
                     other => format!("{other:?}: {}", a.errors.join("; ")),
                 };
                 log_line(format!("addon {}: {state}", a.name));
             }
-            log_line(format!("{screen:?} screen: {clean} of {} addon(s) loaded cleanly", runtime.addons().len()));
+            log_line(format!(
+                "{screen:?} screen: {clean} of {} addon(s) loaded cleanly, {off} not loaded",
+                runtime.addons().len()
+            ));
+        }
+        // The Options screen acts on the world's addon manager while there is one.
+        if let Some(options) = &self.options {
+            options.attach_world((screen == Screen::InGame).then_some(&runtime));
         }
         if let Ok(path) = std::env::var("OPENSTAR_LUA_SCRIPT") {
             match std::fs::read(&path) {
@@ -317,7 +362,7 @@ impl LuaHost {
     /// The login screen.
     pub fn enter_login(&mut self, mut log_line: impl FnMut(String)) {
         let addons = pregame_addons(LOGIN_ADDONS);
-        self.start_screen(Screen::Login, LOGIN_STRATA, &addons, |rt, host| host.register_pregame(rt), &mut log_line);
+        self.start_screen(Screen::Login, LOGIN_STRATA, ScreenAddons::Folders(&addons), |rt, host| host.register_pregame(rt), &mut log_line);
         let Some(rt) = &self.runtime else { return };
         let handlers = match login_handlers(rt.lua(), &self.tree, &self.actions) {
             Ok(h) => h,
@@ -350,7 +395,7 @@ impl LuaHost {
         self.start_screen(
             Screen::Character,
             CHARACTER_STRATA,
-            &addons,
+            ScreenAddons::Folders(&addons),
             move |rt, host| {
                 host.register_pregame(rt)?;
                 crate::charscreen::install(rt, roster, actions)
@@ -365,23 +410,38 @@ impl LuaHost {
     /// The in-game UI: the in-game addons over the session's `units` and
     /// `info` (FUN_140538fd0 loads them on entering the world).
     pub fn enter_world(&mut self, units: Rc<Units>, info: Rc<GameInfo>, mut log_line: impl FnMut(String)) {
+        self.start_world(units, info, &mut log_line);
+    }
+
+    /// `RequestReloadUI` (FUN_14053b4a0) and the Options screen's `ReloadUI`: close the in-game UI (its addons
+    /// save their data and `Addons.xml` is written) and build it again. The console variables are the session's
+    /// and stay as they are.
+    fn reload_ingame_ui(&mut self) {
+        let (Some(units), Some(info)) = (self.ingame_units.clone(), self.ingame_info.clone()) else {
+            return;
+        };
+        log::info!(target: "lua", "reloading the UI");
+        self.start_world(units, info, &mut |line| log::info!(target: "lua", "{line}"));
+    }
+
+    fn start_world(&mut self, units: Rc<Units>, info: Rc<GameInfo>, log_line: &mut dyn FnMut(String)) {
         let Some(fs) = self.fs.clone() else {
             log_line("in-game UI: no game data mounted".to_owned());
             return;
         };
-        let addons = crate::ingame_ui::ingame_addon_folders(&fs);
         let sound = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&sound);
         let session = Rc::clone(&info);
+        let unit_store = Rc::clone(&units);
         self.start_screen(
             Screen::InGame,
             crate::ingame_ui::INGAME_STRATA,
-            &addons,
+            ScreenAddons::InGame(&session),
             move |rt, _| {
                 *slot.borrow_mut() = Some(crate::ingame_ui::register_ingame_libs(rt, &fs, units, info));
                 Ok(())
             },
-            &mut log_line,
+            log_line,
         );
         self.sound = sound.take();
         // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.
@@ -389,14 +449,17 @@ impl LuaHost {
             crate::user_data::restore(rt, &session);
         }
         self.ingame_info = Some(session);
+        self.ingame_units = Some(unit_store);
     }
 
-    /// The in-game addons' `OnSave`, written to the user's `AddonSaveData` (FUN_140539640, as the in-game UI
-    /// closes). Nothing outside the world.
+    /// The in-game addons' `OnSave`, written to the user's `AddonSaveData`, and the addon settings to its
+    /// `Addons.xml` (FUN_140539640, as the in-game UI closes). Nothing outside the world.
     fn save_ingame_data(&mut self) {
+        self.ingame_units = None;
         let Some(info) = self.ingame_info.take() else { return };
         if let (Some(rt), Screen::InGame) = (&self.runtime, self.screen) {
             crate::user_data::save(rt, &info);
+            crate::user_data::save_addons_xml(rt);
         }
     }
 
@@ -433,69 +496,73 @@ impl LuaHost {
     }
 
     /// Feed a window event to the UI. Returns true if a window took it.
+    ///
+    /// While the Options screen is open it takes every event, its windows first, and Escape and Enter also go to
+    /// its addon as `SystemKeyDown` (27, 13), which closes it on Escape. **PROVISIONAL**: how the client keeps the
+    /// game's input from the screen while it is linked is not traced; it is modal here.
     pub fn window_event(&mut self, event: &WindowEvent) -> bool {
-        let mut tree = self.tree.borrow_mut();
-        match event {
-            WindowEvent::CursorMoved { position, .. } => {
-                tree.mouse_move(position.x as f32, position.y as f32);
-                tree.hover().is_some()
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                let b = match button {
-                    winit::event::MouseButton::Left => MouseButton::Left,
-                    winit::event::MouseButton::Right => MouseButton::Right,
-                    winit::event::MouseButton::Middle => MouseButton::Middle,
-                    _ => return false,
-                };
-                tree.mouse_button(b, *state == ElementState::Pressed)
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let notches = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => *y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 30.0,
-                };
-                tree.mouse_wheel(notches)
-            }
-            WindowEvent::ModifiersChanged(m) => {
-                let s = m.state();
-                self.keys = KeyMods {
-                    shift: s.shift_key(),
-                    control: s.control_key(),
-                    alt: s.alt_key(),
-                };
-                false
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let key = match &event.logical_key {
-                    WKey::Named(NamedKey::Enter) => Some(Key::Enter),
-                    WKey::Named(NamedKey::Tab) => Some(Key::Tab),
-                    WKey::Named(NamedKey::Escape) => Some(Key::Escape),
-                    WKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
-                    WKey::Named(NamedKey::Delete) => Some(Key::Delete),
-                    WKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
-                    WKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
-                    WKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
-                    WKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
-                    WKey::Named(NamedKey::Home) => Some(Key::Home),
-                    WKey::Named(NamedKey::End) => Some(Key::End),
-                    _ => None,
-                };
-                let mut used = key.is_some_and(|k| tree.key_down(k));
-                if let Some(text) = &event.text {
-                    let printable: String = text.chars().filter(|c| !c.is_control()).collect();
-                    if !printable.is_empty() && !self.keys.control && !self.keys.alt {
-                        used |= tree.text_input(&printable);
+        if let WindowEvent::ModifiersChanged(m) = event {
+            let s = m.state();
+            self.keys = KeyMods {
+                shift: s.shift_key(),
+                control: s.control_key(),
+                alt: s.alt_key(),
+            };
+            return false;
+        }
+        if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
+            if let WindowEvent::KeyboardInput { event: key, .. } = event {
+                if key.state == ElementState::Pressed {
+                    match key.logical_key {
+                        WKey::Named(NamedKey::Escape) => options.system_key_down(27),
+                        WKey::Named(NamedKey::Enter) => options.system_key_down(13),
+                        _ => {}
                     }
                 }
-                used
             }
-            _ => false,
+            tree_event(&mut options.tree.borrow_mut(), self.keys, event);
+            return true;
+        }
+        tree_event(&mut self.tree.borrow_mut(), self.keys, event)
+    }
+
+    /// Keep the settings layers in step with the session `id` names (its account, realm and character), and return
+    /// (and log) the console variables that changed since the last frame, for the systems they drive: where the
+    /// client calls their change callbacks (`docs/OPTIONS_SETTINGS.md`).
+    pub fn follow_settings(&mut self, id: &openstar_lua::SaveIdentity) -> Vec<String> {
+        self.settings.follow(&self.cvars, id);
+        let changed = self.cvars.borrow_mut().take_changed();
+        if !changed.is_empty() {
+            let cvars = self.cvars.borrow();
+            for name in &changed {
+                log::debug!(target: "cvars", "{name} = {:?}", cvars.value(name));
+            }
+        }
+        changed
+    }
+
+    /// The console variables.
+    pub fn cvars(&self) -> &ConsoleVariables {
+        &self.cvars
+    }
+
+    /// `EnumerateDisplayModes`' list, once the window knows its monitor.
+    pub fn set_display_modes(&self, modes: Vec<openstar_lua::options::DisplayMode>) {
+        if let Some(options) = &self.options {
+            options.link.set_display_modes(modes);
         }
     }
 
     /// Run the frame's UI work: Lua timers, window animations, event
     /// dispatch, layout, and the draw list for a `width`×`height` screen.
     pub fn frame(&mut self, width: f32, height: f32) {
+        // FUN_14053a990 checks `RequestReloadUI`'s flag first: it reloads the UI and skips the frame's other UI
+        // work (the draw list keeps the last frame's quads for this one frame).
+        if self.screen == Screen::InGame && self.runtime.as_ref().is_some_and(|rt| rt.take_reload_request()) {
+            self.reload_ingame_ui();
+            self.last_update = Instant::now();
+            return;
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_update).as_secs_f64();
         self.last_update = now;
@@ -517,11 +584,36 @@ impl LuaHost {
             rt.update(dt);
             rt.dispatch_ui_events();
         }
+        // The Options screen: opened by `InvokeOptionsScreen`, its timers and window events, then what it asked.
+        let outcome = self.options.as_ref().map(|options| {
+            {
+                let mut tree = options.tree.borrow_mut();
+                tree.set_screen_size(width, height);
+                tree.advance(dt);
+            }
+            options.runtime.set_key_mods(self.keys);
+            options.update(dt);
+            options.handle_requests(self.runtime.as_ref().filter(|_| self.screen == Screen::InGame))
+        });
+        if let Some(outcome) = outcome {
+            if outcome.quit {
+                self.actions.borrow_mut().push(PreGameAction::Exit);
+            }
+            // `ReloadUI` (FUN_1400446d0) writes `Addons.xml` and reloads, as `RequestReloadUI` does.
+            if outcome.reload && self.screen == Screen::InGame {
+                self.reload_ingame_ui();
+                return;
+            }
+        }
         let mut res = self.res.borrow_mut();
         let mut tree = self.tree.borrow_mut();
         tree.layout(&res);
         self.draw.clear();
         tree.draw(&mut res, &mut self.draw);
+        // The Options screen over the rest while it is open.
+        if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
+            options.tree.borrow_mut().draw(&mut res, &mut self.draw);
+        }
     }
 
     /// The draw list and glyph atlas for the renderer (borrowed for the
@@ -535,6 +627,9 @@ impl LuaHost {
     pub fn end_frame(&mut self) {
         if let Some(rt) = &self.runtime {
             self.last_frame = rt.end_frame();
+        }
+        if let Some(options) = &self.options {
+            options.runtime.end_frame();
         }
     }
 
@@ -625,6 +720,59 @@ impl LuaHost {
 }
 
 /// The PreGame base addons followed by a screen's own.
+/// Feed a window event to `tree`, with `keys` the modifiers held. Returns true if a window took it.
+fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            tree.mouse_move(position.x as f32, position.y as f32);
+            tree.hover().is_some()
+        }
+        WindowEvent::MouseInput { state, button, .. } => {
+            let b = match button {
+                winit::event::MouseButton::Left => MouseButton::Left,
+                winit::event::MouseButton::Right => MouseButton::Right,
+                winit::event::MouseButton::Middle => MouseButton::Middle,
+                _ => return false,
+            };
+            tree.mouse_button(b, *state == ElementState::Pressed)
+        }
+        WindowEvent::MouseWheel { delta, .. } => {
+            let notches = match delta {
+                MouseScrollDelta::LineDelta(_, y) => *y,
+                MouseScrollDelta::PixelDelta(p) => p.y as f32 / 30.0,
+            };
+            tree.mouse_wheel(notches)
+        }
+        WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            let key = match &event.logical_key {
+                WKey::Named(NamedKey::Enter) => Some(Key::Enter),
+                WKey::Named(NamedKey::Tab) => Some(Key::Tab),
+                WKey::Named(NamedKey::Escape) => Some(Key::Escape),
+                WKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+                WKey::Named(NamedKey::Delete) => Some(Key::Delete),
+                WKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+                WKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
+                WKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
+                WKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+                WKey::Named(NamedKey::Home) => Some(Key::Home),
+                WKey::Named(NamedKey::End) => Some(Key::End),
+                _ => None,
+            };
+            let mut used = key.is_some_and(|k| tree.key_down(k));
+            if let Some(text) = &event.text {
+                let printable: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !printable.is_empty() && !keys.control && !keys.alt {
+                    used |= tree.text_input(&printable);
+                }
+            }
+            used
+        }
+        _ => false,
+    }
+}
+
+/// The display modes `EnumerateDisplayModes` lists. **PROVISIONAL**: the client enumerates the adapter's modes
+/// (0x140042c70); the window's monitor is not read here yet, so the one mode is the default window size, current.
 fn pregame_addons(screen: &[&str]) -> Vec<String> {
     PREGAME_BASE_ADDONS.iter().chain(screen).map(|s| s.to_string()).collect()
 }
@@ -787,4 +935,13 @@ fn caps_lock_on() -> bool {
 #[cfg(not(windows))]
 fn caps_lock_on() -> bool {
     false
+}
+
+
+/// The addons a screen loads.
+enum ScreenAddons<'a> {
+    /// These folders, each loaded whatever its settings (the PreGame screens).
+    Folders(&'a [String]),
+    /// The in-game set, as the addon manager picks it for this session ([`crate::ingame_ui::add_ingame_addons`]).
+    InGame(&'a GameInfo),
 }

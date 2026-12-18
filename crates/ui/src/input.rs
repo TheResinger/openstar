@@ -13,11 +13,16 @@
 //! | `MouseWheel` | `nX, nY, fDelta` |
 //! | `EditBoxChanged`, `EditBoxReturn` | `strText` |
 //! | `EditBoxTab`, `EditBoxEscape`, `WindowKeyEscape`, `WindowKeyReturn` | none |
+//! | `SliderBarChanging`, `SliderBarChanged` | `fNewValue, fOldValue` (stored if Changing allows it) |
+//! | `GridSelChanging` | `iRow, iCol, iCurrRow, iCurrCol, eMouseButton` (current first without SelectWholeRow) |
+//! | `GridSelChange`, `GridDoubleClick` | `iRow, iCol, eMouseButton` |
 //!
 //! Coordinates are relative to the target window. **PROVISIONAL**: mouse
 //! button numbers (left 0, right 1, middle 2), the double-click time, and
 //! which window radio groups are scoped to (the form's top-level window).
 
+use crate::grid::GridClick;
+use crate::slider::SliderPart;
 use crate::tree::{EventArg, UiEvent, WindowId, WindowTree};
 
 /// Seconds between two clicks on one window that count as a double click.
@@ -51,7 +56,7 @@ impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
-            if let Some(hit) = self.hit_window(id, x, y) {
+            if let Some(hit) = self.hit_window(id, x, y, true) {
                 return Some(hit);
             }
         }
@@ -67,17 +72,17 @@ impl WindowTree {
         out
     }
 
-    fn hit_window(&self, id: WindowId, x: f32, y: f32) -> Option<WindowId> {
+    /// FUN_1400d0f30: the mouse is inside a window when it is inside its rect
+    /// and inside its parent, unless the window is NoClip; children are
+    /// tried, topmost first, whether or not the parent has the mouse.
+    fn hit_window(&self, id: WindowId, x: f32, y: f32, parent_inside: bool) -> Option<WindowId> {
         let w = self.get(id)?;
         if !w.shown {
             return None;
         }
-        let inside = w.rect.contains(x, y);
-        if !inside && !w.no_clip {
-            return None;
-        }
+        let inside = w.rect.contains(x, y) && (parent_inside || w.no_clip);
         for &c in w.children().iter().rev() {
-            if let Some(hit) = self.hit_window(c, x, y) {
+            if let Some(hit) = self.hit_window(c, x, y, inside) {
                 return Some(hit);
             }
         }
@@ -123,6 +128,10 @@ impl WindowTree {
                 self.push_event("MouseEnter", new, args);
             }
         }
+        self.slider_drag();
+        if let Some(h) = hit {
+            self.grid_hover(h);
+        }
         if let Some(h) = hit.filter(|h| self.handles(*h, "MouseMove")) {
             let args = self.xy_args(h);
             self.push_event("MouseMove", h, args);
@@ -161,6 +170,10 @@ impl WindowTree {
                 }
             }
             self.pressed = Some((target, button as u8));
+            if enabled {
+                self.slider_press(target, button);
+                self.grid_press(target, b, double);
+            }
             let (x, y) = self.local(target);
             self.push_event(
                 "MouseButtonDown",
@@ -180,6 +193,10 @@ impl WindowTree {
             let Some((target, pb)) = self.pressed.take() else {
                 return false;
             };
+            if let Some(sl) = self.get_mut(target).and_then(|w| w.slider.as_mut()) {
+                sl.grab = None;
+                sl.held = None;
+            }
             if pb != button as u8 || !self.contains(target) {
                 return false;
             }
@@ -206,6 +223,153 @@ impl WindowTree {
         }
     }
 
+    /// A press on a slider (FUN_140175a00): a left press on a button steps the
+    /// value by its tick, and a press on the thumb grabs it.
+    fn slider_press(&mut self, id: WindowId, button: MouseButton) {
+        let (mx, my) = self.mouse;
+        let Some(s) = self.get(id).and_then(|w| w.slider.as_ref()) else { return };
+        let Some(g) = s.geometry.get() else { return };
+        let on = |r: Option<crate::geom::Rect>| r.is_some_and(|r| r.contains(mx, my));
+        let step = if !s.use_buttons || button != MouseButton::Left {
+            None
+        } else if on(g.dec) {
+            Some((SliderPart::Dec, -s.tick))
+        } else if on(g.inc) {
+            Some((SliderPart::Inc, s.tick))
+        } else {
+            None
+        };
+        let thumb = s.thumb_rect(&g).filter(|r| r.contains(mx, my));
+        let value = s.value;
+        if let Some((part, d)) = step {
+            self.slider_change(id, value + d);
+            if let Some(s) = self.get_mut(id).and_then(|w| w.slider.as_mut()) {
+                s.held = Some(part);
+            }
+        }
+        if let Some(r) = thumb {
+            if let Some(s) = self.get_mut(id).and_then(|w| w.slider.as_mut()) {
+                s.grab = Some(mx - r.left);
+                s.held = Some(SliderPart::Thumb);
+            }
+        }
+    }
+
+    /// Drag a grabbed slider thumb to the mouse (FUN_140175bb0).
+    fn slider_drag(&mut self) {
+        let Some((id, _)) = self.pressed else { return };
+        let mx = self.mouse.0;
+        let Some(s) = self.get(id).and_then(|w| w.slider.as_ref()) else { return };
+        let (Some(grab), Some(g)) = (s.grab, s.geometry.get()) else { return };
+        let Some(thumb) = s.thumb_rect(&g) else { return };
+        let span = g.track.width() - g.thumb_w;
+        let range = s.max - s.min;
+        if span <= 0.0 || range <= 0.0 {
+            return;
+        }
+        let d = (mx - grab - thumb.left) as f64 * range / span as f64;
+        if d != 0.0 {
+            let v = s.value + d;
+            self.slider_change(id, v);
+        }
+    }
+
+    /// A user change of a slider's value (FUN_1401749f0): queues
+    /// `SliderBarChanging(fNewValue, fOldValue)`. Its handler may refuse the
+    /// change; the script host then calls [`WindowTree::apply_slider_change`],
+    /// unless it was refused.
+    pub fn slider_change(&mut self, id: WindowId, v: f64) {
+        let Some(s) = self.get(id).and_then(|w| w.slider.as_ref()) else { return };
+        let (new, old) = (s.user_value(v), s.value);
+        self.push_event("SliderBarChanging", id, vec![EventArg::Num(new), EventArg::Num(old)]);
+    }
+
+    /// Store an allowed change (FUN_140174900) and queue
+    /// `SliderBarChanged(fNewValue, fOldValue)`.
+    pub fn apply_slider_change(&mut self, id: WindowId, new: f64, old: f64) {
+        let Some(s) = self.get_mut(id).and_then(|w| w.slider.as_mut()) else { return };
+        s.set_value(new);
+        self.push_event("SliderBarChanged", id, vec![EventArg::Num(new), EventArg::Num(old)]);
+    }
+
+    /// The cell under the mouse in grid `id`, if it is one.
+    fn grid_hit(&self, id: WindowId) -> Option<(Option<usize>, usize)> {
+        let w = self.get(id)?;
+        let g = w.grid.as_ref()?;
+        g.hit(self.mouse.0, self.mouse.1, w.client, (w.hscroll, w.vscroll))
+    }
+
+    /// A mouse move over grid `id` (FUN_140163280): over a cell, with
+    /// FocusOnMouseOver, the cell (or its row) takes the focus; over no cell
+    /// the focus goes. The header changes nothing.
+    fn grid_hover(&mut self, id: WindowId) {
+        if self.get(id).is_none_or(|w| w.grid.is_none()) {
+            return;
+        }
+        let hit = self.grid_hit(id);
+        let Some(g) = self.get_mut(id).and_then(|w| w.grid.as_mut()) else { return };
+        match hit {
+            None => {
+                g.focus_row = None;
+                g.focus_col = None;
+            }
+            Some((Some(r), c)) if g.focus_on_mouse_over => {
+                g.focus_row = Some(r);
+                if !g.select_whole_row {
+                    g.focus_col = Some(c);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// A press on grid `id` (FUN_140161f20). On an enabled row's cell it
+    /// queues `GridSelChanging`, which its handler may refuse; the script
+    /// host then calls [`WindowTree::grid_select_done`]. With SelectWholeRow
+    /// its arguments are `(iRow, iCol, iCurrRow, iCurrCol, eMouseButton)`,
+    /// without it the current cell comes first (as the client passes them).
+    /// A press on the header would sort; not built.
+    fn grid_press(&mut self, id: WindowId, button: i64, double: bool) {
+        let Some((Some(r), c)) = self.grid_hit(id) else { return };
+        let Some(g) = self.get_mut(id).and_then(|w| w.grid.as_mut()) else { return };
+        if !g.row_enabled(r) || c >= g.rows[r].cells.len() {
+            return;
+        }
+        g.pending = Some(GridClick { row: r, col: c, button, double });
+        let one = |v: Option<usize>| v.map_or(0, |v| v as i64 + 1);
+        let (cell, cur) = ([r as i64 + 1, c as i64 + 1], [one(g.current_row), one(g.current_col)]);
+        let order = if g.select_whole_row { [cell, cur] } else { [cur, cell] };
+        let mut args: Vec<EventArg> = order.iter().flatten().map(|v| EventArg::Int(*v)).collect();
+        args.push(EventArg::Int(button));
+        self.push_event("GridSelChanging", id, args);
+    }
+
+    /// After `GridSelChanging`: an allowed change makes the cell current and
+    /// focused and queues `GridSelChange(iRow, iCol, eMouseButton)`; a double
+    /// click then queues `GridDoubleClick` with the same arguments, allowed or
+    /// not.
+    pub fn grid_select_done(&mut self, id: WindowId, allowed: bool) {
+        let Some(g) = self.get_mut(id).and_then(|w| w.grid.as_mut()) else { return };
+        let Some(click) = g.pending.take() else { return };
+        let args = vec![
+            EventArg::Int(click.row as i64 + 1),
+            EventArg::Int(click.col as i64 + 1),
+            EventArg::Int(click.button),
+        ];
+        if allowed && click.row < g.rows.len() {
+            g.current_row = Some(click.row);
+            g.focus_row = Some(click.row);
+            if !g.select_whole_row {
+                g.current_col = Some(click.col);
+                g.focus_col = Some(click.col);
+            }
+            self.push_event("GridSelChange", id, args.clone());
+        }
+        if click.double {
+            self.push_event("GridDoubleClick", id, args);
+        }
+    }
+
     /// Click a button: push buttons signal, check buttons toggle, radio
     /// buttons select within their group.
     fn activate_button(&mut self, id: WindowId, b: i64) {
@@ -228,9 +392,7 @@ impl WindowTree {
         if now && radio {
             self.uncheck_radio_group(id);
         }
-        if let Some(btn) = self.get_mut(id).and_then(|w| w.button.as_mut()) {
-            btn.checked = now;
-        }
+        self.set_checked(id, now);
         let name = if now { "ButtonCheck" } else { "ButtonUncheck" };
         self.push_event(name, id, vec![EventArg::Int(b)]);
     }
@@ -262,9 +424,7 @@ impl WindowTree {
                 .collect()
         };
         for m in members.into_iter().filter(|m| *m != id) {
-            if let Some(btn) = self.get_mut(m).and_then(|w| w.button.as_mut()) {
-                btn.checked = false;
-            }
+            self.set_checked(m, false);
         }
     }
 
@@ -462,6 +622,13 @@ mod tests {
     <Control Class="Button" Name="A" ButtonType="Check" RadioGroup="G" LAnchorOffset="10" TAnchorOffset="50" RAnchorOffset="50" BAnchorOffset="70"/>
     <Control Class="Button" Name="B" ButtonType="Check" RadioGroup="G" LAnchorOffset="60" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="70"/>
     <Control Class="EditBox" Name="Name" MaxTextLength="5" LAnchorOffset="10" TAnchorOffset="80" RAnchorOffset="200" BAnchorOffset="100"/>
+    <Control Class="SliderBar" Name="S" Min="0" Max="10" TickAmount="1" DiscreteTicks="1" UseButtons="1" LAnchorOffset="100" TAnchorOffset="200" RAnchorOffset="200" BAnchorOffset="220">
+      <Event Name="SliderBarChanged" Function="OnS"/>
+    </Control>
+    <Control Class="Grid" Name="Grid" HeaderRow="1" HeaderHeight="20" RowHeight="30" SelectWholeRow="1" MultiColumn="1" LAnchorOffset="300" TAnchorOffset="300" RAnchorOffset="500" BAnchorOffset="420">
+      <Column Name="A" Width="50"/>
+      <Column Name="B" Width="50"/>
+    </Control>
     <Control Class="Window" Name="Deco" IgnoreMouse="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="500" BAnchorOffset="500"/>
   </Form>
 </Forms>"#;
@@ -487,6 +654,110 @@ mod tests {
         tree.mouse_move(x, y);
         tree.mouse_button(MouseButton::Left, true);
         tree.mouse_button(MouseButton::Left, false);
+    }
+
+    #[test]
+    fn grid_clicks_select_rows_once_allowed() {
+        use crate::grid::{GridCell, GridRow};
+        let (mut tree, root, _) = setup();
+        let g = tree.find_child(root, "Grid").unwrap();
+        for _ in 0..2 {
+            let cells = vec![GridCell::default(); 2];
+            tree.get_mut(g).unwrap().grid.as_mut().unwrap().rows.push(GridRow::new(cells, 30.0));
+        }
+        let grid_events = |tree: &mut WindowTree| -> Vec<(String, Vec<EventArg>)> {
+            let ev = tree.take_events().into_iter();
+            ev.filter(|e| e.name.starts_with("Grid")).map(|e| (e.name, e.args)).collect()
+        };
+        let ints = |v: &[i64]| v.iter().map(|i| EventArg::Int(*i)).collect::<Vec<_>>();
+        // Row 2, column 2 (below the 20px header and the first 30px row).
+        click(&mut tree, 360.0, 360.0);
+        assert_eq!(grid_events(&mut tree), vec![("GridSelChanging".into(), ints(&[2, 2, 0, 0, 0]))]);
+        let data = |tree: &WindowTree| tree.get(g).unwrap().grid.clone().unwrap();
+        assert_eq!(data(&tree).current_row, None);
+        tree.grid_select_done(g, true);
+        assert_eq!(grid_events(&mut tree), vec![("GridSelChange".into(), ints(&[2, 2, 0]))]);
+        assert_eq!((data(&tree).current_row, data(&tree).focus_row), (Some(1), Some(1)));
+        // A refused change keeps the selection; this second click came
+        // soon enough to be a double click, which is sent all the same.
+        click(&mut tree, 310.0, 330.0);
+        assert_eq!(grid_events(&mut tree), vec![("GridSelChanging".into(), ints(&[1, 1, 2, 0, 0]))]);
+        tree.grid_select_done(g, false);
+        assert_eq!(grid_events(&mut tree), vec![("GridDoubleClick".into(), ints(&[1, 1, 0]))]);
+        assert_eq!(data(&tree).current_row, Some(1));
+        // The header and the empty space below the rows select nothing; a
+        // move over no cell takes the focus away.
+        click(&mut tree, 310.0, 305.0);
+        click(&mut tree, 310.0, 400.0);
+        assert!(grid_events(&mut tree).is_empty());
+        assert_eq!(data(&tree).focus_row, None);
+    }
+
+    #[test]
+    fn slider_thumb_drags_and_buttons_step() {
+        use crate::geom::Rect;
+        use crate::slider::SliderGeometry;
+        let (mut tree, root, _) = setup();
+        let s = tree.find_child(root, "S").unwrap();
+        // The parts as drawn with a 10px thumb and 10px buttons.
+        tree.get(s).unwrap().slider.as_ref().unwrap().geometry.set(Some(SliderGeometry {
+            track: Rect::new(110.0, 200.0, 190.0, 220.0),
+            dec: Some(Rect::new(100.0, 200.0, 110.0, 220.0)),
+            inc: Some(Rect::new(190.0, 200.0, 200.0, 220.0)),
+            thumb_w: 10.0,
+        }));
+        let value = |tree: &WindowTree| tree.get(s).unwrap().slider.as_ref().unwrap().value;
+        tree.mouse_move(115.0, 210.0);
+        tree.mouse_button(MouseButton::Left, true);
+        assert!(tree.get(s).unwrap().slider.as_ref().unwrap().is_thumb_dragging());
+        tree.take_events();
+        // 35px of the 70px the thumb can travel: half the range.
+        tree.mouse_move(150.0, 210.0);
+        let slider_events = |tree: &mut WindowTree| -> Vec<(String, Vec<EventArg>)> {
+            let ev = tree.take_events().into_iter();
+            ev.filter(|e| e.name.starts_with("SliderBar")).map(|e| (e.name, e.args)).collect()
+        };
+        let ev = slider_events(&mut tree);
+        assert_eq!(ev, vec![("SliderBarChanging".into(), vec![EventArg::Num(5.0), EventArg::Num(0.0)])]);
+        // Nothing changes until the host allows it.
+        assert_eq!(value(&tree), 0.0);
+        tree.apply_slider_change(s, 5.0, 0.0);
+        assert_eq!(value(&tree), 5.0);
+        let ev: Vec<_> = slider_events(&mut tree).into_iter().map(|e| e.0).collect();
+        assert_eq!(ev, vec!["SliderBarChanged".to_string()]);
+        tree.mouse_button(MouseButton::Left, false);
+        assert!(!tree.get(s).unwrap().slider.as_ref().unwrap().is_thumb_dragging());
+        let mut step = |tree: &mut WindowTree, x: f32| {
+            click(tree, x, 210.0);
+            let e = tree.take_events().into_iter().find(|e| e.name == "SliderBarChanging").unwrap();
+            let num = |a: &EventArg| if let EventArg::Num(n) = a { *n } else { panic!() };
+            tree.apply_slider_change(s, num(&e.args[0]), num(&e.args[1]));
+        };
+        step(&mut tree, 195.0);
+        assert_eq!(value(&tree), 6.0);
+        step(&mut tree, 105.0);
+        step(&mut tree, 105.0);
+        assert_eq!(value(&tree), 4.0);
+    }
+
+    #[test]
+    fn only_no_clip_windows_take_the_mouse_outside_their_parent() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" NoClip="1" RAnchorOffset="100" BAnchorOffset="100">
+                <Control Name="Inner" LAnchorOffset="0" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="200"/>
+                <Control Name="Free" NoClip="1" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let name = |tree: &WindowTree, x, y| tree.hit_test(x, y).map(|h| tree.get(h).unwrap().name.clone());
+        assert_eq!(name(&tree, 50.0, 75.0).as_deref(), Some("Inner"));
+        // Inner reaches below P, but P does not have the mouse there.
+        assert_eq!(name(&tree, 50.0, 150.0), None);
+        assert_eq!(name(&tree, 150.0, 50.0).as_deref(), Some("Free"));
     }
 
     #[test]
