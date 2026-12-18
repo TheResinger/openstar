@@ -117,6 +117,8 @@ const SEQ_DOUBLE_JUMP_START: u16 = 5472; // Default_DoubleJump_Start, falling ba
 /// The movement controller's drag, the control value it is given on land (`FUN_1403a25c0` from the object at
 /// `0x140c44860`, a static 0.25 clamped to 0..2): the velocity eases toward the (still) air at this rate.
 const AIR_DRAG: f32 = 0.25;
+/// The rate the controller brings the velocity to the move on the ground (`(m - v) * 10`, `DAT_140c54a08`).
+const GROUND_RATE: f32 = 10.0;
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
 /// Played once when the figure starts running from standing, before the
@@ -331,7 +333,7 @@ pub struct WorldSession {
     double_jumped: bool,
     /// The double jump's start to play over the jump loop.
     replay_jump_start: bool,
-    /// The figure's horizontal velocity: the move itself on the ground, carried and steered in the air.
+    /// The figure's horizontal velocity: brought to the move on the ground, carried and steered in the air.
     velocity: Vec3,
 
     unit: Option<u32>,
@@ -707,10 +709,11 @@ impl WorldSession {
 
     /// Walk with the movement actions that are down, relative to the camera,
     /// on the terrain, and say how the figure moves. TurnLeft / TurnRight
-    /// turn the camera and the figure with it. Forward (and diagonally forward) it faces
-    /// and runs where it goes; backward it keeps facing away from the camera
-    /// and walks backwards; sideways it faces away from the camera and
-    /// strafes, or turns and runs when its model has no strafe sequences.
+    /// turn the camera and the figure with it. Moving, it faces away from the
+    /// camera: it runs forward (and diagonally forward), walks backwards, and
+    /// strafes sideways, or turns and runs when its model has no strafe
+    /// sequences. Its speed ramps to the move on the ground and is carried
+    /// through the air.
     /// Autorun moves forward as MoveForward does, and the jump flag jumps
     /// from the ground and once more in the air (`FUN_1403a25c0`).
     /// **PROVISIONAL**: our motion, not the client's (its turning rate, its
@@ -760,12 +763,13 @@ impl WorldSession {
         }
         // Hold still while the ground under us is not loaded, or we would
         // fall through it.
-        // On the ground the figure moves as it is steered. In the air it keeps its velocity and the move only
-        // steers it, ramping up (`air_velocity`); the drag slows the fall and the rise as well.
+        // On the ground the velocity reaches the move within about a tenth of a second (`ground_velocity`). In the
+        // air it is kept and the move only steers it, ramping up (`air_velocity`); the drag slows the fall and the
+        // rise as well.
         let was_grounded = self.body.grounded;
         let target = dir * speed;
         if was_grounded {
-            self.velocity = target;
+            self.velocity = ground_velocity(self.velocity, target, dt);
         } else {
             self.velocity = air_velocity(self.velocity, target, dt);
             self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
@@ -775,8 +779,8 @@ impl WorldSession {
             let before = self.body.position;
             self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
             self.position = self.body.position;
-            // A wall the figure meets in the air takes the speed it stops.
-            if !self.body.grounded && dt > 0.0 {
+            // A wall the figure meets takes the speed it stops.
+            if dt > 0.0 {
                 let moved = (self.body.position - before) / dt;
                 for (v, m) in [(&mut self.velocity.x, moved.x), (&mut self.velocity.z, moved.z)] {
                     if v.abs() > m.abs() {
@@ -792,36 +796,30 @@ impl WorldSession {
         // In the air after a jump; a fall off a ledge keeps the ground motion.
         // **PROVISIONAL**: the client plays the jump loop whenever its unit is
         // airborne (state 0x40); our mover's brief drops would flicker it.
+        let moving = ahead != 0 || side != 0;
+        // Moving, the figure faces the camera, on the ground and in the air: the client sets the unit's facing
+        // to the camera's yaw (camera `+0x34`) whenever it moves (`FUN_1403a25c0`, unless `camera.reorient`), and
+        // runs forward or back along the diagonals and strafes sideways.
+        if moving {
+            self.yaw = self.cam_yaw;
+        }
         if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
-            // Steered in the air, the figure turns to the camera's facing: the client sets the unit's facing to
-            // the camera's yaw (camera `+0x34`) whenever it moves (`FUN_1403a25c0`, unless `camera.reorient`).
-            if ahead != 0 || side != 0 {
-                self.yaw = self.cam_yaw;
-            }
             return Motion::Jump;
         }
-        if ahead == 0 && side == 0 {
+        if !moving {
             return Motion::Stand;
         }
-        // yaw = atan2(−dx, −dz) faces along (dx, dz) (`headless::yaw_towards`).
-        let facing = |d: Vec3| (-d.x).atan2(-d.z);
-        let strafe = if side < 0 { Motion::StrafeLeft } else { Motion::StrafeRight };
         match ahead {
-            1 => {
-                self.yaw = facing(dir);
-                if walking { Motion::Walk } else { Motion::Run }
-            }
-            -1 => {
-                // Backwards: face against the motion.
-                self.yaw = facing(-dir);
-                Motion::Backward
-            }
+            1 if walking => Motion::Walk,
+            1 => Motion::Run,
+            -1 => Motion::Backward,
             _ if self.can_strafe != Some(false) => {
-                self.yaw = self.cam_yaw;
-                strafe
+                if side < 0 { Motion::StrafeLeft } else { Motion::StrafeRight }
             }
             _ => {
-                self.yaw = facing(dir);
+                // A figure with no strafe sequences turns and runs sideways.
+                // yaw = atan2(−dx, −dz) faces along (dx, dz) (`headless::yaw_towards`).
+                self.yaw = (-dir.x).atan2(-dir.z);
                 Motion::Run
             }
         }
@@ -906,6 +904,13 @@ fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
     let h = height / (gravity / 32.0).sqrt();
     let airtime = (8.0 * h / gravity).sqrt();
     (4.0 * h / airtime, airtime)
+}
+
+/// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded): the
+/// controller asks for `(target - v) * 10`, so the move is reached within about a tenth of a second, and a stop
+/// as quickly. **PROVISIONAL**: the slope's share (the move projected on the ground) is left to the mover.
+fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
+    v + (target - v) * (GROUND_RATE * dt).min(1.0)
 }
 
 /// One step of the horizontal velocity `v` in the air toward the move `target` (`FUN_1407ba940`, airborne):
@@ -1002,6 +1007,19 @@ mod tests {
         // Steering against the motion brakes it at twice the move's speed.
         let back = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::new(-8.0, 0.0, 0.0), 0.1);
         assert!((back.x - (8.0 - 1.6 - 0.2)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ground_velocity_reaches_the_move_quickly() {
+        let target = Vec3::new(0.0, 0.0, -8.0);
+        let mut v = Vec3::ZERO;
+        for _ in 0..6 {
+            v = ground_velocity(v, target, 1.0 / 60.0);
+        }
+        // A tenth of a second in: well on the way, not there.
+        assert!(v.z < -4.0 && v.z > -8.0, "{v}");
+        // A long frame does not overshoot.
+        assert_eq!(ground_velocity(Vec3::ZERO, target, 0.25), target);
     }
 
     #[test]
