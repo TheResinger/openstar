@@ -489,15 +489,21 @@ impl WorldSession {
         }
     }
 
-    /// The unit under the cursor (`FUN_1403a1b40`), 0 for none: the cursor's ray through the camera against each
-    /// drawn unit's bounding sphere, the nearest hit. `bounds` gives a model's sphere in model space (centre,
-    /// radius) by its key; a figure has none, and stands in a sphere of a metre round its middle.
+    /// The unit under the cursor (`FUN_1403a1b40`), 0 for none, with its model key: the cursor's ray through the
+    /// camera against each drawn unit's model triangles in bind pose, the nearest hit. `shape` gives a model's
+    /// triangles by its key; a figure has none and stands in a box a metre wide and two high.
     ///
     /// **PROVISIONAL**: the client casts the ray into its physics world (`world + 0x7248`, vtable `+0x1a8`), first
     /// exactly (flags 0x1011) and then as a 0.25 m sphere (flags 0x1000), against the units' collision shapes, and
-    /// filters the unit hit with `FUN_1403a2290`; the units have no collision shapes here.
-    pub fn unit_under_cursor(&self, size: (u32, u32), bounds: &dyn Fn(&str) -> Option<(Vec3, f32)>) -> u32 {
-        let (Some((cx, cy)), true) = (self.cursor, size.0 > 0 && size.1 > 0) else { return 0 };
+    /// filters the unit hit with `FUN_1403a2290` (`pickable`, `Units::pickable`); the units have no
+    /// collision shapes here, and the models are not posed.
+    pub fn unit_under_cursor(
+        &self,
+        size: (u32, u32),
+        shape: &dyn Fn(&str) -> Option<std::sync::Arc<crate::scene::PickShape>>,
+        pickable: &dyn Fn(u32) -> bool,
+    ) -> (u32, String) {
+        let (Some((cx, cy)), true) = (self.cursor, size.0 > 0 && size.1 > 0) else { return (0, String::new()) };
         let aspect = size.0 as f32 / size.1 as f32;
         let camera = self.camera();
         let proj = glam::Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, 0.1, 1000.0);
@@ -505,20 +511,20 @@ impl WorldSession {
         let ndc = (2.0 * cx as f32 / size.0 as f32 - 1.0, 1.0 - 2.0 * cy as f32 / size.1 as f32);
         let near = inv.project_point3(Vec3::new(ndc.0, ndc.1, 0.0));
         let far = inv.project_point3(Vec3::new(ndc.0, ndc.1, 1.0));
-        let dir = (far - near).normalize_or_zero();
-        let mut best: Option<(f32, u32)> = None;
-        for p in self.entities.placements() {
-            let (centre, radius) = bounds(&p.key).unwrap_or((Vec3::Y, 1.0));
-            let centre = p.world.transform_point3(centre);
-            let radius = radius * p.world.x_axis.truncate().length();
-            // The ray's nearest approach to the centre.
-            let t = (centre - near).dot(dir);
-            let miss = (near + dir * t - centre).length_squared();
-            if t > 0.0 && miss <= radius * radius && best.is_none_or(|(bt, _)| t < bt) {
-                best = Some((t, p.unit));
+        let mut best: Option<(f32, u32, String)> = None;
+        for p in self.entities.placements().into_iter().filter(|p| pickable(p.unit)) {
+            let to_model = p.world.inverse();
+            let (o, e) = (to_model.transform_point3(near), to_model.transform_point3(far));
+            // The same t along the ray in model and world space.
+            let t = match shape(&p.key) {
+                Some(s) => s.hit(o, e - o),
+                None => figure_hit(o, e - o),
+            };
+            if let Some(t) = t.filter(|&t| best.as_ref().is_none_or(|(bt, _, _)| t < *bt)) {
+                best = Some((t, p.unit, p.key));
             }
         }
-        best.map_or(0, |(_, id)| id)
+        best.map_or((0, String::new()), |(_, id, key)| (id, key))
     }
 
     /// The drawn units `keep` accepts within the tab range of the player, in camera space, and the player's own
@@ -1183,4 +1189,25 @@ mod tests {
         assert_eq!(sequence_chain(&fallbacks, 150), vec![150]);
         assert_eq!(sequence_chain(&fallbacks, 5), vec![5, 6]);
     }
+}
+
+/// A figure's stand-in for picking: the box a metre wide and two high round its feet, `t` along `o + d·t` in 0..=1.
+fn figure_hit(o: Vec3, d: Vec3) -> Option<f32> {
+    let (min, max) = (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 2.0, 0.5));
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for k in 0..3 {
+        if d[k].abs() < 1e-9 {
+            if o[k] < min[k] || o[k] > max[k] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((min[k] - o[k]) / d[k], (max[k] - o[k]) / d[k]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some(t0)
 }

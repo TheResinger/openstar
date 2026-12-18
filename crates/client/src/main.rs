@@ -444,8 +444,15 @@ impl App {
                     let size = window.inner_size();
                     let scene = gfx.scene_mut();
                     let scene = scene.as_deref();
-                    let bounds = |key: &str| scene.and_then(|s| s.world_unit_bounds(key));
-                    let over = session.unit_under_cursor((size.width, size.height), &bounds);
+                    let bounds = |key: &str| scene.and_then(|s| s.world_unit_shape(key));
+                    let (over, key) = session.unit_under_cursor(
+                        (size.width, size.height),
+                        &bounds,
+                        &|u| game.units.pickable(u),
+                    );
+                    if over != game.units.mouse_over() {
+                        log::debug!(target: "targeting", "under the mouse: {over} ({key})");
+                    }
                     game.units.set_mouse_over(over);
                 }
                 self.world_input.context = game.units.input_context(session.player_motion(), false);

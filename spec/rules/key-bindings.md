@@ -555,8 +555,22 @@ Stored at `world + 0x75d0` and handed to the input manager (`vtable + 0x178`, `m
 
 The cursor is unprojected through the camera (inverse projection `+0x120`, inverse view `+0xa0`) and the ray cast
 into the physics world (`world + 0x7248`, vtable `+0x1a8`): first with flags 0x1011 and radius 0, then 0x1000 with
-radius 0.25. The object hit gives a unit, kept when `FUN_1403a2290` accepts it (not the player, a visible actor).
-It is stored at `world + 0x64c4` with the cursor at `+0x64d4`. Each world frame, `FUN_1403a2060` fires Apollo
+radius 0.25. The object hit gives a unit, kept when `FUN_1403a2290` accepts it. That filter returns 0 for unit 0,
+the controlled unit (`world + 0x6490`) and the player (`+0x78`), a unit with no actor (`+0x16f0` / `+0x16f8`) or
+whose actor's vtable `+0x100` answers 0. A unit with no creature record (`+0x18`) that is not a player or ghost
+(kind 20 / 23) is accepted. Any other unit must pass `FUN_14046c6a0` (returns 0), and then either `GameFormula`
+row 771 (`0x303`) `dataint0` is non-zero, the unit's stealth state (`+0x54`) is below 2, or it is not hidden from
+the player (`FUN_14045bed0`) and has a disposition to it (`FUN_14045a950`). Accepted units answer 1, or 2 when
+`world + 0x64dc` is set and the unit is last frame's (`+0x64c8`) `[code]`.
+
+`FUN_14046c6a0(unit)` returns 0 when the quest anim state passed (`unit + 0x1900` 2). Otherwise, with `uiFlags`
+(`unit + 0x28`) 0x80, it returns 1 unless one of the activation slots 0x02, 0x1C..0x23, 0x59 or 0x5A (the u32 list
+at `0x140c593f0`, slots at `unit + 0x1914`, stride 0x48) is active; without 0x80 it returns 1 for a
+`DestructibleDoor` (kind 30) out of posture 3 (`+0x1b8`), else 0 `[code]`. So the props the server registers as
+units with `uiFlags` 0x80 (the Settler torches: `Creature2` 48185, `uiFlags` 175) are not under the mouse until
+their activation is live, and clicking them does not take the target.
+
+The unit is stored at `world + 0x64c4` with the cursor at `+0x64d4`. Each world frame, `FUN_1403a2060` fires Apollo
 `MouseOverUnitChanged` with it when it differs from `+0x64c8` `[code]`.
 
 #### 6.10.4 The listener's targeting actions

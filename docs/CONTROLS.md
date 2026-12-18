@@ -114,8 +114,11 @@ Today everyone gets the defaults from `InputMap_Base.xml`.
 The context bits, the mouse's press, release and lookup, the unit under the cursor and the targeting actions are
 built (spec §6.9, §6.10). What is left:
 
-- **The unit under the cursor** is found against each drawn unit's bounding sphere (a metre round a figure's
-  middle). The client casts into its physics world against the units' collision shapes (**PROVISIONAL**). A click
+- **The unit under the cursor** is found against each drawn unit's model triangles (a box a metre wide and two
+  high for a figure), as placed but not posed. The client casts into its physics world against the units'
+  collision shapes (**PROVISIONAL**). Its filter (`FUN_1403a2290`, spec §6.10.3) is built, except that with no
+  activations every unit with `uiFlags` 0x80 (the Settler torches and other props) is left out, and stealth is
+  not tested. A click
   on the ground or sky does not reach the world yet (`GameClickSky`).
 - **Activation.** Every unit's activation is None here, so `MouseOverInteractive` never sets, and the interact
   clicks only target. ActivateTarget (0x0097), DefaultAttack and Interact are not sent.

@@ -50,6 +50,10 @@ pub const GAME_COMMAND_ACTIVATE_TARGET: u32 = 3;
 const KIND_NON_PLAYER: u32 = 0;
 const KIND_PLAYER: u32 = 20;
 const KIND_24: u32 = 24;
+const KIND_GHOST: u32 = 23;
+const KIND_DESTRUCTIBLE_DOOR: u32 = 30;
+/// `Creature2.uiFlags` 0x80: the conditional interactability gate (`FUN_14046c6a0`).
+const UI_FLAG_CONDITIONAL_INTERACT: u32 = 0x80;
 
 const HOSTILE: u32 = 0;
 const NEUTRAL: u32 = 1;
@@ -196,6 +200,7 @@ impl Units {
         if self.get(player).is_none_or(|p| p.target == target) {
             return false;
         }
+        log::debug!(target: "targeting", "target {target}");
         self.set_player_target(target);
         self.push_request(ClientRequest::Target(TargetUnitChanged { target_unit_id: target }));
         let arg = self.unit_arg(target);
@@ -221,6 +226,33 @@ impl Units {
             let arg = self.unit_arg(unit);
             self.fire("MouseOverUnitChanged", vec![arg]);
         }
+    }
+
+    /// What the mouse-over pick's filter (`FUN_1403a2290`) checks of a unit the ray hit, before it may be under the
+    /// mouse: known, not the player, and for a creature (a `Creature2` record at `unit + 0x18`) or a player or
+    /// ghost, not held back by `FUN_14046c6a0`. That gate holds back a unit whose `uiFlags` (`unit + 0x28`) has
+    /// 0x80 unless one of its activation slots 0x02, 0x1C..0x23, 0x59 or 0x5A (the list at `0x140c593f0`) is
+    /// active or its quest anim state passed (`unit + 0x1900 == 2`), and a `DestructibleDoor` (kind 30) out of
+    /// posture 3: the torches, crates and bushes the server registers as units.
+    ///
+    /// **PROVISIONAL**: the activation slots and the quest anim state are not modelled (module docs), so every
+    /// 0x80 unit is held back; the word is `Creature2.uiFlags`, without 0x0889's updates. The filter's stealth
+    /// test (`unit + 0x54 >= 2` with `GameFormula` row 771 0 needs the unit to be visible to the player) is not
+    /// made: no unit is stealthed here.
+    pub fn pickable(&self, unit: u32) -> bool {
+        let Some(u) = self.get(unit) else { return false };
+        if unit == 0 || Some(unit) == self.player() {
+            return false;
+        }
+        let creature = self.creatures.as_ref().filter(|_| u.creature_id != 0);
+        let ui_flags = creature.and_then(|c| c.ui_flags(u.creature_id));
+        if ui_flags.is_none() && !matches!(u.kind, KIND_PLAYER | KIND_GHOST) {
+            return true;
+        }
+        if ui_flags.unwrap_or(0) & UI_FLAG_CONDITIONAL_INTERACT != 0 {
+            return false;
+        }
+        !(u.kind == KIND_DESTRUCTIBLE_DOOR && u.posture != 3)
     }
 
     /// `FUN_1404d7600`: the context bits the bindings are looked up with this frame (`world + 0x75d0`, handed to

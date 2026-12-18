@@ -80,6 +80,13 @@ impl Units {
         self
     }
 
+    /// The same store with these creature affiliation titles (`Creature2Affiliation.localizedTextIdTitle` of each
+    /// creature's `creature2AffiliationId`, as text).
+    pub fn with_creature_affiliations(mut self, titles: std::collections::HashMap<u32, String>) -> Units {
+        self.creature_affiliations = titles;
+        self
+    }
+
     /// `FUN_14045b030`'s raw name: `given`, else the creature's, else "Unknown".
     fn unit_name(&self, given: &str, creature: Option<&str>) -> String {
         let name = if given.is_empty() { creature.unwrap_or("") } else { given };
@@ -151,6 +158,16 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     // FUN_140660bd0 / FUN_140660c80: `unit + 0x90` (nil when unset) and `unit + 0x98` (nil while 0); nil for a
     // missing unit.
     m.add_method("GetGuildName", |lua, this, ()| Ok(units(lua).and_then(|u| u.get(this.0).and_then(|s| s.guild_name.clone()))));
+    // FUN_140649d30: the unit's id (`unit + 8`), nil for a missing unit.
+    m.add_method("GetId", |lua, this, ()| Ok(units(lua).and_then(|u| u.get(this.0).map(|_| this.0))));
+    // FUN_140652910: `unit + 0x90` (the guild tag), else `unit + 0xb0` (the creature's affiliation title,
+    // spec/rules/creature-presentation.md §3.4); nil when neither is set. For a missing unit it converts the empty
+    // string at `DAT_1409f446c` (**PROVISIONAL**: "" here; whether the conversion gives nil was not traced).
+    m.add_method("GetAffiliationName", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(Some(String::new())) };
+        let Some(s) = u.get(this.0) else { return Ok(Some(String::new())) };
+        Ok(s.guild_name.clone().or_else(|| u.creature_affiliations.get(&s.creature_id).cloned()))
+    });
     m.add_method("GetGuildType", |lua, this, ()| {
         Ok(units(lua).and_then(|u| u.get(this.0).map(|s| s.guild_type)).filter(|&t| t != 0))
     });

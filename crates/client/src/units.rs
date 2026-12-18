@@ -238,6 +238,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut spell_texts = HashMap::new();
     let mut ui_texts = HashMap::new();
     let mut creature_names = HashMap::new();
+    let mut creature_affiliations = HashMap::new();
     let mut level_up_unlocks = HashMap::new();
     let mut level_up_unlock_types = None;
     let mut world_zones = HashMap::new();
@@ -348,6 +349,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 }
                 if let Some(c) = &creature2 {
                     creature_names = creature_name_texts(c, &text);
+                    creature_affiliations = creature_affiliation_texts(fs, c, &text);
                 }
                 communicator = communicator_tables(fs, &text, creature2.as_ref());
                 for id in [openstar_lua::path::PATH_XP_TEXT, openstar_lua::path::PATH_LEVEL_TEXT, openstar_lua::UNKNOWN_NAME_TEXT, openstar_lua::recall::BIND_POINT_TEXT, openstar_lua::path_episode::SCOUT_PLACE_TEXT] {
@@ -431,6 +433,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_open_tag_creatures(open_tag)
             .with_ui_texts(ui_texts)
             .with_creature_names(creature_names)
+            .with_creature_affiliations(creature_affiliations)
             .with_amp_table(fs.map(amp_table).unwrap_or_default().with_texts(amp_texts.0, amp_texts.1))
     });
     let units = stage(units, move |u| {
@@ -2741,6 +2744,27 @@ fn level_up_unlock_type_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> O
 fn creature_name_texts(t: &Tbl, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
     let Some([id, name]) = columns(t, CREATURE2, ["ID", "localizedTextIdName"]) else { return HashMap::new() };
     (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// Each creature's affiliation title, as text: `Creature2.creature2AffiliationId` to
+/// `Creature2Affiliation.localizedTextIdTitle` (`Unit:GetAffiliationName`); creatures without one are left out.
+fn creature_affiliation_texts(fs: &FileSystem, c: &Tbl, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
+    const AFFILIATION: &str = "ClientData://DB/Creature2Affiliation.tbl";
+    let Some(a) = table(fs, AFFILIATION) else { return HashMap::new() };
+    let (Some([aid, title]), Some([id, affiliation])) = (
+        columns(&a, AFFILIATION, ["ID", "localizedTextIdTitle"]),
+        columns(c, CREATURE2, ["ID", "creature2AffiliationId"]),
+    ) else {
+        return HashMap::new();
+    };
+    let titles: HashMap<u32, u32> = (0..a.row_count).map(|r| (a.u32(r, aid), a.u32(r, title))).collect();
+    (0..c.row_count)
+        .filter_map(|r| {
+            let t = *titles.get(&c.u32(r, affiliation)).filter(|&&t| t != 0)?;
+            Some((c.u32(r, id), text(t)))
+        })
+        .filter(|(_, s)| !s.is_empty())
+        .collect()
 }
 
 /// `CommunicatorMessages.tbl` with its texts, and each quest's givers and receivers from `Creature2.tbl`

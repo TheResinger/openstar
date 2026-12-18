@@ -127,3 +127,14 @@ fn the_tab_order() {
     assert_eq!(pick_tab_target(&units, player, 1, true, true), Some(4));
     assert_eq!(pick_tab_target(&[], player, 0, false, true), None);
 }
+
+// FUN_1403a2290: the pick never lands on the player or a unit the store does not know; a creature without a
+// Creature2 record skips FUN_14046c6a0's gate.
+#[test]
+fn the_pick_skips_the_player_and_unknown_units() {
+    let u = units();
+    assert!(!u.pickable(PLAYER));
+    assert!(!u.pickable(0));
+    assert!(!u.pickable(99));
+    assert!(u.pickable(MOB));
+}

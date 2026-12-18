@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod world_view;
-pub use world_view::UnitDraw;
+pub use world_view::{PickShape, UnitDraw};
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
 
