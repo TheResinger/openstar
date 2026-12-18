@@ -298,20 +298,25 @@ the action id `[code]`:
 
   168 `ChatReply` and 169 `ChatReWhisper` fire only on the release (`info + 0x18 != 0 && !down`).
 - **Movement 24..29** (`FUN_1404d97a0` etc.):
-  - Down: clears autorun (`DAT_140c89aa0`), and with a `DoubleHold` binding starts a dodge
+  - Down: MoveForward (`FUN_1404d97a0`) and MoveBackward (`FUN_1404d9870`) clear autorun (`DAT_140c89aa0`); the
+    strafes and turns do not. With a `DoubleHold` binding each starts a dodge
     (`FUN_14039eff0`). It then starts a timer of GameFormula 493's `dataint0` (250 ms) that sets the
     direction's held flag (world `+0x75dc` for MoveForward).
   - Up: clears the flag and stops the timer.
 
-  The motion itself is not made here. **PROVISIONAL:** it reads the actions' down flags.
+  The motion itself is made by the player's movement update `FUN_1403a25c0` (§6.7).
 - 7 Escape (`FUN_1404d8a90`); 9 Control; 10 Select; 11..13 interact; 14..18 target self and party; 19..22
   tab-targeting (`FUN_1404d9fd0`); 23 assist; 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
   `FUN_1404daf50` / `FUN_1404daeb0`; the release ends it, `FUN_1404d7830`); 34 VacuumLoot; 35 PathAction;
-  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit; 39 ToggleWalk;
-  40 ToggleAutoRun (flips `DAT_140c89aa0`); 45 / 46 camera zoom; 48 CastObjectiveAbility.
+  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
+  39 ToggleWalk (game command 6, `DAT_140c89db0`, activated with 0: `FUN_14077ef10` steps `player.moveSpeed` to
+  `(value + 1) % 3` unless the player drives the vehicle at `player + 0xc0`); 40 ToggleAutoRun (flips
+  `DAT_140c89aa0` on each dispatch); 45 / 46 camera zoom; 48 CastObjectiveAbility.
 - 49..96: the action bars and the limited action set (`FUN_1404da740(world, id − 49, down)`; slot `id − 49`,
   0..47); 57 CastGadgetAbility (`FUN_1404da3e0`); 103..105 SetStance1..3; 109 ToggleInterface (flips
-  `DAT_140c89bb4`); 154..161 and 162..165 dashes (`FUN_14039eff0`).
+  `DAT_140c89bb4` on each dispatch; while it is set the world's frame `FUN_1403e9aa0` skips the UI layer, render
+  pass `0x10`, at `0x1403e9fc2`, and `GameLib.ShowUI` (`0x140701380`) sets it for nil or false and clears it
+  otherwise); 154..161 and 162..165 dashes (`FUN_14039eff0`).
 
   The action bar key (`FUN_1404da740`) presses a shortcut, not a window `[code]`:
   - **The shortcut.**
@@ -331,11 +336,36 @@ the action id `[code]`:
 
 After each handled action the world calls `FUN_1405df340(world + 0x6838)` `[code]`.
 
+### 6.7 The player's movement update (`FUN_1403a25c0`)
+
+Each frame, for the controlled unit (`world + 0x6490`, when it is the player's, `+0x6488`), it turns the held
+flags into a move `[code]`:
+
+- **Directions.** Forward is `autorun || FUN_1404daac0(world) || world + 0x70ac` (MoveForward held, or both mouse
+  buttons); back is `FUN_1404dab80`, the strafes `FUN_1404dacf0` / `FUN_1404dad90`. Opposite directions whose weights
+  (`+0x78fc` / `+0x7900`, `+0x7904` / `+0x7908`) are equal cancel. During a dash (`world + 0x78d8` or `+0x78ec`)
+  these are replaced by the dash's direction.
+- **The gear and speed.** The move, at most unit length, is scaled by `FUN_1405b45e0(unit, mode, gear)`
+  (`spec/rules/locomotion.md` §4.1). `local_450` ("backwards") is whether the move points more than 0.5 against
+  the facing. Going forward or sideways, the gear is 3 (walk) when `player.moveSpeed` is 0, or when a bool console
+  variable (object `0x140c44a80`, name not traced) is set and action 9 is down; else 4 (run). Going backwards it is
+  1 for `player.moveSpeed` 0, else 0. With `world + 0x70a8` (action 9's toggle while `+0x70a4`) the gears are 5 and 0.
+- **The jump.** With `g = gravity * 0.03125 * prop[130] * (1 - modifiers)`, where gravity is `DAT_140c44ad0` (32,
+  `spec/rules/forced-movement.md`) and `prop[130]` is GravityMultiplier at unit `+0x9d4` (the mount's too when it
+  is not the player), the height is `h = prop[129] * sqrt(1 / g)` (JumpHeight at `+0x9cc`), the air time
+  `T = sqrt(8 h / (32 g))` and the launch speed `4 h / T` (`0x1403a4600..0x1403a4690`). The jump flag (`+0x75d8`)
+  is cleared while airborne (state `0x40`, with the conditions at `0x1403a46f0`) and, on the ground, until
+  `T * 500` ms after the landing time `world + 0x70a0`. Near the ground (within twice the unit's `+0x570` scale) and
+  not rising, a set flag launches the jump and is cleared.
+- **Sprint.** `player.moveSpeed` 1 has `FUN_1403980a0` cast the sprint spell (`FUN_1403982a0(world, 0)`), with
+  state 1 while the player rides a unit of kind 7.
+
 ## Open questions
 
 - Which keyset `world + 0x7590` holds before 0x025E CharacterInitialize sets it, and whether keysets 0..2 match
   actions by name or by position.
 - The mouse press and release (`FUN_1407aaf60`, `FUN_1407ab3a0`), the `EventType` / context parser of the
   `+0x1b0` loader, and which context bits `MouseOverInteractive` / `MouseOverHostile` / `AutomaticMouseMode` set.
-- What moves the player: §6.6's movement handlers only time the held flags.
+- What the held-flag timers of §6.6 (GameFormula 493) change in §6.7's directions, and the name of the bool
+  console variable at `0x140c44a80` that walks while action 9 is down.
 - The `KeyBindingEntry` records of 0x056F: the generated codec (`InputKeySet`) does not decode them yet.

@@ -254,6 +254,8 @@ pub struct Units {
     pub(crate) abilities: RefCell<Abilities>,
     /// The action bar keys' state ([`crate::action_bar`]).
     pub(crate) action_bar: RefCell<crate::action_bar::ActionBarInput>,
+    /// The interface is hidden (`DAT_140c89bb4`, [`crate::interface`]).
+    pub(crate) interface_hidden: Cell<bool>,
     /// The last client cast id handed out (`DAT_140c1e71c`).
     pub(crate) next_cast_id: Cell<u32>,
     /// The local player's cooldowns (`player + 0x1608`).
@@ -875,6 +877,7 @@ impl Units {
             player: Cell::new(None),
             abilities: RefCell::new(Abilities::default()),
             action_bar: RefCell::new(crate::action_bar::ActionBarInput::default()),
+            interface_hidden: Cell::new(false),
             next_cast_id: Cell::new(0),
             cooldowns: RefCell::new(Vec::new()),
             threat: RefCell::new(Vec::new()),

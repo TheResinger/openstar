@@ -550,7 +550,9 @@ impl App {
             .filter(|w| w.is_loading())
             .map(|w| w.loading_draw_list(size.width as f32, size.height as f32));
         let in_world = self.world.is_some();
-        let ingame_ui = self.lua.screen() == Screen::InGame;
+        // ToggleInterface / `GameLib.ShowUI` hide the in-game UI's draw (`openstar_lua::interface`).
+        let ingame_ui = self.lua.screen() == Screen::InGame
+            && !self.game.as_ref().is_some_and(|g| g.units.interface_hidden());
         let render_span = frame_profile::span("render");
         let result = self.lua.with_draw_data(|list, atlas| {
             let ui = match &loading {
@@ -805,6 +807,11 @@ impl ApplicationHandler for App {
                         // Actions 49..=96: the action bar slots.
                         if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
                             game.units.action_bar_key(slot, ev.down, bar, self.world_input.now_ms());
+                        }
+                        match ev.action {
+                            openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
+                            play::ACTION_TOGGLE_WALK => play::toggle_walk(self.lua.cvars()),
+                            _ => {}
                         }
                         if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
                             self.lua.fire(name, ());

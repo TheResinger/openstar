@@ -29,7 +29,15 @@ The chain from a physical key to an input action follows the client and uses the
    - The 33 window toggles fire their Apollo events (`input_dispatch::apollo_event`), so the addons open their
      windows. Examples are `ToggleInventory`, `InvokeOptionsDialog` and `ToggleZoneMap`.
    - Movement (actions 24–29), mouse turn (32), mouse look (47) and camera zoom (45, 46) are handled in
-     [play.rs](../crates/client/src/play.rs).
+     [play.rs](../crates/client/src/play.rs). The movement follows the client's update (`FUN_1403a25c0`, §6.7):
+     - the player walks at 3 m/s and runs at 8 m/s, or 4 m/s backwards;
+     - ToggleAutoRun (40) runs forward until MoveForward or MoveBackward goes down;
+     - ToggleWalk (39) steps `player.moveSpeed` from run to walk to sprint, as game command 6 does (sprint runs, as
+       the sprint spell is not cast yet);
+     - Jump (36) launches at the speed that peaks at the JumpHeight property (2.5 m) under the controller's gravity
+       of 32 m/s², and waits half an air time after landing. The figure plays the jump start, loop and land.
+   - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
+     ([interface.rs](../crates/lua/src/interface.rs)). The scene is still drawn.
 6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It
    can also switch keysets (`SetCurrInputKeySet`, which sends 0x0571).
 
@@ -44,8 +52,7 @@ today, but nothing acts on them:
 |---|---|---|
 | 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
 | 7 Escape | `FUN_1404d8a90`: closes windows, then the game menu | the order in which Escapable windows close, then the menu |
-| 36 Jump, 38 ToggleSit, 39 ToggleWalk, 40 ToggleAutoRun, 37 Dismount | jump flag (world `+0x75d8`), sit, walk, autorun (`DAT_140c89aa0`), dismount | movement state in `play.rs`, and the matching requests to the server |
-| 109 ToggleInterface | flips `DAT_140c89bb4` | hiding the in-game UI |
+| 38 ToggleSit, 37 Dismount | sit (`FUN_1404db6d0`), dismount | the requests to the server, and sitting and mounts in `play.rs` |
 | 9–23 targeting | select, interact, target self or party, tab-targeting (`FUN_1404d9fd0`), assist | a client-side targeting system |
 | double-tapped movement, 154–165 dashes | dodge (`FUN_14039eff0`), after GameFormula 493's `dataint0` (250 ms) hold timer | dodge and dash, following the locomotion spec |
 | 34 VacuumLoot, 35 PathAction, 48 CastObjectiveAbility | loot, the path ability, the objective ability | the matching requests |
@@ -93,8 +100,9 @@ needs:
 
 ### 5. How movement and the camera feel
 
-- The client's movement handlers only time the held flags (§6.6). What actually moves the player is an open
-  question in the spec. `play.rs` reads the down flags directly, with no autorun, walk or jump.
+- The client's movement handlers only time the held flags (§6.6); its movement update (§6.7) turns them into a
+  move. `play.rs` follows its directions, speeds, autorun, walk and jump, but reads the down flags directly: the
+  GameFormula 493 timers, both mouse buttons moving forward, swimming, flying and dashes are not modelled.
 - Turning speed, inverted mouse and the field of view now come from their console variables (`play.rs`'s
   `PlaySettings`, docs/OPTIONS_SETTINGS.md). `input.cascadeModifiers` and `input.doubleClickTime` still keep their
   defaults in the dispatch.
@@ -102,8 +110,8 @@ needs:
 
 ## Recommended order
 
-1. **Actions whose systems already exist.** Action-bar casting is done. Escape, ToggleInterface, autorun, walk and
-   jump remain. This gives the most playable result for the least work.
+1. **Actions whose systems already exist.** Action-bar casting, ToggleInterface, autorun, walk and jump are done.
+   Escape remains. This gives the most playable result for the least work.
 2. **Saving rebinds.** Build the `SaveKeyBinding` confirm button, and decode 0x056F's entries so the bindings
    round-trip through the server.
 3. **Targeting and mouse context.** This needs a client-side targeting system. Tab-targeting and click-to-target

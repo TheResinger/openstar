@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 863 of 1006 library natives built; 730 of the 730 the stock addons name.
+**Coverage:** 865 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -139,7 +139,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `SetLightColor` | `FUN_1404e9dd0` |  |  |
 | [x] | `SetLocationColor` | `FUN_1404e9f70` | 2 | Integrations |
 
-### Apollo  (48/70 built)
+### Apollo  (49/70 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -168,7 +168,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `GetGameFonts` | `FUN_14011fea0` |  |  |
 | [x] | `SetConsoleVariable` | `FUN_14011e290` | 25 | ActionBarFrame, ChatLog, CombatLog, Nameplates, OptionsInterface, QuestTracker, +1 |
 | [x] | `GetConsoleVariable` | `FUN_14011eb60` | 53 | ActionBarFrame, CastBar, ChatLog, CombatLog, FloatText, MiniMap, +9 |
-| [ ] | `ResetConsoleVariable` | `FUN_14011ee70` |  |  |
+| [x] | `ResetConsoleVariable` | `FUN_14011ee70` |  |  |
 | [x] | `NoOp` | `FUN_140001ba0` |  |  |
 | [ ] | `AssetFileSizeString` | `FUN_14011f1e0` |  |  |
 | [ ] | `AssetFileTimeString` | `FUN_14011f320` |  |  |
@@ -611,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (207/241 built)
+### GameLib  (208/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -777,7 +777,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `IsPvpServer` | `FUN_140701310` | 1 | MiniMap |
 | [x] | `InRatedPvpMatch` | `FUN_140701340` |  |  |
 | [x] | `GetGameExitInfo` | `FUN_140701bd0` | 4 | WelcomeWindow |
-| [ ] | `ShowUI` | `FUN_140701380` |  |  |
+| [x] | `ShowUI` | `FUN_140701380` |  |  |
 | [x] | `IsTextValid` | `FUN_1407013d0` | 35 | ArenaTeam, ChatLog, Circles, Communities, FriendsList, GuildBank, +8 |
 | [x] | `GetTextTypeMaxLength` | `FUN_1407014c0` | 30 | ArenaTeam, Circles, Communities, FriendsList, GuildContentRoster, GuildRegistration, +3 |
 | [x] | `GetInstanceSettings` | `FUN_140701530` | 1 | MiniMap |
