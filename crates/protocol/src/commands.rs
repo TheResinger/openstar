@@ -4,7 +4,8 @@
 //! ChatSend, 0x01C8 ChatMessage).
 
 use openstar_wire::{
-    ChatChannelId, ChatSend, ChatTextOut, CommandVector, EntityCommand, EntityCommandBody, WString,
+    ChatChannelId, ChatSend, ChatTextOut, CommandHalfVector, CommandU32, CommandVector, EntityCommand,
+    EntityCommandBody, HalfVector3, WString, F16,
 };
 
 /// `SetPosition` (type 2): world position, `blend` set while streaming.
@@ -19,6 +20,49 @@ pub fn set_position(position: [f32; 3], blend: bool) -> EntityCommand {
 pub fn set_rotation(rotation: [f32; 3], blend: bool) -> EntityCommand {
     let [x, y, z] = rotation;
     EntityCommand { body: EntityCommandBody::SetRotation(CommandVector { x, y, z, blend }) }
+}
+
+/// The local player's movement for one tick, as `FUN_1403a25c0` reports it to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Movement {
+    /// When observers should be shown it, on our millisecond clock: `FUN_14057a190` puts each batch at the clock
+    /// plus twice the send interval (`DAT_140c3a004`), so the keys stay ahead of the observers' playback.
+    pub time: u32,
+    pub position: [f32; 3],
+    /// The controller's velocity (state `+0x40`) and the move it steers toward (state `+0x50`), world space, m/s.
+    pub velocity: [f32; 3],
+    pub moving_to: [f32; 3],
+    /// Facing (yaw, radians).
+    pub yaw: f32,
+    /// `SetState`'s flags (unit `+0x1070`) and `SetMode` (`+0x1088`).
+    pub state: u32,
+    pub mode: u32,
+    /// Whether the position continues the last one's track (clear after a teleport or a platform change).
+    pub blend: bool,
+}
+
+/// The commands one movement tick queues for 0x0637 (`FUN_1403a25c0` → `FUN_14057a190`): `SetTime`, then
+/// `SetPlatform` (none), `SetPosition`, `SetVelocity` and `SetMove` (halves, `FUN_1401c9800`), `SetRotation`,
+/// `SetState` and `SetMode`. **PROVISIONAL**: the client queues one batch per frame and compacts them per channel
+/// when it sends (`FUN_140799e80`); we send the newest batch only.
+pub fn movement_batch(m: &Movement) -> Vec<EntityCommand> {
+    let half = |[x, y, z]: [f32; 3]| HalfVector3 { x: F16::from_f32(x), y: F16::from_f32(y), z: F16::from_f32(z) };
+    let body = [
+        EntityCommandBody::SetTime(CommandU32 { value: m.time }),
+        EntityCommandBody::SetPlatform(CommandU32 { value: 0 }),
+        EntityCommandBody::SetPosition(CommandVector {
+            x: m.position[0],
+            y: m.position[1],
+            z: m.position[2],
+            blend: m.blend,
+        }),
+        EntityCommandBody::SetVelocity(CommandHalfVector { value: half(m.velocity), blend: true }),
+        EntityCommandBody::SetMove(CommandHalfVector { value: half(m.moving_to), blend: true }),
+        EntityCommandBody::SetRotation(CommandVector { x: m.yaw, y: 0.0, z: 0.0, blend: true }),
+        EntityCommandBody::SetState(CommandU32 { value: m.state }),
+        EntityCommandBody::SetMode(CommandU32 { value: m.mode }),
+    ];
+    body.into_iter().map(|body| EntityCommand { body }).collect()
 }
 
 /// The position of the last `SetPosition` in `commands`.
@@ -51,6 +95,28 @@ mod tests {
     use openstar_wire::bits::BitReader;
     use openstar_wire::frame::{decode_payload, encode_payload};
     use openstar_wire::{ClientUnitCommands, CommandU32, UnitCommands};
+
+    #[test]
+    fn a_movement_batch_round_trips() {
+        let m = Movement {
+            time: 900,
+            position: [1.0, 2.0, 3.0],
+            velocity: [7.0, -1.5, 0.0],
+            moving_to: [7.0, 0.0, 0.0],
+            yaw: 0.25,
+            state: 0x102,
+            mode: 0,
+            blend: true,
+        };
+        let p = ClientUnitCommands { time: 650, commands: movement_batch(&m) };
+        let back = decode_payload::<ClientUnitCommands>(&encode_payload(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+        let names: Vec<&str> = back.commands.iter().map(|c| c.body.name()).collect();
+        assert_eq!(names, [
+            "SetTime", "SetPlatform", "SetPosition", "SetVelocity", "SetMove", "SetRotation", "SetState", "SetMode",
+        ]);
+        assert_eq!(last_position(&back.commands), Some([1.0, 2.0, 3.0]));
+    }
 
     #[test]
     fn client_unit_commands_layout() {

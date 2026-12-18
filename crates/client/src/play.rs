@@ -33,7 +33,7 @@ use glam::Vec3;
 use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
-use openstar_protocol::commands::{last_position, set_position, set_rotation};
+use openstar_protocol::commands::{last_position, movement_batch, Movement};
 use openstar_protocol::wire::ClientUnitCommands;
 use openstar_vfs::area::{self, Area};
 
@@ -335,14 +335,21 @@ pub struct WorldSession {
     replay_jump_start: bool,
     /// The figure's horizontal velocity: brought to the move on the ground, carried and steered in the air.
     velocity: Vec3,
+    /// The velocity the move steers toward (controller state `+0x50`, sent as `SetMove`), whether a move key is
+    /// held, and how long the figure has been off the ground (state `+0x8c`).
+    move_target: Vec3,
+    move_input: bool,
+    air_time: f32,
 
     unit: Option<u32>,
     control: bool,
     interval: Duration,
     started: Instant,
     last_send: Instant,
-    /// What the server last heard from us.
-    sent: Option<(Vec3, f32)>,
+    /// What the server last heard from us (its time cleared), and whether the next position starts a new track
+    /// (after the server placed us).
+    sent: Option<Movement>,
+    snap_next: bool,
     last_tick: Instant,
     /// The figure's movement and the sequences it can fall back on.
     motion: Motion,
@@ -432,12 +439,16 @@ impl WorldSession {
             double_jumped: false,
             replay_jump_start: false,
             velocity: Vec3::ZERO,
+            move_target: Vec3::ZERO,
+            move_input: false,
+            air_time: 0.0,
             unit: None,
             control: false,
             interval: DEFAULT_INTERVAL,
             started: now,
             last_send: now,
-            sent: Some((position, yaw)),
+            sent: None,
+            snap_next: true,
             last_tick: now,
             motion: Motion::Stand,
             fallbacks: sequence_fallbacks(&fs_for_tables),
@@ -503,7 +514,8 @@ impl WorldSession {
                     log::info!("world: the server moved us to {p:?}");
                     self.position = Vec3::from_array(p);
                     self.body = Body { position: self.position, fall_speed: 0.0, grounded: true };
-                    self.sent = Some((self.position, self.yaw));
+                    self.sent = None;
+                    self.snap_next = true;
                 }
             }
             _ => {}
@@ -794,10 +806,13 @@ impl WorldSession {
             self.jumping = false;
             self.double_jumped = false;
         }
+        self.air_time = if self.body.grounded { 0.0 } else { self.air_time + dt };
         // In the air after a jump; a fall off a ledge keeps the ground motion.
         // **PROVISIONAL**: the client plays the jump loop whenever its unit is
         // airborne (state 0x40); our mover's brief drops would flicker it.
         let moving = ahead != 0 || side != 0;
+        self.move_target = target;
+        self.move_input = moving;
         // Moving, the figure faces the camera, on the ground and in the air: the client sets the unit's facing
         // to the camera's yaw (camera `+0x34`) whenever it moves (`FUN_1403a25c0`, unless `camera.reorient`), and
         // runs forward or back along the diagonals and strafes sideways.
@@ -833,20 +848,27 @@ impl WorldSession {
         if !self.control || self.last_send.elapsed() < self.interval {
             return;
         }
-        let mut commands = Vec::new();
-        let (sent_pos, sent_yaw) = self.sent.unwrap_or((Vec3::NAN, f32::NAN));
-        if sent_pos != self.position {
-            commands.push(set_position(self.position.to_array(), false));
-        }
-        if sent_yaw != self.yaw {
-            commands.push(set_rotation([self.yaw, 0.0, 0.0], false));
-        }
-        if commands.is_empty() {
+        let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
+        let movement = Movement {
+            time: 0,
+            position: self.position.to_array(),
+            velocity: velocity.to_array(),
+            moving_to: self.move_target.to_array(),
+            yaw: self.yaw,
+            state: movement_state(self.move_input, velocity, self.move_target, self.body.grounded, self.air_time,
+                self.jumping, self.double_jumped),
+            mode: 0,
+            blend: !self.snap_next,
+        };
+        if self.sent == Some(movement) {
             return;
         }
-        let time = self.started.elapsed().as_millis() as u32;
-        net.send(&ClientUnitCommands { time, commands });
-        self.sent = Some((self.position, self.yaw));
+        let now = self.started.elapsed().as_millis() as u32;
+        let ahead = 2 * self.interval.as_millis() as u32;
+        let commands = movement_batch(&Movement { time: now.wrapping_add(ahead), ..movement });
+        net.send(&ClientUnitCommands { time: now, commands });
+        self.sent = Some(Movement { blend: true, ..movement });
+        self.snap_next = false;
         self.last_send = Instant::now();
     }
 
@@ -883,6 +905,32 @@ impl WorldSession {
         list.fill(filled, [0.85, 0.75, 0.3, 1.0], &screen);
         list
     }
+}
+
+/// `SetState`'s flags for the local player (`FUN_1403a25c0`): 0x1 standing still with no move held, 0x2 moving
+/// with a move held; on the ground 0x100, in the air 0x4 (0x8 more once it has been half a second); 0x40 after a
+/// jump and 0x800 after a double jump. **PROVISIONAL**: swimming, hovering, sliding and underwater (0x10, 0x20,
+/// 0x80, 0x200, 0x400) are not modelled; the test that gates 0x1 and 0x2 is taken to be the move input.
+fn movement_state(
+    input: bool, velocity: Vec3, target: Vec3, grounded: bool, air_time: f32, jumping: bool, double_jumped: bool,
+) -> u32 {
+    // `DAT_140c44798`.
+    const STILL: f32 = 1e-10;
+    let mut state = 0;
+    if velocity.length_squared() < STILL && !input {
+        state |= 0x1;
+    }
+    if target.length_squared() > STILL && input {
+        state |= 0x2;
+    }
+    state |= if grounded { 0x100 } else if air_time >= 0.5 { 0xc } else { 0x4 };
+    if jumping {
+        state |= 0x40;
+    }
+    if double_jumped {
+        state |= 0x800;
+    }
+    state
 }
 
 /// The player's speed on land for the gear `FUN_1403a25c0` picks: walking (`player.moveSpeed` 0) or running, going
@@ -1021,6 +1069,17 @@ mod tests {
         assert!(v.z < -4.0 && v.z > -8.0, "{v}");
         // A long frame does not overshoot.
         assert_eq!(ground_velocity(Vec3::ZERO, target, 0.25), target);
+    }
+
+    #[test]
+    fn the_state_flags_follow_the_movement() {
+        let run = Vec3::new(7.0, 0.0, 0.0);
+        assert_eq!(movement_state(false, Vec3::ZERO, Vec3::ZERO, true, 0.0, false, false), 0x101);
+        assert_eq!(movement_state(true, run, run, true, 0.0, false, false), 0x102);
+        // Still sliding to a stop with no key held: neither standing nor moving.
+        assert_eq!(movement_state(false, run * 0.1, Vec3::ZERO, true, 0.0, false, false), 0x100);
+        assert_eq!(movement_state(true, run, run, false, 0.2, true, false), 0x46);
+        assert_eq!(movement_state(false, Vec3::Y, Vec3::ZERO, false, 0.6, true, true), 0x84c);
     }
 
     #[test]
