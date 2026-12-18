@@ -124,8 +124,13 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
                 None => Ok(MultiValue::new()),
             }
         })?,
-        // FUN_14050c1d0: the unit under the mouse (`world + 0x64c4`). Nothing is under a mouse here, so nothing.
-        "GetMouseOverUnit" => lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
+        // FUN_14050c1d0: the unit under the mouse (`world + 0x64c4`, `crate::targeting`), nothing when none is.
+        "GetMouseOverUnit" => lua.create_function(|lua, _: MultiValue| {
+            match units(lua).map(|u| u.mouse_over()).filter(|&id| id != 0) {
+                Some(id) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(LuaUnit(id))?)])),
+                None => Ok(MultiValue::new()),
+            }
+        })?,
         other => return crate::xp::global(lua, other),
     };
     Ok(Some(f))

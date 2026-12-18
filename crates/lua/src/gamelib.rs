@@ -10,12 +10,11 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use mlua::{Lua, MultiValue, Table, Value};
-use openstar_wire::TargetUnitChanged;
 
 use crate::death::{rez_type, SERVICE_TOKENS};
 use crate::money::{currency_type, Money, WAR_COINS};
 use crate::module::ApiModule;
-use crate::unit::{units, ClientRequest, LuaUnit, Units};
+use crate::unit::{units, LuaUnit, Units};
 
 /// The entitlement that lifts the credit and type-2 caps of `CurrencyCap` (`FUN_1403b59f0`).
 /// GameFormula 0x942: `dataint0` / `dataint01` are the two salvage key item ids (`FUN_140708ea0`).
@@ -217,8 +216,7 @@ impl ApiModule for GameLib {
                     return Ok(None);
                 }
                 let id = unit_arg(&units, &v).unwrap_or(0);
-                units.set_player_target(id);
-                units.push_request(ClientRequest::Target(TargetUnitChanged { target_unit_id: id }));
+                units.target_unit(id);
                 Ok(Some(true))
             })?,
         )?;

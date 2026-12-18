@@ -43,6 +43,7 @@ use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
+use openstar_lua::targeting::{PlayerMotion, TabUnit};
 use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
@@ -486,6 +487,70 @@ impl WorldSession {
             up: Vec3::Y,
             fov_y: self.settings.fov_y_deg.to_radians(),
         }
+    }
+
+    /// The unit under the cursor (`FUN_1403a1b40`), 0 for none: the cursor's ray through the camera against each
+    /// drawn unit's bounding sphere, the nearest hit. `bounds` gives a model's sphere in model space (centre,
+    /// radius) by its key; a figure has none, and stands in a sphere of a metre round its middle.
+    ///
+    /// **PROVISIONAL**: the client casts the ray into its physics world (`world + 0x7248`, vtable `+0x1a8`), first
+    /// exactly (flags 0x1011) and then as a 0.25 m sphere (flags 0x1000), against the units' collision shapes, and
+    /// filters the unit hit with `FUN_1403a2290`; the units have no collision shapes here.
+    pub fn unit_under_cursor(&self, size: (u32, u32), bounds: &dyn Fn(&str) -> Option<(Vec3, f32)>) -> u32 {
+        let (Some((cx, cy)), true) = (self.cursor, size.0 > 0 && size.1 > 0) else { return 0 };
+        let aspect = size.0 as f32 / size.1 as f32;
+        let camera = self.camera();
+        let proj = glam::Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, 0.1, 1000.0);
+        let inv = (proj * camera.view()).inverse();
+        let ndc = (2.0 * cx as f32 / size.0 as f32 - 1.0, 1.0 - 2.0 * cy as f32 / size.1 as f32);
+        let near = inv.project_point3(Vec3::new(ndc.0, ndc.1, 0.0));
+        let far = inv.project_point3(Vec3::new(ndc.0, ndc.1, 1.0));
+        let dir = (far - near).normalize_or_zero();
+        let mut best: Option<(f32, u32)> = None;
+        for p in self.entities.placements() {
+            let (centre, radius) = bounds(&p.key).unwrap_or((Vec3::Y, 1.0));
+            let centre = p.world.transform_point3(centre);
+            let radius = radius * p.world.x_axis.truncate().length();
+            // The ray's nearest approach to the centre.
+            let t = (centre - near).dot(dir);
+            let miss = (near + dir * t - centre).length_squared();
+            if t > 0.0 && miss <= radius * radius && best.is_none_or(|(bt, _)| t < bt) {
+                best = Some((t, p.unit));
+            }
+        }
+        best.map_or(0, |(_, id)| id)
+    }
+
+    /// The drawn units `keep` accepts within the tab range of the player, in camera space, and the player's own
+    /// position there (`FUN_14055a5f0`: the camera's view matrix at `camera + 0x60`, `FUN_140401060`).
+    pub fn tab_units(&self, keep: &dyn Fn(u32) -> bool) -> (Vec<TabUnit>, [f32; 3]) {
+        let view = self.camera().view();
+        let range = openstar_lua::targeting::TAB_RANGE;
+        let units = self
+            .entities
+            .placements()
+            .into_iter()
+            .filter(|p| keep(p.unit))
+            .filter_map(|p| {
+                let at = p.world.w_axis.truncate();
+                let dist_sq = at.distance_squared(self.position);
+                (dist_sq <= range * range)
+                    .then(|| TabUnit { id: p.unit, view: view.transform_point3(at).to_array(), dist_sq })
+            })
+            .collect();
+        (units, view.transform_point3(self.position).to_array())
+    }
+
+    /// What the player's character is doing, for the input context (`openstar_lua::targeting::PlayerMotion`).
+    /// **PROVISIONAL**: running is our run motion (the client's `unit + 0x1320` 4), and there is no sitting, lying
+    /// down, swimming or sprinting here yet.
+    pub fn player_motion(&self) -> PlayerMotion {
+        PlayerMotion { jumping: self.jumping, running: self.motion == Motion::Run, ..Default::default() }
+    }
+
+    /// Whether a mouse button holds the camera (the input manager's mouse look, `mgr + 0x6a874`).
+    pub fn mouse_captured(&self) -> bool {
+        self.dragging
     }
 
     /// Terrain height under world `(x, z)` from the loaded tiles.

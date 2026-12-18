@@ -1,0 +1,129 @@
+//! The player's targeting (`spec/rules/key-bindings.md` §6.7, §6.8): SetTarget, the unit under the mouse, the
+//! input context and the tab target's order.
+
+use openstar_lua::keybinding::{
+    CONTEXT_JUMPING, CONTEXT_MOUSE_OVER_HOSTILE, CONTEXT_NO_SOFT_TARGET, CONTEXT_SOFT_TARGET_NEUTRAL,
+};
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::{
+    AnyMessage, RegisterUnitCreature, RegisterUnitKindBody, RegisterWorldUnit, TargetUnitChanged,
+};
+use openstar_lua::targeting::{
+    pick_tab_target, target_action, ClickOutcome, PlayerMotion, TabUnit, TargetAction, ENEMIES,
+    GAME_COMMAND_DEFAULT_ATTACK,
+};
+use openstar_lua::{ClientRequest, Units};
+
+const PLAYER: u32 = 1;
+const MOB: u32 = 2;
+
+fn units() -> Units {
+    let units = Units::new(Formulas::from_rows([]));
+    for id in [PLAYER, MOB] {
+        units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+            unit_id: id,
+            kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature::default()),
+            ..Default::default()
+        }));
+    }
+    units.set_player(Some(PLAYER));
+    units.drain_ui_events();
+    units
+}
+
+fn names(units: &Units) -> Vec<&'static str> {
+    units.drain_ui_events().into_iter().map(|e| e.name).collect()
+}
+
+#[test]
+fn set_target_tells_the_server_and_the_ui_once() {
+    let u = units();
+    assert!(u.target_unit(MOB));
+    assert!(!u.target_unit(MOB));
+    assert_eq!(u.player_target(), MOB);
+    assert_eq!(names(&u), ["TargetUnitChanged"]);
+    assert_eq!(u.drain_requests(), [ClientRequest::Target(TargetUnitChanged { target_unit_id: MOB })]);
+}
+
+#[test]
+fn the_mouse_over_unit_and_the_context() {
+    let u = units();
+    let still = PlayerMotion::default();
+    assert_eq!(u.input_context(still, false), CONTEXT_NO_SOFT_TARGET);
+    u.set_mouse_over(MOB);
+    u.set_mouse_over(MOB);
+    assert_eq!(names(&u), ["MouseOverUnitChanged"]);
+    // Without factions every unit is neutral, and a neutral unit with no activation counts as hostile under the
+    // mouse.
+    assert_eq!(u.input_context(still, false), CONTEXT_NO_SOFT_TARGET | CONTEXT_MOUSE_OVER_HOSTILE);
+    u.target_unit(MOB);
+    let jumping = PlayerMotion { jumping: true, ..Default::default() };
+    assert_eq!(
+        u.input_context(jumping, false),
+        CONTEXT_SOFT_TARGET_NEUTRAL | CONTEXT_JUMPING | CONTEXT_MOUSE_OVER_HOSTILE
+    );
+    // A unit the store does not know is no mouse-over unit.
+    u.set_mouse_over(99);
+    assert_eq!(u.mouse_over(), 0);
+}
+
+#[test]
+fn clicks_target_what_is_under_the_mouse() {
+    let u = units();
+    u.set_mouse_over(MOB);
+    // Turning the camera with the mouse, Select leaves the target.
+    u.select(false, true, false);
+    assert_eq!(u.player_target(), 0);
+    u.select(false, false, false);
+    assert_eq!(u.player_target(), MOB);
+    // A click on nothing keeps the target only with sticky targeting.
+    u.set_mouse_over(0);
+    u.select(true, false, false);
+    assert_eq!(u.player_target(), MOB);
+    u.select(false, false, false);
+    assert_eq!(u.player_target(), 0);
+    // A right click on a living unit targets and attacks it.
+    u.set_mouse_over(MOB);
+    assert_eq!(u.hostile_interact(false), ClickOutcome::GameCommand(GAME_COMMAND_DEFAULT_ATTACK));
+    assert_eq!(u.player_target(), MOB);
+    u.target_self();
+    assert_eq!(u.player_target(), PLAYER);
+}
+
+#[test]
+fn targeting_actions() {
+    assert_eq!(target_action(10, true), Some(TargetAction::Select));
+    assert_eq!(target_action(11, true), None);
+    assert_eq!(target_action(11, false), Some(TargetAction::MouseInteract));
+    assert_eq!(target_action(17, true), Some(TargetAction::Party(3)));
+    assert_eq!(target_action(19, true), Some(TargetAction::Tab { filter: ENEMIES, forward: true }));
+    assert_eq!(target_action(176, true), Some(TargetAction::Nearest(ENEMIES)));
+    let u = units();
+    assert!(u.tab_candidate(MOB, ENEMIES));
+    assert!(!u.tab_candidate(PLAYER, ENEMIES));
+}
+
+fn at(id: u32, x: f32, z: f32) -> TabUnit {
+    TabUnit { id, view: [x, 0.0, z], dist_sq: x * x + z * z }
+}
+
+#[test]
+fn the_tab_order() {
+    // Camera at the origin looking down −z, the player 5 m ahead of it.
+    let player = [0.0, 0.0, -5.0];
+    let units = [at(1, -2.0, -10.0), at(2, 2.0, -10.2), at(3, 0.0, -30.0), at(4, 0.0, 3.0)];
+    // No target: the lowest score in front of the player. The (0.45·nz + 0.55)^8 term favours the view axis so
+    // strongly that 3, straight ahead 25 m on, beats 1 and 2, 5 m on but 20° off it.
+    assert_eq!(pick_tab_target(&units, player, 0, false, true), Some(3));
+    assert_eq!(pick_tab_target(&units[..2], player, 0, false, true), Some(2));
+    // With a target: 1 and 2 share a depth band (√10 and √10.2 are less than a metre apart), ordered left to
+    // right; 4, behind the camera, has depth 0 and a band of its own before them; 3 is in the farthest band.
+    assert_eq!(pick_tab_target(&units, player, 1, false, true), Some(2));
+    assert_eq!(pick_tab_target(&units, player, 2, false, true), Some(3));
+    assert_eq!(pick_tab_target(&units, player, 3, false, true), Some(4));
+    assert_eq!(pick_tab_target(&units, player, 4, false, true), Some(1));
+    assert_eq!(pick_tab_target(&units, player, 1, false, false), Some(4));
+    // Nearest: by distance from the player.
+    assert_eq!(pick_tab_target(&units, player, 1, true, true), Some(4));
+    assert_eq!(pick_tab_target(&[], player, 0, false, true), None);
+}

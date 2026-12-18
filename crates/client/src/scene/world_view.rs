@@ -427,6 +427,15 @@ impl Scene {
         });
     }
 
+    /// A unit model's bounding sphere in model space (centre, radius) by its
+    /// key, for picking; `None` for a figure or a model not uploaded.
+    pub fn world_unit_bounds(&self, key: &str) -> Option<(Vec3, f32)> {
+        let w = self.world.as_ref()?;
+        let i = (*w.models.get(key)?)?;
+        let m = w.meshes.get(i)?;
+        Some((m.center, m.radius))
+    }
+
     /// Upload a streamed prop model (its textures were decoded on the
     /// streamer's thread).
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {

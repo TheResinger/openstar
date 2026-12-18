@@ -367,6 +367,8 @@ pub struct Units {
     /// The local player's alternate (focus) target, `world + 0x6400`: what `Unit:SetAlternateTarget` sets and
     /// `Unit:GetAlternateTarget` reads (0: none).
     pub(crate) alternate_target: std::cell::Cell<u32>,
+    /// The unit under the mouse, `world + 0x64c4` (0: none; `targeting`).
+    pub(crate) mouse_over: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
     /// The local player's spell threshold entries (`world + 0x1588`, `spell_threshold`).
@@ -937,6 +939,7 @@ impl Units {
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
+            mouse_over: std::cell::Cell::new(0),
             hazards: RefCell::default(),
             thresholds: RefCell::default(),
             leaderboards: RefCell::default(),
@@ -1208,6 +1211,7 @@ impl Units {
         self.threat.borrow_mut().clear();
         // PROVISIONAL: the focus target is kept on the world, whose units are gone.
         self.alternate_target.set(0);
+        self.mouse_over.set(0);
         self.world_changed();
     }
 

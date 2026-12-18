@@ -10,17 +10,21 @@ use winit::keyboard::PhysicalKey;
 
 use crate::scancode::scan_code;
 
-/// The held modifiers and the clock the press times are read from.
+/// The held modifiers, the clock the press times are read from, and the world's context bits.
 pub struct WorldInput {
     held: u32,
     epoch: Instant,
     /// A fraction of a wheel notch left over from pixel scrolling.
     wheel: f32,
+    /// The context the world hands the input manager each frame (`world + 0x75d0`, `FUN_1404d7600`).
+    pub context: u32,
+    /// The cursor at the last move, for the mouse look's movement.
+    cursor: Option<(f64, f64)>,
 }
 
 impl WorldInput {
     pub fn new() -> WorldInput {
-        WorldInput { held: 0, epoch: Instant::now(), wheel: 0.0 }
+        WorldInput { held: 0, epoch: Instant::now(), wheel: 0.0, context: 0, cursor: None }
     }
 
     /// Milliseconds since the input started, the clock press times are read from.
@@ -32,7 +36,15 @@ impl WorldInput {
     /// further (releases always do, so what went down comes up).
     pub fn route(&mut self, event: &WindowEvent, ui_took: bool, b: &KeyBindings) -> Vec<ActionEvent> {
         let now = self.epoch.elapsed().as_millis() as u32;
+        let context = self.context;
         match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some((x, y)) = self.cursor {
+                    b.mouse_moved((position.x - x) as f32, (position.y - y) as f32);
+                }
+                self.cursor = Some((position.x, position.y));
+                Vec::new()
+            }
             WindowEvent::ModifiersChanged(m) => {
                 let s = m.state();
                 self.held = (s.shift_key() as u32 * MOD_SHIFT)
@@ -52,10 +64,10 @@ impl WorldInput {
                 match event.state {
                     // Auto-repeat is dropped (lParam bit 30).
                     ElementState::Pressed if !ui_took && !event.repeat => {
-                        b.press(DEVICE_KEYBOARD, code, self.held, 0, now)
+                        b.press(DEVICE_KEYBOARD, code, self.held, context, now)
                     }
                     ElementState::Pressed => Vec::new(),
-                    ElementState::Released => b.release(DEVICE_KEYBOARD, code),
+                    ElementState::Released => b.release(DEVICE_KEYBOARD, code, now),
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -68,12 +80,13 @@ impl WorldInput {
                     MouseButton::Other(_) => return Vec::new(),
                 };
                 match state {
-                    ElementState::Pressed if !ui_took => b.press(DEVICE_MOUSE, code, self.held, 0, now),
+                    ElementState::Pressed if !ui_took => b.press(DEVICE_MOUSE, code, self.held, context, now),
                     ElementState::Pressed => Vec::new(),
-                    ElementState::Released => b.release(DEVICE_MOUSE, code),
+                    ElementState::Released => b.release(DEVICE_MOUSE, code, now),
                 }
             }
-            // `WM_MOUSEWHEEL`: button 5 (up) or 6 (down) once per notch. PROVISIONAL: pressed and released at once.
+            // `WM_MOUSEWHEEL`: button 5 (up) or 6 (down) once per notch, which cannot be held. PROVISIONAL: pressed
+            // and released at once.
             WindowEvent::MouseWheel { delta, .. } if !ui_took => {
                 self.wheel += match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y,
@@ -84,8 +97,8 @@ impl WorldInput {
                 let code = if notches > 0.0 { 5 } else { 6 };
                 let mut out = Vec::new();
                 for _ in 0..notches.abs() as u32 {
-                    out.extend(b.press(DEVICE_MOUSE, code, self.held, 0, now));
-                    out.extend(b.release(DEVICE_MOUSE, code));
+                    out.extend(b.press(DEVICE_MOUSE, code, self.held, context, now));
+                    out.extend(b.release(DEVICE_MOUSE, code, now));
                 }
                 out
             }

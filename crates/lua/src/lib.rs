@@ -20,6 +20,7 @@ pub mod account_item;
 pub mod entitlement;
 pub mod confirm;
 pub mod escape;
+pub mod targeting;
 pub mod buff;
 pub mod addon;
 mod apollo;
