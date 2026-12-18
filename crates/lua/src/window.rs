@@ -74,6 +74,8 @@ pub struct UiHost {
     buff_units: RefCell<HashMap<WindowId, u32>>,
     /// The world tooltip container (`*(world + 0x7340) + 0xe80`, `GameLib.SetWorldTooltipContainer`).
     world_tooltip_container: std::cell::Cell<Option<WindowId>>,
+    /// What `SetActionData` gave each `ActionConfirmButton` (`+0x5b8` / `+0x5c0`, [`crate::confirm`]).
+    pub(crate) action_data: RefCell<HashMap<WindowId, crate::confirm::ActionData>>,
 }
 
 impl UiHost {
@@ -96,6 +98,7 @@ impl UiHost {
             warned: RefCell::default(),
             buff_units: RefCell::default(),
             world_tooltip_container: Default::default(),
+            action_data: RefCell::default(),
         }
     }
 
@@ -111,6 +114,7 @@ impl UiHost {
         self.cells.borrow_mut().retain(|k, _| !gone.contains(&k.0));
         // The destructor (FUN_1405bab80) leaves the buff manager.
         self.buff_units.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.action_data.borrow_mut().retain(|k, _| !gone.contains(k));
     }
 
     /// Whether a `BuffContainerWindow` shows `unit`, which lets that unit's buff events through
@@ -150,7 +154,7 @@ impl UiHost {
         }
     }
 
-    fn warn_once(&self, what: &str) {
+    pub(crate) fn warn_once(&self, what: &str) {
         if self.warned.borrow_mut().insert(what.to_owned()) {
             log::debug!(target: "ui", "not modelled yet: {what}");
         }
@@ -857,6 +861,12 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
             calls += n;
             match ev.name.as_str() {
                 "SliderBarChanging" => slider_changing_done(lua, &ev, out)?,
+                "ButtonSignal" => {
+                    let confirm = ui.tree.borrow().get(ev.target).is_some_and(|w| w.class == "ActionConfirmButton");
+                    if confirm {
+                        crate::confirm::clicked(lua, ev.target)?;
+                    }
+                }
                 // FUN_140161f20, arguments `iiiii>b`: the return is bAllowChange, as for the slider.
                 "GridSelChanging" => {
                     let ok = out.is_none() || returned_true(&out);
@@ -2259,6 +2269,10 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             w.text = aml::plain_text(&s);
             w.ml_source = s;
         })
+    });
+    // `FUN_140526610`, the `ActionConfirmButton`'s action (`crate::confirm`).
+    m.add_method("SetActionData", |lua, this, (kind, data): (f64, Value)| {
+        crate::confirm::set_action_data(lua, this.0, kind as i64, data)
     });
     m.add_method("SetDoc", |lua, this, doc: Value| {
         let text = match &doc {

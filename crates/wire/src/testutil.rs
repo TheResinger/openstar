@@ -159,6 +159,25 @@ pub trait Arb {
 
 /// Round-trip one message type: min, max and 300 random instances. Each must frame, parse, decode (directly and by
 /// opcode) to an equal value, re-encode to identical bytes, and fail to decode when its last byte is cut.
+/// [`roundtrip`] without `AnyMessage`, for an imported message whose opcode `AnyMessage` decodes as the spec's
+/// fuller layout instead (`tools/gen_wire.py`'s `SUPERSEDED`).
+pub fn roundtrip_codec<M>()
+where
+    M: Message + Arb + PartialEq + Debug + Clone,
+{
+    let mut cases = vec![Gen::new(Mode::Min, 0), Gen::new(Mode::Max, 0)];
+    cases.extend((1..=300).map(|s| Gen::new(Mode::Random, s)));
+    for mut g in cases {
+        let m = M::arb(&mut g);
+        let bytes = frame::encode_frame(&m).unwrap_or_else(|e| panic!("{} encode ({:?}): {e}", M::NAME, g.mode));
+        let f = frame::parse_frame(&bytes).expect("parse").expect("complete frame");
+        assert_eq!((f.opcode, f.len), (M::OPCODE, bytes.len()));
+        let d: M = frame::decode_payload(f.payload).unwrap_or_else(|e| panic!("{} decode ({:?}): {e}", M::NAME, g.mode));
+        assert_eq!(d, m, "{} value differs after round trip ({:?})", M::NAME, g.mode);
+        assert_eq!(frame::encode_frame(&d).unwrap(), bytes, "{} bytes differ on re-encode", M::NAME);
+    }
+}
+
 pub fn roundtrip<M>()
 where
     M: Message + Arb + PartialEq + Debug + Clone + Into<AnyMessage>,

@@ -263,6 +263,25 @@ impl Arb for ItemAuctionRecord {
     }
 }
 
+impl Arb for KeyBindingEntry {
+    fn arb(g: &mut Gen) -> Self {
+        let f_action_id = g.uint(14) as u16;
+        let f_slot0_device = g.uint(32) as u32;
+        let f_slot1_device = g.uint(32) as u32;
+        let f_slot2_device = g.uint(32) as u32;
+        let f_slot0_code = g.uint(32) as u32;
+        let f_slot1_code = g.uint(32) as u32;
+        let f_slot2_code = g.uint(32) as u32;
+        let f_slot0_modifiers = g.uint(32) as u32;
+        let f_slot1_modifiers = g.uint(32) as u32;
+        let f_slot2_modifiers = g.uint(32) as u32;
+        let f_reserved_28 = g.uint(32) as u32;
+        let f_reserved_2c = g.uint(32) as u32;
+        let f_reserved_30 = g.uint(32) as u32;
+        Self { action_id: f_action_id, slot0_device: f_slot0_device, slot1_device: f_slot1_device, slot2_device: f_slot2_device, slot0_code: f_slot0_code, slot1_code: f_slot1_code, slot2_code: f_slot2_code, slot0_modifiers: f_slot0_modifiers, slot1_modifiers: f_slot1_modifiers, slot2_modifiers: f_slot2_modifiers, reserved_28: f_reserved_28, reserved_2c: f_reserved_2c, reserved_30: f_reserved_30 }
+    }
+}
+
 impl Arb for LeaderboardTeamMember {
     fn arb(g: &mut Gen) -> Self {
         let f_name = g.wstring();
@@ -2200,6 +2219,15 @@ impl Arb for MailItemDeprecationAlert {
         let n_count = g.len(32);
         let f_mail_ids = (0..n_count).map(|_| g.uint(64)).collect();
         Self { mail_ids: f_mail_ids }
+    }
+}
+
+impl Arb for KeyBindingSetData {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_entries = (0..n_count).map(|_| KeyBindingEntry::arb(g)).collect();
+        let f_key_set_owner_id = g.uint(64);
+        Self { entries: f_entries, key_set_owner_id: f_key_set_owner_id }
     }
 }
 

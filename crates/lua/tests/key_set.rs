@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::keybinding::{is_key_bindable, InputAction, InputActionCategory, KeyBindings, KeyTexts};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, CharacterInitialize, InputKeySet, InputKeySetRequest, RegisterUnitKind20, RegisterUnitKindBody,
+    AnyMessage, CharacterInitialize, InputKeySetRequest, KeyBindingSetData, RegisterUnitKind20, RegisterUnitKindBody,
     RegisterWorldUnit, SetCurrentInputKeySet,
 };
 use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
@@ -51,7 +51,7 @@ fn request(owner_id: u64) -> ClientRequest {
 }
 
 fn delivered(owner_id: u64) -> AnyMessage {
-    AnyMessage::InputKeySet(InputKeySet { binding_count: 0, owner_id })
+    AnyMessage::KeyBindingSetData(KeyBindingSetData { entries: Vec::new(), key_set_owner_id: owner_id })
 }
 
 #[test]

@@ -153,6 +153,32 @@ otherwise, and loads it into list 0 (`FUN_1404db630(world, set, _, 0)`, `0x1403b
   the manager's `vtable + 0x90` (`0x1407a7760`), which stores it at manager `+0x5c`; nothing without the manager;
   returns no values `[code]`. The Keybind addon holds it while its window is open.
 
+**Saving: the `SaveKeyBinding` confirm button.** The Keybind addon hands its edited `GetKeyBindings` list to its
+`ActionConfirmButton`s with `SetActionData(GameLib.CodeEnumConfirmButtonType.SaveKeyBinding, arKeyBindings)` `[lua]`.
+
+- `SetActionData` (`FUN_140526610`): frees the button's previous action object (`+0x5c0`), stores the type at
+  `+0x5b8`, builds the type's object (type 35: 0x20 bytes, vtable `0x140b6ac40`) and calls its `vtable + 0x18` with the
+  Lua state `[code]`.
+- Type 35's reader (`FUN_140521a70`): for `i` in 1..`vtable + 0x140(mgr)` it reads `arKeyBindings[i]` with
+  `FUN_1406f4860` into a 0x17c-byte record: `idAction` at `+0x00`, `+0x90` = 1, and `arInputs[1..3]` (each read by
+  `FUN_1406f46d0`, as `GetInputKeyNameText`'s argument) into the slots at `+0x9c`, `+0xb8`, `+0xd4` `[code]`. Only
+  three slots are read.
+- The click (`vtable + 0x08`, `FUN_1405212e0`): nothing while `*(world + 0x78) + 0x2ac` is set (not identified).
+  For each record, the manager's entry by id (`vtable + 0x150(mgr, id, 0)`); unless the record's `+0x84` is 1 or
+  the id is 33, any of the three slots whose code `IsKeyBindable` refuses (same mask, 0x11d, 0x138, Alt-F4) gets
+  device 0 `[code]`. The slots are compared with the entry's (device, code, modifiers), the record applied
+  (`vtable + 0x50`), and on a difference Apollo `KeyBindingKeyChanged` fires with the entry's `+0x44`, the action's
+  `enumName` (XPBar compares it with `"Store"`) `[code][lua]`. If anything changed, `FUN_1404db030(world, 0)` for
+  keyset 4 or `FUN_1404db030(world, 1)` for keyset 3 (no send for the others). Last, the window event
+  `KeyBindingSaved` fires on the button (`FUN_1400d4040`) whether or not anything changed `[code]`; the addon closes
+  its window from that handler `[lua]`.
+- `FUN_1404db030(world, account)`: the owner is 0 when `account` is set, else the character's id. It collects every
+  action whose slots 0..2 differ from the defaults (`vtable + 0x148(mgr, i, 0)` against the base map), adds the
+  owner's cached entries (`world + 0x7920`) that are not among them, re-read from the manager
+  (`vtable + 0x150(mgr, id, 1)`), sends [0x056F](../protocol/0x056F-KeyBindingSetData.md) with them through
+  `FUN_1403f4900` selector 3 and replaces the owner's cache with them `[code]`. So a binding put back to its default
+  is still sent once, at the default, and the server's copy follows.
+
 ## 6. Input dispatch: a key to an action
 
 ### 6.1 Window messages (`vtable + 0x1a8`, `FUN_1407ac6f0(mgr, msg, wParam, lParam)`)
@@ -427,4 +453,7 @@ The handler takes the first step that applies `[code]`:
   console variable at `0x140c44a80` that walks while action 9 is down.
 - Escape's steps that touch `world + 0x6ce8`, `world + 0x6648` and `DAT_140c659f8 + 200` (§6.8): what those
   states are, and what action 205 is.
-- The `KeyBindingEntry` records of 0x056F: the generated codec (`InputKeySet`) does not decode them yet.
+- The flag at `*(world + 0x78) + 0x2ac` that stops a save, and the record `+0x84` the save tests: `FUN_1406f4860`
+  does not write it, so for the Keybind addon's records it is whatever the stack held (Openstar tests the action's
+  category). Action 33 is never cleaned of reserved keys; which action that is in `InputAction.tbl` is not checked.
+- The three words after the slots in a `KeyBindingEntry` (`+0x28`, `+0x2c`, `+0x30`): Openstar sends 0.

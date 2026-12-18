@@ -106,6 +106,11 @@ fn roundtrip_struct_item_auction_record() {
 }
 
 #[test]
+fn roundtrip_struct_key_binding_entry() {
+    roundtrip_value(KeyBindingEntry::arb, None, |_: &KeyBindingEntry| 0, 0);
+}
+
+#[test]
 fn roundtrip_struct_leaderboard_team_member() {
     roundtrip_value(LeaderboardTeamMember::arb, None, |_: &LeaderboardTeamMember| 0, 0);
 }
@@ -1208,6 +1213,11 @@ fn roundtrip_0565_item_auction_cancel_result() {
 #[test]
 fn roundtrip_0566_mail_item_deprecation_alert() {
     roundtrip::<MailItemDeprecationAlert>();
+}
+
+#[test]
+fn roundtrip_056f_key_binding_set_data() {
+    roundtrip::<KeyBindingSetData>();
 }
 
 #[test]

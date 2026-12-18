@@ -7282,6 +7282,48 @@ impl Message for MailItemDeprecationAlert {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x056F KeyBindingSetData (S2C).
+///
+/// Spec: `spec/protocol/0x056F-KeyBindingSetData.md` (status derived).
+///
+/// Client functions: read `FUN_14008cd00`; handler `FUN_1404d7090 (world dispatcher case 0x1403f0b86)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KeyBindingSetData {
+    /// modified/non-default action bindings (`*(+0x08)`, `398` bits each via `FUN_14008c9d0` / `FUN_14008c6f0`)
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub entries: Vec<KeyBindingEntry>,
+    /// `0` for account-scope keyset (`world+0x7590 == 3`); active `character_id` (`*(DAT_140c635f0 + 0x16a0)`) for character-scope keyset (`world+0x7590 == 4`)
+    /// Wire: 64 bits.
+    pub key_set_owner_id: u64,
+}
+
+impl Wire for KeyBindingSetData {
+    const MIN_BITS: usize = 32 + 64;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.entries.len(), 32, "KeyBindingSetData.count")?;
+        for e in self.entries.iter() {
+            (*e).encode(w)?;
+        }
+        w.put(self.key_set_owner_id, 64);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <KeyBindingEntry as Wire>::MIN_BITS, "KeyBindingSetData.count")?;
+        let mut f_entries = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_entries.push(KeyBindingEntry::decode(r)?); }
+        let f_key_set_owner_id = r.read_bits(64)?;
+        Ok(Self { entries: f_entries, key_set_owner_id: f_key_set_owner_id })
+    }
+}
+
+impl Message for KeyBindingSetData {
+    const OPCODE: u16 = 0x056F;
+    const NAME: &'static str = "KeyBindingSetData";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0571 SetCurrentInputKeySet (C2S).
 ///
 /// Spec: `spec/protocol/0x0571-SetCurrentInputKeySet.md` (status derived).

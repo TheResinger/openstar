@@ -220,7 +220,7 @@ fn c2s_path_for(op: u16, state: ConnState) -> C2sPath {
     if route::is_transport(op) {
         return C2sPath::Transport;
     }
-    if op == crate::InputKeySet::OPCODE && state == ConnState::World {
+    if op == crate::KeyBindingSetData::OPCODE && state == ConnState::World {
         return C2sPath::World { selector: world_selector(op) };
     }
     let carriers = route::route(op).map(|r| r.carriers);
@@ -242,8 +242,8 @@ pub fn seal_c2s<M: Message>(cipher: &FrameCipher, state: ConnState, msg: &M) -> 
 /// [`seal_c2s`] for an already framed (plaintext) application message.
 pub fn seal_c2s_frame(cipher: &FrameCipher, state: ConnState, app: InnerFrame) -> Result<Vec<u8>, WireError> {
     let op = check_application(&app)?;
-    // The generated layout models only the server reply, but the client also sends 0x056F in world (spec 0x056F).
-    if op != crate::InputKeySet::OPCODE || state != ConnState::World {
+    // The route lists 0x056F as the server's, but the client also sends it in world (spec 0x056F, `FUN_1404db030`).
+    if op != crate::KeyBindingSetData::OPCODE || state != ConnState::World {
         check_legal(op, Direction::C2s, state)?;
     }
     let mut mid = match c2s_path_for(op, state) {

@@ -63,6 +63,14 @@ same states and whose spec names that handler; C2S messages when the index lists
 and the spec names the message's `0x038C` selector (route: state `World`, carrier
 `0x038C`, that selector). Everything else is reported as skipped, with the reason.
 
+An imported message whose layout the imported codec got short is superseded:
+its opcode is listed in `SUPERSEDED`, and its spec is generated like an
+extension one (its imported struct stays in `messages.rs`, unused by `any.rs`
+and `router.rs`, and its imported round trip in `tests.rs` is rewritten to
+`roundtrip_codec`, which leaves `AnyMessage` out). 0x056F: the imported
+`InputKeySet` stops after the record count and skips the `KeyBindingEntry`
+records the spec gives.
+
 Usage: python tools/gen_wire.py [--check] [--list-skipped]
 """
 
@@ -79,6 +87,9 @@ HEADER = (
     "// @generated from the protocol specs in spec/ -- do not edit.\n"
     "// Provenance: the spec files and client functions cited on each item.\n"
 )
+
+# Imported messages generated from their spec instead (see the module doc).
+SUPERSEDED = {0x056F}
 
 RUST_KEYWORDS = {"type", "match", "fn", "struct", "enum", "mod", "use", "ref", "move", "self", "loop", "box", "impl", "trait", "where", "in", "as", "for", "if", "else", "let", "mut", "pub", "return", "static", "const", "crate", "super", "true", "false", "while", "break", "continue", "dyn", "async", "await", "unsafe", "extern", "override", "priv", "virtual", "yield", "final", "macro", "abstract", "become", "do", "typeof", "unsized", "try"}
 
@@ -446,6 +457,8 @@ class Msg:
         # An account message (`0x0966..=0x0980`, handled by `FUN_140003fb0` in every state), or a generic unlock
         # message (`0x0981..=0x0985`, handled by `FUN_140452670` in every state).
         self.account = account
+        # An S2C message the client also sends (its spec names a `sender`): the route's `client_writes`.
+        self.client_sends = False
 
 
 class ExtStruct:
@@ -586,7 +599,9 @@ def load_ext(imported, structs, index):
             if name in names:
                 raise Skip(f"name {name} already defined")
             fields = parse_fields(field_rows(text), structs.resolve)
-            msgs.append(Msg(op, name, fm.get("status", "?"), fn, read_fn, handler, fields, selector, account))
+            msg = Msg(op, name, fm.get("status", "?"), fn, read_fn, handler, fields, selector, account)
+            msg.client_sends = direction == "S2C" and bool(fm.get("client_functions.sender"))
+            msgs.append(msg)
         except Skip as e:
             skipped.append((fn, str(e)))
     return msgs, skipped
@@ -1140,7 +1155,7 @@ def emit_router(text, msgs):
             routes[op] = line
     for m in msgs:
         if m.selector is None:
-            route = ("S2c", "None", "0x03DC", "true", "false")
+            route = ("S2c", "None", "0x03DC", "true", "true" if m.client_sends else "false")
         else:
             route = ("C2s", f"Some({m.selector})", "0x038C", "false", "true")
         states = "ConnState::RealmSelect, ConnState::CharacterSelect, ConnState::World" if m.account else "ConnState::World"
@@ -1190,10 +1205,22 @@ def spec_message_names():
     return out
 
 
+def emit_imported_tests(text, superseded):
+    """The imported `tests.rs` with the superseded messages' round trips left codec-only (`AnyMessage` no longer
+    holds them)."""
+    for name in superseded:
+        text = text.replace(f"    roundtrip::<{name}>();\n", f"    roundtrip_codec::<{name}>();\n")
+    use = "use crate::testutil::{Arb, roundtrip, roundtrip_value};"
+    if superseded and use in text:
+        text = text.replace(use, "use crate::testutil::{Arb, roundtrip, roundtrip_codec, roundtrip_value};")
+    return text
+
+
 def main():
     check = "--check" in sys.argv
-    imported = imported_messages()
-    structs = Structs(struct_names(), spec_message_names() | {n for n, _ in imported})
+    imported_all = imported_messages()
+    imported = [(n, op) for n, op in imported_all if op not in SUPERSEDED]
+    structs = Structs(struct_names(), spec_message_names() | {n for n, _ in imported_all})
     msgs, skipped = load_ext(imported, structs, index_rows())
     ext_structs = structs.used(msgs)
     changed = []
@@ -1207,6 +1234,9 @@ def main():
     write(os.path.join(GEN, "ext_arb.rs"), emit_ext_arb(msgs, ext_structs), check, changed)
     write(os.path.join(GEN, "ext_tests.rs"), emit_ext_tests(msgs, ext_structs), check, changed)
     write(os.path.join(GEN, "mod.rs"), emit_mod(), check, changed)
+    tests = os.path.join(GEN, "tests.rs")
+    superseded = [n for n, op in imported_all if op in SUPERSEDED]
+    write(tests, emit_imported_tests(read(tests), superseded), check, changed)
 
     print(f"{len(msgs)} extension message(s); {len(skipped)} spec(s) without a codec skipped")
     print(f"{len(ext_structs)} extension struct(s) and union(s)")

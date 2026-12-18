@@ -646,6 +646,9 @@ pub enum ClientRequest {
     KeySetRequest(openstar_wire::InputKeySetRequest),
     /// 0x0571, from `GameLib.SetCurrInputKeySet` (`FUN_1406f5fe0`).
     SetKeySet(openstar_wire::SetCurrentInputKeySet),
+    /// 0x056F, the current keyset's bindings that differ from the base map, from the `SaveKeyBinding` confirm
+    /// button (`FUN_1405212e0` → `FUN_1404db030`).
+    SaveKeySet(openstar_wire::KeyBindingSetData),
     /// 0x0400, from `GameLib.ConfirmPartialUnlock` (`FUN_1404528b0`).
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).

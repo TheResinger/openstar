@@ -1,7 +1,7 @@
 // @generated from the protocol specs in spec/ -- do not edit.
 // Provenance: the spec files and client functions cited on each item.
 
-use crate::testutil::{Arb, roundtrip, roundtrip_value};
+use crate::testutil::{Arb, roundtrip, roundtrip_codec, roundtrip_value};
 use super::messages::*;
 use super::structs::*;
 
@@ -1937,7 +1937,7 @@ fn roundtrip_056d_item_slot_values() {
 
 #[test]
 fn roundtrip_056f_input_key_set() {
-    roundtrip::<InputKeySet>();
+    roundtrip_codec::<InputKeySet>();
 }
 
 #[test]

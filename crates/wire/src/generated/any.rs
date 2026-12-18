@@ -397,7 +397,6 @@ pub enum AnyMessage {
     ItemInstanceData(ItemInstanceData),
     ItemMultipliers(ItemMultipliers),
     ItemSlotValues(ItemSlotValues),
-    InputKeySet(InputKeySet),
     InputKeySetRequest(InputKeySetRequest),
     LeavePendingRemovalInstance(LeavePendingRemovalInstance),
     SessionAuth(SessionAuth),
@@ -860,6 +859,7 @@ pub enum AnyMessage {
     ItemAuctionWon(ItemAuctionWon),
     ItemAuctionCancelResult(ItemAuctionCancelResult),
     MailItemDeprecationAlert(MailItemDeprecationAlert),
+    KeyBindingSetData(KeyBindingSetData),
     SetCurrentInputKeySet(SetCurrentInputKeySet),
     PveLeaderboardData(PveLeaderboardData),
     PvpLeaderboardData(PvpLeaderboardData),
@@ -1355,7 +1355,6 @@ impl AnyMessage {
             ItemInstanceData::OPCODE => Self::ItemInstanceData(ItemInstanceData::decode(&mut r)?),
             ItemMultipliers::OPCODE => Self::ItemMultipliers(ItemMultipliers::decode(&mut r)?),
             ItemSlotValues::OPCODE => Self::ItemSlotValues(ItemSlotValues::decode(&mut r)?),
-            InputKeySet::OPCODE => Self::InputKeySet(InputKeySet::decode(&mut r)?),
             InputKeySetRequest::OPCODE => Self::InputKeySetRequest(InputKeySetRequest::decode(&mut r)?),
             LeavePendingRemovalInstance::OPCODE => Self::LeavePendingRemovalInstance(LeavePendingRemovalInstance::decode(&mut r)?),
             SessionAuth::OPCODE => Self::SessionAuth(SessionAuth::decode(&mut r)?),
@@ -1818,6 +1817,7 @@ impl AnyMessage {
             ItemAuctionWon::OPCODE => Self::ItemAuctionWon(ItemAuctionWon::decode(&mut r)?),
             ItemAuctionCancelResult::OPCODE => Self::ItemAuctionCancelResult(ItemAuctionCancelResult::decode(&mut r)?),
             MailItemDeprecationAlert::OPCODE => Self::MailItemDeprecationAlert(MailItemDeprecationAlert::decode(&mut r)?),
+            KeyBindingSetData::OPCODE => Self::KeyBindingSetData(KeyBindingSetData::decode(&mut r)?),
             SetCurrentInputKeySet::OPCODE => Self::SetCurrentInputKeySet(SetCurrentInputKeySet::decode(&mut r)?),
             PveLeaderboardData::OPCODE => Self::PveLeaderboardData(PveLeaderboardData::decode(&mut r)?),
             PvpLeaderboardData::OPCODE => Self::PvpLeaderboardData(PvpLeaderboardData::decode(&mut r)?),
@@ -2314,7 +2314,6 @@ impl AnyMessage {
             Self::ItemInstanceData(_) => ItemInstanceData::OPCODE,
             Self::ItemMultipliers(_) => ItemMultipliers::OPCODE,
             Self::ItemSlotValues(_) => ItemSlotValues::OPCODE,
-            Self::InputKeySet(_) => InputKeySet::OPCODE,
             Self::InputKeySetRequest(_) => InputKeySetRequest::OPCODE,
             Self::LeavePendingRemovalInstance(_) => LeavePendingRemovalInstance::OPCODE,
             Self::SessionAuth(_) => SessionAuth::OPCODE,
@@ -2777,6 +2776,7 @@ impl AnyMessage {
             Self::ItemAuctionWon(_) => ItemAuctionWon::OPCODE,
             Self::ItemAuctionCancelResult(_) => ItemAuctionCancelResult::OPCODE,
             Self::MailItemDeprecationAlert(_) => MailItemDeprecationAlert::OPCODE,
+            Self::KeyBindingSetData(_) => KeyBindingSetData::OPCODE,
             Self::SetCurrentInputKeySet(_) => SetCurrentInputKeySet::OPCODE,
             Self::PveLeaderboardData(_) => PveLeaderboardData::OPCODE,
             Self::PvpLeaderboardData(_) => PvpLeaderboardData::OPCODE,
@@ -3270,7 +3270,6 @@ impl AnyMessage {
             Self::ItemInstanceData(_) => ItemInstanceData::NAME,
             Self::ItemMultipliers(_) => ItemMultipliers::NAME,
             Self::ItemSlotValues(_) => ItemSlotValues::NAME,
-            Self::InputKeySet(_) => InputKeySet::NAME,
             Self::InputKeySetRequest(_) => InputKeySetRequest::NAME,
             Self::LeavePendingRemovalInstance(_) => LeavePendingRemovalInstance::NAME,
             Self::SessionAuth(_) => SessionAuth::NAME,
@@ -3733,6 +3732,7 @@ impl AnyMessage {
             Self::ItemAuctionWon(_) => ItemAuctionWon::NAME,
             Self::ItemAuctionCancelResult(_) => ItemAuctionCancelResult::NAME,
             Self::MailItemDeprecationAlert(_) => MailItemDeprecationAlert::NAME,
+            Self::KeyBindingSetData(_) => KeyBindingSetData::NAME,
             Self::SetCurrentInputKeySet(_) => SetCurrentInputKeySet::NAME,
             Self::PveLeaderboardData(_) => PveLeaderboardData::NAME,
             Self::PvpLeaderboardData(_) => PvpLeaderboardData::NAME,
@@ -4227,7 +4227,6 @@ impl AnyMessage {
             Self::ItemInstanceData(m) => m.encode(&mut w)?,
             Self::ItemMultipliers(m) => m.encode(&mut w)?,
             Self::ItemSlotValues(m) => m.encode(&mut w)?,
-            Self::InputKeySet(m) => m.encode(&mut w)?,
             Self::InputKeySetRequest(m) => m.encode(&mut w)?,
             Self::LeavePendingRemovalInstance(m) => m.encode(&mut w)?,
             Self::SessionAuth(m) => m.encode(&mut w)?,
@@ -4690,6 +4689,7 @@ impl AnyMessage {
             Self::ItemAuctionWon(m) => m.encode(&mut w)?,
             Self::ItemAuctionCancelResult(m) => m.encode(&mut w)?,
             Self::MailItemDeprecationAlert(m) => m.encode(&mut w)?,
+            Self::KeyBindingSetData(m) => m.encode(&mut w)?,
             Self::SetCurrentInputKeySet(m) => m.encode(&mut w)?,
             Self::PveLeaderboardData(m) => m.encode(&mut w)?,
             Self::PvpLeaderboardData(m) => m.encode(&mut w)?,
@@ -7114,12 +7114,6 @@ impl From<ItemMultipliers> for AnyMessage {
 impl From<ItemSlotValues> for AnyMessage {
     fn from(m: ItemSlotValues) -> Self {
         Self::ItemSlotValues(m)
-    }
-}
-
-impl From<InputKeySet> for AnyMessage {
-    fn from(m: InputKeySet) -> Self {
-        Self::InputKeySet(m)
     }
 }
 
@@ -9892,6 +9886,12 @@ impl From<ItemAuctionCancelResult> for AnyMessage {
 impl From<MailItemDeprecationAlert> for AnyMessage {
     fn from(m: MailItemDeprecationAlert) -> Self {
         Self::MailItemDeprecationAlert(m)
+    }
+}
+
+impl From<KeyBindingSetData> for AnyMessage {
+    fn from(m: KeyBindingSetData) -> Self {
+        Self::KeyBindingSetData(m)
     }
 }
 

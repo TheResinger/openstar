@@ -70,25 +70,22 @@ today, but nothing acts on them:
 The client also drops every action but Escape while `FUN_1405ccde0(world + 0x7198)` reports a modal state. We do
 not model that state yet.
 
-### 2. Saving rebinds
+### 2. Saving rebinds (done)
 
 The Keybinding addon saves through a protected confirm button. It calls
-`SetActionData(GameLib.CodeEnumConfirmButtonType.SaveKeyBinding, arKeyBindings)` on its Save buttons. In our window
-bindings `SetActionData` is a logged no-op (`window_methods.rs`), so any rebind is lost.
-
-What this needs:
-
-1. Reverse-engineer what the client does when such a button is pressed. It most likely applies the bindings to the
-   input manager, sends them to the server, and possibly writes the keyset file.
-2. Build the confirm-button path, then the save.
+`SetActionData(GameLib.CodeEnumConfirmButtonType.SaveKeyBinding, arKeyBindings)` on its Save buttons
+(`openstar-lua`'s `confirm`, `spec/rules/key-bindings.md` §5). A click applies the records to the active bindings,
+unbinds keys `IsKeyBindable` refuses, and fires `KeyBindingKeyChanged` for each action that changed. For the account
+or character keyset it then sends 0x056F with every binding that differs from the base map, and fires
+`KeyBindingSaved` on the button. The client writes no keyset file here. The other confirm-button types are stored
+and logged, not built.
 
 ### 3. The player's own bindings
 
 Today everyone gets the defaults from `InputMap_Base.xml`.
 
-- **The server's keysets.** 0x056F carries them, but the generated codec (`InputKeySet`) does not decode its
-  `KeyBindingEntry` records yet. Extend `tools/gen_wire.py` or the spec until it does, then lay them over the base
-  map.
+- **The server's keysets** (done). 0x056F's `KeyBindingEntry` records are laid over the base map for the current
+  keyset's owner, and kept per owner for `GetInputKeySet` and the next save.
 - **The user's copy.** A copy of the input map under the user's `NCSOFT\WildStar` folder takes the place of the
   archive's in the client. We don't read it.
 - **The other keyset files.** `InputMap_Default1..3.xml`, `InputMap_Acc_%s.xml` and `InputMap_Char_%s.xml` are not
@@ -121,8 +118,7 @@ needs:
 
 1. **Actions whose systems already exist.** Action-bar casting, ToggleInterface, autorun, walk, jump and Escape are
    done.
-2. **Saving rebinds.** Build the `SaveKeyBinding` confirm button, and decode 0x056F's entries so the bindings
-   round-trip through the server.
+2. **Saving rebinds** (done). The `SaveKeyBinding` confirm button, and 0x056F's entries both ways.
 3. **Targeting and mouse context.** This needs a client-side targeting system. Tab-targeting and click-to-target
    come with it.
 4. **Dodge and dash**, once movement follows the locomotion spec.
