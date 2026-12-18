@@ -46,7 +46,7 @@ use openstar_lua::{
 use openstar_net::Character;
 use openstar_vfs::FileSystem;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{Key as WKey, NamedKey};
+use winit::keyboard::{Key as WKey, NamedKey, PhysicalKey};
 
 /// Addon name the startup debug script is attributed to.
 const DEBUG_SCRIPT_ADDON: &str = "DebugScript";
@@ -520,7 +520,7 @@ impl LuaHost {
                     }
                 }
             }
-            tree_event(&mut options.tree.borrow_mut(), self.keys, event);
+            tree_event(&mut options.tree.borrow_mut(), self.keys, event, &|_| String::new());
             return true;
         }
         // In the world Escape is the game's (`InputAction.tbl` 7, [`LuaHost::escape`]) unless an edit box has the
@@ -528,7 +528,13 @@ impl LuaHost {
         if self.screen == Screen::InGame && is_escape_press(event) && !self.tree.borrow().edit_focused() {
             return false;
         }
-        tree_event(&mut self.tree.borrow_mut(), self.keys, event)
+        // `WindowKeyDown`'s `strKeyName`: the key named as `GetInputKeyNameText` names it (PROVISIONAL).
+        let units = self.ingame_units.clone();
+        let key_name = move |code: u32| {
+            let key = openstar_lua::keybinding::Key { device: openstar_lua::keybinding::DEVICE_KEYBOARD, code, modifiers: 0 };
+            units.as_ref().map(|u| u.key_bindings().key_long_text(key)).unwrap_or_default()
+        };
+        tree_event(&mut self.tree.borrow_mut(), self.keys, event, &key_name)
     }
 
     /// The world's Escape action going down or up (`FUN_1404d8a90`, [`openstar_lua::escape`]): closes the in-game
@@ -739,7 +745,8 @@ impl LuaHost {
 
 /// The PreGame base addons followed by a screen's own.
 /// Feed a window event to `tree`, with `keys` the modifiers held. Returns true if a window took it.
-fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent) -> bool {
+fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_name: &dyn Fn(u32) -> String) -> bool {
+    let modifiers = u32::from(keys.shift) | u32::from(keys.control) << 1 | u32::from(keys.alt) << 2;
     match event {
         WindowEvent::CursorMoved { position, .. } => {
             tree.mouse_move(position.x as f32, position.y as f32);
@@ -750,6 +757,8 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent) -> bool
                 winit::event::MouseButton::Left => MouseButton::Left,
                 winit::event::MouseButton::Right => MouseButton::Right,
                 winit::event::MouseButton::Middle => MouseButton::Middle,
+                winit::event::MouseButton::Back => MouseButton::Button4,
+                winit::event::MouseButton::Forward => MouseButton::Button5,
                 _ => return false,
             };
             tree.mouse_button(b, *state == ElementState::Pressed)
@@ -759,7 +768,7 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent) -> bool
                 MouseScrollDelta::LineDelta(_, y) => *y,
                 MouseScrollDelta::PixelDelta(p) => p.y as f32 / 30.0,
             };
-            tree.mouse_wheel(notches)
+            tree.mouse_wheel(notches, modifiers)
         }
         WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
             let key = match &event.logical_key {
@@ -776,7 +785,16 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent) -> bool
                 WKey::Named(NamedKey::End) => Some(Key::End),
                 _ => None,
             };
+            let edit = tree.edit_focused();
             let mut used = key.is_some_and(|k| tree.key_down(k));
+            // Any other window with the focus gets the key as `WindowKeyDown` (the Keybind addon's bind buttons).
+            let code = match event.physical_key {
+                PhysicalKey::Code(c) if !edit => crate::scancode::scan_code(c),
+                _ => None,
+            };
+            if let Some(code) = code {
+                used |= tree.window_key_down(&key_name(code), code, modifiers);
+            }
             if let Some(text) = &event.text {
                 let printable: String = text.chars().filter(|c| !c.is_control()).collect();
                 if !printable.is_empty() && !keys.control && !keys.alt {

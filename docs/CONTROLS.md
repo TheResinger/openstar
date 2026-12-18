@@ -80,6 +80,13 @@ or character keyset it then sends 0x056F with every binding that differs from th
 `KeyBindingSaved` on the button. The client writes no keyset file here. The other confirm-button types are stored
 and logged, not built.
 
+The addon picks up the new key through the focused bind button: the button it puts in input mode takes the focus
+(`SetFocus`), and a key pressed then is the window event `WindowKeyDown(strKeyName, nCode, eModifier)` on it (the
+client's window event 10), with the input manager's scan code, so it never reaches the game's bindings. Mouse
+buttons (4 and 5 included) come as the window's `MouseButtonUp`, and the wheel as `MouseWheel`, which carries
+`eModifier`. **PROVISIONAL**: the client's routing of a key to the focused window was not traced; it follows from the
+addon (`openstar-ui`'s `WindowTree::window_key_down`).
+
 ### 3. The player's own bindings
 
 Today everyone gets the defaults from `InputMap_Base.xml`.
