@@ -12,12 +12,9 @@ Examples are `sound.volumeMaster`, `video.verticalSync`, `camera.fovY` and `spel
 In Openstar those calls read and write one shared `ConsoleVariables` store (`crates/lua/src/cvars.rs`). Its defaults
 are generated from the client by `tools/gen_cvar_defaults.py`. The pre-game screens, the in-game addons and the
 Options screen all share this one store. The store keeps the client's settings layers and reads and writes the
-real client's settings files (section 1, done). Two things are missing:
-
-- **Nothing acts on a change.** Changes are recorded and logged (target `cvars`), but the client never reads the
-  variables back. The only exception is the addon API-version variable (`ingame_ui.rs`).
-- **The resolution list is a placeholder.** `display_modes()` in `crates/client/src/lua_host.rs` returns a single
-  1920×1080 entry.
+real client's settings files (section 1, done). The window and display settings act on the window (step 2,
+done). The rest are stored and saved but nothing acts on them yet: changes are recorded and logged (target `cvars`)
+for the systems still to be wired in.
 
 ## What is needed
 
@@ -42,12 +39,32 @@ Everything else depends on this layer. What the binary showed, and where it is b
   from a file or dropped with a layer. This is where the client calls a variable's change callback.
   `LuaHost::follow_settings` drains the list every frame and only logs it for now. Steps 2–5 hang their handlers
   there.
-- **Still open.** Float variables carry a range (`camera.fovY` is 30–120) that the client clamps to, and the
-  generator does not read it yet. Which variables have change callbacks, and so apply at once, is to be read per
+- **Ranges.** A number with its clamp flag set keeps to its range whenever it is set or loaded (`camera.fovY` 30–120,
+  `video.framerateMax` 15–180). The generator emits the ranges too.
+- **Still open.** Which variables have change callbacks, and so apply at once, is to be read per
   variable as each system is wired in. `Machine.ini` lives under another base folder in the client, and here it
   sits next to `User.ini`.
 
 ### 2. Settings that can work once the plumbing exists
+
+**Window and display (done, `crates/client/src/video.rs`).**
+- **Window mode.** `video.fullscreen` and `video.exclusive` pick windowed, borderless full screen or exclusive full
+  screen at `video.exclusiveDisplayMode`. The window is made in that mode and switches whenever a variable changes.
+  The Options addon's 15-second confirm reverts the change through the same variables.
+- **Window size and position.** `video.windowSize` and `video.windowPos` (type 7, two ints, now kept) restore the
+  windowed size and position. They are written back as the window moves or is resized, and so is
+  `video.windowMaximized`.
+- **Vertical sync.** `video.verticalSync` rebuilds the swapchain with FIFO; with it off, mailbox, or immediate where
+  mailbox is missing.
+- **Frame cap.** `video.framerateMax` caps the frame rate.
+- **Mode list.** `EnumerateDisplayModes` lists the window's monitor's modes, with the current one marked.
+- **Dev switches.** `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE` keep a plain window and leave these settings
+  alone.
+- **PROVISIONAL.** The windowed rectangle is taken as the outer one, and the time the client writes it is not
+  traced. The renderer's own mode enumeration and its order are not traced either.
+
+The rest of the table is still to do:
+
 
 | Area | Variables | What they would drive |
 |---|---|---|
@@ -81,8 +98,7 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
 
 1. **Plumbing and saving/loading** (section 1). Done: the Options screen's settings survive a restart and are shared
    with the real client.
-2. **Window and display.** These are self-contained, easy to check by eye and capture, and replace the placeholder
-   resolution list.
+2. **Window and display.** Done (section 2).
 3. **Camera, movement and mouse look.** These are visible at once in the world, and the code they drive already
    exists.
 4. **Graphics quality settings** that map to features already built: view distance, fog, render scale, filtering

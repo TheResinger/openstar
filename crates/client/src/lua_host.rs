@@ -225,7 +225,8 @@ impl LuaHost {
         let settings = crate::user_data::SettingsFiles::open(&cvars);
         cvars.borrow_mut().take_changed();
         let options = fs.as_ref().and_then(|fs| {
-            crate::options_ui::OptionsUi::new(fs, Rc::clone(&res), Rc::clone(&cvars), display_modes(), &mut log_line)
+            // The display modes follow once the window knows its monitor (`set_display_modes`).
+            crate::options_ui::OptionsUi::new(fs, Rc::clone(&res), Rc::clone(&cvars), Vec::new(), &mut log_line)
         });
         Self {
             files: fs.as_ref().map(|fs| Rc::new(VfsFiles(Arc::clone(fs)))),
@@ -525,17 +526,30 @@ impl LuaHost {
         tree_event(&mut self.tree.borrow_mut(), self.keys, event)
     }
 
-    /// Keep the settings layers in step with the session `id` names (its account, realm and character), and log
-    /// the console variables that changed since the last frame. **PROVISIONAL**: nothing applies a change yet; the
-    /// client's change callbacks are what `docs/OPTIONS_SETTINGS.md` describes building.
-    pub fn follow_settings(&mut self, id: &openstar_lua::SaveIdentity) {
+    /// Keep the settings layers in step with the session `id` names (its account, realm and character), and return
+    /// (and log) the console variables that changed since the last frame, for the systems they drive: where the
+    /// client calls their change callbacks (`docs/OPTIONS_SETTINGS.md`).
+    pub fn follow_settings(&mut self, id: &openstar_lua::SaveIdentity) -> Vec<String> {
         self.settings.follow(&self.cvars, id);
         let changed = self.cvars.borrow_mut().take_changed();
         if !changed.is_empty() {
             let cvars = self.cvars.borrow();
-            for name in changed {
-                log::debug!(target: "cvars", "{name} = {:?}", cvars.get(&name));
+            for name in &changed {
+                log::debug!(target: "cvars", "{name} = {:?}", cvars.value(name));
             }
+        }
+        changed
+    }
+
+    /// The console variables.
+    pub fn cvars(&self) -> &ConsoleVariables {
+        &self.cvars
+    }
+
+    /// `EnumerateDisplayModes`' list, once the window knows its monitor.
+    pub fn set_display_modes(&self, modes: Vec<openstar_lua::options::DisplayMode>) {
+        if let Some(options) = &self.options {
+            options.link.set_display_modes(modes);
         }
     }
 
@@ -759,10 +773,6 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent) -> bool
 
 /// The display modes `EnumerateDisplayModes` lists. **PROVISIONAL**: the client enumerates the adapter's modes
 /// (0x140042c70); the window's monitor is not read here yet, so the one mode is the default window size, current.
-fn display_modes() -> Vec<openstar_lua::options::DisplayMode> {
-    vec![openstar_lua::options::DisplayMode { width: 1920, height: 1080, refresh: 60, current: true }]
-}
-
 fn pregame_addons(screen: &[&str]) -> Vec<String> {
     PREGAME_BASE_ADDONS.iter().chain(screen).map(|s| s.to_string()).collect()
 }

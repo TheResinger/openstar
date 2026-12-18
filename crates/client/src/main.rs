@@ -32,6 +32,7 @@ mod server_picker; // TEMP(server-picker)
 mod ui_render;
 mod units;
 mod user_data;
+mod video;
 mod wall_clock;
 mod world;
 mod world_input;
@@ -160,6 +161,8 @@ fn sample_characters() -> Vec<Character> {
 struct App {
     cfg: ServerConfig,
     window: Option<Arc<Window>>,
+    /// The Video page's settings applied to the window, the swapchain and the frame loop.
+    video: Option<video::Video>,
     gfx: Option<GfxContext>,
     egui_ctx: egui::Context,
     egui_state: Option<egui_winit::State>,
@@ -214,6 +217,7 @@ impl App {
         let mut app = App {
             cfg,
             window: None,
+            video: None,
             gfx: None,
             egui_ctx: egui::Context::default(),
             egui_state: None,
@@ -469,7 +473,12 @@ impl App {
             // In game: the Apollo events the server's messages raised, before the timers and window events.
             self.lua.fire_unit_events();
             let session = self.game.as_ref().map(|g| g.info.save_identity()).unwrap_or_default();
-            self.lua.follow_settings(&session);
+            let changed = self.lua.follow_settings(&session);
+            if let Some(video) = self.video.as_mut() {
+                if video.on_changed(&changed, self.lua.cvars(), window) {
+                    gfx.set_vsync(video.settings.vsync);
+                }
+            }
             self.lua.frame(size.width as f32, size.height as f32);
             if let Some(game) = &self.game {
                 for r in game.units.drain_requests() {
@@ -670,6 +679,12 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        // The window mode the Video settings ask for (`video.rs`); `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE`
+        // keep a window instead.
+        let video = video::Video::new(self.lua.cvars());
+        let monitor = event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next());
+        let fullscreen =
+            if video.fixed() { None } else { video::initial_fullscreen(&video.settings, monitor.as_ref()) };
         // `OPENSTAR_WINDOW_SIZE=<w>x<h>` (physical pixels) overrides the default
         // 1280×800, e.g. to match a reference screenshot's aspect in captures.
         let size: winit::dpi::Size = std::env::var("OPENSTAR_WINDOW_SIZE")
@@ -682,10 +697,13 @@ impl ApplicationHandler for App {
             .unwrap_or_else(|| winit::dpi::LogicalSize::new(1280.0, 800.0).into());
         let attrs = Window::default_attributes()
             .with_title("Openstar — WildStar (Vulkan)")
-            .with_inner_size(size);
+            .with_inner_size(size)
+            .with_fullscreen(fullscreen);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        video.restore_window(&window);
+        self.lua.set_display_modes(video::display_modes(window.current_monitor().or(monitor).as_ref()));
 
-        let mut gfx = match GfxContext::new(&window) {
+        let mut gfx = match GfxContext::new(&window, video.settings.vsync) {
             Ok(g) => g,
             Err(e) => {
                 log::error!("Vulkan init failed: {e:#}");
@@ -718,6 +736,7 @@ impl ApplicationHandler for App {
         );
 
         self.window = Some(window);
+        self.video = Some(video);
         self.gfx = Some(gfx);
         self.egui_state = Some(egui_state);
     }
@@ -782,7 +801,18 @@ impl ApplicationHandler for App {
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::RedrawRequested => self.draw_frame(event_loop),
+            WindowEvent::RedrawRequested => {
+                // `video.framerateMax`.
+                if let Some(video) = self.video.as_mut() {
+                    video.limit_frame();
+                }
+                self.draw_frame(event_loop)
+            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                if let (Some(video), Some(window)) = (self.video.as_ref(), self.window.as_ref()) {
+                    video.record_window(window, self.lua.cvars());
+                }
+            }
             _ => {}
         }
     }

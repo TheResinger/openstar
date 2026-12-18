@@ -45,6 +45,10 @@ pub struct GfxContext {
     extent: vk::Extent2D,
     images: Vec<vk::Image>,
     image_views: Vec<vk::ImageView>,
+    /// `video.verticalSync`: present through FIFO; off, through mailbox (or immediately). Changing it marks the
+    /// swapchain stale, rebuilt before the next frame.
+    vsync: bool,
+    swapchain_stale: bool,
 
     command_pool: vk::CommandPool,
     /// Per frame slot: its command buffer, the semaphore its swapchain image
@@ -94,7 +98,7 @@ pub struct GfxContext {
 }
 
 impl GfxContext {
-    pub fn new(window: &Window) -> Result<Self> {
+    pub fn new(window: &Window, vsync: bool) -> Result<Self> {
         let entry = unsafe { ash::Entry::load().context("load Vulkan loader")? };
 
         // ---- Instance -------------------------------------------------
@@ -154,6 +158,7 @@ impl GfxContext {
             surface,
             physical_device,
             window,
+            vsync,
             vk::SwapchainKHR::null(),
         )?;
 
@@ -231,6 +236,8 @@ impl GfxContext {
             extent,
             images,
             image_views,
+            vsync,
+            swapchain_stale: false,
             command_pool,
             command_buffers,
             image_available,
@@ -372,6 +379,14 @@ impl GfxContext {
         self.egui.as_mut().expect("egui renderer present until drop")
     }
 
+    /// `video.verticalSync`: the swapchain is rebuilt before the next frame when it changes.
+    pub fn set_vsync(&mut self, on: bool) {
+        if self.vsync != on {
+            self.vsync = on;
+            self.swapchain_stale = true;
+        }
+    }
+
     fn recreate_swapchain(&mut self, window: &Window) -> Result<()> {
         unsafe { self.device.device_wait_idle()? };
         self.destroy_swapchain();
@@ -382,6 +397,7 @@ impl GfxContext {
             self.surface,
             self.physical_device,
             window,
+            self.vsync,
             vk::SwapchainKHR::null(),
         )?;
         if images.len() != self.render_finished.len() {
@@ -455,6 +471,10 @@ impl GfxContext {
             {
                 let _t = crate::frame_profile::span("  fence wait");
                 self.device.wait_for_fences(&[fence], true, u64::MAX)?;
+            }
+            if self.swapchain_stale {
+                self.swapchain_stale = false;
+                self.recreate_swapchain(window)?;
             }
 
             let prep_span = crate::frame_profile::span("  ui/egui upload");
@@ -1000,6 +1020,7 @@ fn pick_physical_device(
     Err(anyhow!("no suitable Vulkan device with graphics+present support"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_swapchain(
     swapchain_loader: &ash::khr::swapchain::Device,
     device: &ash::Device,
@@ -1007,6 +1028,7 @@ fn create_swapchain(
     surface: vk::SurfaceKHR,
     physical_device: vk::PhysicalDevice,
     window: &Window,
+    vsync: bool,
     old: vk::SwapchainKHR,
 ) -> Result<(vk::SwapchainKHR, vk::SurfaceFormatKHR, vk::Extent2D, Vec<vk::Image>, Vec<vk::ImageView>)>
 {
@@ -1028,11 +1050,16 @@ fn create_swapchain(
         })
         .unwrap_or_else(|| formats[0]);
 
-    let present_mode = present_modes
-        .iter()
-        .copied()
-        .find(|&m| m == vk::PresentModeKHR::MAILBOX)
-        .unwrap_or(vk::PresentModeKHR::FIFO);
+    // Vertical sync waits for the display (FIFO, which every surface has); without it a frame is shown as soon as
+    // it is done: mailbox, else immediately (`crate::video`).
+    let present_mode = if vsync {
+        vk::PresentModeKHR::FIFO
+    } else {
+        [vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::IMMEDIATE]
+            .into_iter()
+            .find(|m| present_modes.contains(m))
+            .unwrap_or(vk::PresentModeKHR::FIFO)
+    };
 
     let extent = if caps.current_extent.width != u32::MAX {
         caps.current_extent

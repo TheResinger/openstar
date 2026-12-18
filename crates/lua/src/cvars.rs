@@ -32,7 +32,9 @@
 //! - The settings files ([`ConsoleVars::load_ini`], [`ConsoleVars::save_ini`], [`settings_file_name`]) hold one
 //!   layer each.
 //!
-//! **PROVISIONAL**: the colour, string and types 7 and 8 are not kept, so they read as unknown and their lines in
+//! A number with a range keeps to it whenever it is set (the clamp flag at `+0x48`, the range at `+0x34` / `+0x38`).
+//!
+//! **PROVISIONAL**: the colour, string and type 8 are not kept, so they read as unknown and their lines in
 //! the settings files are kept as they are. A value `SetConsoleVariable` would parse from its string form (nil, a
 //! non-numeric string for a number, a number for a vector) leaves the variable as it is: the per-type parsers
 //! (vtable `+0x18`) are not traced beyond the float's (`FUN_14019b590`), and a settings file's bool is read as
@@ -81,6 +83,9 @@ pub enum Kind {
     Float,
     /// 9.
     Vector,
+    /// 7: a pair of ints per layer (8 bytes a slot from `+0x20`), `video.windowPos` and `video.windowSize`, kept as
+    /// a vector with `z` 0. Lua does not see them ([`ConsoleVars::get`]): the type's getter is not traced.
+    Int2,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +102,8 @@ struct Entry {
     /// `+0x20`: one value per layer.
     slots: [CVar; LAYERS],
     default: CVar,
+    /// `(+0x34, +0x38)` when the clamp flag `+0x48` is set: a number keeps to it.
+    range: Option<(f64, f64)>,
 }
 
 /// The session's console variables, by name with case folded, and the current settings layer.
@@ -113,6 +120,12 @@ pub struct ConsoleVars {
 /// Options screen picks, `(width, height, refresh)`; all zero means none set. Its static data gives home layer 1
 /// (User) and flags 0.
 pub const EXCLUSIVE_DISPLAY_MODE: &str = "video.exclusiveDisplayMode";
+
+/// `video.windowPos`: the window's position, `(x, y)`.
+pub const WINDOW_POS: &str = "video.windowPos";
+
+/// `video.windowSize`: the window's size, `(width, height)`.
+pub const WINDOW_SIZE: &str = "video.windowSize";
 
 /// `player.moveSpeed`.
 pub(crate) const PLAYER_MOVE_SPEED: &str = "player.moveSpeed";
@@ -138,6 +151,8 @@ fn coerce(kind: Kind, value: &CVar) -> Option<CVar> {
     match (kind, value) {
         (Kind::Vector, CVar::Vector(v)) => Some(CVar::Vector(v.map(|c| f64::from(c as i32)))),
         (Kind::Vector, _) => None,
+        (Kind::Int2, CVar::Vector([x, y, _])) => Some(CVar::Vector([f64::from(*x as i32), f64::from(*y as i32), 0.0])),
+        (Kind::Int2, _) => None,
         (Kind::Bool, CVar::Bool(b)) => Some(CVar::Bool(*b)),
         (Kind::Bool, _) => number.map(|n| CVar::Bool(n as f32 != 0.0)),
         (Kind::Int, _) => number.map(|n| CVar::Number(f64::from(n as i32))),
@@ -152,17 +167,29 @@ impl ConsoleVars {
     /// (`FUN_1400114e0`). **PROVISIONAL**: the starting value of `*DAT_140c63750` is not traced.
     pub fn builtin() -> ConsoleVars {
         let mut vars = HashMap::new();
-        for &(name, kind, value, home, flags, _) in CVAR_DEFAULTS {
+        for &(name, kind, value, home, flags, range, _) in CVAR_DEFAULTS {
             let value = if kind == Kind::Bool { CVar::Bool(value != 0.0) } else { CVar::Number(value) };
-            vars.insert(key(name), Entry::new(name, kind, usize::from(home), flags, value));
+            let mut e = Entry::new(name, kind, usize::from(home), flags, value);
+            e.range = range;
+            vars.insert(key(name), e);
         }
         let zero = CVar::Vector([0.0; 3]);
-        vars.insert(key(EXCLUSIVE_DISPLAY_MODE), Entry::new(EXCLUSIVE_DISPLAY_MODE, Kind::Vector, 1, 0, zero));
+        vars.insert(key(EXCLUSIVE_DISPLAY_MODE), Entry::new(EXCLUSIVE_DISPLAY_MODE, Kind::Vector, 1, 0, zero.clone()));
+        // FUN_1409371a0 / FUN_140937230: type 7 (vtable 0x140b551c8), home layer 1, flags 2, zero.
+        for name in [WINDOW_POS, WINDOW_SIZE] {
+            vars.insert(key(name), Entry::new(name, Kind::Int2, 1, 2, zero.clone()));
+        }
         ConsoleVars { vars, layer: Layer::User as usize, changed: Vec::new() }
     }
 
-    /// The variable's value, or `None` for a name the client does not have.
+    /// The variable's value as `Apollo.GetConsoleVariable` sees it, or `None` for a name the client does not have
+    /// (or a [`Kind::Int2`], whose getter is not traced).
     pub fn get(&self, name: &str) -> Option<&CVar> {
+        self.vars.get(&key(name)).filter(|e| e.kind != Kind::Int2).map(|e| e.value(self.layer))
+    }
+
+    /// The variable's value for the host, every type included.
+    pub fn value(&self, name: &str) -> Option<&CVar> {
         self.vars.get(&key(name)).map(|e| e.value(self.layer))
     }
 
@@ -291,7 +318,7 @@ impl ConsoleVars {
 impl Entry {
     fn new(name: &'static str, kind: Kind, home: usize, flags: u32, value: CVar) -> Entry {
         let slots = std::array::from_fn(|_| value.clone());
-        Entry { name, kind, home: home.min(LAYERS - 1), flags, mask: 0, slots, default: value }
+        Entry { name, kind, home: home.min(LAYERS - 1), flags, mask: 0, slots, default: value, range: None }
     }
 
     /// The value seen while `layer` is current.
@@ -301,6 +328,11 @@ impl Entry {
 
     /// Set the value at layer `at` (`FUN_14001a820` and its kin); whether the value seen at `current` changed.
     fn set_at(&mut self, at: usize, value: CVar, current: usize) -> bool {
+        // The clamp (vtable +0x30; FUN_14019c150 for a float: the max first, then the min).
+        let value = match (value, self.range) {
+            (CVar::Number(n), Some((lo, hi))) => CVar::Number(n.min(hi).max(lo)),
+            (v, _) => v,
+        };
         let before = self.value(current).clone();
         for slot in &mut self.slots[at..] {
             *slot = value.clone();
@@ -337,6 +369,11 @@ fn parse_value(kind: Kind, value: &str) -> Option<CVar> {
             "false" => Some(CVar::Bool(false)),
             _ => coerce(kind, &CVar::String(v.to_owned())),
         },
+        Kind::Int2 => {
+            let parts: Vec<f64> = v.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+            let [x, y]: [f64; 2] = parts.try_into().ok()?;
+            coerce(kind, &CVar::Vector([x, y, 0.0]))
+        }
         Kind::Vector => {
             let parts: Vec<f64> = v.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
             let xyz: [f64; 3] = parts.try_into().ok()?;
@@ -360,6 +397,7 @@ fn format_value(kind: Kind, value: &CVar) -> String {
         CVar::Number(n) if kind == Kind::Float => format_g(*n),
         CVar::Number(n) => format!("{}", *n as i64),
         CVar::String(s) => s.clone(),
+        CVar::Vector([x, y, _]) if kind == Kind::Int2 => format!("{},{}", *x as i64, *y as i64),
         CVar::Vector(v) => v.iter().map(|c| format_g(*c)).collect::<Vec<_>>().join(","),
     }
 }
@@ -527,6 +565,23 @@ mod tests {
         assert_eq!(
             settings_file_name(Layer::Character, &id).as_deref(),
             Some(format!("Character.1@test.com.OpenStar.Aurin Female.{}.ini", crate::saved_data::encode_id("0000000000000005")).as_str())
+        );
+    }
+
+    #[test]
+    fn numbers_keep_to_their_range_and_window_pairs_round_trip() {
+        let mut v = ConsoleVars::builtin();
+        assert!(v.set("camera.fovY", CVar::Number(500.0)));
+        assert_eq!(v.get("camera.fovY"), Some(&CVar::Number(120.0)));
+        assert_eq!(v.load_ini(Layer::User, "video.framerateMax=5\r\nvideo.windowSize=2272,1447\r\nvideo.windowPos=-7,0\r\n"), 3);
+        assert_eq!(v.get("video.framerateMax"), Some(&CVar::Number(15.0)));
+        // Lua does not see the pairs; the host does.
+        assert_eq!(v.get(WINDOW_SIZE), None);
+        assert_eq!(v.value(WINDOW_SIZE), Some(&CVar::Vector([2272.0, 1447.0, 0.0])));
+        assert_eq!(v.value(WINDOW_POS), Some(&CVar::Vector([-7.0, 0.0, 0.0])));
+        assert_eq!(
+            v.save_ini(Layer::User, None),
+            "camera.fovY=120\r\nvideo.framerateMax=15\r\nvideo.windowPos=-7,0\r\nvideo.windowSize=2272,1447\r\n"
         );
     }
 }
