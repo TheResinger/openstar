@@ -74,6 +74,11 @@ pub struct UiHost {
     buff_units: RefCell<HashMap<WindowId, u32>>,
     /// The world tooltip container (`*(world + 0x7340) + 0xe80`, `GameLib.SetWorldTooltipContainer`).
     world_tooltip_container: std::cell::Cell<Option<WindowId>>,
+    /// The cell (row and column from 0) each grid last made a tooltip for (`+0x418` / `+0x41c`).
+    tooltip_cells: RefCell<HashMap<WindowId, (i64, i64)>>,
+    /// The amounts each CashWindow last made a tooltip for. **PROVISIONAL**: the client keeps a flag (`+0x434`), taken
+    /// to be cleared when they change.
+    tooltip_cash: RefCell<HashMap<WindowId, [openstar_ui::tree::CashSlot; 2]>>,
     /// What `SetActionData` gave each `ActionConfirmButton` (`+0x5b8` / `+0x5c0`, [`crate::confirm`]).
     pub(crate) action_data: RefCell<HashMap<WindowId, crate::confirm::ActionData>>,
 }
@@ -98,6 +103,8 @@ impl UiHost {
             warned: RefCell::default(),
             buff_units: RefCell::default(),
             world_tooltip_container: Default::default(),
+            tooltip_cells: RefCell::default(),
+            tooltip_cash: RefCell::default(),
             action_data: RefCell::default(),
         }
     }
@@ -114,6 +121,8 @@ impl UiHost {
         self.cells.borrow_mut().retain(|k, _| !gone.contains(&k.0));
         // The destructor (FUN_1405bab80) leaves the buff manager.
         self.buff_units.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.tooltip_cells.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.tooltip_cash.borrow_mut().retain(|k, _| !gone.contains(k));
         self.action_data.borrow_mut().retain(|k, _| !gone.contains(k));
     }
 
@@ -197,11 +206,13 @@ pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
 ///
 /// **PROVISIONAL**: the rest of the update (the shortcut's refresh through vtable `+0x30`, the flash, proc and
 /// charge animations, the shortcut's text as the window's text and its colour) is not modelled, nor the condition
-/// on `+0x718` that keeps the sprite of a button without a shortcut.
+/// on `+0x718` that keeps the sprite of a button without a shortcut. A button whose icon changes drops its tooltip,
+/// which the next mouse move makes again; where the client drops it is not traced.
 pub(crate) fn update_action_buttons(lua: &Lua) {
     let Ok(ui) = ui(lua) else { return };
     let units = crate::unit::units(lua);
-    ui.tree.borrow_mut().for_each_window_mut(|_, w| {
+    let mut changed = Vec::new();
+    ui.tree.borrow_mut().for_each_window_mut(|id, w| {
         if w.class != "ActionBarButton" {
             return;
         }
@@ -212,8 +223,13 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         let icon = icon.unwrap_or_default();
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon;
+            changed.push(id);
         }
     });
+    for id in changed {
+        let gone = ui.tree.borrow_mut().set_tooltip_doc(id, false, None);
+        ui.forget(&gone);
+    }
 }
 
 // --- window handles ---
@@ -547,30 +563,94 @@ impl ApiModule for WindowLocationLib {
 
 // --- XmlDoc ---
 
-/// An `XmlDoc`: a form document, or a document built line by line for
-/// tooltips (`AddLine`, `AppendText`).
+/// An `XmlDoc`: a form document, or a document built line by line for tooltips (`StartTooltip`, `AddLine`,
+/// `AppendText`), kept as the markup the client's elements amount to ([`aml`]).
+#[derive(Default)]
 pub struct XmlDoc {
     pub forms: Rc<FormDoc>,
     pub path: String,
-    lines: RefCell<Vec<String>>,
+    /// Each `<P>`: its start tag and its content.
+    lines: RefCell<Vec<(String, String)>>,
+    /// `StartTooltip`'s width (the `Tooltip` element's `Width`).
+    width: std::cell::Cell<Option<f32>>,
+}
+
+/// `text` as the content of a text node.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// ` name="value"`, nothing for an empty value.
+fn xml_attr(name: &str, value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    format!(" {name}=\"{}\"", escape(value).replace('"', "&quot;"))
+}
+
+/// A document's colour argument: a name or number as given, a colour as `AARRGGBB` (`FUN_140142e30`).
+fn doc_color(lua: &Lua, v: Option<&Value>) -> Option<String> {
+    match v {
+        Some(Value::String(_) | Value::Integer(_) | Value::Number(_)) => Some(string_arg(v)),
+        Some(v) => color_arg(lua, v).map(|c| {
+            let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+            format!("{:02X}{:02X}{:02X}{:02X}", byte(c.a), byte(c.r), byte(c.g), byte(c.b))
+        }),
+        None => None,
+    }
 }
 
 impl XmlDoc {
+    /// The document's markup.
     fn text(&self) -> String {
-        self.lines.borrow().join("\n")
+        self.lines.borrow().iter().map(|(tag, body)| format!("{tag}{body}</P>")).collect()
     }
 
-    /// `AddLine`.
-    pub(crate) fn add_line(&self, text: &str) {
-        self.lines.borrow_mut().push(text.to_owned());
+    fn tooltip_doc(&self) -> openstar_ui::TooltipDoc {
+        let width = self.width.get().unwrap_or(openstar_ui::tooltip::DEFAULT_WIDTH);
+        openstar_ui::TooltipDoc::from_aml(&self.text(), width)
     }
 
-    /// `AppendText`: onto the last line, or a first one.
-    pub(crate) fn append_text(&self, text: &str) {
+    /// `AddLine(strText, crColor, strFont, strAlign)` (`FUN_14012ac90`), from `args`: a `<P>` with the text, which
+    /// is markup. The colour is `FFFFFFFF`, the font `Default` and the alignment `Left` unless given. Nothing for a
+    /// nil text.
+    pub(crate) fn add_line(&self, lua: &Lua, args: &[Value]) {
+        if matches!(args.first(), Some(Value::Nil)) {
+            return;
+        }
+        let or = |i: usize, d: &str| match args.get(i) {
+            None | Some(Value::Nil) => d.to_owned(),
+            v => string_arg(v),
+        };
+        let color = doc_color(lua, args.get(1)).unwrap_or_else(|| "FFFFFFFF".to_owned());
+        let tag = format!(
+            "<P{}{}{}>",
+            xml_attr("TextColor", &color),
+            xml_attr("Font", &or(2, "Default")),
+            xml_attr("Align", &or(3, "Left"))
+        );
+        self.lines.borrow_mut().push((tag, string_arg(args.first())));
+    }
+
+    /// `AppendText(strText, crColor, strFont)` (`FUN_14012b670`), from `args`: a `<T>` with the text, which is plain,
+    /// onto the last line, or a first one. Nothing for a nil text. **PROVISIONAL**: without a colour or a font the
+    /// run takes the line's; the client's default colour (`DAT_140c777d0`) is not read. The attribute table and the
+    /// element's name (arguments 5 and 6) are not taken.
+    pub(crate) fn append_text(&self, lua: &Lua, args: &[Value]) {
+        if matches!(args.first(), Some(Value::Nil)) {
+            return;
+        }
+        let color = doc_color(lua, args.get(1)).unwrap_or_default();
+        let run = format!(
+            "<T{}{}>{}</T>",
+            xml_attr("TextColor", &color),
+            xml_attr("Font", &string_arg(args.get(2))),
+            escape(&string_arg(args.first()))
+        );
         let mut lines = self.lines.borrow_mut();
         match lines.last_mut() {
-            Some(line) => line.push_str(text),
-            None => lines.push(text.to_owned()),
+            Some((_, body)) => body.push_str(&run),
+            None => lines.push(("<P>".to_owned(), run)),
         }
     }
 }
@@ -628,16 +708,22 @@ impl UserData for XmlDoc {
             Ok(t)
         });
         m.add_method("ToString", |_, this, ()| Ok(this.text()));
-        m.add_method("AddLine", |_, this, (text, _rest): (Option<String>, Variadic<Value>)| {
-            this.add_line(&text.unwrap_or_default());
+        // FUN_14012ab80: only in an empty document.
+        m.add_method("StartTooltip", |_, this, width: Option<f64>| {
+            if this.lines.borrow().is_empty() && this.width.get().is_none() {
+                this.width.set(width.map(|w| w as i64 as f32).filter(|w| *w > 0.0));
+            }
             Ok(())
         });
-        m.add_method("AppendText", |_, this, (text, _rest): (Option<String>, Variadic<Value>)| {
-            this.append_text(&text.unwrap_or_default());
+        m.add_method("AddLine", |lua, this, args: Variadic<Value>| {
+            this.add_line(lua, &args);
+            Ok(())
+        });
+        m.add_method("AppendText", |lua, this, args: Variadic<Value>| {
+            this.append_text(lua, &args);
             Ok(())
         });
         for name in [
-            "StartTooltip",
             "AppendImage",
             "AppendDoc",
             "AddTable",
@@ -667,21 +753,11 @@ impl ApiModule for XmlDocLib {
                 let Some((path, forms)) = load_doc(lua, &path)? else {
                     return Ok(Value::Nil);
                 };
-                lua.create_userdata(XmlDoc {
-                    forms,
-                    path,
-                    lines: RefCell::default(),
-                })
+                lua.create_userdata(XmlDoc { forms, path, ..XmlDoc::default() })
                 .map(Value::UserData)
             })?,
         )?;
-        let empty = |lua: &Lua| {
-            lua.create_userdata(XmlDoc {
-                forms: Rc::new(FormDoc::default()),
-                path: String::new(),
-                lines: RefCell::default(),
-            })
-        };
+        let empty = |lua: &Lua| lua.create_userdata(XmlDoc::default());
         t.set("new", lua.create_function(move |lua, _: Variadic<Value>| empty(lua))?)?;
         // PROVISIONAL: building a document from a table is not modelled.
         t.set(
@@ -874,6 +950,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
     let mut calls = 0;
     for _ in 0..8 {
         calls += drag_update(lua)?;
+        calls += tooltip_update(lua)?;
         let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
         let events = ui.tree.borrow_mut().take_events();
         if callbacks.is_empty() && events.is_empty() {
@@ -905,6 +982,175 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
             }
         }
     }
+    calls += world_tooltip_update(lua)?;
+    tooltip_settings(lua)?;
+    Ok(calls)
+}
+
+/// After a mouse move: each window under the mouse, topmost first, makes its tooltip and is offered as the one to
+/// show (`FUN_1400d23b0`, `openstar_ui::tooltip`).
+fn tooltip_update(lua: &Lua) -> mlua::Result<usize> {
+    let ui = ui(lua)?;
+    let chain = ui.tree.borrow_mut().take_tooltip_chain();
+    let mut calls = 0;
+    for id in chain {
+        calls += generate_tooltip(lua, id)?;
+        ui.tree.borrow_mut().offer_tooltip(id);
+    }
+    Ok(calls)
+}
+
+/// Gives the tree `ui.TooltipDelay` and the nav text anchor, as the handlers left them.
+fn tooltip_settings(lua: &Lua) -> mlua::Result<()> {
+    let h = host(lua);
+    let nav = h.nav_text_anchor.get().unwrap_or_default();
+    let delay = match h.cvars.borrow().value("ui.TooltipDelay") {
+        Some(crate::host::CVar::Number(n)) => *n,
+        _ => 0.2,
+    };
+    ui(lua)?.tree.borrow_mut().set_tooltip_settings(
+        delay,
+        openstar_ui::NavAnchor {
+            points: nav.points,
+            offsets: nav.offsets.map(|o| o as f32),
+            grow_right: nav.flags & crate::apollo::NavTextAnchor::X_FLAG != 0,
+            grow_down: nav.flags & crate::apollo::NavTextAnchor::Y_FLAG != 0,
+        },
+    );
+    Ok(())
+}
+
+/// `Tooltip.TooltipGenerateType_*`.
+mod generate {
+    pub const DEFAULT: i64 = 0;
+    pub const GRID: i64 = 1;
+    pub const ITEM_DATA: i64 = 2;
+    pub const SPELL: i64 = 4;
+    pub const GAME_COMMAND: i64 = 5;
+    pub const UNIT_OR_PROP: i64 = 7;
+    pub const MONEY: i64 = 10;
+}
+
+/// What a window under the mouse does for its tooltip (vtable `+0x80`): `GenerateTooltip(eType, ...)`, with
+/// - the mouse in the window (`FUN_1400cde40`), unless it has a tooltip;
+/// - an ActionBarButton's spell, or the game command of a built-in shortcut without one (`FUN_1406c8860`,
+///   `FUN_1405c8bb0`, `FUN_1405b31f0`), unless it has a tooltip; without a shortcut its tooltip goes;
+/// - a grid's row and column from 0 when the mouse enters another cell (`FUN_1401625a0`); over the header its
+///   tooltip goes. **PROVISIONAL**: the tooltips of a cell's own document and of a cut-off text are not built;
+/// - a CashWindow's two amounts, once for each (`FUN_140505e40`).
+///
+/// **PROVISIONAL**: an item shortcut's and a pet command's tooltips, and those of the window classes
+/// that are not modelled (bags, buffs), are not built.
+fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
+    enum Kind {
+        Plain,
+        Button(String, i32),
+        Grid(Option<(i64, i64)>),
+        Cash([openstar_ui::tree::CashSlot; 2]),
+    }
+    let ui = ui(lua)?;
+    let (kind, has, (x, y)) = {
+        let t = ui.tree.borrow();
+        let Some(w) = t.get(id) else { return Ok(0) };
+        let kind = if w.class == "ActionBarButton" {
+            Kind::Button(w.content_type.clone(), w.content_id)
+        } else if w.grid.is_some() {
+            match t.grid_hit(id) {
+                Some((row, col)) => Kind::Grid(row.map(|r| (r as i64, col as i64))),
+                None => return Ok(0),
+            }
+        } else if let Some(c) = &w.cash {
+            Kind::Cash(c.slots)
+        } else {
+            Kind::Plain
+        };
+        (kind, t.has_tooltip(id), t.mouse_in(id))
+    };
+    let clear = |secondary: bool| {
+        let gone = ui.tree.borrow_mut().set_tooltip_doc(id, secondary, None);
+        ui.forget(&gone);
+    };
+    let args = match kind {
+        Kind::Plain if has => return Ok(0),
+        Kind::Plain => {
+            vec![Value::Integer(generate::DEFAULT), Value::Integer(x as i64), Value::Integer(y as i64)]
+        }
+        Kind::Button(content_type, content_id) => {
+            let units = crate::unit::units(lua);
+            let shortcut = units.as_deref().and_then(|u| Some((u, u.button_shortcut(&content_type, content_id)?)));
+            match shortcut {
+                None => {
+                    clear(false);
+                    return Ok(0);
+                }
+                Some(_) if has => return Ok(0),
+                Some((_, crate::gc_bar::Builtin { spell4_id: Some(spell), .. })) => {
+                    let spell = lua.create_userdata(crate::buff::LuaSpell(spell))?;
+                    vec![Value::Integer(generate::SPELL), Value::UserData(spell)]
+                }
+                // FUN_1405c8bb0's item case. PROVISIONAL: the item's data, also when the player holds one.
+                Some((u, _)) if content_id == 27 && u.shortcut_potion.get() != 0 => {
+                    let item = lua.create_userdata(crate::item::LuaItem::Data(u.shortcut_potion.get()))?;
+                    vec![Value::Integer(generate::ITEM_DATA), Value::UserData(item), Value::Integer(1)]
+                }
+                Some((u, _)) => {
+                    let name = crate::game_command::command_name(u, content_id as u32);
+                    vec![
+                        Value::Integer(generate::GAME_COMMAND),
+                        Value::Integer(i64::from(content_id)),
+                        Value::String(lua.create_string(&name)?),
+                    ]
+                }
+            }
+        }
+        Kind::Grid(cell) => {
+            if ui.tooltip_cells.borrow().get(&id).copied() == cell {
+                return Ok(0);
+            }
+            match cell {
+                None => {
+                    ui.tooltip_cells.borrow_mut().remove(&id);
+                    clear(false);
+                    clear(true);
+                    return Ok(0);
+                }
+                Some((row, col)) => {
+                    ui.tooltip_cells.borrow_mut().insert(id, (row, col));
+                    vec![Value::Integer(generate::GRID), Value::Integer(row), Value::Integer(col)]
+                }
+            }
+        }
+        Kind::Cash(slots) => {
+            if ui.tooltip_cash.borrow_mut().insert(id, slots) == Some(slots) {
+                return Ok(0);
+            }
+            let mut args = vec![Value::Integer(generate::MONEY)];
+            for s in &slots {
+                args.push(Value::UserData(lua.create_userdata(slot_money(s, s.amount))?));
+            }
+            args
+        }
+    };
+    Ok(deliver(lua, id, "GenerateTooltip", args)?.0)
+}
+
+/// The in-game UI's world tooltip, each frame (`FUN_140425570`): while no window shows or blocks one, the container
+/// gets `GenerateTooltip(TooltipGenerateType_UnitOrProp, unit, strPropName)` with the unit under the mouse, and is
+/// offered. **PROVISIONAL**: the prop name is always "", as props are not picked; a unit of kind 7's remap
+/// (`FUN_14045b6b0`) is not modelled.
+fn world_tooltip_update(lua: &Lua) -> mlua::Result<usize> {
+    let ui = ui(lua)?;
+    let Some(id) = ui.world_tooltip_container.get().filter(|id| ui.tree.borrow().contains(*id)) else { return Ok(0) };
+    if !ui.tree.borrow().world_tooltip_allowed() {
+        return Ok(0);
+    }
+    let unit = match crate::unit::units(lua) {
+        Some(u) if u.mouse_over() != 0 => crate::unit::push_unit(lua, &u, u.mouse_over())?,
+        _ => Value::Nil,
+    };
+    let args = vec![Value::Integer(generate::UNIT_OR_PROP), unit, Value::String(lua.create_string("")?)];
+    let (calls, _) = deliver(lua, id, "GenerateTooltip", args)?;
+    ui.tree.borrow_mut().offer_tooltip(id);
     Ok(calls)
 }
 
@@ -2065,49 +2311,67 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         });
     }
 
-    // --- tooltips ---
+    // --- tooltips (`openstar_ui::tooltip`) ---
     m.add_method("SetTooltip", |lua, this, s: Option<String>| {
-        write(lua, this.0, |w| w.tooltip = s.unwrap_or_default())
+        let gone = with_tree(lua, |t, _| t.set_tooltip_text(this.0, &s.unwrap_or_default()))?;
+        ui(lua)?.forget(&gone);
+        Ok(())
     });
-    m.add_method("SetTooltipType", |lua, this, s: Option<String>| {
-        write(lua, this.0, |w| w.tooltip_type = s.unwrap_or_default())
+    m.add_method("SetTooltipType", |lua, this, v: Value| {
+        // PROVISIONAL: a number that names no type changes nothing.
+        match openstar_ui::TooltipType::from_i64(crate::costume::to_integer(lua, &v)) {
+            Some(kind) => write(lua, this.0, |w| w.tooltip_type = kind),
+            None => Ok(()),
+        }
     });
-    for name in ["SetTooltipDoc", "SetTooltipDocSecondary"] {
-        m.add_method(name, |lua, this, doc: Value| {
-            let text = match &doc {
-                Value::UserData(ud) => ud.borrow::<XmlDoc>().map(|d| d.text()).unwrap_or_default(),
-                _ => String::new(),
+    for (name, secondary) in [("SetTooltipDoc", false), ("SetTooltipDocSecondary", true)] {
+        // PROVISIONAL: the document as it is now; the client keeps the document itself.
+        m.add_method(name, move |lua, this, doc: Value| {
+            let doc = match &doc {
+                Value::UserData(ud) => ud.borrow::<XmlDoc>().ok().map(|d| d.tooltip_doc()),
+                _ => None,
             };
-            write(lua, this.0, |w| w.tooltip = text)
+            let gone = with_tree(lua, |t, _| t.set_tooltip_doc(this.0, secondary, doc))?;
+            ui(lua)?.forget(&gone);
+            Ok(())
         });
     }
-    for (name, key) in [("SetTooltipForm", "tooltip_form"), ("SetTooltipFormSecondary", "tooltip_form2")] {
-        m.add_method(name, move |lua, this, form: Value| set_prop(lua, this.0, key, form));
+    for (name, secondary) in [("SetTooltipForm", false), ("SetTooltipFormSecondary", true)] {
+        m.add_method(name, move |lua, this, form: Value| {
+            let (set, gone) = with_tree(lua, |t, _| t.set_tooltip_form(this.0, secondary, wnd_arg(&form)))?;
+            ui(lua)?.forget(&gone);
+            Ok(set)
+        });
     }
-    // PROVISIONAL: tooltip forms are created hidden in a "Tooltip" stratum.
-    for (name, key) in [("LoadTooltipForm", "tooltip_form"), ("LoadTooltipFormSecondary", "tooltip_form2")] {
-        m.add_method(
-            name,
-            move |lua, this, (source, form, handler): (Value, String, Option<Table>)| {
-                let tip = lua.create_string("Tooltip")?;
-                let Some(id) = load_form(lua, source, &form, Value::String(tip), handler)? else {
-                    return Ok(Value::Nil);
-                };
-                write(lua, id, |w| w.shown = false)?;
-                let v = wnd_value(lua, id)?;
-                set_prop(lua, this.0, key, v.clone())?;
-                Ok(v)
-            },
-        );
+    // FUN_1400d80e0: a top-level form in the default stratum, set as the tooltip form.
+    for (name, secondary) in [("LoadTooltipForm", false), ("LoadTooltipFormSecondary", true)] {
+        m.add_method(name, move |lua, this, (source, form, handler): (Value, String, Option<Table>)| {
+            let Some(id) = load_form(lua, source, &form, Value::Nil, handler)? else {
+                return Ok(Value::Nil);
+            };
+            let (_, gone) = with_tree(lua, |t, _| t.set_tooltip_form(this.0, secondary, Some(id)))?;
+            ui(lua)?.forget(&gone);
+            wnd_value(lua, id)
+        });
     }
-    m.add_method("SetTooltipToWindow", |lua, this, v: Value| set_prop(lua, this.0, "tooltip_form", v));
-    m.add_method("HasTooltip", |lua, this, ()| {
-        let text = read(lua, this.0, |w| !w.tooltip.is_empty())?.unwrap_or(false);
-        Ok(text || !get_prop(lua, this.0, "tooltip_form")?.is_nil())
+    // FUN_1400dd550: the other window's documents.
+    m.add_method("SetTooltipToWindow", |lua, this, other: Value| {
+        let Some(other) = wnd_arg(&other) else { return Ok(()) };
+        let gone = with_tree(lua, |t, _| {
+            let Some((doc, doc2)) = t.get(other).map(|w| (w.tooltip.doc.clone(), w.tooltip.doc2.clone())) else {
+                return Vec::new();
+            };
+            let mut gone = t.set_tooltip_doc(this.0, false, doc);
+            if doc2.is_some() {
+                gone.extend(t.set_tooltip_doc(this.0, true, doc2));
+            }
+            gone
+        })?;
+        ui(lua)?.forget(&gone);
+        Ok(())
     });
-    m.add_method("HasTooltipSecondary", |lua, this, ()| {
-        Ok(!get_prop(lua, this.0, "tooltip_form2")?.is_nil())
-    });
+    m.add_method("HasTooltip", |lua, this, ()| with_tree(lua, |t, _| t.has_tooltip(this.0)));
+    m.add_method("HasTooltipSecondary", |lua, this, ()| with_tree(lua, |t, _| t.has_tooltip_secondary(this.0)));
 
     // --- animations (not modelled) ---
     for name in [
@@ -2338,26 +2602,23 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             _ => String::new(),
         };
         write(lua, this.0, |w| {
-            w.ml = Some(plain_paragraphs(&text));
-            w.ml_source = text.clone();
-            w.text = text;
+            w.ml = Some(aml::parse(&text));
+            w.text = aml::plain_text(&text);
+            w.ml_source = text;
         })
     });
     m.add_method("GetContentSize", |lua, this, ()| {
         let (w, h) = content_size(lua, this.0)?.unwrap_or_default();
         Ok((w, h))
     });
-    // PROVISIONAL: the bottom edge moves to fit the content; margins kept.
-    // Returns the content's width and height (Login.lua reads them).
-    m.add_method("SetHeightToContentHeight", |lua, this, ()| {
+    // `FUN_140116830`: the bottom offset becomes the top offset plus the content's height and the
+    // optional extra, whatever the edges are anchored to. Returns the content's width and that height.
+    m.add_method("SetHeightToContentHeight", |lua, this, extra: Option<f32>| {
         let Some((cw, h)) = content_size(lua, this.0)? else { return Ok((0.0, 0.0)) };
+        let h = h.trunc() + extra.unwrap_or(0.0).trunc();
         with_tree(lua, |t, _| {
-            let base = t.parent_client(this.0);
             let Some(w) = t.get_mut(this.0) else { return };
-            let nc = w.rect.height() - w.client.height();
-            let top = w.rect.top;
-            let bottom_base = base.top + w.anchor_points[3] * base.height();
-            w.anchor_offsets[3] = top + h + nc - bottom_base;
+            w.anchor_offsets[3] = w.anchor_offsets[1] + h;
         })?;
         Ok((cw, h))
     });

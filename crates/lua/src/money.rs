@@ -403,7 +403,9 @@ fn doc_of(v: &Value) -> Option<mlua::UserDataRef<crate::window::XmlDoc>> {
 /// client follows each with its icon; a document holds no images yet (`XmlDoc:AppendImage`), so its name stands in.
 fn append_to_tooltip(lua: &Lua, money: &Value, doc: &Value) {
     if let (Some(money), Some(doc)) = (money_of(money), doc_of(doc)) {
-        doc.append_text(&money.money_string(&data(lua), true));
+        if let Ok(text) = lua.create_string(money.money_string(&data(lua), true)) {
+            doc.append_text(lua, &[Value::String(text)]);
+        }
     }
 }
 
@@ -549,10 +551,14 @@ impl UserData for Money {
             Ok(())
         });
         // 0x140501380: the same on a line of its own, after a prefix. PROVISIONAL: the line's colour, font and
-        // alignment arguments are dropped, as `XmlDoc:AddLine` drops them.
-        m.add_function("AddToTooltip", |lua, (this, doc, prefix): (Value, Value, Option<String>)| {
+        // alignment follow the prefix, as in `XmlDoc:AddLine`.
+        m.add_function("AddToTooltip", |lua, (this, doc, line): (Value, Value, mlua::Variadic<Value>)| {
             if let (Some(_), Some(xml)) = (money_of(&this), doc_of(&doc)) {
-                xml.add_line(&prefix.unwrap_or_default());
+                let mut line = line.to_vec();
+                if matches!(line.first(), None | Some(Value::Nil)) {
+                    line.splice(..line.len().min(1), [Value::String(lua.create_string("")?)]);
+                }
+                xml.add_line(lua, &line);
                 drop(xml);
                 append_to_tooltip(lua, &this, &doc);
             }

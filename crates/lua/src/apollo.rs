@@ -561,7 +561,7 @@ pub(crate) fn addon_info_table(lua: &Lua, h: &Host, a: &crate::host::AddonRecord
 /// points all 0.0 (`DAT_140a1eb08`), the offsets `{ left = nX, top = nY, right = nX, bottom = nY }`, and the flags
 /// [`NavTextAnchor::X_FLAG`] for a truthy `bX` and [`NavTextAnchor::Y_FLAG`] for a truthy `bY`.
 ///
-/// **PROVISIONAL:** what reads the nav text anchor is not traced; nothing in Openstar reads it yet.
+/// `NavText` tooltips are placed at it (`FUN_1400e7df0`, `openstar_ui::tooltip`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NavTextAnchor {
     /// Left, top, right, bottom points.

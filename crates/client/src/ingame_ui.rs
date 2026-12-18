@@ -25,9 +25,15 @@ use openstar_vfs::FileSystem;
 use crate::lua_host::read_ui_file;
 use crate::world::ZoneProbe;
 
-/// Strata for the in-game window tree. **PROVISIONAL**: the in-game strata
-/// list is not traced; the forms fall back to the default stratum.
-pub(crate) const INGAME_STRATA: &[&str] = &["DefaultStratum"];
+/// The in-game window tree's strata, in the order `FUN_1404218a0` adds them, topmost first.
+pub(crate) const INGAME_STRATA: &[&str] = &[
+    "TooltipStratum",
+    "DefaultStratum",
+    "FixedHudStratumHigh",
+    "FixedHudStratum",
+    "FixedHudStratumLow",
+    "InWorldHudStratum",
+];
 
 /// Addon folders loaded before the others (the shared helpers).
 const BASE_ADDONS: &[&str] = &["UI/Util"];
