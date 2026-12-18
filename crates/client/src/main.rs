@@ -501,6 +501,9 @@ impl App {
             }
             self.lua.frame(size.width as f32, size.height as f32);
             if let Some(game) = &self.game {
+                // The action bar's debounce timers (`openstar_lua::action_bar`).
+                let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
+                game.units.action_bar_tick(bar, self.world_input.now_ms());
                 for r in game.units.drain_requests() {
                     match &self.net {
                         Some(net) => ingame_ui::send_request(net, r),
@@ -796,8 +799,13 @@ impl ApplicationHandler for App {
                 // Keys and buttons through the bindings to the game's input actions.
                 if let Some(game) = &self.game {
                     let input = game.units.key_bindings();
+                    let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
                     for ev in self.world_input.route(&event, ui_took, input) {
                         session.input_action(&ev, input);
+                        // Actions 49..=96: the action bar slots.
+                        if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
+                            game.units.action_bar_key(slot, ev.down, bar, self.world_input.now_ms());
+                        }
                         if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
                             self.lua.fire(name, ());
                         }

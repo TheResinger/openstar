@@ -23,6 +23,11 @@ impl WorldInput {
         WorldInput { held: 0, epoch: Instant::now(), wheel: 0.0 }
     }
 
+    /// Milliseconds since the input started, the clock press times are read from.
+    pub fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
     /// The actions a window event starts and ends. `ui_took`: an in-game window used the event, so a press goes no
     /// further (releases always do, so what went down comes up).
     pub fn route(&mut self, event: &WindowEvent, ui_took: bool, b: &KeyBindings) -> Vec<ActionEvent> {

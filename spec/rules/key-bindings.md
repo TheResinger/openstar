@@ -313,6 +313,22 @@ the action id `[code]`:
   0..47); 57 CastGadgetAbility (`FUN_1404da3e0`); 103..105 SetStance1..3; 109 ToggleInterface (flips
   `DAT_140c89bb4`); 154..161 and 162..165 dashes (`FUN_14039eff0`).
 
+  The action bar key (`FUN_1404da740`) presses a shortcut, not a window `[code]`:
+  - **The shortcut.**
+    - With `world + 0x1498` set, it is `FUN_1403c1ea0(world, slot, spec)`: the current spec's (`world + 0x6dec`)
+      action set entry, `world + 0xac0 + (spec * 0x30 + slot) * 8`.
+    - Slots 0..7 keep it only for a `ClassAbility` (Spell4 type 5), and slots 8..11 only for other spells.
+    - With `+0x1498` clear, it is `world + 0x10e8 + slot * 8`, for slots 0..11 only.
+  - **The calls.** It calls the shortcut's activate (vtable `+0x40`) with `down != 0`. On the press it then calls
+    `FUN_1404da870`, which activates the shortcut with 2:
+    - at once with `spell.holdToContinueCasting` (`DAT_140c45e50`) on;
+    - else from a timer (`DAT_140c65904`).
+  - **What each state sends.** The ability shortcut's activate is `FUN_1405c9900`, and
+    `spec/protocol/0x04DB-AbilityButton.md` gives what each state sends.
+    - 2 presses: 0x04DB `pressed = 1`.
+    - 0 releases: 0x04DB `pressed = 0` if the last state was 2, else 0x009A.
+    - 1 and 3 are only remembered (`shortcut + 0x110`).
+
 After each handled action the world calls `FUN_1405df340(world + 0x6838)` `[code]`.
 
 ## Open questions

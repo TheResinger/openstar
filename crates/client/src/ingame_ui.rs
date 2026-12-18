@@ -313,6 +313,8 @@ pub(crate) fn add_ingame_addons(runtime: &LuaRuntime, fs: &FileSystem, info: &Ga
 pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
     match request {
         ClientRequest::Resurrect(m) => net.send(&m),
+        ClientRequest::AbilityButton(m) => net.send(&m),
+        ClientRequest::CastAbilitySlot(m) => net.send(&m),
         ClientRequest::Target(m) => net.send(&m),
         ClientRequest::LeavePendingRemoval(m) => net.send(&m),
         ClientRequest::SetCharacterTitle(m) => net.send(&m),

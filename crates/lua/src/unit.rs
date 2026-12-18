@@ -252,6 +252,8 @@ pub struct Units {
     player: Cell<Option<u32>>,
     /// The local player's ability list and Ability Book.
     pub(crate) abilities: RefCell<Abilities>,
+    /// The action bar keys' state ([`crate::action_bar`]).
+    pub(crate) action_bar: RefCell<crate::action_bar::ActionBarInput>,
     /// The last client cast id handed out (`DAT_140c1e71c`).
     pub(crate) next_cast_id: Cell<u32>,
     /// The local player's cooldowns (`player + 0x1608`).
@@ -551,6 +553,10 @@ pub struct Units {
 /// A message a Lua call asks the client to send to the server.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientRequest {
+    /// 0x04DB, an action bar press or release ([`crate::action_bar`]).
+    AbilityButton(openstar_wire::AbilityButton),
+    /// 0x009A, an action bar cast ([`crate::action_bar`]).
+    CastAbilitySlot(openstar_wire::CastAbilitySlot),
     /// 0x015A, from `Unit:Resurrect`.
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
@@ -868,6 +874,7 @@ impl Units {
             units: RefCell::new(HashMap::new()),
             player: Cell::new(None),
             abilities: RefCell::new(Abilities::default()),
+            action_bar: RefCell::new(crate::action_bar::ActionBarInput::default()),
             next_cast_id: Cell::new(0),
             cooldowns: RefCell::new(Vec::new()),
             threat: RefCell::new(Vec::new()),

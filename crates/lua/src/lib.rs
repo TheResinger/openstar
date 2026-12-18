@@ -40,6 +40,7 @@ pub mod sound;
 pub mod callouts;
 pub mod ability_book;
 pub mod action_set;
+pub mod action_bar;
 pub mod character_flags;
 pub mod cvars;
 pub mod player_info;

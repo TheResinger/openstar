@@ -22,6 +22,10 @@ The chain from a physical key to an input action follows the client and uses the
 
    A press an in-game window used goes no further. A release always does, so whatever went down comes up.
 5. **Actions with an effect:**
+   - The action bar keys 49–96 press the slot's shortcut in the current action set
+     ([action_bar.rs](../crates/lua/src/action_bar.rs)). It sends 0x04DB AbilityButton on the press and the release,
+     or 0x009A CastAbilitySlot for reticle and tagged spells, through the client's per-ability debounce. The headless
+     `bar <slot>` command takes the same path. A live check showed the server casting the slot's spell.
    - The 33 window toggles fire their Apollo events (`input_dispatch::apollo_event`), so the addons open their
      windows. Examples are `ToggleInventory`, `InvokeOptionsDialog` and `ToggleZoneMap`.
    - Movement (actions 24–29), mouse turn (32), mouse look (47) and camera zoom (45, 46) are handled in
@@ -38,7 +42,7 @@ today, but nothing acts on them:
 
 | Actions | What the client does | What it needs |
 |---|---|---|
-| 49–96 action bars, 57 gadget, 103–105 stances | casts the slot's ability (`FUN_1404da740`, slot `id − 49`) | `Units::request_cast` already builds the cast request ([ability.rs](../crates/lua/src/ability.rs)). Only headless mode uses it, so the window client still has to call it. |
+| 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
 | 7 Escape | `FUN_1404d8a90`: closes windows, then the game menu | the order in which Escapable windows close, then the menu |
 | 36 Jump, 38 ToggleSit, 39 ToggleWalk, 40 ToggleAutoRun, 37 Dismount | jump flag (world `+0x75d8`), sit, walk, autorun (`DAT_140c89aa0`), dismount | movement state in `play.rs`, and the matching requests to the server |
 | 109 ToggleInterface | flips `DAT_140c89bb4` | hiding the in-game UI |
@@ -91,16 +95,15 @@ needs:
 
 - The client's movement handlers only time the held flags (§6.6). What actually moves the player is an open
   question in the spec. `play.rs` reads the down flags directly, with no autorun, walk or jump.
-- Mouse-look sensitivity, turning speed, inverted mouse and the field of view come from console variables
-  (`player.turningSpeed*`, `camera.invertMouse`, `camera.fovY`, …). So do `input.cascadeModifiers` and
-  `input.doubleClickTime`, which keep their defaults today. They all need the console-variable plumbing the Options
-  screen work describes.
+- Turning speed, inverted mouse and the field of view now come from their console variables (`play.rs`'s
+  `PlaySettings`, docs/OPTIONS_SETTINGS.md). `input.cascadeModifiers` and `input.doubleClickTime` still keep their
+  defaults in the dispatch.
 - The cursor should be hidden and held in place during mouse look.
 
 ## Recommended order
 
-1. **Actions whose systems already exist.** Action-bar casting through `Units::request_cast`, Escape,
-   ToggleInterface, autorun, walk and jump. This gives the most playable result for the least work.
+1. **Actions whose systems already exist.** Action-bar casting is done. Escape, ToggleInterface, autorun, walk and
+   jump remain. This gives the most playable result for the least work.
 2. **Saving rebinds.** Build the `SaveKeyBinding` confirm button, and decode 0x056F's entries so the bindings
    round-trip through the server.
 3. **Targeting and mouse context.** This needs a client-side targeting system. Tab-targeting and click-to-target
