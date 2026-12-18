@@ -184,8 +184,8 @@ This specification audits our existing vehicle, mount, and taxi documentation â€
    - Corrected `TaxiNode.tbl` column offsets (`+0x04 localizedTextId`, `+0x08 taxiNodeTypeEnum`, `+0x0C flags`, `+0x10 flightPathTypeEnum`, `+0x14 taxiNodeFactionEnum`, `+0x18 worldLocation2Id`, `+0x1C contentTier`, `+0x20 autoUnlockLevel`, `+0x24 recommendedMinLevel`, `+0x28 recommendedMaxLevel`).
    - Added condition #3 of `FUN_1404ad9b0`: regular taxi kiosks (`taxiNodeTypeEnum` in `{0, 1}`) with `autoUnlockLevel != 0` **auto-unlock** for flight-path travel once `player->level (+0x38) >= autoUnlockLevel` (`FUN_1404af6b0(..., 1)`).
    - Corrected multi-hop pathfinding (`FUN_1404ad310` -> `FUN_1404ad660`): takes any direct 1-leg edge immediately, else runs a DFS branch-and-bound search **minimizing copper cost (`FUN_1404ae170`)** through **unlocked (`FUN_1404ad9b0`) and faction-valid (`FUN_1404adb70`)** intermediate nodes.
-2. **`GCBar 26` (`Mount`) vs. `GCBar 7` (`ToggleWalk`) (`[code]`):**
-   - Corrected `0x01AF-VehicleDisembarkRequest.md`, `protocol/_VEHICLES.md`, and `rules/vehicles.md`: `FUN_14077ef10` is `GCBar 7` (`ToggleWalk`), whereas `GCBar 26` (`MountFlyout` / `InputAction 0xC5` `Mount`) is `FUN_14077fc00` / `FUN_14077fc70`.
+2. **`GCBar 26` (`Mount`) vs. `GCBar 6` (`ToggleWalk`) (`[code]`):**
+   - Corrected `0x01AF-VehicleDisembarkRequest.md`, `protocol/_VEHICLES.md`, and `rules/vehicles.md`: `FUN_14077ef10` is `GCBar 6` (`ToggleWalk`; `FUN_1405b3270` stores its vtable `0x140b6d390` in `DAT_140c89db0`, slot 6, and `GameLib.CodeEnumGameCommandType.ToggleWalk` is 6; slot 7 is never built), whereas `GCBar 26` (`MountFlyout` / `InputAction 0xC5` `Mount`) is `FUN_14077fc00` / `FUN_14077fc70`.
 3. **`PetCustomizationLib` Enums & `0x07ED` Slot Indexing (`[code][table][lua]`):**
    - Resolved the previously unproven 2-bit `pet_type` (`0 = Scanbot`, `1 = GroundMount`, `2 = HoverBoard` in `FUN_1406f3de0`) and documented that `PetCustomization:SetFlairInSlot(pcFlair, eSlotId)` (`FUN_1406b7040`) already passes a **0-based** `eSlotId` (`0..3`).
 4. **`UnitVehicle.flags & 0x00400` (`bit 10`) Promoted from `[unproven]` to `[code]`:**
