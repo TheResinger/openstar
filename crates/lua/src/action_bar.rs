@@ -237,9 +237,9 @@ impl Units {
     ///   has none while the ability list lacks it; a spell shortcut (type 6) casts its `Spell4` id.
     ///
     /// **PROVISIONAL**: `FUN_1405a4b80`'s tier argument (1 from the refresh, 0 from `GetContent`) is taken as the
-    /// ability's current tier either way; the other content types (`GCBar`, `RMSBar`, `SBar`, `QBar`, `BTBar` and
-    /// the `TS*Bar`s) and the player's override spells (`world + 0x6d90`, `FUN_1405a5b90`) are not modelled.
-    pub(crate) fn button_shortcut_spell(&self, content_type: &str, content_id: i32) -> Option<u32> {
+    /// ability's current tier either way; the other content types (`RMSBar`, `SBar`, `QBar`, `BTBar` and the
+    /// `TS*Bar`s) and the player's override spells (`world + 0x6d90`, `FUN_1405a5b90`) are not modelled.
+    fn button_shortcut_spell(&self, content_type: &str, content_id: i32) -> Option<u32> {
         self.player()?;
         let id = content_id as u32;
         let slot = match content_type {
@@ -255,6 +255,22 @@ impl Units {
             (6, spell4_id) => Some(spell4_id),
             _ => None,
         }
+    }
+
+    /// The shortcut an ActionBarButton with `content_type` and `content_id` shows (`FUN_1406c5440`): its spell and
+    /// the icon its refresh leaves (display `+0x08`), `None` without one.
+    ///
+    /// - `LASBar` and `ABar`: [`Units::button_shortcut_spell`] and that spell's `Spell4Base.icon` (`FUN_1405c8600`).
+    /// - `GCBar` shows the world's built-in shortcut `content_id` (`DAT_140c89d80[id]`, ids below 36). Of those only
+    ///   the innate bar's (2, `DAT_140c89d90`) is modelled: [`Units::innate_shortcut_icon`].
+    ///
+    /// **PROVISIONAL**: a `GCBar` shortcut with no spell bound is answered as none, as are the other built-ins.
+    pub(crate) fn button_shortcut(&self, content_type: &str, content_id: i32) -> Option<(u32, &str)> {
+        if content_type == "GCBar" {
+            return if content_id == 2 { self.innate_shortcut_icon() } else { None };
+        }
+        let spell4_id = self.button_shortcut_spell(content_type, content_id)?;
+        Some((spell4_id, self.spells.icon(spell4_id)))
     }
 
     /// The controlled unit's target, 0 for none.

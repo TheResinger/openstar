@@ -306,6 +306,8 @@ Even after `0x019F StanceChanged {0}` (`FUN_1403b9530`) runs `FUN_1405c7960` -> 
 
 on **every UI frame**, `ActionBarButton::OnUpdate` (`FUN_1406c7e60`) invokes `DAT_140c89d90->vt[+0x30]` (`FUN_14077e040` -> **`FUN_1405c8ec0`**):
 
+0. `FUN_14077e040` first, **only while no spell is bound** (`+0x114 == 0`): reads the innate record's `u32` at `world + 0x6D90` `+0x08 + (+0x30) * 4` (the current index's active; before any `0x019F` the index is `4`, which reads the **second passive**, `+0x18`) and, when non-zero, binds it the same way `FUN_1405c7960` does (the player's spell copy `FUN_1405a5b90`, else the static spell `FUN_1407a0fd0`, then `FUN_1405c7620`). `FUN_1405c7960` (from `0x019F` `FUN_1403b9530` and `FUN_1405e7490`) changes nothing for a spell id of `0` or one neither lookup finds. Neither path clears `+0x114`, so a binding outlives `0x019B`'s fresh record **PROVISIONAL** (no other writer of `+0x114` checked) `[code]`.
+
 1. Line `1485`: `vt[+0x38]` (`FUN_1405c8600`) resolves the `CSpell`'s icon (`Spell4Base.icon`) and copies the sprite name into `DAT_140c89d90 + 0x10` (`param_1 + 2`, read by `ActionBarButton` to draw the icon) `[code]`.
 2. Lines `1486–1626`: Immediately afterwards, `FUN_1405c8ec0` switches on `vt[+0x08]()` (`case 3`: `GCBar`, shared with `case 4` `LASBar` and `case 13`):
    ```c

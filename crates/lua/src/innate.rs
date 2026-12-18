@@ -88,8 +88,8 @@ impl Units {
     }
 
     /// 0x019F StanceChanged (`FUN_1403b9530`): with a record, an index below the tier count selects that tier when
-    /// it differs from the current one and its active is non-zero (an active of 0 ends the handler), then
-    /// `StanceChanged` fires. Binding the active onto the innate bar (`FUN_1405c7960`) is not modelled.
+    /// it differs from the current one and its active is non-zero (an active of 0 ends the handler), binds the
+    /// active onto the innate bar ([`Units::bind_innate_shortcut`]), then `StanceChanged` fires.
     pub(crate) fn stance_changed(&self, index: u8) {
         let Some(innate) = self.player_innate() else { return };
         let index = usize::from(index);
@@ -101,6 +101,7 @@ impl Units {
                 return;
             }
             self.innate_index.set(index);
+            self.bind_innate_shortcut(innate.slot(index));
         }
         self.fire("StanceChanged", Vec::new());
     }
@@ -145,9 +146,10 @@ impl Units {
     /// [`openstar_wire::SetClassInnateAbilityIndex`]. Nothing happens (false) without a record, for an index not
     /// below the tier count (a negative one reads as past it), for a tier whose active is 0, without a player, or
     /// while the global cooldown runs (a kind-0 entry of the player's cooldowns) when the tier's passive spell uses
-    /// it (`Spell4.globalCooldownEnum` 0 or 2). The current index answers true and sends nothing. Binding the active
-    /// onto the innate bar (`FUN_1405c7960`) is not modelled. **PROVISIONAL**: the passive is looked up in the static
-    /// spells, not the player's own copies (`FUN_1403acd90` -> `FUN_1405a5b90`); an unknown one skips the check.
+    /// it (`Spell4.globalCooldownEnum` 0 or 2). The current index answers true and sends nothing. A new index binds
+    /// its active onto the innate bar ([`Units::bind_innate_shortcut`]). **PROVISIONAL**: the passive is looked up in
+    /// the static spells, not the player's own copies (`FUN_1403acd90` -> `FUN_1405a5b90`); an unknown one skips the
+    /// check.
     pub fn set_innate_index(&self, index: i64) -> bool {
         let Some(innate) = self.player_innate() else { return false };
         let Ok(index) = usize::try_from(index) else { return false };
@@ -168,9 +170,44 @@ impl Units {
             }
         }
         self.innate_index.set(index);
+        self.bind_innate_shortcut(innate.slot(index));
         let innate_index = index as u8;
         self.push_request(ClientRequest::SetInnateIndex(openstar_wire::SetClassInnateAbilityIndex { innate_index }));
         true
+    }
+
+    /// `FUN_1405c7960`: binds `spell4_id` onto the innate bar's shortcut (`GCBar 2`, `DAT_140c89d90`) through
+    /// `FUN_1405c7620`, which keeps the spell's id (`+0x114`) and its `Spell4Base` id (`+0x118`). A spell of 0, or
+    /// one that is not found, leaves the shortcut as it was. **PROVISIONAL**: the spell is looked up in the static
+    /// spells (`FUN_1407a0fd0`), not first in the player's own copies (`FUN_1405a5b90`).
+    pub(crate) fn bind_innate_shortcut(&self, spell4_id: u32) {
+        if spell4_id != 0 && self.spells.get(spell4_id).is_some() {
+            self.innate_shortcut.set(spell4_id);
+        }
+    }
+
+    /// The innate bar shortcut's refresh (vtable `+0x30`, `FUN_14077e040`), which each frame's ActionBarButton
+    /// update runs: with no spell bound, it binds the record's entry at its current index when that is non-zero,
+    /// which before any 0x019F is past the actives (a passive, as [`Units::is_current_innate_active`] reads it).
+    /// Then `FUN_1405c8ec0` ([`Units::innate_shortcut_icon`]).
+    pub(crate) fn refresh_innate_shortcut(&self) {
+        if self.innate_shortcut.get() != 0 {
+            return;
+        }
+        if let Some(innate) = self.player_innate() {
+            self.bind_innate_shortcut(innate.slot(self.innate_index.get()));
+        }
+    }
+
+    /// The innate bar shortcut's spell and the icon its refresh leaves (`FUN_1405c8ec0`), `None` with no spell
+    /// bound: `FUN_1405c8600` copies in the spell's `Spell4Base.icon`, then, for a `Spell4Base` id that is not 0
+    /// and not in the ability list (`world + 0xA90`, `FUN_1403c1780`), `FUN_1405cacc0` wipes it again, so the
+    /// button shows no icon until the server lists the innate as an ability (`spec/rules/ui-lifecycle.md` §6.1).
+    pub(crate) fn innate_shortcut_icon(&self) -> Option<(u32, &str)> {
+        let spell4_id = self.innate_shortcut.get();
+        let spell = self.spells.get(spell4_id)?;
+        let listed = spell.base_id == 0 || self.abilities().iter().any(|a| a.spell4_base_id == spell.base_id);
+        Some((spell4_id, if listed { self.spells.icon(spell4_id) } else { "" }))
     }
 
     /// Sets each class's innate tiers by `Class.tbl` id.

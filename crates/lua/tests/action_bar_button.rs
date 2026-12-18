@@ -8,11 +8,12 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_wire::{
-    ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemLocation, ItemRecord,
-    RegisterWorldUnit,
+    ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd, ItemLocation,
+    ItemRecord, RegisterWorldUnit, StanceChanged,
 };
-use openstar_lua::{LuaRuntime, Units};
+use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
 const PLAYER: u32 = 1;
 const STRIKE_BASE: u32 = 500;
@@ -21,6 +22,12 @@ const SHIELD_BASE: u32 = 510;
 const SHIELD: u32 = 5101;
 const GADGET_BASE: u32 = 600;
 const GADGET: u32 = 6001;
+/// The test class's innate tiers: two actives (with their `Spell4Base` ids) and their passives.
+const CLASS: u32 = 2;
+const INNATE_BASE: [u32; 2] = [800, 810];
+const INNATE: [u32; 2] = [8001, 8101];
+const PASSIVE_BASE: [u32; 2] = [900, 910];
+const PASSIVE: [u32; 2] = [9001, 9101];
 /// In the action set but not in the ability list.
 const UNKNOWN_BASE: u32 = 700;
 const UNKNOWN: u32 = 7001;
@@ -56,17 +63,30 @@ fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
         (SHIELD, spell(SHIELD_BASE, 5)),
         (GADGET, spell(GADGET_BASE, 6)),
         (UNKNOWN, spell(UNKNOWN_BASE, 5)),
+        (INNATE[0], spell(INNATE_BASE[0], 5)),
+        (INNATE[1], spell(INNATE_BASE[1], 5)),
+        (PASSIVE[0], spell(PASSIVE_BASE[0], 5)),
+        (PASSIVE[1], spell(PASSIVE_BASE[1], 5)),
     ]);
     for (base, id, icon) in [
         (STRIKE_BASE, STRIKE, "IconSprites:Icon_Strike"),
         (SHIELD_BASE, SHIELD, "IconSprites:Icon_Shield"),
         (GADGET_BASE, GADGET, "IconSprites:Icon_Gadget"),
         (UNKNOWN_BASE, UNKNOWN, "IconSprites:Icon_Unknown"),
+        (INNATE_BASE[0], INNATE[0], "IconSprites:Icon_Stance1"),
+        (INNATE_BASE[1], INNATE[1], "IconSprites:Icon_Stance2"),
+        (PASSIVE_BASE[0], PASSIVE[0], "IconSprites:Icon_Passive1"),
+        (PASSIVE_BASE[1], PASSIVE[1], "IconSprites:Icon_Passive2"),
     ] {
         spells.add_tier(base, 1, id);
         spells.set_icon(base, icon);
     }
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_spells(spells));
+    let innate = ClassInnate::from_row([INNATE[0], INNATE[1], 0], [PASSIVE[0], PASSIVE[1], 0], [0; 3]);
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_spells(spells)
+            .with_class_innates(HashMap::from([(CLASS, innate)])),
+    );
     units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: PLAYER, ..Default::default() }));
     units.set_player(Some(PLAYER));
     // The ability list (inventory location 4).
@@ -102,6 +122,7 @@ fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
     let files = Files(HashMap::from([("UI/Test/Test.xml".to_owned(), FORMS.to_owned())]));
     rt.attach_ui(Rc::clone(&tree), Rc::clone(&res), Rc::new(files));
     rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
     rt.exec("Test", "t.lua", br#"W = Apollo.LoadForm(XmlDoc.CreateFromFile("UI/Test/Test.xml"), "Main", nil, {})"#)
         .unwrap();
     (rt, tree, units)
@@ -193,4 +214,43 @@ fn get_content_answers_the_shortcut() {
     assert_eq!(content(&rt, "Gadget"), format!("LASBar|IconSprites:Icon_Gadget||true|{GADGET}"));
     assert_eq!(content(&rt, "Empty"), "LASBar|||false|-");
     assert_eq!(content(&rt, "Unknown"), "LASBar|||false|-");
+}
+
+/// Adds `base` to the ability list (inventory location 4) at `slot`, as 0x0111 ItemAdd does.
+fn add_ability(units: &Units, slot: u32, base: u32) {
+    let record = ItemRecord { item_id: base, location: ItemLocation { location: 4, slot }, ..Default::default() };
+    units.apply(&AnyMessage::ItemAdd(ItemAdd { item: record, reason: 49 }));
+}
+
+#[test]
+fn the_innate_button_shows_the_stance_listed_as_an_ability() {
+    let (rt, tree, units) = runtime();
+    let innate = |rt: &LuaRuntime| {
+        rt.update(0.0);
+        icons(&tree)["Innate"].clone()
+    };
+    // A class without innates binds nothing.
+    assert_eq!(innate(&rt), "");
+
+    // Before any 0x019F the record's index (4) reads the second passive, which the refresh binds; it is not in
+    // the ability list, so its icon is wiped.
+    units.update(PLAYER, |u| u.class_id = CLASS);
+    assert_eq!(innate(&rt), "");
+    assert_eq!(content(&rt, "Innate"), format!("GCBar|||true|{}", PASSIVE[1]));
+
+    // 0x019F binds tier 1's active: still no icon until the server lists it as an ability.
+    units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
+    assert_eq!(innate(&rt), "");
+    add_ability(&units, 2, INNATE_BASE[0]);
+    assert_eq!(innate(&rt), "IconSprites:Icon_Stance1");
+    assert_eq!(content(&rt, "Innate"), format!("GCBar|IconSprites:Icon_Stance1||true|{}", INNATE[0]));
+
+    // Selecting tier 2 rebinds the button.
+    add_ability(&units, 3, INNATE_BASE[1]);
+    assert_eq!(eval(&rt, "require 'GameLib' return tostring(GameLib.SetCurrentClassInnateAbilityIndex(2))"), "2");
+    assert_eq!(innate(&rt), "IconSprites:Icon_Stance2");
+
+    // The shortcut is the world's: a new player record keeps the binding.
+    units.set_player(Some(PLAYER));
+    assert_eq!(innate(&rt), "IconSprites:Icon_Stance2");
 }

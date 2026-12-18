@@ -190,9 +190,10 @@ pub(crate) fn ui(lua: &Lua) -> mlua::Result<Rc<UiHost>> {
 }
 
 /// Each ActionBarButton's frame update (`FUN_1406c7e60`), the part that loads its icon: with a shortcut
-/// (FUN_1406c5440, [`crate::unit::Units::button_shortcut_spell`]) the icon sprite (`+0x708`) is loaded
-/// (`FUN_140109710`) from the shortcut's icon name (display `+0x08`, the spell's `Spell4Base.icon`); without one it
-/// is dropped. Nothing happens without a window system or for windows of other classes.
+/// (FUN_1406c5440, [`crate::unit::Units::button_shortcut`]) the shortcut refreshes (vtable `+0x30`; for the innate
+/// bar's `GCBar 2`, [`crate::unit::Units::refresh_innate_shortcut`]) and the icon sprite (`+0x708`) is loaded
+/// (`FUN_140109710`) from the shortcut's icon name (display `+0x08`); without one it is dropped. Nothing happens
+/// without a window system or for windows of other classes.
 ///
 /// **PROVISIONAL**: the rest of the update (the shortcut's refresh through vtable `+0x30`, the flash, proc and
 /// charge animations, the shortcut's text as the window's text and its colour) is not modelled, nor the condition
@@ -204,10 +205,11 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         if w.class != "ActionBarButton" {
             return;
         }
-        let icon = units
-            .as_deref()
-            .and_then(|u| u.button_shortcut_spell(&w.content_type, w.content_id).map(|s| u.spells.icon(s)))
-            .unwrap_or("");
+        if let Some(u) = units.as_deref().filter(|_| w.content_type == "GCBar" && w.content_id == 2) {
+            u.refresh_innate_shortcut();
+        }
+        let icon =
+            units.as_deref().and_then(|u| u.button_shortcut(&w.content_type, w.content_id)).map_or("", |(_, i)| i);
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon.to_owned();
         }
@@ -2225,7 +2227,7 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })
     });
     // FUN_1406ca170 (`ActionBarButton:GetContent`): `strType` is the content type (`+0x5b8`, as `GetContentType`
-    // reads it). With a shortcut (FUN_1406c5440, [`Units::button_shortcut_spell`]) it adds the shortcut's display
+    // reads it). With a shortcut (FUN_1406c5440, [`Units::button_shortcut`]) it adds the shortcut's display
     // record (vtable `+0x78`, the shortcut's `+0x10`): `strText` (`+0x28`), `strIcon` (`+0x08`, the
     // `Spell4Base.icon` the refresh FUN_1405c8600 copies in through FUN_1405645b0) and `bReady` (`+0xac` clear),
     // then `spell`, its spell (vtable `+0x80` with 0) as a `Game.Spell`. Without one: empty `strIcon` / `strText`
@@ -2233,10 +2235,8 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("GetContent", |lua, this, ()| {
         let t = lua.create_table()?;
         let (kind, id) = read(lua, this.0, |w| (w.content_type.clone(), w.content_id))?.unwrap_or_default();
-        let spell = crate::unit::units(lua).and_then(|u| {
-            let s = u.button_shortcut_spell(&kind, id)?;
-            Some((s, u.spells.icon(s).to_owned()))
-        });
+        let spell = crate::unit::units(lua)
+            .and_then(|u| u.button_shortcut(&kind, id).map(|(s, icon)| (s, icon.to_owned())));
         t.set("strType", (!kind.is_empty()).then_some(kind))?;
         t.set("strText", "")?;
         match spell {
