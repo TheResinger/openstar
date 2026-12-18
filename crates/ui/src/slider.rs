@@ -188,10 +188,7 @@ impl SliderData {
 
 /// A sprite's cell size (an AutoButton's one state), zero when it is absent.
 pub fn sprite_size(res: &UiResources, name: &str) -> (f32, f32) {
-    res.sprites
-        .get(name)
-        .and_then(|s| s.frames.first().map(|f| (f.x[5] - f.x[0], f.y[5] - f.y[0])))
-        .unwrap_or((0.0, 0.0))
+    res.sprites.cell_size(name).unwrap_or((0.0, 0.0))
 }
 
 #[cfg(test)]

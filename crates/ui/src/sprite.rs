@@ -7,7 +7,7 @@
 //! file's base name (`BK3:btnHolo_Blue_Med` lives in `BK3.xml`); the forms
 //! write sheet names in any case (`bk3:`, `BK3:`), so lookups ignore case.
 //!
-//! Two element kinds matter for drawing:
+//! The element kinds:
 //!
 //! - `<Sprite Name Cycle><Frame Texture x0..x5 y0..y5 Stretchy Duration
 //!   StartColor EndColor/>...</Sprite>`: one or more animation frames.
@@ -15,6 +15,12 @@
 //!   skin whose states are laid side by side (`Across`) or stacked (`Down`).
 //!   Verified on `BK3:btnHolo_Blue_Med`: x0..x5 span 108 px, the texture is
 //!   540 px wide = 5 states with StateBits 31.
+//! - `<Composite Name Cycle><Layer Name/>...</Composite>`: other sprites
+//!   drawn over each other in the same rect, in order, each on its own
+//!   frames at the same animation time (FUN_1401039e0 draws a sprite with no
+//!   frames as its layers). Layers are bare names in any sheet
+//!   (`CRB_ActionBarIconSprites:sprAS_GCD_Fill` = `sprAS_GCD_FillBase` +
+//!   `sprAS_GCD_Edge`).
 //! - `<Folder Name Path Width Height HotspotX HotspotY/>`: every `.tex` in
 //!   `Path` is a sprite `Name` + file stem (FUN_1401070b0 parses it,
 //!   FUN_1401074d0 expands it). `IconSprites.xml` names every ability, item
@@ -79,6 +85,9 @@ pub struct Sprite {
     /// `Cycle="1"`: the animation loops.
     pub cycle: bool,
     pub button: Option<ButtonLayout>,
+    /// A `<Composite>`'s layers: the sprites it draws in order, by name, looked up when drawn. Empty for
+    /// every other sprite; a composite has no frames of its own.
+    pub layers: Vec<String>,
 }
 
 impl Sprite {
@@ -237,6 +246,28 @@ impl SpriteLibrary {
                         frames,
                         cycle: node.attribute("Cycle") != Some("0"),
                         button: None,
+                        layers: Vec::new(),
+                    }
+                }
+                // FUN_140106740: `Name`, `Cycle` (default 1) and each `<Layer Name>`, a layer naming the
+                // composite itself left out. FUN_140106d70 resolves the names in every sheet, the first
+                // sheet that has one winning; names not found are dropped.
+                "Composite" => {
+                    let layers: Vec<String> = node
+                        .children()
+                        .filter(|c| c.has_tag_name("Layer"))
+                        .filter_map(|l| l.attribute("Name"))
+                        .filter(|l| !l.is_empty() && *l != name)
+                        .map(str::to_owned)
+                        .collect();
+                    // The composite's own `Cycle` (`+0x38`) is kept, but the draw goes by each layer's: FUN_140106d70
+                    // does not carry it into the sprite it builds.
+                    Sprite {
+                        name: name.to_owned(),
+                        frames: Vec::new(),
+                        cycle: node.attribute("Cycle").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(1) != 0,
+                        button: None,
+                        layers,
                     }
                 }
                 "AutoButton" => {
@@ -254,6 +285,7 @@ impl SpriteLibrary {
                                 .unwrap_or(1),
                             down: node.attribute("Direction") == Some("Down"),
                         }),
+                        layers: Vec::new(),
                     }
                 }
                 _ => continue,
@@ -300,6 +332,7 @@ impl SpriteLibrary {
                 }],
                 cycle: true,
                 button: None,
+                layers: Vec::new(),
             };
             // PROVISIONAL: a sprite the sheet names itself wins over a folder file of the same name
             // (`Icon_MapNode_Map_QuestMarkerAbove` sits beside the `Icon_MapNode_` folder); the client's
@@ -335,7 +368,27 @@ impl SpriteLibrary {
             None => bare(full),
         }
     }
+
+    /// The size of `name`'s first frame (an AutoButton's one state); for a composite, its first layer that
+    /// has one. `None` when the sprite is unknown.
+    pub fn cell_size(&self, name: &str) -> Option<(f32, f32)> {
+        self.cell_size_at(name, 0)
+    }
+
+    fn cell_size_at(&self, name: &str, depth: usize) -> Option<(f32, f32)> {
+        let s = self.get(name)?;
+        match s.frames.first() {
+            Some(f) => Some((f.x[5] - f.x[0], f.y[5] - f.y[0])),
+            None if depth < MAX_LAYER_DEPTH => s.layers.iter().find_map(|l| self.cell_size_at(l, depth + 1)),
+            None => None,
+        }
+    }
 }
+
+/// How deep composites are followed into composites. The stock sheets never nest them; the limit only stops
+/// a cycle (`A` layering `B` layering `A`), which the client's loader does not guard against beyond a layer
+/// naming its own composite.
+pub const MAX_LAYER_DEPTH: usize = 4;
 
 /// What [`SpriteLibrary::load_sheet`] found in a sheet.
 #[derive(Debug, Default)]
