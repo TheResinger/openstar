@@ -468,6 +468,8 @@ impl App {
             let _t = frame_profile::span("lua frame");
             // In game: the Apollo events the server's messages raised, before the timers and window events.
             self.lua.fire_unit_events();
+            let session = self.game.as_ref().map(|g| g.info.save_identity()).unwrap_or_default();
+            self.lua.follow_settings(&session);
             self.lua.frame(size.width as f32, size.height as f32);
             if let Some(game) = &self.game {
                 for r in game.units.drain_requests() {

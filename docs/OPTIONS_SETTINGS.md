@@ -11,31 +11,41 @@ Examples are `sound.volumeMaster`, `video.verticalSync`, `camera.fovY` and `spel
 
 In Openstar those calls read and write one shared `ConsoleVariables` store (`crates/lua/src/cvars.rs`). Its defaults
 are generated from the client by `tools/gen_cvar_defaults.py`. The pre-game screens, the in-game addons and the
-Options screen all share this one store. Three things are missing:
+Options screen all share this one store. The store keeps the client's settings layers and reads and writes the
+real client's settings files (section 1, done). Two things are missing:
 
-- **Nothing acts on a change.** The client never reads the variables back. The only exception is the addon
-  API-version variable (`ingame_ui.rs`).
-- **Nothing is saved.** Every run starts from the defaults, as noted in `cvars.rs`. The values the player saved in
-  the real client's settings files are not loaded either.
+- **Nothing acts on a change.** Changes are recorded and logged (target `cvars`), but the client never reads the
+  variables back. The only exception is the addon API-version variable (`ingame_ui.rs`).
 - **The resolution list is a placeholder.** `display_modes()` in `crates/client/src/lua_host.rs` returns a single
   1920×1080 entry.
 
 ## What is needed
 
-### 1. Shared plumbing
+### 1. Shared plumbing (done)
 
-Everything else depends on this layer.
+Everything else depends on this layer. What the binary showed, and where it is built:
 
-- **Change notification.** The store should record which variables changed. The client would collect them once a
-  frame and pass each one to the part of the game that owns it, such as the renderer, the camera or the audio.
-- **Saving and loading.** This needs reverse engineering of the client: which file in the user folder it writes
-  (`%APPDATA%\NCSOFT\WildStar`), the format, and which variables are saved. The last is probably a flag in the
-  variable table the defaults are generated from. Saved values should load at startup, before any addon runs, and be
-  written when they change or on exit. `OPENSTAR_NO_ADDON_SAVE` should cover these writes too, so tests never touch
-  the real client's settings.
-- **When a change applies.** Some settings take effect at once, such as volume. Others wait for Apply or a restart,
-  such as resolution and window mode. The binary's variable registration should show which ones have change
-  handlers. Take this from the binary, not from guesses.
+- **Layers.** The client keeps five settings layers: 0 Machine, 1 User, 2 Account, 3 Realm and 4 Character. Each
+  variable has a home layer and a value per layer, and reads and writes go to `min(home, current layer)`. For
+  example, `camera.fovY` lives on User and `hud.xpBarDisplay` on Character. Setting a value at a layer fills that
+  layer and the ones above it. Dropping to a lower layer forgets what the higher ones set. `tools/gen_cvar_defaults.py`
+  now emits each variable's home layer and its don't-save flag. `cvars.rs` cites the functions.
+- **Files.** The user folder (`%APPDATA%\NCSOFT\WildStar`) holds one file per layer: `User.ini`,
+  `Account.<account>.ini`, `Realm.<account>.<realm>.ini` and `Character.<account>.<realm>.<name>.<id>.ini`. Each line
+  is `name=value`, with CRLF line endings. A layer's file gets only the variables set at that layer. Lines naming
+  variables Openstar does not keep (`login.account`, `video.fullscreen`, ...) are carried over as they are.
+  `user_data.rs`'s `SettingsFiles` reads `User.ini` at startup. It opens and closes the other files as the session's
+  account, realm and character change, the way the client's own switches do, and saves the rest on exit.
+  `OPENSTAR_NO_ADDON_SAVE=1` reads them but never writes. A login with the real client's files leaves them
+  byte-identical.
+- **Change notification.** `ConsoleVars::take_changed` lists the variables whose value moved: set from Lua, read
+  from a file or dropped with a layer. This is where the client calls a variable's change callback.
+  `LuaHost::follow_settings` drains the list every frame and only logs it for now. Steps 2–5 hang their handlers
+  there.
+- **Still open.** Float variables carry a range (`camera.fovY` is 30–120) that the client clamps to, and the
+  generator does not read it yet. Which variables have change callbacks, and so apply at once, is to be read per
+  variable as each system is wired in. `Machine.ini` lives under another base folder in the client, and here it
+  sits next to `User.ini`.
 
 ### 2. Settings that can work once the plumbing exists
 
@@ -69,8 +79,8 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
 
 ## Recommended order
 
-1. **Plumbing and saving/loading** (section 1). Every later step needs it, and it gives the Options screen settings
-   that survive a restart.
+1. **Plumbing and saving/loading** (section 1). Done: the Options screen's settings survive a restart and are shared
+   with the real client.
 2. **Window and display.** These are self-contained, easy to check by eye and capture, and replace the placeholder
    resolution list.
 3. **Camera, movement and mouse look.** These are visible at once in the world, and the code they drive already

@@ -13,11 +13,16 @@
 //!   ([`disable_user_addons`]).
 //! - `AddonSaveData`: what addons keep between sessions (`OnSave` / `OnRestore`), laid out as
 //!   [`openstar_lua::saved_data`] describes.
-//! - The `.ini` files (`Account.*.ini`, `Character.*.ini`, ...) and `LevelUpUnlocks.xml` are left alone for now.
+//! - The settings files `User.ini`, `Account.<account>.ini`, `Realm.<account>.<realm>.ini` and
+//!   `Character.<account>.<realm>.<name>.<id>.ini`: the console variables of each settings layer
+//!   ([`openstar_lua::cvars`]), loaded and saved as the session's account, realm and character change
+//!   ([`SettingsFiles`]). `Machine.ini` is kept here too, though the client keeps it under another base folder.
+//! - `LevelUpUnlocks.xml`, `Tutorials.xml` and `Tools.ini` are left alone for now.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use openstar_lua::cvars::Layer;
 use openstar_lua::saved_data::{self, SaveIdentity, SaveLevel};
 use openstar_lua::{GameInfo, LuaRuntime};
 
@@ -256,6 +261,119 @@ pub(crate) fn save(runtime: &LuaRuntime, info: &GameInfo) {
     log::info!("saved {written} addon data file(s)");
 }
 
+/// Whether `OPENSTAR_NO_ADDON_SAVE=1` keeps the real client's files as they are.
+fn saving_off() -> bool {
+    std::env::var_os("OPENSTAR_NO_ADDON_SAVE").is_some_and(|v| v == "1")
+}
+
+/// The console variables' settings files, opened and closed as the session's account, realm and character come
+/// and go, as the client does when it changes them (`FUN_1400114e0`, `FUN_140011800`, `FUN_140016e90`): the
+/// innermost file that no longer applies is saved and its layer dropped, then each new one has its layer raised
+/// and its file read. `Machine.ini` and `User.ini` are read when this is made (`FUN_140017000`) and saved by
+/// [`close`](Self::close) (`FUN_140017130`).
+///
+/// **PROVISIONAL**: when the client calls `FUN_140017130` (only at exit, or also as the Options screen closes) is
+/// not traced; here it is as the window or the headless session closes. Where the Character file is read is not
+/// traced either: here it is as the character enters the world. `OPENSTAR_NO_ADDON_SAVE=1` reads the files but
+/// never writes them.
+pub(crate) struct SettingsFiles {
+    dir: Option<PathBuf>,
+    /// The session the open layers were read for: the account, realm and character files open.
+    open: SaveIdentity,
+}
+
+impl SettingsFiles {
+    /// Reads `Machine.ini` and `User.ini` from the user folder into `cvars`.
+    pub fn open(cvars: &openstar_lua::ConsoleVariables) -> SettingsFiles {
+        let files = SettingsFiles { dir: user_dir().map(Path::to_path_buf), open: SaveIdentity::default() };
+        files.load(cvars, Layer::Machine, &SaveIdentity::default());
+        files.load(cvars, Layer::User, &SaveIdentity::default());
+        files
+    }
+
+    /// Settings files in `dir`, for tests.
+    #[cfg(test)]
+    fn in_dir(dir: &Path) -> SettingsFiles {
+        SettingsFiles { dir: Some(dir.to_path_buf()), open: SaveIdentity::default() }
+    }
+
+    fn path(&self, layer: Layer, id: &SaveIdentity) -> Option<PathBuf> {
+        Some(self.dir.as_ref()?.join(openstar_lua::cvars::settings_file_name(layer, id)?))
+    }
+
+    fn load(&self, cvars: &openstar_lua::ConsoleVariables, layer: Layer, id: &SaveIdentity) {
+        let Some(path) = self.path(layer, id) else { return };
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let n = cvars.borrow_mut().load_ini(layer, &String::from_utf8_lossy(&bytes));
+        log::info!("settings: {n} from {}", path.display());
+    }
+
+    fn save(&self, cvars: &openstar_lua::ConsoleVariables, layer: Layer, id: &SaveIdentity) {
+        if saving_off() {
+            return;
+        }
+        let Some(path) = self.path(layer, id) else { return };
+        let existing = std::fs::read(&path).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let text = cvars.borrow().save_ini(layer, existing.as_deref());
+        if existing.as_deref() == Some(text.as_str()) || (existing.is_none() && text.is_empty()) {
+            return;
+        }
+        if let Err(e) = std::fs::write(&path, text) {
+            log::warn!("writing {}: {e}", path.display());
+        }
+    }
+
+    /// Bring the open layers in step with the session `id` names: an account, a realm within it and a character
+    /// within that, each needing the one before.
+    pub fn follow(&mut self, cvars: &openstar_lua::ConsoleVariables, id: &SaveIdentity) {
+        let account = id.account.as_ref().map(|(a, _)| a.clone()).filter(|a| !a.is_empty());
+        let realm = account.as_ref().and(id.realm.clone()).filter(|r| !r.is_empty());
+        let character = realm.as_ref().and(id.character.clone()).filter(|(n, c)| !n.is_empty() && *c != 0);
+        let old_account = self.open.account.as_ref().map(|(a, _)| a.clone());
+        let account_same = old_account == account;
+        let realm_same = account_same && self.open.realm == realm;
+        let character_same = realm_same && self.open.character == character;
+        let open = self.open.clone();
+        if !character_same && open.character.is_some() {
+            self.save(cvars, Layer::Character, &open);
+            cvars.borrow_mut().set_layer(Layer::Realm);
+        }
+        if !realm_same && open.realm.is_some() {
+            self.save(cvars, Layer::Realm, &open);
+            cvars.borrow_mut().set_layer(Layer::Account);
+        }
+        if !account_same && open.account.is_some() {
+            self.save(cvars, Layer::Account, &open);
+            cvars.borrow_mut().set_layer(Layer::User);
+        }
+        let next = SaveIdentity {
+            account: account.map(|a| (a, id.account.as_ref().map_or(0, |(_, t)| *t))),
+            realm,
+            character,
+        };
+        if !account_same && next.account.is_some() {
+            cvars.borrow_mut().set_layer(Layer::Account);
+            self.load(cvars, Layer::Account, &next);
+        }
+        if !realm_same && next.realm.is_some() {
+            cvars.borrow_mut().set_layer(Layer::Realm);
+            self.load(cvars, Layer::Realm, &next);
+        }
+        if !character_same && next.character.is_some() {
+            cvars.borrow_mut().set_layer(Layer::Character);
+            self.load(cvars, Layer::Character, &next);
+        }
+        self.open = next;
+    }
+
+    /// Save every open layer, closing them, then `User.ini` and `Machine.ini`.
+    pub fn close(&mut self, cvars: &openstar_lua::ConsoleVariables) {
+        self.follow(cvars, &SaveIdentity::default());
+        self.save(cvars, Layer::User, &SaveIdentity::default());
+        self.save(cvars, Layer::Machine, &SaveIdentity::default());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +405,41 @@ mod tests {
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("Bar_0_Char.xml"), "<Document/>").unwrap();
         assert!(store.read("Bar_0", SaveLevel::Character).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn settings_files_follow_the_session() {
+        use openstar_lua::CVar;
+        let dir = std::env::temp_dir().join(format!("openstar-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Account.1@test.com.ini"), "login.realm=OpenStar\r\nspell.telegraphColorSet=2\r\n").unwrap();
+        std::fs::write(dir.join("Character.1@test.com.OpenStar.Aurin Female.bbbbbbbbbbbbabbb.ini"), "hud.xpBarDisplay=3\r\n")
+            .unwrap();
+        let cvars = openstar_lua::new_console_variables();
+        let mut files = SettingsFiles::in_dir(&dir);
+        let mut id = SaveIdentity { account: Some(("1@test.com".into(), 1)), ..Default::default() };
+        files.follow(&cvars, &id);
+        assert_eq!(cvars.borrow().get("spell.telegraphColorSet"), Some(&CVar::Number(2.0)));
+        id.realm = Some("OpenStar".into());
+        id.character = Some(("Aurin Female".into(), 5));
+        files.follow(&cvars, &id);
+        assert_eq!(cvars.borrow().layer(), Layer::Character);
+        assert_eq!(cvars.borrow().get("hud.xpBarDisplay"), Some(&CVar::Number(3.0)));
+        cvars.borrow_mut().set("hud.xpBarDisplay", CVar::Number(1.0));
+        // Leaving the character saves its file and forgets its layer.
+        id.character = None;
+        files.follow(&cvars, &id);
+        assert_eq!(cvars.borrow().get("hud.xpBarDisplay"), Some(&CVar::Number(0.0)));
+        if !saving_off() {
+            let text = std::fs::read_to_string(dir.join("Character.1@test.com.OpenStar.Aurin Female.bbbbbbbbbbbbabbb.ini"));
+            assert_eq!(text.unwrap(), "hud.xpBarDisplay=1\r\n");
+            files.close(&cvars);
+            // login.realm is not a variable Openstar keeps: its line stays.
+            let text = std::fs::read_to_string(dir.join("Account.1@test.com.ini")).unwrap();
+            assert_eq!(text, "login.realm=OpenStar\r\nspell.telegraphColorSet=2\r\n");
+            assert!(!dir.join("User.ini").exists());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

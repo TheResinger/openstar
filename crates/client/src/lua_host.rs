@@ -200,12 +200,15 @@ pub struct LuaHost {
     cvars: ConsoleVariables,
     /// The Options screen, built once like the client's (FUN_140042520); `None` without game data.
     options: Option<crate::options_ui::OptionsUi>,
+    /// The console variables' settings files in the user folder.
+    settings: crate::user_data::SettingsFiles,
 }
 
 /// Quitting from the world closes the in-game UI too, so its addons save.
 impl Drop for LuaHost {
     fn drop(&mut self) {
         self.save_ingame_data();
+        self.settings.close(&self.cvars);
     }
 }
 
@@ -219,6 +222,8 @@ impl LuaHost {
         };
         let res = Rc::new(RefCell::new(res));
         let cvars = openstar_lua::new_console_variables();
+        let settings = crate::user_data::SettingsFiles::open(&cvars);
+        cvars.borrow_mut().take_changed();
         let options = fs.as_ref().and_then(|fs| {
             crate::options_ui::OptionsUi::new(fs, Rc::clone(&res), Rc::clone(&cvars), display_modes(), &mut log_line)
         });
@@ -243,6 +248,7 @@ impl LuaHost {
             ingame_units: None,
             cvars,
             options,
+            settings,
         }
     }
 
@@ -517,6 +523,20 @@ impl LuaHost {
             return true;
         }
         tree_event(&mut self.tree.borrow_mut(), self.keys, event)
+    }
+
+    /// Keep the settings layers in step with the session `id` names (its account, realm and character), and log
+    /// the console variables that changed since the last frame. **PROVISIONAL**: nothing applies a change yet; the
+    /// client's change callbacks are what `docs/OPTIONS_SETTINGS.md` describes building.
+    pub fn follow_settings(&mut self, id: &openstar_lua::SaveIdentity) {
+        self.settings.follow(&self.cvars, id);
+        let changed = self.cvars.borrow_mut().take_changed();
+        if !changed.is_empty() {
+            let cvars = self.cvars.borrow();
+            for name in changed {
+                log::debug!(target: "cvars", "{name} = {:?}", cvars.get(&name));
+            }
+        }
     }
 
     /// Run the frame's UI work: Lua timers, window animations, event

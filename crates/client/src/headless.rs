@@ -241,11 +241,15 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     session.wait_in_world()?;
     info.loaded.set(true);
 
-    let mut ui = match (&fs, opts.ui) {
+    // The console variables and their settings files: `Machine.ini` and `User.ini` first, then the Options
+    // screen's environment, which the client builds once at startup (FUN_140042520) and whose documents are ready
+    // while it is still on the User layer (the Options addon's `OnDocumentReady` sets `player.doubleTapToDash`),
+    // then the session's account, realm and character files.
+    let cvars = openstar_lua::new_console_variables();
+    let mut settings = crate::user_data::SettingsFiles::open(&cvars);
+    let ui_parts = match (&fs, opts.ui) {
         (Some(fs), true) => {
             let res = Rc::new(RefCell::new(load_ui_resources(fs, &mut |line| log::info!("{line}"))));
-            let cvars = openstar_lua::new_console_variables();
-            // The Options screen's environment, built once (FUN_140042520), over the same console variables.
             let options = crate::options_ui::OptionsUi::new(
                 fs,
                 Rc::clone(&res),
@@ -253,10 +257,16 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
                 vec![openstar_lua::options::DisplayMode { width: 1920, height: 1080, refresh: 60, current: true }],
                 &mut |line| println!("{line}"),
             );
-            load_ingame_ui(fs, units, info, res, cvars, options)
+            if let Some(options) = &options {
+                options.update(0.0);
+            }
+            Some((fs, res, options))
         }
         _ => None,
     };
+    settings.follow(&cvars, &info.save_identity());
+    cvars.borrow_mut().take_changed();
+    let mut ui = ui_parts.and_then(|(fs, res, options)| load_ingame_ui(fs, units, info, res, Rc::clone(&cvars), options));
     if let Some(ui) = &ui {
         ui.print_report(false);
     }
@@ -270,6 +280,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if let Some(ui) = &ui {
         ui.close();
     }
+    settings.close(&cvars);
     result
 }
 
