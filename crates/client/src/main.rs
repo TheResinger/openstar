@@ -18,6 +18,7 @@ mod dye;
 mod entities;
 mod env_map;
 mod frame_profile;
+mod graphics;
 mod headless;
 mod ingame_ui;
 mod loader;
@@ -292,7 +293,8 @@ impl App {
             def.loading_screen(),
             def.screen_model_path.as_deref().unwrap_or("-"),
         ));
-        let mut session = play::WorldSession::new(fs, def, position, yaw, offline);
+        let view_distance = graphics::GraphicsSettings::read(self.lua.cvars()).view_distance;
+        let mut session = play::WorldSession::new(fs, def, position, yaw, offline, view_distance);
         session.settings = play::PlaySettings::read(self.lua.cvars());
         self.world = Some(session);
         self.enter_scene_world();
@@ -485,6 +487,16 @@ impl App {
             if let Some(video) = self.video.as_mut() {
                 if video.on_changed(&changed, self.lua.cvars(), window) {
                     gfx.set_vsync(video.settings.vsync);
+                }
+            }
+            // The graphics quality settings (`graphics.rs`).
+            if changed.iter().any(|c| graphics::GraphicsSettings::affected_by(c)) {
+                let settings = graphics::GraphicsSettings::read(self.lua.cvars());
+                if let Some(session) = self.world.as_mut() {
+                    session.view_distance = settings.view_distance;
+                }
+                if let Err(e) = gfx.set_graphics(settings) {
+                    log::warn!(target: "cvars", "graphics settings: {e:#}");
                 }
             }
             self.lua.frame(size.width as f32, size.height as f32);
@@ -711,7 +723,7 @@ impl ApplicationHandler for App {
         video.restore_window(&window);
         self.lua.set_display_modes(video::display_modes(window.current_monitor().or(monitor).as_ref()));
 
-        let mut gfx = match GfxContext::new(&window, video.settings.vsync) {
+        let mut gfx = match GfxContext::new(&window, video.settings.vsync, graphics::GraphicsSettings::read(self.lua.cvars())) {
             Ok(g) => g,
             Err(e) => {
                 log::error!("Vulkan init failed: {e:#}");

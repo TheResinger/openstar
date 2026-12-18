@@ -12,6 +12,7 @@
 //! vertices) keeps a copy per slot (`scene.rs`, `ui_render.rs`), and the
 //! shared render targets are ordered after the previous frame by barriers.
 
+use crate::graphics::GraphicsSettings;
 use crate::post::{self, PostChain};
 use crate::scene::{Scene, FRAMES_IN_FLIGHT};
 use crate::ui_render::UiRenderer;
@@ -49,6 +50,12 @@ pub struct GfxContext {
     /// swapchain stale, rebuilt before the next frame.
     vsync: bool,
     swapchain_stale: bool,
+    /// The graphics quality settings ([`crate::graphics`]): the gamma the grade applies, the scene target's scale
+    /// (the depth buffer and the post chain's targets are that fraction of `extent`), the texture sampler and the
+    /// view distance the scene is given.
+    graphics: GraphicsSettings,
+    /// The device's largest sampler anisotropy, if it filters anisotropically.
+    max_anisotropy: Option<f32>,
 
     command_pool: vk::CommandPool,
     /// Per frame slot: its command buffer, the semaphore its swapchain image
@@ -98,7 +105,7 @@ pub struct GfxContext {
 }
 
 impl GfxContext {
-    pub fn new(window: &Window, vsync: bool) -> Result<Self> {
+    pub fn new(window: &Window, vsync: bool, graphics: GraphicsSettings) -> Result<Self> {
         let entry = unsafe { ash::Entry::load().context("load Vulkan loader")? };
 
         // ---- Instance -------------------------------------------------
@@ -140,9 +147,16 @@ impl GfxContext {
 
         let mut features13 =
             vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(false);
+        // Anisotropic filtering, where the device has it (`lod.textureFilter` 2).
+        let anisotropy = unsafe { instance.get_physical_device_features(physical_device) }.sampler_anisotropy != 0;
+        let max_anisotropy = anisotropy.then(|| {
+            unsafe { instance.get_physical_device_properties(physical_device) }.limits.max_sampler_anisotropy
+        });
+        let features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(anisotropy);
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_ext)
+            .enabled_features(&features)
             .push_next(&mut features13);
         let device = unsafe {
             instance.create_device(physical_device, &device_info, None).context("create device")?
@@ -212,7 +226,7 @@ impl GfxContext {
         // ---- Depth buffer for the 3D pass ----------------------------
         let depth_format = pick_depth_format(&instance, physical_device);
         let (depth_image, depth_view, depth_allocation) =
-            create_depth(&device, &allocator, depth_format, extent)?;
+            create_depth(&device, &allocator, depth_format, scene_extent(extent, graphics.render_scale))?;
 
         let egui = Renderer::with_gpu_allocator(
             allocator.clone(),
@@ -238,6 +252,8 @@ impl GfxContext {
             image_views,
             vsync,
             swapchain_stale: false,
+            graphics,
+            max_anisotropy,
             command_pool,
             command_buffers,
             image_available,
@@ -279,8 +295,13 @@ impl GfxContext {
             post::SCENE_FORMAT,
             self.depth_format,
             fs,
+            self.max_anisotropy,
+            self.graphics.sampler,
         )?;
-        self.post = Some(PostChain::new(&self.device, allocator, self.surface_format.format, self.extent)?);
+        let target = scene_extent(self.extent, self.graphics.render_scale);
+        self.post = Some(PostChain::new(&self.device, allocator, self.surface_format.format, target)?);
+        let mut scene = scene;
+        scene.set_view_distance(self.graphics.view_distance);
         self.scene = Some(scene);
         Ok(())
     }
@@ -387,6 +408,22 @@ impl GfxContext {
         }
     }
 
+    /// The graphics quality settings ([`crate::graphics`]). A new render scale rebuilds the scene's targets before
+    /// the next frame; a new texture filter waits for the frames in flight and replaces the scene's sampler.
+    pub fn set_graphics(&mut self, graphics: GraphicsSettings) -> Result<()> {
+        if graphics.render_scale != self.graphics.render_scale {
+            self.swapchain_stale = true;
+        }
+        if let Some(scene) = self.scene_idle_if(|s| s.sampler_differs(graphics.sampler)) {
+            scene.set_sampler(graphics.sampler)?;
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_view_distance(graphics.view_distance);
+        }
+        self.graphics = graphics;
+        Ok(())
+    }
+
     fn recreate_swapchain(&mut self, window: &Window) -> Result<()> {
         unsafe { self.device.device_wait_idle()? };
         self.destroy_swapchain();
@@ -412,15 +449,16 @@ impl GfxContext {
         self.images = images;
         self.image_views = image_views;
 
-        // Rebuild the depth buffer to match the new extent.
+        // Rebuild the depth buffer and the scene's targets to match the new extent.
+        let target = scene_extent(extent, self.graphics.render_scale);
         self.destroy_depth();
         let (depth_image, depth_view, depth_allocation) =
-            create_depth(&self.device, self.allocator.as_ref().unwrap(), self.depth_format, extent)?;
+            create_depth(&self.device, self.allocator.as_ref().unwrap(), self.depth_format, target)?;
         self.depth_image = depth_image;
         self.depth_view = depth_view;
         self.depth_allocation = Some(depth_allocation);
         if let Some(post) = self.post.as_mut() {
-            post.resize(extent)?;
+            post.resize(target)?;
         }
         Ok(())
     }
@@ -568,8 +606,10 @@ impl GfxContext {
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
             if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_ref()) {
+                // The scene is drawn at `lod.renderTargetScale` of the frame; the grade stretches it over the frame.
+                let target = scene_extent(extent, self.graphics.render_scale);
                 // This frame's items and lighting, shared by both passes.
-                let frame = scene.frame(extent);
+                let frame = scene.frame(target);
                 // The sky environment cube the scene's lighting reflects.
                 scene.draw_env(cb, &frame);
                 post.begin_scene(cb);
@@ -593,23 +633,23 @@ impl GfxContext {
                     .store_op(vk::AttachmentStoreOp::DONT_CARE)
                     .clear_value(depth_clear);
                 let rendering_info = vk::RenderingInfo::default()
-                    .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent })
+                    .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: target })
                     .layer_count(1)
                     .color_attachments(&color_attachment)
                     .depth_attachment(&depth_attachment);
 
                 self.device.cmd_begin_rendering(cb, &rendering_info);
-                scene.draw(cb, extent, &frame);
+                scene.draw(cb, target, &frame);
                 self.device.cmd_end_rendering(cb);
 
                 // Bloom and the colour grade write the frame.
                 // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).
-                let settings = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
-                    openstar_vfs::sky::PostProcess::NEUTRAL
+                let (settings, gamma) = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
+                    (openstar_vfs::sky::PostProcess::NEUTRAL, 1.0)
                 } else {
-                    scene.post_process()
+                    (scene.post_process(), self.graphics.gamma)
                 };
-                post.run(cb, &settings, view, extent);
+                post.run(cb, &settings, gamma, view, extent);
             }
 
             // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --
@@ -1112,4 +1152,13 @@ fn create_swapchain(
         .collect::<std::result::Result<Vec<_>, _>>()?;
 
     Ok((swapchain, surface_format, extent, images, image_views))
+}
+
+/// The scene target for a frame of `extent` at `lod.renderTargetScale` `scale` ([`crate::graphics`]).
+fn scene_extent(extent: vk::Extent2D, scale: f32) -> vk::Extent2D {
+    let scale = scale.clamp(0.25, 1.0);
+    vk::Extent2D {
+        width: ((extent.width as f32 * scale).round() as u32).max(1),
+        height: ((extent.height as f32 * scale).round() as u32).max(1),
+    }
 }

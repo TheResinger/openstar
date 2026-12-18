@@ -267,6 +267,8 @@ pub struct WorldSession {
     cam_distance: f32,
     /// The Options screen's camera and turning settings.
     pub settings: PlaySettings,
+    /// `lod.viewDistance`: tiles are streamed within it ([`crate::graphics`]).
+    pub view_distance: f32,
     /// Scan codes `OPENSTAR_WORLD_HOLD` presses once the bindings are at hand.
     hold: Vec<u32>,
     dragging: bool,
@@ -297,7 +299,14 @@ pub struct WorldSession {
 impl WorldSession {
     /// Start loading `def` with the player at `position` facing `yaw`.
     /// `offline`: no server to wait for (`OPENSTAR_WORLD`).
-    pub fn new(fs: Arc<FileSystem>, def: WorldDef, position: [f32; 3], yaw: f32, offline: bool) -> WorldSession {
+    pub fn new(
+        fs: Arc<FileSystem>,
+        def: WorldDef,
+        position: [f32; 3],
+        yaw: f32,
+        offline: bool,
+        view_distance: f32,
+    ) -> WorldSession {
         let position = Vec3::from_array(position);
         let streamer = Streamer::new(fs.clone(), def.asset_path.clone());
         let loading_screen = loading_screen(&fs, def.loading_screen());
@@ -312,7 +321,8 @@ impl WorldSession {
             .filter_map(|s| s.parse().ok())
             .collect();
         WorldSession {
-            spawn_tiles: world::tiles_within(position.x, position.z, world::LOAD_RADIUS),
+            spawn_tiles: world::tiles_within(position.x, position.z, view_distance),
+            view_distance,
             def,
             fs,
             streamer,
@@ -530,7 +540,7 @@ impl WorldSession {
     }
 
     fn stream(&mut self, gfx: &mut GfxContext) {
-        let far = self.streamer.update(self.position.x, self.position.z);
+        let far = self.streamer.update(self.position.x, self.position.z, self.view_distance);
         if !far.is_empty() {
             if let Some(scene) = gfx.scene_idle() {
                 for t in &far {

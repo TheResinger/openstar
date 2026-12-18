@@ -77,13 +77,40 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Not built.** `camera.shake`, `camera.lean`, `camera.reorient` and the `player.mouseLook*` modes need the
   client's camera and mouse-look behaviour, which are not traced yet.
 
+**Graphics quality (done in part, `crates/client/src/graphics.rs`).**
+- **View distance.** `lod.viewDistance` is how far the world's tiles are streamed and the world's far plane. The
+  client packs the value into its LOD settings (`FUN_14043ddb0`, renderer `+0x72f0`), lowering it only while
+  virtual memory runs short, which we do not.
+- **Gamma.** `ppp.gamma` is the exponent of the final grade (`x^gamma`). `FUN_140258cc0` writes the value
+  (`DAT_140c40120`) into the grade's first constant, so a higher value darkens the frame, as in the client.
+- **Texture filtering.** `lod.textureFilter` is 0 bilinear, 1 trilinear, 2 anisotropic (the Options addon's
+  `OnTextureFilteringRadio` and its `CRB_Bilinear` / `CRB_Trilinear` / `CRB_Anisotropic` labels). `lod.texLodBias`
+  is taken as the mip bias. Every scene texture now reads through one sampler in set 3 (binding 4). A change
+  rewrites that binding once the frames in flight finish.
+- **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
+  buffer and the bloom chain against the window. The grade stretches the scene over the frame, and the UI stays
+  at full size.
+- **Updates.** All are read at startup and whenever one changes. Checked with offline world captures at each value
+  and with a change made at runtime.
+- **PROVISIONAL.**
+  - Where the renderer turns the filter into sampler states is not traced. Anisotropic uses the device's largest
+    anisotropy, at most 16.
+  - Where the render scale is applied is not traced.
+- **Nothing to drive.**
+  - `ppp.cc` picks `WorldPS` #1, the grade with the sky's colour LUT (`DAT_140c400e0`), which is not applied yet.
+  - `lod.farFogDistance` needs the `_Low` tiles and fog.
+  - `fxaa.*` needs an FXAA pass.
+  - `lod.textureLodMin` needs a texture loader that skips the top mip levels.
+  - `lod.defaults`, the quality preset, is chosen by `FUN_140017250` from the machine's cores, memory and GPU, which
+    then sets the LOD variables. It is not ported.
+
 The rest of the table is still to do:
 
 
 | Area | Variables | What they would drive |
 |---|---|---|
 | Window and display | `video.fullscreen`, `video.exclusive`, `video.exclusiveDisplayMode`, `video.verticalSync`, `video.framerateMax` | winit's window or fullscreen mode; the swapchain's present mode in `renderer.rs`; a frame limiter; a real resolution list from the monitor's video modes, replacing `display_modes()` |
-| Graphics quality | `lod.viewDistance`, `lod.farFogDistance`, `lod.renderTargetScale`, `lod.textureFilter`, `lod.textureLodBias`, `fxaa.enable`, `fxaa.preset`, `ppp.gamma` | the world streaming radius (`world.rs`); fog; render scale; sampler filtering; the post pass (`post.rs`) |
+| Graphics quality | `lod.viewDistance`, `lod.farFogDistance`, `lod.renderTargetScale`, `lod.textureFilter`, `lod.texLodBias`, `fxaa.enable`, `fxaa.preset`, `ppp.gamma` | the world streaming radius (`world.rs`); fog; render scale; sampler filtering; the post pass (`post.rs`) |
 | Camera | `camera.fovY`, `camera.distanceMax`, `camera.invertMouse`, `camera.shake`, `camera.reorient` | the world camera in `play.rs`, where the field of view is a constant today |
 | Movement and mouse look | `player.mouseLookWhile*`, `player.turningSpeedKeyboard`, `player.turningSpeedMouse`, `player.doubleTapToDash`, `player.directionalDashBackward`, `player.clickToMove`, `player.moveToActivate` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
 
@@ -116,6 +143,6 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
 3. **Camera, movement and mouse look.** Field of view, zoom, mouse inversion and turning speeds are done (section 2).
    Shake, lean, reorient, the mouse-look modes and the movement options wait on tracing the client's camera and
    mover.
-4. **Graphics quality settings** that map to features already built: view distance, fog, render scale, filtering
-   and the post pass.
+4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
+   render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
 5. **Sound and combat telegraphs**, as projects of their own. Wire their settings in as each system lands.

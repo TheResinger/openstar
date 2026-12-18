@@ -784,10 +784,11 @@ grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
   - `x = lerp(luma·tint, x, saturation)`, luma = (0.2125, 0.7154, 0.0721)
   - `x = lerp(tint·pivot, x, contrast)`
   - `x ×= brightness`
-  - `x = x^gamma`; gamma is the user setting `DAT_140c40120[min(DAT_140c40110, quality)]`, 1 by default
+  - `x = x^gamma`; gamma is the user setting `ppp.gamma` (`DAT_140c40120`, the slot at
+    `min(DAT_140c40110, current layer)`), 1 by default, applied from `graphics.rs`
   - Variant #1 looks `x·15/16 + 1/32` up in a 3D LUT (texture at the block's
-    +0x60) before the gamma. It is enabled at quality 1 (`DAT_140c400e0`)
-    but **not implemented**.
+    +0x60) before the gamma. It is enabled by the setting `ppp.cc`
+    (`DAT_140c400e0`), on by default, but **not implemented**.
 - **Effect (Frida, verified).** Each part was turned off in the real client
   (bloom intensity 0; grade values forced to 1) for login screenshots.
   - With the bloom off, the ocean's upper left drops from about (107,149,113)
