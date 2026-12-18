@@ -853,7 +853,8 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   `<Event Name Function/>` and `<Pixie>`; `zzControl` elements are editor
   leftovers and are skipped. Edges are `parent edge + point * size + offset`
   (`L/T/R/BAnchorPoint`/`Offset`), relative to the parent's client area when
-  `RelativeToClient="1"`. `LoadForm(file, name, parent, handler)` takes a
+  `RelativeToClient="1"` and to its whole window rect otherwise, also when
+  the attribute is absent (`FUN_1400cb890`). `LoadForm(file, name, parent, handler)` takes a
   colon path for nested forms (`"CreditsHolder:CreditsForm:GroupHeader"`,
   Credits.lua) and a parent that is a window, a stratum name or nil (the
   `DefaultStratum`, or the last stratum when there is none). `FindChild`
@@ -902,6 +903,23 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   groups. ObjectiveTracker relies on this. It attaches its NoClip settings
   menu, which the form marks `Visible="1"`, then calls `SetCheck(false)` to
   hide it.
+- **Window templates.** Templates come from `WindowTemplates.xml`, from the
+  same globbed files as the sprites (`FUN_1400e4e80` feeds each file to both
+  loaders; the `CRB_*` templates most addons use are there) and from
+  `UI/ClientWindowTemplates.xml`. A window that names no known template has
+  its parent's, else `Default` (`FUN_1400f6b10`). `FUN_1400cf460` draws,
+  with `Border="1"`, the template's `SingleBorderFrame` over the window rect,
+  or its eight border pieces without one. The frame is drawn whole only with
+  `UseTemplateBG="1"` and no `ClientFrame`, else only its outer ring; a
+  `ClientFrame` fills the client rect with `UseTemplateBG`. The adornments
+  whose flags the window has follow, with or without a border, then the
+  window's own `Sprite`, with `Picture="1"`, over the client rect. The client
+  rect is inset by the margins with `UseMargins`, else by the border's
+  thickness (`FUN_1400cb960`). **PROVISIONAL**: adornments with a
+  `ResizeHandle` belong above the `Sprite` and are drawn below it.
+- **Button state sprites.** An `AutoButton` also registers each state as a
+  sprite, its name plus `Normal`, `Pressed`, `Flyby`, `PressedFlyby`,
+  `Disabled` or `Focused` (`FUN_1401054f0`), which forms use as backgrounds.
 - **Template skins.** A button with an empty `Base` takes its template's
   `BlankButton`. A `Check` button with `DrawAsCheckbox` (the button class's
   flag bit 0) takes `RadioButton` when it has a `RadioGroup`, else
@@ -1079,7 +1097,6 @@ lists. They still give the complete name sets to implement:
   (**PROVISIONAL** as runtime defaults).
 - Houston's Window Properties dialog names form features that `openstar-ui`
   does not handle yet:
-  - template Adornments (`bDrawAdornments`);
   - a `Mod2X` toggle next to every colour, probably a 2× colour modulate
     (**PROVISIONAL**);
   - for ProgressBar: Radial Min/Max, Shear with an angle, polygonal clip

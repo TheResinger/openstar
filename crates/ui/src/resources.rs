@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::color::ColorTable;
 use crate::font::{FontTable, Fonts};
 use crate::sprite::SpriteLibrary;
-use crate::template::Templates;
+use crate::template::{Templates, WindowTemplate};
 
 /// Read access to the UI files (`ClientData`-relative, `/`-separated paths).
 pub trait UiFiles {
@@ -19,7 +19,7 @@ pub trait UiFiles {
 
 pub const COLORS_FILE: &str = "UI/Assets/Docs/General/ApolloColors.xml";
 pub const FONTS_FILE: &str = "UI/Assets/Docs/General/ApolloFonts.xml";
-pub const TEMPLATE_FILES: &[&str] = &[
+pub const TEMPLATE_FILES: &[&str; 2] = &[
     "UI/Assets/Docs/General/WindowTemplates.xml",
     "UI/ClientWindowTemplates.xml",
 ];
@@ -71,19 +71,22 @@ impl UiResources {
             None => log::warn!(target: "ui", "{FONTS_FILE} missing"),
         }
 
-        let mut templates = Templates::default();
-        for path in TEMPLATE_FILES {
-            if let Some(Err(e)) = files.read(path).map(|b| templates.load_xml(&text(&b))) {
-                log::warn!(target: "ui", "{path}: {e}");
-            }
-        }
-
         let mut sprites = SpriteLibrary::new();
         let mut sheet_files: Vec<String> = SPRITE_DIRS
             .iter()
             .flat_map(|d| files.list(d))
             .filter(|p| p.to_ascii_lowercase().ends_with(".xml"))
             .collect();
+        // The client's order: WindowTemplates.xml (FUN_14002a425), the sprite folders, each file read as a sheet
+        // and as templates (FUN_1400e4e80), then ClientWindowTemplates.xml (0x1400e5406).
+        let mut templates = Templates::default();
+        let [first, last] = TEMPLATE_FILES;
+        for path in std::iter::once(*first).chain(sheet_files.iter().map(String::as_str)).chain([*last]) {
+            let Some(xml) = files.read(path).map(|b| text(&b)).filter(|x| x.contains("<WindowTemplate")) else { continue };
+            if let Err(e) = templates.load_xml(&xml) {
+                log::warn!(target: "ui", "{path}: {e}");
+            }
+        }
         sheet_files.push(CLIENT_SPRITES.to_owned());
         for path in &sheet_files {
             load_sheet_file(&mut sprites, files, path, &colors);
@@ -107,6 +110,30 @@ impl UiResources {
     /// Load an addon's `<SpriteXMLFile>` (or any sheet) by path.
     pub fn load_sprite_sheet(&mut self, files: &dyn UiFiles, path: &str) {
         load_sheet_file(&mut self.sprites, files, path, &self.colors);
+    }
+
+    /// How far a `Border` window's client rect is inset by its template (left, top, right, bottom; FUN_1400cb960):
+    /// the template's margins with `UseMargins`, else its border's thickness.
+    pub fn template_margins(&self, name: &str) -> [f32; 4] {
+        match self.templates.get(name) {
+            Some(t) => t.margins.unwrap_or_else(|| self.border_size(t)),
+            None => [0.0; 4],
+        }
+    }
+
+    /// The thickness of `t`'s border on each side (left, top, right, bottom; FUN_14010cf80, FUN_14010d1c0,
+    /// FUN_14010d0a0, FUN_14010d2f0): the single frame's outer segments, else the largest piece on that side.
+    pub fn border_size(&self, t: &WindowTemplate) -> [f32; 4] {
+        if let Some(frame) = &t.single_border_frame {
+            return match self.sprites.first_frame(frame) {
+                Some(f) => [f.x[1] - f.x[0], f.y[1] - f.y[0], f.x[5] - f.x[4], f.y[5] - f.y[4]],
+                None => [0.0; 4],
+            };
+        }
+        let size = |i: usize| t.border_pieces[i].as_deref().and_then(|s| self.sprites.cell_size(s)).unwrap_or((0.0, 0.0));
+        let width = |p: [usize; 3]| p.into_iter().map(|i| size(i).0).fold(0.0, f32::max);
+        let height = |p: [usize; 3]| p.into_iter().map(|i| size(i).1).fold(0.0, f32::max);
+        [width([0, 6, 7]), height([0, 1, 2]), width([2, 3, 4]), height([4, 5, 6])]
     }
 
     /// The text for a `TextId` / `Apollo.GetString` key.

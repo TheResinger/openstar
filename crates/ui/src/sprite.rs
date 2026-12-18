@@ -14,7 +14,12 @@
 //! - `<AutoButton Name Texture x0..x5 y0..y5 StateBits Direction/>`: a button
 //!   skin whose states are laid side by side (`Across`) or stacked (`Down`).
 //!   Verified on `BK3:btnHolo_Blue_Med`: x0..x5 span 108 px, the texture is
-//!   540 px wide = 5 states with StateBits 31.
+//!   540 px wide = 5 states with StateBits 31. Each state is also a sprite of
+//!   its own, `Name` + the state's name (`btnHolo_Blue_MedPressed`,
+//!   FUN_1401054f0), which forms use as a `Sprite`.
+//! - `<AutoIconButton Name NormalUnderIcon NormalIcon NormalOverIcon .../>`:
+//!   a button whose states are up to three sprites each (FUN_140107de0);
+//!   each state is a sprite `Name` + the state's name as well.
 //! - `<Composite Name Cycle><Layer Name/>...</Composite>`: other sprites
 //!   drawn over each other in the same rect, in order, each on its own
 //!   frames at the same animation time (FUN_1401039e0 draws a sprite with no
@@ -32,9 +37,8 @@
 //! their size; 1 and 3 stretch. Ordinary frames have x3 = x4 = x5 (a 9-slice);
 //! the general form allows a fixed centre piece between two stretching gaps
 //! (`CRB_Basekit:kitBtn_Holo_IconBaseStretch`: 10 | 2 | 28 | 2 | 9).
-//! **PROVISIONAL**: inferred from the data, not from the drawing code. When
-//! the fixed segments are larger than the target they are scaled down
-//! together; `Stretchy="0"` (tiling?) is drawn stretched.
+//! [`slice_axis`] is FUN_1400ff280. **PROVISIONAL**: `Stretchy="0"`
+//! (tiling?) is drawn stretched.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -78,6 +82,9 @@ pub enum ButtonState {
     Disabled = 4,
 }
 
+/// The states' names (0x140a33098), by state bit. `Focused` has no [`ButtonState`]: no window draws it yet.
+pub const STATE_NAMES: [&str; 6] = ["Normal", "Pressed", "Flyby", "PressedFlyby", "Disabled", "Focused"];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sprite {
     pub name: String,
@@ -88,6 +95,8 @@ pub struct Sprite {
     /// A `<Composite>`'s layers: the sprites it draws in order, by name, looked up when drawn. Empty for
     /// every other sprite; a composite has no frames of its own.
     pub layers: Vec<String>,
+    /// An `<AutoIconButton>`: drawn in a button state it is the sprite `name` + [`STATE_NAMES`].
+    pub icon_button: bool,
 }
 
 impl Sprite {
@@ -116,18 +125,20 @@ impl Sprite {
     }
 
     /// The source cell for an AutoButton state: frame 0 offset by the state's
-    /// index among the present states. Missing states fall back to Normal.
+    /// index among the present states. A missing PressedFlyby is the Pressed
+    /// one, any other missing state Normal (FUN_1401054f0).
     pub fn button_cell(&self, state: ButtonState) -> Option<([f32; 6], [f32; 6])> {
+        self.state_cell(state as u32)
+    }
+
+    fn state_cell(&self, bit: u32) -> Option<([f32; 6], [f32; 6])> {
         let f = self.frames.first()?;
         let Some(layout) = self.button else {
             return Some((f.x, f.y));
         };
-        let bit = state as u32;
-        let index = if layout.state_bits & (1 << bit) != 0 {
-            (layout.state_bits & ((1 << bit) - 1)).count_ones()
-        } else {
-            0
-        } as f32;
+        let has = |bit: u32| layout.state_bits & (1 << bit) != 0;
+        let bit = if bit == ButtonState::PressedFlyby as u32 && !has(bit) { ButtonState::Pressed as u32 } else { bit };
+        let index = if has(bit) { (layout.state_bits & ((1 << bit) - 1)).count_ones() } else { 0 } as f32;
         let (mut x, mut y) = (f.x, f.y);
         if layout.down {
             let h = f.y[5] - f.y[0];
@@ -140,26 +151,25 @@ impl Sprite {
     }
 }
 
-/// Map one axis of a 5-segment source onto `[d0, d1]`. Returns
+/// Map one axis of a 5-segment source onto `[d0, d1]` (FUN_1400ff280).
+/// Segments 0, 2 and 4 take their own size, in that order, as far as there is
+/// room; the rest goes to the stretching segments 1 and 3, half each when both
+/// exist. With neither, the sprite does not fill the target. Returns
 /// `(dst_start, dst_end, src_start, src_end)` per segment.
 pub fn slice_axis(src: &[f32; 6], d0: f32, d1: f32) -> [(f32, f32, f32, f32); 5] {
     let seg: [f32; 5] = std::array::from_fn(|i| (src[i + 1] - src[i]).max(0.0));
-    let fixed = seg[0] + seg[2] + seg[4];
-    let stretch = seg[1] + seg[3];
-    let avail = (d1 - d0).max(0.0);
-    let mut size = seg;
-    if stretch > 0.0 && avail >= fixed {
-        let extra = avail - fixed;
-        size[1] = extra * seg[1] / stretch;
-        size[3] = extra * seg[3] / stretch;
-    } else if fixed > 0.0 {
-        // Too small for the fixed parts, or nothing to stretch: scale the
-        // fixed parts to fit and drop the stretch parts.
-        let k = avail / fixed;
-        size = [seg[0] * k, 0.0, seg[2] * k, 0.0, seg[4] * k];
-    } else {
-        size = [0.0, avail, 0.0, 0.0, 0.0];
+    let mut left = (d1 - d0).max(0.0);
+    let mut size = [0.0; 5];
+    for i in [0, 2, 4] {
+        size[i] = seg[i].min(left);
+        left -= size[i];
     }
+    (size[1], size[3]) = match (seg[1] > 0.0, seg[3] > 0.0) {
+        (true, true) => (left * 0.5, left * 0.5),
+        (true, false) => (left, 0.0),
+        (false, true) => (0.0, left),
+        (false, false) => (0.0, 0.0),
+    };
     let mut out = [(0.0, 0.0, 0.0, 0.0); 5];
     let mut d = d0;
     for i in 0..5 {
@@ -170,15 +180,21 @@ pub fn slice_axis(src: &[f32; 6], d0: f32, d1: f32) -> [(f32, f32, f32, f32); 5]
 }
 
 /// The (destination, source-texel) rectangles that draw a cell into `dst`.
-pub fn slice(x: &[f32; 6], y: &[f32; 6], dst: Rect) -> Vec<(Rect, Rect)> {
+/// With `hollow` only the outer ring's: the cells in the first or last row or
+/// column (FUN_140100010's last argument).
+pub fn slice(x: &[f32; 6], y: &[f32; 6], dst: Rect, hollow: bool) -> Vec<(Rect, Rect)> {
     let xs = slice_axis(x, dst.left, dst.right);
     let ys = slice_axis(y, dst.top, dst.bottom);
     let mut out = Vec::with_capacity(9);
-    for &(dy0, dy1, sy0, sy1) in &ys {
+    let outer = |i: usize| i == 0 || i == 4;
+    for (row, &(dy0, dy1, sy0, sy1)) in ys.iter().enumerate() {
         if dy1 - dy0 <= 0.0 || sy1 - sy0 <= 0.0 {
             continue;
         }
-        for &(dx0, dx1, sx0, sx1) in &xs {
+        for (col, &(dx0, dx1, sx0, sx1)) in xs.iter().enumerate() {
+            if hollow && !outer(row) && !outer(col) {
+                continue;
+            }
             if dx1 - dx0 <= 0.0 || sx1 - sx0 <= 0.0 {
                 continue;
             }
@@ -211,7 +227,7 @@ impl SpriteLibrary {
     /// Parse a `<Sprites>` file as sheet `sheet`. Returns the number of
     /// sprites added and the sheet's `<Folder>` entries, which the caller
     /// expands with [`add_folder`](Self::add_folder) once it has listed their
-    /// files. `Composite` elements are skipped.
+    /// files.
     pub fn load_sheet(
         &mut self,
         sheet: &str,
@@ -221,6 +237,8 @@ impl SpriteLibrary {
         let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
         let map = self.sheets.entry(sheet.to_ascii_lowercase()).or_default();
         let mut loaded = LoadedSheet::default();
+        // The buttons' states, added last so that a sprite the sheet names itself wins (PROVISIONAL).
+        let mut states: Vec<Sprite> = Vec::new();
         for node in doc.root_element().children().filter(|n| n.is_element()) {
             let Some(name) = node.attribute("Name") else {
                 continue;
@@ -247,6 +265,7 @@ impl SpriteLibrary {
                         cycle: node.attribute("Cycle") != Some("0"),
                         button: None,
                         layers: Vec::new(),
+                        icon_button: false,
                     }
                 }
                 // FUN_140106740: `Name`, `Cycle` (default 1) and each `<Layer Name>`, a layer naming the
@@ -268,13 +287,35 @@ impl SpriteLibrary {
                         cycle: node.attribute("Cycle").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(1) != 0,
                         button: None,
                         layers,
+                        icon_button: false,
                     }
+                }
+                // FUN_140107de0: a state's sprites are `<State>UnderIcon`, `<State>Icon` (the plain `Icon` when it
+                // has none) and `<State>OverIcon`. PROVISIONAL: drawn over each other in that order.
+                "AutoIconButton" => {
+                    let layers = |state: &str| -> Vec<String> {
+                        let attr = |part: &str| node.attribute(format!("{state}{part}").as_str()).filter(|s| !s.is_empty());
+                        let icon = attr("Icon").or(node.attribute("Icon"));
+                        [attr("UnderIcon"), icon, attr("OverIcon")].into_iter().flatten().map(str::to_owned).collect()
+                    };
+                    let composite = |name: String, layers, icon_button| Sprite {
+                        name,
+                        frames: Vec::new(),
+                        cycle: true,
+                        button: None,
+                        layers,
+                        icon_button,
+                    };
+                    for state in STATE_NAMES {
+                        states.push(composite(format!("{name}{state}"), layers(state), false));
+                    }
+                    composite(name.to_owned(), layers(STATE_NAMES[0]), true)
                 }
                 "AutoButton" => {
                     let Some(frame) = parse_frame(&node, colors) else {
                         continue;
                     };
-                    Sprite {
+                    let sprite = Sprite {
                         name: name.to_owned(),
                         frames: vec![frame],
                         cycle: true,
@@ -286,12 +327,26 @@ impl SpriteLibrary {
                             down: node.attribute("Direction") == Some("Down"),
                         }),
                         layers: Vec::new(),
+                        icon_button: false,
+                    };
+                    for (bit, state) in STATE_NAMES.iter().enumerate() {
+                        let Some((x, y)) = sprite.state_cell(bit as u32) else { continue };
+                        states.push(Sprite {
+                            name: format!("{name}{state}"),
+                            frames: vec![Frame { x, y, ..sprite.frames[0].clone() }],
+                            button: None,
+                            ..sprite.clone()
+                        });
                     }
+                    sprite
                 }
                 _ => continue,
             };
             map.insert(name.to_ascii_lowercase(), Arc::new(sprite));
             loaded.sprites += 1;
+        }
+        for s in states {
+            map.entry(s.name.to_ascii_lowercase()).or_insert_with(|| Arc::new(s));
         }
         Ok(loaded)
     }
@@ -333,6 +388,7 @@ impl SpriteLibrary {
                 cycle: true,
                 button: None,
                 layers: Vec::new(),
+                icon_button: false,
             };
             // PROVISIONAL: a sprite the sheet names itself wins over a folder file of the same name
             // (`Icon_MapNode_Map_QuestMarkerAbove` sits beside the `Icon_MapNode_` folder); the client's
@@ -372,14 +428,19 @@ impl SpriteLibrary {
     /// The size of `name`'s first frame (an AutoButton's one state); for a composite, its first layer that
     /// has one. `None` when the sprite is unknown.
     pub fn cell_size(&self, name: &str) -> Option<(f32, f32)> {
-        self.cell_size_at(name, 0)
+        self.first_frame(name).map(|f| (f.x[5] - f.x[0], f.y[5] - f.y[0]))
     }
 
-    fn cell_size_at(&self, name: &str, depth: usize) -> Option<(f32, f32)> {
+    /// `name`'s first frame; for a composite, its first layer's that has one.
+    pub fn first_frame(&self, name: &str) -> Option<Frame> {
+        self.first_frame_at(name, 0)
+    }
+
+    fn first_frame_at(&self, name: &str, depth: usize) -> Option<Frame> {
         let s = self.get(name)?;
         match s.frames.first() {
-            Some(f) => Some((f.x[5] - f.x[0], f.y[5] - f.y[0])),
-            None if depth < MAX_LAYER_DEPTH => s.layers.iter().find_map(|l| self.cell_size_at(l, depth + 1)),
+            Some(f) => Some(f.clone()),
+            None if depth < MAX_LAYER_DEPTH => s.layers.iter().find_map(|l| self.first_frame_at(l, depth + 1)),
             None => None,
         }
     }
@@ -518,7 +579,7 @@ mod tests {
         let lib = lib();
         let f = &lib.get("PreGame:UI_Login_Frame").unwrap().frames[0];
         // The login form is 465 x 413 px: width ~fits, height stretches.
-        let parts = slice(&f.x, &f.y, Rect::new(0.0, 0.0, 465.0, 413.0));
+        let parts = slice(&f.x, &f.y, Rect::new(0.0, 0.0, 465.0, 413.0), false);
         assert_eq!(parts.len(), 9);
         let (top_left, src) = parts[0];
         assert_eq!((top_left.width(), top_left.height()), (192.0, 156.0));
@@ -532,9 +593,47 @@ mod tests {
         let axis = slice_axis(&[0.0, 10.0, 12.0, 40.0, 42.0, 51.0], 0.0, 100.0);
         let sizes: Vec<f32> = axis.iter().map(|s| s.1 - s.0).collect();
         assert_eq!(sizes, [10.0, 26.5, 28.0, 26.5, 9.0]);
-        // Smaller than the fixed parts: everything scales down.
-        let small = slice_axis(&[0.0, 628.0, 628.0, 628.0, 628.0, 628.0], 0.0, 314.0);
-        assert_eq!(small[0].1 - small[0].0, 314.0);
+        // Smaller than the fixed parts: the first ones keep their size, the last get what is left.
+        let sizes = |a: [(f32, f32, f32, f32); 5]| a.map(|s| s.1 - s.0);
+        assert_eq!(sizes(slice_axis(&[0.0, 10.0, 12.0, 40.0, 42.0, 51.0], 0.0, 40.0)), [10.0, 0.0, 28.0, 0.0, 2.0]);
+        assert_eq!(sizes(slice_axis(&[0.0, 628.0, 628.0, 628.0, 628.0, 628.0], 0.0, 314.0))[0], 314.0);
+        // Both stretches share evenly, whatever their source sizes; with none the target is not filled.
+        assert_eq!(sizes(slice_axis(&[0.0, 10.0, 30.0, 30.0, 35.0, 45.0], 0.0, 100.0)), [10.0, 40.0, 0.0, 40.0, 10.0]);
+        assert_eq!(sizes(slice_axis(&[0.0, 10.0, 10.0, 10.0, 10.0, 20.0], 0.0, 100.0)), [10.0, 0.0, 0.0, 0.0, 10.0]);
+    }
+
+    #[test]
+    fn hollow_slices_leave_out_the_centre() {
+        let axis = [0.0, 10.0, 20.0, 20.0, 20.0, 30.0];
+        let dst = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let centre = Rect::new(10.0, 10.0, 90.0, 90.0);
+        let full = slice(&axis, &axis, dst, false);
+        let ring = slice(&axis, &axis, dst, true);
+        assert_eq!((full.len(), ring.len()), (9, 8));
+        assert!(full.iter().any(|(d, _)| *d == centre));
+        assert!(!ring.iter().any(|(d, _)| *d == centre));
+    }
+
+    #[test]
+    fn button_states_are_sprites_of_their_own() {
+        let lib = lib();
+        let pressed = lib.get("PreGame:btnHolo_Blue_MedPressed").unwrap();
+        assert!(pressed.button.is_none());
+        assert_eq!((pressed.frames[0].x[0], pressed.frames[0].x[5]), (108.0, 216.0));
+        assert_eq!(lib.get("btnHolo_Blue_MedNormal").unwrap().frames[0].x[0], 0.0);
+        // No PressedFlyby in StateBits 19: the Pressed cell.
+        assert_eq!(lib.get("StackedPressedFlyby").unwrap().frames[0].y[0], 20.0);
+    }
+
+    #[test]
+    fn icon_buttons_layer_each_state() {
+        let mut lib = SpriteLibrary::new();
+        let xml = r#"<Sprites><AutoIconButton Name="Bag" Icon="Any" NormalUnderIcon="Base" NormalIcon="Box" NormalOverIcon=""
+            PressedOverIcon="Click"/></Sprites>"#;
+        lib.load_sheet("S", xml, &ColorTable::new()).unwrap();
+        assert!(lib.get("Bag").unwrap().icon_button);
+        assert_eq!(lib.get("BagNormal").unwrap().layers, ["Base", "Box"]);
+        assert_eq!(lib.get("BagPressed").unwrap().layers, ["Any", "Click"]);
     }
 
     // Shaped like `UI/Assets/Docs/Sprites/IconSprites.xml`.
