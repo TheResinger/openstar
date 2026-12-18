@@ -293,6 +293,8 @@ pub struct Units {
     vital_names: BTreeMap<u32, String>,
     /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
     pub(crate) creature_names: HashMap<u32, String>,
+    /// Each creature's affiliation title, as text (`Unit:GetAffiliationName`).
+    pub(crate) creature_affiliations: HashMap<u32, String>,
     /// `UnitProperty2.tbl` rows `GetUnitProperty` reads (`unit_property`).
     pub(crate) property_rows: HashMap<u32, crate::unit_property::PropertyRow>,
     /// The level-up unlocks (`DAT_140c659d8 + 0x48`).
@@ -367,6 +369,8 @@ pub struct Units {
     /// The local player's alternate (focus) target, `world + 0x6400`: what `Unit:SetAlternateTarget` sets and
     /// `Unit:GetAlternateTarget` reads (0: none).
     pub(crate) alternate_target: std::cell::Cell<u32>,
+    /// The unit under the mouse, `world + 0x64c4` (0: none; `targeting`).
+    pub(crate) mouse_over: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
     /// The local player's spell threshold entries (`world + 0x1588`, `spell_threshold`).
@@ -902,6 +906,7 @@ impl Units {
             vital_names: BTreeMap::new(),
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
+            creature_affiliations: HashMap::new(),
             property_rows: HashMap::new(),
             level_up_unlocks: HashMap::new(),
             level_up_unlock_types: None,
@@ -937,6 +942,7 @@ impl Units {
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
+            mouse_over: std::cell::Cell::new(0),
             hazards: RefCell::default(),
             thresholds: RefCell::default(),
             leaderboards: RefCell::default(),
@@ -1208,6 +1214,7 @@ impl Units {
         self.threat.borrow_mut().clear();
         // PROVISIONAL: the focus target is kept on the world, whose units are gone.
         self.alternate_target.set(0);
+        self.mouse_over.set(0);
         self.world_changed();
     }
 

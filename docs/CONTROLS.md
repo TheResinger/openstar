@@ -13,12 +13,12 @@ The chain from a physical key to an input action follows the client and uses the
 2. **Bindings.** [keybinding.rs](../crates/lua/src/keybinding.rs) loads `UI\InputMap_Base.xml`. Each `<Input>`
    names an `InputAction.tbl` action, and its `<Key>` entries are the action's binding slots.
 3. **Lookup.** [input_dispatch.rs](../crates/lua/src/input_dispatch.rs) follows the client's press and release
-   lookup (§6.3–6.5) to decide which actions go down and up. It keeps each action's down flag for code that polls
-   it.
+   lookup (§6.3–6.5, and §6.9 for the mouse buttons) to decide which actions go down and up. It keeps each action's
+   down flag for code that polls it. Each lookup is given the world's context bits (§6.2, §6.10.2).
 4. **Routing.** [world_input.rs](../crates/client/src/world_input.rs) feeds it:
    - the keyboard, with auto-repeat dropped;
-   - the mouse buttons;
-   - the wheel, as buttons 5 and 6.
+   - the mouse buttons, and the mouse's movement while a button holds the camera (for a click's release, §6.9.3);
+   - the wheel, as buttons 5 and 6, which cannot be held.
 
    A press an in-game window used goes no further. A release always does, so whatever went down comes up.
 5. **Actions with an effect:**
@@ -46,6 +46,14 @@ The chain from a physical key to an input action follows the client and uses the
      player's cast is cancelled (0x0801 with reason 6), else the target is cleared (0x0185), else the press opens
      the Options screen. The modal state, the pending state at `world + 0x6ce8` and two other steps are not
      modelled.
+   - Targeting (10, 11, 13–23, 176, 177) follows the listener (§6.10.4, [targeting.rs](../crates/lua/src/targeting.rs)).
+     The window client picks the unit under the cursor each frame, which `GameLib.GetMouseOverUnit` returns and
+     `MouseOverUnitChanged` reports, and sets the context bits from it, the target and the player's motion. A left
+     click targets the unit under the cursor, or clears the target on nothing (unless `player.stickyTargeting`); a
+     right click on a hostile or neutral unit targets it. Tab and Ctrl+Tab pick the next enemy and friend in the
+     client's order (depth bands, then left to right), and F1–F5 the player and the party. The previous-target,
+     nearest-target and Assist actions work too but have no key in the base map. Every change goes through the client's `SetTarget`: 0x0185 to the server and
+     `TargetUnitChanged` to the addons.
    - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
      ([interface.rs](../crates/lua/src/interface.rs)). The scene is still drawn.
 6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It
@@ -62,7 +70,8 @@ today, but nothing acts on them:
 |---|---|---|
 | 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
 | 38 ToggleSit, 37 Dismount | sit (`FUN_1404db6d0`), dismount | the requests to the server, and sitting and mounts in `play.rs` |
-| 9–23 targeting | select, interact, target self or party, tab-targeting (`FUN_1404d9fd0`), assist | a client-side targeting system |
+| 12 Interact, and what clicks start after targeting | activate the interact target; game commands 1 DefaultAttack and 3 ActivateTarget (§6.10.4) | the units' activation table (creature-presentation §3.5) and the game commands |
+| 9 Control | flips `world + 0x70a8` on the release | what that state is |
 | double-tapped movement, 154–165 dashes | dodge (`FUN_14039eff0`), after GameFormula 493's `dataint0` (250 ms) hold timer | dodge and dash, following the locomotion spec |
 | 34 VacuumLoot, 35 PathAction, 48 CastObjectiveAbility | loot, the path ability, the objective ability | the matching requests |
 | 168 ChatReply, 169 ChatReWhisper (on release) | reply and re-whisper in chat | the chat input |
@@ -100,16 +109,24 @@ Today everyone gets the defaults from `InputMap_Base.xml`.
 - **Key names.** Keys the client names through `GetKeyNameTextW` follow the player's keyboard layout. We give the
   US layout's names (**PROVISIONAL**).
 
-### 4. Mouse context
+### 4. Mouse context and targeting (mostly done)
 
-Every lookup passes context 0. The client sets context bits such as `MouseOverInteractive`, `MouseOverHostile` and
-`AutomaticMouseMode`, and bindings that depend on them let a click on a unit target it or interact with it. This
-needs:
+The context bits, the mouse's press, release and lookup, the unit under the cursor and the targeting actions are
+built (spec §6.9, §6.10). What is left:
 
-- the client's mouse press and release functions read (`FUN_1407aaf60`, `FUN_1407ab3a0`; an open question in the
-  spec). Today they are taken to work like the keyboard's (**PROVISIONAL**);
-- the `EventType` / context parser of the input map loader;
-- a test of what is under the cursor in the world, to set the bits.
+- **The unit under the cursor** is found against each drawn unit's model triangles (a box a metre wide and two
+  high for a figure), as placed but not posed. The client casts into its physics world against the units'
+  collision shapes (**PROVISIONAL**). Its filter (`FUN_1403a2290`, spec §6.10.3) is built, except that with no
+  activations every unit with `uiFlags` 0x80 (the Settler torches and other props) is left out, and stealth is
+  not tested. A click
+  on the ground or sky does not reach the world yet (`GameClickSky`).
+- **Activation.** Every unit's activation is None here, so `MouseOverInteractive` never sets, and the interact
+  clicks only target. ActivateTarget (0x0097), DefaultAttack and Interact are not sent.
+- **Unknown tests.** The visibility test `FUN_140466b90`, a few unit flags and the actor test of the tab target
+  are skipped, as is the mount redirect of `SetTarget`. Automatic mouse mode is always off.
+- **The drop range.** With `player.stickyTargeting` off the client drops a target past GameFormula 1009's range.
+- **Motion bits.** Sitting, lying down, swimming and sprinting are not set; running is our run motion.
+- **Sound.** The target sounds (0x27, 0x5c) do not play.
 
 ### 5. How movement and the camera feel
 
@@ -117,8 +134,8 @@ needs:
   move. `play.rs` follows its directions, speeds, autorun, walk, jump and double jump, but reads the down flags directly: the
   GameFormula 493 timers, both mouse buttons moving forward, swimming, flying and dashes are not modelled.
 - Turning speed, inverted mouse and the field of view now come from their console variables (`play.rs`'s
-  `PlaySettings`, docs/OPTIONS_SETTINGS.md). `input.cascadeModifiers` and `input.doubleClickTime` still keep their
-  defaults in the dispatch.
+  `PlaySettings`, docs/OPTIONS_SETTINGS.md). `input.cascadeModifiers`, `input.doubleClickTime` and
+  `input.clickTime` still keep their defaults in the dispatch.
 - The cursor should be hidden and held in place during mouse look.
 
 ## Recommended order
@@ -126,6 +143,6 @@ needs:
 1. **Actions whose systems already exist.** Action-bar casting, ToggleInterface, autorun, walk, jump and Escape are
    done.
 2. **Saving rebinds** (done). The `SaveKeyBinding` confirm button, and 0x056F's entries both ways.
-3. **Targeting and mouse context.** This needs a client-side targeting system. Tab-targeting and click-to-target
-   come with it.
+3. **Targeting and mouse context** (done, see §4 for what is left). The activation table comes next, for
+   interacting with units.
 4. **Dodge and dash**, once movement follows the locomotion spec.

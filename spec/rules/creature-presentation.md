@@ -372,7 +372,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
     - `0x00000010`: Rare. **`Unit:IsRare()` (`FUN_1406568b0`) does not read this word**: it tests bit `0x10` of the creature record's own copy of `Creature2.uiFlags` (`def + 0x94`, `FUN_1404852b0` @ `0x140485317`), so a `0x0889` update does not change it; `false` without a record, "invalid unit" for a missing unit `[code]`.
     - `0x00000020`: **`HideNameplate`** (`Unit:ShouldShowNamePlate()` returns `false` for creatures).
     - `0x00000040`: Elite. Like `IsRare`, **`Unit:IsElite()` (`FUN_1406567d0`) reads the creature record's copy** (`def + 0x94`), not this word `[code]`.
-    - `0x00000080`: Conditional interactability gate (`FUN_14046c6a0`).
+    - `0x00000080`: Conditional interactability gate (`FUN_14046c6a0`): unless `unit + 0x1900 == 2`, the unit is held back from interaction and from the mouse-over pick (`FUN_1403a2290`) until one of its activation slots 0x02, 0x1C..0x23, 0x59, 0x5A (list at `0x140c593f0`) is active `[code]` (`spec/rules/key-bindings.md` §6.10.3).
     - `0x00000100`: **Fake-Dead / Corpse Presentation** (toggling on sets `unit + 0x1348 = 1`, `health = 0`, and zeroes vital/resource floats without killing a non-mortal prop; toggling off restores `unit + 0x1348 = 0`).
     - `0x00001000`: **`NoGib`** (prevents `FinishingMoveDeathVisual` gibbing on critical kills in `FUN_1405d79f0`).
     - `0x00004000`: **Untargetable** (blocks targeting and immediately clears local player's target if selected).

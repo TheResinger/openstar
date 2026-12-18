@@ -42,6 +42,8 @@ pub(super) struct WorldView {
     ground: HashMap<u32, GroundTexture>,
     /// Uploaded prop models by `.area` path (`None`: missing or failed).
     models: HashMap<String, Option<usize>>,
+    /// Each uploaded model's triangles, by the same key, for picking units.
+    model_shapes: HashMap<String, std::sync::Arc<PickShape>>,
     meshes: Vec<PropMesh>,
     /// Placed props by their map-wide unique id.
     props: HashMap<u32, WorldProp>,
@@ -67,6 +69,70 @@ pub(super) struct WorldView {
     retired: Vec<(usize, UnitPose)>,
     /// `ModelSequenceTransition.tbl`, for the units' moves between sequences.
     transitions: HashMap<(u16, u16), u16>,
+}
+
+/// A model's triangles in bind pose, for the cursor's ray (`play::WorldSession::unit_under_cursor`).
+pub struct PickShape {
+    pub min: Vec3,
+    pub max: Vec3,
+    positions: Vec<Vec3>,
+    indices: Vec<u32>,
+}
+
+impl PickShape {
+    fn new(model: &Model) -> PickShape {
+        let positions: Vec<Vec3> = model.vertices.iter().map(|v| Vec3::from_array(v.position)).collect();
+        let min = positions.iter().copied().reduce(Vec3::min).unwrap_or(Vec3::ZERO);
+        let max = positions.iter().copied().reduce(Vec3::max).unwrap_or(Vec3::ZERO);
+        PickShape { min, max, positions, indices: model.indices.clone() }
+    }
+
+    /// The nearest `t` at which `o + d·t` (t in 0..=1) crosses a triangle.
+    pub fn hit(&self, o: Vec3, d: Vec3) -> Option<f32> {
+        // The vertex box first (slab test).
+        let (mut t0, mut t1) = (0.0f32, 1.0f32);
+        for k in 0..3 {
+            if d[k].abs() < 1e-9 {
+                if o[k] < self.min[k] || o[k] > self.max[k] {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((self.min[k] - o[k]) / d[k], (self.max[k] - o[k]) / d[k]);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+            if t0 > t1 {
+                return None;
+            }
+        }
+        let mut best: Option<f32> = None;
+        for tri in self.indices.chunks_exact(3) {
+            let p = |i: u32| self.positions.get(i as usize).copied();
+            let (Some(a), Some(b), Some(c)) = (p(tri[0]), p(tri[1]), p(tri[2])) else { continue };
+            // Möller–Trumbore, both faces.
+            let (e1, e2) = (b - a, c - a);
+            let h = d.cross(e2);
+            let det = e1.dot(h);
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let s = o - a;
+            let u = s.dot(h) / det;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let q = s.cross(e1);
+            let v = d.dot(q) / det;
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let t = e2.dot(q) / det;
+            if (0.0..=1.0).contains(&t) && best.is_none_or(|bt| t < bt) {
+                best = Some(t);
+            }
+        }
+        best
+    }
 }
 
 /// A unit to draw: its model or figure key (in `models` or `characters`),
@@ -226,6 +292,7 @@ impl Scene {
             terrain_bounds: HashMap::new(),
             ground: HashMap::new(),
             models: HashMap::new(),
+            model_shapes: HashMap::new(),
             meshes: Vec::new(),
             props: HashMap::new(),
             placements: None,
@@ -427,6 +494,12 @@ impl Scene {
         });
     }
 
+    /// A unit model's triangles in model space by its key, for picking;
+    /// `None` for a figure or a model not uploaded.
+    pub fn world_unit_shape(&self, key: &str) -> Option<std::sync::Arc<PickShape>> {
+        self.world.as_ref()?.model_shapes.get(key).cloned()
+    }
+
     /// Upload a streamed prop model (its textures were decoded on the
     /// streamer's thread).
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
@@ -451,6 +524,7 @@ impl Scene {
                 let min = Vec3::from_array(model.aabb_min);
                 let max = Vec3::from_array(model.aabb_max);
                 w.meshes.push(PropMesh { mesh, animator, center: (min + max) * 0.5, radius: (max - min).length() * 0.5 });
+                w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
                 Some(w.meshes.len() - 1)
             }
             Err(e) => {

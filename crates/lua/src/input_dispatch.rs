@@ -7,14 +7,19 @@
 //! `FUN_1404d7a10`, is the caller's: this module only says which actions go down and up, and keeps each action's
 //! down flag (record `+0x17c`) for what polls it.
 //!
-//! PROVISIONAL: the mouse's press and release (`FUN_1407aaf60`, `FUN_1407ab3a0`) are taken to work like the
-//! keyboard's; the context bits are our own (`keybinding::CONTEXT_*`); every action is enabled (`mgr + 0x6a888`);
-//! the bindings are linked in `InputAction.tbl` order, and the console variables `input.cascadeModifiers` and
-//! `input.doubleClickTime` keep their defaults.
+//! The mouse has its own press and release (`FUN_1407aaf60` → `FUN_1407ab070`, `FUN_1407ab3a0` → `FUN_1407ab450`)
+//! and lookup (`FUN_1407abe40`), which differ from the keyboard's (§6.1): the lookup skips bindings of another event
+//! type instead of stopping at them, the modifiers are not masked, a typed binding on a button can go down without
+//! the listeners hearing of it, and a click's release is heard only when the camera was not dragged.
+//!
+//! PROVISIONAL: every action is enabled (`mgr + 0x6a888`); the bindings are linked in `InputAction.tbl` order; the
+//! wheel's notches press and release buttons 5 and 6 with no hold (`can_hold` 0), and the other buttons hold.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::keybinding::{EventType, KeyBindings, BINDING_SLOTS, DEVICE_KEYBOARD, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+use crate::keybinding::{
+    EventType, KeyBindings, BINDING_SLOTS, DEVICE_KEYBOARD, DEVICE_MOUSE, MOD_ALT, MOD_CTRL, MOD_SHIFT,
+};
 
 /// `InputAction.tbl` 7, `Escape`: the one action a paused manager still finds.
 pub const ACTION_ESCAPE: u32 = 7;
@@ -65,6 +70,24 @@ struct KeyRecord {
     kind: Option<EventType>,
 }
 
+/// The mouse look the manager tracks for the button releases: `mgr + 0x6a874` and the look movement summed since
+/// it began (`mgr + 0x6a7e0`).
+#[derive(Debug, Clone, Copy, Default)]
+struct MouseLook {
+    active: bool,
+    moved: [f32; 2],
+}
+
+/// A button's press as the release needs it (`mgr + 0x69f60`, `+0x6a77c`, `+0x6a7f0`).
+#[derive(Debug, Clone, Copy)]
+struct ButtonPress {
+    mods: u32,
+    context: u32,
+    at_ms: u32,
+    /// The look movement at the press, or 0 outside mouse look.
+    look: [f32; 2],
+}
+
 /// The manager's dispatch state.
 #[derive(Debug, Clone)]
 pub struct InputState {
@@ -76,6 +99,10 @@ pub struct InputState {
     pub cascade_modifiers: bool,
     /// `input.doubleClickTime`, in ms.
     pub double_click_ms: u32,
+    /// `input.clickTime`, in ms: how long a click may be held before a drag of 5 pixels is too far for it.
+    pub click_ms: u32,
+    mouse_look: MouseLook,
+    buttons: HashMap<u32, ButtonPress>,
     records: HashMap<(u32, u32, u32), KeyRecord>,
     /// `(device, code)` → the modifiers and context at its press (`mgr + 0x69760`, `+0x69f7c`).
     pressed: HashMap<(u32, u32), (u32, u32)>,
@@ -99,6 +126,9 @@ impl Default for InputState {
             // `FUN_14094b190` / `FUN_14094b0e0`: the defaults in every slot.
             cascade_modifiers: true,
             double_click_ms: 250,
+            click_ms: 250,
+            mouse_look: MouseLook::default(),
+            buttons: HashMap::new(),
             records: HashMap::new(),
             pressed: HashMap::new(),
             down: HashSet::new(),
@@ -172,9 +202,30 @@ impl KeyBindings {
         None
     }
 
-    /// A key or button pressed (`FUN_1407ab6b0`): the actions that go down. `held` is the Shift / Ctrl / Alt bits
-    /// held, `context` what is under the cursor, `now_ms` a millisecond clock.
+    /// `FUN_1407abe40`: the first binding of the button with event type `kind` whose context matches. Unlike the
+    /// keyboard's lookup, a binding of another type is passed over.
+    fn find_mouse(&self, s: &InputState, button: u32, mods: u32, kind: EventType, context: u32, group: u8) -> Option<u32> {
+        let index = s.index.as_ref()?;
+        let paused = self.paused.get();
+        let combos: &[u32] = match s.cascade_modifiers {
+            true => CASCADE[(mods & 7) as usize],
+            false => std::slice::from_ref(&mods),
+        };
+        combos.iter().find_map(|&m| {
+            index.get(&(DEVICE_MOUSE, button, m, group))?.iter().find_map(|e| {
+                let found = e.event == kind && e.mask & context == e.value && (!paused || e.action == ACTION_ESCAPE);
+                found.then_some(e.action)
+            })
+        })
+    }
+
+    /// A key or button pressed (`FUN_1407ab6b0`, for a button `FUN_1407aaf60`): the actions that go down. `held` is
+    /// the Shift / Ctrl / Alt bits held, `context` the world's context bits (`keybinding::CONTEXT_*`), `now_ms` a
+    /// millisecond clock. Buttons 5 and 6, the wheel's notches, cannot be held.
     pub fn press(&self, device: u32, code: u32, held: u32, context: u32, now_ms: u32) -> Vec<ActionEvent> {
+        if device == DEVICE_MOUSE {
+            return self.press_button(code, held, context, now_ms, code < 5);
+        }
         let mut s = self.input.borrow_mut();
         if s.index.is_none() {
             self.build_index(&mut s);
@@ -215,10 +266,126 @@ impl KeyBindings {
         out
     }
 
-    /// A key or button released (`FUN_1407aba80`): the actions that go up. The bindings are found with the
-    /// modifiers and context of the press; `Click` and `DoubleClick` actions clear their down flag without an up
-    /// event, and `Rapid` ones are not released.
-    pub fn release(&self, device: u32, code: u32) -> Vec<ActionEvent> {
+    /// `FUN_1407aaf60` and, per lookup group, `FUN_1407ab070`: button `button` pressed. The modifiers are taken
+    /// unmasked (`mgr + 0x60`). The Raw binding goes down, its down flag set only when the button can be held; then
+    /// the first typed binding found of Rapid (a third press), DoubleClick and DoubleHold (a second), Click and Hold,
+    /// the holds only when the button can be held. A typed binding on a button that can be held goes down without an
+    /// event when it is not a click and no mouse look is on.
+    fn press_button(&self, button: u32, held: u32, context: u32, now_ms: u32, can_hold: bool) -> Vec<ActionEvent> {
+        let mut s = self.input.borrow_mut();
+        if s.index.is_none() {
+            self.build_index(&mut s);
+        }
+        let mods = held & (MOD_SHIFT | MOD_CTRL | MOD_ALT);
+        let look = if s.mouse_look.active { s.mouse_look.moved } else { [0.0; 2] };
+        s.buttons.insert(button, ButtonPress { mods, context, at_ms: now_ms, look });
+        let rec = s.records.entry((DEVICE_MOUSE, button, mods)).or_default();
+        rec.presses = [Some(now_ms), rec.presses[0], rec.presses[1]];
+        let presses = rec.presses;
+        let window = s.double_click_ms;
+        let within = |a: Option<u32>, b: Option<u32>| match (a, b) {
+            (Some(a), Some(b)) => a.wrapping_sub(b) <= window,
+            _ => false,
+        };
+        let double = within(presses[0], presses[1]);
+        let rapid = double && within(presses[1], presses[2]);
+        let mut out = Vec::new();
+        for group in 0..2 {
+            if let Some(action) = self.find_mouse(&s, button, mods, EventType::Raw, context, group) {
+                if can_hold {
+                    s.down.insert(action);
+                }
+                out.push(ActionEvent { action, down: true, event: EventType::Raw });
+            }
+            let mut kinds = Vec::new();
+            if double {
+                if rapid {
+                    kinds.push(EventType::Rapid);
+                }
+                kinds.push(EventType::DoubleClick);
+                if can_hold {
+                    kinds.push(EventType::DoubleHold);
+                }
+            }
+            kinds.push(EventType::Click);
+            if can_hold {
+                kinds.push(EventType::Hold);
+            }
+            let typed =
+                kinds.into_iter().find_map(|k| Some((self.find_mouse(&s, button, mods, k, context, group)?, k)));
+            if let Some((action, event)) = typed {
+                s.records.entry((DEVICE_MOUSE, button, mods)).or_default().kind = Some(event);
+                if can_hold {
+                    s.down.insert(action);
+                }
+                let click = matches!(event, EventType::Click | EventType::DoubleClick);
+                if s.mouse_look.active || click || !can_hold {
+                    out.push(ActionEvent { action, down: true, event });
+                }
+            }
+        }
+        out
+    }
+
+    /// `FUN_1407ab3a0` and, per lookup group, `FUN_1407ab450`: button `button` released at `now_ms`. The bindings
+    /// are found with the press's modifiers and context, the typed one (none after a Rapid) before the Raw one. A
+    /// Click or DoubleClick binding is heard going up only when a mouse look is on and the look moved no further
+    /// than `max(5, 5 / (held / (8 · input.clickTime)))` since the press; any other comes up with an event.
+    fn release_button(&self, button: u32, now_ms: u32) -> Vec<ActionEvent> {
+        let mut s = self.input.borrow_mut();
+        let Some(press) = s.buttons.remove(&button) else { return Vec::new() };
+        let kind = s.records.get(&(DEVICE_MOUSE, button, press.mods)).and_then(|r| r.kind);
+        let held_ms = now_ms.wrapping_sub(press.at_ms) as f32;
+        let ratio = 5.0 / (held_ms / (s.click_ms << 3) as f32);
+        let limit = if ratio >= 5.0 { ratio } else { 5.0 };
+        let drag = [press.look[0] - s.mouse_look.moved[0], press.look[1] - s.mouse_look.moved[1]];
+        let still = s.mouse_look.active && drag[0] * drag[0] + drag[1] * drag[1] <= limit * limit;
+        let mut out = Vec::new();
+        for group in 0..2 {
+            let typed = match kind {
+                Some(EventType::Rapid) | None => None,
+                Some(k) => self.find_mouse(&s, button, press.mods, k, press.context, group).map(|a| (a, k)),
+            };
+            if let Some((action, event)) = typed {
+                let heard = !matches!(event, EventType::Click | EventType::DoubleClick) || still;
+                if s.down.remove(&action) && heard {
+                    out.push(ActionEvent { action, down: false, event });
+                }
+            }
+            let raw = self.find_mouse(&s, button, press.mods, EventType::Raw, press.context, group);
+            if let Some(action) = raw.filter(|a| s.down.remove(a)) {
+                out.push(ActionEvent { action, down: false, event: EventType::Raw });
+            }
+        }
+        out
+    }
+
+    /// A mouse look begins or ends (`mgr + 0x6a874`, set by the world through `vtable + 0x198` / `+0x190`,
+    /// `FUN_1404d7830`); the look movement starts again from 0 when it begins.
+    pub fn set_mouse_look(&self, active: bool) {
+        let mut s = self.input.borrow_mut();
+        if active && !s.mouse_look.active {
+            s.mouse_look.moved = [0.0; 2];
+        }
+        s.mouse_look.active = active;
+    }
+
+    /// The mouse moved by `(dx, dy)` pixels; summed while a mouse look is on (`mgr + 0x6a7e0`).
+    pub fn mouse_moved(&self, dx: f32, dy: f32) {
+        let mut s = self.input.borrow_mut();
+        if s.mouse_look.active {
+            s.mouse_look.moved[0] += dx;
+            s.mouse_look.moved[1] += dy;
+        }
+    }
+
+    /// A key or button released at `now_ms` (`FUN_1407aba80`, for a button `FUN_1407ab3a0`): the actions that go
+    /// up. The bindings are found with the modifiers and context of the press; on the keyboard, `Click` and
+    /// `DoubleClick` actions clear their down flag without an up event, and `Rapid` ones are not released.
+    pub fn release(&self, device: u32, code: u32, now_ms: u32) -> Vec<ActionEvent> {
+        if device == DEVICE_MOUSE {
+            return self.release_button(code, now_ms);
+        }
         let mut s = self.input.borrow_mut();
         let Some((mods, context)) = s.pressed.remove(&(device, code)) else { return Vec::new() };
         let kind = s.records.get(&(device, code, mods)).and_then(|r| r.kind);
@@ -241,14 +408,17 @@ impl KeyBindings {
 
     /// The window lost the focus (`WM_ACTIVATEAPP`): every action's down flag is cleared, with no up events.
     pub fn release_all(&self) {
-        self.input.borrow_mut().down.clear();
+        let mut s = self.input.borrow_mut();
+        s.down.clear();
+        s.buttons.clear();
     }
 
-    /// `input.cascadeModifiers` and `input.doubleClickTime` (ms).
-    pub fn input_settings(&self, cascade_modifiers: bool, double_click_ms: u32) {
+    /// `input.cascadeModifiers`, `input.doubleClickTime` and `input.clickTime` (ms).
+    pub fn input_settings(&self, cascade_modifiers: bool, double_click_ms: u32, click_ms: u32) {
         let mut s = self.input.borrow_mut();
         s.cascade_modifiers = cascade_modifiers;
         s.double_click_ms = double_click_ms;
+        s.click_ms = click_ms;
     }
 
     /// `PauseGameActionInput`: the manager's `+0x5c`.

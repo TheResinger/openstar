@@ -439,6 +439,23 @@ impl App {
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| g.units.key_bindings()));
             if let Some(game) = &mut self.game {
                 game.tick(session.position());
+                // The unit under the cursor and the context the bindings are looked up with this frame.
+                if let Some(window) = self.window.as_ref() {
+                    let size = window.inner_size();
+                    let scene = gfx.scene_mut();
+                    let scene = scene.as_deref();
+                    let bounds = |key: &str| scene.and_then(|s| s.world_unit_shape(key));
+                    let (over, key) = session.unit_under_cursor(
+                        (size.width, size.height),
+                        &bounds,
+                        &|u| game.units.pickable(u),
+                    );
+                    if over != game.units.mouse_over() {
+                        log::debug!(target: "targeting", "under the mouse: {over} ({key})");
+                    }
+                    game.units.set_mouse_over(over);
+                }
+                self.world_input.context = game.units.input_context(session.player_motion(), false);
             }
             // Headless captures wait for the loading screen to go.
             let loading = session.is_loading();
@@ -803,8 +820,13 @@ impl ApplicationHandler for App {
                 if let Some(game) = &self.game {
                     let input = game.units.key_bindings();
                     let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
+                    let targeting = openstar_lua::targeting::TargetingSettings::read(self.lua.cvars());
                     for ev in self.world_input.route(&event, ui_took, input) {
                         session.input_action(&ev, input);
+                        input.set_mouse_look(session.mouse_captured());
+                        if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
+                            target_action(&game.units, session, input, targeting, action);
+                        }
                         // Actions 49..=96: the action bar slots.
                         if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
                             game.units.action_bar_key(slot, ev.down, bar, self.world_input.now_ms());
@@ -1373,4 +1395,56 @@ fn draw_log(ctx: &egui::Context, login: &LoginState) {
                 }
             });
         });
+}
+
+/// The world's input listener for a targeting action (`FUN_1404d7a10`, `openstar_lua::targeting`).
+fn target_action(
+    units: &openstar_lua::Units,
+    session: &play::WorldSession,
+    input: &openstar_lua::keybinding::KeyBindings,
+    settings: openstar_lua::targeting::TargetingSettings,
+    action: openstar_lua::targeting::TargetAction,
+) {
+    use openstar_lua::targeting::{pick_tab_target, ClickOutcome, TargetAction};
+    let outcome = match action {
+        TargetAction::Select => {
+            units.select(settings.sticky_targeting, settings.mouse_turning(input), false);
+            ClickOutcome::Done
+        }
+        TargetAction::MouseInteract => units.mouse_interact(),
+        TargetAction::HostileInteract => units.hostile_interact(settings.mouse_looking(input)),
+        TargetAction::Interact => ClickOutcome::Interact,
+        TargetAction::TargetSelf => {
+            units.target_self();
+            ClickOutcome::Done
+        }
+        TargetAction::Party(n) => {
+            units.target_party(n);
+            ClickOutcome::Done
+        }
+        TargetAction::Tab { filter, forward } => {
+            let (list, player) = session.tab_units(&|id| units.tab_candidate(id, filter));
+            if let Some(id) = pick_tab_target(&list, player, units.player_target(), false, forward) {
+                units.target_unit(id);
+            }
+            ClickOutcome::Done
+        }
+        TargetAction::Nearest(filter) => {
+            let (list, player) = session.tab_units(&|id| units.tab_candidate(id, filter));
+            if let Some(id) = pick_tab_target(&list, player, units.player_target(), true, true) {
+                units.target_unit(id);
+            }
+            ClickOutcome::Done
+        }
+        TargetAction::Assist => {
+            if !units.assist() {
+                log::debug!(target: "client", "assist: the target is no friendly player");
+            }
+            ClickOutcome::Done
+        }
+    };
+    // PROVISIONAL: the game commands and the Interact routine are not built yet.
+    if outcome != ClickOutcome::Done {
+        log::debug!(target: "client", "targeting: {outcome:?} not built");
+    }
 }

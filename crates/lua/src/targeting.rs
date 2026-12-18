@@ -1,0 +1,463 @@
+//! The local player's targeting: the world's `SetTarget` (`FUN_14055b0e0`), the unit under the mouse
+//! (`world + 0x64c4`), the input context the bindings are looked up with (`FUN_1404d7600`), and the targeting actions
+//! of the world's input listener (`FUN_1404d7a10`): Select, MouseInteract, HostileInteract, TargetSelf,
+//! TargetParty1..4, the tab targets, Assist and the nearest targets (`spec/rules/key-bindings.md` §6.7, §6.8).
+//!
+//! The host owns the geometry: it picks the unit under the cursor ([`Units::set_mouse_over`]), and for a tab target
+//! it lists the units in range with their camera-space positions and lets [`pick_tab_target`] choose, after
+//! [`Units::tab_candidate`] has checked what the store knows about each.
+//!
+//! **PROVISIONAL / not modelled:** the activation table (`unit + 0x1908`, spec/rules/creature-presentation.md
+//! §3.5), so every unit's activation is `None` (0x65): `MouseOverInteractive` never sets, and the game commands
+//! MouseInteract and HostileInteract run (1 DefaultAttack, 3 ActivateTarget) and Interact (action 12) are left to
+//! the host; the mount redirect (a target of kind 7 becomes its rider's unit, `FUN_14045b6b0`); the target flag
+//! `unit + 0x28 & 0x4000` that refuses a target and `unit + 0x24 & 1`; the visibility test `FUN_140466b90`; the
+//! placement and spell-target states (`world + 0x6ce8`, `+0x70b0`) the clicks feed first; the target sounds 0x27 and
+//! 0x5c (`FUN_140051af0`); the `UnitCreated` / `UnitDestroyed` events for far units (`unit + 0x54 > 1`); and the
+//! range at which a target drops when `player.stickyTargeting` is off (`world + 0x6404` / `+0x6408`, GameFormula
+//! 1009, `FUN_14055bac0`).
+
+use openstar_wire::TargetUnitChanged;
+
+use crate::keybinding::*;
+use crate::unit::{ClientRequest, Units};
+
+/// `InputAction.tbl` ids of the targeting actions.
+pub const ACTION_SELECT: u32 = 10;
+pub const ACTION_MOUSE_INTERACT: u32 = 11;
+pub const ACTION_INTERACT: u32 = 12;
+pub const ACTION_HOSTILE_INTERACT: u32 = 13;
+pub const ACTION_TARGET_SELF: u32 = 14;
+pub const ACTION_TARGET_PARTY_1: u32 = 15;
+pub const ACTION_TARGET_PARTY_4: u32 = 18;
+pub const ACTION_TARGET_NEXT_ENEMY: u32 = 19;
+pub const ACTION_TARGET_PREV_ENEMY: u32 = 20;
+pub const ACTION_TARGET_NEXT_FRIEND: u32 = 21;
+pub const ACTION_TARGET_PREV_FRIEND: u32 = 22;
+pub const ACTION_ASSIST: u32 = 23;
+pub const ACTION_TARGET_NEAREST_ENEMY: u32 = 176;
+pub const ACTION_TARGET_NEAREST_FRIEND: u32 = 177;
+
+/// `[0x140b7a0a4]`: how far the tab and nearest targets reach, in metres.
+pub const TAB_RANGE: f32 = 50.0;
+
+/// `CodeEnumGameCommandType` 1, `DefaultAttack`.
+pub const GAME_COMMAND_DEFAULT_ATTACK: u32 = 1;
+/// `CodeEnumGameCommandType` 3, `ActivateTarget`.
+pub const GAME_COMMAND_ACTIVATE_TARGET: u32 = 3;
+
+/// Unit kinds (`unit + 0x80`, `Unit:GetType`).
+const KIND_NON_PLAYER: u32 = 0;
+const KIND_PLAYER: u32 = 20;
+const KIND_24: u32 = 24;
+const KIND_GHOST: u32 = 23;
+const KIND_DESTRUCTIBLE_DOOR: u32 = 30;
+/// `Creature2.uiFlags` 0x80: the conditional interactability gate (`FUN_14046c6a0`).
+const UI_FLAG_CONDITIONAL_INTERACT: u32 = 0x80;
+
+const HOSTILE: u32 = 0;
+const NEUTRAL: u32 = 1;
+const FRIENDLY: u32 = 2;
+
+/// Which dispositions a tab or nearest target may have (`FUN_14055a5f0`'s second to fourth arguments).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabFilter {
+    pub hostile: bool,
+    pub neutral: bool,
+    pub friendly: bool,
+}
+
+pub const ENEMIES: TabFilter = TabFilter { hostile: true, neutral: true, friendly: false };
+pub const FRIENDS: TabFilter = TabFilter { hostile: false, neutral: false, friendly: true };
+
+/// What the world's listener does for a targeting action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetAction {
+    /// 10, on every dispatch (`FUN_1404d8db0`).
+    Select,
+    /// 11, on the release (`FUN_1404d9740`).
+    MouseInteract,
+    /// 12 (`FUN_1404d9450`), the host's.
+    Interact,
+    /// 13, on the release (`FUN_1404d9690`).
+    HostileInteract,
+    /// 14.
+    TargetSelf,
+    /// 15..18: the party member 1..4.
+    Party(usize),
+    /// 19..22 (`FUN_1404d9fd0`): the next or previous unit in the tab order.
+    Tab { filter: TabFilter, forward: bool },
+    /// 23 (`FUN_1404d8a00`).
+    Assist,
+    /// 176, 177 (`FUN_14055a5f0` with `nearest` set).
+    Nearest(TabFilter),
+}
+
+/// The targeting action an input action is, if any. The listener acts on MouseInteract and HostileInteract only as
+/// they go up, and on the rest on every dispatch.
+pub fn target_action(action: u32, down: bool) -> Option<TargetAction> {
+    Some(match action {
+        ACTION_SELECT => TargetAction::Select,
+        ACTION_MOUSE_INTERACT if !down => TargetAction::MouseInteract,
+        ACTION_INTERACT => TargetAction::Interact,
+        ACTION_HOSTILE_INTERACT if !down => TargetAction::HostileInteract,
+        ACTION_TARGET_SELF => TargetAction::TargetSelf,
+        ACTION_TARGET_PARTY_1..=ACTION_TARGET_PARTY_4 => TargetAction::Party((action - ACTION_TARGET_PARTY_1 + 1) as usize),
+        ACTION_TARGET_NEXT_ENEMY => TargetAction::Tab { filter: ENEMIES, forward: true },
+        ACTION_TARGET_PREV_ENEMY => TargetAction::Tab { filter: ENEMIES, forward: false },
+        ACTION_TARGET_NEXT_FRIEND => TargetAction::Tab { filter: FRIENDS, forward: true },
+        ACTION_TARGET_PREV_FRIEND => TargetAction::Tab { filter: FRIENDS, forward: false },
+        ACTION_ASSIST => TargetAction::Assist,
+        ACTION_TARGET_NEAREST_ENEMY => TargetAction::Nearest(ENEMIES),
+        ACTION_TARGET_NEAREST_FRIEND => TargetAction::Nearest(FRIENDS),
+        _ => return None,
+    })
+}
+
+/// What the player's character is doing, for the context's movement bits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerMotion {
+    /// `unit + 0x1b8` 1.
+    pub sitting: bool,
+    /// `unit + 0x1b8` 2.
+    pub lying_down: bool,
+    /// `unit + 0x1070 & 0x40`.
+    pub jumping: bool,
+    /// `unit + 0x1088` 1.
+    pub swimming: bool,
+    /// `unit + 0x1320` 4.
+    pub running: bool,
+    /// `unit + 0x1320` 5.
+    pub sprinting: bool,
+}
+
+/// A unit the tab target may pick: its id, its position in camera space (the camera looking down −z) and its
+/// squared distance from the player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabUnit {
+    pub id: u32,
+    pub view: [f32; 3],
+    pub dist_sq: f32,
+}
+
+/// The console variables the clicks read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetingSettings {
+    /// `player.stickyTargeting`: a click on nothing keeps the target.
+    pub sticky_targeting: bool,
+    /// `player.clickToMove`: which mouse button turns the camera and which looks (`FUN_140559920` sets
+    /// `world + 0x7230` / `+0x7234` from it: 2 / 1 when it is off, as the world starts, 1 / 0 when on).
+    pub click_to_move: bool,
+}
+
+impl TargetingSettings {
+    pub fn read(cvars: &crate::ConsoleVariables) -> TargetingSettings {
+        let on = |name| matches!(cvars.borrow().value(name), Some(crate::CVar::Bool(true)));
+        TargetingSettings { sticky_targeting: on("player.stickyTargeting"), click_to_move: on("player.clickToMove") }
+    }
+
+    /// `world + 0x7230` and `+0x7234`: what holding MouseTurn and MouseLook does.
+    fn modes(self) -> (u32, u32) {
+        if self.click_to_move { (1, 0) } else { (2, 1) }
+    }
+
+    /// `FUN_1404daeb0` without its automatic mouse mode term: a held mouse button in mode 2 (with
+    /// click-to-move off, MouseTurn). **PROVISIONAL**: its first test,
+    /// `FUN_14039e1a0`, is not modelled.
+    pub fn mouse_turning(self, b: &KeyBindings) -> bool {
+        let (turn, look) = self.modes();
+        (b.is_action_down(ACTION_MOUSE_TURN) && turn == 2) || (b.is_action_down(ACTION_MOUSE_LOOK) && look == 2)
+    }
+
+    /// `FUN_1404daf50`: a held mouse button is in mode 1 (MouseLook, or MouseTurn with click-to-move).
+    pub fn mouse_looking(self, b: &KeyBindings) -> bool {
+        let (turn, look) = self.modes();
+        (b.is_action_down(ACTION_MOUSE_LOOK) && look == 1) || (b.is_action_down(ACTION_MOUSE_TURN) && turn == 1)
+    }
+}
+
+/// `InputAction.tbl` 32, `MouseTurn`, and 47, `MouseLook`.
+pub const ACTION_MOUSE_TURN: u32 = 32;
+pub const ACTION_MOUSE_LOOK: u32 = 47;
+
+/// What a click asks the host to run after the target is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickOutcome {
+    /// Nothing more.
+    Done,
+    /// The game command (`DAT_140c89d80 + id * 8`, activated with 0).
+    GameCommand(u32),
+    /// The Interact action's routine with "down" set (`FUN_1404d9450(world, 1)`).
+    Interact,
+}
+
+impl Units {
+    /// The world's `SetTarget` (`FUN_14055b0e0`): nothing without a player or when `target` is already the target;
+    /// else the threat list is emptied, the target (`unit + 0x108`) set, 0x0185 TargetUnitChanged sent and Apollo's
+    /// `TargetUnitChanged` fired with the new target. Returns whether it changed.
+    pub fn target_unit(&self, target: u32) -> bool {
+        let Some(player) = self.player() else { return false };
+        if self.get(player).is_none_or(|p| p.target == target) {
+            return false;
+        }
+        log::debug!(target: "targeting", "target {target}");
+        self.set_player_target(target);
+        self.push_request(ClientRequest::Target(TargetUnitChanged { target_unit_id: target }));
+        let arg = self.unit_arg(target);
+        self.fire("TargetUnitChanged", vec![arg]);
+        true
+    }
+
+    /// The local player's target (`unit + 0x108`), 0 for none.
+    pub fn player_target(&self) -> u32 {
+        self.player().and_then(|p| self.get(p).map(|u| u.target)).unwrap_or(0)
+    }
+
+    /// The unit under the mouse (`world + 0x64c4`), 0 for none.
+    pub fn mouse_over(&self) -> u32 {
+        self.mouse_over.get()
+    }
+
+    /// The host picked the unit under the cursor (`FUN_1403a1b40`); `FUN_1403a2060` fires `MouseOverUnitChanged`
+    /// with it (nil for none) when it differs from last frame's (`world + 0x64c8`).
+    pub fn set_mouse_over(&self, unit: u32) {
+        let unit = if self.get(unit).is_some() { unit } else { 0 };
+        if self.mouse_over.replace(unit) != unit {
+            let arg = self.unit_arg(unit);
+            self.fire("MouseOverUnitChanged", vec![arg]);
+        }
+    }
+
+    /// What the mouse-over pick's filter (`FUN_1403a2290`) checks of a unit the ray hit, before it may be under the
+    /// mouse: known, not the player, and for a creature (a `Creature2` record at `unit + 0x18`) or a player or
+    /// ghost, not held back by `FUN_14046c6a0`. That gate holds back a unit whose `uiFlags` (`unit + 0x28`) has
+    /// 0x80 unless one of its activation slots 0x02, 0x1C..0x23, 0x59 or 0x5A (the list at `0x140c593f0`) is
+    /// active or its quest anim state passed (`unit + 0x1900 == 2`), and a `DestructibleDoor` (kind 30) out of
+    /// posture 3: the torches, crates and bushes the server registers as units.
+    ///
+    /// **PROVISIONAL**: the activation slots and the quest anim state are not modelled (module docs), so every
+    /// 0x80 unit is held back; the word is `Creature2.uiFlags`, without 0x0889's updates. The filter's stealth
+    /// test (`unit + 0x54 >= 2` with `GameFormula` row 771 0 needs the unit to be visible to the player) is not
+    /// made: no unit is stealthed here.
+    pub fn pickable(&self, unit: u32) -> bool {
+        let Some(u) = self.get(unit) else { return false };
+        if unit == 0 || Some(unit) == self.player() {
+            return false;
+        }
+        let creature = self.creatures.as_ref().filter(|_| u.creature_id != 0);
+        let ui_flags = creature.and_then(|c| c.ui_flags(u.creature_id));
+        if ui_flags.is_none() && !matches!(u.kind, KIND_PLAYER | KIND_GHOST) {
+            return true;
+        }
+        if ui_flags.unwrap_or(0) & UI_FLAG_CONDITIONAL_INTERACT != 0 {
+            return false;
+        }
+        !(u.kind == KIND_DESTRUCTIBLE_DOOR && u.posture != 3)
+    }
+
+    /// `FUN_1404d7600`: the context bits the bindings are looked up with this frame (`world + 0x75d0`, handed to
+    /// the input manager's `vtable + 0x178`); 0 without a player. `automatic_mouse_mode` is `FUN_14055a260`.
+    pub fn input_context(&self, motion: PlayerMotion, automatic_mouse_mode: bool) -> u32 {
+        let Some(player) = self.player() else { return 0 };
+        let target = self.player_target();
+        let mut bits = 0;
+        if target == 0 {
+            bits = CONTEXT_NO_SOFT_TARGET;
+        } else if self.get(target).is_some() {
+            bits = match self.disposition(player, target) {
+                HOSTILE => CONTEXT_SOFT_TARGET_HOSTILE,
+                NEUTRAL => CONTEXT_SOFT_TARGET_NEUTRAL,
+                FRIENDLY => CONTEXT_SOFT_TARGET_FRIENDLY,
+                _ => 0,
+            };
+        }
+        for (on, bit) in [
+            (motion.sitting, CONTEXT_SITTING),
+            (motion.lying_down && !motion.sitting, CONTEXT_LYING_DOWN),
+            (motion.jumping, CONTEXT_JUMPING),
+            (motion.swimming, CONTEXT_SWIMMING),
+            (motion.running, CONTEXT_RUNNING),
+            (motion.sprinting, CONTEXT_SPRINTING),
+            (automatic_mouse_mode, CONTEXT_AUTOMATIC_MOUSE_MODE),
+        ] {
+            if on {
+                bits |= bit;
+            }
+        }
+        let over = self.mouse_over();
+        if over != 0 {
+            // The unit's activation (`unit + 0x1908`): 0x65, None, for every unit here (module docs).
+            let interactive = false;
+            if interactive {
+                bits |= CONTEXT_MOUSE_OVER_INTERACTIVE;
+            }
+            match self.disposition(player, over) {
+                HOSTILE => bits = (bits & !CONTEXT_MOUSE_OVER_INTERACTIVE) | CONTEXT_MOUSE_OVER_HOSTILE,
+                NEUTRAL if !interactive => bits |= CONTEXT_MOUSE_OVER_HOSTILE,
+                _ => {}
+            }
+        }
+        bits
+    }
+
+    /// Select (`FUN_1404d8db0`). With no unit under the mouse the target is cleared unless `player.stickyTargeting`
+    /// is set; over a unit it becomes the target unless a held button turns the camera
+    /// ([`TargetingSettings::mouse_turning`]); in automatic mouse mode it always does. **PROVISIONAL**: the world click
+    /// that follows a click on nothing (`GameClickSky` or the world listeners at `world + 0x7520` with the point
+    /// hit) is not made.
+    pub fn select(&self, sticky_targeting: bool, mouse_turning: bool, automatic_mouse_mode: bool) {
+        let over = self.mouse_over();
+        if over == 0 {
+            if !sticky_targeting {
+                self.target_unit(0);
+            }
+        } else if !mouse_turning || automatic_mouse_mode {
+            self.target_unit(over);
+        }
+    }
+
+    /// Whether the player is there and alive (`unit + 0x250` 0). **PROVISIONAL**: `world + 0x6748`, which the clicks
+    /// also test, is not modelled.
+    fn player_alive(&self) -> bool {
+        self.player().and_then(|p| self.get(p).map(|u| !u.dead)).unwrap_or(false)
+    }
+
+    /// MouseInteract going up (`FUN_1404d9740`): without a living player, Interact; over a unit, it becomes the
+    /// target and ActivateTarget runs.
+    pub fn mouse_interact(&self) -> ClickOutcome {
+        if !self.player_alive() {
+            return ClickOutcome::Interact;
+        }
+        let over = self.mouse_over();
+        if over == 0 {
+            return ClickOutcome::Done;
+        }
+        self.target_unit(over);
+        ClickOutcome::GameCommand(GAME_COMMAND_ACTIVATE_TARGET)
+    }
+
+    /// HostileInteract going up (`FUN_1404d9690`): with a living player and no button held in mode 1
+    /// ([`TargetingSettings::mouse_looking`]), the unit under the mouse becomes the target; a living one is attacked (DefaultAttack), a
+    /// dead one activated (ActivateTarget), and with none under the mouse Interact runs.
+    pub fn hostile_interact(&self, mouse_looking: bool) -> ClickOutcome {
+        if !self.player_alive() || mouse_looking {
+            return ClickOutcome::Done;
+        }
+        let over = self.mouse_over();
+        self.target_unit(over);
+        match self.get(over).map(|u| u.dead) {
+            Some(false) => ClickOutcome::GameCommand(GAME_COMMAND_DEFAULT_ATTACK),
+            Some(true) => ClickOutcome::GameCommand(GAME_COMMAND_ACTIVATE_TARGET),
+            None => ClickOutcome::Interact,
+        }
+    }
+
+    /// TargetSelf: the player's own unit (`world + 0x6490`).
+    pub fn target_self(&self) {
+        if let Some(p) = self.player() {
+            self.target_unit(p);
+        }
+    }
+
+    /// TargetParty1..4: the primary group's member `n` past the player's own row (`group + 0x58`, the player's slot
+    /// `+0x68` skipped), by its unit (`FUN_1403d9500`); nothing without a group, the member or its unit.
+    pub fn target_party(&self, n: usize) {
+        let who = self.groups().primary_member(n as i64 + 1).map(|m| m.identity);
+        let unit = who.filter(|&(realm, id)| realm != 0 && id != 0).and_then(|who| self.unit_of_character(who));
+        if let Some(unit) = unit {
+            self.target_unit(unit);
+        }
+    }
+
+    /// Assist (`FUN_1404d8a00`, `FUN_14055b8b0`): the target of a friendly player target. Returns `false` when the
+    /// target is not friendly or not a player, where the client shows an error text.
+    pub fn assist(&self) -> bool {
+        let Some(player) = self.player() else { return false };
+        let target = self.player_target();
+        if target == 0 || self.disposition(player, target) != FRIENDLY {
+            return false;
+        }
+        let Some(t) = self.get(target).map(|u| (u.kind, u.target)) else { return false };
+        if !matches!(t.0, KIND_PLAYER | KIND_24) {
+            return false;
+        }
+        self.target_unit(t.1);
+        true
+    }
+
+    /// What `FUN_14055a5f0` checks of a unit from the store before it may be a tab or nearest target: not the
+    /// player, alive, a non-player creature or a player, with a disposition the filter allows. The host checks the
+    /// rest: that it is drawn and within [`TAB_RANGE`].
+    pub fn tab_candidate(&self, unit: u32, filter: TabFilter) -> bool {
+        let Some(player) = self.player() else { return false };
+        if unit == player {
+            return false;
+        }
+        let Some((kind, dead)) = self.get(unit).map(|u| (u.kind, u.dead)) else { return false };
+        if dead || !matches!(kind, KIND_NON_PLAYER | KIND_PLAYER) {
+            return false;
+        }
+        match self.disposition(player, unit) {
+            HOSTILE => filter.hostile,
+            NEUTRAL => filter.neutral,
+            FRIENDLY => filter.friendly,
+            _ => false,
+        }
+    }
+}
+
+/// `FUN_14055a5f0`'s choice among the candidates (already filtered, with `player_view` the player's position in
+/// camera space and `current` the target).
+///
+/// - `nearest`: the closest to the player.
+/// - The target among them: the candidates are put in depth bands (by the square root of their depth in front of
+///   the camera, a new band at each gap of a metre or more), ordered by band then by angle from the view axis
+///   (`atan2(x, −z)`), and the one after the target (or before it) is picked, wrapping round.
+/// - Otherwise: each scores its distance from the player times `(0.45 · nz + 0.55)^8`, `nz` the depth part of the
+///   direction from the player (so a unit ahead scores far less than one behind), and the lowest scoring one in
+///   front of the player is picked, else the highest scoring one.
+pub fn pick_tab_target(
+    candidates: &[TabUnit],
+    player_view: [f32; 3],
+    current: u32,
+    nearest: bool,
+    forward: bool,
+) -> Option<u32> {
+    if candidates.is_empty() {
+        return None;
+    }
+    if nearest {
+        return candidates.iter().min_by(|a, b| a.dist_sq.total_cmp(&b.dist_sq)).map(|c| c.id);
+    }
+    if current != 0 && candidates.iter().any(|c| c.id == current) {
+        // (depth, angle, band)
+        let mut list: Vec<(u32, f32, f32, u32)> = candidates
+            .iter()
+            .map(|c| (c.id, (-c.view[2]).max(0.0), c.view[0].atan2(-c.view[2]), 0))
+            .collect();
+        list.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut band = 0;
+        for i in 0..list.len() {
+            if i > 0 && list[i].1.sqrt() - list[i - 1].1.sqrt() >= 1.0 {
+                band += 1;
+            }
+            list[i].3 = band;
+        }
+        list.sort_by(|a, b| a.3.cmp(&b.3).then(a.2.total_cmp(&b.2)));
+        let at = list.iter().position(|e| e.0 == current)?;
+        let n = list.len();
+        let next = if forward { (at + 1) % n } else { (at + n - 1) % n };
+        return Some(list[next].0);
+    }
+    let mut scored: Vec<(u32, f32, f32)> = candidates
+        .iter()
+        .map(|c| {
+            let d = [c.view[0] - player_view[0], c.view[1] - player_view[1], c.view[2] - player_view[2]];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let nz = if len > 0.0 { d[2] / len } else { 0.0 };
+            (c.id, len * (0.45 * nz + 0.55).powf(8.0), d[2])
+        })
+        .collect();
+    scored.sort_by(|a, b| a.1.total_cmp(&b.1));
+    scored.iter().find(|s| -s.2 >= 0.0).or(scored.last()).map(|s| s.0)
+}

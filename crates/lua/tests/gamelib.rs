@@ -143,3 +143,12 @@ fn the_frame_rate_is_the_hosts() {
     units.set_frame_rate(59.5);
     assert_eq!(fps(&rt), "MultiValue([Number(59.5)])");
 }
+
+#[test]
+fn unit_id_and_affiliation() {
+    let (rt, _, _) = runtime(true);
+    assert_eq!(
+        eval(&rt, "local u = GameLib.GetUnitById(2) return u:GetId(), u:GetAffiliationName()"),
+        ["Integer(2)", "Nil"]
+    );
+}

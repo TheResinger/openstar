@@ -41,6 +41,27 @@ client_functions:
   - FUN_1404d7a10
   - FUN_14094b0e0
   - FUN_14094b190
+  - FUN_1404d6d00
+  - FUN_1404d6d90
+  - FUN_1404d7600
+  - FUN_1407aaf60
+  - FUN_1407ab070
+  - FUN_1407ab3a0
+  - FUN_1407ab450
+  - FUN_1407abe40
+  - FUN_14055b0e0
+  - FUN_14055a5f0
+  - FUN_1404d8db0
+  - FUN_1404d9740
+  - FUN_1404d9690
+  - FUN_1404d9fd0
+  - FUN_1404d8a00
+  - FUN_14055b8b0
+  - FUN_1404daeb0
+  - FUN_1404daf50
+  - FUN_1403a1b40
+  - FUN_1403a2060
+  - FUN_140559920
 tables:
   - InputAction.tbl
   - InputActionCategory.tbl
@@ -193,8 +214,7 @@ otherwise, and loads it into list 0 (`FUN_1404db630(world, set, _, 0)`, `0x1403b
 - Mouse (device 2): left down / double-click (0x201 / 0x203) press button 0, 0x202 releases it; right (0x204 / 0x206,
   0x205) button 1; middle (0x207 / 0x209, 0x208) button 2; X buttons (0x20b / 0x20d, 0x20c) buttons 3 (XBUTTON1) and
   4 (XBUTTON2). The wheel (0x20a) presses button 5 (up) or 6 (down) once per 120 units of delta, at least once
-  `[code]`. **PROVISIONAL:** the mouse press and release (`FUN_1407aaf60`, `FUN_1407ab3a0`) are taken to work like the
-  keyboard's; they were not decompiled.
+  `[code]`. The buttons have their own press, release and lookup (§6.9).
 - `WM_ACTIVATEAPP` (0x1c) going inactive clears the held modifiers and every action's down flag (`vtable + 0x78`
   with an empty list), without any release events `[code]`.
 - `WM_MOUSEMOVE` keeps the cursor; `WM_INPUT` adds raw mouse motion to the look deltas (`mgr + 0x6a7e0..`) while
@@ -212,8 +232,23 @@ of their own and can share keys with the rest `[code]`.
 
 `EventType` in the map is the index into the wide-string table at `0x140b52e00`: 0 `Raw`, 1 `Click`, 2 `Hold`,
 3 `DoubleClick`, 4 `DoubleHold`, 5 `Rapid` `[code]`. The shipped map uses Raw, Click and DoubleClick `[data]`.
-**PROVISIONAL:** the XML parser that reads `EventType` (and `MouseOverInteractive`, `MouseOverHostile`,
-`AutomaticMouseMode` into the context mask) was not traced. The table order is taken as the value.
+**PROVISIONAL:** the XML parser that reads `EventType` was not traced. The table order is taken as the value.
+
+The context conditions are parsed by `FUN_1404d6d00` (written back by `FUN_1404d6d90`) from the 13 names of the
+table at `0x140b0a750`. The name at index `i` is bit `1 << i`. An attribute that is present sets the bit in the
+entry's mask; a value starting with `T` also sets it in the value `[code]`:
+
+| Bit | Name | Bit | Name |
+|---|---|---|---|
+| 0x1 | `NoSoftTarget` | 0x80 | `Sitting` |
+| 0x2 | `SoftTargetHostile` | 0x100 | `LyingDown` |
+| 0x4 | `SoftTargetFriendly` | 0x200 | `Sprinting` |
+| 0x8 | `SoftTargetNeutral` | 0x400 | `MouseOverInteractive` |
+| 0x10 | `Running` | 0x800 | `MouseOverHostile` |
+| 0x20 | `Jumping` | 0x1000 | `AutomaticMouseMode` |
+| 0x40 | `Swimming` | | |
+
+The shipped map uses only the last three `[data]`. The world computes the context each frame (§6.10.2).
 
 If `SprintModifier` (action 33) is bound to a modifier key, that modifier is taken out of `mgr + 0x64`, the
 modifiers the lookup sees: Shift for 0x2a / 0x36, Ctrl for 0x1d / 0x11d, Alt for 0x38 / 0x138. `mgr + 0x64`
@@ -238,7 +273,8 @@ lookup tries the held modifier combinations in the order of the table at `0x140b
 
 With the variable unset, only the held combination is tried `[code]`.
 
-For each combination it walks that key's list. The first entry that matches decides the lookup. An entry
+For each combination it walks that key's list (the mouse's lookup differs, §6.9.1). The first entry that matches
+decides the lookup. An entry
 matches when `(entry.mask & context) == entry.value` and, while `PauseGameActionInput` holds `mgr + 0x5c`,
 its action is 7 (Escape). If that entry's event type is the one asked for, its action is returned. If not,
 nothing is returned `[code]`.
@@ -331,8 +367,8 @@ the action id `[code]`:
   - Up: clears the flag and stops the timer.
 
   The motion itself is made by the player's movement update `FUN_1403a25c0` (§6.7).
-- 7 Escape (`FUN_1404d8a90`, §6.8); 9 Control; 10 Select; 11..13 interact; 14..18 target self and party; 19..22
-  tab-targeting (`FUN_1404d9fd0`); 23 assist; 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
+- 7 Escape (`FUN_1404d8a90`, §6.8); 9 Control (on the release while `world + 0x70a4` is set, flips `+0x70a8`);
+  10..23, 176 and 177, the targeting actions (§6.10.4); 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
   `FUN_1404daf50` / `FUN_1404daeb0`; the release ends it, `FUN_1404d7830`); 34 VacuumLoot; 35 PathAction;
   36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
   39 ToggleWalk (game command 6, `DAT_140c89db0`, activated with 0: `FUN_14077ef10` steps `player.moveSpeed` to
@@ -443,12 +479,155 @@ The handler takes the first step that applies `[code]`:
    `FUN_1407ac5b0`, clearing each action's `+0x17c`); `world + 0x14e8` is told 3 (or, by `DAT_140c45e50`, other
    calls); and `FUN_140016560(DAT_140c635f0, 0)` opens the Options screen (`OpenOptions`).
 
+### 6.9 Mouse buttons
+
+#### 6.9.1 Lookup (`FUN_1407abe40(mgr, modifiers, button, type, context, group)`)
+
+The button lists (`mgr + 0x100a0`) are walked with the same modifier cascade as §6.3. Unlike the keyboard's
+lookup, an entry matches only when its event type is the one asked for, its context matches and (while paused) its
+action is 7. Entries of another type are passed over, so a button can have a `Click` and a `DoubleClick` binding
+with the same context `[code]`.
+
+#### 6.9.2 Press (`FUN_1407aaf60(mgr, button, can_hold)` → `FUN_1407ab070` per group)
+
+The press keeps, per button, the held modifiers `mgr + 0x60` unmasked (`+0x69f60`), the context (`+0x6a77c`) and
+the look movement at that moment (`(button + 0x6a7f) * 0x10`: `mgr + 0x6a7e0..` while mouse look is on,
+`mgr + 0x6a874`, else 0). The record `mgr + 0x68420 + (modifiers + button * 8) * 0x58` shifts its press times like
+the keyboard's. For each group `[code]`:
+
+1. `Raw` is dispatched (`FUN_1407ac2c0`) with the listeners told, its down flag set only when `can_hold`.
+2. The typed binding is the first found of:
+   - a double press (`now − previous ≤ input.doubleClickTime`): `Rapid` (when the press before was also within
+     the time), `DoubleClick`, `DoubleHold` (only when `can_hold`);
+   - then `Click`, and `Hold` (only when `can_hold`).
+3. When one is found, its type is kept on the record (`+0xc`, a `Rapid` record linked at `mgr + 0x6a7a0`). It is
+   dispatched with its down flag set when `can_hold`. The listeners are told unless no mouse look is on, the type
+   is not `Click` or `DoubleClick`, and `can_hold` is set.
+
+The buttons 0..4 press with `can_hold` 1. **PROVISIONAL**: the wheel's buttons 5 and 6 with 0 (inferred: they
+are pressed and released at once).
+
+#### 6.9.3 Release (`FUN_1407ab3a0` → `FUN_1407ab450` per group)
+
+The bindings are found with the press's modifiers and context. The typed binding (by the kept type; none after
+`Rapid`) is released first, then the `Raw` one with the listeners told. The typed binding's listeners are told
+when its type is not `Click` or `DoubleClick`, or when a mouse look is on and the look moved no further than
+`limit` since the press `[code]`:
+
+- `drag = look at the press − look now` (`mgr + 0x6a7e0`);
+- `limit = max(5, 5 / (held / (8 · input.clickTime)))`, `held` the release time minus the press time (record
+  `+0x28 − +0x1c`), `input.clickTime` (`DAT_140c54a70`) 250 ms by default.
+
+So a left click on a unit is heard on the press, and again on the release only while the button's mouse look did
+not turn the camera.
+
+### 6.10 Targeting
+
+#### 6.10.1 `SetTarget` (`FUN_14055b0e0(world, id)`)
+
+Nothing without a controlled unit (`world + 0x6490`). A target of kind 7 (a mount) is redirected to the unit
+`FUN_14045b6b0` gives. Nothing happens when `id` is already the target (`+0x108`). Then `[code]`:
+
+- `world + 0x66f0` is cleared and the threat list emptied (`FUN_14042e1f0`).
+- A target whose flags have `+0x28 & 0x4000` is refused.
+- The target and its disposition (`FUN_14045a950`) go to `+0x108` / `+0x10c` of the controlled unit and of the
+  player (`world + 0x78`).
+- [0x0185 TargetUnitChanged](../protocol/0x0185-TargetUnitChanged.md) is sent.
+- Apollo `TargetUnitChanged` fires with the controlled unit's new target.
+- Sound 0x27 plays (0x5c when clearing).
+- When `player.stickyTargeting` (`DAT_140c45140`, default false) is off, the drop range is set from GameFormula
+  1009 (`dataint` by the target's kind and disposition) at `world + 0x6404` / `+0x6408`.
+
+#### 6.10.2 The context (`FUN_1404d7600`, each frame)
+
+Stored at `world + 0x75d0` and handed to the input manager (`vtable + 0x178`, `mgr + 0x6a7a8`) `[code]`:
+
+- No target: 0x1. A known target that is not flagged (`+0x24 & 1`) and passes `FUN_140466b90`: by the player's
+  disposition to it, hostile 0x2, neutral 0x8, friendly 0x4; flagged or failing the test, 0x4.
+- The player: `+0x1b8` 1 → 0x80, 2 → 0x100; `+0x1070 & 0x40` → 0x20; `+0x1088` 1 → 0x40; `+0x1320` 4 → 0x10,
+  5 → 0x200.
+- Automatic mouse mode (`FUN_14055a260(world + 0x7330)`) → 0x1000.
+- The unit under the mouse (`world + 0x64c4`): its activation (`*(unit + 0x1908)`, spec/rules/
+  creature-presentation.md §3.5) other than 0x65 (None) → 0x400. Hostile to the player: 0x400 cleared and 0x800
+  set. Neutral with activation None: 0x800.
+
+#### 6.10.3 The unit under the mouse (`FUN_1403a1b40`)
+
+The cursor is unprojected through the camera (inverse projection `+0x120`, inverse view `+0xa0`) and the ray cast
+into the physics world (`world + 0x7248`, vtable `+0x1a8`): first with flags 0x1011 and radius 0, then 0x1000 with
+radius 0.25. The object hit gives a unit, kept when `FUN_1403a2290` accepts it. That filter returns 0 for unit 0,
+the controlled unit (`world + 0x6490`) and the player (`+0x78`), a unit with no actor (`+0x16f0` / `+0x16f8`) or
+whose actor's vtable `+0x100` answers 0. A unit with no creature record (`+0x18`) that is not a player or ghost
+(kind 20 / 23) is accepted. Any other unit must pass `FUN_14046c6a0` (returns 0), and then either `GameFormula`
+row 771 (`0x303`) `dataint0` is non-zero, the unit's stealth state (`+0x54`) is below 2, or it is not hidden from
+the player (`FUN_14045bed0`) and has a disposition to it (`FUN_14045a950`). Accepted units answer 1, or 2 when
+`world + 0x64dc` is set and the unit is last frame's (`+0x64c8`) `[code]`.
+
+`FUN_14046c6a0(unit)` returns 0 when the quest anim state passed (`unit + 0x1900` 2). Otherwise, with `uiFlags`
+(`unit + 0x28`) 0x80, it returns 1 unless one of the activation slots 0x02, 0x1C..0x23, 0x59 or 0x5A (the u32 list
+at `0x140c593f0`, slots at `unit + 0x1914`, stride 0x48) is active; without 0x80 it returns 1 for a
+`DestructibleDoor` (kind 30) out of posture 3 (`+0x1b8`), else 0 `[code]`. So the props the server registers as
+units with `uiFlags` 0x80 (the Settler torches: `Creature2` 48185, `uiFlags` 175) are not under the mouse until
+their activation is live, and clicking them does not take the target.
+
+The unit is stored at `world + 0x64c4` with the cursor at `+0x64d4`. Each world frame, `FUN_1403a2060` fires Apollo
+`MouseOverUnitChanged` with it when it differs from `+0x64c8` `[code]`.
+
+#### 6.10.4 The listener's targeting actions
+
+`player.clickToMove` (`DAT_140c4d230`) sets what holding each mouse button means (`FUN_140559920`):
+`world + 0x7230` (MouseTurn) 2 and `+0x7234` (MouseLook) 1 when off, as the world starts; 1 and 0 when on.
+`FUN_1404daeb0(world, x)` is true when `FUN_14039e1a0`, automatic mouse mode (x 0), MouseTurn down with
+`+0x7230` 2, or MouseLook down with `+0x7234` 2. `FUN_1404daf50` is the same with mode 1 and no other term `[code]`.
+
+| Action | Handler |
+|---|---|
+| 10 Select | `FUN_1404d8db0`, every dispatch. The cursor is copied to `+0x759c`. Pending placements (`world + 0x6ce8` kinds 4, 7, 8) take the click first. With nothing under the mouse: the target is cleared unless `player.stickyTargeting`, the world listeners (`+0x7520`) are told, and (no trade open) the world is raycast: `GameClickSky` on a miss, else the listeners with the point. Over a unit: unless `FUN_1404daeb0(world, 0)` holds and automatic mouse mode is off, it becomes the target; the listeners are told. |
+| 11 MouseInteract | `FUN_1404d9740`, on the release. No living player (or `world + 0x6748`): Interact with down 1. Over a unit: it becomes the target and game command 3 (ActivateTarget, `DAT_140c89d98`) is activated with 0. |
+| 12 Interact | `FUN_1404d9450(world, down)`: the interact target `world + 0x6720` becomes the target, and on the press it is activated (`FUN_14039d2c0`); else the prompts at `+0x7f20`. |
+| 13 HostileInteract | `FUN_1404d9690`, on the release. With a living player, no `world + 0x6748` and not `FUN_1404daf50`: the unit under the mouse becomes the target; a living one gets game command 1 (DefaultAttack, `DAT_140c89d88`), a dead one command 3; with none, Interact with down 1. |
+| 14 TargetSelf | The controlled unit. |
+| 15..18 TargetParty1..4 | The member at that position in the group at `world + 0x6c50` (members `+0x58`, count `+0x60`), the player's own slot (`+0x68`) skipped, by its unit (`FUN_1403d9500`). |
+| 19 / 20 TargetNext / PrevEnemy | `FUN_1404d9fd0(world, 1, 1, 0, forward)`. |
+| 21 / 22 TargetNext / PrevFriend | `FUN_1404d9fd0(world, 0, 0, 1, forward)`. |
+| 23 Assist | `FUN_1404d8a00`: the target's disposition (`+0x10c`) must be friendly, else an error text. `FUN_14055b8b0` then needs a target of kind 20 or 24 (else error text 0x58db9), and targets its target (`+0x108`). |
+| 176 / 177 TargetNearestEnemy / Friend | `FUN_14055a5f0` with `nearest` set and a range of 50. |
+
+#### 6.10.5 The tab target (`FUN_14055a5f0(world, hostile, neutral, friendly, nearest, forward, current, range)`)
+
+`FUN_1404d9fd0` calls it with `nearest` 0, the target as `current` and the range at `0x140b7a0a4` (50.0), and sets
+the result as the target when it is not 0. The candidates are the units of `world + 0x6f30` that `[code]`:
+
+- are not the controlled unit, are alive (`+0x250` 0) and not flagged `+0x24 & 1`;
+- pass `+0x18 == 0 || FUN_140466b90`, and have kind 0 or 20;
+- have a disposition the arguments allow, an actor (`+0x16f0` / `+0x16f8`) and an id other than `DAT_140c7dc64`;
+- have `+0x54 < 2`, an actor whose vtable `+0x100` is not 0 and `+0x108(0, 1, 1)` is not 1;
+- are within `range` of the player.
+
+Each candidate's position is taken into camera space with the camera's view matrix (`camera + 0x60`,
+`FUN_140401060`, the camera looking down −z). Then:
+
+- **Nearest**: the smallest squared distance.
+- **The current target among them**:
+  - each gets `A = max(−z, 0)` and `angle = atan2f(x, −z)`;
+  - sorted by `A`, a new band starts at each candidate whose `√A` is at least 1.0 more than the previous one's
+    (comparators `LAB_14055a550`, `LAB_14055a580`, `LAB_14055a5b0`);
+  - sorted by band then angle, the next one after the target (`forward`) or the one before it, wrapping round.
+- **Otherwise**:
+  - with `d` the candidate's camera-space position minus the player's, `L = |d|` and `nz = d.z / L`, each scores
+    `L · powf(0.45 · nz + 0.55, 8)` (`0x140b79e40`, `0x140b79e5c`, `0x140b7a028`), sorted ascending;
+  - the first with `−d.z ≥ 0` is picked, else the last.
+
+The sort is `FUN_1401d3110`; whether it is stable is not known.
+
 ## Open questions
 
 - Which keyset `world + 0x7590` holds before 0x025E CharacterInitialize sets it, and whether keysets 0..2 match
   actions by name or by position.
-- The mouse press and release (`FUN_1407aaf60`, `FUN_1407ab3a0`), the `EventType` / context parser of the
-  `+0x1b0` loader, and which context bits `MouseOverInteractive` / `MouseOverHostile` / `AutomaticMouseMode` set.
+- The `EventType` parser of the `+0x1b0` loader, and whether the wheel's buttons press with `can_hold` 0.
+- What `FUN_140466b90`, `FUN_14039e1a0`, the unit flags `+0x24 & 1` and `+0x28 & 0x4000`, `+0x54` and the actor's
+  vtable `+0x108` test in the targeting (§6.10), and what automatic mouse mode (`FUN_14055a260`) depends on beyond
+  `DAT_140c635f0 + 0x40 & 0x2000`.
 - What the held-flag timers of §6.6 (GameFormula 493) change in §6.7's directions, and the name of the bool
   console variable at `0x140c44a80` that walks while action 9 is down.
 - Escape's steps that touch `world + 0x6ce8`, `world + 0x6648` and `DAT_140c659f8 + 200` (§6.8): what those

@@ -254,7 +254,7 @@ impl SavedBinding {
 }
 
 /// What a binding slot reacts to besides its key: `EventType`, and the context mask and value it needs
-/// (`MouseOverInteractive`, `MouseOverHostile`, `AutomaticMouseMode`).
+/// ([`CONTEXT_NAMES`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SlotInfo {
     pub event: EventType,
@@ -294,10 +294,37 @@ impl EventType {
     }
 }
 
-/// The context bits a binding can ask for. PROVISIONAL: our own bits; the client's are not traced.
-pub(crate) const CONTEXT_MOUSE_OVER_INTERACTIVE: u32 = 1;
-pub(crate) const CONTEXT_MOUSE_OVER_HOSTILE: u32 = 2;
-pub(crate) const CONTEXT_AUTOMATIC_MOUSE_MODE: u32 = 4;
+/// The context conditions a binding can name, in the order of the client's table at `0x140b0a750`: the name at
+/// index `i` is bit `1 << i` of the context (`FUN_1404d6d00` parses them, `FUN_1404d6d90` writes them). A binding
+/// with the attribute asks for the bit in its mask, and for it set when the value starts with `T`.
+pub const CONTEXT_NAMES: [&str; 13] = [
+    "NoSoftTarget",
+    "SoftTargetHostile",
+    "SoftTargetFriendly",
+    "SoftTargetNeutral",
+    "Running",
+    "Jumping",
+    "Swimming",
+    "Sitting",
+    "LyingDown",
+    "Sprinting",
+    "MouseOverInteractive",
+    "MouseOverHostile",
+    "AutomaticMouseMode",
+];
+pub const CONTEXT_NO_SOFT_TARGET: u32 = 1 << 0;
+pub const CONTEXT_SOFT_TARGET_HOSTILE: u32 = 1 << 1;
+pub const CONTEXT_SOFT_TARGET_FRIENDLY: u32 = 1 << 2;
+pub const CONTEXT_SOFT_TARGET_NEUTRAL: u32 = 1 << 3;
+pub const CONTEXT_RUNNING: u32 = 1 << 4;
+pub const CONTEXT_JUMPING: u32 = 1 << 5;
+pub const CONTEXT_SWIMMING: u32 = 1 << 6;
+pub const CONTEXT_SITTING: u32 = 1 << 7;
+pub const CONTEXT_LYING_DOWN: u32 = 1 << 8;
+pub const CONTEXT_SPRINTING: u32 = 1 << 9;
+pub const CONTEXT_MOUSE_OVER_INTERACTIVE: u32 = 1 << 10;
+pub const CONTEXT_MOUSE_OVER_HOSTILE: u32 = 1 << 11;
+pub const CONTEXT_AUTOMATIC_MOUSE_MODE: u32 = 1 << 12;
 
 impl KeyBindings {
     /// The bindings of an `InputMap_*.xml`.
@@ -325,15 +352,11 @@ impl KeyBindings {
                 slots[slot] = Key { device, code, modifiers };
                 let event = key.attribute("EventType").map(EventType::parse).unwrap_or_default();
                 let mut info = SlotInfo { event, ..Default::default() };
-                for (attr, bit) in [
-                    ("MouseOverInteractive", CONTEXT_MOUSE_OVER_INTERACTIVE),
-                    ("MouseOverHostile", CONTEXT_MOUSE_OVER_HOSTILE),
-                    ("AutomaticMouseMode", CONTEXT_AUTOMATIC_MOUSE_MODE),
-                ] {
-                    if let Some(v) = key.attribute(attr) {
-                        info.mask |= bit;
-                        if v.eq_ignore_ascii_case("True") {
-                            info.value |= bit;
+                for (i, attr) in CONTEXT_NAMES.iter().enumerate() {
+                    if let Some(v) = key.attribute(*attr) {
+                        info.mask |= 1 << i;
+                        if v.starts_with('T') {
+                            info.value |= 1 << i;
                         }
                     }
                 }

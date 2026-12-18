@@ -8,7 +8,7 @@
 //!    manager's `+0x5c` is cleared and, with a trade open (`world + 0x6718`), 0x018F P2PTradeCancel is sent.
 //! 3. The player's cast in progress is cancelled (`FUN_14039cce0(world, cast + 0x5c, 6)`): 0x0801 CancelCast with
 //!    `Spell4CastResult` 6 (`SpellCancelled`) and the cast bar stopped.
-//! 4. The player's target (`unit + 0x108`) is cleared (`FUN_14055b0e0(world, 0)`, 0x0185 TargetUnitChanged 0).
+//! 4. The player's target (`unit + 0x108`) is cleared (`FUN_14055b0e0(world, 0)`, [`Units::target_unit`]).
 //! 5. On the press, the Options screen opens (`FUN_140016560`), the input manager having disabled every action but
 //!    205 (`vtable + 0xa0` / `+0xa8`) and dropped the held state of the rest (`+0x78`).
 //!
@@ -19,7 +19,7 @@
 //! test is the bar cast our store keeps for the player, where the client reads `FUN_1404695e0(player) + 0x50`.
 
 use openstar_ui::WindowTree;
-use openstar_wire::{CancelCast, P2PTradeCancel, TargetUnitChanged};
+use openstar_wire::{CancelCast, P2PTradeCancel};
 
 use crate::unit::{ClientRequest, Units};
 
@@ -60,8 +60,7 @@ pub fn escape(units: &Units, tree: &mut WindowTree, down: bool) -> Escape {
         return Escape::CancelledCast;
     }
     if player.and_then(|p| units.get(p).map(|u| u.target)).is_some_and(|t| t != 0) {
-        units.set_player_target(0);
-        units.push_request(ClientRequest::Target(TargetUnitChanged { target_unit_id: 0 }));
+        units.target_unit(0);
         return Escape::ClearedTarget;
     }
     if down {
