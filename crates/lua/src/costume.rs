@@ -120,6 +120,11 @@ impl Units {
         self.wardrobe.borrow_mut().buckets = buckets;
     }
 
+    /// Whether the Holo-Wardrobe has `item` unlocked.
+    pub(crate) fn costume_item_unlocked(&self, item: u32) -> bool {
+        self.wardrobe.borrow().unlocked.iter().any(|bucket| bucket.contains(&item))
+    }
+
     /// The unlocked items in `bucket`, in id order.
     fn unlocked_items(&self, bucket: usize) -> Vec<u32> {
         self.wardrobe.borrow().unlocked[bucket].iter().copied().collect()

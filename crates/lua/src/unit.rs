@@ -474,6 +474,8 @@ pub struct Units {
     pub(crate) premium_tier: Cell<u8>,
     /// `AccountItem.tbl` and `Entitlement.tbl` (`account_inventory`).
     pub(crate) account_item_tables: crate::account_inventory::AccountItemTables,
+    /// What the unit tooltips read of the tables (`crate::unit_tooltip`).
+    pub(crate) unit_tooltips: crate::unit_tooltip::UnitTooltipTables,
     /// The static per-tier reward properties' tables (`crate::reward_property`).
     pub(crate) static_reward_tables: crate::reward_property::StaticRewardTables,
     /// The active costume slot, 0-based, -1 for none (`world + 0xa40`, `crate::costume`).
@@ -998,6 +1000,7 @@ impl Units {
             public_event_votes: RefCell::default(),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
             account_item_tables: Default::default(),
+            unit_tooltips: Default::default(),
             static_reward_tables: Default::default(),
             costume_index: Cell::new(-1),
             wardrobe: RefCell::default(),
@@ -1583,6 +1586,7 @@ impl UserData for LuaUnit {
         add_combat_state(m);
         crate::buff::add_buff_methods(m);
         crate::item::add_inventory_methods(m);
+        crate::unit_tooltip::add_methods(m);
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
         // console variable's current slot; nil otherwise.
         m.add_method("GetPlayerMovementSpeed", |lua, this, ()| {

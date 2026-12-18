@@ -89,6 +89,8 @@ const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
 const TRADESKILL: &str = "ClientData://DB/Tradeskill.tbl";
+const TRADESKILL_HARVESTING_INFO: &str = "ClientData://DB/TradeskillHarvestingInfo.tbl";
+const INSTANCE_PORTAL: &str = "ClientData://DB/InstancePortal.tbl";
 const TRADESKILL_TIER: &str = "ClientData://DB/TradeskillTier.tbl";
 const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
 const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
@@ -116,6 +118,8 @@ const ITEM_QUALITY: &str = "ClientData://DB/ItemQuality.tbl";
 const ITEM_SPECIAL: &str = "ClientData://DB/ItemSpecial.tbl";
 const ITEM_STAT: &str = "ClientData://DB/ItemStat.tbl";
 const ITEM_BUDGET: &str = "ClientData://DB/ItemBudget.tbl";
+const SALVAGE: &str = "ClientData://DB/Salvage.tbl";
+const SALVAGE_EXCEPTION: &str = "ClientData://DB/SalvageException.tbl";
 const ITEM_SET: &str = "ClientData://DB/ItemSet.tbl";
 const ITEM_SET_BONUS: &str = "ClientData://DB/ItemSetBonus.tbl";
 const ITEM_PROFICIENCY: &str = "ClientData://DB/ItemProficiency.tbl";
@@ -256,6 +260,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut guild_tables = openstar_lua::guild::GuildTables::default();
     let mut housing_tables = openstar_lua::housing::HousingTables::default();
     let mut hazards = Vec::new();
+    let mut unit_tooltips = openstar_lua::unit_tooltip::UnitTooltipTables::default();
     let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
     let mut generic_unlocks = openstar_lua::generic_unlock::GenericUnlocks::default();
@@ -339,6 +344,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 challenges = challenge_tables(fs, &text);
                 reward_rotations = reward_rotation_tables(fs, &text);
                 crafting = Some(crafting_tables(fs, &text));
+                unit_tooltips = unit_tooltip_tables(fs, creature2.as_ref(), &text);
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
                 costume_tables = costume_table_rows(fs, &text);
@@ -492,6 +498,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_tutorial_anchors(fs.map(tutorial_anchors).unwrap_or_default())
             .with_tutorials(tutorials)
             .with_hazards(hazards)
+            .with_unit_tooltip_tables(unit_tooltips)
             .with_shortcut_sets(fs.map(shortcut_sets).unwrap_or_default())
             .with_taxi_nodes(taxi_nodes)
             .with_generic_unlocks(generic_unlocks)
@@ -2027,6 +2034,80 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
     out
 }
 
+/// The instance portals and the harvestables among the creatures (`openstar_lua::unit_tooltip`).
+fn unit_tooltip_tables(
+    fs: &FileSystem,
+    creature2: Option<&Tbl>,
+    text: &dyn Fn(u32) -> String,
+) -> openstar_lua::unit_tooltip::UnitTooltipTables {
+    use openstar_lua::unit_tooltip::{HarvestRequirement, InstancePortalRow, UnitTooltipTables};
+    let mut out = UnitTooltipTables::default();
+    let Some(c) = creature2 else { return out };
+    let names = ["ID", "instancePortalId", "tradeskillHarvestingInfoId"];
+    let Some([id, portal, harvest]) = columns(c, CREATURE2, names) else { return out };
+
+    let mut portals = HashMap::new();
+    if let Some(t) = table(fs, INSTANCE_PORTAL) {
+        let names = ["ID", "minLevel", "maxLevel", "expectedCompletionTime"];
+        if let Some([id, min, max, time]) = columns(&t, INSTANCE_PORTAL, names) {
+            let row = |r| InstancePortalRow {
+                min_level: t.u32(r, min),
+                max_level: t.u32(r, max),
+                completion_time: t.u32(r, time),
+            };
+            portals = (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect();
+        }
+    }
+    let pairs = |path: &str, value: &str| -> HashMap<u32, u32> {
+        table(fs, path)
+            .and_then(|t| {
+                let [id, value] = columns(&t, path, ["ID", value])?;
+                Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, value))).collect())
+            })
+            .unwrap_or_default()
+    };
+    let infos = pairs(TRADESKILL_HARVESTING_INFO, "tradeSkillTierId");
+    let skills = pairs(TRADESKILL_TIER, "tradeSkillId");
+    let tiers = pairs(TRADESKILL_TIER, "tier");
+    let skill_names = pairs(TRADESKILL, "localizedTextIdName");
+    for r in 0..c.row_count {
+        let creature = c.u32(r, id);
+        if let Some(&row) = portals.get(&c.u32(r, portal)) {
+            out.portals.insert(creature, row);
+        }
+        if let Some(tier) = infos.get(&c.u32(r, harvest)) {
+            let name = skills.get(tier).and_then(|s| skill_names.get(s)).copied().unwrap_or(0);
+            let required =
+                HarvestRequirement { tradeskill: text(name), tier: tiers.get(tier).copied().unwrap_or(0) };
+            out.harvests.insert(creature, required);
+        }
+    }
+    out
+}
+
+/// `ItemStat.tbl`'s rows: `itemStatTypeEnum00..04` and `itemStatData00..04` by `ID`.
+fn item_stats(fs: &FileSystem) -> HashMap<u32, ([u32; 5], [u32; 5])> {
+    table(fs, ITEM_STAT)
+        .and_then(|t| {
+            let [id] = columns(&t, ITEM_STAT, ["ID"])?;
+            let types = numbered_columns::<5>(&t, ITEM_STAT, "itemStatTypeEnum")?;
+            let data = numbered_columns::<5>(&t, ITEM_STAT, "itemStatData")?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), (types.map(|c| t.u32(r, c)), data.map(|c| t.u32(r, c))))).collect())
+        })
+        .unwrap_or_default()
+}
+
+/// `ItemBudget.tbl`'s rows: `budget00..04` by `ID`.
+fn item_budgets(fs: &FileSystem) -> HashMap<u32, [f32; 5]> {
+    table(fs, ITEM_BUDGET)
+        .and_then(|t| {
+            let [id] = columns(&t, ITEM_BUDGET, ["ID"])?;
+            let budget = numbered_columns::<5>(&t, ITEM_BUDGET, "budget")?;
+            Some((0..t.row_count).map(|r| (t.u32(r, id), budget.map(|c| t.f32(r, c)))).collect())
+        })
+        .unwrap_or_default()
+}
+
 /// The rune items (`Item2.tbl` family 33) with their set from `ItemRuneInstance.tbl` and their element mask from
 /// `ItemStat.tbl`, `ItemBudget.tbl` and `UnitProperty2.tbl` (`FUN_14040e460`), `ItemSet.tbl`, `ItemSetBonus.tbl`,
 /// `UnitProperty2.tbl` and `ItemSlot.tbl` in table order (`openstar_lua::runecrafting`).
@@ -2096,24 +2177,7 @@ fn rune_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::r
             Some((0..t.row_count).map(|r| (t.u32(r, id), (t.u32(r, set), t.u32(r, power)))).collect())
         })
         .unwrap_or_default();
-    let stats: HashMap<u32, ([u32; 5], [u32; 5])> = table(fs, ITEM_STAT)
-        .and_then(|t| {
-            let types: [String; 5] = std::array::from_fn(|i| format!("itemStatTypeEnum{i:02}"));
-            let data: [String; 5] = std::array::from_fn(|i| format!("itemStatData{i:02}"));
-            let [id] = columns(&t, ITEM_STAT, ["ID"])?;
-            let types = columns(&t, ITEM_STAT, types.each_ref().map(String::as_str))?;
-            let data = columns(&t, ITEM_STAT, data.each_ref().map(String::as_str))?;
-            Some((0..t.row_count).map(|r| (t.u32(r, id), (types.map(|c| t.u32(r, c)), data.map(|c| t.u32(r, c))))).collect())
-        })
-        .unwrap_or_default();
-    let budgets: HashMap<u32, [f32; 5]> = table(fs, ITEM_BUDGET)
-        .and_then(|t| {
-            let names: [String; 5] = std::array::from_fn(|i| format!("budget{i:02}"));
-            let [id] = columns(&t, ITEM_BUDGET, ["ID"])?;
-            let budget = columns(&t, ITEM_BUDGET, names.each_ref().map(String::as_str))?;
-            Some((0..t.row_count).map(|r| (t.u32(r, id), budget.map(|c| t.f32(r, c)))).collect())
-        })
-        .unwrap_or_default();
+    let (stats, budgets) = (item_stats(fs), item_budgets(fs));
     let property = |id: u32| out.properties.iter().find(|p| p.id == id).map(|p| (p.flags, p.group_mask));
     let mut runes = HashMap::new();
     if let Some(t) = table(fs, ITEM2) {
@@ -3881,6 +3945,7 @@ fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
     let multiplier = t.column_index("vendorMultiplier");
     // Item2Type's `Item2CategoryId`, Item2Category's `item2FamilyId`.
     let parent = t.column_index("Item2CategoryId").or_else(|| t.column_index("item2FamilyId"));
+    let armor = t.column_index("armorModifier");
     (0..t.row_count)
         .map(|r| {
             let row = ItemKindRow {
@@ -3890,6 +3955,7 @@ fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
                 proficiency: proficiency.map_or(0, |c| t.u32(r, c)),
                 vendor_multiplier: multiplier.map_or(1.0, |c| t.f32(r, c)),
                 parent: parent.map_or(0, |c| t.u32(r, c)),
+                armor_modifier: armor.map_or(0.0, |c| t.f32(r, c)),
             };
             (t.u32(r, id), row)
         })
@@ -3931,6 +3997,14 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "tradeskillAdditiveId",
         "tradeskillCatalystId",
         "housingDecorInfoId",
+        "itemStatId",
+        "itemBudgetId",
+        "supportPowerPercentage",
+        "localizedTextIdTooltip",
+        "currencyTypeId0",
+        "currencyTypeId1",
+        "currencyAmount0",
+        "currencyAmount1",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     (0..t.row_count)
@@ -3964,6 +4038,12 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             tradeskill_additive: t.u32(r, c[28]),
             tradeskill_catalyst: t.u32(r, c[29]),
             housing_decor: t.u32(r, c[30]),
+            stat: t.u32(r, c[31]),
+            budget: t.u32(r, c[32]),
+            support_power: t.f32(r, c[33]),
+            tooltip_text: t.u32(r, c[34]),
+            buy_currency: [t.u32(r, c[35]), t.u32(r, c[36])],
+            buy_amount: [t.u32(r, c[37]), t.u32(r, c[38])],
         })
         .collect()
 }
@@ -4006,11 +4086,40 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
         if let Some([id, text]) = columns(&t, UNIT_PROPERTY, ["ID", "localizedTextId"]) {
             data.properties = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, text))).collect();
         }
+        let cols = ["ID", "valuePerPoint", "flags", "equippedSlotFlags"];
+        if let Some([id, value, flags, slots]) = columns(&t, UNIT_PROPERTY, cols) {
+            let row = |r| openstar_lua::openstar_rules::item::StatProperty {
+                value_per_point: t.f32(r, value),
+                flags: t.u32(r, flags),
+                slot_flags: t.u32(r, slots),
+            };
+            data.stat_properties = (0..t.row_count).map(|r| (t.u32(r, id), row(r))).collect();
+        }
     }
     data.slot_weights = slot_weights;
     if let Some(t) = table(fs, ITEM_PROFICIENCY) {
-        if let Some([id, mask]) = columns(&t, ITEM_PROFICIENCY, ["ID", "bitMask"]) {
+        if let Some([id, mask, text]) = columns(&t, ITEM_PROFICIENCY, ["ID", "bitMask", "localizedTextIdString"]) {
             data.proficiencies = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, mask))).collect();
+            data.proficiency_texts = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, text))).collect();
+        }
+    }
+    data.stats = item_stats(fs);
+    data.budgets = item_budgets(fs);
+    if let Some(t) = table(fs, FACTION2) {
+        if let Some([id, text]) = columns(&t, FACTION2, ["ID", "localizedTextIdName"]) {
+            data.faction_texts = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, text))).collect();
+        }
+    }
+    if let Some(t) = table(fs, SALVAGE) {
+        if let Some([kind, level]) = columns(&t, SALVAGE, ["item2TypeId", "level"]) {
+            for r in 0..t.row_count {
+                data.salvage.entry(t.u32(r, kind)).or_default().push(t.u32(r, level));
+            }
+        }
+    }
+    if let Some(t) = table(fs, SALVAGE_EXCEPTION) {
+        if let Some([item, flags]) = columns(&t, SALVAGE_EXCEPTION, ["item2Id", "flags"]) {
+            data.salvage_exceptions = (0..t.row_count).map(|r| (t.u32(r, item), t.u32(r, flags))).collect();
         }
     }
     if let Some(t) = table(fs, VIRTUAL_ITEM) {
@@ -4046,12 +4155,14 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
         }
     }
     if let Some(t) = table(fs, ITEM_RUNE_INSTANCE) {
+        let types = numbered_columns::<8>(&t, ITEM_RUNE_INSTANCE, "definedSocketType");
         if let Some([id, count, max]) = columns(&t, ITEM_RUNE_INSTANCE, ["ID", "definedSocketCount", "socketCountMax"]) {
             data.rune_instances = (0..t.row_count)
                 .map(|r| {
                     let row = openstar_lua::item::RuneInstanceRow {
                         defined_socket_count: t.u32(r, count),
                         socket_count_max: t.u32(r, max),
+                        defined_socket_types: types.map_or([0; 8], |cols| cols.map(|c| t.u32(r, c))),
                     };
                     (t.u32(r, id), row)
                 })
@@ -4059,12 +4170,14 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
         }
     }
     if let Some(t) = table(fs, ITEM_SPECIAL) {
-        if let Some([id, equip, activate]) = columns(&t, ITEM_SPECIAL, ["ID", "spell4IdOnEquip", "spell4IdOnActivate"]) {
+        let cols = ["ID", "spell4IdOnEquip", "spell4IdOnActivate", "prerequisiteIdGeneric00"];
+        if let Some([id, equip, activate, prerequisite]) = columns(&t, ITEM_SPECIAL, cols) {
             data.specials = (0..t.row_count)
                 .map(|r| {
                     let row = openstar_lua::item::ItemSpecialRow {
                         spell_on_activate: t.u32(r, activate),
                         spell_on_equip: t.u32(r, equip),
+                        prerequisite: t.u32(r, prerequisite),
                     };
                     (t.u32(r, id), row)
                 })

@@ -559,6 +559,20 @@ impl XmlDoc {
     fn text(&self) -> String {
         self.lines.borrow().join("\n")
     }
+
+    /// `AddLine`.
+    pub(crate) fn add_line(&self, text: &str) {
+        self.lines.borrow_mut().push(text.to_owned());
+    }
+
+    /// `AppendText`: onto the last line, or a first one.
+    pub(crate) fn append_text(&self, text: &str) {
+        let mut lines = self.lines.borrow_mut();
+        match lines.last_mut() {
+            Some(line) => line.push_str(text),
+            None => lines.push(text.to_owned()),
+        }
+    }
 }
 
 fn node_table(lua: &Lua, node: &FormNode, tag: &str) -> mlua::Result<Table> {
@@ -615,15 +629,11 @@ impl UserData for XmlDoc {
         });
         m.add_method("ToString", |_, this, ()| Ok(this.text()));
         m.add_method("AddLine", |_, this, (text, _rest): (Option<String>, Variadic<Value>)| {
-            this.lines.borrow_mut().push(text.unwrap_or_default());
+            this.add_line(&text.unwrap_or_default());
             Ok(())
         });
         m.add_method("AppendText", |_, this, (text, _rest): (Option<String>, Variadic<Value>)| {
-            let mut lines = this.lines.borrow_mut();
-            match lines.last_mut() {
-                Some(l) => l.push_str(&text.unwrap_or_default()),
-                None => lines.push(text.unwrap_or_default()),
-            }
+            this.append_text(&text.unwrap_or_default());
             Ok(())
         });
         for name in [
