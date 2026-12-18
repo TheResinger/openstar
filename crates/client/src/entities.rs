@@ -37,7 +37,7 @@
 //! offsets; each unit's own animation (every unit of a model or appearance plays its idle loop together); and the
 //! AOI fade.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -269,6 +269,16 @@ struct Entity {
     state: Option<u32>,
     moving_to: Vec3,
     track_velocity: Vec3,
+    /// State, move and rotation commands waiting for their time on the client's clock, oldest first.
+    pending: VecDeque<(u32, Change)>,
+}
+
+/// A command that takes effect at its time (the client keeps each on its own channel's track).
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    State(u32),
+    Move(Vec3),
+    Yaw(f32),
 }
 
 /// Assembles costumes off the render thread: appearances in, `(key, costume)` out.
@@ -367,8 +377,16 @@ impl Entities {
     fn tick_at(&mut self, now: u32) {
         let dt = now.wrapping_sub(self.ticked) as i32 as f32 * 0.001;
         self.ticked = now;
-        for e in self.units.values_mut() {
+        let shown = log::log_enabled!(target: "entities::shown", log::Level::Debug);
+        for (unit, e) in self.units.iter_mut() {
+            let before = e.position;
             e.advance(now, dt.max(0.0));
+            if let (true, Some(b), Some(p)) = (shown, before, e.position) {
+                if b != p {
+                    log::debug!(target: "entities::shown", "unit {unit} now {now} at ({:.2},{:.2},{:.2}) step {:.3}",
+                        p.x, p.y, p.z, (p - b).length());
+                }
+            }
         }
     }
 
@@ -387,6 +405,20 @@ impl Entities {
                         e.clock.reset();
                     }
                     e.clock.sample(c.time, now);
+                    if log::log_enabled!(target: "entities::commands", log::Level::Debug) {
+                        let parts: Vec<String> = c.commands.iter().map(|cmd| match &cmd.body {
+                            EntityCommandBody::SetTime(t) => {
+                                let at = e.clock.to_client(t.value).map(|v| v.wrapping_sub(now) as i32);
+                                format!("time {} ({at:?} ms from now)", t.value)
+                            }
+                            EntityCommandBody::SetPosition(p) => format!("pos ({:.2},{:.2},{:.2}) b{}", p.x, p.y, p.z, p.blend as u8),
+                            EntityCommandBody::SetState(v) => format!("state {:#x}", v.value),
+                            EntityCommandBody::SetMove(m) => format!("move ({:.1},{:.1})", m.value.x.to_f32(), m.value.z.to_f32()),
+                            b => b.name().to_string(),
+                        }).collect();
+                        log::debug!(target: "entities::commands", "unit {} t {} now {now} reset {}: {}",
+                            c.unit_id, c.time, c.reset_commands as u8, parts.join(", "));
+                    }
                     e.apply(&c.commands, now);
                 }
             }
@@ -412,10 +444,16 @@ impl Entities {
                     ..Default::default()
                 };
                 e.set_visuals(&r.entries_b8);
-                // `FUN_1404586e0`: the spawn's server time seeds the clock.
+                // `FUN_1404586e0`: the spawn's server time seeds the clock, the spawn's commands are applied, and
+                // `unit_flags_80 & 2` then empties the clock, so the first 0x0638 starts it afresh.
                 let now = self.now_ms();
                 e.clock.sample(r.unknown_90, now);
                 e.apply(&r.entries_98, now);
+                if r.unit_flags_80 & 0x2 != 0 {
+                    e.clock.reset();
+                }
+                log::debug!(target: "entities::commands", "unit {} registered: flags {:#x}, spawn time {}, now {now}",
+                    r.unit_id, r.unit_flags_80, r.unknown_90);
                 self.units.insert(r.unit_id, e);
             }
             AnyMessage::UnitModelUpdate(u) => {
@@ -570,22 +608,39 @@ impl Entity {
             match &c.body {
                 EntityCommandBody::SetTime(t) => time = self.clock.to_client(t.value).unwrap_or(now),
                 EntityCommandBody::SetPosition(p) => self.track.set(time, Vec3::new(p.x, p.y, p.z), p.blend),
-                EntityCommandBody::SetState(v) => self.state = Some(v.value),
+                EntityCommandBody::SetState(v) => self.pending.push_back((time, Change::State(v.value))),
                 EntityCommandBody::SetMove(m) => {
-                    self.moving_to = Vec3::new(m.value.x.to_f32(), m.value.y.to_f32(), m.value.z.to_f32());
+                    let to = Vec3::new(m.value.x.to_f32(), m.value.y.to_f32(), m.value.z.to_f32());
+                    self.pending.push_back((time, Change::Move(to)));
                 }
                 EntityCommandBody::SetRotation(r) => {
-                    self.yaw_target = r.x;
                     // PROVISIONAL: an unblended rotation turns the unit at once, as a new position track does.
                     if !r.blend || self.position.is_none() {
                         self.yaw = r.x;
                     }
+                    self.pending.push_back((time, Change::Yaw(r.x)));
                 }
                 _ => {}
             }
         }
         if self.position.is_none() && self.track.is_set() {
             self.position = Some(self.track.eval(now));
+        }
+        self.take_due(now);
+    }
+
+    /// Apply the pending changes whose time has come.
+    fn take_due(&mut self, now: u32) {
+        while let Some(&(time, change)) = self.pending.front() {
+            if (now.wrapping_sub(time) as i32) < 0 {
+                break;
+            }
+            self.pending.pop_front();
+            match change {
+                Change::State(state) => self.state = Some(state),
+                Change::Move(to) => self.moving_to = to,
+                Change::Yaw(yaw) => self.yaw_target = yaw,
+            }
         }
     }
 
@@ -621,6 +676,7 @@ impl Entity {
 
     /// Move along the track to client time `now`, `dt` seconds after the last frame.
     fn advance(&mut self, now: u32, dt: f32) {
+        self.take_due(now);
         if self.track.is_set() {
             let next = self.track.eval(now);
             if let (Some(before), true) = (self.position, dt > 0.0) {

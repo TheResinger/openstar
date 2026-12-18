@@ -27,6 +27,11 @@ use std::collections::VecDeque;
 
 use glam::Vec3;
 
+/// Not the client's: a sample this far (ms) from where the fit puts it starts the fit afresh. The client trusts
+/// the server to keep 0x0262's spawn time and 0x0638's times on one clock; the test server sends its own clock in
+/// the first and relays the moving client's in the second, which would pin the fit to the spawn's pair forever.
+const CLOCK_RESYNC_MS: i32 = 10_000;
+
 /// `DAT_140c3a004`: a new clock pair is taken once the server time has moved on by half of it.
 const CLOCK_SPACING_MS: u32 = 125;
 /// The clock keeps this many pairs.
@@ -51,6 +56,10 @@ impl ClockFit {
 
     /// Pair a server time with the client time it arrived at.
     pub fn sample(&mut self, server: u32, client: u32) {
+        if self.to_client(server).is_some_and(|c| since(c, client).abs() > CLOCK_RESYNC_MS) {
+            log::debug!(target: "entities::commands", "clock: server time {server} is off the fit; starting afresh");
+            self.reset();
+        }
         let Some(&(last, _)) = self.pairs.back() else {
             self.pairs.push_back((server, client));
             self.slope = 1.0;
@@ -184,6 +193,11 @@ mod tests {
         assert_eq!(fit.to_client(50_000 + 2_000), Some(3_000));
         // Pairs closer than half the spacing are not taken.
         let n = fit.pairs.len();
+        // A sample on another clock starts the fit afresh.
+        let mut other = fit.clone();
+        other.sample(3_000_000, 10_000);
+        assert_eq!(other.pairs.len(), 1);
+        assert_eq!(other.to_client(3_000_100), Some(10_100));
         fit.sample(50_000 + 9 * 125 + 10, 9_999);
         assert_eq!(fit.pairs.len(), n);
     }
