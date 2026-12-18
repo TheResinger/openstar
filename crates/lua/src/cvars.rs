@@ -562,9 +562,10 @@ mod tests {
         id.character = Some(("Aurin Female".into(), 5));
         assert_eq!(settings_file_name(Layer::Account, &id).as_deref(), Some("Account.1@test.com.ini"));
         assert_eq!(settings_file_name(Layer::Realm, &id).as_deref(), Some("Realm.1@test.com.OpenStar.ini"));
+        // Id 5 is `bbbbbbbbbbbbabbb`, as the real client's file for that character is named.
         assert_eq!(
             settings_file_name(Layer::Character, &id).as_deref(),
-            Some(format!("Character.1@test.com.OpenStar.Aurin Female.{}.ini", crate::saved_data::encode_id("0000000000000005")).as_str())
+            Some("Character.1@test.com.OpenStar.Aurin Female.bbbbbbbbbbbbabbb.ini")
         );
     }
 
@@ -573,7 +574,8 @@ mod tests {
         let mut v = ConsoleVars::builtin();
         assert!(v.set("camera.fovY", CVar::Number(500.0)));
         assert_eq!(v.get("camera.fovY"), Some(&CVar::Number(120.0)));
-        assert_eq!(v.load_ini(Layer::User, "video.framerateMax=5\r\nvideo.windowSize=2272,1447\r\nvideo.windowPos=-7,0\r\n"), 3);
+        let ini = "video.framerateMax=5\r\nvideo.windowSize=2272,1447\r\nvideo.windowPos=-7,0\r\n";
+        assert_eq!(v.load_ini(Layer::User, ini), 3);
         assert_eq!(v.get("video.framerateMax"), Some(&CVar::Number(15.0)));
         // Lua does not see the pairs; the host does.
         assert_eq!(v.get(WINDOW_SIZE), None);

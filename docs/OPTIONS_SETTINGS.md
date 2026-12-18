@@ -63,6 +63,20 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **PROVISIONAL.** The windowed rectangle is taken as the outer one, and the time the client writes it is not
   traced. The renderer's own mode enumeration and its order are not traced either.
 
+**Camera and turning (done in part, `crates/client/src/play.rs`'s `PlaySettings`).**
+- **Field of view.** `camera.fovY` is the world camera's vertical field of view in degrees. The client's camera turns
+  it into radians as it is made (`0x1405cfcb0`: `fovY * pi / 180`). The default is 50°, where the camera before used
+  a guessed 60°.
+- **Zoom.** `camera.distanceMax` is the farthest the camera zooms out.
+- **Mouse.** `camera.invertMouse` inverts the camera drag's vertical direction.
+- **Turning.** `player.turningSpeedKeyboard` and `player.turningSpeedMouse` scale keyboard turning and the camera
+  drag.
+- **Updates.** They are read as the world starts and again whenever one changes.
+- **PROVISIONAL.** The camera they act on is still our own. Its turn rate, drag rate and closest zoom are not the
+  client's, which are not traced.
+- **Not built.** `camera.shake`, `camera.lean`, `camera.reorient` and the `player.mouseLook*` modes need the
+  client's camera and mouse-look behaviour, which are not traced yet.
+
 The rest of the table is still to do:
 
 
@@ -99,8 +113,9 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
 1. **Plumbing and saving/loading** (section 1). Done: the Options screen's settings survive a restart and are shared
    with the real client.
 2. **Window and display.** Done (section 2).
-3. **Camera, movement and mouse look.** These are visible at once in the world, and the code they drive already
-   exists.
+3. **Camera, movement and mouse look.** Field of view, zoom, mouse inversion and turning speeds are done (section 2).
+   Shake, lean, reorient, the mouse-look modes and the movement options wait on tracing the client's camera and
+   mover.
 4. **Graphics quality settings** that map to features already built: view distance, fog, render scale, filtering
    and the post pass.
 5. **Sound and combat telegraphs**, as projects of their own. Wire their settings in as each system lands.

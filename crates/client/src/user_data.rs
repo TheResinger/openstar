@@ -413,7 +413,8 @@ mod tests {
         use openstar_lua::CVar;
         let dir = std::env::temp_dir().join(format!("openstar-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("Account.1@test.com.ini"), "login.realm=OpenStar\r\nspell.telegraphColorSet=2\r\n").unwrap();
+        let account = "login.realm=OpenStar\r\nspell.telegraphColorSet=2\r\n";
+        std::fs::write(dir.join("Account.1@test.com.ini"), account).unwrap();
         std::fs::write(dir.join("Character.1@test.com.OpenStar.Aurin Female.bbbbbbbbbbbbabbb.ini"), "hud.xpBarDisplay=3\r\n")
             .unwrap();
         let cvars = openstar_lua::new_console_variables();

@@ -271,7 +271,8 @@ mod tests {
         cvars.borrow_mut().set(EXCLUSIVE, CVar::Bool(true));
         cvars.borrow_mut().set(EXCLUSIVE_DISPLAY_MODE, CVar::Vector([2560.0, 1440.0, 144.0]));
         assert_eq!(VideoSettings::read(&cvars).mode, WindowMode::Exclusive(2560, 1440, 144));
-        cvars.borrow_mut().load_ini(openstar_lua::cvars::Layer::User, "video.windowSize=2272,1447\r\nvideo.windowPos=-7,0\r\n");
+        let ini = "video.windowSize=2272,1447\r\nvideo.windowPos=-7,0\r\n";
+        cvars.borrow_mut().load_ini(openstar_lua::cvars::Layer::User, ini);
         let s = VideoSettings::read(&cvars);
         assert_eq!((s.window_size, s.window_pos), (Some((2272, 1447)), Some((-7, 0))));
     }

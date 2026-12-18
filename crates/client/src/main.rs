@@ -292,7 +292,9 @@ impl App {
             def.loading_screen(),
             def.screen_model_path.as_deref().unwrap_or("-"),
         ));
-        self.world = Some(play::WorldSession::new(fs, def, position, yaw, offline));
+        let mut session = play::WorldSession::new(fs, def, position, yaw, offline);
+        session.settings = play::PlaySettings::read(self.lua.cvars());
+        self.world = Some(session);
         self.enter_scene_world();
     }
 
@@ -474,6 +476,12 @@ impl App {
             self.lua.fire_unit_events();
             let session = self.game.as_ref().map(|g| g.info.save_identity()).unwrap_or_default();
             let changed = self.lua.follow_settings(&session);
+            // The camera and turning settings (`play::PlaySettings`).
+            if changed.iter().any(|c| play::PlaySettings::affected_by(c)) {
+                if let Some(session) = self.world.as_mut() {
+                    session.settings = play::PlaySettings::read(self.lua.cvars());
+                }
+            }
             if let Some(video) = self.video.as_mut() {
                 if video.on_changed(&changed, self.lua.cvars(), window) {
                     gfx.set_vsync(video.settings.vsync);
