@@ -1443,7 +1443,9 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, res: &UiResources, ti
     w.attrs = Arc::new(node.attrs.clone());
 
     match class {
-        "Button" => {
+        // PROVISIONAL: the `ActionConfirmButton` is taken as a push button (its forms give it `Base` and
+        // `ButtonType` like one); its click runs its action (`openstar-lua`'s `confirm`).
+        "Button" | "ActionConfirmButton" => {
             let tc = |k: &str| color(k);
             w.button = Some(ButtonData {
                 base: button_base(node, res),

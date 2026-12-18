@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::keybinding::{is_key_bindable, InputAction, InputActionCategory, KeyBindings, KeyTexts};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, CharacterInitialize, InputKeySet, InputKeySetRequest, RegisterUnitKind20, RegisterUnitKindBody,
+    AnyMessage, CharacterInitialize, InputKeySetRequest, KeyBindingSetData, RegisterUnitKind20, RegisterUnitKindBody,
     RegisterWorldUnit, SetCurrentInputKeySet,
 };
 use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
@@ -51,7 +51,7 @@ fn request(owner_id: u64) -> ClientRequest {
 }
 
 fn delivered(owner_id: u64) -> AnyMessage {
-    AnyMessage::InputKeySet(InputKeySet { binding_count: 0, owner_id })
+    AnyMessage::KeyBindingSetData(KeyBindingSetData { entries: Vec::new(), key_set_owner_id: owner_id })
 }
 
 #[test]
@@ -146,4 +146,21 @@ fn pause_game_action_input_takes_the_argument_s_truth() {
     assert!(!units.game_action_input_paused());
     eval(&rt, "GameLib.PauseGameActionInput(0)");
     assert!(units.game_action_input_paused());
+}
+
+#[test]
+fn the_stun_breakout_actions_have_their_own_lookup_group() {
+    let mut b = KeyBindings::from_input_map(MAP, KeyTexts::default()).unwrap();
+    b.list = vec![
+        InputAction { id: 5, name: "Interact".into(), category: 2, ..Default::default() },
+        InputAction { id: 200, name: "StunBreakoutUp".into(), category: 3, ..Default::default() },
+    ];
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_key_bindings(b));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    assert_eq!(
+        eval(&rt, "require 'GameLib' local t = GameLib.GetKeyBindings() return t[1].iInputKeyLookupGroup, t[2].iInputKeyLookupGroup"),
+        "MultiValue([Integer(0), Integer(1)])"
+    );
 }

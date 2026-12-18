@@ -30,11 +30,15 @@
 //! PROVISIONAL: keys the client names through `GetKeyNameTextW` follow the player's keyboard layout; Openstar gives
 //! the US layout's names. `Order` is taken as the slot index, and `MetaKeys` as `CTRL` / `ALT` / `SHIFT` words
 //! (only `CTRL` and `ALT` occur in the data). Every keyset starts from the base map (`FUN_1404db630` loads only
-//! `InputMap_Base.xml`); the server's 0x056F bindings are not laid over it (the generated 0x056F codec does not
-//! decode its entries yet), nor is a copy of the map in the user's folder read.
+//! `InputMap_Base.xml`), with the server's 0x056F entries for the account's and the character's keysets laid over
+//! it; a copy of the map in the user's folder is not read.
+//!
+//! Saving (`spec/rules/key-bindings.md` §5): the `SaveKeyBinding` confirm button (`crate::confirm`) hands its
+//! records to [`Units::save_key_bindings`] (`FUN_1405212e0`), which applies them to the active list and sends the
+//! keyset back as 0x056F (`FUN_1404db030`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use mlua::{Lua, Table};
 
@@ -181,7 +185,10 @@ pub struct InputActionCategory {
 /// keyset state.
 #[derive(Debug, Clone, Default)]
 pub struct KeyBindings {
-    actions: HashMap<String, Vec<Key>>,
+    /// The base map's slots by action name (lower case): the defaults (`vtable+0x148(i)`, list 0 at load).
+    base: HashMap<String, Vec<Key>>,
+    /// The active list: the current keyset's slots by action name (lower case).
+    active: RefCell<HashMap<String, Vec<Key>>>,
     texts: KeyTexts,
     /// `InputAction.tbl` in table order.
     pub list: Vec<InputAction>,
@@ -189,14 +196,61 @@ pub struct KeyBindings {
     pub categories: Vec<InputActionCategory>,
     /// World `+0x7590`, the current keyset; `None` until 0x025E CharacterInitialize or `SetCurrInputKeySet` sets it.
     current: Cell<Option<i32>>,
-    /// The owners (0 the account, else a character id) of the keysets 0x056F has delivered (world `+0x7920`).
-    delivered: RefCell<HashSet<u64>>,
+    /// The keysets 0x056F has delivered or the client has saved, by owner (0 the account, else a character id):
+    /// world `+0x7920`, each the actions whose first three slots differ from the base map.
+    cache: RefCell<HashMap<u64, Vec<SavedBinding>>>,
     /// The manager's `+0x5c`, set by `PauseGameActionInput`.
     pub(crate) paused: Cell<bool>,
     /// Each slot's event type and context condition, by action name (lower case) like `actions`.
     pub(crate) slot_info: HashMap<String, Vec<SlotInfo>>,
     /// The manager's key and action state (`spec/rules/key-bindings.md` §6).
     pub(crate) input: RefCell<crate::input_dispatch::InputState>,
+}
+
+/// The slots a keyset keeps for one action: a 0x056F `KeyBindingEntry` (slots 0..2 of the action's `+0x9c`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SavedBinding {
+    /// The `InputAction.tbl` `ID`.
+    pub action_id: u32,
+    pub keys: [Key; SAVED_SLOTS],
+}
+
+/// The slots a keyset, the 0x056F entries and `SetActionData`'s records carry (`arInputs[1..3]`).
+pub const SAVED_SLOTS: usize = 3;
+
+impl SavedBinding {
+    /// A 0x056F entry.
+    pub fn from_wire(e: &openstar_wire::KeyBindingEntry) -> SavedBinding {
+        let key = |device, code, modifiers| Key { device, code, modifiers };
+        SavedBinding {
+            action_id: e.action_id as u32,
+            keys: [
+                key(e.slot0_device, e.slot0_code, e.slot0_modifiers),
+                key(e.slot1_device, e.slot1_code, e.slot1_modifiers),
+                key(e.slot2_device, e.slot2_code, e.slot2_modifiers),
+            ],
+        }
+    }
+
+    /// The 0x056F entry (`FUN_1404db030`; the three words after the slots are left 0, PROVISIONAL).
+    pub fn to_wire(&self) -> openstar_wire::KeyBindingEntry {
+        let [a, b, c] = self.keys;
+        openstar_wire::KeyBindingEntry {
+            action_id: self.action_id as u16,
+            slot0_device: a.device,
+            slot1_device: b.device,
+            slot2_device: c.device,
+            slot0_code: a.code,
+            slot1_code: b.code,
+            slot2_code: c.code,
+            slot0_modifiers: a.modifiers,
+            slot1_modifiers: b.modifiers,
+            slot2_modifiers: c.modifiers,
+            reserved_28: 0,
+            reserved_2c: 0,
+            reserved_30: 0,
+        }
+    }
 }
 
 /// What a binding slot reacts to besides its key: `EventType`, and the context mask and value it needs
@@ -288,12 +342,46 @@ impl KeyBindings {
             actions.insert(name.to_lowercase(), slots);
             slot_info.insert(name.to_lowercase(), infos);
         }
-        Ok(KeyBindings { actions, texts, slot_info, ..Default::default() })
+        Ok(KeyBindings { active: RefCell::new(actions.clone()), base: actions, texts, slot_info, ..Default::default() })
     }
 
-    /// Slot `slot` of the action named `name`, if the action exists (a missing slot is unbound).
+    /// Slot `slot` of the action named `name` in the active list, if the action exists (a missing slot is unbound).
     pub fn key(&self, name: &str, slot: usize) -> Option<Key> {
-        self.actions.get(&name.to_lowercase()).map(|s| s.get(slot).copied().unwrap_or_default())
+        slot_of(&self.active.borrow(), name, slot)
+    }
+
+    /// Slot `slot` of the action named `name` in the base map (its default).
+    pub fn default_key(&self, name: &str, slot: usize) -> Option<Key> {
+        slot_of(&self.base, name, slot)
+    }
+
+    /// The base map with a keyset's saved slots laid over it (`FUN_1404db630`; PROVISIONAL: the entry for an
+    /// action the base map does not bind adds it).
+    fn layered(&self, saved: &[SavedBinding]) -> HashMap<String, Vec<Key>> {
+        let mut map = self.base.clone();
+        for s in saved {
+            let Some(a) = self.action_by_id(s.action_id) else { continue };
+            let slots = map.entry(a.name.to_lowercase()).or_default();
+            if slots.len() < SAVED_SLOTS {
+                slots.resize(SAVED_SLOTS, Key::default());
+            }
+            slots[..SAVED_SLOTS].copy_from_slice(&s.keys);
+        }
+        map
+    }
+
+    /// The first three slots of every action in the active list that differ from the base map, in action order
+    /// (`FUN_1404db030`: `vtable+0x148(i, 0)` against the defaults).
+    fn changed_from_base(&self) -> Vec<SavedBinding> {
+        let mut out = Vec::new();
+        for a in &self.list {
+            let keys: [Key; SAVED_SLOTS] = std::array::from_fn(|i| self.key(&a.name, i).unwrap_or_default());
+            let base: [Key; SAVED_SLOTS] = std::array::from_fn(|i| self.default_key(&a.name, i).unwrap_or_default());
+            if keys != base {
+                out.push(SavedBinding { action_id: a.id, keys });
+            }
+        }
+        out
     }
 
     /// `GetKeyBinding(name)`: slot 0 named short, or "Error !" for an unknown action.
@@ -400,21 +488,32 @@ impl Units {
         }
     }
 
-    /// `FUN_1404db630` (+ `FUN_1404d7330` with `param_3 = 1`): loads `key_set` and says whether it is complete.
-    /// The stock keysets are the base map; the account's and the character's are complete once 0x056F has
-    /// delivered them, and otherwise 0x0570 asks for them (on every miss, as the client does) and the answer is
-    /// false. PROVISIONAL: with the character's id not yet known the character's keyset is reported incomplete
-    /// without a request.
-    pub(crate) fn load_key_set(&self, key_set: i32) -> bool {
+    /// `FUN_1404db630` (+ `FUN_1404d7330` with `param_3 = 1`): `key_set`'s bindings, or `None` while it is
+    /// incomplete. The stock keysets are the base map; the account's and the character's are the base map with
+    /// the bindings 0x056F delivered (or the client saved) for their owner laid over it, and while the server has
+    /// sent none 0x0570 asks for them (on every miss, as the client does). PROVISIONAL: with the character's id not
+    /// yet known the character's keyset is reported incomplete without a request.
+    fn key_set_bindings(&self, key_set: i32) -> Option<HashMap<String, Vec<Key>>> {
+        let b = &self.key_bindings;
         if key_set != KEY_SET_ACCOUNT && key_set != KEY_SET_CHARACTER {
-            return true;
+            return Some(b.base.clone());
         }
-        let Some(owner_id) = self.key_set_owner(key_set) else { return false };
-        if self.key_bindings.delivered.borrow().contains(&owner_id) {
-            return true;
+        let owner_id = self.key_set_owner(key_set)?;
+        if let Some(saved) = b.cache.borrow().get(&owner_id) {
+            return Some(b.layered(saved));
         }
         self.push_request(ClientRequest::KeySetRequest(openstar_wire::InputKeySetRequest { owner_id }));
-        false
+        None
+    }
+
+    /// Loads `key_set` into the active list and says whether it was complete. PROVISIONAL: an incomplete keyset
+    /// leaves the base map active until 0x056F delivers it.
+    pub(crate) fn load_key_set(&self, key_set: i32) -> bool {
+        let map = self.key_set_bindings(key_set);
+        let complete = map.is_some();
+        *self.key_bindings.active.borrow_mut() = map.unwrap_or_else(|| self.key_bindings.base.clone());
+        self.key_bindings.input.borrow_mut().bindings_changed();
+        complete
     }
 
     /// 0x025E CharacterInitialize `+0xd0` (`0x1403b6365`): kept if it is 3 or 4, else 3, and that keyset loaded
@@ -428,23 +527,104 @@ impl Units {
         self.load_key_set(key_set);
     }
 
+    /// The owner of the current keyset, if it is the account's or the character's.
+    fn current_owner(&self) -> Option<u64> {
+        let current = self.input_key_set();
+        match current {
+            KEY_SET_ACCOUNT | KEY_SET_CHARACTER => self.key_set_owner(current),
+            _ => None,
+        }
+    }
+
     /// 0x056F (`FUN_1404d7090`): caches the keyset under its owner (`FUN_1404d7130`) and, if it is the current
     /// keyset's (3 with owner 0, 4 with the character's id), reloads it and fires `KeyBindingUpdated`.
-    /// PROVISIONAL: the generated codec reads no entries, so a message with entries is not understood and is
-    /// dropped.
-    pub(crate) fn key_set_delivered(&self, m: &openstar_wire::InputKeySet) {
-        if m.binding_count != 0 {
-            log::warn!("0x056F: {} key binding entries, which are not decoded yet; ignored", m.binding_count);
-            return;
-        }
-        self.key_bindings.delivered.borrow_mut().insert(m.owner_id);
-        let current = self.input_key_set();
-        if (current == KEY_SET_ACCOUNT || current == KEY_SET_CHARACTER)
-            && self.key_set_owner(current) == Some(m.owner_id)
-        {
+    pub(crate) fn key_set_delivered(&self, m: &openstar_wire::KeyBindingSetData) {
+        let saved = m.entries.iter().map(SavedBinding::from_wire).collect();
+        self.key_bindings.cache.borrow_mut().insert(m.key_set_owner_id, saved);
+        if self.current_owner() == Some(m.key_set_owner_id) {
+            self.load_key_set(self.input_key_set());
             self.fire("KeyBindingUpdated", Vec::new());
         }
     }
+
+    /// The `SaveKeyBinding` confirm button's click (`FUN_1405212e0`) over the records `SetActionData` stored. Each
+    /// record's first three slots replace the action's in the active list, after any slot holding a key
+    /// `IsKeyBindable` refuses is unbound (device 0), except for action 33 and the actions of category 1;
+    /// `KeyBindingKeyChanged(strAction)` fires for each action whose slots changed. If any changed and the current
+    /// keyset is the account's or the character's, the keyset is sent (`FUN_1404db030`, see [`Self::send_key_set`]).
+    /// Returns whether any binding changed; the caller fires `KeyBindingSaved` on the button either way.
+    ///
+    /// PROVISIONAL: the client skips the whole save while `*(world + 0x78) + 0x2ac` is set, a flag not traced; it
+    /// is not modelled. The category it tests is the record's `+0x84`, which `SetActionData`'s reader
+    /// (`FUN_1406f4860`) does not fill; the action's own category is used.
+    pub fn save_key_bindings(&self, records: &[SavedBinding]) -> bool {
+        let b = &self.key_bindings;
+        let mut any = false;
+        for r in records {
+            let Some(a) = b.action_by_id(r.action_id) else {
+                log::warn!("SaveKeyBinding: no input action {}", r.action_id);
+                continue;
+            };
+            let mut keys = r.keys;
+            if a.category != 1 && a.id != 33 {
+                for k in &mut keys {
+                    if !is_key_bindable(k.code, k.modifiers as i32) {
+                        k.device = 0;
+                    }
+                }
+            }
+            let name = a.name.to_lowercase();
+            let changed = {
+                let mut active = b.active.borrow_mut();
+                let slots = active.entry(name).or_default();
+                if slots.len() < SAVED_SLOTS {
+                    slots.resize(SAVED_SLOTS, Key::default());
+                }
+                let changed = slots[..SAVED_SLOTS] != keys;
+                slots[..SAVED_SLOTS].copy_from_slice(&keys);
+                changed
+            };
+            if changed {
+                log::info!(target: "input", "key binding {}: {:?}", a.name, keys);
+                self.fire("KeyBindingKeyChanged", vec![crate::ui_event::EventArg::Str(a.name.clone())]);
+                any = true;
+            }
+        }
+        b.input.borrow_mut().bindings_changed();
+        if let Some(owner) = self.current_owner().filter(|_| any) {
+            self.send_key_set(owner);
+        }
+        any
+    }
+
+    /// `FUN_1404db030`: sends 0x056F with the active list's bindings that differ from the base map, plus the
+    /// owner's cached ones that no longer do (now as their defaults), so the server's copy follows; the cache
+    /// keeps the bindings sent. `owner` is 0 for the account's keyset, the character's id for the character's.
+    fn send_key_set(&self, owner: u64) {
+        let b = &self.key_bindings;
+        let mut entries = b.changed_from_base();
+        if let Some(cached) = b.cache.borrow().get(&owner) {
+            for c in cached {
+                if entries.iter().any(|e| e.action_id == c.action_id) {
+                    continue;
+                }
+                let Some(a) = b.action_by_id(c.action_id) else { continue };
+                let keys = std::array::from_fn(|i| b.key(&a.name, i).unwrap_or_default());
+                entries.push(SavedBinding { action_id: c.action_id, keys });
+            }
+        }
+        let wire = openstar_wire::KeyBindingSetData {
+            entries: entries.iter().map(SavedBinding::to_wire).collect(),
+            key_set_owner_id: owner,
+        };
+        b.cache.borrow_mut().insert(owner, entries);
+        self.push_request(ClientRequest::SaveKeySet(wire));
+    }
+}
+
+/// Slot `slot` of the action named `name` in `map`, if the action exists (a missing slot is unbound).
+fn slot_of(map: &HashMap<String, Vec<Key>>, name: &str, slot: usize) -> Option<Key> {
+    map.get(&name.to_lowercase()).map(|s| s.get(slot).copied().unwrap_or_default())
 }
 
 /// `IsKeyBindable(nCode, eModifier)` (`FUN_1406f5d00`): every key but Enter (28), the Shift, Ctrl and Alt keys
@@ -498,17 +678,18 @@ fn us_key_name(code: u32) -> Option<&'static str> {
 /// eModifier}`.
 ///
 /// PROVISIONAL: the list's order is not known (the manager keeps three, `+0x68` / `+0x78` / `+0x88`); the table's
-/// is used. `iInputKeyLookupGroup` (record `+0x98`) is not read from the data yet and is 0.
+/// is used. `iInputKeyLookupGroup` is the record's `+0x98`: 1 for the Stun Breakout actions 200..203, 0 for the rest
+/// (§6.2); the Keybind addon unbinds a duplicate key only within one group.
 fn get_key_bindings(lua: &Lua, _: mlua::MultiValue) -> mlua::Result<Table> {
     match units(lua) {
-        Some(u) => binding_list(lua, &u.key_bindings),
+        Some(u) => binding_list(lua, &u.key_bindings, &u.key_bindings.active.borrow()),
         None => lua.create_table(),
     }
 }
 
 /// `FUN_1406f5730`: the list `GetKeyBindings` and `GetInputKeySet` give. Every keyset is the base map here, so
 /// lists 0 and 2 hold the same bindings.
-fn binding_list(lua: &Lua, b: &KeyBindings) -> mlua::Result<Table> {
+fn binding_list(lua: &Lua, b: &KeyBindings, map: &HashMap<String, Vec<Key>>) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     for a in b.list.iter().filter(|a| a.category.wrapping_sub(1) & !8 != 0) {
         let t = lua.create_table()?;
@@ -517,10 +698,10 @@ fn binding_list(lua: &Lua, b: &KeyBindings) -> mlua::Result<Table> {
         t.set("idAction", a.id)?;
         t.set("idCategory", a.category)?;
         t.set("nDisplayIndex", a.display_index)?;
-        t.set("iInputKeyLookupGroup", 0)?;
+        t.set("iInputKeyLookupGroup", crate::input_dispatch::group_of(a.id))?;
         let inputs = lua.create_table()?;
         for slot in 0..BINDING_SLOTS {
-            let k = b.key(&a.name, slot).unwrap_or_default();
+            let k = slot_of(map, &a.name, slot).unwrap_or_default();
             let i = lua.create_table()?;
             i.set("eDevice", k.device)?;
             i.set("nCode", k.code)?;
@@ -624,10 +805,8 @@ fn add_key_set_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         "GetInputKeySet",
         lua.create_function(|lua, n: f64| {
             let Some(u) = units(lua) else { return Ok(mlua::MultiValue::new()) };
-            if !u.load_key_set(check_int(n)) {
-                return Ok(mlua::MultiValue::new());
-            }
-            Ok(mlua::MultiValue::from_iter([mlua::Value::Table(binding_list(lua, &u.key_bindings)?)]))
+            let Some(map) = u.key_set_bindings(check_int(n)) else { return Ok(mlua::MultiValue::new()) };
+            Ok(mlua::MultiValue::from_iter([mlua::Value::Table(binding_list(lua, &u.key_bindings, &map)?)]))
         })?,
     )?;
     t.set(

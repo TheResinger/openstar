@@ -10,7 +10,8 @@
 //! | `MouseButtonDown` | `eMouseButton, nX, nY, bDoubleClick` |
 //! | `MouseButtonUp` | `eMouseButton, nX, nY` |
 //! | `MouseEnter`, `MouseExit`, `MouseMove` | `nX, nY` |
-//! | `MouseWheel` | `nX, nY, fDelta` |
+//! | `MouseWheel` | `nX, nY, fDelta, eModifier` |
+//! | `WindowKeyDown` | `strKeyName, nCode, eModifier` (the focused window, [`WindowTree::window_key_down`]) |
 //! | `EditBoxChanged`, `EditBoxReturn` | `strText` |
 //! | `EditBoxTab`, `EditBoxEscape`, `WindowKeyEscape`, `WindowKeyReturn` | none |
 //! | `SliderBarChanging`, `SliderBarChanged` | `fNewValue, fOldValue` (stored if Changing allows it) |
@@ -35,6 +36,9 @@ pub enum MouseButton {
     Left = 0,
     Right = 1,
     Middle = 2,
+    /// `GameLib.CodeEnumInputMouse.Button4` / `Button5`.
+    Button4 = 3,
+    Button5 = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,11 +463,13 @@ impl WindowTree {
         }
     }
 
-    /// Mouse wheel: scroll the nearest scrollable window under the mouse.
-    pub fn mouse_wheel(&mut self, notches: f32) -> bool {
+    /// Mouse wheel: scroll the nearest scrollable window under the mouse. `modifiers` are the Shift (1), Ctrl (2)
+    /// and Alt (4) keys held, the event's `eModifier` (the Keybind addon binds the wheel with them).
+    pub fn mouse_wheel(&mut self, notches: f32, modifiers: u32) -> bool {
         let Some(h) = self.hover else { return false };
         let mut args = self.xy_args(h);
         args.push(EventArg::Num(notches as f64));
+        args.push(EventArg::Int(modifiers as i64));
         self.push_event("MouseWheel", h, args);
         let mut cur = Some(h);
         while let Some(c) = cur {
@@ -583,6 +589,67 @@ impl WindowTree {
             }
         }
         true
+    }
+
+    /// A key press for the focused window when it is not an edit box: `WindowKeyDown(strKeyName, nCode, eModifier)`
+    /// on it (the client's window event 10, its event-name table at `0x140c2c4d0`), delivered like the other window
+    /// events to the first window from it up that binds the event. `code` is the scan code the input manager binds
+    /// (`0x100` for the extended keys) and `modifiers` Shift (1), Ctrl (2) and Alt (4); the Keybind addon binds the
+    /// key it gets. Returns whether a window from the focus up binds the event, so the key is the UI's.
+    ///
+    /// **PROVISIONAL**: the client's routing of the key to the window was not traced; the arguments are what the
+    /// stock handlers take, and which window gets it (the focused one, as `SetFocus` on the Keybind addon's buttons
+    /// implies) and that a bound handler keeps the key from the game are inferred from the addon.
+    pub fn window_key_down(&mut self, name: &str, code: u32, modifiers: u32) -> bool {
+        let Some(id) = self.focus.filter(|f| self.contains(*f) && self.is_visible(*f)) else { return false };
+        if self.get(id).is_some_and(|w| w.edit.is_some()) {
+            return false;
+        }
+        let args = vec![EventArg::Str(name.to_owned()), EventArg::Int(code as i64), EventArg::Int(modifiers as i64)];
+        self.push_event("WindowKeyDown", id, args);
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(w) = self.get(c) else { break };
+            if w.event_function("WindowKeyDown").is_some() {
+                return true;
+            }
+            cur = w.parent();
+        }
+        false
+    }
+
+    /// Whether an edit box has the keyboard focus (the client's `ui + 0xd38`).
+    pub fn edit_focused(&self) -> bool {
+        self.focus.filter(|f| self.contains(*f)).is_some_and(|f| self.get(f).is_some_and(|w| w.edit.is_some()))
+    }
+
+    /// The world's Escape (`FUN_1400ed670`): every shown escapable window closes, each stratum's roots and, through
+    /// shown windows, their descendants (`FUN_1400cb050`: a window with the `Escapable` flag, `+0x290` bit 17, is
+    /// closed by `FUN_1400ca0f0`, raising `WindowClosed`). Returns whether any closed.
+    pub fn close_escapable(&mut self) -> bool {
+        let mut closed = false;
+        let roots: Vec<WindowId> = self.strata_roots().flatten().copied().collect();
+        for root in roots {
+            closed |= self.close_escapable_in(root);
+        }
+        closed
+    }
+
+    fn close_escapable_in(&mut self, id: WindowId) -> bool {
+        let Some(w) = self.get(id).filter(|w| w.shown) else { return false };
+        let (children, escapable) = (w.children().to_vec(), w.escapable);
+        let mut closed = false;
+        for child in children {
+            closed |= self.close_escapable_in(child);
+        }
+        if escapable {
+            if let Some(w) = self.get_mut(id) {
+                w.shown = false;
+            }
+            self.push_event("WindowClosed", id, vec![]);
+            closed = true;
+        }
+        closed
     }
 
     /// Escape with nothing focused: tell the topmost shown escapable window.
@@ -818,5 +885,65 @@ mod tests {
         click(&mut tree, 700.0, 590.0);
         assert_eq!(tree.focus(), None);
         assert!(!tree.text_input("z"));
+    }
+
+    #[test]
+    fn escape_closes_every_shown_escapable_window() {
+        let (mut tree, root, _) = setup();
+        let (a, b, deco) = (
+            tree.find_child(root, "A").unwrap(),
+            tree.find_child(root, "B").unwrap(),
+            tree.find_child(root, "Deco").unwrap(),
+        );
+        tree.get_mut(a).unwrap().escapable = true;
+        tree.get_mut(b).unwrap().escapable = true;
+        tree.get_mut(b).unwrap().shown = false;
+        tree.get_mut(deco).unwrap().escapable = true;
+        tree.take_events();
+        assert!(tree.close_escapable());
+        let closed: Vec<_> = names(&mut tree).into_iter().filter(|(e, _)| e == "WindowClosed").map(|(_, n)| n).collect();
+        // The hidden one stays as it was and raises nothing; the root, not escapable, stays shown.
+        assert_eq!(closed, ["A", "Deco"]);
+        assert!(!tree.get(a).unwrap().shown && tree.get(root).unwrap().shown);
+        assert!(!tree.close_escapable());
+    }
+
+    #[test]
+    fn a_key_goes_to_the_focused_window_as_window_key_down() {
+        let (mut tree, root, _) = setup();
+        let (go, edit) = (tree.find_child(root, "Go").unwrap(), tree.find_child(root, "Name").unwrap());
+        // No focus: nothing.
+        assert!(!tree.window_key_down("F", 0x21, 0));
+        // A focused button gets it with its scan code and modifiers; nothing binds it, so the key stays the game's.
+        tree.set_focus(Some(go));
+        tree.take_events();
+        assert!(!tree.window_key_down("F", 0x21, 2));
+        let ev = tree.take_events();
+        assert_eq!(ev.len(), 1);
+        assert_eq!((ev[0].name.as_str(), ev[0].target), ("WindowKeyDown", go));
+        assert_eq!(ev[0].args, [EventArg::Str("F".into()), EventArg::Int(0x21), EventArg::Int(2)]);
+        // A window up the chain binding it makes the key the UI's.
+        tree.get_mut(root).unwrap().events.push(("WindowKeyDown".into(), "OnKey".into()));
+        assert!(tree.window_key_down("F", 0x21, 0));
+        // An edit box takes keys its own way; a hidden focus takes none.
+        tree.set_focus(Some(edit));
+        tree.take_events();
+        assert!(!tree.window_key_down("F", 0x21, 0));
+        tree.set_focus(Some(go));
+        tree.get_mut(go).unwrap().shown = false;
+        tree.take_events();
+        assert!(!tree.window_key_down("F", 0x21, 0));
+        assert!(tree.take_events().is_empty());
+    }
+
+    #[test]
+    fn the_wheel_event_carries_the_modifiers() {
+        let (mut tree, _root, _) = setup();
+        tree.mouse_move(20.0, 20.0);
+        tree.take_events();
+        assert!(tree.mouse_wheel(-1.0, 4));
+        let ev = tree.take_events();
+        assert_eq!(ev[0].name, "MouseWheel");
+        assert_eq!(ev[0].args[2..], [EventArg::Num(-1.0), EventArg::Int(4)]);
     }
 }

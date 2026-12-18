@@ -34,6 +34,22 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 - **Default action-bar & `GCBar` Recall path (`FUN_1405c9900` -> `FUN_1403bd3d0` / `FUN_1403bd8b0`, [code]):**
   - On button-down (`param_2 == 2`), `FUN_1405c9900` runs a check-only validation `FUN_14039a040(..., param_4 = 1)` (never sends `0x009A`). On result `0` or `0x13D` (`317`, `Queued`), calls `FUN_1403bd3d0(world, spell4_base_id, shortcut)`.
   - `FUN_1403bd3d0` looks up the `spell4_base_id` in `world + 0xa90`, applies a per-ability debounce (`FUN_1403a1630`, `GameFormula[1138].dataint0 = 200` ms, default `150` ms), ignores abilities already held in `world + 0x6368`, queues behind a stand-up (`world + 0x6648 = 9`) if `controlled_unit + 0x1cc != 0`, and otherwise sends `0x04DB` with `pressed = 1` and appends `spell4_base_id` to `world + 0x6368`.
+  - The debounce `FUN_1403a1630(world, spell4_base_id, release)` keeps one record per ability (`world + 0x6d28`).
+    - **The first press or release.** It passes, and the record starts at state `release ? 1 : 0` with a timer of
+      `GameFormula[1138].dataint0` ms.
+    - **While the timer runs:**
+      - a press at state 1 becomes state 2 and is held back;
+      - a press at state 0 or 2 is dropped;
+      - a release at state 0 passes and becomes state 1;
+      - a release at state 2 becomes state 1 and is dropped;
+      - a release at state 1 is dropped.
+    - **When the timer fires** (`FUN_1403a1840`), the record goes. At state 2, with `spell.holdToContinueCasting` on,
+      it presses again (`FUN_1403c1fd0` → `FUN_1403bd3d0`) [code].
+  - The action bar keys reach here through the action set shortcut (`spec/rules/key-bindings.md` §6.6): key down
+    activates it with 1 then 2, and key up with 0. At 0 with hold-to-continue on, no tag 3/4/5/10 and the shortcut
+    last at 2, `FUN_1405c9900` calls `FUN_1403bd8b0`. Otherwise it calls `FUN_1403bd6d0` (0x009A) [code].
+  - Pressing a bar slot through `openstar --headless`'s `bar` command (the same path as the window's keys)
+    sent `0x04DB` `pressed = 1`. The test server answered with the slot's spell cast ([rig]).
   - On button-up (`param_2 == 3`), `FUN_1405c9900` calls `FUN_1403bd8b0`, which sends `0x04DB` with `pressed = 0` and removes `spell4_base_id` from `world + 0x6368` when `spell.holdToContinueCasting` (`0x140c45e50`) is enabled.
 - **When `0x009A` / `0x009B` is sent instead of `0x04DB` ([code]):**
   - Ground-reticle spells (`spell + 0x7c == 4`) delegate to `FUN_1403bd6d0` -> `0x009A` / `0x009B`.

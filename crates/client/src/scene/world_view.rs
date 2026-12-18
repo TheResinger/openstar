@@ -6,6 +6,8 @@
 //! map and tints them by its colour map (`scene.wgsl` terrain path,
 //! docs/WORLD_LOADING.md).
 
+use std::collections::HashSet;
+
 use super::*;
 use crate::world::{self, LoadedModel, LoadedTile, TileId, WorldDef};
 
@@ -54,12 +56,61 @@ pub(super) struct WorldView {
     camera: CameraPose,
     /// Where the player's character stands: its model-to-world transform.
     player: Option<Mat4>,
-    /// The other units drawn ([`crate::entities`]): each one's model key (in
-    /// `models` or `characters`) and model-to-world transform, replaced every tick.
-    units: Vec<(String, Mat4)>,
+    /// The other units drawn ([`crate::entities`]), replaced every tick.
+    units: Vec<UnitDraw>,
     /// The humanoid units' costumed figures by appearance key: every unit with
-    /// the same appearance shares one figure (and its pose).
+    /// the same appearance shares one figure's meshes.
     characters: HashMap<String, Character>,
+    /// Each humanoid unit's own pose of its figure, by unit id.
+    poses: HashMap<u32, UnitPose>,
+    /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
+    retired: Vec<(usize, UnitPose)>,
+    /// `ModelSequenceTransition.tbl`, for the units' moves between sequences.
+    transitions: HashMap<(u16, u16), u16>,
+}
+
+/// A unit to draw: its model or figure key (in `models` or `characters`),
+/// model-to-world transform, and the sequences its figure plays, the first it
+/// carries (each followed by its `FallBackID`s).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitDraw {
+    pub unit: u32,
+    pub key: String,
+    pub world: Mat4,
+    pub sequences: Vec<u16>,
+    /// A one-shot to play before them, the first the model carries (empty: none), and whether it plays again
+    /// over the loop already playing (a double jump's start).
+    pub one_shot: Vec<u16>,
+    pub replay: bool,
+    /// The blend (ms) the target fades in over, instead of its own.
+    pub blend_ms: Option<f32>,
+}
+
+/// A skin buffer of a unit's own, and its set 1.
+struct SkinCopy {
+    buffer: GpuBuffer,
+    set: vk::DescriptorSet,
+    stride: u32,
+}
+
+impl SkinCopy {
+    fn binding(&self) -> SkinBinding {
+        (self.set, self.stride)
+    }
+}
+
+/// One unit's pose of a shared figure: what its figure's animator plays for it, and the skin buffers the
+/// figure's body and pieces are drawn with for it.
+struct UnitPose {
+    key: String,
+    pool: vk::DescriptorPool,
+    body: Option<SkinCopy>,
+    pieces: Vec<Option<SkinCopy>>,
+    state: AnimState,
+    sequences: Vec<u16>,
+    blend_ms: Option<f32>,
+    /// A one-shot asked for and not played yet, and whether it replays.
+    one_shot: Option<(Vec<u16>, bool)>,
 }
 
 /// `Default_Stand`, the idle the world's costumed figures loop.
@@ -69,6 +120,58 @@ const SEQ_STAND: u16 = 150;
 /// model's own.
 const FIGURE_CENTRE_Y: f32 = 1.0;
 const FIGURE_RADIUS: f32 = 2.0;
+
+/// A pose of figure `key` for one unit, with skin buffers for the body and each skinned piece; `None` when the
+/// figure has no animator (it stands at bind, as every unit wearing it does).
+fn new_pose(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    layout: vk::DescriptorSetLayout,
+    key: &str,
+    c: &Character,
+) -> Result<Option<UnitPose>> {
+    let Some(anim) = &c.animator else { return Ok(None) };
+    let pool = create_descriptor_pool(device, 1 + c.attachments.len() as u32)?;
+    let mut pose = UnitPose {
+        key: key.to_string(),
+        pool,
+        body: None,
+        pieces: Vec::new(),
+        state: anim.state(),
+        sequences: Vec::new(),
+        blend_ms: None,
+        one_shot: None,
+    };
+    let copy = |count: usize| -> Result<SkinCopy> {
+        let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
+        Ok(SkinCopy { buffer, set, stride })
+    };
+    let made = (|| -> Result<()> {
+        if c.mesh.skin_buffer.is_some() {
+            pose.body = Some(copy(c.body_bones.len())?);
+        }
+        for att in &c.attachments {
+            let piece = if att.mesh.skin_buffer.is_some() { Some(copy(att.driver.len())?) } else { None };
+            pose.pieces.push(piece);
+        }
+        Ok(())
+    })();
+    match made {
+        Ok(()) => Ok(Some(pose)),
+        Err(e) => {
+            destroy_pose(device, allocator, pose);
+            Err(e)
+        }
+    }
+}
+
+/// Free a unit's pose: its skin buffers and their pool.
+fn destroy_pose(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, mut pose: UnitPose) {
+    for copy in pose.body.iter_mut().chain(pose.pieces.iter_mut().flatten()) {
+        free_buffer(device, allocator, &mut copy.buffer);
+    }
+    unsafe { device.destroy_descriptor_pool(pose.pool, None) };
+}
 
 /// A ground layer's colour map on the GPU (`None`: missing, drawn white) and
 /// its tiling.
@@ -142,6 +245,9 @@ impl Scene {
             player: None,
             units: Vec::new(),
             characters: HashMap::new(),
+            poses: HashMap::new(),
+            retired: Vec::new(),
+            transitions: HashMap::new(),
         });
         Ok(())
     }
@@ -161,6 +267,9 @@ impl Scene {
         }
         for (_, mut c) in w.characters.drain() {
             destroy_character(device, allocator, &mut c);
+        }
+        for pose in w.poses.into_values().chain(w.retired.into_iter().map(|(_, p)| p)) {
+            destroy_pose(device, allocator, pose);
         }
         let lighting = w.lighting.get_mut().unwrap();
         for buf in [&mut lighting.buffer, &mut lighting.tables] {
@@ -208,13 +317,58 @@ impl Scene {
         }
     }
 
-    /// The other units to draw this frame: each one's model key (a model added
-    /// with [`Scene::world_add_model`] under that path) and transform. A unit
-    /// whose model has not arrived yet is skipped.
-    pub fn set_world_units(&mut self, units: Vec<(String, Mat4)>) {
-        if let Some(w) = &mut self.world {
-            w.units = units;
+    /// The other units to draw this frame (see [`UnitDraw`]). A unit whose
+    /// model has not arrived yet is skipped. Each humanoid unit gets its own
+    /// pose of its figure, so it plays its own sequences.
+    /// `transitions` is `ModelSequenceTransition.tbl` (from, to → transition), read once per world.
+    pub fn set_world_units(&mut self, units: Vec<UnitDraw>, transitions: &HashMap<(u16, u16), u16>) {
+        let (device, allocator, layout) = (&self.device, &self.allocator, self.skin_set_layout);
+        let Some(w) = &mut self.world else { return };
+        if w.transitions.is_empty() && !transitions.is_empty() {
+            w.transitions = transitions.clone();
         }
+        // Free the poses no frame in flight reads any more.
+        for (left, pose) in std::mem::take(&mut w.retired) {
+            if left <= 1 {
+                destroy_pose(device, allocator, pose);
+            } else {
+                w.retired.push((left - 1, pose));
+            }
+        }
+        let mut seen = HashSet::new();
+        for u in &units {
+            seen.insert(u.unit);
+            if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key) {
+                let old = w.poses.remove(&u.unit).expect("checked");
+                w.retired.push((FRAMES_IN_FLIGHT + 1, old));
+            }
+            if !w.poses.contains_key(&u.unit) {
+                let Some(c) = w.characters.get(&u.key) else { continue };
+                match new_pose(device, allocator, layout, &u.key, c) {
+                    Ok(Some(pose)) => {
+                        w.poses.insert(u.unit, pose);
+                    }
+                    Ok(None) => continue,
+                    Err(e) => {
+                        log::warn!("world: unit {} pose: {e}", u.unit);
+                        continue;
+                    }
+                }
+            }
+            if let Some(pose) = w.poses.get_mut(&u.unit) {
+                pose.sequences.clone_from(&u.sequences);
+                pose.blend_ms = u.blend_ms;
+                if !u.one_shot.is_empty() {
+                    pose.one_shot = Some((u.one_shot.clone(), u.replay));
+                }
+            }
+        }
+        let gone: Vec<u32> = w.poses.keys().copied().filter(|u| !seen.contains(u)).collect();
+        for unit in gone {
+            let pose = w.poses.remove(&unit).expect("listed");
+            w.retired.push((FRAMES_IN_FLIGHT + 1, pose));
+        }
+        w.units = units;
     }
 
     /// Add a streamed tile: its terrain mesh and its props (drawn once their
@@ -452,13 +606,13 @@ impl WorldView {
         let far = self.view_distance;
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
-        let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags)> = Vec::new();
+        let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         // The player's character, culled as on the stage (`Scene::frame`).
         if let (Some(c), Some(at)) = (character, self.player) {
-            items.push((&c.mesh, at, vk::CullModeFlags::BACK));
+            items.push((&c.mesh, at, vk::CullModeFlags::BACK, None));
             for att in &c.attachments {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
-                items.push((&att.mesh, at, cull));
+                items.push((&att.mesh, at, cull, None));
             }
         }
         for (id, mesh) in &self.terrain {
@@ -467,7 +621,7 @@ impl WorldView {
                     continue;
                 }
             }
-            items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE));
+            items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
         }
         for prop in self.props.values() {
             let Some(&Some(i)) = self.models.get(&prop.path) else { continue };
@@ -478,39 +632,44 @@ impl WorldView {
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
-            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE));
+            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
         }
         // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
         // models' winding has not been checked.
-        for (key, world) in &self.units {
-            let Some(&Some(i)) = self.models.get(key) else { continue };
+        for u in &self.units {
+            let Some(&Some(i)) = self.models.get(&u.key) else { continue };
             let pm = &self.meshes[i];
-            let center = world.transform_point3(pm.center);
-            let radius = pm.radius * world.x_axis.truncate().length();
+            let center = u.world.transform_point3(pm.center);
+            let radius = pm.radius * u.world.x_axis.truncate().length();
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
-            items.push((&pm.mesh, *world, vk::CullModeFlags::NONE));
+            items.push((&pm.mesh, u.world, vk::CullModeFlags::NONE, None));
         }
         // The humanoid units' figures, drawn like the player's.
-        for (key, world) in &self.units {
-            let Some(c) = self.characters.get(key) else { continue };
+        for u in &self.units {
+            let Some(c) = self.characters.get(&u.key) else { continue };
+            let world = u.world;
             let center = world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y);
             let radius = FIGURE_RADIUS * world.x_axis.truncate().length();
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
-            items.push((&c.mesh, *world, vk::CullModeFlags::BACK));
-            for att in &c.attachments {
+            // The unit's own pose, else the figure's shared one.
+            let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
+            let body = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
+            items.push((&c.mesh, world, vk::CullModeFlags::BACK, body));
+            for (i, att) in c.attachments.iter().enumerate() {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
-                items.push((&att.mesh, *world, cull));
+                let skin = pose.and_then(|p| p.pieces.get(i)?.as_ref()).map(SkinCopy::binding);
+                items.push((&att.mesh, world, cull, skin));
             }
         }
         let lighting_set = {
             let mut lighting = self.lighting.lock().unwrap();
             let worlds: Vec<Mat4> = items
                 .iter()
-                .map(|&(_, world, _)| world)
+                .map(|&(_, world, _, _)| world)
                 .chain(self.sky.iter().map(|m| m.rotation))
                 .collect();
             let offset = lighting.write(&self.light, &worlds, slot);
@@ -537,9 +696,9 @@ impl WorldView {
         });
         // A unit's model faces the camera from the first unit wearing it.
         let mut unit_placement: HashMap<usize, Mat4> = HashMap::new();
-        for (key, world) in &self.units {
-            if let Some(&Some(i)) = models.get(key) {
-                unit_placement.entry(i).or_insert(*world);
+        for u in &self.units {
+            if let Some(&Some(i)) = models.get(&u.key) {
+                unit_placement.entry(i).or_insert(u.world);
             }
         }
         for (i, pm) in self.meshes.iter_mut().enumerate() {
@@ -555,6 +714,33 @@ impl WorldView {
             anim.advance(elapsed_ms);
             let body_skin = anim.pose(elapsed_ms);
             write_character_pose(c, &body_skin, slot);
+        }
+        // Each unit's own pose: its play state swapped into its figure's animator for the play, advance and pose.
+        // A one-shot plays first (its transition row, if any, before it), or again over the loop for a replay.
+        for pose in self.poses.values_mut() {
+            let Some(c) = self.characters.get_mut(&pose.key) else { continue };
+            let Some(anim) = &mut c.animator else { continue };
+            anim.swap_state(&mut pose.state);
+            match pose.one_shot.take() {
+                Some((one_shot, true)) => {
+                    anim.interject(&one_shot, &pose.sequences, elapsed_ms);
+                }
+                one_shot => {
+                    let lead_in = one_shot.and_then(|(ids, _)| ids.into_iter().find(|&id| anim.sequence(id).is_some()));
+                    anim.play(&pose.sequences, elapsed_ms, &self.transitions, lead_in, pose.blend_ms);
+                }
+            }
+            anim.advance(elapsed_ms);
+            let body_skin = anim.pose(elapsed_ms);
+            anim.swap_state(&mut pose.state);
+            if let Some(body) = &mut pose.body {
+                write_skin_buffer(&mut body.buffer, slot, body.stride, &body_skin);
+            }
+            for (att, piece) in c.attachments.iter().zip(&mut pose.pieces) {
+                if let Some(piece) = piece {
+                    write_skin_buffer(&mut piece.buffer, slot, piece.stride, &att.pose(&body_skin));
+                }
+            }
         }
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
             mesh.animate_textures(elapsed_ms, slot);

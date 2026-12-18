@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod world_view;
+pub use world_view::UnitDraw;
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
 
@@ -703,14 +704,32 @@ fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
         write_skin_buffer(buf, slot, stride, body_skin);
     }
     for att in &mut c.attachments {
+        if att.mesh.skin_buffer.is_none() {
+            continue;
+        }
+        let mats = att.pose(body_skin);
         let stride = att.mesh.skin_stride;
         if let Some(buf) = &mut att.mesh.skin_buffer {
-            let mats = match att.anchor {
-                Some(anchor) => anchored_skin(anchor, att.driver.len(), body_skin),
-                None => attachment_skin(&att.driver, body_skin),
-            };
             write_skin_buffer(buf, slot, stride, &mats);
         }
+    }
+}
+
+impl Attachment {
+    /// The piece's skinning matrices for the body posed as `body_skin`.
+    fn pose(&self, body_skin: &[Mat4]) -> Vec<Mat4> {
+        match self.anchor {
+            Some(anchor) => anchored_skin(anchor, self.driver.len(), body_skin),
+            None => attachment_skin(&self.driver, body_skin),
+        }
+    }
+}
+
+/// Free a buffer and its memory.
+fn free_buffer(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, buf: &mut GpuBuffer) {
+    unsafe { device.destroy_buffer(buf.buffer, None) };
+    if let Some(a) = buf.allocation.take() {
+        let _ = allocator.lock().unwrap().free(a);
     }
 }
 
@@ -927,6 +946,9 @@ struct Character {
     /// stage, so switching characters never exhausts the scene's shared pool.
     descriptor_pool: vk::DescriptorPool,
 }
+
+/// A skin buffer's set 1 and the bytes between its per-frame copies, bound in place of a mesh's own.
+type SkinBinding = (vk::DescriptorSet, u32);
 
 /// A costume piece attached to the body skeleton. The piece is a skinned model
 /// with its OWN skeleton that shares some bone ids with the body (see
@@ -1826,6 +1848,14 @@ impl Scene {
         self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms, transitions, lead_in, blend_ms)
     }
 
+    /// Play the first of `lead_in` the character carries again, then the
+    /// first of `ids`, even when that one is already playing (a double jump's
+    /// start in the middle of the jump loop). `None` when it carries neither.
+    pub fn replay_character_lead_in(&mut self, lead_in: &[u16], ids: &[u16]) -> Option<u16> {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        self.character.as_mut()?.animator.as_mut()?.interject(lead_in, ids, now_ms)
+    }
+
     /// Whether the shown character carries sequence `id`; `None` without a
     /// character (or without an animator).
     pub fn character_has_sequence(&self, id: u16) -> Option<bool> {
@@ -1985,7 +2015,7 @@ impl Scene {
             let placed: Vec<(Mat4, Vec3, Vec3)> = frame
                 .items
                 .iter()
-                .map(|&(_, world, _)| {
+                .map(|&(_, world, _, _)| {
                     let eye = world.inverse().transform_point3(camera.eye);
                     let forward = Mat3::from_mat4(world).transpose() * camera.forward;
                     (view_proj * world, eye, forward)
@@ -1994,8 +2024,9 @@ impl Scene {
             // Then the scene, one blend pass at a time across every mesh, so
             // translucent surfaces land over all the opaque ones.
             for blend in Blend::DRAW_ORDER {
-                for (item, (&(mesh, _, cull), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
-                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item as u32);
+                for (item, (&(mesh, _, cull, skin), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
+                    let item = item as u32;
+                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin);
                 }
             }
         }
@@ -2066,7 +2097,7 @@ impl Scene {
         // character meshes cull back faces so closed surfaces (ears especially)
         // don't show their far side, except the head piece, whose eye submesh is
         // wound opposite the skin.
-        let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags)> = Vec::new();
+        let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
         for prop in &self.props {
             if !prop.backdrops.contains(&self.backdrop) {
@@ -2078,26 +2109,26 @@ impl Scene {
             if (center - camera.eye).length() - pm.radius * scale > backdrop::CAMERA_FAR {
                 continue;
             }
-            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE));
+            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
         }
         if let Some(layout) = &stage {
             if let Some(i) = self.pedestal_mesh {
-                items.push((&self.prop_meshes[i].mesh, layout.pedestal, vk::CullModeFlags::NONE));
+                items.push((&self.prop_meshes[i].mesh, layout.pedestal, vk::CullModeFlags::NONE, None));
             }
             if let Some(i) = self.alarm_mesh {
                 for m in &layout.alarm_lights {
-                    items.push((&self.prop_meshes[i].mesh, *m, vk::CullModeFlags::NONE));
+                    items.push((&self.prop_meshes[i].mesh, *m, vk::CullModeFlags::NONE, None));
                 }
             }
             if let Some(c) = &self.character {
-                items.push((&c.mesh, layout.character, vk::CullModeFlags::BACK));
+                items.push((&c.mesh, layout.character, vk::CullModeFlags::BACK, None));
                 for att in &c.attachments {
                     let cull = if att.slot == FACE_SLOT {
                         vk::CullModeFlags::NONE
                     } else {
                         vk::CullModeFlags::BACK
                     };
-                    items.push((&att.mesh, layout.character, cull));
+                    items.push((&att.mesh, layout.character, cull, None));
                 }
             }
         }
@@ -2108,7 +2139,7 @@ impl Scene {
             // Sky meshes follow the items: their world is their sky rotation.
             let worlds: Vec<Mat4> = items
                 .iter()
-                .map(|&(_, world, _)| world)
+                .map(|&(_, world, _, _)| world)
                 .chain(self.skies[screen].iter().map(|m| m.rotation))
                 .collect();
             let offset = lighting.write(&self.sky_light[screen], &worlds, self.slot);
@@ -2142,7 +2173,9 @@ impl Scene {
                 proj * view_rot * mesh.rotation
             };
             for blend in Blend::DRAW_ORDER {
-                self.draw_mesh(cb, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item);
+                self.draw_mesh(
+                    cb, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item, None,
+                );
             }
         }
     }
@@ -2163,6 +2196,8 @@ impl Scene {
         blend: Blend,
         // Index of this draw's model-to-world matrix in the set-3 buffer.
         item: u32,
+        // Skinning matrices to bind in place of the mesh's own (a unit's pose of a shared figure).
+        skin: Option<SkinBinding>,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -2202,8 +2237,8 @@ impl Scene {
             vk::PipelineBindPoint::GRAPHICS,
             self.pipeline_layout,
             1,
-            &[mesh.skin_set],
-            &[self.slot as u32 * mesh.skin_stride],
+            &[skin.map_or(mesh.skin_set, |s| s.0)],
+            &[self.slot as u32 * skin.map_or(mesh.skin_stride, |s| s.1)],
         );
         device.cmd_bind_pipeline(
             cb,
@@ -2258,7 +2293,7 @@ pub struct Frame<'a> {
     camera: CameraPose,
     /// Depth-tested items: (mesh, model-to-world, cull). Their set-3 matrices
     /// come first, then the sky meshes'.
-    items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags)>,
+    items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).
@@ -2912,6 +2947,13 @@ struct Animator {
     queued: Option<(u16, Option<f32>)>,
 }
 
+/// What an [`Animator`] is playing, apart from the model it plays.
+#[derive(Clone, Debug)]
+struct AnimState {
+    layers: Vec<Layer>,
+    queued: Option<(u16, Option<f32>)>,
+}
+
 /// How many sequences blend at once: the client's play function
 /// (`FUN_1402f80c0`) drops the weakest layer past four.
 const MAX_LAYERS: usize = 4;
@@ -3080,6 +3122,17 @@ impl Animator {
         Some(target)
     }
 
+    /// Play the first of `lead_in` the model carries once, then the first of
+    /// `ids`, whatever is playing now. Returns the sequence aimed at.
+    fn interject(&mut self, lead_in: &[u16], ids: &[u16], now_ms: f32) -> Option<u16> {
+        let target = ids.iter().find_map(|&id| self.sequence(id))?.sequence_id;
+        let a = lead_in.iter().find_map(|&id| self.sequence(id))?;
+        let (clip, blend) = (Clip::new(a, now_ms, false), a.blend_ms as f32);
+        self.queued = Some((target, None));
+        self.push(clip, blend, now_ms);
+        Some(target)
+    }
+
     /// The model's sequence `id`, if it has one with a length.
     fn sequence(&self, id: u16) -> Option<&openstar_vfs::m3::Animation> {
         self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)
@@ -3131,6 +3184,18 @@ impl Animator {
 
     /// Advance to scene time `now_ms`: drop the layers under one that has
     /// fully faded in, and move on from a lead-in that has played through.
+    /// A copy of what the animator is playing, for another figure sharing its model to start from.
+    fn state(&self) -> AnimState {
+        AnimState { layers: self.layers.clone(), queued: self.queued }
+    }
+
+    /// Trade what the animator is playing for `state`: a unit drawn with a shared figure plays its own
+    /// sequences through the figure's animator, swapped in and out around its play, advance and pose.
+    fn swap_state(&mut self, state: &mut AnimState) {
+        std::mem::swap(&mut self.layers, &mut state.layers);
+        std::mem::swap(&mut self.queued, &mut state.queued);
+    }
+
     fn advance(&mut self, now_ms: f32) {
         if let Some(i) = self.layers.iter().rposition(|l| l.weight(now_ms) >= 1.0) {
             self.layers.drain(..i);

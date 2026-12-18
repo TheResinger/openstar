@@ -20,9 +20,10 @@
 //!   input map's bindings (`openstar_lua::input_dispatch`,
 //!   `spec/rules/key-bindings.md` §6): it polls MoveForward, MoveBackward,
 //!   StrafeLeft / StrafeRight and TurnLeft / TurnRight, drags the camera while
-//!   MouseLook or MouseTurn is down and zooms on CameraIn / CameraOut. What
-//!   those actions do is our own (**PROVISIONAL**): the client's mover and
-//!   camera behind them are not traced.
+//!   MouseLook or MouseTurn is down and zooms on CameraIn / CameraOut. The
+//!   speeds, autorun, ToggleWalk and the jump follow the client's movement
+//!   update (`FUN_1403a25c0`, `spec/rules/key-bindings.md` §6.7); the turning
+//!   and the camera are our own (**PROVISIONAL**).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -32,11 +33,11 @@ use glam::Vec3;
 use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
-use openstar_protocol::commands::{last_position, set_position, set_rotation};
+use openstar_protocol::commands::{last_position, movement_batch, Movement};
 use openstar_protocol::wire::ClientUnitCommands;
 use openstar_vfs::area::{self, Area};
 
-use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles};
+use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
 use crate::entities::{self, Entities};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -46,15 +47,27 @@ use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
+use crate::scene::UnitDraw;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
-/// Walking speed, the headless client's (one the test server accepts).
-const WALK_SPEED: f32 = 7.0;
+/// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
+/// (`spec/rules/locomotion.md` §4.1): a player has no `Creature2DisplayInfo`, so the run is `DAT_140b21328[0]` and
+/// the walk `Race.tbl` `walkLand`, both races alike. Forward and sideways it walks (gear 3) or runs (gear 4); going
+/// backwards it walks (gear 1) or runs at `max(run / 2, walk)` (gear 0). **PROVISIONAL**: `prop[100]` (Move Speed
+/// Multiplier) is taken as 1, and swimming, hovering and flying are not modelled.
+const WALK_SPEED: f32 = 3.0;
+const RUN_SPEED: f32 = 8.0;
+const RUN_BACK_SPEED: f32 = 4.0;
+/// `UnitProperty2.tbl` 129 `JumpHeight`'s `defaultValue` (m). **PROVISIONAL**: the player's own value is not read.
+const JUMP_HEIGHT: f32 = 2.5;
 /// Keyboard turning, radians a second at `player.turningSpeedKeyboard` 1. **PROVISIONAL**: the client's rate is not
 /// traced.
 const TURN_RATE: f32 = std::f32::consts::PI;
 /// Camera drag, radians a pixel at `player.turningSpeedMouse` 1. **PROVISIONAL**: not traced.
 const DRAG_RATE: f32 = 0.005;
+/// `player.moveSpeed`'s walk and its default, run.
+const MOVE_SPEED_WALK: u32 = 0;
+const MOVE_SPEED_RUN: u32 = 2;
 /// The closest the camera zooms in. **PROVISIONAL**: not traced; the farthest is `camera.distanceMax`.
 const CAMERA_DISTANCE_MIN: f32 = 2.0;
 
@@ -66,6 +79,10 @@ const ACTION_STRAFE_RIGHT: u32 = 27;
 const ACTION_TURN_LEFT: u32 = 28;
 const ACTION_TURN_RIGHT: u32 = 29;
 const ACTION_MOUSE_TURN: u32 = 32;
+const ACTION_JUMP: u32 = 36;
+/// Its game command is run by the host ([`toggle_walk`]), as the console variables are the host's.
+pub const ACTION_TOGGLE_WALK: u32 = 39;
+const ACTION_TOGGLE_AUTORUN: u32 = 40;
 const ACTION_CAMERA_IN: u32 = 45;
 const ACTION_CAMERA_OUT: u32 = 46;
 const ACTION_MOUSE_LOOK: u32 = 47;
@@ -89,7 +106,20 @@ const LOADING_TIMEOUT: Duration = Duration::from_secs(90);
 /// body carries 150, 152 and 154 as loops (`costume::tests::body_sequences`).
 const SEQ_STAND: u16 = 150; // Default_Stand
 const SEQ_RUN: u16 = 152; // Default_Run
+const SEQ_WALK: u16 = 153; // Default_Walk, falling back to 152
 const SEQ_WALK_BACKWARDS: u16 = 154; // Default_WalkBackwards
+/// Airborne after a jump: the start once, then the loop; landing plays the land once (`FUN_14046cdc0`,
+/// `spec/rules/locomotion.md`).
+const SEQ_JUMP_START: u16 = 166; // Default_JumpStart
+const SEQ_JUMP_LOOP: u16 = 167; // Default_JumpLoop
+const SEQ_JUMP_LAND: u16 = 159; // Default_JumpLand
+const SEQ_JUMP_LAND_RUN: u16 = 266; // Default_JumpLand_Run
+const SEQ_DOUBLE_JUMP_START: u16 = 5472; // Default_DoubleJump_Start, falling back to 166
+/// The movement controller's drag, the control value it is given on land (`FUN_1403a25c0` from the object at
+/// `0x140c44860`, a static 0.25 clamped to 0..2): the velocity eases toward the (still) air at this rate.
+const AIR_DRAG: f32 = 0.25;
+/// The rate the controller brings the velocity to the move on the ground (`(m - v) * 10`, `DAT_140c54a08`).
+const GROUND_RATE: f32 = 10.0;
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
 /// Played once when the figure starts running from standing, before the
@@ -114,24 +144,36 @@ pub struct PlaySettings {
     /// the camera drag. **PROVISIONAL**: applied to our rates, which are not the client's.
     pub turn_keyboard: f32,
     pub turn_mouse: f32,
+    /// `player.moveSpeed` (0..2), which ToggleWalk cycles: 0 walks, 1 sprints, 2 runs (`FUN_1403a25c0` picks the
+    /// walk gear for 0, `FUN_1403980a0` casts the sprint spell for 1). **PROVISIONAL**: 1 runs; the sprint spell is
+    /// not cast.
+    pub move_speed: u32,
 }
 
 impl Default for PlaySettings {
     /// The client's defaults.
     fn default() -> Self {
-        PlaySettings { fov_y_deg: 50.0, distance_max: 32.0, invert_mouse: false, turn_keyboard: 1.0, turn_mouse: 1.0 }
+        PlaySettings {
+            fov_y_deg: 50.0,
+            distance_max: 32.0,
+            invert_mouse: false,
+            turn_keyboard: 1.0,
+            turn_mouse: 1.0,
+            move_speed: MOVE_SPEED_RUN,
+        }
     }
 }
 
 impl PlaySettings {
     /// The variables a change of which is read again.
     pub fn affected_by(name: &str) -> bool {
-        const NAMES: [&str; 5] = [
+        const NAMES: [&str; 6] = [
             "camera.fovY",
             "camera.distanceMax",
             "camera.invertMouse",
             "player.turningSpeedKeyboard",
             "player.turningSpeedMouse",
+            "player.moveSpeed",
         ];
         NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
     }
@@ -150,6 +192,7 @@ impl PlaySettings {
             invert_mouse: matches!(cvars.value("camera.invertMouse"), Some(CVar::Bool(true))),
             turn_keyboard: num("player.turningSpeedKeyboard", d.turn_keyboard),
             turn_mouse: num("player.turningSpeedMouse", d.turn_mouse),
+            move_speed: num("player.moveSpeed", d.move_speed as f32) as u32,
         }
     }
 }
@@ -158,8 +201,11 @@ impl PlaySettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Motion {
     Stand,
+    Walk,
     Run,
     Backward,
+    /// In the air after a jump, until it lands.
+    Jump,
     StrafeLeft,
     StrafeRight,
 }
@@ -168,8 +214,10 @@ impl Motion {
     fn sequence(self) -> u16 {
         match self {
             Motion::Stand => SEQ_STAND,
+            Motion::Walk => SEQ_WALK,
             Motion::Run => SEQ_RUN,
             Motion::Backward => SEQ_WALK_BACKWARDS,
+            Motion::Jump => SEQ_JUMP_LOOP,
             Motion::StrafeLeft => SEQ_STRAFE_LEFT,
             Motion::StrafeRight => SEQ_STRAFE_RIGHT,
         }
@@ -273,14 +321,36 @@ pub struct WorldSession {
     hold: Vec<u32>,
     dragging: bool,
     cursor: Option<(f64, f64)>,
+    /// ToggleAutoRun's flag (`DAT_140c89aa0`): moves forward as MoveForward does.
+    autorun: bool,
+    /// Jump's flag (world `+0x75d8`): set while the key is down, spent by the jump.
+    jump: bool,
+    /// When the figure last jumped, from the ground or in the air (world `+0x70a0`): the double jump's window and
+    /// the wait before the next jump run from it.
+    jumped_at: Instant,
+    /// In the air after a jump from the ground (controller `+0xa0`, state bit 0x40), until it lands.
+    jumping: bool,
+    /// Jumped again in the air (controller `+0xb0`, state bit 0x800): one double jump per jump.
+    double_jumped: bool,
+    /// The double jump's start to play over the jump loop.
+    replay_jump_start: bool,
+    /// The figure's horizontal velocity: brought to the move on the ground, carried and steered in the air.
+    velocity: Vec3,
+    /// The velocity the move steers toward (controller state `+0x50`, sent as `SetMove`), whether a move key is
+    /// held, and how long the figure has been off the ground (state `+0x8c`).
+    move_target: Vec3,
+    move_input: bool,
+    air_time: f32,
 
     unit: Option<u32>,
     control: bool,
     interval: Duration,
     started: Instant,
     last_send: Instant,
-    /// What the server last heard from us.
-    sent: Option<(Vec3, f32)>,
+    /// What the server last heard from us (its time cleared), and whether the next position starts a new track
+    /// (after the server placed us).
+    sent: Option<Movement>,
+    snap_next: bool,
     last_tick: Instant,
     /// The figure's movement and the sequences it can fall back on.
     motion: Motion,
@@ -345,7 +415,8 @@ impl WorldSession {
             settings: PlaySettings::default(),
             // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e) holds those
             // keys from the start, to capture the figure moving: pressed through
-            // the bindings like any key (W forward, A / D turn, Q / E strafe).
+            // the bindings like any key (W forward, A / D turn, Q / E strafe,
+            // space jump).
             hold: std::env::var("OPENSTAR_WORLD_HOLD")
                 .unwrap_or_default()
                 .chars()
@@ -356,17 +427,29 @@ impl WorldSession {
                     'd' => Some(0x20),
                     'q' => Some(0x10),
                     'e' => Some(0x12),
+                    ' ' => Some(0x39),
                     _ => None,
                 })
                 .collect(),
             dragging: false,
             cursor: None,
+            autorun: false,
+            jump: false,
+            jumped_at: now,
+            jumping: false,
+            double_jumped: false,
+            replay_jump_start: false,
+            velocity: Vec3::ZERO,
+            move_target: Vec3::ZERO,
+            move_input: false,
+            air_time: 0.0,
             unit: None,
             control: false,
             interval: DEFAULT_INTERVAL,
             started: now,
             last_send: now,
-            sent: Some((position, yaw)),
+            sent: None,
+            snap_next: true,
             last_tick: now,
             motion: Motion::Stand,
             fallbacks: sequence_fallbacks(&fs_for_tables),
@@ -432,7 +515,8 @@ impl WorldSession {
                     log::info!("world: the server moved us to {p:?}");
                     self.position = Vec3::from_array(p);
                     self.body = Body { position: self.position, fall_speed: 0.0, grounded: true };
-                    self.sent = Some((self.position, self.yaw));
+                    self.sent = None;
+                    self.snap_next = true;
                 }
             }
             _ => {}
@@ -446,6 +530,12 @@ impl WorldSession {
             ACTION_MOUSE_TURN | ACTION_MOUSE_LOOK => {
                 self.dragging = input.is_action_down(ACTION_MOUSE_TURN) || input.is_action_down(ACTION_MOUSE_LOOK);
             }
+            // MoveForward and MoveBackward going down stop autorun (`FUN_1404d97a0`, `FUN_1404d9870`); the strafes
+            // and turns do not.
+            ACTION_MOVE_FORWARD | ACTION_MOVE_BACKWARD if ev.down => self.autorun = false,
+            // Flipped on each dispatch, as the listener does: the action is bound Click, which has no release.
+            ACTION_TOGGLE_AUTORUN => self.autorun = !self.autorun,
+            ACTION_JUMP => self.jump = ev.down,
             ACTION_CAMERA_IN if ev.down => self.zoom(1.0),
             ACTION_CAMERA_OUT if ev.down => self.zoom(-1.0),
             _ => {}
@@ -484,8 +574,10 @@ impl WorldSession {
         self.last_tick = now;
         let was = self.motion;
         if let (Some(input), false) = (input, self.hold.is_empty()) {
-            for code in self.hold.drain(..) {
-                input.press(openstar_lua::keybinding::DEVICE_KEYBOARD, code, 0, 0, 0);
+            for code in std::mem::take(&mut self.hold) {
+                for ev in input.press(openstar_lua::keybinding::DEVICE_KEYBOARD, code, 0, 0, 0) {
+                    self.input_action(&ev, input);
+                }
             }
         }
         self.motion = match (self.loading, input) {
@@ -499,7 +591,18 @@ impl WorldSession {
             scene.set_world_player(self.position, self.yaw);
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
-                scene.set_world_units(self.entities.placements());
+                self.entities.tick();
+                // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
+                let units = self.entities.placements().into_iter().map(|p| UnitDraw {
+                    unit: p.unit,
+                    key: p.key,
+                    world: p.world,
+                    sequences: p.sequences.iter().flat_map(|&id| sequence_chain(&self.fallbacks, id)).collect(),
+                    one_shot: p.one_shot.map(|(id, _)| sequence_chain(&self.fallbacks, id)).unwrap_or_default(),
+                    replay: p.one_shot.is_some_and(|(_, replay)| replay),
+                    blend_ms: p.standing.then_some(self.stand_blend_ms).flatten(),
+                });
+                scene.set_world_units(units.collect(), &self.transitions);
             }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
@@ -509,13 +612,27 @@ impl WorldSession {
             }
             let chain = sequence_chain(&self.fallbacks, self.motion.sequence());
             // Starting to run from standing plays Default_Run_Start first; the
-            // stop back to standing blends over GameFormula's time. The
-            // client's walk and sprint starts (7851, 5614) and its
-            // Default_Stand_Stop (556, on a condition not traced) are not
-            // used: we have no walk or sprint and do not know when it stops.
-            let lead_in = (self.motion == Motion::Run && was == Motion::Stand).then_some(SEQ_RUN_START);
+            // stop back to standing blends over GameFormula's time. A jump
+            // starts with Default_JumpStart and lands with Default_JumpLand,
+            // or Default_JumpLand_Run into a run. The client's walk and sprint
+            // starts (7851, 5614) and its Default_Stand_Stop (556, on a
+            // condition not traced) are not used: we have no sprint and do
+            // not know when it stops.
+            let lead_in = match (was, self.motion) {
+                (Motion::Stand, Motion::Run) => Some(SEQ_RUN_START),
+                (w, Motion::Jump) if w != Motion::Jump => Some(SEQ_JUMP_START),
+                (Motion::Jump, Motion::Stand) => Some(SEQ_JUMP_LAND),
+                (Motion::Jump, Motion::Run) => Some(SEQ_JUMP_LAND_RUN),
+                _ => None,
+            };
             let blend = (self.motion == Motion::Stand).then_some(self.stand_blend_ms).flatten();
             scene.play_character_sequence(&chain, &self.transitions, lead_in, blend);
+            // A double jump plays Default_DoubleJump_Start (or its fallback, the jump start) over the loop.
+            // **PROVISIONAL**: the data names the sequence; where the client starts it is not traced.
+            if std::mem::take(&mut self.replay_jump_start) && self.motion == Motion::Jump {
+                let start = sequence_chain(&self.fallbacks, SEQ_DOUBLE_JUMP_START);
+                scene.replay_character_lead_in(&start, &chain);
+            }
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();
@@ -616,16 +733,19 @@ impl WorldSession {
 
     /// Walk with the movement actions that are down, relative to the camera,
     /// on the terrain, and say how the figure moves. TurnLeft / TurnRight
-    /// turn the camera and the figure with it. Forward (and diagonally forward) it faces
-    /// and runs where it goes; backward it keeps facing away from the camera
-    /// and walks backwards; sideways it faces away from the camera and
-    /// strafes, or turns and runs when its model has no strafe sequences.
+    /// turn the camera and the figure with it. Moving, it faces away from the
+    /// camera: it runs forward (and diagonally forward), walks backwards, and
+    /// strafes sideways, or turns and runs when its model has no strafe
+    /// sequences. Its speed ramps to the move on the ground and is carried
+    /// through the air.
+    /// Autorun moves forward as MoveForward does, and the jump flag jumps
+    /// from the ground and once more in the air (`FUN_1403a25c0`).
     /// **PROVISIONAL**: our motion, not the client's (its turning rate, its
-    /// strafing on a held mouse button and backpedal speed are not traced),
-    /// and one speed for every direction.
+    /// strafing on a held mouse button, both mouse buttons moving forward
+    /// (world `+0x70ac`) and the held-key timers of §6.6 are not modelled).
     fn walk(&mut self, dt: f32, input: &KeyBindings) -> Motion {
         let held = |id: u32| input.is_action_down(id) as i32;
-        let ahead = held(ACTION_MOVE_FORWARD) - held(ACTION_MOVE_BACKWARD);
+        let ahead = (held(ACTION_MOVE_FORWARD) | self.autorun as i32) - held(ACTION_MOVE_BACKWARD);
         let side = held(ACTION_STRAFE_RIGHT) - held(ACTION_STRAFE_LEFT);
         let turn = held(ACTION_TURN_LEFT) - held(ACTION_TURN_RIGHT);
         if turn != 0 {
@@ -638,35 +758,95 @@ impl WorldSession {
         let forward = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
         let dir = (forward * ahead as f32 + right * side as f32).normalize_or_zero();
+        // Backwards when the motion leans more than half against the camera's facing (`local_450`).
+        let backward = dir.dot(-forward) > 0.5;
+        let walking = self.settings.move_speed == MOVE_SPEED_WALK;
+        let speed = move_speed(backward, walking);
+        // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
+        // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
+        // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
+        let (launch, airtime) = jump_launch(JUMP_HEIGHT, GRAVITY);
+        let mut jumped = false;
+        if std::mem::take(&mut self.jump) {
+            let since = self.jumped_at.elapsed().as_secs_f32();
+            if self.body.grounded {
+                if since >= airtime * 0.5 {
+                    self.body.grounded = false;
+                    self.body.fall_speed = launch;
+                    self.jumping = true;
+                    self.double_jumped = false;
+                    self.jumped_at = Instant::now();
+                    jumped = true;
+                }
+            } else if self.jumping && !self.double_jumped && since < airtime * 1.35 {
+                self.body.fall_speed = double_jump_speed(self.body.fall_speed, launch);
+                self.double_jumped = true;
+                self.replay_jump_start = true;
+                self.jumped_at = Instant::now();
+            }
+        }
         // Hold still while the ground under us is not loaded, or we would
         // fall through it.
+        // On the ground the velocity reaches the move within about a tenth of a second (`ground_velocity`). In the
+        // air it is kept and the move only steers it, ramping up (`air_velocity`); the drag slows the fall and the
+        // rise as well.
+        let was_grounded = self.body.grounded;
+        let target = dir * speed;
+        if was_grounded {
+            self.velocity = ground_velocity(self.velocity, target, dt);
+        } else {
+            self.velocity = air_velocity(self.velocity, target, dt);
+            self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
+        }
         if self.height_at(self.body.position.x, self.body.position.z).is_some() {
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
-            self.mover.advance(&mut self.body, dir * WALK_SPEED * dt, dt, &triangles);
+            let before = self.body.position;
+            self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
             self.position = self.body.position;
+            // A wall the figure meets takes the speed it stops.
+            if dt > 0.0 {
+                let moved = (self.body.position - before) / dt;
+                for (v, m) in [(&mut self.velocity.x, moved.x), (&mut self.velocity.z, moved.z)] {
+                    if v.abs() > m.abs() {
+                        *v = m;
+                    }
+                }
+            }
         }
-        if ahead == 0 && side == 0 {
+        if self.body.grounded && !was_grounded {
+            self.jumping = false;
+            self.double_jumped = false;
+        }
+        self.air_time = if self.body.grounded { 0.0 } else { self.air_time + dt };
+        // In the air after a jump; a fall off a ledge keeps the ground motion.
+        // **PROVISIONAL**: the client plays the jump loop whenever its unit is
+        // airborne (state 0x40); our mover's brief drops would flicker it.
+        let moving = ahead != 0 || side != 0;
+        self.move_target = target;
+        self.move_input = moving;
+        // Moving, the figure faces the camera, on the ground and in the air: the client sets the unit's facing
+        // to the camera's yaw (camera `+0x34`) whenever it moves (`FUN_1403a25c0`, unless `camera.reorient`), and
+        // runs forward or back along the diagonals and strafes sideways.
+        if moving {
+            self.yaw = self.cam_yaw;
+        }
+        if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
+            return Motion::Jump;
+        }
+        if !moving {
             return Motion::Stand;
         }
-        // yaw = atan2(−dx, −dz) faces along (dx, dz) (`headless::yaw_towards`).
-        let facing = |d: Vec3| (-d.x).atan2(-d.z);
-        let strafe = if side < 0 { Motion::StrafeLeft } else { Motion::StrafeRight };
         match ahead {
-            1 => {
-                self.yaw = facing(dir);
-                Motion::Run
-            }
-            -1 => {
-                // Backwards: face against the motion.
-                self.yaw = facing(-dir);
-                Motion::Backward
-            }
+            1 if walking => Motion::Walk,
+            1 => Motion::Run,
+            -1 => Motion::Backward,
             _ if self.can_strafe != Some(false) => {
-                self.yaw = self.cam_yaw;
-                strafe
+                if side < 0 { Motion::StrafeLeft } else { Motion::StrafeRight }
             }
             _ => {
-                self.yaw = facing(dir);
+                // A figure with no strafe sequences turns and runs sideways.
+                // yaw = atan2(−dx, −dz) faces along (dx, dz) (`headless::yaw_towards`).
+                self.yaw = (-dir.x).atan2(-dir.z);
                 Motion::Run
             }
         }
@@ -679,20 +859,27 @@ impl WorldSession {
         if !self.control || self.last_send.elapsed() < self.interval {
             return;
         }
-        let mut commands = Vec::new();
-        let (sent_pos, sent_yaw) = self.sent.unwrap_or((Vec3::NAN, f32::NAN));
-        if sent_pos != self.position {
-            commands.push(set_position(self.position.to_array(), false));
-        }
-        if sent_yaw != self.yaw {
-            commands.push(set_rotation([self.yaw, 0.0, 0.0], false));
-        }
-        if commands.is_empty() {
+        let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
+        let movement = Movement {
+            time: 0,
+            position: self.position.to_array(),
+            velocity: velocity.to_array(),
+            moving_to: self.move_target.to_array(),
+            yaw: self.yaw,
+            state: movement_state(self.move_input, velocity, self.move_target, self.body.grounded, self.air_time,
+                self.jumping, self.double_jumped),
+            mode: 0,
+            blend: !self.snap_next,
+        };
+        if self.sent == Some(movement) {
             return;
         }
-        let time = self.started.elapsed().as_millis() as u32;
-        net.send(&ClientUnitCommands { time, commands });
-        self.sent = Some((self.position, self.yaw));
+        let now = self.started.elapsed().as_millis() as u32;
+        let ahead = 2 * self.interval.as_millis() as u32;
+        let commands = movement_batch(&Movement { time: now.wrapping_add(ahead), ..movement });
+        net.send(&ClientUnitCommands { time: now, commands });
+        self.sent = Some(Movement { blend: true, ..movement });
+        self.snap_next = false;
         self.last_send = Instant::now();
     }
 
@@ -731,6 +918,95 @@ impl WorldSession {
     }
 }
 
+/// `SetState`'s flags for the local player (`FUN_1403a25c0`): 0x1 standing still with no move held, 0x2 moving
+/// with a move held; on the ground 0x100, in the air 0x4 (0x8 more once it has been half a second); 0x40 after a
+/// jump and 0x800 after a double jump. **PROVISIONAL**: swimming, hovering, sliding and underwater (0x10, 0x20,
+/// 0x80, 0x200, 0x400) are not modelled; the test that gates 0x1 and 0x2 is taken to be the move input.
+fn movement_state(
+    input: bool, velocity: Vec3, target: Vec3, grounded: bool, air_time: f32, jumping: bool, double_jumped: bool,
+) -> u32 {
+    // `DAT_140c44798`.
+    const STILL: f32 = 1e-10;
+    let mut state = 0;
+    if velocity.length_squared() < STILL && !input {
+        state |= 0x1;
+    }
+    if target.length_squared() > STILL && input {
+        state |= 0x2;
+    }
+    state |= if grounded { 0x100 } else if air_time >= 0.5 { 0xc } else { 0x4 };
+    if jumping {
+        state |= 0x40;
+    }
+    if double_jumped {
+        state |= 0x800;
+    }
+    state
+}
+
+/// The player's speed on land for the gear `FUN_1403a25c0` picks: walking (`player.moveSpeed` 0) or running, going
+/// backwards or not.
+fn move_speed(backward: bool, walking: bool) -> f32 {
+    match (backward, walking) {
+        (_, true) => WALK_SPEED,
+        (true, false) => RUN_BACK_SPEED,
+        (false, false) => RUN_SPEED,
+    }
+}
+
+/// A jump's upward speed and time in the air, for a jump `height` under `gravity` (`FUN_1403a25c0`,
+/// `0x1403a4600..0x1403a4690`). The client normalises its gravity to 32 (`* 0.03125`) and divides the height by the
+/// square root of that, so at the default gravity of 32 (`DAT_140c44ad0`, `spec/rules/forced-movement.md`) the jump
+/// peaks at `height`: the air time is `sqrt(8 h / g)` and the launch `4 h / time`, `sqrt(2 g h)`. The wait from
+/// the last jump (world `+0x70a0`, set when the jump is spent) before the next is half the air time (`* 500` ms). **PROVISIONAL**: the gravity multiplier
+/// (`prop[130]`) and the mount's are taken as 1, and the low-gravity clamp (`prop[110]`) is not applied.
+fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
+    let h = height / (gravity / 32.0).sqrt();
+    let airtime = (8.0 * h / gravity).sqrt();
+    (4.0 * h / airtime, airtime)
+}
+
+/// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded): the
+/// controller asks for `(target - v) * 10`, so the move is reached within about a tenth of a second, and a stop
+/// as quickly. **PROVISIONAL**: the slope's share (the move projected on the ground) is left to the mover.
+fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
+    v + (target - v) * (GROUND_RATE * dt).min(1.0)
+}
+
+/// One step of the horizontal velocity `v` in the air toward the move `target` (`FUN_1407ba940`, airborne):
+/// along each world axis the drag pulls it toward rest and the move adds twice its own speed per second, less as
+/// `v` nears it (`2 m clamp(1 - v/m, 0, 1)`), so a jump keeps its run-up and a move from a standing jump ramps up
+/// over about half a second. **PROVISIONAL**: the controller's drag toward the falling direction
+/// (`+0x11c`, the control value over unit `+0xb64`) and the ground's own ramp (`(m - v) * 10`) are not modelled.
+fn air_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
+    let axis = |v: f32, m: f32| {
+        let steer = if m.abs() > 1e-5 { 2.0 * m * (1.0 - v / m).clamp(0.0, 1.0) } else { 0.0 };
+        v + (steer - AIR_DRAG * v) * dt
+    };
+    Vec3::new(axis(v.x, target.x), v.y, axis(v.z, target.z))
+}
+
+/// The upward speed after a double jump from `vy` (`FUN_1403a25c0`): a quarter of the speed still rising plus the
+/// launch, or the launch alone when falling, and never less than `vy`. **PROVISIONAL**: the added speed is the
+/// controller's `+0x74`, taken as the ground jump's launch; the other form for a controller whose `+0xa4` is set
+/// (`max(vy, min(vy, vy / 4) + launch)`) is not modelled.
+fn double_jump_speed(vy: f32, launch: f32) -> f32 {
+    vy.max((0.25 * vy).max(0.0) + launch)
+}
+
+/// ToggleWalk (input action 39): game command 6 (`DAT_140c89db0`, activate `FUN_14077ef10`) steps
+/// `player.moveSpeed` to `(value + 1) % 3`: run → walk → sprint → run. The client skips it while the player's
+/// vehicle (`player + 0xc0`) is one it drives (**PROVISIONAL**: not modelled).
+pub fn toggle_walk(cvars: &openstar_lua::ConsoleVariables) {
+    use openstar_lua::CVar;
+    let mut cvars = cvars.borrow_mut();
+    let now = match cvars.value("player.moveSpeed") {
+        Some(CVar::Number(n)) => *n as u32,
+        _ => MOVE_SPEED_RUN,
+    };
+    cvars.set("player.moveSpeed", CVar::Number(f64::from((now + 1) % 3)));
+}
+
 /// The loading screen texture as a UI path with its size, or `None` when it
 /// cannot be read.
 fn loading_screen(fs: &FileSystem, path: &str) -> Option<(Arc<str>, f32, f32)> {
@@ -746,6 +1022,93 @@ fn loading_screen(fs: &FileSystem, path: &str) -> Option<(Arc<str>, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speeds_follow_the_gear() {
+        // Players' (W, R) = (3, 8): walk 3 every way, run 8, run backwards max(8 / 2, 3).
+        assert_eq!(move_speed(false, false), 8.0);
+        assert_eq!(move_speed(true, false), 4.0);
+        assert_eq!(move_speed(false, true), 3.0);
+        assert_eq!(move_speed(true, true), 3.0);
+    }
+
+    #[test]
+    fn jump_reaches_its_height() {
+        let (v, t) = jump_launch(2.5, 32.0);
+        assert!((v - (2.0f32 * 32.0 * 2.5).sqrt()).abs() < 1e-4);
+        assert!((t - (20.0f32 / 32.0).sqrt()).abs() < 1e-4);
+        // The peak, v² / 2g, is the height at the default gravity.
+        assert!((v * v / 64.0 - 2.5).abs() < 1e-4);
+        // Half the gravity: the height is scaled by sqrt(2).
+        let (v, _) = jump_launch(2.5, 16.0);
+        assert!((v * v / 32.0 - 2.5 * 2f32.sqrt()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn double_jump_adds_to_a_rise_and_restarts_a_fall() {
+        let (v, _) = jump_launch(2.5, 32.0);
+        assert!((double_jump_speed(0.5 * v, v) - 1.125 * v).abs() < 1e-5);
+        assert_eq!(double_jump_speed(-3.0 * v, v), v);
+        assert_eq!(double_jump_speed(0.0, v), v);
+    }
+
+    #[test]
+    fn air_velocity_ramps_toward_the_move_and_keeps_momentum() {
+        let target = Vec3::new(8.0, 0.0, 0.0);
+        let mut v = Vec3::ZERO;
+        for _ in 0..30 {
+            v = air_velocity(v, target, 1.0 / 60.0);
+        }
+        // Half a second in: on its way, short of the move's speed.
+        assert!(v.x > 4.0 && v.x < 8.0, "{v}");
+        // No move: the run-up is kept, only the drag slows it.
+        let kept = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::ZERO, 0.1);
+        assert!((kept.x - 7.8).abs() < 1e-4);
+        // Steering against the motion brakes it at twice the move's speed.
+        let back = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::new(-8.0, 0.0, 0.0), 0.1);
+        assert!((back.x - (8.0 - 1.6 - 0.2)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ground_velocity_reaches_the_move_quickly() {
+        let target = Vec3::new(0.0, 0.0, -8.0);
+        let mut v = Vec3::ZERO;
+        for _ in 0..6 {
+            v = ground_velocity(v, target, 1.0 / 60.0);
+        }
+        // A tenth of a second in: well on the way, not there.
+        assert!(v.z < -4.0 && v.z > -8.0, "{v}");
+        // A long frame does not overshoot.
+        assert_eq!(ground_velocity(Vec3::ZERO, target, 0.25), target);
+    }
+
+    #[test]
+    fn the_state_flags_follow_the_movement() {
+        let run = Vec3::new(7.0, 0.0, 0.0);
+        assert_eq!(movement_state(false, Vec3::ZERO, Vec3::ZERO, true, 0.0, false, false), 0x101);
+        assert_eq!(movement_state(true, run, run, true, 0.0, false, false), 0x102);
+        // Still sliding to a stop with no key held: neither standing nor moving.
+        assert_eq!(movement_state(false, run * 0.1, Vec3::ZERO, true, 0.0, false, false), 0x100);
+        assert_eq!(movement_state(true, run, run, false, 0.2, true, false), 0x46);
+        assert_eq!(movement_state(false, Vec3::Y, Vec3::ZERO, false, 0.6, true, true), 0x84c);
+    }
+
+    #[test]
+    fn walk_toggle_cycles_move_speed() {
+        use openstar_lua::CVar;
+        let cvars = openstar_lua::new_console_variables();
+        let value = || match cvars.borrow().value("player.moveSpeed") {
+            Some(CVar::Number(n)) => *n as u32,
+            _ => 99,
+        };
+        assert_eq!(value(), 2);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            toggle_walk(&cvars);
+            seen.push(value());
+        }
+        assert_eq!(seen, [0, 1, 2]);
+    }
 
     #[test]
     fn follows_fallbacks() {

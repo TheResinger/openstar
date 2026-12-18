@@ -171,6 +171,7 @@ commands:
   approach [<m>]        walk to within <m> metres (default 3) of our target
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
+  bar <slot>            press and release action bar slot 0..47's key, as the window's keys do
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
   money                 what the character and the account hold of each currency
@@ -275,6 +276,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if opts.interactive {
         println!("type `help` for commands");
     }
+    session.cvars = Rc::clone(&cvars);
     let result = session.run(opts.commands, stdin, &mut ui);
     // Leaving the world closes the in-game UI, whose addons save their data (FUN_140539640).
     if let Some(ui) = &ui {
@@ -304,6 +306,8 @@ fn spawn_stdin() -> Receiver<String> {
 /// The in-world state of the session and its movement.
 struct Session {
     net: NetHandle,
+    /// The console variables (the action bar reads `spell.holdToContinueCasting`).
+    cvars: openstar_lua::ConsoleVariables,
     /// Our unit (ServerPlayerChanged).
     unit: Option<u32>,
     /// The units the server has registered, kept from its unit messages.
@@ -373,6 +377,7 @@ impl Session {
             units,
             positions: HashMap::new(),
             cast_target: 0,
+            cvars: openstar_lua::new_console_variables(),
             combat_log: CombatLog::Mine,
             control: false,
             world_id: 0,
@@ -594,6 +599,7 @@ impl Session {
                 }
                 None => drop(self.units.drain_ui_events()),
             }
+            self.units.action_bar_tick(openstar_lua::action_bar::ActionBarSettings::read(&self.cvars), bar_clock());
             for r in self.units.drain_requests() {
                 if let ClientRequest::Target(m) = &r {
                     self.cast_target = m.target_unit_id;
@@ -822,6 +828,16 @@ impl Session {
                     None => println!("no target, or its position is unknown; see `target`"),
                 }
             }
+            "bar" => match args.first().and_then(|a| a.parse::<u8>().ok()).filter(|&s| s < 48) {
+                Some(slot) => {
+                    let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
+                    let now = bar_clock();
+                    self.units.action_bar_key(slot, true, bar, now);
+                    self.units.action_bar_key(slot, false, bar, now);
+                    println!("pressed action bar slot {slot}");
+                }
+                None => println!("usage: bar <slot 0..47>"),
+            },
             "cast" | "press" => {
                 let index = args.first().and_then(|a| a.parse::<u16>().ok());
                 let target = match args.get(1) {
@@ -1556,4 +1572,9 @@ mod tests {
         assert_eq!(o.commands, ["verify 8"]);
         assert!(!o.ui && !o.interactive);
     }
+}
+
+/// The action bar's clock for `bar` and its debounce timers: milliseconds since the Unix epoch.
+fn bar_clock() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }

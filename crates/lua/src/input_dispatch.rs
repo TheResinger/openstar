@@ -83,6 +83,14 @@ pub struct InputState {
     down: HashSet<u32>,
 }
 
+impl InputState {
+    /// Drops the bindings index, to be rebuilt from the active list at the next press: the manager relinks its
+    /// key lists whenever a binding is applied (`vtable + 0x50`, as `FUN_1405212e0` and `FUN_1404d7330` do).
+    pub(crate) fn bindings_changed(&mut self) {
+        self.index = None;
+    }
+}
+
 impl Default for InputState {
     fn default() -> InputState {
         InputState {
@@ -99,7 +107,7 @@ impl Default for InputState {
 }
 
 /// The lookup group of an action (record `+0x98`): 1 for actions 200..203, 0 for the rest.
-fn group_of(action: u32) -> u8 {
+pub(crate) fn group_of(action: u32) -> u8 {
     (200..=203).contains(&action) as u8
 }
 

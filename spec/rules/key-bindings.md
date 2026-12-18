@@ -153,6 +153,32 @@ otherwise, and loads it into list 0 (`FUN_1404db630(world, set, _, 0)`, `0x1403b
   the manager's `vtable + 0x90` (`0x1407a7760`), which stores it at manager `+0x5c`; nothing without the manager;
   returns no values `[code]`. The Keybind addon holds it while its window is open.
 
+**Saving: the `SaveKeyBinding` confirm button.** The Keybind addon hands its edited `GetKeyBindings` list to its
+`ActionConfirmButton`s with `SetActionData(GameLib.CodeEnumConfirmButtonType.SaveKeyBinding, arKeyBindings)` `[lua]`.
+
+- `SetActionData` (`FUN_140526610`): frees the button's previous action object (`+0x5c0`), stores the type at
+  `+0x5b8`, builds the type's object (type 35: 0x20 bytes, vtable `0x140b6ac40`) and calls its `vtable + 0x18` with the
+  Lua state `[code]`.
+- Type 35's reader (`FUN_140521a70`): for `i` in 1..`vtable + 0x140(mgr)` it reads `arKeyBindings[i]` with
+  `FUN_1406f4860` into a 0x17c-byte record: `idAction` at `+0x00`, `+0x90` = 1, and `arInputs[1..3]` (each read by
+  `FUN_1406f46d0`, as `GetInputKeyNameText`'s argument) into the slots at `+0x9c`, `+0xb8`, `+0xd4` `[code]`. Only
+  three slots are read.
+- The click (`vtable + 0x08`, `FUN_1405212e0`): nothing while `*(world + 0x78) + 0x2ac` is set (not identified).
+  For each record, the manager's entry by id (`vtable + 0x150(mgr, id, 0)`); unless the record's `+0x84` is 1 or
+  the id is 33, any of the three slots whose code `IsKeyBindable` refuses (same mask, 0x11d, 0x138, Alt-F4) gets
+  device 0 `[code]`. The slots are compared with the entry's (device, code, modifiers), the record applied
+  (`vtable + 0x50`), and on a difference Apollo `KeyBindingKeyChanged` fires with the entry's `+0x44`, the action's
+  `enumName` (XPBar compares it with `"Store"`) `[code][lua]`. If anything changed, `FUN_1404db030(world, 0)` for
+  keyset 4 or `FUN_1404db030(world, 1)` for keyset 3 (no send for the others). Last, the window event
+  `KeyBindingSaved` fires on the button (`FUN_1400d4040`) whether or not anything changed `[code]`; the addon closes
+  its window from that handler `[lua]`.
+- `FUN_1404db030(world, account)`: the owner is 0 when `account` is set, else the character's id. It collects every
+  action whose slots 0..2 differ from the defaults (`vtable + 0x148(mgr, i, 0)` against the base map), adds the
+  owner's cached entries (`world + 0x7920`) that are not among them, re-read from the manager
+  (`vtable + 0x150(mgr, id, 1)`), sends [0x056F](../protocol/0x056F-KeyBindingSetData.md) with them through
+  `FUN_1403f4900` selector 3 and replaces the owner's cache with them `[code]`. So a binding put back to its default
+  is still sent once, at the default, and the server's copy follows.
+
 ## 6. Input dispatch: a key to an action
 
 ### 6.1 Window messages (`vtable + 0x1a8`, `FUN_1407ac6f0(mgr, msg, wParam, lParam)`)
@@ -298,22 +324,124 @@ the action id `[code]`:
 
   168 `ChatReply` and 169 `ChatReWhisper` fire only on the release (`info + 0x18 != 0 && !down`).
 - **Movement 24..29** (`FUN_1404d97a0` etc.):
-  - Down: clears autorun (`DAT_140c89aa0`), and with a `DoubleHold` binding starts a dodge
+  - Down: MoveForward (`FUN_1404d97a0`) and MoveBackward (`FUN_1404d9870`) clear autorun (`DAT_140c89aa0`); the
+    strafes and turns do not. With a `DoubleHold` binding each starts a dodge
     (`FUN_14039eff0`). It then starts a timer of GameFormula 493's `dataint0` (250 ms) that sets the
     direction's held flag (world `+0x75dc` for MoveForward).
   - Up: clears the flag and stops the timer.
 
-  The motion itself is not made here. **PROVISIONAL:** it reads the actions' down flags.
-- 7 Escape (`FUN_1404d8a90`); 9 Control; 10 Select; 11..13 interact; 14..18 target self and party; 19..22
+  The motion itself is made by the player's movement update `FUN_1403a25c0` (§6.7).
+- 7 Escape (`FUN_1404d8a90`, §6.8); 9 Control; 10 Select; 11..13 interact; 14..18 target self and party; 19..22
   tab-targeting (`FUN_1404d9fd0`); 23 assist; 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
   `FUN_1404daf50` / `FUN_1404daeb0`; the release ends it, `FUN_1404d7830`); 34 VacuumLoot; 35 PathAction;
-  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit; 39 ToggleWalk;
-  40 ToggleAutoRun (flips `DAT_140c89aa0`); 45 / 46 camera zoom; 48 CastObjectiveAbility.
+  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
+  39 ToggleWalk (game command 6, `DAT_140c89db0`, activated with 0: `FUN_14077ef10` steps `player.moveSpeed` to
+  `(value + 1) % 3` unless the player drives the vehicle at `player + 0xc0`); 40 ToggleAutoRun (flips
+  `DAT_140c89aa0` on each dispatch); 45 / 46 camera zoom; 48 CastObjectiveAbility.
 - 49..96: the action bars and the limited action set (`FUN_1404da740(world, id − 49, down)`; slot `id − 49`,
   0..47); 57 CastGadgetAbility (`FUN_1404da3e0`); 103..105 SetStance1..3; 109 ToggleInterface (flips
-  `DAT_140c89bb4`); 154..161 and 162..165 dashes (`FUN_14039eff0`).
+  `DAT_140c89bb4` on each dispatch; while it is set the world's frame `FUN_1403e9aa0` skips the UI layer, render
+  pass `0x10`, at `0x1403e9fc2`, and `GameLib.ShowUI` (`0x140701380`) sets it for nil or false and clears it
+  otherwise); 154..161 and 162..165 dashes (`FUN_14039eff0`).
+
+  The action bar key (`FUN_1404da740`) presses a shortcut, not a window `[code]`:
+  - **The shortcut.**
+    - With `world + 0x1498` set, it is `FUN_1403c1ea0(world, slot, spec)`: the current spec's (`world + 0x6dec`)
+      action set entry, `world + 0xac0 + (spec * 0x30 + slot) * 8`.
+    - Slots 0..7 keep it only for a `ClassAbility` (Spell4 type 5), and slots 8..11 only for other spells.
+    - With `+0x1498` clear, it is `world + 0x10e8 + slot * 8`, for slots 0..11 only.
+  - **The calls.** It calls the shortcut's activate (vtable `+0x40`) with `down != 0`. On the press it then calls
+    `FUN_1404da870`, which activates the shortcut with 2:
+    - at once with `spell.holdToContinueCasting` (`DAT_140c45e50`) on;
+    - else from a timer (`DAT_140c65904`).
+  - **What each state sends.** The ability shortcut's activate is `FUN_1405c9900`, and
+    `spec/protocol/0x04DB-AbilityButton.md` gives what each state sends.
+    - 2 presses: 0x04DB `pressed = 1`.
+    - 0 releases: 0x04DB `pressed = 0` if the last state was 2, else 0x009A.
+    - 1 and 3 are only remembered (`shortcut + 0x110`).
 
 After each handled action the world calls `FUN_1405df340(world + 0x6838)` `[code]`.
+
+### 6.7 The player's movement update (`FUN_1403a25c0`)
+
+Each frame, for the controlled unit (`world + 0x6490`, when it is the player's, `+0x6488`), it turns the held
+flags into a move `[code]`:
+
+- **Directions.** Forward is `autorun || FUN_1404daac0(world) || world + 0x70ac` (MoveForward held, or both mouse
+  buttons); back is `FUN_1404dab80`, the strafes `FUN_1404dacf0` / `FUN_1404dad90`. Opposite directions whose weights
+  (`+0x78fc` / `+0x7900`, `+0x7904` / `+0x7908`) are equal cancel. During a dash (`world + 0x78d8` or `+0x78ec`)
+  these are replaced by the dash's direction.
+- **The gear and speed.** The move, at most unit length, is scaled by `FUN_1405b45e0(unit, mode, gear)`
+  (`spec/rules/locomotion.md` §4.1). `local_450` ("backwards") is whether the move points more than 0.5 against
+  the facing. Going forward or sideways, the gear is 3 (walk) when `player.moveSpeed` is 0, or when a bool console
+  variable (object `0x140c44a80`, name not traced) is set and action 9 is down; else 4 (run). Going backwards it is
+  1 for `player.moveSpeed` 0, else 0. With `world + 0x70a8` (action 9's toggle while `+0x70a4`) the gears are 5 and 0.
+- **The jump.** With `g = gravity * 0.03125 * prop[130] * (1 - modifiers)`, where gravity is `DAT_140c44ad0` (32,
+  `spec/rules/forced-movement.md`) and `prop[130]` is GravityMultiplier at unit `+0x9d4` (the mount's too when it
+  is not the player), the height is `h = prop[129] * sqrt(1 / g)` (JumpHeight at `+0x9cc`), the air time
+  `T = sqrt(8 h / (32 g))` and the launch speed `4 h / T` (`0x1403a4600..0x1403a4690`). The physics controller
+  (`(world + 0x6fc0)->vt + 0x18`) keeps the velocity at `+0x40`, the jump impulse at `+0x60`, "jumping" at `+0xa0`
+  (state bit `0x40`) and "double jumped" at `+0xb0` (state bit `0x800`).
+  - **Spent.** After the physics step, a set jump flag (`+0x75d8`) whose impulse is spent (length² below epsilon)
+    is cleared and `world + 0x70a0` is set to now: `+0x70a0` is the time of the last jump, from the ground or in
+    the air.
+  - **On the ground** (no `0x40`) the flag is cleared while `now − T * 500 ms < +0x70a0`, or with state bit `0x20`.
+    Near the ground (within twice the unit's `+0x570` scale) and not rising, a set flag sets the impulse to
+    `(4 h / T) * up / scale`.
+  - **In the air** (`0x40`) the flag is cleared when the unit has already double jumped (`0x800`), when
+    `now − T * 1350 ms ≥ +0x70a0`, or when the player drives a vehicle (`FUN_14039e0e0`: the unit at `player + 0xc0`
+    exists and its `vt + 0x20` is nonzero) that does not allow it (`FUN_14039e210`: `FUN_14047be40(player)`, or bit
+    `0x40000` of the vehicle record `FUN_14039e000` `+0x60`).
+  - **Double jump.** A flag still set while jumping (`+0xa0`) zeroes the impulse, sets `+0xb0` and raises the
+    vertical velocity to `max(vy, max(vy / 4, 0) + [+0x74])`; with the controller's `+0xa4` set, to
+    `max(vy, min(vy, vy / 4) + [+0x74])`. **PROVISIONAL**: `+0x74` is taken as the jump's launch speed. So on foot a
+    second press within 1.35 air times of the jump jumps again, once.
+  - In water (mode 1) a jump out of it adds the velocity directly and sets `+0xa0`, clearing `+0xb0`.
+- **Facing.** While the unit moves (or turns with the mouse), its facing (`local_428`, from unit `+0x12c0`) is set
+  to the camera's yaw (camera `world + 0x71a0`, `+0x34`), on the ground and in the air, unless `camera.reorient`
+  (`0x140c44700`) is set with `world + 0x722c`. The move is then turned by that facing.
+- **The controller's inputs.** The physics controller is the object `FUN_1407b6140` makes (vtable `0x140b795f0`,
+  stepped by `vt + 0x28`, `FUN_1407ba850`); `vt + 0x18` returns its state at `+0x20` (the offsets above are
+  relative to it) and `vt + 0x20` its parameters at `+0xe0`. `FUN_1403a25c0` fills the parameters: a target
+  velocity (water current, else 0) at `+0xe0`, gravity at `+0xf0`, and the control value at `+0x118`. That is
+  the object at `0x140c44860` on land (static 0.25, clamped to 0..2), `0x140c44920` in a vehicle, blending toward
+  `0x140c448d0` (3.0) in water. `+0x11c` is that value over unit `+0xb64`.
+- **In the air** (`FUN_1407ba940`, controller `+0xa8` set when no ground is found) the acceleration is
+  `(target − v) * k + gravity`, with `k` the control value, blended toward `+0x11c` as the velocity points along
+  gravity and clamped to 10 (`DAT_140c54a08`). For each horizontal axis with a move `m` (|m| > 1e-5) it adds
+  `2 m clamp(1 − v / m, 0, 1)`. So the velocity is kept through the jump and the move steers it, ramping up. With
+  `k` 0.25 a held move levels off at `m / 1.125` (7.1 m/s for a run). Within half a second of leaving the ground
+  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well. On
+  the ground the move is reached at `(m − v) * 10`.
+- **Sprint.** `player.moveSpeed` 1 has `FUN_1403980a0` cast the sprint spell (`FUN_1403982a0(world, 0)`), with
+  state 1 while the player rides a unit of kind 7.
+
+### 6.8 Escape (`FUN_1404d8a90`)
+
+The handler takes the first step that applies `[code]`:
+
+1. The modal state at `world + 0x7198` (`+0x18 != 0`, kind `+0xc`): kind 1 with `*(*state + 8)` calls
+   `FUN_14062cf20(*state)`, kind 2 calls `FUN_1405ce500()`; then it returns. If `FUN_1405ccde0` still reports a
+   modal state, nothing else happens.
+2. An edit box with the focus (`ui = world + 0x7340`, `ui + 0xd38`) is offered the key (`vtable + 0x178`) and, if it
+   does not take it, loses the focus (`FUN_1400e9a00`, which raises window event `0x1b` with its text).
+3. `world + 0x6ce8` set: `FUN_1403a1510` clears that pending state and its list at `world + 0x6348`.
+4. `world + 0x6648 < 11`: it is set to 11.
+5. `FUN_1400ed670(ui)` closes every shown escapable window: for each stratum (`ui + 0xc80`, count `+0xc88`) and each
+   window in it, `FUN_1400cb050` walks a window that is shown (`+0x288 > 0` and `+0x1c` bit 0), its children first,
+   and closes it with `FUN_1400ca0f0` when it has the `Escapable` flag (`+0x290` bit 17). It returns whether any
+   window closed. If one did, the input manager's `+0x5c` is cleared (`vtable + 0x90`) and, with a trade open
+   (`world + 0x6718`), [0x018F P2PTradeCancel](../protocol/0x018F-P2PTradeCancel.md) is sent
+   (`FUN_1403f4900(world, 399, {0})`).
+6. Otherwise, the player's cast (`FUN_1404695e0(player)`, `+0x50 != 0`) is cancelled:
+   `FUN_14039cce0(world, cast + 0x5c, 6)` sends [0x0801 CancelCast](../protocol/0x0801-CancelCast.md) with
+   `Spell4CastResult` 6 and stops the cast bar.
+7. Otherwise, a target (`player + 0x108`) is cleared: `FUN_14055b0e0(world, 0)`.
+8. Otherwise, `DAT_140c659f8 + 200` set: `FUN_1404b8050()`.
+9. Otherwise, on the press only: the input manager disables every action (`vtable + 0xa0(0)`, the 223 flags at
+   `+0x6a888`) but 205 (`vtable + 0xa8(205, 1)`) and drops the held state of all others (`vtable + 0x78`,
+   `FUN_1407ac5b0`, clearing each action's `+0x17c`); `world + 0x14e8` is told 3 (or, by `DAT_140c45e50`, other
+   calls); and `FUN_140016560(DAT_140c635f0, 0)` opens the Options screen (`OpenOptions`).
 
 ## Open questions
 
@@ -321,5 +449,11 @@ After each handled action the world calls `FUN_1405df340(world + 0x6838)` `[code
   actions by name or by position.
 - The mouse press and release (`FUN_1407aaf60`, `FUN_1407ab3a0`), the `EventType` / context parser of the
   `+0x1b0` loader, and which context bits `MouseOverInteractive` / `MouseOverHostile` / `AutomaticMouseMode` set.
-- What moves the player: §6.6's movement handlers only time the held flags.
-- The `KeyBindingEntry` records of 0x056F: the generated codec (`InputKeySet`) does not decode them yet.
+- What the held-flag timers of §6.6 (GameFormula 493) change in §6.7's directions, and the name of the bool
+  console variable at `0x140c44a80` that walks while action 9 is down.
+- Escape's steps that touch `world + 0x6ce8`, `world + 0x6648` and `DAT_140c659f8 + 200` (§6.8): what those
+  states are, and what action 205 is.
+- The flag at `*(world + 0x78) + 0x2ac` that stops a save, and the record `+0x84` the save tests: `FUN_1406f4860`
+  does not write it, so for the Keybind addon's records it is whatever the stack held (Openstar tests the action's
+  category). Action 33 is never cleaned of reserved keys; which action that is in `InputAction.tbl` is not checked.
+- The three words after the slots in a `KeyBindingEntry` (`+0x28`, `+0x2c`, `+0x30`): Openstar sends 0.

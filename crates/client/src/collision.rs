@@ -21,7 +21,7 @@
 //!   vertical radius), move, come back down (`FUN_1407ba0d0`).
 //!
 //! What is ours (**PROVISIONAL**, not traced): the unit's box ([`Mover::new`]),
-//! gravity and its terminal speed, the walkable slope, how the step's result
+//! the terminal speed (gravity is the controller's, [`GRAVITY`]), the walkable slope, how the step's result
 //! is accepted beyond the traced threshold, the skin distance, and the push out of triangles the shape
 //! starts inside. Other units are not collided with.
 
@@ -279,8 +279,9 @@ const MAX_SLIDES: usize = 64;
 /// How far (in ellipsoid units) the shape stops short of what it hits, so it
 /// does not start the next slide touching it. **PROVISIONAL**.
 const SKIN: f32 = 0.005;
-/// Gravity (units/s²) and the fastest fall. **PROVISIONAL**: not traced.
-const GRAVITY: f32 = 20.0;
+/// Gravity (m/s²): the controller's default, `DAT_140c44ad0` (`spec/rules/forced-movement.md`), which the jump
+/// also uses (`play::jump_launch`). The fastest fall is **PROVISIONAL**: not traced.
+pub const GRAVITY: f32 = 32.0;
 const TERMINAL_SPEED: f32 = 60.0;
 /// The steepest ground the shape stands on (cosine of 50°). **PROVISIONAL**:
 /// the client's limits (+0x110 / +0x114 of the mover) are not read.

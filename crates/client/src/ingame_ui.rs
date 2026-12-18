@@ -313,6 +313,8 @@ pub(crate) fn add_ingame_addons(runtime: &LuaRuntime, fs: &FileSystem, info: &Ga
 pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
     match request {
         ClientRequest::Resurrect(m) => net.send(&m),
+        ClientRequest::AbilityButton(m) => net.send(&m),
+        ClientRequest::CastAbilitySlot(m) => net.send(&m),
         ClientRequest::Target(m) => net.send(&m),
         ClientRequest::LeavePendingRemoval(m) => net.send(&m),
         ClientRequest::SetCharacterTitle(m) => net.send(&m),
@@ -329,6 +331,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::DuelDecline(m) => net.send(&m),
         ClientRequest::DuelForfeit(m) => net.send(&m),
         ClientRequest::SummonVanityPet(m) => net.send(&m),
+        ClientRequest::CancelCast(m) => net.send(&m),
         ClientRequest::CancelTrade(m) => net.send(&m),
         ClientRequest::DeclineTrade(m) => net.send(&m),
         ClientRequest::InitiateTrade(m) => net.send(&m),
@@ -354,6 +357,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::RequestCreddExchangeInfo(m) => net.send(&m),
         ClientRequest::KeySetRequest(m) => net.send(&m),
         ClientRequest::SetKeySet(m) => net.send(&m),
+        ClientRequest::SaveKeySet(m) => net.send(&m),
         ClientRequest::ConfirmPartialUnlock(m) => net.send(&m),
         ClientRequest::QuestTrack(m) => net.send(&m),
         ClientRequest::QuestAbandon(m) => net.send(&m),

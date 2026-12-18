@@ -1,0 +1,248 @@
+//! The action bar keys: an input action 49..=96 presses the shortcut in its slot of the current action set, which
+//! asks the server to cast the slot's ability (`spec/rules/key-bindings.md` §6.6,
+//! `spec/protocol/0x04DB-AbilityButton.md`).
+//!
+//! - **Key** (`FUN_1404da740(world, slot, down)`, slot = action − 49, 0..=47): finds the slot's shortcut, the current
+//!   spec's action set entry as `FUN_1403c1ea0` filters it ([`crate::action_set`]: slots 0..=7 only class abilities,
+//!   8..=11 only others), and calls its activate (vtable `+0x40`) with `down`. On the press it then activates it with 2
+//!   (`FUN_1404da870`): at once with `spell.holdToContinueCasting` on, else from a timer (`DAT_140c65904`).
+//! - **Activate** (`FUN_1405c9900(shortcut, state)`, the ability shortcut's): finds the ability with the shortcut's
+//!   `Spell4Base` id in the ability list and its spell at the current tier, then by `state`:
+//!   - 2, the press: [press](Units::press_ability) (`FUN_1403bd3d0`) after the cast check `FUN_14039a040`;
+//!   - 0, the release: with `spell.holdToContinueCasting` on, a spell with none of the tags 3, 4, 5, 10
+//!     (`FUN_1403d8c10`) and the shortcut last at 2, [release](Units::release_ability) (`FUN_1403bd8b0`); otherwise
+//!     a 0x009A CastAbilitySlot (`FUN_1403bd6d0`);
+//!   - 1 and 3 (the mouse's up): only remembered, as the shortcut's last state (`+0x110`).
+//! - **Press** (`FUN_1403bd3d0`): passes the ability's debounce, then with hold-to-continue on and no such tag: a
+//!   ground-reticle spell (`Spell4TargetMechanics.targetType` 4) casts with 0x009A; an ability already held
+//!   (`world + 0x6368`) is not sent again; otherwise 0x04DB AbilityButton `pressed = 1` on the target, and the ability
+//!   is held.
+//! - **Release** (`FUN_1403bd8b0`): passes the debounce, sends 0x04DB `pressed = 0` and lets the ability go.
+//! - **Debounce** (`FUN_1403a1630(base_id, release)`, records at `world + 0x6d28`): the first press or release of an
+//!   ability passes and starts a timer of `GameFormula` 1138's `dataint0` ms (150 without the row). Until it fires, a
+//!   press after a release is held back (state 2) and a release after a press passes once. When it fires
+//!   (`FUN_1403a1840`) the record goes, and a held-back press is pressed again with hold-to-continue on.
+//!
+//! **PROVISIONAL**:
+//! - The world's other slot source (`world + 0x1498` zero: the `+0x10e8` shortcuts, slots 0..=11) is not modelled;
+//!   every slot comes from the action set.
+//! - The cast check `FUN_14039a040` is taken to pass; its failures (`FUN_1403a12a0`'s error) are not raised.
+//! - With hold-to-continue off, the press's timer (`DAT_140c65904`) is taken as immediate.
+//! - The press-hold and charge-release path (cast methods 2 and 7 with hold-to-continue off or a tagged spell:
+//!   `FUN_1403bdb90`, behind `spell.useButtonDownForAbilities`) and the stand-up queue (`controlled + 0x1cc`) are not
+//!   built: such a press sends nothing.
+//! - The target is the controlled unit's target; the client's `FUN_14055bdc0` (which may pick one for the spell) is
+//!   not traced.
+
+use std::collections::HashMap;
+
+use openstar_wire::AbilityButton;
+
+use crate::unit::{ClientRequest, Units};
+
+/// `InputAction.tbl` 49..=96: the action bar slots 0..=47.
+pub const FIRST_SLOT_ACTION: u32 = 49;
+/// Slots per action set.
+const SLOTS: u32 = 48;
+/// `GameFormula.tbl` row whose `dataint0` is the debounce in ms (`FUN_140200220(0x472)`).
+const DEBOUNCE_FORMULA: u32 = 1138;
+/// The debounce without the row.
+const DEBOUNCE_DEFAULT_MS: u32 = 150;
+/// `Spell4TargetMechanics.targetType` of a ground-reticle spell.
+const TARGET_TYPE_RETICLE: u32 = 4;
+/// The spell tags `FUN_1403d8c10` looks for.
+const CAST_NOW_TAGS: [u32; 4] = [3, 4, 5, 10];
+
+/// The action bar's input state.
+#[derive(Debug, Default)]
+pub(crate) struct ActionBarInput {
+    /// Each slot shortcut's last activate state (`shortcut + 0x110`).
+    states: HashMap<u8, u8>,
+    /// `world + 0x6368`: the `Spell4Base` ids of the abilities pressed and not yet released.
+    held: Vec<u32>,
+    /// `world + 0x6d28`: each ability's debounce state and when its timer fires (ms).
+    debounce: HashMap<u32, (u8, u64)>,
+}
+
+/// The settings the action bar reads.
+#[derive(Debug, Clone, Copy)]
+pub struct ActionBarSettings {
+    /// `spell.holdToContinueCasting` (`DAT_140c45e50`).
+    pub hold_to_continue: bool,
+}
+
+impl Default for ActionBarSettings {
+    fn default() -> Self {
+        ActionBarSettings { hold_to_continue: true }
+    }
+}
+
+impl ActionBarSettings {
+    pub fn read(cvars: &crate::ConsoleVariables) -> ActionBarSettings {
+        let hold = !matches!(cvars.borrow().value("spell.holdToContinueCasting"), Some(crate::CVar::Bool(false)));
+        ActionBarSettings { hold_to_continue: hold }
+    }
+}
+
+/// The action bar slot an input action presses, if it is one.
+pub fn slot_of_action(action: u32) -> Option<u8> {
+    action.checked_sub(FIRST_SLOT_ACTION).filter(|&s| s < SLOTS).map(|s| s as u8)
+}
+
+impl Units {
+    /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).
+    pub fn action_bar_key(&self, slot: u8, down: bool, settings: ActionBarSettings, now: u64) {
+        self.activate_slot(slot, u8::from(down), settings, now);
+        if down {
+            // FUN_1404da870, at once or from the timer (taken as at once).
+            self.activate_slot(slot, 2, settings, now);
+        }
+    }
+
+    /// The debounce timers that fired by `now` (`FUN_1403a1840`): their records go, and a press held back is
+    /// pressed again with hold-to-continue on.
+    pub fn action_bar_tick(&self, settings: ActionBarSettings, now: u64) {
+        let fired: Vec<(u32, u8)> = {
+            let mut a = self.action_bar.borrow_mut();
+            let fired: Vec<(u32, u8)> =
+                a.debounce.iter().filter(|(_, &(_, at))| at <= now).map(|(&id, &(state, _))| (id, state)).collect();
+            for (id, _) in &fired {
+                a.debounce.remove(id);
+            }
+            fired
+        };
+        for (base_id, state) in fired {
+            if state == 2 && settings.hold_to_continue {
+                self.press_ability(base_id, settings, now);
+            }
+        }
+    }
+
+    /// `FUN_1405c9900`: the shortcut in `slot` of the current action set activated with `state`.
+    fn activate_slot(&self, slot: u8, state: u8, settings: ActionBarSettings, now: u64) {
+        let Some(base_id) = crate::action_set::slot_base_id(self, self.spec(), slot) else {
+            log::debug!(target: "action_bar", "slot {slot}: no shortcut in action set {} ({:?})", self.spec(),
+                self.action_set_slot(self.spec(), slot));
+            return;
+        };
+        let Some((index, spell4_id)) = self.ability_by_base(base_id) else {
+            log::debug!(target: "action_bar", "slot {slot}: Spell4Base {base_id} is not in the ability list");
+            return;
+        };
+        let Some(spell) = self.spells.get(spell4_id) else { return };
+        log::debug!(target: "action_bar", "slot {slot} state {state}: Spell4Base {base_id}, ability {index}");
+        let tagged = spell.tags.iter().any(|t| CAST_NOW_TAGS.contains(t));
+        let last = self.action_bar.borrow().states.get(&slot).copied().unwrap_or(0);
+        match state {
+            2 => self.press_ability(base_id, settings, now),
+            0 => {
+                if !tagged && settings.hold_to_continue && last == 2 {
+                    self.release_ability(base_id, now);
+                } else {
+                    self.cast_ability(index);
+                }
+            }
+            _ => {}
+        }
+        self.action_bar.borrow_mut().states.insert(slot, state);
+    }
+
+    /// `FUN_1403bd3d0`: the ability with `base_id` pressed.
+    fn press_ability(&self, base_id: u32, settings: ActionBarSettings, now: u64) {
+        let Some((index, spell4_id)) = self.ability_by_base(base_id) else { return };
+        let Some(spell) = self.spells.get(spell4_id) else { return };
+        if !self.debounce(base_id, false, now) {
+            return;
+        }
+        let tagged = spell.tags.iter().any(|t| CAST_NOW_TAGS.contains(t));
+        if !settings.hold_to_continue || tagged {
+            // FUN_1403bdb90 for press-hold and charge-release spells: not built (see the module notes).
+            return;
+        }
+        if spell.target_type == TARGET_TYPE_RETICLE {
+            self.cast_ability(index);
+            return;
+        }
+        if self.action_bar.borrow().held.contains(&base_id) {
+            return;
+        }
+        self.push_request(ClientRequest::AbilityButton(AbilityButton {
+            ability_index: index,
+            target_unit_id: self.current_target(),
+            pressed: true,
+        }));
+        self.action_bar.borrow_mut().held.push(base_id);
+    }
+
+    /// `FUN_1403bd8b0`: the ability with `base_id` released.
+    fn release_ability(&self, base_id: u32, now: u64) {
+        let Some((index, _)) = self.ability_by_base(base_id) else { return };
+        if !self.debounce(base_id, true, now) {
+            return;
+        }
+        self.push_request(ClientRequest::AbilityButton(AbilityButton {
+            ability_index: index,
+            target_unit_id: self.current_target(),
+            pressed: false,
+        }));
+        self.action_bar.borrow_mut().held.retain(|&id| id != base_id);
+    }
+
+    /// `FUN_1403bd6d0`: a 0x009A CastAbilitySlot for the ability at `index`.
+    fn cast_ability(&self, index: u16) {
+        if let Some(m) = self.request_cast(index, self.current_target()) {
+            self.push_request(ClientRequest::CastAbilitySlot(m));
+        }
+    }
+
+    /// `FUN_1403a1630`: whether a press (or a `release`) of the ability with `base_id` goes through now.
+    fn debounce(&self, base_id: u32, release: bool, now: u64) -> bool {
+        let ms = self.formulas().int(DEBOUNCE_FORMULA, 0, DEBOUNCE_DEFAULT_MS);
+        let mut a = self.action_bar.borrow_mut();
+        let Some((state, _)) = a.debounce.get_mut(&base_id) else {
+            a.debounce.insert(base_id, (u8::from(release), now + u64::from(ms)));
+            return true;
+        };
+        match (release, *state) {
+            (false, 1) => {
+                *state = 2;
+                false
+            }
+            (false, 0 | 2) => false,
+            (true, 0) => {
+                *state = 1;
+                true
+            }
+            (true, 2) => {
+                *state = 1;
+                false
+            }
+            (true, 1) => false,
+            _ => true,
+        }
+    }
+
+    /// The ability list's entry with `base_id`: its index and the spell it casts at its tier.
+    fn ability_by_base(&self, base_id: u32) -> Option<(u16, u32)> {
+        let a = self.abilities().into_iter().find(|a| a.spell4_base_id == base_id)?;
+        Some((a.index, a.spell4_id?))
+    }
+
+    /// The controlled unit's target, 0 for none.
+    fn current_target(&self) -> u32 {
+        self.controlled_unit().and_then(|c| self.get(c).map(|u| u.target)).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_follow_the_action_ids() {
+        assert_eq!(slot_of_action(48), None);
+        assert_eq!(slot_of_action(49), Some(0));
+        assert_eq!(slot_of_action(96), Some(47));
+        assert_eq!(slot_of_action(97), None);
+    }
+}

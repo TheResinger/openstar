@@ -31,3 +31,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (`u32 count`, `KeyBindingEntry[count]`, `u64 key_set_owner_id`), S2C handler `FUN_1404d7090` (`KeyBindingUpdated`), and C2S sender `FUN_1404db030` (`FUN_1403f4900` selector 3) are `[code]`-proven.
+- The client sends it when the Keybind addon's `SaveKeyBinding` confirm button (`FUN_1405212e0`) changed a binding: the actions whose slots 0..2 differ from the base map, plus the owner's earlier entries now back at their defaults ([key-bindings §5](../rules/key-bindings.md)). The imported codec (`InputKeySet`) stopped after `count`; `tools/gen_wire.py` generates this layout in its place (`SUPERSEDED`).

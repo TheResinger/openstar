@@ -31,6 +31,7 @@ mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
 mod ui_render;
+mod unit_track;
 mod units;
 mod user_data;
 mod video;
@@ -501,6 +502,9 @@ impl App {
             }
             self.lua.frame(size.width as f32, size.height as f32);
             if let Some(game) = &self.game {
+                // The action bar's debounce timers (`openstar_lua::action_bar`).
+                let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
+                game.units.action_bar_tick(bar, self.world_input.now_ms());
                 for r in game.units.drain_requests() {
                     match &self.net {
                         Some(net) => ingame_ui::send_request(net, r),
@@ -547,7 +551,9 @@ impl App {
             .filter(|w| w.is_loading())
             .map(|w| w.loading_draw_list(size.width as f32, size.height as f32));
         let in_world = self.world.is_some();
-        let ingame_ui = self.lua.screen() == Screen::InGame;
+        // ToggleInterface / `GameLib.ShowUI` hide the in-game UI's draw (`openstar_lua::interface`).
+        let ingame_ui = self.lua.screen() == Screen::InGame
+            && !self.game.as_ref().is_some_and(|g| g.units.interface_hidden());
         let render_span = frame_profile::span("render");
         let result = self.lua.with_draw_data(|list, atlas| {
             let ui = match &loading {
@@ -796,8 +802,19 @@ impl ApplicationHandler for App {
                 // Keys and buttons through the bindings to the game's input actions.
                 if let Some(game) = &self.game {
                     let input = game.units.key_bindings();
+                    let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
                     for ev in self.world_input.route(&event, ui_took, input) {
                         session.input_action(&ev, input);
+                        // Actions 49..=96: the action bar slots.
+                        if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
+                            game.units.action_bar_key(slot, ev.down, bar, self.world_input.now_ms());
+                        }
+                        match ev.action {
+                            openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
+                            play::ACTION_TOGGLE_WALK => play::toggle_walk(self.lua.cvars()),
+                            openstar_lua::input_dispatch::ACTION_ESCAPE => self.lua.escape(ev.down),
+                            _ => {}
+                        }
                         if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
                             self.lua.fire(name, ());
                         }

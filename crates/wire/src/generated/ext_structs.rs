@@ -1067,6 +1067,90 @@ impl Wire for ItemAuctionRecord {
     }
 }
 
+/// Nested structure KeyBindingEntry.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## KeyBindingEntry`); read FUN_14008c9d0 / write FUN_14008c6f0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KeyBindingEntry {
+    /// input action ID (`+0x00`, action table at `*(world+0x7588)`)
+    /// Wire: 14 bits.
+    pub action_id: u16,
+    /// binding slot 0 device or input type (`+0x04`, action entry `+0x9c`)
+    /// Wire: 32 bits.
+    pub slot0_device: u32,
+    /// binding slot 1 device or input type (`+0x08`, action entry `+0xb8`)
+    /// Wire: 32 bits.
+    pub slot1_device: u32,
+    /// binding slot 2 device or input type (`+0x0c`, action entry `+0xd4`)
+    /// Wire: 32 bits.
+    pub slot2_device: u32,
+    /// binding slot 0 key or button code (`+0x10`, action entry `+0xa4`)
+    /// Wire: 32 bits.
+    pub slot0_code: u32,
+    /// binding slot 1 key or button code (`+0x14`, action entry `+0xc0`)
+    /// Wire: 32 bits.
+    pub slot1_code: u32,
+    /// binding slot 2 key or button code (`+0x18`, action entry `+0xdc`)
+    /// Wire: 32 bits.
+    pub slot2_code: u32,
+    /// binding slot 0 modifier bitmask (`+0x1c`, action entry `+0xa0`)
+    /// Wire: 32 bits.
+    pub slot0_modifiers: u32,
+    /// binding slot 1 modifier bitmask (`+0x20`, action entry `+0xbc`)
+    /// Wire: 32 bits.
+    pub slot1_modifiers: u32,
+    /// binding slot 2 modifier bitmask (`+0x24`, action entry `+0xd8`)
+    /// Wire: 32 bits.
+    pub slot2_modifiers: u32,
+    /// zeroed on C2S write by `FUN_1404db030` (`+0x28`)
+    /// Wire: 32 bits.
+    pub reserved_28: u32,
+    /// zeroed on C2S write by `FUN_1404db030` (`+0x2c`)
+    /// Wire: 32 bits.
+    pub reserved_2c: u32,
+    /// zeroed on C2S write by `FUN_1404db030` (`+0x30`)
+    /// Wire: 32 bits.
+    pub reserved_30: u32,
+}
+
+impl Wire for KeyBindingEntry {
+    const MIN_BITS: usize = 14 + 32 + 32 + 32 + 32 + 32 + 32 + 32 + 32 + 32 + 32 + 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.action_id as u64, 14, "KeyBindingEntry.action_id")?;
+        w.put(self.slot0_device as u64, 32);
+        w.put(self.slot1_device as u64, 32);
+        w.put(self.slot2_device as u64, 32);
+        w.put(self.slot0_code as u64, 32);
+        w.put(self.slot1_code as u64, 32);
+        w.put(self.slot2_code as u64, 32);
+        w.put(self.slot0_modifiers as u64, 32);
+        w.put(self.slot1_modifiers as u64, 32);
+        w.put(self.slot2_modifiers as u64, 32);
+        w.put(self.reserved_28 as u64, 32);
+        w.put(self.reserved_2c as u64, 32);
+        w.put(self.reserved_30 as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_action_id = r.read_bits(14)? as u16;
+        let f_slot0_device = r.read_bits(32)? as u32;
+        let f_slot1_device = r.read_bits(32)? as u32;
+        let f_slot2_device = r.read_bits(32)? as u32;
+        let f_slot0_code = r.read_bits(32)? as u32;
+        let f_slot1_code = r.read_bits(32)? as u32;
+        let f_slot2_code = r.read_bits(32)? as u32;
+        let f_slot0_modifiers = r.read_bits(32)? as u32;
+        let f_slot1_modifiers = r.read_bits(32)? as u32;
+        let f_slot2_modifiers = r.read_bits(32)? as u32;
+        let f_reserved_28 = r.read_bits(32)? as u32;
+        let f_reserved_2c = r.read_bits(32)? as u32;
+        let f_reserved_30 = r.read_bits(32)? as u32;
+        Ok(Self { action_id: f_action_id, slot0_device: f_slot0_device, slot1_device: f_slot1_device, slot2_device: f_slot2_device, slot0_code: f_slot0_code, slot1_code: f_slot1_code, slot2_code: f_slot2_code, slot0_modifiers: f_slot0_modifiers, slot1_modifiers: f_slot1_modifiers, slot2_modifiers: f_slot2_modifiers, reserved_28: f_reserved_28, reserved_2c: f_reserved_2c, reserved_30: f_reserved_30 })
+    }
+}
+
 /// Nested structure LeaderboardTeamMember.
 ///
 /// Spec: `spec/protocol/_STRUCTS.md` (`## LeaderboardTeamMember`); read FUN_1400a3050.

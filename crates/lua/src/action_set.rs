@@ -200,7 +200,7 @@ fn validate_action_set(u: &Units, slots: &[u32], class_id: u32, in_combat: bool)
 
 /// FUN_1403c1ea0 then `+0x118`: the base spell id of the shortcut in `slot` of set `spec`, if the slot shows it.
 /// Slots 0..=7 keep only class abilities, 8..=11 only other spells; later slots are not filtered.
-fn slot_base_id(u: &Units, spec: u8, slot: u8) -> Option<u32> {
+pub(crate) fn slot_base_id(u: &Units, spec: u8, slot: u8) -> Option<u32> {
     let (kind, object_id) = u.action_set_slot(spec, slot)?;
     let spell4_id = match kind {
         4 | 13 => u.spells.spell4_for(object_id, 1)?,

@@ -252,6 +252,10 @@ pub struct Units {
     player: Cell<Option<u32>>,
     /// The local player's ability list and Ability Book.
     pub(crate) abilities: RefCell<Abilities>,
+    /// The action bar keys' state ([`crate::action_bar`]).
+    pub(crate) action_bar: RefCell<crate::action_bar::ActionBarInput>,
+    /// The interface is hidden (`DAT_140c89bb4`, [`crate::interface`]).
+    pub(crate) interface_hidden: Cell<bool>,
     /// The last client cast id handed out (`DAT_140c1e71c`).
     pub(crate) next_cast_id: Cell<u32>,
     /// The local player's cooldowns (`player + 0x1608`).
@@ -551,6 +555,10 @@ pub struct Units {
 /// A message a Lua call asks the client to send to the server.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientRequest {
+    /// 0x04DB, an action bar press or release ([`crate::action_bar`]).
+    AbilityButton(openstar_wire::AbilityButton),
+    /// 0x009A, an action bar cast ([`crate::action_bar`]).
+    CastAbilitySlot(openstar_wire::CastAbilitySlot),
     /// 0x015A, from `Unit:Resurrect`.
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
@@ -585,6 +593,8 @@ pub enum ClientRequest {
     DuelForfeit(openstar_wire::DuelForfeit),
     /// 0x082F, from `GameLib.SummonVanityPet` (`FUN_140705f90`).
     SummonVanityPet(openstar_wire::SummonVanityPet),
+    /// 0x0801, from Escape (`FUN_1404d8a90` -> `FUN_14039cce0`, [`crate::escape`]).
+    CancelCast(openstar_wire::CancelCast),
     /// 0x018F, from `P2PTrading.CancelTrade` (`FUN_14074bb60`).
     CancelTrade(openstar_wire::P2PTradeCancel),
     /// 0x0191, from `P2PTrading.DeclineInvite` (`FUN_14074aed0`), and for an invite the client cannot take
@@ -636,6 +646,9 @@ pub enum ClientRequest {
     KeySetRequest(openstar_wire::InputKeySetRequest),
     /// 0x0571, from `GameLib.SetCurrInputKeySet` (`FUN_1406f5fe0`).
     SetKeySet(openstar_wire::SetCurrentInputKeySet),
+    /// 0x056F, the current keyset's bindings that differ from the base map, from the `SaveKeyBinding` confirm
+    /// button (`FUN_1405212e0` → `FUN_1404db030`).
+    SaveKeySet(openstar_wire::KeyBindingSetData),
     /// 0x0400, from `GameLib.ConfirmPartialUnlock` (`FUN_1404528b0`).
     ConfirmPartialUnlock(openstar_wire::ConfirmPartialUnlockRequest),
     /// 0x0364, from `Quest:SetTracked` / `Quest:ToggleTracked` (`FUN_1405fcb80`).
@@ -868,6 +881,8 @@ impl Units {
             units: RefCell::new(HashMap::new()),
             player: Cell::new(None),
             abilities: RefCell::new(Abilities::default()),
+            action_bar: RefCell::new(crate::action_bar::ActionBarInput::default()),
+            interface_hidden: Cell::new(false),
             next_cast_id: Cell::new(0),
             cooldowns: RefCell::new(Vec::new()),
             threat: RefCell::new(Vec::new()),
