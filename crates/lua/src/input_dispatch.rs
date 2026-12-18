@@ -83,6 +83,14 @@ pub struct InputState {
     down: HashSet<u32>,
 }
 
+impl InputState {
+    /// Drops the bindings index, to be rebuilt from the active list at the next press: the manager relinks its
+    /// key lists whenever a binding is applied (`vtable + 0x50`, as `FUN_1405212e0` and `FUN_1404d7330` do).
+    pub(crate) fn bindings_changed(&mut self) {
+        self.index = None;
+    }
+}
+
 impl Default for InputState {
     fn default() -> InputState {
         InputState {

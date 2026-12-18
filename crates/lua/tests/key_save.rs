@@ -119,6 +119,9 @@ fn saving_applies_the_records_fires_the_events_and_sends_the_keyset() {
     units.drain_requests();
     rt.fire_unit_events();
     assert_eq!(log(&rt), "updated");
+    // The dispatch's index is built from the bindings before the save.
+    assert_eq!(units.key_bindings().press(1, 33, 0, 0, 0).iter().map(|e| e.action).collect::<Vec<_>>(), [5]);
+    units.key_bindings().release(1, 33);
     // Interact to F (code 33 → 18) with Shift (42), which cannot be bound, in its second slot.
     rt.eval("t", "Rebind(18, 42)").unwrap();
     click(&rt, &tree);
@@ -134,6 +137,12 @@ fn saving_applies_the_records_fires_the_events_and_sends_the_keyset() {
         })]
     );
     assert_eq!(eval(&rt, "return GameLib.GetKeyBinding('Interact')"), r#"MultiValue([String("E")])"#);
+    // The world's input dispatch follows: the new key presses Interact, the old one nothing.
+    let b = units.key_bindings();
+    assert_eq!(b.press(1, 18, 0, 0, 1000).iter().map(|e| (e.action, e.down)).collect::<Vec<_>>(), [(5, true)]);
+    b.release(1, 18);
+    assert!(b.press(1, 33, 0, 0, 2000).is_empty());
+    b.release(1, 33);
     // The same records again change nothing: no event, nothing sent, but the button still says it saved.
     click(&rt, &tree);
     assert_eq!(log(&rt), "saved Save");

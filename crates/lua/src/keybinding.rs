@@ -512,6 +512,7 @@ impl Units {
         let map = self.key_set_bindings(key_set);
         let complete = map.is_some();
         *self.key_bindings.active.borrow_mut() = map.unwrap_or_else(|| self.key_bindings.base.clone());
+        self.key_bindings.input.borrow_mut().bindings_changed();
         complete
     }
 
@@ -584,10 +585,12 @@ impl Units {
                 changed
             };
             if changed {
+                log::info!(target: "input", "key binding {}: {:?}", a.name, keys);
                 self.fire("KeyBindingKeyChanged", vec![crate::ui_event::EventArg::Str(a.name.clone())]);
                 any = true;
             }
         }
+        b.input.borrow_mut().bindings_changed();
         if let Some(owner) = self.current_owner().filter(|_| any) {
             self.send_key_set(owner);
         }
