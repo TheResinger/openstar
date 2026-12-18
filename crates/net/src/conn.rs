@@ -160,7 +160,10 @@ impl<S: Read + Write> Conn<S> {
             self.buf.drain(..consumed);
             let msg = match AnyMessage::decode(opcode, &payload) {
                 Ok(m) => m,
-                Err(error) => return Ok(Some(Incoming::Undecoded { opcode, payload, error })),
+                Err(error) => match zero_padded(opcode, &payload, &error) {
+                    Some(m) => m,
+                    None => return Ok(Some(Incoming::Undecoded { opcode, payload, error })),
+                },
             };
             match &msg {
                 AnyMessage::Ping(p) => {
@@ -209,4 +212,48 @@ fn open_lenient(
 #[cfg(test)]
 pub(crate) fn server_frame<M: Message>(cipher: &FrameCipher, state: ConnState, msg: &M) -> Vec<u8> {
     envelope::seal_s2c(cipher, state, msg).expect("seal test frame")
+}
+
+/// A message that decoded whole but was followed by whole zero bytes: the test server pads some 0x0638
+/// UnitCommands with one (docs/SERVER_BUG_UNIT_CLOCK.md). The message without them, or `None` when the tail is
+/// anything else.
+fn zero_padded(opcode: u16, payload: &[u8], error: &DecodeError) -> Option<AnyMessage> {
+    let DecodeError::TrailingData { bits } = *error else { return None };
+    let pad = bits / 8;
+    let (body, tail) = payload.split_at(payload.len().checked_sub(pad)?);
+    if tail.iter().any(|&b| b != 0) {
+        return None;
+    }
+    let m = AnyMessage::decode(opcode, body).ok()?;
+    log::debug!("0x{opcode:04X}: {pad} zero byte(s) after the message, ignored");
+    Some(m)
+}
+
+#[cfg(test)]
+mod padding_tests {
+    use super::*;
+
+    /// A 0x0638 the test server sent with one zero byte after its last command (SetTime, SetPosition,
+    /// SetVelocity: 264 bits in 34 bytes).
+    const PADDED: &str = "13000020d7303a000c701ca30320c8ac9e874888a988331a898ba301ca4662568d00";
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_zero_padded_message_decodes() {
+        let payload = bytes(PADDED);
+        let error = AnyMessage::decode(0x0638, &payload).unwrap_err();
+        let Some(AnyMessage::UnitCommands(m)) = zero_padded(0x0638, &payload, &error) else { panic!("not decoded") };
+        assert_eq!((m.unit_id, m.time, m.commands.len()), (0x2000_0013, 3_813_591, 3));
+    }
+
+    #[test]
+    fn a_non_zero_tail_stays_undecoded() {
+        let mut payload = bytes(PADDED);
+        *payload.last_mut().unwrap() = 1;
+        let error = AnyMessage::decode(0x0638, &payload).unwrap_err();
+        assert!(zero_padded(0x0638, &payload, &error).is_none());
+    }
 }

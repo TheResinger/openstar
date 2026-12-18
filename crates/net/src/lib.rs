@@ -408,7 +408,8 @@ fn describe(i: &Incoming) -> String {
     match i {
         Incoming::Message(m) => format!("{} (0x{:04X})", m.name(), m.opcode()),
         Incoming::Undecoded { opcode, payload, error } => {
-            format!("0x{opcode:04X} ({} bytes, not decoded: {error})", payload.len())
+            let hex: String = payload.iter().take(96).map(|b| format!("{b:02x}")).collect();
+            format!("0x{opcode:04X} ({} bytes, not decoded: {error}): {hex}", payload.len())
         }
     }
 }

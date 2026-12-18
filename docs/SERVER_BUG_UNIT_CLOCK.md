@@ -104,6 +104,26 @@ Pick one. Option 1 matches what the client expects most closely.
 Option 1 also covers clock restarts on its own: the offset is measured again for the new connection, so observers
 never see the jump.
 
+## Related: 0x0638 sent one byte too long
+
+Some 0x0638s for the same moving player arrive with one whole zero byte after their last command. These were
+mostly the ones sent while it was in the air. Captured on 2026-12-18 (logged by `crates/net/src/lib.rs` for
+messages that do not decode):
+
+```
+<- 0x0638 (34 bytes, not decoded: 8 bits left after the message): 13000020d7303a000c701ca30320c8ac9e874888a988331a898ba301ca4662568d00
+```
+
+Decoded field by field: unit `0x20000013`, time `3813591`, reset 0, server-controlled 0, 3 commands. They are
+`SetTime(3813831)`, `SetPosition(414.67, -851.06, -6289.64, blend 1)` and `SetVelocity` (halves `0x9403 0xc48d
+0x1aac`, blend 1). That is 264 bits, exactly 33 bytes, but the frame holds 34. Every such message in a 150 s
+session had exactly 8 bits left over, all zero. A message decoder that requires the payload to end with the
+message drops these. Openstar did, so the player froze mid-jump until the next update, and any state change in
+the dropped packet was lost.
+
+Openstar now accepts whole zero bytes after a message that otherwise decodes (`zero_padded` in
+`crates/net/src/conn.rs`). The server should size the payload to the bits it writes, rounded up to the next byte.
+
 ## Openstar's side
 
 Openstar now follows the client, including the `unit_flags_80 & 0x02` reset. On top of that it has one guard of
