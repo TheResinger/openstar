@@ -530,8 +530,8 @@ fn entry(lua: &Lua, u: &Units, base_id: u32, tiers: &[u8; SPECS], tag: i64) -> m
         e.set("bCanUseOnSecondaryBars", false)?;
         e.set("nCurrentTier", tier)?;
     }
-    e.set("strAbilityDescription", u.spell_text(spl1.description_text_id))?;
-    e.set("strAbilityPerTierPointDescription", u.spell_text(spl1.las_tier_point_text_id))?;
+    e.set("strAbilityDescription", u.spell_text_formatted(spl1.description_text_id))?;
+    e.set("strAbilityPerTierPointDescription", u.spell_text_formatted(spl1.las_tier_point_text_id))?;
 
     let list = lua.create_table()?;
     for &spell4_id in &tier_ids {
@@ -554,7 +554,7 @@ fn entry(lua: &Lua, u: &Units, base_id: u32, tiers: &[u8; SPECS], tag: i64) -> m
         t.set("nLevelReq", 0)?;
         t.set("bIsActive", s.tier <= tier)?;
         // The tier-1 spell's text, for every tier.
-        t.set("strTierBonusDescription", u.spell_text(spl1.las_tier_text_id))?;
+        t.set("strTierBonusDescription", u.spell_text_formatted(spl1.las_tier_text_id))?;
         t.set("splObject", LuaSpell(spell4_id))?;
         list.raw_push(t)?;
     }

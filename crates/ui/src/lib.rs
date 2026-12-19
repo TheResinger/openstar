@@ -13,7 +13,8 @@
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
 //!   [`grid`]: the Grid class;
-//!   [`input`]: events; [`drag`]: drag and drop; [`render`]: drawing.
+//!   [`input`]: events; [`drag`]: drag and drop;
+//!   [`tooltip`]: tooltips; [`render`]: drawing.
 
 pub mod aml;
 mod builtin_colors;
@@ -30,6 +31,7 @@ pub mod resources;
 pub mod slider;
 pub mod sprite;
 pub mod template;
+pub mod tooltip;
 pub mod tree;
 
 pub use color::{Color, ColorTable};
@@ -39,4 +41,5 @@ pub use form::{FormDoc, FormNode};
 pub use geom::Rect;
 pub use input::{Key, MouseButton};
 pub use resources::{UiFiles, UiResources};
+pub use tooltip::{NavAnchor, TooltipDoc, TooltipType};
 pub use tree::{EventArg, Parent, Transition, UiEvent, Window, WindowId, WindowTree};

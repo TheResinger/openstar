@@ -14,7 +14,7 @@
 
 use crate::graphics::GraphicsSettings;
 use crate::post::{self, PostChain};
-use crate::scene::{Scene, FRAMES_IN_FLIGHT};
+use crate::scene::{Part, Scene, FRAMES_IN_FLIGHT};
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::DrawList;
@@ -302,6 +302,7 @@ impl GfxContext {
         self.post = Some(PostChain::new(&self.device, allocator, self.surface_format.format, target)?);
         let mut scene = scene;
         scene.set_view_distance(self.graphics.view_distance);
+        scene.resize_telegraphs(Some(fs), target, self.depth_view);
         self.scene = Some(scene);
         Ok(())
     }
@@ -459,6 +460,9 @@ impl GfxContext {
         self.depth_allocation = Some(depth_allocation);
         if let Some(post) = self.post.as_mut() {
             post.resize(target)?;
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.resize_telegraphs(None, target, self.depth_view);
         }
         Ok(())
     }
@@ -620,27 +624,37 @@ impl GfxContext {
                 let depth_clear = vk::ClearValue {
                     depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 },
                 };
-                let color_attachment = [vk::RenderingAttachmentInfo::default()
-                    .image_view(post.scene_view())
-                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::STORE)
-                    .clear_value(space_clear)];
-                let depth_attachment = vk::RenderingAttachmentInfo::default()
-                    .image_view(self.depth_view)
-                    .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                    .clear_value(depth_clear);
-                let rendering_info = vk::RenderingInfo::default()
-                    .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: target })
-                    .layer_count(1)
-                    .color_attachments(&color_attachment)
-                    .depth_attachment(&depth_attachment);
-
-                self.device.cmd_begin_rendering(cb, &rendering_info);
-                scene.draw(cb, target, &frame);
-                self.device.cmd_end_rendering(cb);
+                let draw = |part, load, depth_store| {
+                    let color_attachment = [vk::RenderingAttachmentInfo::default()
+                        .image_view(post.scene_view())
+                        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .load_op(load)
+                        .store_op(vk::AttachmentStoreOp::STORE)
+                        .clear_value(space_clear)];
+                    let depth_attachment = vk::RenderingAttachmentInfo::default()
+                        .image_view(self.depth_view)
+                        .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                        .load_op(load)
+                        .store_op(depth_store)
+                        .clear_value(depth_clear);
+                    let rendering_info = vk::RenderingInfo::default()
+                        .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: target })
+                        .layer_count(1)
+                        .color_attachments(&color_attachment)
+                        .depth_attachment(&depth_attachment);
+                    self.device.cmd_begin_rendering(cb, &rendering_info);
+                    scene.draw(cb, target, &frame, part);
+                    self.device.cmd_end_rendering(cb);
+                };
+                use vk::{AttachmentLoadOp as Load, AttachmentStoreOp as Store};
+                if scene.has_telegraphs() {
+                    // The ground telegraphs lie on the terrain and props, under the units and anything translucent.
+                    draw(Part::Ground, Load::CLEAR, Store::STORE);
+                    scene.draw_telegraphs(cb, target, &frame, post.scene_view(), self.depth_image);
+                    draw(Part::Rest, Load::LOAD, Store::DONT_CARE);
+                } else {
+                    draw(Part::All, Load::CLEAR, Store::DONT_CARE);
+                }
 
                 // Bloom and the colour grade write the frame.
                 // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).
@@ -1000,7 +1014,7 @@ fn create_depth(
                 .array_layers(1)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED)
                 .initial_layout(vk::ImageLayout::UNDEFINED),
             None,
         )?

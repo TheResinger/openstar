@@ -29,15 +29,16 @@
 //!   its `ItemDisplay.item2TypeId`'s `Item2Type.itemSlotId`. The figure is assembled by
 //!   [`crate::costume::assemble_appearance`] on a worker thread, one per distinct appearance.
 //!
+//! - A unit the store has dead ([`Units::death_pose`]) plays its death and lies in its last frame, one first drawn
+//!   dead from the start (`spec/rules/creature-presentation.md` §5.1).
+//!
 //! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
 //! `modelTextureId00..05`) and skin FX; the item displays of creature (non-humanoid) displays;
 //! `Creature2.itemIdDisplayItemRight` and every other weapon or held item (no attached models yet); the player
 //! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; the other movement
 //! commands (velocities, moves, position keys, paths, splines), which leave a unit where its last position put it;
 //! the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
-//! and fly ground
-//! offsets; each unit's own animation (every unit of a model or appearance plays its idle loop together); and the
-//! AOI fade.
+//! and fly ground offsets; and the AOI fade.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -47,7 +48,7 @@ use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::locomotion::{self, Motion};
-use openstar_lua::registered_creature_id;
+use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
 use openstar_protocol::wire::{AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody};
 use openstar_vfs::FileSystem;
@@ -103,6 +104,8 @@ pub struct DisplayTables {
     pub outfits: HashMap<u32, Vec<(u32, u32)>>,
     /// `ItemDisplay` id → item slot (`item2TypeId` → `Item2Type.itemSlotId`).
     pub item_slots: HashMap<u32, u16>,
+    /// `ItemDisplay` id → `item2TypeId`.
+    pub item_types: HashMap<u32, u32>,
     /// `Creature2DisplayInfo` `walkLand` / `runLand` by id.
     pub land_speeds: HashMap<u32, (f32, f32)>,
 }
@@ -121,6 +124,8 @@ pub struct UnitPlacement {
     pub one_shot: Option<(u16, bool)>,
     /// Back to standing: the stand blends in over `GameFormula` 270's time.
     pub standing: bool,
+    /// The sequence the unit died with, while it lies dead: played in place of the others.
+    pub death: Option<u16>,
 }
 
 
@@ -179,6 +184,7 @@ impl DisplayTables {
             .unwrap_or_default();
         if let Some(t) = crate::units::table(fs, ITEM_DISPLAY) {
             if let Some([id, kind]) = crate::units::columns(&t, ITEM_DISPLAY, ["ID", "item2TypeId"]) {
+                out.item_types = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
                 out.item_slots = (0..t.row_count)
                     .filter_map(|r| Some((t.u32(r, id), *type_slots.get(&t.u32(r, kind))?)))
                     .collect();
@@ -286,6 +292,10 @@ struct Entity {
     /// What its legs are doing, and the one-shot the last change of it raised (for one frame).
     motion: Motion,
     one_shot: Option<(u16, bool)>,
+    /// The last `SetMode` (unit `+0x1088`): 0 land, 1 swim, 2 hover, 3 fly.
+    mode: u32,
+    /// The sequence it died with, `None` while it stands.
+    death: Option<u16>,
 }
 
 /// A command that takes effect at its time (the client keeps each on its own channel's track).
@@ -294,6 +304,7 @@ enum Change {
     State(u32),
     Move(Vec3),
     Yaw(f32),
+    Mode(u32),
 }
 
 /// Assembles costumes off the render thread: appearances in, `(key, costume)` out.
@@ -332,6 +343,10 @@ impl CostumeWorker {
 /// The units to draw, kept in step with the server's messages.
 pub struct Entities {
     player: Option<u32>,
+    /// The display of the weapon the player holds, 0 for none (the player is drawn by the world session).
+    player_weapon: u32,
+    /// The sequence the player died with, `None` while alive.
+    player_death: Option<u16>,
     units: HashMap<u32, Entity>,
     tables: Option<DisplayTables>,
     pending_tables: Option<Receiver<DisplayTables>>,
@@ -355,6 +370,8 @@ impl Entities {
         }
         Entities {
             player: None,
+            player_weapon: 0,
+            player_death: None,
             units: HashMap::new(),
             tables: None,
             pending_tables: Some(rx),
@@ -369,6 +386,8 @@ impl Entities {
     pub fn with_tables(tables: DisplayTables) -> Entities {
         Entities {
             player: None,
+            player_weapon: 0,
+            player_death: None,
             units: HashMap::new(),
             tables: Some(tables),
             pending_tables: None,
@@ -411,10 +430,16 @@ impl Entities {
 
     pub fn on_net_event(&mut self, ev: &NetEvent) {
         match ev {
-            NetEvent::ChangeWorld(_) => self.units.clear(),
+            NetEvent::ChangeWorld(_) => {
+                self.units.clear();
+                self.player_death = None;
+            }
             NetEvent::PlayerUnit(u) => {
                 self.player = Some(*u);
-                self.units.remove(u);
+                if let Some(e) = self.units.remove(u) {
+                    self.player_weapon = e.visuals.get(&costume::WEAPON_PRIMARY).map_or(0, |v| v.display);
+                    self.player_death = e.death;
+                }
             }
             NetEvent::EntityCommand(c) => {
                 let now = self.now_ms();
@@ -449,7 +474,18 @@ impl Entities {
 
     fn on_message(&mut self, m: &AnyMessage) {
         match m {
-            AnyMessage::RegisterWorldUnit(r) if Some(r.unit_id) != self.player => {
+            AnyMessage::RegisterWorldUnit(r) if Some(r.unit_id) == self.player => {
+                self.player_weapon = 0;
+                self.arm_player(r.entries_b8.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
+            }
+            AnyMessage::UnitModelUpdate(u) if Some(u.unit_id) == self.player => {
+                self.player_weapon = 0;
+                self.arm_player(u.visuals.iter().map(|v| (v.unknown_0 as u16, v.unknown_4 as u32)));
+            }
+            AnyMessage::UnitItemVisuals(u) if Some(u.unit_id) == self.player => {
+                self.arm_player(u.visuals.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
+            }
+            AnyMessage::RegisterWorldUnit(r) => {
                 let (race, sex) = match &r.kind_body_08 {
                     RegisterUnitKindBody::PlayerCandidate(p) => (p.race, p.sex),
                     _ => (0, 0),
@@ -502,10 +538,67 @@ impl Entities {
                 }
             }
             AnyMessage::UnitDestroy(d) => {
-                self.units.remove(&d.unit_id);
+                if self.units.remove(&d.unit_id).is_some_and(|e| e.death.is_some()) {
+                    log::debug!("unit {}: its corpse is gone", d.unit_id);
+                }
             }
             _ => {}
         }
+    }
+
+    /// Take the weapon from the player's (slot, display) visuals, if they name one.
+    fn arm_player(&mut self, visuals: impl Iterator<Item = (u16, u32)>) {
+        for (_, display) in visuals.filter(|&(slot, _)| slot == costume::WEAPON_PRIMARY) {
+            self.player_weapon = display;
+        }
+    }
+
+    /// The weapon class `unit` holds ([`costume::weapon_class`]), 0 for none.
+    pub fn weapon_class(&self, unit: u32) -> u32 {
+        let Some(tables) = &self.tables else { return 0 };
+        let display = if Some(unit) == self.player {
+            self.player_weapon
+        } else {
+            let Some(e) = self.units.get(&unit) else { return 0 };
+            let visuals = tables.appearance(e).map(|(a, _)| a.visuals);
+            let weapon = visuals.and_then(|v| v.into_iter().find(|v| v.slot == costume::WEAPON_PRIMARY));
+            weapon.or_else(|| e.visuals.get(&costume::WEAPON_PRIMARY).copied()).map_or(0, |v| v.display)
+        };
+        tables.item_types.get(&display).map_or(0, |&kind| costume::weapon_class(kind))
+    }
+
+    /// Lay down or stand up the unit `m` is about, once `units` has applied it. A death keeps the sequence it began
+    /// with.
+    pub fn follow_deaths(&mut self, m: &AnyMessage, units: &Units) {
+        let unit = match m {
+            AnyMessage::RegisterWorldUnit(r) => r.unit_id,
+            AnyMessage::UnitHealth(h) => h.unit_id,
+            AnyMessage::UnitDeathState(d) => d.unit_id,
+            AnyMessage::UnitDisplayFlags(f) => f.unit_id,
+            _ => return,
+        };
+        let (death, mode) = if Some(unit) == self.player {
+            (&mut self.player_death, 0)
+        } else {
+            let Some(e) = self.units.get_mut(&unit) else { return };
+            (&mut e.death, e.mode)
+        };
+        let now = units.death_pose(unit, mode);
+        if now.is_some() != death.is_some() {
+            log::debug!("unit {unit}: {}", now.map_or("stands up".to_string(), |s| format!("dead, sequence {s}")));
+            *death = now;
+        }
+    }
+
+    /// The sequence the player died with, `None` while alive.
+    pub fn player_death(&self) -> Option<u16> {
+        self.player_death
+    }
+
+    /// Where `unit` stands and its facing.
+    pub fn place(&self, unit: u32) -> Option<(Vec3, f32)> {
+        let e = self.units.get(&unit)?;
+        Some((e.position?, e.yaw))
     }
 
     /// Picks up the display tables once they are read; true when they just arrived.
@@ -564,6 +657,7 @@ impl Entities {
                     sequences: e.motion.sequences(),
                     one_shot: e.one_shot,
                     standing: e.motion == Motion::Idle,
+                    death: e.death,
                 })
             })
             .collect()
@@ -635,6 +729,7 @@ impl Entity {
                 EntityCommandBody::SetTime(t) => time = self.clock.to_client(t.value).unwrap_or(now),
                 EntityCommandBody::SetPosition(p) => self.track.set(time, Vec3::new(p.x, p.y, p.z), p.blend),
                 EntityCommandBody::SetState(v) => self.pending.push_back((time, Change::State(v.value))),
+                EntityCommandBody::SetMode(v) => self.pending.push_back((time, Change::Mode(v.value))),
                 EntityCommandBody::SetMove(m) => {
                     let to = Vec3::new(m.value.x.to_f32(), m.value.y.to_f32(), m.value.z.to_f32());
                     self.pending.push_back((time, Change::Move(to)));
@@ -666,6 +761,7 @@ impl Entity {
                 Change::State(state) => self.state = Some(state),
                 Change::Move(to) => self.moving_to = to,
                 Change::Yaw(yaw) => self.yaw_target = yaw,
+                Change::Mode(mode) => self.mode = mode,
             }
         }
     }
@@ -725,7 +821,7 @@ mod tests {
     use super::*;
     use openstar_protocol::commands::{set_position, set_rotation};
     use openstar_protocol::wire::{
-        RegisterUnitKind20, RegisterUnitRecordOnly, RegisterWorldUnit, UnitCommands, UnitDestroy,
+        RegisterUnitKind20, RegisterUnitRecordOnly, RegisterWorldUnit, UnitCommands, UnitDestroy, UnitItemVisuals,
     };
 
     fn tables() -> DisplayTables {
@@ -741,6 +837,8 @@ mod tests {
             // Skin, face, the display's own legs and the outfit's chest and boots.
             item_slots: HashMap::from([(5205, 24), (5369, 25), (3074, 2), (3073, 1), (3075, 5), (3080, 5)]),
             land_speeds: HashMap::from([(21312, (3.0, 10.0))]),
+            // A pistol.
+            item_types: HashMap::from([(9000, 0x2d)]),
         }
     }
 
@@ -880,10 +978,66 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_lies_in_the_death_it_began_with() {
+        use openstar_protocol::wire::{
+            CommandU32, RegisterUnitCreature, RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0,
+            UnitDeathState, UnitHealth,
+        };
+        let units = Units::new(openstar_lua::openstar_rules::Formulas::from_rows([]));
+        let mut e = Entities::with_tables(tables());
+        let mut send = |m: AnyMessage| {
+            let ev = NetEvent::Message(Box::new(m));
+            e.on_net_event(&ev);
+            let NetEvent::Message(m) = &ev else { unreachable!() };
+            units.apply(m);
+            e.follow_deaths(m, &units);
+            e.placements().iter().find(|p| p.unit == 7).map(|p| p.death)
+        };
+        let spawn = |health: u32| {
+            AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+                unit_id: 7,
+                kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature { creature_record_id: 500, ..Default::default() }),
+                entries_88: vec![RegisterUnitEntries88 {
+                    stat: 0,
+                    body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: health }),
+                }],
+                entries_98: vec![
+                    set_position([0.0; 3], false),
+                    EntityCommand { body: EntityCommandBody::SetMode(CommandU32 { value: 2 }) },
+                ],
+                field_118: 21312,
+                ..Default::default()
+            })
+        };
+        let health = |health, dead_at_zero| AnyMessage::UnitHealth(UnitHealth { unit_id: 7, health, dead_at_zero });
+        assert_eq!(send(spawn(100)), Some(None));
+        assert_eq!(send(health(0, false)), Some(None));
+        // Hovering, it falls out of the air.
+        assert_eq!(send(health(0, true)), Some(Some(621)));
+        let revived = UnitDeathState { unit_id: 7, dead: false, ..Default::default() };
+        assert_eq!(send(AnyMessage::UnitDeathState(revived)), Some(None));
+        // Registered with no health it is a corpse.
+        assert_eq!(send(spawn(0)), Some(Some(621)));
+    }
+
+    #[test]
     fn the_player_is_not_drawn_here() {
         let mut e = Entities::with_tables(tables());
         e.on_net_event(&NetEvent::PlayerUnit(7));
         e.on_net_event(&register(7, 21312, [0.0; 3]));
         assert!(e.placements().is_empty());
+        // Its weapon is still followed, whether its unit is named before or after it is registered.
+        assert_eq!(e.weapon_class(7), 0);
+        let arm = |unit_id, display| {
+            let visuals = vec![RegisterUnitEntriesB8 { value_0: 20, value_1: display, value_2: 0, value_3: 0 }];
+            NetEvent::Message(Box::new(AnyMessage::UnitItemVisuals(UnitItemVisuals { unit_id, visuals })))
+        };
+        e.on_net_event(&arm(7, 9000));
+        assert_eq!(e.weapon_class(7), 5);
+        e.on_net_event(&register(8, 21312, [0.0; 3]));
+        e.on_net_event(&arm(8, 9000));
+        assert_eq!(e.weapon_class(8), 5);
+        e.on_net_event(&NetEvent::PlayerUnit(8));
+        assert_eq!(e.weapon_class(8), 5);
     }
 }

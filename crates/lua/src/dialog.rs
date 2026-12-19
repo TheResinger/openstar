@@ -361,7 +361,7 @@ impl Units {
             return text;
         }
         let title = self.dialog_data.quests.get(&quest).map_or(String::new(), |q| self.dialog_text(q.title));
-        crate::pregame::weasel_named(&text, &[("target", self.player_name()), ("quest", title)])
+        self.format_text(&text, &[("target", self.player_name()), ("quest", title)])
     }
 
     /// The text's VO (`FUN_140211280(text) + 4`), 0 for none.

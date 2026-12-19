@@ -104,6 +104,11 @@ Everything else depends on this layer. What the binary showed, and where it is b
   - `lod.defaults`, the quality preset, is chosen by `FUN_140017250` from the machine's cores, memory and GPU, which
     then sets the LOD variables. It is not ported.
 
+- **Telegraphs.** `spell.*TelegraphDisplay`, `spell.telegraphColorSet`, the fill and outline opacities of each set
+  and the player's own two sets of colours (`crates/client/src/telegraph.rs`, `TelegraphSettings`;
+  `spec/rules/telegraphs.md` §6.4 and §6.5). They are read again whenever one changes, so
+  `RefreshCustomTelegraphColors` has nothing left to do.
+
 The rest of the table is still to do:
 
 
@@ -124,9 +129,8 @@ These settings can be stored and saved, but they do nothing until the feature be
 - **Sound.** All of `sound.*`: the master, music, effects, UI, voice and ambient volumes, `sound.mute` and
   `sound.playInBackground`. The client has no audio engine. The `Sound` library queues play requests (`sound.rs`),
   but nothing plays them. This is the largest separate project.
-- **Combat.** `spell.*TelegraphDisplay`, the telegraph colour sets and their fill and outline opacities need
-  telegraph drawing, which is not built. `player.abilityQueueMax`, `spell.useButtonDownForAbilities`,
-  `spell.holdToContinueCasting` and `spell.disableAutoTargeting` need casting and targeting input to match them.
+- **Combat.** `player.abilityQueueMax`, `spell.useButtonDownForAbilities`, `spell.holdToContinueCasting` and
+  `spell.disableAutoTargeting` need casting and targeting input to match them.
 - **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
   `particle.envParticleScale` have no shadows, ground clutter or particles to control yet.
 - **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
@@ -145,4 +149,4 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
    mover.
 4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
    render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
-5. **Sound and combat telegraphs**, as projects of their own. Wire their settings in as each system lands.
+5. **Sound**, as a project of its own. Combat telegraphs and their settings are done (section 2).

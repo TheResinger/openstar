@@ -8,10 +8,16 @@ use openstar_lua::openstar_wire::{
     AccountCurrencyUpdate, AnyMessage, CasterResurrectedPlayer, InstanceSetBusy, PlayerControlState, RegisterUnitCreature,
     RegisterUnitKindBody, RegisterWorldUnit, ResurrectOptions, ResurrectRequest, UnitDeathState,
 };
+use openstar_lua::openstar_wire::{RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0};
 use openstar_lua::{rez_type, ClientRequest, CombatEvent, LuaRuntime, Units};
 
 const PLAYER: u32 = 1;
 const ALLY: u32 = 2;
+
+/// A 0x0262 stat list of full health: a unit registered with none is dead.
+fn alive() -> Vec<RegisterUnitEntries88> {
+    vec![RegisterUnitEntries88 { stat: 0, body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 }) }]
+}
 
 fn store() -> Rc<Units> {
     let token_cost = FormulaRow { ints: [10, 0, 0, 0, 0], floats: [0.0; 5] };
@@ -20,6 +26,7 @@ fn store() -> Rc<Units> {
         units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
             unit_id: id,
             kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature::default()),
+            entries_88: alive(),
             ..Default::default()
         }));
     }
@@ -98,7 +105,7 @@ fn dying_and_coming_back() {
     units.apply(&death(false, 0));
     units.apply(&AnyMessage::UnitDeathState(UnitDeathState { unit_id: ALLY, dead: false, unknown_8: 0, unknown_c: 9 }));
     assert!(units.drain_events().is_empty());
-    assert_eq!(units.get(ALLY).unwrap().health, 0);
+    assert_eq!(units.get(ALLY).unwrap().health, 100);
 }
 
 #[test]

@@ -221,9 +221,8 @@ fn next_update(lua: &Lua, kind: Value) -> mlua::Result<String> {
     if generated == 0 || now >= generated.wrapping_add(FRESH_TICKS) || left_ms == 0 {
         return Ok(u.ui_text(UPDATE_SOON_TEXT));
     }
-    let s = left_ms / 1000;
-    let left = format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
-    Ok(crate::pregame::weasel(&u.ui_text(NEXT_UPDATE_TEXT), &[left]))
+    // "Next update in $1t": the formatter writes milliseconds as a clock.
+    Ok(crate::weasel::format(&u.ui_text(NEXT_UPDATE_TEXT), &[crate::weasel::Arg::number(left_ms as f64)], None))
 }
 
 /// `LeaderboardLib`. Natives not built here raise the catalogue's errors.

@@ -63,6 +63,8 @@ pub struct UnitState {
     pub in_combat: bool,
     /// Dead (`unit + 0x250`).
     pub dead: bool,
+    /// `unit + 0x28`: `Creature2.uiFlags` until 0x0889 UnitDisplayFlags replaces it.
+    pub ui_flags: u32,
     /// The cast the unit's cast bar shows (`unit + 0x1600`), 0 for none.
     pub casting_id: u32,
     /// The `Creature2` row the unit was registered with (0x0262 kind body; the creature def at `unit + 0x18`), 0
@@ -233,6 +235,8 @@ pub struct Units {
     pub(crate) effect_timings: EffectTimings,
     /// The spells' names and buff tooltips (`en-US.bin`), by text id.
     pub(crate) spell_texts: HashMap<u32, String>,
+    /// What the values in the spells' texts read ([`crate::spell_tokens`]).
+    pub(crate) tooltip_data: openstar_rules::tooltip_data::TooltipData,
     /// Each unit's buffs, newest first (`unit + 0x15f0`).
     pub(crate) buffs: RefCell<HashMap<u32, Vec<Buff>>>,
     /// The next buff id (`DAT_140c1e664`).
@@ -291,6 +295,8 @@ pub struct Units {
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
     vital_names: BTreeMap<u32, String>,
+    /// The names each class gives its resource vitals, by class and vital ([`crate::unit_lib`]).
+    pub(crate) class_vital_names: HashMap<u32, BTreeMap<u32, String>>,
     /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
     pub(crate) creature_names: HashMap<u32, String>,
     /// Each creature's affiliation title, as text (`Unit:GetAffiliationName`).
@@ -879,6 +885,7 @@ impl Units {
             spells: SpellCasts::default(),
             effect_timings: EffectTimings::default(),
             spell_texts: HashMap::new(),
+            tooltip_data: Default::default(),
             buffs: RefCell::new(HashMap::new()),
             next_buff_id: Cell::new(1),
             casts: RefCell::new(HashMap::new()),
@@ -908,6 +915,7 @@ impl Units {
             cc_state_names: HashMap::new(),
             cast_results: HashMap::new(),
             vital_names: BTreeMap::new(),
+            class_vital_names: HashMap::new(),
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
             creature_affiliations: HashMap::new(),

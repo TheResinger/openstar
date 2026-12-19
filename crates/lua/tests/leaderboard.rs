@@ -158,7 +158,7 @@ fn a_snapshot_lists_its_entries_and_the_players_own() {
     assert!(units.drain_requests().is_empty());
     assert_eq!(
         eval(&rt, "return L.GetNextUpdate(2)"),
-        ["String(\"Next update in 0:59:00\")"]
+        ["String(\"Next update in 59:00\")"]
     );
 
     // On another class's board the player is "---" with nothing of its own.

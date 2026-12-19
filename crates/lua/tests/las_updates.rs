@@ -8,6 +8,7 @@ use openstar_lua::openstar_wire::{
     AbilityBook, AbilityBookEntry, AbilityPoints, ActionSetTierRequest, AmpList, AnyMessage, CharacterInitialize,
     RegisterWorldUnit, RequestActionSetChanges,
 };
+use openstar_lua::openstar_wire::{RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0};
 use openstar_lua::{
     AbilityBookLib, ActionSetLib, AmpCategory, AmpRow, AmpTable, ClientRequest, GameInfo, GameLib, LuaRuntime, Units,
 };
@@ -21,6 +22,11 @@ const UNKNOWN: u32 = 520;
 /// A gadget (spell type 30).
 const GADGET: u32 = 800;
 const CLASS: u32 = 2;
+
+/// A 0x0262 stat list of full health: a unit registered with none is dead.
+fn alive() -> Vec<RegisterUnitEntries88> {
+    vec![RegisterUnitEntries88 { stat: 0, body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 }) }]
+}
 
 fn spell(base_id: u32, tier: u8, tag: u32, ability_point_cost: u32, spell_type: u32) -> SpellCast {
     SpellCast { base_id, tier, tags: [tag, 0, 0, 0, 0], ability_point_cost, spell_type, ..Default::default() }
@@ -73,7 +79,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         spells.add_tier(base, tier, id);
     }
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_spells(spells).with_amp_table(amp_table()));
-    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, entries_88: alive(), ..Default::default() }));
     units.set_player(Some(1));
     units.update(1, |u| {
         u.level = 30;

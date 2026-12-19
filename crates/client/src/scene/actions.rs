@@ -1,0 +1,602 @@
+//! The sequences spells play over a figure's locomotion (`spec/rules/spell-animation.md` §3–4).
+//!
+//! A unit has two action channels, its own (4) and the one others' spells use (5), above the legs' (0). Each effect
+//! on them plays its birth once, its loop until it ends, then its death (`FUN_14071a6e0`). Every sequence playing has
+//! a bone priority class, and each bone follows the one that holds it most strongly (`FUN_1402f02e0`): the upper
+//! body casts while the legs keep running.
+
+use super::*;
+use openstar_lua::openstar_rules::spell_visual::{action_class, locomotion_class, BonePriorities};
+
+/// How long a channel takes to fade out when nothing is left on it (`FUN_14046c8e0`, sequence 0).
+const CLEAR_BLEND_MS: f32 = 150.0;
+
+/// A spell effect to play on a unit, its sequences already picked for the unit's weapon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionPlay {
+    pub unit: u32,
+    /// The cast it belongs to, which [`ActionCommand::Stop`] names.
+    pub cast: u32,
+    /// The birth, the loop and the death, each the sequence asked for then its `FallBackID`s; empty for none.
+    pub sequences: [Vec<u16>; 3],
+    pub delay_ms: f32,
+    /// Waits for a model event of the caster's own sequence as well.
+    pub event: Option<EventDelay>,
+    /// `None`: until the cast stops it.
+    pub duration_ms: Option<f32>,
+    /// Plays its birth fast enough to fit in this long.
+    pub fit_ms: Option<f32>,
+    pub own_channel: bool,
+    /// Plays whatever the channel holds (another unit's own channel, `FUN_14071a6e0`).
+    pub force: bool,
+    pub priority: u32,
+    /// Picks among a sequence's variants, the same for the whole cast.
+    pub seed: u16,
+}
+
+/// The time of `event` in the first of `sequences` the model of `unit` carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventDelay {
+    pub unit: u32,
+    pub event: u32,
+    pub sequences: Vec<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionCommand {
+    Play(ActionPlay),
+    /// End what cast plays until it is stopped: on to its death, after the birth if that still plays.
+    Stop { cast: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Waiting,
+    Birth,
+    Loop,
+    Death,
+}
+
+/// A sequence of an action on the model: its window, blend time and bone priority class.
+#[derive(Debug, Clone, Copy)]
+struct ActionClip {
+    animation: openstar_vfs::m3::Animation,
+    class: u32,
+}
+
+#[derive(Debug, Clone)]
+struct Action {
+    id: u32,
+    cast: u32,
+    channel: usize,
+    priority: u32,
+    force: bool,
+    clips: [Option<ActionClip>; 3],
+    starts_at: f32,
+    persistent: bool,
+    /// Whether the loop plays, and when it ends by itself.
+    loops: bool,
+    loop_until: f32,
+    birth_speed: f32,
+    speed: f32,
+    phase: Phase,
+    since: f32,
+    stopped: bool,
+}
+
+impl Action {
+    fn over(&self, now_ms: f32) -> bool {
+        self.stopped || now_ms >= self.loop_until
+    }
+
+    fn speed_of(&self, phase: Phase) -> f32 {
+        match phase {
+            Phase::Birth => self.birth_speed,
+            Phase::Death => self.speed,
+            _ => 1.0,
+        }
+    }
+
+    fn clip(&self, phase: Phase) -> Option<ActionClip> {
+        match phase {
+            Phase::Waiting => None,
+            Phase::Birth => self.clips[0],
+            Phase::Loop => self.clips[1],
+            Phase::Death => self.clips[2],
+        }
+    }
+
+    /// Whether the phase's one-shot has played through.
+    fn played(&self, now_ms: f32) -> bool {
+        self.clip(self.phase).is_none_or(|c| now_ms >= self.since + length(&c.animation) / self.speed_of(self.phase))
+    }
+}
+
+fn length(a: &openstar_vfs::m3::Animation) -> f32 {
+    a.end_ms.saturating_sub(a.start_ms) as f32
+}
+
+/// One sequence fading in on a channel, or the channel fading out (`None`).
+#[derive(Debug, Clone, Copy)]
+struct ActionLayer {
+    clip: Option<(Clip, u32)>,
+    priority: u32,
+    since: f32,
+    blend_ms: f32,
+}
+
+impl ActionLayer {
+    fn weight(&self, now_ms: f32) -> f32 {
+        if self.blend_ms <= 0.0 { 1.0 } else { ((now_ms - self.since) / self.blend_ms).clamp(0.0, 1.0) }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Channel {
+    layers: Vec<ActionLayer>,
+    /// The action whose sequence is on it.
+    owner: Option<u32>,
+}
+
+/// A figure's action channels and the effects waiting for or playing on them.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Actions {
+    channels: [Channel; 2],
+    list: Vec<Action>,
+    next_id: u32,
+}
+
+impl Actions {
+    fn showing(&self) -> bool {
+        self.channels.iter().any(|c| !c.layers.is_empty())
+    }
+
+    /// Ends what `cast` plays until it is stopped. One still waiting for its time never plays.
+    pub(super) fn stop(&mut self, cast: u32) {
+        self.list.retain(|a| !(a.persistent && a.cast == cast && a.phase == Phase::Waiting));
+        for a in self.list.iter_mut().filter(|a| a.persistent && a.cast == cast) {
+            a.stopped = true;
+        }
+    }
+
+    /// Whether `action` may take its channel: not from a stronger one.
+    fn admits(&self, action: &Action) -> bool {
+        let owner = self.channels[action.channel].owner.filter(|&o| o != action.id);
+        let held = owner.and_then(|o| self.list.iter().find(|a| a.id == o)).map(|a| a.priority);
+        action.force || held.is_none_or(|p| p <= action.priority)
+    }
+
+    fn index(&self, id: u32) -> Option<usize> {
+        self.list.iter().position(|a| a.id == id)
+    }
+
+    /// Put action `id` in `phase` and play its sequence. One that may not take the channel waits for it if it
+    /// loops, and ends otherwise.
+    fn enter(&mut self, id: u32, phase: Phase, now_ms: f32) {
+        let Some(i) = self.index(id) else { return };
+        self.list[i].phase = phase;
+        self.list[i].since = now_ms;
+        let action = self.list[i].clone();
+        let Some(clip) = action.clip(phase) else { return };
+        if !self.admits(&action) {
+            if !action.loops || phase == Phase::Death {
+                self.list.remove(i);
+            }
+            return;
+        }
+        let speed = action.speed_of(phase);
+        let mut c = Clip::new(&clip.animation, now_ms, phase == Phase::Loop);
+        c.speed = speed;
+        let channel = &mut self.channels[action.channel];
+        channel.owner = Some(id);
+        channel.layers.push(ActionLayer {
+            clip: Some((c, clip.class)),
+            priority: action.priority,
+            since: now_ms,
+            // `FUN_1402f80c0` shortens the blend with the speed.
+            blend_ms: clip.animation.blend_ms as f32 / speed.max(1.0),
+        });
+        if channel.layers.len() > MAX_LAYERS {
+            channel.layers.remove(0);
+        }
+    }
+
+    /// After its birth or its loop: on to the next phase, or done.
+    fn next(&mut self, id: u32, now_ms: f32) {
+        let Some(a) = self.index(id).map(|i| &self.list[i]) else { return };
+        let owns = self.channels[a.channel].owner == Some(id);
+        if a.phase != Phase::Loop && a.phase != Phase::Death && a.loops && !a.over(now_ms) {
+            self.enter(id, Phase::Loop, now_ms);
+        } else if a.phase != Phase::Death && a.clips[2].is_some() && (owns || a.phase == Phase::Waiting) {
+            self.enter(id, Phase::Death, now_ms);
+        } else {
+            self.end(id, now_ms);
+        }
+    }
+
+    /// Drop action `id`, giving its channel back to the strongest one under it (`FUN_14071ab20`), else fading it
+    /// out.
+    fn end(&mut self, id: u32, now_ms: f32) {
+        let Some(i) = self.index(id) else { return };
+        let channel = self.list.remove(i).channel;
+        if self.channels[channel].owner != Some(id) {
+            return;
+        }
+        self.channels[channel].owner = None;
+        let under = self
+            .list
+            .iter()
+            .filter(|a| a.channel == channel && a.phase == Phase::Loop && !a.over(now_ms))
+            .max_by_key(|a| (a.priority, a.id))
+            .map(|a| a.id);
+        match under {
+            Some(under) => self.enter(under, Phase::Loop, now_ms),
+            None => self.channels[channel].layers.push(ActionLayer {
+                clip: None,
+                priority: 0,
+                since: now_ms,
+                blend_ms: CLEAR_BLEND_MS,
+            }),
+        }
+    }
+
+    pub(super) fn advance(&mut self, now_ms: f32) {
+        for id in self.list.iter().map(|a| a.id).collect::<Vec<_>>() {
+            let Some(a) = self.index(id).map(|i| &self.list[i]) else { continue };
+            match a.phase {
+                Phase::Waiting if now_ms >= a.starts_at => {
+                    if a.clips[0].is_some() {
+                        self.enter(id, Phase::Birth, now_ms);
+                    } else {
+                        self.next(id, now_ms);
+                    }
+                }
+                Phase::Birth if a.played(now_ms) => self.next(id, now_ms),
+                Phase::Loop if a.over(now_ms) => self.next(id, now_ms),
+                Phase::Death if a.played(now_ms) => self.next(id, now_ms),
+                _ => {}
+            }
+        }
+        for c in &mut self.channels {
+            // What a fully faded in layer covers is gone; a channel faded out is empty.
+            if let Some(i) = c.layers.iter().rposition(|l| l.weight(now_ms) >= 1.0) {
+                c.layers.drain(..i);
+            }
+            if c.layers.first().is_some_and(|l| l.clip.is_none()) && c.layers.len() == 1 && c.layers[0].weight(now_ms) >= 1.0 {
+                c.layers.clear();
+            }
+        }
+    }
+}
+
+/// One sequence's part in the pose.
+struct Part<'a> {
+    channel: usize,
+    share: f32,
+    /// By bone; `None` before any action played, when nothing needs them.
+    priorities: Option<&'a Vec<i32>>,
+    play: u32,
+    pose: Vec<LocalTransform>,
+}
+
+/// Each bone's transform from the sequences playing (`FUN_1402f02e0`): the ones holding the bone most strongly take
+/// their share of it, and the next ones what those leave.
+///
+/// **PROVISIONAL**: equals cover as much as the fullest of their channels does.
+fn mix(parts: &[Part], bones: usize) -> Vec<LocalTransform> {
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    (0..bones)
+        .map(|bone| {
+            let rank = |p: &Part| (p.priorities.and_then(|v| v.get(bone)).copied().unwrap_or(0), p.play);
+            order.sort_by(|&a, &b| {
+                rank(&parts[b]).cmp(&rank(&parts[a])).then(parts[b].share.total_cmp(&parts[a].share))
+            });
+            let (mut left, mut total) = (1.0f32, 0.0f32);
+            let mut out: Option<LocalTransform> = None;
+            for run in order.chunk_by(|&a, &b| rank(&parts[a]) == rank(&parts[b])) {
+                let sum: f32 = run.iter().map(|&i| parts[i].share).sum();
+                if sum <= 0.0 || left <= 1e-4 {
+                    continue;
+                }
+                let of_channel = |c: usize| run.iter().filter(|&&i| parts[i].channel == c).map(|&i| parts[i].share).sum();
+                let cover = (0..3).map(of_channel).fold(0.0f32, f32::max).min(1.0);
+                for &i in run {
+                    let w = parts[i].share / sum * cover * left;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let next = parts[i].pose[bone];
+                    total += w;
+                    out = Some(out.map_or(next, |o| blend_pose(&[o], &[next], w / total)[0]));
+                }
+                left *= 1.0 - cover;
+            }
+            out.unwrap_or(parts[0].pose[bone])
+        })
+        .collect()
+}
+
+impl Animator {
+    /// The variant of sequence `id` that `seed` picks, each as likely as its weight (`FUN_1402f6c40`).
+    pub(super) fn variant(&self, id: u16, seed: u16) -> Option<&openstar_vfs::m3::Animation> {
+        let of_id = || self.sequences.iter().filter(move |a| a.sequence_id == id && a.end_ms > a.start_ms);
+        let total: u32 = of_id().map(|a| a.weight as u32).sum();
+        let mut pick = ((total as u64 * seed as u64) >> 16) as u32;
+        for a in of_id() {
+            if pick < a.weight as u32 {
+                return Some(a);
+            }
+            pick -= a.weight as u32;
+        }
+        of_id().next()
+    }
+
+    /// Work out how strongly `classes` hold each bone, the ones not known yet.
+    pub(super) fn prioritise(&mut self, classes: impl IntoIterator<Item = u32>, table: &BonePriorities) {
+        for class in classes {
+            let bones = &self.bones;
+            self.priorities.entry(class).or_insert_with(|| {
+                table.for_skeleton(class, bones.iter().map(|b| (if b.id == u16::MAX { 0 } else { b.id as u32 }, b.parent)))
+            });
+        }
+    }
+
+    /// When `event` happens in the first of `ids` the model carries, in ms from that sequence's start.
+    pub(super) fn event_time(&self, ids: &[u16], event: u32, seed: u16) -> Option<f32> {
+        let a = ids.iter().find_map(|&id| self.variant(id, seed))?;
+        let at = self.events.iter().find(|e| e.event == event && (a.start_ms..=a.end_ms).contains(&e.time_ms))?;
+        Some((at.time_ms - a.start_ms) as f32)
+    }
+
+    /// Queue `play` to start `event_ms` after its own delay. Dropped when the model lacks one of its sequences
+    /// (`FUN_14071acb0`).
+    pub(super) fn start_action(&mut self, play: &ActionPlay, event_ms: f32, now_ms: f32, table: &BonePriorities) {
+        let mut clips = [None; 3];
+        for (clip, ids) in clips.iter_mut().zip(&play.sequences) {
+            let Some(&asked) = ids.first() else { continue };
+            let found = ids.iter().find_map(|&id| self.variant(id, play.seed)).copied();
+            // `FUN_1402f6c40`: a fallback that ends at standing does not play.
+            let Some(animation) = found.filter(|a| a.sequence_id != 150) else {
+                log::debug!("unit {}: no sequence {asked} to play", play.unit);
+                return;
+            };
+            *clip = Some(ActionClip { animation, class: action_class(animation.region, animation.sequence_id == asked) });
+        }
+        if clips.iter().all(Option::is_none) {
+            return;
+        }
+        self.prioritise([1, 2].into_iter().chain(clips.iter().flatten().map(|c| c.class)), table);
+        let starts_at = now_ms + play.delay_ms + event_ms;
+        let loops = clips[1].is_some() && play.duration_ms != Some(0.0);
+        let (mut speed, mut loop_until) = (1.0, f32::INFINITY);
+        if let (true, Some(duration)) = (loops, play.duration_ms) {
+            // The birth and the death share the time, faster if it is too short for both.
+            let of = |c: &Option<ActionClip>| c.map_or(0.0, |c| length(&c.animation));
+            let (birth, death) = (of(&clips[0]), of(&clips[2]));
+            speed = ((birth + death) / duration).max(1.0);
+            loop_until = starts_at + duration - death / speed;
+        }
+        let birth = clips[0].map_or(0.0, |c| length(&c.animation));
+        let fit = play.fit_ms.filter(|&fit| fit > 0.0).map_or(1.0, |fit| (birth / fit).max(1.0));
+        let id = self.actions.next_id;
+        self.actions.next_id += 1;
+        log::debug!(
+            "unit {}: cast {} plays {:?} in {} ms on channel {}",
+            play.unit, play.cast,
+            clips.map(|c| c.map_or(0, |c| c.animation.sequence_id)),
+            starts_at - now_ms,
+            if play.own_channel { 4 } else { 5 },
+        );
+        self.actions.list.push(Action {
+            id,
+            cast: play.cast,
+            channel: if play.own_channel { 0 } else { 1 },
+            priority: play.priority,
+            force: play.force,
+            clips,
+            starts_at,
+            persistent: play.duration_ms.is_none(),
+            loops,
+            loop_until,
+            birth_speed: speed * fit,
+            speed,
+            phase: Phase::Waiting,
+            since: now_ms,
+            stopped: false,
+        });
+    }
+
+    /// The local pose with the action channels over the legs', or `None` when they are empty.
+    pub(super) fn mixed_pose(&self, now_ms: f32) -> Option<Vec<LocalTransform>> {
+        if !self.actions.showing() {
+            return None;
+        }
+        let part = |channel, share, clip: &Clip, class, play| Part {
+            channel,
+            share,
+            priorities: self.priorities.get(&class),
+            play,
+            pose: local_pose(&self.bones, Some(clip.track_time(now_ms))),
+        };
+        let mut parts = Vec::new();
+        for (layer, share) in self.layers.iter().zip(self.shares(now_ms)) {
+            if share > 0.0 {
+                parts.push(part(0, share, &layer.clip, layer.clip.class.unwrap_or_else(|| locomotion_class(layer.clip.id)), 0));
+            }
+        }
+        for (i, channel) in self.actions.channels.iter().enumerate() {
+            let mut left = 1.0;
+            for layer in channel.layers.iter().rev() {
+                let w = layer.weight(now_ms);
+                if let (Some((clip, class)), true) = (&layer.clip, w * left > 0.0) {
+                    parts.push(part(i + 1, w * left, clip, *class, layer.priority + 1));
+                }
+                left *= 1.0 - w;
+            }
+        }
+        Some(mix(&parts, self.bones.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openstar_vfs::m3::{Animation, ModelEvent};
+
+    const BIRTH: u16 = 100;
+    const LOOP: u16 = 101;
+    const DEATH: u16 = 102;
+    const SWING: u16 = 110;
+
+    /// A hip, the spine over it and a leg. Standing they are at x 0, running at 10, and in the actions at 20
+    /// (birth), 30 (loop), 40 (death) and 50 (swing).
+    fn figure() -> Animator {
+        let keys = [(0, 0.0), (1000, 0.0), (1001, 10.0), (2000, 10.0), (2001, 20.0), (2500, 20.0), (2501, 30.0),
+            (3000, 30.0), (3001, 40.0), (3200, 40.0), (3201, 50.0), (3600, 50.0)];
+        let bone = |id, parent| Bone {
+            id, parent, name_hash: 0, flags: 0, scale: Vec::new(), scale_divisor: Vec::new(),
+            translation: keys.map(|(t, x)| (t, [x, 0.0, 0.0])).to_vec(),
+            rotation: Vec::new(),
+            bind: Mat4::IDENTITY.to_cols_array(),
+            inverse_bind: Mat4::IDENTITY.to_cols_array(),
+            bind_position: [0.0; 3],
+        };
+        let seq = |sequence_id, flags, region, start_ms, end_ms| Animation {
+            sequence_id, flags, region, weight: 100, blend_ms: 0, start_ms, end_ms,
+        };
+        let sequences = vec![
+            seq(150, 1, 0, 0, 1000),
+            seq(152, 1, 0, 1001, 2000),
+            seq(BIRTH, 0, 1, 2001, 2500),
+            seq(LOOP, 1, 1, 2501, 3000),
+            seq(DEATH, 0, 1, 3001, 3200),
+            seq(SWING, 0, 0, 3201, 3600),
+        ];
+        Animator {
+            bones: vec![bone(128, None), bone(1, Some(0)), bone(5, Some(0))],
+            rest_inverse: vec![Mat4::IDENTITY; 3],
+            bind: vec![Mat4::IDENTITY; 3],
+            layers: vec![Layer { clip: Clip::new(&sequences[0], 0.0, true), since: 0.0, blend_ms: 0.0 }],
+            sequences,
+            queued: None,
+            events: vec![ModelEvent { time_ms: 3301, event: 2 }],
+            priorities: HashMap::new(),
+            actions: Actions::default(),
+            full_matrices: false,
+        }
+    }
+
+    /// The shipped rows of `ModelBonePriority.tbl` for the classes played here.
+    fn table() -> BonePriorities {
+        BonePriorities::from_rows([(1, 0, 10), (2, 0, 30), (3, 0, 20), (3, 1, 40), (4, 0, 100), (9, 0, 40)])
+    }
+
+    fn play(cast: u32, sequences: [u16; 3], duration_ms: Option<f32>, priority: u32) -> ActionPlay {
+        ActionPlay {
+            unit: 1, cast, sequences: sequences.map(|s| if s == 0 { Vec::new() } else { vec![s] }),
+            delay_ms: 0.0, event: None, duration_ms, fit_ms: None, own_channel: true, force: false, priority, seed: 0,
+        }
+    }
+
+    /// The bones' own x at `now_ms`.
+    fn at(a: &mut Animator, now_ms: f32) -> [f32; 3] {
+        a.advance(now_ms);
+        let pose = a.mixed_pose(now_ms).unwrap_or_else(|| local_pose(&a.bones, Some(a.current().track_time(now_ms))));
+        [0, 1, 2].map(|i| (pose[i].translation.x * 100.0).round() / 100.0)
+    }
+
+    #[test]
+    fn a_cast_loops_until_it_is_stopped() {
+        let mut a = figure();
+        a.start_action(&play(5, [BIRTH, LOOP, DEATH], None, 1), 0.0, 0.0, &table());
+        // Standing, the upper body action holds every bone.
+        assert_eq!(at(&mut a, 0.0), [20.0; 3]);
+        assert_eq!(at(&mut a, 600.0), [30.0; 3]);
+        assert_eq!(at(&mut a, 5000.0), [30.0; 3]);
+        a.actions.stop(6);
+        assert_eq!(at(&mut a, 5010.0), [30.0; 3]);
+        a.actions.stop(5);
+        assert_eq!(at(&mut a, 5020.0), [40.0; 3]);
+        // The death (199 ms) over, the channel fades out over 150 ms.
+        at(&mut a, 5230.0);
+        let x = at(&mut a, 5305.0)[0];
+        assert!((19.0..21.0).contains(&x), "{x}");
+        assert_eq!(at(&mut a, 5400.0), [0.0; 3]);
+        assert!(a.actions.list.is_empty() && !a.actions.showing());
+    }
+
+    #[test]
+    fn the_legs_run_under_an_upper_body_cast() {
+        let mut a = figure();
+        a.play(&[152], 0.0, &HashMap::new(), None, Some(0.0));
+        a.start_action(&play(5, [0, LOOP, 0], None, 1), 0.0, 0.0, &table());
+        assert_eq!(at(&mut a, 10.0), [10.0, 30.0, 10.0]);
+        // A whole body action holds the legs too.
+        a.start_action(&play(6, [SWING, 0, 0], Some(0.0), 2), 0.0, 20.0, &table());
+        assert_eq!(at(&mut a, 30.0), [50.0; 3]);
+        // After it the cast goes on.
+        at(&mut a, 600.0);
+        assert_eq!(at(&mut a, 800.0), [10.0, 30.0, 10.0]);
+    }
+
+    #[test]
+    fn a_weaker_play_does_not_interrupt() {
+        let mut a = figure();
+        a.start_action(&play(5, [0, LOOP, 0], None, 5), 0.0, 0.0, &table());
+        at(&mut a, 0.0);
+        a.start_action(&play(6, [SWING, 0, 0], Some(0.0), 2), 0.0, 10.0, &table());
+        assert_eq!(at(&mut a, 20.0), [30.0; 3]);
+        assert_eq!(a.actions.list.len(), 1);
+        // Unless it is forced.
+        let forced = ActionPlay { force: true, ..play(7, [SWING, 0, 0], Some(0.0), 2) };
+        a.start_action(&forced, 0.0, 30.0, &table());
+        assert_eq!(at(&mut a, 40.0), [50.0; 3]);
+    }
+
+    #[test]
+    fn a_death_covers_everything_and_holds() {
+        let mut a = figure();
+        a.start_action(&play(5, [0, LOOP, 0], None, 5), 0.0, 0.0, &table());
+        assert_eq!(at(&mut a, 0.0), [30.0; 3]);
+        // The first of the death's sequences the model has, over the cast still looping.
+        a.die(&[999, 150, SWING], 0, 10.0, false, &table());
+        assert_eq!(at(&mut a, 20.0), [50.0; 3]);
+        assert_eq!(at(&mut a, 9000.0), [50.0; 3]);
+        a.actions.stop(5);
+        at(&mut a, 9010.0);
+        // Back on its feet.
+        a.play(&[150], 9500.0, &HashMap::new(), None, Some(0.0));
+        assert_eq!(at(&mut a, 9600.0), [0.0; 3]);
+        // First seen dead, it lies in the last frame.
+        let mut a = figure();
+        a.die(&[SWING], 0, 10.0, true, &table());
+        assert_eq!(a.current().track_time(10.0), 3600.0);
+    }
+
+    #[test]
+    fn a_timed_effect_speeds_up_to_fit() {
+        let mut a = figure();
+        // Birth and death (698 ms) in half their time: no loop between them.
+        a.start_action(&play(5, [BIRTH, LOOP, DEATH], Some(349.0), 1), 0.0, 0.0, &table());
+        assert_eq!(at(&mut a, 0.0), [20.0; 3]);
+        assert_eq!(at(&mut a, 251.0), [40.0; 3]);
+        at(&mut a, 360.0);
+        assert_eq!(at(&mut a, 600.0), [0.0; 3]);
+    }
+
+    #[test]
+    fn events_and_missing_sequences() {
+        let mut a = figure();
+        assert_eq!(a.event_time(&[999, SWING], 2, 0), Some(100.0));
+        assert_eq!(a.event_time(&[BIRTH], 2, 0), None);
+        // An effect the model has only part of does not play, nor one that falls back to standing.
+        a.start_action(&play(5, [BIRTH, 999, 0], None, 1), 0.0, 0.0, &table());
+        a.start_action(&ActionPlay { sequences: [vec![999, 150], vec![], vec![]], ..play(5, [0; 3], None, 1) }, 0.0, 0.0, &table());
+        assert!(a.actions.list.is_empty());
+        // A delayed one waits, and never plays if its cast ends first.
+        a.start_action(&ActionPlay { delay_ms: 100.0, ..play(5, [0, LOOP, 0], None, 1) }, 50.0, 0.0, &table());
+        assert_eq!(at(&mut a, 140.0), [0.0; 3]);
+        a.actions.stop(5);
+        assert_eq!(at(&mut a, 160.0), [0.0; 3]);
+    }
+}

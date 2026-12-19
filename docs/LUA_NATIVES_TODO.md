@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 865 of 1006 library natives built; 730 of the 730 the stock addons name.
+**Coverage:** 866 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -611,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (208/241 built)
+### GameLib  (209/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -827,7 +827,7 @@ The unbuilt natives the stock addons name most often.
 | [ ] | `EquipBagItem` | `FUN_140705e20` |  |  |
 | [ ] | `CanEquipBagItem` | `FUN_140705e10` |  |  |
 | [ ] | `SwapBagItems` | `FUN_140705e30` |  |  |
-| [ ] | `RefreshCustomTelegraphColors` | `FUN_140705f70` |  |  |
+| [x] | `RefreshCustomTelegraphColors` | `FUN_140705f70` |  |  |
 | [x] | `SummonVanityPet` | `FUN_140705f90` | 1 | VanityPets |
 | [x] | `GetGameMode` | `FUN_140027fc0` | 2 | ChatLog, ToolTips |
 | [ ] | `GetHealthyGamingStatus` | `FUN_140707830` |  |  |

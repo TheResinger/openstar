@@ -189,6 +189,9 @@ pub struct LuaHost {
     overlay_open: bool,
     last_frame: FrameSample,
     last_update: Instant,
+    /// `OPENSTAR_MOUSE=<x>,<y>`: the in-game UI's mouse stays there, whatever the real one does, to capture what
+    /// shows under it. Moved there again every second, as windows come and go; then when it was last.
+    held_mouse: Option<((f32, f32), Option<Instant>)>,
     version: String,
     /// In game: `Sound`'s play requests, logged as they come (there is no audio).
     sound: Option<SoundLib>,
@@ -243,6 +246,10 @@ impl LuaHost {
             overlay_open: std::env::var("OPENSTAR_LUA_OVERLAY").is_ok(),
             last_frame: FrameSample::default(),
             last_update: Instant::now(),
+            held_mouse: std::env::var("OPENSTAR_MOUSE").ok().and_then(|s| {
+                let (x, y) = s.split_once(',')?;
+                Some(((x.trim().parse().ok()?, y.trim().parse().ok()?), None))
+            }),
             version: format!("Openstar {}", env!("CARGO_PKG_VERSION")),
             sound: None,
             ingame_info: None,
@@ -534,6 +541,9 @@ impl LuaHost {
             let key = openstar_lua::keybinding::Key { device: openstar_lua::keybinding::DEVICE_KEYBOARD, code, modifiers: 0 };
             units.as_ref().map(|u| u.key_bindings().key_long_text(key)).unwrap_or_default()
         };
+        if self.held_mouse.is_some() && matches!(event, WindowEvent::CursorMoved { .. }) {
+            return true;
+        }
         tree_event(&mut self.tree.borrow_mut(), self.keys, event, &key_name)
     }
 
@@ -595,6 +605,12 @@ impl LuaHost {
             let resized = tree.screen().width() != width || tree.screen().height() != height;
             tree.set_screen_size(width, height);
             tree.advance(dt);
+            if let Some(((x, y), last)) = self.held_mouse.as_mut().filter(|_| self.screen == Screen::InGame) {
+                if last.is_none_or(|t| now.duration_since(t).as_secs_f64() >= 1.0) {
+                    tree.mouse_move(*x, *y);
+                    *last = Some(now);
+                }
+            }
             if let Some(w) = self.caps_indicator.and_then(|id| tree.get_mut(id)) {
                 w.shown = caps_lock_on();
             }

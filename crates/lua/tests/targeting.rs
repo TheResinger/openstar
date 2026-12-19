@@ -8,6 +8,7 @@ use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, RegisterUnitCreature, RegisterUnitKindBody, RegisterWorldUnit, TargetUnitChanged,
 };
+use openstar_lua::openstar_wire::{RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0};
 use openstar_lua::targeting::{
     pick_tab_target, target_action, ClickOutcome, PlayerMotion, TabUnit, TargetAction, ENEMIES,
     GAME_COMMAND_DEFAULT_ATTACK,
@@ -17,12 +18,18 @@ use openstar_lua::{ClientRequest, Units};
 const PLAYER: u32 = 1;
 const MOB: u32 = 2;
 
+/// A 0x0262 stat list of full health: a unit registered with none is dead.
+fn alive() -> Vec<RegisterUnitEntries88> {
+    vec![RegisterUnitEntries88 { stat: 0, body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 }) }]
+}
+
 fn units() -> Units {
     let units = Units::new(Formulas::from_rows([]));
     for id in [PLAYER, MOB] {
         units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
             unit_id: id,
             kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature::default()),
+            entries_88: alive(),
             ..Default::default()
         }));
     }

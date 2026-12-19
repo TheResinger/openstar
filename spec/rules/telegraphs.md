@@ -26,9 +26,23 @@ client_functions:
   - FUN_14054b1b0
   - FUN_14054dd00
   - FUN_14054ddc0
+  - FUN_14025afd0
+  - FUN_140366270
+  - FUN_140548db0
+  - FUN_140549270
+  - FUN_14054a430
+  - FUN_14054abc0
+  - FUN_14054ca10
+  - FUN_14054ceb0
+  - FUN_14054cf70
+  - FUN_14054d170
+  - FUN_14054da10
+  - FUN_14054dbc0
   - FUN_1405a4e60
   - FUN_1405a51a0
 tables:
+  - GameFormula.tbl
+  - Race.tbl
   - Spell4.tbl
   - Spell4Base.tbl
   - Spell4Effects.tbl
@@ -86,18 +100,22 @@ When [0x07FE SpellFinish](../protocol/0x07FE-SpellFinish.md), [0x07F9 SpellFinis
 | Memory Offset | Column | Type | Client Meaning |
 |---|---|---|---|
 | `+0x00` | `ID` | `u32` | Row ID (`*puVar24`); also used as the 16-bit `telegraph_damage_id` key in [SpellPositionB](../protocol/_STRUCTS.md#spellpositionb) and the per-cast deduplication key in `cast + 0x240` `[code][table]`. |
-| `+0x04` | `damageShapeEnum` | `u32` | Shape primitive (`0` Circle/Sector/Cone, `1` Sphere, `2` Rectangle/Box, `3` Cross, etc.) `[code][table]`. |
-| `+0x08` | `telegraphSubtypeEnum` | `u32` | Visual subtype (`3` calls `FUN_14054a160` twice to allocate both fill and inner/wave render passes) `[code][table]`. |
-| `+0x0c..+0x20` | `param00..05`, `xOffset`, `yOffset`, `zOffset` | `f32` | Shape dimensions/angles (`param00..05`) and local-space origin offset `(xOffset, yOffset, zOffset)` rotated by the telegraph's world yaw (`-Z` = forward along yaw, `+Z` = backward, `-X` = left, `+X` = right) `[code][table]`. |
-| `+0x24` | `startTimeMs` | `i32` | Spawn delay (`ms`) relative to `cast->start_ms` (`+0x194`), or relative to `cast->last_phase_ms` (`+0x198`) when `telegraphDamageFlags & 0x2000` `[code][table]`. |
-| `+0x28` | `endTimeMs` | `i32` | End time (`ms`) on the same clock (`0` = stays active until stage transition or `0x07FE`/`0x07F9`/`0x07FA`) `[code][table]`. |
-| `+0x2c..+0x38` | `moveSpeed`, `rotationSpeedDegX/Y/Z` | `f32` | Client-integrated local motion/spin rates while active (`FUN_14054b1b0`) `[code][table]`. |
-| `+0x40` | `phaseFlags` | `i32` | Phase bitmask (`-1` = all phases; otherwise bit `phase` matches `0x07F4.phase`, i.e. `phase 0 -> 0x01`, `phase 1 -> 0x02`, `phase 2 -> 0x04`, `phase 3 -> 0x08`, `phase 4 -> 0x10`: `FUN_140562560` tests `phaseFlags & (1 << p)`; across the tables, 4,550 of the 4,811 multiphase spells with phase-masked rows use no bit at or above their phase count) `[code][table]`. |
-| `+0x44` | `telegraphDamageFlags` | `u32` | Visibility, anchoring, and lifecycle flags (see §2.2 & §3) `[code][table]`. |
+| `+0x04` | `telegraphSubtypeEnum` | `u32` | `1` and `3` are beneficial, `0` and `2` detrimental (`FUN_14054cf70`): picks the colour with the caster's class (§6.4) `[code][table]`. |
+| `+0x08` | `damageShapeEnum` | `u32` | Shape `0..8` (§6.1); `FUN_14054b1b0` drops any other `[code][table]`. |
+| `+0x0c..+0x20` | `param00..05` | `f32` | Shape dimensions and angles (§6.1) `[code][table]`. |
+| `+0x24` | `telegraphTimeStartMs` | `i32` | Spawn delay (`ms`) relative to `cast->start_ms` (`+0x194`), or to `cast->last_phase_ms` (`+0x198`) when `telegraphDamageFlags & 0x2000` `[code][table]`. |
+| `+0x28` | `telegraphTimeEndMs` | `i32` | End time (`ms`) on the same clock (`0` = stays until a stage transition or `0x07FE`/`0x07F9`/`0x07FA`) `[code][table]`. |
+| `+0x2c`, `+0x30` | `telegraphTimeRampInMs`, `telegraphTimeRampOutMs` | `i32` | The fades, and the time the shape grows in over (§6.1, §6.2) `[code][table]`. |
+| `+0x34..+0x3c` | `xPositionOffset`, `yPositionOffset`, `zPositionOffset` | `f32` | Offset of the origin, turned by the telegraph's yaw: the matrix takes `(-x, +y, -z)`, so `+z` is ahead and `+x` to the left of a telegraph facing `-Z` (§6.1) `[code][table]`. |
+| `+0x40` | `rotationDegrees` | `f32` | Turn of the shape about that origin `[code][table]`. |
+| `+0x44` | `telegraphDamageFlags` | `u32` | Visibility, anchoring, lifecycle and look (§2.2, §3, §6.2) `[code][table]`. |
 | `+0x48` | `targetTypeFlags` | `u32` | Anchor selector (`0x01` Caster, `0x02` Primary Target [also default when `0`], `0x04` Secondary Hit Targets, **`0x08` Cast-Start World Position/Yaw**) `[code][table]`. |
+| `+0x4c` | `phaseFlags` | `i32` | Phase bitmask (`-1` = all phases; otherwise bit `phase` matches `0x07F4.phase`, i.e. `phase 0 -> 0x01`, `phase 1 -> 0x02`, `phase 2 -> 0x04`, `phase 3 -> 0x08`, `phase 4 -> 0x10`: `FUN_140562560` tests `phaseFlags & (1 << p)`; across the tables, 4,550 of the 4,811 multiphase spells with phase-masked rows use no bit at or above their phase count) `[code][table]`. |
+| `+0x50` | `prerequisiteIdCaster` | `u32` | Optional `Prerequisite.tbl` ID evaluated on the caster in `FUN_140546e60`; 87 of the 9,739 visible rows have one `[code][table]`. |
+| `+0x54` | `spellThresholdRestrictionFlags` | `u32` | Not followed `[unproven]`. |
 | `+0x58` | `displayFlags` | `u32` | Stage & viewer filter (`0x01` local-player caster only, `0x02` non-local caster, **`0x04` show during `0x07FF`/`0x07FD` casting**, **`0x08` show during `0x07F4` executing**) `[code][table]`. |
-| `+0x5c` | `opacity` | `u32` | Telegraph fill opacity (`0..100`) `[code][table]`. |
-| `+0x60` | `prerequisiteIdCaster` | `u32` | Optional `Prerequisite.tbl` ID evaluated on the caster in `FUN_140546e60` `[code][table]`. |
+| `+0x5c` | `opacityModifier` | `u32` | `0`, `1`, `2` pick `GameFormula` `0x381` `datafloat0`, `01`, `02` (0.75, 0.5, 0.25); anything else (`-1` on most rows) draws in full (`FUN_14054ceb0`) `[code][table]`. |
+| `+0x60` | `displayGroup` | `u32` | Not followed `[unproven]`. |
 
 ### 2.2 Client Visibility Gate (`FUN_140542d90`) — Visible vs Server-Only Hit Geometry `[code][table]`
 
@@ -188,7 +206,7 @@ In Stormtalon's Lair, **Blade-Wind the Invoker** casts *Thunder Cross* (`Spell4 
    - Wherever Blade-Wind stands or faces during the pulse phases `1..4` (`2300..3200 ms`; `eff[147461]`, `NpcExecutionDelay = 2000 ms` from phase `0` at `t = 2000 ms`, normally holds it until `4000 ms`), the client's `TD[11796]` cross **stays fixed on the floor at `0x07FF.position` and `0x07FF.yaw`** `[code][table]`.
    - Therefore, **the server MUST snapshot `(cast_start_position, cast_start_yaw)` when `0x07FF` is emitted and evaluate all four damage phases (`TD[1854..1866]`) relative to that frozen cast-start transform** — NOT Blade-Wind's live moving position each pulse! Re-centering *Thunder Cross* pulses on Blade-Wind's live position desynchronizes server damage from the stationary cross drawn on every player's screen `[code][table]`.
 2. **Contrast with Stormtalon's Lair spells that DO follow the caster (`targetTypeFlags = 1`):**
-   - Spells whose `TelegraphDamage` rows specify **`targetTypeFlags = 1`** and `(telegraphDamageFlags & 0x5000) == 0` — such as Blade-Wind's *Sonic Barrier* (`38767`, `TD[1846]`), Aethros's *Tempest* (`39398`, `TD[1967]`), and High Priest Stormtalon's *Static Wave* (`56056`, `TD[6930]`) — use **Mode 1 (`FUN_140549b90`)** on the client and **follow the boss's live position and yaw every frame**. For `targetTypeFlags = 1`, server hit evaluation **must** read the caster's live transform at each pulse `[code][table]`.
+   - Spells whose `TelegraphDamage` rows specify **`targetTypeFlags = 1`** and `(telegraphDamageFlags & 0x5000) == 0` — such as High Priest Stormtalon's *Static Wave* (`56056`, `TD[6930]`) — use **Mode 1 (`FUN_140549b90`)** on the client and **follow the boss's live position and yaw every frame**. For `targetTypeFlags = 1`, server hit evaluation **must** read the caster's live transform at each pulse `[code][table]`.
 
 ---
 
@@ -208,3 +226,77 @@ In Stormtalon's Lair, **Blade-Wind the Invoker** casts *Thunder Cross* (`Spell4 
 
 1. **Server-only `telegraphDamageFlags` bits (`[unproven]`):** Beyond the client-tested bits (`0x40` & `0x100` server-only/hide in `FUN_140542d90`, `0x1000` `SpellPositionA`, `0x2000` phase-relative clock, `0x4000` `SpellPositionB`, `0x20000` freeze rotation on unit-attached telegraph, `0x40000` omit unit-list attachment, `0x80000`/`0x100000`/`0x200000`/`0x400000`/`0x1000000` interruptible/color styling in `FUN_140549e10`/`FUN_14054ae10`), remaining bits (such as `0x20` on `TD[1853]`) govern server-side hit evaluation or rendering shaders not branched on in `FUN_140546e60`.
 2. **Trailing `SpellPositionA.unknown_18` (`+0x18`) & `SpellPositionB.unknown_1c` (`+0x1c`) (`[unproven]`):** Both are stored at `tel + 0x7c`, and `SpellPositionA.unknown_18` is passed as `param_7` to `FUN_140545d40 -> FUN_1406008c0` only when `unit_id` is absent from the world (`0` works for all standard world coordinates).
+
+---
+
+## 6. How a Telegraph Is Drawn `[code][table]`
+
+Implemented in `openstar-rules` `telegraph.rs` (shapes, timing, colours), `crates/client/src/telegraph.rs` (casts, anchors, settings) and `crates/client/src/scene/telegraphs.rs` with `telegraph.wgsl` (the passes).
+
+### 6.1 Shape, size and place
+
+`FUN_14054d170` turns a row into one volume, or two for a cross: an outer ellipsoid, an inner one (the hole, with an infinite `y` radius), a box and a sector around `-Z`. A point is inside when it is inside the outer, outside the inner, within the box and within the sector.
+
+A parameter `p` with the hit radius taken `k` times has the size `p + k*r` (`FUN_14054da10`). `r` is the local player's hit radius (`Race.tbl` `hitRadius`, 1.2 for every race, or its display's), or 0 with `telegraphDamageFlags & 0x200`. Over `telegraphTimeRampInMs` it grows from 0 to `1.07p + k*r`, then in two steps of `d = clamp(rampIn / 20, 33, 200)` ms goes to `0.98p + k*r` and `p + k*r`.
+
+| `damageShapeEnum` | Shape | Parameters (`k`) | Visible rows |
+|---|---|---|---|
+| `0` | Circle | radius `param00` (1) | 4,573 |
+| `1` | Ring | inner `param00` (-1), outer `param01` (1) | 410 |
+| `2` | Box | `x, y, z` = `param00..02` (2), full lengths | 975 |
+| `3` | Cross | the box of `2`, and it again with `x` and `z` swapped | 103 |
+| `4` | Cone | inner `param00 - r`, outer `param01` (1), angle `param02` degrees, widened (below) | 2,480 |
+| `5` | Inverse cone | inner `param00` (-1), outer `param01` (1), angle `360 - param02`, turned by 180 degrees | 42 |
+| `6` | Ellipsoid | radii `param00..02` (1) | 144 |
+| `7` | Forward rectangle | `x, y` = `param00, 01` (2), length `param02` (1), from the origin along `-Z` | 967 |
+| `8` | Clipped cone | as `4` without the widening, in a box of `param03..05` (2) where above 0 | 45 |
+
+A cone without flag `0x200` is widened for the hit radius by `min(wide - half, 7 degrees)` on each side: `at = max(outer - r, inner + r)`, `half` half the angle (from `pi` down when it is over a half circle, at least 0.01), `wide = atan((tan(half)*at + 2r) / max(at + r, 1))`.
+
+Model to world: `T(anchor) * Ry(yaw) * T(-xOffset, yOffset, -zOffset) * Ry(rotationDegrees + shape turn) * T(shape centre)`. With flag `0x4000` the offset and `rotationDegrees` are left out, as `positions_b` already has them.
+
+### 6.2 Life and strength (`FUN_14054b1b0`, `FUN_14054dbc0`)
+
+1. **Fades.** In, full, out. A row with an end goes out `rampOut` before it and fades 0.1 to 1 and back over `max(ramp, 100)` ms; one without an end is at full strength until it goes. `opacityModifier` scales it.
+2. **Wave.** Progress is the age over the row's length, or over the cast's duration without an end. The wave runs out from the inner edge to the outer one, and past it for up to a fifth of the time it took while it dies out. It runs inward (reversed) for cast methods 1, 2, 3, 10 (`FUN_14054a430`) and flag `0x400000`, unless flag `0x200000`; those also come up in strength over the first 2 s, or half of a shorter duration: `clamp(log10(progress / min(0.5, 2000 / duration)) + 1, 0.1, 1)`.
+3. **Flash.** 100 ms before completion the telegraph brightens for 100 ms, then falls over 10 ms (the player's own or a player's) or 300 ms. A telegraph with no foreseeable end flashes when it completes. Flag `0x2000000` turns the flash off, `0x1000000` the wave and the flash.
+4. **Highlight.** Flag `0x80000` or a reversed wave, unless `0x100000`: other tile textures, an edge that shakes by 0.25 m, and a pulse of `GameFormula` `0x418` `datafloat0` (2 per second) by `datafloat01` (0.1).
+
+### 6.3 The two passes (`FUN_14025afd0`, `FUN_140366270`)
+
+They run after the lighting and before the transparents.
+
+1. **`TelegraphPS`** draws each volume's box into a cleared mask with MAX blending. It rebuilds the position from the depth, tests it as in §6.1 and writes a level between a base (the flash and pulse) and a peak (the strength), by a ramp texture along the wave and two tiles drifting across each other (12 m and 16 m a repeat, 1 m/s). Levels lie in `1/128 .. 0.5 - 1/128`, moved up by 0.5 for the second class of a channel.
+2. **`TelegraphColorPS`** gives each channel's level its class's colour and the fill opacity, outlines it inside its edge (8 neighbours, those within 0.5 m of depth, weights 0.5 and 0.25) with the outline opacity, weakens both on steep ground by `saturate(2 * n.y)`, and shades them with `TelegraphGray_Ramp`. The result is premultiplied.
+
+How the overlay is laid over the scene is not traced `[unproven]`. The stencil it tests (`0x18`) is taken to be terrain and props, not units `[unproven]`.
+
+### 6.4 Class, channel and colour (`FUN_14054cf70`, `FUN_140548db0`)
+
+| Class | Caster | Beneficial (channel, half) | Detrimental |
+|---|---|---|---|
+| `0` enemy player | a player not friendly, when the row is beneficial or both are PvP flagged | 2, upper | 1, lower |
+| `1` ally | `FUN_14045a950(player, caster) == 2` | 2, lower | 3, lower |
+| `2` own | the player, its pet or its vehicle | 0, lower | 0, lower |
+| `3` enemy NPC | anything else | 3, upper | 1, upper |
+| `4` harmless | any other player | 0, upper | 0, upper |
+
+RGB of `spell.telegraphColorSet`; harmless is always 168, 128, 128:
+
+| Set | Enemy harm | Enemy help | Ally harm | Ally help | Own |
+|---|---|---|---|---|---|
+| `0` Default | 255,44,25 | 230,56,255 | 255,152,43 | 52,216,0 | 22,209,255 |
+| `1` Deuteranopia | 255,129,0 | 220,0,85 | 0,170,114 | 128,232,0 | 59,20,175 |
+| `2` Protanopia | 255,211,0 | 0,158,142 | 0,179,88 | 255,0,0 | 44,23,177 |
+| `3` Tritanopia | 255,0,0 | 255,144,0 | 255,225,0 | 0,160,138 | 76,16,174 |
+| `4`, `5` Custom | `spell.custom1*TelegraphColorR/G/B`, `spell.custom2*`, read by `FUN_140549270` | | | | |
+
+`spell.fillOpacity<Set>_12`, `_34`, `_56`, `_78` and `spell.outlineOpacity<Set>_*` are the percentages of mask channels 0 to 3.
+
+### 6.5 Which telegraphs show (`FUN_14054abc0`)
+
+The class's own variable first: `spell.enemyTelegraphDisplay` (classes 0 and 3), `allyTelegraphDisplay`, `selfTelegraphDisplay`, `enemyHarmlessTelegraphDisplay`. Own ones then always show. The others also need `spell.<allyPlayer|allyNPC|enemyPlayer|enemyNPC>TelegraphDisplay` and its `Beneficial` or `Detrimental` variable. `partyMemberAllyTelegraphDisplay` keeps allied players' to the group's. `enemyPlayerDetrimentalCanDmgOnlyTelegraphDisplay` needs both PvP flagged. `waveTelegraphDisplay` off draws them without the wave.
+
+### 6.6 Not followed `[unproven]`
+
+A charged spell's wave (method 7 has a ramp texture per tier), the progress of methods 2 and 10, the highlight of `FUN_14054ae10` (§2.3), and a display's own `hitRadius`.

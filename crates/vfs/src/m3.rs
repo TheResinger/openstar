@@ -44,6 +44,8 @@ pub struct Model {
     pub bones: Vec<Bone>,
     /// Animation sequence headers (empty for static models).
     pub animations: Vec<Animation>,
+    /// The events on the animations' shared timeline (header slots `0x280` / `0x290`, see [`ModelEvent`]), by time.
+    pub events: Vec<ModelEvent>,
     /// Cameras the model carries (header slot `0x328`): the PreGame camera rigs
     /// (`Camera_Login.m3` id 6, `CharacterCreation_MainScene.m3` id 7) and the
     /// portrait cameras every player body and creature ships. Look up by id with
@@ -143,10 +145,16 @@ pub struct Bone {
 }
 
 /// An animation sequence header: which sequence, its flags, and its span in ms.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Animation {
     pub sequence_id: u16,
     pub flags: u16,
+    /// Which part of the body the sequence moves (`u16` at 0x06, the runtime record's `+0x10` from `FUN_14030dbb0`):
+    /// played as an action it picks the bone priority class (`FUN_14046c8e0`, 0 the whole body, 1 the upper body).
+    pub region: u16,
+    /// How often this one is picked among the model's sequences with the same id (`u16` at 0x08,
+    /// `FUN_1402f6c40`).
+    pub weight: u16,
     /// How long (ms) the sequence fades in over the one before it (`u16` at
     /// record offset 0x0A). The client's play function (`FUN_1402f80c0`)
     /// uses it when the caller gives no blend of its own. Movement sequences
@@ -166,6 +174,17 @@ impl Animation {
     pub fn duration_ms(&self) -> u32 {
         self.end_ms.saturating_sub(self.start_ms)
     }
+}
+
+/// Something that happens at a moment of the model's animations (a footstep, a swing landing). The record is 8 bytes
+/// (slot `0x280`: `u16` kind, then the `u32@4` event id) and the slot at `0x290` holds the sorted times (`u32`, the
+/// animations' shared timeline) and, beside them, each time's record index (`u16`). `FUN_1402f6fd0` finds a
+/// sequence's event among the records of kind 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelEvent {
+    pub time_ms: u32,
+    /// `ModelEvent.tbl` id (2 `Hit`).
+    pub event: u32,
 }
 
 /// A camera carried by a model: it sits on a bone and looks down that bone's
@@ -533,6 +552,10 @@ const SLOT_UV1: usize = 9;
 
 // Header slot offsets.
 const SLOT_ANIMATIONS: usize = 0x010;
+/// Animation events and their times (see [`ModelEvent`]).
+const SLOT_EVENTS: usize = 0x280;
+const SLOT_EVENT_TIMES: usize = 0x290;
+const EVENT_RECORD_SIZE: usize = 8;
 const SLOT_TEXTURES: usize = 0x1C0;
 const SLOT_MATERIALS: usize = 0x1F0;
 const SLOT_BONES: usize = 0x180;
@@ -711,6 +734,10 @@ impl Model {
             cameras,
             attachments,
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
+            events: read_events(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: animation events: {e}");
+                Vec::new()
+            }),
             texture_animations: read_texture_animations(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: texture animation table unreadable: {e}");
                 Vec::new()
@@ -903,12 +930,37 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
         animations.push(Animation {
             sequence_id: u16_at(bytes, r)?,
             flags: u16_at(bytes, r + 2)?,
+            region: u16_at(bytes, r + 6)?,
+            weight: u16_at(bytes, r + 8)?,
             blend_ms: u16_at(bytes, r + 0x0A)?,
             start_ms: u32_at(bytes, r + 0x0C)?,
             end_ms: u32_at(bytes, r + 0x10)?,
         });
     }
     Ok(animations)
+}
+
+/// Read the animation events of kind 0 with their times (slots `0x280` / `0x290`).
+fn read_events(bytes: &[u8]) -> Result<Vec<ModelEvent>> {
+    if u32_at(bytes, SLOT_EVENTS)? == 0 || u32_at(bytes, SLOT_EVENT_TIMES)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, records) = resolve_array(bytes, SLOT_EVENTS, HEADER_SIZE, EVENT_RECORD_SIZE)?;
+    let (times, keys) = resolve_array(bytes, SLOT_EVENT_TIMES, HEADER_SIZE, 4)?;
+    let indices = usize::try_from(i64_at(bytes, SLOT_EVENT_TIMES + 16)?)
+        .ok()
+        .and_then(|o| o.checked_add(HEADER_SIZE))
+        .ok_or_else(|| M3Error::Malformed("event index offset out of range".into()))?;
+    let mut events = Vec::with_capacity(times);
+    for i in 0..times {
+        let index = u16_at(bytes, indices + i * 2)? as usize;
+        if index >= count || u16_at(bytes, records + index * EVENT_RECORD_SIZE)? != 0 {
+            continue;
+        }
+        let event = u32_at(bytes, records + index * EVENT_RECORD_SIZE + 4)?;
+        events.push(ModelEvent { time_ms: u32_at(bytes, keys + i * 4)?, event });
+    }
+    Ok(events)
 }
 
 /// Read the camera table (slot `0x328`). A camera whose bone is out of range is

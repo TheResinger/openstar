@@ -364,8 +364,8 @@ inside a Thrasher Fern.
 - **Movement.** Pitch and roll, and motion between commands (a unit jumps to
   each new position).
 - **Offsets.** The hover and fly offsets.
-- **Animation.** Per-unit animation: every unit of a model or appearance plays
-  the same idle loop, sequence 150.
+- **Animation.** The combat idle and the drawn weapon (a weapon stays sheathed
+  while its unit casts), and the swim, hover, fly and seated sequences.
 - **Culling and fade.** Back-face culling of creature models, a fixed culling
   sphere for figures, and the AOI fade.
 - **Underwear.** The rule that drops the underwear under chest and legs gear.
@@ -418,6 +418,44 @@ Blending (`scene.rs`, `Animator`):
   (row 24, any → 1213 via 165) is read as "from any sequence"
   (**PROVISIONAL**). The client looks the table up only for stand states
   (`FUN_14046e720`), and no row covers the movement sequences.
+
+### Spell animations
+
+A spell plays its sequences on its caster and targets (`spec/rules/spell-animation.md`):
+`cast_anim.rs` turns the spell messages into plays, fitted to each unit's weapon,
+and `scene/actions.rs` plays them over the legs' sequences, bone by bone. Every
+unit, creature or humanoid, has its own pose. The models, beams and sounds of a
+spell are not drawn.
+
+`OPENSTAR_WORLD_CAST=<Spell4 id>` casts a spell on the player over and over in an
+offline world (39116, Healing Torrent, has a cast loop and a release), and the log
+targets `openstar::cast_anim` and `openstar::scene::actions` at `debug` show each
+cast and what it plays. `cargo run -p openstar-vfs --example m3_anim -- <Patch dir>
+<model> [<sequence id>...]` lists a model's sequences with their regions and events.
+
+### Telegraphs
+
+A spell's telegraphs are drawn on the terrain and props, under the units
+(`spec/rules/telegraphs.md` §6): `telegraph.rs` follows the casts and says which telegraphs
+there are this frame, and `scene/telegraphs.rs` draws them in two GPU passes, a mask rebuilt
+from the ground's depth and its colours. With any to draw, the scene is drawn in two parts,
+the ground before them and the rest after. The Options screen's telegraph settings apply at
+once.
+
+`OPENSTAR_WORLD_CAST` shows a spell's telegraphs offline, as the player's own: 38455 (circle),
+49813 (ring), 60893 (box), 57585 (cross), 46344 (cone), 51325 (inverse cone), 47284 (forward
+rectangle). The log target `openstar::telegraph` at `debug` shows each one that appears.
+
+### Deaths
+
+A unit the server marks dead (0x0937 with `dead_at_zero`, 0x088C) plays its death and
+lies in the last frame until it is revived or removed; one registered with no health, or
+with `Creature2.uiFlags` 0x100, lies there from the start
+(`spec/rules/creature-presentation.md` §5.1). `Units::death_pose` picks the sequence,
+`entities.rs` keeps it per unit and `Animator::die` plays it over everything else. Its
+casts end. The player's figure does the same, and does not move while dead
+(**PROVISIONAL**: the client gives control to a ghost). Not done: the gibs of a critical
+kill, the death's skin effects and speech bubble, and the loot pinata.
 
 ## Tile streaming (traced)
 
@@ -650,7 +688,7 @@ props' "has collision" answer.
    world was checked offline (`OPENSTAR_WORLD`), and the movement messages
    through the headless client.
 2. Finish the other units ("Other units"): humanoid NPCs and players through
-   the costume route, texture overrides, outfits, their own animation and
+   the costume route, texture overrides, outfits and
    movement between commands; and trace the client's own camera, movement
    controls and speeds.
 3. Streaming detail: load cell by cell as the client does, rather than whole

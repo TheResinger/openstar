@@ -1,0 +1,369 @@
+//! The server's spell messages as animations (`spec/rules/spell-animation.md`): 0x07FF SpellStart and 0x07FD
+//! SpellStartOwn play what the spell does when its cast starts, 0x07F4 SpellGo when it goes off, and 0x07F9, 0x07FA
+//! and 0x07FE end what the cast kept going. [`openstar_rules::spell_visual`] picks the sequences from the tables,
+//! here they are fitted to each unit (its weapon, the attacker's side), and [`crate::scene::Scene::play_actions`]
+//! plays them.
+//!
+//! `OPENSTAR_WORLD_CAST=<Spell4 id>` casts that spell on the player over and over in an offline world.
+//!
+//! [`openstar_rules::spell_visual`]: openstar_lua::openstar_rules::spell_visual
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::Instant;
+
+use glam::Vec3;
+use openstar_lua::openstar_rules::spell_visual::{
+    self, BonePriorities, HitTarget, SequencePlay, SequenceRemap, SpellVisualTables, SpellVisuals, VisualCast,
+};
+use openstar_lua::openstar_rules::{SpellCast, SpellCasts};
+use openstar_lua::Units;
+use openstar_protocol::wire::AnyMessage;
+use openstar_vfs::FileSystem;
+
+use crate::play::sequence_chain;
+use crate::scene::{ActionCommand, ActionPlay, EventDelay};
+use crate::units::table;
+
+const SPELL4: &str = "ClientData://DB/Spell4.tbl";
+const SPELL4_BASE: &str = "ClientData://DB/Spell4Base.tbl";
+const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl";
+const SPELL4_VISUAL: &str = "ClientData://DB/Spell4Visual.tbl";
+const SPELL4_VISUAL_GROUP: &str = "ClientData://DB/Spell4VisualGroup.tbl";
+const VISUAL_EFFECT: &str = "ClientData://DB/VisualEffect.tbl";
+const SEQUENCE_BY_WEAPON: &str = "ClientData://DB/ModelSequenceByWeapon.tbl";
+const BONE_PRIORITY: &str = "ClientData://DB/ModelBonePriority.tbl";
+
+/// The demo cast's id, and how long it rests between casts.
+pub const DEMO_CAST: u32 = u32::MAX;
+const DEMO_REST_MS: u32 = 2000;
+
+/// The tables behind the spells' animations.
+#[derive(Default)]
+struct Tables {
+    visuals: SpellVisuals,
+    remap: SequenceRemap,
+    bones: BonePriorities,
+    /// The demo's spell.
+    demo: Option<(u32, SpellCast)>,
+}
+
+impl Tables {
+    fn load(fs: &FileSystem, demo: Option<u32>) -> Option<Tables> {
+        let started = Instant::now();
+        let (spell4, spell4_base) = (table(fs, SPELL4)?, table(fs, SPELL4_BASE)?);
+        let (visual_group, visual, effect) =
+            (table(fs, SPELL4_VISUAL_GROUP)?, table(fs, SPELL4_VISUAL)?, table(fs, VISUAL_EFFECT)?);
+        let (by_weapon, priorities) = (table(fs, SEQUENCE_BY_WEAPON)?, table(fs, BONE_PRIORITY)?);
+        let read = || -> Result<Tables, openstar_lua::openstar_rules::Error> {
+            let demo = match (demo, table(fs, SPELL4_TARGET_MECHANICS)) {
+                (Some(id), Some(mechanics)) => {
+                    SpellCasts::from_tbls(&spell4, &spell4_base, &mechanics)?.get(id).map(|s| (id, *s))
+                }
+                _ => None,
+            };
+            Ok(Tables {
+                visuals: SpellVisuals::from_tbls(SpellVisualTables {
+                    spell4: &spell4, spell4_base: &spell4_base, visual_group: &visual_group, visual: &visual,
+                    effect: &effect,
+                })?,
+                remap: SequenceRemap::from_tbl(&by_weapon)?,
+                bones: BonePriorities::from_tbl(&priorities)?,
+                demo,
+            })
+        };
+        let tables = read().map_err(|e| log::warn!("spell animations: {e}")).ok()?;
+        log::info!("spell animations: {} spells play a sequence, read in {:.1?}", tables.visuals.len(), started.elapsed());
+        Some(tables)
+    }
+}
+
+/// What the units say of themselves when a spell plays on them.
+pub trait Stage {
+    /// The weapon class a unit holds (`FUN_1401e0b40`), 0 for none.
+    fn weapon_class(&self, unit: u32) -> u32;
+    /// Where a unit stands and its facing.
+    fn place(&self, unit: u32) -> Option<(Vec3, f32)>;
+    fn player(&self) -> Option<u32>;
+    /// `ModelSequence.FallBackID` by id.
+    fn fallbacks(&self) -> &HashMap<u16, u16>;
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Live {
+    cast: VisualCast,
+    spell: SpellCast,
+    seed: u16,
+}
+
+/// The demo: whether its cast has gone off yet, and when its next step is due.
+struct Demo {
+    going: bool,
+    at: Instant,
+    step: Option<DemoStep>,
+}
+
+/// What the demo cast did this frame, for its telegraphs ([`crate::telegraph`]).
+#[derive(Debug, Clone, Copy)]
+pub enum DemoStep {
+    Start(u32, SpellCast),
+    Go,
+}
+
+/// The casts in progress, and what they have to play.
+pub struct CastAnimations {
+    tables: Option<Tables>,
+    pending: Option<Receiver<Option<Tables>>>,
+    casts: HashMap<u32, Live>,
+    commands: Vec<ActionCommand>,
+    demo: Demo,
+}
+
+impl CastAnimations {
+    /// Reads the tables on a background thread; casts before they arrive play nothing.
+    pub fn new(fs: Arc<FileSystem>, offline: bool) -> CastAnimations {
+        let demo = std::env::var("OPENSTAR_WORLD_CAST").ok().filter(|_| offline).and_then(|s| {
+            s.trim().parse().map_err(|_| log::warn!("OPENSTAR_WORLD_CAST={s}: expected a Spell4 id")).ok()
+        });
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("spell-animations".into()).spawn(move || {
+            let _ = tx.send(Tables::load(&fs, demo));
+        });
+        if let Err(e) = spawned {
+            log::warn!("spell animations: cannot read the tables: {e}");
+        }
+        CastAnimations {
+            tables: None,
+            pending: Some(rx),
+            casts: HashMap::new(),
+            commands: Vec::new(),
+            demo: Demo { going: false, at: Instant::now(), step: None },
+        }
+    }
+
+    /// Forget every cast (a world change).
+    pub fn clear(&mut self) {
+        self.casts.clear();
+        self.commands.clear();
+    }
+
+    /// Take a spell message, once `units` has applied it.
+    pub fn on_message(&mut self, m: &AnyMessage, units: &Units, stage: &dyn Stage) {
+        match m {
+            AnyMessage::SpellStart(s) => self.server_start(s.casting_id, units, stage),
+            AnyMessage::SpellStartOwn(s) => self.server_start(s.casting_id, units, stage),
+            AnyMessage::SpellGo(g) => {
+                let targets: Vec<HitTarget> = g
+                    .targets
+                    .iter()
+                    .map(|t| HitTarget { unit: t.unit_id, flags: t.flags, hit_kind: t.hit_kind })
+                    .collect();
+                self.go(g.casting_id, g.phase, &targets, stage);
+            }
+            AnyMessage::SpellFinish(f) => self.finish(f.casting_id),
+            AnyMessage::SpellFinishWithReason(f) => self.finish(f.casting_id),
+            AnyMessage::SpellFailed(f) => self.finish(f.casting_id),
+            // `FUN_14045ec90` ends the casts of a unit that dies.
+            AnyMessage::UnitHealth(h) => self.unit_changed(h.unit_id, units),
+            AnyMessage::UnitDeathState(d) => self.unit_changed(d.unit_id, units),
+            AnyMessage::UnitDestroy(d) => self.casts.retain(|_, c| c.cast.caster != d.unit_id),
+            _ => {}
+        }
+    }
+
+    fn server_start(&mut self, casting_id: u32, units: &Units, stage: &dyn Stage) {
+        let Some(cast) = units.cast(casting_id) else { return };
+        let visual = VisualCast {
+            spell4_id: cast.spell4_id,
+            caster: cast.caster,
+            target: cast.target,
+            executions: 0,
+            local: Some(cast.caster) == stage.player(),
+        };
+        let Some(spell) = units.spells().get(cast.spell4_id).copied() else { return };
+        self.start(casting_id, visual, spell, stage);
+    }
+
+    fn start(&mut self, casting_id: u32, cast: VisualCast, spell: SpellCast, stage: &dyn Stage) {
+        // A cast id used again: the old cast's effects end (`FUN_140540c10`).
+        self.finish(casting_id);
+        // The client draws the seed at random for each cast; the id, stirred, does as well.
+        let seed = (casting_id.wrapping_mul(0x9e37_79b9) >> 16) as u16;
+        let live = Live { cast, spell, seed };
+        self.casts.insert(casting_id, live);
+        let Some(t) = &self.tables else { return };
+        let plays = t.visuals.start(&spell, &cast);
+        log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} sequences", cast.spell4_id, cast.caster,
+            cast.target, plays.len());
+        self.commands.extend(plays.iter().map(|p| t.fit(casting_id, &live, p, stage)));
+    }
+
+    fn go(&mut self, casting_id: u32, phase: u8, targets: &[HitTarget], stage: &dyn Stage) {
+        let Some(live) = self.casts.get_mut(&casting_id) else { return };
+        live.cast.executions += 1;
+        let live = *live;
+        if SpellVisuals::go_ends_loops(&live.spell) {
+            self.commands.push(ActionCommand::Stop { cast: casting_id });
+        }
+        let Some(t) = &self.tables else { return };
+        let plays = t.visuals.go(&live.spell, &live.cast, phase, targets);
+        log::debug!("cast {casting_id}: goes ({}), {} targets, {} sequences", live.cast.executions, targets.len(), plays.len());
+        self.commands.extend(plays.iter().map(|p| t.fit(casting_id, &live, p, stage)));
+    }
+
+    fn unit_changed(&mut self, unit: u32, units: &Units) {
+        if units.get(unit).is_some_and(|u| u.dead) {
+            let of_unit = self.casts.iter().filter(|(_, c)| c.cast.caster == unit);
+            for casting_id in of_unit.map(|(&id, _)| id).collect::<Vec<_>>() {
+                self.finish(casting_id);
+            }
+        }
+    }
+
+    fn finish(&mut self, casting_id: u32) {
+        if self.casts.remove(&casting_id).is_some() {
+            self.commands.push(ActionCommand::Stop { cast: casting_id });
+        }
+    }
+
+    /// What to play this frame, with the bone priorities it needs; `None` until the tables are read.
+    pub fn take(&mut self, stage: &dyn Stage, loading: bool) -> Option<(Vec<ActionCommand>, &BonePriorities)> {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(t) => (self.tables, self.pending) = (t, None),
+                Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if !loading {
+            self.run_demo(stage);
+        }
+        let commands = std::mem::take(&mut self.commands);
+        Some((commands, &self.tables.as_ref()?.bones))
+    }
+
+    /// What the demo cast just did, once.
+    pub fn take_demo_step(&mut self) -> Option<DemoStep> {
+        self.demo.step.take()
+    }
+
+    fn run_demo(&mut self, stage: &dyn Stage) {
+        let Some((spell4_id, spell)) = self.tables.as_ref().and_then(|t| t.demo) else { return };
+        let Some(player) = stage.player().filter(|_| self.demo.at <= Instant::now()) else { return };
+        let wait = if self.demo.going {
+            self.go(DEMO_CAST, 0, &[HitTarget { unit: player, flags: 4, hit_kind: 0 }], stage);
+            self.finish(DEMO_CAST);
+            self.demo.step = Some(DemoStep::Go);
+            DEMO_REST_MS
+        } else {
+            let cast = VisualCast { spell4_id, caster: player, target: player, executions: 0, local: true };
+            self.start(DEMO_CAST, cast, spell, stage);
+            self.demo.step = Some(DemoStep::Start(spell4_id, spell));
+            spell.duration_ms()
+        };
+        self.demo.going = !self.demo.going;
+        self.demo.at = Instant::now() + std::time::Duration::from_millis(wait.into());
+    }
+}
+
+impl Tables {
+    /// `play` as its unit plays it: the wound for the attacker's side, the weapon's sequences, and their fallbacks
+    /// (`FUN_14071acb0`).
+    fn fit(&self, casting_id: u32, live: &Live, play: &SequencePlay, stage: &dyn Stage) -> ActionCommand {
+        let weapon = stage.weapon_class(play.unit);
+        let sequences = play.sequences.map(|id| {
+            let id = if play.remap { self.remap.resolve(wound_for(id, play.unit, live.cast.caster, stage), weapon) } else { id };
+            if id == 0 { Vec::new() } else { sequence_chain(stage.fallbacks(), id) }
+        });
+        let caster = live.cast.caster;
+        let event = self.visuals.event_sequence(live.cast.spell4_id).filter(|_| play.event != 0).map(|id| EventDelay {
+            unit: caster,
+            event: play.event,
+            sequences: sequence_chain(stage.fallbacks(), self.remap.resolve(id, stage.weapon_class(caster))),
+        });
+        ActionCommand::Play(ActionPlay {
+            unit: play.unit,
+            cast: casting_id,
+            sequences,
+            delay_ms: play.delay_ms as f32,
+            event,
+            duration_ms: play.duration_ms.map(|d| d as f32),
+            fit_ms: play.fit_cast.then_some(live.spell.duration_ms() as f32),
+            own_channel: play.own_channel,
+            force: play.own_channel && Some(play.unit) != stage.player(),
+            priority: play.priority,
+            seed: live.seed,
+        })
+    }
+}
+
+/// The directional wound `unit` takes from `attacker`; any other sequence as it is.
+fn wound_for(sequence: u16, unit: u32, attacker: u32, stage: &dyn Stage) -> u16 {
+    if !matches!(sequence, spell_visual::SEQ_WOUND_L2R | spell_visual::SEQ_WOUND_R2L) {
+        return sequence;
+    }
+    let (Some((at, yaw)), Some((from, _))) = (stage.place(unit), stage.place(attacker)) else { return sequence };
+    let to = (from - at).normalize_or_zero();
+    let (sy, cy) = yaw.sin_cos();
+    // Yaw 0 faces −z, with +x to the right.
+    spell_visual::wound(sequence, to.dot(Vec3::new(cy, 0.0, -sy)), to.dot(Vec3::new(-sy, 0.0, -cy)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Two {
+        attacker: Vec3,
+        fallbacks: HashMap<u16, u16>,
+    }
+
+    impl Stage for Two {
+        fn weapon_class(&self, _: u32) -> u32 {
+            0
+        }
+        fn place(&self, unit: u32) -> Option<(Vec3, f32)> {
+            match unit {
+                1 => Some((Vec3::ZERO, 0.0)),
+                2 => Some((self.attacker, 0.0)),
+                _ => None,
+            }
+        }
+        fn player(&self) -> Option<u32> {
+            Some(1)
+        }
+        fn fallbacks(&self) -> &HashMap<u16, u16> {
+            &self.fallbacks
+        }
+    }
+
+    #[test]
+    fn wounds_turn_to_the_attacker() {
+        // Unit 1 faces −z.
+        let from = |x: f32, z: f32| {
+            let stage = Two { attacker: Vec3::new(x, 0.0, z), fallbacks: HashMap::new() };
+            wound_for(1472, 1, 2, &stage)
+        };
+        assert_eq!([from(0.0, -3.0), from(0.0, 3.0), from(-3.0, 0.0), from(3.0, 0.0)], [1472, 1473, 1474, 1475]);
+        let stage = Two { attacker: Vec3::ZERO, fallbacks: HashMap::new() };
+        assert_eq!(wound_for(1472, 1, 9, &stage), 1472);
+        assert_eq!(wound_for(110, 1, 2, &stage), 110);
+    }
+
+    #[test]
+    fn a_play_is_fitted_to_its_unit() {
+        let t = Tables::default();
+        let stage = Two { attacker: Vec3::ZERO, fallbacks: HashMap::from([(110, 111), (111, 150)]) };
+        let live = Live { cast: VisualCast { caster: 2, ..Default::default() }, spell: SpellCast::default(), seed: 7 };
+        let play = |unit| SequencePlay {
+            unit, sequences: [110, 0, 0], delay_ms: 40, event: 0, duration_ms: Some(0), own_channel: true, priority: 3,
+            remap: true, fit_cast: false,
+        };
+        let ActionCommand::Play(p) = t.fit(5, &live, &play(1), &stage) else { panic!() };
+        assert_eq!((p.sequences, p.delay_ms, p.force, p.seed), ([vec![110, 111, 150], vec![], vec![]], 40.0, false, 7));
+        // Another unit's own channel takes what it is given.
+        let ActionCommand::Play(p) = t.fit(5, &live, &play(2), &stage) else { panic!() };
+        assert!(p.force);
+    }
+}

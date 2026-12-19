@@ -9,10 +9,16 @@ use openstar_lua::openstar_wire::{
     AccountTier, AnyMessage, PathChangeResult, PathInitialization, PathRefresh, PathUnlockResult, PathXp,
     RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, ScanBotState, UnitPath,
 };
+use openstar_lua::openstar_wire::{RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0};
 use openstar_lua::path::{PATH_LEVEL_TEXT, PATH_XP_TEXT};
 use openstar_lua::{AccountItemLib, LuaRuntime, LuaUnit, PlayerPathLib, UnitLib, Units};
 
 const PLAYER: u32 = 0x10;
+
+/// A 0x0262 stat list of full health: a unit registered with none is dead.
+fn alive() -> Vec<RegisterUnitEntries88> {
+    vec![RegisterUnitEntries88 { stat: 0, body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 }) }]
+}
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     // Settler (1) levels: 1 at 0, 2 at 30, 3 at 120.
@@ -32,7 +38,7 @@ fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
 }
 
 fn register(units: &Units, id: u32, kind: RegisterUnitKindBody) {
-    let m = RegisterWorldUnit { unit_id: id, kind_body_08: kind, ..Default::default() };
+    let m = RegisterWorldUnit { unit_id: id, kind_body_08: kind, entries_88: alive(), ..Default::default() };
     assert!(units.apply(&AnyMessage::RegisterWorldUnit(m)));
 }
 

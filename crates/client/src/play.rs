@@ -34,10 +34,12 @@ use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_protocol::commands::{last_position, movement_batch, Movement};
-use openstar_protocol::wire::ClientUnitCommands;
+use openstar_protocol::wire::{AnyMessage, ClientUnitCommands};
 use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
+use crate::cast_anim::{self, CastAnimations};
+use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::entities::{self, Entities};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -49,6 +51,7 @@ use winit::event::WindowEvent;
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::UnitDraw;
+use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
@@ -272,7 +275,7 @@ fn stand_blend_ms(fs: &FileSystem) -> Option<f32> {
 }
 
 /// `id` followed by its `FallBackID` chain (stopping at a repeat).
-fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
+pub(crate) fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
     let mut chain = vec![id];
     while let Some(&next) = fallbacks.get(chain.last().unwrap()) {
         if chain.contains(&next) {
@@ -280,6 +283,13 @@ fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
         }
         chain.push(next);
     }
+    chain
+}
+
+/// What a unit whose death is `id` may play, in order: its chain, then `Default_Death`'s (`0x14046ce8e`).
+fn death_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
+    let mut chain = sequence_chain(fallbacks, id);
+    chain.extend(sequence_chain(fallbacks, SEQ_DEATH));
     chain
 }
 
@@ -365,6 +375,39 @@ pub struct WorldSession {
     can_strafe: Option<bool>,
     /// The other units the server registers, drawn with their creature models.
     entities: Entities,
+    /// What the units' spells play on them.
+    casts: CastAnimations,
+    /// The telegraphs those spells draw on the ground.
+    pub telegraphs: GroundTelegraphs,
+    /// Whether the player's figure was last drawn dead; `None` before the first time.
+    was_dead: Option<bool>,
+    offline: bool,
+}
+
+/// The player's unit id in an offline world, where no server names one (for `OPENSTAR_WORLD_CAST`).
+const OFFLINE_PLAYER: u32 = u32::MAX;
+
+impl cast_anim::Stage for WorldStage<'_> {
+    fn weapon_class(&self, unit: u32) -> u32 {
+        self.entities.weapon_class(unit)
+    }
+    fn place(&self, unit: u32) -> Option<(Vec3, f32)> {
+        if Some(unit) == self.player { Some(self.place) } else { self.entities.place(unit) }
+    }
+    fn player(&self) -> Option<u32> {
+        self.player
+    }
+    fn fallbacks(&self) -> &HashMap<u16, u16> {
+        self.fallbacks
+    }
+}
+
+/// The session as [`CastAnimations`] sees it.
+struct WorldStage<'a> {
+    entities: &'a Entities,
+    player: Option<u32>,
+    place: (Vec3, f32),
+    fallbacks: &'a HashMap<u16, u16>,
 }
 
 impl WorldSession {
@@ -457,6 +500,13 @@ impl WorldSession {
             transitions: sequence_transitions(&fs_for_tables),
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
+            casts: CastAnimations::new(fs_for_tables.clone(), offline),
+            telegraphs: GroundTelegraphs::new(
+                fs_for_tables.clone(),
+                TelegraphSettings::read(&openstar_lua::new_console_variables()),
+            ),
+            was_dead: None,
+            offline,
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -567,12 +617,30 @@ impl WorldSession {
             .height_at(x - area::tile_origin(tile.0), z - area::tile_origin(tile.1))
     }
 
+    /// Take a message for the units' animations, once `units` has applied it: the cast it starts and whether a unit
+    /// is dead are read from there.
+    pub fn on_spell_message(&mut self, m: &AnyMessage, units: &openstar_lua::Units) {
+        self.entities.follow_deaths(m, units);
+        let stage = WorldStage {
+            entities: &self.entities,
+            player: self.unit,
+            place: (self.position, self.yaw),
+            fallbacks: &self.fallbacks,
+        };
+        self.casts.on_message(m, units, &stage);
+        self.telegraphs.on_message(m, units);
+    }
+
     /// Take the in-world part of a network event.
     pub fn on_net_event(&mut self, ev: &NetEvent) {
         self.entities.on_net_event(ev);
         match ev {
             NetEvent::Status(Status::InWorld) => self.server_ready = true,
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
+            NetEvent::ChangeWorld(_) => {
+                self.casts.clear();
+                self.telegraphs.clear();
+            }
             NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
                 self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
             }
@@ -639,7 +707,8 @@ impl WorldSession {
 
     /// One frame: stream tiles around the player, upload what arrived, walk,
     /// tell the server, and hand the camera to the scene.
-    pub fn tick(&mut self, gfx: &mut GfxContext, net: Option<&NetHandle>, input: Option<&KeyBindings>) {
+    pub fn tick(&mut self, gfx: &mut GfxContext, net: Option<&NetHandle>, units: Option<&openstar_lua::Units>) {
+        let input = units.map(|u| u.key_bindings());
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
@@ -672,6 +741,7 @@ impl WorldSession {
                     one_shot: p.one_shot.map(|(id, _)| sequence_chain(&self.fallbacks, id)).unwrap_or_default(),
                     replay: p.one_shot.is_some_and(|(_, replay)| replay),
                     blend_ms: p.standing.then_some(self.stand_blend_ms).flatten(),
+                    death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
                 });
                 scene.set_world_units(units.collect(), &self.transitions);
             }
@@ -697,13 +767,38 @@ impl WorldSession {
                 _ => None,
             };
             let blend = (self.motion == Motion::Stand).then_some(self.stand_blend_ms).flatten();
-            scene.play_character_sequence(&chain, &self.transitions, lead_in, blend);
+            let death = self.entities.player_death();
+            if death.is_none() {
+                scene.play_character_sequence(&chain, &self.transitions, lead_in, blend);
+                self.was_dead = Some(false);
+            }
             // A double jump plays Default_DoubleJump_Start (or its fallback, the jump start) over the loop.
             // **PROVISIONAL**: the data names the sequence; where the client starts it is not traced.
             if std::mem::take(&mut self.replay_jump_start) && self.motion == Motion::Jump {
                 let start = sequence_chain(&self.fallbacks, SEQ_DOUBLE_JUMP_START);
                 scene.replay_character_lead_in(&start, &chain);
             }
+            let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+            let stage = WorldStage {
+                entities: &self.entities,
+                player,
+                place: (self.position, self.yaw),
+                fallbacks: &self.fallbacks,
+            };
+            if let Some((commands, bones)) = self.casts.take(&stage, self.loading) {
+                scene.set_world_bones(bones);
+                if let (Some(id), true) = (death, self.was_dead != Some(true)) {
+                    let chain = death_chain(&self.fallbacks, id);
+                    if scene.character_dies(&chain, self.was_dead.is_none(), bones) {
+                        self.was_dead = Some(true);
+                    }
+                }
+                if !commands.is_empty() {
+                    scene.play_actions(&commands, player, bones);
+                }
+            }
+            let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
+            scene.set_telegraphs(draws, self.telegraphs.settings.style);
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();
@@ -815,7 +910,12 @@ impl WorldSession {
     /// strafing on a held mouse button, both mouse buttons moving forward
     /// (world `+0x70ac`) and the held-key timers of §6.6 are not modelled).
     fn walk(&mut self, dt: f32, input: &KeyBindings) -> Motion {
-        let held = |id: u32| input.is_action_down(id) as i32;
+        // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
+        let dead = self.entities.player_death().is_some();
+        if dead {
+            (self.autorun, self.jump) = (false, false);
+        }
+        let held = |id: u32| (!dead && input.is_action_down(id)) as i32;
         let ahead = (held(ACTION_MOVE_FORWARD) | self.autorun as i32) - held(ACTION_MOVE_BACKWARD);
         let side = held(ACTION_STRAFE_RIGHT) - held(ACTION_STRAFE_LEFT);
         let turn = held(ACTION_TURN_LEFT) - held(ACTION_TURN_RIGHT);

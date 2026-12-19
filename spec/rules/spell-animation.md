@@ -1,0 +1,108 @@
+---
+title: Spell Animations (VisualEffect type 0 on casters and targets)
+status: derived
+date: 2026-12-18
+client_functions:
+  - FUN_140540c10
+  - FUN_140541130
+  - FUN_140542e20
+  - FUN_140543630
+  - FUN_14053e5a0
+  - FUN_14071a400
+  - FUN_14071a6e0
+  - FUN_14071aa90
+  - FUN_14071ab20
+  - FUN_14071acb0
+  - FUN_1401db470
+  - FUN_1401e0b40
+  - FUN_14046c8e0
+  - FUN_14046cdc0
+  - FUN_1402eb270
+  - FUN_1402f02e0
+  - FUN_1402f6c40
+  - FUN_1402f6fd0
+  - FUN_14030dbb0
+---
+
+# Spell animations
+
+How a cast makes units play model sequences. The tables' lookup tree is in
+[spell-visuals-and-beams.md](spell-visuals-and-beams.md) §2.1; this covers `VisualEffect.visualType` 0, a sequence
+played on the unit itself.
+
+## 1. The tables
+
+`Spell4.spell4VisualGroupId` → `Spell4VisualGroup` (`visualEffectIdPrimaryCaster`, `spell4VisualIdVisual00..35`) →
+`Spell4Visual` → `VisualEffect` → `ModelSequence` (an M3 animation's `sequence_id`, with the `FallBackID` chain).
+
+| column | use |
+|---|---|
+| `Spell4Visual.targetTypeFlags` | 1 the caster, 2 the cast's target, 4 each target hit |
+| `Spell4Visual.stageType` | 1 the cast starts, 2 it goes off, 3 / 6 it finishes / is cancelled |
+| `Spell4Visual.stageFlags` | 1 not on critical hits, 2 only on critical hits, 0x200 on the cast's target even when it was not hit, 0x4000 only for the local player's casts |
+| `Spell4Visual.phaseFlags` | the phases of a `castMethod` 8 spell it belongs to; other spells are in phase 0 |
+| `Spell4Visual.modelEventIdDelay` | waits for this `ModelEvent` (2 `Hit`) in the caster's sequence |
+| `VisualEffect.modelSequenceIdTarget00..02` | the birth, the loop, the death |
+| `VisualEffect.duration` | ms, -1 until the cast ends it |
+| `VisualEffect.flags` | 4 until the cast ends it, 0x80 the birth fits in the cast's duration, 0x400 / 0x800 forces / forbids channel 4, 0x1000 no weapon remap |
+
+## 2. When they play
+
+- **Start** (0x07FF, 0x07FD; `FUN_140540c10`): the primary effect on the caster, then the stage 1 rows on the caster
+  and on the cast's target. For a self spell the target is the caster.
+- **Go** (0x07F4; `FUN_14053e5a0`, `FUN_140541130`): the execution counter (`cast + 0x190`) goes up first. Unless the
+  spell has a channel record or is `castMethod` 3 or 8, the effects the cast kept going are asked to stop. A spell of
+  more than one pulse (`cast + 0x1a0`) plays nothing once the counter reaches its pulses (unless descriptor
+  `+0x10c & 0x20`, not modelled). Then the stage 2 rows play: the caster's and the cast target's are the critical
+  ones when that target's entry is critical (`0x14053edad`), each hit target's by its own `hit_kind` (1 critical;
+  only entries with `flags & 4`). With no critical rows at all the ordinary ones play.
+- **End** (0x07F9, 0x07FA, 0x07FE): the effects kept going stop. The stage 3 and 6 rows are not implemented.
+
+The delay is `startDelay + preDelayTimeMs`, plus the time of `modelEventIdDelay` in the caster's sequence (the last
+non-zero one of the primary effect, `cast + 0x58`). A row or effect whose `prerequisiteId` fails does not play
+(**not implemented**: such rows never play here).
+
+## 3. Playing one effect
+
+- **Sequences** (`FUN_14071acb0`): 1472 and 1473 become the wound for the attacker's side. With `s` the attacker's
+  direction along the unit's right and `f` along its facing, the index is 3 for `s > 0.5`, 2 for `s < -0.5`, else
+  1 behind and 0 in front, into `[1472, 1473, 1474, 1475]` (`0x140c593e0`) or `[1473, 1472, 1475, 1474]`
+  (`0x140c593d0`). Then `FUN_1401db470` swaps in the weapon's sequence: `ModelSequenceByWeapon.tbl`, the column of
+  the weapon class (`FUN_1401e0b40`), 0 keeping the id. (Before it come the seat posture and
+  `ModelSequenceByMode.tbl`, not implemented.) An effect with a sequence the model cannot play is dropped.
+- **Phases** (`FUN_14071a6e0`): the birth once, the loop while the effect lasts, the death once. An effect with a
+  duration of 0 has no loop. One with a duration too short for its birth and death plays both faster, by
+  `(birth + death) / duration`. A stop during the birth lets the birth finish (`FUN_14071aa90`).
+- **Channels.** 4 for a unit's own spells, 5 for what others' do to it. A play is refused while a stronger one holds
+  the channel, except on channel 4 of a unit the client does not control; a looping one waits its turn. When a play
+  ends, the one under it resumes (`FUN_14071ab20`), else the channel fades out over 150 ms.
+- **Priority** (`FUN_140542e20`): `onCaster + (T[stage] + p * 3) * 2`, `T = [1,1,1,0,2,2,0,0,1,3]`, with `p`
+  `Spell4Base.modelSequencePriorityCaster` on the caster and `modelSequencePriorityTarget` on others.
+- **Variants** (`FUN_1402f6c40`): among a model's records of one sequence id, `sum * seed >> 16` picks by weight
+  (the M3 record's `u16@8`), with one seed for the whole cast.
+
+## 4. Which bones it moves
+
+Each sequence playing has a class, a `ModelBonePriority.BoneSetID`:
+
+- an action's comes from its M3 record's region (`u16@6`, `FUN_14046c8e0`): `[9,3,17,19,21,22,24,26]` when the model
+  has the very sequence asked for, `[13,12,18,20,21,23,25,27]` for a fallback. Region 0 is the whole body, 1 the upper
+  body, in every sequence of the human male body;
+- the legs' (channel 0) is 1 standing and 2 moving or in the air (`FUN_14046cdc0`).
+
+`Priority` for (class, `BoneID`) holds for that `ModelBone` and everything under it until another listed bone;
+`BoneID` 0 is the rest (`FUN_14030dbb0`, `FUN_1402eb270`). For each bone the sequences are taken from the highest
+priority down, each group covering its share of what is left (`FUN_1402f02e0`). So an upper body cast (class 3: 20,
+40 from the spine up) leaves the legs to a run (30) and takes the whole figure from a stand (10).
+**PROVISIONAL**: equal sequences on different channels are taken to cover as much as the fullest channel.
+
+## 5. Checked
+
+- `[code]` the functions above; `[table]` the columns, build 16042.
+- Offline (`OPENSTAR_WORLD_CAST=39116`): the cast, its loop, its release and the return to standing, and the cast over
+  a run. Against the test server: a Stalker's Shred and two more abilities, each with its claw sequence.
+- Two creatures (Mystwing Shredders) in a fight on the test server: their attack (spell 5649, sequence 1515), their
+  cast with a bar (55311: 878, 879, 881), the wounds they take (1472, 1473) and their deaths (165).
+- Not checked against a capture of the real client.
+
+Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`).
