@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 80 implemented, 4 partial, 302 to do (of 386 client → server opcodes; 334 have a spec file).
+**Coverage:** 80 implemented, 4 partial, 302 to do (of 386 client → server opcodes; 335 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -367,11 +367,12 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0857` | LearnTradeskillRequest | `C2S` | `verified` | [`0x0857-LearnTradeskillRequest.md`](../spec/protocol/0x0857-LearnTradeskillRequest.md) |
 | [ ] | `0x0858` | ResetTradeskillTalents | `C2S` | `verified` | [`0x0858-ResetTradeskillTalents.md`](../spec/protocol/0x0858-ResetTradeskillTalents.md) |
 
-## Marketplace, store and account  (2/13 done)
+## Marketplace, store and account  (3/14 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [x] | `0x0093` | CancelCommodityOrder | `C2S` | `derived` | [`0x0093-CancelCommodityOrder.md`](../spec/protocol/0x0093-CancelCommodityOrder.md) |
+| [x] | `0x0267` | CancelCREDDOrder | `C2S` | `derived` | [`0x0267-CancelCREDDOrder.md`](../spec/protocol/0x0267-CancelCREDDOrder.md) |
 | [ ] | `0x0269` | RequestCREDDExchangeInfo | `C2S` | `derived` | [`0x0269-RequestCREDDExchangeInfo.md`](../spec/protocol/0x0269-RequestCREDDExchangeInfo.md) |
 | [ ] | `0x03E6` | RequestCommodityInfo | `C2S` | `derived` | [`0x03E6-RequestCommodityInfo.md`](../spec/protocol/0x03E6-RequestCommodityInfo.md) |
 | [x] | `0x03E7` | RequestCREDDHistory | `C2S` | `derived` | [`0x03E7-RequestCREDDHistory.md`](../spec/protocol/0x03E7-RequestCREDDHistory.md) |
@@ -411,7 +412,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](../spec/protocol/0x0571-SetCurrentInputKeySet.md) |
 | [ ] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
 
-## Not yet specified  (1/49 done)
+## Not yet specified  (0/48 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -435,7 +436,6 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x01C4` | - | `BOTH` | `unreversed` | [`_STRUCTS.md`](../spec/protocol/_STRUCTS.md) |
 | [ ] | `0x0253` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x0265` | - | `C2S` | `unreversed` | - |
-| [x] | `0x0267` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x026B` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x038F` | - | `BOTH` | `unreversed` | - |
 | [ ] | `0x03E8` | - | `C2S` | `unreversed` | - |
