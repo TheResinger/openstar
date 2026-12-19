@@ -36,7 +36,7 @@ const SEQUENCE_BY_WEAPON: &str = "ClientData://DB/ModelSequenceByWeapon.tbl";
 const BONE_PRIORITY: &str = "ClientData://DB/ModelBonePriority.tbl";
 
 /// The demo cast's id, and how long it rests between casts.
-const DEMO_CAST: u32 = u32::MAX;
+pub const DEMO_CAST: u32 = u32::MAX;
 const DEMO_REST_MS: u32 = 2000;
 
 /// The tables behind the spells' animations.
@@ -101,6 +101,14 @@ struct Live {
 struct Demo {
     going: bool,
     at: Instant,
+    step: Option<DemoStep>,
+}
+
+/// What the demo cast did this frame, for its telegraphs ([`crate::telegraph`]).
+#[derive(Debug, Clone, Copy)]
+pub enum DemoStep {
+    Start(u32, SpellCast),
+    Go,
 }
 
 /// The casts in progress, and what they have to play.
@@ -130,7 +138,7 @@ impl CastAnimations {
             pending: Some(rx),
             casts: HashMap::new(),
             commands: Vec::new(),
-            demo: Demo { going: false, at: Instant::now() },
+            demo: Demo { going: false, at: Instant::now(), step: None },
         }
     }
 
@@ -235,16 +243,23 @@ impl CastAnimations {
         Some((commands, &self.tables.as_ref()?.bones))
     }
 
+    /// What the demo cast just did, once.
+    pub fn take_demo_step(&mut self) -> Option<DemoStep> {
+        self.demo.step.take()
+    }
+
     fn run_demo(&mut self, stage: &dyn Stage) {
         let Some((spell4_id, spell)) = self.tables.as_ref().and_then(|t| t.demo) else { return };
         let Some(player) = stage.player().filter(|_| self.demo.at <= Instant::now()) else { return };
         let wait = if self.demo.going {
             self.go(DEMO_CAST, 0, &[HitTarget { unit: player, flags: 4, hit_kind: 0 }], stage);
             self.finish(DEMO_CAST);
+            self.demo.step = Some(DemoStep::Go);
             DEMO_REST_MS
         } else {
             let cast = VisualCast { spell4_id, caster: player, target: player, executions: 0, local: true };
             self.start(DEMO_CAST, cast, spell, stage);
+            self.demo.step = Some(DemoStep::Start(spell4_id, spell));
             spell.duration_ms()
         };
         self.demo.going = !self.demo.going;

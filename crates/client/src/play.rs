@@ -39,6 +39,7 @@ use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
 use crate::cast_anim::{self, CastAnimations};
+use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::entities::{self, Entities};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -376,6 +377,8 @@ pub struct WorldSession {
     entities: Entities,
     /// What the units' spells play on them.
     casts: CastAnimations,
+    /// The telegraphs those spells draw on the ground.
+    pub telegraphs: GroundTelegraphs,
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
@@ -498,6 +501,10 @@ impl WorldSession {
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
+            telegraphs: GroundTelegraphs::new(
+                fs_for_tables.clone(),
+                TelegraphSettings::read(&openstar_lua::new_console_variables()),
+            ),
             was_dead: None,
             offline,
             entities: Entities::new(fs_for_tables),
@@ -621,6 +628,7 @@ impl WorldSession {
             fallbacks: &self.fallbacks,
         };
         self.casts.on_message(m, units, &stage);
+        self.telegraphs.on_message(m, units);
     }
 
     /// Take the in-world part of a network event.
@@ -629,7 +637,10 @@ impl WorldSession {
         match ev {
             NetEvent::Status(Status::InWorld) => self.server_ready = true,
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
-            NetEvent::ChangeWorld(_) => self.casts.clear(),
+            NetEvent::ChangeWorld(_) => {
+                self.casts.clear();
+                self.telegraphs.clear();
+            }
             NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
                 self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
             }
@@ -696,7 +707,8 @@ impl WorldSession {
 
     /// One frame: stream tiles around the player, upload what arrived, walk,
     /// tell the server, and hand the camera to the scene.
-    pub fn tick(&mut self, gfx: &mut GfxContext, net: Option<&NetHandle>, input: Option<&KeyBindings>) {
+    pub fn tick(&mut self, gfx: &mut GfxContext, net: Option<&NetHandle>, units: Option<&openstar_lua::Units>) {
+        let input = units.map(|u| u.key_bindings());
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
@@ -785,6 +797,8 @@ impl WorldSession {
                     scene.play_actions(&commands, player, bones);
                 }
             }
+            let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
+            scene.set_telegraphs(draws, self.telegraphs.settings.style);
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();

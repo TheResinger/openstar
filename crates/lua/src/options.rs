@@ -594,7 +594,7 @@ fn globals(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> {
     out.push(("GetDemoType", lua.create_function(|_, ()| Ok(0))?));
     out.push(("GetDemoTimeRemaining", lua.create_function(|_, ()| Ok(0))?));
     out.push(("AddDemoTime", lua.create_function(|_, _: MultiValue| Ok(()))?));
-    // 0x1400448d0 → FUN_140549270, the telegraph colours, which are not drawn yet.
+    // 0x1400448d0 → FUN_140549270 reads the telegraph colours again; the client does so when one changes.
     out.push(("RefreshCustomTelegraphColors", lua.create_function(|_, ()| Ok(()))?));
     out.push((
         "OpenOptions",
