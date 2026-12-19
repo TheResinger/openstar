@@ -80,7 +80,7 @@ const ARMOR_LEGS: u16 = 2;
 /// `ItemSlot.tbl` 3 `ArmorHead`.
 const ARMOR_HEAD: u16 = 3;
 /// `ItemSlot.tbl` 20 `WeaponPrimary`.
-const WEAPON_PRIMARY: u16 = 20;
+pub const WEAPON_PRIMARY: u16 = 20;
 
 /// Body customization slots (`ItemSlot.tbl` EnumName `Body*`).
 mod slot {
@@ -297,7 +297,7 @@ fn weapon_pieces(fs: &FileSystem, itd: &Tbl, display: u32) -> Vec<Piece> {
 /// two-handed (Greatsword), 3 two-handed L, 4 two-handed gun (Plasma Rifle),
 /// 5 Pistols, 6 Claws, 7 Shock Paddles (Resonators), 9 Psyblade, 10 Heavy Gun;
 /// 0 for none.
-fn weapon_class(item2_type: u32) -> u32 {
+pub fn weapon_class(item2_type: u32) -> u32 {
     match item2_type {
         0x2c | 0x32 | 0x34 | 0x4e => 3,
         0x2d => 5,

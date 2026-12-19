@@ -5,6 +5,7 @@
 //! events the handlers fire are queued ([`crate::ui_event`]); animation and the rest belong to their own systems.
 
 use openstar_rules::creature::effective_level;
+use openstar_rules::death::{death_sequence, is_mortal, UI_FLAG_LIES_DEAD};
 use openstar_rules::unit::PROPERTY_COUNT;
 use openstar_rules::UnitProperties;
 use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterUnitVariant108, RegisterWorldUnit};
@@ -12,9 +13,6 @@ use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody,
 use crate::cast::CombatEvent;
 use crate::ui_event::EventArg;
 use crate::unit::{stat, UnitState, Units};
-
-/// Unit kinds that never become dead (`FUN_14045ec90`, the mask `0x1042ce5d12` it tests at `0x14045ecaf`).
-const IMMORTAL_KINDS: u64 = 0x10_42ce_5d12;
 
 impl Units {
     /// Applies `msg` if it is a unit, spell or combat message; returns whether it was one. The Apollo events the
@@ -65,6 +63,10 @@ impl Units {
                         }
                     });
                 }
+            }
+            // FUN_1403dede0.
+            AnyMessage::UnitDisplayFlags(m) => {
+                self.update(m.unit_id, |u| set_ui_flags(u, m.flags_28));
             }
             // FUN_1403da0b0: only for the local player.
             AnyMessage::PlayerHealth(m) => {
@@ -287,6 +289,11 @@ impl Units {
         u.faction = [m.field_d4.into(), u.initial_faction].into_iter().find(|&f| known(f)).unwrap_or(0);
         u.owner = owner(&m.kind_body_08);
         register_stats(&mut u, m);
+        // 0x140457bc5: no health at the spawn is a corpse. `0x140457ca2`: so it looks with the flag, too.
+        let no_health = u.health == 0;
+        set_dead(&mut u, no_health);
+        let ui_flags = self.creatures.as_ref().and_then(|c| c.ui_flags(u.creature_id)).unwrap_or(0);
+        set_ui_flags(&mut u, ui_flags);
         self.set_identity(&mut u, &m.kind_body_08);
         u.props = self.base_props(u.creature_id, u.kind, effective_level(u.level, u.scaled_level));
         // FUN_1400961d0 entries, applied by FUN_140466a90 after the base values.
@@ -306,6 +313,13 @@ impl Units {
 }
 
 impl Units {
+    /// The sequence unit `id` died with and lies in (`unit + 0x1348`), in locomotion `mode`; `None` while it stands.
+    pub fn death_pose(&self, id: u32, mode: u32) -> Option<u16> {
+        let u = self.get(id)?;
+        let down = u.dead || u.ui_flags & UI_FLAG_LIES_DEAD != 0;
+        down.then(|| death_sequence(u.kind, u.posture, mode, u.cluster != 0))
+    }
+
     /// 0x088C (`FUN_1403db870` -> `FUN_14045e740` -> `FUN_14045ec90`): the unit's dead flag. For the local player
     /// dying is the combat-log record 0x16 and coming back 0x17 with the camera given back to the player, and a
     /// non-zero `revive_health` (`unknown_c`) becomes its health (the controlled unit's vtable + 0x50,
@@ -423,9 +437,19 @@ fn set_stat(u: &mut UnitState, s: u8, int: u32, float: f32) {
     }
 }
 
-/// `FUN_14045ec90`: `unit + 0x250`; kinds in [`IMMORTAL_KINDS`] are never marked dead.
+/// `unit + 0x28`: turning the lies-dead flag on takes the unit's health and resources (`FUN_1403dede0`, and
+/// `0x140457ca2` at the spawn).
+fn set_ui_flags(u: &mut UnitState, flags: u32) {
+    if flags & !u.ui_flags & UI_FLAG_LIES_DEAD != 0 {
+        u.health = 0;
+        u.resources = Default::default();
+    }
+    u.ui_flags = flags;
+}
+
+/// `FUN_14045ec90`: `unit + 0x250`; some kinds are never marked dead.
 fn set_dead(u: &mut UnitState, dead: bool) {
-    if dead && u.kind < 64 && IMMORTAL_KINDS >> u.kind & 1 != 0 {
+    if dead && !is_mortal(u.kind) {
         return;
     }
     u.dead = dead;

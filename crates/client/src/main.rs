@@ -10,6 +10,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backdrop;
+mod cast_anim;
 mod charscreen;
 mod collision;
 mod config;
@@ -645,6 +646,10 @@ impl App {
         }
         if let Some(game) = &mut self.game {
             game.on_net_event(&ev);
+            // The animations follow the casts the units now have.
+            if let (Some(session), NetEvent::Message(m)) = (&mut self.world, &ev) {
+                session.on_spell_message(m, &game.units);
+            }
         }
         match ev {
             NetEvent::Status(s) => {

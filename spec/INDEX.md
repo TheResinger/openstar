@@ -15,7 +15,7 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Specs with remaining `[unproven]` / `unknown_` fields | **95** | listed below |
 | **Not yet specified** | **172** | **76** with a known world handler, sender or Lua binding; 96 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **37** | |
+| Game rule specs (`spec/rules/`) | **38** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -56,6 +56,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/public-events.md`](rules/public-events.md) | Client Public Events, Live Events, Objective Types, Timers, Scoring, Medals, Scoreboards, and UI Presentation (Phase 1) | `derived` | 731 | 158 | Achievement.tbl, GameFormula.tbl, LiveEvent.tbl ... | `0x0001`, `0x00D6`, `0x00F1`, `0x0100`, `0x0112`, `0x0113` ... |
 | [`rules/quests.md`](rules/quests.md) | Client Quest System, Objective Types, Tracker, Checklists, Timers, Escorts, Communicator, Share, and Abandon (Phase 1) | `derived` | 681 | 116 | Quest2.tbl, QuestObjective.tbl, QuestObjectiveChecklistItem.tbl ... | `0x0001`, `0x0002`, `0x0098`, `0x0100`, `0x012C`, `0x0171` ... |
 | [`rules/regen-and-resources.md`](rules/regen-and-resources.md) | Regeneration, Shields, Focus, Cooldowns, Innate Class Resources, and Sprint | `derived` | 153 | 12 | UnitProperty2.tbl, GameFormula.tbl, Class.tbl ... | `0x016F`, `0x019F`, `0x0262`, `0x07F8`, `0x0935`, `0x0937` ... |
+| [`rules/spell-animation.md`](rules/spell-animation.md) | Spell Animations (VisualEffect type 0 on casters and targets) | `derived` | 106 | 19 | Spell4Visual.tbl, Spell4VisualGroup.tbl, VisualEffect.tbl ... | `0x07F4`, `0x07F9`, `0x07FA`, `0x07FD`, `0x07FE`, `0x07FF` |
 | [`rules/spell-effects.md`](rules/spell-effects.md) | Client Spell Effects, Crowd Control, Forced Movement, Shields/Absorbs, Stealth, Auras, and Combat Floaters (Phase 1) | `derived` | 582 | 87 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... | `0x00C3`, `0x00C4`, `0x00DE`, `0x0109`, `0x015C`, `0x0169` ... |
 | [`rules/spell-tooltips.md`](rules/spell-tooltips.md) | Spell Tooltip Getters (Game.Spell) | `derived` | 302 | 26 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0914` |
 | [`rules/spell-visuals-and-beams.md`](rules/spell-visuals-and-beams.md) | Aura Spell4Visual Attachment, Late-Viewer 0x0262.entries_c8, Caster-to-Target Channel Beams, and InvisibleMan.m3 Visual Carriers | `derived` | 354 | 46 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0262`, `0x0355`, `0x0638`, `0x07F4`, `0x07FE`, `0x07FF` ... |

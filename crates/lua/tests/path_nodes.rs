@@ -12,6 +12,7 @@ use openstar_lua::openstar_wire::{
     PetCustomizationRecord, PetCustomizationSnapshot, PetCustomizationUpdate, RegisterUnitKind20,
     RegisterUnitKindBody, RegisterWorldUnit,
 };
+use openstar_lua::openstar_wire::{RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0};
 use openstar_lua::path_episode::{
     node_ratio, ExplorerNodeRow, PathData, PathEpisodeRow, PathMissionRow, WorldLocation, SCOUT_PLACE_TEXT,
 };
@@ -20,6 +21,11 @@ use openstar_lua::{GameInfo, GameLib, LuaRuntime, PathEpisodeLib, PathMissionLib
 
 const PLAYER: u32 = 0x10;
 const WORLD: u32 = 7;
+
+/// A 0x0262 stat list of full health: a unit registered with none is dead.
+fn alive() -> Vec<RegisterUnitEntries88> {
+    vec![RegisterUnitEntries88 { stat: 0, body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 }) }]
+}
 
 fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
     rt.eval("t", code).unwrap().iter().map(|v| format!("{v:?}")).collect()
@@ -85,6 +91,7 @@ fn runtime_with(formulas: Formulas, data: PathData) -> (LuaRuntime, Rc<Units>) {
     let m = RegisterWorldUnit {
         unit_id: PLAYER,
         kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        entries_88: alive(),
         ..Default::default()
     };
     units.apply(&AnyMessage::RegisterWorldUnit(m));
