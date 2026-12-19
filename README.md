@@ -219,6 +219,10 @@ also MIT licensed: the client spec in `spec/` and the `openstar-wire`,
 lists what was imported and how it has changed; the imported crates keep
 their own `LICENSE` files.
 
+Release packages include the licences of the third-party crates and the Rust
+standard library in the binary. `python tools/gen_third_party_licenses.py
+<target triple> <out dir>` collects them, and fails if a crate has none.
+
 ## Legal
 
 WildStar and its data belong to their owners. This repository contains no
