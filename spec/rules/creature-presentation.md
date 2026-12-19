@@ -562,7 +562,7 @@ Whenever the client plays any generic animation (`seqId < 7864`), **`FUN_1401db4
 | `11` | **`AP_State3`** | `6667` (`0->3`), `6668` (`1->3`), `6669` (`2->3`) | `6670` (`AP_State3_Idle`) | Tertiary prop/creature state `[code][table]`. |
 | `12` | **Chair / Sit Alt** | Chair sit handler | Chair sequence (`7703..7707`) | Seated on world prop `[code][table]`. |
 
-4. **Periodic Idle Fidgets & Mode Death Fallbacks (`FUN_14046e5f0`)**: selects context-appropriate sequences across mounted (`1614`), `AP_State0..3` (`1111`, `1114`, `1117`, `6675`), `Swim` (`692` `Default_Swim_Drown`), `Hover` (`621` / `1711`), `Fly` (`1876` / `1886`), and `Land` (`165` `Default_Death` / `1547` `Default_Death_Fast`) `[code][table]`.
+4. **The unit's death (`FUN_14046e5f0`)**: picks the sequence a dead unit plays (§5.1), by posture, locomotion mode and cluster `[code][table]`.
 
 ### 4.3 One-Shot & Persistent Emotes (`0x037E` / `0x037F`, `Emotes.tbl`) and Chair Sitting `[code][table]`
 
@@ -597,9 +597,31 @@ The client enters death/corpse presentation in three distinct ways:
    - Sets `unit + 0x250 = 1` (`is_dead`), `unit + 0x254 = 1`, `unit + 0x1348 = 1` (`State_Dead`), destroys any active threat/aggro alert arrow (`unit + 0x3798`), cancels active casts (`FUN_140540070`), recomputes activations (`FUN_14046c300(unit, 1)` — hiding combat/dialog icons and enabling corpse-only scans/quests), plays `Default_Death` (`165` -> mode-remapped via `FUN_1401db470`) + `ModelSkinFX` `1` (`"_Death"` where authored) + `Creature2Action` event `1` + `Creature2ActionText` Death bark `[code][table]`.
    - If `unit + 0xd50 != 0` (tracked encounter/boss unit), schedules cleanup/banner timer `GF 322` (`3000 ms`) `[code][table]`.
 2. **Spawn-Already-Dead Corpse (`0x0262` with `health == 0` on mortal `unit_kind`)**:
-   - Skips the death transition animation and poses the model directly in **`ModelSequence` `1213` (`State_Dead`)** with `unit + 0x250 = 1` `[code][table]`.
+   - `unit + 0x250 = (unit + 0x40 == 0)` at `0x140457bc5`, 0 for the same non-mortal kinds (`0x140457a53`), and `unit + 0x1348` from it at `0x140457ca9`. The death is not played: the unit lies in the **last frame of its death sequence** (below), not in `1213`, which belongs to posture `9` `[code]`.
 3. **Fake-Dead / Scripted Corpse Prop (`unit.uiFlags & 0x100` via `Creature2.uiFlags` or `0x0889`)**:
    - Sets `unit + 0x1348 = 1` (`State_Dead`) and `health = 0` (`unit + 0x40 = 0`) while keeping a non-mortal or revivable unit alive in the world; clearing `0x100` via `0x0889` stands the unit back up (`unit + 0x1348 = 0`) `[code]`.
+
+**The animation (`FUN_14046cdc0`, `0x14046ce02..0x14046cfbb`)** `[code]`: when `unit + 0x1348` differs from the last one
+posed (`unit + 0x134c`, 2 for a new unit and after its model is loaded again at `0x140469225`):
+
+- to 1: the death goes on model channel 1 in bone class 4, which holds every bone at priority 100
+  (`ModelBonePriority.tbl`, the highest) `[table]`. Its sequence is the gib's (`unit + 0x1388`) or else
+  `FUN_14046e5f0`'s, the first that applies:
+
+  | When | Sequence |
+  |---|---|
+  | a vehicle or mount whose vehicle type is not 5 **PROVISIONAL** | `1614` |
+  | kind 27 | `165` |
+  | posture 3 / 4 / 5 / 11 | `1111` / `1114` / `1117` / `6675` |
+  | swimming (`unit + 0x1088` 1) | `692` |
+  | hovering (2), alone / in a unit cluster (`unit + 0x138`) | `621` / `1711` |
+  | flying (3), alone / in a cluster | `1876` / `1886` |
+  | otherwise, alone / in a cluster | `165` / `1547` |
+
+  A model that resolves it to `150` (standing) plays `165`. The variant is drawn at random. It starts at 0 when the
+  unit was alive (`+0x134c` 0), and at the sequence's length when the unit was never posed, which shows its last frame.
+  Nothing replaces it, so a death that does not loop holds its last frame; the function returns before the legs.
+- to 0: channel 1 is cleared and the legs play on.
 
 ### 5.2 Critical-Kill Gibs (`FinishingMoveDeathVisual.tbl` & `"UnitGibbed"`) `[code][table][lua]`
 

@@ -63,6 +63,8 @@ pub struct UnitState {
     pub in_combat: bool,
     /// Dead (`unit + 0x250`).
     pub dead: bool,
+    /// `unit + 0x28`: `Creature2.uiFlags` until 0x0889 UnitDisplayFlags replaces it.
+    pub ui_flags: u32,
     /// The cast the unit's cast bar shows (`unit + 0x1600`), 0 for none.
     pub casting_id: u32,
     /// The `Creature2` row the unit was registered with (0x0262 kind body; the creature def at `unit + 0x18`), 0

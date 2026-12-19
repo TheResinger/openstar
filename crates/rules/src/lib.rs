@@ -13,10 +13,13 @@
 //! - [`cast`]: a cast's duration and whether it shows a cast bar (`spec/protocol/0x07FF-SpellStart.md`).
 //! - [`buff`]: `spec/rules/spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which
 //!   buff bar lists it.
+//! - [`death`]: `spec/rules/creature-presentation.md` §5.1: which units die and the sequence of a death.
 //! - [`item`]: `spec/rules/item-data.md` §6: an item's stats from its level, stat and budget rows and slot.
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
+//! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences a spell plays on its caster and targets,
+//!   by weapon, and which of several playing at once moves each bone.
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
@@ -24,11 +27,13 @@ pub mod buff;
 pub mod cast;
 pub mod combat;
 pub mod creature;
+pub mod death;
 pub mod faction;
 pub mod formula;
 pub mod item;
 pub mod locomotion;
 pub mod spell;
+pub mod spell_visual;
 pub mod tooltip_data;
 pub mod unit;
 
@@ -37,6 +42,7 @@ pub use cast::{SpellCast, SpellCasts};
 pub use creature::{CreatureStats, CreatureTables};
 pub use faction::Factions;
 pub use formula::{FormulaRow, Formulas};
+pub use spell_visual::{BonePriorities, SequenceRemap, SpellVisuals};
 pub use unit::{CombatUnit, UnitProperties};
 
 /// A table the rules read is missing a column they need.
