@@ -4,14 +4,18 @@
 #   git tag v0.1.0 && git push origin v0.1.0
 # The tag must match the version. One with a suffix (v0.2.0-beta.1) becomes a pre-release.
 #
-# A manual run, or a pull request that changes this file, tests and builds the packages without publishing them.
+# A manual run, or a pull request that changes this file or the licence files, tests and builds the packages without
+# publishing them.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    paths:
+      - ".github/workflows/release.yml"
+      - "tools/gen_third_party_licenses.py"
+      - "tools/licenses/**"
   workflow_dispatch:
 
 permissions:
@@ -105,6 +109,8 @@ jobs:
           mkdir -p "dist/$PACKAGE/config"
           cp README.md LICENSE NOTICE.md "dist/$PACKAGE/"
           cp config/client.toml "dist/$PACKAGE/config/"
+          python=$(command -v python3 || command -v python)
+          "$python" tools/gen_third_party_licenses.py ${{ matrix.target }} "dist/$PACKAGE"
           cd dist
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp "../target/${{ matrix.target }}/release/openstar.exe" "$PACKAGE/"
