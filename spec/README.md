@@ -12,9 +12,9 @@ Clean-room documentation of the WildStar Build 16042 client's network protocol a
 - Front matter:
   - `opcode` and `direction` (`C2S` / `S2C` / `BOTH`);
   - `client_functions`: serializer, deserializer, and dispatcher/handler addresses (e.g., `FUN_1404b2c10`);
-  - `status`: `derived` | `verified` | `rig-verified`.
+  - `status`: `derived` | `verified` | `rig-verified`, or `partial` | `complete` for multi-part specs.
 - **Fields in wire order:** bit width, type, field name, and meaning from how the client uses the field (UI Lua, handler effects, `.tbl` foreign keys).
 
 ## Index & Rules
 - `INDEX.md`, `INDEX-opcodes.tsv`, and `INDEX-opcodes.json` index all 1,135 registered + transport opcodes and map them to spec files, client addresses, and struct sizes.
-- `rules/` documents client-side formulas and state machines (combat formulas, spell effects, telegraphs, locomotion, mounts/taxis, paths, quests, group finder, housing, tradeskills, and more).
+- `rules/` documents client-side formulas and state machines (combat formulas, spell effects, telegraphs, locomotion, mounts/taxis, paths, quests, group finder, housing, tradeskills, key bindings, tooltips, text formatting, and more). [`rules/README.md`](rules/README.md) lists them all.

@@ -30,20 +30,30 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   in around the player on background threads.
 - Textured terrain, placed props and the cell's sky, with the client's
   lighting, bloom and colour grade.
-- The player's own character, walking with W/A/S/D:
-  - it runs, walks backwards and strafes;
+- The player's own character, moving as the client's does:
+  - it runs, walks, backpedals, strafes, autoruns, jumps and double jumps;
   - its animations blend the way the client blends them;
   - it collides with the terrain and the props' collision meshes, steps up
     low ledges and stops at walls and cliffs.
-- Position and facing are sent to the server; the test server accepts them
-  and saves them.
+- Movement is sent to the server in the client's own command batches; the
+  test server accepts it and saves the position.
 - The other players and creatures the server registers, drawn with their
-  creature models; NPCs and players in their gear.
+  creature models; NPCs and players in their gear. They glide along the
+  server's movement commands, and humanoids walk, run and jump.
+- Targeting with the mouse, Tab and the function keys, and casting from the
+  action bar keys.
+- Spells animate their caster and targets and draw their telegraphs on the
+  ground. Units play their death and stay down.
 - The in-game addons run and draw, with keys and buttons going through the
-  game's own key bindings. They use the same user folder as the real client
-  (`%APPDATA%\NCSOFT\WildStar`, `~/.local/share/Wildstar` on Linux): the
-  downloaded addons in `Addons`, `Addons.xml`, and the addons' saved data in
-  `AddonSaveData`, so settings carry over between the two clients.
+  game's own key bindings. Rebinds made in the Keybind window are saved to
+  the server. Action bar icons and item, unit and skill tooltips show.
+- The Options screen. Its window, display, camera, graphics quality and
+  telegraph settings take effect; the others are saved but do nothing yet
+  ([`docs/OPTIONS_SETTINGS.md`](docs/OPTIONS_SETTINGS.md)).
+- The same user folder as the real client (`%APPDATA%\NCSOFT\WildStar`,
+  `~/.local/share/Wildstar` on Linux): the downloaded addons in `Addons`,
+  `Addons.xml`, the addons' saved data in `AddonSaveData` and the settings
+  `.ini` files, so settings carry over between the two clients.
 
 **Without a window**
 - `openstar --headless` logs in, enters the world, loads the in-game addons
@@ -54,15 +64,17 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   interrupts, crowd control, tagging, threat and cooldowns.
 - It casts: it lists the character's abilities, picks and approaches a
   target and sends the cast (`abilities`, `target`, `approach`, `cast`,
-  `press`, `units near`, `combat`). Against the test server, casts on a
+  `press`, `bar`, `units near`, `combat`). Against the test server, casts on a
   hostile creature hit it, stun it and start their cooldowns.
 
 **Game rules**
 - The client's combat formulas from [`spec/rules`](spec/rules): unit
   properties, rating curves, secondary stats, mitigation, Assault/Support
-  Power, cast times and the cast bar, and a spell effect's tooltip value
-  (`openstar-rules`). Outcomes the server decides arrive resolved and are
-  shown as sent.
+  Power, cast times and the cast bar, and a spell effect's tooltip value.
+- Its rules for item and creature stats, buffs, faction dispositions, deaths,
+  spell animations, telegraphs and how units walk and run.
+- All of these are in `openstar-rules`. Outcomes the server decides arrive
+  resolved and are shown as sent.
 
 **Game data and scripting**
 - Readers for the game's file formats:
@@ -75,39 +87,40 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   events, timers and a profiler. It also has the window system that the
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
   cast bar, tagging, crowd control, targets) kept in step with the server.
-- 672 of the client's 1006 Lua library natives, including 569 of the 730 the
-  stock addons call ([`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md)): among
+- 866 of the client's 1006 Lua library natives, including all 730 the stock
+  addons call ([`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md)): among
   them abilities and AMPs, groups and matchmaking, chat, friends, mail,
   guilds, housing, crafting, costumes, challenges, achievements, paths, quests
-  and the communicator, NPC dialog and player-to-player trading.
-- A codec for every specified message: 662 from the imported wire crate and
-  276 more generated from newer specs by `tools/gen_wire.py`.
+  and the communicator, NPC dialog and player-to-player trading. Some are
+  partial: they may still fail in states that are not modelled yet.
+- Codecs for 952 messages: 662 from the imported wire crate and 290 more
+  generated from newer specs by `tools/gen_wire.py`. 23 specs have no codec
+  yet (`gen_wire.py --list-skipped`).
 
 ## Not done yet
 
-- **In-game UI.** The in-game addons load and draw, but about a third of the
-  library natives are missing, and some built ones are partial
-  ([`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md)), and much of the state behind
-  the built ones only fills in as the server sends it. Drag and drop, the
-  tradeskill achievements and several crafting and housing natives are among
-  the gaps. The windowed client has no targeting or casting yet.
+- **Interacting with the world.** Clicking a unit only targets it: talking to
+  NPCs, opening objects and looting from the world are not built. Nor are
+  mounting, sitting, dodging and dashing
+  ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
+- **In-game UI.** The addons load and draw, but much of the state behind them
+  only fills in as the server sends it, and some natives are partial.
 - **Character create, delete and rename**, and realm selection.
-- **Gameplay** beyond casting: items, chat, quests, paths, housing and so on.
-  46 of the 386 client→server messages are implemented, and 3 in part
-  ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)). Some server messages
-  the client handles are not decoded yet (`gen_wire.py --list-skipped`).
+- **Most gameplay requests.** 80 of the 386 client→server messages are
+  implemented, and 4 in part
+  ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
+- **Sound.** There is no audio engine: nothing plays the addons' sound requests.
 - **World detail:**
   - water;
   - terrain normal maps;
-  - low-detail distant terrain;
+  - low-detail distant terrain and fog;
+  - shadows, ground clutter and particles;
   - the time of day from the server;
-  - jumping;
+  - swimming;
   - camera collision;
-  - the client's own camera and controls (ours are stand-ins).
+  - the client's own camera (ours is a stand-in).
 - **Login extras:** two-step verification. Character rendering also has open
   issues per race ([`docs/CHARACTERS.md`](docs/CHARACTERS.md#render-issues)).
-- The windowed in-world client has been tested offline and against a local
-  test server, but not against the LAN test server yet.
 
 ## Build and run
 
@@ -153,8 +166,9 @@ OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_FAKE_CHARACTERS=1 
   cargo run -p openstar-client
 ```
 
-In the world: W/A/S/D walk relative to the camera, a mouse drag turns it,
-and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
+In the world, the game's default key bindings apply: W/A/S/D move, Space
+jumps, a mouse drag turns the camera and the wheel zooms. F8 opens
+the dev log and F9 opens the Lua profiler.
 
 [`AGENTS.md`](AGENTS.md) lists every developer switch:
 - headless screenshots (`OPENSTAR_CAPTURE`);
@@ -172,7 +186,7 @@ and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 | `openstar-vfs` | Game data: archives, textures, models, tables and map tiles. |
 | `openstar-tables` | A self-describing `.tbl` reader and writer, with typed readers generated from the tables' headers. |
 | `openstar-nav` | World geometry parsers and a walkable navigation grid with A*. |
-| `openstar-rules` | The client's game rules from `spec/rules`: combat formulas, stats, casts. |
+| `openstar-rules` | The client's game rules from `spec/rules`: combat formulas, stats, casts, telegraphs, spell animations and locomotion. |
 | `openstar-ui` | The game's window system: form XML, layout, sprites, fonts and text markup, as a list of quads to draw. |
 | `openstar-lua` | The addon scripting host and the Lua API it exposes, including the `Unit` class and the unit, spell and combat state behind it. |
 | `openstar-client` | The `openstar` program: window, Vulkan renderer, scenes, world streaming, collision, and the headless client. |
@@ -185,8 +199,11 @@ and the wheel zooms. F8 opens the dev log and F9 opens the Lua profiler.
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | The binary's subsystems, where the protocol lives in the code, and the renderer's materials and lighting. |
 | [`docs/WORLD_LOADING.md`](docs/WORLD_LOADING.md) | Entering a world: World.tbl, map tiles, terrain, streaming, player animation, collision. |
 | [`docs/LUA_API.md`](docs/LUA_API.md) | The client's Lua sandbox, addon lifecycle, events and the window bindings. |
+| [`docs/CONTROLS.md`](docs/CONTROLS.md) | How a key reaches the game through the client's bindings, and the actions still to build. |
+| [`docs/OPTIONS_SETTINGS.md`](docs/OPTIONS_SETTINGS.md) | Which Options screen settings act on the game, and what the rest need. |
 | [`docs/ARCHIVE_FORMAT.md`](docs/ARCHIVE_FORMAT.md) | The `.index`/`.archive` format. |
 | [`docs/CHARACTERS.md`](docs/CHARACTERS.md) | How appearance data becomes models and textures, and the open character rendering issues. |
+| [`docs/SERVER_BUG_UNIT_CLOCK.md`](docs/SERVER_BUG_UNIT_CLOCK.md) | A test server bug: other players' movement on two clocks. |
 | [`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md) | Client→server messages, as a roadmap (generated). |
 | [`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md) | The Lua library natives, as a roadmap with how often the stock addons call each (generated). |
 | [`AGENTS.md`](AGENTS.md) | Conventions, build commands and debug switches for contributors. |

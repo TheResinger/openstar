@@ -1,10 +1,19 @@
-# Handshake capture (Frida)
+# Traffic capture (Frida)
 
-Goal: dump the real bytes WildStar puts on the wire so we can recover the exact
-`[msg-size][msg-id]` framing (see `../../ARCHITECTURE.md`).
+Dumps the bytes the real WildStar client puts on the wire and receives, by
+hooking `WSASend` and `WSARecv`. The framing, encryption and messages are
+already worked out (see [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and
+[`spec/`](../../spec/README.md)). Use a capture to check a spec against the
+client, or to find out what it sends in a new situation.
 
-Real client: `D:\WildStar\Client64\WildStar64.exe`
-Target server: `192.168.1.11`
+Each buffer's dump stops at 96 bytes (`DUMP_BYTES` in `capture_ws.js`); raise it
+to see whole messages. The hooks see the bytes as sent: after the handshake the packets are
+encrypted, so decoding them takes the session's cipher (`openstar-wire`).
+
+| File | What it does |
+|---|---|
+| `capture.py` | Attaches to the client (or starts it), loads the hooks and writes the log. |
+| `capture_ws.js` | The hooks. Prints each buffer as a hex dump with its peer. |
 
 ## 1. Install Frida (one time)
 
@@ -12,33 +21,29 @@ Target server: `192.168.1.11`
 pip install --user frida-tools
 ```
 
-## 2. Capture (turnkey Python runner — no PATH setup needed)
+## 2. Capture
 
-Launch the game the way you normally do (the `Pserver\WildStarGameLauncher.exe`
-launcher, pointed at your running server). Get to the **login screen**. Then,
+Launch the game the way you normally do and get to the **login screen**. Then,
 from an **Administrator** PowerShell (attaching to a game process usually needs
-it):
+it), run this from the repository root:
 
 ```powershell
-cd "C:\Users\Resinger\Desktop\Programming\Openstar\openstar\tools\frida"
-python capture.py            # attaches to WildStar64.exe, writes openstar_capture.txt
+python tools/frida/capture.py --out "$env:TEMP\openstar_capture.txt"
 ```
 
-Now log in / enter the world to trigger the realm handshake, then press Ctrl+C.
+Do what you want to capture (log in, enter the world), then press Ctrl+C.
 
 To have Frida start the client itself (catches the earliest bytes, but may
-bypass the launcher's server selection):
+bypass the launcher's server selection), add
+`--spawn "D:\WildStar\Client64\WildStar64.exe"`, with the path to your client.
 
-```powershell
-python capture.py --spawn "D:\WildStar\Client64\WildStar64.exe"
-```
+- Without `--out`, the log goes to `openstar_capture.txt` in the current folder.
+- Attach once per run of the game: attaching again to the same process can hang.
+- All peers are shown. Those at `192.168.1.11`, the default test server, are
+  marked `<<< TARGET SERVER`; change the address in `capture_ws.js` for another.
 
-The host doesn't matter for the framing — connect to whichever server is up
-(`127.0.0.1` or the LAN test server `192.168.1.11`). Lines whose peer is
-`192.168.1.11:*` are flagged `<<< TARGET SERVER`; all peers are shown regardless.
+## 3. Keep captures out of the repository
 
-## 3. Send back `openstar_capture.txt`
-
-The first `WSASend` to `192.168.1.11` is the client's opening message — its first
-bytes are the header we need. Paste the capture (or its path) back and I'll
-decode the field widths and wire them into `openstar-protocol`.
+A capture can hold login and session data. Write it outside the repository and
+never commit one. Put what it shows into the matching file in `spec/`, and raise
+that spec's `status` to `verified` with the evidence named.
