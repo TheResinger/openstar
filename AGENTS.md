@@ -22,9 +22,11 @@ drawn with their creature models, humanoids in their gear. A headless mode
 does the same without a window, and also tracks the units around the player
 and their combat and casts abilities. The in-game Lua addons run in both and
 draw in the window, with the keys and buttons dispatched through the input
-map's bindings; about two thirds of the library natives are built
-(`docs/LUA_NATIVES_TODO.md`). Not built yet: the rest of the in-game UI's native
-libraries, character create/delete and most other gameplay. `README.md` has the user-facing summary.
+map's bindings; every library native the stock addons call is built, some in
+part (`docs/LUA_NATIVES_TODO.md`). The window client also targets units, casts
+from the action bar and draws spell animations and telegraphs. Not built yet:
+interacting with units, sound, character create/delete and most other gameplay.
+`README.md` has the user-facing summary.
 
 ## Where to read more
 
