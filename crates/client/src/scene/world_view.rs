@@ -337,6 +337,7 @@ impl Scene {
     /// Back to the PreGame backdrops, freeing the world. The GPU must be idle.
     pub fn leave_world(&mut self) {
         let Some(mut w) = self.world.take() else { return };
+        self.telegraphs = None;
         let (device, allocator) = (&self.device, &self.allocator);
         for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()) {
             mesh.destroy(device, allocator);
@@ -778,6 +779,7 @@ impl WorldView {
                 items.push((&att.mesh, at, cull, None));
             }
         }
+        let ground_start = items.len();
         for (id, mesh) in &self.terrain {
             if let Some(&(center, radius)) = self.terrain_bounds.get(id) {
                 if !frustum.intersects_sphere(center, radius) {
@@ -797,6 +799,7 @@ impl WorldView {
             }
             items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
         }
+        let ground = ground_start..items.len();
         // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
         // models' winding has not been checked.
         for u in &self.units {
@@ -840,7 +843,7 @@ impl WorldView {
             let offset = lighting.write(&self.light, &worlds, slot);
             (lighting.set, offset)
         };
-        Frame { camera, items, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
+        Frame { camera, items, ground, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
     }
 
     /// Advance animated props and sky models (see [`Scene::update`]).

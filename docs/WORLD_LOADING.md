@@ -433,6 +433,19 @@ targets `openstar::cast_anim` and `openstar::scene::actions` at `debug` show eac
 cast and what it plays. `cargo run -p openstar-vfs --example m3_anim -- <Patch dir>
 <model> [<sequence id>...]` lists a model's sequences with their regions and events.
 
+### Telegraphs
+
+A spell's telegraphs are drawn on the terrain and props, under the units
+(`spec/rules/telegraphs.md` §6): `telegraph.rs` follows the casts and says which telegraphs
+there are this frame, and `scene/telegraphs.rs` draws them in two GPU passes, a mask rebuilt
+from the ground's depth and its colours. With any to draw, the scene is drawn in two parts,
+the ground before them and the rest after. The Options screen's telegraph settings apply at
+once.
+
+`OPENSTAR_WORLD_CAST` shows a spell's telegraphs offline, as the player's own: 38455 (circle),
+49813 (ring), 60893 (box), 57585 (cross), 46344 (cone), 51325 (inverse cone), 47284 (forward
+rectangle). The log target `openstar::telegraph` at `debug` shows each one that appears.
+
 ### Deaths
 
 A unit the server marks dead (0x0937 with `dead_at_zero`, 0x088C) plays its death and

@@ -34,8 +34,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod actions;
+mod telegraphs;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
+pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub use world_view::{PickShape, UnitDraw};
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
@@ -1060,6 +1062,9 @@ pub struct Scene {
     /// The world the player is in; while set, it is drawn instead of the
     /// PreGame backdrops.
     world: Option<world_view::WorldView>,
+    /// The ground telegraphs' pass, and what it draws this frame.
+    telegraph_pass: Option<telegraphs::TelegraphPass>,
+    telegraphs: Option<(Vec<TelegraphDraw>, TelegraphStyle)>,
 }
 
 /// A prop or actor model uploaded once and drawn at every placement.
@@ -1579,6 +1584,8 @@ impl Scene {
                 .unwrap_or_else(Instant::now),
             character: None,
             world: None,
+            telegraph_pass: None,
+            telegraphs: None,
         })
     }
 
@@ -1992,8 +1999,9 @@ impl Scene {
     }
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
-    /// with a bound colour+depth attachment of the pipeline's formats).
-    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame) {
+    /// with a bound colour+depth attachment of the pipeline's formats). With telegraphs to draw, the frame is
+    /// [`Part::Ground`], [`Scene::draw_telegraphs`], then [`Part::Rest`]; otherwise it is [`Part::All`].
+    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame, part: Part) {
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
         let camera = &frame.camera;
@@ -2019,7 +2027,9 @@ impl Scene {
             set_viewport(device, cb, extent);
 
             // Sky first (unlit, no depth).
-            self.draw_sky(cb, frame, sky_proj, view_rot, camera.forward);
+            if part != Part::Rest {
+                self.draw_sky(cb, frame, sky_proj, view_rot, camera.forward);
+            }
             // Each item's matrices, once for all four blend passes: the MVP
             // and the camera in the mesh's model space, for the layered
             // path's fades (the eye, and the view direction mapped so that
@@ -2037,6 +2047,10 @@ impl Scene {
             // translucent surfaces land over all the opaque ones.
             for blend in Blend::DRAW_ORDER {
                 for (item, (&(mesh, _, cull, skin), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
+                    let ground = blend == Blend::Opaque && frame.ground.contains(&item);
+                    if (part == Part::Ground && !ground) || (part == Part::Rest && ground) {
+                        continue;
+                    }
                     let item = item as u32;
                     self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin);
                 }
@@ -2160,6 +2174,7 @@ impl Scene {
         Frame {
             camera,
             items,
+            ground: 0..0,
             skies: &self.skies[screen],
             lighting_set,
             near: backdrop::CAMERA_NEAR,
@@ -2300,12 +2315,24 @@ impl Scene {
     }
 }
 
+/// Which part of a frame [`Scene::draw`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    All,
+    /// The sky and the opaque terrain and props, which telegraphs lie on.
+    Ground,
+    /// The opaque units, then everything translucent.
+    Rest,
+}
+
 /// What [`Scene::frame`] sets up for one frame's draws.
 pub struct Frame<'a> {
     camera: CameraPose,
     /// Depth-tested items: (mesh, model-to-world, cull). Their set-3 matrices
     /// come first, then the sky meshes'.
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
+    /// The items that are terrain and props.
+    ground: std::ops::Range<usize>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).
@@ -2367,6 +2394,7 @@ impl Drop for Scene {
         unsafe {
             let _ = self.device.device_wait_idle();
             self.leave_world();
+            self.telegraph_pass = None;
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }

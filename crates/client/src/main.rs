@@ -40,6 +40,7 @@ mod wall_clock;
 mod world;
 mod world_input;
 mod scancode;
+mod telegraph;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
@@ -298,6 +299,7 @@ impl App {
         let view_distance = graphics::GraphicsSettings::read(self.lua.cvars()).view_distance;
         let mut session = play::WorldSession::new(fs, def, position, yaw, offline, view_distance);
         session.settings = play::PlaySettings::read(self.lua.cvars());
+        session.telegraphs.settings = telegraph::TelegraphSettings::read(self.lua.cvars());
         self.world = Some(session);
         self.enter_scene_world();
     }
@@ -437,7 +439,7 @@ impl App {
         frame_profile::frame_start();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
             let _t = frame_profile::span("world tick");
-            session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| g.units.key_bindings()));
+            session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
                 game.tick(session.position());
                 // The unit under the cursor and the context the bindings are looked up with this frame.
@@ -501,6 +503,12 @@ impl App {
             if changed.iter().any(|c| play::PlaySettings::affected_by(c)) {
                 if let Some(session) = self.world.as_mut() {
                     session.settings = play::PlaySettings::read(self.lua.cvars());
+                }
+            }
+            // The telegraphs' colours and who shows them (`telegraph::TelegraphSettings`).
+            if changed.iter().any(|c| telegraph::TelegraphSettings::affected_by(c)) {
+                if let Some(session) = self.world.as_mut() {
+                    session.telegraphs.settings = telegraph::TelegraphSettings::read(self.lua.cvars());
                 }
             }
             if let Some(video) = self.video.as_mut() {

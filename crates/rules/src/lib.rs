@@ -20,6 +20,7 @@
 //!   evaluator computes it.
 //! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences a spell plays on its caster and targets,
 //!   by weapon, and which of several playing at once moves each bone.
+//! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
@@ -34,6 +35,7 @@ pub mod item;
 pub mod locomotion;
 pub mod spell;
 pub mod spell_visual;
+pub mod telegraph;
 pub mod tooltip_data;
 pub mod unit;
 
@@ -43,6 +45,7 @@ pub use creature::{CreatureStats, CreatureTables};
 pub use faction::Factions;
 pub use formula::{FormulaRow, Formulas};
 pub use spell_visual::{BonePriorities, SequenceRemap, SpellVisuals};
+pub use telegraph::Telegraphs;
 pub use unit::{CombatUnit, UnitProperties};
 
 /// A table the rules read is missing a column they need.
