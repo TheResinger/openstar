@@ -70,6 +70,9 @@ pub(super) struct WorldView {
     creatures: HashMap<String, Animator>,
     /// Each unit's own pose of its figure or creature model, by unit id.
     poses: HashMap<u32, UnitPose>,
+    /// The scene time of the last update, and the (unit, model event)s the units' sequences came to since.
+    updated_ms: f32,
+    events: Vec<(u32, u32)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
     /// `ModelSequenceTransition.tbl`, for the units' moves between sequences.
@@ -330,6 +333,8 @@ impl Scene {
             characters: HashMap::new(),
             creatures: HashMap::new(),
             poses: HashMap::new(),
+            updated_ms: 0.0,
+            events: Vec::new(),
             retired: Vec::new(),
             transitions: HashMap::new(),
             bones: None,
@@ -482,6 +487,20 @@ impl Scene {
         }
     }
 
+    /// How long after its caster's sequence starts the model event `delay` waits for comes, in ms, 0 when it never does.
+    pub fn event_time(&self, delay: &EventDelay, player: Option<u32>, seed: u16) -> f32 {
+        self.world.as_ref().map_or(0.0, |w| w.event_time(self.character.as_ref(), player, delay, seed))
+    }
+
+    /// The model events the sequences of the world's units and of `player`, the shown character, came to since the
+    /// last call: (unit, `ModelEvent` id).
+    pub fn take_model_events(&mut self, player: Option<u32>) -> Vec<(u32, u32)> {
+        let mut events = self.world.as_mut().map(|w| std::mem::take(&mut w.events)).unwrap_or_default();
+        let own = std::mem::take(&mut self.character_events);
+        events.extend(player.into_iter().flat_map(|unit| own.iter().map(move |&event| (unit, event))));
+        events
+    }
+
     /// Play or end what spells do to the units' poses, `player` being the shown character. A unit not drawn plays
     /// nothing. `table` is `ModelBonePriority.tbl`.
     pub fn play_actions(&mut self, commands: &[ActionCommand], player: Option<u32>, table: &BonePriorities) {
@@ -501,16 +520,7 @@ impl Scene {
                 }
                 ActionCommand::Play(play) => play,
             };
-            let event_ms = play.event.as_ref().and_then(|e| {
-                let anim = if Some(e.unit) == player {
-                    character.as_ref()?.animator.as_ref()?
-                } else {
-                    let key = &w.poses.get(&e.unit)?.key;
-                    w.characters.get(key).and_then(|c| c.animator.as_ref()).or_else(|| w.creatures.get(key))?
-                };
-                anim.event_time(&e.sequences, e.event, play.seed)
-            });
-            let event_ms = event_ms.unwrap_or(0.0);
+            let event_ms = play.event.as_ref().map_or(0.0, |e| w.event_time(character.as_ref(), player, e, play.seed));
             if Some(play.unit) == player {
                 if let Some(anim) = character.as_mut().and_then(|c| c.animator.as_mut()) {
                     anim.start_action(play, event_ms, now_ms, table);
@@ -852,6 +862,19 @@ impl WorldView {
         Frame { camera, items, ground, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
     }
 
+    /// [`Scene::event_time`], `character` being the player's.
+    fn event_time(&self, character: Option<&Character>, player: Option<u32>, delay: &EventDelay, seed: u16) -> f32 {
+        let animator = if Some(delay.unit) == player {
+            character.and_then(|c| c.animator.as_ref())
+        } else {
+            self.poses.get(&delay.unit).and_then(|pose| {
+                let figure = self.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+                figure.or_else(|| self.creatures.get(&pose.key))
+            })
+        };
+        animator.and_then(|a| a.event_time(&delay.sequences, delay.event, seed)).unwrap_or(0.0)
+    }
+
     /// Advance animated props and sky models (see [`Scene::update`]).
     pub(super) fn update(&mut self, elapsed_ms: f32, slot: usize) {
         let (eye, view) = (self.camera.eye, self.camera.view());
@@ -891,7 +914,8 @@ impl WorldView {
         }
         // Each unit's own pose: its play state swapped into its figure's animator for the play, advance and pose.
         // A one-shot plays first (its transition row, if any, before it), or again over the loop for a replay.
-        for pose in self.poses.values_mut() {
+        let from_ms = std::mem::replace(&mut self.updated_ms, elapsed_ms);
+        for (&unit, pose) in &mut self.poses {
             let (anim, attachments) = match self.characters.get_mut(&pose.key) {
                 Some(c) => (c.animator.as_mut(), c.attachments.as_slice()),
                 None => (self.creatures.get_mut(&pose.key), &[][..]),
@@ -918,7 +942,7 @@ impl WorldView {
             if !dead {
                 pose.was_dead = Some(false);
             }
-            anim.advance(elapsed_ms);
+            anim.advance_hearing(from_ms, elapsed_ms, |event| self.events.push((unit, event)));
             let mut body_skin = anim.pose(elapsed_ms);
             anim.swap_state(&mut pose.state);
             if anim.full_matrices {

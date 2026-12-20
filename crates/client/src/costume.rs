@@ -75,7 +75,7 @@ pub struct Appearance {
 
 /// The armour item slots whose gear hides the race's default underwear
 /// (`ItemSlot.tbl`: 1 `ArmorChest`, 2 `ArmorLegs`).
-const ARMOR_CHEST: u16 = 1;
+pub const ARMOR_CHEST: u16 = 1;
 const ARMOR_LEGS: u16 = 2;
 /// `ItemSlot.tbl` 3 `ArmorHead`.
 const ARMOR_HEAD: u16 = 3;

@@ -69,6 +69,8 @@ pub mod property {
     pub const VOLUME: u8 = 0;
     /// Cents.
     pub const PITCH: u8 = 2;
+    /// How much the low-pass filter takes, 0 to 100.
+    pub const LOW_PASS: u8 = 3;
     /// Decibels, on buses.
     pub const BUS_VOLUME: u8 = 4;
     /// Times to play, 0 for ever (an integer).
@@ -129,25 +131,41 @@ impl Curve {
         (0..count).map(|_| Some((r.f32()?, r.f32()?, r.u32()?))).collect()
     }
 
-    /// The curve's value at `x`, held past its ends.
-    ///
-    /// **PROVISIONAL**: interpolation 9 holds the point's value (the client's data uses it for steps) and every other
-    /// shape is drawn as the straight line of 4.
+    /// The curve's value at `x`, held past its ends (`FUN_140835ca0`). The scaling is left to the caller.
     pub fn at(&self, x: f32) -> f32 {
-        let after = self.points.iter().position(|p| p.0 > x);
-        match (after, self.points.last()) {
-            (_, None) => 0.0,
-            (None, Some(last)) => last.1,
-            (Some(0), _) => self.points[0].1,
-            (Some(i), _) => {
+        let Some(last) = self.points.last() else { return 0.0 };
+        match self.points.iter().position(|p| p.0 >= x) {
+            None => last.1,
+            Some(i) if i == 0 || self.points[i].0 == x => self.points[i].1,
+            Some(i) => {
                 let (a, b) = (self.points[i - 1], self.points[i]);
-                if a.2 == 9 {
-                    a.1
-                } else {
-                    a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
-                }
+                a.1 + (b.1 - a.1) * shape(a.2, (x - a.0) / (b.0 - a.0))
             }
         }
+    }
+
+    /// The gain a curve of volume gives at `x`: scaled ones are a gain less one, others decibels.
+    pub fn gain(&self, x: f32) -> f32 {
+        let y = self.at(x);
+        if self.scaling == 2 { (1.0 + y).max(0.0) } else { 10f32.powf(y / 20.0) }
+    }
+}
+
+/// How far a segment of a curve has gone from its first point to the next, `t` of the way (`FUN_140837010`).
+fn shape(interpolation: u32, t: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    match interpolation {
+        0 => 1.0 - (1.0 - t).powi(3),
+        1 => (t * FRAC_PI_2).sin(),
+        2 => (3.0 - t) * t * 0.5,
+        3 if t > 0.5 => 1.0 - 0.5 * (t * PI).sin(),
+        3 => 0.5 * (t * PI).sin(),
+        5 => 0.5 - 0.5 * (t * PI).cos(),
+        6 => (t + 1.0) * t * 0.5,
+        7 => 1.0 - (t * FRAC_PI_2).cos(),
+        8 => t.powi(3),
+        9 => 0.0,
+        _ => t,
     }
 }
 
@@ -189,6 +207,47 @@ fn skip_effects(r: &mut Reader) -> Option<()> {
     Some(())
 }
 
+/// How a sound is placed (`FUN_140850410`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Positioning {
+    /// Whether it is heard from where its game object is, and not just played.
+    pub in_world: bool,
+    /// Its [`Attenuation`], 0 for none.
+    pub attenuation: u32,
+    /// Whether it comes from its game object's direction.
+    pub spatialise: bool,
+}
+
+/// How a sound changes with its distance in metres (`FUN_14083d630`). The auxiliary sends' curves are not used yet, and
+/// none of the client's has a cone.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Attenuation {
+    pub volume: Option<Curve>,
+    /// As [`property::LOW_PASS`].
+    pub low_pass: Option<Curve>,
+    /// How much of the circle around the listener it fills, in percent.
+    pub spread: Option<Curve>,
+}
+
+impl Attenuation {
+    fn parse(r: &mut Reader) -> Option<Attenuation> {
+        if r.flag()? {
+            r.bytes(16)?;
+        }
+        let uses = r.bytes(5)?;
+        let curves = (0..r.u8()?)
+            .map(|_| {
+                let (scaling, count) = (r.u8()?, usize::from(r.u16()?));
+                Some(Curve { scaling, points: Curve::points(r, count)? })
+            })
+            .collect::<Option<Vec<Curve>>>()?;
+        parameter_curves(r)?;
+        // 0xff, for none, is past them all.
+        let curve = |n: usize| curves.get(usize::from(uses[n])).cloned();
+        Some(Attenuation { volume: curve(0), low_pass: curve(3), spread: curve(4) })
+    }
+}
+
 /// What every playable object has (`FUN_1408546e0`).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Node {
@@ -197,6 +256,8 @@ pub struct Node {
     pub parent: u32,
     pub properties: Properties,
     pub ranges: Ranges,
+    /// `None` for its parent's.
+    pub positioning: Option<Positioning>,
     pub curves: Vec<ParameterCurve>,
 }
 
@@ -208,15 +269,16 @@ impl Node {
         r.bytes(2)?;
         let properties = Properties::parse(r)?;
         let ranges = Ranges::parse(r)?;
-        // Positioning (FUN_140850410).
+        let mut positioning = None;
         if r.flag()? {
+            let placed = positioning.insert(Positioning::default());
             let (two_d, three_d) = (r.flag()?, r.flag()?);
             if two_d {
                 r.u8()?;
             }
             if three_d {
                 let kind = r.u32()?;
-                r.bytes(5)?; // attenuation, spatialisation
+                *placed = Positioning { in_world: kind & 3 == 1, attenuation: r.u32()?, spatialise: r.flag()? };
                 if kind & 3 == 1 {
                     r.u8()?;
                 } else {
@@ -236,7 +298,7 @@ impl Node {
         }
         r.bytes(13)?;
         skip_states(r)?;
-        Some(Node { bus, parent, properties, ranges, curves: parameter_curves(r)? })
+        Some(Node { bus, parent, properties, ranges, positioning, curves: parameter_curves(r)? })
     }
 }
 
@@ -425,6 +487,7 @@ pub enum Object {
     Track(Node, Track),
     MusicSwitch(Node, MusicSwitch),
     MusicPlaylist(Node, Vec<PlaylistItem>),
+    Attenuation(Attenuation),
 }
 
 impl Object {
@@ -444,6 +507,7 @@ impl Object {
             11 => track(r),
             12 => music_switch(r),
             13 => music_playlist(r),
+            14 => r.u32().and_then(|_| Attenuation::parse(r)).map(Object::Attenuation),
             _ => return Ok(None),
         };
         match object {
@@ -456,7 +520,7 @@ impl Object {
     /// What it has as a node of the tree.
     pub fn node(&self) -> Option<&Node> {
         match self {
-            Object::Action(_) | Object::Event(_) => None,
+            Object::Action(_) | Object::Event(_) | Object::Attenuation(_) => None,
             Object::Sound(n, _)
             | Object::RanSeq(n, _)
             | Object::Switch(n, _)
@@ -575,7 +639,7 @@ fn bus(r: &mut Reader) -> Option<Object> {
     skip_effects(r)?;
     let curves = parameter_curves(r)?;
     skip_states(r)?;
-    Some(Object::Bus(Node { bus, parent: 0, properties, ranges: Ranges::default(), curves }))
+    Some(Object::Bus(Node { bus, properties, curves, ..Node::default() }))
 }
 
 fn track(r: &mut Reader) -> Option<Object> {
@@ -729,5 +793,33 @@ mod tests {
     fn steps_hold_their_value() {
         let curve = Curve { scaling: 0, points: vec![(0.0, 1.0, 9), (10.0, 5.0, 4), (20.0, 7.0, 4)] };
         assert_eq!([-1.0, 9.0, 10.0, 15.0, 30.0].map(|x| curve.at(x)), [1.0, 1.0, 5.0, 6.0, 7.0]);
+    }
+
+    #[test]
+    fn curves_bend_between_their_points() {
+        // Every shape goes from the first point to the next, by its own way.
+        let half = |kind| {
+            let curve = Curve { scaling: 0, points: vec![(0.0, 0.0, kind), (2.0, 1.0, 4)] };
+            assert!((curve.at(0.002) < 0.01 && curve.at(1.998) > 0.99) || kind == 9, "{kind}");
+            (curve.at(1.0) * 1000.0).round()
+        };
+        assert_eq!([0, 1, 2, 3, 4, 5, 6, 7, 8].map(half), [875.0, 707.0, 625.0, 500.0, 500.0, 500.0, 375.0, 293.0, 125.0]);
+    }
+
+    #[test]
+    fn reads_an_attenuation() {
+        let curve = |points: &[(f32, f32)]| {
+            let mut bytes = vec![2];
+            bytes.extend((points.len() as u16).to_le_bytes());
+            for (x, y) in points {
+                bytes.extend([x.to_le_bytes(), y.to_le_bytes(), 4u32.to_le_bytes()].concat());
+            }
+            bytes
+        };
+        let mut body = vec![7, 0, 0, 0, 0, 0, 0xff, 0xff, 1, 0xff, 2];
+        body.extend([curve(&[(0.0, 0.0), (40.0, -1.0)]), curve(&[(0.0, 10.0)]), vec![0, 0]].concat());
+        let Ok(Some(Object::Attenuation(a))) = Object::parse(14, &body) else { panic!() };
+        assert_eq!(a.volume.map(|c| c.gain(10.0)), Some(0.75));
+        assert_eq!((a.low_pass.map(|c| c.at(3.0)), a.spread), (Some(10.0), None));
     }
 }

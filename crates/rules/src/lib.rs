@@ -18,9 +18,10 @@
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
-//! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences a spell plays on its caster and targets,
-//!   by weapon, and which of several playing at once moves each bone.
+//! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences and sounds a spell plays on its caster
+//!   and targets, by weapon, and which of several sequences playing at once moves each bone.
 //! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
+//! - [`unit_sound`]: `spec/rules/audio.md` §8: what units sound like when they step, hit and are hit.
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
@@ -38,6 +39,7 @@ pub mod spell_visual;
 pub mod telegraph;
 pub mod tooltip_data;
 pub mod unit;
+pub mod unit_sound;
 
 pub use buff::{EffectTiming, EffectTimings};
 pub use cast::{SpellCast, SpellCasts};

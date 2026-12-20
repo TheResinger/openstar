@@ -1,20 +1,23 @@
 //! What the client plays: the music and ambience of the PreGame screens and the world's zones (`zone_sound.rs`), and the
-//! addons' `Sound.Play`, at the Options screen's volumes (`spec/rules/audio.md`). The sounds themselves are
-//! `openstar-audio`'s business; here table rows become its events.
+//! addons' `Sound.Play`, at the Options screen's volumes, and the units' sounds (`unit_sound.rs`), from where they
+//! are (`spec/rules/audio.md`). The sounds themselves are `openstar-audio`'s business; here table rows become its
+//! events.
 //!
-//! Not there yet: creatures, spells and voices, the zones' reverb, and `Sound.PlayFile`.
+//! Not there yet: voices, the zones' reverb, and `Sound.PlayFile`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use openstar_audio::{AudioSystem, Codebooks, Handle, VfsAudioFiles};
+use openstar_audio::Place as Heard;
 use openstar_lua::{CVar, ConsoleVariables, SoundRequest};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 
 use crate::ingame_ui::GameState;
 use crate::play::WorldSession;
+use crate::unit_sound::{UnitAudio, UnitSoundCommand};
 use crate::zone_sound::{Kit, KitRow, Kits, MusicSet, Poster, ZoneSound};
 
 /// The volume settings and the `SoundContext` row naming the game parameter each one sets (`FUN_1400516c0` and its
@@ -59,8 +62,16 @@ fn difficulty_state(difficulty: u32) -> u32 {
 /// The seconds of the day between which it is not night (`FUN_1406139c0`).
 const DAYTIME: std::ops::RangeInclusive<f32> = 20_000.0..=75_600.0;
 
-/// The game object the UI's sounds are posted on. `zone_sound.rs` has the others.
+/// The game object the UI's sounds are posted on. `zone_sound.rs` has the music's and the ambience's.
 const UI: u64 = 3;
+/// The units' game objects are this and their id.
+const UNITS: u64 = 1 << 32;
+/// How long what plays on a unit that is gone fades out. **PROVISIONAL**: the client releases the unit's emitter;
+/// what that does to its sounds is not traced. 500 ms is what the client's visual effects fade over when the world
+/// goes (`FUN_1407199a0`).
+const GONE_FADE_MS: u32 = 500;
+/// The `SoundContext` row of the units' health parameter (`FUN_140472f70`), of type 2.
+const HEALTH_CONTEXT: u32 = 0x75;
 
 /// A table's rows by ID.
 struct Table(Tbl);
@@ -197,6 +208,10 @@ pub struct Sound {
     system: AudioSystem,
     ui_contexts: Option<Table>,
     events: Option<Table>,
+    /// `SoundSwitch.tbl`: a switch's group and value.
+    switches: Option<Table>,
+    /// The hash of the units' health parameter.
+    health: Option<u32>,
     /// Each volume setting with its game parameter's hash.
     volumes: Vec<(&'static str, u32)>,
     kits: Kits,
@@ -231,6 +246,7 @@ impl Sound {
         let events = Table::load(fs, "SoundEvent");
         let kits = load_kits(fs).unwrap_or_default();
         let mut volumes = Vec::new();
+        let mut health = None;
         let [mut pregame, mut first_loading, mut ghost] = [Kit::default(); 3];
         if let Some(contexts) = Table::load(fs, "SoundContext") {
             if let Some(parameters) = Table::load(fs, "SoundParameter") {
@@ -240,6 +256,7 @@ impl Sound {
                     })
                     .collect();
             }
+            health = Table::load(fs, "SoundParameter").and_then(|p| p.get(contexts.get(HEALTH_CONTEXT, "eventId")?, "hash"));
             let kit = |context| kits.kit(contexts.get(context, "eventId").unwrap_or(0));
             [pregame, first_loading, ghost] = [PREGAME_CONTEXT, FIRST_LOADING_CONTEXT, GHOST_CONTEXT].map(kit);
         }
@@ -249,6 +266,8 @@ impl Sound {
             system,
             ui_contexts: Table::load(fs, "SoundUIContext"),
             events,
+            switches: Table::load(fs, "SoundSwitch"),
+            health,
             volumes,
             kits,
             pregame,
@@ -334,6 +353,41 @@ impl Sound {
         let now = self.started.elapsed().as_millis() as u64;
         let mut events = Events { system: &self.system, table: self.events.as_ref() };
         self.playing.update(&self.kit.0, self.kit.1, now, &mut events);
+    }
+
+    /// Place the units and play what they ask for. Called every frame in the world.
+    pub fn play_units(&mut self, audio: UnitAudio) {
+        let places: HashMap<u32, Heard> =
+            audio.places.iter().map(|&(unit, at)| (unit, audio.listener.place(at))).collect();
+        self.system.set_places(places.iter().map(|(&unit, &place)| (UNITS | unit as u64, place)).collect());
+        for command in audio.commands {
+            match command {
+                UnitSoundCommand::Switch { unit, switch } => {
+                    let group = self.switches.as_ref().and_then(|t| Some((t.get(switch, "groupHash")?, t.get(switch, "nameHash")?)));
+                    if let Some((group, value)) = group {
+                        self.system.set_switch(UNITS | unit as u64, group, value);
+                    }
+                }
+                UnitSoundCommand::Health { unit, value } => {
+                    if let Some(parameter) = self.health {
+                        self.system.set_object_parameter(UNITS | unit as u64, parameter, value);
+                    }
+                }
+                UnitSoundCommand::Post { unit, event, culled } => {
+                    // `FUN_140340210`: one with a radius is not started from beyond it.
+                    let radius = self.events.as_ref().and_then(|t| {
+                        Some(t.0.get_single(t.0.record_for_id(event)?, t.0.field_index("radius")?))
+                    });
+                    let distance = places.get(&unit).map_or(0.0, |p| p.distance);
+                    if culled && radius.is_some_and(|r| r > 0.0 && distance > r) {
+                        continue;
+                    }
+                    let mut events = Events { system: &self.system, table: self.events.as_ref() };
+                    events.post(event, UNITS | unit as u64);
+                }
+                UnitSoundCommand::Gone { unit } => self.system.forget(UNITS | unit as u64, GONE_FADE_MS),
+            }
+        }
     }
 
     /// Play what an addon asked for.

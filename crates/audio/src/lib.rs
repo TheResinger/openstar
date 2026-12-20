@@ -4,7 +4,7 @@
 //! - [`files`]: where banks and media come from (the mounted archives).
 //! - [`wem`], [`adpcm`], [`vorbis`], [`codebooks`], [`decoder`]: one media file to samples.
 //! - [`bank`], [`hirc`]: a bank's chunks and the objects that say what an event plays.
-//! - [`engine`] (with `voice` and `music`): posts events and mixes what they start. No I/O, so it is tested (and rendered to files) offline.
+//! - [`engine`] (with `voice`, `place` and `music`): posts events and mixes what they start. No I/O, so it is tested (and rendered to files) offline.
 //! - [`system`], [`output`]: the threads around the engine, and the sound device.
 
 pub mod adpcm;
@@ -17,6 +17,7 @@ pub mod files;
 pub mod hirc;
 mod music;
 mod output;
+mod place;
 pub mod system;
 pub mod vorbis;
 mod voice;
@@ -25,6 +26,7 @@ pub mod wem;
 pub use codebooks::Codebooks;
 pub use engine::{Engine, Handle};
 pub use files::{AudioFiles, VfsAudioFiles};
+pub use place::{Listener, Place};
 pub use system::AudioSystem;
 
 /// Why a bank, a media file or the codebook library could not be used.

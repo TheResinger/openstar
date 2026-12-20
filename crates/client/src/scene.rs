@@ -1060,6 +1060,9 @@ pub struct Scene {
     /// Turntable slider, 0..1 = one revolution (`g_nCharCurrentRot`).
     turn: f32,
     start: Instant,
+    /// The scene time of the last update, and the model events the shown character's sequences came to since.
+    updated_ms: f32,
+    character_events: Vec<u32>,
     /// The selected character shown on the char-select stage, if any.
     character: Option<Character>,
     /// The world the player is in; while set, it is drawn instead of the
@@ -1585,6 +1588,8 @@ impl Scene {
                 .and_then(|s| s.parse::<f32>().ok())
                 .and_then(|secs| Instant::now().checked_sub(std::time::Duration::from_secs_f32(secs.max(0.0))))
                 .unwrap_or_else(Instant::now),
+            updated_ms: 0.0,
+            character_events: Vec::new(),
             character: None,
             world: None,
             telegraph_pass: None,
@@ -1905,6 +1910,7 @@ impl Scene {
         if let Some(w) = &mut self.world {
             w.update(elapsed_ms, slot);
             self.update_character(elapsed_ms);
+            self.updated_ms = elapsed_ms;
             return;
         }
         // Billboard bones face this frame's camera. A prop mesh's skin buffer
@@ -1942,7 +1948,9 @@ impl Scene {
     fn update_character(&mut self, elapsed_ms: f32) {
         if let Some(c) = &mut self.character {
             if let Some(anim) = &mut c.animator {
-                anim.advance(elapsed_ms);
+                // Only the world asks for the events.
+                let from = if self.world.is_some() { self.updated_ms } else { elapsed_ms };
+                anim.advance_hearing(from, elapsed_ms, |event| self.character_events.push(event));
             }
             // The body's skinning matrices this frame; reused to drive the pieces.
             let body_skin = match &c.animator {
@@ -3077,6 +3085,21 @@ impl Clip {
         self.start_ms + if self.loops { t.rem_euclid(d) } else { t.clamp(0.0, d) }
     }
 
+    /// Whether the clip comes to track time `event_ms` at a scene time from `from_ms` until before `until_ms`.
+    fn comes_to(&self, event_ms: f32, from_ms: f32, until_ms: f32) -> bool {
+        let into = event_ms - self.start_ms;
+        let within = into >= 0.0 && if self.loops { into < self.duration_ms } else { into <= self.duration_ms };
+        if !within || self.speed <= 0.0 || until_ms <= from_ms {
+            return false;
+        }
+        let mut at = self.offset_ms + into / self.speed;
+        if self.loops {
+            let lap = self.duration_ms.max(1.0) / self.speed;
+            at += ((from_ms - at) / lap).ceil().max(0.0) * lap;
+        }
+        (from_ms..until_ms).contains(&at)
+    }
+
     /// Whether a one-shot clip has played through by `now_ms`.
     fn finished(&self, now_ms: f32) -> bool {
         !self.loops && (now_ms - self.offset_ms) * self.speed >= self.duration_ms
@@ -3300,6 +3323,36 @@ impl Animator {
                 self.start_sequence(next, end.min(now_ms), blend);
             }
         }
+    }
+
+    /// [`Animator::advance`], handing over the model events its sequences come to from scene time `from_ms` on.
+    ///
+    /// **PROVISIONAL**: of the sequences blending on the legs and on each action channel, the newest one's are told.
+    fn advance_hearing(&mut self, from_ms: f32, now_ms: f32, mut hear: impl FnMut(u32)) {
+        if self.events.is_empty() {
+            return self.advance(now_ms);
+        }
+        let mut tell = |events: &[openstar_vfs::m3::ModelEvent], plays: &[(Clip, f32, f32)]| {
+            for (clip, since, until) in plays {
+                for e in events.iter().filter(|e| clip.comes_to(e.time_ms as f32, since.max(from_ms), until.min(now_ms))) {
+                    hear(e.event);
+                }
+            }
+        };
+        let before = self.plays();
+        tell(&self.events, &before);
+        self.advance(now_ms);
+        // A sequence that followed on another began before now.
+        let mut followed = self.plays();
+        followed.retain(|(clip, ..)| clip.offset_ms < now_ms && !before.iter().any(|(old, ..)| old == clip));
+        tell(&self.events, &followed);
+    }
+
+    /// Each sequence playing, with the scene time from and up to which it is the newest of its channel.
+    fn plays(&self) -> Vec<(Clip, f32, f32)> {
+        let until = self.layers.iter().skip(1).map(|l| l.since).chain([f32::INFINITY]);
+        let legs = self.layers.iter().zip(until).map(|(l, until)| (l.clip, l.since, until));
+        legs.chain(self.actions.plays()).collect()
     }
 
     /// The skinning matrices at scene time `elapsed_ms`:

@@ -1,5 +1,5 @@
 ---
-title: Audio (sound banks, media, events, mixing, volumes, and the zones' music and ambience)
+title: Audio (sound banks, media, events, mixing, positions, volumes, the zones' music and ambience, and the units' sounds)
 status: verified
 date: 2026-12-20
 client_functions:
@@ -61,6 +61,48 @@ client_functions:
   - FUN_1400b9de0
   - FUN_1400b9f30
   - FUN_1400bbca0
+  - FUN_14083d630
+  - FUN_140835ca0
+  - FUN_140837010
+  - FUN_140849810
+  - FUN_140864810
+  - FUN_140864130
+  - FUN_140864a80
+  - FUN_14087ab50
+  - FUN_1408722d0
+  - FUN_14087c7e0
+  - FUN_140340210
+  - FUN_140340550
+  - FUN_140340640
+  - FUN_140342db0
+  - FUN_140343380
+  - FUN_140456960
+  - FUN_14045aec0
+  - FUN_140472d80
+  - FUN_140472e10
+  - FUN_140472f70
+  - FUN_140472590
+  - FUN_140472700
+  - FUN_140472cd0
+  - FUN_14062f9d0
+  - FUN_14062f300
+  - FUN_14062f230
+  - FUN_14062f570
+  - FUN_140050d30
+  - FUN_1400513c0
+  - FUN_140543630
+  - FUN_14054eb60
+  - FUN_140579f60
+  - FUN_140719510
+  - FUN_140719ef0
+  - FUN_14071a070
+  - FUN_140719fc0
+  - FUN_1407191f0
+  - FUN_140719bb0
+  - FUN_140719390
+  - FUN_1407199a0
+  - FUN_1403dc950
+  - FUN_1403dc300
 tables:
   - SoundEvent.tbl
   - SoundContext.tbl
@@ -70,6 +112,16 @@ tables:
   - SoundMusicSet.tbl
   - SoundStates.tbl
   - WorldZone.tbl
+  - SoundSwitch.tbl
+  - SoundImpactEvents.tbl
+  - ModelEventVisualJoin.tbl
+  - VisualEffect.tbl
+  - Spell4Visual.tbl
+  - Creature2.tbl
+  - UnitRace.tbl
+  - Race.tbl
+  - ItemDisplay.tbl
+  - WorldLayer.tbl
 ---
 
 # Audio
@@ -139,8 +191,9 @@ Each chunk is a 4-byte tag, a `u32` size and that many bytes. All numbers are li
 2. `u32` bus (0: the parent's), `u32` parent, 2 bytes of priority flags.
 3. Properties (`FUN_1408502f0`): `u8` count, that many `u8` IDs, then that many 32-bit values. Then the same with
    **two** values each, the random range the property is offset by (`FUN_140850240`).
-4. Positioning (`FUN_140850410`): `u8` own settings; if set `u8` 2D, `u8` 3D; with 2D one byte; with 3D `u32` kind,
-   `u32` attenuation, `u8`; then one byte when `kind & 3 == 1`, else 10 bytes, a list of 16-byte path points, and a
+4. Positioning (`FUN_140850410`): `u8` own settings (else the parent's); if set `u8` 2D, `u8` 3D; with 2D one byte;
+   with 3D `u32` kind (`kind & 3 == 1`: heard from where its game object is), `u32` attenuation (§3.4), `u8` from
+   the object's direction (spatialised); then one byte when `kind & 3 == 1`, else 10 bytes, a list of 16-byte path points, and a
    list of paths (8 + 8 bytes).
 5. Auxiliary sends (`FUN_140850010`): 3 bytes, `u8` has sends, then 16 bytes if set. Voice limits
    (`FUN_14084f950`): 13 bytes.
@@ -156,8 +209,17 @@ Each chunk is a 4-byte tag, a `u32` size and that many bytes. All numbers are li
 | 4 | bus volume, dB | 5, 6 | priority and its distance offset |
 | 7 | times to play (integer, 0 = for ever) | | |
 
-A curve with scaling 2 holds a **gain stored as the gain less one** (`FUN_1408688f0` adds it back) `[code]`. Interpolation
-4 is linear and 9 holds the value. The other shapes are drawn as lines: **PROVISIONAL**.
+A curve with scaling 2 holds a **gain stored as the gain less one** (`FUN_1408688f0` adds it back) `[code]`; other
+scalings are decibels. Between two points `t` runs from 0 to 1 and the value from the first to the second by the first
+point's interpolation (`FUN_140835ca0`, `FUN_140837010`) `[code]`:
+
+| Interpolation | Shape | Interpolation | Shape |
+|---|---|---|---|
+| 0 | `1 − (1 − t)³` | 5 | `½ − ½ cos(πt)` |
+| 1 | `sin(tπ/2)` | 6 | `t(t + 1) / 2` |
+| 2 | `(3 − t) t / 2` | 7 | `1 − cos(tπ/2)` |
+| 3 | `½ sin(πt)` to the middle, then `1 − ½ sin(πt)` | 8 | `t³` |
+| 4 | linear | 9 | holds the first value |
 
 ### 3.2 Sounds and containers
 
@@ -210,6 +272,13 @@ each); node; 8 bytes.
   list that is for both applies, as the first is for any two and the more special ones follow; sync 2 to 5 (a grid, a
   bar, a beat, a cue) are made at once; segments in between and the fades' offsets and curves are left out; values
   that lead nowhere give silence until they lead somewhere.
+
+### 3.4 Attenuation (`FUN_14083d630`)
+
+`u32` ID; `u8` has a cone, then 16 bytes of it (none of the client's has one); 5 bytes, the curve each use takes (`0xFF`
+none): [0] volume, [1] and [2] the auxiliary sends, [3] low-pass, [4] spread; `u8` count of curves, each `u8` scaling,
+`u16` points, 12 bytes a point (§3.1); then parameter curves as in §3.1. The curves' `x` is the distance in metres.
+`Structure_SFX` has 42 and `Structure_Voice` 2 `[table]`.
 
 ## 4. Actions (`FUN_140855e70`, made by `FUN_1408557d0`)
 
@@ -275,16 +344,45 @@ A sound's gain is the sum in decibels of the volume of it and all its parents, t
 named on that chain, times the gain curves and blend layers on the way. Pitch adds up over the parents. Random
 ranges are drawn once, when a sound starts.
 
-**PROVISIONAL**, not traced: mono goes to both sides at equal power (-3 dB); surround channels are folded down to
-stereo.
+A sound that is not heard from a place: mono goes to both sides at equal power (-3 dB) and surround channels are folded
+down to stereo: **PROVISIONAL**, not traced.
 
-Not done: effects, filters, ducking, voice limits and priorities, positions and attenuation, and (but for music, §3.3)
+### 6.1 Where a sound is heard from
+
+The **listener** (`FUN_1406139c0`, `FUN_140340640`, `FUN_140343380`) faces where the camera looks, its top the camera's
+up. A sound's **direction** is from the camera, its **distance** from the unit the player controls (`0x14033fca0`), or
+from the camera when there is none (`0x14033fc60`) `[code]`; the client's setting for this two-position mode
+(`DAT_140c4e5a0`) is on by default. A game object never placed is at the listener's front, at 1 m.
+
+For a sound heard from its place (§3.1, the first node up its parents with positioning settings), the attenuation's
+curves at the distance give (`FUN_140849810`, from `FUN_140848120`) `[code]`:
+
+- **volume**: times the volume curve (as §3.1, a gain or decibels);
+- **low-pass**: the greater of the sound's own and the curve's;
+- **spread**: the percent of the circle the sound fills, 0 with no curve.
+
+A spatialised one is then panned from its direction (`FUN_140864810`), the others as above (`FUN_1408642d0`,
+`FUN_140864b80`). Its channels, in the order of `0x140c110c8` (mono `[0]`, stereo `[0,1]`, 3: `[0,2,1]`, 4: `[2,0,1,3]`,
+5: `[3,0,2,1,4]`; 5.1 and up without the low-frequency one), are laid side by side over the spread's width round the
+direction, each over `spread% · 360° / channels`, heard from `ceil(width / 90°) + 1` points of its part, each with a
+share of `1 / (points · channels)` of the power. Each point's power goes to the two of four loudspeakers at ±45° and
+±135° it lies between, by `sin²` and `cos²` of where it is between them (`FUN_140864130`, a 512-step `sin²` table built by
+`FUN_140864a80`), and the four fold down to stereo (`FUN_14087ab50`): `L² = FL² + BL² / 2`, likewise right (and a centre
+channel, which this never fills, `+ C² / 2`) `[code]`. The speaker layout is the client's setting `DAT_140c61c54`, 0 for
+loudspeakers; no code that sets it was found: **PROVISIONAL**.
+
+The **low-pass** value `v` (0..100) is a cutoff of `7000 + (30 − v) · 433.333` Hz below 30 and
+`16.797443 · 2^((100 − v) · 0.12432813)` Hz from 30 (`FUN_14087c7e0`), through a Butterworth biquad (`FUN_1408722d0`):
+`c = 1 / tan(π · min(f / rate, 0.45))`, `b0 = 1 / (1 + √2 c + c²)`, `b1 = 2 b0`, `b2 = b0`, `a1 = 2 (1 − c²) b0`,
+`a2 = (1 − √2 c + c²) b0`; at 0.1 or less it is left out `[code]`.
+
+Not done: effects, auxiliary sends (reverb), ducking, voice limits and priorities, cones, and (but for music, §3.3)
 switching what plays when a switch changes.
 
 ## 7. What the client plays
 
-`SoundContext.tbl` maps a fixed number the code uses to a row: `type` 1 a `SoundEvent`, 2 a `SoundParameter`, 6 a
-`SoundZoneKit` (`FUN_1400518a0`), 3 a `SoundStates` row to set (`FUN_140051cc0`, §7.5), each in `eventId`.
+`SoundContext.tbl` maps a fixed number the code uses to a row: `type` 1 a `SoundEvent`, 2 a `SoundParameter`, 4 a
+`SoundSwitch`, 6 a `SoundZoneKit` (`FUN_1400518a0`), 3 a `SoundStates` row to set (`FUN_140051cc0`, §7.5), each in `eventId`.
 
 ### 7.1 Volumes (`FUN_140051000`, `FUN_1400516c0` and the functions after it)
 
@@ -407,3 +505,101 @@ row is the buzzing of three insect creatures `[table]`. Ours does not play it ye
 A `SoundContext` of type 3 names a
 `SoundStates.tbl` row, whose `soundGroupHash` is set to its `nameHash`; 0x56 and 0x57 post an event as the camera goes
 under water and comes out.
+
+## 8. The units' sounds
+
+### 8.1 Emitters (`FUN_140340550`, `FUN_140342db0`)
+
+The sound manager (`DAT_140c65848`, vtable `0x140b65030`) makes an **emitter**, a game object, for each unit when the
+unit is set up (`FUN_140456960`, `unit + 0x1588`) `[code]`. It posts events on it (`+0x10` by `SoundEvent` id), sets
+switches (`+0x48`, group and value), game parameters (`+0x50`) and its position (`+0x58`, the unit's), and stops what
+it started (`+0x30` all, `+0x38` with a fade). The **Events bank has no switch actions** (no action of kind 0x19) `[table]`:
+every switch comes from an emitter. What happens to a unit's sounds when its emitter goes is not traced: ours fades
+them out over 500 ms, as the client does a visual effect's when the world goes (`FUN_1407199a0`): **PROVISIONAL**.
+
+A post with flag 0x100000 is **culled by distance** (`FUN_140340210`): with the event's `SoundEvent.radius` not 0 and the
+emitter farther than it, it is not started. The visual effects post with 0x80100000; the battle cries (§8.6) without.
+Most radii are 0, 40 or 25 `[table]`.
+
+On a new unit (`FUN_14045aec0`) the emitter gets the switch of its sex: `SoundContext` 0x3d for sex 0, 0x3c for sex 1,
+type 4, the `SoundSwitch` ids 30 and 27 (`groupHash` is the group, `nameHash` the value); and the switch of its `Race`
+row's `soundSwitchId` `[code][table]`. Once its model is up, `FUN_140472f70` adds its creature's
+`Creature2.soundSwitchIdModel`, else its `UnitRace.soundSwitchIdModel`.
+
+Each frame `FUN_140472f70` sets parameters on it `[code]`: `SoundContext` 0x75 its health over its most (-1 with none),
+0x7d 1 for the player's own unit, 0x74 how it stands to the player (0 its own, -2 its target, -3 / -5 in combat with
+it or not, -4 friendly, -6 else), 0x78 its squared distance to the camera, 0x79 and 0x84 how it faces and moves
+toward it. Of these the banks use **health** (in 300 blend containers' layers) and give the others curves that change
+nothing `[table]`; ours sets health only.
+
+### 8.2 Who a unit is
+
+| What | Player (`Race.tbl`) | Creature (`Creature2`, else its `unitRaceId`'s `UnitRace`) |
+|---|---|---|
+| `unitVisualTypeId` (`unit + 0x134`, `FUN_14045aec0`) | `unitVisualTypeIdMale` / `Female` by sex | `unitVisualTypeId` |
+| origin impact (`unit + 0x1590`, `FUN_140472d80`) | `soundImpactDescriptionIdOrigin` | same |
+| target impact (`unit + 0x1594`, `FUN_140472e10`) | `soundImpactDescriptionIdTarget` | same |
+
+A unit with a `Race` row takes the race's visual type even as a creature. The **weapon** (item slot 20) decides the
+origin when there is one, its `ItemDisplay.soundImpactDescriptionId` even if 0; the **chest** (slot 1) decides the
+target when its own is not 0 `[code]`.
+
+### 8.3 A visual effect's sounds (`FUN_140719ef0`, `FUN_140719510`)
+
+`VisualEffect.soundEventId00..05` play at `soundEventOffset00..05` ms after the effect starts (`startDelay`, plus the
+`Spell4Visual` row's `preDelayTimeMs` and `modelEventIdDelay` wait, `spec/rules/spell-animation.md` §2), on the unit's
+emitter (or, for an effect at a model, there). An effect of any `visualType` can have them: type 7 is sound only (6,505
+with events), and 1,467 of type 5, 1,083 of type 0 and 540 of type 6 have them `[table]`.
+
+The effect ends after its `duration` from its start (a timer started by `FUN_14071a070`, even for 0), or when its cast
+ends one that lasts until then (flag 4 or duration -1). At its end (`FUN_140719fc0`, `FUN_1407191f0`) `[code]`:
+
+- with `soundEventIdStop`, what it has not played yet never does (its timers are cancelled) and the stop event is posted;
+  while one of its events is still loading (`0x8000000a`) it waits 100 ms at a time, up to 20 times, first;
+- without one, its sounds and timers go on: what is left still plays.
+
+Flag 8 makes the first event and the stop a start/stop pair. Flag **0x2000 shares** the sound among the effects on a
+unit with the same stop event (`FUN_140719bb0`, `FUN_140719390`): only the first plays; another ending changes nothing;
+when the first ends, its stop is posted and the next one's events play.
+
+The **sounds of a `Spell4Visual` row** (`FUN_140579f60`; for spells `FUN_14054eb60` and its neighbours, from
+`FUN_140543630`) are those of `visualEffectIdSound` when set (2,128 rows, 10 with no `visualEffectId`), else of
+`visualEffectId`; the timing, duration and persistence are the `visualEffectId` effect's. By event, the row's
+`soundEventTypeNN` bit 1 takes the event from the impact table (§8.4) instead, with `soundImpactDescriptionIdOriginNN` and
+`TargetNN`, each 0 for the caster's origin and the unit's target description; bit 2 plays it only when the caster is
+the local player `[code][table]`. Which rows play when, on whom, is `spec/rules/spell-animation.md` §2: the same rows for
+sequences and sounds.
+
+### 8.4 Impacts (`FUN_140050d30`, `FUN_1400513c0`)
+
+`SoundImpactEvents.tbl` (`qualifier` 0) by (`origin`, `target`), else (`origin`, 0), else (0, `target`), else (0, 0)
+`[code]`.
+
+### 8.5 The models' events (`FUN_140472590`, `FUN_140472700`, `FUN_14062f9d0`, `FUN_14062f300`)
+
+When a unit's sequence comes to one of its model's events (M3 events, `ModelEvent.tbl` ids), `FUN_14062f9d0` looks up
+`ModelEventVisualJoin.tbl` (loaded by `FUN_14062f570`) by (`modelEventId`, `unitVisualTypeId`, `materialTypeId`,
+`itemVisualTypeId`, `modelSequenceId`), each of the last three also as 0: material in {0, the ground's}, item in {0, the
+feet's}, sequence in {0, the one playing}. Every matching row's effect plays, each effect once per event
+(`FUN_14062f230`) `[code]`. Only units within the view distance plus 16 of the camera are heard.
+
+The data uses only the steps and moves: `Step` 1, 27 `Jumpstart`, 28 land, 29 `Stepleft`, 30 `Stepright`, 38–43, 58–61
+swimming, 67 `LandRun`, 68 `RunStart`, 69, 70 shuffles, 71 stop; item and sequence are always 0 `[table]`.
+
+**Water.** The row's `flags` against where the unit is: dry (0), in shallow water (3, less than half the unit's height
+deep), in deep water (6). A row plays when `((~ctx & 2 | ctx & 5) & (flags ^ 2)) != 0`: flag 2 unset for dry ground,
+1 shallow, 4 deep `[code]`. Ours knows no water, and takes every unit to be on dry ground: **PROVISIONAL**.
+
+**Ground.** `FUN_140472cd0` casts a ray down from the unit and takes the material of what it hits: on the terrain, the
+`WorldLayer.materialType` of the heaviest of the cell's four layers there; a material of 0 keeps the last one
+(`unit + 0x1334`), and 22 is skipped `[code]`. Ours reads the terrain's blend map at the unit's feet and, on a prop
+(more than half a metre off the terrain), keeps the last: **PROVISIONAL**.
+
+### 8.6 Battle cries
+
+0x0876 PlayUnitVoiceSound plays `Creature2.soundEventIdAggro`, else `UnitRace.soundEventIdAggro` (44598
+`Play_GlobalAggro`), on the source's emitter when the listener is the player's own unit (`FUN_1403dc950`); 0x0879
+UnitAware `soundEventIdAware` likewise, for any unit (`FUN_1403dc300`) `[code]`. Neither is culled.
+
+Not done: the beams' start/stop pairs and impacts (`FUN_14061a840`), `SoundCombatLoop` (§7.5), voices and the
+`Race.soundEventId*HealthStart` / `Stop` low-health loops.

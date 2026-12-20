@@ -84,7 +84,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
     collision;
   - `.tbl` tables, `.area` map tiles, `.sky` files and the string tables.
 - An audio engine for the game's sound banks: events, random, sequence, switch
-  and blend containers, interactive music, buses and volume settings. Music
+  and blend containers, interactive music, buses and volume settings, and
+  sounds heard from where they are, with distance attenuation and panning. Music
   needs the codebooks in your own `WildStar64.exe`, found in `Client64` next to
   the `Patch` folder.
 - A Lua 5.1 host matching the client's sandbox. It has the addon lifecycle,
@@ -113,8 +114,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **Most gameplay requests.** 80 of the 386 client→server messages are
   implemented, and 4 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
-- **Sound in the world.** Music, zone ambience and the UI's sounds play. Creatures,
-  spells and voices do not yet, nor sounds with a position.
+- **Sound in the world.** Music, zone ambience, the UI's sounds, the units' spells,
+  steps and battle cries play. Voices, reverb and water do not yet.
 - **World detail:**
   - water;
   - terrain normal maps;

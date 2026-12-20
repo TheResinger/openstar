@@ -4,14 +4,17 @@
 //!        [<out.wav>] [<second>:<state event> ...]
 //!
 //! State events (`Set_State_Zone_Mood_02`) are posted as the file gets to their second, to hear music change over.
+//! `at:<metres>,<degrees>` places the sound that far away and that far to the right first.
 //!
-//! It prints how loud each second came out. Write rendered sounds outside the repository: they are game assets.
+//! It prints how loud each second came out, and on each side.
+//!
+//! Write rendered sounds outside the repository: they are game assets.
 
 use std::sync::Arc;
 
 use openstar_audio::engine::RATE;
 use openstar_audio::system::{load_engine, MediaLoader};
-use openstar_audio::{hash_name, AudioSystem, Codebooks, VfsAudioFiles};
+use openstar_audio::{hash_name, AudioSystem, Codebooks, Place, VfsAudioFiles};
 use openstar_vfs::FileSystem;
 
 fn main() {
@@ -34,11 +37,18 @@ fn main() {
     let files = VfsAudioFiles::new(files);
     let mut engine = load_engine(&files, exe.as_deref(), 1);
     let mut loader = MediaLoader::new(&files);
+    let place = rest.iter().skip(2).find_map(|s| s.strip_prefix("at:")).map(|at| {
+        let (distance, degrees) = at.split_once(',').expect("at:<metres>,<degrees>");
+        Place { distance: distance.parse().expect("metres"), azimuth: degrees.parse::<f32>().expect("degrees").to_radians() }
+    });
+    if let Some(place) = place {
+        engine.set_place(0, place);
+    }
     assert!(engine.post(event, 0), "no event {event}");
     let mut samples = vec![0.0f32; seconds * RATE as usize * 2];
     let start = std::time::Instant::now();
     let mut slowest = 0.0f32;
-    let mut changes: Vec<(usize, u32)> = (rest.iter().skip(2))
+    let mut changes: Vec<(usize, u32)> = (rest.iter().skip(2).filter(|s| !s.starts_with("at:")))
         .map(|s| s.split_once(':').expect("<second>:<state event>"))
         .map(|(second, name)| (second.parse().expect("a second"), hash_name(name)))
         .collect();
@@ -65,9 +75,13 @@ fn main() {
         engine.is_playing(0)
     );
     for (second, s) in samples.chunks(RATE as usize * 2).enumerate() {
-        let rms = (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+        let rms = |s: &mut dyn Iterator<Item = &f32>| {
+            let (sum, n) = s.fold((0.0, 0), |(sum, n), v| (sum + v * v, n + 1));
+            (sum / n.max(1) as f32).sqrt()
+        };
+        let (left, right) = (rms(&mut s.iter().step_by(2)), rms(&mut s.iter().skip(1).step_by(2)));
         let peak = s.iter().fold(0.0f32, |p, v| p.max(v.abs()));
-        println!("{second:4} s: rms {rms:.4} peak {peak:.4}");
+        println!("{second:4} s: rms {:.4} (left {left:.4}, right {right:.4}) peak {peak:.4}", rms(&mut s.iter()));
     }
 
     let size = samples.len() as u32 * 2;

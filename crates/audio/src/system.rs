@@ -14,6 +14,7 @@ use crate::engine::{Engine, Handle, MediaRef, RATE};
 use crate::files::AudioFiles;
 use crate::hash_name;
 use crate::output::{Output, Resampler};
+use crate::place::Place;
 
 /// The banks with the objects: the buses and settings, the events with their actions, and what those play.
 pub const OBJECT_BANKS: [&str; 5] = ["Init", "Events", "Structure_SFX", "Structure_Music", "Structure_Voice"];
@@ -35,6 +36,10 @@ enum Command {
     Stop(Handle, u32),
     State(u32, u32),
     Parameter(u32, f32),
+    ObjectParameter(u64, u32, f32),
+    Places(Vec<(u64, Place)>),
+    Switch(u64, u32, u32),
+    Forget(u64, u32),
     Silence(bool),
     Quit,
 }
@@ -91,6 +96,26 @@ impl AudioSystem {
     /// Set a game parameter by its ID.
     pub fn set_parameter(&self, id: u32, value: f32) {
         self.send(Command::Parameter(id, value));
+    }
+
+    /// Set a game parameter by its ID for what plays on one game object.
+    pub fn set_object_parameter(&self, object: u64, id: u32, value: f32) {
+        self.send(Command::ObjectParameter(object, id, value));
+    }
+
+    /// Say where some game objects are.
+    pub fn set_places(&self, places: Vec<(u64, Place)>) {
+        self.send(Command::Places(places));
+    }
+
+    /// Set a switch group to a switch, by their IDs, for what starts on a game object from now on.
+    pub fn set_switch(&self, object: u64, group: u32, switch: u32) {
+        self.send(Command::Switch(object, group, switch));
+    }
+
+    /// A game object is gone: what plays on it fades out over some milliseconds.
+    pub fn forget(&self, object: u64, fade_ms: u32) {
+        self.send(Command::Forget(object, fade_ms));
     }
 
     /// Play on without being heard, or be heard again.
@@ -215,6 +240,14 @@ impl Mixer {
             (Command::Stop(handle, fade), Some(engine)) => engine.stop(&handle, fade),
             (Command::State(group, state), Some(engine)) => engine.set_state(group, state),
             (Command::Parameter(id, value), Some(engine)) => engine.set_parameter(id, value),
+            (Command::ObjectParameter(object, id, value), Some(engine)) => {
+                engine.set_object_parameter(object, id, value);
+            }
+            (Command::Places(places), Some(engine)) => {
+                places.into_iter().for_each(|(object, place)| engine.set_place(object, place));
+            }
+            (Command::Switch(object, group, switch), Some(engine)) => engine.set_switch(object, group, switch),
+            (Command::Forget(object, fade), Some(engine)) => engine.forget(object, fade),
         }
         true
     }

@@ -5,8 +5,10 @@
 //! Media is asked for ([`Engine::take_requests`]) and handed over ([`Engine::supply`]) by whoever runs the engine, so
 //! nothing here waits on a file.
 //!
-//! Not done yet, each left out of the mix: effects, filters, bus ducking, voice limits and priorities, positions in the
-//! world (everything plays as if at the listener), crossfades between a container's entries, the segments and the beats
+//! Events are posted on game objects. Each can have a place ([`Place`]), which sets the volume, the filter and the side
+//! of the sounds that are heard from where they are, and switches and parameters of its own.
+//!
+//! Not done yet, each left out of the mix: effects, reverb, bus ducking, voice limits and priorities, crossfades between a container's entries, the segments and the beats
 //! music changes over with, and sounds a plug-in makes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -18,6 +20,7 @@ use crate::decoder::Media;
 use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, RanSeq, Source};
 use crate::hirc::{SYNC_EXIT_CUE, TRANSITION_DELAY, TRANSITION_RATE};
 use crate::music::{Cursor, Music, Playlist};
+use crate::place::{Panning, Place};
 use crate::voice::{Block, Stretch, Voice};
 
 pub use crate::voice::MediaRef;
@@ -112,6 +115,25 @@ impl Picker {
     }
 }
 
+/// What is set on one game object alone.
+#[derive(Default)]
+struct GameObject {
+    place: Option<Place>,
+    switches: HashMap<u32, u32>,
+    parameters: HashMap<u32, f32>,
+    /// Told to be forgotten: it goes once nothing plays on it.
+    gone: bool,
+}
+
+/// How a sound is mixed at the moment.
+pub(crate) struct Mix {
+    pub gain: f32,
+    pub cents: f32,
+    /// 0 to 100, as [`property::LOW_PASS`].
+    pub low_pass: f32,
+    pub panning: Panning,
+}
+
 /// All that what is playing reads: the objects, the game's parameters and states, and the media.
 pub(crate) struct World {
     objects: HashMap<u32, Object>,
@@ -119,7 +141,9 @@ pub(crate) struct World {
     blends: HashMap<u32, Vec<(u32, Curve)>>,
     parameters: HashMap<u32, f32>,
     states: HashMap<u32, u32>,
-    switches: HashMap<u32, u32>,
+    game_objects: HashMap<u64, GameObject>,
+    /// The game object of what is being started or mixed.
+    current: u64,
     muted: HashSet<u32>,
     /// What containers that play one entry each time picked last.
     pickers: HashMap<u32, Picker>,
@@ -138,7 +162,8 @@ impl World {
             blends: HashMap::new(),
             parameters: HashMap::new(),
             states: HashMap::new(),
-            switches: HashMap::new(),
+            game_objects: HashMap::new(),
+            current: 0,
             muted: HashSet::new(),
             pickers: HashMap::new(),
             codebooks: None,
@@ -199,25 +224,30 @@ impl World {
     }
 
     fn parameter(&self, id: u32) -> f32 {
-        self.parameters.get(&id).copied().unwrap_or(0.0)
+        let own = self.game_objects.get(&self.current).and_then(|o| o.parameters.get(&id));
+        own.or_else(|| self.parameters.get(&id)).copied().unwrap_or(0.0)
     }
 
-    /// An object's gain and pitch (in cents) with all that is above it.
-    pub fn gain_and_pitch(&self, id: u32) -> (f32, f32) {
-        let (mut decibels, mut gain, mut cents) = (0.0, 1.0, 0.0);
+    /// How an object sounds, with all that is above it and from where the game object it plays on is.
+    pub fn mix(&self, id: u32) -> Mix {
+        let (mut decibels, mut gain, mut cents, mut low_pass) = (0.0, 1.0, 0.0, 0.0);
+        let mut positioning = None;
         for (id, node) in self.chain(id) {
             if self.muted.contains(&id) {
-                return (0.0, 0.0);
+                return Mix { gain: 0.0, cents: 0.0, low_pass: 0.0, panning: Panning::Flat };
             }
+            positioning = positioning.or(node.positioning);
             let value = |id| node.properties.float(id).unwrap_or(0.0);
             decibels += value(property::VOLUME) + value(property::BUS_VOLUME);
             cents += value(property::PITCH);
+            low_pass += value(property::LOW_PASS);
             for curve in &node.curves {
                 let y = curve.curve.at(self.parameter(curve.parameter));
                 match u8::try_from(curve.property) {
                     Ok(property::VOLUME | property::BUS_VOLUME) if curve.curve.scaling == 2 => gain *= 1.0 + y,
                     Ok(property::VOLUME | property::BUS_VOLUME) => decibels += y,
                     Ok(property::PITCH) => cents += y,
+                    Ok(property::LOW_PASS) => low_pass += y,
                     _ => {}
                 }
             }
@@ -225,7 +255,22 @@ impl World {
                 gain *= curve.at(self.parameter(*parameter));
             }
         }
-        (gain.max(0.0) * 10f32.powf(decibels / 20.0), cents)
+        let mut panning = Panning::Flat;
+        if let Some(positioning) = positioning.filter(|p| p.in_world) {
+            // One never placed is right in front (FUN_140343380).
+            let place = self.game_objects.get(&self.current).and_then(|o| o.place).unwrap_or_default();
+            let mut spread = 0.0;
+            if let Some(Object::Attenuation(a)) = self.objects.get(&positioning.attenuation) {
+                let at = |curve: &Option<Curve>| curve.as_ref().map_or(0.0, |curve| curve.at(place.distance));
+                gain *= a.volume.as_ref().map_or(1.0, |curve| curve.gain(place.distance));
+                low_pass = at(&a.low_pass).max(low_pass);
+                spread = at(&a.spread);
+            }
+            if positioning.spatialise {
+                panning = Panning::From { azimuth: place.azimuth, spread };
+            }
+        }
+        Mix { gain: gain.max(0.0) * 10f32.powf(decibels / 20.0), cents, low_pass, panning }
     }
 
     /// The gain and the cents a sound that starts is offset by, from the random ranges of it and those above it.
@@ -240,7 +285,10 @@ impl World {
     }
 
     fn group_value(&self, state: bool, group: u32) -> Option<u32> {
-        if state { &self.states } else { &self.switches }.get(&group).copied()
+        if state {
+            return self.states.get(&group).copied();
+        }
+        self.game_objects.get(&self.current)?.switches.get(&group).copied()
     }
 
     /// The child a music switch's tree leads to: at each group the entry for its value, or the one for any (key 0).
@@ -296,7 +344,12 @@ impl World {
                 let current = child.and_then(|child| self.start(child, depth + 1));
                 return Some(Play::Follow(Box::new(Follow::new(switch, child, current, depth))));
             }
-            Object::Action(_) | Object::Event(_) | Object::Mixer(_) | Object::Bus(_) | Object::Track(..) => return None,
+            Object::Action(_)
+            | Object::Event(_)
+            | Object::Mixer(_)
+            | Object::Bus(_)
+            | Object::Track(..)
+            | Object::Attenuation(_) => return None,
         };
         let children: Vec<Play> = children.into_iter().filter_map(|c| self.start(c, depth + 1)).collect();
         (!children.is_empty()).then_some(Play::Together(children))
@@ -741,6 +794,35 @@ impl Engine {
         self.world.parameters.insert(id, value);
     }
 
+    /// Set a game parameter by its ID for what plays on one game object.
+    pub fn set_object_parameter(&mut self, object: u64, id: u32, value: f32) {
+        self.world.game_objects.entry(object).or_default().parameters.insert(id, value);
+    }
+
+    /// Say where a game object is.
+    pub fn set_place(&mut self, object: u64, place: Place) {
+        let object = self.world.game_objects.entry(object).or_default();
+        object.place = Some(place);
+        object.gone = false;
+    }
+
+    /// Set a switch group to a switch, by their IDs, for what starts on a game object from now on.
+    pub fn set_switch(&mut self, object: u64, group: u32, switch: u32) {
+        self.world.game_objects.entry(object).or_default().switches.insert(group, switch);
+    }
+
+    /// A game object is gone: what plays on it fades out over some milliseconds.
+    pub fn forget(&mut self, object: u64, fade_ms: u32) {
+        let fade = frames(fade_ms.into());
+        self.pending.retain(|p| p.object != object);
+        for i in self.instances.iter_mut().filter(|i| i.object == object) {
+            i.play.stop(fade);
+        }
+        if let Some(object) = self.world.game_objects.get_mut(&object) {
+            object.gone = true;
+        }
+    }
+
     /// Whether anything started on the object is playing or about to.
     pub fn is_playing(&self, object: u64) -> bool {
         self.instances.iter().any(|i| i.object == object)
@@ -762,6 +844,7 @@ impl Engine {
             log::debug!("too much playing to start {}", action.target);
             return;
         }
+        self.world.current = object;
         let Some(play) = self.world.start(action.target, 0) else {
             log::debug!("{} plays nothing", action.target);
             return;
@@ -817,7 +900,7 @@ impl Engine {
                 world.muted.remove(&action.target);
             }
             0x12 => world.states.extend(action.value),
-            0x19 => world.switches.extend(action.value),
+            0x19 => world.game_objects.entry(object).or_default().switches.extend(action.value),
             kind => log::debug!("action {kind:#x} on {} is not done yet", action.target),
         }
     }
@@ -849,6 +932,7 @@ impl Engine {
                 return true;
             }
             let from = std::mem::take(&mut i.delay);
+            world.current = i.object;
             i.play.run(world, &mut Block { out: &mut *out, fade: (1.0, 1.0) }, from).is_none()
         });
         for sample in out.iter_mut() {
@@ -860,6 +944,8 @@ impl Engine {
             self.swept = world.now;
             let now = world.now;
             world.media.retain(|_, slot| !matches!(slot, Slot::Here(_, used) if now - *used > KEEP_MEDIA));
+            let instances = &self.instances;
+            world.game_objects.retain(|id, object| !object.gone || instances.iter().any(|i| i.object == *id));
         }
     }
 }
@@ -877,7 +963,7 @@ fn int_range(action: &Action) -> (i32, i32) {
 mod tests {
     use super::*;
     use crate::decoder::tests::flat;
-    use crate::hirc::{Clip, Layer, ParameterCurve, PlaylistItem, Properties, Ranges, Segment, Switch, Track, Transition};
+    use crate::hirc::{Clip, Layer, Positioning, ParameterCurve, PlaylistItem, Properties, Ranges, Segment, Switch, Track, Transition};
 
     const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const VALUE: i16 = 16384;
@@ -944,6 +1030,66 @@ mod tests {
         assert_eq!(runs(&out), [128, -872]);
         assert!((out[64] - 0.5).abs() < 0.01, "{}", out[64]);
         assert!(!e.is_playing(0));
+    }
+
+    /// Two sounds in a container that a switch picks from, heard from where their game object is.
+    fn placed() -> Engine {
+        let curve = |points: &[(f32, f32)], scaling| {
+            Some(Curve { scaling, points: points.iter().map(|(x, y)| (*x, *y, 4)).collect() })
+        };
+        let attenuation = crate::hirc::Attenuation {
+            volume: curve(&[(0.0, 0.0), (40.0, -1.0)], 2),
+            ..Default::default()
+        };
+        let positioning = Some(Positioning { in_world: true, attenuation: 8, spatialise: true });
+        let switch = Switch { group: 5, default: 1, values: vec![(1, vec![3]), (2, vec![4])], ..Switch::default() };
+        let mut objects = event(1, 0x403, 2, &[]);
+        objects.push((2, Object::Switch(Node { positioning, ..Node::default() }, switch)));
+        objects.extend([sound(3, node(2, &[])), sound(4, node(2, &[]))]);
+        objects.push((8, Object::Attenuation(attenuation)));
+        engine(objects)
+    }
+
+    #[test]
+    fn a_place_sets_volume_and_side() {
+        let mut e = placed();
+        e.post(1, 6);
+        e.set_place(6, Place { distance: 20.0, azimuth: -std::f32::consts::FRAC_PI_4 });
+        left(&mut e, 0);
+        let mut out = [0.0; 200];
+        e.render(&mut out);
+        assert!((out[100] - 0.25).abs() < 0.01 && out[101].abs() < 1e-3, "{:?}", &out[100..102]);
+
+        // It is followed, sliding there over a block; past the curve's end there is nothing to hear.
+        let mut e = placed();
+        e.post(1, 6);
+        left(&mut e, 10);
+        e.set_place(6, Place { distance: 50.0, azimuth: 0.0 });
+        let out = left(&mut e, 100);
+        assert!(out[1] > 0.4 && out[99] < 0.01, "{} {}", out[1], out[99]);
+    }
+
+    #[test]
+    fn switches_are_their_game_objects_own() {
+        let mut e = placed();
+        e.set_switch(6, 5, 2);
+        e.post(1, 6);
+        e.post(1, 7);
+        let mut asked: Vec<u32> = e.take_requests().iter().map(|m| m.id).collect();
+        asked.sort();
+        assert_eq!(asked, [3, 4]);
+    }
+
+    #[test]
+    fn a_forgotten_object_falls_silent() {
+        let mut e = placed();
+        e.set_place(6, Place::default());
+        e.post(1, 6);
+        e.post(1, 7);
+        left(&mut e, 1);
+        e.forget(6, 0);
+        left(&mut e, 1);
+        assert!(!e.is_playing(6) && e.is_playing(7));
     }
 
     #[test]
@@ -1033,6 +1179,8 @@ mod tests {
         e.post(1, 0);
         assert!((left(&mut e, 512)[500] - 0.5).abs() < 0.01);
         e.set_parameter(50, 0.5);
+        // Another object's own value is not this one's.
+        e.set_object_parameter(99, 50, 1.0);
         // It slides there, over a block.
         let out = left(&mut e, 1024);
         assert!((out[256] - 0.375).abs() < 0.01 && (out[1000] - 0.25).abs() < 0.01);

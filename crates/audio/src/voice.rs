@@ -2,6 +2,7 @@
 
 use crate::decoder::{Decoder, Media};
 use crate::engine::{World, RATE};
+use crate::place::{Biquad, MAX_CHANNELS};
 
 /// A media file by the bank that holds it (0 when it is a file of its own) and its ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,8 +35,9 @@ struct Stream {
     /// Playthroughs left after this one, `None` for ever.
     repeats: Option<u32>,
     ended: bool,
-    /// The last block's gain, to slide from.
-    gain: Option<f32>,
+    /// Each channel's gain to the left and the right in the last block, to slide from.
+    gains: Option<[(f32, f32); MAX_CHANNELS]>,
+    low_pass: [Biquad; MAX_CHANNELS],
 }
 
 impl Stream {
@@ -127,7 +129,8 @@ impl Voice {
             left: self.stretch.length.map(|ms| (ms.max(0.0) * rate).round() as usize),
             repeats: self.loops.checked_sub(1),
             ended: false,
-            gain: None,
+            gains: None,
+            low_pass: Default::default(),
         }))
     }
 
@@ -142,19 +145,20 @@ impl Voice {
         }
         let State::Playing(stream) = &mut self.state else { return Some(from) };
 
-        let (gain, cents) = world.gain_and_pitch(self.node);
-        let gain = gain * self.random.0;
-        let end = gain * block.fade.1;
-        let start = stream.gain.replace(end).unwrap_or(gain * block.fade.0);
-        let pitch = ((cents + self.random.1) / 1200.0).clamp(-4.0, 4.0).exp2();
+        let channels = stream.decoder.channels();
+        let mix = world.mix(self.node);
+        let pans = mix.panning.gains(channels);
+        let faded = |fade: f32| pans.map(|(l, r)| (l * mix.gain * self.random.0 * fade, r * mix.gain * self.random.0 * fade));
+        let ends = faded(block.fade.1);
+        let starts = stream.gains.replace(ends).unwrap_or_else(|| faded(block.fade.0));
+        stream.low_pass.iter_mut().for_each(|filter| filter.set(mix.low_pass));
+        let pitch = ((mix.cents + self.random.1) / 1200.0).clamp(-4.0, 4.0).exp2();
         let step = f64::from(stream.decoder.sample_rate()) / f64::from(RATE) * f64::from(pitch);
 
-        let channels = stream.decoder.channels();
         let frames = block.frames();
         // All the block needs, with the two frames after that the last one is drawn from.
         stream.fill((stream.at + (frames - from.min(frames)) as f64 * step) as usize + 3);
         let buffered = stream.buffer.len() / channels;
-        let slope = (end - start) / frames.max(1) as f32;
         let mut finished = None;
         for (i, out) in block.out.chunks_exact_mut(2).enumerate().skip(from) {
             let at = stream.at as usize;
@@ -163,14 +167,15 @@ impl Voice {
                 break;
             }
             let t = (stream.at - at as f64) as f32;
-            let gain = start + slope * i as f32;
-            for channel in 0..channels {
+            let along = i as f32 / frames.max(1) as f32;
+            for channel in 0..channels.min(MAX_CHANNELS) {
                 let sample = |frame: usize| stream.buffer.get(frame * channels + channel).copied().unwrap_or(0.0);
                 let before = if at == 0 { 0.0 } else { sample(at - 1) };
-                let value = gain * hermite(before, sample(at), sample(at + 1), sample(at + 2), t);
-                let (left, right) = pan(channel, channels);
-                out[0] += value * left;
-                out[1] += value * right;
+                let value = hermite(before, sample(at), sample(at + 1), sample(at + 2), t);
+                let value = stream.low_pass[channel].run(value);
+                let (start, end) = (starts[channel], ends[channel]);
+                out[0] += value * (start.0 + (end.0 - start.0) * along);
+                out[1] += value * (start.1 + (end.1 - start.1) * along);
             }
             stream.at += step;
         }
@@ -189,27 +194,6 @@ pub(crate) fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     let (m, n) = ((c - a) * 0.5, (d - b) * 0.5);
     let k = b - c;
     (((2.0 * k + m + n) * t - 3.0 * k - 2.0 * m - n) * t + m) * t + b
-}
-
-/// A channel's gain to the left and the right.
-///
-/// **PROVISIONAL**: the centre and mono go to both sides at equal power, the surrounds to theirs at the same gain, and
-/// the low-frequency channel nowhere. The client's own panning has not been read yet.
-fn pan(channel: usize, channels: usize) -> (f32, f32) {
-    const HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
-    match (channel, channels) {
-        (_, 1) => (HALF, HALF),
-        (0, _) => (1.0, 0.0),
-        (1, _) => (0.0, 1.0),
-        // Quadraphonic has no centre; from 5.1 on they are centre, low, then the surrounds in pairs.
-        (2, 4) => (HALF, 0.0),
-        (3, 4) => (0.0, HALF),
-        (2, _) => (HALF, HALF),
-        (3, 6..) => (0.0, 0.0),
-        (c, 6..) if c % 2 == 0 => (HALF, 0.0),
-        (c, ..6) if c % 2 == 1 => (HALF, 0.0),
-        _ => (0.0, HALF),
-    }
 }
 
 #[cfg(test)]

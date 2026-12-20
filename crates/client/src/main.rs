@@ -33,6 +33,7 @@ mod scene;
 mod server_picker; // TEMP(server-picker)
 mod sound;
 mod ui_render;
+mod unit_sound;
 mod unit_track;
 mod units;
 mod user_data;
@@ -510,6 +511,9 @@ impl App {
                     sound.read_settings(self.lua.cvars());
                 }
                 sound.set_place(sound::Place::of(self.world.as_ref(), self.game.as_ref()));
+                if let Some(audio) = self.world.as_mut().and_then(|w| w.take_unit_audio()) {
+                    sound.play_units(audio);
+                }
             }
             // The camera and turning settings (`play::PlaySettings`).
             if changed.iter().any(|c| play::PlaySettings::affected_by(c)) {
