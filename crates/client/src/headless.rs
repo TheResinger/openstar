@@ -221,7 +221,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     handle.select_character(ch.id);
 
     let units = Rc::new(crate::units::load(fs.as_deref()));
-    units.set_wall_clock(Rc::new(crate::wall_clock::SystemClock));
+    units.set_wall_clock(std::sync::Arc::new(crate::wall_clock::SystemClock));
     for m in &pregame {
         units.apply_pregame(m);
     }
@@ -1415,7 +1415,7 @@ fn load_ingame_ui(
     let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::clone(&res), files);
-    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info));
+    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::new(crate::units::items(Some(fs))));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();

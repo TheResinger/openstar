@@ -113,8 +113,8 @@ impl mlua::UserData for LuaTime {
 
 impl crate::unit::Units {
     /// Gives the store the host's wall clock, which the path manager's last change (0x06BC, `mgr + 0x30`) is
-    /// timed by.
-    pub fn set_wall_clock(&self, clock: std::rc::Rc<dyn WallClock>) {
+    /// timed by. Shared across threads, as the store is built on a loading thread.
+    pub fn set_wall_clock(&self, clock: std::sync::Arc<dyn WallClock + Send + Sync>) {
         *self.wall_clock.borrow_mut() = Some(clock);
     }
 

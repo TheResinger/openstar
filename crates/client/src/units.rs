@@ -214,8 +214,12 @@ fn open_tag_creatures(t: &Tbl) -> Vec<u32> {
 }
 
 pub(crate) fn table(fs: &FileSystem, path: &str) -> Option<Tbl> {
+    let start = std::time::Instant::now();
     let bytes = fs.read(path).map_err(|e| log::warn!("{path}: {e}")).ok()?;
-    Tbl::parse(bytes).map_err(|e| log::warn!("{path}: {e}")).ok()
+    let read = start.elapsed();
+    let tbl = Tbl::parse(bytes).map_err(|e| log::warn!("{path}: {e}")).ok();
+    log::debug!(target: "tables", "{path}: read {read:.1?}, parsed {:.1?}", start.elapsed() - read);
+    tbl
 }
 
 /// The unit store for this game data. Without data (or with a table that does not load) the formulas fall back to
@@ -418,9 +422,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 }
                 // 0x073A's texts name any `LocalizedText` id, so the communicator keeps the language file; the
                 // dialog reads its quest and creature texts through it too.
-                let lang = std::rc::Rc::new(lang);
-                let lookup: std::rc::Rc<dyn Fn(u32) -> Option<String>> = std::rc::Rc::new(move |id| lang.get(id));
-                communicator = communicator.with_text(std::rc::Rc::clone(&lookup));
+                let lookup: openstar_lua::communicator::TextLookup = std::sync::Arc::new(move |id| lang.get(id));
+                communicator = communicator.with_text(std::sync::Arc::clone(&lookup));
                 dialog.text = Some(lookup);
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),

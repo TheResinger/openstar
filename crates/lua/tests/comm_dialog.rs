@@ -78,7 +78,7 @@ fn store() -> Units {
     dialog.quests.insert(TURN_IN, QuestDialogText { title: 110, complete_response: 112, ..QuestDialogText::default() });
     dialog.quests.insert(OTHER, QuestDialogText { title: 120, ..QuestDialogText::default() });
     dialog.vo.insert(102, 4242);
-    dialog.text = Some(Rc::new(text_of));
+    dialog.text = Some(std::sync::Arc::new(text_of));
     let units = Units::new(Formulas::from_rows([]))
         .with_quest_data(quests)
         .with_communicator(CommunicatorData::new(rows, givers, receivers))

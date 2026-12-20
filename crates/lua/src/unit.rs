@@ -226,6 +226,16 @@ impl CombatUnit for UnitState {
     }
 }
 
+// The client builds the store from the game's tables on a loading thread and hands it to the main thread, so it
+// must stay `Send` (no `Rc` inside: shared parts are `Arc`).
+const _: () = {
+    fn assert_send<T: Send>() {}
+    #[allow(dead_code)]
+    fn units_are_send() {
+        assert_send::<Units>();
+    }
+};
+
 /// The units addons can reach, by id, and the `GameFormula.tbl` rows the stat methods read.
 pub struct Units {
     formulas: Formulas,
@@ -551,7 +561,7 @@ pub struct Units {
     /// The local player's XP and Elder Points (`crate::xp`).
     pub(crate) xp: RefCell<crate::xp::XpTracker>,
     /// The host's wall clock, for what the store times by it (`crate::wall_clock`).
-    pub(crate) wall_clock: RefCell<Option<std::rc::Rc<dyn crate::wall_clock::WallClock>>>,
+    pub(crate) wall_clock: RefCell<Option<std::sync::Arc<dyn crate::wall_clock::WallClock + Send + Sync>>>,
     /// The pet customization records (`world + 0x7e88`) by pet type and id (`crate::collectibles`).
     pub(crate) pet_customizations: RefCell<crate::collectibles::PetCustomizations>,
     /// `PetFlair.tbl` by `ID` (`FUN_140224d00`, `crate::collectibles`).

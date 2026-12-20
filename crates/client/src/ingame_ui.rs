@@ -91,6 +91,7 @@ pub(crate) fn register_ingame_libs(
     fs: &Arc<FileSystem>,
     units: Rc<Units>,
     info: Rc<GameInfo>,
+    items: Rc<openstar_lua::ItemData>,
 ) -> openstar_lua::SoundLib {
     runtime.attach_units(units);
     if let Err(e) = runtime.register(UnitLib) {
@@ -273,7 +274,6 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(MoneyLib) {
         log::warn!("Money unavailable: {e}");
     }
-    let items = Rc::new(crate::units::items(Some(fs)));
     // The Holo-Wardrobe sorts its unlocked items by their `Item2` slot (`openstar_lua::costume`).
     if let Some(units) = runtime.units() {
         units.set_costume_items(&items);
@@ -474,6 +474,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
 pub(crate) struct GameState {
     pub units: Rc<Units>,
     pub info: Rc<GameInfo>,
+    /// The Item class's data, which the in-game UI attaches when it starts.
+    pub items: Rc<openstar_lua::ItemData>,
     zones: Option<ZoneProbe>,
     started: Instant,
     /// The frame rate's measuring window: when it began (on the clock) and the frames since.
@@ -483,22 +485,84 @@ pub(crate) struct GameState {
     pregame: bool,
 }
 
+/// What a session reads of the game's tables, a few seconds of reading: the unit store ([`crate::units::load`]) and
+/// the `Item` class's data ([`crate::units::items`]). Plain data, so it is built on a loading thread.
+pub(crate) struct GameTables {
+    pub units: Units,
+    pub items: openstar_lua::ItemData,
+}
+
+impl GameTables {
+    fn load(fs: Option<&FileSystem>) -> GameTables {
+        GameTables { units: crate::units::load(fs), items: crate::units::items(fs) }
+    }
+}
+
+/// [`GameTables`] loading on a background thread, so the window keeps drawing: it starts when the data is mounted and
+/// is ready by the time a login takes it. One set is loaded at a time; [`GameTablesLoad::prepare`] starts the next
+/// once a session's is let go.
+pub(crate) struct GameTablesLoad {
+    fs: Option<Arc<FileSystem>>,
+    pending: Option<std::thread::JoinHandle<GameTables>>,
+}
+
+impl GameTablesLoad {
+    /// Start loading the first set now.
+    pub fn new(fs: Option<Arc<FileSystem>>) -> GameTablesLoad {
+        let mut load = GameTablesLoad { fs, pending: None };
+        load.prepare();
+        load
+    }
+
+    /// Start loading a set, unless one is loading or loaded already.
+    pub fn prepare(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        let fs = self.fs.clone();
+        // `units::load` keeps its builder chain in stages for a 1 MB main-thread stack in debug builds; give this
+        // thread room to spare.
+        self.pending = std::thread::Builder::new()
+            .name("game-tables".into())
+            .stack_size(16 << 20)
+            .spawn(move || GameTables::load(fs.as_deref()))
+            .map_err(|e| log::warn!("game tables: no loading thread ({e}); loading on the main thread"))
+            .ok();
+    }
+
+    /// The loaded set, waiting for it if it is not finished (or loading it here when no load is under way).
+    pub fn take(&mut self) -> GameTables {
+        let start = Instant::now();
+        let tables = match self.pending.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(tables)) => tables,
+            Some(Err(_)) => {
+                log::warn!("game tables: the loading thread panicked; loading on the main thread");
+                GameTables::load(self.fs.as_deref())
+            }
+            None => GameTables::load(self.fs.as_deref()),
+        };
+        log::debug!(target: "tables", "game tables taken after waiting {:.1?}", start.elapsed());
+        tables
+    }
+}
+
 impl GameState {
-    pub fn new(fs: Option<&Arc<FileSystem>>) -> GameState {
+    /// A session's state over a fresh set of `tables` ([`GameTablesLoad::take`]).
+    pub fn new(fs: Option<&Arc<FileSystem>>, tables: GameTables) -> GameState {
+        let GameTables { units, items } = tables;
         let info = Rc::new(GameInfo::default());
         *info.wall_clock.borrow_mut() = Some(Rc::new(crate::wall_clock::SystemClock));
-        let units = crate::units::load(fs.map(|f| &**f));
-        units.set_wall_clock(Rc::new(crate::wall_clock::SystemClock));
+        units.set_wall_clock(std::sync::Arc::new(crate::wall_clock::SystemClock));
         GameState {
             units: Rc::new(units),
             info,
+            items: Rc::new(items),
             zones: fs.cloned().map(ZoneProbe::new),
             started: Instant::now(),
             fps_window: (0, 0),
             pregame: true,
         }
     }
-
     /// Takes the session's part of a network event, as `headless.rs`'s session does.
     pub fn on_net_event(&mut self, ev: &NetEvent) {
         match ev {

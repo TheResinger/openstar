@@ -199,6 +199,8 @@ pub struct LuaHost {
     ingame_info: Option<Rc<GameInfo>>,
     /// In game: the unit store the in-game UI was built over, for `RequestReloadUI` to build it again.
     ingame_units: Option<Rc<Units>>,
+    /// The session's Item data, kept for a reload of the UI.
+    ingame_items: Option<Rc<openstar_lua::ItemData>>,
     /// The console variables, which the client keeps outside every UI environment.
     cvars: ConsoleVariables,
     /// The Options screen, built once like the client's (FUN_140042520); `None` without game data.
@@ -254,6 +256,7 @@ impl LuaHost {
             sound: None,
             ingame_info: None,
             ingame_units: None,
+            ingame_items: None,
             cvars,
             options,
             settings,
@@ -416,22 +419,36 @@ impl LuaHost {
 
     /// The in-game UI: the in-game addons over the session's `units` and
     /// `info` (FUN_140538fd0 loads them on entering the world).
-    pub fn enter_world(&mut self, units: Rc<Units>, info: Rc<GameInfo>, mut log_line: impl FnMut(String)) {
-        self.start_world(units, info, &mut log_line);
+    pub fn enter_world(
+        &mut self,
+        units: Rc<Units>,
+        info: Rc<GameInfo>,
+        items: Rc<openstar_lua::ItemData>,
+        mut log_line: impl FnMut(String),
+    ) {
+        self.start_world(units, info, items, &mut log_line);
     }
 
     /// `RequestReloadUI` (FUN_14053b4a0) and the Options screen's `ReloadUI`: close the in-game UI (its addons
     /// save their data and `Addons.xml` is written) and build it again. The console variables are the session's
     /// and stay as they are.
     fn reload_ingame_ui(&mut self) {
-        let (Some(units), Some(info)) = (self.ingame_units.clone(), self.ingame_info.clone()) else {
+        let (Some(units), Some(info), Some(items)) =
+            (self.ingame_units.clone(), self.ingame_info.clone(), self.ingame_items.clone())
+        else {
             return;
         };
         log::info!(target: "lua", "reloading the UI");
-        self.start_world(units, info, &mut |line| log::info!(target: "lua", "{line}"));
+        self.start_world(units, info, items, &mut |line| log::info!(target: "lua", "{line}"));
     }
 
-    fn start_world(&mut self, units: Rc<Units>, info: Rc<GameInfo>, log_line: &mut dyn FnMut(String)) {
+    fn start_world(
+        &mut self,
+        units: Rc<Units>,
+        info: Rc<GameInfo>,
+        items: Rc<openstar_lua::ItemData>,
+        log_line: &mut dyn FnMut(String),
+    ) {
         let Some(fs) = self.fs.clone() else {
             log_line("in-game UI: no game data mounted".to_owned());
             return;
@@ -440,12 +457,13 @@ impl LuaHost {
         let slot = Rc::clone(&sound);
         let session = Rc::clone(&info);
         let unit_store = Rc::clone(&units);
+        let item_data = Rc::clone(&items);
         self.start_screen(
             Screen::InGame,
             crate::ingame_ui::INGAME_STRATA,
             ScreenAddons::InGame(&session),
             move |rt, _| {
-                *slot.borrow_mut() = Some(crate::ingame_ui::register_ingame_libs(rt, &fs, units, info));
+                *slot.borrow_mut() = Some(crate::ingame_ui::register_ingame_libs(rt, &fs, units, info, items));
                 Ok(())
             },
             log_line,
@@ -457,12 +475,14 @@ impl LuaHost {
         }
         self.ingame_info = Some(session);
         self.ingame_units = Some(unit_store);
+        self.ingame_items = Some(item_data);
     }
 
     /// The in-game addons' `OnSave`, written to the user's `AddonSaveData`, and the addon settings to its
     /// `Addons.xml` (FUN_140539640, as the in-game UI closes). Nothing outside the world.
     fn save_ingame_data(&mut self) {
         self.ingame_units = None;
+        self.ingame_items = None;
         let Some(info) = self.ingame_info.take() else { return };
         if let (Some(rt), Screen::InGame) = (&self.runtime, self.screen) {
             crate::user_data::save(rt, &info);

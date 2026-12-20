@@ -2,9 +2,10 @@
 //! `GetSettlerScoutInfo` and the node missions' locations, `PlayerPathLib.GetPathChangeCooldown`, and the pet
 //! customization records (0x012E, 0x012F) behind `PlayerPathLib.GetScannerName`.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use openstar_lua::openstar_rules::{FormulaRow, Formulas};
 use openstar_lua::openstar_wire::{
@@ -214,14 +215,14 @@ fn node_missions_count_their_nodes_and_map_the_unvisited_ones() {
 }
 
 #[derive(Debug)]
-struct TestClock(Cell<u64>);
+struct TestClock(AtomicU64);
 
 impl WallClock for TestClock {
     fn local_now(&self) -> CivilTime {
         CivilTime::default()
     }
     fn utc_now(&self) -> u64 {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
     fn format_time(&self, _: &CivilTime) -> Option<String> {
         None
@@ -234,8 +235,8 @@ fn the_path_change_cooldown_is_timed_by_the_wall_clock() {
     // GameFormula 2366: 1800 s.
     let formulas = Formulas::from_rows([(0x93e, FormulaRow { ints: [1800, 10, 0, 0, 0], ..Default::default() })]);
     let units = Rc::new(Units::new(formulas));
-    let clock = Rc::new(TestClock(Cell::new(NOW)));
-    units.set_wall_clock(Rc::clone(&clock) as Rc<dyn WallClock>);
+    let clock = Arc::new(TestClock(AtomicU64::new(NOW)));
+    units.set_wall_clock(Arc::clone(&clock) as Arc<dyn WallClock + Send + Sync>);
     let mut rt = LuaRuntime::new().unwrap();
     rt.register(PlayerPathLib).unwrap();
     rt.eval("t", "require 'PlayerPathLib'").unwrap();
@@ -250,9 +251,9 @@ fn the_path_change_cooldown_is_timed_by_the_wall_clock() {
     };
     init(-1.0 / 64.0);
     assert_eq!(eval(&rt, "return PlayerPathLib.GetPathChangeCooldown()"), ["Integer(450)"]);
-    clock.0.set(NOW + 300 * 10_000_000);
+    clock.0.store(NOW + 300 * 10_000_000, Ordering::Relaxed);
     assert_eq!(eval(&rt, "return PlayerPathLib.GetPathChangeCooldown(), PlayerPathLib.GetPathStatuses().fCooldownRemaining"), ["Integer(150)", "Integer(150)"]);
-    clock.0.set(NOW + 2000 * 10_000_000);
+    clock.0.store(NOW + 2000 * 10_000_000, Ordering::Relaxed);
     assert_eq!(eval(&rt, "return PlayerPathLib.GetPathChangeCooldown()"), ["Integer(0)"]);
     // A change in the future reads as passed.
     init(1.0);
