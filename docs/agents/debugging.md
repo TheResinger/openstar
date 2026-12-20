@@ -66,6 +66,13 @@ The renderer can be checked without anyone looking at the screen:
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
+- `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the
+  `WildStar64.exe` music is decoded with, if not `Client64/` next to the `Patch` folder or in the working directory.
+  `RUST_LOG=info,openstar_audio=debug,sound=debug` shows the UI sounds asked for and what the engine could not do.
+- `cargo run --release -p openstar-audio --example render_event -- <Patch dir> <event name or hash> [<seconds>] [<out.wav>]`
+  plays an event of `SoundEvent.tbl`, or writes it to a WAV file (outside the repository) and prints its loudness.
+- `cargo run --release -p openstar-audio --example check_media -- <Patch dir> [<n>]` reads every bank to its last object
+  and decodes every media file, or one in `n` (about 80 s for all of them on 8 threads).
 - `OPENSTAR_USER_DIR=<dir>` overrides the user folder the in-game addons'
   `Addons`, `Addons.xml` and `AddonSaveData` come from (the real client's
   `%APPDATA%\NCSOFT\WildStar`, `~/.local/share/Wildstar` on Linux); point it at

@@ -83,6 +83,10 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   - `.m3` models: geometry, skinning, animation, materials, cameras,
     collision;
   - `.tbl` tables, `.area` map tiles, `.sky` files and the string tables.
+- An audio engine for the game's sound banks: events, random, sequence, switch
+  and blend containers, interactive music, buses and volume settings. Music
+  needs the codebooks in your own `WildStar64.exe`, found in `Client64` next to
+  the `Patch` folder.
 - A Lua 5.1 host matching the client's sandbox. It has the addon lifecycle,
   events, timers and a profiler. It also has the window system that the
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
@@ -109,7 +113,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **Most gameplay requests.** 80 of the 386 client→server messages are
   implemented, and 4 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
-- **Sound.** There is no audio engine: nothing plays the addons' sound requests.
+- **Sound in the world.** The login music and the UI's sounds play. Zone music and
+  ambience, creatures, spells and voices do not yet, nor sounds with a position.
 - **World detail:**
   - water;
   - terrain normal maps;
@@ -126,7 +131,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 
 You need stable Rust and a Vulkan 1.3 driver. No Vulkan SDK or shader
 compiler is needed: shaders are compiled from WGSL at startup. Windows is
-the main target. It also builds and runs on Linux.
+the main target. It also builds and runs on Linux, where building needs the ALSA
+headers (`libasound2-dev` on Debian and Ubuntu).
 
 ```sh
 cargo build --workspace
@@ -189,6 +195,7 @@ the dev log and F9 opens the Lua profiler.
 | `openstar-rules` | The client's game rules from `spec/rules`: combat formulas, stats, casts, telegraphs, spell animations and locomotion. |
 | `openstar-ui` | The game's window system: form XML, layout, sprites, fonts and text markup, as a list of quads to draw. |
 | `openstar-lua` | The addon scripting host and the Lua API it exposes, including the `Unit` class and the unit, spell and combat state behind it. |
+| `openstar-audio` | The sound engine: sound banks, media decoding, event playback and mixing, and the sound device. |
 | `openstar-client` | The `openstar` program: window, Vulkan renderer, scenes, world streaming, collision, and the headless client. |
 
 ## Documentation

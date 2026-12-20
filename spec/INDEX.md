@@ -15,7 +15,7 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Specs with remaining `[unproven]` / `unknown_` fields | **95** | listed below |
 | **Not yet specified** | **172** | **76** with a known world handler, sender or Lua binding; 96 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **38** | |
+| Game rule specs (`spec/rules/`) | **39** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -28,6 +28,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | File | Title | Status | Lines | Client Fns | Tables | Opcodes Cited |
 |---|---|---|---:|---:|---|---|
 | [`rules/README.md`](rules/README.md) | Client-Derived Game Rules Overview | `derived` | 283 | 10 | GameFormula.tbl, UnitProperty2.tbl | `0x0061`, `0x0096`, `0x0097`, `0x009A`, `0x00A9`, `0x00AA` ... |
+| [`rules/audio.md`](rules/audio.md) | Audio (sound banks, media, events, mixing and volumes) | `verified` | 299 | 47 | SoundEvent.tbl, SoundContext.tbl, SoundUIContext.tbl ... |  |
 | [`rules/challenges.md`](rules/challenges.md) | Client Challenges, Medals, Timers, Sharing, Challenge Reward Tracks, Zone Completion, and UI Presentation (Phase 1) | `derived` | 412 | 75 | AccountItem.tbl, Challenge.tbl, ChallengeTier.tbl ... | `0x0001`, `0x0002`, `0x00A9`, `0x00AA`, `0x00C5`, `0x00C6` ... |
 | [`rules/combat-formulas.md`](rules/combat-formulas.md) | Combat Formulas, Stat Ratings, Diminishing Returns, Mitigation, Tooltips, and PvP | `derived` | 362 | 55 | GameFormula.tbl, UnitProperty2.tbl, Spell4.tbl ... | `0x0262`, `0x07F4`, `0x07F8`, `0x0908`, `0x090A`, `0x093A` |
 | [`rules/creature-combat-cadence.md`](rules/creature-combat-cadence.md) | Creature Auto-Attack Cadence, Swing Animation & Dungeon Trash Aggro Audit | `derived` | 387 | 35 | CCStateAdditionalData.tbl, CCStates.tbl, Class.tbl ... | `0x0247`, `0x07F4`, `0x07FE`, `0x07FF`, `0x0804`, `0x0876` ... |

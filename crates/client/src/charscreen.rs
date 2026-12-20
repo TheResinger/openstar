@@ -5,7 +5,7 @@
 //!   roster from the world server: `SelectCharacter(nIndex)` enters the world,
 //!   `ExitToLogin()` returns to the login screen. Creation, deletion, renames
 //!   and realm transfers are not implemented and only log.
-//! - `AccountItemLib`, `StorefrontLib`, `AlienFxLib` and `Sound` are
+//! - `AccountItemLib`, `StorefrontLib` and `AlienFxLib` are
 //!   stand-ins that report an account with no premium currency, no store and
 //!   no AlienFX lighting, so the addons take their plain code paths.
 //!   **PROVISIONAL**: the stand-ins' enum values are not recovered from the
@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use openstar_lua::mlua::{self, Lua, Table, Value, Variadic};
-use openstar_lua::{stub_object, ApiModule, LuaRuntime};
+use openstar_lua::{stub_object, ApiModule, LuaRuntime, SoundLib};
 use openstar_net::Character;
 
 use crate::lua_host::PreGameAction;
@@ -182,17 +182,12 @@ L.CanUse = function() return false end
 return L
 "#;
 
-const SOUND: &str = r#"
-local L = stub("Sound")
-L.Play = function() end
-return setmetatable(L, { __index = function(_, k) return 0 end })
-"#;
-
 /// Register the screen's libraries on a fresh runtime (before its addons
 /// run) and the native listener that reports the selected character.
 pub fn install(
     rt: &mut LuaRuntime,
     roster: Vec<Character>,
+    sound: SoundLib,
     actions: Rc<RefCell<Vec<PreGameAction>>>,
 ) -> mlua::Result<()> {
     let lua = rt.lua().clone();
@@ -207,11 +202,13 @@ pub fn install(
     if let Err(e) = rt.register(lib) {
         log::warn!(target: "lua", "CharacterScreenLib: {e}");
     }
+    if let Err(e) = rt.register(sound) {
+        log::warn!(target: "lua", "Sound: {e}");
+    }
     for (name, source) in [
         ("AccountItemLib", ACCOUNT_ITEM_LIB),
         ("StorefrontLib", STOREFRONT_LIB),
         ("AlienFxLib", ALIEN_FX_LIB),
-        ("Sound", SOUND),
     ] {
         let source = format!("local enum, stub = __openstar_enum, __openstar_stub\n{source}");
         if let Err(e) = rt.register(LuaModule { name, source }) {

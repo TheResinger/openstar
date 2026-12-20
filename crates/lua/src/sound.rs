@@ -8,9 +8,8 @@
 //!
 //! The constants (`Sound.PlayUIBagOpen` ...) are the `SoundUIContext` rows the catalogue sets.
 //!
-//! Openstar has no sound system: both natives queue a [`SoundRequest`] the host can drain
-//! ([`SoundLib::drain`]). **PROVISIONAL**: the `SoundUIContext` lookup and the file resolution are left to whoever
-//! plays the request, so an unknown ID or path is queued too.
+//! Both natives queue a [`SoundRequest`] the host drains ([`SoundLib::drain`]): the window client looks the context up
+//! and plays it (`crates/client/src/sound.rs`), and does not play files yet. An unknown ID or path is queued too.
 
 use std::cell::RefCell;
 use std::rc::Rc;

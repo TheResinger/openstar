@@ -41,6 +41,7 @@ use openstar_lua::openstar_ui::{
 };
 use openstar_lua::{
     AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, PreGameLib, PreGameRequest, SoundLib,
+    SoundRequest,
     Units,
 };
 use openstar_net::Character;
@@ -193,7 +194,7 @@ pub struct LuaHost {
     /// shows under it. Moved there again every second, as windows come and go; then when it was last.
     held_mouse: Option<((f32, f32), Option<Instant>)>,
     version: String,
-    /// In game: `Sound`'s play requests, logged as they come (there is no audio).
+    /// In game and on the character screen: `Sound`, for its play requests.
     sound: Option<SoundLib>,
     /// In game: the session the addons save their data for when the in-game UI closes.
     ingame_info: Option<Rc<GameInfo>>,
@@ -399,16 +400,21 @@ impl LuaHost {
         let roster = characters.to_vec();
         let actions = Rc::clone(&self.actions);
         let addons = pregame_addons(CHARACTER_ADDONS);
+        let sound = SoundLib::default();
+        let library = sound.clone();
         self.start_screen(
             Screen::Character,
             CHARACTER_STRATA,
             ScreenAddons::Folders(&addons),
             move |rt, host| {
                 host.register_pregame(rt)?;
-                crate::charscreen::install(rt, roster, actions)
+                // The rows `Sound`'s constants are named after.
+                rt.attach_lib_rows(Rc::new(crate::units::lib_rows(host.fs.as_deref())));
+                crate::charscreen::install(rt, roster, library, actions)
             },
             &mut log_line,
         );
+        self.sound = Some(sound);
         if let Some(rt) = &self.runtime {
             crate::charscreen::fire_character_list(rt, characters);
         }
@@ -471,18 +477,18 @@ impl LuaHost {
     }
 
     /// In game: fire the Apollo events the session's messages raised
-    /// (`Units::apply` queues them) and log the `Sound` requests.
+    /// (`Units::apply` queues them).
     pub fn fire_unit_events(&self) {
         let Some(rt) = &self.runtime else { return };
         if self.screen != Screen::InGame {
             return;
         }
         rt.fire_unit_events();
-        if let Some(sound) = &self.sound {
-            for r in sound.drain() {
-                log::debug!(target: "ui", "sound {r:?}");
-            }
-        }
+    }
+
+    /// What the addons asked `Sound` to play since the last call.
+    pub fn take_sounds(&self) -> Vec<SoundRequest> {
+        self.sound.as_ref().map(SoundLib::drain).unwrap_or_default()
     }
 
     /// Fire an event to the current screen's addons.

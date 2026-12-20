@@ -122,7 +122,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `runecrafting`: The rune schematics, levels, sets and element masks with the runecrafting lists, filters and property ids, and the items' rune slots (layout and socketed runes from 0x056B / 0x056D, kept in `item`) with `GetItemsWithRuneSlots`, `GetValidRuneItems`, `GetEngravingInfo` and `InstallRuneIntoSlot`'s 0x085B.
 - `shortcut`: The mount and potion shortcuts.
 - `soldier_event`: The Soldier holdouts' statuses from 0x067B / 0x0679 / 0x067C / 0x0678 / 0x067A / 0x0680 / 0x0681, the active set behind a holdout mission's state and the `Game.SoldierEvent` object.
-- `sound`: The `Sound` library's play requests.
+- `sound`: The `Sound` library's play requests, which the window client plays (`crates/client/src/sound.rs`).
 - `spell_lib`: The `Spell` library and its enums.
 - `storefront`: The store-link check, the catalog-ready flag from 0x0987 / 0x0989 and the (empty) store banners in `StorefrontLib`.
 - `target_marker`: `TargetMarker.tbl`, `GameLib.GetAvailableTargetMarkers`, `GetTargetMarkerIcon` and `ClearAllTargetMarkers` with its 0x0432 requests.

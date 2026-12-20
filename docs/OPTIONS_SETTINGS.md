@@ -109,6 +109,9 @@ Everything else depends on this layer. What the binary showed, and where it is b
   `spec/rules/telegraphs.md` §6.4 and §6.5). They are read again whenever one changes, so
   `RefreshCustomTelegraphColors` has nothing left to do.
 
+- **Sound.** The master, music, effects, UI, voice and ambient volumes, `sound.mute` and `sound.playInBackground`
+  (`crates/client/src/sound.rs`; `spec/rules/audio.md` §7.1). So far only the PreGame music and the UI's sounds play.
+
 The rest of the table is still to do:
 
 
@@ -126,9 +129,8 @@ anything not confirmed **PROVISIONAL**, as elsewhere.
 
 These settings can be stored and saved, but they do nothing until the feature behind them is built.
 
-- **Sound.** All of `sound.*`: the master, music, effects, UI, voice and ambient volumes, `sound.mute` and
-  `sound.playInBackground`. The client has no audio engine. The `Sound` library queues play requests (`sound.rs`),
-  but nothing plays them. This is the largest separate project.
+- **Sound.** `sound.volumeMovie` has no movies, and the other `sound.*` variables (`sound.lowQuality` and the like) are
+  not read.
 - **Combat.** `player.abilityQueueMax`, `spell.useButtonDownForAbilities`, `spell.holdToContinueCasting` and
   `spell.disableAutoTargeting` need casting and targeting input to match them.
 - **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
@@ -149,4 +151,5 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
    mover.
 4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
    render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
-5. **Sound**, as a project of its own. Combat telegraphs and their settings are done (section 2).
+5. **Sound.** The engine and its volumes are done (section 2); the world's sounds are still to be played. Combat
+   telegraphs and their settings are done too.

@@ -31,6 +31,7 @@ mod post;
 mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
+mod sound;
 mod ui_render;
 mod unit_track;
 mod units;
@@ -183,6 +184,8 @@ struct App {
     displayed_character: Option<u64>,
     /// The PreGame UI: the screens' Lua addons and their window tree.
     lua: LuaHost,
+    /// The sound system, unless it is turned off.
+    sound: Option<sound::Sound>,
     /// The world we are in, once the server sent `ServerChangeWorld`. While
     /// set it is drawn and takes the input instead of the PreGame screens.
     world: Option<play::WorldSession>,
@@ -217,6 +220,7 @@ impl App {
             let roster = login.characters.clone();
             lua.enter_character_select(&roster, |line| login.push_log(line));
         }
+        let sound = vfs.as_ref().and_then(|fs| sound::Sound::start(fs, lua.cvars()));
         let server_picker = server_picker::ServerPicker::new(&cfg); // TEMP(server-picker)
         let mut app = App {
             cfg,
@@ -231,6 +235,7 @@ impl App {
             costumes,
             displayed_character: None,
             lua,
+            sound,
             world: None,
             game: None,
             world_input: world_input::WorldInput::new(),
@@ -499,6 +504,12 @@ impl App {
             self.lua.fire_unit_events();
             let session = self.game.as_ref().map(|g| g.info.save_identity()).unwrap_or_default();
             let changed = self.lua.follow_settings(&session);
+            if let Some(sound) = self.sound.as_mut() {
+                if changed.iter().any(|c| sound::Sound::affected_by(c)) {
+                    sound.read_settings(self.lua.cvars());
+                }
+                sound.set_pregame_music(self.world.is_none());
+            }
             // The camera and turning settings (`play::PlaySettings`).
             if changed.iter().any(|c| play::PlaySettings::affected_by(c)) {
                 if let Some(session) = self.world.as_mut() {
@@ -527,6 +538,11 @@ impl App {
                 }
             }
             self.lua.frame(size.width as f32, size.height as f32);
+            for request in self.lua.take_sounds() {
+                if let Some(sound) = &self.sound {
+                    sound.play_request(request);
+                }
+            }
             if let Some(game) = &self.game {
                 // The action bar's debounce timers (`openstar_lua::action_bar`).
                 let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
@@ -879,6 +895,11 @@ impl ApplicationHandler for App {
                     video.limit_frame();
                 }
                 self.draw_frame(event_loop)
+            }
+            WindowEvent::Focused(focused) => {
+                if let Some(sound) = self.sound.as_mut() {
+                    sound.set_focused(focused);
+                }
             }
             WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                 if let (Some(video), Some(window)) = (self.video.as_ref(), self.window.as_ref()) {

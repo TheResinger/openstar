@@ -30,6 +30,7 @@ CLIENT = "openstar-client"
 # Crates published without a licence file -> its copy in tools/licenses.
 MISSING = {
     "clipboard-win": "clipboard-win.txt",
+    "dasp_sample": "dasp_sample.txt",
     "ecolor": "egui.txt",
     "egui": "egui.txt",
     "egui-winit": "egui.txt",
