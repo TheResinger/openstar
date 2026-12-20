@@ -186,6 +186,13 @@ const MATERIAL_UNIFORM_STRIDE: usize = 768;
 /// keeps this many copies, and frame slot `i` writes and binds copy `i`.
 pub const FRAMES_IN_FLIGHT: usize = 2;
 
+/// The sky projection's near plane. Sky models are authored small: the world skyboxes are spheres of radius
+/// ~0.34 (`Sky_Skybox_EverstarGrove_Main_000.m3`), and a point on one at angle θ off the view axis sits at view
+/// depth 0.34·cos θ. At `camera.fovY` 120 (the top of its range) a 16:9 view's corners are ~74° off-axis, so a
+/// near plane of 0.1 cut the sphere there and the clear colour showed through as a curved black notch. The sky
+/// draws without depth, so a small near plane costs no precision.
+const SKY_NEAR: f32 = 0.001;
+
 impl MaterialUniform {
     /// The legacy single-texture path (layer count 0).
     const LEGACY: MaterialUniform = MaterialUniform {
@@ -2025,7 +2032,7 @@ impl Scene {
         // and only rotates, so sky models show at their authored angular size
         // with no parallax.
         let view_rot = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
-        let sky_proj = Mat4::perspective_rh(fov_y, aspect, 0.1, 5000.0);
+        let sky_proj = Mat4::perspective_rh(fov_y, aspect, SKY_NEAR, 5000.0);
 
         unsafe {
             device.cmd_bind_descriptor_sets(
