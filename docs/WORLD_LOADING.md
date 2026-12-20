@@ -305,6 +305,12 @@ What is ours, not the client's (**PROVISIONAL**):
 - Prop models stay uploaded for the world's life (tiles and placements are
   freed as they go out of range). Loading is slow (about a minute on a slow
   laptop), mostly texture decoding, repeated for textures several models share.
+- The models' textures are uploaded once each and shared (`TextureCache` in
+  `scene.rs`), as RGBA8 with one level. A copy per model ran out of device
+  memory in world 22 (at −3189, −913, −704; 2026-12-20, 12 GiB card):
+  4741 uploads of 11.1 GiB for 1532 textures of 4.2 GiB. Shared, that spot
+  loads with 5.2 GiB in use. Uploading the block-compressed `.tex` as stored
+  would take less still; it is not done.
 
 ### Other units
 

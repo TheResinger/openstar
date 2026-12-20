@@ -489,7 +489,7 @@ impl TextureSource for DecodedTextures {
 }
 
 /// `Art\Foo.tex`, `Art/foo.tex` and `ClientData://Art/Foo.tex` are one key.
-fn texture_key(path: &str) -> String {
+pub(crate) fn texture_key(path: &str) -> String {
     let p = path.replace('\\', "/").to_ascii_lowercase();
     p.strip_prefix("clientdata://").map(str::to_string).unwrap_or(p)
 }

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
-use crate::world::{self, LoadedModel, LoadedTile, TileId, WorldDef};
+use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 const WORLD_NEAR: f32 = 0.25;
@@ -46,6 +46,8 @@ pub(super) struct WorldView {
     /// Each uploaded model's triangles, by the same key, for picking units.
     model_shapes: HashMap<String, std::sync::Arc<PickShape>>,
     meshes: Vec<PropMesh>,
+    /// The textures of `meshes`, each uploaded once and kept, like them, for the world's life.
+    textures: RefCell<TextureCache>,
     /// Placed props by their map-wide unique id.
     props: HashMap<u32, WorldProp>,
     /// The placement each skinned mesh's billboard bones face from (see
@@ -307,6 +309,7 @@ impl Scene {
             models: HashMap::new(),
             model_shapes: HashMap::new(),
             meshes: Vec::new(),
+            textures: RefCell::new(TextureCache::new()),
             props: HashMap::new(),
             placements: None,
             sky_id: None,
@@ -344,6 +347,9 @@ impl Scene {
         }
         for pm in &mut w.meshes {
             pm.mesh.destroy(device, allocator);
+        }
+        for (_, image) in w.textures.get_mut().by_path.drain() {
+            destroy_image(device, allocator, Some(image));
         }
         for (_, g) in w.ground.drain() {
             destroy_image(device, allocator, g.image);
@@ -598,7 +604,7 @@ impl Scene {
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
             Some(&loaded.textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE,
-            pose.as_deref(), None, LayeredMaterials::All,
+            pose.as_deref(), None, LayeredMaterials::All, self.world.as_ref().map(|w| &w.textures),
         );
         let Some(w) = &mut self.world else { return };
         let index = match mesh {
@@ -677,7 +683,7 @@ impl Scene {
         let upload = |m: &Model, r: Mat4, t: Vec4, b: bool, pose: Option<&[Mat4]>| {
             build_mesh(
                 device, allocator, queue, command_pool, pool, &shared, m, Some(fs as &dyn TextureSource), b, r, t,
-                pose, None, LayeredMaterials::All,
+                pose, None, LayeredMaterials::All, None,
             )
         };
         let loaded = load_sky_meshes(fs, &path, &upload);

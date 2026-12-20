@@ -345,6 +345,24 @@ impl GfxContext {
         Ok(())
     }
 
+    /// Log what the allocator holds against the device's memory heaps and its allocation limit.
+    pub fn log_memory(&self, when: &str) {
+        let Some(allocator) = &self.allocator else { return };
+        let report = allocator.lock().unwrap().generate_report();
+        let memory = unsafe { self.instance.get_physical_device_memory_properties(self.physical_device) };
+        let limits = unsafe { self.instance.get_physical_device_properties(self.physical_device) }.limits;
+        let mib = |bytes: u64| bytes >> 20;
+        let heap = memory.memory_heaps_as_slice().iter().filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL));
+        log::info!(
+            "gpu memory {when}: {} MiB in use, {} MiB reserved in {} blocks (limit {} allocations); device heap {} MiB",
+            mib(report.total_allocated_bytes),
+            mib(report.total_reserved_bytes),
+            report.blocks.len(),
+            limits.max_memory_allocation_count,
+            mib(heap.map(|h| h.size).max().unwrap_or(0)),
+        );
+    }
+
     /// The scene, for changes that only add to what it draws (or none).
     pub fn scene_mut(&mut self) -> Option<&mut Scene> {
         self.scene.as_mut()

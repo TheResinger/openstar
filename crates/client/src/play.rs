@@ -818,6 +818,7 @@ impl WorldSession {
                     stats.models,
                     if props { String::new() } else { format!(" ({tiles} tiles still queued; gave up waiting for props)") },
                 );
+                gfx.log_memory("with the world loaded");
             }
         }
     }
