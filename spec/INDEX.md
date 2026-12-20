@@ -9,11 +9,11 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **963** | **84.8%** (`verified`: 260, `derived`: 698, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 333, `S2C`: 630 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **868** | 90.2% of specs fully named |
-| Specs with remaining `[unproven]` / `unknown_` fields | **95** | listed below |
-| **Not yet specified** | **172** | **76** with a known world handler, sender or Lua binding; 96 other |
+| Specified (`spec/protocol/0x*.md`) | **964** | **84.9%** (`verified`: 260, `derived`: 699, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 333, `S2C`: 631 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **868** | 90.0% of specs fully named |
+| Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
+| **Not yet specified** | **171** | **76** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **39** | |
 
@@ -28,7 +28,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | File | Title | Status | Lines | Client Fns | Tables | Opcodes Cited |
 |---|---|---|---:|---:|---|---|
 | [`rules/README.md`](rules/README.md) | Client-Derived Game Rules Overview | `derived` | 283 | 10 | GameFormula.tbl, UnitProperty2.tbl | `0x0061`, `0x0096`, `0x0097`, `0x009A`, `0x00A9`, `0x00AA` ... |
-| [`rules/audio.md`](rules/audio.md) | Audio (sound banks, media, events, mixing and volumes) | `verified` | 299 | 47 | SoundEvent.tbl, SoundContext.tbl, SoundUIContext.tbl ... |  |
+| [`rules/audio.md`](rules/audio.md) | Audio (sound banks, media, events, mixing, volumes, and the zones' music and ambience) | `verified` | 397 | 58 | SoundEvent.tbl, SoundContext.tbl, SoundUIContext.tbl ... | `0x0845` |
 | [`rules/challenges.md`](rules/challenges.md) | Client Challenges, Medals, Timers, Sharing, Challenge Reward Tracks, Zone Completion, and UI Presentation (Phase 1) | `derived` | 412 | 75 | AccountItem.tbl, Challenge.tbl, ChallengeTier.tbl ... | `0x0001`, `0x0002`, `0x00A9`, `0x00AA`, `0x00C5`, `0x00C6` ... |
 | [`rules/combat-formulas.md`](rules/combat-formulas.md) | Combat Formulas, Stat Ratings, Diminishing Returns, Mitigation, Tooltips, and PvP | `derived` | 362 | 55 | GameFormula.tbl, UnitProperty2.tbl, Spell4.tbl ... | `0x0262`, `0x07F4`, `0x07F8`, `0x0908`, `0x090A`, `0x093A` |
 | [`rules/creature-combat-cadence.md`](rules/creature-combat-cadence.md) | Creature Auto-Attack Cadence, Swing Animation & Dungeon Trash Aggro Audit | `derived` | 387 | 35 | CCStateAdditionalData.tbl, CCStates.tbl, Class.tbl ... | `0x0247`, `0x07F4`, `0x07FE`, `0x07FF`, `0x0804`, `0x0876` ... |
@@ -181,6 +181,7 @@ Total: **95** specified opcodes still have unproven or unknown fields.
 | `0x0801` | [CancelCast](protocol/0x0801-CancelCast.md) | `C2S` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_14039cc30, FUN_14039cce0 |
 | `0x080E` | [SpellCooldownsCleared](protocol/0x080E-SpellCooldownsCleared.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_14046b440 |
 | `0x080F` | [SpellTargetDurationReset](protocol/0x080F-SpellTargetDurationReset.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_1405a5a10 |
+| `0x0845` | [ServerTimeOfDay](protocol/0x0845-ServerTimeOfDay.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via 0x1403ec841 |
 | `0x0853` | [CraftState0853](protocol/0x0853-CraftState0853.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_1405e6690 |
 | `0x0854` | [CraftState0854](protocol/0x0854-CraftState0854.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_1405e6830 |
 | `0x0860` | [TradeskillRecord](protocol/0x0860-TradeskillRecord.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) via FUN_1405e52f0 |
@@ -352,7 +353,6 @@ Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; ea
 | `0x07DB` | `S2C` | 4 | - | - | `FUN_14007ab50` | Decompile read=FUN_14007ab50 |
 | `0x07E3` | `BOTH` | 4 | `FUN_14007d000` | `FUN_14007d010` | `FUN_14007ab50` | Decompile read=FUN_14007ab50, write=FUN_14007d010, size=FUN_14007d000 |
 | `0x07E4` | `S2C` | 1 | - | - | `FUN_14007d8e0` | Decompile read=FUN_14007d8e0 |
-| `0x0845` | `S2C` | 12 | - | - | `FUN_140080bf0` | Decompile read=FUN_140080bf0 |
 | `0x0846` | `S2C` | 4 | - | - | `FUN_140080c60` | Decompile read=FUN_140080c60 |
 | `0x084B` | `S2C` | 24 | - | - | `FUN_1400a3af0` | Decompile read=FUN_1400a3af0 |
 | `0x0855` | `S2C` | 12 | - | - | `FUN_140081df0` | Decompile read=FUN_140081df0 |

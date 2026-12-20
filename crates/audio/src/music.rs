@@ -152,6 +152,11 @@ impl Playing {
         let clips = clips.collect();
         Some(Playing { clips, at: 0, exit: frames((exit - entry).max(0.0)) })
     }
+
+    /// Whether the media of all its clips is here. Asks about each, as that is also what keeps them.
+    fn ready(&self, world: &mut World) -> bool {
+        self.clips.iter().filter(|(_, voice)| !voice.ready(world)).count() == 0
+    }
 }
 
 pub(crate) struct Music {
@@ -161,11 +166,15 @@ pub(crate) struct Music {
     next: Option<Playing>,
     /// Clips ringing on after their segment's exit cue.
     tails: Vec<Voice>,
+    /// Told to end with the segment playing, where its exit cue is.
+    finishing: bool,
+    /// With no segment left, the last block's frame where that began.
+    left: usize,
 }
 
 impl Music {
     pub fn new(world: &mut World, cursor: Cursor) -> Music {
-        let mut music = Music { cursor, current: None, next: None, tails: Vec::new() };
+        let mut music = Music { cursor, current: None, next: None, tails: Vec::new(), finishing: false, left: 0 };
         music.advance(world);
         music.advance(world);
         music
@@ -176,13 +185,34 @@ impl Music {
         self.next = self.cursor.next(world).and_then(|s| Playing::new(world, s));
     }
 
+    /// End at the playing segment's exit cue, or (until then) go on after all.
+    pub fn finish(&mut self, finish: bool) {
+        self.finishing = finish;
+    }
+
+    /// Where in the last block the last segment's exit cue was, `None` while there are segments. What rings on after
+    /// it may still be heard.
+    pub fn left(&self) -> Option<usize> {
+        self.current.is_none().then_some(self.left)
+    }
+
+    /// Whether what it starts with is here. Also keeps that from being dropped until then.
+    pub fn ready(&self, world: &mut World) -> bool {
+        self.current.as_ref().is_none_or(|playing| playing.ready(world))
+    }
+
     pub fn run(&mut self, world: &mut World, block: &mut Block, from: usize) -> Option<usize> {
+        // The next segment may be minutes away: its media has to stay until then.
+        if let Some(next) = &self.next {
+            next.ready(world);
+        }
+        self.left = from;
         self.tails.retain_mut(|voice| voice.run(world, block, from).is_none());
         let mut at = from;
         let mut empty = 0;
         while let Some(playing) = &mut self.current {
             // All of a segment's clips start together.
-            if playing.at == 0 && !playing.clips.iter().all(|(_, voice)| voice.ready(world)) {
+            if playing.at == 0 && !playing.ready(world) {
                 return None;
             }
             let (position, room) = (playing.at, block.frames() - at);
@@ -197,10 +227,12 @@ impl Music {
             empty = if left == 0 { empty + 1 } else { 0 };
             at += left;
             self.tails.extend(playing.clips.drain(..).map(|(_, voice)| voice));
-            self.advance(world);
-            if empty > MAX_EMPTY {
+            if self.finishing || empty > MAX_EMPTY {
                 self.current = None;
+            } else {
+                self.advance(world);
             }
+            self.left = at;
         }
         self.tails.is_empty().then_some(at)
     }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, CancelPendingWorldRemoval0687, CharacterInitialize, CancelPendingWorldRemoval0688, PendingWorldRemovalWarning,
-    WorldSettings,
+    ServerTimeOfDay, WorldSettings,
 };
 use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
 
@@ -50,6 +50,23 @@ fn world_settings_until_the_next_world() {
     // A world change puts the difficulty back to `None`; the rest stays until the next 0x00F1.
     units.clear();
     assert_eq!(eval(&rt, read), "Integer(2) Integer(3) Integer(2) Boolean(true)");
+}
+
+#[test]
+fn the_world_clock_runs_on_from_what_the_server_sent() {
+    let (rt, units) = runtime();
+    let read = "return GameLib.GetWorldTimeOfDay()";
+    assert_eq!(units.time_of_day(), None);
+    assert_eq!(eval(&rt, read), "Integer(0)");
+    // A day of an hour, 48 seconds before midnight.
+    units.set_clock(5_000);
+    let m = ServerTimeOfDay { game_seconds: 86_352, unknown_04: 0, day_length_seconds: 3_600 };
+    assert!(units.apply(&AnyMessage::ServerTimeOfDay(m)));
+    assert_eq!(units.time_of_day(), Some(86_352.0));
+    units.set_clock(6_500);
+    assert_eq!(units.time_of_day(), Some(86_388.0));
+    units.set_clock(8_000);
+    assert_eq!(eval(&rt, read), "Integer(24)");
 }
 
 #[test]

@@ -113,8 +113,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **Most gameplay requests.** 80 of the 386 client→server messages are
   implemented, and 4 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
-- **Sound in the world.** The login music and the UI's sounds play. Zone music and
-  ambience, creatures, spells and voices do not yet, nor sounds with a position.
+- **Sound in the world.** Music, zone ambience and the UI's sounds play. Creatures,
+  spells and voices do not yet, nor sounds with a position.
 - **World detail:**
   - water;
   - terrain normal maps;

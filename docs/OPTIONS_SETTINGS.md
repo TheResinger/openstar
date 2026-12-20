@@ -110,7 +110,7 @@ Everything else depends on this layer. What the binary showed, and where it is b
   `RefreshCustomTelegraphColors` has nothing left to do.
 
 - **Sound.** The master, music, effects, UI, voice and ambient volumes, `sound.mute` and `sound.playInBackground`
-  (`crates/client/src/sound.rs`; `spec/rules/audio.md` §7.1). So far only the PreGame music and the UI's sounds play.
+  (`crates/client/src/sound.rs`; `spec/rules/audio.md` §7.1). So far music, ambience and the UI's sounds play.
 
 The rest of the table is still to do:
 
@@ -151,5 +151,5 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
    mover.
 4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
    render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
-5. **Sound.** The engine and its volumes are done (section 2); the world's sounds are still to be played. Combat
+5. **Sound.** The engine and its volumes are done (section 2); of the world's sounds, music and ambience play. Combat
    telegraphs and their settings are done too.

@@ -6,7 +6,8 @@
 //! nothing here waits on a file.
 //!
 //! Not done yet, each left out of the mix: effects, filters, bus ducking, voice limits and priorities, positions in the
-//! world (everything plays as if at the listener), crossfades between a container's entries, and sounds a plug-in makes.
+//! world (everything plays as if at the listener), crossfades between a container's entries, the segments and the beats
+//! music changes over with, and sounds a plug-in makes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -14,7 +15,8 @@ use std::sync::Arc;
 use crate::bank::Bank;
 use crate::codebooks::Codebooks;
 use crate::decoder::Media;
-use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, RanSeq, Source, TRANSITION_DELAY, TRANSITION_RATE};
+use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, RanSeq, Source};
+use crate::hirc::{SYNC_EXIT_CUE, TRANSITION_DELAY, TRANSITION_RATE};
 use crate::music::{Cursor, Music, Playlist};
 use crate::voice::{Block, Stretch, Voice};
 
@@ -39,8 +41,8 @@ const MAX_EMPTY: u32 = 16;
 const KEEP_MEDIA: u64 = 30 * RATE as u64;
 const SWEEP_MEDIA: u64 = 5 * RATE as u64;
 
-/// How long a repeated event waits to start over, so that one which plays nothing does not run on every block.
-const REPEAT_WAIT: u64 = RATE as u64;
+/// The shortest fade, in milliseconds, between pieces of music that change over at once: a cut would click.
+const SHORTEST_FADE: u32 = 10;
 
 /// Milliseconds as frames of the mix.
 pub(crate) fn frames(ms: f64) -> usize {
@@ -290,8 +292,9 @@ impl World {
                 return Some(Play::Music(Box::new(Music::new(self, Cursor::Playlist(playlist)))));
             }
             Object::MusicSwitch(_, switch) => {
-                let child = self.music_switch(switch)?;
-                return self.start(child, depth + 1);
+                let (switch, child) = (switch.clone(), self.music_switch(switch));
+                let current = child.and_then(|child| self.start(child, depth + 1));
+                return Some(Play::Follow(Box::new(Follow::new(switch, child, current, depth))));
             }
             Object::Action(_) | Object::Event(_) | Object::Mixer(_) | Object::Bus(_) | Object::Track(..) => return None,
         };
@@ -307,6 +310,7 @@ enum Play {
     Together(Vec<Play>),
     List(Box<List>),
     Music(Box<Music>),
+    Follow(Box<Follow>),
 }
 
 impl Play {
@@ -317,7 +321,189 @@ impl Play {
             Play::Together(all) => run_all(all, world, block, from),
             Play::List(list) => list.run(world, block, from),
             Play::Music(music) => music.run(world, block, from),
+            Play::Follow(follow) => follow.run(world, block, from),
         }
+    }
+
+    /// Tell music to end at its segment's exit cue, or to go on after all. False for what has no such thing.
+    fn finish(&mut self, finish: bool) -> bool {
+        match self {
+            Play::Music(music) => music.finish(finish),
+            Play::Follow(follow) => return follow.finish(finish),
+            Play::Voice(_) | Play::Together(_) | Play::List(_) => return false,
+        }
+        true
+    }
+
+    /// For music, where in the last block its last exit cue was, if it is past that.
+    fn left(&self) -> Option<usize> {
+        match self {
+            Play::Music(music) => music.left(),
+            Play::Follow(follow) => follow.left(),
+            Play::Voice(_) | Play::Together(_) | Play::List(_) => None,
+        }
+    }
+
+    /// Whether the media it starts with is here. Asking also keeps that from being dropped.
+    fn ready(&self, world: &mut World) -> bool {
+        match self {
+            Play::Voice(voice) => voice.ready(world),
+            Play::Together(all) => all.iter().filter(|play| !play.ready(world)).count() == 0,
+            Play::List(list) => list.next.as_ref().is_none_or(|next| next.ready(world)),
+            Play::Music(music) => music.ready(world),
+            Play::Follow(follow) => follow.current.as_ref().is_none_or(|current| current.play.ready(world)),
+        }
+    }
+}
+
+/// Something playing with a gain of its own, that fades in and out.
+struct Faded {
+    /// The gain, and how much it changes each frame until it reaches 1 or, stopping, 0.
+    gain: f32,
+    slope: f32,
+    play: Play,
+}
+
+impl Faded {
+    /// Fading in over some frames.
+    fn new(play: Play, fade: usize) -> Faded {
+        let (gain, slope) = if fade == 0 { (1.0, 0.0) } else { (0.0, 1.0 / fade as f32) };
+        Faded { gain, slope, play }
+    }
+
+    /// Fade out over some frames. One that is already stopping sooner goes on doing so.
+    fn stop(&mut self, fade: usize) {
+        self.slope = self.slope.min(-self.gain / fade.max(1) as f32);
+    }
+
+    /// As [`Play::run`]; it also ends once it has faded out.
+    fn run(&mut self, world: &mut World, block: &mut Block, from: usize) -> Option<usize> {
+        let frames = block.frames();
+        let end = (self.gain + self.slope * frames.saturating_sub(from) as f32).clamp(0.0, 1.0);
+        let fade = (block.fade.0 * self.gain, block.fade.1 * end);
+        let over = self.play.run(world, &mut Block { out: &mut *block.out, fade }, from);
+        self.gain = end;
+        if self.slope > 0.0 && end >= 1.0 {
+            self.slope = 0.0;
+        }
+        over.or((self.slope < 0.0 && end <= 0.0).then_some(frames))
+    }
+}
+
+/// What a [`Follow`] changes over to.
+struct Next {
+    play: Option<Play>,
+    fade_in: usize,
+    /// How long the one playing fades out, from when this one's media is here. `None` waits for its exit cue, after
+    /// which it rings on.
+    fade_out: Option<usize>,
+}
+
+/// A music switch container playing: the child its groups' values lead to, changed over as they change. While they lead
+/// nowhere it is silent, and goes on.
+struct Follow {
+    switch: MusicSwitch,
+    depth: usize,
+    /// The child playing, if any.
+    child: Option<u32>,
+    current: Option<Faded>,
+    /// The child the values led to last.
+    wanted: Option<u32>,
+    /// That child, until it takes over.
+    next: Option<Next>,
+    /// Children that fade out or ring on.
+    leaving: Vec<Faded>,
+    /// Told to end at the exit cue, as [`Play::finish`].
+    finishing: bool,
+}
+
+impl Follow {
+    fn new(switch: MusicSwitch, child: Option<u32>, current: Option<Play>, depth: usize) -> Follow {
+        let current = current.map(|play| Faded::new(play, 0));
+        Follow { switch, depth, child, current, wanted: child, next: None, leaving: Vec::new(), finishing: false }
+    }
+
+    fn finish(&mut self, finish: bool) -> bool {
+        self.finishing = finish;
+        self.next.is_none() && self.finish_current(finish)
+    }
+
+    fn finish_current(&mut self, finish: bool) -> bool {
+        self.current.as_mut().is_some_and(|current| current.play.finish(finish))
+    }
+
+    /// As [`Play::left`]: not while there is more to come.
+    fn left(&self) -> Option<usize> {
+        if self.next.is_some() { None } else { self.current.as_ref()?.play.left() }
+    }
+
+    /// Look the values up again, and see to the change if they now lead to another child.
+    ///
+    /// **PROVISIONAL**: transitions that wait for a beat, a bar or a grid (2 to 5) are made at once.
+    fn look(&mut self, world: &mut World) {
+        let wanted = world.music_switch(&self.switch);
+        if std::mem::replace(&mut self.wanted, wanted) == wanted {
+            return;
+        }
+        self.next = None;
+        if wanted == self.child {
+            self.finish_current(self.finishing);
+            return;
+        }
+        let play = wanted.and_then(|wanted| world.start(wanted, self.depth + 1));
+        let rule = self.switch.transition(self.child.unwrap_or(0), wanted.unwrap_or(0));
+        let (fade_out, fade_in, sync) = rule.map_or((0, 0, 0), |t| (t.fade_out, t.fade_in, t.sync));
+        let fade = |ms: u32| frames(ms.into());
+        self.next = Some(if sync == SYNC_EXIT_CUE && self.finish_current(true) {
+            Next { play, fade_in: fade(fade_in), fade_out: None }
+        } else {
+            let (fade_in, fade_out) = (fade(fade_in.max(SHORTEST_FADE)), fade(fade_out.max(SHORTEST_FADE)));
+            Next { play, fade_in, fade_out: Some(fade_out) }
+        });
+    }
+
+    /// Change over to it.
+    fn change(&mut self, next: Next) {
+        let old = std::mem::replace(&mut self.current, next.play.map(|play| Faded::new(play, next.fade_in)));
+        self.leaving.extend(old.map(|mut old| {
+            if let Some(fade_out) = next.fade_out {
+                old.stop(fade_out);
+            }
+            old
+        }));
+        self.child = self.wanted;
+        if self.finishing {
+            self.finish_current(true);
+        }
+    }
+
+    fn run(&mut self, world: &mut World, block: &mut Block, from: usize) -> Option<usize> {
+        self.look(world);
+        // Asked each time, as that also keeps the media, which may have minutes to wait.
+        let ready = (self.next.as_ref()).is_some_and(|next| next.play.as_ref().is_none_or(|play| play.ready(world)));
+        if let Some(next) = self.next.take_if(|next| ready && next.fade_out.is_some()) {
+            self.change(next);
+        }
+        let mut end = from;
+        self.leaving.retain_mut(|old| match old.run(world, block, from) {
+            Some(at) => {
+                end = end.max(at);
+                false
+            }
+            None => true,
+        });
+        // With nothing playing it is only over when told to end.
+        let mut over = match &mut self.current {
+            Some(current) => current.run(world, block, from),
+            None => self.finishing.then_some(from),
+        };
+        if let Some(at) = over.or(self.current.as_ref().and_then(|current| current.play.left())) {
+            if let Some(next) = self.next.take() {
+                self.change(next);
+                over = self.current.as_mut().and_then(|current| current.run(world, block, at));
+            }
+        }
+        over.filter(|_| self.leaving.is_empty()).map(|at| at.max(end))
     }
 }
 
@@ -382,6 +568,10 @@ impl List {
 
     fn run(&mut self, world: &mut World, block: &mut Block, from: usize) -> Option<usize> {
         let ended = run_all(&mut self.current, world, block, from);
+        // The next entry may be minutes away: its media has to stay until then.
+        if let Some(next) = &self.next {
+            next.ready(world);
+        }
         let overlap = self.settings.transition_mode == TRANSITION_RATE;
         let mut at = if overlap { from } else { ended? };
         let mut end = ended.unwrap_or(from);
@@ -424,29 +614,41 @@ impl List {
 
 /// What one play action started.
 struct Instance {
+    handle: Handle,
     object: u64,
     target: u32,
     delay: usize,
     paused: bool,
-    /// The gain, and how much it changes each frame until it reaches 1 or, stopping, 0.
-    gain: f32,
-    slope: f32,
-    play: Play,
+    play: Faded,
 }
 
 /// An event's action waiting for its delay.
 struct Pending {
+    handle: Handle,
     at: u64,
     object: u64,
     action: Action,
+}
+
+/// What tells one posting of an event from the others: whoever posted it keeps one, and so does everything it started.
+#[derive(Debug, Clone, Default)]
+pub struct Handle(Arc<()>);
+
+impl Handle {
+    /// Whether all the event started is over, for one who holds the only copy outside the engine.
+    pub fn is_over(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
+
+    fn is(&self, other: &Handle) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 pub struct Engine {
     world: World,
     instances: Vec<Instance>,
     pending: Vec<Pending>,
-    /// The event each object starts over once it plays nothing, and not before when.
-    repeats: HashMap<u64, (u32, u64)>,
     swept: u64,
 }
 
@@ -457,7 +659,6 @@ impl Engine {
             world: World::new(seed),
             instances: Vec::new(),
             pending: Vec::new(),
-            repeats: HashMap::new(),
             swept: 0,
         }
     }
@@ -488,6 +689,11 @@ impl Engine {
 
     /// Run an event on a game object. False when there is no such event.
     pub fn post(&mut self, event: u32, object: u64) -> bool {
+        self.post_as(&Handle::default(), event, object)
+    }
+
+    /// [`Self::post`], with the handle to know it by.
+    pub fn post_as(&mut self, handle: &Handle, event: u32, object: u64) -> bool {
         let Some(Object::Event(actions)) = self.world.objects.get(&event) else {
             log::debug!("no event {event}");
             return false;
@@ -501,22 +707,33 @@ impl Engine {
             let delay = frames(f64::from(delay) + f64::from(offset));
             // A play action's delay is kept to the frame, the others' to the block.
             if action.kind >> 8 == 0x04 {
-                self.play(&action, object, delay);
+                self.play(&action, handle, object, delay);
             } else if delay == 0 {
                 self.run(&action, object);
             } else {
-                self.pending.push(Pending { at: self.world.now + delay as u64, object, action });
+                let at = self.world.now + delay as u64;
+                self.pending.push(Pending { handle: handle.clone(), at, object, action });
             }
         }
         true
     }
 
-    /// Post `event` on the object again each time nothing plays on it any more, or stop doing so.
-    pub fn set_repeat(&mut self, object: u64, event: Option<u32>) {
-        match event {
-            Some(event) => self.repeats.insert(object, (event, self.world.now + REPEAT_WAIT)),
-            None => self.repeats.remove(&object),
-        };
+    /// Fade out what an event started, over some milliseconds.
+    pub fn stop(&mut self, handle: &Handle, fade_ms: u32) {
+        let fade = frames(fade_ms.into());
+        self.pending.retain(|p| !p.handle.is(handle));
+        self.instances.retain_mut(|i| {
+            if !i.handle.is(handle) {
+                return true;
+            }
+            i.play.stop(fade);
+            fade > 0 && i.delay == 0
+        });
+    }
+
+    /// Set a state group to a state, by their IDs.
+    pub fn set_state(&mut self, group: u32, state: u32) {
+        self.world.states.insert(group, state);
     }
 
     /// Set a game parameter by its ID.
@@ -540,7 +757,7 @@ impl Engine {
         self.world.media.insert(media, slot);
     }
 
-    fn play(&mut self, action: &Action, object: u64, delay: usize) {
+    fn play(&mut self, action: &Action, handle: &Handle, object: u64, delay: usize) {
         if self.instances.len() >= MAX_PLAYING {
             log::debug!("too much playing to start {}", action.target);
             return;
@@ -549,9 +766,8 @@ impl Engine {
             log::debug!("{} plays nothing", action.target);
             return;
         };
-        let fade = fade_frames(action);
-        let (gain, slope) = if fade == 0 { (1.0, 0.0) } else { (0.0, 1.0 / fade as f32) };
-        self.instances.push(Instance { object, target: action.target, delay, paused: false, gain, slope, play });
+        let (handle, play) = (handle.clone(), Faded::new(play, fade_frames(action)));
+        self.instances.push(Instance { handle, object, target: action.target, delay, paused: false, play });
     }
 
     /// Whether an action on `target` is meant for the instance: what it plays, or anything above that.
@@ -581,8 +797,7 @@ impl Engine {
                         if fade == 0 || i.delay > 0 {
                             return false;
                         }
-                        // One that is already stopping sooner goes on doing so.
-                        i.slope = i.slope.min(-i.gain / fade as f32);
+                        i.play.stop(fade);
                     }
                     true
                 });
@@ -622,14 +837,6 @@ impl Engine {
         for Pending { object, action, .. } in due {
             self.run(&action, object);
         }
-        let again: Vec<(u64, u32)> = (self.repeats.iter())
-            .filter(|(object, (_, from))| now >= *from && !self.is_playing(**object))
-            .map(|(object, (event, _))| (*object, *event))
-            .collect();
-        for (object, event) in again {
-            self.post(event, object);
-            self.set_repeat(object, Some(event));
-        }
 
         let count = out.len() / 2;
         let world = &mut self.world;
@@ -642,15 +849,7 @@ impl Engine {
                 return true;
             }
             let from = std::mem::take(&mut i.delay);
-            let end = (i.gain + i.slope * count as f32).clamp(0.0, 1.0);
-            let mut block = Block { out: &mut *out, fade: (i.gain, end) };
-            let over = i.play.run(world, &mut block, from).is_some();
-            i.gain = end;
-            let stopped = i.slope < 0.0 && end <= 0.0;
-            if i.slope > 0.0 && end >= 1.0 {
-                i.slope = 0.0;
-            }
-            !over && !stopped
+            i.play.run(world, &mut Block { out: &mut *out, fade: (1.0, 1.0) }, from).is_none()
         });
         for sample in out.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
@@ -678,7 +877,7 @@ fn int_range(action: &Action) -> (i32, i32) {
 mod tests {
     use super::*;
     use crate::decoder::tests::flat;
-    use crate::hirc::{Clip, Layer, ParameterCurve, Properties, Ranges, Segment, Switch, Track};
+    use crate::hirc::{Clip, Layer, ParameterCurve, PlaylistItem, Properties, Ranges, Segment, Switch, Track, Transition};
 
     const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const VALUE: i16 = 16384;
@@ -851,7 +1050,9 @@ mod tests {
         // With the media there from the start, as an entry is over before the next one's could arrive.
         let engine = |objects| {
             let mut e = engine(objects);
-            [3, 5].map(|id| supply(&mut e, MediaRef { bank: 0, id }));
+            for id in [3, 5] {
+                supply(&mut e, MediaRef { bank: 0, id });
+            }
             e
         };
         let settings = RanSeq { loops: 2, sequence: true, continuous: true, ..RanSeq::default() };
@@ -948,19 +1149,140 @@ mod tests {
         assert!(!e.is_playing(0));
     }
 
-    use crate::hirc::PlaylistItem;
+    #[test]
+    fn a_handle_knows_when_its_event_is_over() {
+        let mut objects = event(1, 0x403, 2, &[(property::DELAY, 10)]);
+        objects.extend(event(3, 0x403, 4, &[]));
+        objects.extend([sound(2, Node::default()), sound(4, node(0, &[(property::LOOP, 0)]))]);
+        let mut e = engine(objects);
+        let [once, forever, none] = [1, 3, 77].map(|event| {
+            let handle = Handle::default();
+            e.post_as(&handle, event, 0);
+            handle
+        });
+        assert!(none.is_over() && !once.is_over() && !forever.is_over());
+        left(&mut e, 1024);
+        assert!(once.is_over() && !forever.is_over());
+        e.stop(&once, 0);
+        e.stop(&forever, 20);
+        let out = left(&mut e, 1024);
+        assert!((out[480] - 0.25).abs() < 0.02 && forever.is_over());
+        // With no time to fade, and before its delay is over.
+        let again = Handle::default();
+        e.post_as(&again, 1, 0);
+        e.stop(&again, 500);
+        assert!(again.is_over());
+    }
+
+    /// Music switch 2 on state group 70: by default segment 3, which leaves its track (300 frames past its exit cue at
+    /// 6000) at half the volume, at 71 segment 4, at 72 nothing that exists.
+    fn music_switch(transition: Transition) -> Engine {
+        let ms = |frames: f64| frames * 1000.0 / f64::from(RATE);
+        let segment = |track| {
+            let markers = vec![(1, 0.0), (2, ms(6000.0))];
+            Object::Segment(Node::default(), vec![track], Segment { duration: ms(6000.0), markers })
+        };
+        let track = |parent, source: u32, volume: f32| {
+            let clip = Clip { source, duration: ms(6300.0), ..Clip::default() };
+            let source = Source { plugin: 0x2_0001, streaming: 1, id: source, file: source };
+            let node = node(parent, &[(property::VOLUME, volume.to_bits())]);
+            Object::Track(node, Track { sources: vec![source], clips: vec![clip] })
+        };
+        let tree = vec![(0, 3 << 16 | 1), (0, 3), (71, 4), (72, 99)];
+        let switch = MusicSwitch { groups: vec![(70, true)], tree, transitions: vec![transition] };
+        let mut objects = event(1, 0x403, 2, &[]);
+        objects.push((2, Object::MusicSwitch(Node::default(), switch)));
+        objects.extend([(3, segment(13)), (4, segment(14))]);
+        objects.extend([(13, track(3, 100, -6.0206)), (14, track(4, 101, 0.0))]);
+        engine(objects)
+    }
+
+    fn any_to_any(sync: u32, fade_out: u32, fade_in: u32) -> Transition {
+        let any = vec![crate::hirc::ANY_OBJECT];
+        Transition { from: any.clone(), to: any, fade_out, fade_in, sync }
+    }
 
     #[test]
-    fn repeats_until_told_not_to() {
+    fn music_changes_over_at_the_exit_cue() {
+        let mut e = music_switch(any_to_any(SYNC_EXIT_CUE, 0, 0));
+        let handle = Handle::default();
+        e.post_as(&handle, 1, 0);
+        left(&mut e, 1024);
+        e.set_state(70, 71);
+        left(&mut e, 512);
+        let out = left(&mut e, 12_000);
+        let at = |frame: usize| out[frame - 1536];
+        assert!((at(5990) - 0.25).abs() < 0.01, "{}", at(5990));
+        // The first rings on over the second's start.
+        assert!((at(6010) - 0.75).abs() < 0.01, "{}", at(6010));
+        assert!((at(6400) - 0.5).abs() < 0.01);
+        assert!(handle.is_over());
+    }
+
+    #[test]
+    fn music_stays_when_the_state_goes_back_in_time() {
+        let mut e = music_switch(any_to_any(SYNC_EXIT_CUE, 0, 0));
+        e.post(1, 0);
+        left(&mut e, 512);
+        for state in [71, 72, 0] {
+            e.set_state(70, state);
+            left(&mut e, 512);
+        }
+        let out = left(&mut e, 7000);
+        assert_eq!(runs(&out), [6300 - 2048, -(7000 - 6300 + 2048)]);
+        assert!((out[4000] - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn music_goes_silent_and_on_where_no_state_leads() {
+        let mut e = music_switch(any_to_any(0, 0, 0));
+        e.set_state(70, 72);
+        let handle = Handle::default();
+        e.post_as(&handle, 1, 0);
+        assert_eq!(runs(&left(&mut e, 2048)), [-2048]);
+        assert!(!handle.is_over());
+        for (state, level) in [(71, 0.5), (72, 0.0), (0, 0.25)] {
+            e.set_state(70, state);
+            left(&mut e, 512);
+            assert!((left(&mut e, 1024)[1000] - level).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn music_changes_over_at_once_with_fades() {
+        let mut e = music_switch(any_to_any(0, 20, 40));
+        e.post(1, 0);
+        left(&mut e, 512);
+        // It waits for the media it changes to, so that there is no gap.
+        e.set_state(70, 71);
+        assert!(left(&mut e, 512).iter().all(|v| (v - 0.25).abs() < 0.01));
+        let out = left(&mut e, 4096);
+        assert!((out[480] - 0.25).abs() < 0.02, "{}", out[480]);
+        assert!((out[1440] - 0.375).abs() < 0.02 && (out[3000] - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn media_stays_until_its_segment_starts() {
+        // Nothing asks for the second segment's media but the wait for it.
+        let minute = 60_000.0;
+        let segment = |track| {
+            let markers = vec![(1, 0.0), (2, minute)];
+            Object::Segment(Node::default(), vec![track], Segment { duration: minute, markers })
+        };
+        let track = |parent, source: u32| {
+            let clip = Clip { source, duration: 10.0, ..Clip::default() };
+            let source = Source { plugin: 0x2_0001, streaming: 1, id: source, file: source };
+            Object::Track(node(parent, &[]), Track { sources: vec![source], clips: vec![clip] })
+        };
+        let item = |segment, children| PlaylistItem { segment, children, loops: 1, ..PlaylistItem::default() };
         let mut objects = event(1, 0x403, 2, &[]);
-        objects.push(sound(2, Node::default()));
+        objects.push((2, Object::MusicPlaylist(Node::default(), vec![item(0, 2), item(3, 0), item(4, 0)])));
+        objects.extend([(3, segment(13)), (4, segment(14)), (13, track(3, 8)), (14, track(4, 9))]);
         let mut e = engine(objects);
         e.post(1, 0);
-        e.set_repeat(0, Some(1));
-        let second = RATE as usize;
-        assert_eq!(runs(&left(&mut e, second * 2)).iter().filter(|r| **r == 128).count(), 2);
-        e.set_repeat(0, None);
-        assert!(runs(&left(&mut e, second * 2)).len() <= 2);
+        left(&mut e, 59 * RATE as usize);
+        assert!(e.take_requests().is_empty());
+        assert!(e.world.media.contains_key(&MediaRef { bank: 0, id: 9 }));
     }
 
     #[test]

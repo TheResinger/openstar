@@ -25,7 +25,7 @@ draw in the window, with the keys and buttons dispatched through the input
 map's bindings; every library native the stock addons call is built, some in
 part (`docs/LUA_NATIVES_TODO.md`). The window client also targets units, casts
 from the action bar and draws spell animations and telegraphs. Not built yet:
-interacting with units, sounds in the world (the PreGame music and the UI's sounds play), character create/delete and
+interacting with units, creature, spell and voice sounds (music, ambience and the UI's sounds play), character create/delete and
 most other gameplay.
 `README.md` has the user-facing summary.
 

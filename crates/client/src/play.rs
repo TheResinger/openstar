@@ -515,6 +515,11 @@ impl WorldSession {
         self.loading
     }
 
+    /// Whether there is no server, and so no unit for the player.
+    pub fn is_offline(&self) -> bool {
+        self.offline
+    }
+
     /// Where the player stands.
     pub fn position(&self) -> [f32; 3] {
         self.position.to_array()

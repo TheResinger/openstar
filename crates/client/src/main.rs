@@ -40,6 +40,7 @@ mod video;
 mod wall_clock;
 mod world;
 mod world_input;
+mod zone_sound;
 mod scancode;
 mod telegraph;
 
@@ -508,7 +509,7 @@ impl App {
                 if changed.iter().any(|c| sound::Sound::affected_by(c)) {
                     sound.read_settings(self.lua.cvars());
                 }
-                sound.set_pregame_music(self.world.is_none());
+                sound.set_place(sound::Place::of(self.world.as_ref(), self.game.as_ref()));
             }
             // The camera and turning settings (`play::PlaySettings`).
             if changed.iter().any(|c| play::PlaySettings::affected_by(c)) {

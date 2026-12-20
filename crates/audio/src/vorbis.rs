@@ -72,10 +72,45 @@ impl Setup {
         Ok(true)
     }
 
+    /// Step over packets without decoding them, for up to `frames` frames, from where a decoding started. Returns how
+    /// many frames that were. The packet it stops at primes the overlap, as the first one does.
+    pub fn skip(&self, data: &[u8], position: &mut Position, frames: usize) -> usize {
+        if !position.window.is_empty() {
+            return 0;
+        }
+        let Some((packet, mut next)) = packet_at(data, position.at) else { return 0 };
+        let blocks = (1 << self.ident.blocksize_0, 1 << self.ident.blocksize_1);
+        let (mut long, mut skipped) = (self.is_long(packet), 0);
+        while let Some((packet, after)) = packet_at(data, next) {
+            let next_long = self.is_long(packet);
+            let then_long = packet_at(data, after).map_or(next_long, |(p, _)| self.is_long(p));
+            let gives = packet_frames(blocks, long, next_long, then_long);
+            if skipped + gives > frames {
+                break;
+            }
+            skipped += gives;
+            position.at = next;
+            position.previous_long = long;
+            (long, next) = (next_long, after);
+        }
+        skipped
+    }
+
     fn is_long(&self, packet: &[u8]) -> bool {
         let mode = packet.first().map_or(0, |b| b & 1);
         self.long_modes.get(usize::from(mode)).copied().unwrap_or(false)
     }
+}
+
+/// The frames decoding a packet gives, by the sizes of a short and a long block and whether the one before it, its own and
+/// the one after it are long: from where its window starts to rise to where it starts to fall.
+fn packet_frames((short_block, long_block): (usize, usize), before: bool, long: bool, after: bool) -> usize {
+    if !long {
+        return short_block / 2;
+    }
+    // A long window's slope beside a short block is as steep as that one's, and the rest of its side is flat.
+    let flat = (long_block - short_block) / 4;
+    long_block / 2 + if after { 0 } else { flat } - if before { 0 } else { flat }
 }
 
 /// The packet at `at` and the offset of the one after it.
@@ -251,6 +286,17 @@ fn lookup_values(entries: u32, dimensions: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packets_give_half_of_each_block_they_meet() {
+        // From the middle of the first block to the middle of the last, however the sizes change on the way.
+        let long = [true, true, false, false, true, false, true, true];
+        let gives = |w: &[bool]| packet_frames((256, 2048), w[0], w[1], w[2]);
+        let halves: usize = long.windows(2).map(|w| w.iter().map(|l| if *l { 512 } else { 64 }).sum::<usize>()).sum();
+        let last = packet_frames((256, 2048), true, true, true);
+        assert_eq!(long.windows(3).map(gives).sum::<usize>() + last, halves);
+        assert_eq!(gives(&[true, true, false]), 1024 + 448);
+    }
 
     #[test]
     fn audio_packets_get_their_header_back() {

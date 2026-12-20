@@ -1,7 +1,9 @@
 //! Play an event into a WAV file, or (with no file) on the sound device.
 //!
 //! Usage: cargo run --release -p openstar-audio --example render_event -- <Patch dir> <event name or hash> [<seconds>]
-//!        [<out.wav>]
+//!        [<out.wav>] [<second>:<state event> ...]
+//!
+//! State events (`Set_State_Zone_Mood_02`) are posted as the file gets to their second, to hear music change over.
 //!
 //! It prints how loud each second came out. Write rendered sounds outside the repository: they are game assets.
 
@@ -36,7 +38,18 @@ fn main() {
     let mut samples = vec![0.0f32; seconds * RATE as usize * 2];
     let start = std::time::Instant::now();
     let mut slowest = 0.0f32;
-    for chunk in samples.chunks_mut(512) {
+    let mut changes: Vec<(usize, u32)> = (rest.iter().skip(2))
+        .map(|s| s.split_once(':').expect("<second>:<state event>"))
+        .map(|(second, name)| (second.parse().expect("a second"), hash_name(name)))
+        .collect();
+    for (i, chunk) in samples.chunks_mut(512).enumerate() {
+        changes.retain(|(second, event)| {
+            let due = i * 256 >= second * RATE as usize;
+            if due {
+                assert!(engine.post(*event, 0), "no event {event}");
+            }
+            !due
+        });
         for media in engine.take_requests() {
             log::info!("media {} of bank {}", media.id, media.bank);
             engine.supply(media, loader.load(media));

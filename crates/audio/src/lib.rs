@@ -23,7 +23,7 @@ mod voice;
 pub mod wem;
 
 pub use codebooks::Codebooks;
-pub use engine::Engine;
+pub use engine::{Engine, Handle};
 pub use files::{AudioFiles, VfsAudioFiles};
 pub use system::AudioSystem;
 

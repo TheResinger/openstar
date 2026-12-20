@@ -363,6 +363,36 @@ pub struct MusicSwitch {
     pub groups: Vec<(u32, bool)>,
     /// The tree's nodes: key (0 for any value), then a leaf's child or an inner node's first child index and count.
     pub tree: Vec<(u32, u32)>,
+    /// How to go from one child to another. The first is for any two, the others for some.
+    pub transitions: Vec<Transition>,
+}
+
+impl MusicSwitch {
+    /// The transition from one child to another.
+    ///
+    /// **PROVISIONAL**: the last one that is for both, as the first is for any two. The client's search is not traced.
+    pub fn transition(&self, from: u32, to: u32) -> Option<&Transition> {
+        let has = |list: &[u32], id| list.iter().any(|i| *i == id || *i == ANY_OBJECT);
+        self.transitions.iter().rev().find(|t| has(&t.from, from) && has(&t.to, to))
+    }
+}
+
+/// In a [`Transition`], any object.
+pub const ANY_OBJECT: u32 = u32::MAX;
+/// [`Transition::sync`]: leave the playing segment at its exit cue.
+pub const SYNC_EXIT_CUE: u32 = 7;
+
+/// A rule for going from one piece of music to another (`FUN_140896160`). Its fades' offsets and curves, where it
+/// enters the next piece, and the segment it may play in between are not used yet.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Transition {
+    pub from: Vec<u32>,
+    pub to: Vec<u32>,
+    /// Milliseconds.
+    pub fade_out: u32,
+    pub fade_in: u32,
+    /// When the playing piece is left: 0 at once, 7 at its exit cue.
+    pub sync: u32,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -597,23 +627,26 @@ fn segment(r: &mut Reader) -> Option<Object> {
     Some(Object::Segment(node, children, Segment { duration, markers }))
 }
 
-/// `FUN_140896160`: the rules for going from one child to another, not used yet.
-fn skip_transitions(r: &mut Reader) -> Option<()> {
+/// `FUN_140896160`: the rules for going from one child to another.
+fn transitions(r: &mut Reader) -> Option<Vec<Transition>> {
     r.list(|r| {
-        r.list(Reader::u32)?;
-        r.list(Reader::u32)?;
-        r.bytes(45)?;
+        let (from, to) = (r.list(Reader::u32)?, r.list(Reader::u32)?);
+        let fade_out = r.u32()?;
+        r.bytes(8)?; // its curve and offset
+        let sync = r.u32()?;
+        r.bytes(5)?; // a cue's ID, whether what follows the exit cue plays
+        let fade_in = r.u32()?;
+        r.bytes(20)?; // its curve and offset, where the next one starts
         if r.flag()? {
-            r.bytes(30)?;
+            r.bytes(30)?; // the segment in between
         }
-        Some(())
+        Some(Transition { from, to, fade_out, fade_in, sync })
     })
-    .map(|_| ())
 }
 
 fn music_switch(r: &mut Reader) -> Option<Object> {
     let (node, _) = music_node(r)?;
-    skip_transitions(r)?;
+    let transitions = transitions(r)?;
     r.u8()?;
     let depth = r.u32()? as usize;
     let groups = (0..depth).map(|_| r.u32()).collect::<Option<Vec<_>>>()?;
@@ -627,12 +660,12 @@ fn music_switch(r: &mut Reader) -> Option<Object> {
             Some(entry)
         })
         .collect::<Option<_>>()?;
-    Some(Object::MusicSwitch(node, MusicSwitch { groups, tree }))
+    Some(Object::MusicSwitch(node, MusicSwitch { groups, tree, transitions }))
 }
 
 fn music_playlist(r: &mut Reader) -> Option<Object> {
     let (node, _) = music_node(r)?;
-    skip_transitions(r)?;
+    transitions(r)?; // between its segments, not used yet
     let items = r.list(|r| {
         let segment = r.u32()?;
         r.u32()?;
@@ -680,6 +713,16 @@ mod tests {
         let volume = &node.curves[0];
         assert_eq!((volume.parameter, volume.property, volume.curve.scaling), (3_152_543_886, 4, 2));
         assert!((1.0 + volume.curve.at(0.5) - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_last_transition_for_both_applies() {
+        let rule = |from, to, sync| Transition { from: vec![from], to: vec![to], sync, ..Transition::default() };
+        let transitions = vec![rule(ANY_OBJECT, ANY_OBJECT, 7), rule(1, 2, 0), rule(ANY_OBJECT, 3, 2)];
+        let switch = MusicSwitch { transitions, ..MusicSwitch::default() };
+        let sync = |from, to| switch.transition(from, to).map(|t| t.sync);
+        assert_eq!([sync(1, 2), sync(2, 1), sync(9, 3)], [Some(0), Some(7), Some(2)]);
+        assert_eq!(MusicSwitch::default().transition(1, 2), None);
     }
 
     #[test]

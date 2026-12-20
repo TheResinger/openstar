@@ -1,5 +1,5 @@
 ---
-title: Audio (sound banks, media, events, mixing and volumes)
+title: Audio (sound banks, media, events, mixing, volumes, and the zones' music and ambience)
 status: verified
 date: 2026-12-20
 client_functions:
@@ -50,6 +50,17 @@ client_functions:
   - FUN_1400518a0
   - FUN_1401218f0
   - FUN_1400338f0
+  - FUN_1400344d0
+  - FUN_1406139c0
+  - FUN_1400bbe10
+  - FUN_1400ba340
+  - FUN_1400ba9f0
+  - FUN_1400bb6b0
+  - FUN_1400b9e10
+  - FUN_1400b9fd0
+  - FUN_1400b9de0
+  - FUN_1400b9f30
+  - FUN_1400bbca0
 tables:
   - SoundEvent.tbl
   - SoundContext.tbl
@@ -57,6 +68,8 @@ tables:
   - SoundParameter.tbl
   - SoundZoneKit.tbl
   - SoundMusicSet.tbl
+  - SoundStates.tbl
+  - WorldZone.tbl
 ---
 
 # Audio
@@ -178,7 +191,7 @@ grid and tempo, list of 24-byte stingers. Times are `f64` milliseconds.
 | Segment (`FUN_140892390`) | duration; list of markers: `u32` ID, position, `u32` name size, the name. The first is the **entry cue**, the last the **exit cue** |
 | Playlist (`FUN_140893020`) | transitions; list of items: `u32` segment, `u32` item ID, `u32` children, `u32` kind, `u16` loops (0 = for ever), `u32` weight, `u16` avoid repeats, `u8` weighted, `u8` shuffle |
 | Switch (`FUN_1408939d0`) | transitions; `u8`; `u32` depth, that many `u32` groups, then that many `u8` (1 = states); `u32` size and `u8` mode of a tree of 12-byte entries: `u32` key, then a leaf's child or the `u16` index and `u16` count of the entries below; weight and probability |
-| *transitions* (`FUN_140896160`) | list of: two lists of `u32`, 45 bytes, `u8` has a segment, 30 bytes if set |
+| *transitions* (`FUN_140896160`) | list of: list of `u32` from, list of `u32` to (0xFFFFFFFF: any); leaving: `u32` fade ms, `u32` curve, `i32` offset, `u32` sync, `u32` cue, `u8` play what is after the exit cue; entering: `u32` fade ms, `u32` curve, `i32` offset, 12 bytes of where it starts; `u8` has a segment, 30 bytes if set |
 
 A track (`FUN_1408947c0`, type 11) is: list of sources; list of clips (`u32` sub-track, `u32` source, play at, begin trim,
 end trim, duration); `u32` sub-tracks if there are clips; list of automations (8 bytes, `u32` points, 12 bytes
@@ -190,7 +203,13 @@ each); node; 8 bytes.
   children in order, 1 the next one each round, 2 all at random, 3 a random one each round: **PROVISIONAL**, though
   only 2 and 3 shuffle in the data.
 - The next segment's entry cue falls on this one's exit cue, and what is after the exit cue rings on. Playing what
-  comes before an entry cue, and the transitions' fades, are not done.
+  comes before an entry cue is not done.
+- A music switch **goes on following** its groups while it plays. When their values lead to another child it changes over
+  by the transition from the one to the other. Sync 7, the most common, waits for the exit cue of the segment playing; 0
+  changes at once, with the fades given (2 to 4 s between combat and calm). **PROVISIONAL**: the last transition in the
+  list that is for both applies, as the first is for any two and the more special ones follow; sync 2 to 5 (a grid, a
+  bar, a beat, a cue) are made at once; segments in between and the fades' offsets and curves are left out; values
+  that lead nowhere give silence until they lead somewhere.
 
 ## 4. Actions (`FUN_140855e70`, made by `FUN_1408557d0`)
 
@@ -259,13 +278,13 @@ ranges are drawn once, when a sound starts.
 **PROVISIONAL**, not traced: mono goes to both sides at equal power (-3 dB); surround channels are folded down to
 stereo.
 
-Not done: effects, filters, ducking, voice limits and priorities, positions and attenuation, interactive music
-transitions, switching what plays when a switch changes.
+Not done: effects, filters, ducking, voice limits and priorities, positions and attenuation, and (but for music, §3.3)
+switching what plays when a switch changes.
 
 ## 7. What the client plays
 
 `SoundContext.tbl` maps a fixed number the code uses to a row: `type` 1 a `SoundEvent`, 2 a `SoundParameter`, 6 a
-`SoundZoneKit` (`FUN_1400518a0`), each in `eventId`. Type 3 (`FUN_140051cc0`) sets a switch or a state: not traced.
+`SoundZoneKit` (`FUN_1400518a0`), 3 a `SoundStates` row to set (`FUN_140051cc0`, §7.5), each in `eventId`.
 
 ### 7.1 Volumes (`FUN_140051000`, `FUN_1400516c0` and the functions after it)
 
@@ -288,12 +307,103 @@ How `sound.mute` and `sound.playInBackground` silence the client is not traced. 
 `Sound.Play(id)` (`FUN_1401218f0`) looks `id` up in `SoundUIContext.tbl` and posts the `hash` of its `soundEventId`'s
 `SoundEvent` row.
 
-### 7.3 Music
+### 7.3 Zone kits
 
-The PreGame screens use `SoundContext` 8 (`FUN_1400338f0`), zone kit 619. Its `soundEventIdMusicMood` is
-`Set_State_Zone_Mood_01`, and its `soundMusicSetId` 172 starts with `Play_WildStar_Main_Theme` (3968030176) and stops
-with `Stop_All_Ambience_4s_Fade` (1510913797). The theme is one segment of three streamed tracks, 182 seconds long,
-with nothing in the banks to repeat it. Ours starts it over when it ends: **PROVISIONAL**, as `restartDelayMin`,
-`restartDelayMax` and `flags` (all 0 here) are not traced.
+A `SoundZoneKit.tbl` row says what music and ambience a place has. Every world frame `FUN_1406139c0` (called by
+`FUN_1403e85d0`) fills an array of **layers**, each with one kit or none:
 
-In the world, zones name their kit: `SoundZoneKit.worldZoneId`, with music, day and night ambience and reverb. Not done.
+| Layer | Kit |
+|---|---|
+| 0 | the zone's: from the player's zone (`world + 0x74ec`) up `WorldZone.parentZoneId`, the first `soundZoneKitId` that is not 0 |
+| 1 | housing music (`world + 0x79e8`) |
+| 2 | a client event's (`world + 0x79ec`, `ClientEvent` action type 4) |
+| 4 | the player's path's (`world + 0x79f0`: a soldier holdout's wave) |
+| 5 | `SoundContext` 0x61 (kit 700) while the player is dead (`unit + 0x250`) or gone |
+| 6 and up | visual effects' (`world + 0x7a18`) and others |
+
+With no controlled unit all layers are empty, which is silence. The PreGame screens put `SoundContext` 8 (kit 619) in
+layer 0 (`FUN_1400338f0`) and the loading screen after them `SoundContext` 9 (kit 840, `FUN_1400344d0`). Both kits have
+music set 172, so the theme plays on into the loading screen and only its mood changes. Later loading screens leave the
+layers as they are, unless a script says otherwise with `SetMusic` (`0x140040ce0`, `FUN_14003dea0`).
+
+**Inheriting** (`FUN_1400bbe10`, `FUN_1400ba340`) `[code]`. `inheritFlags` has two bits for each field: 0 takes the parent
+kit's field, set or not, 2 leaves it not set, and 1 or 3 takes the row's own value.
+
+| Shift | Field | Shift | Field |
+|---|---|---|---|
+| 0 | the music set: all of it | 12 | ambience stop event |
+| 2 | intro | 14 | ambience pre-stop override |
+| 4 | `introReplayWait` | 16 | `environmentDry` |
+| 6 | music mood | 18, 20 | environments 00 and 01, each with its wet level |
+| 8, 10 | ambience by day, at night | 22 | ambience under water |
+
+The parent is `soundZoneKitIdParent` if that is above 0, which no row has. Otherwise, if the kit's zone (`worldZoneId`)
+names the kit back, it is the kit of the nearest zone above that one which has one, if that kit names its zone back too.
+
+**Merging** (`FUN_1400ba9f0`) `[code]`. Each field is that of the highest layer whose kit has it set, else 0 (the dry
+level 1).
+
+Ours has layers 0 and 5 and not the environments: **PROVISIONAL**.
+
+### 7.4 Music (`FUN_1400bb6b0`)
+
+`SoundMusicSet.tbl` has the start and the stop event, `restartDelayMin` / `restartDelayMax` in seconds (made positive and
+put in order) and `flags`. Music and ambience each have a game object, and one event kept playing on it.
+
+- Music changes when the **start event** does. Two kits with the same one go on with it, whatever else differs.
+- What plays is stopped by the stop event of the set that started it, or with none by fading its start event out over
+  500 ms (`FUN_1400b9e10`). Then the mood event is posted, then the start event (`FUN_1400b9fd0`).
+- A **mood** that changes is posted at once if something plays (`FUN_1400b9f30`). The mood events set a state group
+  (3536986515) that some music switches go by.
+- An **intro** is played first when it changes or the music starts over, unless `introReplayWait` seconds have not passed
+  since it was last over. The music follows when it ends. A new set waits for a playing intro to end, unless its flag
+  bit 0 is set and it has another intro.
+- Music that **ends** starts over after a time drawn between the two delays at each start: at once with 0, as the login
+  theme does. That the event is over is told by Wwise's callback (`FUN_1400b9de0`).
+
+The login theme (`Play_WildStar_Main_Theme`, 3968030176) is one segment of three streamed tracks, 182 seconds long.
+`Stop_All_Ambience_4s_Fade` (1510913797) stops it and most zones' music and ambience.
+
+In the data 355 events are zone music: 181 play a playlist, 94 a segment, 73 a music switch (53 of them by combat and
+difficulty, 14 by mood) and 13 a sound `[table]`. 14 of 3436 zones end up with a start event that `SoundEvent.tbl` does
+not have, and are silent.
+
+### 7.5 Ambience and states
+
+**Ambience** (`FUN_1400bbca0`) is one event: the kit's under water if the camera is, else at night its night one, else its
+day one, with nothing in its place where that is 0. It changes when the event does. The new kit's pre-stop override stops
+the one before if it has one, else that one's own stop event, else a 500 ms fade. If it ends it starts over, 5 s
+after it last started at the soonest.
+
+It is **night** outside 20000 to 75600 seconds of the world's time of day (05:33 to 21:00), which 0x0845
+([ServerTimeOfDay](../protocol/0x0845-ServerTimeOfDay.md)) sets. Ours takes it as day before that message, and does not
+know when the camera is under water: **PROVISIONAL**.
+
+`FUN_1406139c0` also sets two **state groups** each frame:
+
+| Group | State | When |
+|---|---|---|
+| 3782024871, combat | 3189526517 | the player is in combat (`unit + 0x2ac`) |
+| | 1133636385 | not |
+| 1687897867, difficulty (`world + 0x7a10`) | 3610904181 | 1, 2 |
+| | 3137241669 | 3, 4 |
+| | 3741794601 | 5, 6 |
+| | 2785888208 | 7, 8 |
+| | 1220746149 | 9 |
+| | 1820468361 | anything else, and out of combat |
+
+The difficulty is the greatest level differential of the fight `[code]`. For each unit of kind 0, 13, 24 or 25 that is in
+combat and targets the player or the unit they control, `FUN_140472f70` looks up the `LevelDifferentialAttribute.tbl` row
+for the creature's level less the player's (1 for -4 and below, 5 for the same level, 9 for +4 and above) and raises
+`world + 0x7a10` to it. `FUN_1406139c0` puts that back to 10 while the controlled unit (`world + 0x6490`) is out of combat.
+
+So **most fights have no combat music** `[table]`. Of the 59 music switches that go by combat, 50 leave the calm music only
+from 7 on, against a creature two levels or more above the player; in between, and with no difficulty, their tree names the
+calm playlist for the player in combat too. 2 do from 5 on, 1 from 3 on, and 6 in any fight.
+
+`SoundCombatLoop.tbl`, which `FUN_14062d5c0` plays while two or more such creatures fight the player, is no music: its one
+row is the buzzing of three insect creatures `[table]`. Ours does not play it yet.
+
+A `SoundContext` of type 3 names a
+`SoundStates.tbl` row, whose `soundGroupHash` is set to its `nameHash`; 0x56 and 0x57 post an event as the camera goes
+under water and comes out.

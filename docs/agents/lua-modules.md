@@ -31,7 +31,7 @@ The `Unit` class works over a `Units` store. The server's unit, spell and abilit
 the Apollo events they raise are queued by `Units::apply` and fired by `LuaRuntime::fire_unit_events`.
 
 - `unit`, `unit_stats`: the `Unit` class and the `Units` store, with `Unit:GetBasicStats` in `unit`.
-- `unit_sync`, `cast`, `ability`, `combat_state`: keep the store in step with the messages: casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns.
+- `unit_sync`, `cast`, `ability`, `combat_state`: keep the store in step with the messages: casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns, how hard the fight is for the music (`combat_difficulty`).
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
 - `ui_event`, `combat_log`: the Apollo events those messages raise (`CombatLog*`, `DamageOrHealingDone`, `SpellCastFailed`, buff and CC events).
 - `death`: the local player's death state and its resurrect requests.
@@ -137,7 +137,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `user_text`: `GameLib.GetTextTypeMaxLength` and `GameLib.IsTextValid`.
 - `vehicle`: Riders, vehicle seats, `GameLib.GetPlayerTaxiUnit` / `GetPlayerMountUnit` / `GetPlayerVehicleUnit` / `GetPlayerGenericVehicleUnit`, `Unit:IsMounted` and `Unit:IsInVehicle`.
 - `wall_clock`: `GameLib.GetLocalTime` / `GetServerTime` over a host `WallClock` and 0x0117's server time offset and the `Time` object.
-- `world_state`: 0x00F1's world settings, 0x025E's realm PvP flag (`GameLib.IsPvpServer`), 0x01B2's prime levels (`GameLib.GetPrimeLevelAchieved` / `GetPrimeLevelsAchieved`), the instance portal dialog from 0x0164 with `SetInstanceSettings`, `ResetSingleInstance` and `OnClosedInstanceSettings` (0x0163 / 0x0153 / 0x00D2) and the reset results from 0x0155 / 0x0154, the current world's `GetWorldMaxPrimeLevel` and `GetWorldHeroismMenaceLevel`, the pending-removal warning, the nav point flag and the city directions of `CityDirection.tbl` with `MarkCityDirection`, and `OpenFortunes` with no Fortunes screen.
+- `world_state`: 0x00F1's world settings, 0x0845's time of day (`Units::time_of_day`, `GameLib.GetWorldTimeOfDay`), 0x025E's realm PvP flag (`GameLib.IsPvpServer`), 0x01B2's prime levels (`GameLib.GetPrimeLevelAchieved` / `GetPrimeLevelsAchieved`), the instance portal dialog from 0x0164 with `SetInstanceSettings`, `ResetSingleInstance` and `OnClosedInstanceSettings` (0x0163 / 0x0153 / 0x00D2) and the reset results from 0x0155 / 0x0154, the current world's `GetWorldMaxPrimeLevel` and `GetWorldHeroismMenaceLevel`, the pending-removal warning, the nav point flag and the city directions of `CityDirection.tbl` with `MarkCityDirection`, and `OpenFortunes` with no Fortunes screen.
 - `xp`: The player's XP, rest XP and Elder Points and the `GetXp` globals.
 - `zone_completion`: The zone completion manager's per-zone counters, `GameLib.GetWorldCompletionPercent` and `GameLib.GetZoneCompletion`.
 - `zone`: The player's zone, `GetCurrentZoneName`, `GameLib.GetCurrentZoneId`, `GameLib.GetCurrentZonePvpRules`, `GameLib.GetPvpFlagInfo` and its unflag countdown, `GameLib.TogglePvpFlags`, and `SubZoneChanged`.

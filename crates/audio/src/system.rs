@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::bank::Bank;
 use crate::codebooks::Codebooks;
 use crate::decoder::Media;
-use crate::engine::{Engine, MediaRef, RATE};
+use crate::engine::{Engine, Handle, MediaRef, RATE};
 use crate::files::AudioFiles;
 use crate::hash_name;
 use crate::output::{Output, Resampler};
@@ -31,8 +31,9 @@ const KEPT_BANKS: usize = 4;
 enum Command {
     Loaded(Box<Engine>),
     Supply(MediaRef, Option<Media>),
-    Post(u32, u64),
-    Repeat(u64, Option<u32>),
+    Post(Handle, u32, u64),
+    Stop(Handle, u32),
+    State(u32, u32),
     Parameter(u32, f32),
     Silence(bool),
     Quit,
@@ -70,14 +71,21 @@ impl AudioSystem {
         let _ = self.commands.send(command);
     }
 
-    /// Run an event (its name's hash) on a game object.
-    pub fn post(&self, event: u32, object: u64) {
-        self.send(Command::Post(event, object));
+    /// Run an event (its name's hash) on a game object. The handle tells when all it started is over.
+    pub fn post(&self, event: u32, object: u64) -> Handle {
+        let handle = Handle::default();
+        self.send(Command::Post(handle.clone(), event, object));
+        handle
     }
 
-    /// Post an event on the object again whenever nothing plays on it any more, or stop doing so.
-    pub fn set_repeat(&self, object: u64, event: Option<u32>) {
-        self.send(Command::Repeat(object, event));
+    /// Fade out what an event started, over some milliseconds.
+    pub fn stop(&self, handle: &Handle, fade_ms: u32) {
+        self.send(Command::Stop(handle.clone(), fade_ms));
+    }
+
+    /// Set a state group to a state, by their IDs.
+    pub fn set_state(&self, group: u32, state: u32) {
+        self.send(Command::State(group, state));
     }
 
     /// Set a game parameter by its ID.
@@ -201,10 +209,11 @@ impl Mixer {
             }
             (command, None) => self.early.push(command),
             (Command::Supply(media, bytes), Some(engine)) => engine.supply(media, bytes),
-            (Command::Post(event, object), Some(engine)) => {
-                engine.post(event, object);
+            (Command::Post(handle, event, object), Some(engine)) => {
+                engine.post_as(&handle, event, object);
             }
-            (Command::Repeat(object, event), Some(engine)) => engine.set_repeat(object, event),
+            (Command::Stop(handle, fade), Some(engine)) => engine.stop(&handle, fade),
+            (Command::State(group, state), Some(engine)) => engine.set_state(group, state),
             (Command::Parameter(id, value), Some(engine)) => engine.set_parameter(id, value),
         }
         true

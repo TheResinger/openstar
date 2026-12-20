@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 866 of 1006 library natives built; 730 of the 730 the stock addons name.
+**Coverage:** 867 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -611,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (209/241 built)
+### GameLib  (210/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -656,7 +656,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetGameTime` | `FUN_1406f74f0` | 24 | ChatLog, FloatText, LootNotificationWindow, MiniMap, NCCB |
 | [x] | `GetLocalTime` | `FUN_1406f7920` | 2 | ChatLog, MiniMap |
 | [x] | `GetServerTime` | `FUN_1406f78b0` | 3 | ChatLog, MiniMap |
-| [ ] | `GetWorldTimeOfDay` | `FUN_1406f8540` |  |  |
+| [x] | `GetWorldTimeOfDay` | `FUN_1406f8540` |  |  |
 | [x] | `GetTickCount` | `FUN_1406f79b0` | 7 | GalacticArchive, Mail, Nameplates |
 | [x] | `GetPlayerCurrency` | `FUN_1406f7b60` | 91 | AbilityAMPs, AbilityVendor, CharacterCustomization, Costumes, Crafting, CraftingGrid, +17 |
 | [x] | `GetMoneyTradeLimit` | `FUN_1406f7d60` | 5 | GuildBank, Mail, Trading |

@@ -138,11 +138,20 @@ impl Decoder {
         }
     }
 
-    /// Skip the next `frames` frames.
+    /// Skip the next `frames` frames. At the start of a playthrough that takes next to no time, however many.
     pub fn skip(&mut self, frames: u64) {
         let frames = frames.min(self.total - self.done);
-        self.done += frames;
+        let data = &self.media.bytes()[self.wem.data.clone()];
         self.skip += frames as usize;
+        self.skip -= match &mut self.state {
+            State::Adpcm { at } => {
+                let blocks = self.skip / adpcm::BLOCK_FRAMES;
+                *at += blocks * usize::from(self.wem.block_align);
+                blocks * adpcm::BLOCK_FRAMES
+            }
+            State::Vorbis { setup, position, .. } => setup.skip(data, position, self.skip),
+        };
+        self.done += frames;
     }
 }
 
