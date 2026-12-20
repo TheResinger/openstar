@@ -38,10 +38,12 @@ use std::time::Instant;
 
 mod actions;
 mod telegraphs;
+mod upload;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
-pub use world_view::{PickShape, UnitDraw};
+pub use world_view::{terrain_vertices, PickShape, TerrainVertices, UnitDraw};
+pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
 
@@ -1397,7 +1399,11 @@ impl Scene {
         let mut sky_light = [dark; 2];
         for (i, b) in Backdrop::ALL.into_iter().enumerate() {
             match backdrop::sky_path(fs, b.sky_id()) {
-                Some(path) => match load_sky_meshes(fs, &path, &|m, r, t, b, pose| upload(m, r, t, b, pose, LayeredMaterials::All)) {
+                Some(path) => match load_sky_meshes(
+                    &|p| Ok(std::borrow::Cow::Owned(fs.read(p)?)),
+                    &path,
+                    &|m, r, t, b, pose| upload(m, r, t, b, pose, LayeredMaterials::All),
+                ) {
                     Ok((meshes, light)) => {
                         // The dome goes first: everything else draws over it.
                         match build_dome_mesh(device, allocator, &shared) {
@@ -1903,6 +1909,7 @@ impl Scene {
         self.slot = slot;
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         if let Some(w) = &mut self.world {
+            w.free_retired_meshes(&self.device, &self.allocator);
             w.update(elapsed_ms, slot);
             self.update_character(elapsed_ms);
             return;
@@ -2395,6 +2402,7 @@ fn set_viewport(device: &ash::Device, cb: vk::CommandBuffer, extent: vk::Extent2
 
 impl Drop for Scene {
     fn drop(&mut self) {
+        upload::wait_idle(&self.device, self.queue);
         unsafe {
             let _ = self.device.device_wait_idle();
             self.leave_world();
@@ -2827,12 +2835,12 @@ type SkyMeshes = (Vec<(Mesh, Option<PropAnimator>)>, ModelLighting);
 /// to load are skipped. Skinned sky models come back with the animator that
 /// loops their sequence. Also returns the SH the sky lights models with at the
 /// scene's time of day.
-fn load_sky_meshes(
-    fs: &FileSystem,
+fn load_sky_meshes<'a>(
+    read: &dyn Fn(&str) -> Result<std::borrow::Cow<'a, [u8]>>,
     path: &str,
     upload: &SkyUpload,
 ) -> Result<SkyMeshes> {
-    let bytes = fs.read(path)?;
+    let bytes = read(path)?;
     let sky = Sky::parse(&bytes)?;
     let light = sky.model_lighting(backdrop::SCENE_TIME_OF_DAY);
 
@@ -2848,7 +2856,7 @@ fn load_sky_meshes(
         if hidden.iter().any(|h| lower.contains(h.as_str())) {
             continue;
         }
-        let model = match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| {
+        let model = match read(&qualified).and_then(|b| {
             Model::parse(&b).map_err(anyhow::Error::from)
         }) {
             Ok(m) => m,
@@ -3917,7 +3925,21 @@ pub(crate) fn upload_buffer(
     usage: vk::BufferUsageFlags,
     name: &str,
 ) -> Result<GpuBuffer> {
-    let size = data.len().max(4) as vk::DeviceSize;
+    let buffer = host_buffer(device, allocator, data.len(), usage, name)?;
+    let slice = buffer.allocation.as_ref().and_then(|a| a.mapped_slice()).expect("host-visible");
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), slice.as_ptr() as *mut u8, data.len()) };
+    Ok(buffer)
+}
+
+/// Create a host-visible, mapped buffer of `len` bytes (at least 4).
+pub(crate) fn host_buffer(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    len: usize,
+    usage: vk::BufferUsageFlags,
+    name: &str,
+) -> Result<GpuBuffer> {
+    let size = len.max(4) as vk::DeviceSize;
     let buffer = unsafe {
         device.create_buffer(
             &vk::BufferCreateInfo::default()
@@ -3942,10 +3964,9 @@ pub(crate) fn upload_buffer(
     unsafe {
         device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset())?;
     }
-    if let Some(slice) = allocation.mapped_slice() {
-        let dst = slice.as_ptr() as *mut u8;
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len()) };
-    } else {
+    if allocation.mapped_slice().is_none() {
+        unsafe { device.destroy_buffer(buffer, None) };
+        let _ = allocator.lock().unwrap().free(allocation);
         return Err(anyhow!("{name}: allocation not host-visible"));
     }
     Ok(GpuBuffer {
@@ -4259,7 +4280,7 @@ fn is_placeholder_texture(path: &str) -> bool {
 
 /// Turn an archive-relative asset path (`Art\...\Foo.tex`, backslashes, no
 /// prefix) into a VFS-qualified path (`ClientData://Art/.../Foo.tex`).
-fn qualify_path(path: &str) -> String {
+pub(crate) fn qualify_path(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     // Already qualified (e.g. a costume texture override that carries its own
     // archive prefix) — leave it as-is rather than double-prefixing.
@@ -4293,7 +4314,7 @@ impl GpuImage {
     fn upload_rgba_mips(
         device: &ash::Device,
         allocator: &Arc<Mutex<Allocator>>,
-        queue: vk::Queue,
+        _queue: vk::Queue,
         command_pool: vk::CommandPool,
         width: u32,
         height: u32,
@@ -4337,25 +4358,8 @@ impl GpuImage {
             .map_err(|e| anyhow!("allocate image {name}: {e}"))?;
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
 
-        let staging = upload_buffer(
-            device, allocator, &levels.concat(), vk::BufferUsageFlags::TRANSFER_SRC, "scene.staging",
-        )?;
-
-        let cb = unsafe {
-            device.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(command_pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )?[0]
-        };
-        unsafe {
-            device.begin_command_buffer(
-                cb,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
-
+        // Recorded into this frame's upload batch, which the renderer submits before the frame (`upload`).
+        upload::record(device, allocator, command_pool, levels, |cb, staging_buffer| unsafe {
             let range = vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
@@ -4393,7 +4397,7 @@ impl GpuImage {
                 })
                 .collect();
             device.cmd_copy_buffer_to_image(
-                cb, staging.buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions,
+                cb, staging_buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions,
             );
 
             texture_barrier(
@@ -4402,19 +4406,7 @@ impl GpuImage {
                 vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ,
                 vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER,
             );
-
-            device.end_command_buffer(cb)?;
-            let cbs = [cb];
-            let submit = vk::SubmitInfo::default().command_buffers(&cbs);
-            device.queue_submit(queue, &[submit], vk::Fence::null())?;
-            device.queue_wait_idle(queue)?;
-            device.free_command_buffers(command_pool, &[cb]);
-        }
-
-        unsafe { device.destroy_buffer(staging.buffer, None) };
-        if let Some(a) = staging.allocation {
-            let _ = allocator.lock().unwrap().free(a);
-        }
+        })?;
 
         let view = unsafe {
             device.create_image_view(

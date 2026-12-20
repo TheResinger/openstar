@@ -447,7 +447,8 @@ impl App {
             let _t = frame_profile::span("world tick");
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
-                game.tick(session.position());
+                // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
+                game.tick(session.position(), session.player_zone());
                 // The unit under the cursor and the context the bindings are looked up with this frame.
                 if let Some(window) = self.window.as_ref() {
                     let size = window.inner_size();

@@ -603,7 +603,8 @@ impl GameState {
 
     /// Each frame in the world: the clock, and the player's position and the zone under it (FUN_14053a990 compares
     /// the unit's zone with the world's every frame, `SubZoneChanged`).
-    pub fn tick(&mut self, position: [f32; 3]) {
+    /// `zone`: the zone under the player when the caller has its tile loaded; otherwise it is read here.
+    pub fn tick(&mut self, position: [f32; 3], zone: Option<u32>) {
         let now = self.started.elapsed().as_millis() as u32;
         self.units.set_clock(now);
         // GameLib.GetFrameRate: the frames of the last second or so, refreshed once a second.
@@ -615,7 +616,9 @@ impl GameState {
             self.fps_window = (now, 0);
         }
         self.units.set_player_position(position);
-        if let Some(zones) = &mut self.zones {
+        if let Some(zone) = zone {
+            self.units.set_player_zone(zone);
+        } else if let Some(zones) = &mut self.zones {
             self.units.set_player_zone(zones.zone(self.info.world_id.get(), position[0], position[2]));
         }
     }

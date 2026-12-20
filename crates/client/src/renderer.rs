@@ -378,8 +378,9 @@ impl GfxContext {
     }
 
     /// The scene once the last submitted frame has finished on the GPU, for
-    /// changes that free or replace what it may be drawing (world tiles leaving,
-    /// a new sky, entering or leaving a world).
+    /// changes that free or replace what it may be drawing at once (entering or
+    /// leaving a world). World tiles leaving and a new sky need no wait: the
+    /// scene retires their meshes until no frame in flight draws them.
     pub fn scene_idle(&mut self) -> Option<&mut Scene> {
         self.scene_idle_if(|_| true)
     }
@@ -398,6 +399,8 @@ impl GfxContext {
     /// resources can be freed. Just the in-flight fences `render` waits on
     /// anyway (waiting does not reset them, so `render`'s own waits still pass).
     fn wait_frame_idle(&self) {
+        let _s = crate::frame_profile::span("gpu idle wait");
+        crate::scene::wait_uploads(&self.device, self.queue);
         unsafe {
             let _ = self.device.wait_for_fences(&self.in_flight, true, u64::MAX);
         }
@@ -809,6 +812,8 @@ impl GfxContext {
                 .wait_dst_stage_mask(&wait_stages)
                 .command_buffers(&cbs)
                 .signal_semaphores(&signal_sems);
+            // The textures uploaded since the last frame, ahead of the frame that may draw them.
+            crate::scene::submit_uploads(&self.device, self.queue)?;
             self.device.queue_submit(self.queue, &[submit], fence)?;
             self.slot = (slot + 1) % FRAMES_IN_FLIGHT;
 
@@ -871,6 +876,7 @@ impl Drop for GfxContext {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            crate::scene::shutdown_uploads(&self.device);
             // Release GPU memory owners BEFORE destroying the device: the scene
             // and egui renderer return their allocations to the allocator, then
             // the allocator frees device memory.

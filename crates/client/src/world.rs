@@ -103,7 +103,8 @@ impl WorldDef {
     }
 }
 
-/// The terrain's `WorldZone.tbl` id under a moving point, for a session that streams no tiles (headless).
+/// The terrain's `WorldZone.tbl` id under a moving point, for a session that streams no tiles (headless), or
+/// before the tile under the player has streamed in.
 /// It keeps the tile last read and loads the next one only when the point crosses into it. The client
 /// reads the zone the same way, from the cell under the unit (`openstar_lua::zone`, `Area::zone_at`).
 pub struct ZoneProbe {
@@ -347,6 +348,8 @@ pub struct LoadedTile {
     /// has no file for this tile (open sea, outside the map).
     pub area: Arc<Area>,
     pub terrain: TerrainMesh,
+    /// `terrain`'s vertices laid out for the scene, off the render thread.
+    pub gpu_vertices: crate::scene::TerrainVertices,
     pub maps: TileMaps,
     /// The ground layers its cells name, decoded (shared across tiles).
     pub layers: Vec<Arc<GroundLayer>>,
@@ -502,6 +505,80 @@ impl DecodedTextures {
     /// The keys ([`texture_key`]) of the textures decoded.
     pub fn keys(&self) -> impl Iterator<Item = &String> {
         self.by_path.keys()
+    }
+
+    /// Decode every texture `models` name, plus the flat normal map, sharing nothing with the streamer: for
+    /// meshes that do not keep their textures in the world's cache, such as the sky's.
+    fn decode_all(fs: Arc<FileSystem>, models: &[Model]) -> DecodedTextures {
+        let mut by_path = HashMap::new();
+        let paths = models
+            .iter()
+            .flat_map(|m| m.textures.iter().map(|t| t.path.as_str()))
+            .chain(std::iter::once(r"Art\Dev\BLANK_Normal.tex"));
+        for path in paths.filter(|p| !p.is_empty()) {
+            let key = texture_key(path);
+            if by_path.contains_key(&key) {
+                continue;
+            }
+            if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| {
+                openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
+            }) {
+                by_path.insert(key, Arc::new(tex));
+            }
+        }
+        DecodedTextures { fs, by_path }
+    }
+}
+
+/// A `WorldSky` read and its textures decoded off the render thread ([`PreparedSky::load`]): the `.sky`, the
+/// models it names and their textures, which the scene uploads without touching the archives. Anything not
+/// read ahead falls back to the archives.
+pub struct PreparedSky {
+    pub id: u32,
+    /// The `.sky`'s path from `WorldSky.tbl`; `None` when the row is missing.
+    pub path: Option<String>,
+    files: HashMap<String, Vec<u8>>,
+    textures: DecodedTextures,
+}
+
+impl PreparedSky {
+    pub fn load(fs: Arc<FileSystem>, id: u32) -> PreparedSky {
+        let path = backdrop::sky_path(&fs, id);
+        let mut files = HashMap::new();
+        let mut models = Vec::new();
+        if let Some(bytes) = path.as_deref().and_then(|p| fs.read(p).ok()) {
+            if let Ok(sky) = openstar_vfs::sky::Sky::parse(&bytes) {
+                for sm in &sky.models {
+                    let qualified = crate::scene::qualify_path(&sm.path);
+                    if files.contains_key(&qualified) {
+                        continue;
+                    }
+                    if let Ok(b) = fs.read(&qualified) {
+                        if let Ok(m) = Model::parse(&b) {
+                            models.push(m);
+                        }
+                        files.insert(qualified, b);
+                    }
+                }
+            }
+            files.insert(path.clone().unwrap_or_default(), bytes);
+        }
+        let textures = DecodedTextures::decode_all(fs, &models);
+        PreparedSky { id, path, files, textures }
+    }
+
+    /// A file by its qualified path, read ahead or from the archives.
+    pub fn read(&self, path: &str) -> anyhow::Result<Cow<'_, [u8]>> {
+        match self.files.get(path) {
+            Some(b) => Ok(Cow::Borrowed(b)),
+            None => Ok(Cow::Owned(self.textures.fs.read(path)?)),
+        }
+    }
+}
+
+impl TextureSource for PreparedSky {
+    fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Texture>> {
+        self.textures.texture(path)
     }
 }
 
@@ -728,7 +805,8 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     shared.queue.lock().unwrap().models.extend(jobs);
                     shared.wake.notify_all();
                 }
-                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, maps, layers })
+                let gpu_vertices = crate::scene::terrain_vertices(&terrain);
+                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, gpu_vertices, maps, layers })
             }
             Job::Model(ModelJob { key, path, mesh_keys }) => {
                 let start = std::time::Instant::now();
