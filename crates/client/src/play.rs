@@ -422,7 +422,10 @@ impl WorldSession {
         view_distance: f32,
     ) -> WorldSession {
         let position = Vec3::from_array(position);
-        let streamer = Streamer::new(fs.clone(), def.asset_path.clone());
+        let mut streamer = Streamer::new(fs.clone(), def.asset_path.clone());
+        // Ask for the spawn's tiles now, not at the first tick: the workers read them (and the models they place)
+        // while the main thread is still building the game state and loading the in-game addons.
+        streamer.update(position.x, position.z, view_distance);
         let loading_screen = loading_screen(&fs, def.loading_screen());
         let fs_for_tables = fs.clone();
         let now = Instant::now();
@@ -874,6 +877,9 @@ impl WorldSession {
             let t = Instant::now();
             if let Some(scene) = gfx.scene_mut() {
                 scene.world_add_model(&m);
+                // What the scene now holds need not be decoded for later models.
+                let held = m.textures.keys().filter(|k| scene.world_has_texture(k)).cloned();
+                self.streamer.mark_uploaded(held.collect::<Vec<_>>());
             }
             log::debug!("world: uploaded {} in {:.1?}", m.path, t.elapsed());
             self.models_uploaded += 1;

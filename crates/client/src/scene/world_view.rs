@@ -588,6 +588,11 @@ impl Scene {
         self.world.as_ref()?.model_shapes.get(key).cloned()
     }
 
+    /// Whether the world holds the texture under `key` ([`world::texture_key`]) uploaded; it keeps it until it leaves.
+    pub fn world_has_texture(&self, key: &str) -> bool {
+        self.world.as_ref().is_some_and(|w| w.textures.borrow().by_path.contains_key(key))
+    }
+
     /// Upload a streamed prop model (its textures were decoded on the
     /// streamer's thread).
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
