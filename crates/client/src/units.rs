@@ -286,6 +286,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut emote_universal = Vec::new();
     let mut say_command = String::new();
     let mut chat_channels = Vec::new();
+    let mut chat_text: Option<openstar_lua::communicator::TextLookup> = None;
     let mut quest_categories = BTreeMap::new();
     let mut quest_texts = HashMap::new();
     let mut quest_hubs = HashMap::new();
@@ -424,6 +425,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 // dialog reads its quest and creature texts through it too.
                 let lookup: openstar_lua::communicator::TextLookup = std::sync::Arc::new(move |id| lang.get(id));
                 communicator = communicator.with_text(std::sync::Arc::clone(&lookup));
+                // The server's system lines name any `LocalizedText` id too (0x01C6 / 0x01CA).
+                chat_text = Some(std::sync::Arc::clone(&lookup));
                 dialog.text = Some(lookup);
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
@@ -555,6 +558,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_chat_channels(chat_channels)
             .with_emote_universal_commands(emote_universal)
             .with_say_command(say_command)
+            .with_chat_text_opt(chat_text)
             .with_quest_data(
                 fs.map(|fs| openstar_lua::quest_log::QuestData {
                     categories: quest_categories,

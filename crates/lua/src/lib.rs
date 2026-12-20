@@ -87,6 +87,7 @@ pub mod hazard;
 pub mod leaderboard;
 pub mod macros;
 pub mod chat;
+pub mod chat_inbound;
 pub mod chat_text;
 pub mod costume;
 pub mod guild;

@@ -28,7 +28,7 @@ pub mod sts;
 use conn::{Conn, Incoming};
 use openstar_protocol::pregame::decode_character_list;
 use openstar_protocol::wire::{
-    bits::BitReader, route::ConnState, AnyMessage, CharacterListRequest, CharacterSelect, ChatMessage, ControlAck,
+    bits::BitReader, route::ConnState, AnyMessage, CharacterListRequest, CharacterSelect, ControlAck,
     EncodeError, FixedWString, FrameCipher, InnerFrame, LoginRequest, Message,
     RealmRedirect, SessionAuth, SessionKey, SetControlledUnit, UnitCommands, WString,
     WireError, WorldLoaded, WorldSettings, CLIENT_BUILD, MESSAGE_TABLE_HASH,
@@ -152,8 +152,6 @@ pub enum NetEvent {
     /// 0x0638 UnitCommands: commands for a unit (others' movement, or a
     /// correction of our own).
     EntityCommand(UnitCommands),
-    /// 0x01C8 ChatMessage (command replies arrive on the System channel).
-    Chat(ChatMessage),
     /// Every other S2C message the codec decodes (combat, units, inventory,
     /// …), for the client to take as it learns to.
     Message(Box<AnyMessage>),
@@ -719,7 +717,6 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
             emit(tx, NetEvent::MovementControl(m));
         }
         AnyMessage::UnitCommands(c) => emit(tx, NetEvent::EntityCommand(c)),
-        AnyMessage::ChatMessage(c) => emit(tx, NetEvent::Chat(c)),
         AnyMessage::CharacterSelectFail(f) => {
             emit(
                 tx,
