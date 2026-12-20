@@ -25,10 +25,13 @@ use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
 use crate::costume::Costume;
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
+use crate::world;
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::BonePriorities};
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
+use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -643,8 +646,8 @@ struct GpuImage {
     allocation: Option<Allocation>,
 }
 
-/// One uploaded model: its geometry buffers, owned textures, and draws grouped
-/// by blend. Freed explicitly via [`Mesh::destroy`].
+/// One uploaded model: its geometry buffers, the textures it owns (not those
+/// of a [`TextureCache`]), and draws grouped by blend. Freed explicitly via [`Mesh::destroy`].
 struct Mesh {
     vertex_buffer: GpuBuffer,
     index_buffer: GpuBuffer,
@@ -1376,7 +1379,7 @@ impl Scene {
         let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: LayeredMaterials| {
             build_mesh(
                 device, allocator, queue, command_pool, descriptor_pool, &shared, model,
-                Some(fs as &dyn TextureSource), billboard, rotation, tint, pose, None, layered,
+                Some(fs as &dyn TextureSource), billboard, rotation, tint, pose, None, layered, None,
             )
         };
 
@@ -1827,6 +1830,7 @@ impl Scene {
             pose,
             atlas_set,
             LayeredMaterials::None,
+            None,
         )
     }
 
@@ -2489,6 +2493,9 @@ fn build_mesh(
     atlas_set: Option<CharacterAtlas>,
     // Which materials are shaded through their layers as the client does.
     layered: LayeredMaterials,
+    // Holds the textures, shared with the other meshes built from it, and must outlive the mesh.
+    // `None`: the mesh owns its textures.
+    cache: Option<&RefCell<TextureCache>>,
 ) -> Result<Mesh> {
     let SharedSets { set_layout, skin_set_layout, sampler, white_set, identity_skin_set, .. } = *shared;
     let skinned = pose.is_some();
@@ -2529,6 +2536,20 @@ fn build_mesh(
     let mut additive_draws = Vec::new();
     let mut modulate_draws = Vec::new();
 
+    // A texture's view, from the shared cache or uploaded for this mesh alone.
+    let load_image = |p: &str, textures: &mut Vec<GpuImage>| -> Result<vk::ImageView> {
+        let upload = || load_texture_image(device, allocator, queue, command_pool, fs, p);
+        match cache {
+            Some(cache) => Ok(cache.borrow_mut().get_or_make(p, upload)?.view),
+            None => {
+                let img = upload()?;
+                let view = img.view;
+                textures.push(img);
+                Ok(view)
+            }
+        }
+    };
+
     // Load a texture by path into a descriptor set, caching by path (white on
     // failure). Used by the embedded-texture path when there is no skin atlas.
     let load_cached =
@@ -2536,11 +2557,10 @@ fn build_mesh(
             if let Some(&s) = sets.get(p) {
                 return s;
             }
-            match load_texture_set(
-                device, allocator, queue, command_pool, descriptor_pool, set_layout, sampler, fs, p,
-            ) {
-                Ok((img, set)) => {
-                    textures.push(img);
+            let set = load_image(p, textures)
+                .and_then(|view| allocate_texture_set(device, descriptor_pool, set_layout, sampler, view));
+            match set {
+                Ok(set) => {
                     sets.insert(p.to_string(), set);
                     set
                 }
@@ -2558,17 +2578,10 @@ fn build_mesh(
         if let Some(&v) = views_by_path.get(p) {
             return v;
         }
-        let view = match load_texture_image(device, allocator, queue, command_pool, fs, p) {
-            Ok(img) => {
-                let view = img.view;
-                textures.push(img);
-                view
-            }
-            Err(e) => {
-                log::warn!("scene texture {p} unavailable: {e}");
-                shared.white_view
-            }
-        };
+        let view = load_image(p, textures).unwrap_or_else(|e| {
+            log::warn!("scene texture {p} unavailable: {e}");
+            shared.white_view
+        });
         views_by_path.insert(p.to_string(), view);
         view
     };
@@ -4177,23 +4190,28 @@ fn per_frame_copies(data: &[u8]) -> (Vec<u8>, u32) {
     (out, stride as u32)
 }
 
-/// Read, decode, upload a `.tex` and make its descriptor set.
-#[allow(clippy::too_many_arguments)]
-fn load_texture_set(
-    device: &ash::Device,
-    allocator: &Arc<Mutex<Allocator>>,
-    queue: vk::Queue,
-    command_pool: vk::CommandPool,
-    descriptor_pool: vk::DescriptorPool,
-    set_layout: vk::DescriptorSetLayout,
-    sampler: vk::Sampler,
-    fs: Option<&dyn TextureSource>,
-    model_path: &str,
-) -> Result<(GpuImage, vk::DescriptorSet)> {
-    let image = load_texture_image(device, allocator, queue, command_pool, fs, model_path)?;
-    let set = allocate_texture_set(device, descriptor_pool, set_layout, sampler, image.view)?;
-    Ok((image, set))
+/// Things made once per texture path and shared from then on.
+struct PathCache<T> {
+    by_path: HashMap<String, T>,
 }
+
+impl<T> PathCache<T> {
+    fn new() -> PathCache<T> {
+        PathCache { by_path: HashMap::new() }
+    }
+
+    /// What `path` was made into, or what `make` makes of it now. A failure is not kept.
+    fn get_or_make(&mut self, path: &str, make: impl FnOnce() -> Result<T>) -> Result<&T> {
+        match self.by_path.entry(world::texture_key(path)) {
+            Entry::Occupied(e) => Ok(e.into_mut()),
+            Entry::Vacant(e) => Ok(e.insert(make()?)),
+        }
+    }
+}
+
+/// Uploaded textures the models of a world share. Many props paint from the same few kits, so a copy
+/// per model runs a 12 GiB card out of memory (docs/WORLD_LOADING.md).
+type TextureCache = PathCache<GpuImage>;
 
 /// Where [`build_mesh`] gets its decoded textures: the archives themselves
 /// (decoding on the calling thread), or a cache a background thread filled
@@ -4222,6 +4240,7 @@ fn load_texture_image(
 ) -> Result<GpuImage> {
     let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
     let tex = fs.texture(model_path)?;
+    log::debug!("scene texture upload {}x{} {model_path}", tex.width, tex.height);
     GpuImage::upload_rgba(
         device, allocator, queue, command_pool, tex.width, tex.height, &tex.rgba, model_path,
     )
@@ -4461,6 +4480,18 @@ pub(crate) fn texture_barrier(
 mod tests {
     use super::*;
     use openstar_vfs::m3::Animation;
+
+    #[test]
+    fn path_cache_makes_each_texture_once() {
+        let mut cache = PathCache::new();
+        // A failure is retried, not remembered.
+        assert!(cache.get_or_make(r"Art\Kit.tex", || Err(anyhow!("no memory"))).is_err());
+        assert_eq!(*cache.get_or_make(r"Art\Kit.tex", || Ok(1)).unwrap(), 1);
+        for same in [r"Art\Kit.tex", "art/kit.tex", "ClientData://Art/Kit.tex"] {
+            assert_eq!(*cache.get_or_make(same, || panic!("made twice")).unwrap(), 1);
+        }
+        assert_eq!(*cache.get_or_make(r"Art\Other.tex", || Ok(2)).unwrap(), 2);
+    }
 
     const IDLE: u16 = 150;
     const RUN: u16 = 152;
