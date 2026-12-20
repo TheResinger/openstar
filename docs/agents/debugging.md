@@ -35,6 +35,9 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
   average and worst time (world tick, Lua, egui, and the renderer's fence
   wait, scene update, recording, submit) every N frames.
+- GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
+  heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
+  model texture uploaded, with its size.
 - Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
   `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
   `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning
