@@ -611,13 +611,13 @@ impl GfxContext {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
             // Marks the end of a GPU part of the frame for the profile.
-            let mut gpu_timer = self.gpu_timer.take();
-            if let Some(t) = gpu_timer.as_mut() {
+            let gpu_timer = std::cell::RefCell::new(self.gpu_timer.take());
+            if let Some(t) = gpu_timer.borrow_mut().as_mut() {
                 t.begin(&self.device, cb, slot);
             }
             let device = self.device.clone();
-            let mut gpu_mark = |label: &'static str| {
-                if let Some(t) = gpu_timer.as_mut() {
+            let gpu_mark = |label: &'static str| {
+                if let Some(t) = gpu_timer.borrow_mut().as_mut() {
                     t.mark(&device, cb, slot, label);
                 }
             };
@@ -688,7 +688,7 @@ impl GfxContext {
                         .color_attachments(&color_attachment)
                         .depth_attachment(&depth_attachment);
                     self.device.cmd_begin_rendering(cb, &rendering_info);
-                    scene.draw(cb, target, &frame, part);
+                    scene.draw(cb, target, &frame, part, &gpu_mark);
                     self.device.cmd_end_rendering(cb);
                 };
                 use vk::{AttachmentLoadOp as Load, AttachmentStoreOp as Store};
@@ -745,7 +745,7 @@ impl GfxContext {
                 .map_err(|e| anyhow!("egui cmd_draw: {e}"))?;
             self.device.cmd_end_rendering(cb);
             gpu_mark("gpu ui");
-            self.gpu_timer = gpu_timer;
+            self.gpu_timer = gpu_timer.into_inner();
 
             let held = self.capture_hold || self.capture_hold_ui;
             if !held {

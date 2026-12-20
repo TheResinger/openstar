@@ -1087,12 +1087,12 @@ impl Scene {
             })
             .collect::<Result<_>>()?;
 
-        let vertex_buffer = upload_buffer(
-            device, allocator, bytemuck_cast(&tile.gpu_vertices.0), vk::BufferUsageFlags::VERTEX_BUFFER,
-            "world.terrain.vertices",
+        let vertex_buffer = device_buffer(
+            device, allocator, self.command_pool, bytemuck_cast(&tile.gpu_vertices.0),
+            vk::BufferUsageFlags::VERTEX_BUFFER, "world.terrain.vertices",
         )?;
-        let index_buffer = upload_buffer(
-            device, allocator, bytemuck_cast(&terrain.indices), vk::BufferUsageFlags::INDEX_BUFFER,
+        let index_buffer = device_buffer(
+            device, allocator, self.command_pool, bytemuck_cast(&terrain.indices), vk::BufferUsageFlags::INDEX_BUFFER,
             "world.terrain.indices",
         )?;
         let draws = terrain

@@ -2012,7 +2012,8 @@ impl Scene {
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
     /// with a bound colour+depth attachment of the pipeline's formats). With telegraphs to draw, the frame is
     /// [`Part::Ground`], [`Scene::draw_telegraphs`], then [`Part::Rest`]; otherwise it is [`Part::All`].
-    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame, part: Part) {
+    /// `mark` labels the GPU time since the last mark (the frame profile's `gpu sky`, `gpu opaque`, ...).
+    pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame, part: Part, mark: &dyn Fn(&'static str)) {
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
         let camera = &frame.camera;
@@ -2040,6 +2041,7 @@ impl Scene {
             // Sky first (unlit, no depth).
             if part != Part::Rest {
                 self.draw_sky(cb, frame, sky_proj, view_rot, camera.forward);
+                mark("gpu sky");
             }
             // Each item's matrices, once for all four blend passes: the MVP
             // and the camera in the mesh's model space, for the layered
@@ -2065,6 +2067,12 @@ impl Scene {
                     let item = item as u32;
                     self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin);
                 }
+                mark(match blend {
+                    Blend::Opaque => "gpu opaque",
+                    Blend::Alpha => "gpu alpha",
+                    Blend::Modulate => "gpu modulate",
+                    Blend::Additive => "gpu additive",
+                });
             }
         }
     }
@@ -2528,12 +2536,12 @@ fn build_mesh(
             bitangent: v.bitangent,
         })
         .collect();
-    let vertex_buffer = upload_buffer(
-        device, allocator, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER,
+    let vertex_buffer = device_buffer(
+        device, allocator, command_pool, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER,
         "mesh.vertices",
     )?;
-    let index_buffer = upload_buffer(
-        device, allocator, bytemuck_cast(&model.indices), vk::BufferUsageFlags::INDEX_BUFFER,
+    let index_buffer = device_buffer(
+        device, allocator, command_pool, bytemuck_cast(&model.indices), vk::BufferUsageFlags::INDEX_BUFFER,
         "mesh.indices",
     )?;
 
@@ -3929,6 +3937,76 @@ pub(crate) fn upload_buffer(
     let slice = buffer.allocation.as_ref().and_then(|a| a.mapped_slice()).expect("host-visible");
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), slice.as_ptr() as *mut u8, data.len()) };
     Ok(buffer)
+}
+
+/// Create a device-local buffer holding `data`, for vertices or indices the CPU never touches again: copied in
+/// by this frame's upload batch (`upload`), which the renderer submits before the frame that draws it. Host-visible
+/// memory would have the GPU read every vertex across the bus, every frame.
+pub(crate) fn device_buffer(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    command_pool: vk::CommandPool,
+    data: &[u8],
+    usage: vk::BufferUsageFlags,
+    name: &str,
+) -> Result<GpuBuffer> {
+    let size = data.len().max(4) as vk::DeviceSize;
+    let buffer = unsafe {
+        device.create_buffer(
+            &vk::BufferCreateInfo::default()
+                .size(size)
+                .usage(usage | vk::BufferUsageFlags::TRANSFER_DST)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE),
+            None,
+        )?
+    };
+    let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+    let allocation = allocator.lock().unwrap().allocate(&AllocationCreateDesc {
+        name,
+        requirements,
+        location: MemoryLocation::GpuOnly,
+        linear: true,
+        allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+    });
+    let allocation = match allocation {
+        Ok(a) => a,
+        Err(e) => {
+            unsafe { device.destroy_buffer(buffer, None) };
+            return Err(anyhow!("allocate {name}: {e}"));
+        }
+    };
+    let bound = unsafe { device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset()) };
+    let recorded = bound.map_err(anyhow::Error::from).and_then(|()| {
+        upload::record(device, allocator, command_pool, &[data], |cb, staging| unsafe {
+            let region = vk::BufferCopy { src_offset: 0, dst_offset: 0, size: data.len() as vk::DeviceSize };
+            if region.size > 0 {
+                device.cmd_copy_buffer(cb, staging, buffer, &[region]);
+            }
+            let barrier = vk::BufferMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ | vk::AccessFlags::INDEX_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(buffer)
+                .offset(0)
+                .size(vk::WHOLE_SIZE);
+            device.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::VERTEX_INPUT,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[barrier],
+                &[],
+            );
+        })
+    });
+    if let Err(e) = recorded {
+        unsafe { device.destroy_buffer(buffer, None) };
+        let _ = allocator.lock().unwrap().free(allocation);
+        return Err(e);
+    }
+    Ok(GpuBuffer { buffer, allocation: Some(allocation) })
 }
 
 /// Create a host-visible, mapped buffer of `len` bytes (at least 4).
