@@ -38,7 +38,9 @@ toml = "0.8"
 
 # --- archive/VFS decompression ---
 flate2 = "1"
-lzma-rs = "0.3"
+# The archives' raw LZMA blocks (pure Rust). Without the default xz, lzip and encoder parts; `optimization` is its
+# fast decode path. About 1.6x lzma-rs on the archives' tables, models and textures, byte for byte the same output.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization"] }
 
 # --- auth crypto (STS / SRP6) ---
 sha2 = "0.10"
@@ -67,7 +69,7 @@ fontdue = "0.9"   # TTF rasterisation for the UI text (pure Rust, the fonts ship
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation", "Win32_System_SystemInformation", "Win32_Globalization"] }   # Caps Lock state for the login form (winit does not report it); the wall clock for GameLib.GetLocalTime
 
 # Debug builds: optimise dependencies and the asset crate. Character loading is
-# dominated by LZMA decompression + DCT texture decoding (openstar-vfs, lzma-rs),
+# dominated by LZMA decompression + DCT texture decoding (openstar-vfs, lzma-rust2),
 # which run ~10x slower at opt-level 0 (8.8 s vs 0.75 s per costume). Our own
 # client/net code stays unoptimised for fast rebuilds and good debugging.
 [profile.dev.package."*"]

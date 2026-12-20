@@ -1,6 +1,6 @@
 //! Decompression for archive payloads (uncompressed / zlib / raw LZMA).
 
-use std::io::{Cursor, Read};
+use std::io::Read;
 
 use crate::{Compression, Result, VfsError};
 
@@ -58,33 +58,25 @@ fn inflate_lzma(raw: &[u8], uncompressed_size: u64, what: impl FnOnce() -> Strin
         });
     }
 
-    // WildStar stores `[5-byte props][stream]` with no size field. Rebuild the
-    // `.lzma` "alone" header lzma-rs expects: props (1 lclppb + 4 dict), then an
-    // 8-byte uncompressed size, then the stream.
-    let mut props = [0u8; 5];
-    props.copy_from_slice(&raw[0..5]);
-
+    // WildStar stores `[5-byte props][stream]` with no size field: props are
+    // 1 lclppb byte and a 4-byte dictionary size, and the uncompressed size
+    // comes from the index record.
+    let lclppb = raw[0];
     // Clamp the dictionary size down to the output window so a bloated dict
     // field can't force a huge allocation.
-    let dict = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);
+    let dict = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
     let window = std::cmp::max(uncompressed_size.min(u32::MAX as u64) as u32, 1 << 12);
-    if window < dict {
-        props[1..5].copy_from_slice(&window.to_le_bytes());
-    }
+    let dict = dict.min(window);
 
-    let mut stream = Vec::with_capacity(raw.len() + 8);
-    stream.extend_from_slice(&props);
-    stream.extend_from_slice(&uncompressed_size.to_le_bytes());
-    stream.extend_from_slice(&raw[5..]);
-
+    let fail = |detail: String| VfsError::Decompress { what: what(), detail };
     let mut out = Vec::with_capacity(capacity_hint(uncompressed_size));
-    lzma_rs::lzma_decompress(&mut Cursor::new(stream), &mut out).map_err(|e| {
-        VfsError::Decompress {
-            what: what(),
-            detail: e.to_string(),
-        }
-    })?;
-    Ok(out)
+    match lzma_rust2::LzmaReader::new_with_props(&raw[5..], uncompressed_size, lclppb, dict, None) {
+        Ok(mut reader) => match reader.read_to_end(&mut out) {
+            Ok(_) => Ok(out),
+            Err(e) => Err(fail(e.to_string())),
+        },
+        Err(e) => Err(fail(e.to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -115,16 +107,21 @@ mod tests {
         assert_eq!(out, PAYLOAD);
     }
 
-    #[test]
-    fn roundtrips_raw_lzma() {
-        // lzma-rs emits the 13-byte "alone" header (5 props + 8 size). Strip the
-        // size to get WildStar's 5-byte-props-then-stream layout, which is what
-        // our decoder reconstructs.
-        let mut alone = Vec::new();
-        lzma_rs::lzma_compress(&mut Cursor::new(PAYLOAD), &mut alone).unwrap();
+    /// `data` as WildStar stores LZMA: the encoder's 13-byte `.lzma` header (5 props + 8 size) without the size.
+    fn raw_lzma(data: &[u8]) -> Vec<u8> {
+        let options = lzma_rust2::LzmaOptions::default();
+        let mut w = lzma_rust2::LzmaWriter::new_use_header(Vec::new(), &options, Some(data.len() as u64)).unwrap();
+        w.write_all(data).unwrap();
+        let alone = w.finish().unwrap();
         let mut raw = Vec::new();
         raw.extend_from_slice(&alone[0..5]);
         raw.extend_from_slice(&alone[13..]);
+        raw
+    }
+
+    #[test]
+    fn roundtrips_raw_lzma() {
+        let raw = raw_lzma(PAYLOAD);
 
         let out =
             decompress(&raw, Compression::Lzma, PAYLOAD.len() as u64, || "x".into()).unwrap();
@@ -133,11 +130,7 @@ mod tests {
 
     #[test]
     fn detects_lzma_by_0x5d_when_mislabeled() {
-        let mut alone = Vec::new();
-        lzma_rs::lzma_compress(&mut Cursor::new(PAYLOAD), &mut alone).unwrap();
-        let mut raw = Vec::new();
-        raw.extend_from_slice(&alone[0..5]);
-        raw.extend_from_slice(&alone[13..]);
+        let raw = raw_lzma(PAYLOAD);
         assert_eq!(raw[0], 0x5D, "default props byte should be 0x5D");
 
         // Labelled Unknown(0), but the 0x5D tell routes it to LZMA.

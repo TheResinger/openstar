@@ -55,7 +55,7 @@ fn store(rows: Vec<CommRow>) -> Units {
         (78, PrerequisiteRow { entries: [level_at_least(20), Default::default(), Default::default()], flags: 0 }),
     ]);
     let formulas = Formulas::from_rows([(486, FormulaRow { ints: [6000, 0, 0, 0, 0], ..Default::default() })]);
-    let text: Rc<dyn Fn(u32) -> Option<String>> = Rc::new(|id| (id == 100).then(|| "Hi $2n, $1n says".to_string()));
+    let text: openstar_lua::communicator::TextLookup = std::sync::Arc::new(|id| (id == 100).then(|| "Hi $2n, $1n says".to_string()));
     Units::new(formulas)
         .with_quest_data(quests())
         .with_world_zones(zones)

@@ -82,7 +82,6 @@
 //!   NPC dialog never sends 0x07EA `{0, 0x65}`.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{DialogOpened, DialogStart, ItemLocation, QuestAccept, QuestComplete, QuestRetry};
@@ -216,7 +215,7 @@ pub struct DialogData {
     /// `LocalizedText.tbl` `soundEventId` (`+0x04`) by `ID`, the rows with one.
     pub vo: HashMap<u32, u32>,
     /// `LocalizedText` by id; `None` leaves every text empty.
-    pub text: Option<Rc<dyn Fn(u32) -> Option<String>>>,
+    pub text: Option<crate::communicator::TextLookup>,
 }
 
 /// A response (`FUN_1405564f0`, 0x48 bytes).

@@ -39,8 +39,111 @@ thread_local! {
     );
 }
 
-fn enabled() -> bool {
+pub fn enabled() -> bool {
     PROFILE.with(|p| p.borrow().is_some())
+}
+
+/// Add `took` to the phase `name` (a no-op when profiling is off): for times measured elsewhere, such as the
+/// GPU's.
+pub fn record(name: &'static str, took: Duration) {
+    PROFILE.with(|p| {
+        if let Some(p) = p.borrow_mut().as_mut() {
+            let phase = match p.phases.iter_mut().position(|ph| ph.name == name) {
+                Some(i) => &mut p.phases[i],
+                None => {
+                    p.phases.push(Phase { name, total: Duration::ZERO, max: Duration::ZERO });
+                    p.phases.last_mut().unwrap()
+                }
+            };
+            phase.total += took;
+            phase.max = phase.max.max(took);
+        }
+    });
+}
+
+/// GPU time of each part of a frame, from timestamp queries: one block of queries per frame slot, read back
+/// once that slot's fence has been waited on, so reading never stalls. Built only when profiling is on.
+pub struct GpuTimer {
+    pool: ash::vk::QueryPool,
+    /// Nanoseconds per timestamp tick.
+    period: f64,
+    /// Valid bits of a timestamp (the rest are masked off).
+    mask: u64,
+    /// Per slot: the label of each query written after the first, in order.
+    labels: Vec<Vec<&'static str>>,
+}
+
+/// Queries per frame slot: the start and up to this many labelled marks after it.
+const GPU_QUERIES: u32 = 16;
+
+impl GpuTimer {
+    /// `None` when profiling is off or the queue cannot write timestamps.
+    pub fn new(device: &ash::Device, period: f32, valid_bits: u32, slots: usize) -> Option<Self> {
+        if !enabled() || valid_bits == 0 || period <= 0.0 {
+            return None;
+        }
+        let info = ash::vk::QueryPoolCreateInfo::default()
+            .query_type(ash::vk::QueryType::TIMESTAMP)
+            .query_count(GPU_QUERIES * slots as u32);
+        let pool = unsafe { device.create_query_pool(&info, None) }.ok()?;
+        let mask = if valid_bits >= 64 { u64::MAX } else { (1u64 << valid_bits) - 1 };
+        Some(Self { pool, period: f64::from(period), mask, labels: vec![Vec::new(); slots] })
+    }
+
+    /// Read `slot`'s last frame's times into the profile. Call after its fence has been waited on.
+    pub fn collect(&mut self, device: &ash::Device, slot: usize) {
+        let labels = std::mem::take(&mut self.labels[slot]);
+        if labels.is_empty() {
+            return;
+        }
+        let mut ticks = vec![0u64; labels.len() + 1];
+        let got = unsafe {
+            device.get_query_pool_results(
+                self.pool,
+                slot as u32 * GPU_QUERIES,
+                &mut ticks,
+                ash::vk::QueryResultFlags::TYPE_64,
+            )
+        };
+        if got.is_err() {
+            return;
+        }
+        let at = |i: usize| Duration::from_nanos(((ticks[i] & self.mask) as f64 * self.period) as u64);
+        for (i, label) in labels.iter().enumerate() {
+            record(label, at(i + 1).saturating_sub(at(i)));
+        }
+        record("gpu total", at(labels.len()).saturating_sub(at(0)));
+    }
+
+    /// Reset `slot`'s queries and write the frame's start. First thing in its command buffer.
+    pub fn begin(&mut self, device: &ash::Device, cb: ash::vk::CommandBuffer, slot: usize) {
+        self.labels[slot].clear();
+        unsafe {
+            device.cmd_reset_query_pool(cb, self.pool, slot as u32 * GPU_QUERIES, GPU_QUERIES);
+            device.cmd_write_timestamp(cb, ash::vk::PipelineStageFlags::TOP_OF_PIPE, self.pool, slot as u32 * GPU_QUERIES);
+        }
+    }
+
+    /// Mark the end of the part `label`, which ran since the last mark (or the start).
+    pub fn mark(&mut self, device: &ash::Device, cb: ash::vk::CommandBuffer, slot: usize, label: &'static str) {
+        let n = self.labels[slot].len() as u32 + 1;
+        if n >= GPU_QUERIES {
+            return;
+        }
+        self.labels[slot].push(label);
+        unsafe {
+            device.cmd_write_timestamp(
+                cb,
+                ash::vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                self.pool,
+                slot as u32 * GPU_QUERIES + n,
+            );
+        }
+    }
+
+    pub fn destroy(&self, device: &ash::Device) {
+        unsafe { device.destroy_query_pool(self.pool, None) };
+    }
 }
 
 /// Times its phase until dropped.
@@ -52,20 +155,7 @@ pub struct Span {
 impl Drop for Span {
     fn drop(&mut self) {
         let Some(start) = self.start else { return };
-        let took = start.elapsed();
-        PROFILE.with(|p| {
-            if let Some(p) = p.borrow_mut().as_mut() {
-                let phase = match p.phases.iter_mut().position(|ph| ph.name == self.name) {
-                    Some(i) => &mut p.phases[i],
-                    None => {
-                        p.phases.push(Phase { name: self.name, total: Duration::ZERO, max: Duration::ZERO });
-                        p.phases.last_mut().unwrap()
-                    }
-                };
-                phase.total += took;
-                phase.max = phase.max.max(took);
-            }
-        });
+        record(self.name, start.elapsed());
     }
 }
 

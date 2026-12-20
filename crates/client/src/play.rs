@@ -298,6 +298,11 @@ pub struct WorldSession {
     pub def: WorldDef,
     fs: Arc<FileSystem>,
     streamer: Streamer,
+    /// Tiles read but not yet in the scene: one goes in per frame once loading is over, each costing several
+    /// milliseconds of uploads.
+    tiles: VecDeque<world::LoadedTile>,
+    /// The sky being read and decoded on its own thread, by `WorldSky` id, until the scene takes it.
+    sky_job: Option<(u32, std::thread::JoinHandle<world::PreparedSky>)>,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
     /// The props' collision meshes placed around the player.
@@ -422,7 +427,10 @@ impl WorldSession {
         view_distance: f32,
     ) -> WorldSession {
         let position = Vec3::from_array(position);
-        let streamer = Streamer::new(fs.clone(), def.asset_path.clone());
+        let mut streamer = Streamer::new(fs.clone(), def.asset_path.clone());
+        // Ask for the spawn's tiles now, not at the first tick: the workers read them (and the models they place)
+        // while the main thread is still building the game state and loading the in-game addons.
+        streamer.update(position.x, position.z, view_distance);
         let loading_screen = loading_screen(&fs, def.loading_screen());
         let fs_for_tables = fs.clone();
         let now = Instant::now();
@@ -439,6 +447,8 @@ impl WorldSession {
             view_distance,
             def,
             fs,
+            sky_job: None,
+            tiles: VecDeque::new(),
             streamer,
             areas: HashMap::new(),
             collision: CollisionWorld::default(),
@@ -518,6 +528,15 @@ impl WorldSession {
     /// Where the player stands.
     pub fn position(&self) -> [f32; 3] {
         self.position.to_array()
+    }
+
+    /// The `WorldZone.tbl` id under the player, from the streamed tile it stands on (`Area::zone_at`, as
+    /// [`world::ZoneProbe`] reads it); `None` until that tile has loaded.
+    pub fn player_zone(&self) -> Option<u32> {
+        let (x, z) = (self.position.x, self.position.z);
+        let id = area::tile_at(x, z)?;
+        let tile = self.areas.get(&id)?;
+        Some(tile.zone_at(x - area::tile_origin(id.0), z - area::tile_origin(id.1)))
     }
 
     /// This frame's camera: behind the player, orbiting the eye point.
@@ -720,17 +739,23 @@ impl WorldSession {
                 }
             }
         }
+        let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
             (false, Some(input)) => self.walk(dt, input),
             _ => Motion::Stand,
         };
+        drop(walk_span);
+        let stream_span = crate::frame_profile::span("tick: stream");
         self.stream(gfx);
+        drop(stream_span);
         self.send_movement(net);
+        let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             scene.set_world_player(self.position, self.yaw);
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
+                let _s = crate::frame_profile::span("tick: units");
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let units = self.entities.placements().into_iter().map(|p| UnitDraw {
@@ -805,7 +830,9 @@ impl WorldSession {
             let ground = self.spawn_tiles.iter().all(|t| self.areas.contains_key(t));
             let props = self.models.is_empty() && self.streamer.models_outstanding() == 0;
             let timed_out = self.loading_since.elapsed() > LOADING_TIMEOUT;
-            if self.server_ready && ground && (props || timed_out) {
+            // The first sky is shown before the loading screen goes.
+            let sky = self.sky_job.is_none();
+            if self.server_ready && ground && sky && (props || timed_out) {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
                 log::info!(
@@ -826,7 +853,9 @@ impl WorldSession {
     fn stream(&mut self, gfx: &mut GfxContext) {
         let far = self.streamer.update(self.position.x, self.position.z, self.view_distance);
         if !far.is_empty() {
-            if let Some(scene) = gfx.scene_idle() {
+            let _s = crate::frame_profile::span("stream: remove tiles");
+            // The scene frees their meshes once no frame in flight draws them.
+            if let Some(scene) = gfx.scene_mut() {
                 for t in &far {
                     scene.world_remove_tile(*t);
                 }
@@ -843,19 +872,35 @@ impl WorldSession {
                     if !self.streamer.is_requested(tile.id) {
                         continue;
                     }
-                    if let Some(scene) = gfx.scene_mut() {
-                        scene.world_add_tile(&tile);
-                    }
+                    let _s = crate::frame_profile::span("stream: collision tile");
                     self.collision.add_tile(tile.id, &tile.area);
-                    self.areas.insert(tile.id, tile.area);
+                    self.areas.insert(tile.id, tile.area.clone());
+                    self.tiles.push_back(tile);
                 }
                 Loaded::Model(m) => {
                     // A creature display's model is drawn on its unit, not placed as a prop.
                     if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
+                        let _s = crate::frame_profile::span("stream: collision model");
                         self.collision.add_model(&m.path, m.model.as_ref());
                     }
                     self.models.push_back(*m);
                 }
+            }
+        }
+        // The tiles' terrain and props: all at once while loading, then one a frame. The models below share
+        // the frame's upload budget with it.
+        let start = Instant::now();
+        while let Some(tile) = self.tiles.pop_front() {
+            // Out of range again before it went in.
+            if !self.streamer.is_requested(tile.id) {
+                continue;
+            }
+            if let Some(scene) = gfx.scene_mut() {
+                let _s = crate::frame_profile::span("stream: scene tile");
+                scene.world_add_tile(&tile);
+            }
+            if !self.loading {
+                break;
             }
         }
         // The models the registered units wear, read once each.
@@ -868,12 +913,15 @@ impl WorldSession {
         // The humanoid units' figures, assembled once per appearance.
         self.figures.extend(self.entities.poll_costumes());
         let budget = if self.loading { LOADING_UPLOAD_BUDGET } else { UPLOAD_BUDGET };
-        let start = Instant::now();
         while start.elapsed() < budget {
             let Some(m) = self.models.pop_front() else { break };
             let t = Instant::now();
             if let Some(scene) = gfx.scene_mut() {
+                let _s = crate::frame_profile::span("stream: model upload");
                 scene.world_add_model(&m);
+                // What the scene now holds need not be decoded for later models.
+                let held = m.textures.keys().filter(|k| scene.world_has_texture(k)).cloned();
+                self.streamer.mark_uploaded(held.collect::<Vec<_>>());
             }
             log::debug!("world: uploaded {} in {:.1?}", m.path, t.elapsed());
             self.models_uploaded += 1;
@@ -882,6 +930,7 @@ impl WorldSession {
             let Some((key, costume)) = self.figures.pop_front() else { break };
             let t = Instant::now();
             if let Some(scene) = gfx.scene_mut() {
+                let _s = crate::frame_profile::span("stream: figure upload");
                 scene.world_add_character(key.clone(), &costume, &self.fs);
             }
             log::debug!("world: uploaded figure {key} in {:.1?}", t.elapsed());
@@ -890,10 +939,28 @@ impl WorldSession {
         let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
             world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)
         });
-        if let Some(sky) = sky {
+        // Read on a thread of its own, then shown; the old sky stays until then.
+        let shown = gfx.scene_mut().and_then(|s| s.world_sky());
+        if let Some(sky) = sky.filter(|&s| shown != Some(s) && self.sky_job.as_ref().is_none_or(|(id, _)| *id != s)) {
             let fs = self.fs.clone();
-            if let Some(scene) = gfx.scene_idle_if(|s| s.world_sky() != Some(sky)) {
-                scene.world_set_sky(sky, &fs);
+            let job = std::thread::Builder::new().name("world-sky".into()).spawn(move || world::PreparedSky::load(fs, sky));
+            match job {
+                // A job for another sky still running is left to finish on its own.
+                Ok(job) => self.sky_job = Some((sky, job)),
+                Err(e) => log::warn!("world: sky thread: {e}"),
+            }
+        }
+        if self.sky_job.as_ref().is_some_and(|(_, job)| job.is_finished()) {
+            let (id, job) = self.sky_job.take().unwrap();
+            match job.join() {
+                Ok(prepared) => {
+                    if let Some(scene) = gfx.scene_mut() {
+                        let _s = crate::frame_profile::span("stream: sky");
+                        log::debug!("world: sky {id} at {:?}", self.position);
+                        scene.world_set_sky(&prepared);
+                    }
+                }
+                Err(_) => log::warn!("world: reading sky {id} panicked"),
             }
         }
     }

@@ -2,9 +2,10 @@
 //! the grants of 0x07C7..0x07CB, and `GameLib.GetRewardRotation` / `GetRewardRotations` (`FUN_140636c40`,
 //! `FUN_140636d10`).
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
@@ -77,14 +78,14 @@ const BOSS: u32 = 30;
 const PVP: u32 = 40;
 
 #[derive(Debug)]
-struct Clock(Rc<Cell<u64>>);
+struct Clock(Arc<AtomicU64>);
 
 impl WallClock for Clock {
     fn local_now(&self) -> CivilTime {
         CivilTime::default()
     }
     fn utc_now(&self) -> u64 {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
     fn format_time(&self, _: &CivilTime) -> Option<String> {
         None
@@ -131,12 +132,12 @@ fn tables() -> RewardRotationTables {
     RewardRotationTables { contents, items, essences, modifiers, links }
 }
 
-fn rotation_runtime() -> (LuaRuntime, Rc<Units>, Rc<Cell<u64>>) {
+fn rotation_runtime() -> (LuaRuntime, Rc<Units>, Arc<AtomicU64>) {
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_reward_rotation_tables(tables()));
     units.insert(PLAYER, UnitState { kind: 20, level: 20, ..Default::default() });
     units.set_player(Some(PLAYER));
-    let now = Rc::new(Cell::new(START));
-    units.set_wall_clock(Rc::new(Clock(Rc::clone(&now))));
+    let now = Arc::new(AtomicU64::new(START));
+    units.set_wall_clock(Arc::new(Clock(Arc::clone(&now))));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     let rows = [Item2Row { id: 9000, max_stack: 20, ..Item2Row::default() }];
@@ -204,7 +205,7 @@ fn rotations_add_once_per_entry_fire_their_type_and_expire() {
     assert_eq!(eval(&rt, "return #seen"), ["Integer(2)"]);
     assert_eq!(units.reward_rotations().rotation(content_type::DUNGEON, DUNGEON).unwrap().items.len(), 1);
     // Past the PvP reward's expiry the next update sweeps it, and its type fires.
-    now.set(START + DAY);
+    now.store(START + DAY, Ordering::Relaxed);
     update(&units, vec![]);
     rt.fire_unit_events();
     assert_eq!(eval(&rt, "return #seen, seen[3]"), ["Integer(3)", "Integer(5)"]);
@@ -264,7 +265,7 @@ fn a_rotation_lists_the_rewards_the_player_qualifies_for() {
     // With the refresh time past, the type asks for an update.
     assert_eq!(sent(&units), [content_type::DUNGEON as u32]);
     dungeon_rotation(&units);
-    now.set(START + DAY);
+    now.store(START + DAY, Ordering::Relaxed);
     // Normal, level 20: the copper (row 3 needs level 50, row 2 is veteran only, row 4's item is unknown), the
     // essence and the non-multiplier modifier.
     let code = "local r = GameLib.GetRewardRotation(10, false) \
