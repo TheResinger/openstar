@@ -245,6 +245,8 @@ struct HeldSet {
     /// Their attachment points by `ItemSlot`, side and `ModelAttachment` id: the creature's bone that holds the item
     /// and the point's offset from it ([`held_points`]).
     points: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    /// Their points' render states, keyed as [`HeldSet::points`] are ([`HeldState`]).
+    states: HashMap<(u16, u8, u16), HeldState>,
     /// The pool their sets come from, freed with them.
     pool: vk::DescriptorPool,
 }
@@ -641,18 +643,36 @@ impl Scene {
     }
 
     /// The render state of attachment point `id`'s bone on `unit`'s figure or model as it plays now
-    /// ([`Animator::point_state`]); `player` is the shown character. `None` for a unit not drawn or a point it lacks.
-    pub fn unit_point_state(&self, unit: u32, player: Option<u32>, id: u16) -> Option<crate::particles::StateValue> {
+    /// ([`Animator::point_state`]); `player` is the shown character. With an `item` slot and side, of the item model
+    /// held there ([`HeldState`]). `None` for a unit not drawn or a point it lacks.
+    pub fn unit_point_state(
+        &self,
+        unit: u32,
+        player: Option<u32>,
+        id: u16,
+        item: (u16, u8),
+    ) -> Option<crate::particles::StateValue> {
         let w = self.world.as_ref()?;
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        if Some(unit) == player {
+        let (anim, layers) = if Some(unit) == player {
             let anim = self.character.as_ref()?.animator.as_ref()?;
-            return anim.point_state(&anim.layers, id, now_ms);
+            (anim, &anim.layers)
+        } else {
+            let pose = w.poses.get(&unit)?;
+            let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+            if figure.is_none() && item.0 != 0 {
+                // A creature's held item.
+                let anim = w.creatures.get(&pose.key)?;
+                let held = w.held.get(pose.held.as_ref()?)?.states.get(&(item.0, item.1, id))?;
+                let root = anim.point_state(&pose.state.layers, held.anchor, now_ms);
+                return held.state(root.unwrap_or(crate::particles::StateValue::DEFAULT));
+            }
+            (figure.or_else(|| w.creatures.get(&pose.key))?, &pose.state.layers)
+        };
+        match item.0 {
+            0 => anim.point_state(layers, id, now_ms),
+            _ => anim.held_point_state(layers, item, id, now_ms),
         }
-        let pose = w.poses.get(&unit)?;
-        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
-        let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
-        anim.point_state(&pose.state.layers, id, now_ms)
     }
 
     /// `unit`'s figure's or model's mesh as last posed, for the particle emitters that spawn on it; `player` is the
@@ -969,7 +989,7 @@ impl Scene {
             }
         };
         let body_skin0 = vec![Mat4::IDENTITY; anim.bones.len()];
-        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), pool };
+        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), pool };
         for piece in pieces {
             let Some(id) = piece.anchor else { continue };
             let Some(&anchor) = anim.points.get(&id) else {
@@ -981,6 +1001,7 @@ impl Scene {
             match self.build_character_mesh(&piece.model, Some(&init), None, Some(fs), pool) {
                 Ok(mesh) => {
                     held_points(&mut set.points, (piece.slot, piece.side), &piece.model, anchor);
+                    held_states(&mut set.states, (piece.slot, piece.side), &piece.model, id);
                     let driver = vec![None; bones];
                     set.attachments.push(Attachment { mesh, slot: piece.slot, driver, anchor: Some(anchor) });
                 }

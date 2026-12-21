@@ -485,6 +485,7 @@ mod tests {
             full_matrices: false,
             points: HashMap::new(),
             held: HashMap::new(),
+            held_states: HashMap::new(),
             spawn: None,
             render_states: Vec::new().into(),
             point_states: HashMap::new(),

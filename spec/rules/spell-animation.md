@@ -348,8 +348,8 @@ Openstar applies the forward pass's parts to the effect meshes (`scene.wgsl` `la
 
 **PROVISIONAL**, not applied yet:
 - the distortion pass and the deferred values;
-- an effect held at an item model's point (an `ItemSlot` effect) starts from the standalone defaults: the item
-  models' own states are not kept;
+- an effect held at an item model's point (an `ItemSlot` effect) reads the item's records at time 0: the item model
+  plays no sequence here, its bones staying at rest as it is drawn;
 - a record whose parent comes after it reads the instance's state, not the previous frame's value.
 
 `[data]` Of the 2343 effect models with a mesh among those the type 5 rows name, 238 carry an added colour on a
@@ -370,7 +370,11 @@ its rim covers only the faces turned away.
   the record named by the bone's `+0x06`. An effect held on a unit thus fades, tints, hides and rims with that bone.
   With the constructor's values the instance's state is then that bone state as it stands (`[9]` = 0 ⊕ p = p, add
   = p + 0). Applied: the scene evaluates the unit model's records with its playing sequences and passes the point's
-  bone's state as the effect's root.
+  bone's state as the effect's root. An item model held by the body is itself attached at a point, so an effect at one of its points
+  builds on the item's state on that point's bone, and the item's on the body's state at the point it hangs from.
+
+`[data]` Of the 395 `WPN_` weapon models, only `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant
+rim, colour (0, 101, 255) at full strength with exponent 0.25, on points 16, 44 and 205.
 - `FUN_14031bca0`, for models a particle emitter spawns, passes the emitter's own state.
 
 `[data]` The unit models' bone states are mostly pass-through: `Human_M` has 25 records and `Aurin_F` 24, with only

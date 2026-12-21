@@ -468,8 +468,8 @@ pub trait FxUnits {
     /// `None` for a unit not drawn.
     fn mesh(&self, unit: u32) -> Option<UnitMesh>;
     /// The render state of `unit`'s model at attachment point `id`'s bone, which an effect held there builds its own
-    /// on (`FUN_140305b60`, [`StateValue::DEFAULT`]); `None` for a unit not drawn or a point it lacks, and for an
-    /// `item` slot's point: the item models' states are not kept, **PROVISIONAL** (they start from the default).
+    /// on (`FUN_140305b60`, [`StateValue::DEFAULT`]), or with an `item` slot and side, of the item model held there;
+    /// `None` for a unit not drawn or a point it lacks.
     fn state(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<StateValue>;
 }
 

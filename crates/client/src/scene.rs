@@ -1773,7 +1773,7 @@ impl Scene {
                 let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
-                    a.hold((piece.slot, piece.side), pm, anchor);
+                    a.hold((piece.slot, piece.side), pm, id, anchor);
                 }
                 attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
                 continue;
@@ -3095,6 +3095,8 @@ struct Animator {
     /// model, 1 the left's) and `ModelAttachment` id: the body bone that holds the item and the point's offset from
     /// it.
     held: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    /// The render states of the item models' points, as [`Animator::held`] keys them ([`HeldState`]).
+    held_states: HashMap<(u16, u8, u16), HeldState>,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
     spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
     /// The model's render states (header slot `0x0F0`), which the effects held at its points build on
@@ -3241,6 +3243,7 @@ impl Animator {
                 .filter_map(|a| Some((a.id, attachment_anchor(&model.bones, a.bone)?)))
                 .collect(),
             held: HashMap::new(),
+            held_states: HashMap::new(),
             spawn: crate::particles::SpawnMesh::new(model).map(std::sync::Arc::new),
             render_states: model.render_states.clone().into(),
             point_states: model
@@ -3257,7 +3260,26 @@ impl Animator {
     /// default ones, as a model of its own does (`FUN_140300dd0`). `None` for a point the model lacks or a bone whose
     /// state is past the records.
     fn point_state(&self, layers: &[Layer], id: u16, now_ms: f32) -> Option<crate::particles::StateValue> {
-        let index = usize::from(*self.point_states.get(&id)?);
+        self.state_at(layers, *self.point_states.get(&id)?, now_ms)
+    }
+
+    /// [`Animator::point_state`] for point `id` of the item model held in `ItemSlot` `item` on `side`: the item's
+    /// state on that point's bone, built on the body's state at the point the item hangs from ([`HeldState`]).
+    fn held_point_state(
+        &self,
+        layers: &[Layer],
+        (item, side): (u16, u8),
+        id: u16,
+        now_ms: f32,
+    ) -> Option<crate::particles::StateValue> {
+        let held = self.held_states.get(&(item, side, id))?;
+        let root = self.point_state(layers, held.anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
+        held.state(root)
+    }
+
+    /// Render state `index` of the model with `layers` playing at scene time `now_ms`, `None` past the records.
+    fn state_at(&self, layers: &[Layer], index: u16, now_ms: f32) -> Option<crate::particles::StateValue> {
+        let index = usize::from(index);
         if index >= self.render_states.len() {
             return None;
         }
@@ -3288,9 +3310,11 @@ impl Animator {
         Some(*skin.get(bone)? * offset)
     }
 
-    /// Take the attachment points of `piece`, an item model held at `anchor` ([`held_points`]).
-    fn hold(&mut self, item: (u16, u8), piece: &Model, anchor: (usize, Mat4)) {
+    /// Take the attachment points of `piece`, an item model held at the body's point `point` anchored at `anchor`
+    /// ([`held_points`]), and their render states ([`held_states`]).
+    fn hold(&mut self, item: (u16, u8), piece: &Model, point: u16, anchor: (usize, Mat4)) {
         held_points(&mut self.held, item, piece, anchor);
+        held_states(&mut self.held_states, item, piece, point);
     }
 
     /// The sequence playing (the newest layer).
@@ -3677,6 +3701,41 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
     let rest = world_transforms(bones, None);
     let bind = Mat4::from_cols_array(&bones[a].inverse_bind).inverse();
     Some((a, bind * rest[a].inverse() * rest[bone]))
+}
+
+/// The render state an effect held at a point of an item model builds on (`FUN_140305b60` for the effect, and again
+/// for the item model itself, attached at a point of the body): the item's state on the point's bone, built on the
+/// body's state at the point the item hangs from. **PROVISIONAL**: the item model plays no sequence here (its bones
+/// stay at rest, as it is drawn), so its tracks are read at time 0. Of the 395 weapon models, only
+/// `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant rim.
+#[derive(Clone, Debug)]
+pub(crate) struct HeldState {
+    /// The item model's render states.
+    records: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
+    /// The state of the point's bone (bone `+0x06`).
+    index: u16,
+    /// The body's `ModelAttachment` id the item hangs from.
+    anchor: u16,
+}
+
+impl HeldState {
+    /// The state with the item model built on `root`, its body's state at [`HeldState::anchor`]; `None` past the
+    /// records.
+    pub(crate) fn state(&self, root: crate::particles::StateValue) -> Option<crate::particles::StateValue> {
+        let at = crate::particles::At { main: 0, layers: &[] };
+        crate::particles::render_states(&self.records, at, None, root).get(usize::from(self.index)).copied()
+    }
+}
+
+/// Put the render states of `piece`'s attachment points ([`HeldState`]), an item model in `ItemSlot` `slot` on `side`
+/// held at the body's point `anchor`, in `states` by slot, side and `ModelAttachment` id.
+fn held_states(states: &mut HashMap<(u16, u8, u16), HeldState>, (slot, side): (u16, u8), piece: &Model, anchor: u16) {
+    let records: std::sync::Arc<[openstar_vfs::m3::RenderState]> = piece.render_states.clone().into();
+    for a in &piece.attachments {
+        let Some(b) = piece.bones.get(a.bone) else { continue };
+        let held = HeldState { records: records.clone(), index: b.render_state, anchor };
+        states.insert((slot, side, a.id), held);
+    }
 }
 
 /// Put the attachment points of `piece`, an item model in `ItemSlot` `slot` on `side` held at the body's bone `bone`
@@ -4746,6 +4805,22 @@ mod tests {
     /// One root bone whose x translation is 0 through the idle (0..1000 ms),
     /// 10 through the run (1000..2000), 20 through the transition
     /// (3000..3500) and 30 through the sit (4000..5000).
+    #[test]
+    fn an_item_models_point_builds_on_its_bone_and_the_body_under_it() {
+        use crate::particles::StateValue;
+        use openstar_vfs::m3::RenderState;
+        // The item's root record, then a record under it with a constant blue rim at full strength, exponent 0.25.
+        let blue = vec![(0, [255, 101, 0, 255])];
+        let rim = RenderState { parent: 0, colour_98: blue, value_b0: 0.25, ..Default::default() };
+        let records: std::sync::Arc<[RenderState]> = vec![RenderState { parent: 2, ..Default::default() }, rim].into();
+        let held = HeldState { records, index: 1, anchor: 7 };
+        let body = StateValue { opacity: 0.5, ..StateValue::DEFAULT };
+        let s = held.state(body).expect("a record");
+        assert_eq!(s.opacity, 0.5);
+        assert_eq!((s.rim, s.rim_power), (glam::Vec4::new(0.0, 101.0 / 255.0, 1.0, 1.0), 0.25));
+        assert!(HeldState { index: 2, ..held }.state(body).is_none());
+    }
+
     fn animator() -> Animator {
         let bone = Bone {
             id: 0,
@@ -4785,6 +4860,7 @@ mod tests {
             full_matrices: false,
             points: HashMap::new(),
             held: HashMap::new(),
+            held_states: HashMap::new(),
             spawn: None,
             render_states: Vec::new().into(),
             point_states: HashMap::new(),
