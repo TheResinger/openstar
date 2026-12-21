@@ -633,7 +633,7 @@ A deflect, as the UI sees it, is not a `combat_result` value: the combat log has
 
 ## SpellMissileInfo
 
-`read FUN_140095340`, fixed 257 bits (`0x101`), in-memory size 0x24. Entry of `0x07F4` `missiles`; consumed by `FUN_1405450f0` to spawn `Spell4ClientMissile.tbl` (`castStage == 2`) missiles via `FUN_1406008c0`. Resolved 2026-11-19.
+`read FUN_140095340`, fixed 257 bits (`0x101`), in-memory size 0x24. Entry of `0x07F4` `missiles`; consumed by `FUN_1405450f0` to spawn `Spell4ClientMissile.tbl` missiles of type 0 via `FUN_1406008c0` (no `castStage` test; corrected 2026-12-21, see [spell-visuals-and-beams.md §6.2.1](../rules/spell-visuals-and-beams.md)). Resolved 2026-11-19.
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
@@ -643,7 +643,7 @@ A deflect, as the UI sees it, is not a `combat_result` value: the combat log has
 | 3 | 32 | u32 | `delay_offset_ms` | added to `Spell4ClientMissile.clientDelay` (`row+0x48`) before spawning (`+0x0c`) `[code][table]` |
 | 4 | 32 | u32 | `target_unit_id` | missile target unit ID (`+0x10`; swapped with `cast->caster_unit_id` when `originUnitEnum != 0`) `[code][table]` |
 | 5 | struct | Vector3 | `target_position` | missile destination world position (`+0x14..+0x1f`, `FUN_1400a8a30`) `[code][table]` |
-| 6 | 1 | bool | `force_spawn` | when `1`, spawns the missile via `FUN_1406008c0` even if `target_unit_id` is not found in the world (`+0x20`) `[code]` |
+| 6 | 1 | bool | `force_spawn` | when non-zero, spawns the row whatever its `targetFlags` (`+0x20`; corrected 2026-12-21) `[code]` |
 
 ## SpellTargetResult
 

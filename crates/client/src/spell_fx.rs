@@ -44,10 +44,65 @@ const MAX_WAIT_MS: f32 = 10_000.0;
 /// How many sequences an instance blends at once: its play function drops the weakest past four (`FUN_1402f80c0`).
 const MAX_LAYERS: usize = 4;
 
-enum Slot {
+/// A model's load.
+pub enum Slot {
     Loading,
     Ready(Arc<FxModel>),
     Failed,
+}
+
+/// Effect models loaded on a worker thread, each once, shared by every play of it.
+pub struct FxLoader {
+    models: HashMap<Arc<str>, Slot>,
+    requests: Option<Sender<Arc<str>>>,
+    loaded: Receiver<(Arc<str>, Option<Arc<FxModel>>)>,
+}
+
+impl FxLoader {
+    /// Start the worker thread, named `name`.
+    pub fn new(fs: Arc<FileSystem>, name: &str) -> FxLoader {
+        let (request_tx, request_rx) = mpsc::channel::<Arc<str>>();
+        let (loaded_tx, loaded) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            for path in request_rx {
+                let mut fx = FxModel::load(&fs, &path).map_err(|e| log::warn!("effect model {path}: {e:#}")).ok();
+                if let Some(fx) = &mut fx {
+                    fx.decode_mesh_textures(fs.clone());
+                }
+                if loaded_tx.send((path, fx.map(Arc::new))).is_err() {
+                    break;
+                }
+            }
+        });
+        let requests = match spawned {
+            Ok(_) => Some(request_tx),
+            Err(e) => {
+                log::warn!("{name}: no loader thread: {e}");
+                None
+            }
+        };
+        FxLoader { models: HashMap::new(), requests, loaded }
+    }
+
+    /// Start loading `path` unless it is loaded or loading.
+    pub fn request(&mut self, path: &Arc<str>) {
+        if !self.models.contains_key(path) {
+            let sent = self.requests.as_ref().is_some_and(|r| r.send(path.clone()).is_ok());
+            self.models.insert(path.clone(), if sent { Slot::Loading } else { Slot::Failed });
+        }
+    }
+
+    /// Take the models loaded since the last call.
+    pub fn poll(&mut self) {
+        while let Ok((path, fx)) = self.loaded.try_recv() {
+            self.models.insert(path, fx.map_or(Slot::Failed, Slot::Ready));
+        }
+    }
+
+    /// Where `path`'s load is, `None` for one never requested.
+    pub fn get(&self, path: &str) -> Option<&Slot> {
+        self.models.get(path)
+    }
 }
 
 /// Where an effect is in its birth, sequence and death (`obj + 0x148`).
@@ -318,9 +373,7 @@ struct Effect {
 
 /// The effect models playing on the units.
 pub struct SpellEffects {
-    models: HashMap<Arc<str>, Slot>,
-    requests: Option<Sender<Arc<str>>>,
-    loaded: Receiver<(Arc<str>, Option<Arc<FxModel>>)>,
+    loader: FxLoader,
     effects: Vec<Effect>,
     plays: u64,
 }
@@ -328,27 +381,7 @@ pub struct SpellEffects {
 impl SpellEffects {
     /// Start the worker thread the models load on.
     pub fn new(fs: Arc<FileSystem>) -> SpellEffects {
-        let (request_tx, request_rx) = mpsc::channel::<Arc<str>>();
-        let (loaded_tx, loaded) = mpsc::channel();
-        let spawned = std::thread::Builder::new().name("spell-fx".into()).spawn(move || {
-            for path in request_rx {
-                let mut fx = FxModel::load(&fs, &path).map_err(|e| log::warn!("spell effect {path}: {e:#}")).ok();
-                if let Some(fx) = &mut fx {
-                    fx.decode_mesh_textures(fs.clone());
-                }
-                if loaded_tx.send((path, fx.map(Arc::new))).is_err() {
-                    break;
-                }
-            }
-        });
-        let requests = match spawned {
-            Ok(_) => Some(request_tx),
-            Err(e) => {
-                log::warn!("spell effects: no loader thread: {e}");
-                None
-            }
-        };
-        SpellEffects { models: HashMap::new(), requests, loaded, effects: Vec::new(), plays: 0 }
+        SpellEffects { loader: FxLoader::new(fs, "spell-fx"), effects: Vec::new(), plays: 0 }
     }
 
     /// Forget every effect (a world change); the models stay loaded.
@@ -362,10 +395,7 @@ impl SpellEffects {
             match command {
                 EffectCommand::Play { cast, play, event, seed } => {
                     let delay = play.delay_ms as f32 + event.as_ref().and_then(|e| event_ms(e, seed)).unwrap_or(0.0);
-                    if !self.models.contains_key(&play.path) {
-                        let sent = self.requests.as_ref().is_some_and(|r| r.send(play.path.clone()).is_ok());
-                        self.models.insert(play.path.clone(), if sent { Slot::Loading } else { Slot::Failed });
-                    }
+                    self.loader.request(&play.path);
                     self.plays += 1;
                     let seed = (u64::from(seed) << 32) ^ self.plays.wrapping_mul(0x9E37_79B9_7F4A_7C15);
                     let id = self.plays;
@@ -385,11 +415,9 @@ impl SpellEffects {
     /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles and
     /// meshes to draw.
     pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
-        while let Ok((path, fx)) = self.loaded.try_recv() {
-            self.models.insert(path, fx.map_or(Slot::Failed, Slot::Ready));
-        }
+        self.loader.poll();
         let dt_ms = (dt * 1000.0).max(0.0);
-        let models = &self.models;
+        let loader = &self.loader;
         self.effects.retain_mut(|e| {
             let world = place(units, &e.play);
             let root = units.state(e.play.unit, e.play.attachment, (e.play.item_slot, e.play.item_side));
@@ -410,7 +438,7 @@ impl SpellEffects {
             if e.wait_ms > 0.0 {
                 return true;
             }
-            match (models.get(&e.play.path), world) {
+            match (loader.get(&e.play.path), world) {
                 (Some(Slot::Ready(fx)), Some(world)) => {
                     let mut run = Run::new(fx.clone(), &e.play, e.seed);
                     run.root = root;
@@ -445,7 +473,7 @@ impl SpellEffects {
 
 /// `particleDiffuseColor`'s `0xAARRGGBB` as the instance's tint (R, G, B, A) / 255 (`FUN_14071cc50`). The particle
 /// draw uses it only with a non-zero alpha, and (1, 1, 1, 0) otherwise (`FUN_140315e90`, spec `particles.md` §9.3).
-fn tint(argb: u32) -> [f32; 4] {
+pub(crate) fn tint(argb: u32) -> [f32; 4] {
     let [b, g, r, a] = argb.to_le_bytes();
     if a == 0 {
         return crate::scene::NO_TINT;
@@ -521,7 +549,7 @@ fn frame(units: &impl FxUnits, play: &ModelPlay, point: Mat4) -> Option<Mat4> {
 }
 
 /// A frame at `at` with its +Z toward `toward` and its +X level, `None` when `toward` is straight above or below.
-fn facing(at: Vec3, toward: Vec3) -> Option<Mat4> {
+pub(crate) fn facing(at: Vec3, toward: Vec3) -> Option<Mat4> {
     let d = toward - at;
     if d.x.abs() <= 1e-5 && d.z.abs() <= 1e-5 {
         return None;

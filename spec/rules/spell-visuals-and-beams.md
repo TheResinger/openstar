@@ -47,6 +47,30 @@ client_functions:
   - FUN_1406008c0
   - FUN_140601260
   - FUN_14061a840
+  - FUN_140542e70
+  - FUN_140545ff0
+  - FUN_1406007c0
+  - FUN_140619900
+  - FUN_14061a140
+  - FUN_14061b900
+  - FUN_14061f3d0
+  - FUN_14061fdb0
+  - FUN_140620de0
+  - FUN_140621c30
+  - FUN_140621f70
+  - FUN_140622590
+  - FUN_140622800
+  - FUN_140622b70
+  - FUN_140622e60
+  - FUN_140623150
+  - FUN_140623d40
+  - FUN_140624200
+  - FUN_1406246f0
+  - FUN_1406247e0
+  - FUN_1406248a0
+  - FUN_140624cc0
+  - FUN_140625410
+  - FUN_1406257a0
   - FUN_1407177b0
   - FUN_140717990
 tables:
@@ -64,6 +88,7 @@ tables:
   - Creature2DisplayGroupEntry.tbl
   - Creature2DisplayInfo.tbl
   - ModelAttachment.tbl
+  - ModelSequence.tbl
 supporting_opcodes:
   - 0x0262
   - 0x0638
@@ -223,9 +248,10 @@ In `FUN_14054e9f0`, whenever `(VisualEffect.flags & 0x04) != 0` or `VisualEffect
 
 Every unit-to-unit beam or tether in the client is a **`CSpellMissile`** (`FUN_14061a840`), configured by a **`Spell4ClientMissile.tbl`** row referenced via `Spell4.spell4ClientMissileId00..05` (or via `VisualEffect` `visualType == 10` where `data00 = Spell4ClientMissile.ID` in `FUN_140543630`, used on only 7 quest `Spell4VisualGroup`s in Build 16042) `[code][table]`:
 
-1. **Beam `missileType` (`row + 0x04`, `FUN_14061a840`):**
-   - **`missileType == 1` (Continuous Scaled Beam):** loads `modelPath` / `beamPath` alongside `Art\Dev\BeamScale.m3` (`u_Art_Dev_BeamScale_m3_140b8bf58`) and stretches the beam dynamically every frame between the origin unit's `modelAttachmentIdCaster` and the target unit's `modelAttachmentIdTarget` `[code][table]`.
-   - **`missileType == 2` (Tether / Arc / Multi-Bolt Beam):** spawns a beam/ribbon (`beamPath`) between the origin attachment and target attachment (instantaneous unit-to-unit tether when `speedMps == 0`, or leading projectile + trailing `beamPath` when `speedMps > 0`) `[code][table]`.
+1. **Beam `missileType` (`row + 0x04`, `FUN_14061a840`; corrected 2026-12-21, see §6):**
+   - **`missileType == 1` (Beam):** `FUN_14061a840` turns it into a type-2 missile whose `modelPath` is moved to the beam path: a beam between origin and target with no projectile, stretched along `Art\Dev\BeamScale.m3` (attachment 9). Types 1 and 3 are always cast-bound (`FUN_140545d40`) `[code]`.
+   - **`missileType == 2` (Projectile and/or Beam):** a projectile (`modelPath`) flying at `speedMps` / `accMpss`, with an optional beam (`beamPath`) from the origin to it; with no `modelPath` it is a beam alone `[code][table]`.
+   - **`missileType == 3`:** the revolver (see §6.9). **`missileType == 0`** is launched only from `0x07F4.missiles[]` (§6.2.1; `FUN_1405458e0` takes only 1..3) `[code]`.
 
 2. **Launch Trigger Stage (`Spell4ClientMissile.castStage` at `row + 0x08`):**
    - **`castStage == 1` — Launched Immediately on [0x07FF SpellStart](../protocol/0x07FF-SpellStart.md):**
@@ -240,9 +266,9 @@ Every unit-to-unit beam or tether in the client is a **`CSpellMissile`** (`FUN_1
      - **`0x02`: target is `cast->target_unit_id` (`0x07FF.target_unit_id` at `cast + 0x158`)** at `modelAttachmentIdTarget` `[code][table]`.
      - `0x04`: spawns one beam to every unit node in `cast + 0x48` (`0x07F4.targets[]` / `0x0818`) other than the origin unit `[code]`.
 
-4. **Lifetime & Teardown (`duration`, `flags & 0x08`, `0x07FE`):**
-   - `duration > 0`: beam lives for `duration` ms (or until `0x07FE` arrives if `(flags & 0x08) != 0` cast-bound) `[code][table]`.
-   - `duration == -1` (or `duration` exceeding the channel): beam persists indefinitely until **[0x07FE SpellFinish](../protocol/0x07FE-SpellFinish.md)** (`FUN_14053e1b0`) calls **`FUN_1406008c0(missile_mgr, casting_id)`**, which immediately destroys every active `CSpellMissile` belonging to `casting_id` `[code]`.
+4. **Lifetime & Teardown (`duration`, `flags & 0x08`, `0x07FE`; corrected 2026-12-21, see §6.10):**
+   - `duration > 0` on a beam or revolver: at `duration` ms `FUN_140623150` plays the beam's death sequences, then removes it. A type-2 projectile ignores `duration` `[code]`.
+   - **[0x07FE SpellFinish](../protocol/0x07FE-SpellFinish.md)** (`FUN_14053e1b0`) ends (`FUN_140624200`) only the cast's cast-bound missiles (row `flags & 0x08`, types 1 and 3), its pure beams (type 2 with no `modelPath`, a `beamPath` and `duration` 0 or -1), or all of them when the finish reason is `0x22`; with reason `7` it ends none. Every missile is unlinked from the cast, and projectiles that were not ended keep flying `[code]`.
 
 5. **Mandatory AOI & Late-Viewer Ordering Rules for Beams (`[code]`):**
    - **Send `0x0262` for BOTH `caster_unit_id` and `target_unit_id` before sending the beam's `0x07FF`:** `FUN_1405458e0` calls `FUN_1403d90d0(world, caster_unit_id)` and `FUN_1403d90d0(world, target_unit_id)` **synchronously** when `0x07FF` / `0x07F4` arrives; if either unit is not yet registered in `world`, the beam is silently dropped `[code]`. (Once both `CUnit`s are registered, async `.m3` loading is safe: `CUnit::Update` calls `FUN_140601260(mgr, unit_id)` once `unit + 0x16e8 != NULL` to bind pending missile attachments `[code]`.)
@@ -350,5 +376,230 @@ Send [0x0262 RegisterWorldUnit](../protocol/0x0262-RegisterWorldUnit.md) with:
 | Topic | Proven from Client & Retail Logs (`[code]` / `[table]` / `[retail-log]`) | Unproven / Server-Only (`[unproven]`) |
 |---|---|---|
 | **Aura `Spell4Visual` Attachment** | `FUN_140562560` `target_bucket 0..7` indexing; `0x0818` Bucket-`2`-only (`targetTypeFlags & 0x04` + `flags & 0x04`); `0x07F4` Bucket-`1` (`& 0x02`) requiring `0x07FF.target_unit_id == targets[i].unit_id` when `targetType` not in `{0, 2, 7}`; `VE.flags & 0x04` cast-bound lifetime (`cast + 0x218` destroyed by `0x07FE` or repeat `0x07F4`); `0x0262.entries_c8` (`UnitActiveSpell`) -> `unit + 0x16d8` deferred `SpellGo` replay (`FUN_140459330`). | Retail absorb HP value of Normal-mode L20 *Static Barrier* (`26613`) if scaled outside Veteran logs. |
-| **60% Channel Beams** | All 3D beams require `Spell4ClientMissile.tbl` (`CSpellMissile` `FUN_14061a840`); `45481` and `0x08CF` have zero beam; `castStage == 1` spawns on `0x07FF` (`targetFlags & 0x02` -> `0x07FF.target_unit_id`, requiring both `0x0262`s in `world` first; not replayed by `0x0262.entries_c8`); `0x07FE` (`FUN_1406008c0`) destroys active beams; `39988` (*Conduction*, `SCM 5062`), `69068` (`SCM 9801`), and `69618` (`SCM 10049`) verified in `Spell4.tbl`; Blade-Wind casts `36601` (*Sonic Barrier*, `phase = 0`) `[retail-log]`. | Whether retail Ravel cast `39988`, another unlogged fluff spell, or no beam between `17173` and `17160` during `36601`. |
+| **60% Channel Beams** | All 3D beams require `Spell4ClientMissile.tbl` (`CSpellMissile` `FUN_14061a840`); `45481` and `0x08CF` have zero beam; `castStage == 1` spawns on `0x07FF` (`targetFlags & 0x02` -> `0x07FF.target_unit_id`, requiring both `0x0262`s in `world` first; not replayed by `0x0262.entries_c8`); `0x07FE` (`FUN_14053e1b0` -> `FUN_140624200`) ends cast-bound missiles and pure beams; `39988` (*Conduction*, `SCM 5062`), `69068` (`SCM 9801`), and `69618` (`SCM 10049`) verified in `Spell4.tbl`; Blade-Wind casts `36601` (*Sonic Barrier*, `phase = 0`) `[retail-log]`. | Whether retail Ravel cast `39988`, another unlogged fluff spell, or no beam between `17173` and `17160` during `36601`. |
 | **Static Wisps (`36598` / `67379`)** | `CDI 22896` = `InvisibleMan.m3` (`uiFlags = 47`, `svgAtt = 0`); `display_info_id = 22896` + clear `0x10`/`0x20` flags required for `unit + 0x16e8`; retail `Static Wisp` casts *Jolt - Proxy* `39916/39932/39933/39934` (`r = 35/25/15/5 m` `3.0x` `Shock_Ball_BLE.m3` + `3.5 m` `TelegraphDamage` circles) `[retail-log][table]`; `63358` provides a `(0, +1.25, 0)` `3.0x` `Shock_Ball_BLE.m3` orb if moving 1 unit per orb. | Exact retail angular rotation speeds (`deg/s`) and CW/CCW directions of the 4 concentric `Static Wisp` rings. |
+
+---
+
+## 6. `CSpellMissile` in Detail: Launch, Flight, Anchors and Flags `[code][table]`
+
+Traced 2026-12-21 from build 16042. Sequence ids are named from `ModelSequence.tbl`: `150` `Default_Stand`,
+`154` `Default_WalkBackwards`, `165` `Default_Death`, `546` `Missile_Start`, `547` `Missile_Loop`, `1334`
+`Default_Birth`, `2016` `Missile_Death_Begin`, `2017` `Missile_Death_Loop`, `2018` `Missile_Death_End`. "Attachment
+67" below is the anchor models' carry point: every birth, death and trajectory anchor checked
+(`Missile_Anchors\Birth\Levitate_Up\*`, `Missile_Anchors\Death\Idle\*`) has exactly one attachment, id 67 `[table]`.
+
+### 6.1 `Spell4ClientMissile.tbl` row (in-memory offsets) `[code][table]`
+
+7617 rows, 53 columns. The client reads the row at these offsets (column order; strings are 8-byte pointers):
+
+| Offset | Column | Use |
+|---|---|---|
+| `0x04` | `missileType` | 0 (1444 rows), 1 (1346), 2 (4472), 3 (355); see §3.2 and §6.4 |
+| `0x08` | `castStage` | 1 = launched on `0x07FF` SpellStart, 0 = on `0x07F4` SpellGo; no other value occurs (6280 / 1337 rows) |
+| `0x0c` | `originUnitEnum` | 0 = from the caster, 1 = from the cast's target |
+| `0x10` | `targetFlags` | 1 = the caster, 2 = the cast's target, 4 = each other target of the cast |
+| `0x18` / `0x20` / `0x28` | `modelPath` / `fxPath` / `beamPath` | the projectile, an effect model carried with it, the beam |
+| `0x30` / `0x34` | `beamSource` / `beamTarget` | beam ends **[unproven]** (not read by the functions traced here) |
+| `0x38` / `0x3c` | `itemSlot` / `costumeSide` | the origin attachment is taken on that held item's model |
+| `0x40` / `0x44` | `modelAttachmentIdCaster` / `modelAttachmentIdTarget` | the origin and target attachment points |
+| `0x48` | `clientDelay` | ms before the missile starts |
+| `0x4c` | `modelEventIdDelayedBy` | wait for that model event of the caster (`FUN_140542e70`), added to the delay |
+| `0x50` | `flags` | §6.3 |
+| `0x54` / `0x58` | `duration` / `frequency` | §6.2 relaunch timer and §6.10 |
+| `0x5c` / `0x60` | `speedMps` (UInt) / `accMpss` (Single) | flight speed, acceleration; the speed stays a whole number, converted to a float where used, and the minimum flight time's floor stores it back truncated (`FUN_14061a840`) |
+| `0x64` / `0x68` / `0x6c` | `revolverNestedMissileInitDelay` / `...SubDelay` / `spell4ClientMissileIdNested` | type 3 |
+| `0x70` / `0x78` | `revolverMissileImpactAssetPath` / `missileRevolverTrackId` | type 3 |
+| `0x80` / `0x88` / `0x90` | `birthAnchorPath` / `deathAnchorPath` / `trajAnchorPath` | §6.6–6.8 |
+| `0x98` | `birthDuration` (Single) | ms the birth anchor takes |
+| `0x9c`..`0xa8` | `birthAnchorAngleMin/Max`, `deathAnchorAngleMin/Max` | degrees; a random angle in each range |
+| `0xac` | `deathAnchorSpace` | 1 = the death anchor rides the target's bone |
+| `0xb0` / `0xb4` | `itemSlotIdObj` / `objCostumeSide` | the projectile *is* the origin unit's held item model |
+| `0xb8` / `0xbc` | `trajPoseFullBlendDistance` / `trajAnchorPlaySpeed` | §6.8 |
+| `0xc0` | `parabolaHeightScale` | §6.7 |
+| `0xc4`..`0xcc` | `rotateX/Y/Z` | degrees; the projectile's own rotation |
+| `0xd0` / `0xd4` | `scale` / `endScale` | §6.7 |
+| `0xd8` | `phaseFlags` | `0xFFFFFFFF` = any phase, else bit `cast+0x1b0` (the `0x07F4.phase` bit) must be set |
+| `0xdc` | `telegraphDamageIdAttach` | row flag `0x1000` |
+| `0xe0`..`0xec` | `soundEventIdBirth/LoopStart/LoopStop/Death` | sound (not traced) |
+| `0xf0` / `0xf4` | `beamDiffuseColor` / `missileDiffuseColor` | ARGB; the beam's and projectile's tint |
+
+The spell's rows come from `Spell4.spell4ClientMissileId00..05` (row offset `0x144`). `FUN_140568540`, which
+builds the cooked `Spell4Base` descriptor (`cast+0x138 -> +0x70`), sorts them by `missileType`: type-0 rows go to
+`+0x38..+0x4c` (with `+0x34 = 1`), types 1..3 to `+0x54..+0x68` (with `+0x50 = 1`). So `FUN_140546060` (start and go)
+only ever sees types 1..3, and `FUN_1405450f0` (`0x07F4.missiles[]`) only type 0. The same function copies
+`Spell4.missileSpeed` to `+0xa0` and `Spell4.minMissileSpeed` to `+0xa4`; the latter is the speed `FUN_1405450f0` gives
+its missiles.
+
+### 6.2 Launch `[code]`
+
+- **`0x07FF` SpellStart:** `FUN_1405a51a0` -> `FUN_14053dd00` -> `FUN_140540c10` -> `FUN_140546060(cast, 1)`.
+- **`0x07F4` SpellGo:** `FUN_14053e5a0` -> `FUN_140541130` -> `FUN_140546060(cast, 0)`. SpellGo also updates the
+  targets of the cast's missiles in flight (`FUN_140621c30`), and launches its `missiles[]` (§6.2.1).
+- **`FUN_140546060(cast, stage)`** walks the descriptor's type 1..3 ids and takes the rows whose `castStage == stage`. It launches only
+  when `(base+0x50 == 0 && castMethod != 3) || cast+0x1a0 < 2 || base flags (+0x10c) & 0x20 || cast+0x190 < cast+0x1a0`
+  (the first pulse of a multi-pulse cast, or every pulse when flagged). When `missileType != 1` and
+  `0 < frequency < duration`, it also starts a timer every `frequency` ms that launches the row again
+  (`FUN_140545ff0`) and stops it at `duration`. It then calls `FUN_1405458e0(cast, row)`.
+- **`FUN_1405458e0(cast, row)`** (types 1..3 only; `phaseFlags` checked against the cast's phase):
+  - origin unit: `originUnitEnum` 0 = caster (`cast+0x154`), 1 = target (`cast+0x158`);
+  - row `flags & 0x1000`: one missile per telegraph of the cast (`cast+0x378`) whose damage flags match
+    `targetFlags` and whose id matches `telegraphDamageIdAttach`, aimed at the telegraph's position;
+  - row `flags & 0x400`: the target is a point `distance` ahead of the origin unit along its facing, the distance
+    the float at `cast+0x138 -> +0x48 -> +4`. **PROVISIONAL**: which column fills it was not found; it is not
+    `Spell4AoeTargetConstraints.angle` (360 for *Telekinetic Strike*), and `Spell4.targetMaxRange` is used instead.
+    With `targetFlags & 1` the missile flies back from that point. With row `0x40` it first tries the unit targets
+    (`FUN_140545760(cast, row, origin, 0)`) and flies to the point only when that launched none;
+  - otherwise (`originUnitEnum` < 2): `targetFlags & 1` -> to the caster; then `FUN_140545760(cast, row, origin, 1)`:
+    `& 2` -> to the cast's target, `& 4` -> to every target node of the cast (`cast+0x48`) except the origin unit, the
+    cast's target when `& 2` served it, and, unless `base+0x10c & 0x20000000`, the caster. With its last argument 0
+    (the flag `0x400` path), `& 2` skips a cast target that is the origin unit itself; it returns whether it launched
+    any;
+  - `originUnitEnum` >= 2: from each target node of the cast to the caster (`& 1`) or to the cast's target (`& 2`).
+- **`FUN_140545d40`** launches one: the target position is the target unit's (`+0x11e0`) when it exists. Types 1 and 3
+  set row flag `0x8` (cast-bound). Row `flags & 0x800`: only when the local player is the origin or the target. The
+  unit scale is the origin unit's `+0xe8c × FUN_14047a940(unit)`. A `modelEventIdDelayedBy` adds that event's delay.
+
+#### 6.2.1 `0x07F4.missiles[]` (`FUN_1405450f0`)
+
+For each `SpellMissileInfo` and each id, rows whose phase matches are launched when the entry's target is the cast's
+target and `targetFlags & 2`, or another unit and `targetFlags & 4`, or `force_spawn` is set; **types 1 and 2 are
+skipped** (and the list holds only type 0, §6.1), at speed `Spell4.minMissileSpeed`. `originUnitEnum` 0 flies from the entry's source to its target;
+otherwise the two are swapped. The delay is `clientDelay + delay_offset_ms`.
+
+### 6.3 Row flags and the launch description (`FUN_1406008c0`) `[code]`
+
+`FUN_1406008c0` copies the row into a 0x160-byte description and maps the row flags to the missile's own flags:
+
+| Row flag | Missile flag | Meaning |
+|---|---|---|
+| `0x8` | `0x2` | **cast-bound**: `0x07FE` ends it, it holds `Missile_Death_Loop` until then |
+| `0x10` | `0x1` | with a trajectory anchor, stays on the anchor to the target (not detached near it) |
+| `0x20` | `0x4` | trajectory pose blend uses a second square root |
+| `0x40` | `0x8` | minimum flight time (§6.5) |
+| `0x80` | `0x10` | aim at the near side of the target: `target -= dir × radius` |
+| `0x100` | `0x20` | aim at the far side: `target += dir × radius` |
+| `0x200` | `0x40` | **[unproven]** |
+| `0x400` | `0x80` | fly along a direction (the facing point of §6.2); under its birth anchor the projectile is first turned about its X axis by the angle at `+0x200` (**[unproven]** source) |
+| `0x800` | — | only for the local player's own missiles (§6.2) |
+| `0x1000` | — | one per telegraph (§6.2) |
+| `0x2000` | — | `birthDuration` = the cast time (`cast+0x50`) |
+| `0x4000` | `0x100` | birth anchor follows the origin bone's frame instead of facing the target |
+| `0x8000` | `0x200` | **[unproven]** |
+| `0x10000` | `0x400` | the `duration` timer starts when the missile starts (§6.5), not at launch |
+| `0x20000` | `0x800` | `scale` and `endScale` are multiplied by the unit scale (0 becomes the unit scale) |
+
+The birth and death angles are drawn uniformly in `[min, max]` degrees; `trajPoseFullBlendDistance` is kept as
+`1 / d²`; `rotateX/Y/Z` become radians. The delay is `clientDelay` plus any event delay. `FUN_1406007c0` then
+allocates the 0x670-byte `CSpellMissile` (`FUN_140619900`, init `FUN_14061a840`), links it into the missile manager
+(`DAT_140c65bb0`) and the cast's list (`cast+0x1c8`).
+
+### 6.4 Init (`FUN_14061a840`) `[code]`
+
+- `itemSlotIdObj`: the projectile is the origin unit's held item model (none without the unit).
+- **Type 1 becomes type 2 with `modelPath` moved to the beam**: a beam alone.
+- The projectile model is tinted by `missileDiffuseColor` (ARGB / 255) and any item dyes; the beam by
+  `beamDiffuseColor`. A beam is carried by `Art\Dev\BeamScale.m3` (sequence 150 at speed 1), attached at its
+  attachment 9. The fx model plays 150. An extra model is attached to the projectile at attachment 168.
+- `scale` and `endScale` both 0 become 1. The projectile's own matrix is `scale × Euler(rotateX, rotateY, rotateZ)`.
+- A missile with neither a model nor a beam is not made.
+- **Origin** (`FUN_140622800`): the origin unit's model (`unit+0x16e8`, or the held item's model) at
+  `modelAttachmentIdCaster`; else the unit's position, unrotated; with no unit, the given position (with missile flag
+  `0x80`: `target − dir × distance`).
+- Type 2: `acc = max(acc, 0)`; `speed == 0 && acc == 0` -> `acc = 5`.
+- The start runs at once when the delay is 0, otherwise from a timer. The `duration` timer (`FUN_140623150`) is set here
+  unless flag `0x400`, `duration ∈ {0, −1}`, or (type != 3 and no beam); with flag `0x400` it is set at the start
+  instead, under the same conditions.
+
+### 6.5 Start (`FUN_140622e60` -> `FUN_14061fdb0`) `[code]`
+
+`FUN_140622e60` waits (re-arming at 0 ms) until every model of the missile has loaded. `FUN_14061fdb0` then:
+
+- **Projectile sequence:** types 0 and 2 with `birthDuration > 1e-5`, the model holding `546` and the birth anchor
+  holding attachment 67: `546 Missile_Start` at speed `len(546) / birthDuration`; otherwise `547 Missile_Loop` if
+  present, else `150`. Type 3: `1334 Default_Birth` if present, else `150`. It turns the model switches 61..64 on
+  (vtable `+0x2d8(id, 1)`, **[unproven]** meaning). The fx model makes the same choice at speed 1. The beam plays the
+  first of `546, 150, 2016, 2017, 2018` it has (`FUN_1406257a0`).
+- Position, previous position and the one before = the origin point. `scale per metre = (endScale − scale) / dist`.
+- Missile flag `0x8`: when `dist < speed × c`, `speed = max(dist / c, 1)`, with `c` the console value
+  `FUN_140200220(0x4ab)` (default 0.1 s): a flight never takes less than `c`.
+- Type 2 with no usable birth anchor: flight starts at once (§6.7).
+- **Birth anchor:** placed at the origin, looking at the target (§6.7 look-at), rolled about its Z axis by the birth
+  angle (row `0x4000`: the origin bone's normalised frame instead). It plays `150` at speed `len(150) / birthDuration`;
+  at its end `FUN_1406246f0` takes the anchor's attachment 67 world point as the new origin and starts the flight.
+  Until then the projectile rides attachment 67 with its own matrix (flag `0x80`: turned about X first, §6.3).
+- Without a birth anchor the projectile starts in the look-at frame at the origin.
+- The fx model rides attachment 21 of the model the missile's node carries when it has one, else the projectile's
+  attachment 44.
+
+### 6.6 Death anchor placement (`FUN_140625410`, `FUN_140622590`, `FUN_140621f70`) `[code]`
+
+At flight start, a death anchor that has sequence 150 and attachment 67 is placed at the target, looking along the
+flight and turned by the two death angles (`FUN_140622590`, stored as a quaternion). The **aim point** (`+0x170`) is
+then the anchor's attachment 67 world point; without a death anchor it is the target point. While the missile flies,
+`FUN_140621f70` keeps the anchor at the (moving) target, turned with the flight direction, and updates the aim point.
+**PROVISIONAL:** the exact axes of the two death-angle rotations.
+
+### 6.7 Flight (`FUN_14061b900`, per frame, seconds) `[code]`
+
+- Phase 1: `t += dt`; `v = speed + acc × t`; `step = v × dt`. Arrived when `|aim − pos|² ≤ step²`; otherwise
+  `pos += normalize(aim − pos) × step`.
+- **Target update** (`FUN_140621c30`, also on SpellGo): a target unit's model point at `modelAttachmentIdTarget`,
+  else its position; flags `0x10` / `0x20` move it by the unit's radius toward / away from the origin. No target
+  unit: a fixed point (or one on a telegraph's owner).
+- **Scale:** `scale` during birth; in flight `endScale − remaining × scale per metre`, moving only toward `endScale`.
+- **Arc:** `H = |origin − aim| × parabolaHeightScale` at flight start. With `H > 0` and no trajectory anchor,
+  `t' = clamp(t / (|target − origin| / speed), 0, 1)` and the projectile is raised by `(1 − (1 − 2t')²) × H`.
+- **Facing (`FUN_14061f3d0(out, from, to, at)`):** `Z = normalize(to − from)`, `X = normalize(Y_up × Z)`, `Y = Z × X`,
+  translation `at`. Called as `(target, origin)`, so **+Z points back toward the origin and the model's −Z leads**.
+  With an arc it looks from the point two frames back (at its height) to the current one.
+- The projectile's world matrix is its own matrix × this frame.
+- **Trajectory anchor** (`FUN_140624cc0`): at flight start it plays `150` at `trajAnchorPlaySpeed`, looping, with a
+  layer of `154`; the projectile rides its attachment 67. Each frame the anchor sits at the position, faces back
+  toward the target, rolled by the birth angle. The `154` weight is
+  `w = sqrt(min(d²(pos, origin) / D², d²(pos, target) / D², 1))` (`D` = `trajPoseFullBlendDistance`; flag `0x4`
+  takes a second root). Near the target, without flag `0x1`, the projectile is detached in its current world frame.
+
+### 6.8 Arrival `[code]`
+
+- Cast-bound: switches 61..64 off.
+- Projectile: `2016 Missile_Death_Begin` if present (then `FUN_1406248a0`: cast-bound with `2017` -> hold `2017`;
+  else `2018` then die, or die); otherwise not cast-bound or cast-bound with `2017` -> `2017` looping if present, else
+  stop and let it fade (vtable `+0x458`); cast-bound without -> `2018` if present, then die. The fx model the same.
+- Beam: `FUN_1406257a0`; without a sequence and not cast-bound it is removed.
+- **With a death anchor** (phase 2): the anchor's frame is the stored quaternion at the target. With
+  `deathAnchorSpace == 1` and the target model holding `modelAttachmentIdTarget`, the anchor rides that bone (local =
+  frame × inverse(bone point)). It plays `150` and at its end (`FUN_1406247e0`) the missile dies unless it has
+  `2018`. The projectile moves onto the anchor's attachment 67 keeping its world transform. Losing the bone kills it.
+- **Without a death anchor:** the projectile is placed at the aim frame and dies at once unless cast-bound.
+
+### 6.9 Type 3 (revolver) `[code]`
+
+Plays `1334` (else `150`), follows `missileRevolverTrackId` (`FUN_14046bec0`) and after
+`revolverNestedMissileInitDelay` launches the nested row `spell4ClientMissileIdNested` every `SubDelay`
+(`FUN_140623d40`). At `duration` it plays `165 Default_Death`. **[unproven]** beyond this outline.
+
+### 6.10 Death and removal `[code]`
+
+- **Die** (`FUN_140622b70` -> `FUN_14061a140`): a missile that never started is freed at once. Otherwise each model
+  stops or finishes its sequence (vtable `+0x458`, done callback `+0x460`; particle emitters stop spawning and their
+  particles run out), switches 61..64 go off, the death anchor keeps its world frame, and the missile is removed
+  (`+0x2bc`) once every model reports finished (`+0x468`).
+- **Duration end** (`FUN_140623150`): type != 3 with no projectile -> die; a beam plays `2016`/`2017`/`2018` (removed
+  without them); a type-2 projectile ignores it; type 3 plays `165`, else dies.
+- **Cast end** (`FUN_14053e1b0(cast, reason)`): unless `reason == 7`, each missile in `cast+0x1c8` is ended
+  (`FUN_140624200`) when cast-bound, type 3, a pure beam (type 2, no `modelPath`, a `beamPath`, `duration` 0 or −1) or
+  `reason == 0x22`; every missile is unlinked from the cast and the rest keep flying.
+- **Units:** `CUnit::Update` calls `FUN_140601260(mgr, unit)` -> `FUN_140620de0` for each missile, rebinding the
+  missiles of a unit whose model has (re)loaded.
+
+### 6.11 Example: Telekinetic Strike (Esper, `Spell4 29614`) `[table]`
+
+`spell4ClientMissileId00..05` -> `SCM 3423..3428`: six swords
+(`Missiles\Esper_Swords_1o5S_BLU\FollowThrough\Esper_Sword_1o5S_0nFT_BLU.m3`), type 2, `castStage 1`,
+`targetFlags 2`, attachment 46 -> 46, `speedMps 125`, `clientDelay` 0, 50, 100, 150 … ms, `flags 0x680`,
+`birthDuration 2000`, birth anchors `Levitate_UpDelay15F_A..F_1.m3` (one bone path, sequence 150 of 1500 ms,
+attachment 67), death anchors `TelekineticStrike_Idle\TK_Strike_Idle_0n.m3` (150 looping, 2016, 2017, attachment
+67). Each sword has `546` (1500 ms), `547` (looping), `2016`. So on SpellStart each sword rises over its birth anchor
+playing `Missile_Start` stretched to 2 s, flies at 125 m/s to its death anchor at the target, plays
+`Missile_Death_Begin` there and dies.

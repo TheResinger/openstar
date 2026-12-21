@@ -16,6 +16,8 @@
 //! - [`death`]: `spec/rules/creature-presentation.md` §5.1: which units die and the sequence of a death.
 //! - [`item`]: `spec/rules/item-data.md` §6: an item's stats from its level, stat and budget rows and slot.
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
+//! - [`missile`]: `spec/rules/spell-visuals-and-beams.md` §6: the missiles a spell launches, between which units,
+//!   and their flight's speed, arc, scale and pose weight.
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
 //! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences a spell plays on its caster and targets,
@@ -33,6 +35,7 @@ pub mod faction;
 pub mod formula;
 pub mod item;
 pub mod locomotion;
+pub mod missile;
 pub mod spell;
 pub mod spell_visual;
 pub mod telegraph;
