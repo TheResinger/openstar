@@ -312,6 +312,7 @@ impl GfxContext {
         let mut scene = scene;
         scene.set_view_distance(self.graphics.view_distance);
         scene.resize_telegraphs(Some(fs), target, self.depth_view);
+        scene.resize_particles(self.depth_view, self.depth_format);
         self.scene = Some(scene);
         Ok(())
     }
@@ -493,6 +494,7 @@ impl GfxContext {
         }
         if let Some(scene) = self.scene.as_mut() {
             scene.resize_telegraphs(None, target, self.depth_view);
+            scene.resize_particles(self.depth_view, self.depth_format);
         }
         Ok(())
     }
@@ -692,17 +694,24 @@ impl GfxContext {
                     self.device.cmd_end_rendering(cb);
                 };
                 use vk::{AttachmentLoadOp as Load, AttachmentStoreOp as Store};
+                // The particles test and read the scene's depth after it.
+                let particles = scene.has_particles();
+                let last_store = if particles { Store::STORE } else { Store::DONT_CARE };
                 if scene.has_telegraphs() {
                     // The ground telegraphs lie on the terrain and props, under the units and anything translucent.
                     draw(Part::Ground, Load::CLEAR, Store::STORE);
                     gpu_mark("gpu scene ground");
                     scene.draw_telegraphs(cb, target, &frame, post.scene_view(), self.depth_image);
                     gpu_mark("gpu telegraphs");
-                    draw(Part::Rest, Load::LOAD, Store::DONT_CARE);
+                    draw(Part::Rest, Load::LOAD, last_store);
                 } else {
-                    draw(Part::All, Load::CLEAR, Store::DONT_CARE);
+                    draw(Part::All, Load::CLEAR, last_store);
                 }
                 gpu_mark("gpu scene");
+                if particles {
+                    scene.draw_particles(cb, target, &frame, post.scene_view(), (self.depth_image, self.depth_view));
+                    gpu_mark("gpu particles");
+                }
 
                 // Bloom and the colour grade write the frame.
                 // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).

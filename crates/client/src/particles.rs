@@ -1,5 +1,7 @@
-//! The CPU particle emitter (`spec/rules/particles.md` §5..§8): spawning a model effect's particles and moving them
-//! each frame, as `FUN_140314d80` (the emitter object's update) does. Drawing them is §9 and not built yet.
+//! The CPU particle emitter (`spec/rules/particles.md` §5..§9): spawning a model effect's particles and moving them
+//! each frame, as `FUN_140314d80` (the emitter object's update) does, and what the draw needs from the emitter: its 32
+//! per-particle variations (`FUN_1403135b0`) and its life curves baked to ten samples ([`EmitterSim::look`]).
+//! `scene/particle_pass.rs` draws them.
 //!
 //! An [`EmitterSim`] belongs to one effect record of one model instance. Each frame the host passes the effect's bone
 //! in world space, the frame time and the model's animation time ([`Frame`]); the emitter samples its tracks at that
@@ -93,6 +95,8 @@ pub struct EmitterSim {
     prev_origin: Option<Vec3>,
     /// The particles' box grown by the bounding radius (object `+0xD0` / `+0xE0`), `None` with no particles.
     bounds: Option<(Vec3, Vec3)>,
+    /// The 32 random variations the particles pick from by `counter mod 32` (§9.1).
+    variations: [Variation; VARIATIONS],
     rng: Rng,
 }
 
@@ -107,6 +111,8 @@ impl EmitterSim {
         // An animated switch starts off, so it spawns at once when it first turns on; a constant one does not
         // (FUN_140318540 writes only a single key's value).
         let was_on = effect.enabled.len() == 1 && effect.enabled[0].1 != 0;
+        let mut rng = Rng::new(seed);
+        let variations = std::array::from_fn(|_| Variation::new(emitter, &mut rng));
         Some(EmitterSim {
             particles: Vec::new(),
             accumulator: 0.0,
@@ -114,7 +120,8 @@ impl EmitterSim {
             counter: 0,
             prev_origin: None,
             bounds: None,
-            rng: Rng::new(seed),
+            variations,
+            rng,
         })
     }
 
@@ -124,6 +131,75 @@ impl EmitterSim {
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         self.bounds
+    }
+
+    /// What the draw reads from the emitter this frame (§9): its life curves baked at `time_ms`, its variations and
+    /// its constants. `effect` must be the one this emitter was made for.
+    pub fn look(&self, effect: &Effect, time_ms: u32) -> Option<Look> {
+        let e = effect.emitter.as_ref()?;
+        let curve = |c: &Curve<f32>, empty: f32| {
+            let points = curve_points(c, time_ms, empty);
+            std::array::from_fn(|i| curve_at(&points, i as f32 / (LOOK_SAMPLES - 1) as f32, empty))
+        };
+        let colour = |c: &Curve<u32>| -> [[f32; 3]; LOOK_SAMPLES] {
+            // FUN_140318300: each byte / 255, alpha forced to 0xFF; the samples' blue emitters put red in the third
+            // byte (0x00RRGGBB).
+            let n = (c.points as usize).min(c.values.len());
+            let points: Vec<(f32, [f32; 3])> = (0..n)
+                .map(|i| {
+                    let v = sample_step(&c.values[i], time_ms);
+                    let channel = |shift: u32| ((v >> shift) & 0xFF) as f32 / 255.0;
+                    (sample_f32(&c.positions[i], time_ms), [channel(16), channel(8), channel(0)])
+                })
+                .collect();
+            std::array::from_fn(|s| {
+                let age = s as f32 / (LOOK_SAMPLES - 1) as f32;
+                std::array::from_fn(|k| {
+                    let channel: Vec<(f32, f32)> = points.iter().map(|&(at, v)| (at, v[k])).collect();
+                    if channel.is_empty() { 1.0 } else { curve_at(&channel, age, 1.0) }
+                })
+            })
+        };
+        let pivot: [[f32; 2]; LOOK_SAMPLES] = if e.flags & Emitter::FLAG_PIVOT != 0 {
+            let n = (e.pivot.points as usize).min(e.pivot.values.len());
+            let points: Vec<(f32, [f32; 2])> = (0..n)
+                .map(|i| {
+                    let mix = |a: [f32; 2], b: [f32; 2], t| [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+                    let v = sample(&e.pivot.values[i], time_ms, [0.5; 2], mix);
+                    (sample_f32(&e.pivot.positions[i], time_ms), v)
+                })
+                .collect();
+            std::array::from_fn(|s| {
+                let age = s as f32 / (LOOK_SAMPLES - 1) as f32;
+                std::array::from_fn(|k| {
+                    let channel: Vec<(f32, f32)> = points.iter().map(|&(at, v)| (at, v[k])).collect();
+                    curve_at(&channel, age, 0.5)
+                })
+            })
+        } else {
+            [[0.5; 2]; LOOK_SAMPLES]
+        };
+        Some(Look {
+            opacity: curve(&e.opacity, 1.0),
+            size: curve(&e.size_curve, 1.0),
+            stretch: curve(&e.stretch, 0.0),
+            pivot,
+            colour: [colour(&e.colour[0]), colour(&e.colour[1])],
+            variations: self.variations,
+            orientation: e.orientation,
+            rotation_mode: e.rotation_mode,
+            velocity_aligned: e.flags & Emitter::FLAG_VELOCITY_ALIGNED != 0,
+            frame_size: e.sheet_frame_size,
+            frame_ms: e.sheet_frame_ms.max(1),
+            columns: 1 << e.sheet_columns_log2.min(16),
+            frames: e.sheet_frames.max(1),
+            sheet_animates: e.flags & Emitter::FLAG_SHEET_ANIMATES != 0,
+            sheet_loops: e.flags & Emitter::FLAG_SHEET_LOOPS != 0,
+            pulse: e.pulse,
+            pulse_range: e.pulse_range,
+            soft_distance: effect.soft_distance,
+            blend: effect.blend,
+        })
     }
 
     /// Advance one frame (`FUN_140314d80`). `effect` must be the one this emitter was made for.
@@ -274,6 +350,197 @@ impl EmitterSim {
             rotation * (radial * p.radial_speed + along * p.speed) + cone(&mut self.rng, p.extra_velocity, p.cone)
         };
         v * self.rng.range(p.speed_scale[0], p.speed_scale[1])
+    }
+}
+
+/// How many variations an emitter keeps (§9.1).
+pub const VARIATIONS: usize = 32;
+/// The samples the life curves are baked to, at ages `0, 1/9, …, 1` (`DAT_140af1490`).
+pub const LOOK_SAMPLES: usize = 10;
+
+/// `+0xEC8` flags giving each axis's rotation a random sign per variation: Z, X, Y.
+const FLAG_SIGN: [u32; 3] = [0x10, 0x20, 0x40];
+
+/// One of an emitter's per-particle variations (`FUN_1403135b0`, packed by `FUN_140313a00` into four vec4, §9.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Variation {
+    /// Rotation angle, speed (per s) and acceleration (per s²), each `[x, y, z]`.
+    pub angle: [f32; 3],
+    pub speed: [f32; 3],
+    pub acceleration: [f32; 3],
+    /// The mix between the two colour curves.
+    pub colour_mix: f32,
+    /// The texture sheet's first frame.
+    pub first_frame: u32,
+    /// The pulse's period, ms.
+    pub pulse_period: u32,
+    /// `1` or `-1`: whether U and V are flipped.
+    pub flip: [f32; 2],
+}
+
+impl Variation {
+    fn new(e: &Emitter, rng: &mut Rng) -> Variation {
+        // `rotation` is Z, X, Y, each angle, speed, acceleration.
+        let draw = |rng: &mut Rng, i: usize| rng.range(e.rotation[i][0], e.rotation[i][1]);
+        let mut by_axis = [[0.0f32; 3]; 3];
+        for (axis, row) in by_axis.iter_mut().enumerate() {
+            for (k, v) in row.iter_mut().enumerate() {
+                *v = draw(rng, axis * 3 + k);
+            }
+            if e.flags & FLAG_SIGN[axis] != 0 && rng.next() & 1 != 0 {
+                row.iter_mut().for_each(|v| *v = -*v);
+            }
+        }
+        let [z, x, y] = by_axis;
+        let colour_mix = rng.range(0.0, 1.0);
+        let first_frame = rng.randi(e.sheet_first_frame[0], e.sheet_first_frame[1]);
+        let pulse_period = rng.randi(e.pulse_period[0], e.pulse_period[1]);
+        // FUN_14032f8b0: 1 flips at random per particle, another non-zero value always.
+        let flip = e.flip.map(|f| match f {
+            0 => 1.0,
+            1 if rng.next() & 1 != 0 => -1.0,
+            1 => 1.0,
+            _ => -1.0,
+        });
+        Variation {
+            angle: [x[0], y[0], z[0]],
+            speed: [x[1], y[1], z[1]],
+            acceleration: [x[2], y[2], z[2]],
+            colour_mix,
+            first_frame,
+            pulse_period,
+            flip,
+        }
+    }
+}
+
+/// What the vertex and pixel shaders read from one emitter (§9.2, §9.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    /// The life curves at the [`LOOK_SAMPLES`] ages.
+    pub opacity: [f32; LOOK_SAMPLES],
+    pub size: [f32; LOOK_SAMPLES],
+    pub stretch: [f32; LOOK_SAMPLES],
+    /// The quad's pivot in UV, `(0.5, 0.5)` without `+0xEC8 & 8`.
+    pub pivot: [[f32; 2]; LOOK_SAMPLES],
+    /// The two colour curves, RGB.
+    pub colour: [[[f32; 3]; LOOK_SAMPLES]; 2],
+    pub variations: [Variation; VARIATIONS],
+    /// `+0x01`: 0 facing the camera, 1 flat in the world's XZ plane, 2 upright.
+    pub orientation: u8,
+    /// `+0x804`: 0 spins about the view axis only, otherwise about all three.
+    pub rotation_mode: u16,
+    pub velocity_aligned: bool,
+    /// The texture sheet: a frame's size in UV, ms per frame, columns, frame count.
+    pub frame_size: [f32; 2],
+    pub frame_ms: u32,
+    pub columns: u32,
+    pub frames: u32,
+    pub sheet_animates: bool,
+    pub sheet_loops: bool,
+    /// `+0x858`: 1 pulses the size, 2 the opacity, between `pulse_range`.
+    pub pulse: u8,
+    pub pulse_range: [f32; 2],
+    /// `rec+0x88`.
+    pub soft_distance: f32,
+    /// `rec+0x1C`: 0 alpha, 1 multiply, 2 additive, 3 2× multiply.
+    pub blend: u32,
+}
+
+/// A model's effects played on their own at a place in the world, for `OPENSTAR_WORLD_FX`: the model's first sequence
+/// over and over, with a second's pause between, so that its emitters' switches turn on again each time.
+pub struct FxInstance {
+    model: openstar_vfs::m3::Model,
+    sims: Vec<(usize, EmitterSim)>,
+    /// The model's textures, decoded, by index; `None` where one does not load.
+    textures: Vec<Option<(String, std::sync::Arc<openstar_vfs::tex::Texture>)>>,
+    /// The first sequence's window of the animation timeline, ms.
+    window: (u32, u32),
+    /// How far into the loop, ms.
+    clock_ms: f32,
+    time_ms: u32,
+    /// The length of the model matrix's first row (§9.2 step 3).
+    scale: f32,
+}
+
+/// The pause between an [`FxInstance`]'s loops, ms.
+const FX_PAUSE_MS: u32 = 1000;
+
+impl FxInstance {
+    pub fn load(fs: &openstar_vfs::FileSystem, path: &str) -> anyhow::Result<FxInstance> {
+        let model = openstar_vfs::m3::Model::parse(&fs.read(&crate::scene::qualify_path(path))?)?;
+        let sims: Vec<(usize, EmitterSim)> = model
+            .effects
+            .iter()
+            .enumerate()
+            .filter_map(|(i, fx)| EmitterSim::new(fx, 0x9E37_79B9_7F4A_7C15 ^ i as u64).map(|s| (i, s)))
+            .collect();
+        let used: std::collections::HashSet<usize> =
+            sims.iter().filter_map(|&(i, _)| model.effects[i].emitter.as_ref().map(|e| e.texture as usize)).collect();
+        let textures = model
+            .textures
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if !used.contains(&i) {
+                    return None;
+                }
+                let qualified = crate::scene::qualify_path(&t.path);
+                let decoded = fs.read(&qualified).map_err(anyhow::Error::from).and_then(|bytes| {
+                    openstar_vfs::tex::decode(&bytes).map_err(anyhow::Error::from)
+                });
+                match decoded {
+                    Ok(tex) => Some((qualified, std::sync::Arc::new(tex))),
+                    Err(e) => {
+                        log::warn!("particles: texture {qualified}: {e:#}");
+                        None
+                    }
+                }
+            })
+            .collect();
+        let window = model.animations.first().map_or((0, 2000), |a| (a.start_ms, a.end_ms.max(a.start_ms + 1)));
+        log::info!("particles: {path}: {} of {} effects simulated", sims.len(), model.effects.len());
+        Ok(FxInstance { model, sims, textures, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0 })
+    }
+
+    /// Advance by `dt` seconds with the model placed at `world`.
+    pub fn tick(&mut self, dt: f32, world: Mat4) {
+        let dt_ms = (dt * 1000.0).max(0.0);
+        let (start, end) = self.window;
+        let period = (end - start + FX_PAUSE_MS) as f32;
+        self.clock_ms = (self.clock_ms + dt_ms) % period;
+        // Past the sequence's end the time holds there, where the switches are off.
+        self.time_ms = start + (self.clock_ms as u32).min(end - start);
+        self.scale = world.row(0).truncate().length();
+        let bones = crate::scene::world_transforms(&self.model.bones, Some(self.time_ms as f32));
+        for (i, sim) in &mut self.sims {
+            let effect = &self.model.effects[*i];
+            let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
+            let frame = Frame {
+                bone: world * bone,
+                dt_ms: dt_ms.round() as u32,
+                time_ms: self.time_ms,
+                model_motion: Vec3::ZERO,
+                model_speed: 0.0,
+            };
+            sim.update(effect, &frame);
+        }
+    }
+
+    /// This frame's emitters to draw.
+    pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
+        self.sims
+            .iter()
+            .filter(|(_, sim)| !sim.particles().is_empty())
+            .filter_map(|(i, sim)| {
+                let effect = &self.model.effects[*i];
+                let look = sim.look(effect, self.time_ms)?;
+                let texture =
+                    effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
+                let particles = sim.particles().to_vec();
+                Some(crate::scene::ParticleDraw { look, scale: self.scale, particles, texture })
+            })
+            .collect()
     }
 }
 
@@ -603,6 +870,17 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             "    on {:?} burst {:?} interval {:?} lifetime {:?} max {:?}",
             fx.enabled, e.burst, e.interval, e.lifetime, e.max_particles
         );
+        let texture = model.textures.get(e.texture as usize).map_or("none", |t| t.path.as_str());
+        let colours: Vec<Vec<String>> = e
+            .colour
+            .iter()
+            .map(|c| {
+                let points = c.values.iter().take(c.points as usize);
+                points.map(|t| format!("{:08x?}", t.first().map(|k| k.1))).collect()
+            })
+            .collect();
+        let (orientation, sheet) = (e.orientation, e.sheet_frame_size);
+        println!("    texture {texture} orientation {orientation} colours {colours:?} sheet {sheet:?}");
         if let Some(sim) = EmitterSim::new(fx, 0x9E37_79B9_7F4A_7C15 ^ i as u64) {
             sims.push((i, sim));
         }

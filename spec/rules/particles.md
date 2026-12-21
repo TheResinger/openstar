@@ -241,7 +241,7 @@ end and its earlier one elsewhere. One point is a constant.
 
 | Count | Values | Positions | Meaning |
 |---|---|---|---|
-| `+0x294` | `+0x298`, 2 × 5 × `u32` (stride `0x78`) | `+0x388` | **colour**: packed, each byte `/ 255`, alpha forced to `0xFF` (`FUN_140318300`). Two curves: each particle draws a random mix between them (§9.2) |
+| `+0x294` | `+0x298`, 2 × 5 × `u32` (stride `0x78`) | `+0x388` | **colour**: packed `0x00RRGGBB` (red in the third byte: the blue samples' colours read `0x62D8F7`, `0x69BDFF` `[data]`), each byte `/ 255`, alpha forced to `0xFF` (`FUN_140318300`). Two curves: each particle draws a random mix between them (§9.2) |
 | `+0x400` | `+0x408`, `u8` | `+0x480` | **opacity** |
 | `+0x4F8` | `+0x500`, `f16` | `+0x578` | **size** multiplier (the bounds use max(this) × max size) |
 | `+0x5F0` | `+0x5F8`, `f16` | `+0x670` | **speed** multiplier (§7.3) |
@@ -453,6 +453,9 @@ luminance `0.21 R + 0.72 G + 0.07 B`.
   SH blocks (`FUN_140262d50`, `FUN_140262750`), the `0x100` flag and velocity kinds 2..4, lighting mode 2, the
   `+0x998` curves, `+0xD78`, `+0x97C`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
 - The base acceleration (object `+0x70`) and the inherit-motion inputs.
+- In the vertex shader: which way the corner UV's V runs on the screen (taken as down), the order of the X and Y
+  rotations with `+0x804 ≠ 0`, and velocity kind 1's frame and stretch (taken as the quad's V axis along the
+  velocity on the screen, lengthened by `max(1, stretch × speed)`).
 - Emitter kind 1 (`FUN_140319e40`).
 - The ribbon block (`0x4B0`) and `RibbonVS` / `RibbonPS`.
 - The `0x318` records.

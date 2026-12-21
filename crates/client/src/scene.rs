@@ -37,10 +37,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod actions;
+mod particle_pass;
 mod telegraphs;
 mod upload;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
+pub use particle_pass::ParticleDraw;
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub use world_view::{terrain_vertices, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
@@ -1077,6 +1079,9 @@ pub struct Scene {
     /// The ground telegraphs' pass, and what it draws this frame.
     telegraph_pass: Option<telegraphs::TelegraphPass>,
     telegraphs: Option<(Vec<TelegraphDraw>, TelegraphStyle)>,
+    /// The model effects' particles' pass, and what it draws this frame.
+    particle_pass: Option<particle_pass::ParticlePass>,
+    particle_draws: Vec<ParticleDraw>,
 }
 
 /// A prop or actor model uploaded once and drawn at every placement.
@@ -1602,6 +1607,8 @@ impl Scene {
             world: None,
             telegraph_pass: None,
             telegraphs: None,
+            particle_pass: None,
+            particle_draws: Vec::new(),
         })
     }
 
@@ -2422,6 +2429,7 @@ impl Drop for Scene {
             let _ = self.device.device_wait_idle();
             self.leave_world();
             self.telegraph_pass = None;
+            self.particle_pass = None;
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }
@@ -3594,7 +3602,7 @@ fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
 /// *separately* (not by multiplying full matrices) so non-uniform scale doesn't
 /// shear children, honouring the per-bone no-inherit flags. `time = Some(t)`
 /// samples the tracks at `t`; `None` uses each track's first key (the rest pose).
-fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
+pub(crate) fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
     compose_pose(bones, &local_pose(bones, time))
 }
 
