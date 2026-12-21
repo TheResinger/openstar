@@ -665,7 +665,7 @@ impl Scene {
                 let anim = w.creatures.get(&pose.key)?;
                 let held = w.held.get(pose.held.as_ref()?)?.states.get(&(item.0, item.1, id))?;
                 let root = anim.point_state(&pose.state.layers, held.anchor, now_ms);
-                return held.state(root.unwrap_or(crate::particles::StateValue::DEFAULT));
+                return held.state(root.unwrap_or(crate::particles::StateValue::DEFAULT), now_ms);
             }
             (figure.or_else(|| w.creatures.get(&pose.key))?, &pose.state.layers)
         };
@@ -989,6 +989,7 @@ impl Scene {
             }
         };
         let body_skin0 = vec![Mat4::IDENTITY; anim.bones.len()];
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), pool };
         for piece in pieces {
             let Some(id) = piece.anchor else { continue };
@@ -1001,7 +1002,7 @@ impl Scene {
             match self.build_character_mesh(&piece.model, Some(&init), None, Some(fs), pool) {
                 Ok(mesh) => {
                     held_points(&mut set.points, (piece.slot, piece.side), &piece.model, anchor);
-                    held_states(&mut set.states, (piece.slot, piece.side), &piece.model, id);
+                    held_states(&mut set.states, (piece.slot, piece.side), &piece.model, id, now_ms);
                     let driver = vec![None; bones];
                     set.attachments.push(Attachment { mesh, slot: piece.slot, driver, anchor: Some(anchor) });
                 }

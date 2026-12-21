@@ -58,6 +58,8 @@ client_functions:
   - FUN_1402fb4e0
   - FUN_1402fb7e0
   - FUN_14031bca0
+  - FUN_1401e6bf0
+  - FUN_1402f6c40
 ---
 
 # Spell animations
@@ -348,8 +350,8 @@ Openstar applies the forward pass's parts to the effect meshes (`scene.wgsl` `la
 
 **PROVISIONAL**, not applied yet:
 - the distortion pass and the deferred values;
-- an effect held at an item model's point (an `ItemSlot` effect) reads the item's records at time 0: the item model
-  plays no sequence here, its bones staying at rest as it is drawn;
+- an item model without sequence 150 plays its first sequence, standing in for the play's default entry (lookup
+  `+0x1c`, `FUN_1402f6c40`); the replay at its end wraps instead of fading in over the held last frame;
 - a record whose parent comes after it reads the instance's state, not the previous frame's value.
 
 `[data]` Of the 2343 effect models with a mesh among those the type 5 rows name, 238 carry an added colour on a
@@ -372,6 +374,11 @@ its rim covers only the faces turned away.
   = p + 0). Applied: the scene evaluates the unit model's records with its playing sequences and passes the point's
   bone's state as the effect's root. An item model held by the body is itself attached at a point, so an effect at one of its points
   builds on the item's state on that point's bone, and the item's on the body's state at the point it hangs from.
+  The item plays its own sequence for that state: `FUN_1401e6bf0`, after loading each of the costume item's models
+  (`+0x30`, `+0x38`, `+0x48`, `+0x50`, `+0x58`), plays `Default_Stand` (150) on it through vtable `+0x248`
+  (`FUN_1402f80c0`) on channel 0 at speed 1 from the current time, with flag `0x80`, so that with no callback set the
+  instance replays it at each end. The play's sequence lookup (`FUN_1402f6c40`) finds the id in the model's sorted
+  table, else takes the table's default entry, and picks among the variants of one id by time of day and weight.
 
 `[data]` Of the 395 `WPN_` weapon models, only `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant
 rim, colour (0, 101, 255) at full strength with exponent 0.25, on points 16, 44 and 205.

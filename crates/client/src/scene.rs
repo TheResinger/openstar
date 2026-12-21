@@ -1773,7 +1773,7 @@ impl Scene {
                 let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
-                    a.hold((piece.slot, piece.side), pm, id, anchor);
+                    a.hold((piece.slot, piece.side), pm, id, anchor, self.start.elapsed().as_secs_f32() * 1000.0);
                 }
                 attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
                 continue;
@@ -3274,7 +3274,7 @@ impl Animator {
     ) -> Option<crate::particles::StateValue> {
         let held = self.held_states.get(&(item, side, id))?;
         let root = self.point_state(layers, held.anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
-        held.state(root)
+        held.state(root, now_ms)
     }
 
     /// Render state `index` of the model with `layers` playing at scene time `now_ms`, `None` past the records.
@@ -3311,10 +3311,10 @@ impl Animator {
     }
 
     /// Take the attachment points of `piece`, an item model held at the body's point `point` anchored at `anchor`
-    /// ([`held_points`]), and their render states ([`held_states`]).
-    fn hold(&mut self, item: (u16, u8), piece: &Model, point: u16, anchor: (usize, Mat4)) {
+    /// ([`held_points`]), and their render states ([`held_states`]), at scene time `now_ms`.
+    fn hold(&mut self, item: (u16, u8), piece: &Model, point: u16, anchor: (usize, Mat4), now_ms: f32) {
         held_points(&mut self.held, item, piece, anchor);
-        held_states(&mut self.held_states, item, piece, point);
+        held_states(&mut self.held_states, item, piece, point, now_ms);
     }
 
     /// The sequence playing (the newest layer).
@@ -3705,9 +3705,8 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
 
 /// The render state an effect held at a point of an item model builds on (`FUN_140305b60` for the effect, and again
 /// for the item model itself, attached at a point of the body): the item's state on the point's bone, built on the
-/// body's state at the point the item hangs from. **PROVISIONAL**: the item model plays no sequence here (its bones
-/// stay at rest, as it is drawn), so its tracks are read at time 0. Of the 395 weapon models, only
-/// `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant rim.
+/// body's state at the point the item hangs from, with the item model's own sequence playing ([`ItemPlay`]). Of the
+/// 395 weapon models, only `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant rim.
 #[derive(Clone, Debug)]
 pub(crate) struct HeldState {
     /// The item model's render states.
@@ -3716,24 +3715,70 @@ pub(crate) struct HeldState {
     index: u16,
     /// The body's `ModelAttachment` id the item hangs from.
     anchor: u16,
+    /// The sequence the item model plays, `None` for a model without any (its records read at time 0).
+    play: Option<ItemPlay>,
+}
+
+/// The sequence an item model plays from when it is loaded (`FUN_1401e6bf0`, after each of the costume item's models
+/// loads): `Default_Stand` (150) through the instance's play (vtable `+0x248`, `FUN_1402f80c0`) on channel 0, at
+/// speed 1, starting then, with flag `0x80`, so that at its end the instance plays it again itself (no callback is
+/// set on these). For a model without 150 the play's lookup (`FUN_1402f6c40`) takes the model's default entry
+/// (lookup `+0x1c`), here its first sequence, as for the spell effects (**PROVISIONAL**). The replay's fade over the
+/// held last frame is not modelled: the time wraps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ItemPlay {
+    /// The sequence's window of the timeline, ms.
+    start_ms: u32,
+    length_ms: u32,
+    /// The scene time the play began, ms.
+    since_ms: f32,
+}
+
+/// The sequence item models play ([`ItemPlay`]).
+const ITEM_SEQUENCE: u16 = 150;
+
+impl ItemPlay {
+    /// What a model with sequences `anims` plays from scene time `since_ms`, `None` for one without any.
+    fn new(anims: &[openstar_vfs::m3::Animation], since_ms: f32) -> Option<ItemPlay> {
+        let a = anims.iter().find(|a| a.sequence_id == ITEM_SEQUENCE).or_else(|| anims.first())?;
+        Some(ItemPlay { start_ms: a.start_ms, length_ms: a.end_ms.saturating_sub(a.start_ms), since_ms })
+    }
+
+    /// The model time at scene time `now_ms`: the sequence replays from its start at each end.
+    fn time(&self, now_ms: f32) -> u32 {
+        let t = (now_ms - self.since_ms).max(0.0) as u32;
+        self.start_ms + if self.length_ms > 0 { t % self.length_ms } else { 0 }
+    }
 }
 
 impl HeldState {
-    /// The state with the item model built on `root`, its body's state at [`HeldState::anchor`]; `None` past the
-    /// records.
-    pub(crate) fn state(&self, root: crate::particles::StateValue) -> Option<crate::particles::StateValue> {
-        let at = crate::particles::At { main: 0, layers: &[] };
+    /// The state at scene time `now_ms` with the item model built on `root`, its body's state at
+    /// [`HeldState::anchor`]; `None` past the records.
+    pub(crate) fn state(
+        &self,
+        root: crate::particles::StateValue,
+        now_ms: f32,
+    ) -> Option<crate::particles::StateValue> {
+        let at = crate::particles::At { main: self.play.map_or(0, |p| p.time(now_ms)), layers: &[] };
         crate::particles::render_states(&self.records, at, None, root).get(usize::from(self.index)).copied()
     }
 }
 
 /// Put the render states of `piece`'s attachment points ([`HeldState`]), an item model in `ItemSlot` `slot` on `side`
-/// held at the body's point `anchor`, in `states` by slot, side and `ModelAttachment` id.
-fn held_states(states: &mut HashMap<(u16, u8, u16), HeldState>, (slot, side): (u16, u8), piece: &Model, anchor: u16) {
+/// held at the body's point `anchor` and taken at scene time `now_ms`, in `states` by slot, side and
+/// `ModelAttachment` id.
+fn held_states(
+    states: &mut HashMap<(u16, u8, u16), HeldState>,
+    (slot, side): (u16, u8),
+    piece: &Model,
+    anchor: u16,
+    now_ms: f32,
+) {
     let records: std::sync::Arc<[openstar_vfs::m3::RenderState]> = piece.render_states.clone().into();
+    let play = ItemPlay::new(&piece.animations, now_ms);
     for a in &piece.attachments {
         let Some(b) = piece.bones.get(a.bone) else { continue };
-        let held = HeldState { records: records.clone(), index: b.render_state, anchor };
+        let held = HeldState { records: records.clone(), index: b.render_state, anchor, play };
         states.insert((slot, side, a.id), held);
     }
 }
@@ -4813,12 +4858,22 @@ mod tests {
         let blue = vec![(0, [255, 101, 0, 255])];
         let rim = RenderState { parent: 0, colour_98: blue, value_b0: 0.25, ..Default::default() };
         let records: std::sync::Arc<[RenderState]> = vec![RenderState { parent: 2, ..Default::default() }, rim].into();
-        let held = HeldState { records, index: 1, anchor: 7 };
+        let held = HeldState { records, index: 1, anchor: 7, play: None };
         let body = StateValue { opacity: 0.5, ..StateValue::DEFAULT };
-        let s = held.state(body).expect("a record");
+        let s = held.state(body, 0.0).expect("a record");
         assert_eq!(s.opacity, 0.5);
         assert_eq!((s.rim, s.rim_power), (glam::Vec4::new(0.0, 101.0 / 255.0, 1.0, 1.0), 0.25));
-        assert!(HeldState { index: 2, ..held }.state(body).is_none());
+        assert!(HeldState { index: 2, ..held }.state(body, 0.0).is_none());
+    }
+
+    #[test]
+    fn an_item_model_plays_its_stand_from_when_it_is_taken_and_replays_it() {
+        let seq = |sequence_id, start_ms, end_ms| Animation { sequence_id, start_ms, end_ms, ..Default::default() };
+        let play = ItemPlay::new(&[seq(5, 0, 100), seq(150, 1000, 1500)], 2000.0).expect("a sequence");
+        assert_eq!((play.time(1000.0), play.time(2200.0), play.time(2700.0)), (1000, 1200, 1200));
+        // Without 150, the first sequence.
+        assert_eq!(ItemPlay::new(&[seq(5, 300, 400)], 0.0).map(|p| p.time(150.0)), Some(350));
+        assert_eq!(ItemPlay::new(&[], 0.0), None);
     }
 
     fn animator() -> Animator {
