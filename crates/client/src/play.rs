@@ -387,6 +387,24 @@ pub struct WorldSession {
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
+    /// `OPENSTAR_WORLD_FX`: a model's effects played over and over at the player, and how high above its feet.
+    fx: Option<(crate::particles::FxInstance, f32)>,
+}
+
+/// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects over and over at the player, that
+/// high above its feet (1.5 m by default), to capture them.
+fn world_fx(fs: &FileSystem) -> Option<(crate::particles::FxInstance, f32)> {
+    let value = std::env::var("OPENSTAR_WORLD_FX").ok()?;
+    let mut words = value.split_whitespace();
+    let path = words.next()?;
+    let height = words.next().and_then(|h| h.parse().ok()).unwrap_or(1.5);
+    match crate::particles::FxInstance::load(fs, path) {
+        Ok(fx) => Some((fx, height)),
+        Err(e) => {
+            log::warn!("OPENSTAR_WORLD_FX {path}: {e:#}");
+            None
+        }
+    }
 }
 
 /// The player's unit id in an offline world, where no server names one (for `OPENSTAR_WORLD_CAST`).
@@ -517,6 +535,7 @@ impl WorldSession {
             ),
             was_dead: None,
             offline,
+            fx: world_fx(&fs_for_tables),
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -824,6 +843,11 @@ impl WorldSession {
             }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
+            if let Some((fx, height)) = self.fx.as_mut().filter(|_| !self.loading) {
+                let at = self.position + Vec3::Y * *height;
+                fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
+                scene.set_particles(fx.draws());
+            }
         }
         if self.loading {
             let (tiles, _) = self.streamer.queued();

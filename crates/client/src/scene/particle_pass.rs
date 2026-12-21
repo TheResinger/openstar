@@ -1,0 +1,621 @@
+//! Draws the model effects' particles as the client does (`FUN_140315e90`, `spec/rules/particles.md` §9), with
+//! `particle.wgsl`: one instanced draw per emitter, 4 vertices a particle, after the rest of the scene.
+//!
+//! The particle arrays go to the GPU as they are ([`Particle`], read in the shader from a storage buffer where the
+//! client binds them as a vertex stream), with each emitter's baked curves, variations and constants beside them. The
+//! scene's depth is tested (not written) and read for the soft particles, in a read-only layout.
+//!
+//! **PROVISIONAL**: the client's device states behind `rec+0x1C` / `+0x20` / `+0x24` are not traced (§10); the blend
+//! factors are those the pixel shader's output implies, the depth test the scene's. The particles are drawn after all
+//! the translucent meshes, where the client sorts its transparents together.
+
+use super::*;
+use crate::particles::{Look, Particle, LOOK_SAMPLES, VARIATIONS};
+use crate::post::SCENE_FORMAT;
+
+const PARTICLE_WGSL: &str = include_str!("../particle.wgsl");
+/// Emitters drawn at most in a frame, and particles across them; any past either are left out.
+const MAX_EMITTERS: usize = 256;
+const MAX_PARTICLES: usize = 64 * 1024;
+/// Textures kept at most (each a descriptor set).
+const MAX_TEXTURES: u32 = 256;
+/// The depth's layout while it is tested and sampled.
+const DEPTH_READ: vk::ImageLayout = vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+/// One emitter's particles to draw this frame.
+#[derive(Debug, Clone)]
+pub struct ParticleDraw {
+    pub look: Look,
+    /// The length of the model matrix's first row, which sizes the quads.
+    pub scale: f32,
+    pub particles: Vec<Particle>,
+    /// The texture (t0), by its qualified path, decoded; white without one.
+    pub texture: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
+}
+
+/// `particle.wgsl` `Sample`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpuSample {
+    a: [f32; 4],
+    b: [f32; 4],
+    c: [f32; 4],
+}
+
+/// `particle.wgsl` `Variation`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GpuVariation {
+    angle: [f32; 4],
+    speed: [f32; 4],
+    accel: [f32; 4],
+    flip: [f32; 4],
+}
+
+/// `particle.wgsl` `Emitter`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GpuEmitter {
+    samples: [GpuSample; LOOK_SAMPLES],
+    variations: [GpuVariation; VARIATIONS],
+    look: [f32; 4],
+    sheet: [f32; 4],
+    sheet2: [f32; 4],
+    pulse: [f32; 4],
+}
+
+/// `particle.wgsl` `Params`, without the emitters.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GpuParams {
+    view: Mat4,
+    projection: Mat4,
+    eye: [f32; 4],
+    depth: [f32; 4],
+}
+
+/// `particle.wgsl` `Push`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GpuPush {
+    emitter: u32,
+    first: u32,
+}
+
+const PARAMS_SIZE: usize = std::mem::size_of::<GpuParams>() + MAX_EMITTERS * std::mem::size_of::<GpuEmitter>();
+const PARTICLES_SIZE: usize = MAX_PARTICLES * std::mem::size_of::<Particle>();
+
+impl GpuEmitter {
+    fn new(look: &Look, scale: f32) -> GpuEmitter {
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        let samples = std::array::from_fn(|i| {
+            let [r0, g0, b0] = look.colour[0][i];
+            let [r1, g1, b1] = look.colour[1][i];
+            let [pu, pv] = look.pivot[i];
+            GpuSample {
+                a: [r0, g0, b0, look.opacity[i]],
+                b: [r1, g1, b1, look.size[i]],
+                c: [pu, pv, look.stretch[i], 0.0],
+            }
+        });
+        let variations = look.variations.map(|v| GpuVariation {
+            angle: [v.angle[0], v.angle[1], v.angle[2], v.colour_mix],
+            speed: [v.speed[0], v.speed[1], v.speed[2], v.first_frame as f32],
+            accel: [v.acceleration[0], v.acceleration[1], v.acceleration[2], v.pulse_period as f32],
+            flip: [v.flip[0], v.flip[1], 0.0, 0.0],
+        });
+        GpuEmitter {
+            samples,
+            variations,
+            look: [
+                f32::from(look.orientation),
+                f32::from(look.rotation_mode),
+                flag(look.velocity_aligned),
+                look.soft_distance,
+            ],
+            sheet: [look.frame_size[0], look.frame_size[1], look.frame_ms as f32, look.frames as f32],
+            sheet2: [look.columns as f32, flag(look.sheet_animates), flag(look.sheet_loops), scale],
+            pulse: [f32::from(look.pulse), look.pulse_range[0], look.pulse_range[1], look.blend.min(3) as f32],
+        }
+    }
+}
+
+/// A texture and its set (set 1).
+struct PassTexture {
+    image: GpuImage,
+    set: vk::DescriptorSet,
+}
+
+/// The pass's pipelines, buffers and textures.
+pub(super) struct ParticlePass {
+    device: ash::Device,
+    allocator: Arc<Mutex<Allocator>>,
+    frame_layout: vk::DescriptorSetLayout,
+    texture_layout: vk::DescriptorSetLayout,
+    layout: vk::PipelineLayout,
+    pool: vk::DescriptorPool,
+    sampler: vk::Sampler,
+    /// One per blend mode (`rec+0x1C`, 0..3).
+    pipelines: Vec<vk::Pipeline>,
+    /// Per frame in flight: the parameters and the particles, and their set.
+    params: Vec<GpuBuffer>,
+    particles: Vec<GpuBuffer>,
+    sets: Vec<vk::DescriptorSet>,
+    /// The white stand-in for an emitter without a texture.
+    white: Option<PassTexture>,
+    textures: HashMap<String, PassTexture>,
+}
+
+impl ParticlePass {
+    fn new(scene: &Scene, depth_format: vk::Format) -> Result<ParticlePass> {
+        let device = &scene.device;
+        // What is made so far is freed by the drop should a later step fail.
+        let mut pass = ParticlePass {
+            device: device.clone(),
+            allocator: scene.allocator.clone(),
+            frame_layout: vk::DescriptorSetLayout::null(),
+            texture_layout: vk::DescriptorSetLayout::null(),
+            layout: vk::PipelineLayout::null(),
+            pool: vk::DescriptorPool::null(),
+            sampler: vk::Sampler::null(),
+            pipelines: Vec::new(),
+            params: Vec::new(),
+            particles: Vec::new(),
+            sets: Vec::new(),
+            white: None,
+            textures: HashMap::new(),
+        };
+        let info = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::LINEAR)
+            .min_filter(vk::Filter::LINEAR)
+            .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .max_lod(vk::LOD_CLAMP_NONE);
+        pass.sampler = unsafe { device.create_sampler(&info, None)? };
+
+        let binding = |b: u32, ty, stages| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(b)
+                .descriptor_type(ty)
+                .descriptor_count(1)
+                .stage_flags(stages)
+        };
+        let (vertex, fragment) = (vk::ShaderStageFlags::VERTEX, vk::ShaderStageFlags::FRAGMENT);
+        let frame_bindings = [
+            binding(0, vk::DescriptorType::STORAGE_BUFFER, vertex | fragment),
+            binding(1, vk::DescriptorType::STORAGE_BUFFER, vertex),
+            binding(2, vk::DescriptorType::SAMPLED_IMAGE, fragment),
+            binding(3, vk::DescriptorType::SAMPLER, fragment),
+        ];
+        let texture_bindings = [binding(0, vk::DescriptorType::SAMPLED_IMAGE, fragment)];
+        let frames = FRAMES_IN_FLIGHT as u32;
+        let size = |ty, count: u32| vk::DescriptorPoolSize::default().ty(ty).descriptor_count(count);
+        let sizes = [
+            size(vk::DescriptorType::STORAGE_BUFFER, 2 * frames),
+            size(vk::DescriptorType::SAMPLED_IMAGE, frames + MAX_TEXTURES + 1),
+            size(vk::DescriptorType::SAMPLER, frames),
+        ];
+        unsafe {
+            pass.frame_layout = device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&frame_bindings),
+                None,
+            )?;
+            pass.texture_layout = device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&texture_bindings),
+                None,
+            )?;
+            let layouts = [pass.frame_layout, pass.texture_layout];
+            let push = [vk::PushConstantRange::default()
+                .stage_flags(vertex | fragment)
+                .size(std::mem::size_of::<GpuPush>() as u32)];
+            pass.layout = device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&push),
+                None,
+            )?;
+            pass.pool = device.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
+                    .max_sets(frames + MAX_TEXTURES + 1)
+                    .pool_sizes(&sizes),
+                None,
+            )?;
+            let layouts = [pass.frame_layout; FRAMES_IN_FLIGHT];
+            pass.sets = device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(pass.pool).set_layouts(&layouts),
+            )?;
+        }
+        for &set in &pass.sets {
+            let params = upload_buffer(
+                device, &scene.allocator, &vec![0; PARAMS_SIZE], vk::BufferUsageFlags::STORAGE_BUFFER,
+                "particle params",
+            )?;
+            let particles = upload_buffer(
+                device, &scene.allocator, &vec![0; PARTICLES_SIZE], vk::BufferUsageFlags::STORAGE_BUFFER, "particles",
+            )?;
+            for (b, buffer) in [(0, &params), (1, &particles)] {
+                let info = [vk::DescriptorBufferInfo::default().buffer(buffer.buffer).range(vk::WHOLE_SIZE)];
+                let write = vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(b)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(&info);
+                unsafe { device.update_descriptor_sets(&[write], &[]) };
+            }
+            pass.params.push(params);
+            pass.particles.push(particles);
+            let info = [vk::DescriptorImageInfo::default().sampler(pass.sampler)];
+            let write = vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(3)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .image_info(&info);
+            unsafe { device.update_descriptor_sets(&[write], &[]) };
+        }
+        let white = GpuImage::upload_rgba(
+            device, &scene.allocator, scene.queue, scene.command_pool, 1, 1, &[255; 4], "particle white",
+        )?;
+        pass.white = Some(pass.texture_set(white)?);
+
+        let module = particle_shader(device)?;
+        let mut result = Ok(());
+        for blend in 0..4 {
+            match particle_pipeline(device, pass.layout, module, depth_format, blend) {
+                Ok(p) => pass.pipelines.push(p),
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        unsafe { device.destroy_shader_module(module, None) };
+        result?;
+        Ok(pass)
+    }
+
+    /// A set (set 1) for `image`; the image is freed on failure.
+    fn texture_set(&self, image: GpuImage) -> Result<PassTexture> {
+        let layouts = [self.texture_layout];
+        let set = unsafe {
+            self.device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts),
+            )
+        };
+        match set {
+            Ok(sets) => {
+                write_image(&self.device, sets[0], 0, image.view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                Ok(PassTexture { image, set: sets[0] })
+            }
+            Err(e) => {
+                destroy_image(&self.device, &self.allocator, Some(image));
+                Err(anyhow!("particle texture set: {e}"))
+            }
+        }
+    }
+
+    fn set_depth(&self, depth: vk::ImageView) {
+        for &set in &self.sets {
+            write_image(&self.device, set, 2, depth, DEPTH_READ);
+        }
+    }
+
+    /// The set of `key`'s texture, or the white one's.
+    fn texture(&self, key: Option<&str>) -> vk::DescriptorSet {
+        let white = self.white.as_ref().map_or(vk::DescriptorSet::null(), |t| t.set);
+        key.and_then(|k| self.textures.get(k)).map_or(white, |t| t.set)
+    }
+}
+
+impl Drop for ParticlePass {
+    fn drop(&mut self) {
+        for t in self.textures.drain().map(|(_, t)| t).chain(self.white.take()) {
+            destroy_image(&self.device, &self.allocator, Some(t.image));
+        }
+        unsafe {
+            for mut b in self.params.drain(..).chain(self.particles.drain(..)) {
+                self.device.destroy_buffer(b.buffer, None);
+                if let Some(a) = b.allocation.take() {
+                    let _ = self.allocator.lock().unwrap().free(a);
+                }
+            }
+            for &p in &self.pipelines {
+                self.device.destroy_pipeline(p, None);
+            }
+            self.device.destroy_sampler(self.sampler, None);
+            self.device.destroy_descriptor_pool(self.pool, None);
+            self.device.destroy_pipeline_layout(self.layout, None);
+            self.device.destroy_descriptor_set_layout(self.frame_layout, None);
+            self.device.destroy_descriptor_set_layout(self.texture_layout, None);
+        }
+    }
+}
+
+impl Scene {
+    /// Set up the particles' pass over the scene's depth (`depth`, in `depth_format`), or point it at a new depth. The
+    /// GPU must be idle. Without its pipelines the world is drawn with no particles.
+    pub fn resize_particles(&mut self, depth: vk::ImageView, depth_format: vk::Format) {
+        let pass = match self.particle_pass.take() {
+            Some(pass) => Ok(pass),
+            None => ParticlePass::new(self, depth_format),
+        };
+        match pass {
+            Ok(pass) => {
+                pass.set_depth(depth);
+                self.particle_pass = Some(pass);
+            }
+            Err(e) => log::warn!("particles unavailable: {e:#}"),
+        }
+    }
+
+    /// The particles to draw this frame. Textures seen for the first time are uploaded here.
+    pub fn set_particles(&mut self, draws: Vec<ParticleDraw>) {
+        if let Some(pass) = self.particle_pass.as_mut() {
+            for draw in &draws {
+                let Some((key, tex)) = &draw.texture else { continue };
+                if pass.textures.contains_key(key) || pass.textures.len() >= MAX_TEXTURES as usize {
+                    continue;
+                }
+                let image = GpuImage::upload_rgba(
+                    &self.device, &self.allocator, self.queue, self.command_pool, tex.width, tex.height, &tex.rgba, key,
+                );
+                match image.and_then(|image| pass.texture_set(image)) {
+                    Ok(t) => {
+                        pass.textures.insert(key.clone(), t);
+                    }
+                    Err(e) => log::warn!("particles: texture {key}: {e:#}"),
+                }
+            }
+        }
+        self.particle_draws = draws.into_iter().filter(|d| !d.particles.is_empty()).collect();
+    }
+
+    /// Whether this frame has particles to draw after the scene.
+    pub fn has_particles(&self) -> bool {
+        self.world.is_some() && !self.particle_draws.is_empty() && self.particle_pass.is_some()
+    }
+
+    /// Draw the particles over `target` (a colour attachment, left so), outside any rendering pass. `depth_image` /
+    /// `depth_view` is the scene's depth, a depth attachment before and after.
+    pub fn draw_particles(
+        &self,
+        cb: vk::CommandBuffer,
+        extent: vk::Extent2D,
+        frame: &Frame,
+        target: vk::ImageView,
+        depth: (vk::Image, vk::ImageView),
+    ) {
+        let Some(pass) = &self.particle_pass else { return };
+        let device = &self.device;
+        let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
+        let camera = &frame.camera;
+        let view = Mat4::look_at_rh(Vec3::ZERO, camera.forward, camera.up);
+        let params = GpuParams {
+            view,
+            projection: Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, frame.near, frame.far),
+            eye: camera.eye.extend(1.0).to_array(),
+            depth: [frame.near, frame.far, 0.0, 0.0],
+        };
+
+        // Each emitter's place in the particle buffer; alpha-blended ones sorted back to front (rec+0x1C == 0).
+        let mut emitters = Vec::new();
+        let mut particles: Vec<Particle> = Vec::new();
+        let mut ranges = Vec::new();
+        for draw in self.particle_draws.iter().take(MAX_EMITTERS) {
+            let room = MAX_PARTICLES - particles.len();
+            if room == 0 {
+                break;
+            }
+            let first = particles.len();
+            let mut these: Vec<Particle> = draw.particles.iter().take(room).copied().collect();
+            if draw.look.blend == 0 {
+                let depth_of = |p: &Particle| (Vec3::from(p.position) - camera.eye).dot(camera.forward);
+                these.sort_by(|a, b| depth_of(b).total_cmp(&depth_of(a)));
+            }
+            particles.extend(these);
+            ranges.push((emitters.len() as u32, first as u32, (particles.len() - first) as u32, draw));
+            emitters.push(GpuEmitter::new(&draw.look, draw.scale));
+        }
+        pass.write(self.slot, &params, &emitters, &particles);
+
+        let range = vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::DEPTH,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
+        let depth_tests = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        let depth_write = vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+        let depth_read = vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::SHADER_READ;
+        let shading = vk::PipelineStageFlags::FRAGMENT_SHADER;
+        texture_barrier(
+            device, cb, depth.0, range, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, DEPTH_READ, depth_write, depth_read,
+            depth_tests, depth_tests | shading,
+        );
+        self.wait_for_colour(cb);
+
+        let colour = [vk::RenderingAttachmentInfo::default()
+            .image_view(target)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::LOAD)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        let depth_attachment = vk::RenderingAttachmentInfo::default()
+            .image_view(depth.1)
+            .image_layout(DEPTH_READ)
+            .load_op(vk::AttachmentLoadOp::LOAD)
+            .store_op(vk::AttachmentStoreOp::NONE);
+        let info = vk::RenderingInfo::default()
+            .render_area(vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent })
+            .layer_count(1)
+            .color_attachments(&colour)
+            .depth_attachment(&depth_attachment);
+        unsafe {
+            device.cmd_begin_rendering(cb, &info);
+            set_viewport(device, cb, extent);
+            let sets = [pass.sets[self.slot]];
+            device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, pass.layout, 0, &sets, &[]);
+            for (emitter, first, count, draw) in ranges {
+                if count == 0 {
+                    continue;
+                }
+                let pipeline = pass.pipelines[draw.look.blend.min(3) as usize];
+                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                let texture = [pass.texture(draw.texture.as_ref().map(|(k, _)| k.as_str()))];
+                device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, pass.layout, 1, &texture, &[]);
+                let push = GpuPush { emitter, first };
+                device.cmd_push_constants(
+                    cb, pass.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0,
+                    bytemuck_cast(std::slice::from_ref(&push)),
+                );
+                device.cmd_draw(cb, 4, count, 0, 0);
+            }
+            device.cmd_end_rendering(cb);
+        }
+        texture_barrier(
+            device, cb, depth.0, range, DEPTH_READ, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, vk::AccessFlags::empty(),
+            depth_read | depth_write, depth_tests | shading, depth_tests,
+        );
+    }
+}
+
+impl ParticlePass {
+    fn write(&self, slot: usize, params: &GpuParams, emitters: &[GpuEmitter], particles: &[Particle]) {
+        let map =
+            |b: &GpuBuffer| b.allocation.as_ref().and_then(Allocation::mapped_ptr).map(|p| p.as_ptr().cast::<u8>());
+        let (Some(to), Some(to_particles)) = (map(&self.params[slot]), map(&self.particles[slot])) else { return };
+        let params = bytemuck_cast(std::slice::from_ref(params));
+        let emitters = bytemuck_cast(&emitters[..emitters.len().min(MAX_EMITTERS)]);
+        let particles = bytemuck_cast(&particles[..particles.len().min(MAX_PARTICLES)]);
+        // SAFETY: the buffers hold PARAMS_SIZE and PARTICLES_SIZE bytes, and the GPU is done with this slot's (its
+        // fence was waited on).
+        unsafe {
+            std::ptr::copy_nonoverlapping(params.as_ptr(), to, params.len());
+            std::ptr::copy_nonoverlapping(emitters.as_ptr(), to.add(params.len()), emitters.len());
+            std::ptr::copy_nonoverlapping(particles.as_ptr(), to_particles, particles.len());
+        }
+    }
+}
+
+fn write_image(
+    device: &ash::Device,
+    set: vk::DescriptorSet,
+    binding: u32,
+    view: vk::ImageView,
+    layout: vk::ImageLayout,
+) {
+    let info = [vk::DescriptorImageInfo::default().image_view(view).image_layout(layout)];
+    let write = vk::WriteDescriptorSet::default()
+        .dst_set(set)
+        .dst_binding(binding)
+        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+        .image_info(&info);
+    unsafe { device.update_descriptor_sets(&[write], &[]) };
+}
+
+fn particle_spirv() -> Result<Vec<u32>> {
+    let module = naga::front::wgsl::parse_str(PARTICLE_WGSL).map_err(|e| anyhow!("particle WGSL parse: {e}"))?;
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .map_err(|e| anyhow!("particle WGSL validate: {e}"))?;
+    naga::back::spv::write_vec(&module, &info, &naga::back::spv::Options::default(), None)
+        .map_err(|e| anyhow!("particle SPIR-V emit: {e}"))
+}
+
+fn particle_shader(device: &ash::Device) -> Result<vk::ShaderModule> {
+    let spv = particle_spirv()?;
+    Ok(unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)? })
+}
+
+/// The colour blend of `rec+0x1C`, read from what `ParticlePS` writes for each (§9.3): 0 alpha, 1 multiply (the
+/// shader writes `1 + a × (c − 1)`), 2 additive (`src × alpha + dst`), 3 2× multiply (`0.5 + a × (c − 0.5)`). The
+/// target's alpha is kept.
+fn blend_state(blend: u32) -> vk::PipelineColorBlendAttachmentState {
+    use vk::BlendFactor as F;
+    let (src, dst) = match blend {
+        0 => (F::SRC_ALPHA, F::ONE_MINUS_SRC_ALPHA),
+        1 => (F::DST_COLOR, F::ZERO),
+        2 => (F::SRC_ALPHA, F::ONE),
+        _ => (F::DST_COLOR, F::SRC_COLOR),
+    };
+    vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(src)
+        .dst_color_blend_factor(dst)
+        .color_blend_op(vk::BlendOp::ADD)
+        .src_alpha_blend_factor(F::ZERO)
+        .dst_alpha_blend_factor(F::ONE)
+        .alpha_blend_op(vk::BlendOp::ADD)
+        .color_write_mask(vk::ColorComponentFlags::RGBA)
+}
+
+fn particle_pipeline(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    module: vk::ShaderModule,
+    depth_format: vk::Format,
+    blend: u32,
+) -> Result<vk::Pipeline> {
+    let stage = |stage, name| vk::PipelineShaderStageCreateInfo::default().stage(stage).module(module).name(name);
+    let stages = [stage(vk::ShaderStageFlags::VERTEX, c"vs_main"), stage(vk::ShaderStageFlags::FRAGMENT, c"fs_main")];
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+    let input_assembly =
+        vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
+    let viewport_state = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+    let raster = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .line_width(1.0);
+    let multisample =
+        vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(true)
+        .depth_write_enable(false)
+        .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
+    let attachments = [blend_state(blend)];
+    let blend_info = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
+    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let formats = [SCENE_FORMAT];
+    let mut rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&formats)
+        .depth_attachment_format(depth_format);
+    let info = vk::GraphicsPipelineCreateInfo::default()
+        .stages(&stages)
+        .vertex_input_state(&vertex_input)
+        .input_assembly_state(&input_assembly)
+        .viewport_state(&viewport_state)
+        .rasterization_state(&raster)
+        .multisample_state(&multisample)
+        .depth_stencil_state(&depth_stencil)
+        .color_blend_state(&blend_info)
+        .dynamic_state(&dynamic)
+        .layout(layout)
+        .push_next(&mut rendering);
+    let pipelines = unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) };
+    Ok(pipelines.map_err(|(_, e)| anyhow!("create particle pipeline: {e}"))?[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shader_compiles_to_the_structs_we_write() {
+        particle_spirv().unwrap();
+        let module = naga::front::wgsl::parse_str(PARTICLE_WGSL).unwrap();
+        let mut layouter = naga::proc::Layouter::default();
+        layouter.update(module.to_ctx()).unwrap();
+        let size = |name: &str| {
+            let (handle, _) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap();
+            layouter[handle].size as usize
+        };
+        assert_eq!(size("Sample"), std::mem::size_of::<GpuSample>());
+        assert_eq!(size("Variation"), std::mem::size_of::<GpuVariation>());
+        assert_eq!(size("Emitter"), std::mem::size_of::<GpuEmitter>());
+        assert_eq!(size("Push"), std::mem::size_of::<GpuPush>());
+        // The emitters' runtime array counts as one.
+        assert_eq!(size("Params"), std::mem::size_of::<GpuParams>() + std::mem::size_of::<GpuEmitter>());
+    }
+}
