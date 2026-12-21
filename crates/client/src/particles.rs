@@ -8,9 +8,13 @@
 //! time, moves and retires its particles, then spawns new ones. [`EmitterSim::particles`] is laid out as the client's
 //! particle array (`0x1C` bytes each), which is also the vertex shader's instance stream.
 //!
-//! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), the mesh and attachment-path
-//! shapes (8..12), force fields (header slot `0x308`), the world's wind, the ground snap, the LOD and particle quality
-//! scale on the spawn rate, the base acceleration (object `+0x70`) and the depth sort, which needs the camera.
+//! The mesh shapes (8..11) spawn on a [`SpawnMesh`] as posed this frame ([`MeshPose`]): the effect model's own or the
+//! unit it is attached to.
+//!
+//! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), the attachment-path shape (12),
+//! mesh spawning limited to geosets (shape flag 4), force fields (header slot `0x308`), the world's wind, the ground
+//! snap, the LOD and particle quality scale on the spawn rate, the base acceleration (object `+0x70`) and the depth
+//! sort, which needs the camera.
 
 use std::f32::consts::TAU;
 
@@ -32,6 +36,10 @@ const FLAG_FLY_TO_TARGET: u32 = 0x1;
 const FLAG_TARGET_TRACK: u32 = 0x2;
 /// `+0x0A`: spread a burst evenly over the shape.
 const SHAPE_FLAG_STEPPED: u16 = 0x1;
+/// `+0x0A`: a mesh shape keeps only the particles inside the shape's box (§6).
+const SHAPE_FLAG_BOX: u16 = 0x2;
+/// `+0x0A`: a mesh shape spawns only on the submeshes of `geoset_keys` (§6, not built).
+const SHAPE_FLAG_GEOSETS: u16 = 0x4;
 
 /// One particle, laid out as the client's (`0x1C` bytes, the vertex shader's instance stream: `POSITION`, `NORMAL`,
 /// `TEXCOORD0`).
@@ -81,6 +89,150 @@ pub struct Frame<'a> {
     /// The instance's motion scalar that term divides by (instance vtable `+0x58`, `[unproven]` meaning); the term is
     /// skipped while it is not positive.
     pub model_speed: f32,
+    /// The effect model's own mesh, for shapes 8 and 9.
+    pub own: Option<MeshPose<'a>>,
+    /// The mesh of the model the effect is attached to (instance `+0x4C0`), for shapes 10 and 11; they use the own
+    /// mesh without one.
+    pub parent: Option<MeshPose<'a>>,
+}
+
+/// A model's mesh as the mesh spawn shapes read it (`FUN_14032da00`, §6): its vertices, their skin, its triangles and
+/// the geometry record's spawn tables ([`openstar_vfs::m3::SpawnTables`]), in the model's space.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnMesh {
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    bones: Vec<[u16; 4]>,
+    /// All zero for a model with no skeleton: its vertices are not skinned.
+    weights: Vec<[f32; 4]>,
+    /// Relative to their submesh's first vertex.
+    indices: Vec<u32>,
+    /// Per submesh, its first index and first vertex.
+    submeshes: Vec<(u32, u32)>,
+    tables: openstar_vfs::m3::SpawnTables,
+}
+
+impl SpawnMesh {
+    /// `None` for a model with no mesh, or whose spawn tables do not cover its submeshes.
+    pub fn new(model: &openstar_vfs::m3::Model) -> Option<SpawnMesh> {
+        let t = &model.spawn;
+        let n = model.submeshes.len();
+        if model.vertices.is_empty() || n == 0 || t.first_vertex.len() <= n || t.first_triangle.len() <= n {
+            return None;
+        }
+        let skinned = !model.bones.is_empty();
+        let v = &model.vertices;
+        Some(SpawnMesh {
+            positions: v.iter().map(|v| Vec3::from(v.position)).collect(),
+            normals: v.iter().map(|v| Vec3::from(v.normal)).collect(),
+            bones: v.iter().map(|v| v.bone_indices).collect(),
+            weights: v.iter().map(|v| if skinned { v.bone_weights } else { [0.0; 4] }).collect(),
+            indices: model.indices.clone(),
+            submeshes: model.submeshes.iter().map(|s| (s.start_index, s.start_vertex)).collect(),
+            tables: t.clone(),
+        })
+    }
+
+    /// The submesh and its triangle (from 0) a draw `r` in `[0, 1)` lands on: the last submesh whose first running
+    /// area is at most `r`, then the first of its triangles whose running area passes `r` (or its last).
+    fn triangle_at(&self, r: f32) -> (usize, usize) {
+        let t = &self.tables;
+        let area = |i: usize| t.area.get(i).copied().unwrap_or(f32::MAX);
+        let first = |s: usize| t.first_triangle[s] as usize;
+        let k = first_failing(1, self.submeshes.len(), |k| area(first(k)) <= r);
+        let start = first(k - 1);
+        (k - 1, first_failing(start + 1, first(k), |j| area(j) <= r) - start - 1)
+    }
+
+    /// The vertex a draw `v` of the counted ones takes: the submesh it falls in by the vertices before each, at `v`'s
+    /// place in it. A submesh the tables skip (no spawns on it) adds nothing to the count.
+    fn vertex_for(&self, v: u32) -> Option<usize> {
+        let t = &self.tables;
+        let k = first_failing(1, self.submeshes.len(), |k| t.first_vertex[k] <= v);
+        usize::try_from(i64::from(self.submeshes[k - 1].1) - i64::from(t.first_vertex[k - 1]) + i64::from(v)).ok()
+    }
+}
+
+/// A [`SpawnMesh`] as posed this frame: `skin` holds the skinning matrices its vertices' bones index (to the model's
+/// space), `world` places the model in the world.
+#[derive(Debug, Clone, Copy)]
+pub struct MeshPose<'a> {
+    pub mesh: &'a SpawnMesh,
+    pub skin: &'a [Mat4],
+    pub world: Mat4,
+}
+
+impl MeshPose<'_> {
+    /// Vertex `v`'s skinning matrix: its bones' matrices by their weights, up to the first zero weight. A vertex with
+    /// no weights is not skinned (`FUN_14032da00`).
+    fn skin_matrix(&self, v: usize) -> Mat4 {
+        let (b, w) = (self.mesh.bones[v], self.mesh.weights[v]);
+        if w == [0.0; 4] {
+            return Mat4::IDENTITY;
+        }
+        let bone = |i: usize| self.skin.get(usize::from(b[i])).copied().unwrap_or(Mat4::IDENTITY);
+        let mut m = bone(0) * w[0];
+        for (i, &weight) in w.iter().enumerate().skip(1) {
+            if weight == 0.0 {
+                break;
+            }
+            m += bone(i) * weight;
+        }
+        m
+    }
+
+    /// Vertex `v` skinned: its position and normal in the model's space.
+    fn vertex_at(&self, v: usize) -> Option<(Vec3, Vec3)> {
+        let p = *self.mesh.positions.get(v)?;
+        let m = self.skin_matrix(v);
+        Some((m.transform_point3(p), m.transform_vector3(self.mesh.normals[v])))
+    }
+
+    /// Shapes 8 and 10: a point on a triangle picked by area. A draw in `[0, 1)` finds the submesh, then the triangle
+    /// in it, by the running areas; two more weigh its corners `(a, b, 1 − a − b)`, not folded back into the triangle.
+    fn surface(&self, rng: &mut Rng) -> Option<(Vec3, Vec3)> {
+        let mesh = self.mesh;
+        if mesh.tables.area.is_empty() {
+            return None;
+        }
+        let (submesh, triangle) = mesh.triangle_at(rng.range(0.0, 1.0));
+        let (first_index, first_vertex) = mesh.submeshes[submesh];
+        let base = triangle * 3 + first_index as usize;
+        let mut corners = [(Vec3::ZERO, Vec3::ZERO); 3];
+        for (c, corner) in corners.iter_mut().enumerate() {
+            let v = *mesh.indices.get(base + c)? + first_vertex;
+            let (p, n) = self.vertex_at(v as usize)?;
+            *corner = (p, n.normalize_or_zero());
+        }
+        let (a, b) = (rng.range(0.0, 1.0), rng.range(0.0, 1.0));
+        let weights = [a, b, 1.0 - a - b];
+        let weighed = corners.iter().zip(weights);
+        Some(weighed.fold((Vec3::ZERO, Vec3::ZERO), |(p, n), (&(cp, cn), w)| (p + cp * w, n + cn * w)))
+    }
+
+    /// Shapes 9 and 11: a vertex drawn from those of the submeshes the tables count (geometry `+0x90`, their total),
+    /// found in its submesh by the vertices before each.
+    fn vertex(&self, rng: &mut Rng) -> Option<(Vec3, Vec3)> {
+        let total = self.mesh.tables.first_vertex.last().copied().unwrap_or(0);
+        if total == 0 {
+            return None;
+        }
+        self.vertex_at(self.mesh.vertex_for(rng.randi(0, total - 1))?)
+    }
+}
+
+/// The first index in `lo..hi` where `passes` fails, `hi` if none does, for `passes` true then false over the range:
+/// the client's binary searches over the spawn tables.
+fn first_failing(mut lo: usize, mut hi: usize, passes: impl Fn(usize) -> bool) -> usize {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if passes(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 /// One effect's CPU emitter.
@@ -292,10 +444,14 @@ impl EmitterSim {
         let smear = self.prev_origin.map_or(Vec3::ZERO, |prev| (prev - origin) / count as f32);
 
         for i in 0..count {
-            let offset = smear * (count - i - 1) as f32;
-            let Some(local) = self.shape_position(e, p, &batch, i, count) else { continue };
-            let position = frame.bone.transform_point3(local) + offset;
-            let velocity = self.birth_velocity(e, p, ctx, rotation, local, position);
+            let Some((position, outward)) = self.shape_position(e, p, &batch, frame, i, count) else { continue };
+            // The mesh shapes' particles are not spread along the path.
+            let position = if (8..=11).contains(&e.shape) {
+                position
+            } else {
+                position + smear * (count - i - 1) as f32
+            };
+            let velocity = self.birth_velocity(e, p, ctx, rotation, outward, position);
             let life = self.rng.randi(p.lifetime[0], p.lifetime[1]).min(MAX_LIFE_MS) as i16;
             let size = self.rng.range(p.size[0], p.size[1]).min(MAX_SIZE);
             self.particles.push(Particle {
@@ -310,8 +466,49 @@ impl EmitterSim {
         }
     }
 
-    /// Where shape `+0x08` puts particle `i` of `count`, in the bone's frame (`FUN_14032da00`, §6).
-    fn shape_position(&mut self, e: &Emitter, p: &Params, batch: &Batch, i: u32, count: u32) -> Option<Vec3> {
+    /// Where shape `+0x08` puts particle `i` of `count` in the world, and the outward direction in the bone's frame
+    /// (`FUN_14032da00`, §6).
+    #[allow(clippy::too_many_arguments)]
+    fn shape_position(
+        &mut self,
+        e: &Emitter,
+        p: &Params,
+        batch: &Batch,
+        frame: &Frame,
+        i: u32,
+        count: u32,
+    ) -> Option<(Vec3, Vec3)> {
+        if (8..=11).contains(&e.shape) {
+            return self.mesh_position(e, p, frame);
+        }
+        let local = self.local_position(e, p, batch, i, count)?;
+        Some((frame.bone.transform_point3(local), local.normalize_or_zero()))
+    }
+
+    /// Shapes 8..11: a point of the own (8, 9) or parent (10, 11) model's mesh, posed, in the world, and its normal in
+    /// the bone's frame. With shape flag 2 a point outside the box the shape's six values bound in the bone's frame
+    /// (`[p0, p1) × [p2, p3) × [p4, p5)`) spawns nothing.
+    fn mesh_position(&mut self, e: &Emitter, p: &Params, frame: &Frame) -> Option<(Vec3, Vec3)> {
+        // PROVISIONAL: the submeshes a geoset-limited shape keeps (object +0x3EC..+0x408) are not traced.
+        if e.shape_flags & SHAPE_FLAG_GEOSETS != 0 {
+            return None;
+        }
+        let pose = if e.shape >= 10 { frame.parent.or(frame.own) } else { frame.own }?;
+        let (at, normal) = if e.shape.is_multiple_of(2) { pose.surface(&mut self.rng) } else { pose.vertex(&mut self.rng) }?;
+        let at = pose.world.transform_point3(at);
+        let to_bone = frame.bone.inverse();
+        if e.shape_flags & SHAPE_FLAG_BOX != 0 {
+            let (l, s) = (to_bone.transform_point3(at), &p.shape);
+            let inside = |v: f32, lo: f32, hi: f32| lo <= v && v < hi;
+            if !(inside(l.x, s[0], s[1]) && inside(l.y, s[2], s[3]) && inside(l.z, s[4], s[5])) {
+                return None;
+            }
+        }
+        Some((at, to_bone.transform_vector3(pose.world.transform_vector3(normal)).normalize_or_zero()))
+    }
+
+    /// Shapes 0..6: the position in the bone's frame.
+    fn local_position(&mut self, e: &Emitter, p: &Params, batch: &Batch, i: u32, count: u32) -> Option<Vec3> {
         let stepped = e.shape_flags & SHAPE_FLAG_STEPPED != 0;
         let s = &p.shape;
         let half = |rng: &mut Rng, v: f32| rng.range(v * -0.5, v * 0.5);
@@ -339,18 +536,26 @@ impl EmitterSim {
                 }
                 d.normalize() * self.rng.range(s[0], s[1])
             }
-            // 8..11 spawn on the model's mesh and 12 along the parent's attachment points: not built yet.
+            // 12 spawns along the parent's attachment points: not built yet.
             _ => return None,
         })
     }
 
-    /// The velocity a particle is born with (§7.1 step 4).
-    fn birth_velocity(&mut self, e: &Emitter, p: &Params, ctx: &StepContext, rotation: Mat3, local: Vec3, at: Vec3) -> Vec3 {
+    /// The velocity a particle is born with (§7.1 step 4); `outward` is the radial direction in the bone's frame.
+    fn birth_velocity(
+        &mut self,
+        e: &Emitter,
+        p: &Params,
+        ctx: &StepContext,
+        rotation: Mat3,
+        outward: Vec3,
+        at: Vec3,
+    ) -> Vec3 {
         let v = if e.flags & FLAG_FLY_TO_TARGET != 0 {
             (ctx.target - at).normalize_or_zero() * p.speed
         } else {
             let along = cone(&mut self.rng, p.direction, p.cone);
-            let radial = cone(&mut self.rng, local.normalize_or_zero(), p.radial_cone);
+            let radial = cone(&mut self.rng, outward, p.radial_cone);
             rotation * (radial * p.radial_speed + along * p.speed) + cone(&mut self.rng, p.extra_velocity, p.cone)
         };
         v * self.rng.range(p.speed_scale[0], p.speed_scale[1])
@@ -457,6 +662,10 @@ pub struct FxModel {
     model: openstar_vfs::m3::Model,
     /// The model's textures, decoded, by index; `None` where one is not used or does not load.
     textures: Vec<Option<(String, std::sync::Arc<openstar_vfs::tex::Texture>)>>,
+    /// The model's mesh, kept when an emitter spawns on a mesh (shapes 8..11: 10 and 11 fall back to it).
+    mesh: Option<SpawnMesh>,
+    /// The bones' inverse bind matrices, which make their posed matrices skinning ones.
+    inverse_bind: Vec<Mat4>,
 }
 
 /// One play's emitters.
@@ -492,7 +701,15 @@ impl FxModel {
                 }
             })
             .collect();
-        Ok(FxModel { model, textures })
+        let on_mesh = model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| (8..=11).contains(&e.shape)));
+        let mesh = if on_mesh { SpawnMesh::new(&model) } else { None };
+        let inverse_bind = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
+        Ok(FxModel { model, textures, mesh, inverse_bind })
+    }
+
+    /// Whether an emitter spawns on the mesh of the model the effect is attached to (shapes 10 and 11).
+    pub fn wants_parent(&self) -> bool {
+        self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| matches!(e.shape, 10 | 11)))
     }
 
     /// Fresh emitters for one play, drawn from `seed`.
@@ -525,10 +742,16 @@ impl FxModel {
 
     /// Advance `sims` by `dt_ms` with the instance's sequences at `layers` (oldest first, the main one last), with
     /// the model placed at `world`. The bones, which carry the emitters, are posed from every layer as a unit's are.
-    pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, layers: &[Layer], world: Mat4) {
+    /// `parent` is the posed mesh of the model the effect is attached to, for the shapes that spawn on it.
+    pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, layers: &[Layer], world: Mat4, parent: Option<MeshPose>) {
         let Some(&(time_ms, _)) = layers.last() else { return };
         let poses = layers.iter().map(|&(t, w)| (t as f32, w));
         let bones = crate::scene::blended_world_transforms(&self.model.bones, poses);
+        let skin: Vec<Mat4> = match self.mesh {
+            Some(_) => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
+            None => Vec::new(),
+        };
+        let own = self.mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world });
         for (i, sim) in sims.iter_mut() {
             let effect = &self.model.effects[*i];
             let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
@@ -539,6 +762,8 @@ impl FxModel {
                 layers,
                 model_motion: Vec3::ZERO,
                 model_speed: 0.0,
+                own,
+                parent,
             };
             sim.update(effect, &frame);
         }
@@ -600,7 +825,7 @@ impl FxInstance {
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world);
+        self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world, None);
     }
 
     /// This frame's emitters to draw.
@@ -1028,14 +1253,22 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
     println!("  sequence from {start} ms");
     let dt = 33u32;
     let frames = (seconds * 1000.0 / dt as f32).ceil() as u32;
+    let mesh = SpawnMesh::new(&model);
+    let inverse_bind: Vec<Mat4> = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
     for f in 1..=frames {
+        let time_ms = start + f * dt;
+        let bones = crate::scene::blended_world_transforms(&model.bones, std::iter::once((time_ms as f32, 1.0)));
+        let skin: Vec<Mat4> = bones.iter().zip(&inverse_bind).map(|(b, i)| *b * *i).collect();
+        let own = mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world: Mat4::IDENTITY });
         let frame = Frame {
             bone: Mat4::IDENTITY,
             dt_ms: dt,
-            time_ms: start + f * dt,
+            time_ms,
             layers: &[],
             model_motion: Vec3::ZERO,
             model_speed: 0.0,
+            own,
+            parent: None,
         };
         for (i, sim) in &mut sims {
             sim.update(&model.effects[*i], &frame);
@@ -1156,7 +1389,134 @@ mod tests {
     }
 
     fn frame(time_ms: u32, dt_ms: u32) -> Frame<'static> {
-        Frame { bone: Mat4::IDENTITY, dt_ms, time_ms, layers: &[], model_motion: Vec3::ZERO, model_speed: 0.0 }
+        Frame {
+            bone: Mat4::IDENTITY,
+            dt_ms,
+            time_ms,
+            layers: &[],
+            model_motion: Vec3::ZERO,
+            model_speed: 0.0,
+            own: None,
+            parent: None,
+        }
+    }
+
+    /// Two submeshes in the XZ plane: a triangle of area 1/4 of the whole with two unused vertices, then one of 3/4.
+    fn two_triangles() -> SpawnMesh {
+        let p = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        SpawnMesh {
+            positions: vec![
+                p(0.0, 0.0),
+                p(1.0, 0.0),
+                p(0.0, 1.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                p(5.0, 0.0),
+                p(8.0, 0.0),
+                p(5.0, 2.0),
+            ],
+            normals: vec![Vec3::Y; 8],
+            bones: vec![[0; 4]; 8],
+            weights: vec![[0.0; 4]; 8],
+            indices: vec![0, 1, 2, 0, 1, 2],
+            submeshes: vec![(0, 0), (3, 5)],
+            tables: openstar_vfs::m3::SpawnTables {
+                first_vertex: vec![0, 5, 8],
+                area: vec![0.0, 0.25, 1.0],
+                first_triangle: vec![0, 1, 2],
+            },
+        }
+    }
+
+    #[test]
+    fn a_surface_draw_lands_on_the_triangle_whose_area_covers_it() {
+        let mesh = two_triangles();
+        assert_eq!(mesh.triangle_at(0.1), (0, 0));
+        assert_eq!(mesh.triangle_at(0.25), (1, 0));
+        assert_eq!(mesh.triangle_at(0.9), (1, 0));
+        // Several triangles in one submesh.
+        let mut many = two_triangles();
+        many.submeshes.truncate(1);
+        many.tables.first_triangle = vec![0, 4];
+        many.tables.area = vec![0.0, 0.1, 0.2, 0.7, 1.0];
+        assert_eq!(many.triangle_at(0.15), (0, 1));
+        assert_eq!(many.triangle_at(0.7), (0, 3));
+    }
+
+    #[test]
+    fn a_vertex_draw_is_placed_in_its_submesh() {
+        let mut mesh = two_triangles();
+        assert_eq!(mesh.vertex_for(3), Some(3));
+        assert_eq!(mesh.vertex_for(5), Some(5));
+        // A submesh whose first vertex is not the count before it: the draw is placed from its first vertex.
+        mesh.tables.first_vertex = vec![0, 3, 6];
+        assert_eq!(mesh.vertex_for(2), Some(2));
+        assert_eq!(mesh.vertex_for(3), Some(5));
+        assert_eq!(mesh.vertex_for(5), Some(7));
+    }
+
+    #[test]
+    fn a_vertex_is_skinned_by_its_weights_up_to_the_first_zero() {
+        let mut mesh = two_triangles();
+        mesh.bones[0] = [1, 2, 0, 0];
+        mesh.weights[0] = [0.5, 0.5, 0.0, 1.0];
+        let skin = [
+            Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Mat4::from_translation(Vec3::X),
+            Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+        ];
+        let pose = MeshPose { mesh: &mesh, skin: &skin, world: Mat4::IDENTITY };
+        assert_eq!(pose.vertex_at(0).unwrap().0, Vec3::new(2.0, 0.0, 0.0));
+        // No weights: not skinned.
+        assert_eq!(pose.vertex_at(1).unwrap().0, Vec3::X);
+    }
+
+    #[test]
+    fn mesh_shapes_spawn_on_the_posed_mesh_in_the_world() {
+        let mesh = two_triangles();
+        let world = Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0));
+        let mut e = fountain(20, 100, 5000);
+        e.shape = 8;
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 3).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world });
+        sim.update(&fx, &f);
+        assert_eq!(sim.particles().len(), 20);
+        // On the triangles' plane, moved by the model's place; the weights are not folded, so not always inside.
+        assert!(sim.particles().iter().all(|q| (q.position[1] - 10.0).abs() < 1e-4));
+
+        // Shape 10 takes the parent's mesh when there is one.
+        let mut e = fountain(20, 100, 5000);
+        e.shape = 11;
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 3).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world });
+        f.parent = Some(MeshPose { mesh: &mesh, skin: &[], world: Mat4::from_translation(Vec3::new(0.0, -4.0, 0.0)) });
+        sim.update(&fx, &f);
+        assert_eq!(sim.particles().len(), 20);
+        let vertices: Vec<Vec3> = mesh.positions.iter().map(|p| *p - Vec3::new(0.0, 4.0, 0.0)).collect();
+        assert!(sim.particles().iter().all(|q| vertices.contains(&Vec3::from(q.position))));
+    }
+
+    #[test]
+    fn a_boxed_mesh_shape_keeps_only_the_points_in_its_box() {
+        let mesh = two_triangles();
+        let mut e = fountain(40, 100, 5000);
+        e.shape = 9;
+        e.shape_flags = SHAPE_FLAG_BOX;
+        // x in [4, 10), y in [-1, 1), z in [-1, 1): the second triangle's two vertices on the X axis.
+        e.shape_params.mesh = [-1.0f32, 1.0, -1.0, 1.0, 4.0, 10.0].map(|v| vec![(0, v)]);
+        e.shape_params.mesh.swap(0, 4);
+        e.shape_params.mesh.swap(1, 5);
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 5).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world: Mat4::IDENTITY });
+        sim.update(&fx, &f);
+        assert!(!sim.particles().is_empty() && sim.particles().len() < 40);
+        assert!(sim.particles().iter().all(|q| q.position[2] == 0.0 && q.position[0] >= 5.0));
     }
 
     #[test]

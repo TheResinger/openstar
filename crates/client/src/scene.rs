@@ -3044,6 +3044,8 @@ struct Animator {
     /// The model's attachment points (`ModelAttachment` id): the skinned bone each follows and its offset from it
     /// ([`attachment_anchor`]).
     points: HashMap<u16, (usize, Mat4)>,
+    /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
+    spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
 }
 
 /// What an [`Animator`] is playing, apart from the model it plays.
@@ -3182,7 +3184,14 @@ impl Animator {
                 .iter()
                 .filter_map(|a| Some((a.id, attachment_anchor(&model.bones, a.bone)?)))
                 .collect(),
+            spawn: crate::particles::SpawnMesh::new(model).map(std::sync::Arc::new),
         })
+    }
+
+    /// The model's mesh posed by skinning matrices `skin` this animator posed, placed at `world`.
+    pub(crate) fn spawn_mesh(&self, skin: &[Mat4], world: Mat4) -> Option<crate::spell_fx::UnitMesh> {
+        let mesh = self.spawn.clone()?;
+        Some(crate::spell_fx::UnitMesh { mesh, skin: skin.to_vec(), world })
     }
 
     /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed.
@@ -4659,6 +4668,7 @@ mod tests {
             actions: actions::Actions::default(),
             full_matrices: false,
             points: HashMap::new(),
+            spawn: None,
         }
     }
 

@@ -26,7 +26,7 @@ use openstar_lua::openstar_rules::spell_visual::{Attach, ModelPlay};
 use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
-use crate::particles::{FxModel, FxSims, Layer};
+use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh};
 use crate::scene::{EventDelay, ParticleDraw};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
@@ -276,14 +276,16 @@ impl Run {
         self.life.end(&*self.fx)
     }
 
-    /// Advance by `dt_ms` with the model at `world`. `false`: the effect is gone.
-    fn advance(&mut self, dt_ms: f32, world: Mat4) -> bool {
+    /// Advance by `dt_ms` with the model at `world` and the unit it is attached to posed as `parent`. `false`: the
+    /// effect is gone.
+    fn advance(&mut self, dt_ms: f32, world: Mat4, parent: Option<&UnitMesh>) -> bool {
         if self.life.advance(dt_ms, &*self.fx).is_none() {
             return false;
         }
         self.layers = self.life.layers();
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, &self.layers, world);
+        let parent = parent.map(|p| MeshPose { mesh: &p.mesh, skin: &p.skin, world: p.world });
+        self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent);
         true
     }
 }
@@ -370,10 +372,13 @@ impl SpellEffects {
         let models = &self.models;
         self.effects.retain_mut(|e| {
             let world = place(units, &e.play);
+            // The unit's mesh, for the emitters that spawn on it.
+            let parent = |fx: &FxModel| fx.wants_parent().then(|| units.mesh(e.play.unit)).flatten();
             if let Some(run) = &mut e.run {
                 // The unit is gone, and its effects with it.
                 let Some(world) = world else { return false };
-                return run.advance(dt_ms, world);
+                let parent = parent(&run.fx);
+                return run.advance(dt_ms, world, parent.as_ref());
             }
             e.wait_ms -= dt_ms;
             if e.wait_ms > 0.0 {
@@ -382,7 +387,8 @@ impl SpellEffects {
             match (models.get(&e.play.path), world) {
                 (Some(Slot::Ready(fx)), Some(world)) => {
                     let mut run = Run::new(fx.clone(), &e.play, e.seed);
-                    let alive = run.advance(0.0, world);
+                    let parent = parent(fx);
+                    let alive = run.advance(0.0, world, parent.as_ref());
                     e.run = Some(run);
                     alive
                 }
@@ -418,6 +424,18 @@ pub trait FxUnits {
     /// How far an attach mode stands an effect off `unit`'s point: its hit radius times its size
     /// (`FUN_14071cfe0`; [`crate::entities::Entities::reach`]).
     fn reach(&self, unit: u32) -> f32;
+    /// `unit`'s model's mesh as last posed, for the emitters that spawn on the mesh of the model they are attached to;
+    /// `None` for a unit not drawn.
+    fn mesh(&self, unit: u32) -> Option<UnitMesh>;
+}
+
+/// A unit's model's mesh as the scene last posed it ([`MeshPose`]).
+pub struct UnitMesh {
+    pub mesh: Arc<SpawnMesh>,
+    /// The skinning matrices, to the model's space.
+    pub skin: Vec<Mat4>,
+    /// The model's place in the world.
+    pub world: Mat4,
 }
 
 /// The effect model's place in the world (`FUN_14071cfe0`), `None` while its unit's point is not there.
@@ -664,6 +682,9 @@ mod tests {
         }
         fn reach(&self, _: u32) -> f32 {
             2.0
+        }
+        fn mesh(&self, _: u32) -> Option<UnitMesh> {
+            None
         }
     }
 

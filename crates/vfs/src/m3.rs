@@ -73,6 +73,21 @@ pub struct Model {
     pub collision_max: [f32; 3],
     /// The particle emitters and ribbons (header slot `0x2F8`, `spec/rules/particles.md`).
     pub effects: Vec<Effect>,
+    /// The tables the emitters' mesh spawn shapes pick from (geometry record `+0x98..+0xC0`, `particles.md` §6).
+    pub spawn: SpawnTables,
+}
+
+/// The geometry record's tables for spawning particles on the mesh (`FUN_14032da00`, `spec/rules/particles.md` §6).
+/// Empty when the file carries none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpawnTables {
+    /// `+0x98`: per submesh, the vertices before it, then the total (`submeshes + 1` entries).
+    pub first_vertex: Vec<u32>,
+    /// `+0xA8`: the triangles' running area, the model's whole area being 1 (`f16`, `triangles + 1` entries from 0).
+    pub area: Vec<f32>,
+    /// `+0xB8`: per submesh, the triangles before it, then the total (`submeshes + 1` entries): where its triangles'
+    /// running areas start in [`area`](Self::area).
+    pub first_triangle: Vec<u32>,
 }
 
 /// One texture-coordinate animation (header slot `0x1E0`, 152-byte records).
@@ -629,6 +644,9 @@ const GEO_INDEX_COUNT: usize = 0x68;
 const GEO_INDEX_SIZE: usize = 0x6C;
 const GEO_INDEX_BLOB: usize = 0x70;
 const GEO_SUBMESHES: usize = 0x80;
+const GEO_SPAWN_VERTICES: usize = 0x98;
+const GEO_SPAWN_AREAS: usize = 0xA8;
+const GEO_SPAWN_TRIANGLES: usize = 0xB8;
 
 const NO_TEXTURE_SLOT: u16 = 0xFFFF;
 
@@ -754,6 +772,14 @@ impl Model {
                 log::warn!("m3: particle effects unreadable: {e}");
                 Vec::new()
             }),
+            spawn: if geometry_count == 0 {
+                SpawnTables::default()
+            } else {
+                read_spawn_tables(bytes).unwrap_or_else(|e| {
+                    log::warn!("m3: mesh spawn tables unreadable: {e}");
+                    SpawnTables::default()
+                })
+            },
         })
     }
 
@@ -1299,6 +1325,23 @@ fn read_quat_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32,
     Ok(out)
 }
 
+/// The first geometry record's mesh spawn tables ([`SpawnTables`]).
+fn read_spawn_tables(bytes: &[u8]) -> Result<SpawnTables> {
+    let (count, geometry) = resolve_array(bytes, SLOT_GEOMETRY, HEADER_SIZE, GEOMETRY_RECORD_SIZE)?;
+    let nested = geometry + align_up_16(GEOMETRY_RECORD_SIZE * count);
+    let u32s = |slot: usize| -> Result<Vec<u32>> {
+        let (n, at) = resolve_array(bytes, geometry + slot, nested, 4)?;
+        (0..n).map(|i| u32_at(bytes, at + i * 4)).collect()
+    };
+    let (n, at) = resolve_array(bytes, geometry + GEO_SPAWN_AREAS, nested, 2)?;
+    let area = (0..n).map(|i| u16_at(bytes, at + i * 2).map(half_to_f32)).collect::<Result<_>>()?;
+    Ok(SpawnTables {
+        first_vertex: u32s(GEO_SPAWN_VERTICES)?,
+        area,
+        first_triangle: u32s(GEO_SPAWN_TRIANGLES)?,
+    })
+}
+
 fn read_geometry(
     bytes: &[u8],
     material_count: usize,
@@ -1705,6 +1748,33 @@ mod tests {
     }
     fn write_f32(b: &mut [u8], at: usize, v: f32) {
         b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn spawn_tables_are_read_from_the_geometry_record() {
+        let nested = HEADER_SIZE + align_up_16(GEOMETRY_RECORD_SIZE);
+        let mut buf = vec![0u8; nested + 64];
+        write_u32(&mut buf, SLOT_GEOMETRY, 1);
+        write_i64(&mut buf, SLOT_GEOMETRY + 8, 0);
+        let g = HEADER_SIZE;
+        // Two submeshes: vertices 0, 40, 90; triangles 0, 2, 3 with running areas 0, 0.25, 0.5, 1.
+        for (slot, count, at) in [(GEO_SPAWN_VERTICES, 3, 0), (GEO_SPAWN_AREAS, 4, 16), (GEO_SPAWN_TRIANGLES, 3, 32)] {
+            write_u32(&mut buf, g + slot, count);
+            write_i64(&mut buf, g + slot + 8, at);
+        }
+        for (i, v) in [0u32, 40, 90].into_iter().enumerate() {
+            write_u32(&mut buf, nested + i * 4, v);
+        }
+        for (i, h) in [0x0000u16, 0x3400, 0x3800, 0x3C00].into_iter().enumerate() {
+            write_u16(&mut buf, nested + 16 + i * 2, h);
+        }
+        for (i, t) in [0u32, 2, 3].into_iter().enumerate() {
+            write_u32(&mut buf, nested + 32 + i * 4, t);
+        }
+        let t = read_spawn_tables(&buf).unwrap();
+        assert_eq!(t.first_vertex, [0, 40, 90]);
+        assert_eq!(t.area, [0.0, 0.25, 0.5, 1.0]);
+        assert_eq!(t.first_triangle, [0, 2, 3]);
     }
 
     #[test]

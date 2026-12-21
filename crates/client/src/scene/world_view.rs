@@ -541,6 +541,20 @@ impl Scene {
         Some(pose.world * anim.point(&pose.skin, id)?)
     }
 
+    /// `unit`'s figure's or model's mesh as last posed, for the particle emitters that spawn on it; `player` is the
+    /// shown character. A character's is its body's. `None` for a unit not drawn.
+    pub fn unit_mesh(&self, unit: u32, player: Option<u32>) -> Option<crate::spell_fx::UnitMesh> {
+        let w = self.world.as_ref()?;
+        if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            return anim.spawn_mesh(&self.character_skin, w.player?);
+        }
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+        anim.spawn_mesh(&pose.skin, pose.world)
+    }
+
     /// Hand over `ModelBonePriority.tbl` once it is read; until then no unit lies dead.
     pub fn set_world_bones(&mut self, table: &BonePriorities) {
         if let Some(w) = self.world.as_mut().filter(|w| w.bones.is_none()) {

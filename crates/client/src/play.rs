@@ -445,6 +445,9 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
         let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.reach(unit)).flatten();
         other.unwrap_or(crate::telegraph::HIT_RADIUS)
     }
+    fn mesh(&self, unit: u32) -> Option<crate::spell_fx::UnitMesh> {
+        self.scene.unit_mesh(unit, self.stage.player)
+    }
 }
 
 /// The session as [`CastAnimations`] sees it.
