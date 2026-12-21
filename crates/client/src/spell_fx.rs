@@ -256,10 +256,12 @@ impl Run {
 
     /// Advance by `dt_ms` with the model at `world`. `false`: the effect is gone.
     fn advance(&mut self, dt_ms: f32, world: Mat4) -> bool {
-        let Some(time_ms) = self.life.advance(dt_ms, &*self.fx) else { return false };
+        if self.life.advance(dt_ms, &*self.fx).is_none() {
+            return false;
+        }
         self.layers = self.life.layers();
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, time_ms, world);
+        self.fx.advance(&mut self.sims, dt_ms, &self.layers, world);
         true
     }
 }

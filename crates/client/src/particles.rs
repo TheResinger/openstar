@@ -67,14 +67,15 @@ impl Particle {
 
 /// What the host gives the emitter each frame.
 #[derive(Debug, Clone, Copy)]
-pub struct Frame {
+pub struct Frame<'a> {
     /// The effect's bone in world space.
     pub bone: Mat4,
     /// The frame time, ms (clamped to 100).
     pub dt_ms: u32,
-    /// The model's animation time, ms, which the emitter's tracks are sampled at. The client samples them at up to
-    /// four blended sequences' times (`FUN_140318b80`); one time is used here.
+    /// The main sequence's model time, ms: the integer tracks' (§4).
     pub time_ms: u32,
+    /// The instance's playing sequences, oldest first, the main one last ([`At`]); empty for the main one alone.
+    pub layers: &'a [Layer],
     /// How far the model moved this frame (instance `+0xB0`), for the inherit-motion term.
     pub model_motion: Vec3,
     /// The instance's motion scalar that term divides by (instance vtable `+0x58`, `[unproven]` meaning); the term is
@@ -133,12 +134,13 @@ impl EmitterSim {
         self.bounds
     }
 
-    /// What the draw reads from the emitter this frame (§9): its life curves baked at `time_ms`, its variations and
-    /// its constants. `effect` must be the one this emitter was made for.
-    pub fn look(&self, effect: &Effect, time_ms: u32) -> Option<Look> {
+    /// What the draw reads from the emitter this frame (§9): its life curves baked with the instance's sequences
+    /// `at`, its variations and its constants. `effect` must be the one this emitter was made for.
+    pub fn look(&self, effect: &Effect, at: At) -> Option<Look> {
         let e = effect.emitter.as_ref()?;
-        let curve = |c: &Curve<f32>, empty: f32| {
-            let points = curve_points(c, time_ms, empty);
+        let time_ms = at.main;
+        let curve = |c: &Curve<f32>, values: Values, empty: f32| {
+            let points = curve_points(c, at, values, empty);
             std::array::from_fn(|i| curve_at(&points, i as f32 / (LOOK_SAMPLES - 1) as f32, empty))
         };
         let colour = |c: &Curve<u32>| -> [[f32; 3]; LOOK_SAMPLES] {
@@ -165,7 +167,8 @@ impl EmitterSim {
             let points: Vec<(f32, [f32; 2])> = (0..n)
                 .map(|i| {
                     let mix = |a: [f32; 2], b: [f32; 2], t| [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
-                    let v = sample(&e.pivot.values[i], time_ms, [0.5; 2], mix);
+                    // Two half floats, blended (`FUN_140319530`).
+                    let v = at.blend(|t| sample(&e.pivot.values[i], t, [0.5; 2], mix), mix);
                     (sample_f32(&e.pivot.positions[i], time_ms), v)
                 })
                 .collect();
@@ -180,9 +183,9 @@ impl EmitterSim {
             [[0.5; 2]; LOOK_SAMPLES]
         };
         Some(Look {
-            opacity: curve(&e.opacity, 1.0),
-            size: curve(&e.size_curve, 1.0),
-            stretch: curve(&e.stretch, 0.0),
+            opacity: curve(&e.opacity, Values::Byte, 1.0),
+            size: curve(&e.size_curve, Values::Half, 1.0),
+            stretch: curve(&e.stretch, Values::Half, 0.0),
             pivot,
             colour: [colour(&e.colour[0]), colour(&e.colour[1])],
             variations: self.variations,
@@ -206,14 +209,15 @@ impl EmitterSim {
     pub fn update(&mut self, effect: &Effect, frame: &Frame) {
         let Some(emitter) = effect.emitter.as_ref() else { return };
         let dt = frame.dt_ms.min(MAX_DT_MS);
-        let p = Params::sample(emitter, frame.time_ms);
+        let at = At::of(frame);
+        let p = Params::sample(emitter, at);
         let origin = frame.bone.w_axis.truncate();
         let rotation = Mat3::from_mat4(frame.bone);
         let ctx = StepContext {
             dt_ms: dt,
             acceleration: rotation * p.acceleration,
             target: if emitter.flags & FLAG_TARGET_TRACK != 0 { frame.bone.transform_point3(p.target) } else { origin },
-            speed_curve: curve_points(&emitter.speed_curve, frame.time_ms, 1.0),
+            speed_curve: curve_points(&emitter.speed_curve, at, Values::Half, 1.0),
             emitter_motion: self.prev_origin.map_or(Vec3::ZERO, |prev| origin - prev),
         };
 
@@ -237,7 +241,7 @@ impl EmitterSim {
         }
         self.was_on = on;
 
-        let radius = curve_points(&emitter.size_curve, frame.time_ms, 0.0).iter().fold(0.0f32, |m, &(_, v)| m.max(v))
+        let radius = curve_points(&emitter.size_curve, at, Values::Half, 0.0).iter().fold(0.0f32, |m, &(_, v)| m.max(v))
             * p.size[1];
         self.bounds = self.particles.iter().map(|q| Vec3::from(q.position)).fold(None, |b, x| match b {
             None => Some((x, x)),
@@ -514,8 +518,10 @@ impl FxModel {
         self.model.animations.first().map_or((0, 2000), |a| (a.start_ms, a.end_ms.max(a.start_ms + 1)))
     }
 
-    /// Advance `sims` by `dt_ms` to model time `time_ms`, with the model placed at `world`.
-    pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, time_ms: u32, world: Mat4) {
+    /// Advance `sims` by `dt_ms` with the instance's sequences at `layers` (oldest first, the main one last), with
+    /// the model placed at `world`. The bones follow the main sequence alone.
+    pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, layers: &[Layer], world: Mat4) {
+        let Some(&(time_ms, _)) = layers.last() else { return };
         let bones = crate::scene::world_transforms(&self.model.bones, Some(time_ms as f32));
         for (i, sim) in sims.iter_mut() {
             let effect = &self.model.effects[*i];
@@ -524,6 +530,7 @@ impl FxModel {
                 bone: world * bone,
                 dt_ms: dt_ms.max(0.0).round() as u32,
                 time_ms,
+                layers,
                 model_motion: Vec3::ZERO,
                 model_speed: 0.0,
             };
@@ -536,16 +543,17 @@ impl FxModel {
     /// row (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]), which each effect's
     /// intensity multiplies.
     pub fn draws(&self, sims: &FxSims, layers: &[Layer], scale: f32, tint: [f32; 4]) -> Vec<crate::scene::ParticleDraw> {
-        let Some(&(time_ms, _)) = layers.last() else { return Vec::new() };
+        let Some(&(main, _)) = layers.last() else { return Vec::new() };
+        let at = At { main, layers };
         sims.iter()
             .filter(|(_, sim)| !sim.particles().is_empty())
             .filter_map(|(i, sim)| {
                 let effect = &self.model.effects[*i];
-                let look = sim.look(effect, time_ms)?;
+                let look = sim.look(effect, at)?;
                 let texture =
                     effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
                 let particles = sim.particles().to_vec();
-                let tint = tint.map(|c| c * intensity(effect, layers));
+                let tint = tint.map(|c| c * intensity(effect, at));
                 Some(crate::scene::ParticleDraw { look, scale, tint, particles, texture })
             })
             .collect()
@@ -586,7 +594,7 @@ impl FxInstance {
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, self.time_ms, world);
+        self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world);
     }
 
     /// This frame's emitters to draw.
@@ -616,10 +624,13 @@ struct Params {
 }
 
 impl Params {
-    fn sample(e: &Emitter, t: u32) -> Params {
-        let f = |track: &Track<f32>| sample_f32(track, t);
+    /// The half-float tracks blended over the sequences `at`, the integer ones and the target point (three `f32`s,
+    /// whose animator is not traced) at the main one's time.
+    fn sample(e: &Emitter, at: At) -> Params {
+        let t = at.main;
+        let f = |track: &Track<f32>| at.f32(track);
         let pair = |tracks: &[Track<f32>; 2]| [f(&tracks[0]), f(&tracks[1])];
-        let v3 = |track: &Track<[f32; 3]>| Vec3::from(sample_vec3(track, t));
+        let v3 = |track: &Track<[f32; 3]>| at.vec3(track);
         let sp = &e.shape_params;
         let mut shape = [0.0f32; 6];
         let fill = |shape: &mut [f32; 6], tracks: &[Track<f32>]| {
@@ -650,7 +661,7 @@ impl Params {
             radial_cone: pair(&e.radial_cone),
             radial_speed: f(&e.radial_speed),
             size: pair(&e.size),
-            target: v3(&e.target),
+            target: Vec3::from(sample_vec3(&e.target, t)),
             shape,
         }
     }
@@ -729,13 +740,17 @@ fn cone(rng: &mut Rng, v: Vec3, [a, b]: [f32; 2]) -> Vec3 {
 }
 
 /// A life curve's used points this frame: `(position, value)`, positions `0..1`. `empty` stands in for a curve with
-/// no points.
-fn curve_points(c: &Curve<f32>, t: u32, empty: f32) -> Vec<(f32, f32)> {
+/// no points. The positions are bytes, sampled at the main sequence's time; the values as `values` says.
+fn curve_points(c: &Curve<f32>, at: At, values: Values, empty: f32) -> Vec<(f32, f32)> {
     let n = (c.points as usize).min(c.values.len());
     if n == 0 {
         return vec![(0.0, empty)];
     }
-    (0..n).map(|i| (sample_f32(&c.positions[i], t), sample_f32(&c.values[i], t))).collect()
+    let value = |track: &Track<f32>| match values {
+        Values::Half => at.f32(track),
+        Values::Byte => sample_f32(track, at.main),
+    };
+    (0..n).map(|i| (sample_f32(&c.positions[i], at.main), value(&c.values[i]))).collect()
 }
 
 /// `FUN_140318840`: piecewise linear over the points, extended along the first and last segments outside them.
@@ -792,22 +807,51 @@ fn sample<T: Copy>(track: &[(u32, T)], time: u32, zero: T, mix: impl Fn(T, T, f3
 /// One of a model instance's playing sequences: its model time, ms, and its weight over the ones before it.
 pub type Layer = (u32, f32);
 
-/// The effect's intensity with the instance's sequences at `layers` (§3, record `+0x38`): the particle object's
-/// `+0x60`, which the draw multiplies the tint by (`FUN_140315e90`), all four parts. The update binds it to the track
-/// (`FUN_140313c20` → `FUN_140317ec0`): 0 without keys, the key's half float with one, else an animator that each
-/// frame samples it at every playing sequence's time, the oldest first, and mixes each newer one's sample `s` in by
-/// that sequence's weight `w`: `v = s + (v − s)(1 − w)` (`FUN_140318b80`; the oldest's weight is not read).
-pub fn intensity(effect: &Effect, layers: &[Layer]) -> f32 {
-    let track = &effect.intensity;
-    if track.len() == 1 {
-        return f16_to_f32(track[0].1);
+/// The effect's intensity with the instance's sequences `at` (§3, record `+0x38`): the particle object's `+0x60`,
+/// which the draw multiplies the tint by (`FUN_140315e90`), all four parts. The update binds it to the track
+/// (`FUN_140313c20` → `FUN_140317ec0`): 0 without keys, the key's half float with one, else an animator blending it
+/// over the playing sequences ([`At::blend`]).
+pub fn intensity(effect: &Effect, at: At) -> f32 {
+    at.blend(|t| sample_half(&effect.intensity, t), lerp)
+}
+
+/// The instance's playing sequences a track is sampled with: their model times and weights, the oldest first, and
+/// the main one's time.
+#[derive(Debug, Clone, Copy)]
+pub struct At<'a> {
+    pub main: u32,
+    /// Empty for the main sequence alone.
+    pub layers: &'a [Layer],
+}
+
+impl<'a> At<'a> {
+    fn of(frame: &Frame<'a>) -> At<'a> {
+        At { main: frame.time_ms, layers: frame.layers }
     }
-    let mut out = None;
-    for &(time, w) in layers {
-        let s = sample_half(track, time);
-        out = Some(out.map_or(s, |v| s + (v - s) * (1.0 - w)));
+
+    /// A half-float track's value (`FUN_140318b80`, `FUN_140318f60` for three, `FUN_140319530` for two): sampled at
+    /// every playing sequence's time, the oldest first, each newer one's sample `s` mixed in by that sequence's
+    /// weight `w`, `v = s + (v − s)(1 − w)` (the oldest's weight is not read). Integer tracks keep the main
+    /// sequence's sample alone (§4).
+    fn blend<T: Copy>(&self, sample: impl Fn(u32) -> T, mix: impl Fn(T, T, f32) -> T) -> T {
+        let Some(((first, _), newer)) = self.layers.split_first() else { return sample(self.main) };
+        newer.iter().fold(sample(*first), |v, &(t, w)| mix(sample(t), v, 1.0 - w))
     }
-    out.unwrap_or(0.0)
+
+    fn f32(&self, track: &Track<f32>) -> f32 {
+        self.blend(|t| sample_f32(track, t), lerp)
+    }
+
+    fn vec3(&self, track: &Track<[f32; 3]>) -> Vec3 {
+        self.blend(|t| Vec3::from(sample_vec3(track, t)), |a, b, k| a.lerp(b, k))
+    }
+}
+
+/// Whether a life curve's point values are half floats, blended over the sequences, or bytes, the main one's alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Values {
+    Half,
+    Byte,
 }
 
 /// A half-float track's value at `time` (`FUN_1403091c0`): linear between the keys around it, the first or last
@@ -983,6 +1027,7 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             bone: Mat4::IDENTITY,
             dt_ms: dt,
             time_ms: start + f * dt,
+            layers: &[],
             model_motion: Vec3::ZERO,
             model_speed: 0.0,
         };
@@ -1007,17 +1052,44 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
 mod tests {
     use super::*;
 
+    /// The sequences at `layers`, the main one last.
+    fn at(layers: &[Layer]) -> At<'_> {
+        At { main: layers.last().map_or(0, |l| l.0), layers }
+    }
+
     #[test]
     fn the_intensity_is_the_half_float_track_sampled_linearly() {
         let mut fx = effect(Emitter::default());
-        assert_eq!(intensity(&fx, &[(100, 1.0)]), 0.0);
+        assert_eq!(intensity(&fx, at(&[(100, 1.0)])), 0.0);
         // 1.0 and 2.0 as half floats.
         fx.intensity = vec![(0, 0x3C00)];
-        assert_eq!(intensity(&fx, &[(500, 1.0)]), 1.0);
+        assert_eq!(intensity(&fx, at(&[(500, 1.0)])), 1.0);
         fx.intensity = vec![(100, 0x3C00), (300, 0x4000)];
-        assert_eq!(intensity(&fx, &[(0, 1.0)]), 1.0);
-        assert!((intensity(&fx, &[(200, 1.0)]) - 1.5).abs() < 1e-6);
-        assert_eq!(intensity(&fx, &[(900, 1.0)]), 2.0);
+        assert_eq!(intensity(&fx, at(&[(0, 1.0)])), 1.0);
+        assert!((intensity(&fx, at(&[(200, 1.0)])) - 1.5).abs() < 1e-6);
+        assert_eq!(intensity(&fx, at(&[(900, 1.0)])), 2.0);
+    }
+
+    #[test]
+    fn half_float_tracks_blend_over_the_sequences_and_integer_ones_keep_the_main() {
+        let mut e = Emitter::default();
+        e.speed = vec![(100, 1.0), (300, 3.0)];
+        e.direction = vec![(100, [0.0, 1.0, 0.0]), (300, [1.0, 0.0, 0.0])];
+        e.burst[0] = vec![(100, 1), (300, 5)];
+        e.target = vec![(100, [0.0; 3]), (300, [4.0, 0.0, 0.0])];
+        // The old sequence at 100 ms, the new one at 300 ms, half in.
+        let layers = [(100, 1.0), (300, 0.5)];
+        let p = Params::sample(&e, at(&layers));
+        assert_eq!(p.speed, 2.0);
+        assert_eq!(p.direction, Vec3::new(0.5, 0.5, 0.0));
+        assert_eq!(p.burst[0], 5);
+        assert_eq!(p.target, Vec3::new(4.0, 0.0, 0.0));
+        // A curve's half-float values blend; its byte positions, and the byte opacity's values, do not.
+        let mut c = Curve { points: 1, ..Curve::default() };
+        c.values[0] = vec![(100, 1.0), (300, 3.0)];
+        c.positions[0] = vec![(100, 0.0), (300, 1.0)];
+        assert_eq!(curve_points(&c, at(&layers), Values::Half, 0.0), [(1.0, 2.0)]);
+        assert_eq!(curve_points(&c, at(&layers), Values::Byte, 0.0), [(1.0, 3.0)]);
     }
 
     #[test]
@@ -1026,14 +1098,14 @@ mod tests {
         // 1.0 up to 100 ms, 2.0 from 300 ms.
         fx.intensity = vec![(100, 0x3C00), (300, 0x4000)];
         // The old sequence at 1.0, the new one a quarter in at 2.0.
-        assert!((intensity(&fx, &[(0, 1.0), (900, 0.25)]) - 1.25).abs() < 1e-6);
+        assert!((intensity(&fx, at(&[(0, 1.0), (900, 0.25)])) - 1.25).abs() < 1e-6);
         // Fully in, the old one no longer counts; the oldest's weight is not read.
-        assert_eq!(intensity(&fx, &[(0, 0.0), (900, 1.0)]), 2.0);
+        assert_eq!(intensity(&fx, at(&[(0, 0.0), (900, 1.0)])), 2.0);
         // Three: 2.0 under 1.0 at a half, then 2.0 at a half again.
-        assert!((intensity(&fx, &[(900, 1.0), (0, 0.5), (900, 0.5)]) - 1.75).abs() < 1e-6);
+        assert!((intensity(&fx, at(&[(900, 1.0), (0, 0.5), (900, 0.5)])) - 1.75).abs() < 1e-6);
         // A constant ignores the sequences.
         fx.intensity = vec![(0, 0x4000)];
-        assert_eq!(intensity(&fx, &[(0, 1.0), (900, 0.5)]), 2.0);
+        assert_eq!(intensity(&fx, at(&[(0, 1.0), (900, 0.5)])), 2.0);
     }
 
     fn effect(emitter: Emitter) -> Effect {
@@ -1077,8 +1149,8 @@ mod tests {
         e
     }
 
-    fn frame(time_ms: u32, dt_ms: u32) -> Frame {
-        Frame { bone: Mat4::IDENTITY, dt_ms, time_ms, model_motion: Vec3::ZERO, model_speed: 0.0 }
+    fn frame(time_ms: u32, dt_ms: u32) -> Frame<'static> {
+        Frame { bone: Mat4::IDENTITY, dt_ms, time_ms, layers: &[], model_motion: Vec3::ZERO, model_speed: 0.0 }
     }
 
     #[test]

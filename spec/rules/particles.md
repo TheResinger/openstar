@@ -138,10 +138,17 @@ state `+0x08`, `+0x20`, `+0x38`, `+0x50`, the main one last):
 
 - **Half-float tracks** (`FUN_140318b80`, sampler `FUN_1403091c0`): linear between the two keys around the time; the
   first key's value before the first key, the last key's after the last; 0 without keys. Each further sequence's sample
-  is mixed in by that sequence's weight (`+0x0C`, `+0x24`, `+0x3C`): `v = s + (v − s) × (1 − w)`.
+  is mixed in by that sequence's weight (`+0x0C`, `+0x24`, `+0x3C`): `v = s + (v − s) × (1 − w)`. Their animators, one
+  per binder, with the evaluator in the first of two vtable slots: one `f16` (`FUN_140317ec0`, vtable `0x140b64230` →
+  `FUN_140318b80`): the intensity (§3), the scalar tracks of §5.1, the spawn shapes' parameters (§6) and the curves'
+  `f16` point values (§5.2); three (`FUN_1403180d0`, `0x140b64220` → `FUN_140318f60`): the emit direction, extra
+  velocity and acceleration; two (`FUN_140318430`, `0x140b64248` → `FUN_140319530`): the pivot curve's points. The
+  three- and two-part ones mix each part the same way. The target point (`+0x278`, three `f32`, `FUN_1403181e0`) has
+  an animator not traced `[unproven]`.
 - **Integer tracks** (`u8`: `FUN_140319720` / `FUN_14030a400`; `u32`: `FUN_140319a60` / `FUN_140319d10`): **stepped**,
   the value of the last key at or before the time (the first key's before it), and only the main sequence's sample is
-  kept. The `u16` tracks' sampler is not traced `[unproven]`.
+  kept: the burst, interval, lifetime and maximum (§5.1), the on switch (§3 `+0x50`), and the curves' `u8` positions,
+  opacity values and packed colours. The `u16` tracks' sampler is not traced `[unproven]`.
 
 The tracks of a model's effects are keyed on its sequences' windows of the animation timeline: the samples' switches
 are keyed from 10,000 ms, where their model's first sequence starts `[data]`.
