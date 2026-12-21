@@ -394,6 +394,9 @@ pub struct EmitterSim {
     limited: Option<(usize, Limited)>,
     /// Shape 12's path, and how many points it was built from (§6.2).
     trail: Option<TrailPath>,
+    /// Whether its model was stopped: it spawns no more, and its particles live out their lives
+    /// (`spec/rules/spell-visuals-and-beams.md` §6.10).
+    stopped: bool,
 }
 
 impl EmitterSim {
@@ -420,7 +423,13 @@ impl EmitterSim {
             rng,
             limited: None,
             trail: None,
+            stopped: false,
         })
+    }
+
+    /// Spawn no more; the particles there are live out their lives.
+    pub fn stop(&mut self) {
+        self.stopped = true;
     }
 
     pub fn particles(&self) -> &[Particle] {
@@ -541,7 +550,7 @@ impl EmitterSim {
             }
         }
 
-        let on = sample_u8(&effect.enabled, frame.time_ms) != 0;
+        let on = sample_u8(&effect.enabled, frame.time_ms) != 0 && !self.stopped;
         if on {
             self.spawn(emitter, &p, &ctx, frame, origin, rotation, dt);
         }
@@ -951,6 +960,25 @@ impl FxModel {
     /// Whether an emitter spawns along the weapon-trail points of the model the effect is attached to (shape 12).
     pub fn wants_trail(&self) -> bool {
         self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| e.shape == SHAPE_TRAIL))
+    }
+
+    /// Its bones' matrices in the model's space, posed from `layers` (oldest first, the main one last) as
+    /// [`FxModel::advance`] poses them.
+    pub fn bones(&self, layers: &[Layer]) -> Vec<Mat4> {
+        let poses = layers.iter().map(|&(t, w)| (t as f32, w));
+        crate::scene::blended_world_transforms(&self.model.bones, poses)
+    }
+
+    /// Attachment point `id` (`ModelAttachment`) in the model's space, of `bones` from [`FxModel::bones`]: its bone's
+    /// posed matrix. `None` for a model without that point.
+    pub fn point(&self, bones: &[Mat4], id: u16) -> Option<Mat4> {
+        let a = self.model.attachments.iter().find(|a| a.id == id)?;
+        bones.get(a.bone).copied()
+    }
+
+    /// Whether the model carries attachment point `id`.
+    pub fn has_point(&self, id: u16) -> bool {
+        self.model.attachments.iter().any(|a| a.id == id)
     }
 
     /// Fresh emitters for one play, drawn from `seed`.

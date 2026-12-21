@@ -384,6 +384,8 @@ pub struct WorldSession {
     casts: CastAnimations,
     /// The effect models those spells hold at the units' attachment points.
     spell_fx: crate::spell_fx::SpellEffects,
+    /// The missiles those spells launch.
+    missiles: crate::spell_missile::SpellMissiles,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// Whether the player's figure was last drawn dead; `None` before the first time.
@@ -513,10 +515,10 @@ impl WorldSession {
             cam_pitch: orbit.get(1).copied().unwrap_or(0.3),
             cam_distance: orbit.first().copied().unwrap_or(8.0),
             settings: PlaySettings::default(),
-            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e) holds those
-            // keys from the start, to capture the figure moving: pressed through
+            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e, space and 1..8) holds those
+            // keys once the world is in, to capture the figure moving or casting: pressed through
             // the bindings like any key (W forward, A / D turn, Q / E strafe,
-            // space jump).
+            // space jump, 1..8 the action bar's first slots).
             hold: std::env::var("OPENSTAR_WORLD_HOLD")
                 .unwrap_or_default()
                 .chars()
@@ -528,6 +530,8 @@ impl WorldSession {
                     'q' => Some(0x10),
                     'e' => Some(0x12),
                     ' ' => Some(0x39),
+                    // The digits' scan codes run 0x02 ('1') to 0x09 ('8').
+                    d @ '1'..='8' => Some(0x02 + (d as u32 - '1' as u32)),
                     _ => None,
                 })
                 .collect(),
@@ -558,6 +562,7 @@ impl WorldSession {
             can_strafe: None,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
+            missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
@@ -707,6 +712,7 @@ impl WorldSession {
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
                 self.spell_fx.clear();
+                self.missiles.clear();
                 self.telegraphs.clear();
             }
             NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
@@ -755,6 +761,11 @@ impl WorldSession {
             (self.cam_distance * 0.9f32.powf(notches)).clamp(CAMERA_DISTANCE_MIN, self.settings.distance_max);
     }
 
+    /// `OPENSTAR_WORLD_HOLD`'s scan codes, once: the caller presses them through the bindings as real keys.
+    pub fn take_held_keys(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.hold)
+    }
+
     /// The cursor, for the camera drag. Returns whether the event was used.
     pub fn window_event(&mut self, event: &WindowEvent) -> bool {
         match event {
@@ -781,13 +792,6 @@ impl WorldSession {
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
         let was = self.motion;
-        if let (Some(input), false) = (input, self.hold.is_empty()) {
-            for code in std::mem::take(&mut self.hold) {
-                for ev in input.press(openstar_lua::keybinding::DEVICE_KEYBOARD, code, 0, 0, 0) {
-                    self.input_action(&ev, input);
-                }
-            }
-        }
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
             (false, Some(input)) => self.walk(dt, input),
@@ -876,8 +880,14 @@ impl WorldSession {
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
             let effects = self.casts.take_effects();
             self.spell_fx.apply(effects, |e, seed| scene.event_delay_ms(e, seed, player));
+            let missiles = self.casts.take_missiles();
+            self.missiles.apply(missiles, |e, seed| scene.event_delay_ms(e, seed, player));
             if !self.loading {
-                let (mut particles, mut meshes) = self.spell_fx.tick(dt, &FxStage { stage: &stage, scene });
+                let fx_stage = FxStage { stage: &stage, scene };
+                let (mut particles, mut meshes) = self.spell_fx.tick(dt, &fx_stage);
+                let (flying, flying_meshes) = self.missiles.tick(dt, &fx_stage);
+                particles.extend(flying);
+                meshes.extend(flying_meshes);
                 if let Some((fx, height)) = self.fx.as_mut() {
                     let at = self.position + Vec3::Y * *height;
                     fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));

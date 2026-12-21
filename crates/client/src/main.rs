@@ -33,6 +33,7 @@ mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
 mod spell_fx;
+mod spell_missile;
 mod ui_render;
 mod unit_track;
 mod units;
@@ -456,6 +457,16 @@ impl App {
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
         frame_profile::frame_start();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
+            // `OPENSTAR_WORLD_HOLD`'s keys, pressed once the world is in, routed as a real key would be.
+            if let (Some(game), false) = (&self.game, session.is_loading()) {
+                let input = game.units.key_bindings();
+                for code in session.take_held_keys() {
+                    let events = input.press(openstar_lua::keybinding::DEVICE_KEYBOARD, code, 0, 0, 0);
+                    for ev in events {
+                        world_action(ev, session, game, &mut self.lua, self.world_input.now_ms());
+                    }
+                }
+            }
             let _t = frame_profile::span("world tick");
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
@@ -855,27 +866,8 @@ impl ApplicationHandler for App {
                 // Keys and buttons through the bindings to the game's input actions.
                 if let Some(game) = &self.game {
                     let input = game.units.key_bindings();
-                    let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
-                    let targeting = openstar_lua::targeting::TargetingSettings::read(self.lua.cvars());
                     for ev in self.world_input.route(&event, ui_took, input) {
-                        session.input_action(&ev, input);
-                        input.set_mouse_look(session.mouse_captured());
-                        if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
-                            target_action(&game.units, session, input, targeting, action);
-                        }
-                        // Actions 49..=96: the action bar slots.
-                        if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
-                            game.units.action_bar_key(slot, ev.down, bar, self.world_input.now_ms());
-                        }
-                        match ev.action {
-                            openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
-                            play::ACTION_TOGGLE_WALK => play::toggle_walk(self.lua.cvars()),
-                            openstar_lua::input_dispatch::ACTION_ESCAPE => self.lua.escape(ev.down),
-                            _ => {}
-                        }
-                        if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
-                            self.lua.fire(name, ());
-                        }
+                        world_action(ev, session, game, &mut self.lua, self.world_input.now_ms());
                     }
                 }
             }
@@ -1442,6 +1434,38 @@ fn draw_log(ctx: &egui::Context, login: &LoginState) {
 }
 
 /// The world's input listener for a targeting action (`FUN_1404d7a10`, `openstar_lua::targeting`).
+/// One input action the bindings dispatched in the world: the session's own (moving, the camera), targeting, the
+/// action bar slots, the interface toggles and the Apollo event the world's listener fires for it.
+fn world_action(
+    ev: openstar_lua::input_dispatch::ActionEvent,
+    session: &mut play::WorldSession,
+    game: &ingame_ui::GameState,
+    lua: &mut LuaHost,
+    now_ms: u64,
+) {
+    let input = game.units.key_bindings();
+    session.input_action(&ev, input);
+    input.set_mouse_look(session.mouse_captured());
+    if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
+        let targeting = openstar_lua::targeting::TargetingSettings::read(lua.cvars());
+        target_action(&game.units, session, input, targeting, action);
+    }
+    // Actions 49..=96: the action bar slots.
+    if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
+        let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+        game.units.action_bar_key(slot, ev.down, bar, now_ms);
+    }
+    match ev.action {
+        openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
+        play::ACTION_TOGGLE_WALK => play::toggle_walk(lua.cvars()),
+        openstar_lua::input_dispatch::ACTION_ESCAPE => lua.escape(ev.down),
+        _ => {}
+    }
+    if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
+        lua.fire(name, ());
+    }
+}
+
 fn target_action(
     units: &openstar_lua::Units,
     session: &play::WorldSession,

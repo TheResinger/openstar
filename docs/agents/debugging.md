@@ -61,8 +61,9 @@ The renderer can be checked without anyone looking at the screen:
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
   from behind the player). Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
-  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`) presses
-  those keys through the bindings from the start, to capture the figure moving.
+  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
+  `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
+  digits, casting from the action bar (with a server).
   An offline world also runs the in-game addons, with no player unit.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
   world, to compare captures.
