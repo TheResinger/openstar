@@ -238,6 +238,7 @@ fn sent(units: &Units) -> Vec<String> {
                 m.password.to_string_lossy(),
                 m.options
             ),
+            ClientRequest::ServerConsoleCommand(m) => format!("console {:?}", m.command.to_string_lossy()),
             other => format!("{other:?}"),
         })
         .collect()
@@ -285,6 +286,17 @@ fn commands_send_on_their_channels() {
     units.set_clock(30_000);
     rt.eval("t", "ChatSystemLib.Command('later')").unwrap();
     assert_eq!(sent(&units), [r#"send 4 0 #1 "later" 0"#]);
+}
+
+/// `/c` and `/cc` (`FUN_14063fb40`) send the rest of the line to the server as 0x03E0 (`FUN_14063fb10`). Here the
+/// Command channel's abbreviation `C` was registered first and keeps `/c`; the real channels and emotes have no `c`.
+#[test]
+fn console_commands_go_to_the_server() {
+    let (rt, units) = send_runtime();
+    rt.eval("t", "ChatSystemLib.Command('/cc character level 50') ChatSystemLib.Command('/CC  help')").unwrap();
+    assert_eq!(sent(&units), [r#"console "character level 50""#, r#"console "help""#]);
+    assert_eq!(eval(&rt, "return Apollo.ParseInput('/cc x')"), r#"MultiValue([String("")])"#);
+    assert_eq!(sent(&units), [r#"console "x""#]);
 }
 
 /// `Apollo.ParseInput` (`FUN_14011b630`) runs the line as `Command` does and returns `FUN_14011b780`'s answer: text
@@ -353,7 +365,7 @@ fn get_commands_lists_native_and_lua_commands() {
     assert_eq!(
         eval(&rt, "return table.concat(ChatSystemLib.GetCommands(), ',')"),
         concat!(
-            r#"MultiValue([String(",Bow,C,Command0,commandcmd,foo,S,say,Say0,Support0,supportcmd,W,wave,"#,
+            r#"MultiValue([String(",Bow,C,cc,Command0,commandcmd,foo,S,say,Say0,Support0,supportcmd,W,wave,"#,
             r#"Whisper0,whispercmd,X")])"#
         )
     );

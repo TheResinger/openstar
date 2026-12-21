@@ -46,7 +46,9 @@
 //! `localizedTextIdCommand` and `localizedTextIdAbbreviation` texts, when not empty, are registered and also put in
 //! the manager's own command-to-channel hash (`+0x10`); its `universalCommand00/01` and alternates only when the
 //! hash does not have them yet. Lua slash commands (`Apollo.RegisterSlashCommand`) are handlers of the event
-//! `SlashCmd_<name>`.
+//! `SlashCmd_<name>`. `FUN_14063fb40` registers `c` and `cc`, whose handler `FUN_14063fb10` sends the rest of the
+//! line as 0x03E0 ServerConsoleCommand (`spec/protocol/0x03E0-ServerConsoleCommand.md`), for the server's console
+//! commands (`/c character level 50`); they are registered here after the chat manager's.
 //!
 //! - `SplitInput(strText)` (`FUN_140730dc0`) returns `{strCommand, strMessage, channelCommand, bValidCommand}`. For
 //!   a line starting with `/` it splits the rest at the first run of whitespace (`FUN_14018fbd0`, delimiters
@@ -76,7 +78,9 @@
 //! `JoinChannel(strName[, strPassword[, nOptions]])` (`FUN_140730c30`) sends 0x01BA for a custom channel (type 18,
 //! `spec/protocol/0x01BA-ChatChannelJoinRequest.md`).
 //!
-//! **PROVISIONAL / not built**: the other ~170 slash commands the client registers (`FUN_140581xxx`,
+//! **PROVISIONAL / not built**: whether `FUN_14063fb40` runs before or after the chat manager's setup (no channel
+//! or emote of the shipped tables claims `c` or `cc`, so the order only matters for other data); the other ~170
+//! slash commands the client registers (`FUN_140581xxx`,
 //! `FUN_14063axxx`, `FUN_1405ddfxx`, `FUN_1404b49xx` and the chat manager's own `/chjoin` etc.), so `GetCommands`,
 //! `SplitInput` and `Command` know only the emote and channel commands and the Lua ones; running an emote command
 //! (0x037E, `FUN_140405e90`); account whispers (channel 34, which resolve an account friend first); the sort order of
@@ -534,7 +538,13 @@ pub enum SlashTarget {
     Channel { kind: u32, unique_id: u64 },
     /// Plays an `Emotes.tbl` row (by row index; `FUN_140405e90`).
     Emote(usize),
+    /// Sends the rest of the line to the server as 0x03E0 ServerConsoleCommand (`FUN_14063fb10`).
+    ServerConsole,
 }
+
+/// The server console commands `FUN_14063fb40` registers (`0x1409f40cc` `c`, `0x140b254b4` `cc`), both handled by
+/// `FUN_14063fb10` (`spec/protocol/0x03E0-ServerConsoleCommand.md`).
+const SERVER_CONSOLE_COMMANDS: [&str; 2] = ["c", "cc"];
 
 /// The slash commands the chat manager registers (module docs).
 #[derive(Debug, Default)]
@@ -586,6 +596,9 @@ impl Units {
                     out.channels.insert(fold(name), (row.id, c.unique_id));
                 }
             }
+        }
+        for name in SERVER_CONSOLE_COMMANDS {
+            out.register(name, SlashTarget::ServerConsole);
         }
         out
     }
@@ -767,6 +780,11 @@ pub(crate) fn run_command(lua: &Lua, text: &str) -> String {
     match u.slash_commands().get(&command) {
         Some(SlashTarget::Channel { kind, unique_id }) => channel_send(lua, kind, unique_id, &rest),
         Some(SlashTarget::Emote(row)) => log::debug!(target: "lua", "emote command /{command} (row {row}): not built"),
+        Some(SlashTarget::ServerConsole) => {
+            u.push_request(ClientRequest::ServerConsoleCommand(openstar_wire::ServerConsoleCommand {
+                command: rest.as_str().into(),
+            }))
+        }
         None => {
             let unknown = u.ui_texts.get(&UNKNOWN_COMMAND_TEXT).cloned().unwrap_or_default();
             drop(u);
