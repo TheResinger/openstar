@@ -89,6 +89,7 @@ pub mod macros;
 pub mod chat;
 pub mod chat_inbound;
 pub mod chat_text;
+pub mod word_filter;
 pub mod costume;
 pub mod guild;
 pub mod resource_conversion;

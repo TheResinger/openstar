@@ -28,16 +28,14 @@
 //!
 //! ## Segments (`FUN_140408850`)
 //!
-//! A text with no formats is one segment. Otherwise the characters of each profanity range (type 7) become `#`, and
-//! the text is cut at every range border: walking the formats by start and by end, each segment covers the text up
+//! A text with no formats is one segment. Otherwise the characters of each profanity range (type 7) become `#`, every
+//! `#` in an alien or profanity range is garbled into random lower-case words ([`garble`]), and the text is cut at every range border: walking the formats by start and by end, each segment covers the text up
 //! to the next border and has `bAlien`, `bRolePlay` and `bProfanity` while a range of type 1, 2 or 7 is open over
 //! it. A range of start > end, or of type 13 or above, is skipped. A link range that ends where it starts adds an
 //! empty segment of its own.
 //!
 //! **PROVISIONAL / not built**: the link fields `FUN_140409330` gives a segment (`uItem`, `uQuest`,
-//! `uArchiveArticle`, `tNavPoint`), and the alien garble that turns the `#` of an alien or profanity range into
-//! random lower-case words (PRNG `FUN_1401ae310` seeded from the alien range): `#` stays `#`. The alien range's
-//! seed is not the client's random number.
+//! `uArchiveArticle`, `tNavPoint`). The alien range's seed is not the client's random number.
 
 /// The most characters the input parse keeps (`FUN_140402720`: it stops once the text holds `0x1f3`).
 pub const MAX_INPUT: usize = 499;
@@ -230,6 +228,60 @@ fn adds_link_segment(kind: u32) -> bool {
     matches!(kind, ITEM_ID | QUEST | ARCHIVE_ARTICLE | NAV_POINT)
 }
 
+/// The client's random numbers (`FUN_1401ae310`, vtable 0x140b5ef60): a linear congruential generator.
+struct Lcg(u32);
+
+impl Lcg {
+    /// `+0x18` (0x1401ae3a0): the next state.
+    fn next(&mut self) -> u32 {
+        self.0 = self.0.wrapping_mul(0x19660d).wrapping_add(0x3c6e_f35f);
+        self.0
+    }
+
+    /// `+0x40` (`FUN_1401ae280`): a whole number from `lo` to `hi`, from `+0x30`'s `state / 2^32`.
+    fn range(&mut self, lo: i32, hi: i32) -> i32 {
+        let u = f64::from(self.next()) * 2.328_306_436_538_696_3e-10;
+        (u * (f64::from(hi) - f64::from(lo) + 1.0)) as i32 + lo
+    }
+}
+
+/// `FUN_140408850`'s garble: each profanity range's characters become `#`, then every `#` inside an alien or
+/// profanity range becomes a random lower-case letter, words of 3 to 12 letters (re-drawn at each character) split
+/// by spaces. The generator is seeded with the last such range's value (the clock when the line came in), so a
+/// line keeps its garble however often it is read.
+fn garble(text: &mut [u16], formats: &[Format]) {
+    let len = text.len();
+    let mut marked = vec![false; len];
+    let mut seed = 0u32;
+    for f in formats.iter().filter(|f| f.kind == ALIEN || f.kind == PROFANITY) {
+        seed = f.value as u32;
+        for i in (f.start as usize)..(f.end as usize).min(len) {
+            if f.kind == PROFANITY {
+                text[i] = u16::from(b'#');
+            }
+            marked[i] = true;
+        }
+    }
+    if !marked.contains(&true) {
+        return;
+    }
+    let mut rng = Lcg(seed);
+    let mut run = 0;
+    for (c, &m) in text.iter_mut().zip(&marked) {
+        if *c == u16::from(b'#') && m {
+            run += 1;
+            if run < rng.range(3, 12) {
+                *c = u16::from(b'a') + rng.range(0, 25) as u16;
+            } else {
+                run = 0;
+                *c = u16::from(b' ');
+            }
+        } else if *c == u16::from(b' ') {
+            run = 0;
+        }
+    }
+}
+
 /// `FUN_140408850`: the segments of a parsed text (module docs).
 pub fn segments(text: &[u16], formats: &[Format]) -> Vec<Segment> {
     let seg = |t: &[u16], counts: &[i64; 13]| Segment {
@@ -242,12 +294,8 @@ pub fn segments(text: &[u16], formats: &[Format]) -> Vec<Segment> {
         return vec![seg(text, &[0; 13])];
     }
     let mut text = text.to_vec();
+    garble(&mut text, formats);
     let len = text.len();
-    for f in formats.iter().filter(|f| f.kind == PROFANITY) {
-        for c in text.iter_mut().take((f.end as usize).min(len)).skip(f.start as usize) {
-            *c = u16::from(b'#');
-        }
-    }
     let valid = |f: &Format| f.start <= f.end && f.kind < 13;
     let mut by_start: Vec<usize> = (0..formats.len()).collect();
     by_start.sort_by_key(|&i| formats[i].start);
@@ -399,7 +447,41 @@ mod tests {
         let f = Format { kind: PROFANITY, start: 1, end: 3, value: 0, nav: (0, 0.0, 0.0) };
         let s = segments(&w("abcd"), &[f]);
         let got: Vec<_> = s.iter().map(|s| (s.text.as_str(), s.profanity)).collect();
-        assert_eq!(got, [("a", false), ("##", true), ("d", false)]);
+        // The range garbles to what the generator, seeded with its value, draws.
+        let mut rng = Lcg(0);
+        let mut want = String::new();
+        let mut run = 0;
+        for _ in 0..2 {
+            run += 1;
+            if run < rng.range(3, 12) {
+                want.push(char::from(b'a' + rng.range(0, 25) as u8));
+            } else {
+                run = 0;
+                want.push(' ');
+            }
+        }
+        assert_eq!(got, [("a", false), (want.as_str(), true), ("d", false)]);
+        assert!(want.chars().all(|c| c.is_ascii_lowercase() || c == ' '));
+    }
+
+    #[test]
+    fn the_generator_is_the_clients() {
+        let mut rng = Lcg(0);
+        assert_eq!(rng.next(), 0x3c6e_f35f);
+        assert_eq!(rng.next(), 0x3c6e_f35f_u32.wrapping_mul(0x19660d).wrapping_add(0x3c6e_f35f));
+        // 0x3c6ef35f / 2^32 * 10 = 2.36 -> 3 + 2.
+        assert_eq!(Lcg(0).range(3, 12), 5);
+    }
+
+    #[test]
+    fn garble_is_seeded_by_the_range_and_spares_other_hashes() {
+        let f = |value| Format { kind: PROFANITY, start: 0, end: 8, value, nav: (0, 0.0, 0.0) };
+        let a = segments(&w("badwords #tag"), &[f(1234)]);
+        let b = segments(&w("badwords #tag"), &[f(1234)]);
+        let c = segments(&w("badwords #tag"), &[f(98765)]);
+        assert_eq!(a, b);
+        assert_ne!(a[0].text, c[0].text);
+        assert_eq!(a[1].text, " #tag");
     }
 
     #[test]

@@ -736,6 +736,7 @@ impl LuaRuntime {
 
     /// Attach the units addons can reach. `Unit` handles resolve against them from now on.
     pub fn attach_units(&mut self, units: Rc<crate::unit::Units>) {
+        units.sync_console_variables(&self.host.cvars.borrow());
         self.lua.set_app_data(units);
     }
 

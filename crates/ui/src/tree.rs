@@ -226,6 +226,12 @@ pub struct Window {
     pub opacity: f32,
     pub bg_opacity: f32,
     pub nc_opacity: f32,
+    /// The animated opacities behind the three above, once one has been set or faded ([`crate::fade`]); the
+    /// fields above are their values at the tree's time.
+    pub fade: Option<Box<crate::fade::WindowFade>>,
+    /// `AutoFade`, `AutoFadeNC`, `AutoFadeBG` and `UseParentOpacity` ([`crate::fade`]'s bits), kept in step with
+    /// the window's flags by [`Window::refresh_auto_fade`].
+    pub auto_fade: u8,
     pub rotation: f32,
     pub scale: f32,
     /// The window's tooltip ([`crate::tooltip`]).
@@ -336,6 +342,8 @@ impl Window {
             opacity: 1.0,
             bg_opacity: 1.0,
             nc_opacity: 1.0,
+            fade: None,
+            auto_fade: 0,
             rotation: 0.0,
             scale: 1.0,
             tooltip: Default::default(),
@@ -391,6 +399,45 @@ impl Window {
 
     pub fn parent(&self) -> Option<WindowId> {
         self.parent
+    }
+
+    /// Read the auto-fade flags again after a style change ([`crate::fade`]).
+    pub fn refresh_auto_fade(&mut self) {
+        use crate::fade::*;
+        let mut bits = 0;
+        for (name, bit) in [
+            ("AutoFade", AUTO_FADE),
+            ("AutoFadeNC", AUTO_FADE_NC),
+            ("AutoFadeBG", AUTO_FADE_BG),
+            ("UseParentOpacity", USE_PARENT_OPACITY),
+        ] {
+            if self.has_flag(name) {
+                bits |= bit;
+            }
+        }
+        self.auto_fade = bits;
+    }
+
+    /// The fade object, built from the current values the first time (`FUN_1400c5690`).
+    fn fade_mut(&mut self) -> &mut crate::fade::WindowFade {
+        use crate::fade::{FadeChannel, WindowFade};
+        let (o, bg, nc) = (self.opacity, self.bg_opacity, self.nc_opacity);
+        self.fade.get_or_insert_with(|| {
+            Box::new(WindowFade {
+                background: FadeChannel::new(bg),
+                frame: FadeChannel::new(nc),
+                window: FadeChannel::new(o),
+            })
+        })
+    }
+
+    /// Bring the three opacity fields to the fade object's values at `now`.
+    fn sync_fade(&mut self, now: f64) {
+        if let Some(f) = &self.fade {
+            self.opacity = f.window.value(now);
+            self.bg_opacity = f.background.value(now);
+            self.nc_opacity = f.frame.value(now);
+        }
     }
 
     pub fn children(&self) -> &[WindowId] {
@@ -603,6 +650,82 @@ impl WindowTree {
         for id in moved {
             self.mark(id);
         }
+        self.update_fades();
+    }
+
+    /// Move one of `id`'s opacities toward `target` at `|rate|` per second, or jump for 0 (`FUN_1400ca960`,
+    /// `FUN_1400caa30`, `FUN_1400cab00`; [`crate::fade`]). The fade object is built only for a target other than 1
+    /// or a moving rate.
+    pub fn set_opacity(&mut self, id: WindowId, which: crate::fade::Opacity, target: f32, rate: f32) {
+        let now = self.time;
+        let Some(w) = self.get_mut_unlaid(id) else { return };
+        if w.fade.is_none() && target == 1.0 && rate == 0.0 {
+            return;
+        }
+        w.fade_mut().channel_mut(which).set(now, target, rate);
+        w.sync_fade(now);
+    }
+
+    /// The auto-fade styles and `UseParentOpacity`, then every fade's values at the tree's time (`FUN_1400c88f0`;
+    /// [`crate::fade`]).
+    fn update_fades(&mut self) {
+        use crate::fade::*;
+        let now = self.time;
+        let (mx, my) = self.mouse;
+        let mut auto = Vec::new();
+        for (index, slot) in self.slots.iter().enumerate() {
+            let Some(w) = slot.window.as_ref() else { continue };
+            if w.auto_fade != 0 {
+                auto.push(WindowId { index: index as u32, generation: slot.generation });
+            }
+        }
+        // Parents before children, so a `UseParentOpacity` child copies its parent's value of this frame.
+        auto.sort_by_key(|id| self.depth(*id));
+        for id in auto {
+            if !self.is_visible(id) {
+                continue;
+            }
+            let inside = self.mouse_inside(id, mx, my);
+            let parent = self.get(id).and_then(|w| w.parent).and_then(|p| self.get(p)).and_then(|p| p.fade.as_deref().copied());
+            let Some(w) = self.get_mut_unlaid(id) else { continue };
+            let bits = w.auto_fade;
+            let (target, bg_target, rate) =
+                if inside { (1.0, 1.0, FADE_IN_RATE) } else { (0.0, 0.0, FADE_OUT_RATE) };
+            if bits & AUTO_FADE != 0 {
+                w.fade_mut().window.set(now, target, rate);
+            }
+            if bits & AUTO_FADE_NC != 0 {
+                w.fade_mut().frame.set(now, target, rate);
+            }
+            if bits & AUTO_FADE_BG != 0 {
+                w.fade_mut().background.set(now, bg_target, rate);
+            }
+            if let Some(p) = parent.filter(|_| bits & USE_PARENT_OPACITY != 0) {
+                let f = w.fade_mut();
+                f.background.hold(now, p.background.value(now));
+                f.frame.hold(now, p.frame.value(now));
+            }
+        }
+        for slot in self.slots.iter_mut() {
+            if let Some(w) = slot.window.as_mut() {
+                w.sync_fade(now);
+            }
+        }
+    }
+
+    /// Whether the mouse is inside `id` (`FUN_1400d0f30`'s `+0x1c` bit 0x80): in its rect, and inside its parent
+    /// unless it is `NoClip`.
+    fn mouse_inside(&self, mut id: WindowId, x: f32, y: f32) -> bool {
+        loop {
+            let Some(w) = self.get(id) else { return false };
+            if !w.rect.contains(x, y) {
+                return false;
+            }
+            match w.parent {
+                Some(p) if !w.no_clip => id = p,
+                _ => return true,
+            }
+        }
     }
 
     /// Start moving `id`'s anchors to `to` over `duration` seconds.
@@ -641,6 +764,12 @@ impl WindowTree {
     pub fn get(&self, id: WindowId) -> Option<&Window> {
         let s = self.slots.get(id.index as usize)?;
         (s.generation == id.generation).then_some(s.window.as_ref()).flatten()
+    }
+
+    /// Mutable access for what layout does not read (opacity).
+    fn get_mut_unlaid(&mut self, id: WindowId) -> Option<&mut Window> {
+        let s = self.slots.get_mut(id.index as usize)?;
+        (s.generation == id.generation).then_some(s.window.as_mut()).flatten()
     }
 
     /// Mutable access; queues the window for the next layout.
@@ -1778,6 +1907,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
         };
         w.add_pixie(pixie);
     }
+    w.refresh_auto_fade();
     w
 }
 

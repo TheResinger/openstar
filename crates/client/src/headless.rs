@@ -619,6 +619,8 @@ impl Session {
             }
             if let Some(ui) = ui_slot.as_mut() {
                 let dt = last_frame.elapsed().as_secs_f64();
+                // The tree's clock: its opacity fades, sprite animation and double clicks.
+                ui.tree.borrow_mut().advance(dt);
                 ui.runtime.update(dt);
                 ui.runtime.dispatch_ui_events();
                 if let Some(options) = &ui.options {

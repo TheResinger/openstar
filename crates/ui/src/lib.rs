@@ -21,6 +21,7 @@ mod builtin_colors;
 pub mod color;
 pub mod draw;
 pub mod drag;
+pub mod fade;
 pub mod font;
 pub mod form;
 pub mod geom;

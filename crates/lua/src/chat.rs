@@ -229,6 +229,11 @@ pub struct ChatChannels {
     pub(crate) last_report_id: u32,
     /// `LocalizedText` by id, for the server's system lines (0x01C6 / 0x01CA).
     pub(crate) text: Option<crate::communicator::TextLookup>,
+    /// The word filter (`DAT_140c65890`, `crate::word_filter`) received lines go through.
+    pub(crate) word_filter: Option<std::sync::Arc<crate::word_filter::WordFilter>>,
+    /// `chat.filter` (`FUN_140402f20`), as the console variables hold it: copied when a runtime attaches the units and
+    /// whenever a script sets or resets a variable ([`Units::sync_console_variables`]).
+    pub(crate) filter_cvar: bool,
 }
 
 impl std::fmt::Debug for ChatChannels {
@@ -293,6 +298,18 @@ impl Units {
     pub fn with_chat_text_opt(self, text: Option<crate::communicator::TextLookup>) -> Units {
         self.chat.borrow_mut().text = text;
         self
+    }
+
+    /// The word filter received lines go through when the profanity filter is on (`crate::word_filter`).
+    pub fn with_word_filter(self, filter: crate::word_filter::WordFilter) -> Units {
+        self.chat.borrow_mut().word_filter = Some(std::sync::Arc::new(filter));
+        self
+    }
+
+    /// Copies the console variables the chat manager reads (`chat.filter`) out of `cvars`.
+    pub fn sync_console_variables(&self, cvars: &crate::cvars::ConsoleVars) {
+        let on = matches!(cvars.get(crate::cvars::CHAT_FILTER), Some(crate::CVar::Bool(true)));
+        self.chat.borrow_mut().filter_cvar = on;
     }
 
     /// `FUN_140401cb0`: whether the player can send on a channel.

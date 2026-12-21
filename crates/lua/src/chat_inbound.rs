@@ -34,8 +34,10 @@
 //! `ChatAction(channel, eAction, strActor, strActedOn)`, 0x01BB `ChatJoinResult(strChanName, eResult)` and 0x01C0
 //! keeps the member list (`ChatList(channel)`).
 //!
-//! **PROVISIONAL / not built**: the profanity filter (`DAT_140c65890`, applied when the profanity option or the
-//! channel's own flag is on) is not loaded, so no line gets its type-7 ranges; the item records of 0x01C2 that turn a
+//! Profanity: the word filter ([`crate::word_filter`], `spec/rules/word-filter.md`) marks a line's hits as type-7
+//! ranges when `chat.filter` or the channel's own flag is on.
+//!
+//! **PROVISIONAL / not built**: the item records of 0x01C2 that turn a
 //! pending line's item guid links (type 9) into full items (type 8) are not applied, as the segments carry no link
 //! fields yet; the report ring's size (`+0xd8`) is not known, so no slot is reused; a Society channel's number saved
 //! in the preferences (`DAT_140c7b310`) is not read; a joined channel's commands are checked against the command map
@@ -247,6 +249,34 @@ impl Units {
         });
     }
 
+    /// `FUN_140402f20`'s profanity pass: when the `chat.filter` console variable is on, or the line's channel is one
+    /// the manager has with its own profanity flag (`+0x04` bit 0, `ChatChannel:SetProfanity`) set, each hit of the
+    /// word filter's chat set becomes a profanity range (type 7) over the word, its value the client clock. The
+    /// client also filters every line in the Chinese game mode (`DAT_140c635f0 + 0x1708`); Openstar is the West build.
+    fn profanity_ranges(&self, channel: &ChatChannelId, text: &[u16]) -> Vec<crate::chat_text::Format> {
+        let cc = self.chat.borrow();
+        let Some(filter) = cc.word_filter.clone() else { return Vec::new() };
+        // `chat.filter` (`DAT_140c45f50`, per settings layer, default on).
+        let cvar = cc.filter_cvar;
+        let own = cc.find(u32::from(channel.r#type), channel.id).is_some_and(|i| cc.channels[i].profanity);
+        drop(cc);
+        if !cvar && !own {
+            return Vec::new();
+        }
+        let clock = u64::from(self.clock());
+        filter
+            .find(crate::word_filter::CHAT, text)
+            .into_iter()
+            .map(|(start, len)| crate::chat_text::Format {
+                kind: crate::chat_text::PROFANITY,
+                start: start as u16,
+                end: (start + len) as u16,
+                value: clock,
+                nav: (0, 0.0, 0.0),
+            })
+            .collect()
+    }
+
     /// `FUN_140402f20` (module docs).
     fn chat_message(&self, m: &openstar_wire::ChatMessage) {
         let identity = (m.sender.realm_id, m.sender.character_id);
@@ -291,6 +321,8 @@ impl Units {
             && m.unit_id != 0
             && self.get(m.unit_id).is_some()
             && !m.is_auto_response;
+        let mut formats: Vec<_> = m.text.formats.iter().map(format_of).collect();
+        formats.extend(self.profanity_ranges(&m.channel, &m.text.text.0));
         self.fire_chat_line(&ChatLine {
             kind,
             unique_id: m.channel.id,
@@ -299,7 +331,7 @@ impl Units {
             realm: m.sender_realm.to_string_lossy(),
             presence: m.presence_state.into(),
             text: m.text.text.0.clone(),
-            formats: m.text.formats.iter().map(format_of).collect(),
+            formats,
             is_self: m.is_self,
             gm: m.is_gm,
             auto_response: m.is_auto_response,

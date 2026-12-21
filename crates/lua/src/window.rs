@@ -38,6 +38,7 @@ use mlua::{
 };
 use openstar_ui::aml::{self, Paragraph, Run};
 use openstar_ui::tree::{Pixie, TextFlags};
+use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
     WindowTree,
@@ -493,6 +494,7 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
     } else {
         w.styles.remove(name);
     }
+    w.refresh_auto_fade();
 }
 
 fn style_on(w: &Window, name: &str) -> bool {
@@ -2032,6 +2034,7 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetFont", |lua, this, font: String| write(lua, this.0, |w| w.font = font));
 
     // --- colours, opacity, sprites ---
+    // The opacities animate ([`openstar_ui::fade`]): a script's change moves at its rate, 1 per second without one.
     m.add_method("GetBGColor", |lua, this, ()| match read(lua, this.0, |w| w.bg_color)? {
         Some(c) => color_value(lua, c),
         None => Ok(Value::Nil),
@@ -2044,16 +2047,19 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             }
         })
     });
-    m.add_method("SetOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
-        write(lua, this.0, |w| w.opacity = o.clamp(0.0, 1.0))
+    m.add_method("SetOpacity", |lua, this, (o, rate): (Option<f32>, Option<f32>)| {
+        let rate = openstar_ui::fade::script_rate(rate);
+        with_tree(lua, |t, _| t.set_opacity(this.0, Opacity::Window, o.unwrap_or(1.0).clamp(0.0, 1.0), rate))
     });
     m.add_method("GetOpacity", |lua, this, ()| read(lua, this.0, |w| w.opacity));
-    m.add_method("SetBGOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
-        write(lua, this.0, |w| w.bg_opacity = o.clamp(0.0, 1.0))
+    m.add_method("SetBGOpacity", |lua, this, (o, rate): (Option<f32>, Option<f32>)| {
+        let rate = openstar_ui::fade::script_rate(rate);
+        with_tree(lua, |t, _| t.set_opacity(this.0, Opacity::Background, o.unwrap_or(1.0).clamp(0.0, 1.0), rate))
     });
     m.add_method("GetBGOpacity", |lua, this, ()| read(lua, this.0, |w| w.bg_opacity));
-    m.add_method("SetNCOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
-        write(lua, this.0, |w| w.nc_opacity = o.clamp(0.0, 1.0))
+    m.add_method("SetNCOpacity", |lua, this, (o, rate): (Option<f32>, Option<f32>)| {
+        let rate = openstar_ui::fade::script_rate(rate);
+        with_tree(lua, |t, _| t.set_opacity(this.0, Opacity::Frame, o.unwrap_or(1.0).clamp(0.0, 1.0), rate))
     });
     m.add_method("GetNCOpacity", |lua, this, ()| read(lua, this.0, |w| w.nc_opacity));
     m.add_method("SetSprite", |lua, this, sprite: Option<String>| {
