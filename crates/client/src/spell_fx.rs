@@ -31,7 +31,7 @@ use openstar_lua::openstar_rules::spell_visual::{Attach, ModelPlay};
 use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
-use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, Trail, TRAIL_CENTER, TRAIL_POINTS};
+use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, StateValue, Trail, TRAIL_CENTER, TRAIL_POINTS};
 use crate::scene::{EffectMeshDraw, EventDelay, ParticleDraw};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
@@ -271,6 +271,8 @@ struct Run {
     /// Where the model stands and its bones' skinning matrices, as last advanced (for its own mesh).
     world: Mat4,
     skin: Vec<Mat4>,
+    /// The render state its own build on: its unit's at the point it is held at ([`FxUnits::state`]).
+    root: StateValue,
 }
 
 impl Run {
@@ -278,7 +280,8 @@ impl Run {
         let life = Life::new(play, &*fx);
         let sims = fx.sims(seed);
         let layers = life.layers();
-        Run { layers, fx, sims, life, scale: 1.0, tint: tint(play.tint), world: Mat4::IDENTITY, skin: Vec::new() }
+        let (world, skin, root) = (Mat4::IDENTITY, Vec::new(), StateValue::DEFAULT);
+        Run { layers, fx, sims, life, scale: 1.0, tint: tint(play.tint), world, skin, root }
     }
 
     fn end(&mut self) -> bool {
@@ -389,6 +392,8 @@ impl SpellEffects {
         let models = &self.models;
         self.effects.retain_mut(|e| {
             let world = place(units, &e.play);
+            let root = units.state(e.play.unit, e.play.attachment, (e.play.item_slot, e.play.item_side));
+            let root = root.unwrap_or(StateValue::DEFAULT);
             // The unit's mesh and the trail points of the model the effect is on, for the emitters that spawn on them.
             let parent = |fx: &FxModel| {
                 (fx.wants_parent() && e.play.item_slot == 0).then(|| units.mesh(e.play.unit)).flatten()
@@ -398,6 +403,7 @@ impl SpellEffects {
                 // The unit is gone, and its effects with it.
                 let Some(world) = world else { return false };
                 let (parent, trail) = (parent(&run.fx), trail_of(&run.fx));
+                run.root = root;
                 return run.advance(dt_ms, world, parent.as_ref(), trail.as_ref());
             }
             e.wait_ms -= dt_ms;
@@ -407,6 +413,7 @@ impl SpellEffects {
             match (models.get(&e.play.path), world) {
                 (Some(Slot::Ready(fx)), Some(world)) => {
                     let mut run = Run::new(fx.clone(), &e.play, e.seed);
+                    run.root = root;
                     let (parent, trail) = (parent(fx), trail_of(fx));
                     let alive = run.advance(0.0, world, parent.as_ref(), trail.as_ref());
                     e.run = Some(run);
@@ -429,7 +436,7 @@ impl SpellEffects {
                 fx: r.fx.clone(),
                 world: r.world,
                 skin: r.skin.clone(),
-                states: r.fx.submesh_states(&r.layers, r.tint),
+                states: r.fx.submesh_states(&r.layers, r.tint, r.root),
             })
             .collect();
         (particles, meshes)
@@ -460,6 +467,10 @@ pub trait FxUnits {
     /// `unit`'s model's mesh as last posed, for the emitters that spawn on the mesh of the model they are attached to;
     /// `None` for a unit not drawn.
     fn mesh(&self, unit: u32) -> Option<UnitMesh>;
+    /// The render state of `unit`'s model at attachment point `id`'s bone, which an effect held there builds its own
+    /// on (`FUN_140305b60`, [`StateValue::DEFAULT`]); `None` for a unit not drawn or a point it lacks, and for an
+    /// `item` slot's point: the item models' states are not kept, **PROVISIONAL** (they start from the default).
+    fn state(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<StateValue>;
 }
 
 /// A unit's model's mesh as the scene last posed it ([`MeshPose`]).
@@ -725,6 +736,9 @@ mod tests {
             2.0
         }
         fn mesh(&self, _: u32) -> Option<UnitMesh> {
+            None
+        }
+        fn state(&self, _: u32, _: u16, _: (u16, u8)) -> Option<StateValue> {
             None
         }
     }

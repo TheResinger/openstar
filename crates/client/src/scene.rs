@@ -3097,6 +3097,11 @@ struct Animator {
     held: HashMap<(u16, u8, u16), (usize, Mat4)>,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
     spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
+    /// The model's render states (header slot `0x0F0`), which the effects held at its points build on
+    /// ([`Animator::point_state`]).
+    render_states: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
+    /// The render state of each attachment point's bone (bone `+0x06`), by `ModelAttachment` id.
+    point_states: HashMap<u16, u16>,
 }
 
 /// What an [`Animator`] is playing, apart from the model it plays.
@@ -3237,7 +3242,36 @@ impl Animator {
                 .collect(),
             held: HashMap::new(),
             spawn: crate::particles::SpawnMesh::new(model).map(std::sync::Arc::new),
+            render_states: model.render_states.clone().into(),
+            point_states: model
+                .attachments
+                .iter()
+                .filter_map(|a| Some((a.id, model.bones.get(a.bone)?.render_state)))
+                .collect(),
         })
+    }
+
+    /// The render state of attachment point `id`'s bone with `layers` playing at scene time `now_ms`, which a model
+    /// attached at that point builds its own states on (`FUN_140305b60` passes the parent's evaluated state of the
+    /// point's bone, bone `+0x06`, as `FUN_140300fd0`'s frame parameters). The model's own states build on the
+    /// default ones, as a model of its own does (`FUN_140300dd0`). `None` for a point the model lacks or a bone whose
+    /// state is past the records.
+    fn point_state(&self, layers: &[Layer], id: u16, now_ms: f32) -> Option<crate::particles::StateValue> {
+        let index = usize::from(*self.point_states.get(&id)?);
+        if index >= self.render_states.len() {
+            return None;
+        }
+        let shares: Vec<crate::particles::Layer> =
+            layers.iter().map(|l| (l.clip.track_time(now_ms) as u32, l.weight(now_ms))).collect();
+        let main = shares.last()?.0;
+        let at = crate::particles::At { main, layers: &shares };
+        let states = crate::particles::render_states(
+            &self.render_states,
+            at,
+            None,
+            crate::particles::StateValue::DEFAULT,
+        );
+        states.get(index).copied()
     }
 
     /// The model's mesh posed by skinning matrices `skin` this animator posed, placed at `world`.
@@ -4752,6 +4786,8 @@ mod tests {
             points: HashMap::new(),
             held: HashMap::new(),
             spawn: None,
+            render_states: Vec::new().into(),
+            point_states: HashMap::new(),
         }
     }
 

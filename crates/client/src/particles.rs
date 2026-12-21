@@ -926,11 +926,12 @@ impl FxModel {
 
     /// What each submesh is drawn with, with the instance's sequences at `layers` (oldest first, the main one last),
     /// from the render state it takes ([`render_states`], [`StateValue::draw`]): `None` for one not drawn. `tint` is
-    /// the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own.
-    pub fn submesh_states(&self, layers: &[Layer], tint: [f32; 4]) -> Vec<Option<EffectSubmesh>> {
+    /// the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own; `root` the
+    /// state the records without a parent build on ([`render_states`]).
+    pub fn submesh_states(&self, layers: &[Layer], tint: [f32; 4], root: StateValue) -> Vec<Option<EffectSubmesh>> {
         let Some(&(main, _)) = layers.last() else { return Vec::new() };
         let tint = (tint[3] != 0.0).then(|| glam::Vec4::from_array(tint));
-        let states = render_states(&self.model.render_states, At { main, layers }, tint);
+        let states = render_states(&self.model.render_states, At { main, layers }, tint, root);
         let default = StateValue::DEFAULT;
         self.model
             .submeshes
@@ -1097,7 +1098,7 @@ impl FxInstance {
             fx: self.fx.clone(),
             world: self.world,
             skin: self.skin.clone(),
-            states: self.fx.submesh_states(&[(self.time_ms, 1.0)], crate::scene::NO_TINT),
+            states: self.fx.submesh_states(&[(self.time_ms, 1.0)], crate::scene::NO_TINT, StateValue::DEFAULT),
         })
     }
 
@@ -1147,7 +1148,8 @@ impl StateValue {
     /// parameters, white, opaque and shown for an effect. A model of its own takes the frame parameters of the static
     /// block `DAT_140dc0cf0` (`FUN_140300dd0`: `[9]`, the rim and its exponent 0) over the constructor's instance
     /// values (`FUN_1402f22e0`: `+0xcc` 0, `+0xc8` 1, colour 1, add 0), which is this. A model held at an attachment
-    /// point takes its parent's state on that point's bone instead (bone `+0x06`, `FUN_140305b60`): not applied here.
+    /// point takes its parent's state on that point's bone instead (bone `+0x06`, `FUN_140305b60`): with the default
+    /// instance values that state is the root as it stands, `[9]` being `0 ⊕ p = p` and the added colour `p + 0`.
     pub const DEFAULT: StateValue = StateValue {
         colour: glam::Vec4::ONE,
         add: glam::Vec4::ZERO,
@@ -1185,7 +1187,8 @@ impl StateValue {
 }
 
 /// Evaluate a model's render states with the instance's sequences `at` (`FUN_140300fd0`), each over its parent's (or
-/// over [`StateValue::DEFAULT`] when its parent is one past the records, the instance's own):
+/// over `root` when its parent is one past the records, the instance's own: [`StateValue::DEFAULT`] for a model of its
+/// own, the state of the parent's bone for one held at an attachment point, [`StateValue::DEFAULT`]'s doc):
 /// - the colour track (`+0x08`) multiplies the parent's colour, unless the instance has a tint, whose colour replaces
 ///   it (`instance + 0x110` set, the colour at `+0x100`);
 /// - the opacity track (`+0x38`) multiplies the parent's opacity, unless that is already 0;
@@ -1193,11 +1196,16 @@ impl StateValue {
 /// - the visibility track (`+0x80`, stepped) hides it when 0, and it is hidden with its parent.
 ///
 /// A record without a track takes its parent's value. The client evaluates the records in order, so one whose parent
-/// comes after it reads that parent's value from the frame before; this reads [`StateValue::DEFAULT`] instead.
-pub fn render_states(records: &[openstar_vfs::m3::RenderState], at: At, tint: Option<glam::Vec4>) -> Vec<StateValue> {
+/// comes after it reads that parent's value from the frame before; this reads `root` instead.
+pub fn render_states(
+    records: &[openstar_vfs::m3::RenderState],
+    at: At,
+    tint: Option<glam::Vec4>,
+    root: StateValue,
+) -> Vec<StateValue> {
     let mut out: Vec<StateValue> = Vec::with_capacity(records.len());
     for r in records {
-        let parent = out.get(usize::from(r.parent)).copied().unwrap_or(StateValue::DEFAULT);
+        let parent = out.get(usize::from(r.parent)).copied().unwrap_or(root);
         let colour = match tint {
             Some(t) => t,
             None if r.colour.is_empty() => parent.colour,
@@ -1778,16 +1786,35 @@ mod tests {
         let mut hidden = state(1);
         hidden.visible = vec![(0, 1), (100, 0)];
         let records = [state(u16::MAX), fade, hidden];
-        let s = render_states(&records, at(&[(50, 1.0)]), None);
+        let s = render_states(&records, at(&[(50, 1.0)]), None, StateValue::DEFAULT);
         assert_eq!(s[0], StateValue::DEFAULT);
         // B, G, R bytes; the single key's alpha is read as 255.
         assert_eq!(s[1].colour, glam::Vec4::new(1.0, 128.0 / 255.0, 0.0, 1.0));
         assert!((s[1].opacity - 127.5 / 255.0).abs() < 1e-6);
         assert_eq!((s[2].colour, s[2].opacity, s[2].visible), (s[1].colour, s[1].opacity, true));
-        assert!(!render_states(&records, at(&[(100, 1.0)]), None)[2].visible);
+        assert!(!render_states(&records, at(&[(100, 1.0)]), None, StateValue::DEFAULT)[2].visible);
         // The instance's tint replaces the colour tracks.
         let tint = glam::Vec4::new(0.5, 0.5, 0.5, 1.0);
-        assert_eq!(render_states(&records, at(&[(50, 1.0)]), Some(tint))[1].colour, tint);
+        assert_eq!(render_states(&records, at(&[(50, 1.0)]), Some(tint), StateValue::DEFAULT)[1].colour, tint);
+    }
+
+    #[test]
+    fn an_attached_models_states_build_on_its_parents_bone_state() {
+        // The parent's bone: a red rim at half strength, exponent 0.5, half faded, hidden.
+        let bone = StateValue {
+            rim: glam::Vec4::new(0.5, 0.0, 0.0, 0.5),
+            rim_power: 0.5,
+            opacity: 0.5,
+            ..StateValue::DEFAULT
+        };
+        let mut fade = state(0);
+        fade.scalar_38 = vec![(0, 0), (100, 255)];
+        let s = render_states(&[state(u16::MAX), fade], at(&[(50, 1.0)]), None, bone);
+        assert_eq!(s[0], bone);
+        assert_eq!((s[1].rim, s[1].rim_power), (bone.rim, 0.5));
+        assert!((s[1].opacity - 0.25).abs() < 1e-3);
+        let hidden = StateValue { visible: false, ..bone };
+        assert!(render_states(&[state(u16::MAX)], at(&[(0, 1.0)]), None, hidden)[0].tint().is_none());
     }
 
     #[test]
@@ -1796,7 +1823,7 @@ mod tests {
         out.scalar_38 = vec![(0, 0)];
         let mut back = state(0);
         back.scalar_38 = vec![(0, 255)];
-        let s = render_states(&[out, back], at(&[(0, 1.0)]), None);
+        let s = render_states(&[out, back], at(&[(0, 1.0)]), None, StateValue::DEFAULT);
         assert_eq!((s[0].opacity, s[1].opacity), (0.0, 0.0));
         assert_eq!(s[1].tint(), None);
         let hidden = StateValue { visible: false, ..StateValue::DEFAULT };
@@ -1817,7 +1844,7 @@ mod tests {
         // Blue at half strength: a single key keeps its alpha.
         over.colour_98 = vec![(0, [255, 0, 0, 128])];
         over.value_b0 = 1.0;
-        let s = render_states(&[base, over], at(&[(0, 1.0)]), None);
+        let s = render_states(&[base, over], at(&[(0, 1.0)]), None, StateValue::DEFAULT);
         assert_eq!(s[1].add, glam::Vec4::new(0.2, 0.0, 0.2, 2.0));
         let k = 128.0 / 255.0;
         assert!((s[1].rim - glam::Vec4::new(1.0 - k, 0.0, k, 1.0)).abs().max_element() < 1e-6);
@@ -1835,7 +1862,7 @@ mod tests {
     fn render_state_tracks_blend_over_the_sequences() {
         let mut fade = state(u16::MAX);
         fade.scalar_38 = vec![(0, 0), (1000, 255)];
-        let s = render_states(&[fade], at(&[(0, 1.0), (1000, 0.25)]), None);
+        let s = render_states(&[fade], at(&[(0, 1.0), (1000, 0.25)]), None, StateValue::DEFAULT);
         assert!((s[0].opacity - 0.25).abs() < 1e-6);
     }
 

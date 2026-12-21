@@ -486,6 +486,8 @@ mod tests {
             points: HashMap::new(),
             held: HashMap::new(),
             spawn: None,
+            render_states: Vec::new().into(),
+            point_states: HashMap::new(),
         }
     }
 

@@ -448,6 +448,9 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
     fn mesh(&self, unit: u32) -> Option<crate::spell_fx::UnitMesh> {
         self.scene.unit_mesh(unit, self.stage.player)
     }
+    fn state(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<crate::particles::StateValue> {
+        (item.0 == 0).then(|| self.scene.unit_point_state(unit, self.stage.player, id)).flatten()
+    }
 }
 
 /// The session as [`CastAnimations`] sees it.

@@ -348,8 +348,8 @@ Openstar applies the forward pass's parts to the effect meshes (`scene.wgsl` `la
 
 **PROVISIONAL**, not applied yet:
 - the distortion pass and the deferred values;
-- an effect held at an attachment point does not take its parent's bone state (below): it starts from the
-  standalone defaults;
+- an effect held at an item model's point (an `ItemSlot` effect) starts from the standalone defaults: the item
+  models' own states are not kept;
 - a record whose parent comes after it reads the instance's state, not the previous frame's value.
 
 `[data]` Of the 2343 effect models with a mesh among those the type 5 rows name, 238 carry an added colour on a
@@ -368,6 +368,9 @@ its rim covers only the faces turned away.
   clears `+0x4b0` / `+0x4b8`) it passes the parent's own state `+0x190`; attached at a point (`FUN_1402fb4e0` keeps
   the point's id at `+0x4b0` and its record at `+0x4b8`) it passes the parent's evaluated state of that point's bone,
   the record named by the bone's `+0x06`. An effect held on a unit thus fades, tints, hides and rims with that bone.
+  With the constructor's values the instance's state is then that bone state as it stands (`[9]` = 0 ⊕ p = p, add
+  = p + 0). Applied: the scene evaluates the unit model's records with its playing sequences and passes the point's
+  bone's state as the effect's root.
 - `FUN_14031bca0`, for models a particle emitter spawns, passes the emitter's own state.
 
 `[data]` The unit models' bone states are mostly pass-through: `Human_M` has 25 records and `Aurin_F` 24, with only

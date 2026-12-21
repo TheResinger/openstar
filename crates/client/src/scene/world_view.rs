@@ -640,6 +640,21 @@ impl Scene {
         Some(pose.world * anim.point(&pose.skin, id, item)?)
     }
 
+    /// The render state of attachment point `id`'s bone on `unit`'s figure or model as it plays now
+    /// ([`Animator::point_state`]); `player` is the shown character. `None` for a unit not drawn or a point it lacks.
+    pub fn unit_point_state(&self, unit: u32, player: Option<u32>, id: u16) -> Option<crate::particles::StateValue> {
+        let w = self.world.as_ref()?;
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            return anim.point_state(&anim.layers, id, now_ms);
+        }
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+        anim.point_state(&pose.state.layers, id, now_ms)
+    }
+
     /// `unit`'s figure's or model's mesh as last posed, for the particle emitters that spawn on it; `player` is the
     /// shown character. A character's is its body's. `None` for a unit not drawn.
     pub fn unit_mesh(&self, unit: u32, player: Option<u32>) -> Option<crate::spell_fx::UnitMesh> {
